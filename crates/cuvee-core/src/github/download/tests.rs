@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::*;
-use crate::github::ReleaseAsset;
+use crate::github::{DxmtCommitBuild, ReleaseAsset, RunArtifact};
 use crate::testing::{Server, answer, redirect};
 
 const TAG: &str = "v0.80";
@@ -143,7 +143,7 @@ fn an_archive_whose_checksum_differs_is_not_kept() {
         error,
         GithubError::Damaged {
             name: "dxmt-v0.80-builtin.tar.gz".into(),
-            why: "its checksum is not the one GitHub lists".into(),
+            why: "its checksum is not the one listed".into(),
         }
     );
     place.assert_empty();
@@ -155,11 +155,11 @@ fn an_archive_shorter_or_longer_than_listed_is_not_kept() {
     for (served, why) in [
         (
             body[..100_000].to_vec(),
-            "it ended after 100000 of the 150000 bytes GitHub lists",
+            "it ended after 100000 of the 150000 bytes listed",
         ),
         (
             [body.as_slice(), b"x"].concat(),
-            "it is larger than the 150000 bytes GitHub lists",
+            "it is larger than the 150000 bytes listed",
         ),
     ] {
         let gh = github(served);
@@ -389,4 +389,220 @@ fn the_progress_seen_is_in_order() {
         received.windows(2).all(|pair| pair[0] < pair[1]),
         "{received:?}"
     );
+}
+
+const MIRROR_PAGE: &str = "/l7aromeo/DXMT-MIRROR-UNNAMED/releases/download/run-41/";
+const X86_64_ZIP: &str = "clang-release-x86_64-windows-cross.zip";
+const X86_ZIP: &str = "clang-release-x86-windows-cross.zip";
+
+fn listed(body: &[u8]) -> RunArtifact {
+    RunArtifact {
+        size: body.len() as u64,
+        sha256: digest::sha256_hex(body),
+        expired: false,
+        expires: "2027-02-28T06:58:10Z".into(),
+    }
+}
+
+fn commit_build(big: &[u8], small: &[u8]) -> DxmtCommitBuild {
+    DxmtCommitBuild {
+        sha: "f0f9000034f5c67d20798784df0cf53d9db6976d".into(),
+        title: "t".into(),
+        date: "d".into(),
+        run_id: 41,
+        x86_64: listed(big),
+        x86: listed(small),
+    }
+}
+
+/// The mirror's github.com page redirecting to its asset host.
+fn mirror(big: Vec<u8>, small: Vec<u8>) -> GitHub {
+    let assets = Server::start(move |seen, _| match seen.target.as_str() {
+        "/assets/x86_64?sig=madeup-secret" => answer(200, &[], &big),
+        "/assets/x86?sig=madeup-secret" => answer(200, &[], &small),
+        _ => answer(404, &[], b""),
+    });
+    let asset_port = assets.port;
+    let web = Server::start(move |seen, _| {
+        let half = match seen.target.strip_prefix(MIRROR_PAGE) {
+            Some(X86_64_ZIP) => "x86_64",
+            Some(X86_ZIP) => "x86",
+            _ => return answer(404, &[], b""),
+        };
+        redirect(
+            302,
+            &format!("http://127.0.0.1:{asset_port}/assets/{half}?sig=madeup-secret"),
+            None,
+        )
+    });
+    GitHub { web, assets }
+}
+
+struct Halves {
+    _dir: tempfile::TempDir,
+    big: PathBuf,
+    small: PathBuf,
+}
+
+impl Halves {
+    fn new() -> Halves {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("dxmt").join("run-41-x86_64.zip");
+        let small = dir.path().join("dxmt").join("run-41-x86.zip");
+        Halves {
+            _dir: dir,
+            big,
+            small,
+        }
+    }
+
+    fn assert_empty(&self) {
+        for path in [&self.big, &self.small] {
+            assert!(!path.exists(), "{}", path.display());
+            let mut part = path.as_os_str().to_owned();
+            part.push(".part");
+            assert!(!PathBuf::from(part).exists());
+        }
+    }
+}
+
+#[test]
+fn a_commit_build_arrives_from_the_mirror_as_one_download() {
+    let (big, small) = (archive(), b"a smaller made-up zip".to_vec());
+    let gh = mirror(big.clone(), small.clone());
+    let halves = Halves::new();
+    let mut seen = Vec::new();
+    let done = client(&gh.web)
+        .download_commit_build(
+            &commit_build(&big, &small),
+            &halves.big,
+            &halves.small,
+            &mut |now| {
+                seen.push(now);
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+    assert_eq!(done, Download::Complete);
+    assert_eq!(std::fs::read(&halves.big).unwrap(), big);
+    assert_eq!(std::fs::read(&halves.small).unwrap(), small);
+    let total = (big.len() + small.len()) as u64;
+    assert_eq!(
+        seen.last(),
+        Some(&DownloadProgress {
+            received: total,
+            total: Some(total),
+        })
+    );
+    assert!(seen.iter().all(|now| now.total == Some(total)));
+    assert!(
+        seen.windows(2)
+            .all(|pair| pair[0].received < pair[1].received)
+    );
+    let asked: Vec<String> = gh.web.seen().into_iter().map(|s| s.target).collect();
+    assert_eq!(
+        asked,
+        [
+            format!("{MIRROR_PAGE}{X86_64_ZIP}"),
+            format!("{MIRROR_PAGE}{X86_ZIP}")
+        ]
+    );
+}
+
+#[test]
+fn a_commit_build_whose_second_half_fails_keeps_neither() {
+    let (big, small) = (archive(), b"a smaller made-up zip".to_vec());
+    let gh = mirror(big.clone(), b"not the listed zip".to_vec());
+    let halves = Halves::new();
+    let error = client(&gh.web)
+        .download_commit_build(
+            &commit_build(&big, &small),
+            &halves.big,
+            &halves.small,
+            &mut keep_going,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&error, GithubError::Damaged { name, .. } if name == X86_ZIP),
+        "{error:?}"
+    );
+    halves.assert_empty();
+}
+
+#[test]
+fn a_cancel_in_either_half_keeps_neither() {
+    let (big, small) = (archive(), b"a smaller made-up zip".to_vec());
+    for stop_after in [big.len() as u64 / 2, big.len() as u64 + 1] {
+        let gh = mirror(big.clone(), small.clone());
+        let halves = Halves::new();
+        let done = client(&gh.web)
+            .download_commit_build(
+                &commit_build(&big, &small),
+                &halves.big,
+                &halves.small,
+                &mut |now| {
+                    if now.received >= stop_after {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(done, Download::Cancelled, "{stop_after}");
+        halves.assert_empty();
+    }
+}
+
+#[test]
+fn a_commit_build_without_dxmt_s_checksums_is_not_asked_for() {
+    let (big, small) = (archive(), b"small".to_vec());
+    let gh = mirror(big.clone(), small.clone());
+    let halves = Halves::new();
+    for (odd, name) in [(0, X86_64_ZIP), (1, X86_ZIP)] {
+        let mut build = commit_build(&big, &small);
+        let artifact = if odd == 0 {
+            &mut build.x86_64
+        } else {
+            &mut build.x86
+        };
+        artifact.sha256 = "not a checksum".into();
+        assert_eq!(
+            client(&gh.web)
+                .download_commit_build(&build, &halves.big, &halves.small, &mut keep_going)
+                .unwrap_err(),
+            GithubError::NoChecksum { name: name.into() }
+        );
+    }
+    assert!(gh.web.seen().is_empty());
+    halves.assert_empty();
+}
+
+#[test]
+fn a_mirror_redirect_to_another_host_is_not_followed() {
+    let (big, small) = (archive(), b"small".to_vec());
+    let page = Server::start(|_, port| {
+        redirect(
+            302,
+            &format!("http://localhost:{port}/assets/x86_64?sig=madeup-secret"),
+            None,
+        )
+    });
+    let halves = Halves::new();
+    let error = client(&page)
+        .download_commit_build(
+            &commit_build(&big, &small),
+            &halves.big,
+            &halves.small,
+            &mut keep_going,
+        )
+        .unwrap_err();
+    assert_eq!(
+        error,
+        GithubError::UntrustedRedirect {
+            at: "localhost/assets/x86_64".into()
+        }
+    );
+    assert_eq!(page.seen().len(), 1);
+    halves.assert_empty();
 }

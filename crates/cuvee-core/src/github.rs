@@ -15,7 +15,7 @@ mod listing;
 pub use error::GithubError;
 pub use http::GithubClient;
 pub use listing::{
-    DxmtBuilds, DxmtCommitBuild, DxmtRelease, ReleaseAsset, RunArtifact, WithheldBuild,
+    DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, ReleaseAsset, RunArtifact, WithheldBuild,
 };
 
 #[cfg(test)]

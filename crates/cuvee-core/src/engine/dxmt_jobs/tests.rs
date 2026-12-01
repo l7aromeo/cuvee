@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use super::*;
 use crate::authenticode::{self, SignatureState};
-use crate::dxmt::payload::tests::write_release;
-use crate::github::{GithubClient, GithubError, ReleaseAsset};
+use crate::dxmt::payload::tests::{write_32, write_64, write_release};
+use crate::github::{
+    DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset, RunArtifact,
+};
 use crate::jobs::TargetOutcome;
 use crate::patch::testing::FakeSigner;
 use crate::paths::Paths;
@@ -168,7 +170,11 @@ fn a_release_is_downloaded_checked_gathered_and_signed() {
     let sink = Recorder::new(None);
     let payload = setup
         .engine()
-        .prepare_dxmt_release(&release(&setup.archive), &sink, &CancelToken::new())
+        .prepare_dxmt(
+            &DxmtBuild::Release(release(&setup.archive)),
+            &sink,
+            &CancelToken::new(),
+        )
         .unwrap();
     assert_eq!(payload.root(), setup.work().join(TAG));
     assert!(!payload.has_d3d12());
@@ -202,8 +208,8 @@ fn what_an_earlier_run_left_is_cleared_first() {
     fs::write(work.join(ARCHIVE), b"a partial archive").unwrap();
     let payload = setup
         .engine()
-        .prepare_dxmt_release(
-            &release(&setup.archive),
+        .prepare_dxmt(
+            &DxmtBuild::Release(release(&setup.archive)),
             &Recorder::new(None),
             &CancelToken::new(),
         )
@@ -220,8 +226,8 @@ fn without_a_key_store_nothing_is_downloaded() {
         Duration::from_secs(2),
     ));
     let error = engine
-        .prepare_dxmt_release(
-            &release(&setup.archive),
+        .prepare_dxmt(
+            &DxmtBuild::Release(release(&setup.archive)),
             &Recorder::new(None),
             &CancelToken::new(),
         )
@@ -241,7 +247,11 @@ fn a_cancel_leaves_nothing_of_the_build() {
         let sink = Recorder::new(Some(at));
         let error = setup
             .engine()
-            .prepare_dxmt_release(&release(&setup.archive), &sink, &sink.cancel)
+            .prepare_dxmt(
+                &DxmtBuild::Release(release(&setup.archive)),
+                &sink,
+                &sink.cancel,
+            )
             .unwrap_err();
         assert!(matches!(error, Error::Cancelled), "{at}: {error:?}");
         assert!(setup.left().is_empty(), "{at}: {:?}", setup.left());
@@ -262,7 +272,7 @@ fn a_cancel_on_the_last_chunk_still_stops() {
     };
     let error = setup
         .engine()
-        .prepare_dxmt_release(&release(&setup.archive), &late, &cancel)
+        .prepare_dxmt(&DxmtBuild::Release(release(&setup.archive)), &late, &cancel)
         .unwrap_err();
     assert!(matches!(error, Error::Cancelled), "{error:?}");
     assert!(setup.left().is_empty());
@@ -302,7 +312,11 @@ fn a_damaged_download_leaves_nothing() {
     listed.asset.sha256 = Some(digest::sha256_hex(b"another archive"));
     let error = setup
         .engine()
-        .prepare_dxmt_release(&listed, &Recorder::new(None), &CancelToken::new())
+        .prepare_dxmt(
+            &DxmtBuild::Release(listed),
+            &Recorder::new(None),
+            &CancelToken::new(),
+        )
         .unwrap_err();
     assert!(
         matches!(
@@ -322,8 +336,8 @@ fn an_archive_that_is_not_a_dxmt_build_leaves_nothing() {
     }));
     let error = setup
         .engine()
-        .prepare_dxmt_release(
-            &release(&setup.archive),
+        .prepare_dxmt(
+            &DxmtBuild::Release(release(&setup.archive)),
             &Recorder::new(None),
             &CancelToken::new(),
         )
@@ -347,8 +361,8 @@ fn a_build_that_cannot_be_signed_leaves_nothing() {
     };
     let error = setup
         .engine_with(failing)
-        .prepare_dxmt_release(
-            &release(&setup.archive),
+        .prepare_dxmt(
+            &DxmtBuild::Release(release(&setup.archive)),
             &Recorder::new(None),
             &CancelToken::new(),
         )
@@ -370,8 +384,8 @@ fn a_leftover_that_cannot_be_removed_stops_before_downloading() {
     fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
     let error = setup
         .engine()
-        .prepare_dxmt_release(
-            &release(&setup.archive),
+        .prepare_dxmt(
+            &DxmtBuild::Release(release(&setup.archive)),
             &Recorder::new(None),
             &CancelToken::new(),
         )
@@ -391,8 +405,8 @@ fn a_work_folder_that_cannot_be_looked_into_stops_before_downloading() {
     fs::write(setup.work(), b"a file where Cuvee's folder goes").unwrap();
     let error = setup
         .engine()
-        .prepare_dxmt_release(
-            &release(&setup.archive),
+        .prepare_dxmt(
+            &DxmtBuild::Release(release(&setup.archive)),
             &Recorder::new(None),
             &CancelToken::new(),
         )
@@ -402,4 +416,180 @@ fn a_work_folder_that_cannot_be_looked_into_stops_before_downloading() {
         "{error:?}"
     );
     assert!(setup.server.seen().is_empty());
+}
+
+const COMMIT: &str = "f0f9000034f5c67d20798784df0cf53d9db6976d";
+const MIRROR_RUN: &str = "/l7aromeo/DXMT-MIRROR-UNNAMED/releases/download/run-41/";
+
+/// A CI artifact as GitHub serves it: a zip of meson's install folder.
+fn artifact_zip(tree: impl FnOnce(&Path)) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("install");
+    fs::create_dir(&root).unwrap();
+    tree(&root);
+    let zip = dir.path().join("artifact.zip");
+    let status = Command::new("/usr/bin/ditto")
+        .arg("-c")
+        .arg("-k")
+        .arg(&root)
+        .arg(&zip)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    fs::read(zip).unwrap()
+}
+
+fn listed(zip: &[u8]) -> RunArtifact {
+    RunArtifact {
+        size: zip.len() as u64,
+        sha256: digest::sha256_hex(zip),
+        expired: false,
+        expires: "2027-02-28T06:58:10Z".into(),
+    }
+}
+
+/// The mirror serving run 41's two zips.
+struct Mirror {
+    server: Server,
+    x86_64: Vec<u8>,
+    x86: Vec<u8>,
+}
+
+impl Mirror {
+    fn new(x86_64: Vec<u8>, x86: Vec<u8>) -> Mirror {
+        let (big, small) = (x86_64.clone(), x86.clone());
+        let server = Server::start(move |seen, _| match seen.target.strip_prefix(MIRROR_RUN) {
+            Some("clang-release-x86_64-windows-cross.zip") => {
+                answer(200, &[("Content-Type", "application/zip")], &big)
+            }
+            Some("clang-release-x86-windows-cross.zip") => {
+                answer(200, &[("Content-Type", "application/zip")], &small)
+            }
+            _ => answer(404, &[], b""),
+        });
+        Mirror {
+            server,
+            x86_64,
+            x86,
+        }
+    }
+
+    fn whole() -> Mirror {
+        Mirror::new(
+            artifact_zip(|root| write_64(root, true)),
+            artifact_zip(write_32),
+        )
+    }
+
+    fn build(&self) -> DxmtCommitBuild {
+        DxmtCommitBuild {
+            sha: COMMIT.into(),
+            title: "fix(airconv): correct the name".into(),
+            date: "2026-11-30T06:58:10Z".into(),
+            run_id: 41,
+            x86_64: listed(&self.x86_64),
+            x86: listed(&self.x86),
+        }
+    }
+
+    fn setup(&self) -> Setup {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::under_home(&tmp.path().join("home"));
+        Setup {
+            _tmp: tmp,
+            paths,
+            server: Server::start(|_, _| answer(404, &[], b"")),
+            archive: Vec::new(),
+        }
+    }
+
+    fn engine(&self, setup: &Setup) -> Engine {
+        let store = kept(&setup.paths.signing(), identity());
+        Engine::new(setup.paths.clone())
+            .with_github(GithubClient::local(
+                self.server.port,
+                Duration::from_secs(2),
+            ))
+            .with_signer(Box::new(FakeSigner::default()))
+            .with_key_store(Box::new(store))
+    }
+}
+
+#[test]
+fn a_commit_build_comes_from_the_mirror_in_two_halves_with_d3d12() {
+    let mirror = Mirror::whole();
+    let setup = mirror.setup();
+    let sink = Recorder::new(None);
+    let payload = mirror
+        .engine(&setup)
+        .prepare_dxmt(
+            &DxmtBuild::Commit(mirror.build()),
+            &sink,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(payload.has_d3d12());
+    assert_eq!(payload.root(), setup.work().join("run-41"));
+    for dll in payload.dlls() {
+        let state =
+            authenticode::pe_signature(&fs::read(&dll).unwrap(), identity().root()).unwrap();
+        assert_eq!(state, SignatureState::Ours, "{}", dll.display());
+    }
+    assert_eq!(setup.left(), vec!["run-41".to_owned()]);
+    assert_eq!(
+        *sink.steps.borrow(),
+        [
+            "Downloading DXMT f0f9000",
+            "Checking DXMT f0f9000",
+            "Signing DXMT f0f9000"
+        ]
+    );
+    let total = (mirror.x86_64.len() + mirror.x86.len()) as u64;
+    assert_eq!(sink.progress.borrow().last(), Some(&(total, Some(total))));
+}
+
+#[test]
+fn a_commit_build_whose_second_half_is_not_dxmt_s_leaves_nothing() {
+    let mirror = Mirror::whole();
+    let setup = mirror.setup();
+    let mut build = mirror.build();
+    build.x86.sha256 = digest::sha256_hex(b"another zip");
+    let error = mirror
+        .engine(&setup)
+        .prepare_dxmt(
+            &DxmtBuild::Commit(build),
+            &Recorder::new(None),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Dxmt(DxmtError::Download(GithubError::Damaged { name, .. })) if name == "clang-release-x86-windows-cross.zip"),
+        "{error:?}"
+    );
+    assert!(setup.left().is_empty(), "{:?}", setup.left());
+}
+
+#[test]
+fn a_commit_build_missing_its_32_bit_half_is_refused() {
+    let mirror = Mirror::new(
+        artifact_zip(|root| write_64(root, true)),
+        artifact_zip(|root| fs::write(root.join("README"), b"no DLLs").unwrap()),
+    );
+    let setup = mirror.setup();
+    let error = mirror
+        .engine(&setup)
+        .prepare_dxmt(
+            &DxmtBuild::Commit(mirror.build()),
+            &Recorder::new(None),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        DxmtError::Missing {
+            file: "i386-windows/".into()
+        }
+        .to_string()
+    );
+    assert!(setup.left().is_empty());
 }

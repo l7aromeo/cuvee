@@ -22,7 +22,7 @@ const MIRROR_TAG_PREFIX: &str = "run-";
 /// How GitHub writes a file's digest.
 const DIGEST_PREFIX: &str = "sha256:";
 /// Hex digits of a SHA-256 and of a Git commit id.
-const SHA256_HEX: usize = 64;
+pub(crate) const SHA256_HEX: usize = 64;
 const COMMIT_HEX: usize = 40;
 /// An asset's state once its upload is complete.
 const UPLOADED: &str = "uploaded";
@@ -41,6 +41,14 @@ pub struct DxmtBuilds {
     pub commits: Vec<DxmtCommitBuild>,
     /// Commit builds the mirror holds but Cuvee does not offer, and why.
     pub withheld: Vec<WithheldBuild>,
+}
+
+/// A build Cuvee can install: a stable release, or a commit's build from
+/// the mirror.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DxmtBuild {
+    Release(DxmtRelease),
+    Commit(DxmtCommitBuild),
 }
 
 /// A commit build the mirror holds that is not DXMT's, or not whole.
@@ -265,6 +273,11 @@ pub(crate) fn mirror_asset_name(artifact: &str) -> String {
     format!("{artifact}.zip")
 }
 
+/// The mirror's release tag for a run.
+pub(crate) fn mirror_tag(run_id: u64) -> String {
+    format!("{MIRROR_TAG_PREFIX}{run_id}")
+}
+
 /// The runs in a `GET /repos/…/releases` answer from the mirror, by run
 /// id, with their uploaded copies. Drafts, other tags and files still
 /// uploading are left out.
@@ -414,7 +427,7 @@ fn digest(object: &Map<String, Value>) -> Result<Option<String>, String> {
 }
 
 /// Lower-case hex of exactly `digits` digits.
-fn is_hex(text: &str, digits: usize) -> bool {
+pub(crate) fn is_hex(text: &str, digits: usize) -> bool {
     text.len() == digits && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

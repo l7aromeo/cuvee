@@ -20,11 +20,11 @@ const WEB: &str = "https://github.com";
 const RELEASE_HOSTS: [&str; 2] = ["github.com", "release-assets.githubusercontent.com"];
 /// HTTPS, the only scheme a real download takes.
 const HTTPS: (&str, u16) = ("https", 443);
-/// DXMT's repository, as the API names it.
-const REPOSITORY: &str = "/repos/3Shain/dxmt";
-/// The owner's mirror of DXMT's CI builds, as the API names it. The name is
-/// a placeholder until the repository exists.
-const MIRROR: &str = "/repos/l7aromeo/DXMT-MIRROR-UNNAMED";
+/// DXMT's repository, and the owner's mirror of its CI builds, by owner
+/// and name. The mirror's name is a placeholder until the repository
+/// exists.
+pub(crate) const DXMT: &str = "3Shain/dxmt";
+pub(crate) const MIRROR: &str = "l7aromeo/DXMT-MIRROR-UNNAMED";
 /// DXMT's CI workflow, by its file, whose runs build each commit.
 const WORKFLOW: &str = "ci.yml";
 /// Commit builds offered: the owner's "last 3 commits".
@@ -112,17 +112,17 @@ impl GithubClient {
     /// A run on the mirror that DXMT does not list is not looked at.
     pub fn list_dxmt_builds(&self) -> Result<DxmtBuilds, GithubError> {
         let releases = self.read(
-            &format!("{REPOSITORY}/releases?per_page={RELEASES_PAGE}"),
+            &format!("/repos/{DXMT}/releases?per_page={RELEASES_PAGE}"),
             listing::releases,
         )?;
         let runs = self.read(
             &format!(
-                "{REPOSITORY}/actions/workflows/{WORKFLOW}/runs?branch=main&event=push&status=success&per_page={RUNS_PAGE}"
+                "/repos/{DXMT}/actions/workflows/{WORKFLOW}/runs?branch=main&event=push&status=success&per_page={RUNS_PAGE}"
             ),
             |json| listing::runs(json, RUNS_PAGE),
         )?;
         let mirrored = self.read(
-            &format!("{MIRROR}/releases?per_page={RELEASES_PAGE}"),
+            &format!("/repos/{MIRROR}/releases?per_page={RELEASES_PAGE}"),
             listing::mirror,
         )?;
         let mut commits = Vec::new();
@@ -136,7 +136,7 @@ impl GithubClient {
             };
             let artifacts = self.read(
                 &format!(
-                    "{REPOSITORY}/actions/runs/{}/artifacts?per_page=100",
+                    "/repos/{DXMT}/actions/runs/{}/artifacts?per_page=100",
                     run.id
                 ),
                 listing::artifacts,

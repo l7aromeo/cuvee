@@ -1,16 +1,20 @@
-//! Downloading a DXMT release's archive: from github.com, through the
-//! redirect GitHub answers with, into a file checked against the size and
-//! SHA-256 GitHub lists for it.
+//! Downloading a DXMT build: a release's archive from DXMT, or a commit
+//! build's two archives from the mirror. Each starts at github.com, goes
+//! through the redirect GitHub answers with, and is checked against the
+//! size and SHA-256 listed for it.
 //!
 //! The rules, each tested in `download::tests`:
 //!
-//! 1. Only a release Cuvee lists is fetched: its tag and archive name are
-//!    checked again, so nothing else can be put in the address.
-//! 2. An archive GitHub gives no checksum for is not downloaded.
+//! 1. Only a build Cuvee lists is fetched: a release's tag and archive
+//!    name are checked again, and a commit build's files are named by its
+//!    run id, so nothing else can be put in the address.
+//! 2. A file with no listed checksum is not downloaded. A commit build's
+//!    checksums are the ones DXMT's CI lists, not the mirror's.
 //! 3. Every hop goes over HTTPS to github.com or GitHub's asset host, and
 //!    no further than [`MAX_REDIRECTS`] hops.
-//! 4. The file is written as `.part` and renamed only once its size and
-//!    SHA-256 are GitHub's; a cancel or any failure leaves nothing behind.
+//! 4. Each file is written as `.part` and renamed only once its size and
+//!    SHA-256 are the listed ones; a cancel or any failure leaves nothing
+//!    behind, not even a commit build's first file.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -22,16 +26,26 @@ use ureq::http::Uri;
 use ureq::http::header::LOCATION;
 
 use super::GithubError;
-use super::http::{GithubClient, refusal};
-use super::listing::{DxmtRelease, archive_name, is_tag};
+use super::http::{DXMT, GithubClient, MIRROR, refusal};
+use super::listing::{
+    ARTIFACT_X86, ARTIFACT_X86_64, DxmtCommitBuild, DxmtRelease, RunArtifact, SHA256_HEX,
+    archive_name, is_hex, is_tag, mirror_asset_name, mirror_tag,
+};
 use crate::digest;
 use crate::net::{CHUNK, Download, DownloadProgress, Part};
 
-/// DXMT's repository as github.com's pages name it.
-const REPOSITORY_PAGE: &str = "/3Shain/dxmt";
 /// Hops followed before giving up. github.com answers a release download
 /// with one redirect to its asset host.
 const MAX_REDIRECTS: u32 = 3;
+
+/// One file to fetch: where it is listed and what it must be.
+struct Wanted<'a> {
+    repository: &'a str,
+    tag: &'a str,
+    name: &'a str,
+    size: u64,
+    sha256: &'a str,
+}
 
 impl GithubClient {
     /// Downloads `release`'s archive to `to`, through `to` + `.part`
@@ -50,18 +64,80 @@ impl GithubClient {
                 tag: release.tag.clone(),
             });
         }
-        let expected = asset
+        let sha256 = asset
             .sha256
-            .clone()
+            .as_deref()
             .ok_or_else(|| GithubError::NoChecksum {
                 name: asset.name.clone(),
             })?;
+        let wanted = Wanted {
+            repository: DXMT,
+            tag: &release.tag,
+            name: &asset.name,
+            size: asset.size,
+            sha256,
+        };
+        self.fetch(&wanted, to, 0, asset.size, progress)
+    }
+
+    /// Downloads `build`'s 64-bit and 32-bit archives from the mirror to
+    /// `x86_64_to` and `x86_to`, each checked against the SHA-256 DXMT's
+    /// CI lists. `progress` counts both files as one download. When the
+    /// second fails or is cancelled, the first is removed too.
+    pub fn download_commit_build(
+        &self,
+        build: &DxmtCommitBuild,
+        x86_64_to: &Path,
+        x86_to: &Path,
+        progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
+    ) -> Result<Download, GithubError> {
+        let tag = mirror_tag(build.run_id);
+        let names = [
+            mirror_asset_name(ARTIFACT_X86_64),
+            mirror_asset_name(ARTIFACT_X86),
+        ];
+        let artifacts: [&RunArtifact; 2] = [&build.x86_64, &build.x86];
+        for (name, artifact) in names.iter().zip(artifacts) {
+            if !is_hex(&artifact.sha256, SHA256_HEX) {
+                return Err(GithubError::NoChecksum { name: name.clone() });
+            }
+        }
+        let total = build.x86_64.size.saturating_add(build.x86.size);
+        let wanted = |index: usize| Wanted {
+            repository: MIRROR,
+            tag: &tag,
+            name: &names[index],
+            size: artifacts[index].size,
+            sha256: &artifacts[index].sha256,
+        };
+        let first = self.fetch(&wanted(0), x86_64_to, 0, total, progress)?;
+        if first == Download::Cancelled {
+            return Ok(first);
+        }
+        let second = self.fetch(&wanted(1), x86_to, build.x86_64.size, total, progress);
+        if !matches!(second, Ok(Download::Complete)) {
+            // The first file is no use without the second.
+            let _ = fs::remove_file(x86_64_to);
+        }
+        second
+    }
+
+    /// Fetches `wanted` to `to`. `progress` sees `before` bytes already
+    /// received out of `total`.
+    fn fetch(
+        &self,
+        wanted: &Wanted,
+        to: &Path,
+        before: u64,
+        total: u64,
+        progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
+    ) -> Result<Download, GithubError> {
         let address = format!(
-            "{}{REPOSITORY_PAGE}/releases/download/{}/{}",
-            self.web, release.tag, asset.name
+            "{}/{}/releases/download/{}/{}",
+            self.web, wanted.repository, wanted.tag, wanted.name
         );
         let uri = address.parse().map_err(|_| GithubError::UnknownRelease {
-            tag: release.tag.clone(),
+            tag: wanted.tag.to_owned(),
         })?;
         let (response, at) = self.follow(uri)?;
 
@@ -75,7 +151,7 @@ impl GithubClient {
         let mut sum = Sha256::new();
         let mut received = 0;
         let damaged = |why: String| GithubError::Damaged {
-            name: asset.name.clone(),
+            name: wanted.name.to_owned(),
             why,
         };
         loop {
@@ -89,30 +165,30 @@ impl GithubClient {
                 break;
             }
             received += read as u64;
-            if received > asset.size {
+            if received > wanted.size {
                 return Err(damaged(format!(
-                    "it is larger than the {} bytes GitHub lists",
-                    asset.size
+                    "it is larger than the {} bytes listed",
+                    wanted.size
                 )));
             }
             file.write_all(&buffer[..read]).map_err(io_at(&part.path))?;
             sum.update(&buffer[..read]);
             let now = DownloadProgress {
-                received,
-                total: Some(asset.size),
+                received: before + received,
+                total: Some(total),
             };
             if progress(now).is_break() {
                 return Ok(Download::Cancelled);
             }
         }
-        if received != asset.size {
+        if received != wanted.size {
             return Err(damaged(format!(
-                "it ended after {received} of the {} bytes GitHub lists",
-                asset.size
+                "it ended after {received} of the {} bytes listed",
+                wanted.size
             )));
         }
-        if digest::hex(&sum.finalize()) != expected {
-            return Err(damaged("its checksum is not the one GitHub lists".into()));
+        if digest::hex(&sum.finalize()) != wanted.sha256 {
+            return Err(damaged("its checksum is not the one listed".into()));
         }
         file.sync_all().map_err(io_at(&part.path))?;
         drop(file);
