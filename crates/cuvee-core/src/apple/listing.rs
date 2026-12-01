@@ -218,16 +218,21 @@ fn remote_path<'a>(entry: &'a Map<String, Value>, place: &str) -> Result<Option<
     Ok(None)
 }
 
+/// Characters a path may hold besides ASCII letters and digits: the URL's
+/// unreserved ones and `/`. The path goes into the download address's query
+/// unencoded, as the scripts send it, so anything a server could read
+/// differently there (`&`, `=`, `+`, `%`, `;`, `?`, `#`, a space) is refused.
+const PATH_PUNCTUATION: &[u8] = b"-._~/";
+
 /// An absolute path to a `.dmg` with nothing that would change its meaning
-/// in a URL or a folder: visible ASCII only, so no space, control or
-/// non-ASCII character, and no `..`, query or fragment. The path goes into
-/// the download address unencoded, as the scripts send it.
+/// in the download address or a folder: letters, digits and
+/// [`PATH_PUNCTUATION`] only, and no `..`.
 pub(crate) fn is_disk_image_path(path: &str) -> bool {
     path.starts_with('/')
         && path.to_lowercase().ends_with(DISK_IMAGE_EXTENSION)
         && path
             .bytes()
-            .all(|b| b.is_ascii_graphic() && b != b'?' && b != b'#')
+            .all(|b| b.is_ascii_alphanumeric() || PATH_PUNCTUATION.contains(&b))
         && !path.split('/').any(|part| part == "..")
 }
 

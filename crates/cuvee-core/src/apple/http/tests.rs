@@ -12,6 +12,8 @@ use crate::apple::GPTK_NAME_PREFIX;
 
 /// A made-up cookie value that must never show in a message.
 const SECRET: &str = "made-up-secret-7f3a";
+/// How long a test client waits on one read before giving up.
+const STALL: Duration = Duration::from_secs(2);
 /// A made-up file path in the listing's shape.
 const REMOTE_PATH: &str = "/Developer_Tools/Sample_Kit/Sample_Kit.dmg";
 
@@ -50,7 +52,7 @@ impl Server {
     }
 
     fn client(&self) -> AppleClient {
-        AppleClient::local(self.port)
+        AppleClient::local(self.port, STALL)
     }
 
     fn seen(&self) -> Vec<Seen> {
@@ -408,7 +410,7 @@ fn a_server_that_cannot_be_reached_is_a_network_error() {
         .local_addr()
         .unwrap()
         .port();
-    let error = AppleClient::local(port)
+    let error = AppleClient::local(port, STALL)
         .list_releases(&cookies())
         .unwrap_err();
     assert!(
@@ -675,4 +677,65 @@ fn no_message_ever_carries_a_cookie_value() {
         let shown = format!("{error} | {error:?}");
         assert!(!shown.contains(SECRET), "{shown}");
     }
+}
+
+#[test]
+fn a_download_that_stalls_fails_after_the_stall_timeout_and_leaves_nothing_behind() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            read_request(&stream);
+            let mut head =
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4096\r\n\r\n".to_vec();
+            head.extend_from_slice(&[7; 600]);
+            let _ = stream.write_all(&head);
+            // Holds the connection open with the body unfinished.
+            thread::sleep(STALL * 5);
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    let error = AppleClient::local(port, STALL)
+        .download(
+            &cookies(),
+            &release(),
+            &dir.path().join("gptk.dmg"),
+            &mut keep_going,
+        )
+        .unwrap_err();
+    assert!(matches!(error, AppleError::Network { .. }), "{error:?}");
+    assert!(started.elapsed() < STALL * 4, "{:?}", started.elapsed());
+    assert!(files_in(dir.path()).is_empty());
+}
+
+#[test]
+fn a_cookie_apple_expires_on_a_hop_is_not_sent_on_the_next() {
+    let server = Server::start(|seen, _| {
+        if seen.target == LISTING_PATH {
+            answer(
+                302,
+                &[
+                    ("Location", "/next"),
+                    (
+                        "Set-Cookie",
+                        "myacinfo=; Path=/; Expires=Wed, 01 Jan 2020 00:00:00 GMT",
+                    ),
+                    (
+                        "Set-Cookie",
+                        "kept=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
+                    ),
+                ],
+                b"",
+            )
+        } else {
+            json(&listing())
+        }
+    });
+    server.client().list_releases(&cookies()).unwrap();
+    assert_eq!(
+        server.seen()[1].cookie,
+        Some(format!("DES5a1b=\"{SECRET}\"; kept=1"))
+    );
 }

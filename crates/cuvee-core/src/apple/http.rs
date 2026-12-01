@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ureq::http::header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE};
 use ureq::http::{Response, StatusCode, Uri};
@@ -40,9 +40,12 @@ const MAX_REDIRECTS: u32 = 5;
 /// account, a few hundred entries of a few hundred bytes each.
 const LISTING_LIMIT: u64 = 10_485_760;
 /// Time to connect, and to receive a response's head. The body of a large
-/// download has no limit; it can be cancelled instead.
+/// download has no total limit; it can be cancelled instead.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longest wait for any one read from the connection. A stalled body fails
+/// after it, since a cancel is only seen between reads.
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bytes read between progress reports, 64 KiB.
 const CHUNK: usize = 65_536;
 /// A UDIF disk image ends in a 512-byte trailer starting with `koly`.
@@ -118,12 +121,14 @@ impl AppleClient {
                 port,
                 domain: TRUSTED_DOMAIN.into(),
             },
+            STALL_TIMEOUT,
         )
     }
 
-    /// A client for a plain-HTTP server on this Mac, standing in for Apple.
+    /// A client for a plain-HTTP server on this Mac, standing in for Apple,
+    /// giving up on a read after `stall`.
     #[cfg(test)]
-    pub(crate) fn local(port: u16) -> AppleClient {
+    pub(crate) fn local(port: u16, stall: Duration) -> AppleClient {
         AppleClient::at(
             format!("http://127.0.0.1:{port}"),
             Trust {
@@ -131,10 +136,11 @@ impl AppleClient {
                 port,
                 domain: "127.0.0.1".into(),
             },
+            stall,
         )
     }
 
-    fn at(origin: String, trust: Trust) -> AppleClient {
+    fn at(origin: String, trust: Trust, stall: Duration) -> AppleClient {
         let tls = TlsConfig::builder()
             .provider(TlsProvider::NativeTls)
             .root_certs(RootCerts::PlatformVerifier)
@@ -146,6 +152,7 @@ impl AppleClient {
             .user_agent(USER_AGENT)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+            .timeout_per_read(Some(stall))
             .build();
         AppleClient {
             agent: Agent::new_with_config(config),
@@ -273,7 +280,7 @@ impl AppleClient {
                 value
                     .to_str()
                     .ok()
-                    .and_then(|text| cookies.absorb(text).ok())
+                    .and_then(|text| cookies.absorb(text, now()).ok())
                     .ok_or_else(|| AppleError::UnreadableCookie { at: at.clone() })?;
             }
             let status = response.status();
@@ -398,6 +405,16 @@ fn io_at(path: &Path) -> impl FnOnce(std::io::Error) -> AppleError + '_ {
         path: path.to_path_buf(),
         source,
     }
+}
+
+/// Seconds since the Unix epoch, for cookie expiry; 0 for a clock set
+/// before it.
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 /// Whether the file ends in a UDIF trailer.
