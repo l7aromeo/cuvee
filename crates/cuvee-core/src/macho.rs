@@ -4,10 +4,10 @@
 use std::ops::Range;
 
 /// Thin 64-bit Mach-O, little-endian: the only layout the patch sites hold for.
-const MH_MAGIC_64: u32 = 0xFEED_FACF;
+pub(crate) const MH_MAGIC_64: u32 = 0xFEED_FACF;
 /// Universal ("fat") files, read big-endian, in either byte order.
 const FAT_MAGICS: [u32; 2] = [0xCAFE_BABE, 0xBEBA_FECA];
-const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+pub(crate) const CPU_TYPE_X86_64: u32 = 0x0100_0007;
 const HEADER_LEN: usize = 32;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_CODE_SIGNATURE: u32 = 0x1D;

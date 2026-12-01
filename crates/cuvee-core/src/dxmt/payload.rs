@@ -1,0 +1,230 @@
+//! Recognising a DXMT build: the files Cuvee installs, found in the
+//! unpacked archive or artifacts, checked to be what DXMT ships, and
+//! gathered in one layout whatever the archive's.
+//!
+//! The rules, each tested in `payload::tests`:
+//!
+//! 1. Each of the three folders is found exactly once: at the top of an
+//!    unpacked source, or one folder down (a release's `v0.80/`).
+//! 2. Every file the layout lists is there; `d3d12.dll` alone is optional.
+//! 3. Each DLL is a PE for its folder's processor and carries Wine's
+//!    builtin mark, so CrossOver loads it from its own DLL folder.
+//!    `winemetal.so` is a 64-bit Intel Mach-O.
+//! 4. Only those files are gathered; nothing else in the archive is kept.
+
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use super::error::{DxmtError, io_at};
+use crate::macho::{CPU_TYPE_X86_64, MH_MAGIC_64, read_u32};
+
+/// The folders a DXMT build installs, as meson names them.
+pub(crate) const X86_64_WINDOWS: &str = "x86_64-windows";
+pub(crate) const I386_WINDOWS: &str = "i386-windows";
+pub(crate) const X86_64_UNIX: &str = "x86_64-unix";
+/// The 64-bit DLLs every build has.
+const DLLS_64: [&str; 6] = [
+    "d3d10core.dll",
+    "d3d11.dll",
+    "dxgi.dll",
+    "nvapi64.dll",
+    "nvngx.dll",
+    "winemetal.dll",
+];
+/// The 32-bit DLLs; DXMT builds no 32-bit NVAPI or NGX.
+const DLLS_32: [&str; 4] = ["d3d10core.dll", "d3d11.dll", "dxgi.dll", "winemetal.dll"];
+/// Built only by the CI's clang job, with Direct3D 12 turned on.
+const D3D12: &str = "d3d12.dll";
+/// The 64-bit half of winemetal that runs on macOS.
+const UNIX_LIB: &str = "winemetal.so";
+/// Wine's mark on a builtin DLL: this text, with its terminator, right
+/// after the 64-byte DOS header. Wine loads a marked file from its own DLL
+/// folders, which is where CrossOver keeps DXMT.
+const BUILTIN_MARK: &[u8; 17] = b"Wine builtin DLL\0";
+const BUILTIN_MARK_AT: usize = 0x40;
+/// Where a PE file stores the offset of its header, and that header's
+/// signature; the machine field follows the signature.
+const PE_POINTER_AT: usize = 0x3c;
+const PE_SIGNATURE: &[u8; 4] = b"PE\0\0";
+/// `IMAGE_FILE_MACHINE_AMD64` and `IMAGE_FILE_MACHINE_I386`.
+const AMD64: u16 = 0x8664;
+const I386: u16 = 0x014c;
+/// The gathered build is this user's alone.
+const PRIVATE: u32 = 0o700;
+
+/// A recognised DXMT build in Cuvee's layout: `x86_64-windows`,
+/// `i386-windows` and `x86_64-unix` under one folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DxmtPayload {
+    root: PathBuf,
+    d3d12: bool,
+}
+
+impl DxmtPayload {
+    /// Finds the build's files under `sources`, the folders its archives
+    /// were unpacked into, checks them and copies them into `into`, which
+    /// must not exist yet.
+    pub(crate) fn gather(sources: &[&Path], into: &Path) -> Result<DxmtPayload, DxmtError> {
+        let x86_64 = folder(sources, X86_64_WINDOWS)?;
+        let i386 = folder(sources, I386_WINDOWS)?;
+        let unix = folder(sources, X86_64_UNIX)?;
+        let mut picked: Vec<(PathBuf, &str, &str, Kind)> = Vec::new();
+        for name in DLLS_64 {
+            picked.push((x86_64.join(name), X86_64_WINDOWS, name, Kind::Dll(AMD64)));
+        }
+        let d3d12 = is_file(&x86_64.join(D3D12));
+        if d3d12 {
+            picked.push((x86_64.join(D3D12), X86_64_WINDOWS, D3D12, Kind::Dll(AMD64)));
+        }
+        for name in DLLS_32 {
+            picked.push((i386.join(name), I386_WINDOWS, name, Kind::Dll(I386)));
+        }
+        picked.push((unix.join(UNIX_LIB), X86_64_UNIX, UNIX_LIB, Kind::MachO));
+
+        for (path, folder, name, kind) in &picked {
+            let label = format!("{folder}/{name}");
+            if !is_file(path) {
+                return Err(DxmtError::Missing { file: label });
+            }
+            let data = fs::read(path).map_err(io_at(path))?;
+            kind.check(&data)
+                .map_err(|why| DxmtError::WrongFile { file: label, why })?;
+        }
+        let mut builder = DirBuilder::new();
+        builder.mode(PRIVATE);
+        builder.create(into).map_err(io_at(into))?;
+        for folder in [X86_64_WINDOWS, I386_WINDOWS, X86_64_UNIX] {
+            let dir = into.join(folder);
+            builder.create(&dir).map_err(io_at(&dir))?;
+        }
+        for (path, folder, name, _) in &picked {
+            let to = into.join(folder).join(name);
+            fs::copy(path, &to).map_err(io_at(&to))?;
+        }
+        Ok(DxmtPayload {
+            root: into.to_path_buf(),
+            d3d12,
+        })
+    }
+
+    /// The folder holding the build's three folders.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Whether the build has Direct3D 12.
+    pub fn has_d3d12(&self) -> bool {
+        self.d3d12
+    }
+
+    /// Every DLL of the build.
+    pub(crate) fn dlls(&self) -> Vec<PathBuf> {
+        let mut dlls: Vec<PathBuf> = DLLS_64
+            .iter()
+            .chain(self.d3d12.then_some(&D3D12))
+            .map(|name| self.root.join(X86_64_WINDOWS).join(name))
+            .collect();
+        dlls.extend(
+            DLLS_32
+                .iter()
+                .map(|name| self.root.join(I386_WINDOWS).join(name)),
+        );
+        dlls
+    }
+
+    /// The build's `winemetal.so`.
+    pub(crate) fn unix_lib(&self) -> PathBuf {
+        self.root.join(X86_64_UNIX).join(UNIX_LIB)
+    }
+}
+
+/// What a file must be.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    /// A Wine builtin DLL for this machine.
+    Dll(u16),
+    /// A 64-bit Intel Mach-O.
+    MachO,
+}
+
+impl Kind {
+    fn check(self, data: &[u8]) -> Result<(), String> {
+        match self {
+            Kind::Dll(machine) => {
+                let header = read_u32(data, PE_POINTER_AT)
+                    .and_then(|at| usize::try_from(at).ok())
+                    .filter(|&at| {
+                        data.starts_with(b"MZ") && data.get(at..at + 4) == Some(PE_SIGNATURE)
+                    })
+                    .ok_or("it is not a Windows DLL")?;
+                let found = data
+                    .get(header + 4..header + 6)
+                    .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
+                    .map(u16::from_le_bytes)
+                    .ok_or("it is not a Windows DLL")?;
+                if found != machine {
+                    return Err("it is built for another processor".into());
+                }
+                if data.get(BUILTIN_MARK_AT..BUILTIN_MARK_AT + BUILTIN_MARK.len())
+                    != Some(BUILTIN_MARK.as_slice())
+                {
+                    return Err(
+                        "it lacks Wine's builtin mark, so Wine would not load it as DXMT's".into(),
+                    );
+                }
+                Ok(())
+            }
+            Kind::MachO => {
+                if read_u32(data, 0) == Some(MH_MAGIC_64)
+                    && read_u32(data, 4) == Some(CPU_TYPE_X86_64)
+                {
+                    Ok(())
+                } else {
+                    Err("it is not a 64-bit Intel Mach-O library".into())
+                }
+            }
+        }
+    }
+}
+
+/// The one `name` folder at the top of a source or one folder down.
+fn folder(sources: &[&Path], name: &str) -> Result<PathBuf, DxmtError> {
+    let mut found = Vec::new();
+    for source in sources {
+        let top = source.join(name);
+        if is_dir(&top) {
+            found.push(top);
+        }
+        for entry in fs::read_dir(source).map_err(io_at(source))? {
+            let child = entry.map_err(io_at(source))?.path();
+            // Through plain folders only: a link here would lead outside.
+            let below = child.join(name);
+            if is_dir(&child) && is_dir(&below) {
+                found.push(below);
+            }
+        }
+    }
+    match found.len() {
+        0 => Err(DxmtError::Missing {
+            file: format!("{name}/"),
+        }),
+        1 => Ok(found.remove(0)),
+        _ => Err(DxmtError::Ambiguous {
+            folder: name.into(),
+        }),
+    }
+}
+
+/// A plain file, not through a link.
+fn is_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+/// A plain folder, not through a link.
+fn is_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

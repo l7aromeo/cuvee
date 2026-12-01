@@ -690,6 +690,7 @@ impl Engine {
     }
 }
 
+mod dxmt_jobs;
 mod gptk_jobs;
 
 #[cfg(test)]

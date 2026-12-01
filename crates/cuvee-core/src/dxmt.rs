@@ -1,0 +1,18 @@
+//! A DXMT build made ready to install: its archive unpacked, its files
+//! recognised and gathered in one known layout, and signed.
+//!
+//! A build is the release archive, or the two CI artifacts of a commit.
+//! Either way the files Cuvee installs are the 64-bit and 32-bit Windows
+//! DLLs and the 64-bit `winemetal.so`; anything else in the archive is
+//! left out.
+
+mod error;
+pub(crate) mod payload;
+mod sign;
+mod unpack;
+
+pub use error::DxmtError;
+pub(crate) use error::io_error;
+pub use payload::DxmtPayload;
+pub(crate) use sign::sign;
+pub(crate) use unpack::unpack;

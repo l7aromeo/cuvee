@@ -525,6 +525,9 @@ fn every_other_download_image_or_signing_failure_is_failed_with_its_sentence() {
         core::Error::Signing(core::SigningError::KeyStore(
             "no key store was given".into(),
         )),
+        core::Error::Dxmt(core::DxmtError::Missing {
+            file: "x86_64-windows/nvngx.dll".into(),
+        }),
     ] {
         let sentence = error.to_string();
         assert_eq!(
