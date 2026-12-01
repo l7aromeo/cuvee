@@ -188,22 +188,19 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     #expect(isFailure(failure, containing: BackendEngine.path(of: world.home)))
 }
 
-@Test func gptkAndDXMTSayTheyAreNotThereYet() async throws {
+@Test func dxmtSaysItIsNotThereYet() async throws {
     let world = try MadeUpWorld()
     defer { world.remove() }
     let engine = world.engine
 
-    #expect(Set(engine.unavailableSections.keys) == [.gptk, .dxmt])
+    #expect(Set(engine.unavailableSections.keys) == [.dxmt])
     await #expect(throws: CuveeKit.EngineError.notImplemented("listing DXMT builds")) {
         try await engine.listDXMTBuilds()
     }
-    let listing = await engine.listGPTKVersions(session: AppleSession(cookies: [], signedInAt: .now))
-    #expect(throws: CuveeKit.EngineError.notImplemented("listing GPTK versions")) { try listing.result.get() }
-    #expect(listing.cookies == nil)
-    for job in [Job.restoreGPTK(runners: [world.crossOver], bottles: []), .restoreDXMT(runners: [world.crossOver], bottles: [])] {
+    for job in [Job.restoreDXMT(runners: [world.crossOver], bottles: [])] {
         let (events, error) = await drain(engine.run(job))
         #expect(events.isEmpty)
-        #expect((error as? CuveeKit.EngineError).map { if case .notImplemented = $0 { true } else { false } } == true)
+        #expect(error as? CuveeKit.EngineError == .notImplemented("installing or restoring DXMT"))
     }
 }
 
@@ -219,7 +216,8 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     let runner = try #require(model.runners.first)
     let bottle = try #require(model.bottles.first)
     #expect(model.unavailableReason(.wine) == nil)
-    for section in [PatchSection.gptk, .dxmt] {
+    #expect(model.unavailableReason(.gptk) == nil)
+    for section in [PatchSection.dxmt] {
         let reason = try #require(model.unavailableReason(section))
         #expect(reason == BackendEngine.unavailable[section])
         #expect(model.eligibility(of: runner, in: section) == .unavailable(reason))
@@ -313,7 +311,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let mapped = BackendEngine.runner(runner)
 
     #expect(mapped.wine == .patched)
-    #expect(mapped.gptk == .unknown)
+    #expect(mapped.gptk == .stock(version: "4.0"))
+    #expect(mapped.gptkOriginalKept == false)
     #expect(
         mapped.gptkFolders == [
             GPTKFolder(name: "apple_gptk", version: "4.0", identity: .original),
@@ -504,4 +503,289 @@ func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
 ])
 func everyFileStateHasItsPartState(_ state: FileState, _ expected: WinePart.State) {
     #expect(BackendEngine.part(state) == expected)
+}
+
+// MARK: - GPTK through the real engine, never as far as Apple
+
+/// A session as the sign-in sheet keeps one; the values are made up. The
+/// account cookie's date has a fraction of a second, which the bridge drops.
+private let madeUpSession = AppleSession(
+    cookies: [
+        SessionCookie(
+            name: "myacinfo", value: "made-up-session", domain: ".apple.com",
+            expires: Date(timeIntervalSince1970: 1_900_000_000.75)),
+        SessionCookie(name: "DSESSIONID", value: "made-up-id", domain: "developer.apple.com", path: "/services-account"),
+    ],
+    signedInAt: .now)
+
+/// The same cookies as the engine's jar hands them back.
+private let madeUpReturned = [
+    ReturnedCookie(
+        name: "myacinfo", value: "made-up-session", domain: "apple.com",
+        expires: Date(timeIntervalSince1970: 1_900_000_000)),
+    ReturnedCookie(
+        name: "DSESSIONID", value: "made-up-id", domain: "developer.apple.com", path: "/services-account",
+        expires: nil),
+]
+
+/// A release as the engine lists one; the path is made up.
+private let madeUpRelease = GptkRelease(
+    name: "Evaluation environment for Windows games 4.0 beta 3", version: "4.0 beta 3",
+    date: ListingDate(year: 2026, month: 10, day: 7, hour: 18, minute: 5),
+    remotePath: "/Developer_Tools/made_up/made_up.dmg")
+
+private let madeUpVersion = BackendEngine.version(madeUpRelease)
+
+/// A key store that fails: the engine loads the key after it checks for a
+/// cancel and before it asks Apple for anything, so a job that gets past
+/// the cancel stops there instead of downloading.
+private let lockedKeychain = "The Keychain is locked."
+
+@Test func aGPTKInstallCancelledBeforeItStartsEndsCancelledAndHandsTheCookiesBack() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+    try world.addCrossOver()
+    let cancellation = Cancellation()
+    cancellation.cancel()
+
+    let job = Job.installGPTK(version: madeUpVersion, session: madeUpSession, runners: [world.crossOver], bottles: [])
+    let (events, error) = await drain(world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job, cancellation: cancellation))
+
+    let ended = try #require(error as? CuveeKit.EngineError)
+    guard case .cancelled = ended else {
+        Issue.record("expected a cancel, got \(ended)")
+        return
+    }
+    #expect(events == [.cookies(madeUpReturned)])
+}
+
+@Test func aGPTKInstallTheEngineStopsHandsTheCookiesBack() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+    try world.addCrossOver()
+    try world.addBottle("Games")
+
+    let job = Job.installGPTK(
+        version: madeUpVersion, session: madeUpSession, runners: [world.crossOver], bottles: [world.bottle("Games")])
+    let (events, error) = await drain(world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job))
+
+    #expect(isFailure(try #require(error), containing: lockedKeychain))
+    #expect(events == [.cookies(madeUpReturned)])
+}
+
+/// The engine's sentence for a job that names nothing it can work from.
+private let nothingNamed = "Nothing was named to work on."
+
+@Test func aGPTKInstallOnBottlesAloneHasNothingToCopyFrom() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+    try world.addBottle("Games")
+
+    let job = Job.installGPTK(
+        version: madeUpVersion, session: madeUpSession, runners: [], bottles: [world.bottle("Games")])
+    let (events, error) = await drain(world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job))
+
+    #expect(isFailure(try #require(error), containing: nothingNamed))
+    #expect(events == [.cookies(madeUpReturned)])
+}
+
+@Test func aGPTKRestoreThatNamesNothingIsRefusedByTheEngine() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+
+    let (events, error) = await drain(world.engine.run(.restoreGPTK(runners: [], bottles: [])))
+
+    #expect(isFailure(try #require(error), containing: nothingNamed))
+    #expect(events.isEmpty)
+}
+
+/// The targets a job's events finished, in order.
+private func finished(_ events: [JobEvent]) -> [URL] {
+    events.compactMap { event in
+        if case .finished(let target, _) = event { target } else { nil }
+    }
+}
+
+@Test func aGPTKRestoreRunsTheEnginesRestoreOnEachCrossOverThenEachBottle() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+    try world.addCrossOver()
+    try world.addBottle("Games")
+
+    let (events, error) = await drain(
+        world.engine.run(.restoreGPTK(runners: [world.crossOver], bottles: [world.bottle("Games")])))
+
+    #expect(error == nil)
+    #expect(finished(events) == [world.crossOver, world.bottle("Games")])
+    #expect(events.contains(.step("Putting back CrossOver's own GPTK in CrossOver")))
+}
+
+@Test func aGPTKRestoreCleansABottleWhoseCrossOverIsGone() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+    try world.addBottle("Games")
+
+    let (events, error) = await drain(world.engine.run(.restoreGPTK(runners: [], bottles: [world.bottle("Games")])))
+
+    #expect(error == nil)
+    #expect(finished(events) == [world.bottle("Games")])
+}
+
+@Test func aSessionTheEngineCannotSendAsksToSignInAgainWithoutCallingIt() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+    try world.addCrossOver()
+    let twice = AppleSession(
+        cookies: madeUpSession.cookies + [SessionCookie(name: "myacinfo", value: "other", domain: "apple.com")],
+        signedInAt: .now)
+
+    let listing = await world.engine.listGPTKVersions(session: twice)
+    guard case .failure(let failure) = listing.result else {
+        Issue.record("expected the listing to fail")
+        return
+    }
+    let refused = try #require(failure as? CuveeKit.EngineError)
+    guard case .appleSessionExpired(let sentence) = refused else {
+        Issue.record("expected a sign-in, got \(refused)")
+        return
+    }
+    #expect(sentence.contains("myacinfo"))
+    #expect(listing.cookies == nil)
+
+    let job = Job.installGPTK(version: madeUpVersion, session: twice, runners: [world.crossOver], bottles: [])
+    let (events, error) = await drain(world.engine.run(job))
+    #expect(events.isEmpty)
+    #expect(error as? CuveeKit.EngineError == refused)
+}
+
+@Test func aVersionTheEngineDidNotListIsRefusedBeforeTheEngine() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+    try world.addCrossOver()
+    var unlisted = madeUpVersion
+    unlisted.published = nil
+
+    let job = Job.installGPTK(version: unlisted, session: madeUpSession, runners: [world.crossOver], bottles: [])
+    let (events, error) = await drain(world.engine.run(job))
+
+    #expect(events.isEmpty)
+    #expect(isFailure(try #require(error), containing: "4.0 beta 3 was not listed by the engine"))
+}
+
+@Test func aListedReleaseGoesBackToTheEngineExactlyAsListed() throws {
+    #expect(madeUpVersion.id == madeUpRelease.remotePath)
+    #expect(madeUpVersion.version == "4.0 beta 3")
+    #expect(madeUpVersion.name == madeUpRelease.name)
+    #expect(madeUpVersion.published == Date(timeIntervalSince1970: 1_791_396_300))
+    #expect(try BackendEngine.release(of: madeUpVersion) == madeUpRelease)
+}
+
+@Test func cookiesCrossTheBridgeWithoutTheLeadingDotAndInWholeSeconds() throws {
+    #expect(
+        madeUpSession.cookies.map(BackendEngine.appleCookie) == [
+            AppleCookie(
+                name: "myacinfo", value: "made-up-session", domain: "apple.com", path: "/", expires: 1_900_000_000),
+            AppleCookie(
+                name: "DSESSIONID", value: "made-up-id", domain: "developer.apple.com", path: "/services-account",
+                expires: nil),
+        ])
+    #expect(BackendEngine.returned(try BackendEngine.jar(madeUpSession)) == madeUpReturned)
+}
+
+private func folder(_ kind: GptkKind, _ source: GptkSource, kept: Bool = false) -> GptkFolder {
+    GptkFolder(
+        dir: "/Apps/CrossOver.app/lib/\(kind == .current ? "apple_gptk" : "apple_gptk3")", d3dmetalVersion: "4.0",
+        identity: report(.original), kind: kind, source: source, originalKept: kept, dlls: [])
+}
+
+@Test(arguments: [
+    ([GptkFolder](), ComponentState.notApplicable),
+    ([folder(.fallback, .codeWeavers)], .absent),
+    ([folder(.current, .codeWeavers)], .stock(version: "4.0")),
+    ([folder(.fallback, .codeWeavers), folder(.current, .cuvee(release: "4.0 beta 3"))], .installed(version: "4.0 beta 3")),
+    ([folder(.current, .earlierTool(stamp: "gptk-patch"))], .present(version: "4.0")),
+    ([folder(.current, .unrecognised(reason: "D3DMetal is not Apple's"))], .unsupported(reason: "D3DMetal is not Apple's")),
+])
+func gptkReadsAsTheFolderCrossOverUsesHoldsIt(_ folders: [GptkFolder], _ state: ComponentState) {
+    #expect(BackendEngine.gptk(folders) == state)
+}
+
+@Test(arguments: [
+    ([GptkFolder](), Bool?.none),
+    ([folder(.fallback, .codeWeavers, kept: true)], nil),
+    ([folder(.fallback, .codeWeavers, kept: true), folder(.current, .cuvee(release: "4.0 beta 3"))], false),
+    ([folder(.current, .cuvee(release: "4.0 beta 3"), kept: true)], true),
+])
+func anOriginalCountsAsKeptForTheFolderCrossOverUses(_ folders: [GptkFolder], _ kept: Bool?) {
+    let runner = CuveeBackend.Runner(
+        kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
+        wine: report(.original), gptk: folders, dxmtPresent: false, renderBackend: nil, blockers: [])
+    #expect(BackendEngine.runner(runner).gptkOriginalKept == kept)
+}
+
+/// Every progress event a listener passed on for `reports`, in order.
+private func progressPassedOn(_ reports: [(UInt64, UInt64?)]) async -> [DownloadProgress] {
+    let (stream, continuation) = AsyncThrowingStream.makeStream(of: JobEvent.self, throwing: (any Error).self)
+    let listener = StreamListener(continuation)
+    for (done, total) in reports { listener.progress(done: done, total: total) }
+    continuation.finish()
+    return await drain(stream).events.compactMap { event in
+        if case .progress(let progress) = event { progress } else { nil }
+    }
+}
+
+@Test func downloadProgressIsPassedOnOncePerStepAndAtTheEnd() async {
+    let step = StreamListener.progressStep
+    let total: UInt64 = 3 * step
+    let passed = await progressPassedOn([
+        (0, total), (step - 1, total), (step, total), (step + 1, total), (2 * step + 1, total), (total, total),
+    ])
+    #expect(
+        passed == [0, step, 2 * step + 1, total].map {
+            DownloadProgress(received: Int64($0), total: Int64(total))
+        })
+}
+
+@Test func aDownloadThatStartsOverIsPassedOnAtOnce() async {
+    let step = StreamListener.progressStep
+    let passed = await progressPassedOn([(5 * step, nil), (5 * step + 1, nil), (1, nil)])
+    #expect(passed == [DownloadProgress(received: Int64(5 * step), total: nil), DownloadProgress(received: 1, total: nil)])
+}
+
+@Test func aKeychainFailureSaysWhatTheKeychainSaid() {
+    let failure = KeychainSigningKeyStore.failure(errSecItemNotFound)
+    guard case .Failed(let message) = failure else { return }
+    #expect(message.hasPrefix("Keychain: "))
+    #expect(message.hasSuffix("(\(errSecItemNotFound))"))
+}
+
+/// Serves one runner as the bridge reports it, and lists `madeUpVersion`.
+private struct StampedEngine: PatchEngine {
+    let runner: CuveeKit.Runner
+
+    func listRunners() async throws -> [CuveeKit.Runner] { [runner] }
+    func inspectRunner(at url: URL) async throws -> CuveeKit.Runner { runner }
+    func listBottles() async throws -> [CuveeKit.Bottle] { [] }
+    func inspectBottle(at url: URL) async throws -> CuveeKit.Bottle { throw CuveeKit.EngineError.failed("no bottles") }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        AppleReply(.success([madeUpVersion]), cookies: nil)
+    }
+    func listDXMTBuilds() async throws -> [DXMTBuild] { [] }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
+}
+
+@Test @MainActor func aRunnerStampedWithTheListedVersionAlreadyHasIt() async throws {
+    let stamped = CuveeBackend.Runner(
+        kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
+        wine: report(.original), gptk: [folder(.current, .cuvee(release: "4.0 beta 3"), kept: true)],
+        dxmtPresent: false, renderBackend: nil, blockers: [])
+    let model = AppModel(
+        engine: StampedEngine(runner: BackendEngine.runner(stamped)), sessionStore: MemorySessionStore(madeUpSession),
+        termsStore: MemoryTermsStore(accepted: true), isSampleData: false)
+
+    await model.refresh()
+
+    let runner = try #require(model.runners.first)
+    #expect(model.chosenGPTKVersion == madeUpVersion)
+    #expect(model.eligibility(of: runner, in: .gptk) == .done("Already has 4.0 beta 3."))
 }

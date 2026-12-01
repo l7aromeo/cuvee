@@ -7,4 +7,7 @@ public enum AppIdentity {
 
     /// Keychain service of the Apple Developer session item.
     public static let keychainService = bundleIdentifier + ".apple-developer-session"
+
+    /// Keychain service of the private key of Cuvee's signing chain.
+    public static let signingKeyService = bundleIdentifier + ".signing-key"
 }

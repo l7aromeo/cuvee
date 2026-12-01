@@ -115,19 +115,37 @@ public struct AppleReply<Value: Sendable>: Sendable {
 /// through its stream and reports every target; one it did not get to is
 /// unchanged.
 ///
-/// Stands in for the engine's `CancelToken`; the bridge (GPTK pull request 7)
-/// may hand that object over in its place.
+/// The real engine has its own cancel token; ``onCancel(_:)`` passes the
+/// cancel on to it.
 public final class Cancellation: Sendable {
-    private let cancelled = Mutex(false)
+    /// Whether it was cancelled, and what to run when it is.
+    private let state = Mutex<(cancelled: Bool, actions: [@Sendable () -> Void])>((false, []))
 
     public init() {}
 
     public func cancel() {
-        cancelled.withLock { $0 = true }
+        let actions = state.withLock { state in
+            guard !state.cancelled else { return [@Sendable () -> Void]() }
+            state.cancelled = true
+            defer { state.actions = [] }
+            return state.actions
+        }
+        for action in actions { action() }
     }
 
     public var isCancelled: Bool {
-        cancelled.withLock { $0 }
+        state.withLock { $0.cancelled }
+    }
+
+    /// Runs `action` once when this is cancelled, or right away when it
+    /// already was.
+    public func onCancel(_ action: @escaping @Sendable () -> Void) {
+        let now = state.withLock { state in
+            if state.cancelled { return true }
+            state.actions.append(action)
+            return false
+        }
+        if now { action() }
     }
 }
 

@@ -338,6 +338,21 @@ private func tickGPTK(_ model: AppModel) async {
     #expect(!model.isSignInRequested)
 }
 
+@Test func aCancellationRunsWhatWaitsOnItOnceAndRunsLateOnesAtOnce() {
+    let cancellation = Cancellation()
+    let runs = Mutex<[String]>([])
+    cancellation.onCancel { runs.withLock { $0.append("early") } }
+    #expect(runs.withLock { $0 }.isEmpty)
+
+    cancellation.cancel()
+    cancellation.cancel()
+    #expect(runs.withLock { $0 } == ["early"])
+    #expect(cancellation.isCancelled)
+
+    cancellation.onCancel { runs.withLock { $0.append("late") } }
+    #expect(runs.withLock { $0 } == ["early", "late"])
+}
+
 @Test @MainActor func cancellingWhenNothingRunsDoesNothing() {
     let (model, _) = signedInModel(SteppedEngine())
     model.cancelRun()
