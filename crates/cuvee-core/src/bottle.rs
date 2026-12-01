@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 use crate::fsx;
 use crate::identity::GpuIdentity;
+use crate::report::{FileReport, FileState};
 use crate::runner::RunnerKind;
 
 const CONFIG_FILE: &str = "cxbottle.conf";
@@ -81,6 +82,13 @@ pub struct Bottle {
     /// The runner family the bottle belongs to: jobs on a runner take the
     /// bottles of its family.
     pub family: RunnerKind,
+    /// Whether the bottle trusts the root of Cuvee's signing chain, which
+    /// the GPTK DLLs Cuvee signs need. Filled by the engine, which knows
+    /// where the root and the records are kept.
+    pub trusts_cuvee_ca: FileState,
+    /// GPTK's NVIDIA DLLs in the bottle's `system32`, as Cuvee mirrored
+    /// them. Filled by the engine, as above.
+    pub gptk_dlls: Vec<FileReport>,
 }
 
 /// What set or unset did.
@@ -131,6 +139,8 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
                 reason: format!("{CONFIG_FILE} has no {ENV_SECTION} section"),
             },
             family: RunnerKind::CrossOver,
+            trusts_cuvee_ca: FileState::Missing,
+            gptk_dlls: Vec::new(),
         });
     };
     let backend = env
@@ -151,6 +161,8 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
         nvidia_extension,
         identity,
         family: RunnerKind::CrossOver,
+        trusts_cuvee_ca: FileState::Missing,
+        gptk_dlls: Vec::new(),
     })
 }
 

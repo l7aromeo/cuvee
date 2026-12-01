@@ -23,7 +23,8 @@ enum Prepared {
     Yaagl(YaaglInstall),
 }
 
-fn log_files(sink: &dyn JobSink, files: &[FileReport]) {
+/// Logs what was done to each file, each line starting with `prefix`.
+fn log_files(sink: &dyn JobSink, prefix: &str, files: &[FileReport]) {
     for f in files {
         let what = match &f.outcome {
             Outcome::Unchanged => "unchanged".to_owned(),
@@ -39,7 +40,7 @@ fn log_files(sink: &dyn JobSink, files: &[FileReport]) {
             Outcome::Refused { reason } => format!("left alone: {reason}"),
             Outcome::Failed { reason } => format!("failed: {reason}"),
         };
-        sink.log(&format!("{}: {what}", f.label));
+        sink.log(&format!("{prefix}{}: {what}", f.label));
     }
 }
 
@@ -140,12 +141,21 @@ impl Engine {
 
     /// Bottles in CrossOver's bottle folder, judged against `identity`.
     pub fn find_bottles(&self, identity: &GpuIdentity) -> Result<Vec<Bottle>> {
-        bottle::find(&self.paths.bottle_dir, identity)
+        Ok(bottle::find(&self.paths.bottle_dir, identity)?
+            .into_iter()
+            .map(|b| self.with_gptk(b))
+            .collect())
     }
 
     /// A bottle folder picked by hand.
     pub fn inspect_bottle(&self, dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
-        bottle::inspect(dir, identity)
+        bottle::inspect(dir, identity).map(|b| self.with_gptk(b))
+    }
+
+    /// `bottle` with what GPTK put there.
+    fn with_gptk(&self, mut bottle: Bottle) -> Bottle {
+        (bottle.trusts_cuvee_ca, bottle.gptk_dlls) = self.gptk_bottle_status(&bottle.dir);
+        bottle
     }
 
     pub fn find_yaagl(&self) -> Vec<YaaglInstall> {
@@ -467,7 +477,7 @@ impl Engine {
             yaagl::restore(install, &self.paths, identity, signer)
         }
         .unwrap_or_else(unsupported);
-        log_files(sink, &wine.files);
+        log_files(sink, "", &wine.files);
         let outcome = if wine.files.is_empty() {
             jobs::TargetOutcome::Refused {
                 reason: describe_unsupported(&wine.summary),
@@ -517,7 +527,7 @@ impl Engine {
                 },
             },
         };
-        log_files(sink, &wine.files);
+        log_files(sink, "", &wine.files);
         let mut gptk = Vec::new();
         for folder in &install.gptk {
             let Ok(target) = install.d3dmetal_target(&self.paths, folder, identity) else {
@@ -538,7 +548,7 @@ impl Engine {
                     .unwrap_or_default()
             ));
             let report = Report::new(vec![act(&target)]);
-            log_files(sink, &report.files);
+            log_files(sink, "", &report.files);
             gptk.push(GptkResult {
                 dir: folder.dir.clone(),
                 report,

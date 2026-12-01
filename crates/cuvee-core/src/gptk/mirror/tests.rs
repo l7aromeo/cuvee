@@ -1,0 +1,486 @@
+//! Mirrors into made-up bottles in a temporary folder; never a real one.
+//! DLLs are byte-built and signed with throwaway chains.
+
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+use crate::gptk::install::testing::signed_dll;
+use crate::signing::testing::{foreign_identity, identity};
+
+const NVAPI: &str = "nvapi64.dll";
+const NVNGX: &str = "nvngx.dll";
+
+struct Bottle {
+    dir: tempfile::TempDir,
+    mirror: Mirror,
+}
+
+impl Bottle {
+    /// A bottle with a `system32`, and GPTK's DLLs beside it.
+    fn new() -> Bottle {
+        let dir = tempfile::tempdir().unwrap();
+        let bottle = dir.path().join("bottle");
+        fs::create_dir_all(bottle.join(SYSTEM32)).unwrap();
+        let mirror = Mirror::new(&bottle, &dir.path().join("keep"));
+        Bottle { dir, mirror }
+    }
+
+    fn gptk(&self) -> PathBuf {
+        self.dir.path().join("apple_gptk")
+    }
+
+    /// Puts `data` in GPTK's folder as `dll`, returning its path.
+    fn source(&self, dll: &str, data: &[u8]) -> PathBuf {
+        let path = source(&self.gptk(), dll);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        path
+    }
+
+    fn file(&self, dll: &str) -> PathBuf {
+        self.mirror.system32.join(dll)
+    }
+
+    fn put(&self, dll: &str, data: &[u8]) {
+        fs::write(self.file(dll), data).unwrap();
+    }
+
+    fn read(&self, dll: &str) -> Option<Vec<u8>> {
+        fs::read(self.file(dll)).ok()
+    }
+
+    fn kept(&self, dll: &str) -> Option<Vec<u8>> {
+        fs::read(self.mirror.kept.join(dll)).ok()
+    }
+
+    fn record(&self) -> Option<String> {
+        fs::read_to_string(&self.mirror.record).ok()
+    }
+
+    fn mirror(&self, dll: &str, source: &Path) -> FileReport {
+        self.mirror.mirror(dll, source, root())
+    }
+}
+
+fn root() -> &'static Certificate {
+    identity().root()
+}
+
+/// GPTK's DLL as Cuvee signed it; `release` tells releases apart.
+fn ours(release: u8) -> Vec<u8> {
+    signed_dll(Some(identity()), release)
+}
+
+/// What CrossOver leaves in system32.
+fn placeholder(variant: u8) -> Vec<u8> {
+    signed_dll(None, variant)
+}
+
+fn outcome(report: &FileReport) -> (FileState, FileState, Outcome) {
+    (
+        report.before.clone(),
+        report.after.clone(),
+        report.outcome.clone(),
+    )
+}
+
+#[test]
+fn a_signed_dll_goes_in_and_the_file_it_replaces_is_kept() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    let source = bottle.source(NVAPI, &ours(1));
+    let report = bottle.mirror(NVAPI, &source);
+    assert_eq!(report.label, NVAPI);
+    assert_eq!(report.path, bottle.file(NVAPI));
+    assert_eq!(
+        outcome(&report),
+        (FileState::Original, FileState::Patched, Outcome::Patched)
+    );
+    assert_eq!(bottle.read(NVAPI), Some(ours(1)));
+    assert_eq!(bottle.kept(NVAPI), Some(placeholder(1)));
+    assert_eq!(
+        bottle.record(),
+        Some(format!("{NVAPI} {}\n", sha256(&ours(1))))
+    );
+}
+
+#[test]
+fn a_dll_already_mirrored_is_left_as_it_is() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    let source = bottle.source(NVAPI, &ours(1));
+    bottle.mirror(NVAPI, &source);
+    let record = bottle.record();
+    let report = bottle.mirror(NVAPI, &source);
+    assert_eq!(
+        outcome(&report),
+        (FileState::Patched, FileState::Patched, Outcome::Unchanged)
+    );
+    assert_eq!(bottle.record(), record);
+    assert_eq!(bottle.kept(NVAPI), Some(placeholder(1)));
+}
+
+#[test]
+fn a_dll_someone_else_signed_goes_in() {
+    // nvngx.dll as Apple ships it.
+    let bottle = Bottle::new();
+    let apple = signed_dll(Some(foreign_identity()), 1);
+    let source = bottle.source(NVNGX, &apple);
+    assert_eq!(bottle.mirror(NVNGX, &source).outcome, Outcome::Patched);
+    assert_eq!(bottle.read(NVNGX), Some(apple));
+}
+
+#[test]
+fn a_dll_whose_signature_does_not_hold_is_refused() {
+    let mut broken = ours(1);
+    let middle = broken.len() / 2;
+    broken[middle] ^= 1;
+    let not_a_dll = b"not a DLL".to_vec();
+    for (data, says) in [
+        (placeholder(1), "is not signed"),
+        (broken, "has a broken signature"),
+        (not_a_dll, "could not be read"),
+    ] {
+        let bottle = Bottle::new();
+        bottle.put(NVAPI, &placeholder(2));
+        let source = bottle.source(NVAPI, &data);
+        let report = bottle.mirror(NVAPI, &source);
+        assert!(
+            matches!(&report.outcome, Outcome::Refused { reason } if reason.contains(says)),
+            "{says}: {:?}",
+            report.outcome
+        );
+        assert_eq!(report.after, FileState::Original);
+        assert_eq!(bottle.read(NVAPI), Some(placeholder(2)));
+        assert_eq!((bottle.kept(NVAPI), bottle.record()), (None, None));
+    }
+}
+
+#[test]
+fn a_dll_gptk_does_not_have_is_refused() {
+    let bottle = Bottle::new();
+    let report = bottle.mirror(NVAPI, &source(&bottle.gptk(), NVAPI));
+    assert_eq!(
+        report.outcome,
+        Outcome::Refused {
+            reason: format!("GPTK has no {NVAPI}")
+        }
+    );
+    assert_eq!(bottle.record(), None);
+}
+
+#[test]
+fn a_source_that_cannot_be_read_fails() {
+    let bottle = Bottle::new();
+    // A folder where the DLL should be.
+    let source = source(&bottle.gptk(), NVAPI);
+    fs::create_dir_all(&source).unwrap();
+    let report = bottle.mirror(NVAPI, &source);
+    assert!(
+        matches!(report.outcome, Outcome::Failed { .. }),
+        "{report:?}"
+    );
+    assert_eq!(bottle.record(), None);
+}
+
+#[test]
+fn a_bottle_without_system32_is_refused_and_given_nothing() {
+    let bottle = Bottle::new();
+    fs::remove_dir_all(&bottle.mirror.system32).unwrap();
+    let source = bottle.source(NVAPI, &ours(1));
+    let report = bottle.mirror(NVAPI, &source);
+    assert_eq!(
+        outcome(&report),
+        (
+            FileState::Missing,
+            FileState::Missing,
+            Outcome::Refused {
+                reason: format!("{} does not exist", bottle.mirror.system32.display())
+            }
+        )
+    );
+    assert!(!bottle.mirror.system32.exists());
+    assert_eq!(bottle.record(), None);
+}
+
+#[test]
+fn a_dll_replaced_since_reads_as_reverted_and_goes_back_in() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    let source = bottle.source(NVAPI, &ours(1));
+    bottle.mirror(NVAPI, &source);
+    // Wine's prefix update puts a fake DLL of its own back.
+    bottle.put(NVAPI, &placeholder(2));
+    assert_eq!(bottle.mirror.state(NVAPI), FileState::Reverted);
+    let report = bottle.mirror(NVAPI, &source);
+    assert_eq!(
+        outcome(&report),
+        (FileState::Reverted, FileState::Patched, Outcome::Patched)
+    );
+    assert_eq!(bottle.read(NVAPI), Some(ours(1)));
+    assert_eq!(bottle.kept(NVAPI), Some(placeholder(1)), "kept once");
+}
+
+#[test]
+fn a_deleted_dll_reads_as_reverted() {
+    let bottle = Bottle::new();
+    let source = bottle.source(NVAPI, &ours(1));
+    bottle.mirror(NVAPI, &source);
+    fs::remove_file(bottle.file(NVAPI)).unwrap();
+    assert_eq!(bottle.mirror.state(NVAPI), FileState::Reverted);
+}
+
+#[test]
+fn a_newer_release_replaces_an_earlier_copy_without_keeping_it() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    let report = bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(2)));
+    assert_eq!(
+        outcome(&report),
+        (FileState::Patched, FileState::Patched, Outcome::Patched)
+    );
+    assert_eq!(bottle.read(NVAPI), Some(ours(2)));
+    assert_eq!(bottle.kept(NVAPI), Some(placeholder(1)));
+}
+
+#[test]
+fn a_copy_cuvee_signed_is_never_kept_as_an_original() {
+    // Cuvee's record is gone, but its copy of an earlier release is there.
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &ours(1));
+    let report = bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(2)));
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(bottle.kept(NVAPI), None);
+    assert_eq!(bottle.mirror.restore(NVAPI).outcome, Outcome::Removed);
+    assert_eq!(bottle.read(NVAPI), None);
+}
+
+#[test]
+fn a_damaged_copy_cuvee_signed_is_never_kept_either() {
+    let bottle = Bottle::new();
+    let mut damaged = ours(1);
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 1;
+    bottle.put(NVAPI, &damaged);
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(2)));
+    assert_eq!(bottle.kept(NVAPI), None);
+}
+
+#[test]
+fn the_same_bytes_there_already_are_recorded_not_kept() {
+    let bottle = Bottle::new();
+    let apple = signed_dll(Some(foreign_identity()), 1);
+    bottle.put(NVNGX, &apple);
+    let report = bottle.mirror(NVNGX, &bottle.source(NVNGX, &apple));
+    assert_eq!(
+        outcome(&report),
+        (FileState::Original, FileState::Patched, Outcome::Patched)
+    );
+    assert_eq!(bottle.kept(NVNGX), None);
+    assert_eq!(
+        bottle.record(),
+        Some(format!("{NVNGX} {}\n", sha256(&apple)))
+    );
+}
+
+#[test]
+fn a_write_that_fails_leaves_the_file_and_the_record_as_they_were() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    let source = bottle.source(NVAPI, &ours(1));
+    let system32 = &bottle.mirror.system32;
+    fs::set_permissions(system32, fs::Permissions::from_mode(0o555)).unwrap();
+    let report = bottle.mirror(NVAPI, &source);
+    fs::set_permissions(system32, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(report.outcome, Outcome::Failed { .. }),
+        "{report:?}"
+    );
+    assert_eq!(report.after, FileState::Original);
+    assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
+    assert_eq!(bottle.record(), None);
+}
+
+#[test]
+fn a_write_after_another_dll_puts_back_the_record_it_had() {
+    let bottle = Bottle::new();
+    bottle.mirror(NVNGX, &bottle.source(NVNGX, &ours(1)));
+    let record = bottle.record();
+    let source = bottle.source(NVAPI, &ours(1));
+    let system32 = &bottle.mirror.system32;
+    fs::set_permissions(system32, fs::Permissions::from_mode(0o555)).unwrap();
+    let report = bottle.mirror(NVAPI, &source);
+    fs::set_permissions(system32, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(report.outcome, Outcome::Failed { .. }),
+        "{report:?}"
+    );
+    assert_eq!(bottle.record(), record);
+}
+
+#[test]
+fn restore_puts_the_kept_file_back_and_forgets_it() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    let report = bottle.mirror.restore(NVAPI);
+    assert_eq!(
+        outcome(&report),
+        (
+            FileState::Patched,
+            FileState::Original,
+            Outcome::Restored {
+                signature_verified: true
+            }
+        )
+    );
+    assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
+    assert_eq!((bottle.kept(NVAPI), bottle.record()), (None, None));
+    assert_eq!(bottle.mirror.restore(NVAPI).outcome, Outcome::Unchanged);
+}
+
+#[test]
+fn restore_removes_a_dll_that_was_not_there_before() {
+    let bottle = Bottle::new();
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    let report = bottle.mirror.restore(NVAPI);
+    assert_eq!(
+        outcome(&report),
+        (FileState::Patched, FileState::Original, Outcome::Removed)
+    );
+    assert_eq!(bottle.read(NVAPI), None);
+}
+
+#[test]
+fn restore_leaves_a_dll_replaced_since_and_says_so() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    bottle.put(NVAPI, &placeholder(2));
+    let report = bottle.mirror.restore(NVAPI);
+    assert_eq!(
+        outcome(&report),
+        (
+            FileState::Reverted,
+            FileState::Reverted,
+            Outcome::Refused {
+                reason: format!(
+                    "{NVAPI} was replaced after Cuvee put it there, so it was left as it is"
+                )
+            }
+        )
+    );
+    assert_eq!(bottle.read(NVAPI), Some(placeholder(2)));
+    assert_eq!(bottle.kept(NVAPI), Some(placeholder(1)));
+}
+
+#[test]
+fn restore_of_a_dll_that_is_the_kept_one_again_only_forgets() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    bottle.put(NVAPI, &placeholder(1));
+    let report = bottle.mirror.restore(NVAPI);
+    assert_eq!(
+        outcome(&report),
+        (FileState::Reverted, FileState::Original, Outcome::Unchanged)
+    );
+    assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
+    assert_eq!((bottle.kept(NVAPI), bottle.record()), (None, None));
+}
+
+#[test]
+fn restore_drops_a_file_kept_by_a_run_that_stopped_before_recording() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    fs::create_dir_all(&bottle.mirror.kept).unwrap();
+    fs::write(bottle.mirror.kept.join(NVAPI), placeholder(1)).unwrap();
+    assert_eq!(bottle.mirror.restore(NVAPI).outcome, Outcome::Unchanged);
+    assert_eq!(bottle.kept(NVAPI), None);
+    assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
+}
+
+#[test]
+fn restoring_one_dll_keeps_the_other_s_record() {
+    let bottle = Bottle::new();
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    bottle.mirror(NVNGX, &bottle.source(NVNGX, &ours(2)));
+    bottle.mirror.restore(NVAPI);
+    assert_eq!(
+        bottle.record(),
+        Some(format!("{NVNGX} {}\n", sha256(&ours(2))))
+    );
+    assert_eq!(bottle.mirror.state(NVNGX), FileState::Patched);
+}
+
+#[test]
+fn a_record_cuvee_did_not_write_stops_everything() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    fs::create_dir_all(bottle.mirror.record.parent().unwrap()).unwrap();
+    fs::write(&bottle.mirror.record, "nonsense").unwrap();
+    let reason = format!(
+        "{} is not a record Cuvee wrote",
+        bottle.mirror.record.display()
+    );
+    let unrecognised = FileState::Unrecognised {
+        reason: reason.clone(),
+    };
+    assert_eq!(bottle.mirror.state(NVAPI), unrecognised);
+    let report = bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    assert_eq!(
+        report.outcome,
+        Outcome::Refused {
+            reason: reason.clone()
+        }
+    );
+    assert_eq!(
+        bottle.mirror.restore(NVAPI).outcome,
+        Outcome::Failed { reason }
+    );
+    assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
+}
+
+#[test]
+fn a_record_that_cannot_be_read_stops_everything() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    // A folder where the record should be.
+    fs::create_dir_all(&bottle.mirror.record).unwrap();
+    let state = bottle.mirror.state(NVAPI);
+    assert!(
+        matches!(&state, FileState::Unrecognised { reason } if reason.contains("could not be read")),
+        "{state:?}"
+    );
+    let report = bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    assert!(
+        matches!(report.outcome, Outcome::Refused { .. }),
+        "{report:?}"
+    );
+    assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
+}
+
+#[test]
+fn status_reports_without_changing_anything() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    let report = bottle.mirror.status(NVAPI);
+    assert_eq!(
+        outcome(&report),
+        (FileState::Original, FileState::Original, Outcome::Unchanged)
+    );
+    assert_eq!(bottle.record(), None);
+}
+
+#[test]
+fn what_a_mirror_writes_is_named_for_the_writability_check() {
+    let bottle = Bottle::new();
+    let (existing, created) = bottle.mirror.written();
+    for dll in MIRRORED {
+        assert!(existing.contains(&bottle.file(dll)));
+        assert!(created.contains(&bottle.mirror.kept.join(dll)));
+    }
+    assert!(existing.contains(&bottle.mirror.record));
+    assert!(created.contains(&bottle.mirror.record));
+}

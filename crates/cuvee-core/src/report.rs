@@ -25,6 +25,9 @@ pub enum FileState {
     OwnValues {
         keys: Vec<String>,
     },
+    /// Cuvee mirrored this file and something has replaced it since; Apply
+    /// puts it back.
+    Reverted,
     /// Not a build the engine knows; it is never written.
     Unrecognised {
         reason: String,

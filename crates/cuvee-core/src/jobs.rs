@@ -187,12 +187,24 @@ pub struct GptkInstallResult {
     pub identity: Report,
 }
 
-/// What a GPTK install or restore did. Bottles come with the next part of
-/// this work; for now a job touches only the CrossOver installs.
+/// One bottle's part of a GPTK job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GptkBottleResult {
+    pub path: PathBuf,
+    pub name: String,
+    pub outcome: TargetOutcome,
+    /// The trusted root, then each mirrored DLL: what was done to it and
+    /// its state after the job, read from disk.
+    pub files: Vec<FileReport>,
+}
+
+/// What a GPTK install or restore did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GptkJobReport {
     /// One per CrossOver named, in the order given.
     pub installs: Vec<GptkInstallResult>,
+    /// One per bottle named, in the order given.
+    pub bottles: Vec<GptkBottleResult>,
 }
 
 /// Whether a bottle may get the identity after the runner step of apply.

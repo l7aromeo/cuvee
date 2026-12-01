@@ -118,6 +118,9 @@ pub enum Error {
     /// The job was cancelled before it changed anything.
     #[error("Cancelled. Nothing was changed.")]
     Cancelled,
+    /// A job was given nothing to work on.
+    #[error("Nothing was named to work on. Pick a CrossOver and try again.")]
+    NothingNamed,
 }
 
 fn join_blockers(reasons: &[Blocker]) -> String {

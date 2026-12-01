@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use rsa::sha2::{Digest, Sha256};
+
 use crate::error::{Error, Result};
 
 /// macOS tool that reads app preferences; ships with macOS.
@@ -12,6 +14,9 @@ const DEFAULTS: &str = "/usr/bin/defaults";
 /// CrossOver's preference domain and the key holding its bottle folder.
 const CROSSOVER_DOMAIN: &str = "com.codeweavers.CrossOver";
 const BOTTLE_DIR_KEY: &str = "BottleDir";
+/// Bytes of a bottle path's SHA-256 that name its keep folder: enough
+/// that two bottle folders never meet, short enough to read.
+const BOTTLE_HASH_BYTES: usize = 8;
 /// Folder name for kept originals of a bundle that states no version.
 const UNKNOWN_VERSION: &str = "unknown version";
 
@@ -79,6 +84,21 @@ impl Paths {
     /// Where the signing chain's certificates are kept.
     pub(crate) fn signing(&self) -> PathBuf {
         self.keep_root.join("Signing")
+    }
+
+    /// What Cuvee keeps for the bottle at `dir`: the files it replaced
+    /// there and its records. Named by the bottle's folder and a hash of
+    /// its path, since bottles of the same name live in different folders.
+    pub(crate) fn bottle(&self, dir: &Path) -> PathBuf {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        let hash: String = Sha256::digest(dir.as_os_str().as_encoded_bytes())
+            .iter()
+            .take(BOTTLE_HASH_BYTES)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        self.keep_root
+            .join("Bottles")
+            .join(format!("{name}-{hash}"))
     }
 
     /// Where downloads go until they are installed.
@@ -157,6 +177,22 @@ mod tests {
         assert_eq!(read("  \n", 0), None, "blank");
         assert_eq!(read("~/Games/Bottles\n", 1), None, "defaults failed");
         assert_eq!(configured_bottle_dir(&dir.path().join("none"), home), None);
+    }
+
+    #[test]
+    fn each_bottle_folder_has_a_keep_folder_of_its_own() {
+        let p = Paths::under_home(Path::new("/h"));
+        let games = p.bottle(Path::new("/h/Bottles/Games"));
+        assert_eq!(
+            games.parent(),
+            Some(Path::new("/h/Library/Application Support/Cuvee/Bottles"))
+        );
+        let name = games.file_name().unwrap().to_string_lossy().into_owned();
+        let hash = name.strip_prefix("Games-").unwrap();
+        assert_eq!(hash.len(), 2 * BOTTLE_HASH_BYTES);
+        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(p.bottle(Path::new("/h/Bottles/Games")), games);
+        assert_ne!(p.bottle(Path::new("/h/Other/Games")), games);
     }
 
     #[test]

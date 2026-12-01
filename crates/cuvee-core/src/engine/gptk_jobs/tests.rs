@@ -4,6 +4,7 @@
 //! and the signing chain is a throwaway one.
 
 use std::cell::RefCell;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -14,10 +15,28 @@ use crate::authenticode::SignatureState;
 use crate::crossover::ProcessProbe;
 use crate::dmg::testing::{compressed, hdiutil_lock};
 use crate::gptk::install::testing::{Gptk, ORIGINAL_SITE};
+use crate::gptk::mirror::{self, MIRRORED};
+use crate::gptk::tree::Manifest;
 use crate::gptk::{GptkSource, Verifier};
 use crate::patch::testing::FakeSigner;
 use crate::paths::Paths;
+use crate::report::{FileReport, FileState, Outcome};
 use crate::signing::testing::{identity, kept};
+
+/// A bottle's user.reg before anything trusts Cuvee's root.
+const BOTTLE_USER_REG: &str = "WINE REGISTRY Version 2
+;; All keys relative to REGISTRY\\\\User\\\\S-1-5-21-0-0-0-1000
+
+#arch=win64
+
+[Environment] 1794223111
+\"TEMP\"=\"C:\\\\temp\"
+";
+
+/// What CrossOver leaves in a bottle's system32 for `dll`.
+fn placeholder(dll: &str) -> Vec<u8> {
+    format!("placeholder for {dll}").into_bytes()
+}
 
 /// CrossOver's version in the made-up bundles.
 const VERSION: &str = "27.0.0.1";
@@ -85,6 +104,8 @@ struct Recorder {
     progress: RefCell<Vec<(u64, Option<u64>)>>,
     cancel_after_install: Option<CancelToken>,
     cancel_on_progress: Option<CancelToken>,
+    /// Cancels once this target is finished.
+    cancel_after: Option<(PathBuf, CancelToken)>,
 }
 
 impl JobSink for Recorder {
@@ -101,6 +122,11 @@ impl JobSink for Recorder {
             .borrow_mut()
             .push((path.to_path_buf(), outcome.clone()));
         if let Some(token) = &self.cancel_after_install {
+            token.cancel();
+        }
+        if let Some((target, token)) = &self.cancel_after
+            && target == path
+        {
             token.cancel();
         }
     }
@@ -158,13 +184,35 @@ fn image() -> Vec<u8> {
 fn fixture() -> Fixture {
     let server = apple(image());
     let tmp = tempfile::tempdir().unwrap();
-    let paths = Paths::under_home(&tmp.path().join("home"));
+    let mut paths = Paths::under_home(&tmp.path().join("home"));
+    // Where `bundle` puts the made-up bundles, so the real folder is never
+    // searched.
+    paths.applications = vec![tmp.path().join("Applications")];
+    paths.bottle_dir = tmp.path().join("Bottles");
     Fixture { tmp, server, paths }
 }
 
 impl Fixture {
     fn app(&self, name: &str) -> PathBuf {
         bundle(self.tmp.path(), name)
+    }
+
+    /// A made-up bottle named `name` on `backend`, with CrossOver's
+    /// placeholders in system32.
+    fn bottle(&self, name: &str, backend: &str) -> PathBuf {
+        let dir = self.paths.bottle_dir.join(name);
+        let system32 = dir.join("drive_c/windows/system32");
+        fs::create_dir_all(&system32).unwrap();
+        fs::write(
+            dir.join("cxbottle.conf"),
+            format!("[EnvironmentVariables]\n\"CX_GRAPHICS_BACKEND\" = \"{backend}\"\n"),
+        )
+        .unwrap();
+        fs::write(dir.join(USER_REG), BOTTLE_USER_REG).unwrap();
+        for dll in MIRRORED {
+            fs::write(system32.join(dll), placeholder(dll)).unwrap();
+        }
+        dir
     }
 
     fn engine(&self) -> Engine {
@@ -198,7 +246,25 @@ impl Fixture {
         sink: &Recorder,
         cancel: &CancelToken,
     ) -> Result<GptkJobReport> {
-        engine.install_gptk(apps, &release(), &mut Fixture::cookies(), sink, cancel)
+        self.install_into(engine, apps, &[], sink, cancel)
+    }
+
+    fn install_into(
+        &self,
+        engine: &Engine,
+        apps: &[PathBuf],
+        bottles: &[PathBuf],
+        sink: &Recorder,
+        cancel: &CancelToken,
+    ) -> Result<GptkJobReport> {
+        engine.install_gptk(
+            apps,
+            bottles,
+            &release(),
+            &mut Fixture::cookies(),
+            sink,
+            cancel,
+        )
     }
 
     /// Everything under the bundles and the keep root.
@@ -231,6 +297,7 @@ fn gptk_is_downloaded_once_installed_signed_and_put_back() {
     let report = engine
         .install_gptk(
             std::slice::from_ref(&app),
+            &[],
             &release(),
             &mut cookies,
             &sink,
@@ -296,7 +363,7 @@ fn gptk_is_downloaded_once_installed_signed_and_put_back() {
     assert!(!fallback.original_kept);
     assert_eq!(fallback.source, GptkSource::CodeWeavers);
 
-    let restored = engine.restore_gptk(&[app], &sink).unwrap();
+    let restored = engine.restore_gptk(&[app], &[], &sink).unwrap();
     assert_eq!(outcomes(&restored), [TargetOutcome::Done]);
     assert_eq!(restored.installs[0].source, GptkSource::CodeWeavers);
 }
@@ -415,6 +482,7 @@ fn an_expired_session_ends_the_job_and_hands_back_what_apple_set() {
     let error = engine
         .install_gptk(
             &[app],
+            &[],
             &release(),
             &mut cookies,
             &Recorder::default(),
@@ -524,4 +592,642 @@ fn a_job_needs_room_for_the_image_each_new_tree_and_each_first_kept_tree() {
     );
     fs::create_dir_all(originals.join("apple_gptk")).unwrap();
     assert_eq!(space_needs(&f.paths, installs, true).len(), 2);
+}
+
+fn bottle_outcomes(report: &GptkJobReport) -> Vec<TargetOutcome> {
+    report.bottles.iter().map(|b| b.outcome.clone()).collect()
+}
+
+fn states(files: &[FileReport]) -> Vec<(String, FileState, FileState, Outcome)> {
+    files
+        .iter()
+        .map(|f| {
+            (
+                f.label.clone(),
+                f.before.clone(),
+                f.after.clone(),
+                f.outcome.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Each file of a bottle's part, labelled, in one state with one outcome.
+fn all(
+    before: FileState,
+    after: FileState,
+    outcome: Outcome,
+) -> Vec<(String, FileState, FileState, Outcome)> {
+    [crate::TRUSTED_ROOT, MIRRORED[0], MIRRORED[1]]
+        .map(|label| {
+            (
+                label.to_owned(),
+                before.clone(),
+                after.clone(),
+                outcome.clone(),
+            )
+        })
+        .to_vec()
+}
+
+#[test]
+fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
+    let f = fixture();
+    // After the fixture, which takes the lock itself to make the image.
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let engine = f.engine();
+    let fresh = engine
+        .inspect_bottle(&games, RunnerKind::CrossOver.identity())
+        .unwrap();
+    assert_eq!(fresh.trusts_cuvee_ca, FileState::Original);
+    let sink = Recorder::default();
+    let report = f
+        .install_into(
+            &engine,
+            std::slice::from_ref(&app),
+            std::slice::from_ref(&games),
+            &sink,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        bottle_outcomes(&report),
+        [TargetOutcome::Done],
+        "{:?}",
+        sink.lines
+    );
+    let part = &report.bottles[0];
+    assert_eq!(
+        (part.path.as_path(), part.name.as_str()),
+        (games.as_path(), "Games")
+    );
+    assert_eq!(
+        states(&part.files),
+        all(FileState::Original, FileState::Patched, Outcome::Patched)
+    );
+    let gptk = install::current_dir(&crossover::inspect(&app).unwrap()).unwrap();
+    for dll in MIRRORED {
+        assert_eq!(
+            fs::read(games.join("drive_c/windows/system32").join(dll)).unwrap(),
+            fs::read(mirror::source(&gptk, dll)).unwrap()
+        );
+    }
+    assert!(
+        sink.steps
+            .borrow()
+            .contains(&"Putting GPTK into Games".to_owned())
+    );
+    assert!(
+        sink.lines
+            .borrow()
+            .contains(&"Games: nvngx.dll: patched".to_owned())
+    );
+    assert_eq!(
+        sink.finished.borrow().last(),
+        Some(&(games.clone(), TargetOutcome::Done))
+    );
+    let view = engine.bottles().unwrap();
+    assert_eq!(view.len(), 1);
+    assert_eq!(view[0].trusts_cuvee_ca, FileState::Patched);
+    assert_eq!(
+        view[0]
+            .gptk_dlls
+            .iter()
+            .map(|d| d.after.clone())
+            .collect::<Vec<_>>(),
+        [FileState::Patched, FileState::Patched]
+    );
+
+    let sink = Recorder::default();
+    let restored = engine
+        .restore_gptk(&[app], std::slice::from_ref(&games), &sink)
+        .unwrap();
+    assert_eq!(bottle_outcomes(&restored), [TargetOutcome::Done]);
+    let files = states(&restored.bottles[0].files);
+    assert_eq!(
+        files[0],
+        all(FileState::Patched, FileState::Original, Outcome::Removed)[0]
+    );
+    assert_eq!(
+        files[1..],
+        all(
+            FileState::Patched,
+            FileState::Original,
+            Outcome::Restored {
+                signature_verified: true
+            }
+        )[1..]
+    );
+    assert!(
+        sink.steps
+            .borrow()
+            .contains(&"Putting back what Games had before GPTK".to_owned())
+    );
+    assert_eq!(
+        fs::read_to_string(games.join(USER_REG)).unwrap(),
+        BOTTLE_USER_REG
+    );
+    for dll in MIRRORED {
+        assert_eq!(
+            fs::read(games.join("drive_c/windows/system32").join(dll)).unwrap(),
+            placeholder(dll)
+        );
+    }
+}
+
+#[test]
+fn a_dxmt_bottle_is_left_alone_whole() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let dxmt = f.bottle("DXMT", "dxmt");
+    // Nothing it holds is checked for writing either.
+    let system32 = dxmt.join("drive_c/windows/system32");
+    fs::set_permissions(&system32, fs::Permissions::from_mode(0o555)).unwrap();
+    let before = Manifest::of_tree(&dxmt, None).unwrap();
+    let reason = "DXMT runs games with DXMT, which brings its own nvapi64 and nvngx, so GPTK leaves it alone.";
+    let refused = TargetOutcome::Refused {
+        reason: reason.into(),
+    };
+    let engine = f.engine();
+    let sink = Recorder::default();
+    let report = f
+        .install_into(
+            &engine,
+            std::slice::from_ref(&app),
+            std::slice::from_ref(&dxmt),
+            &sink,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(bottle_outcomes(&report), std::slice::from_ref(&refused));
+    assert_eq!(
+        states(&report.bottles[0].files),
+        all(FileState::Original, FileState::Original, Outcome::Unchanged)
+    );
+    assert!(sink.lines.borrow().contains(&format!("DXMT: {reason}")));
+    let restored = engine
+        .restore_gptk(&[], std::slice::from_ref(&dxmt), &sink)
+        .unwrap();
+    assert_eq!(bottle_outcomes(&restored), [refused]);
+    fs::set_permissions(&system32, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(Manifest::of_tree(&dxmt, None).unwrap(), before);
+}
+
+#[test]
+fn bottles_are_left_alone_when_no_crossover_ends_with_cuvee_s_gptk() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let before = Manifest::of_tree(&games, None).unwrap();
+    let report = f
+        .install_into(
+            &f.engine().with_verifier(Box::new(RejectCopies)),
+            &[app],
+            std::slice::from_ref(&games),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(report.installs[0].source, GptkSource::CodeWeavers);
+    assert_eq!(
+        bottle_outcomes(&report),
+        [TargetOutcome::Refused {
+            reason:
+                "No CrossOver named ended with Cuvee's GPTK in place, so it was left as it was."
+                    .into()
+        }]
+    );
+    assert_eq!(Manifest::of_tree(&games, None).unwrap(), before);
+}
+
+#[test]
+fn a_job_with_nothing_named_is_an_error_before_anything_else() {
+    let f = fixture();
+    let games = f.bottle("Games", "d3dmetal");
+    let before = f.snapshot();
+    let sink = Recorder::default();
+    for bottles in [Vec::new(), vec![games.clone()]] {
+        let error = f
+            .install_into(
+                &f.engine_without_key(),
+                &[],
+                &bottles,
+                &sink,
+                &CancelToken::new(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, Error::NothingNamed), "{error:?}");
+    }
+    let error = f.engine().restore_gptk(&[], &[], &sink).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Nothing was named to work on. Pick a CrossOver and try again."
+    );
+    // Bottles alone may be restored.
+    assert!(f.engine().restore_gptk(&[], &[games], &sink).is_ok());
+    assert!(f.server.seen().is_empty());
+    let mut after = f.snapshot();
+    // Making an engine with a key store writes the chain's certificates.
+    after.files.retain(|path, _| !path.contains("/Signing/"));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_cancel_after_the_installs_leaves_the_bottles() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let before = Manifest::of_tree(&games, None).unwrap();
+    let cancel = CancelToken::new();
+    let sink = Recorder {
+        cancel_after_install: Some(cancel.clone()),
+        ..Recorder::default()
+    };
+    let report = f
+        .install_into(
+            &f.engine(),
+            &[app],
+            std::slice::from_ref(&games),
+            &sink,
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(outcomes(&report), [TargetOutcome::Done]);
+    assert_eq!(
+        bottle_outcomes(&report),
+        [TargetOutcome::Refused {
+            reason: "Cancelled before GPTK reached it, so it was left as it was.".into()
+        }]
+    );
+    assert_eq!(Manifest::of_tree(&games, None).unwrap(), before);
+}
+
+#[test]
+fn a_bottle_that_changed_counts_when_the_job_is_cancelled_after_it() {
+    // GPTK is there already, so the install is Unchanged; Wine put its own
+    // nvngx.dll back, so the first bottle changes; then the job is
+    // cancelled.
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let engine = f.engine();
+    f.install_into(
+        &engine,
+        std::slice::from_ref(&app),
+        std::slice::from_ref(&games),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let nvngx = games.join("drive_c/windows/system32").join(MIRRORED[1]);
+    fs::write(&nvngx, placeholder(MIRRORED[1])).unwrap();
+    let others = f.bottle("Others", "d3dmetal");
+    let cancel = CancelToken::new();
+    let sink = Recorder {
+        cancel_after: Some((games.clone(), cancel.clone())),
+        ..Recorder::default()
+    };
+    let report = f
+        .install_into(&engine, &[app], &[games, others], &sink, &cancel)
+        .unwrap();
+    assert_eq!(outcomes(&report), [TargetOutcome::Unchanged]);
+    assert_eq!(
+        bottle_outcomes(&report),
+        [
+            TargetOutcome::Done,
+            TargetOutcome::Refused {
+                reason: "Cancelled before GPTK reached it, so it was left as it was.".into()
+            }
+        ]
+    );
+    assert_eq!(
+        states(&report.bottles[0].files)[2],
+        (
+            MIRRORED[1].to_owned(),
+            FileState::Reverted,
+            FileState::Patched,
+            Outcome::Patched
+        )
+    );
+}
+
+#[test]
+fn any_crossover_running_stops_a_job_that_changes_bottles() {
+    let f = fixture();
+    let named = f.app("CrossOver");
+    let other = f.app("CrossOver Preview");
+    let games = f.bottle("Games", "d3dmetal");
+    let wine = Running(vec![
+        other.join("Contents/SharedSupport/CrossOver/bin/wineserver"),
+    ]);
+    let engine = f.engine().with_process_probe(Box::new(wine));
+    let sink = Recorder::default();
+
+    // Without a bottle, only the CrossOver named matters.
+    assert!(
+        engine
+            .restore_gptk(std::slice::from_ref(&named), &[], &sink)
+            .is_ok()
+    );
+    let before = f.snapshot();
+    let error = engine
+        .restore_gptk(
+            std::slice::from_ref(&named),
+            std::slice::from_ref(&games),
+            &sink,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Blocked { reasons } if reasons == &[Blocker::Running { app: other.clone() }]),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "CrossOver Preview is running. Quit it, including any running bottles, and try again."
+    );
+    // A DXMT bottle is not changed, so nothing stops its job.
+    let dxmt = f.bottle("DXMT", "dxmt");
+    assert!(engine.restore_gptk(&[], &[dxmt], &sink).is_ok());
+    let mut after = f.snapshot();
+    after.files.retain(|path, _| !path.contains("/DXMT/"));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_crossover_that_cannot_be_checked_stops_a_bottle_job() {
+    struct Broken;
+    impl ProcessProbe for Broken {
+        fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+            Err("ps failed".into())
+        }
+    }
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let engine = f.engine().with_process_probe(Box::new(Broken));
+    let error = engine
+        .restore_gptk(&[], &[games], &Recorder::default())
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Blocked { reasons } if reasons == &[Blocker::CannotCheckRunning { app, why: "ps failed".into() }]),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_bottle_that_cannot_be_written_stops_the_job() {
+    let f = fixture();
+    let games = f.bottle("Games", "d3dmetal");
+    let system32 = games.join("drive_c/windows/system32");
+    fs::set_permissions(&system32, fs::Permissions::from_mode(0o555)).unwrap();
+    let error = f
+        .engine()
+        .restore_gptk(&[], std::slice::from_ref(&games), &Recorder::default())
+        .unwrap_err();
+    fs::set_permissions(&system32, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(&error, Error::Blocked { reasons } if reasons == &[Blocker::NotWritable { path: system32.clone() }]),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_bottle_s_user_reg_and_keep_folder_are_checked_too() {
+    let f = fixture();
+    let games = f.bottle("Games", "d3dmetal");
+    let user_reg = games.join(USER_REG);
+    fs::set_permissions(&user_reg, fs::Permissions::from_mode(0o444)).unwrap();
+    let keep_root = &f.paths.keep_root;
+    fs::create_dir_all(keep_root).unwrap();
+    fs::set_permissions(keep_root, fs::Permissions::from_mode(0o555)).unwrap();
+    let error = f
+        .engine_without_key()
+        .restore_gptk(&[], std::slice::from_ref(&games), &Recorder::default())
+        .unwrap_err();
+    fs::set_permissions(keep_root, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(&error, Error::Blocked { reasons } if reasons.contains(&Blocker::NotWritable { path: user_reg.clone() })
+            && reasons.contains(&Blocker::NotWritable { path: keep_root.clone() })),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_path_that_is_not_a_bottle_is_an_error_naming_it() {
+    let f = fixture();
+    let error = f
+        .engine()
+        .restore_gptk(&[], &[f.tmp.path().to_path_buf()], &Recorder::default())
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::NotBottle { path, .. } if path == f.tmp.path()),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn restore_without_a_kept_root_still_takes_out_cuvee_s_roots() {
+    let f = fixture();
+    let games = f.bottle("Games", "d3dmetal");
+    let engine = f.engine_without_key();
+    let (trust, _) = engine.gptk_bottle(&games);
+    assert_eq!(trust.set(identity().root()).outcome, Outcome::Patched);
+    let view = engine.bottle_at(&games).unwrap();
+    assert_eq!(view.trusts_cuvee_ca, FileState::Original, "no root is kept");
+    let report = engine
+        .restore_gptk(&[], std::slice::from_ref(&games), &Recorder::default())
+        .unwrap();
+    assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
+    assert_eq!(
+        states(&report.bottles[0].files)[0],
+        (
+            crate::TRUSTED_ROOT.to_owned(),
+            FileState::Original,
+            FileState::Original,
+            Outcome::Removed
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(games.join(USER_REG)).unwrap(),
+        BOTTLE_USER_REG
+    );
+}
+
+#[test]
+fn a_bottle_without_user_reg_reads_as_missing_without_a_root() {
+    let f = fixture();
+    let games = f.bottle("Games", "d3dmetal");
+    fs::remove_file(games.join(USER_REG)).unwrap();
+    let view = f.engine_without_key().bottle_at(&games).unwrap();
+    assert_eq!(view.trusts_cuvee_ca, FileState::Missing);
+    assert_eq!(
+        view.gptk_dlls
+            .iter()
+            .map(|d| (d.label.as_str(), d.after.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (MIRRORED[0], FileState::Original),
+            (MIRRORED[1], FileState::Original)
+        ]
+    );
+}
+
+#[test]
+fn a_bottle_that_does_not_trust_cuvee_s_root_gets_no_dlls() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    fs::remove_file(games.join(USER_REG)).unwrap();
+    let before = Manifest::of_tree(&games, None).unwrap();
+    let report = f
+        .install_into(
+            &f.engine(),
+            &[app],
+            std::slice::from_ref(&games),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let refused = Outcome::Refused {
+        reason: NOT_TRUSTED.into(),
+    };
+    assert_eq!(
+        states(&report.bottles[0].files)[1..],
+        all(FileState::Original, FileState::Original, refused)[1..]
+    );
+    assert_eq!(
+        bottle_outcomes(&report),
+        [TargetOutcome::Refused {
+            reason: format!(
+                "{}: {NOT_TRUSTED} {}: {NOT_TRUSTED}",
+                MIRRORED[0], MIRRORED[1]
+            )
+        }]
+    );
+    assert_eq!(Manifest::of_tree(&games, None).unwrap(), before);
+}
+
+#[test]
+fn restore_keeps_the_root_while_a_dll_is_still_cuvee_s_copy() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let engine = f.engine();
+    f.install_into(
+        &engine,
+        &[app],
+        std::slice::from_ref(&games),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    // The kept nvapi64.dll cannot be read, so it cannot go back.
+    let kept = f
+        .paths
+        .bottle(&games)
+        .join(GPTK_KEEP)
+        .join("system32")
+        .join(MIRRORED[0]);
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o000)).unwrap();
+    let report = engine
+        .restore_gptk(&[], std::slice::from_ref(&games), &Recorder::default())
+        .unwrap();
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
+    let files = states(&report.bottles[0].files);
+    assert_eq!(
+        files[0],
+        (
+            crate::TRUSTED_ROOT.to_owned(),
+            FileState::Patched,
+            FileState::Patched,
+            Outcome::Refused {
+                reason: KEPT_FOR_DLLS.into()
+            }
+        )
+    );
+    assert!(matches!(files[1].3, Outcome::Failed { .. }), "{files:?}");
+    assert!(matches!(
+        report.bottles[0].outcome,
+        TargetOutcome::Failed { .. }
+    ));
+    assert_ne!(
+        fs::read_to_string(games.join(USER_REG)).unwrap(),
+        BOTTLE_USER_REG
+    );
+    // Once the DLL can go back, so does the root.
+    let report = engine
+        .restore_gptk(&[], std::slice::from_ref(&games), &Recorder::default())
+        .unwrap();
+    assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
+    assert_eq!(
+        fs::read_to_string(games.join(USER_REG)).unwrap(),
+        BOTTLE_USER_REG
+    );
+}
+
+/// Apple's signature holds in the image, but not on the copy an install
+/// builds, so every install of a new release stops.
+struct RejectCopies;
+
+impl Verifier for RejectCopies {
+    fn verify_apple(&self, framework: &Path) -> std::result::Result<(), String> {
+        if framework.to_string_lossy().contains(".cuvee-incoming") {
+            Err("made-up rejection".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn a_crossover_left_with_cuvee_s_gptk_serves_the_bottles() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    f.install(
+        &f.engine(),
+        std::slice::from_ref(&app),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let mut later = release();
+    later.name = format!("{GPTK_NAME_PREFIX}9.1");
+    later.version = crate::gptk::GptkVersion::parse("9.1").unwrap();
+    let report = f
+        .engine()
+        .with_verifier(Box::new(RejectCopies))
+        .install_gptk(
+            &[app],
+            std::slice::from_ref(&games),
+            &later,
+            &mut Fixture::cookies(),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            report.installs[0].outcome,
+            TargetOutcome::Refused { .. } | TargetOutcome::Failed { .. }
+        ),
+        "{:?}",
+        report.installs[0].outcome
+    );
+    assert_eq!(
+        report.installs[0].source,
+        GptkSource::Cuvee {
+            release: release().version.to_string()
+        }
+    );
+    assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
 }

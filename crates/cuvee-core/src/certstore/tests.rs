@@ -166,21 +166,106 @@ fn removal_gives_back_the_file_as_it_was_and_forgets_the_record() {
     assert_eq!(trust.unset(root()).outcome, Outcome::Unchanged);
 }
 
+/// A user.reg and record as an earlier run left them: a key added by this
+/// engine for each of `added`, on top of `text`.
+fn trusted_before(trust: &RootTrust, text: &str, added: &[&Certificate]) {
+    let mut file = RegFile::parse(text.as_bytes());
+    let mut record = String::new();
+    for certificate in added {
+        let mut lines = vec![TIME_LINE.to_owned()];
+        lines.extend(hex_lines(
+            BLOB,
+            &blob(&certificate.to_der().unwrap()).unwrap(),
+        ));
+        file.append_key(&key_name(certificate), &lines);
+        record.push_str(&format!("{}\n", thumbprint(certificate).unwrap()));
+    }
+    file.write(&trust.user_reg).unwrap();
+    fs::create_dir_all(trust.added_record.parent().unwrap()).unwrap();
+    fs::write(&trust.added_record, record).unwrap();
+}
+
+fn record(trust: &RootTrust) -> Option<String> {
+    fs::read_to_string(&trust.added_record).ok()
+}
+
 #[test]
 fn every_root_this_engine_added_is_removed_even_an_earlier_one() {
+    let bottle = bottle(None);
+    let trust = &bottle.trust;
+    trusted_before(trust, USER_REG, &[other_identity().root(), root()]);
+    assert_eq!(trust.unset(root()).outcome, Outcome::Removed);
+    assert_eq!(text(trust), USER_REG);
+    assert_eq!(record(trust), None);
+}
+
+#[test]
+fn a_new_root_takes_the_place_of_the_earlier_one_this_engine_added() {
     let bottle = bottle(Some(USER_REG));
     let trust = &bottle.trust;
     trust.set(other_identity().root());
-    trust.set(root());
+    let report = trust.set(root());
     assert_eq!(
-        fs::read_to_string(&trust.added_record)
-            .unwrap()
-            .lines()
-            .count(),
-        2
+        (report.before, report.after, report.outcome),
+        (FileState::Original, FileState::Patched, Outcome::Patched)
     );
-    assert_eq!(trust.unset(root()).outcome, Outcome::Removed);
-    assert_eq!(text(trust), USER_REG);
+    assert_eq!(text(trust), foreign_key(root()));
+    assert_eq!(
+        record(trust),
+        Some(format!("{}\n", thumbprint(root()).unwrap()))
+    );
+}
+
+#[test]
+fn an_earlier_root_goes_even_when_the_current_one_is_trusted_already() {
+    // As a run that made a new chain and stopped before the bottles left it.
+    let bottle = bottle(None);
+    let trust = &bottle.trust;
+    trusted_before(trust, USER_REG, &[other_identity().root(), root()]);
+    let report = trust.set(root());
+    assert_eq!(
+        (report.before, report.after, report.outcome),
+        (FileState::Patched, FileState::Patched, Outcome::Patched)
+    );
+    assert_eq!(text(trust), foreign_key(root()));
+    assert_eq!(
+        record(trust),
+        Some(format!("{}\n", thumbprint(root()).unwrap()))
+    );
+    assert_eq!(trust.set(root()).outcome, Outcome::Unchanged);
+}
+
+#[test]
+fn an_earlier_root_goes_beside_a_current_root_someone_else_added() {
+    let bottle = bottle(None);
+    let trust = &bottle.trust;
+    trusted_before(trust, &foreign_key(root()), &[other_identity().root()]);
+    let report = trust.set(root());
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(text(trust), foreign_key(root()));
+    assert_eq!(record(trust), None);
+}
+
+#[test]
+fn an_earlier_key_whose_certificate_changed_stays_and_is_forgotten() {
+    let bottle = bottle(None);
+    let trust = &bottle.trust;
+    let earlier = other_identity().root();
+    trusted_before(trust, USER_REG, &[earlier]);
+    // The earlier root's key now holds another certificate: not ours.
+    let changed = text(trust).replace(
+        &hex_lines(BLOB, &blob(&earlier.to_der().unwrap()).unwrap()).join("\n"),
+        &hex_lines(BLOB, &blob(&root().to_der().unwrap()).unwrap()).join("\n"),
+    );
+    assert_ne!(changed, text(trust));
+    fs::write(&trust.user_reg, &changed).unwrap();
+    let report = trust.set(root());
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert!(text(trust).starts_with(&changed));
+    assert_eq!(
+        record(trust),
+        Some(format!("{}\n", thumbprint(root()).unwrap()))
+    );
 }
 
 #[test]

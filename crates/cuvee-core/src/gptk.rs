@@ -2,6 +2,7 @@
 //! "Evaluation environment for Windows games" Apple offers for download.
 
 pub(crate) mod install;
+pub(crate) mod mirror;
 mod payload;
 pub(crate) mod tree;
 mod version;
