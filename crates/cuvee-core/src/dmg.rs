@@ -7,7 +7,7 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, ExitStatus, Output};
 
 /// macOS's disk image tool. It needs no privileges to attach an image for
 /// the user.
@@ -170,19 +170,26 @@ fn hdiutil(args: &[&std::ffi::OsStr]) -> Result<Output, String> {
         .output()
         .map_err(|e| format!("{HDIUTIL} could not be run: {e}"))?;
     if output.status.success() {
-        return Ok(output);
+        Ok(output)
+    } else {
+        Err(failure(&output.stderr, output.status))
     }
-    let message: Vec<&str> = std::str::from_utf8(&output.stderr)
+}
+
+/// What a failed hdiutil call says: its stderr without blank lines and the
+/// deprecation note, or its exit status when nothing else is left.
+fn failure(stderr: &[u8], status: ExitStatus) -> String {
+    let message: Vec<&str> = std::str::from_utf8(stderr)
         .unwrap_or_default()
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.contains(DEPRECATION_NOTE))
         .collect();
-    Err(if message.is_empty() {
-        format!("hdiutil failed ({})", output.status)
+    if message.is_empty() {
+        format!("hdiutil failed ({status})")
     } else {
         message.join(" ")
-    })
+    }
 }
 
 /// The mount points and the whole-disk devices in an `attach -plist`

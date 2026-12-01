@@ -6,6 +6,40 @@ use std::mem;
 use super::testing::{compressed_image, hdiutil_lock, is_attached, make_image};
 use super::*;
 
+/// An exit status of 1, as hdiutil fails with.
+fn failed() -> ExitStatus {
+    std::os::unix::process::ExitStatusExt::from_raw(1 << 8)
+}
+
+/// The note newer hdiutils print on every attach and detach, in its shape.
+const NOTE_LINE: &str = "hdiutil: attach: WARNING: hdiutil is deprecated, use diskutil image";
+
+#[test]
+fn a_failure_says_what_hdiutil_said_without_the_note_or_blank_lines() {
+    let stderr = format!(
+        "{NOTE_LINE}\n\n  hdiutil: attach failed - no mountable file systems  \n\nsecond line\n"
+    );
+    assert_eq!(
+        failure(stderr.as_bytes(), failed()),
+        "hdiutil: attach failed - no mountable file systems second line"
+    );
+}
+
+#[test]
+fn a_failure_with_nothing_but_the_note_gives_the_exit_status() {
+    for stderr in [
+        format!("{NOTE_LINE}\n"),
+        format!("\n{NOTE_LINE}\n\n"),
+        String::new(),
+    ] {
+        assert_eq!(
+            failure(stderr.as_bytes(), failed()),
+            "hdiutil failed (exit status: 1)",
+            "{stderr:?}"
+        );
+    }
+}
+
 fn note(dir: &Path) {
     fs::write(dir.join("note.txt"), b"made up").unwrap();
 }
