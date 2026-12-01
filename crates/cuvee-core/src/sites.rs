@@ -22,7 +22,7 @@ const MOVL_IMM_TO_RBX_DISP32: [u8; 2] = [0xC7, 0x83];
 const JMP_REL8: u8 = 0xEB;
 const NOP: u8 = 0x90;
 
-/// Offsets inside Wine's `struct macdrv_gpu`: id (8 bytes), name[128],
+/// Offsets inside Wine's `struct macdrv_gpu`: id (8 bytes), `name[128]`,
 /// vendor_id, device_id.
 const MACDRV_GPU_NAME: u8 = 0x08;
 const MACDRV_GPU_VENDOR_ID: u32 = 0x88;
