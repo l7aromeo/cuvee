@@ -10,7 +10,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ureq::http::header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE};
@@ -19,7 +19,7 @@ use ureq::{Agent, Body};
 
 use super::listing::is_disk_image_path;
 use super::{AppleCookies, AppleError, GptkRelease, ListingError, gptk_releases};
-use crate::net;
+use crate::net::{self, CHUNK, Download, DownloadProgress, Part};
 
 /// Apple's developer site, where the listing and the download start.
 const ORIGIN: &str = "https://developer.apple.com";
@@ -42,30 +42,9 @@ const LISTING_LIMIT: u64 = 10_485_760;
 /// Longest wait for any one read from the connection. A stalled body fails
 /// after it, since a cancel is only seen between reads.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
-/// Bytes read between progress reports, 64 KiB.
-const CHUNK: usize = 65_536;
 /// A UDIF disk image ends in a 512-byte trailer starting with `koly`.
 const UDIF_TRAILER: u64 = 512;
 const UDIF_MAGIC: &[u8; 4] = b"koly";
-/// The suffix of a download while it is incomplete.
-const PART_SUFFIX: &str = ".part";
-
-/// How far a download has come.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DownloadProgress {
-    pub received: u64,
-    /// From `Content-Length`, when Apple sends one.
-    pub total: Option<u64>,
-}
-
-/// How a download ended, when nothing failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Download {
-    /// The disk image is at the destination.
-    Complete,
-    /// Stopped by the progress callback; nothing was left behind.
-    Cancelled,
-}
 
 /// The addresses a hop may go to: a scheme, a port, and a domain the host
 /// must be or be under.
@@ -338,27 +317,6 @@ impl Method {
                 }
             }
         }
-    }
-}
-
-/// A download in progress, removed unless it was renamed into place.
-struct Part {
-    path: PathBuf,
-}
-
-impl Part {
-    fn new(to: &Path) -> Part {
-        let mut path = to.as_os_str().to_owned();
-        path.push(PART_SUFFIX);
-        Part { path: path.into() }
-    }
-}
-
-impl Drop for Part {
-    fn drop(&mut self) {
-        // Absent after the rename; a failure to remove it has no one to
-        // report to, and the next download replaces it.
-        let _ = fs::remove_file(&self.path);
     }
 }
 

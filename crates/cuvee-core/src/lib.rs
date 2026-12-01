@@ -40,8 +40,8 @@ mod yaagl;
 
 pub use crate::authenticode::{AuthenticodeError, SignatureState, pe_signature, sign_pe};
 pub use apple::{
-    AppleClient, AppleCookie, AppleCookies, AppleError, Download, DownloadProgress,
-    GPTK_NAME_PREFIX, GptkRelease, ListingDate, ListingError, gptk_releases,
+    AppleClient, AppleCookie, AppleCookies, AppleError, GPTK_NAME_PREFIX, GptkRelease, ListingDate,
+    ListingError, gptk_releases,
 };
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
 pub use certstore::{RootTrust, TRUSTED_ROOT, thumbprint};
@@ -60,6 +60,7 @@ pub use jobs::{
     BottleResult, CancelToken, GptkBottleResult, GptkInstallResult, GptkJobReport, GptkResult,
     JobReport, JobSink, NoSink, RunnerResult, TargetOutcome, fold,
 };
+pub use net::{Download, DownloadProgress};
 pub use patch::{Codesign, Signer};
 pub use paths::Paths;
 pub use report::{FileReport, FileState, Outcome, Report, Summary};

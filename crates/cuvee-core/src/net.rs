@@ -2,6 +2,8 @@
 //! trust store, redirects left to the client so it can check every hop,
 //! and statuses returned as answers rather than errors.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ureq::Agent;
@@ -13,6 +15,48 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Sent as `User-Agent`; GitHub refuses requests without one.
 const USER_AGENT: &str = concat!("Cuvee/", env!("CARGO_PKG_VERSION"));
+/// Bytes read between progress reports, 64 KiB.
+pub(crate) const CHUNK: usize = 65_536;
+/// The suffix of a download while it is incomplete.
+const PART_SUFFIX: &str = ".part";
+
+/// How far a download has come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub received: u64,
+    /// From `Content-Length`, when the server sends one.
+    pub total: Option<u64>,
+}
+
+/// How a download ended, when nothing failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Download {
+    /// The file is at the destination.
+    Complete,
+    /// Stopped by the progress callback; nothing was left behind.
+    Cancelled,
+}
+
+/// A download in progress, removed unless it was renamed into place.
+pub(crate) struct Part {
+    pub(crate) path: PathBuf,
+}
+
+impl Part {
+    pub(crate) fn new(to: &Path) -> Part {
+        let mut path = to.as_os_str().to_owned();
+        path.push(PART_SUFFIX);
+        Part { path: path.into() }
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        // Absent after the rename; a failure to remove it has no one to
+        // report to, and the next download replaces it.
+        let _ = fs::remove_file(&self.path);
+    }
+}
 
 /// An agent giving up on any one read after `stall`.
 pub(crate) fn agent(stall: Duration) -> Agent {
