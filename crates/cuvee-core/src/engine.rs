@@ -93,11 +93,12 @@ impl Engine {
     }
 
     /// The GPTK releases Apple offers this Apple ID, newest first, asked
-    /// with the session cookies of the app's sign-in, which are kept only
-    /// for this call.
+    /// with the session cookies of the app's sign-in. `cookies` come back as
+    /// Apple left them, whether the call succeeds or not, for the app to
+    /// keep.
     pub fn list_gptk_releases(
         &self,
-        cookies: &AppleCookies,
+        cookies: &mut AppleCookies,
     ) -> std::result::Result<Vec<GptkRelease>, AppleError> {
         self.apple.list_releases(cookies)
     }
