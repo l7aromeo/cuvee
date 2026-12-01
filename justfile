@@ -15,10 +15,12 @@ build:
 test:
     cargo test --workspace
 
-# Formatting and lints.
+# Formatting, lints, and doc comments rustdoc can read (a broken link or
+# stray HTML in one is an error).
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
+    RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items
 
 # Everything a pull request must pass; CI runs exactly this.
 check: lint test app-test check-changelog

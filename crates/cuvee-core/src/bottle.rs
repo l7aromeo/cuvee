@@ -273,7 +273,7 @@ struct Conf {
     newline: &'static str,
 }
 
-/// The parsed [EnvironmentVariables] section.
+/// The parsed `[EnvironmentVariables]` section.
 struct Env {
     /// Index of the first line after the header.
     start: usize,

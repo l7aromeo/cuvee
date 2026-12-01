@@ -317,7 +317,7 @@ impl NvidiaMode {
         }
     }
 
-    /// user.reg and its [Environment] key.
+    /// user.reg and its `[Environment]` key.
     fn read(&self) -> Result<(RegFile, Key), String> {
         let file = RegFile::read(&self.user_reg)?.ok_or_else(|| {
             format!(
@@ -331,7 +331,7 @@ impl NvidiaMode {
         Ok((file, key))
     }
 
-    /// The NVIDIA switch's lines in the [Environment] key, if it is there.
+    /// The NVIDIA switch's lines in the `[Environment]` key, if it is there.
     fn nvext(file: &RegFile, key: &Key) -> Option<std::ops::Range<usize>> {
         file.value(key, NVEXT_KEY)
     }

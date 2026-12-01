@@ -53,7 +53,7 @@ const SPC_INDIVIDUAL_SP_KEY_PURPOSE: ObjectIdentifier =
 /// `SPC_SP_OPUS_INFO_OBJID`: program name and URL, both left out.
 const SPC_SP_OPUS_INFO: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.311.2.1.12");
 /// `SpcPeImageData` as signtool and osslsigncode write it: no flags, and a
-/// file link of the BMPString "<<<Obsolete>>>".
+/// file link of the BMPString `"<<<Obsolete>>>"`.
 const SPC_PE_IMAGE_DATA_VALUE: &[u8] = &[
     0x30, 0x25, 0x03, 0x01, 0x00, 0xa0, 0x20, 0xa2, 0x1e, 0x80, 0x1c, 0x00, b'<', 0x00, b'<', 0x00,
     b'<', 0x00, b'O', 0x00, b'b', 0x00, b's', 0x00, b'o', 0x00, b'l', 0x00, b'e', 0x00, b't', 0x00,

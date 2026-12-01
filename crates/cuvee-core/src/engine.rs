@@ -328,8 +328,8 @@ impl Engine {
     }
 
     /// Applies the identity of the runner's kind to the runner at
-    /// `runner`, then to the bottles at `bottles`. The rules are in
-    /// [`crate::jobs`].
+    /// `runner`, then to the bottles at `bottles`. The rules are in the
+    /// `jobs` module.
     pub fn apply_identity(
         &self,
         runner: &Path,

@@ -35,7 +35,8 @@ brew install muter-mutation-testing/formulae/muter  # just mutants-app
 just check
 ```
 
-It runs `cargo fmt --check`, clippy with warnings as errors, the Rust tests,
+It runs `cargo fmt --check`, clippy with warnings as errors, rustdoc with
+warnings as errors (so a broken link in a doc comment fails), the Rust tests,
 the Swift tests and the changelog check. CI runs the same recipe on every
 pull request, then mutation-tests the Rust lines the pull request changed.
 
