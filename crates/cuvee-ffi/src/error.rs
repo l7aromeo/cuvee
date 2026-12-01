@@ -41,6 +41,10 @@ pub enum EngineError {
     /// Apple lists no GPTK to download.
     #[error("{message}")]
     NoGptkListed { message: String },
+    /// A job was given nothing to work on, such as an install naming no
+    /// CrossOver.
+    #[error("{message}")]
+    NothingNamed { message: String },
     /// The job was cancelled before anything changed.
     #[error("{message}")]
     Cancelled { message: String },
@@ -88,6 +92,7 @@ impl From<core::Error> for EngineError {
                 EngineError::NoGptkListed { message }
             }
             core::Error::Cancelled => EngineError::Cancelled { message },
+            core::Error::NothingNamed => EngineError::NothingNamed { message },
             core::Error::Io { .. }
             | core::Error::BottleConfig { .. }
             | core::Error::Identity { .. }

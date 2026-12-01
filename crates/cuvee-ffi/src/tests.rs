@@ -539,3 +539,54 @@ fn every_gptk_source_kind_and_signature_state_crosses_unchanged() {
         assert_eq!(SignatureState::from(state), expected);
     }
 }
+
+#[test]
+fn a_job_given_nothing_to_work_on_is_nothing_named_with_the_engine_s_sentence() {
+    let sentence = core::Error::NothingNamed.to_string();
+    assert!(!sentence.is_empty());
+    assert_eq!(
+        EngineError::from(core::Error::NothingNamed),
+        EngineError::NothingNamed { message: sentence }
+    );
+}
+
+#[test]
+fn a_mirrored_file_something_replaced_crosses_as_reverted() {
+    assert_eq!(
+        FileState::from(core::FileState::Reverted),
+        FileState::Reverted
+    );
+}
+
+#[test]
+fn a_bottle_carries_its_trust_in_cuvee_s_root_and_its_gptk_dlls() {
+    let dir = PathBuf::from("/Bottles/Games");
+    let dll = dir.join("drive_c/windows/system32/nvapi64.dll");
+    let bottle = Bottle::from(core::Bottle {
+        dir: dir.clone(),
+        name: "Games".into(),
+        backend: core::Backend::D3DMetal,
+        nvidia_extension: false,
+        identity: core::BottleIdentity::NotSet,
+        family: core::RunnerKind::CrossOver,
+        trusts_cuvee_ca: core::FileState::Patched,
+        gptk_dlls: vec![core::FileReport {
+            label: "nvapi64.dll".into(),
+            path: dll.clone(),
+            before: core::FileState::Reverted,
+            after: core::FileState::Patched,
+            outcome: core::Outcome::Patched,
+        }],
+    });
+    assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);
+    assert_eq!(
+        bottle.gptk_dlls,
+        vec![FileReport {
+            label: "nvapi64.dll".into(),
+            path: text(&dll),
+            before: FileState::Reverted,
+            after: FileState::Patched,
+            outcome: FileOutcome::Patched,
+        }]
+    );
+}
