@@ -46,9 +46,9 @@ jobs:
   # build, so the mutants are split across parallel runners. cargo-mutants
   # numbers shards from 0.
   #
-  # The shards start once Check has passed and run on macos-15 like it: three
-  # of them, so a run holds at most three macOS runners at a time. They need
-  # only Rust and the system's hdiutil and codesign.
+  # The shards start once Check has passed and run on macos-15 like it, at
+  # most two at a time. They need only Rust and the system's hdiutil and
+  # codesign.
   mutants-shard:
     name: Mutants on changed lines (shard ${{ matrix.shard }}/3)
     if: github.event_name == 'pull_request'
@@ -58,6 +58,10 @@ jobs:
     strategy:
       # Every shard reports, so one failure shows all the missed mutants.
       fail-fast: false
+      # macOS runners come about two at a time for this account, and a job
+      # that waits 15 minutes for one is cancelled. Capped at two, the third
+      # shard waits in the run's own queue instead, where nothing cancels it.
+      max-parallel: 2
       matrix:
         # 0 to SHARDS - 1.
         shard: [0, 1, 2]
