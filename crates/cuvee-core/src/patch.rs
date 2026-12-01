@@ -50,7 +50,7 @@ impl Signer for Codesign {
     }
 }
 
-fn run_codesign(args: &[&str], path: &Path) -> Result<(), String> {
+pub(crate) fn run_codesign(args: &[&str], path: &Path) -> Result<(), String> {
     let output = Command::new(CODESIGN)
         .args(args)
         .arg(path)

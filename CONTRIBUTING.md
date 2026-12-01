@@ -50,6 +50,11 @@ The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the
 signatures with its `verify`; without it that check is skipped.
 
+The disk image tests make small images of made-up files with `hdiutil` and
+attach them, one at a time, under their temporary folder. They detach every
+image they attach; one left behind by an interrupted run shows in
+`hdiutil info` and goes with `hdiutil detach`.
+
 ## What a change includes
 
 - **Tests.** New behaviour comes with a test, and a fix with a test that
