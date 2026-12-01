@@ -1,6 +1,14 @@
 //! GPTK's NVIDIA DLLs mirrored into a bottle's `system32`, where CrossOver
 //! leaves only placeholders and a game looks first.
 //!
+//! The mirror is not what runs. These DLLs carry Wine's builtin mark, so
+//! Wine loads its own copy from the runner's DLL path wherever it finds the
+//! file. What reads the file in `system32` is a game checking its
+//! signature: Horizon Forbidden West calls WinVerifyTrust on
+//! `C:\windows\system32\nvngx.dll`. CrossOver's 1 KB placeholder fails that
+//! check and a full copy signed with Cuvee's chain passes, so the mirror
+//! stays, and holds the same bytes as the copy that loads.
+//!
 //! The rules, each tested in `mirror::tests`:
 //!
 //! 1. Only a DLL whose signature holds goes in: Cuvee's or another's.
