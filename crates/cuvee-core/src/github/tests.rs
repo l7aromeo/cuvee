@@ -238,6 +238,37 @@ fn releases_and_the_last_three_commit_builds_are_listed() {
 }
 
 #[test]
+fn only_a_commit_build_is_known_to_carry_d3d12_before_it_is_prepared() {
+    let artifact = RunArtifact {
+        size: 1,
+        sha256: DIGEST.into(),
+        expired: false,
+        expires: "2027-02-28T06:58:10Z".into(),
+    };
+    let commit = DxmtBuild::Commit(DxmtCommitBuild {
+        sha: commit(41),
+        title: "a commit".into(),
+        date: "2026-11-30T06:58:10Z".into(),
+        run_id: 41,
+        x86_64: artifact.clone(),
+        x86: artifact,
+    });
+    let release = DxmtBuild::Release(DxmtRelease {
+        tag: "v0.80".into(),
+        published: "2026-11-30T06:58:10Z".into(),
+        prerelease: false,
+        asset: ReleaseAsset {
+            id: 1,
+            name: listing::archive_name("v0.80"),
+            size: 1,
+            sha256: None,
+        },
+    });
+    assert_eq!(commit.carries_d3d12(), Some(true));
+    assert_eq!(release.carries_d3d12(), None);
+}
+
+#[test]
 fn every_call_asks_github_s_api_in_its_documented_form_and_signs_nothing_in() {
     let server = github();
     client(&server).list_dxmt_builds().unwrap();

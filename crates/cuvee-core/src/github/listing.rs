@@ -17,6 +17,10 @@ pub(crate) fn archive_name(tag: &str) -> String {
 /// ones built with Direct3D 12.
 pub(crate) const ARTIFACT_X86_64: &str = "clang-release-x86_64-windows-cross";
 pub(crate) const ARTIFACT_X86: &str = "clang-release-x86-windows-cross";
+/// DXMT's CI builds the x86_64 clang artifact with `-Denable_d3d12=true`,
+/// so a commit build is expected to carry `d3d12.dll`. Whether it does is
+/// known only once prepared: `DxmtPayload::has_d3d12`.
+const COMMIT_BUILD_CARRIES_D3D12: bool = true;
 /// The mirror tags each copied run `run-<run id>`.
 const MIRROR_TAG_PREFIX: &str = "run-";
 /// How GitHub writes a file's digest.
@@ -49,6 +53,18 @@ pub struct DxmtBuilds {
 pub enum DxmtBuild {
     Release(DxmtRelease),
     Commit(DxmtCommitBuild),
+}
+
+impl DxmtBuild {
+    /// Whether the build carries Direct3D 12, as far as its listing tells:
+    /// a commit build's artifact is built with it; a release's archive
+    /// says nothing until it is unpacked, so `None`.
+    pub fn carries_d3d12(&self) -> Option<bool> {
+        match self {
+            DxmtBuild::Release(_) => None,
+            DxmtBuild::Commit(_) => Some(COMMIT_BUILD_CARRIES_D3D12),
+        }
+    }
 }
 
 /// A commit build the mirror holds that is not DXMT's, or not whole.
