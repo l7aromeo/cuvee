@@ -555,3 +555,200 @@ impl From<core::JobReport> for JobReport {
         }
     }
 }
+
+/// What one CrossOver holds after a GPTK job.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GptkInstallResult {
+    pub path: String,
+    pub name: String,
+    pub outcome: TargetOutcome,
+    /// What its `apple_gptk` holds after the job, read from disk.
+    pub source: GptkSource,
+    pub dlls: Vec<DllSignature>,
+    /// D3DMetal's identity after the job.
+    pub identity: PatchReport,
+}
+
+impl From<core::GptkInstallResult> for GptkInstallResult {
+    fn from(result: core::GptkInstallResult) -> Self {
+        GptkInstallResult {
+            path: text(&result.path),
+            name: result.name,
+            outcome: result.outcome.into(),
+            source: result.source.into(),
+            dlls: result.dlls.into_iter().map(Into::into).collect(),
+            identity: result.identity.into(),
+        }
+    }
+}
+
+/// One bottle's part of a GPTK job.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GptkBottleResult {
+    pub path: String,
+    pub name: String,
+    pub outcome: TargetOutcome,
+    /// The trusted root, then each mirrored DLL: what was done to it and
+    /// its state after the job, read from disk.
+    pub files: Vec<FileReport>,
+}
+
+impl From<core::GptkBottleResult> for GptkBottleResult {
+    fn from(result: core::GptkBottleResult) -> Self {
+        GptkBottleResult {
+            path: text(&result.path),
+            name: result.name,
+            outcome: result.outcome.into(),
+            files: result.files.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// What a GPTK install or restore did: one result per CrossOver named and
+/// one per bottle named, each in the order given.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GptkJobReport {
+    pub installs: Vec<GptkInstallResult>,
+    pub bottles: Vec<GptkBottleResult>,
+}
+
+impl From<core::GptkJobReport> for GptkJobReport {
+    fn from(report: core::GptkJobReport) -> Self {
+        GptkJobReport {
+            installs: report.installs.into_iter().map(Into::into).collect(),
+            bottles: report.bottles.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// When Apple last changed a listing entry, as the listing writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ListingDate {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+}
+
+impl From<core::ListingDate> for ListingDate {
+    fn from(date: core::ListingDate) -> Self {
+        ListingDate {
+            year: date.year,
+            month: date.month,
+            day: date.day,
+            hour: date.hour,
+            minute: date.minute,
+        }
+    }
+}
+
+impl From<ListingDate> for core::ListingDate {
+    fn from(date: ListingDate) -> Self {
+        core::ListingDate {
+            year: date.year,
+            month: date.month,
+            day: date.day,
+            hour: date.hour,
+            minute: date.minute,
+        }
+    }
+}
+
+/// A GPTK release Apple offers, as the engine listed it. The app hands it
+/// back unchanged to install it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GptkRelease {
+    /// Apple's name for it, such as "Evaluation environment for Windows
+    /// games 4.0 beta 3".
+    pub name: String,
+    /// The version in Apple's words, such as "4.0 beta 3".
+    pub version: String,
+    pub date: ListingDate,
+    /// The file's path on Apple's download host.
+    pub remote_path: String,
+}
+
+impl From<core::GptkRelease> for GptkRelease {
+    fn from(release: core::GptkRelease) -> Self {
+        GptkRelease {
+            name: release.name,
+            version: release.version.to_string(),
+            date: release.date.into(),
+            remote_path: release.remote_path,
+        }
+    }
+}
+
+impl TryFrom<GptkRelease> for core::GptkRelease {
+    type Error = crate::EngineError;
+
+    /// The release the engine listed. A version the engine would not have
+    /// written is refused, naming it.
+    fn try_from(release: GptkRelease) -> Result<Self, Self::Error> {
+        let version = core::GptkVersion::parse(&release.version).ok_or_else(|| {
+            crate::EngineError::Failed {
+                message: format!(
+                    "{:?} is not a GPTK version as Apple's listing writes one.",
+                    release.version
+                ),
+            }
+        })?;
+        Ok(core::GptkRelease {
+            name: release.name,
+            version,
+            date: release.date.into(),
+            remote_path: release.remote_path,
+        })
+    }
+}
+
+/// A cookie of Apple's session, as the app keeps it in the Keychain.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleCookie {
+    pub name: String,
+    pub value: String,
+    /// The host it is for, or the domain it is for with every host under
+    /// it, without a leading dot.
+    pub domain: String,
+    pub path: String,
+    /// When it expires, in seconds since the Unix epoch; none for a
+    /// session cookie.
+    pub expires: Option<i64>,
+}
+
+/// Everything but the value, which is never printed.
+impl std::fmt::Debug for AppleCookie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppleCookie")
+            .field("name", &self.name)
+            .field("domain", &self.domain)
+            .field("path", &self.path)
+            .field("expires", &self.expires)
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<core::AppleCookie> for AppleCookie {
+    fn from(cookie: core::AppleCookie) -> Self {
+        AppleCookie {
+            name: cookie.name,
+            value: cookie.value,
+            domain: cookie.domain,
+            path: cookie.path,
+            expires: cookie.expires,
+        }
+    }
+}
+
+impl From<AppleCookie> for core::AppleCookie {
+    fn from(cookie: AppleCookie) -> Self {
+        core::AppleCookie {
+            name: cookie.name,
+            value: cookie.value,
+            domain: cookie.domain,
+            path: cookie.path,
+            expires: cookie.expires,
+        }
+    }
+}

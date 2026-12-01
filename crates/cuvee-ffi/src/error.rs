@@ -104,3 +104,27 @@ impl From<core::Error> for EngineError {
         }
     }
 }
+
+/// Apple's answers take the same cases as when a job meets them.
+impl From<core::AppleError> for EngineError {
+    fn from(error: core::AppleError) -> Self {
+        core::Error::Apple(error).into()
+    }
+}
+
+/// Why the app's key store could not load or save the signing key.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum KeyStoreError {
+    #[error("{message}")]
+    Failed { message: String },
+}
+
+/// A Swift error the key store did not declare still reaches the engine,
+/// as its sentence.
+impl From<uniffi::UnexpectedUniFFICallbackError> for KeyStoreError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        KeyStoreError::Failed {
+            message: error.reason,
+        }
+    }
+}
