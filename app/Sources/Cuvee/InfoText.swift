@@ -55,10 +55,18 @@ enum InfoText {
         """
 
     static let gptkInstall = """
-        Replaces the D3DMetal files inside the app (lib/apple_gptk) with the chosen toolkit, signs its \
-        Windows DLLs and marks the folder with the version.
+        Downloads the chosen toolkit from Apple, checks that Apple signed it, and replaces the D3DMetal \
+        files inside the app (lib/apple_gptk) with it, signing its Windows DLLs.
 
-        The previous files are kept in ~/Library/Application Support/Cuvee. Restore puts them back.
+        Before the first install, CrossOver's own copy is kept in ~/Library/Application Support/Cuvee. \
+        Restore puts it back. A copy another tool had already replaced is not CrossOver's own and is \
+        not kept.
+        """
+
+    static let gptkTerms = """
+        Apple offers the Game Porting Toolkit to developers under its own terms. Cuvee downloads it \
+        with your Apple Developer account, so the terms apply to you. Read them before the first \
+        download; Cuvee asks only once.
         """
 
     static let gptkBottle = """

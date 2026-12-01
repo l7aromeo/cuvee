@@ -4,7 +4,6 @@ import SwiftUI
 struct ContentView: View {
     @Bindable var model: AppModel
     @State private var isLogShown = false
-    @State private var isSignInShown = Launch.current.showSignIn
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,7 +21,7 @@ struct ContentView: View {
                     }
                 }
                 WineSection(model: model)
-                GPTKSection(model: model, isSignInShown: $isSignInShown)
+                GPTKSection(model: model)
                 DXMTSection(model: model)
             }
             .formStyle(.grouped)
@@ -51,14 +50,25 @@ struct ContentView: View {
         .sheet(isPresented: $isLogShown) {
             LogView(lines: model.log)
         }
-        .sheet(isPresented: $isSignInShown) {
+        .sheet(
+            isPresented: Binding(
+                get: { model.isSignInRequested }, set: { if !$0 { model.signInCancelled() } })
+        ) {
             AppleSignInSheet { cookies in
-                isSignInShown = false
                 Task { await model.signedIn(with: cookies) }
             } onFrameHost: { host in
                 model.noteSignInFrameHost(host)
             } onCancel: {
-                isSignInShown = false
+                model.signInCancelled()
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.isAskingForGPTKTerms },
+                set: { if !$0 { Task { await model.answerGPTKTerms(accepted: false) } } })
+        ) {
+            GPTKTermsSheet { accepted in
+                Task { await model.answerGPTKTerms(accepted: accepted) }
             }
         }
         .alert(
@@ -131,7 +141,7 @@ private struct RunnerRows: View {
     private func note(for runner: Runner) -> String? {
         switch section {
         case .wine: Self.lines([Self.wineNote(runner.wine)] + runner.wineDetails)
-        case .gptk: Self.gptkFoldersNote(runner.gptkFolders)
+        case .gptk: Self.lines([Self.gptkFoldersNote(runner.gptkFolders), Self.gptkOriginalNote(runner)])
         case .dxmt: nil
         }
     }
@@ -153,6 +163,14 @@ private struct RunnerRows: View {
             return facts.isEmpty ? folder.name : "\(folder.name) (\(facts.joined(separator: ", ")))"
         }
         return "GPTK folders: " + parts.joined(separator: "; ")
+    }
+
+    /// Why Restore is missing from a GPTK Cuvee installed: nothing of
+    /// CrossOver's own was there to keep.
+    static func gptkOriginalNote(_ runner: Runner) -> String? {
+        guard case .installed = runner.gptk, runner.gptkOriginalKept == false else { return nil }
+        return "CrossOver's own GPTK was not kept, because another tool had replaced it first, so it cannot be "
+            + "restored. Reinstall CrossOver to get it back."
     }
 
     /// What a Wine state means for the user, where the badge alone is terse.
@@ -299,13 +317,13 @@ private struct WineSection: View {
 
 private struct GPTKSection: View {
     @Bindable var model: AppModel
-    @Binding var isSignInShown: Bool
 
     var body: some View {
         Section {
             if let reason = model.unavailableReason(.gptk) { SectionNote(text: reason) }
             account
-            if model.appleSession != nil, model.unavailableReason(.gptk) == nil { versionPicker }
+            if model.unavailableReason(.gptk) == nil { listing }
+            if let progress = model.progress { DownloadRow(model: model, progress: progress) }
             RunnerRows(
                 model: model, section: .gptk,
                 info: { _ in InfoText.gptkInstall },
@@ -343,7 +361,7 @@ private struct GPTKSection: View {
             InfoButton(subject: "Apple Developer account", text: InfoText.appleAccount)
             Spacer()
             if model.appleSession == nil {
-                Button("Sign In…") { isSignInShown = true }
+                Button(signInTitle) { model.requestSignIn() }
                     .disabled(model.run.isRunning || model.unavailableReason(.gptk) != nil)
             } else {
                 Button("Sign Out") { model.signOut() }
@@ -352,22 +370,33 @@ private struct GPTKSection: View {
         }
     }
 
+    private var signInTitle: String {
+        if case .signInNeeded = model.gptkVersions { return "Sign In Again…" }
+        return "Sign In…"
+    }
+
     private var accountDetail: String {
         guard let session = model.appleSession else { return "Needed to download the toolkit from Apple." }
         return "Since \(session.signedInAt.formatted(date: .abbreviated, time: .shortened))"
     }
 
-    @ViewBuilder private var versionPicker: some View {
+    /// The versions Apple offers, or why there are none, in the engine's
+    /// words.
+    @ViewBuilder private var listing: some View {
         switch model.gptkVersions {
-        case .idle, .loading:
+        case .idle:
+            EmptyView()
+        case .loading:
             LabeledContent("Version") { ProgressView().controlSize(.small) }
+        case .signInNeeded(let message):
+            Note(text: message, symbol: "person.crop.circle.badge.exclamationmark", tint: .orange)
+                .padding(.leading, -22)
+        case .notEntitled(let message):
+            failure(message, symbol: "lock.fill", tint: .orange)
+        case .noneListed(let message):
+            failure(message, symbol: "tray", tint: .secondary)
         case .failed(let message):
-            LabeledContent("Version") {
-                HStack {
-                    Text(message).foregroundStyle(.red).lineLimit(2)
-                    Button("Try Again") { Task { await model.loadGPTKVersions() } }
-                }
-            }
+            failure(message, symbol: "exclamationmark.octagon.fill", tint: .red)
         case .loaded(let versions):
             Picker("Version", selection: $model.chosenGPTKVersionID) {
                 if let latest = versions.first {
@@ -382,9 +411,72 @@ private struct GPTKSection: View {
         }
     }
 
+    private func failure(_ message: String, symbol: String, tint: Color) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Note(text: message, symbol: symbol, tint: tint).padding(.leading, -22)
+            Spacer()
+            Button("Try Again") { Task { await model.loadGPTKVersions() } }
+                .controlSize(.small)
+                .disabled(model.run.isRunning)
+        }
+    }
+
     private func versionLabel(_ version: GPTKVersion) -> String {
         guard let date = version.published else { return version.version }
         return "\(version.version) · \(date.formatted(date: .abbreviated, time: .omitted))"
+    }
+}
+
+/// The download of Apple's disk image while it runs, with a way to stop it.
+private struct DownloadRow: View {
+    let model: AppModel
+    let progress: DownloadProgress
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                // Without a size from Apple the bar does not pretend to know
+                // how far along it is.
+                if let fraction = progress.fraction {
+                    ProgressView(value: fraction).accessibilityLabel("Downloading")
+                } else {
+                    ProgressView().progressViewStyle(.linear).accessibilityLabel("Downloading")
+                }
+                Button(model.isCancelling ? "Cancelling…" : "Cancel") { model.cancelRun() }
+                    .controlSize(.small)
+                    .disabled(model.isCancelling)
+            }
+            Text(amount).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var amount: String {
+        let received = progress.received.formatted(.byteCount(style: .file))
+        guard let total = progress.total else { return "\(received) downloaded" }
+        return "\(received) of \(total.formatted(.byteCount(style: .file)))"
+    }
+}
+
+/// Apple's terms, asked for once before the first GPTK download.
+private struct GPTKTermsSheet: View {
+    let answer: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Apple's terms for the Game Porting Toolkit").font(.headline)
+            Text(InfoText.gptkTerms).fixedSize(horizontal: false, vertical: true)
+            Link("Read Apple's terms", destination: GPTKTerms.url)
+            HStack {
+                Spacer()
+                Button("Don't Download") { answer(false) }
+                    .keyboardShortcut(.cancelAction)
+                Button("Accept and Download") { answer(true) }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
     }
 }
 

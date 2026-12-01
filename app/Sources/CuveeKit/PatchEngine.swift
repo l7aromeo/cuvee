@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// One change the engine is asked to make. Each job names the installs and
 /// bottles it touches, so the app can report a result for every one of them.
@@ -62,24 +63,101 @@ public enum JobEvent: Sendable, Equatable {
     /// The job started a step, for example "Downloading GPTK".
     case step(String)
     case log(String)
+    /// How far a download has come. Only a GPTK install sends these, while
+    /// it downloads Apple's disk image.
+    case progress(DownloadProgress)
+    /// Apple's cookies as the engine holds them after a call to Apple, sent
+    /// before the job goes on or fails.
+    case cookies([ReturnedCookie])
     /// One target is done.
     case finished(target: URL, Outcome)
 }
 
+/// How far a download has come, in bytes.
+///
+/// Mirrors the engine's `DownloadProgress`; the bridge (GPTK pull request 7)
+/// may reshape how it arrives, not what it says.
+public struct DownloadProgress: Sendable, Equatable {
+    public var received: Int64
+    /// The whole size, when Apple sends one; nil when it does not.
+    public var total: Int64?
+
+    public init(received: Int64, total: Int64?) {
+        self.received = received
+        self.total = total
+    }
+
+    /// Between 0 and 1, or nil when the size is unknown, so the bar never
+    /// pretends to know how far along it is.
+    public var fraction: Double? {
+        guard let total, total > 0 else { return nil }
+        return min(Double(received) / Double(total), 1)
+    }
+}
+
+/// What a call to Apple answered, with the engine's cookies as they stand
+/// after it, failed or not.
+///
+/// The bridge (GPTK pull request 7) may reshape how the cookies arrive.
+public struct AppleReply<Value: Sendable>: Sendable {
+    public var result: Result<Value, any Error>
+    /// Nil when the engine made no call to Apple, or does not hand its
+    /// cookies back; then the session stays as it is.
+    public var cookies: [ReturnedCookie]?
+
+    public init(_ result: Result<Value, any Error>, cookies: [ReturnedCookie]?) {
+        self.result = result
+        self.cookies = cookies
+    }
+}
+
+/// Asks a running job to stop as soon as it safely can. The job still ends
+/// through its stream and reports every target; one it did not get to is
+/// unchanged.
+///
+/// Stands in for the engine's `CancelToken`; the bridge (GPTK pull request 7)
+/// may hand that object over in its place.
+public final class Cancellation: Sendable {
+    private let cancelled = Mutex(false)
+
+    public init() {}
+
+    public func cancel() {
+        cancelled.withLock { $0 = true }
+    }
+
+    public var isCancelled: Bool {
+        cancelled.withLock { $0 }
+    }
+}
+
 /// Failures the app treats differently from a plain error message.
+///
+/// The cases carrying a message hold the engine's own sentence. The Apple
+/// cases mirror the engine's `AppleError`; the bridge (GPTK pull request 7)
+/// maps onto them.
 public enum EngineError: Error, Sendable, Equatable, LocalizedError {
     /// Apple did not accept the session; the user has to sign in again.
-    case appleSessionExpired
+    case appleSessionExpired(String)
+    /// Apple lists the toolkit for this Apple ID, but with no file to
+    /// download.
+    case gptkNotEntitled(String)
+    /// Apple lists no toolkit to download at all.
+    case noGPTKListed(String)
+    /// The user cancelled the job before anything changed.
+    case cancelled(String)
     /// The engine does not offer this call yet.
     case notImplemented(String)
-    /// Anything else, with the engine's own message.
+    /// Anything else, with the engine's own message: an unexpected listing,
+    /// a network failure.
     case failed(String)
 
     public var errorDescription: String? {
         switch self {
-        case .appleSessionExpired: "Your Apple session has expired. Sign in again."
+        case .appleSessionExpired(let message), .gptkNotEntitled(let message), .noGPTKListed(let message),
+            .cancelled(let message), .failed(let message):
+            message
         case .notImplemented(let call): "The engine does not support \(call) yet."
-        case .failed(let message): message
         }
     }
 }
@@ -98,9 +176,12 @@ public protocol PatchEngine: Sendable {
     func listBottles() async throws -> [Bottle]
     /// A bottle at a place the user picked by hand.
     func inspectBottle(at url: URL) async throws -> Bottle
-    /// Game Porting Toolkit downloads, newest first. Throws
-    /// ``EngineError/appleSessionExpired`` when Apple rejects the session.
-    func listGPTKVersions(session: AppleSession) async throws -> [GPTKVersion]
+    /// Game Porting Toolkit downloads, newest first, and Apple's cookies
+    /// after the call. Fails with ``EngineError/appleSessionExpired(_:)``
+    /// when Apple rejects the session, ``EngineError/gptkNotEntitled(_:)``
+    /// and ``EngineError/noGPTKListed(_:)`` when there is nothing this Apple
+    /// ID can download.
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]>
     /// The latest DXMT release first, then recent builds of main, newest first.
     func listDXMTBuilds() async throws -> [DXMTBuild]
     /// Sections this engine cannot serve yet, each with the sentence the
@@ -109,11 +190,19 @@ public protocol PatchEngine: Sendable {
     /// Runs a job. The stream ends when the job does, and throws if the job
     /// as a whole failed; a failure of one target arrives as its outcome.
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error>
+    /// Runs a job that stops early once `cancellation` is cancelled, still
+    /// reporting every target.
+    func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error>
 }
 
 extension PatchEngine {
     /// By default an engine serves every section.
     public var unavailableSections: [PatchSection: String] { [:] }
+
+    /// By default a job cannot be cancelled and runs to its end.
+    public func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
+        run(job)
+    }
 }
 
 /// Runs a blocking call on a background queue and waits for it without

@@ -61,8 +61,8 @@ public struct BackendEngine: PatchEngine {
         return try await call { engine in Self.bottle(try engine.inspectBottle(path: path)) }
     }
 
-    public func listGPTKVersions(session: AppleSession) async throws -> [GPTKVersion] {
-        throw EngineError.notImplemented("listing GPTK versions")
+    public func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        AppleReply(.failure(EngineError.notImplemented("listing GPTK versions")), cookies: nil)
     }
 
     public func listDXMTBuilds() async throws -> [DXMTBuild] {
@@ -155,12 +155,12 @@ extension BackendEngine {
         if let error = error as? EngineError { return error }
         guard let error = error as? CuveeBackend.EngineError else { return .failed(error.localizedDescription) }
         switch error {
-        // The window signs in again on its own words, not the engine's.
-        case .AppleSignInNeeded:
-            return .appleSessionExpired
+        case .AppleSignInNeeded(let message): return .appleSessionExpired(message)
+        case .GptkNotEntitled(let message): return .gptkNotEntitled(message)
+        case .NoGptkListed(let message): return .noGPTKListed(message)
+        case .Cancelled(let message): return .cancelled(message)
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),
-            .NoBottles(_, _, let message), .Blocked(_, let message), .GptkNotEntitled(let message),
-            .NoGptkListed(let message), .Cancelled(let message), .NothingNamed(let message),
+            .NoBottles(_, _, let message), .Blocked(_, let message), .NothingNamed(let message),
             .Failed(let message):
             return .failed(message)
         }

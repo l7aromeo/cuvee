@@ -48,7 +48,7 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
     func inspectRunner(at url: URL) async throws -> Runner { throw EngineError.notImplemented("") }
     func listBottles() async throws -> [Bottle] { bottles }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }
-    func listGPTKVersions(session: AppleSession) async throws -> [GPTKVersion] { [] }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
     func listDXMTBuilds() async throws -> [DXMTBuild] { [] }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
         lock.withLock { recorded.append(job) }

@@ -199,6 +199,13 @@ public struct Runner: Identifiable, Sendable, Hashable {
     public var gptk: ComponentState
     /// Every GPTK folder the runner has, as found.
     public var gptkFolders: [GPTKFolder]
+    /// Whether Cuvee kept CrossOver's own GPTK before replacing it, so
+    /// Restore can put it back. False after an earlier tool replaced it
+    /// first; nil when the engine does not report it.
+    ///
+    /// The engine's GPTK view reports this (`original_kept`); the bridge
+    /// (GPTK pull request 7) may bring it with the install's source.
+    public var gptkOriginalKept: Bool?
     public var dxmt: ComponentState
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
@@ -216,6 +223,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         renderBackend: GraphicsBackend? = nil,
         gptk: ComponentState = .notApplicable,
         gptkFolders: [GPTKFolder] = [],
+        gptkOriginalKept: Bool? = nil,
         dxmt: ComponentState = .notApplicable,
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
@@ -230,6 +238,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.renderBackend = renderBackend
         self.gptk = gptk
         self.gptkFolders = gptkFolders
+        self.gptkOriginalKept = gptkOriginalKept
         self.dxmt = dxmt
         self.blockers = blockers
         self.pickedByHand = pickedByHand

@@ -18,6 +18,20 @@ public actor PreviewEngine: PatchEngine {
         case empty
     }
 
+    /// How Apple answers the GPTK listing, each with the engine's sentence.
+    public enum AppleAnswer: String, Sendable, CaseIterable {
+        /// The sample versions, newest first.
+        case versions
+        /// Apple asks to sign in again, every time.
+        case signInNeeded
+        /// The toolkit is listed with no file this Apple ID may download.
+        case notEntitled
+        /// No toolkit listed at all.
+        case noneListed
+        /// A listing the engine cannot read.
+        case unexpected
+    }
+
     private var runners: [Runner]
     private var bottles: [Bottle]
     private let builds: [DXMTBuild]
@@ -26,15 +40,23 @@ public actor PreviewEngine: PatchEngine {
     private let stepDelay: Duration
     /// Targets whose jobs end in failure, to show and test that path.
     private let failing: Set<URL>
-    /// When false, ``listGPTKVersions(session:)`` answers as Apple does for a
-    /// session it no longer accepts.
+    /// When false, ``listGPTKVersions(session:)`` and a GPTK install answer
+    /// as Apple does for a session it no longer accepts.
     private var acceptsSession: Bool
+    private let appleAnswer: AppleAnswer
+    /// The sample disk image's size. Apple's is "multi-GB" by the scripts'
+    /// account; any size shows the bar.
+    public static let diskImageSize: Int64 = 2_400_000_000
+    /// Size of the sample disk image, nil to download without a known size.
+    private let diskImageSize: Int64?
 
     public init(
         scenario: Scenario = .typical,
         stepDelay: Duration = .milliseconds(400),
         failing: Set<URL> = [],
-        acceptsSession: Bool = true
+        acceptsSession: Bool = true,
+        appleAnswer: AppleAnswer = .versions,
+        diskImageSize: Int64? = PreviewEngine.diskImageSize
     ) {
         let sample = Sample.make(scenario)
         runners = sample.runners
@@ -44,6 +66,8 @@ public actor PreviewEngine: PatchEngine {
         self.stepDelay = stepDelay
         self.failing = failing.union(sample.failing)
         self.acceptsSession = acceptsSession
+        self.appleAnswer = appleAnswer
+        self.diskImageSize = diskImageSize
     }
 
     public func setAcceptsSession(_ accepts: Bool) {
@@ -96,10 +120,24 @@ public actor PreviewEngine: PatchEngine {
         return bottle
     }
 
-    public func listGPTKVersions(session: AppleSession) async throws -> [GPTKVersion] {
-        try await pause()
-        guard acceptsSession, !session.cookies.isEmpty else { throw EngineError.appleSessionExpired }
-        return versions
+    public func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        do {
+            try await pause()
+        } catch {
+            return AppleReply(.failure(error), cookies: nil)
+        }
+        return AppleReply(Result { try answerListing(session) }, cookies: Sample.returned(session))
+    }
+
+    private func answerListing(_ session: AppleSession) throws -> [GPTKVersion] {
+        guard acceptsSession, !session.cookies.isEmpty else { throw Sample.signInNeeded }
+        switch appleAnswer {
+        case .versions: return versions
+        case .signInNeeded: throw Sample.signInNeeded
+        case .notEntitled: throw EngineError.gptkNotEntitled(Sample.notEntitled)
+        case .noneListed: throw EngineError.noGPTKListed(Sample.noneListed)
+        case .unexpected: throw EngineError.failed(Sample.unexpectedListing)
+        }
     }
 
     /// The sample engine serves every section.
@@ -111,10 +149,14 @@ public actor PreviewEngine: PatchEngine {
     }
 
     public nonisolated func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
+        run(job, cancellation: Cancellation())
+    }
+
+    public nonisolated func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    try await self.simulate(job) { continuation.yield($0) }
+                    try await self.simulate(job, cancellation: cancellation) { continuation.yield($0) }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -130,22 +172,40 @@ public actor PreviewEngine: PatchEngine {
         if stepDelay > .zero { try await Task.sleep(for: stepDelay / 2) }
     }
 
-    private func simulate(_ job: Job, emit: @Sendable (JobEvent) -> Void) async throws {
+    private func simulate(
+        _ job: Job, cancellation: Cancellation, emit: @Sendable (JobEvent) -> Void
+    ) async throws {
         try refuseBottlesWhereThereAreNone(job)
         let targets = job.targets
+        if case .installGPTK(let version, let session, _, _) = job {
+            emit(.cookies(Sample.returnedAfterDownload(session)))
+            guard acceptsSession else { throw Sample.signInNeeded }
+            guard try await download(version, cancellation: cancellation, emit: emit) else {
+                emit(.log("Download cancelled; the partial file was removed."))
+                for target in targets { emit(.finished(target: target, .unchanged)) }
+                return
+            }
+        }
         for step in Self.steps(for: job) {
             emit(.step(step))
             emit(.log(step))
             if stepDelay > .zero { try await Task.sleep(for: stepDelay) }
         }
-        if case .installGPTK = job, !acceptsSession { throw EngineError.appleSessionExpired }
 
         for target in targets {
             try Task.checkCancellation()
             let name = target.lastPathComponent
+            if cancellation.isCancelled {
+                emit(.log("\(name): left as it was, cancelled"))
+                emit(.finished(target: target, .unchanged))
+                continue
+            }
             emit(.step("Updating \(name)"))
             if stepDelay > .zero { try await Task.sleep(for: stepDelay) }
-            if failing.contains(target) {
+            if let refusal = restoreRefusal(job, target) {
+                emit(.log("\(name): left alone: \(refusal)"))
+                emit(.finished(target: target, .refused(refusal)))
+            } else if failing.contains(target) {
                 emit(.log("\(name): could not write winemac.so (permission denied)"))
                 emit(.finished(target: target, .failed("Could not write winemac.so: permission denied.")))
             } else {
@@ -154,6 +214,31 @@ public actor PreviewEngine: PatchEngine {
                 emit(.finished(target: target, .done))
             }
         }
+    }
+
+    /// Downloads the sample disk image in steps, reporting how far it came.
+    /// False when it was cancelled before the end.
+    private func download(
+        _ version: GPTKVersion, cancellation: Cancellation, emit: @Sendable (JobEvent) -> Void
+    ) async throws -> Bool {
+        let step = "Downloading GPTK \(version.version)"
+        emit(.step(step))
+        emit(.log(step))
+        let size = diskImageSize ?? Self.diskImageSize
+        for part in 0...Sample.downloadParts {
+            if cancellation.isCancelled { return false }
+            emit(.progress(DownloadProgress(received: size * Int64(part) / Int64(Sample.downloadParts), total: diskImageSize)))
+            if stepDelay > .zero { try await Task.sleep(for: stepDelay / 4) }
+        }
+        return true
+    }
+
+    /// Restore without a kept original is refused, as the engine refuses it.
+    private func restoreRefusal(_ job: Job, _ target: URL) -> String? {
+        guard case .restoreGPTK = job, let runner = runners.first(where: { $0.path == target }),
+            runner.gptkOriginalKept == false
+        else { return nil }
+        return Sample.noOriginalKept
     }
 
     /// The engine refuses a whole Wine job that names a bottle for a runner
@@ -176,8 +261,7 @@ public actor PreviewEngine: PatchEngine {
         switch job {
         case .applyWineIdentity: ["Checking Wine build", "Keeping the original files"]
         case .restoreWineIdentity: ["Finding the kept originals"]
-        case .installGPTK(let version, _, _, _):
-            ["Downloading GPTK \(version.version)", "Opening the disk image", "Signing DLLs"]
+        case .installGPTK: ["Opening the disk image", "Signing DLLs"]
         case .restoreGPTK: ["Finding the kept originals"]
         case .installDXMT(let build, let d3d12, _, _):
             ["Downloading DXMT \(build.shortName)" + (d3d12 ? " with Direct3D 12" : ""), "Signing DLLs"]
@@ -199,7 +283,10 @@ public actor PreviewEngine: PatchEngine {
             case .restoreWineIdentity:
                 runners[index].wine = .original
                 for part in runners[index].wineParts.indices { runners[index].wineParts[part].state = .original }
-            case .installGPTK(let version, _, _, _): runners[index].gptk = .installed(version: version.version)
+            case .installGPTK(let version, _, _, _):
+                // An install over CrossOver's own copy keeps it first.
+                if case .stock = runners[index].gptk { runners[index].gptkOriginalKept = true }
+                runners[index].gptk = .installed(version: version.version)
             case .restoreGPTK: runners[index].gptk = .stock(version: "3.0")
             case .installDXMT(let build, _, _, _): runners[index].dxmt = .installed(version: build.shortName)
             case .restoreDXMT: runners[index].dxmt = .stock(version: "v0.71")
@@ -255,6 +342,9 @@ enum Sample {
                             GPTKFolder(name: "apple_gptk", version: "4.0b3", identity: .patchedEarlierIdentity),
                             GPTKFolder(name: "apple_gptk3", version: "3.0", identity: .original),
                         ],
+                        // The earlier scripts replaced CrossOver's own copy
+                        // before Cuvee could keep it.
+                        gptkOriginalKept: false,
                         dxmt: .installed(version: "v0.80")),
                     Runner(
                         kind: .yaagl, name: "Yaagl OS", path: yaagl, version: nil, wineVersion: "11.8",
@@ -313,6 +403,7 @@ enum Sample {
                             GPTKFolder(name: "apple_gptk", version: "4.0b1", identity: .partlyPatched),
                             GPTKFolder(name: "apple_gptk3", version: "3.0", identity: .original),
                         ],
+                        gptkOriginalKept: true,
                         dxmt: .installed(version: "v0.80")),
                     Runner(
                         kind: .yaagl, name: "Yaagl OS", path: yaagl, version: nil, wineVersion: "11.8",
@@ -342,6 +433,54 @@ enum Sample {
             return Set(runners: [], bottles: [])
         }
     }
+
+    /// How many progress reports a sample download makes.
+    static let downloadParts = 8
+
+    /// What the sample's Apple sets again on every call: the account cookie,
+    /// with a new value and date. Every other cookie comes back as handed in.
+    static let renewedAccountValue = "sample-renewed-account"
+    static let renewedUntil = date("2027-01-01")
+
+    /// The session's cookies as the sample engine holds them after a listing.
+    static func returned(_ session: AppleSession) -> [ReturnedCookie] {
+        session.cookies.map { cookie in
+            cookie.name == AppleSession.accountCookieName
+                ? ReturnedCookie(
+                    name: cookie.name, value: renewedAccountValue, domain: cookie.domain, path: cookie.path,
+                    expires: renewedUntil)
+                : ReturnedCookie(
+                    name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path,
+                    expires: cookie.expires, httpOnly: cookie.httpOnly)
+        }
+    }
+
+    /// The download hop's own cookie, which Apple sets for 30 hours and
+    /// which a download sends back to Apple's file host.
+    static let downloadAuth = "ADCDownloadAuth"
+    static let downloadAuthLifetime: TimeInterval = 30 * 60 * 60
+
+    /// The jar after a download: the listing's, plus the download's own
+    /// session-less cookie with its date.
+    static func returnedAfterDownload(_ session: AppleSession) -> [ReturnedCookie] {
+        returned(session) + [
+            ReturnedCookie(
+                name: downloadAuth, value: "sample-download-auth", domain: "apple.com",
+                expires: renewedUntil.addingTimeInterval(downloadAuthLifetime), httpOnly: false)
+        ]
+    }
+
+    /// The engine's sentences for Apple's answers, as `AppleError` words them.
+    static let signInNeeded = EngineError.appleSessionExpired("Apple asks to sign in again.")
+    static let notEntitled =
+        "This Apple ID may not download Apple's Game Porting Toolkit: Apple lists it, but with no file to download."
+    static let noneListed = "Apple lists no Game Porting Toolkit to download."
+    static let unexpectedListing =
+        "Apple lists \"Evaluation environment for Windows games 4.1\" with the file \"/Developer_Tools/gptk.zip\", "
+        + "which is not a disk image path."
+    static let noOriginalKept =
+        "No original of CrossOver's GPTK was kept, because another tool had replaced it first. "
+        + "Reinstall CrossOver to get it back."
 
     static let gptkVersions: [GPTKVersion] = [
         GPTKVersion(

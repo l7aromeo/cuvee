@@ -197,9 +197,9 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     await #expect(throws: CuveeKit.EngineError.notImplemented("listing DXMT builds")) {
         try await engine.listDXMTBuilds()
     }
-    await #expect(throws: CuveeKit.EngineError.notImplemented("listing GPTK versions")) {
-        try await engine.listGPTKVersions(session: AppleSession(cookies: [], signedInAt: .now))
-    }
+    let listing = await engine.listGPTKVersions(session: AppleSession(cookies: [], signedInAt: .now))
+    #expect(throws: CuveeKit.EngineError.notImplemented("listing GPTK versions")) { try listing.result.get() }
+    #expect(listing.cookies == nil)
     for job in [Job.restoreGPTK(runners: [world.crossOver], bottles: []), .restoreDXMT(runners: [world.crossOver], bottles: [])] {
         let (events, error) = await drain(engine.run(job))
         #expect(events.isEmpty)
@@ -415,9 +415,6 @@ func everyBottleIdentityHasItsIdentity(_ identity: CuveeBackend.BottleIdentity, 
         path: "/B", runner: "/Library/Yaagl OS",
         message: "/B cannot be part of a job on /Library/Yaagl OS, which runs its games in its own prefix"),
     .Blocked(blockers: [], message: "CrossOver is running."),
-    .GptkNotEntitled(message: "This Apple ID may not download Apple's Game Porting Toolkit."),
-    .NoGptkListed(message: "Apple lists no Game Porting Toolkit to download."),
-    .Cancelled(message: "The install was cancelled before anything changed."),
     .NothingNamed(message: "Nothing was named to work on. Pick a CrossOver and try again."),
     .Failed(message: "could not read or write /C: denied"),
 ])
@@ -425,20 +422,39 @@ func everyEngineErrorKeepsItsSentence(_ error: CuveeBackend.EngineError) {
     let message: String =
         switch error {
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),
-            .NoBottles(_, _, let message), .Blocked(_, let message), .GptkNotEntitled(let message),
-            .NoGptkListed(let message), .Cancelled(let message), .NothingNamed(let message),
+            .NoBottles(_, _, let message), .Blocked(_, let message), .NothingNamed(let message),
             .Failed(let message):
             message
-        // Not among the arguments: it is no failure, and has its own test.
-        case .AppleSignInNeeded:
+        // Not among the arguments: the window acts on each, so each has its
+        // own case below.
+        case .AppleSignInNeeded, .GptkNotEntitled, .NoGptkListed, .Cancelled:
             ""
         }
     #expect(BackendEngine.translate(error) == .failed(message))
 }
 
-@Test func appleAskingToSignInEndsTheSessionTheAppHolds() {
-    let error = CuveeBackend.EngineError.AppleSignInNeeded(message: "Apple asks to sign in again.")
-    #expect(BackendEngine.translate(error) == .appleSessionExpired)
+@Test(arguments: [
+    (
+        CuveeBackend.EngineError.AppleSignInNeeded(message: "Apple asks to sign in again."),
+        CuveeKit.EngineError.appleSessionExpired("Apple asks to sign in again.")
+    ),
+    (
+        .GptkNotEntitled(message: "This Apple ID may not download Apple's Game Porting Toolkit."),
+        .gptkNotEntitled("This Apple ID may not download Apple's Game Porting Toolkit.")
+    ),
+    (
+        .NoGptkListed(message: "Apple lists no Game Porting Toolkit to download."),
+        .noGPTKListed("Apple lists no Game Porting Toolkit to download.")
+    ),
+    (
+        .Cancelled(message: "The install was cancelled before anything changed."),
+        .cancelled("The install was cancelled before anything changed.")
+    ),
+])
+func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
+    _ error: CuveeBackend.EngineError, _ expected: CuveeKit.EngineError
+) {
+    #expect(BackendEngine.translate(error) == expected)
 }
 
 @Test func anAppErrorPassesThroughUnchanged() {
