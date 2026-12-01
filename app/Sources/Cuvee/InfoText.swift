@@ -24,10 +24,18 @@ enum InfoText {
             """
         case .yaagl:
             """
-            Changes Yaagl's Wine libraries (winemac.so and win32u.so) so its prefix reports an NVIDIA \
-            GeForce RTX 4090 with driver 999.99, the card DXMT itself reports.
+            Makes Yaagl report an NVIDIA GeForce RTX 4090 everywhere a game looks: in Wine itself \
+            (Windows' device list, WMI and the registry), in DXGI and in NVAPI. It patches two of Wine's \
+            libraries (winemac.so and win32u.so), adds the GPU options to DXMT's dxmt.conf and turns on \
+            DXMT's NVIDIA mode in the game's prefix. Every game gets the same identity.
 
-            The original files are kept in ~/Library/Application Support/Cuvee. Restore puts them back.
+            These settings override DXMT's built-in AMD profile for Genshin Impact and Zenless Zone Zero, \
+            so those games see the NVIDIA card too. Under a backend other than DXMT, games see the NVIDIA \
+            identity in Wine only.
+
+            Quit Yaagl before Apply or Restore. Restore puts back Wine's original libraries, kept in \
+            ~/Library/Application Support/Cuvee, and removes every setting Cuvee added, leaving your own \
+            settings as they were. Use it if a game misbehaves.
             """
         }
     }

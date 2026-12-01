@@ -13,6 +13,16 @@ public enum RunnerKind: String, Sendable, Hashable, CaseIterable {
         case .yaagl: "Yaagl"
         }
     }
+
+    /// False for a family that runs every game in its own prefix, inside the
+    /// runner: Yaagl. A job on such a runner names no bottles, and the engine
+    /// refuses one that does.
+    public var hasBottles: Bool {
+        switch self {
+        case .crossover: true
+        case .yaagl: false
+        }
+    }
 }
 
 /// What the engine found when it checked a runner's Wine patch, summed up
@@ -67,6 +77,62 @@ public struct Blocker: Sendable, Hashable {
     }
 }
 
+/// One part of a runner's Wine patch as the engine found it: a library, or
+/// for Yaagl also a DXMT setting.
+public struct WinePart: Sendable, Hashable {
+    /// The engine's label, for example "winemac.so" or "NVIDIA mode".
+    public var label: String
+    public var state: State
+
+    public enum State: Sendable, Hashable {
+        case missing
+        case original
+        case patched
+        /// Patched with the identity an earlier version of Cuvee wrote.
+        case patchedEarlierIdentity
+        case partlyPatched
+        /// Patched, but its signature does not verify.
+        case patchedUnsigned
+        /// Not a build the engine knows, with its reason.
+        case unrecognised(reason: String)
+        /// A setting that holds the user's own value for these keys, kept as
+        /// it is. The engine counts it as patched.
+        case ownValues(keys: [String])
+    }
+
+    public init(_ label: String, _ state: State) {
+        self.label = label
+        self.state = state
+    }
+
+    /// True when the part says something its runner's summary does not.
+    /// Own values and unrecognised builds have no summary of their own, so
+    /// they always do.
+    func addsTo(_ summary: PatchState) -> Bool {
+        switch (state, summary) {
+        case (.missing, .missing), (.original, .original), (.patched, .patched),
+            (.patchedEarlierIdentity, .patchedEarlierIdentity), (.partlyPatched, .partlyPatched),
+            (.patchedUnsigned, .patchedUnsigned):
+            false
+        default: true
+        }
+    }
+
+    /// The part in a sentence, for the row's note.
+    var sentence: String {
+        switch state {
+        case .ownValues(let keys): "\(label): Keeps your own value for \(keys.joined(separator: ", "))."
+        case .missing: "\(label): not found."
+        case .original: "\(label): not patched."
+        case .patched: "\(label): patched."
+        case .patchedEarlierIdentity: "\(label): patched with the earlier identity."
+        case .partlyPatched: "\(label): partly patched."
+        case .patchedUnsigned: "\(label): patched, not signed."
+        case .unrecognised(let reason): "\(label): \(reason)"
+        }
+    }
+}
+
 /// A graphics component (GPTK or DXMT) as found in one install or bottle.
 public enum ComponentState: Sendable, Hashable {
     /// The install or bottle has no place for this component.
@@ -116,6 +182,12 @@ public struct Runner: Identifiable, Sendable, Hashable {
     public var wineVersion: String?
     /// State of the GPU identity patch on its Wine.
     public var wine: PatchState
+    /// The parts that make up that state, in the engine's order.
+    public var wineParts: [WinePart]
+    /// The backend the runner runs every game with, when it decides that
+    /// itself: Yaagl, from its launcher. Nil for CrossOver, whose bottles
+    /// each choose, and when the engine could not read it.
+    public var renderBackend: GraphicsBackend?
     /// State of a GPTK install by Cuvee into this runner.
     public var gptk: ComponentState
     /// Every GPTK folder the runner has, as found.
@@ -133,6 +205,8 @@ public struct Runner: Identifiable, Sendable, Hashable {
         version: String?,
         wineVersion: String? = nil,
         wine: PatchState,
+        wineParts: [WinePart] = [],
+        renderBackend: GraphicsBackend? = nil,
         gptk: ComponentState = .notApplicable,
         gptkFolders: [GPTKFolder] = [],
         dxmt: ComponentState = .notApplicable,
@@ -145,11 +219,35 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.version = version
         self.wineVersion = wineVersion
         self.wine = wine
+        self.wineParts = wineParts
+        self.renderBackend = renderBackend
         self.gptk = gptk
         self.gptkFolders = gptkFolders
         self.dxmt = dxmt
         self.blockers = blockers
         self.pickedByHand = pickedByHand
+    }
+
+    /// What the row says about its Wine beyond the badge: each part that
+    /// tells more than the summary, then the backend's limit, if any.
+    public var wineDetails: [String] {
+        var lines = wineParts.filter { $0.addsTo(wine) }.map(\.sentence)
+        if let backendLimit { lines.append(backendLimit) }
+        return lines
+    }
+
+    /// Under any backend but DXMT, the identity reaches Wine only: DXMT is
+    /// what carries it into DXGI and NVAPI. Nothing is said when the backend
+    /// is unknown or unset, since there is no fact to state.
+    var backendLimit: String? {
+        guard let backend = renderBackend else { return nil }
+        switch backend {
+        case .d3dmetal, .other:
+            return "\(kind.title) runs games with \(backend.title), so games see the NVIDIA identity "
+                + "in Wine only, not in DXGI or NVAPI."
+        case .dxmt, .unset:
+            return nil
+        }
     }
 }
 

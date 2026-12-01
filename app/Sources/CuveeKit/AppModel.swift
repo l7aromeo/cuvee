@@ -524,12 +524,21 @@ public final class AppModel {
         await perform([job], labels: [section])
     }
 
+    /// Families whose bottles the Wine section lists, because they follow a
+    /// Wine job: those that have bottles and have any found. Yaagl's prefix is
+    /// part of the runner, so it never gets bottle rows there.
+    public var wineBottleFamilies: [RunnerKind] {
+        RunnerKind.allCases.filter { kind in kind.hasBottles && bottles.contains { $0.runner == kind } }
+    }
+
     /// Every bottle of a runner's family, for a Wine job on it. The engine
     /// decides which of them it changes (for example, it keeps the identity
     /// in bottles while another install still reports it) and says why for
-    /// each one it leaves alone.
+    /// each one it leaves alone. A family that runs its games inside the
+    /// runner has none to give.
     func familyBottles(of runner: Runner) -> [URL] {
-        bottles.filter { $0.runner == runner.kind }.map(\.path)
+        guard runner.kind.hasBottles else { return [] }
+        return bottles.filter { $0.runner == runner.kind }.map(\.path)
     }
 
     private static func section(of job: Job) -> PatchSection {

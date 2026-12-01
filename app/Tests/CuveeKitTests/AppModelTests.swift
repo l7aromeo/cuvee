@@ -172,7 +172,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     let (model, _, _) = model(.typical)
     await model.refresh()
     await model.addBottle(at: dxmtBottle)
-    #expect(model.bottles.count == 3)
+    #expect(model.bottles.count == 2)
     #expect(model.bottles.filter { $0.path == dxmtBottle }.map(\.backend) == [.dxmt])
 }
 
@@ -194,7 +194,8 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     let preview = try #require(byName["CrossOver Preview"])
     let yaagl = try #require(byName["Yaagl OS"])
     #expect(model.eligibility(of: preview, in: .wine) == .available)
-    #expect(!model.eligibility(of: yaagl, in: .wine).isAvailable)
+    // Partly patched: applying finishes the job.
+    #expect(model.eligibility(of: yaagl, in: .wine) == .available)
 }
 
 @Test @MainActor func patchedForAnotherIdentityCanBePatchedAgain() async throws {
@@ -221,9 +222,13 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
 @Test @MainActor func unsupportedBuildIsNotOffered() async throws {
     let (model, _, _) = model(.typical)
     await model.refresh()
-    let yaagl = try #require(model.runners.first { $0.kind == .yaagl })
-    #expect(model.eligibility(of: yaagl, in: .wine) == .unavailable("Patching Yaagl's Wine is not supported yet."))
-    #expect(!model.canRestore(runner: yaagl, in: .wine))
+    let old = URL(filePath: "/Applications/CrossOver 26.app", directoryHint: .isDirectory)
+    await model.addRunner(at: old)
+    let runner = try #require(model.runners.first { $0.path == old })
+    #expect(
+        model.eligibility(of: runner, in: .wine)
+            == .unavailable("CrossOver 26.1.0 has a winemac.so build the patch was not written for."))
+    #expect(!model.canRestore(runner: runner, in: .wine))
 }
 
 @Test @MainActor func neverOpenedBundleAsksToBeOpenedFirst() async throws {
@@ -241,7 +246,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     let (model, _, _) = model(.typical)
     await model.refresh()
     #expect(model.bottles(in: .gptk).map(\.name) == ["D3DMetal"])
-    #expect(model.bottles(in: .dxmt).map(\.name) == ["DXMT", "Yaagl prefix"])
+    #expect(model.bottles(in: .dxmt).map(\.name) == ["DXMT"])
     #expect(model.bottles(in: .wine).isEmpty)
     #expect(model.runners(in: .gptk).map(\.kind) == [.crossover])
 }

@@ -156,7 +156,7 @@ extension BackendEngine {
         guard let error = error as? CuveeBackend.EngineError else { return .failed(error.localizedDescription) }
         switch error {
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),
-            .Blocked(_, let message), .Failed(let message):
+            .NoBottles(_, _, let message), .Blocked(_, let message), .Failed(let message):
             return .failed(message)
         }
     }
@@ -180,6 +180,8 @@ extension BackendEngine {
             version: runner.version,
             wineVersion: runner.wineVersion,
             wine: state(runner.wine.summary),
+            wineParts: runner.wine.files.map { WinePart($0.label, part($0.after)) },
+            renderBackend: runner.renderBackend.map(backend),
             // The runner view says which GPTK folders exist, not what Cuvee
             // installed in them.
             gptk: runner.gptk.isEmpty ? .notApplicable : .unknown,
@@ -221,6 +223,19 @@ extension BackendEngine {
         case .partlyPatched: .partlyPatched
         case .unsupported(let reason): .unsupported(reason: reason)
         case .missing: .missing
+        }
+    }
+
+    static func part(_ state: FileState) -> WinePart.State {
+        switch state {
+        case .missing: .missing
+        case .original: .original
+        case .patched: .patched
+        case .patchedUnsigned: .patchedUnsigned
+        case .patchedEarlierIdentity: .patchedEarlierIdentity
+        case .partlyPatched: .partlyPatched
+        case .unrecognised(let reason): .unrecognised(reason: reason)
+        case .ownValues(let keys): .ownValues(keys: keys)
         }
     }
 

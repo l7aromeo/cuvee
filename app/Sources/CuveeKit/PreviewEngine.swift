@@ -6,8 +6,9 @@ import Foundation
 public actor PreviewEngine: PatchEngine {
     /// A named set of sample installs and bottles.
     public enum Scenario: String, Sendable, CaseIterable {
-        /// Like the developer Mac: CrossOver Preview patched, Yaagl on a Wine
-        /// build the patch does not know, one D3DMetal and one DXMT bottle.
+        /// Like the developer Mac: CrossOver Preview patched, Yaagl patched
+        /// with one setting of the user's own, one D3DMetal and one DXMT
+        /// bottle.
         case typical
         /// Fresh installs: nothing patched, one bundle never opened.
         case fresh
@@ -130,6 +131,7 @@ public actor PreviewEngine: PatchEngine {
     }
 
     private func simulate(_ job: Job, emit: @Sendable (JobEvent) -> Void) async throws {
+        try refuseBottlesWhereThereAreNone(job)
         let targets = job.targets
         for step in Self.steps(for: job) {
             emit(.step(step))
@@ -154,6 +156,22 @@ public actor PreviewEngine: PatchEngine {
         }
     }
 
+    /// The engine refuses a whole Wine job that names a bottle for a runner
+    /// that has none, before touching anything; so does the sample.
+    private func refuseBottlesWhereThereAreNone(_ job: Job) throws {
+        switch job {
+        case .applyWineIdentity(let target, let named), .restoreWineIdentity(let target, let named):
+            guard let runner = runners.first(where: { $0.path == target }), !runner.kind.hasBottles,
+                let bottle = named.first
+            else { return }
+            throw EngineError.failed(
+                "\(bottle.lastPathComponent) cannot be part of a job on \(runner.name), "
+                    + "which runs its games in its own prefix")
+        default:
+            return
+        }
+    }
+
     private static func steps(for job: Job) -> [String] {
         switch job {
         case .applyWineIdentity: ["Checking Wine build", "Keeping the original files"]
@@ -172,8 +190,15 @@ public actor PreviewEngine: PatchEngine {
     private func apply(_ job: Job, to target: URL) {
         if let index = runners.firstIndex(where: { $0.path == target }) {
             switch job {
-            case .applyWineIdentity: runners[index].wine = .patched
-            case .restoreWineIdentity: runners[index].wine = .original
+            case .applyWineIdentity:
+                runners[index].wine = .patched
+                for part in runners[index].wineParts.indices {
+                    if case .ownValues = runners[index].wineParts[part].state { continue }
+                    runners[index].wineParts[part].state = .patched
+                }
+            case .restoreWineIdentity:
+                runners[index].wine = .original
+                for part in runners[index].wineParts.indices { runners[index].wineParts[part].state = .original }
             case .installGPTK(let version, _, _, _): runners[index].gptk = .installed(version: version.version)
             case .restoreGPTK: runners[index].gptk = .stock(version: "3.0")
             case .installDXMT(let build, _, _, _): runners[index].dxmt = .installed(version: build.shortName)
@@ -207,10 +232,17 @@ enum Sample {
     static let yaagl = home.appending(path: "Library/Application Support/Yaagl OS", directoryHint: .isDirectory)
     static let bottleRoot = home.appending(path: "CrossOverBottles", directoryHint: .isDirectory)
 
+    /// Yaagl's four parts, as the engine labels them.
+    static func yaaglParts(
+        _ winemac: WinePart.State, _ win32u: WinePart.State, _ dxmtConf: WinePart.State, _ nvidiaMode: WinePart.State
+    ) -> [WinePart] {
+        [
+            WinePart("winemac.so", winemac), WinePart("win32u.so", win32u), WinePart("dxmt.conf", dxmtConf),
+            WinePart("NVIDIA mode", nvidiaMode),
+        ]
+    }
+
     static func make(_ scenario: PreviewEngine.Scenario) -> Set {
-        let yaaglUnsupported = PatchState.unsupported(
-            reason: "Patching Yaagl's Wine is not supported yet."
-        )
         switch scenario {
         case .typical:
             return Set(
@@ -225,8 +257,11 @@ enum Sample {
                         ],
                         dxmt: .installed(version: "v0.80")),
                     Runner(
-                        kind: .yaagl, name: "Yaagl OS", path: yaagl, version: "1.4.2",
-                        wineVersion: "11.8", wine: yaaglUnsupported, dxmt: .stock(version: "v0.74")),
+                        kind: .yaagl, name: "Yaagl OS", path: yaagl, version: nil, wineVersion: "11.8",
+                        wine: .patched,
+                        wineParts: yaaglParts(
+                            .patched, .patched, .ownValues(keys: ["dxgi.customDeviceDesc"]), .patched),
+                        renderBackend: .dxmt, dxmt: .stock(version: "v0.74")),
                 ],
                 bottles: [
                     Bottle(
@@ -235,11 +270,6 @@ enum Sample {
                     Bottle(
                         name: "DXMT", path: bottleRoot.appending(path: "DXMT"), runner: .crossover,
                         backend: .dxmt, identity: .set, dxmt: .installed(version: "v0.80")),
-                    Bottle(
-                        name: "Yaagl prefix", path: yaagl.appending(path: "wineprefix"), runner: .yaagl,
-                        backend: .dxmt,
-                        identity: .notApplicable(reason: "DXMT reports an NVIDIA card only with DXMT_ENABLE_NVEXT=1, which this prefix does not set."),
-                        dxmt: .stock(version: "v0.74")),
                 ]
             )
         case .fresh:
@@ -285,8 +315,10 @@ enum Sample {
                         ],
                         dxmt: .installed(version: "v0.80")),
                     Runner(
-                        kind: .yaagl, name: "Yaagl OS", path: yaagl, version: "1.4.2", wineVersion: "11.8",
-                        wine: .missing, dxmt: .unsupported(reason: "No dxmt folder in Yaagl's Wine.")),
+                        kind: .yaagl, name: "Yaagl OS", path: yaagl, version: nil, wineVersion: "11.8",
+                        wine: .partlyPatched,
+                        wineParts: yaaglParts(.patched, .patched, .missing, .original),
+                        renderBackend: .d3dmetal, dxmt: .unsupported(reason: "No dxmt folder in Yaagl's Wine.")),
                 ],
                 bottles: [
                     Bottle(

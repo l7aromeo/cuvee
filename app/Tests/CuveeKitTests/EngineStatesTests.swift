@@ -143,6 +143,120 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
     #expect(bottles.map(\.lastPathComponent) == ["D3DMetal", "Locked", "DXMT", "Old Games"])
 }
 
+// MARK: - Yaagl in Wine jobs
+
+/// A CrossOver install with two bottles and a Yaagl folder, plus a bottle
+/// of Yaagl's family that must never reach a job.
+private enum Mixed {
+    static let crossOver = runner(.original, at: "/A.app")
+    static let yaagl = Runner(
+        kind: .yaagl, name: "Yaagl OS", path: URL(filePath: "/Support/Yaagl OS", directoryHint: .isDirectory),
+        version: nil, wine: .original)
+    static func bottle(_ name: String, _ kind: RunnerKind) -> Bottle {
+        Bottle(
+            name: name, path: URL(filePath: "/bottles/\(name)", directoryHint: .isDirectory), runner: kind,
+            backend: .dxmt, identity: .notSet)
+    }
+    static let games = bottle("Games", .crossover)
+    static let steam = bottle("Steam", .crossover)
+    static let prefix = bottle("Prefix", .yaagl)
+
+    @MainActor static func model() async -> (AppModel, ScriptedEngine) {
+        let engine = ScriptedEngine(
+            runners: [crossOver, yaagl], bottles: [games, prefix, steam], outcomes: [.done, .done, .done])
+        let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+        await model.refresh()
+        return (model, engine)
+    }
+}
+
+@Test @MainActor func aYaaglJobNamesNoBottlesAndCrossOverKeepsItsFamily() async {
+    let (model, _) = await Mixed.model()
+    model.setSelected(true, Mixed.crossOver.path, in: .wine)
+    model.setSelected(true, Mixed.yaagl.path, in: .wine)
+    #expect(
+        model.plannedJobs() == [
+            .applyWineIdentity(runner: Mixed.crossOver.path, bottles: [Mixed.games.path, Mixed.steam.path]),
+            .applyWineIdentity(runner: Mixed.yaagl.path, bottles: []),
+        ])
+}
+
+@Test @MainActor func restoringYaaglNamesNoBottles() async {
+    let (model, engine) = await Mixed.model()
+    await model.restore(Mixed.yaagl.path, in: .wine)
+    #expect(engine.jobs == [.restoreWineIdentity(runner: Mixed.yaagl.path, bottles: [])])
+}
+
+@Test @MainActor func theWineSectionListsNoBottlesForYaagl() async {
+    let (model, _) = await Mixed.model()
+    #expect(model.wineBottleFamilies == [.crossover])
+}
+
+@Test(arguments: [
+    ([Mixed.games], [RunnerKind.crossover]),
+    ([Mixed.prefix], []),
+    ([], []),
+])
+@MainActor func aFamilyIsListedOnlyWithBottlesOfItsOwn(_ bottles: [Bottle], _ families: [RunnerKind]) async {
+    let engine = ScriptedEngine(runners: [Mixed.crossOver, Mixed.yaagl], bottles: bottles)
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    #expect(model.wineBottleFamilies == families)
+}
+
+// MARK: - What a Wine row says
+
+private func yaagl(
+    _ wine: PatchState, parts: [WinePart] = [], backend: GraphicsBackend? = .dxmt
+) -> Runner {
+    Runner(
+        kind: .yaagl, name: "Yaagl OS", path: URL(filePath: "/Support/Yaagl OS", directoryHint: .isDirectory),
+        version: nil, wine: wine, wineParts: parts, renderBackend: backend)
+}
+
+@Test @MainActor func ownValuesAreSaidOnTheirPartAndTheRowStillReadsPatched() async {
+    let parts = [
+        WinePart("winemac.so", .patched), WinePart("win32u.so", .patched),
+        WinePart("dxmt.conf", .ownValues(keys: ["dxgi.customDeviceId", "dxgi.customDeviceDesc"])),
+        WinePart("NVIDIA mode", .patched),
+    ]
+    let runner = yaagl(.patched, parts: parts)
+    #expect(runner.wineDetails == ["dxmt.conf: Keeps your own value for dxgi.customDeviceId, dxgi.customDeviceDesc."])
+    let model = AppModel(engine: ScriptedEngine(), sessionStore: MemorySessionStore(), isSampleData: true)
+    #expect(model.eligibility(of: runner, in: .wine) == model.eligibility(of: yaagl(.patched), in: .wine))
+    #expect(model.canRestore(runner: runner, in: .wine))
+}
+
+@Test func partsThatMatchTheSummarySayNothing() {
+    let parts = [WinePart("winemac.so", .patched), WinePart("win32u.so", .patched)]
+    #expect(yaagl(.patched, parts: parts).wineDetails.isEmpty)
+}
+
+@Test func partsThatDifferFromTheSummaryAreEachSaid() {
+    let parts = [
+        WinePart("winemac.so", .patched), WinePart("dxmt.conf", .missing), WinePart("NVIDIA mode", .original),
+        WinePart("win32u.so", .unrecognised(reason: "a build Cuvee does not know")),
+    ]
+    #expect(
+        yaagl(.partlyPatched, parts: parts).wineDetails == [
+            "winemac.so: patched.", "dxmt.conf: not found.", "NVIDIA mode: not patched.",
+            "win32u.so: a build Cuvee does not know",
+        ])
+}
+
+@Test(arguments: [
+    (GraphicsBackend.d3dmetal, "Yaagl runs games with D3DMetal, so games see the NVIDIA identity in Wine only, not in DXGI or NVAPI."),
+    (.other("wined3d"), "Yaagl runs games with wined3d, so games see the NVIDIA identity in Wine only, not in DXGI or NVAPI."),
+])
+func aBackendOtherThanDXMTIsSaid(_ backend: GraphicsBackend, _ line: String) {
+    #expect(yaagl(.patched, backend: backend).wineDetails == [line])
+}
+
+@Test(arguments: [GraphicsBackend?.none, .dxmt, .unset])
+func dxmtOrNoKnownBackendSaysNothing(_ backend: GraphicsBackend?) {
+    #expect(yaagl(.patched, backend: backend).wineDetails.isEmpty)
+}
+
 // MARK: - Counting results
 
 @Test @MainActor func unchangedAndRefusedAreNotCountedAsChanged() async {

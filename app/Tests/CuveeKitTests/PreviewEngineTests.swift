@@ -42,3 +42,32 @@ private let signedIn = AppleSession(
     #expect(logs.prefix(2) == ["Downloading DXMT v0.80", "Signing DLLs"])
     #expect(events.last == .finished(target: Sample.crossOverPreview, .done))
 }
+
+@Test func theSampleEngineRefusesABottleOnAYaaglJob() async throws {
+    let engine = PreviewEngine(scenario: .typical, stepDelay: .zero)
+    var events: [JobEvent] = []
+    do {
+        for try await event in engine.run(.applyWineIdentity(runner: Sample.yaagl, bottles: [steam])) {
+            events.append(event)
+        }
+        Issue.record("a bottle was accepted for Yaagl")
+    } catch let EngineError.failed(message) {
+        #expect(message == "Steam cannot be part of a job on Yaagl OS, which runs its games in its own prefix")
+    }
+    #expect(events.isEmpty)
+}
+
+@Test func theSampleYaaglKeepsTheUsersOwnValueWhenPatchedAndLosesItsPartsOnRestore() async throws {
+    let engine = PreviewEngine(scenario: .typical, stepDelay: .zero)
+    func parts() async throws -> [WinePart.State] {
+        try #require(try await engine.listRunners().first { $0.path == Sample.yaagl }).wineParts.map(\.state)
+    }
+    let own = WinePart.State.ownValues(keys: ["dxgi.customDeviceDesc"])
+    #expect(try await parts() == [.patched, .patched, own, .patched])
+
+    for try await _ in engine.run(.applyWineIdentity(runner: Sample.yaagl, bottles: [])) {}
+    #expect(try await parts() == [.patched, .patched, own, .patched])
+
+    for try await _ in engine.run(.restoreWineIdentity(runner: Sample.yaagl, bottles: [])) {}
+    #expect(try await parts() == [.original, .original, .original, .original])
+}
