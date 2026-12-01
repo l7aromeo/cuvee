@@ -4,6 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::digest;
 use crate::gptk::install::testing::signed_dll;
 use crate::signing::testing::{foreign_identity, identity};
 
@@ -100,7 +101,7 @@ fn a_signed_dll_goes_in_and_the_file_it_replaces_is_kept() {
     assert_eq!(bottle.kept(NVAPI), Some(placeholder(1)));
     assert_eq!(
         bottle.record(),
-        Some(format!("{NVAPI} {}\n", sha256(&ours(1))))
+        Some(format!("{NVAPI} {}\n", digest::sha256_hex(&ours(1))))
     );
 }
 
@@ -280,7 +281,7 @@ fn the_same_bytes_there_already_are_recorded_not_kept() {
     assert_eq!(bottle.kept(NVNGX), None);
     assert_eq!(
         bottle.record(),
-        Some(format!("{NVNGX} {}\n", sha256(&apple)))
+        Some(format!("{NVNGX} {}\n", digest::sha256_hex(&apple)))
     );
 }
 
@@ -409,7 +410,7 @@ fn restoring_one_dll_keeps_the_other_s_record() {
     bottle.mirror.restore(NVAPI);
     assert_eq!(
         bottle.record(),
-        Some(format!("{NVNGX} {}\n", sha256(&ours(2))))
+        Some(format!("{NVNGX} {}\n", digest::sha256_hex(&ours(2))))
     );
     assert_eq!(bottle.mirror.state(NVNGX), FileState::Patched);
 }

@@ -9,6 +9,7 @@ mod authenticode;
 mod bottle;
 mod certstore;
 mod crossover;
+mod digest;
 mod dmg;
 mod engine;
 mod error;

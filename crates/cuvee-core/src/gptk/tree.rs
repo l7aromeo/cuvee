@@ -12,8 +12,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rsa::sha2::{Digest, Sha256};
 use serde_json::{Map, Value};
+
+use crate::digest;
 
 /// macOS's copier, which keeps symbolic links, modes and extended
 /// attributes, so a framework's signature still verifies after a copy.
@@ -225,11 +226,8 @@ fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, String>) -> Result
         } else {
             let data = fs::read(&path)
                 .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
-            let digest: String = Sha256::digest(&data)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            files.insert(relative, format!("{SHA256_PREFIX}{digest}"));
+            let sum = digest::sha256_hex(&data);
+            files.insert(relative, format!("{SHA256_PREFIX}{sum}"));
         }
     }
     Ok(())
