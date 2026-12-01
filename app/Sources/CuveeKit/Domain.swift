@@ -385,6 +385,12 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
         case commit(sha: String)
     }
 
+    /// True for a tagged release, false for a build of one commit.
+    public var isRelease: Bool {
+        if case .release = source { return true }
+        return false
+    }
+
     public var source: Source
     public var date: Date
     /// First line of the commit message, or the release title.

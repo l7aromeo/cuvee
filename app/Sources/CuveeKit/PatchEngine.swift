@@ -200,7 +200,8 @@ public protocol PatchEngine: Sendable {
     /// and ``EngineError/noGPTKListed(_:)`` when there is nothing this Apple
     /// ID can download.
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]>
-    /// The latest DXMT release first, then recent builds of main, newest first.
+    /// Every DXMT release, newest first, and the recent builds of main the
+    /// engine offers, newest first. There may be no recent builds at all.
     func listDXMTBuilds() async throws -> [DXMTBuild]
     /// Sections this engine cannot serve yet, each with the sentence the
     /// window shows for it. Empty when every section works.

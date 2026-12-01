@@ -336,7 +336,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     await model.refresh()
     // The sample lists the release first; the default must not depend on that.
     let builds = try #require(model.dxmtBuilds.value)
-    #expect(model.chosenDXMTBuild == builds.first { $0.isReleaseForTest })
+    #expect(model.chosenDXMTBuild == builds.first(where: \.isRelease))
     #expect(model.chosenDXMTBuild?.shortName == "v0.80")
 }
 
@@ -352,15 +352,8 @@ private struct CommitsFirstEngine: PatchEngine {
     func listBottles() async throws -> [Bottle] { [] }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
-    func listDXMTBuilds() async throws -> [DXMTBuild] { Array(Sample.dxmtBuilds.reversed()) }
+    func listDXMTBuilds() async throws -> [DXMTBuild] { Sample.dxmtBuilds.filter { !$0.isRelease } + Sample.dxmtBuilds.filter(\.isRelease) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
-}
-
-extension DXMTBuild {
-    fileprivate var isReleaseForTest: Bool {
-        if case .release = source { return true }
-        return false
-    }
 }
 
 @Test @MainActor func ticksOnRowsThatBecameDoneAreDropped() async throws {

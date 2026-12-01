@@ -458,9 +458,7 @@ public final class AppModel {
         let gptkTicked = !selection[.gptk, default: []].isEmpty
         if gptkTicked, appleSession == nil { return "Sign in with Apple to install GPTK." }
         if gptkTicked, chosenGPTKVersion == nil { return "Waiting for the list of GPTK versions." }
-        if !selection[.dxmt, default: []].isEmpty, chosenDXMTBuild == nil {
-            return "Waiting for the list of DXMT builds."
-        }
+        if !selection[.dxmt, default: []].isEmpty, chosenDXMTBuild == nil { return noDXMTBuildReason }
         if selection.values.allSatisfy(\.isEmpty) { return "Tick what you want to patch." }
         return nil
     }
@@ -635,17 +633,34 @@ public final class AppModel {
 
     // MARK: - DXMT
 
+    /// DXMT's releases, in the engine's order: newest first. The first is
+    /// the default; an older one stays choosable to go back to it.
+    public var dxmtStableBuilds: [DXMTBuild] {
+        dxmtBuilds.value?.filter(\.isRelease) ?? []
+    }
+
+    /// The recent builds of main the engine offers, in its order. Often
+    /// none, which is not an error.
+    public var dxmtRecentBuilds: [DXMTBuild] {
+        dxmtBuilds.value?.filter { !$0.isRelease } ?? []
+    }
+
+    /// The build an install uses: the one chosen, or else the newest
+    /// release. Never a build of main unless the user chose it.
     public var chosenDXMTBuild: DXMTBuild? {
         guard let builds = dxmtBuilds.value else { return nil }
-        return builds.first { $0.id == chosenDXMTBuildID } ?? builds.first { build in
-            if case .release = build.source { return true }
-            return false
-        }
+        return builds.first { $0.id == chosenDXMTBuildID } ?? dxmtStableBuilds.first
+    }
+
+    /// Why no DXMT build is chosen.
+    private var noDXMTBuildReason: String {
+        guard let builds = dxmtBuilds.value else { return "Waiting for the list of DXMT builds." }
+        return builds.isEmpty ? "No DXMT build is listed." : "No DXMT release is listed. Choose a recent build."
     }
 
     /// Whether the Direct3D 12 toggle can be used with the chosen build.
     public var dxmtD3D12Eligibility: Eligibility {
-        guard let build = chosenDXMTBuild else { return .unavailable("Waiting for the list of DXMT builds.") }
+        guard let build = chosenDXMTBuild else { return .unavailable(noDXMTBuildReason) }
         return build.carriesD3D12 ? .available : .unavailable("\(build.shortName) is built without Direct3D 12.")
     }
 
@@ -654,12 +669,29 @@ public final class AppModel {
         wantsDXMTD3D12 && dxmtD3D12Eligibility.isAvailable
     }
 
+    /// Lists DXMT's builds again. A chosen build the new list no longer
+    /// holds gives way to the newest release, and so does a chosen release
+    /// that has become the newest, since the picker shows that one as the
+    /// default.
     public func loadDXMTBuilds() async {
+        let chosen = dxmtBuilds.value?.first { $0.id == chosenDXMTBuildID }
         dxmtBuilds = .loading
+        let builds: [DXMTBuild]
         do {
-            dxmtBuilds = .loaded(try await engine.listDXMTBuilds())
+            builds = try await engine.listDXMTBuilds()
         } catch {
             dxmtBuilds = .failed(error.localizedDescription)
+            return
+        }
+        dxmtBuilds = .loaded(builds)
+        guard let id = chosenDXMTBuildID else { return }
+        if dxmtStableBuilds.first?.id == id {
+            chosenDXMTBuildID = nil
+        } else if !builds.contains(where: { $0.id == id }) {
+            chosenDXMTBuildID = nil
+            let name = chosen?.shortName ?? "The chosen DXMT build"
+            let instead = dxmtStableBuilds.first.map { "\($0.shortName) is chosen instead" } ?? "choose another build"
+            appendLog("\(name) is no longer listed; \(instead)")
         }
     }
 

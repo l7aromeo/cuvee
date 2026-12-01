@@ -77,8 +77,9 @@ enum InfoText {
         """
 
     static let dxmtSection = """
-        DXMT runs DirectX 10 and 11 games on Metal. Cuvee downloads a build from DXMT's GitHub project: \
-        the latest release, or a recent build of its main branch. Cuvee signs the DLLs before installing.
+        DXMT runs DirectX 10 and 11 games on Metal. Cuvee downloads one of DXMT's own builds: a release \
+        (the latest, or an older one to go back to) or a recent build of its main branch. No sign-in is \
+        needed. Cuvee signs the DLLs before installing.
         """
 
     static let dxmtD3D12 = """

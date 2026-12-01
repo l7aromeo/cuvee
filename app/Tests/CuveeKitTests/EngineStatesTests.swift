@@ -348,7 +348,7 @@ func signInSheetStaysOnApple(url: String, allowed: Bool) {
     model.wantsDXMTD3D12 = true
     #expect(!model.installsDXMTD3D12)
 
-    model.chosenDXMTBuildID = Sample.dxmtBuilds[1].id
+    model.chosenDXMTBuildID = Sample.dxmtBuilds.first(where: \.carriesD3D12)?.id
     #expect(model.dxmtD3D12Eligibility == .available)
     #expect(model.installsDXMTD3D12)
 }
@@ -362,7 +362,7 @@ func signInSheetStaysOnApple(url: String, allowed: Bool) {
         return
     }
     #expect(!withoutIt)
-    model.chosenDXMTBuildID = Sample.dxmtBuilds[1].id
+    model.chosenDXMTBuildID = Sample.dxmtBuilds.first(where: \.carriesD3D12)?.id
     guard case .installDXMT(_, let withIt, _, _) = model.plannedJobs().first else { return }
     #expect(withIt)
 }

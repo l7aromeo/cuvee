@@ -526,6 +526,10 @@ private struct DXMTSection: View {
         }
     }
 
+    private static func day(_ date: Date) -> String {
+        date.formatted(.dateTime.day().month())
+    }
+
     @ViewBuilder private var buildPicker: some View {
         switch model.dxmtBuilds {
         case .idle, .loading:
@@ -537,15 +541,28 @@ private struct DXMTSection: View {
                     Button("Try Again") { Task { await model.loadDXMTBuilds() } }
                 }
             }
-        case .loaded(let builds):
+        case .loaded:
+            let stable = model.dxmtStableBuilds
+            let recent = model.dxmtRecentBuilds
             Picker("Build", selection: $model.chosenDXMTBuildID) {
-                if let stable = builds.first(where: \.isRelease) {
-                    Text("Latest stable (\(stable.shortName))").tag(String?.none)
+                if let newest = stable.first {
+                    // The newest release is the default, so it carries nil and
+                    // stays chosen when a newer one replaces it.
+                    Section("Stable") {
+                        Text("Latest stable (\(newest.shortName))").tag(String?.none)
+                        ForEach(stable.dropFirst()) { build in
+                            Text("\(build.shortName) · \(Self.day(build.date))").tag(Optional(build.id))
+                        }
+                    }
+                } else {
+                    Text("Choose a build").tag(String?.none)
                 }
-                Section("Recent builds of main") {
-                    ForEach(builds.filter { !$0.isRelease }) { build in
-                        Text("\(build.shortName) · \(build.date.formatted(.dateTime.day().month())) · \(build.subject)")
-                            .tag(Optional(build.id))
+                if !recent.isEmpty {
+                    Section("Recent builds of main") {
+                        ForEach(recent) { build in
+                            Text("\(build.shortName) · \(Self.day(build.date)) · \(build.subject)")
+                                .tag(Optional(build.id))
+                        }
                     }
                 }
             }
@@ -569,13 +586,6 @@ private struct ChooseBottleButton: View {
 extension RunnerKind {
     var missingRowID: String { "missing-" + rawValue }
     var bottlesRowID: String { "bottles-" + rawValue }
-}
-
-extension DXMTBuild {
-    var isRelease: Bool {
-        if case .release = source { return true }
-        return false
-    }
 }
 
 extension String {
