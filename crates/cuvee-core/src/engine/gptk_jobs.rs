@@ -112,7 +112,7 @@ impl Engine {
                     install::install(
                         work,
                         &payload,
-                        &release.name,
+                        &release.version,
                         self.verifier.as_ref(),
                         &chain,
                     )

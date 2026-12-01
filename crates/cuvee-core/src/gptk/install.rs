@@ -25,11 +25,11 @@ use std::path::{Path, PathBuf};
 
 use x509_cert::Certificate;
 
-use super::Verifier;
 use super::payload::{
     EXTERNAL, FRAMEWORK, NVNGX, NVNGX_ON_METALFX, Payload, UNIX_DIR, WINDOWS_DIR, WINE,
 };
 use super::tree::{self, Manifest};
+use super::{GptkVersion, Verifier};
 use crate::authenticode::{self, SignatureState};
 use crate::crossover::{CrossOverInstall, GptkDir};
 use crate::fsx;
@@ -75,6 +75,8 @@ pub enum GptkSource {
     /// As CrossOver shipped it: every DLL signed by someone else.
     CodeWeavers,
     /// Installed by Cuvee, and unchanged since but for the identity.
+    /// `release` is the version of Apple's release as the listing writes
+    /// it, such as `4.0 beta 3`.
     Cuvee { release: String },
     /// Installed by an earlier tool, which left its stamp.
     EarlierTool { stamp: String },
@@ -282,15 +284,19 @@ impl Work<'_> {
     }
 }
 
-/// Installs `payload`, Apple's `release`, into the `apple_gptk` of
-/// `work.install`, signing its DLLs with `chain`.
+/// Installs `payload`, Apple's release `version`, into the `apple_gptk` of
+/// `work.install`, signing its DLLs with `chain`. The record names the
+/// release by its version as the listing writes it, such as `4.0 beta 3`,
+/// which is what the app compares with the listing.
 pub(crate) fn install(
     work: &Work,
     payload: &Payload,
-    release: &str,
+    version: &GptkVersion,
     verifier: &dyn Verifier,
     chain: &SigningIdentity,
 ) -> Result<Done, Stop> {
+    let release = version.to_string();
+    let release = release.as_str();
     let dir = work.dir()?;
     work.repair(&dir)?;
     let before = dlls(&dir, Some(chain.root()));

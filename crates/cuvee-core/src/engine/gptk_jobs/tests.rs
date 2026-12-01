@@ -246,7 +246,7 @@ fn gptk_is_downloaded_once_installed_signed_and_put_back() {
     assert_eq!(
         install.source,
         GptkSource::Cuvee {
-            release: release().name
+            release: "9.0".into()
         }
     );
     let states: Vec<_> = install.dlls.iter().map(|d| d.state.clone()).collect();

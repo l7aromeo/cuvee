@@ -14,8 +14,13 @@ use crate::pattern::Pattern;
 use crate::signing::testing::identity;
 
 const VERSION: &str = "27.0.0.1";
-const RELEASE: &str = "Evaluation environment for Windows games 9.0";
-const OTHER_RELEASE: &str = "Evaluation environment for Windows games 8.0";
+/// Versions of Apple's releases, as the listing writes them.
+const RELEASE: &str = "9.0";
+const OTHER_RELEASE: &str = "8.0";
+
+fn version(text: &str) -> GptkVersion {
+    GptkVersion::parse(text).unwrap()
+}
 struct Fixture {
     _tmp: TempDir,
     paths: Paths,
@@ -155,7 +160,7 @@ impl Fixture {
 
     fn install(&self, payload: &Payload, release: &str) -> (Result<Done, Stop>, Vec<String>) {
         self.run(&Codesigner(true), |work| {
-            install(work, payload, release, &Apple(true), identity())
+            install(work, payload, &version(release), &Apple(true), identity())
         })
     }
 
@@ -260,6 +265,36 @@ fn crossover_s_own_tree_is_kept_once_and_apple_s_goes_in_signed_with_the_identit
         GptkSource::Cuvee {
             release: OTHER_RELEASE.into()
         }
+    );
+}
+
+#[test]
+fn the_record_names_the_release_by_its_version_as_the_listing_writes_it() {
+    let listed = crate::apple::gptk_releases(
+        br#"{"resultCode":0,"downloads":[{"name":"Evaluation environment for Windows games 4.0 beta 3","dateModified":"11/30/26 18:19","files":[{"remotePath":"/Developer_Tools/Sample/Sample.dmg"}]}]}"#,
+    )
+    .unwrap()
+    .remove(0);
+    let f = fixture();
+    let payload = f.payload(&Gptk::image(ORIGINAL_SITE, 2));
+    let (done, _) = f.run(&Codesigner(true), |work| {
+        install(work, &payload, &listed.version, &Apple(true), identity())
+    });
+    assert_eq!(done, Ok(Done::Changed));
+    let stamped = GptkSource::Cuvee {
+        release: "4.0 beta 3".into(),
+    };
+    assert_eq!(f.source(), stamped);
+    let record = Manifest::read(&f.paths.installed_gptk(&f.install.name, &f.install.version))
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.release.as_deref(), Some("4.0 beta 3"));
+    let (done, _) = f.run(&Codesigner(true), |work| {
+        install(work, &payload, &listed.version, &Apple(true), identity())
+    });
+    assert_eq!(
+        done,
+        Ok(Done::Unchanged("it already holds 4.0 beta 3".into()))
     );
 }
 
@@ -428,7 +463,7 @@ fn every_refusal_or_failure_while_building_leaves_the_old_tree_and_nothing_else(
         spoil(&f);
         let before = f.snapshot();
         let (done, _) = f.run(&Codesigner(signs), |work| {
-            install(work, &payload, RELEASE, &Apple(apple), identity())
+            install(work, &payload, &version(RELEASE), &Apple(apple), identity())
         });
         let reason = match done {
             Err(Stop::Refused(reason) | Stop::Failed(reason)) => reason,
