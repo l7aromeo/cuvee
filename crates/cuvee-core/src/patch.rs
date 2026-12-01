@@ -377,7 +377,8 @@ pub(crate) fn apply(target: &Target, signer: &dyn Signer) -> FileReport {
         FileState::Unrecognised { reason } => Outcome::Refused {
             reason: format!("{reason}. This build is not supported, so it was left untouched."),
         },
-        FileState::Patched | FileState::Missing => Outcome::Unchanged,
+        // Binaries never hold own values; only setting files do.
+        FileState::Patched | FileState::Missing | FileState::OwnValues { .. } => Outcome::Unchanged,
         FileState::PatchedUnsigned => install(
             target,
             &installed,
@@ -541,7 +542,9 @@ pub(crate) fn restore(target: &Target, signer: &dyn Signer) -> FileReport {
                 "{reason}. The installed file is a build this engine does not know, so it was left untouched."
             ),
         },
-        FileState::Original | FileState::Missing => Outcome::Unchanged,
+        FileState::Original | FileState::Missing | FileState::OwnValues { .. } => {
+            Outcome::Unchanged
+        }
         FileState::Patched
         | FileState::PatchedUnsigned
         | FileState::PatchedEarlierIdentity

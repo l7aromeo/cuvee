@@ -113,7 +113,8 @@ impl GpuIdentity {
     /// What Yaagl is made to report: the card DXMT's own NVAPI describes
     /// once its NVIDIA extension is on (nvapi.cpp: GetFullName, GetArchInfo,
     /// GetDriverAndBranchVersion), with the RTX 4090's real PCI id, which
-    /// DXMT itself does not report.
+    /// DXMT itself does not report. DXGI's CheckInterfaceSupport keeps
+    /// answering 65535.65535.65535.65535, which is DXMT's own answer.
     pub const YAAGL: GpuIdentity = GpuIdentity {
         name: "NVIDIA GeForce RTX 4090",
         vendor_id: NVIDIA_VENDOR_ID,

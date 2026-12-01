@@ -357,17 +357,6 @@ fn a_path_that_is_no_bottle_is_an_error_before_anything_is_touched() {
 }
 
 #[test]
-fn a_yaagl_folder_cannot_take_a_job_yet() {
-    let job = Job::new();
-    let yaagl = job.dir.path().join("Yaagl OS");
-    fs::create_dir_all(yaagl.join("wine")).unwrap();
-    assert!(matches!(
-        job.engine(vec![]).apply_identity(&yaagl, &[], &NoSink),
-        Err(Error::NotSupported { .. })
-    ));
-}
-
-#[test]
 fn blockers_stop_the_job_before_anything_is_touched() {
     let job = Job::new();
     let exe = job.app.join("Contents/MacOS/CrossOver");
@@ -415,6 +404,20 @@ fn bottles_belong_to_the_crossover_family() {
             .iter()
             .all(|b| b.family == crate::RunnerKind::CrossOver)
     );
+}
+
+#[test]
+fn a_bottle_picked_by_hand_is_judged_against_its_family_s_identity() {
+    let job = Job::new();
+    let engine = job.engine(vec![]);
+    let before = engine.bottle_at(&job.bottles[0]).unwrap();
+    engine
+        .set_bottle_identity(&before, crate::RunnerKind::CrossOver.identity())
+        .unwrap();
+    let bottle = engine.bottle_at(&job.bottles[0]).unwrap();
+    assert_eq!(bottle.family, crate::RunnerKind::CrossOver);
+    assert_eq!(bottle.identity, BottleIdentity::Set);
+    assert_eq!(bottle, engine.bottles().unwrap()[0]);
 }
 
 #[test]
