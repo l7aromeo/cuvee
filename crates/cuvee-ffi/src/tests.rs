@@ -1067,3 +1067,165 @@ fn restoring_a_bottle_alone_reports_it_once_to_the_listener_and_in_the_report() 
         [(bottle.path.clone(), bottle.outcome.clone())]
     );
 }
+
+// MARK: - DXMT listing
+
+/// How long a test waits on the stand-in for GitHub before giving up.
+const GITHUB_STALL: Duration = Duration::from_secs(5);
+/// Made-up SHA-256s for a commit build's two archives, and one that is
+/// neither.
+const DXMT_64: &str = "6464646464646464646464646464646464646464646464646464646464646464";
+const DXMT_32: &str = "3232323232323232323232323232323232323232323232323232323232323232";
+const NOT_DXMT: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const RELEASE_SHA: &str = "abababababababababababababababababababababababababababababababab";
+
+/// A stand-in for GitHub: one release, and two successful runs on main,
+/// 7 mirrored whole and 8 mirrored with a 64-bit file that is not DXMT's.
+fn dxmt_github() -> Server {
+    Server::start(|seen, _| {
+        let run = |id: u64| {
+            format!(
+                r#"{{"id":{id},"head_sha":"{sha}","head_branch":"main","event":"push","status":"completed","conclusion":"success","run_started_at":"2026-11-30T06:58:10Z","head_commit":{{"id":"{sha}","message":"change {id}\n\nBody."}}}}"#,
+                sha = format!("{id:040x}")
+            )
+        };
+        let copy = |name: &str, digest: &str| {
+            format!(
+                r#"{{"id":500,"name":"{name}","state":"uploaded","size":1000,"digest":"sha256:{digest}"}}"#
+            )
+        };
+        let mirrored = |id: u64, x86_64: &str| {
+            format!(
+                r#"{{"tag_name":"run-{id}","name":"dxmt-{short}","draft":false,"prerelease":false,"published_at":"2026-11-30T07:30:00Z","assets":[{a},{b}]}}"#,
+                short = &format!("{id:040x}")[..7],
+                a = copy("clang-release-x86_64-windows-cross.zip", x86_64),
+                b = copy("clang-release-x86-windows-cross.zip", DXMT_32),
+            )
+        };
+        let path = seen.target.split('?').next().unwrap_or_default();
+        let body = match path {
+            "/repos/3Shain/dxmt/releases" => format!(
+                r#"[{{"tag_name":"v0.80","draft":false,"prerelease":false,"published_at":"2026-04-23T10:52:06Z","assets":[{{"id":300,"name":"dxmt-v0.80-builtin.tar.gz","state":"uploaded","size":18681669,"digest":"sha256:{RELEASE_SHA}"}}]}}]"#
+            ),
+            "/repos/3Shain/dxmt/actions/workflows/ci.yml/runs" => {
+                format!(
+                    r#"{{"total_count":2,"workflow_runs":[{},{}]}}"#,
+                    run(8),
+                    run(7)
+                )
+            }
+            "/repos/l7aromeo/DXMT-MIRROR-UNNAMED/releases" => {
+                format!("[{},{}]", mirrored(8, NOT_DXMT), mirrored(7, DXMT_64))
+            }
+            "/repos/3Shain/dxmt/actions/runs/7/artifacts"
+            | "/repos/3Shain/dxmt/actions/runs/8/artifacts" => format!(
+                r#"{{"artifacts":[{{"id":2,"name":"clang-release-x86_64-windows-cross","size_in_bytes":1000,"digest":"sha256:{DXMT_64}","expired":false,"expires_at":"2027-02-28T06:58:10Z"}},{{"id":3,"name":"clang-release-x86-windows-cross","size_in_bytes":1000,"digest":"sha256:{DXMT_32}","expired":true,"expires_at":"2027-02-28T06:58:10Z"}}]}}"#
+            ),
+            _ => return answer(404, &[], b"{}"),
+        };
+        answer(
+            200,
+            &[("Content-Type", "application/json")],
+            body.as_bytes(),
+        )
+    })
+}
+
+fn dxmt_engine(world: &World, github: &Server) -> CuveeEngine {
+    let mut paths = core::Paths::under_home(&world.home());
+    paths.applications = vec![world.applications()];
+    CuveeEngine {
+        engine: core::Engine::new(paths)
+            .with_github(core::GithubClient::local(github.port, GITHUB_STALL)),
+    }
+}
+
+#[test]
+fn dxmt_s_releases_and_the_mirror_s_unchanged_builds_reach_swift_whole() {
+    let world = World::new();
+    let github = dxmt_github();
+    let builds = dxmt_engine(&world, &github).list_dxmt_builds().unwrap();
+
+    assert_eq!(
+        builds.releases,
+        vec![DxmtRelease {
+            tag: "v0.80".into(),
+            published: "2026-04-23T10:52:06Z".into(),
+            prerelease: false,
+            asset: DxmtReleaseAsset {
+                id: 300,
+                name: "dxmt-v0.80-builtin.tar.gz".into(),
+                size: 18_681_669,
+                sha256: Some(RELEASE_SHA.into()),
+            },
+            carries_d3d12: None,
+        }]
+    );
+    let artifact = |sha256: &str, expired| DxmtRunArtifact {
+        size: 1000,
+        sha256: sha256.into(),
+        expired,
+        expires: "2027-02-28T06:58:10Z".into(),
+    };
+    assert_eq!(
+        builds.commits,
+        vec![DxmtCommitBuild {
+            sha: format!("{:040x}", 7),
+            title: "change 7".into(),
+            date: "2026-11-30T06:58:10Z".into(),
+            run_id: 7,
+            x86_64: artifact(DXMT_64, false),
+            x86: artifact(DXMT_32, true),
+            carries_d3d12: Some(true),
+        }]
+    );
+    assert_eq!(builds.withheld.len(), 1);
+    assert_eq!(builds.withheld[0].run_id, 8);
+    assert_eq!(builds.withheld[0].sha, format!("{:040x}", 8));
+    assert!(
+        builds.withheld[0].why.contains("is not DXMT's"),
+        "{}",
+        builds.withheld[0].why
+    );
+}
+
+#[test]
+fn github_out_of_reach_is_a_failure_with_github_s_sentence() {
+    let world = World::new();
+    let github = Server::start(|_, _| answer(500, &[], b""));
+    let error = dxmt_engine(&world, &github).list_dxmt_builds().unwrap_err();
+    let EngineError::Failed { message } = error else {
+        panic!("not Failed: {error:?}");
+    };
+    assert_eq!(
+        message,
+        core::GithubError::UnexpectedStatus {
+            status: 500,
+            at: "127.0.0.1/repos/3Shain/dxmt/releases".into()
+        }
+        .to_string()
+    );
+}
+
+#[test]
+fn a_build_swift_hands_back_is_the_one_the_engine_listed() {
+    let world = World::new();
+    let github = dxmt_github();
+    let engine = dxmt_engine(&world, &github);
+    let listed = engine.engine.list_dxmt_builds().unwrap();
+    let swift = engine.list_dxmt_builds().unwrap();
+
+    let release: core::DxmtBuild = DxmtBuild::Release {
+        release: swift.releases[0].clone(),
+    }
+    .into();
+    assert_eq!(
+        release,
+        core::DxmtBuild::Release(listed.releases[0].clone())
+    );
+    let commit: core::DxmtBuild = DxmtBuild::Commit {
+        build: swift.commits[0].clone(),
+    }
+    .into();
+    assert_eq!(commit, core::DxmtBuild::Commit(listed.commits[0].clone()));
+}
