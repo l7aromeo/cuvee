@@ -360,6 +360,7 @@ fn a_file_that_is_not_a_plain_disk_image_path_is_refused_naming_it() {
         "/Developer_Tools/Sample Kit/Sample.dmg",
         "/Developer_Tools/Sample/Sample.dmg\\t",
         "/Developer_Tools/Sample/\\u0007.dmg",
+        "/Developer_Tools/Sample/\u{e9}.dmg",
         "/Developer_Tools/Sample/Sample.dmg?x=.dmg",
         "/Developer_Tools/Sample/Sample.dmg#.dmg",
         "/Developer_Tools/../Sample.dmg",
@@ -379,8 +380,22 @@ fn a_file_that_is_not_a_plain_disk_image_path_is_refused_naming_it() {
     for fine in [
         "/Developer_Tools/Sample/Sample.DMG",
         "/Developer_Tools/Sample..1/Sample...dmg",
+        "/Developer_Tools/Sample-Kit_4.0~b3/AZaz09.dmg",
     ] {
         let release = one_release(entry(&name("4.0"), "1/1/26 0:00", fine));
         assert_eq!(release.remote_path, fine);
+    }
+}
+
+#[test]
+fn a_path_with_a_character_the_download_query_would_read_differently_is_refused() {
+    // `"` and `\` are left out: they cannot stand bare in the JSON fixture.
+    for c in "&=+%;?#!$'()*,:@[]{}|^`<>".chars() {
+        let odd = format!("/Developer_Tools/Sample{c}x/Sample.dmg");
+        let err = error(&[entry(&name("4.0"), "1/1/26 0:00", &odd)]);
+        assert!(
+            matches!(&err, ListingError::UnexpectedPath { path, .. } if path == &odd),
+            "{c:?}: {err:?}"
+        );
     }
 }
