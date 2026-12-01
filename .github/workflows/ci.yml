@@ -34,11 +34,23 @@ jobs:
   # Mutation-tests only the Rust lines the pull request changes, so a test
   # that would not notice its own subject breaking is caught at review. The
   # whole tree is mutation-tested by hand with `just mutants`.
-  mutants:
-    name: Mutants on changed lines
+  #
+  # On one runner, a change of 121 mutants outran 45 minutes after a 5-minute
+  # build, so the mutants are split across parallel runners. cargo-mutants
+  # numbers shards from 0.
+  mutants-shard:
+    name: Mutants on changed lines (shard ${{ matrix.shard }}/4)
     if: github.event_name == 'pull_request'
     runs-on: macos-26
     timeout-minutes: 45
+    strategy:
+      # Every shard reports, so one failure shows all the missed mutants.
+      fail-fast: false
+      matrix:
+        # 0 to SHARDS - 1.
+        shard: [0, 1, 2, 3]
+    env:
+      SHARDS: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,17 +63,38 @@ jobs:
       - name: Mutate the changed Rust lines
         env:
           BASE_REF: ${{ github.base_ref }}
+          SHARD: ${{ matrix.shard }}
         run: |
           git diff "origin/${BASE_REF}...HEAD" -- 'crates/**/*.rs' > "${RUNNER_TEMP}/changes.diff"
           if [ ! -s "${RUNNER_TEMP}/changes.diff" ]; then
             echo "No Rust lines changed."
             exit 0
           fi
-          just mutants --in-diff "${RUNNER_TEMP}/changes.diff" --no-shuffle
+          just mutants --in-diff "${RUNNER_TEMP}/changes.diff" --no-shuffle --shard "${SHARD}/${SHARDS}"
       - name: Keep the mutants report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants
+          name: mutants-shard-${{ matrix.shard }}
           path: mutants.out
           if-no-files-found: ignore
+
+  # The one result branch protection requires: every shard passed. It runs
+  # even when a shard failed or was cancelled, so it fails then rather than
+  # being skipped, which would leave the requirement unmet with no reason.
+  mutants:
+    name: Mutants on changed lines
+    if: always() && github.event_name == 'pull_request'
+    needs: mutants-shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.mutants-shard.result }}
+        run: |
+          if [ "${RESULT}" != "success" ]; then
+            echo "A mutants shard ended as ${RESULT}; its job above names the missed mutants."
+            exit 1
+          fi
+          echo "Every shard passed."
