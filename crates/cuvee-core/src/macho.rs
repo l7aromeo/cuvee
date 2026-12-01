@@ -214,7 +214,16 @@ fn name16(data: &[u8], at: usize) -> Option<String> {
 
 /// Builds small Mach-O images for tests: one __TEXT,__text section, a
 /// __LINKEDIT segment and a code signature command.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is the test's failure"
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "some parts serve only core's own tests")
+)]
 pub(crate) mod testing {
     use super::*;
 

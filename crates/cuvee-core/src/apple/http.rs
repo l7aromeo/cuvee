@@ -128,9 +128,10 @@ impl AppleClient {
     }
 
     /// A client for a plain-HTTP server on this Mac, standing in for Apple,
-    /// giving up on a read after `stall`.
-    #[cfg(test)]
-    pub(crate) fn local(port: u16, stall: Duration) -> AppleClient {
+    /// giving up on a read after `stall`. Built only for tests and with the
+    /// `test-support` feature, so no release can be pointed elsewhere.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn local(port: u16, stall: Duration) -> AppleClient {
         AppleClient::at(
             format!("http://127.0.0.1:{port}"),
             Trust {
@@ -449,7 +450,16 @@ fn is_udif(path: &Path) -> std::io::Result<bool> {
 
 /// A plain-HTTP server on this Mac that answers as a test tells it, standing
 /// in for Apple's endpoints.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is the test's failure"
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "some parts serve only core's own tests")
+)]
 pub(crate) mod testing {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -458,24 +468,22 @@ pub(crate) mod testing {
 
     /// One request as the server saw it.
     #[derive(Debug, Clone)]
-    pub(crate) struct Seen {
-        pub(crate) method: String,
-        pub(crate) target: String,
-        pub(crate) cookie: Option<String>,
+    pub struct Seen {
+        pub method: String,
+        pub target: String,
+        pub cookie: Option<String>,
     }
 
-    pub(crate) type Route = dyn Fn(&Seen, u16) -> Vec<u8> + Send + Sync;
+    pub type Route = dyn Fn(&Seen, u16) -> Vec<u8> + Send + Sync;
 
     /// A server answering every request with `route`, one connection each.
-    pub(crate) struct Server {
-        pub(crate) port: u16,
+    pub struct Server {
+        pub port: u16,
         seen: Arc<Mutex<Vec<Seen>>>,
     }
 
     impl Server {
-        pub(crate) fn start(
-            route: impl Fn(&Seen, u16) -> Vec<u8> + Send + Sync + 'static,
-        ) -> Server {
+        pub fn start(route: impl Fn(&Seen, u16) -> Vec<u8> + Send + Sync + 'static) -> Server {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let seen = Arc::new(Mutex::new(Vec::new()));
@@ -492,7 +500,7 @@ pub(crate) mod testing {
             Server { port, seen }
         }
 
-        pub(crate) fn seen(&self) -> Vec<Seen> {
+        pub fn seen(&self) -> Vec<Seen> {
             self.seen.lock().unwrap().clone()
         }
     }
@@ -530,7 +538,7 @@ pub(crate) mod testing {
     }
 
     /// A whole answer with `headers` and `body`, closing the connection.
-    pub(crate) fn answer(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    pub fn answer(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
         let mut out = format!("HTTP/1.1 {status} X\r\nConnection: close\r\n");
         for (name, value) in headers {
             out.push_str(&format!("{name}: {value}\r\n"));
@@ -541,7 +549,7 @@ pub(crate) mod testing {
         out
     }
 
-    pub(crate) fn redirect(status: u16, location: &str, set_cookie: Option<&str>) -> Vec<u8> {
+    pub fn redirect(status: u16, location: &str, set_cookie: Option<&str>) -> Vec<u8> {
         let mut headers = vec![("Location", location)];
         if let Some(cookie) = set_cookie {
             headers.push(("Set-Cookie", cookie));
