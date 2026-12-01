@@ -155,8 +155,12 @@ extension BackendEngine {
         if let error = error as? EngineError { return error }
         guard let error = error as? CuveeBackend.EngineError else { return .failed(error.localizedDescription) }
         switch error {
+        // The window signs in again on its own words, not the engine's.
+        case .AppleSignInNeeded:
+            return .appleSessionExpired
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),
-            .NoBottles(_, _, let message), .Blocked(_, let message), .Failed(let message):
+            .NoBottles(_, _, let message), .Blocked(_, let message), .GptkNotEntitled(let message),
+            .NoGptkListed(let message), .Cancelled(let message), .Failed(let message):
             return .failed(message)
         }
     }
@@ -246,6 +250,7 @@ extension BackendEngine {
             case .cannotCheckRunning: .cannotCheckRunning
             case .awaitingFirstLaunch: .awaitingFirstLaunch
             case .notWritable: .notWritable
+            case .notEnoughSpace: .notEnoughSpace
             }
         return Blocker(kind, blocker.message)
     }

@@ -63,6 +63,8 @@ public struct Blocker: Sendable, Hashable {
         case awaitingFirstLaunch
         /// The user cannot write to a folder the patch needs.
         case notWritable
+        /// The disk lacks the room a download or install needs.
+        case notEnoughSpace
     }
 
     public var kind: Kind

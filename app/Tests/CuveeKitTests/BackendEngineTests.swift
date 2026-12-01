@@ -291,13 +291,18 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
         .init(kind: .cannotCheckRunning, path: "/Apps/CrossOver.app", message: "Could not check CrossOver."),
         .init(kind: .awaitingFirstLaunch, path: "/Apps/CrossOver.app", message: "Open CrossOver once first."),
         .init(kind: .notWritable, path: "/Apps/CrossOver.app/winemac.so", message: "winemac.so is not writable."),
+        .init(kind: .notEnoughSpace, path: "/Apps/CrossOver.app", message: "The disk needs 3 GB free."),
     ]
     let runner = CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
         wine: report(.patched),
         gptk: [
-            GptkFolder(dir: "/Apps/CrossOver.app/lib/apple_gptk", d3dmetalVersion: "4.0", identity: report(.original)),
-            GptkFolder(dir: "/Apps/CrossOver.app/lib/apple_gptk3", d3dmetalVersion: nil, identity: report(.missing)),
+            GptkFolder(
+                dir: "/Apps/CrossOver.app/lib/apple_gptk", d3dmetalVersion: "4.0", identity: report(.original),
+                kind: .current, source: .codeWeavers, originalKept: false, dlls: []),
+            GptkFolder(
+                dir: "/Apps/CrossOver.app/lib/apple_gptk3", d3dmetalVersion: nil, identity: report(.missing),
+                kind: .fallback, source: .unrecognised(reason: "no D3DMetal"), originalKept: false, dlls: []),
         ],
         dxmtPresent: true, renderBackend: nil, blockers: blockers)
 
@@ -317,6 +322,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
             CuveeKit.Blocker(.cannotCheckRunning, blockers[1].message),
             CuveeKit.Blocker(.awaitingFirstLaunch, blockers[2].message),
             CuveeKit.Blocker(.notWritable, blockers[3].message),
+            CuveeKit.Blocker(.notEnoughSpace, blockers[4].message),
         ])
 }
 
@@ -385,16 +391,28 @@ func everyBottleIdentityHasItsIdentity(_ identity: CuveeBackend.BottleIdentity, 
         path: "/B", runner: "/Library/Yaagl OS",
         message: "/B cannot be part of a job on /Library/Yaagl OS, which runs its games in its own prefix"),
     .Blocked(blockers: [], message: "CrossOver is running."),
+    .GptkNotEntitled(message: "This Apple ID may not download Apple's Game Porting Toolkit."),
+    .NoGptkListed(message: "Apple lists no Game Porting Toolkit to download."),
+    .Cancelled(message: "The install was cancelled before anything changed."),
     .Failed(message: "could not read or write /C: denied"),
 ])
 func everyEngineErrorKeepsItsSentence(_ error: CuveeBackend.EngineError) {
     let message: String =
         switch error {
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),
-            .NoBottles(_, _, let message), .Blocked(_, let message), .Failed(let message):
+            .NoBottles(_, _, let message), .Blocked(_, let message), .GptkNotEntitled(let message),
+            .NoGptkListed(let message), .Cancelled(let message), .Failed(let message):
             message
+        // Not among the arguments: it is no failure, and has its own test.
+        case .AppleSignInNeeded:
+            ""
         }
     #expect(BackendEngine.translate(error) == .failed(message))
+}
+
+@Test func appleAskingToSignInEndsTheSessionTheAppHolds() {
+    let error = CuveeBackend.EngineError.AppleSignInNeeded(message: "Apple asks to sign in again.")
+    #expect(BackendEngine.translate(error) == .appleSessionExpired)
 }
 
 @Test func anAppErrorPassesThroughUnchanged() {
