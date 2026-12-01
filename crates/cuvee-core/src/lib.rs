@@ -31,8 +31,8 @@ mod yaagl;
 
 pub use crate::authenticode::{AuthenticodeError, SignatureState, pe_signature, sign_pe};
 pub use apple::{
-    AppleClient, AppleCookies, AppleError, Download, DownloadProgress, GPTK_NAME_PREFIX,
-    GptkRelease, ListingDate, ListingError, gptk_releases,
+    AppleClient, AppleCookie, AppleCookies, AppleError, Download, DownloadProgress,
+    GPTK_NAME_PREFIX, GptkRelease, ListingDate, ListingError, gptk_releases,
 };
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
 pub use certstore::{RootTrust, TRUSTED_ROOT, thumbprint};

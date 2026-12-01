@@ -8,12 +8,21 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use super::*;
+use crate::apple::AppleCookie;
 use crate::apple::GPTK_NAME_PREFIX;
+use crate::apple::cookies::session;
 
 /// A made-up cookie value that must never show in a message.
 const SECRET: &str = "made-up-secret-7f3a";
 /// How long a test client waits on one read before giving up.
 const STALL: Duration = Duration::from_secs(2);
+/// A made-up "now": 2026-12-01 00:00:00 UTC.
+const NOW: i64 = 1_796_083_200;
+
+fn made_up_now() -> i64 {
+    NOW
+}
+
 /// A made-up file path in the listing's shape.
 const REMOTE_PATH: &str = "/Developer_Tools/Sample_Kit/Sample_Kit.dmg";
 
@@ -52,7 +61,7 @@ impl Server {
     }
 
     fn client(&self) -> AppleClient {
-        AppleClient::local(self.port, STALL)
+        AppleClient::local(self.port, STALL).with_clock(made_up_now)
     }
 
     fn seen(&self) -> Vec<Seen> {
@@ -136,7 +145,7 @@ fn listing() -> String {
 }
 
 fn cookies() -> AppleCookies {
-    AppleCookies::new([("myacinfo", SECRET), ("DES5a1b", SECRET)]).unwrap()
+    AppleCookies::new(session([("myacinfo", SECRET), ("DES5a1b", SECRET)])).unwrap()
 }
 
 /// What the cookies above send.
@@ -196,7 +205,7 @@ fn files_in(dir: &Path) -> Vec<String> {
 #[test]
 fn the_listing_is_posted_with_the_cookies_and_read() {
     let server = Server::start(|_, _| json(&listing()));
-    let releases = server.client().list_releases(&cookies()).unwrap();
+    let releases = server.client().list_releases(&mut cookies()).unwrap();
     assert_eq!(releases, [release()]);
     let seen = server.seen();
     assert_eq!(seen.len(), 1);
@@ -210,7 +219,7 @@ fn no_cookies_send_no_cookie_header() {
     let server = Server::start(|_, _| json(&listing()));
     server
         .client()
-        .list_releases(&AppleCookies::default())
+        .list_releases(&mut AppleCookies::default())
         .unwrap();
     assert_eq!(server.seen()[0].cookie, None);
 }
@@ -220,7 +229,10 @@ fn the_engine_lists_through_its_client() {
     let server = Server::start(|_, _| json(&listing()));
     let engine = crate::Engine::new(crate::Paths::under_home(Path::new("/nonexistent")))
         .with_apple(server.client());
-    assert_eq!(engine.list_gptk_releases(&cookies()).unwrap(), [release()]);
+    assert_eq!(
+        engine.list_gptk_releases(&mut cookies()).unwrap(),
+        [release()]
+    );
 }
 
 #[test]
@@ -230,7 +242,7 @@ fn a_sign_in_page_or_a_failed_result_code_asks_to_sign_in_again() {
         json(r#"{"resultCode":1200,"resultString":"NotAllowed"}"#),
     ] {
         let server = Server::start(move |_, _| body.clone());
-        let error = server.client().list_releases(&cookies()).unwrap_err();
+        let error = server.client().list_releases(&mut cookies()).unwrap_err();
         assert!(matches!(error, AppleError::SignInNeeded), "{error:?}");
     }
 }
@@ -241,18 +253,18 @@ fn a_listing_without_files_or_without_gptk_says_which() {
         r#"{{"resultCode":0,"downloads":[{{"name":"{GPTK_NAME_PREFIX}4.0","dateModified":"1/1/26 0:00"}}]}}"#
     );
     let server = Server::start(move |_, _| json(&not_entitled));
-    let error = server.client().list_releases(&cookies()).unwrap_err();
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
     assert!(matches!(error, AppleError::NotEntitled), "{error:?}");
 
     let server = Server::start(|_, _| json(r#"{"resultCode":0,"downloads":[]}"#));
-    let error = server.client().list_releases(&cookies()).unwrap_err();
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
     assert!(matches!(error, AppleError::NoGptkListed), "{error:?}");
 }
 
 #[test]
 fn a_listing_of_an_unexpected_shape_is_refused_with_the_listing_s_sentence() {
     let server = Server::start(|_, _| json(r#"{"resultCode":0}"#));
-    let error = server.client().list_releases(&cookies()).unwrap_err();
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
     let AppleError::UnexpectedListing(inner) = &error else {
         panic!("{error:?}");
     };
@@ -262,7 +274,7 @@ fn a_listing_of_an_unexpected_shape_is_refused_with_the_listing_s_sentence() {
 #[test]
 fn a_listing_larger_than_the_limit_is_refused() {
     let server = Server::start(|_, _| json(&" ".repeat(LISTING_LIMIT as usize + 1)));
-    let error = server.client().list_releases(&cookies()).unwrap_err();
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
     assert!(
         matches!(error, AppleError::ListingTooLarge { limit } if limit == LISTING_LIMIT),
         "{error:?}"
@@ -273,7 +285,7 @@ fn a_listing_larger_than_the_limit_is_refused() {
         json(&body)
     });
     assert_eq!(
-        server.client().list_releases(&cookies()).unwrap(),
+        server.client().list_releases(&mut cookies()).unwrap(),
         [release()]
     );
 }
@@ -281,7 +293,7 @@ fn a_listing_larger_than_the_limit_is_refused() {
 #[test]
 fn an_error_status_is_refused_naming_it_and_where() {
     let server = Server::start(|_, _| answer(503, &[], b"busy"));
-    let error = server.client().list_releases(&cookies()).unwrap_err();
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
     assert!(
         matches!(&error, AppleError::UnexpectedStatus { status: 503, at } if at == &format!("127.0.0.1{LISTING_PATH}")),
         "{error:?}"
@@ -297,7 +309,7 @@ fn a_redirect_is_followed_as_a_get_carrying_the_cookies_it_set() {
             html()
         }
     });
-    let error = server.client().list_releases(&cookies()).unwrap_err();
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
     assert!(matches!(error, AppleError::SignInNeeded), "{error:?}");
     let seen = server.seen();
     assert_eq!(seen.len(), 2);
@@ -319,7 +331,7 @@ fn a_307_or_308_redirect_keeps_the_post() {
                 json(&listing())
             }
         });
-        server.client().list_releases(&cookies()).unwrap();
+        server.client().list_releases(&mut cookies()).unwrap();
         let seen = server.seen();
         assert_eq!(
             (seen[1].method.as_str(), seen[1].target.as_str()),
@@ -340,7 +352,7 @@ fn a_redirect_off_the_trusted_addresses_is_refused_before_it_is_requested() {
         let server = Server::start(move |_, port| {
             redirect(302, &location.replace("{port}", &port.to_string()), None)
         });
-        let error = server.client().list_releases(&cookies()).unwrap_err();
+        let error = server.client().list_releases(&mut cookies()).unwrap_err();
         assert!(
             matches!(error, AppleError::UntrustedRedirect { .. }),
             "{location}: {error:?}"
@@ -362,7 +374,7 @@ fn a_redirect_that_cannot_be_followed_is_refused() {
             Some(location) => redirect(302, location, None),
             None => answer(302, &[], b""),
         });
-        let error = server.client().list_releases(&cookies()).unwrap_err();
+        let error = server.client().list_releases(&mut cookies()).unwrap_err();
         assert!(
             matches!(&error, AppleError::UnreadableRedirect { at } if at == &format!("127.0.0.1{LISTING_PATH}")),
             "{location:?}: {error:?}"
@@ -373,7 +385,7 @@ fn a_redirect_that_cannot_be_followed_is_refused() {
 #[test]
 fn redirects_stop_after_the_limit() {
     let server = Server::start(|seen, _| redirect(302, &format!("{}x", seen.target), None));
-    let error = server.client().list_releases(&cookies()).unwrap_err();
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
     assert!(
         matches!(
             &error,
@@ -396,7 +408,7 @@ fn a_set_cookie_that_cannot_be_read_is_refused() {
             listing().as_bytes(),
         )
     });
-    let error = server.client().list_releases(&cookies()).unwrap_err();
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
     assert!(
         matches!(error, AppleError::UnreadableCookie { .. }),
         "{error:?}"
@@ -411,7 +423,7 @@ fn a_server_that_cannot_be_reached_is_a_network_error() {
         .unwrap()
         .port();
     let error = AppleClient::local(port, STALL)
-        .list_releases(&cookies())
+        .list_releases(&mut cookies())
         .unwrap_err();
     assert!(
         matches!(&error, AppleError::Network { at, .. } if at == &format!("127.0.0.1{LISTING_PATH}")),
@@ -428,7 +440,7 @@ fn the_disk_image_is_downloaded_through_the_endpoint_and_the_cdn() {
     let mut reports = Vec::new();
     let outcome = server
         .client()
-        .download(&cookies(), &release(), &to, &mut |p| {
+        .download(&mut cookies(), &release(), &to, &mut |p| {
             reports.push(p);
             ControlFlow::Continue(())
         })
@@ -471,7 +483,7 @@ fn a_cdn_refusal_or_a_page_instead_of_the_image_asks_to_sign_in_again() {
     let to = dir.path().join("gptk.dmg");
     let error = server
         .client()
-        .download(&cookies(), &release(), &to, &mut keep_going)
+        .download(&mut cookies(), &release(), &to, &mut keep_going)
         .unwrap_err();
     assert!(matches!(error, AppleError::SignInNeeded), "{error:?}");
     assert_eq!(server.seen().len(), 2);
@@ -479,7 +491,7 @@ fn a_cdn_refusal_or_a_page_instead_of_the_image_asks_to_sign_in_again() {
     let server = Server::start(|_, _| html());
     let error = server
         .client()
-        .download(&cookies(), &release(), &to, &mut keep_going)
+        .download(&mut cookies(), &release(), &to, &mut keep_going)
         .unwrap_err();
     assert!(matches!(error, AppleError::SignInNeeded), "{error:?}");
     assert!(files_in(dir.path()).is_empty());
@@ -498,7 +510,7 @@ fn a_file_that_is_not_a_disk_image_is_refused_and_removed() {
         let error = server
             .client()
             .download(
-                &cookies(),
+                &mut cookies(),
                 &release(),
                 &dir.path().join("gptk.dmg"),
                 &mut keep_going,
@@ -519,7 +531,7 @@ fn a_disk_image_of_exactly_the_trailer_is_accepted() {
     let to = dir.path().join("gptk.dmg");
     let outcome = server
         .client()
-        .download(&cookies(), &release(), &to, &mut keep_going)
+        .download(&mut cookies(), &release(), &to, &mut keep_going)
         .unwrap();
     assert_eq!(outcome, Download::Complete);
 }
@@ -532,7 +544,7 @@ fn a_cancelled_download_leaves_nothing_behind() {
     let outcome = server
         .client()
         .download(
-            &cookies(),
+            &mut cookies(),
             &release(),
             &dir.path().join("gptk.dmg"),
             &mut |_| {
@@ -558,7 +570,7 @@ fn a_download_cut_short_is_a_network_error_and_leaves_nothing_behind() {
     let error = server
         .client()
         .download(
-            &cookies(),
+            &mut cookies(),
             &release(),
             &dir.path().join("gptk.dmg"),
             &mut keep_going,
@@ -577,7 +589,7 @@ fn a_destination_that_cannot_be_written_is_an_io_error() {
     let error = server
         .client()
         .download(
-            &cookies(),
+            &mut cookies(),
             &release(),
             &file.join("gptk.dmg"),
             &mut keep_going,
@@ -599,7 +611,7 @@ fn a_release_whose_path_is_not_a_disk_image_path_is_refused_before_any_request()
         let error = server
             .client()
             .download(
-                &cookies(),
+                &mut cookies(),
                 &odd,
                 &dir.path().join("gptk.dmg"),
                 &mut keep_going,
@@ -652,25 +664,25 @@ fn no_message_ever_carries_a_cookie_value() {
     };
     for status in [200, 401, 500] {
         let server = Server::start(echo_cookie(status));
-        errors.push(server.client().list_releases(&cookies()).unwrap_err());
+        errors.push(server.client().list_releases(&mut cookies()).unwrap_err());
         errors.push(
             server
                 .client()
-                .download(&cookies(), &release(), &to, &mut keep_going)
+                .download(&mut cookies(), &release(), &to, &mut keep_going)
                 .unwrap_err(),
         );
     }
     let server =
         Server::start(|_, _| redirect(302, &format!("http://localhost/x?c={SECRET}"), None));
-    errors.push(server.client().list_releases(&cookies()).unwrap_err());
+    errors.push(server.client().list_releases(&mut cookies()).unwrap_err());
     let server =
         Server::start(|_, _| answer(200, &[("Set-Cookie", &format!("broken {SECRET}"))], b""));
-    errors.push(server.client().list_releases(&cookies()).unwrap_err());
+    errors.push(server.client().list_releases(&mut cookies()).unwrap_err());
     let server = Server::start(|seen, _| {
         redirect(302, &format!("/r?c={SECRET}{}", seen.target.len()), None)
     });
-    errors.push(server.client().list_releases(&cookies()).unwrap_err());
-    errors.push(AppleCookies::new([("bad name", SECRET)]).unwrap_err());
+    errors.push(server.client().list_releases(&mut cookies()).unwrap_err());
+    errors.push(AppleCookies::new(session([("bad name", SECRET)])).unwrap_err());
 
     assert!(errors.len() >= 10);
     for error in errors {
@@ -699,7 +711,7 @@ fn a_download_that_stalls_fails_after_the_stall_timeout_and_leaves_nothing_behin
     let started = std::time::Instant::now();
     let error = AppleClient::local(port, STALL)
         .download(
-            &cookies(),
+            &mut cookies(),
             &release(),
             &dir.path().join("gptk.dmg"),
             &mut keep_going,
@@ -733,9 +745,140 @@ fn a_cookie_apple_expires_on_a_hop_is_not_sent_on_the_next() {
             json(&listing())
         }
     });
-    server.client().list_releases(&cookies()).unwrap();
+    server.client().list_releases(&mut cookies()).unwrap();
     assert_eq!(
         server.seen()[1].cookie,
         Some(format!("DES5a1b=\"{SECRET}\"; kept=1"))
     );
+}
+
+fn renewal() -> (&'static str, &'static str) {
+    ("Set-Cookie", "myacinfo=renewed; Path=/; Max-Age=3600")
+}
+
+/// The made-up `myacinfo` after [`renewal`], for the host that set it.
+fn renewed() -> AppleCookie {
+    AppleCookie {
+        name: "myacinfo".into(),
+        value: "renewed".into(),
+        domain: "127.0.0.1".into(),
+        path: "/".into(),
+        expires: Some(NOW + 3600),
+    }
+}
+
+#[test]
+fn cookies_come_back_renewed_added_and_deleted_as_apple_left_them() {
+    let server = Server::start(|_, _| {
+        answer(
+            200,
+            &[
+                ("Content-Type", "application/json"),
+                renewal(),
+                ("Set-Cookie", "DES5a1b=; Path=/; Max-Age=0"),
+                (
+                    "Set-Cookie",
+                    "dslang=GB-EN; Path=/; Expires=Wed, 01 Dec 2027 00:00:00 GMT",
+                ),
+            ],
+            listing().as_bytes(),
+        )
+    });
+    let untouched = AppleCookie {
+        name: "untouched".into(),
+        value: SECRET.into(),
+        domain: "apple.com".into(),
+        path: "/account".into(),
+        expires: Some(NOW + 100),
+    };
+    let mut handed: Vec<AppleCookie> = cookies().iter().cloned().collect();
+    handed.push(untouched.clone());
+    let mut jar = AppleCookies::new(handed).unwrap();
+    server.client().list_releases(&mut jar).unwrap();
+    let dslang = AppleCookie {
+        name: "dslang".into(),
+        value: "GB-EN".into(),
+        domain: "127.0.0.1".into(),
+        path: "/".into(),
+        expires: Some(1_827_619_200),
+    };
+    assert_eq!(
+        jar.iter().cloned().collect::<Vec<_>>(),
+        [untouched, renewed(), dslang]
+    );
+}
+
+#[test]
+fn a_failed_call_still_hands_back_what_apple_set_before_it_failed() {
+    let listings: [fn(&Seen, u16) -> Vec<u8>; 3] = [
+        |seen, _| {
+            if seen.target == LISTING_PATH {
+                answer(302, &[("Location", "/next"), renewal()], b"")
+            } else {
+                answer(500, &[], b"")
+            }
+        },
+        |_, _| answer(302, &[("Location", "/unauthorized/"), renewal()], b""),
+        |_, _| answer(200, &[("Content-Type", "text/html"), renewal()], b"<html>"),
+    ];
+    for route in listings {
+        let server = Server::start(route);
+        let mut jar = cookies();
+        server.client().list_releases(&mut jar).unwrap_err();
+        assert_eq!(jar.iter().last(), Some(&renewed()), "{:?}", server.seen());
+    }
+    let server =
+        Server::start(|_, _| answer(200, &[("Content-Type", "text/html"), renewal()], b"<html>"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut jar = cookies();
+    let error = server
+        .client()
+        .download(
+            &mut jar,
+            &release(),
+            &dir.path().join("x.dmg"),
+            &mut keep_going,
+        )
+        .unwrap_err();
+    assert!(matches!(error, AppleError::SignInNeeded), "{error:?}");
+    assert_eq!(jar.iter().last(), Some(&renewed()));
+}
+
+#[test]
+fn a_cookie_past_its_expiry_is_not_sent_and_one_expiring_now_is() {
+    let server = Server::start(|_, _| json(&listing()));
+    let at = |name: &str, expires| AppleCookie {
+        name: name.into(),
+        value: "v".into(),
+        domain: "apple.com".into(),
+        path: "/".into(),
+        expires: Some(expires),
+    };
+    let mut jar = AppleCookies::new([at("old", NOW - 1), at("now", NOW)]).unwrap();
+    server.client().list_releases(&mut jar).unwrap();
+    assert_eq!(server.seen()[0].cookie.as_deref(), Some("now=v"));
+}
+
+#[test]
+fn a_cookie_set_without_a_domain_or_path_comes_back_for_the_host_and_every_path() {
+    let server = Server::start(|_, _| {
+        answer(
+            200,
+            &[
+                ("Content-Type", "application/json"),
+                ("Set-Cookie", "acn01=made-up"),
+            ],
+            listing().as_bytes(),
+        )
+    });
+    let mut jar = AppleCookies::default();
+    server.client().list_releases(&mut jar).unwrap();
+    let set = AppleCookie {
+        name: "acn01".into(),
+        value: "made-up".into(),
+        domain: "127.0.0.1".into(),
+        path: "/".into(),
+        expires: None,
+    };
+    assert_eq!(jar.iter().cloned().collect::<Vec<_>>(), [set]);
 }

@@ -10,7 +10,7 @@ mod error;
 mod http;
 mod listing;
 
-pub use cookies::AppleCookies;
+pub use cookies::{AppleCookie, AppleCookies};
 pub use error::AppleError;
 pub use http::{AppleClient, Download, DownloadProgress};
 pub use listing::{GPTK_NAME_PREFIX, GptkRelease, ListingDate, ListingError, gptk_releases};

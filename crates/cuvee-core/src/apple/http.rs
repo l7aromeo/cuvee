@@ -101,6 +101,8 @@ pub struct AppleClient {
     agent: Agent,
     origin: String,
     trust: Trust,
+    /// Seconds since the Unix epoch, for cookie expiry; tests pin it.
+    clock: fn() -> i64,
 }
 
 impl Default for AppleClient {
@@ -158,19 +160,31 @@ impl AppleClient {
             agent: Agent::new_with_config(config),
             origin,
             trust,
+            clock: now,
         }
     }
 
-    /// Apple's GPTK releases, newest first.
-    pub fn list_releases(&self, cookies: &AppleCookies) -> Result<Vec<GptkRelease>, AppleError> {
-        let mut cookies = cookies.clone();
+    /// The same client reading the time from `clock`.
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, clock: fn() -> i64) -> AppleClient {
+        self.clock = clock;
+        self
+    }
+
+    /// Apple's GPTK releases, newest first. `cookies` are left as Apple
+    /// left them, renewed, added or removed, whether the call succeeds or
+    /// not, for the app to keep.
+    pub fn list_releases(
+        &self,
+        cookies: &mut AppleCookies,
+    ) -> Result<Vec<GptkRelease>, AppleError> {
         // The origin is a constant, or a local server's in tests.
         let uri = format!("{}{LISTING_PATH}", self.origin)
             .parse()
             .map_err(|_| AppleError::UnreadableRedirect {
                 at: self.origin.clone(),
             })?;
-        let (mut response, at) = self.follow(Method::Post, uri, &mut cookies)?;
+        let (mut response, at) = self.follow(Method::Post, uri, cookies)?;
         expect_success(&response, &at)?;
         let body = response
             .body_mut()
@@ -189,10 +203,11 @@ impl AppleClient {
     /// Downloads `release`'s disk image to `to`, through `to` + `.part`
     /// renamed once complete and checked to be a disk image. `progress` is
     /// called after every chunk and stops the download by breaking; nothing
-    /// is left behind then or on any failure.
+    /// is left behind then or on any failure. `cookies` are left as Apple
+    /// left them, as for [`AppleClient::list_releases`].
     pub fn download(
         &self,
-        cookies: &AppleCookies,
+        cookies: &mut AppleCookies,
         release: &GptkRelease,
         to: &Path,
         progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
@@ -206,8 +221,7 @@ impl AppleClient {
                     path: release.remote_path.clone(),
                 })
             })?;
-        let mut cookies = cookies.clone();
-        let (response, at) = self.follow(Method::Get, uri, &mut cookies)?;
+        let (response, at) = self.follow(Method::Get, uri, cookies)?;
         expect_success(&response, &at)?;
         let is_html = response
             .headers()
@@ -274,13 +288,16 @@ impl AppleClient {
                 return Err(AppleError::UntrustedRedirect { at });
             }
             let response = method
-                .send(&self.agent, &uri, cookies.header())
+                .send(&self.agent, &uri, cookies.header((self.clock)()))
                 .map_err(|error| network(&at, &error))?;
             for value in response.headers().get_all(SET_COOKIE) {
                 value
                     .to_str()
                     .ok()
-                    .and_then(|text| cookies.absorb(text, now()).ok())
+                    .and_then(|text| {
+                        let host = uri.host().unwrap_or_default();
+                        cookies.absorb(text, host, (self.clock)()).ok()
+                    })
                     .ok_or_else(|| AppleError::UnreadableCookie { at: at.clone() })?;
             }
             let status = response.status();
