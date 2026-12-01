@@ -8,11 +8,12 @@
 //! NVIDIA mode or the GPU options before keeps them after a restore.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::fsx;
 use crate::identity::GpuIdentity;
 use crate::report::{FileReport, FileState, Outcome};
+use crate::winereg::{Key, RegFile};
 
 /// DXMT reads options from this file in the folder the launcher points
 /// DXMT_CONFIG_FILE at (Yaagl's data folder).
@@ -26,8 +27,7 @@ const SECTION_START: char = '[';
 
 /// The registry key in user.reg whose values Wine puts into every Windows
 /// process's environment, where DXMT looks for its NVIDIA switch.
-const ENVIRONMENT_KEY: &[u8] = b"[Environment]";
-const NVEXT_NAME: &[u8] = b"\"DXMT_ENABLE_NVEXT\"=";
+const ENVIRONMENT_KEY: &str = "Environment";
 const NVEXT_LINE: &[u8] = b"\"DXMT_ENABLE_NVEXT\"=\"1\"";
 const NVEXT_KEY: &str = "DXMT_ENABLE_NVEXT";
 
@@ -130,9 +130,9 @@ impl DxmtConf {
                 added.push((*key).to_owned());
             }
         }
-        write_marker(&self.added_record, key_lines(&added).as_bytes())?;
+        fsx::write_note(&self.added_record, key_lines(&added).as_bytes())?;
         if created {
-            write_marker(&self.created_marker, b"")?;
+            fsx::write_note(&self.created_marker, b"")?;
         }
         // At the top: before any per-executable section, so every
         // executable takes them.
@@ -188,31 +188,14 @@ impl DxmtConf {
     /// Drops the notes of what the engine added: after a removal nothing
     /// left in the file is the engine's.
     fn forget(&self) -> Result<(), String> {
-        remove_if_present(&self.added_record)?;
-        remove_if_present(&self.created_marker)
+        fsx::remove_if_present(&self.added_record)?;
+        fsx::remove_if_present(&self.created_marker)
     }
 }
 
 /// Keys as the record holds them, one per line.
 fn key_lines(keys: &[String]) -> String {
     keys.iter().map(|k| format!("{k}\n")).collect()
-}
-
-fn write_marker(path: &Path, content: &[u8]) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)
-            .map_err(|e| format!("{} could not be created: {e}", dir.display()))?;
-    }
-    fsx::write_atomically(path, content, None).map_err(|e| e.to_string())
-}
-
-fn remove_if_present(path: &Path) -> Result<(), String> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("{} could not be removed: {e}", path.display()))
-        }
-        _ => Ok(()),
-    }
 }
 
 /// A text file as lines, each with its line ending.
@@ -334,29 +317,33 @@ impl NvidiaMode {
         }
     }
 
-    /// user.reg as lines without their `\n`, and the line range of the
-    /// [Environment] key's values.
-    fn read(&self) -> Result<(Vec<Vec<u8>>, std::ops::Range<usize>), String> {
-        let bytes = fs::read(&self.user_reg)
-            .map_err(|e| format!("{} could not be read: {e}", self.user_reg.display()))?;
-        let lines: Vec<Vec<u8>> = bytes.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect();
-        let header = lines
-            .iter()
-            .position(|l| l == ENVIRONMENT_KEY || l.starts_with(&[ENVIRONMENT_KEY, b" "].concat()))
+    /// user.reg and its [Environment] key.
+    fn read(&self) -> Result<(RegFile, Key), String> {
+        let file = RegFile::read(&self.user_reg)?.ok_or_else(|| {
+            format!(
+                "{} could not be read: it does not exist",
+                self.user_reg.display()
+            )
+        })?;
+        let key = file
+            .key(ENVIRONMENT_KEY)
             .ok_or_else(|| format!("{} has no [Environment] key", self.user_reg.display()))?;
-        let start = header + 1;
-        let end = lines[start..]
-            .iter()
-            .position(|l| l.is_empty() || l.starts_with(b"["))
-            .map_or(lines.len(), |i| start + i);
-        Ok((lines, start..end))
+        Ok((file, key))
+    }
+
+    /// The NVIDIA switch's lines in the [Environment] key, if it is there.
+    fn nvext(file: &RegFile, key: &Key) -> Option<std::ops::Range<usize>> {
+        file.value(key, NVEXT_KEY)
     }
 
     pub(crate) fn state(&self) -> FileState {
         match self.read() {
-            Ok((lines, values)) => match lines[values].iter().find(|l| l.starts_with(NVEXT_NAME)) {
+            Ok((file, key)) => match Self::nvext(&file, &key) {
                 None => FileState::Original,
-                Some(line) if line == NVEXT_LINE && self.added_marker.exists() => {
+                Some(span)
+                    if file.lines(span.clone()) == [NVEXT_LINE.to_vec()]
+                        && self.added_marker.exists() =>
+                {
                     FileState::Patched
                 }
                 Some(_) => FileState::OwnValues {
@@ -379,9 +366,8 @@ impl NvidiaMode {
             FileState::Original => {
                 // Noted before the value is written, so it is never added
                 // unnoted.
-                let added = write_marker(&self.added_marker, b"").and_then(|()| {
-                    self.edit(|lines, values| lines.insert(values.end, NVEXT_LINE.to_vec()))
-                });
+                let added = fsx::write_note(&self.added_marker, b"")
+                    .and_then(|()| self.edit(|file, key| file.add_line(&key, NVEXT_LINE.to_vec())));
                 match added {
                     Ok(()) => Outcome::Patched,
                     Err(reason) => Outcome::Failed { reason },
@@ -397,12 +383,14 @@ impl NvidiaMode {
         let outcome = match before {
             FileState::Patched => {
                 let removed = self
-                    .edit(|lines, values| {
-                        if let Some(i) = values.clone().find(|&i| lines[i] == NVEXT_LINE) {
-                            lines.remove(i);
+                    .edit(|file, key| {
+                        if let Some(span) = Self::nvext(file, &key)
+                            && file.lines(span.clone()) == [NVEXT_LINE.to_vec()]
+                        {
+                            file.remove(span);
                         }
                     })
-                    .and_then(|()| remove_if_present(&self.added_marker));
+                    .and_then(|()| fsx::remove_if_present(&self.added_marker));
                 match removed {
                     Ok(()) => Outcome::Removed,
                     Err(reason) => Outcome::Failed { reason },
@@ -410,7 +398,7 @@ impl NvidiaMode {
             }
             // The value is gone or now the user's: the note no longer holds.
             FileState::Original | FileState::OwnValues { .. } => {
-                match remove_if_present(&self.added_marker) {
+                match fsx::remove_if_present(&self.added_marker) {
                     Ok(()) => Outcome::Unchanged,
                     Err(reason) => Outcome::Failed { reason },
                 }
@@ -420,13 +408,10 @@ impl NvidiaMode {
         self.report(before, self.state(), outcome)
     }
 
-    fn edit(
-        &self,
-        change: impl FnOnce(&mut Vec<Vec<u8>>, std::ops::Range<usize>),
-    ) -> Result<(), String> {
-        let (mut lines, values) = self.read()?;
-        change(&mut lines, values);
-        fsx::write_atomically(&self.user_reg, &lines.join(&b'\n'), None).map_err(|e| e.to_string())
+    fn edit(&self, change: impl FnOnce(&mut RegFile, Key)) -> Result<(), String> {
+        let (mut file, key) = self.read()?;
+        change(&mut file, key);
+        file.write(&self.user_reg)
     }
 }
 

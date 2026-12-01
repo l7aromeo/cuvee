@@ -59,6 +59,26 @@ pub(crate) fn copy_atomically(from: &Path, to: &Path) -> Result<()> {
     write_atomically(to, &data, Some(permissions))
 }
 
+/// Writes a note the engine keeps (a record or a marker) to `path` in one
+/// rename, making its folder first.
+pub(crate) fn write_note(path: &Path, data: &[u8]) -> std::result::Result<(), String> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("{} could not be created: {e}", dir.display()))?;
+    }
+    write_atomically(path, data, None).map_err(|e| e.to_string())
+}
+
+/// Removes the file at `path`; one that is already gone is not an error.
+pub(crate) fn remove_if_present(path: &Path) -> std::result::Result<(), String> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{} could not be removed: {e}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The temporary name a file is written under before it replaces `path`.
 pub(crate) fn temp_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -84,6 +104,31 @@ mod tests {
             0o751
         );
         assert!(!temp_path(&path).exists());
+    }
+
+    #[test]
+    fn a_note_is_written_whole_into_a_folder_made_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keep/notes/record");
+        write_note(&path, b"one\n").unwrap();
+        write_note(&path, b"two\n").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"two\n");
+        fs::write(dir.path().join("file"), b"").unwrap();
+        let error = write_note(&dir.path().join("file/record"), b"").unwrap_err();
+        assert!(error.contains("could not be created"), "{error}");
+    }
+
+    #[test]
+    fn removing_a_file_that_is_gone_is_not_an_error_but_any_other_failure_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("marker");
+        fs::write(&path, b"").unwrap();
+        remove_if_present(&path).unwrap();
+        assert!(!path.exists());
+        remove_if_present(&path).unwrap();
+        let error = remove_if_present(dir.path()).unwrap_err();
+        assert!(error.contains("could not be removed"), "{error}");
+        assert!(dir.path().exists());
     }
 
     #[test]

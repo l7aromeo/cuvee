@@ -324,10 +324,3 @@ fn some_of_the_identity_s_options_is_partly_patched() {
     fs::write(&c.conf.path, rest).unwrap();
     assert_eq!(c.conf.state(&ID), FileState::PartlyPatched);
 }
-
-#[test]
-fn a_note_that_cannot_be_removed_is_an_error() {
-    let dir = TempDir::new().unwrap();
-    assert!(remove_if_present(dir.path()).is_err());
-    assert_eq!(remove_if_present(&dir.path().join("absent")), Ok(()));
-}

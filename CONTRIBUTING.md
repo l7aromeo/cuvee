@@ -43,7 +43,8 @@ Cuvee patches other vendors' software, so its tests never write to a real
 install: they work on copies in temporary folders. Some Rust tests read the
 real CrossOver binaries when they are present and skip, saying so, when they
 are not. `CUVEE_ORIGINALS`, `CUVEE_CROSSOVER_APP` and `CUVEE_YAAGL_WINEMAC`
-point them elsewhere.
+point them elsewhere. `CUVEE_USER_REG` names a bottle's `user.reg`, whose
+trusted roots a test reads and copies; without it that test is skipped.
 
 The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the

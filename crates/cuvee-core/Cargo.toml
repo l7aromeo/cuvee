@@ -15,6 +15,7 @@ plist = "1"
 rsa = { version = "0.9", features = ["getrandom", "sha2"] }
 rustix = { version = "1", features = ["fs"] }
 serde_json = "1"
+sha1 = "0.10"
 thiserror = { workspace = true }
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default"] }
 x509-cert = { version = "0.2", features = ["builder"] }

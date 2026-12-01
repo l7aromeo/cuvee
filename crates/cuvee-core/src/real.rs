@@ -10,7 +10,9 @@
 //! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so (default under
 //!   `~/Library/Application Support/Yaagl OS`);
 //! - `CUVEE_YAAGL_APP`: Yaagl's launcher app, whose Wine build list is
-//!   read in place (default `/Applications/Yaagl OS.app`).
+//!   read in place (default `/Applications/Yaagl OS.app`);
+//! - `CUVEE_USER_REG`: a Wine bottle's user.reg whose trusted roots Wine
+//!   has saved (no default: bottles are named by their owner).
 //!
 //! A test whose input is missing prints `SKIPPED` and why, and passes.
 
@@ -906,4 +908,40 @@ fn yaagl_s_runner_view_reads_its_launcher_beside_it() {
     assert_eq!(view.kind, crate::RunnerKind::Yaagl);
     assert_eq!(view.wine.files.len(), 4, "{view:?}");
     assert!(view.render_backend.is_some(), "{view:?}");
+}
+
+#[test]
+fn a_bottle_s_trusted_roots_read_as_wine_saved_them_and_a_root_comes_and_goes() {
+    let Some(user_reg) = std::env::var_os("CUVEE_USER_REG").map(PathBuf::from) else {
+        eprintln!("SKIPPED trusted_roots: CUVEE_USER_REG is not set (see crate::real)");
+        return;
+    };
+    if !have("trusted_roots", std::slice::from_ref(&user_reg)) {
+        return;
+    }
+    let original = fs::read(&user_reg).unwrap();
+    let roots = crate::certstore::saved_roots(&original);
+    assert!(
+        !roots.is_empty(),
+        "no trusted root keys in {}",
+        user_reg.display()
+    );
+    for (name, holds) in &roots {
+        assert!(
+            holds,
+            "{name}: its blob does not hold the certificate it names"
+        );
+    }
+
+    let dir = TempDir::new().unwrap();
+    let trust = crate::RootTrust {
+        user_reg: dir.path().join("user.reg"),
+        added_record: dir.path().join("keep/trusted-roots"),
+    };
+    fs::write(&trust.user_reg, &original).unwrap();
+    let root = crate::signing::testing::identity().root();
+    assert_eq!(trust.set(root).outcome, Outcome::Patched);
+    assert_eq!(trust.state(root), FileState::Patched);
+    assert_eq!(trust.unset(root).outcome, Outcome::Removed);
+    assert_eq!(fs::read(&trust.user_reg).unwrap(), original);
 }
