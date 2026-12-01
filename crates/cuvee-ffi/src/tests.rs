@@ -1,6 +1,7 @@
 //! The bridge on a made-up home: a CrossOver bundle with no Wine in it and
-//! one bottle, so every call runs through the real engine and writes
-//! nothing but the bottle's own settings file.
+//! one bottle, and where a test asks for it a Yaagl folder with an empty
+//! Wine, so every call runs through the real engine and writes nothing but
+//! the bottle's own settings file.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,9 @@ const BOTTLE_CONF: &str = r#"[Bottle]
 [EnvironmentVariables]
 "CX_GRAPHICS_BACKEND" = "d3dmetal"
 "#;
+
+/// The made-up Yaagl folder's name for its Wine build.
+const YAAGL_WINE_TAG: &str = "1.0-made-up";
 
 /// A home folder with its own applications folder, so the engine never
 /// sees what is installed on the machine running the tests.
@@ -61,6 +65,27 @@ impl World {
     fn bottle(&self) -> PathBuf {
         self.home()
             .join("Library/Application Support/CrossOver/Bottles/Games")
+    }
+
+    /// Adds a Yaagl folder with an empty Wine in it, and its launcher app,
+    /// whose script runs that Wine build with DXMT.
+    fn with_yaagl(self) -> World {
+        let yaagl = self.yaagl();
+        fs::create_dir_all(yaagl.join("wine")).unwrap();
+        fs::create_dir_all(yaagl.join(".storage")).unwrap();
+        fs::write(yaagl.join(".storage/wine_tag.neustorage"), YAAGL_WINE_TAG).unwrap();
+        let resources = self.applications().join("Yaagl OS.app/Contents/Resources");
+        fs::create_dir_all(&resources).unwrap();
+        fs::write(
+            resources.join("resources.neu"),
+            format!(r#"[{{id:"{YAAGL_WINE_TAG}",renderBackend:"dxmt"}}]"#),
+        )
+        .unwrap();
+        self
+    }
+
+    fn yaagl(&self) -> PathBuf {
+        self.home().join("Library/Application Support/Yaagl OS")
     }
 
     fn engine(&self) -> Arc<CuveeEngine> {
@@ -112,10 +137,68 @@ fn runners_are_listed_with_what_the_engine_read() {
     assert_eq!(runner.wine.summary, PatchSummary::Missing);
     assert!(runner.gptk.is_empty());
     assert!(!runner.dxmt_present);
+    assert_eq!(runner.render_backend, None);
     assert_eq!(runner.blockers, []);
     assert_eq!(
         world.engine().inspect_runner(text(&world.app())),
         Ok(runner.clone())
+    );
+}
+
+#[test]
+fn a_yaagl_folder_is_a_runner_with_the_backend_its_launcher_chose() {
+    let world = World::new().with_yaagl();
+    let runners = world.engine().runners();
+    assert_eq!(runners.len(), 2, "{runners:?}");
+    let runner = &runners[1];
+    assert_eq!(runner.kind, RunnerKind::Yaagl);
+    assert_eq!(runner.name, "Yaagl OS");
+    assert_eq!(runner.path, text(&world.yaagl()));
+    assert_eq!(runner.render_backend, Some(Backend::Dxmt));
+    assert!(runner.gptk.is_empty());
+    assert_eq!(
+        world.engine().inspect_runner(text(&world.yaagl())),
+        Ok(runner.clone())
+    );
+}
+
+#[test]
+fn a_bottle_named_for_a_runner_without_bottles_is_an_error_naming_both() {
+    let world = World::new().with_yaagl();
+    let heard = Arc::new(Heard::default());
+    let (yaagl, bottle) = (text(&world.yaagl()), text(&world.bottle()));
+    match world
+        .engine()
+        .apply_identity(yaagl.clone(), vec![bottle.clone()], heard.clone())
+    {
+        Err(EngineError::NoBottles {
+            path,
+            runner,
+            message,
+        }) => {
+            assert_eq!(path, bottle);
+            assert_eq!(runner, yaagl);
+            assert!(
+                message.contains(&bottle) && message.contains(&yaagl),
+                "{message}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(heard.steps.lock().unwrap().is_empty());
+    assert!(heard.finished.lock().unwrap().is_empty());
+}
+
+#[test]
+fn what_a_settings_file_holds_and_what_was_done_to_it_cross_unchanged() {
+    let keys = vec!["dxgi.customDeviceId".to_owned()];
+    assert_eq!(
+        FileState::from(core::FileState::OwnValues { keys: keys.clone() }),
+        FileState::OwnValues { keys }
+    );
+    assert_eq!(
+        FileOutcome::from(core::Outcome::Removed),
+        FileOutcome::Removed
     );
 }
 
