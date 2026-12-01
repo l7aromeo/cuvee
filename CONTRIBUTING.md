@@ -45,6 +45,10 @@ real CrossOver binaries when they are present and skip, saying so, when they
 are not. `CUVEE_ORIGINALS`, `CUVEE_CROSSOVER_APP` and `CUVEE_YAAGL_WINEMAC`
 point them elsewhere.
 
+The Authenticode tests sign DLLs with throwaway keys. When
+`CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the
+signatures with its `verify`; without it that check is skipped.
+
 ## What a change includes
 
 - **Tests.** New behaviour comes with a test, and a fix with a test that
