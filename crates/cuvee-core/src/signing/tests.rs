@@ -1,7 +1,7 @@
 //! The chain and where it is kept, with throwaway keys and a key store in
 //! memory. Nothing here touches the Keychain.
 
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use x509_cert::der::asn1::ObjectIdentifier;
 use x509_cert::ext::pkix::{BasicConstraints, KeyUsage, KeyUsages};
@@ -53,7 +53,7 @@ fn load_or_create_test(
     dir: &Path,
     store: &dyn KeyStore,
 ) -> Result<(SigningIdentity, Origin), SigningError> {
-    load_or_create_with(dir, store, TEST_BITS)
+    load_or_create_with(dir, store, TEST_BITS, SystemTime::now())
 }
 
 #[test]
@@ -258,4 +258,109 @@ fn debug_names_the_certificates_and_never_shows_the_key() {
         shown,
         format!("SigningIdentity {{ root: \"{ROOT_NAME}\", leaf: \"{LEAF_NAME}\", .. }}")
     );
+}
+
+/// A made-up "now": 2027-01-15 08:00:00 UTC.
+fn t0() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+}
+
+fn window(from: SystemTime, to: SystemTime) -> Validity {
+    Validity {
+        not_before: Time::try_from(from).unwrap(),
+        not_after: Time::try_from(to).unwrap(),
+    }
+}
+
+/// Keeps `identity` in `dir` and `store` as `load_or_create` would.
+fn keep(dir: &Path, store: &MemoryKeyStore, identity: &SigningIdentity) {
+    store
+        .save(identity.key.to_pkcs8_der().unwrap().as_bytes())
+        .unwrap();
+    write_certificate(&dir.join(ROOT_FILE), identity.root()).unwrap();
+    write_certificate(&dir.join(LEAF_FILE), identity.leaf()).unwrap();
+}
+
+fn origin_at(dir: &Path, store: &MemoryKeyStore, now: SystemTime) -> Origin {
+    load_or_create_with(dir, store, TEST_BITS, now).unwrap().1
+}
+
+#[test]
+fn a_chain_is_made_valid_for_ten_years_from_the_clock_it_is_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MemoryKeyStore::default();
+    let (made, _) = load_or_create_with(dir.path(), &store, TEST_BITS, t0()).unwrap();
+    for certificate in [made.root(), made.leaf()] {
+        let validity = certificate.tbs_certificate.validity;
+        assert_eq!(validity.not_before.to_system_time(), t0());
+        assert_eq!(validity.not_after.to_system_time(), t0() + VALIDITY);
+    }
+}
+
+#[test]
+fn a_chain_is_loaded_only_within_its_validity() {
+    let second = Duration::from_secs(1);
+    let cases = [
+        ("at its start", t0(), Origin::Loaded),
+        ("at its end", t0() + VALIDITY, Origin::Loaded),
+        ("a second before it starts", t0() - second, Origin::Created),
+        (
+            "a second after it ends",
+            t0() + VALIDITY + second,
+            Origin::Created,
+        ),
+    ];
+    for (when, now, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryKeyStore::default();
+        load_or_create_with(dir.path(), &store, TEST_BITS, t0()).unwrap();
+        assert_eq!(origin_at(dir.path(), &store, now), expected, "{when}");
+    }
+}
+
+#[test]
+fn a_chain_whose_root_or_leaf_alone_has_expired_is_replaced() {
+    let past = window(t0() - VALIDITY * 2, t0() - VALIDITY);
+    let current = window(t0(), t0() + VALIDITY);
+    for (which, root, leaf) in [("root", past, current), ("leaf", current, past)] {
+        let identity = SigningIdentity::create_with(TEST_BITS, root, leaf).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryKeyStore::default();
+        keep(dir.path(), &store, &identity);
+        assert_eq!(
+            origin_at(dir.path(), &store, t0()),
+            Origin::Created,
+            "{which}"
+        );
+    }
+    let identity = SigningIdentity::create_with(TEST_BITS, current, current).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = MemoryKeyStore::default();
+    keep(dir.path(), &store, &identity);
+    assert_eq!(origin_at(dir.path(), &store, t0()), Origin::Loaded);
+}
+
+#[test]
+fn a_root_that_did_not_issue_the_leaf_is_replaced() {
+    let now = SystemTime::now();
+    // Another chain's root, with the same name but another key.
+    let dir = tempfile::tempdir().unwrap();
+    let store = MemoryKeyStore::default();
+    keep(dir.path(), &store, identity());
+    write_certificate(&dir.path().join(ROOT_FILE), other_identity().root()).unwrap();
+    assert_eq!(origin_at(dir.path(), &store, now), Origin::Created);
+
+    // The right key under another name.
+    let dir = tempfile::tempdir().unwrap();
+    let store = MemoryKeyStore::default();
+    keep(dir.path(), &store, identity());
+    let mut renamed = identity().root().clone();
+    renamed.tbs_certificate.subject = Name::from_str("CN=Someone Else").unwrap();
+    write_certificate(&dir.path().join(ROOT_FILE), &renamed).unwrap();
+    assert_eq!(origin_at(dir.path(), &store, now), Origin::Created);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = MemoryKeyStore::default();
+    keep(dir.path(), &store, identity());
+    assert_eq!(origin_at(dir.path(), &store, now), Origin::Loaded);
 }

@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey};
@@ -25,7 +25,9 @@ use x509_cert::ext::pkix::ExtendedKeyUsage;
 use x509_cert::name::Name;
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::{EncodePublicKey, SubjectPublicKeyInfoOwned};
-use x509_cert::time::Validity;
+use x509_cert::time::{Time, Validity};
+
+use crate::authenticode::issued_by;
 
 /// RSA modulus size for both keys (decision D3).
 pub const KEY_BITS: usize = 3072;
@@ -137,19 +139,31 @@ impl SigningIdentity {
         SigningKey::new(self.key.clone())
     }
 
-    /// A new chain with keys of `bits` bits, valid from now for ten years.
-    pub(crate) fn create(bits: usize) -> Result<SigningIdentity, SigningError> {
+    /// A new chain with keys of `bits` bits, valid for ten years from `now`.
+    pub(crate) fn create(bits: usize, now: SystemTime) -> Result<SigningIdentity, SigningError> {
+        let validity = Validity {
+            not_before: Time::try_from(now).map_err(crypto)?,
+            not_after: Time::try_from(now + VALIDITY).map_err(crypto)?,
+        };
+        SigningIdentity::create_with(bits, validity, validity)
+    }
+
+    /// A new chain whose root and leaf are valid over the given windows.
+    pub(crate) fn create_with(
+        bits: usize,
+        root_validity: Validity,
+        leaf_validity: Validity,
+    ) -> Result<SigningIdentity, SigningError> {
         let root_key = RsaPrivateKey::new(&mut OsRng, bits).map_err(crypto)?;
         let leaf_key = RsaPrivateKey::new(&mut OsRng, bits).map_err(crypto)?;
         let root_name = Name::from_str(ROOT_NAME).map_err(crypto)?;
         let root_public = public_key_info(&RsaPublicKey::from(&root_key))?;
         let root_signer = SigningKey::<Sha256>::new(root_key);
-        let validity = Validity::from_now(VALIDITY).map_err(crypto)?;
 
         let root = CertificateBuilder::new(
             Profile::Root,
             serial()?,
-            validity,
+            root_validity,
             root_name.clone(),
             root_public,
             &root_signer,
@@ -165,7 +179,7 @@ impl SigningIdentity {
                 enable_key_encipherment: false,
             },
             serial()?,
-            validity,
+            leaf_validity,
             Name::from_str(LEAF_NAME).map_err(crypto)?,
             public_key_info(&RsaPublicKey::from(&leaf_key))?,
             &root_signer,
@@ -180,6 +194,22 @@ impl SigningIdentity {
             leaf,
             key: leaf_key,
         })
+    }
+
+    /// Whether the root issued the leaf, both are valid at `now`, and the
+    /// key is the one the leaf certifies: a chain that can sign DLLs bottles
+    /// trust.
+    fn holds_at(&self, now: SystemTime) -> bool {
+        let current = |certificate: &Certificate| {
+            let validity = &certificate.tbs_certificate.validity;
+            validity.not_before.to_system_time() <= now
+                && now <= validity.not_after.to_system_time()
+        };
+        self.leaf.tbs_certificate.issuer == self.root.tbs_certificate.subject
+            && issued_by(&self.leaf, &self.root)
+            && current(&self.root)
+            && current(&self.leaf)
+            && self.key_matches_leaf()
     }
 
     /// Whether the key is the one the leaf certifies.
@@ -206,25 +236,27 @@ fn serial() -> Result<SerialNumber, SigningError> {
 
 /// The chain kept in `dir` with its key in `store`, or a new one of
 /// [`KEY_BITS`]-bit keys when none is kept or the parts kept do not belong
-/// together. A key store that cannot be read is an error, never a reason
-/// to make a new chain.
+/// together: a root that did not issue the leaf, a certificate not valid
+/// now, or a key that is not the leaf's. A key store that cannot be read
+/// is an error, never a reason to make a new chain.
 pub fn load_or_create(
     dir: &Path,
     store: &dyn KeyStore,
 ) -> Result<(SigningIdentity, Origin), SigningError> {
-    load_or_create_with(dir, store, KEY_BITS)
+    load_or_create_with(dir, store, KEY_BITS, SystemTime::now())
 }
 
 pub(crate) fn load_or_create_with(
     dir: &Path,
     store: &dyn KeyStore,
     bits: usize,
+    now: SystemTime,
 ) -> Result<(SigningIdentity, Origin), SigningError> {
     let key = store.load().map_err(SigningError::KeyStore)?;
-    if let Some(identity) = key.and_then(|key| load(dir, &key)) {
+    if let Some(identity) = key.and_then(|key| load(dir, &key, now)) {
         return Ok((identity, Origin::Loaded));
     }
-    let identity = SigningIdentity::create(bits)?;
+    let identity = SigningIdentity::create(bits, now)?;
     let key = identity.key.to_pkcs8_der().map_err(crypto)?;
     store.save(key.as_bytes()).map_err(SigningError::KeyStore)?;
     fs::create_dir_all(dir).map_err(|source| SigningError::Io {
@@ -236,9 +268,9 @@ pub(crate) fn load_or_create_with(
     Ok((identity, Origin::Created))
 }
 
-/// The chain in `dir` with `key`, when both certificates read and the key
-/// is the leaf's.
-fn load(dir: &Path, key: &[u8]) -> Option<SigningIdentity> {
+/// The chain in `dir` with `key`, when both certificates read and the
+/// chain holds at `now`.
+fn load(dir: &Path, key: &[u8], now: SystemTime) -> Option<SigningIdentity> {
     let read = |name: &str| {
         fs::read(dir.join(name))
             .ok()
@@ -249,7 +281,7 @@ fn load(dir: &Path, key: &[u8]) -> Option<SigningIdentity> {
         leaf: read(LEAF_FILE)?,
         key: RsaPrivateKey::from_pkcs8_der(key).ok()?,
     };
-    identity.key_matches_leaf().then_some(identity)
+    identity.holds_at(now).then_some(identity)
 }
 
 /// Writes `certificate` to `path` through a temporary file renamed over it.
@@ -270,6 +302,7 @@ fn write_certificate(path: &Path, certificate: &Certificate) -> Result<(), Signi
 #[cfg(test)]
 pub(crate) mod testing {
     use std::sync::OnceLock;
+    use std::time::SystemTime;
 
     use super::SigningIdentity;
 
@@ -280,13 +313,13 @@ pub(crate) mod testing {
     /// One throwaway chain.
     pub(crate) fn identity() -> &'static SigningIdentity {
         static IDENTITY: OnceLock<SigningIdentity> = OnceLock::new();
-        IDENTITY.get_or_init(|| SigningIdentity::create(TEST_BITS).unwrap())
+        IDENTITY.get_or_init(|| SigningIdentity::create(TEST_BITS, SystemTime::now()).unwrap())
     }
 
     /// A second, unrelated throwaway chain with the same names.
     pub(crate) fn other_identity() -> &'static SigningIdentity {
         static IDENTITY: OnceLock<SigningIdentity> = OnceLock::new();
-        IDENTITY.get_or_init(|| SigningIdentity::create(TEST_BITS).unwrap())
+        IDENTITY.get_or_init(|| SigningIdentity::create(TEST_BITS, SystemTime::now()).unwrap())
     }
 }
 
