@@ -7,67 +7,9 @@ use std::process::Command;
 
 use cms::signed_data::SignerInfo;
 
+use super::testing::{AMD64, FILE_ALIGNMENT, I386, PE_HEADER, dll, pe};
 use super::*;
 use crate::signing::testing::{identity, other_identity};
-
-/// `IMAGE_FILE_MACHINE_I386` and `IMAGE_FILE_MACHINE_AMD64`.
-const I386: u16 = 0x014c;
-const AMD64: u16 = 0x8664;
-/// Where the PE header starts, and the file alignment of sections.
-const PE_HEADER: usize = 0x40;
-const FILE_ALIGNMENT: usize = 0x200;
-
-/// A minimal DLL: headers, `sections` sections of one file-aligned block
-/// each, then `overlay` bytes after them.
-fn pe(machine: u16, sections: usize, overlay: usize) -> Vec<u8> {
-    let wide = machine == AMD64;
-    let optional_size: usize = if wide { 240 } else { 224 };
-    let mut out = vec![0; FILE_ALIGNMENT];
-    out[..2].copy_from_slice(b"MZ");
-    out[0x3c..0x40].copy_from_slice(&(PE_HEADER as u32).to_le_bytes());
-    let mut header = Vec::new();
-    header.extend_from_slice(b"PE\0\0");
-    header.extend_from_slice(&machine.to_le_bytes());
-    header.extend_from_slice(&(sections as u16).to_le_bytes());
-    header.extend_from_slice(&[0; 12]);
-    header.extend_from_slice(&(optional_size as u16).to_le_bytes());
-    header.extend_from_slice(&0x2102u16.to_le_bytes());
-
-    let mut optional = vec![0u8; optional_size];
-    let put16 = |o: &mut [u8], at: usize, v: u16| o[at..at + 2].copy_from_slice(&v.to_le_bytes());
-    let put32 = |o: &mut [u8], at: usize, v: u32| o[at..at + 4].copy_from_slice(&v.to_le_bytes());
-    put16(&mut optional, 0, if wide { 0x20b } else { 0x10b });
-    put32(&mut optional, 32, 0x1000);
-    put32(&mut optional, 36, FILE_ALIGNMENT as u32);
-    put16(&mut optional, 40, 6);
-    put16(&mut optional, 48, 6);
-    put32(&mut optional, 56, 0x1000 * (sections as u32 + 1));
-    put32(&mut optional, 60, FILE_ALIGNMENT as u32);
-    put16(&mut optional, 68, 3);
-    put32(&mut optional, if wide { 108 } else { 92 }, 16);
-    header.extend_from_slice(&optional);
-
-    for index in 0..sections {
-        let mut section = [0u8; 40];
-        section[..5].copy_from_slice(b".data");
-        section[8..12].copy_from_slice(&(FILE_ALIGNMENT as u32).to_le_bytes());
-        section[12..16].copy_from_slice(&(0x1000 * (index as u32 + 1)).to_le_bytes());
-        section[16..20].copy_from_slice(&(FILE_ALIGNMENT as u32).to_le_bytes());
-        section[20..24].copy_from_slice(&((FILE_ALIGNMENT * (index + 1)) as u32).to_le_bytes());
-        section[36..40].copy_from_slice(&0xc000_0040u32.to_le_bytes());
-        header.extend_from_slice(&section);
-    }
-    out[PE_HEADER..PE_HEADER + header.len()].copy_from_slice(&header);
-    for index in 0..sections {
-        out.extend((0..FILE_ALIGNMENT).map(|i| (i * 7 + index * 13) as u8));
-    }
-    out.extend((0..overlay).map(|i| (i * 3) as u8));
-    out
-}
-
-fn dll() -> Vec<u8> {
-    pe(AMD64, 2, 0)
-}
 
 fn offsets(image: &[u8]) -> ::authenticode::PeOffsets {
     with_pe(image, |pe| pe.offsets()).unwrap().unwrap()

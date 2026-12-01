@@ -31,8 +31,11 @@
 //!    per-file detail stays in the result for the log.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bottle::{Bottle, BottleChange, BottleIdentity};
+use crate::gptk::{DllSignature, GptkSource};
 use crate::report::{FileReport, Outcome, Report, Summary};
 
 /// Hears a job's progress. Called on the job's own thread, between steps.
@@ -43,6 +46,29 @@ pub trait JobSink {
     fn log(&self, line: &str);
     /// A target got its one outcome.
     fn target_finished(&self, path: &Path, outcome: &TargetOutcome);
+    /// How far a long step has come, such as a download: `done` of
+    /// `total`, when the total is known.
+    fn progress(&self, _done: u64, _total: Option<u64>) {}
+}
+
+/// Asks a job to stop. Every clone shares one request; the job looks at
+/// it between steps and stops before it starts changing anything more, so
+/// nothing is left half done.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> CancelToken {
+        CancelToken::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 /// A sink that hears nothing.
@@ -146,6 +172,27 @@ pub struct JobReport {
     pub runner: RunnerResult,
     /// One per bottle named, in the order given.
     pub bottles: Vec<BottleResult>,
+}
+
+/// One CrossOver's part of a GPTK job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GptkInstallResult {
+    pub path: PathBuf,
+    pub name: String,
+    pub outcome: TargetOutcome,
+    /// What its `apple_gptk` holds after the job, read from disk.
+    pub source: GptkSource,
+    pub dlls: Vec<DllSignature>,
+    /// D3DMetal's identity after the job.
+    pub identity: Report,
+}
+
+/// What a GPTK install or restore did. Bottles come with the next part of
+/// this work; for now a job touches only the CrossOver installs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GptkJobReport {
+    /// One per CrossOver named, in the order given.
+    pub installs: Vec<GptkInstallResult>,
 }
 
 /// Whether a bottle may get the identity after the runner step of apply.

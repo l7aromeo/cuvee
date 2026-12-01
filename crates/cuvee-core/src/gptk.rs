@@ -1,9 +1,12 @@
 //! Apple's Game Porting Toolkit as Cuvee installs it into CrossOver: the
 //! "Evaluation environment for Windows games" Apple offers for download.
 
+pub(crate) mod install;
 mod payload;
+pub(crate) mod tree;
 mod version;
 
+pub use install::{DllSignature, GptkKind, GptkSource};
 pub use payload::{Payload, PayloadError, Verifier};
 pub use version::{GptkVersion, Prerelease};
 

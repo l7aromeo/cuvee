@@ -7,12 +7,14 @@ use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange};
 use crate::crossover::{self, CrossOverInstall, GptkDir, ProcessProbe, Ps};
 use crate::error::{Blocker, Error, Result};
+use crate::gptk::{self, Verifier};
 use crate::identity::GpuIdentity;
 use crate::jobs::{self, BottleResult, GptkResult, JobReport, JobSink, RunnerResult};
 use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
 use crate::report::{FileReport, Outcome, Report, Summary};
 use crate::runner::{self, GptkView, Runner, RunnerKind};
+use crate::signing::{self, KeyStore};
 use crate::yaagl::{self, YaaglInstall};
 
 /// A runner a job works on, with what it needs, checked.
@@ -63,6 +65,10 @@ pub struct Engine {
     signer: Box<dyn Signer>,
     processes: Box<dyn ProcessProbe>,
     apple: AppleClient,
+    /// Where the key that signs GPTK's DLLs is kept. None until the app
+    /// gives one: a key kept nowhere would make a new chain every launch.
+    key_store: Option<Box<dyn KeyStore>>,
+    verifier: Box<dyn Verifier>,
 }
 
 impl Engine {
@@ -74,7 +80,22 @@ impl Engine {
             signer: Box::new(Codesign),
             processes: Box::new(Ps),
             apple: AppleClient::new(),
+            key_store: None,
+            verifier: Box::new(Codesign),
         }
+    }
+
+    /// Keeps the key that signs GPTK's DLLs in `store`; installing GPTK
+    /// needs one.
+    pub fn with_key_store(mut self, store: Box<dyn KeyStore>) -> Engine {
+        self.key_store = Some(store);
+        self
+    }
+
+    /// Checks GPTK's D3DMetal for Apple's signature with `verifier`.
+    pub fn with_verifier(mut self, verifier: Box<dyn Verifier>) -> Engine {
+        self.verifier = verifier;
+        self
     }
 
     pub fn with_signer(mut self, signer: Box<dyn Signer>) -> Engine {
@@ -292,17 +313,31 @@ impl Engine {
             gptk: install
                 .gptk
                 .iter()
-                .map(|g| GptkView {
-                    dir: g.dir.clone(),
-                    d3dmetal_version: g.d3dmetal_version.clone(),
-                    identity: self
-                        .d3dmetal_identity_status(install, g, identity)
-                        .unwrap_or_else(unsupported),
-                })
+                .map(|g| self.gptk_view(install, g))
                 .collect(),
             dxmt_present: install.dxmt_dir.is_some(),
             render_backend: None,
             blockers: self.preflight(install, identity),
+        }
+    }
+
+    /// One GPTK folder of `install` as the window shows it.
+    pub(crate) fn gptk_view(&self, install: &CrossOverInstall, gptk: &GptkDir) -> GptkView {
+        let identity = RunnerKind::CrossOver.identity();
+        let root = signing::kept_root(&self.paths.signing());
+        let dlls = gptk::install::dlls(&gptk.dir, root.as_ref());
+        let kind = gptk::install::kind(&gptk.dir);
+        GptkView {
+            dir: gptk.dir.clone(),
+            d3dmetal_version: gptk.d3dmetal_version.clone(),
+            identity: self
+                .d3dmetal_identity_status(install, gptk, identity)
+                .unwrap_or_else(unsupported),
+            kind,
+            source: gptk::install::source(&self.paths, install, &gptk.dir, &dlls),
+            original_kept: kind == gptk::GptkKind::Current
+                && gptk::install::original_kept(&self.paths, install),
+            dlls,
         }
     }
 
@@ -630,6 +665,8 @@ impl Engine {
         Ok(Report::new(targets.iter().map(act).collect()))
     }
 }
+
+mod gptk_jobs;
 
 #[cfg(test)]
 mod tests;

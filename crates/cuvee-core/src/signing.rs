@@ -154,9 +154,20 @@ impl SigningIdentity {
         root_validity: Validity,
         leaf_validity: Validity,
     ) -> Result<SigningIdentity, SigningError> {
+        SigningIdentity::create_named(bits, root_validity, leaf_validity, ROOT_NAME, LEAF_NAME)
+    }
+
+    /// A new chain with these names for its root and leaf.
+    fn create_named(
+        bits: usize,
+        root_validity: Validity,
+        leaf_validity: Validity,
+        root_name: &str,
+        leaf_name: &str,
+    ) -> Result<SigningIdentity, SigningError> {
         let root_key = RsaPrivateKey::new(&mut OsRng, bits).map_err(crypto)?;
         let leaf_key = RsaPrivateKey::new(&mut OsRng, bits).map_err(crypto)?;
-        let root_name = Name::from_str(ROOT_NAME).map_err(crypto)?;
+        let root_name = Name::from_str(root_name).map_err(crypto)?;
         let root_public = public_key_info(&RsaPublicKey::from(&root_key))?;
         let root_signer = SigningKey::<Sha256>::new(root_key);
 
@@ -180,7 +191,7 @@ impl SigningIdentity {
             },
             serial()?,
             leaf_validity,
-            Name::from_str(LEAF_NAME).map_err(crypto)?,
+            Name::from_str(leaf_name).map_err(crypto)?,
             public_key_info(&RsaPublicKey::from(&leaf_key))?,
             &root_signer,
         )
@@ -284,6 +295,13 @@ fn load(dir: &Path, key: &[u8], now: SystemTime) -> Option<SigningIdentity> {
     identity.holds_at(now).then_some(identity)
 }
 
+/// The root certificate kept in `dir`, read without the key, to tell
+/// Cuvee's signatures apart; `None` when none is kept or it cannot be read.
+pub(crate) fn kept_root(dir: &Path) -> Option<Certificate> {
+    let der = fs::read(dir.join(ROOT_FILE)).ok()?;
+    Certificate::from_der(&der).ok()
+}
+
 /// Writes `certificate` to `path` through a temporary file renamed over it.
 fn write_certificate(path: &Path, certificate: &Certificate) -> Result<(), SigningError> {
     let der = certificate.to_der().map_err(crypto)?;
@@ -314,6 +332,43 @@ pub(crate) mod testing {
     pub(crate) fn identity() -> &'static SigningIdentity {
         static IDENTITY: OnceLock<SigningIdentity> = OnceLock::new();
         IDENTITY.get_or_init(|| SigningIdentity::create(TEST_BITS, SystemTime::now()).unwrap())
+    }
+
+    /// A chain of someone else's, with names of its own, standing in for a
+    /// vendor's.
+    pub(crate) fn foreign_identity() -> &'static SigningIdentity {
+        static IDENTITY: OnceLock<SigningIdentity> = OnceLock::new();
+        IDENTITY.get_or_init(|| {
+            let now = SystemTime::now();
+            let validity = super::Validity {
+                not_before: super::Time::try_from(now).unwrap(),
+                not_after: super::Time::try_from(now + super::VALIDITY).unwrap(),
+            };
+            SigningIdentity::create_named(
+                TEST_BITS,
+                validity,
+                validity,
+                "CN=Made-up Vendor Root,O=Made-up Vendor",
+                "CN=Made-up Vendor Signing,O=Made-up Vendor",
+            )
+            .unwrap()
+        })
+    }
+
+    /// A key store holding `identity`'s key, with its certificates written
+    /// to `dir`, so [`super::load_or_create`] loads it rather than making
+    /// a chain of full-size keys.
+    pub(crate) fn kept(dir: &std::path::Path, identity: &SigningIdentity) -> super::MemoryKeyStore {
+        use super::KeyStore;
+        use rsa::pkcs8::EncodePrivateKey;
+        std::fs::create_dir_all(dir).unwrap();
+        super::write_certificate(&dir.join(super::ROOT_FILE), &identity.root).unwrap();
+        super::write_certificate(&dir.join(super::LEAF_FILE), &identity.leaf).unwrap();
+        let store = super::MemoryKeyStore::default();
+        store
+            .save(identity.key.to_pkcs8_der().unwrap().as_bytes())
+            .unwrap();
+        store
     }
 
     /// A second, unrelated throwaway chain with the same names.

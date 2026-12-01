@@ -293,6 +293,21 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    /// The same target with its installed files and what is signed under
+    /// `to` instead of `from`, keeping its originals where they are kept
+    /// for `from`: a tree being built beside the one it replaces.
+    pub(crate) fn moved(&self, from: &Path, to: &Path) -> Target {
+        let at = |path: &Path| match path.strip_prefix(from) {
+            Ok(rest) => to.join(rest),
+            Err(_) => path.to_path_buf(),
+        };
+        let mut moved = self.clone();
+        moved.installed.binary = at(&self.installed.binary);
+        moved.installed.companions = self.installed.companions.iter().map(|c| at(c)).collect();
+        moved.sign_path = at(&self.sign_path);
+        moved
+    }
+
     fn report(&self, before: FileState, after: FileState, outcome: Outcome) -> FileReport {
         FileReport {
             label: self.label.clone(),
@@ -482,22 +497,55 @@ fn install(
 /// already. A kept original of another build is never replaced: patching
 /// is refused instead. Companions are written first and the binary last,
 /// so a kept binary always comes with its companions.
-fn keep_original(target: &Target, installed: &Inspection) -> Result<(), Outcome> {
+/// Why `installed`, an original, could not be kept: the original of another
+/// build is kept already (`Refused`), or the kept file cannot be read
+/// (`Failed`). `Ok(true)` when this build's original is kept already,
+/// `Ok(false)` when nothing usable is kept and it may be written.
+fn kept_already(target: &Target, installed: &Inspection) -> Result<bool, Outcome> {
     match target.load(&target.keep.binary) {
-        Ok(Some(kept)) if kept.state == FileState::Original => {
-            return match same_build(&kept, installed) {
-                Ok(()) => Ok(()),
-                Err(_) => Err(Outcome::Refused {
-                    reason: format!(
-                        "{} holds the original of another build, which must not be lost. Move it elsewhere, then try again.",
-                        target.keep.binary.display()
-                    ),
-                }),
-            };
-        }
-        Err(reason) => return Err(Outcome::Failed { reason }),
+        Ok(Some(kept)) if kept.state == FileState::Original => match same_build(&kept, installed) {
+            Ok(()) => Ok(true),
+            Err(_) => Err(Outcome::Refused {
+                reason: format!(
+                    "{} holds the original of another build, which must not be lost. Move it elsewhere, then try again.",
+                    target.keep.binary.display()
+                ),
+            }),
+        },
+        Err(reason) => Err(Outcome::Failed { reason }),
         // Nothing kept, or a kept file that is no original: (re)write it.
-        Ok(_) => {}
+        Ok(_) => Ok(false),
+    }
+}
+
+/// Why applying the identity to a binary holding `data`, once it is
+/// installed at the target's place, would be refused or fail for want of
+/// a place to keep its original; `None` when it would not.
+pub(crate) fn keep_refusal(target: &Target, data: Vec<u8>) -> Option<String> {
+    let inspection = Inspection::of(data, &target.sites);
+    if inspection.state != FileState::Original {
+        return None;
+    }
+    match kept_already(target, &inspection) {
+        Err(Outcome::Refused { reason } | Outcome::Failed { reason }) => Some(reason),
+        _ => None,
+    }
+}
+
+/// Where the original of a binary holding `data` is: `None` when `data` is
+/// itself one (an original, or a build the engine has no sites for), else
+/// the kept files of the same build. `Err` names why none was found.
+pub(crate) fn original_of(target: &Target, data: Vec<u8>) -> Result<Option<Files>, String> {
+    let inspection = Inspection::of(data, &target.sites);
+    match inspection.state {
+        FileState::Original | FileState::Unrecognised { .. } => Ok(None),
+        _ => find_kept(target, &inspection).map(|(files, _)| Some(files)),
+    }
+}
+
+fn keep_original(target: &Target, installed: &Inspection) -> Result<(), Outcome> {
+    if kept_already(target, installed)? {
+        return Ok(());
     }
     let failed = |reason: String| Outcome::Failed { reason };
     for (from, to) in target

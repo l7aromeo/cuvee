@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bottle::Backend;
 use crate::error::Blocker;
+use crate::gptk::{DllSignature, GptkKind, GptkSource};
 use crate::identity::GpuIdentity;
 use crate::report::Report;
 
@@ -34,6 +35,14 @@ pub struct GptkView {
     /// D3DMetal's NVAPI identity; Unsupported for D3DMetal builds the engine
     /// has no sites for (the reason says so).
     pub identity: Report,
+    /// Whether this is the folder Cuvee installs GPTK into.
+    pub kind: GptkKind,
+    pub source: GptkSource,
+    /// Whether CrossOver's own GPTK is kept for this version, so restore can
+    /// put it back.
+    pub original_kept: bool,
+    /// Whose signature each Windows DLL carries.
+    pub dlls: Vec<DllSignature>,
 }
 
 /// Everything the window shows about one runner.

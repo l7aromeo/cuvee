@@ -170,6 +170,9 @@ pub enum BlockerKind {
     CannotCheckRunning,
     AwaitingFirstLaunch,
     NotWritable,
+    /// A volume lacks the space an install needs; the sentence gives both
+    /// sizes.
+    NotEnoughSpace,
 }
 
 /// A reason patching must not start now.
@@ -190,11 +193,98 @@ impl From<core::Blocker> for Blocker {
             core::Blocker::CannotCheckRunning { app, .. } => (BlockerKind::CannotCheckRunning, app),
             core::Blocker::AwaitingFirstLaunch { app } => (BlockerKind::AwaitingFirstLaunch, app),
             core::Blocker::NotWritable { path } => (BlockerKind::NotWritable, path),
+            core::Blocker::NotEnoughSpace { path, .. } => (BlockerKind::NotEnoughSpace, path),
         };
         Blocker {
             kind,
             path: text(path),
             message,
+        }
+    }
+}
+
+/// Which of CrossOver's GPTK folders this is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GptkKind {
+    /// `apple_gptk`, which CrossOver uses and Cuvee installs into.
+    Current,
+    /// Another, such as `apple_gptk3`; shown, never changed.
+    Fallback,
+}
+
+impl From<core::GptkKind> for GptkKind {
+    fn from(kind: core::GptkKind) -> Self {
+        match kind {
+            core::GptkKind::Current => GptkKind::Current,
+            core::GptkKind::Fallback => GptkKind::Fallback,
+        }
+    }
+}
+
+/// Where the GPTK in a folder came from.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum GptkSource {
+    /// As CrossOver shipped it.
+    CodeWeavers,
+    /// Installed by Cuvee, and unchanged since but for the identity.
+    Cuvee { release: String },
+    /// Installed by an earlier tool, which left its stamp.
+    EarlierTool { stamp: String },
+    /// None of these; the reason says what is unlike them.
+    Unrecognised { reason: String },
+}
+
+impl From<core::GptkSource> for GptkSource {
+    fn from(source: core::GptkSource) -> Self {
+        match source {
+            core::GptkSource::CodeWeavers => GptkSource::CodeWeavers,
+            core::GptkSource::Cuvee { release } => GptkSource::Cuvee { release },
+            core::GptkSource::EarlierTool { stamp } => GptkSource::EarlierTool { stamp },
+            core::GptkSource::Unrecognised { reason } => GptkSource::Unrecognised { reason },
+        }
+    }
+}
+
+/// Whose Authenticode signature a Windows DLL carries.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SignatureState {
+    Unsigned,
+    /// Signed by Cuvee's own chain, and unchanged since.
+    Ours,
+    /// Signed by someone else, such as Apple or CodeWeavers.
+    Others,
+    /// Names Cuvee's root but does not hold; the reason says why.
+    Invalid {
+        why: String,
+    },
+}
+
+impl From<core::SignatureState> for SignatureState {
+    fn from(state: core::SignatureState) -> Self {
+        match state {
+            core::SignatureState::Unsigned => SignatureState::Unsigned,
+            core::SignatureState::Ours => SignatureState::Ours,
+            core::SignatureState::Others => SignatureState::Others,
+            core::SignatureState::Invalid { why } => SignatureState::Invalid { why },
+        }
+    }
+}
+
+/// One of a GPTK folder's Windows DLLs and whose signature it carries.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DllSignature {
+    /// The file's name, such as `dxgi.dll`.
+    pub label: String,
+    pub path: String,
+    pub state: SignatureState,
+}
+
+impl From<core::DllSignature> for DllSignature {
+    fn from(dll: core::DllSignature) -> Self {
+        DllSignature {
+            label: dll.label,
+            path: text(&dll.path),
+            state: dll.state.into(),
         }
     }
 }
@@ -206,6 +296,12 @@ pub struct GptkFolder {
     pub d3dmetal_version: Option<String>,
     /// State of the GPU identity in its D3DMetal.
     pub identity: PatchReport,
+    pub kind: GptkKind,
+    pub source: GptkSource,
+    /// Whether CrossOver's own GPTK is kept for this version, so Restore can
+    /// put it back.
+    pub original_kept: bool,
+    pub dlls: Vec<DllSignature>,
 }
 
 impl From<core::GptkView> for GptkFolder {
@@ -214,6 +310,10 @@ impl From<core::GptkView> for GptkFolder {
             dir: text(&view.dir),
             d3dmetal_version: view.d3dmetal_version,
             identity: view.identity.into(),
+            kind: view.kind.into(),
+            source: view.source.into(),
+            original_kept: view.original_kept,
+            dlls: view.dlls.into_iter().map(Into::into).collect(),
         }
     }
 }

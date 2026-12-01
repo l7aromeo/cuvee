@@ -294,7 +294,7 @@ pub(crate) mod testing {
     /// holding 64 KiB that do not compress, so the image is mostly data.
     /// Converting takes seconds, so only the checksum test makes one.
     pub(crate) fn compressed_image(dir: &Path) -> PathBuf {
-        let plain = make_image(dir, "Compressed", |source| {
+        compressed(dir, "Compressed", |source| {
             let mut state = 0x2545_f491_4f6c_dd1d_u64;
             let data: Vec<u8> = (0..65_536)
                 .map(|_| {
@@ -305,8 +305,14 @@ pub(crate) mod testing {
                 })
                 .collect();
             std::fs::write(source.join("data.bin"), data).unwrap();
-        });
-        let image = dir.join("Compressed-udzo.dmg");
+        })
+    }
+
+    /// A compressed image with checksums of the folder `build` fills, in
+    /// `dir`.
+    pub(crate) fn compressed(dir: &Path, name: &str, build: impl FnOnce(&Path)) -> PathBuf {
+        let plain = make_image(dir, name, build);
+        let image = dir.join(format!("{name}-udzo.dmg"));
         let status = Command::new(super::HDIUTIL)
             .args(["convert", "-quiet", "-format", "UDZO", "-o"])
             .arg(&image)

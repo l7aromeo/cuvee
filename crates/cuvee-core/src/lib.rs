@@ -40,10 +40,13 @@ pub use crossover::{CrossOverInstall, GptkDir, ProcessProbe, Ps};
 pub use dmg::{Attached, DmgError, sweep as sweep_mounts};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
-pub use gptk::{GptkVersion, Payload, PayloadError, Prerelease, Verifier};
+pub use gptk::{
+    DllSignature, GptkKind, GptkSource, GptkVersion, Payload, PayloadError, Prerelease, Verifier,
+};
 pub use identity::{DriverVersion, GpuIdentity, NVIDIA_VENDOR_ID, arch};
 pub use jobs::{
-    BottleResult, GptkResult, JobReport, JobSink, NoSink, RunnerResult, TargetOutcome, fold,
+    BottleResult, CancelToken, GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink,
+    NoSink, RunnerResult, TargetOutcome, fold,
 };
 pub use patch::{Codesign, Signer};
 pub use paths::Paths;
