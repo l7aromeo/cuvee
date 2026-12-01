@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange};
 use crate::crossover::{self, CrossOverInstall, GptkDir, ProcessProbe, Ps};
 use crate::error::{Blocker, Error, Result};
@@ -61,15 +62,18 @@ pub struct Engine {
     paths: Paths,
     signer: Box<dyn Signer>,
     processes: Box<dyn ProcessProbe>,
+    apple: AppleClient,
 }
 
 impl Engine {
-    /// An engine signing with codesign and listing processes with ps.
+    /// An engine signing with codesign, listing processes with ps and
+    /// talking to developer.apple.com.
     pub fn new(paths: Paths) -> Engine {
         Engine {
             paths,
             signer: Box::new(Codesign),
             processes: Box::new(Ps),
+            apple: AppleClient::new(),
         }
     }
 
@@ -81,6 +85,21 @@ impl Engine {
     pub fn with_process_probe(mut self, processes: Box<dyn ProcessProbe>) -> Engine {
         self.processes = processes;
         self
+    }
+
+    pub fn with_apple(mut self, apple: AppleClient) -> Engine {
+        self.apple = apple;
+        self
+    }
+
+    /// The GPTK releases Apple offers this Apple ID, newest first, asked
+    /// with the session cookies of the app's sign-in, which are kept only
+    /// for this call.
+    pub fn list_gptk_releases(
+        &self,
+        cookies: &AppleCookies,
+    ) -> std::result::Result<Vec<GptkRelease>, AppleError> {
+        self.apple.list_releases(cookies)
     }
 
     pub fn paths(&self) -> &Paths {

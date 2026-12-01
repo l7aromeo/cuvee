@@ -219,14 +219,15 @@ fn remote_path<'a>(entry: &'a Map<String, Value>, place: &str) -> Result<Option<
 }
 
 /// An absolute path to a `.dmg` with nothing that would change its meaning
-/// in a URL or a folder: no whitespace or control characters, no `..`, no
-/// query or fragment.
-fn is_disk_image_path(path: &str) -> bool {
+/// in a URL or a folder: visible ASCII only, so no space, control or
+/// non-ASCII character, and no `..`, query or fragment. The path goes into
+/// the download address unencoded, as the scripts send it.
+pub(crate) fn is_disk_image_path(path: &str) -> bool {
     path.starts_with('/')
         && path.to_lowercase().ends_with(DISK_IMAGE_EXTENSION)
-        && !path
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '?' || c == '#')
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'?' && b != b'#')
         && !path.split('/').any(|part| part == "..")
 }
 

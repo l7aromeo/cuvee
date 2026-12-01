@@ -24,7 +24,10 @@ mod runner;
 mod sites;
 mod yaagl;
 
-pub use apple::{GPTK_NAME_PREFIX, GptkRelease, ListingDate, ListingError, gptk_releases};
+pub use apple::{
+    AppleClient, AppleCookies, AppleError, Download, DownloadProgress, GPTK_NAME_PREFIX,
+    GptkRelease, ListingDate, ListingError, gptk_releases,
+};
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
 pub use crossover::{CrossOverInstall, GptkDir, ProcessProbe, Ps};
 pub use engine::Engine;

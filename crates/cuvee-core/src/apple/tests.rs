@@ -360,6 +360,7 @@ fn a_file_that_is_not_a_plain_disk_image_path_is_refused_naming_it() {
         "/Developer_Tools/Sample Kit/Sample.dmg",
         "/Developer_Tools/Sample/Sample.dmg\\t",
         "/Developer_Tools/Sample/\\u0007.dmg",
+        "/Developer_Tools/Sample/\u{e9}.dmg",
         "/Developer_Tools/Sample/Sample.dmg?x=.dmg",
         "/Developer_Tools/Sample/Sample.dmg#.dmg",
         "/Developer_Tools/../Sample.dmg",
