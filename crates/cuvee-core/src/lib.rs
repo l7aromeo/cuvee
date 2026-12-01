@@ -7,6 +7,7 @@
 mod apple;
 mod authenticode;
 mod bottle;
+mod certstore;
 mod crossover;
 mod engine;
 mod error;
@@ -24,6 +25,7 @@ mod report;
 mod runner;
 mod signing;
 mod sites;
+mod winereg;
 mod yaagl;
 
 pub use crate::authenticode::{AuthenticodeError, SignatureState, pe_signature, sign_pe};
@@ -32,6 +34,7 @@ pub use apple::{
     GptkRelease, ListingDate, ListingError, gptk_releases,
 };
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
+pub use certstore::{RootTrust, TRUSTED_ROOT, thumbprint};
 pub use crossover::{CrossOverInstall, GptkDir, ProcessProbe, Ps};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
