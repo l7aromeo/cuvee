@@ -1,6 +1,9 @@
 //! Reading GitHub's answers about DXMT: its releases, the CI runs of its
-//! last commits on `main`, and the artifacts of a run. Each reader takes
-//! the JSON GitHub sent and keeps only what Cuvee installs.
+//! last commits on `main`, the artifacts of a run, and the mirror's copies
+//! of those artifacts. Each reader takes the JSON GitHub sent and keeps
+//! only what Cuvee installs.
+
+use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
@@ -14,6 +17,8 @@ pub(crate) fn archive_name(tag: &str) -> String {
 /// ones built with Direct3D 12.
 pub(crate) const ARTIFACT_X86_64: &str = "clang-release-x86_64-windows-cross";
 pub(crate) const ARTIFACT_X86: &str = "clang-release-x86-windows-cross";
+/// The mirror tags each copied run `run-<run id>`.
+const MIRROR_TAG_PREFIX: &str = "run-";
 /// How GitHub writes a file's digest.
 const DIGEST_PREFIX: &str = "sha256:";
 /// Hex digits of a SHA-256 and of a Git commit id.
@@ -31,8 +36,19 @@ const SUCCESS: &str = "success";
 pub struct DxmtBuilds {
     /// Newest first.
     pub releases: Vec<DxmtRelease>,
-    /// The last commits on `main` whose CI run succeeded, newest first.
+    /// The last commits on `main` whose CI run succeeded and whose build
+    /// the mirror holds unchanged, newest first.
     pub commits: Vec<DxmtCommitBuild>,
+    /// Commit builds the mirror holds but Cuvee does not offer, and why.
+    pub withheld: Vec<WithheldBuild>,
+}
+
+/// A commit build the mirror holds that is not DXMT's, or not whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithheldBuild {
+    pub sha: String,
+    pub run_id: u64,
+    pub why: String,
 }
 
 /// A stable release of DXMT.
@@ -57,7 +73,8 @@ pub struct ReleaseAsset {
     pub sha256: Option<String>,
 }
 
-/// The build of one commit on `main`, from its CI run.
+/// The build of one commit on `main`, from its CI run, as the mirror holds
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DxmtCommitBuild {
     /// The full commit id.
@@ -67,23 +84,46 @@ pub struct DxmtCommitBuild {
     /// When its run started, as GitHub writes it (ISO 8601, UTC).
     pub date: String,
     pub run_id: u64,
-    /// The 64-bit build; `None` when the run has no such artifact.
-    pub x86_64: Option<RunArtifact>,
-    /// The 32-bit build, as above.
-    pub x86: Option<RunArtifact>,
+    /// The 64-bit build.
+    pub x86_64: RunArtifact,
+    /// The 32-bit build.
+    pub x86: RunArtifact,
 }
 
-/// One artifact of a CI run.
+/// One artifact of a CI run, as the mirror holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunArtifact {
-    pub id: u64,
+    /// The mirror's copy's size.
     pub size: u64,
-    /// SHA-256 in lower-case hex, when GitHub gives one.
-    pub sha256: Option<String>,
-    /// GitHub keeps artifacts 90 days; an expired one cannot be downloaded.
+    /// SHA-256 in lower-case hex, as DXMT's CI lists it; the mirror's copy
+    /// has the same.
+    pub sha256: String,
+    /// DXMT's own copy is gone after 90 days; the mirror's stays.
     pub expired: bool,
-    /// When it expires or expired, as GitHub writes it.
+    /// When DXMT's copy expires or expired, as GitHub writes it.
     pub expires: String,
+}
+
+/// One clang artifact as DXMT's CI lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Artifact {
+    pub(crate) sha256: Option<String>,
+    pub(crate) expired: bool,
+    pub(crate) expires: String,
+}
+
+/// One copied artifact on the mirror.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MirrorAsset {
+    pub(crate) size: u64,
+    pub(crate) sha256: Option<String>,
+}
+
+/// The copies of one run on the mirror.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MirrorRun {
+    pub(crate) x86_64: Option<MirrorAsset>,
+    pub(crate) x86: Option<MirrorAsset>,
 }
 
 /// A CI run that built a commit, before its artifacts are read.
@@ -195,7 +235,7 @@ pub(crate) fn runs(json: &[u8], count: usize) -> Result<Vec<Run>, String> {
 
 /// The 64-bit and 32-bit clang builds in a `GET /repos/…/actions/runs/…/
 /// artifacts` answer.
-pub(crate) fn artifacts(json: &[u8]) -> Result<(Option<RunArtifact>, Option<RunArtifact>), String> {
+pub(crate) fn artifacts(json: &[u8]) -> Result<(Option<Artifact>, Option<Artifact>), String> {
     let value = parse(json)?;
     let entries = value
         .get("artifacts")
@@ -210,15 +250,123 @@ pub(crate) fn artifacts(json: &[u8]) -> Result<(Option<RunArtifact>, Option<RunA
             ARTIFACT_X86 => &mut x86,
             _ => continue,
         };
-        *slot = Some(RunArtifact {
-            id: number(artifact, "id")?,
-            size: number(artifact, "size_in_bytes")?,
+        *slot = Some(Artifact {
             sha256: digest(artifact)?,
             expired: boolean(artifact, "expired")?,
             expires: string(artifact, "expires_at")?.to_owned(),
         });
     }
     Ok((x86_64, x86))
+}
+
+/// The mirror's file for a DXMT artifact: its name plus `.zip`, as DXMT's
+/// API serves it.
+pub(crate) fn mirror_asset_name(artifact: &str) -> String {
+    format!("{artifact}.zip")
+}
+
+/// The runs in a `GET /repos/…/releases` answer from the mirror, by run
+/// id, with their uploaded copies. Drafts, other tags and files still
+/// uploading are left out.
+pub(crate) fn mirror(json: &[u8]) -> Result<BTreeMap<u64, MirrorRun>, String> {
+    let value = parse(json)?;
+    let entries = value
+        .as_array()
+        .ok_or("the list of releases is not a list")?;
+    let x86_64_name = mirror_asset_name(ARTIFACT_X86_64);
+    let x86_name = mirror_asset_name(ARTIFACT_X86);
+    let mut found = BTreeMap::new();
+    for entry in entries {
+        let release = object(entry, "a release")?;
+        if boolean(release, "draft")? {
+            continue;
+        }
+        let Some(run_id) = string(release, "tag_name")?
+            .strip_prefix(MIRROR_TAG_PREFIX)
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|id| id.parse().ok())
+        else {
+            continue;
+        };
+        let assets = release
+            .get("assets")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("the mirror's run {run_id} has no list of files"))?;
+        let mut run = MirrorRun::default();
+        for asset in assets {
+            let asset = object(asset, "a release file")?;
+            let name = string(asset, "name")?;
+            let slot = if name == x86_64_name {
+                &mut run.x86_64
+            } else if name == x86_name {
+                &mut run.x86
+            } else {
+                continue;
+            };
+            if string(asset, "state")? != UPLOADED {
+                continue;
+            }
+            *slot = Some(MirrorAsset {
+                size: number(asset, "size")?,
+                sha256: digest(asset)?,
+            });
+        }
+        found.insert(run_id, run);
+    }
+    Ok(found)
+}
+
+/// `run`'s build when the mirror holds both of DXMT's artifacts with the
+/// SHA-256 DXMT's CI lists for them; otherwise why it is withheld.
+pub(crate) fn commit_build(
+    run: Run,
+    dxmt: (Option<Artifact>, Option<Artifact>),
+    copy: &MirrorRun,
+) -> Result<DxmtCommitBuild, WithheldBuild> {
+    let checked = [
+        (ARTIFACT_X86_64, dxmt.0, copy.x86_64.as_ref()),
+        (ARTIFACT_X86, dxmt.1, copy.x86.as_ref()),
+    ]
+    .map(|(name, theirs, ours)| check(name, theirs, ours));
+    let withheld = |why: String| WithheldBuild {
+        sha: run.sha.clone(),
+        run_id: run.id,
+        why,
+    };
+    let [x86_64, x86] = checked;
+    let x86_64 = x86_64.map_err(withheld)?;
+    let x86 = x86.map_err(withheld)?;
+    Ok(DxmtCommitBuild {
+        sha: run.sha,
+        title: run.title,
+        date: run.date,
+        run_id: run.id,
+        x86_64,
+        x86,
+    })
+}
+
+/// One artifact, offered when the mirror's copy is DXMT's.
+fn check(
+    name: &str,
+    theirs: Option<Artifact>,
+    ours: Option<&MirrorAsset>,
+) -> Result<RunArtifact, String> {
+    let theirs = theirs.ok_or_else(|| format!("DXMT's run has no {name}"))?;
+    let listed = theirs
+        .sha256
+        .ok_or_else(|| format!("DXMT's CI lists no checksum for {name}"))?;
+    let file = mirror_asset_name(name);
+    let ours = ours.ok_or_else(|| format!("the mirror lacks {file}"))?;
+    if ours.sha256.as_deref() != Some(listed.as_str()) {
+        return Err(format!("the mirror's {file} is not DXMT's"));
+    }
+    Ok(RunArtifact {
+        size: ours.size,
+        sha256: listed,
+        expired: theirs.expired,
+        expires: theirs.expires,
+    })
 }
 
 fn parse(json: &[u8]) -> Result<Value, String> {

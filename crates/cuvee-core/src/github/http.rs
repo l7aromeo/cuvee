@@ -8,7 +8,7 @@ use ureq::http::{Response, StatusCode, Uri};
 use ureq::{Agent, Body};
 
 use super::GithubError;
-use super::listing::{self, DxmtBuilds, DxmtCommitBuild};
+use super::listing::{self, DxmtBuilds};
 use crate::net;
 
 /// GitHub's API, where every listing call goes, and GitHub's site, where
@@ -22,6 +22,9 @@ const RELEASE_HOSTS: [&str; 2] = ["github.com", "release-assets.githubuserconten
 const HTTPS: (&str, u16) = ("https", 443);
 /// DXMT's repository, as the API names it.
 const REPOSITORY: &str = "/repos/3Shain/dxmt";
+/// The owner's mirror of DXMT's CI builds, as the API names it. The name is
+/// a placeholder until the repository exists.
+const MIRROR: &str = "/repos/l7aromeo/DXMT-MIRROR-UNNAMED";
 /// DXMT's CI workflow, by its file, whose runs build each commit.
 const WORKFLOW: &str = "ci.yml";
 /// Commit builds offered: the owner's "last 3 commits".
@@ -29,7 +32,8 @@ const COMMITS: usize = 3;
 /// Runs asked for in one page. More than [`COMMITS`], so runs the query
 /// lets through but Cuvee does not want still leave three.
 const RUNS_PAGE: usize = 10;
-/// Releases asked for in one page; DXMT publishes a few a year.
+/// Releases asked for in one page: DXMT publishes a few a year, and the
+/// mirror keeps a handful of runs.
 const RELEASES_PAGE: usize = 30;
 /// The largest answer read, 4 MiB. A page of runs, the largest, is about
 /// 30 KiB per run.
@@ -102,8 +106,10 @@ impl GithubClient {
         }
     }
 
-    /// DXMT's releases, and the builds of the last commits on `main` whose
-    /// CI run succeeded, each with its clang artifacts.
+    /// DXMT's releases, and the builds of its last commits on `main`
+    /// whose CI run succeeded and which the mirror holds unchanged: each of
+    /// the mirror's copies must have the SHA-256 DXMT's CI lists for it.
+    /// A run on the mirror that DXMT does not list is not looked at.
     pub fn list_dxmt_builds(&self) -> Result<DxmtBuilds, GithubError> {
         let releases = self.read(
             &format!("{REPOSITORY}/releases?per_page={RELEASES_PAGE}"),
@@ -113,29 +119,38 @@ impl GithubClient {
             &format!(
                 "{REPOSITORY}/actions/workflows/{WORKFLOW}/runs?branch=main&event=push&status=success&per_page={RUNS_PAGE}"
             ),
-            |json| listing::runs(json, COMMITS),
+            |json| listing::runs(json, RUNS_PAGE),
         )?;
-        let commits = runs
-            .into_iter()
-            .map(|run| {
-                let (x86_64, x86) = self.read(
-                    &format!(
-                        "{REPOSITORY}/actions/runs/{}/artifacts?per_page=100",
-                        run.id
-                    ),
-                    listing::artifacts,
-                )?;
-                Ok(DxmtCommitBuild {
-                    sha: run.sha,
-                    title: run.title,
-                    date: run.date,
-                    run_id: run.id,
-                    x86_64,
-                    x86,
-                })
-            })
-            .collect::<Result<Vec<_>, GithubError>>()?;
-        Ok(DxmtBuilds { releases, commits })
+        let mirrored = self.read(
+            &format!("{MIRROR}/releases?per_page={RELEASES_PAGE}"),
+            listing::mirror,
+        )?;
+        let mut commits = Vec::new();
+        let mut withheld = Vec::new();
+        for run in runs {
+            if commits.len() == COMMITS {
+                break;
+            }
+            let Some(copy) = mirrored.get(&run.id) else {
+                continue;
+            };
+            let artifacts = self.read(
+                &format!(
+                    "{REPOSITORY}/actions/runs/{}/artifacts?per_page=100",
+                    run.id
+                ),
+                listing::artifacts,
+            )?;
+            match listing::commit_build(run, artifacts, copy) {
+                Ok(build) => commits.push(build),
+                Err(build) => withheld.push(build),
+            }
+        }
+        Ok(DxmtBuilds {
+            releases,
+            commits,
+            withheld,
+        })
     }
 
     /// GETs `path` from the API and reads the answer with `read`.

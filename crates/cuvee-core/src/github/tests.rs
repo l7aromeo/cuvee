@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::listing::{self, ARTIFACT_X86, ARTIFACT_X86_64, Run};
+use super::listing::{self, ARTIFACT_X86, ARTIFACT_X86_64, Artifact, MirrorAsset, MirrorRun, Run};
 use super::*;
 use crate::testing::{Seen, Server, answer};
 
@@ -15,6 +15,12 @@ const NEWEST: &str = "f0f9000034f5c67d20798784df0cf53d9db6976d";
 const OLDER: &str = "faa73e40000000000000000000000000000000aa";
 const OLDEST: &str = "25ea28f0000000000000000000000000000000bb";
 const FOURTH: &str = "0df86100000000000000000000000000000000cc";
+/// Made-up digests of the 32-bit build and of a file that is not DXMT's.
+const DIGEST_32: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const FOREIGN: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const MIRROR: &str = "/repos/l7aromeo/DXMT-MIRROR-UNNAMED/releases";
+const X86_64_ZIP: &str = "clang-release-x86_64-windows-cross.zip";
+const X86_ZIP: &str = "clang-release-x86-windows-cross.zip";
 const JSON: (&str, &str) = ("Content-Type", "application/json");
 
 fn asset(tag: &str, digest: Value) -> Value {
@@ -62,6 +68,43 @@ fn artifact(id: u64, name: &str, expired: bool, digest: Value) -> Value {
     })
 }
 
+/// A made-up commit id for run `id`.
+fn commit(id: u64) -> String {
+    format!("{id:040x}")
+}
+
+/// One file of a mirror release.
+fn copy(name: &str, digest: &str) -> Value {
+    json!({
+        "id": 500,
+        "name": name,
+        "state": "uploaded",
+        "size": 16_177_000,
+        "digest": format!("sha256:{digest}"),
+    })
+}
+
+/// A mirror release for run `id`, titled as the mirror titles them.
+fn mirrored(id: u64, assets: Vec<Value>) -> Value {
+    json!({
+        "tag_name": format!("run-{id}"),
+        "name": format!("dxmt-{}", &commit(id)[..7]),
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-11-30T07:30:00Z",
+        "assets": assets,
+    })
+}
+
+/// Both artifacts of a run as DXMT's CI lists them.
+fn both(expired: bool) -> Value {
+    json!({ "artifacts": [
+        artifact(1, "gcc-release-x86_64-windows-cross", false, Value::Null),
+        artifact(2, ARTIFACT_X86_64, expired, sha256(DIGEST)),
+        artifact(3, ARTIFACT_X86, expired, sha256(DIGEST_32)),
+    ]})
+}
+
 fn sha256(hex: &str) -> Value {
     json!(format!("sha256:{hex}"))
 }
@@ -70,34 +113,50 @@ fn bytes(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).unwrap()
 }
 
-/// A server answering as GitHub does for DXMT: two releases, four
-/// successful runs and the artifacts of three.
+/// A server answering as GitHub does for DXMT and the mirror: two
+/// releases; seven successful runs, of which the mirror holds 41, 45, 46
+/// and 47 whole, 42 without its 32-bit file and 43 with a 64-bit file
+/// that is not DXMT's; and a mirrored run 99 that DXMT does not list.
 fn github() -> Server {
     Server::start(|seen, _| {
         let path = seen.target.split('?').next().unwrap_or_default();
+        let whole = |id| mirrored(id, vec![copy(X86_64_ZIP, DIGEST), copy(X86_ZIP, DIGEST_32)]);
         let body = match path {
             "/repos/3Shain/dxmt/releases" => json!([
                 release("v0.81", vec![asset("v0.81", sha256(DIGEST))]),
                 release("v0.80", vec![asset("v0.80", Value::Null)]),
             ]),
             "/repos/3Shain/dxmt/actions/workflows/ci.yml/runs" => json!({
-                "total_count": 4,
+                "total_count": 7,
                 "workflow_runs": [
-                    run(41, NEWEST, "fix(airconv): correct the name\n\nBody."),
-                    run(42, OLDER, "fix(d3d11): report tier 3"),
-                    run(43, OLDEST, "feat(d3d11): GetDXGIUsage"),
-                    run(44, FOURTH, "fix: fourth"),
+                    run(41, &commit(41), "fix(airconv): correct the name\n\nBody."),
+                    run(42, &commit(42), "fix(d3d11): report tier 3"),
+                    run(43, &commit(43), "feat(d3d11): GetDXGIUsage"),
+                    run(44, &commit(44), "not mirrored yet"),
+                    run(45, &commit(45), "an older build"),
+                    run(46, &commit(46), "third offered"),
+                    run(47, &commit(47), "past the three"),
                 ],
             }),
-            "/repos/3Shain/dxmt/actions/runs/41/artifacts" => json!({ "artifacts": [
-                artifact(1, "gcc-release-x86_64-windows-cross", false, Value::Null),
-                artifact(2, ARTIFACT_X86_64, false, sha256(DIGEST)),
-                artifact(3, ARTIFACT_X86, false, Value::Null),
-            ]}),
-            "/repos/3Shain/dxmt/actions/runs/42/artifacts" => json!({ "artifacts": [
-                artifact(4, ARTIFACT_X86_64, true, Value::Null),
-            ]}),
-            "/repos/3Shain/dxmt/actions/runs/43/artifacts" => json!({ "artifacts": [] }),
+            MIRROR => json!([
+                mirrored(99, vec![copy(X86_64_ZIP, DIGEST), copy(X86_ZIP, DIGEST_32)]),
+                whole(47),
+                whole(46),
+                whole(45),
+                mirrored(
+                    43,
+                    vec![copy(X86_64_ZIP, FOREIGN), copy(X86_ZIP, DIGEST_32)]
+                ),
+                mirrored(42, vec![copy(X86_64_ZIP, DIGEST)]),
+                whole(41),
+            ]),
+            "/repos/3Shain/dxmt/actions/runs/45/artifacts" => both(true),
+            "/repos/3Shain/dxmt/actions/runs/41/artifacts"
+            | "/repos/3Shain/dxmt/actions/runs/42/artifacts"
+            | "/repos/3Shain/dxmt/actions/runs/43/artifacts"
+            | "/repos/3Shain/dxmt/actions/runs/46/artifacts"
+            | "/repos/3Shain/dxmt/actions/runs/47/artifacts"
+            | "/repos/3Shain/dxmt/actions/runs/99/artifacts" => both(false),
             _ => return answer(404, &[JSON], b"{}"),
         };
         answer(200, &[JSON], &bytes(&body))
@@ -139,39 +198,41 @@ fn releases_and_the_last_three_commit_builds_are_listed() {
             },
         ]
     );
-    let artifact = |id, expired, sha256: Option<&str>| RunArtifact {
-        id,
-        size: 16_177_227,
-        sha256: sha256.map(str::to_owned),
+    let artifact = |sha256: &str, expired| RunArtifact {
+        size: 16_177_000,
+        sha256: sha256.into(),
         expired,
         expires: "2027-02-28T06:58:10Z".into(),
     };
-    let commit = |sha: &str, title: &str, run_id, x86_64, x86| DxmtCommitBuild {
-        sha: sha.into(),
+    let build = |id: u64, title: &str, expired| DxmtCommitBuild {
+        sha: commit(id),
         title: title.into(),
         date: "2026-11-30T06:58:10Z".into(),
-        run_id,
-        x86_64,
-        x86,
+        run_id: id,
+        x86_64: artifact(DIGEST, expired),
+        x86: artifact(DIGEST_32, expired),
     };
     assert_eq!(
         builds.commits,
         [
-            commit(
-                NEWEST,
-                "fix(airconv): correct the name",
-                41,
-                Some(artifact(2, false, Some(DIGEST))),
-                Some(artifact(3, false, None)),
-            ),
-            commit(
-                OLDER,
-                "fix(d3d11): report tier 3",
-                42,
-                Some(artifact(4, true, None)),
-                None,
-            ),
-            commit(OLDEST, "feat(d3d11): GetDXGIUsage", 43, None, None),
+            build(41, "fix(airconv): correct the name", false),
+            build(45, "an older build", true),
+            build(46, "third offered", false),
+        ]
+    );
+    assert_eq!(
+        builds.withheld,
+        [
+            WithheldBuild {
+                sha: commit(42),
+                run_id: 42,
+                why: "the mirror lacks clang-release-x86-windows-cross.zip".into(),
+            },
+            WithheldBuild {
+                sha: commit(43),
+                run_id: 43,
+                why: "the mirror's clang-release-x86_64-windows-cross.zip is not DXMT's".into(),
+            },
         ]
     );
 }
@@ -187,9 +248,12 @@ fn every_call_asks_github_s_api_in_its_documented_form_and_signs_nothing_in() {
         [
             "/repos/3Shain/dxmt/releases?per_page=30",
             "/repos/3Shain/dxmt/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=10",
+            "/repos/l7aromeo/DXMT-MIRROR-UNNAMED/releases?per_page=30",
             "/repos/3Shain/dxmt/actions/runs/41/artifacts?per_page=100",
             "/repos/3Shain/dxmt/actions/runs/42/artifacts?per_page=100",
             "/repos/3Shain/dxmt/actions/runs/43/artifacts?per_page=100",
+            "/repos/3Shain/dxmt/actions/runs/45/artifacts?per_page=100",
+            "/repos/3Shain/dxmt/actions/runs/46/artifacts?per_page=100",
         ]
     );
     for request in &seen {
@@ -472,6 +536,8 @@ fn a_failure_after_the_releases_ends_the_listing_naming_where() {
     let artifacts_fail = Server::start(|seen, _| {
         let body = if seen.target.contains("/runs?") {
             bytes(&json!({ "workflow_runs": [run(41, NEWEST, "m")] }))
+        } else if seen.target.starts_with(MIRROR) {
+            bytes(&json!([mirrored(41, vec![])]))
         } else if seen.target.contains("/artifacts") {
             return answer(500, &[JSON], b"{}");
         } else {
@@ -524,4 +590,178 @@ fn the_engine_lists_through_its_client() {
         .with_github(client(&server));
     let builds = engine.list_dxmt_builds().unwrap();
     assert_eq!((builds.releases.len(), builds.commits.len()), (2, 3));
+}
+
+#[test]
+fn a_mirror_failure_ends_the_listing_naming_where() {
+    let server = Server::start(|seen, _| {
+        if seen.target.starts_with(MIRROR) {
+            answer(404, &[JSON], b"{}")
+        } else if seen.target.contains("/runs?") {
+            answer(200, &[JSON], &bytes(&json!({ "workflow_runs": [] })))
+        } else {
+            answer(200, &[JSON], b"[]")
+        }
+    });
+    assert_eq!(
+        client(&server).list_dxmt_builds().unwrap_err(),
+        GithubError::UnexpectedStatus {
+            status: 404,
+            at: format!("127.0.0.1{MIRROR}"),
+        }
+    );
+}
+
+#[test]
+fn the_mirror_s_runs_are_read_by_their_tag() {
+    let mut draft = mirrored(50, vec![copy(X86_64_ZIP, DIGEST)]);
+    draft["draft"] = json!(true);
+    let mut uploading = copy(X86_ZIP, DIGEST_32);
+    uploading["state"] = json!("starter");
+    let named = |tag: &str| {
+        let mut release = mirrored(0, vec![copy(X86_64_ZIP, DIGEST)]);
+        release["tag_name"] = json!(tag);
+        release
+    };
+    let answer = json!([
+        draft,
+        named("v0.80"),
+        named("run-"),
+        named("run-+5"),
+        named("run-12a"),
+        named("run-99999999999999999999999"),
+        mirrored(
+            51,
+            vec![
+                copy(X86_64_ZIP, DIGEST),
+                uploading,
+                copy("notes.txt", FOREIGN)
+            ]
+        ),
+        mirrored(52, vec![]),
+    ]);
+    let runs = listing::mirror(&bytes(&answer)).unwrap();
+    let whole = MirrorAsset {
+        size: 16_177_000,
+        sha256: Some(DIGEST.into()),
+    };
+    assert_eq!(
+        runs.into_iter().collect::<Vec<_>>(),
+        [
+            (
+                51,
+                MirrorRun {
+                    x86_64: Some(whole),
+                    x86: None,
+                }
+            ),
+            (52, MirrorRun::default()),
+        ]
+    );
+}
+
+#[test]
+fn a_mirror_answer_cuvee_does_not_know_is_refused() {
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut entry = mirrored(41, vec![copy(X86_64_ZIP, DIGEST)]);
+        change(&mut entry);
+        listing::mirror(&bytes(&json!([entry]))).unwrap_err()
+    };
+    assert_eq!(
+        listing::mirror(b"<html>").unwrap_err(),
+        "the answer is not JSON"
+    );
+    assert_eq!(
+        listing::mirror(b"{}").unwrap_err(),
+        "the list of releases is not a list"
+    );
+    assert_eq!(
+        listing::mirror(b"[1]").unwrap_err(),
+        "a release is not an object"
+    );
+    assert_eq!(
+        with(&|r| r["draft"] = json!(null)),
+        "\"draft\" is missing or not true or false"
+    );
+    assert_eq!(
+        with(&|r| r["tag_name"] = json!(41)),
+        "\"tag_name\" is missing or not text"
+    );
+    assert_eq!(
+        with(&|r| r["assets"] = json!({})),
+        "the mirror's run 41 has no list of files"
+    );
+    assert_eq!(
+        with(&|r| r["assets"][0] = json!("file")),
+        "a release file is not an object"
+    );
+    assert_eq!(
+        with(&|r| r["assets"][0]["name"] = json!(null)),
+        "\"name\" is missing or not text"
+    );
+    assert_eq!(
+        with(&|r| r["assets"][0]["state"] = json!(null)),
+        "\"state\" is missing or not text"
+    );
+    assert_eq!(
+        with(&|r| r["assets"][0]["size"] = json!("big")),
+        "\"size\" is missing or not a whole number"
+    );
+    assert_eq!(
+        with(&|r| r["assets"][0]["digest"] = json!("md5:00")),
+        "a digest, \"md5:00\", is not a SHA-256"
+    );
+}
+
+#[test]
+fn each_way_a_mirrored_build_can_fail_withholds_it_with_why() {
+    let run = || Run {
+        id: 41,
+        sha: NEWEST.into(),
+        title: "t".into(),
+        date: "d".into(),
+    };
+    let dxmt = |sha256: Option<&str>| Artifact {
+        sha256: sha256.map(str::to_owned),
+        expired: false,
+        expires: "e".into(),
+    };
+    let ours = |sha256: Option<&str>| MirrorAsset {
+        size: 7,
+        sha256: sha256.map(str::to_owned),
+    };
+    let whole = MirrorRun {
+        x86_64: Some(ours(Some(DIGEST))),
+        x86: Some(ours(Some(DIGEST_32))),
+    };
+    let why = |theirs: (Option<Artifact>, Option<Artifact>), copy: &MirrorRun| {
+        listing::commit_build(run(), theirs, copy).unwrap_err().why
+    };
+    let good = || (Some(dxmt(Some(DIGEST))), Some(dxmt(Some(DIGEST_32))));
+    assert!(listing::commit_build(run(), good(), &whole).is_ok());
+    assert_eq!(
+        why((None, Some(dxmt(Some(DIGEST_32)))), &whole),
+        "DXMT's run has no clang-release-x86_64-windows-cross"
+    );
+    assert_eq!(
+        why((Some(dxmt(Some(DIGEST))), Some(dxmt(None))), &whole),
+        "DXMT's CI lists no checksum for clang-release-x86-windows-cross"
+    );
+    let mut lacking = whole.clone();
+    lacking.x86_64 = None;
+    assert_eq!(
+        why(good(), &lacking),
+        "the mirror lacks clang-release-x86_64-windows-cross.zip"
+    );
+    for digest in [None, Some(FOREIGN), Some(DIGEST)] {
+        let mut odd = whole.clone();
+        odd.x86 = Some(ours(digest));
+        assert_eq!(
+            why(good(), &odd),
+            "the mirror's clang-release-x86-windows-cross.zip is not DXMT's",
+            "{digest:?}"
+        );
+    }
+    let withheld = listing::commit_build(run(), (None, None), &whole).unwrap_err();
+    assert_eq!((withheld.sha.as_str(), withheld.run_id), (NEWEST, 41));
 }

@@ -54,6 +54,7 @@ pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
 pub use github::{
     DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset, RunArtifact,
+    WithheldBuild,
 };
 pub use gptk::{
     DllSignature, GptkKind, GptkSource, GptkVersion, Payload, PayloadError, Prerelease, Verifier,
