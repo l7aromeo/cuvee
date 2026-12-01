@@ -52,7 +52,11 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
         bottles == [
             CuveeKit.Bottle(
                 name: "Games", path: world.bottle("Games"), runner: .crossover, backend: .d3dmetal,
-                identity: .notSet, gptk: .unknown, dxmt: .unknown)
+                identity: .notSet, gptk: .unknown,
+                gptkParts: [
+                    WinePart("Trusted root", .missing), WinePart("nvapi64.dll", .missing),
+                    WinePart("nvngx.dll", .missing),
+                ], dxmt: .unknown)
         ])
 }
 
@@ -329,13 +333,33 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
 @Test func aBottleKeepsItsFamilyBackendAndIdentity() {
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .dxmt, nvidiaExtension: true,
-        identity: .ownValues(keys: ["dxgi.customDeviceId"]), family: .yaagl)
+        identity: .ownValues(keys: ["dxgi.customDeviceId"]), family: .yaagl, trustsCuveeCa: .missing, gptkDlls: [])
 
     #expect(
         BackendEngine.bottle(bottle)
             == CuveeKit.Bottle(
                 name: "Games", path: directory("/Bottles/Games"), runner: .yaagl, backend: .dxmt,
-                identity: .ownValues(keys: ["dxgi.customDeviceId"]), gptk: .unknown, dxmt: .unknown))
+                identity: .ownValues(keys: ["dxgi.customDeviceId"]), gptk: .unknown,
+                gptkParts: [WinePart("Trusted root", .missing)], dxmt: .unknown))
+}
+
+@Test func aBottlesGPTKFilesComeAcrossTrustedRootFirstAsTheyAreNow() {
+    func dll(_ label: String, before: FileState, after: FileState) -> FileReport {
+        FileReport(
+            label: label, path: "/Bottles/Games/drive_c/windows/system32/\(label)", before: before, after: after,
+            outcome: .unchanged)
+    }
+    let bottle = CuveeBackend.Bottle(
+        path: "/Bottles/Games", name: "Games", backend: .d3dMetal, nvidiaExtension: false, identity: .set,
+        family: .crossOver, trustsCuveeCa: .patched,
+        gptkDlls: [
+            dll("nvapi64.dll", before: .patched, after: .reverted), dll("nvngx.dll", before: .original, after: .patched),
+        ])
+
+    #expect(
+        BackendEngine.bottle(bottle).gptkParts == [
+            WinePart("Trusted root", .patched), WinePart("nvapi64.dll", .reverted), WinePart("nvngx.dll", .patched),
+        ])
 }
 
 @Test(arguments: [
@@ -394,6 +418,7 @@ func everyBottleIdentityHasItsIdentity(_ identity: CuveeBackend.BottleIdentity, 
     .GptkNotEntitled(message: "This Apple ID may not download Apple's Game Porting Toolkit."),
     .NoGptkListed(message: "Apple lists no Game Porting Toolkit to download."),
     .Cancelled(message: "The install was cancelled before anything changed."),
+    .NothingNamed(message: "Nothing was named to work on. Pick a CrossOver and try again."),
     .Failed(message: "could not read or write /C: denied"),
 ])
 func everyEngineErrorKeepsItsSentence(_ error: CuveeBackend.EngineError) {
@@ -401,7 +426,8 @@ func everyEngineErrorKeepsItsSentence(_ error: CuveeBackend.EngineError) {
         switch error {
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),
             .NoBottles(_, _, let message), .Blocked(_, let message), .GptkNotEntitled(let message),
-            .NoGptkListed(let message), .Cancelled(let message), .Failed(let message):
+            .NoGptkListed(let message), .Cancelled(let message), .NothingNamed(let message),
+            .Failed(let message):
             message
         // Not among the arguments: it is no failure, and has its own test.
         case .AppleSignInNeeded:
@@ -458,6 +484,7 @@ func everyEngineErrorKeepsItsSentence(_ error: CuveeBackend.EngineError) {
     (.partlyPatched, .partlyPatched),
     (.unrecognised(reason: "unknown bytes"), .unrecognised(reason: "unknown bytes")),
     (.ownValues(keys: ["DXMT_ENABLE_NVEXT"]), .ownValues(keys: ["DXMT_ENABLE_NVEXT"])),
+    (.reverted, .reverted),
 ])
 func everyFileStateHasItsPartState(_ state: FileState, _ expected: WinePart.State) {
     #expect(BackendEngine.part(state) == expected)

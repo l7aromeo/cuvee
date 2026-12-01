@@ -160,7 +160,8 @@ extension BackendEngine {
             return .appleSessionExpired
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),
             .NoBottles(_, _, let message), .Blocked(_, let message), .GptkNotEntitled(let message),
-            .NoGptkListed(let message), .Cancelled(let message), .Failed(let message):
+            .NoGptkListed(let message), .Cancelled(let message), .NothingNamed(let message),
+            .Failed(let message):
             return .failed(message)
         }
     }
@@ -207,6 +208,8 @@ extension BackendEngine {
             backend: backend(bottle.backend),
             identity: identity(bottle.identity),
             gptk: .unknown,
+            gptkParts: [WinePart(trustedRoot, part(bottle.trustsCuveeCa))]
+                + bottle.gptkDlls.map { WinePart($0.label, part($0.after)) },
             dxmt: .unknown
         )
     }
@@ -240,8 +243,13 @@ extension BackendEngine {
         case .partlyPatched: .partlyPatched
         case .unrecognised(let reason): .unrecognised(reason: reason)
         case .ownValues(let keys): .ownValues(keys: keys)
+        case .reverted: .reverted
         }
     }
+
+    /// Label of a bottle's trust in Cuvee's signing root, as the engine's
+    /// job reports name it.
+    static let trustedRoot = "Trusted root"
 
     static func blocker(_ blocker: CuveeBackend.Blocker) -> Blocker {
         let kind: Blocker.Kind =

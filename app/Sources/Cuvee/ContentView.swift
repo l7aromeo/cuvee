@@ -231,6 +231,7 @@ private struct BottleRows: View {
     let section: PatchSection
     let info: String
     let badge: (Bottle) -> StateBadge
+    var note: (Bottle) -> String? = { _ in nil }
 
     var body: some View {
         ForEach(model.bottles(in: section)) { bottle in
@@ -246,6 +247,7 @@ private struct BottleRows: View {
                 canRestore: model.canRestore(bottle: bottle, in: section),
                 isBusy: model.run.isRunning,
                 result: model.results[ResultKey(section, bottle.path)],
+                note: note(bottle),
                 hidesReason: model.unavailableReason(section) != nil,
                 restore: { Task { await model.restore(bottle.path, in: section) } }
             )
@@ -310,7 +312,11 @@ private struct GPTKSection: View {
                 badge: { StateBadge.component($0.gptk, wanted: model.chosenGPTKVersion?.version) })
             BottleRows(
                 model: model, section: .gptk, info: InfoText.gptkBottle,
-                badge: { StateBadge.component($0.gptk, wanted: model.chosenGPTKVersion?.version) })
+                badge: { bottle in
+                    bottle.gptkFiles.map(StateBadge.wine)
+                        ?? StateBadge.component(bottle.gptk, wanted: model.chosenGPTKVersion?.version)
+                },
+                note: { RunnerRows.lines($0.gptkDetails) })
             if model.detection.value != nil,
                 model.runners(in: .gptk).isEmpty, model.bottles(in: .gptk).isEmpty
             {

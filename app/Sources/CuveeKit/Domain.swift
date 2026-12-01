@@ -79,10 +79,11 @@ public struct Blocker: Sendable, Hashable {
     }
 }
 
-/// One part of a runner's Wine patch as the engine found it: a library, or
-/// for Yaagl also a DXMT setting.
+/// One part of a patch as the engine found it: a library of a runner's
+/// Wine, for Yaagl also a DXMT setting, or a GPTK file in a bottle.
 public struct WinePart: Sendable, Hashable {
-    /// The engine's label, for example "winemac.so" or "NVIDIA mode".
+    /// The engine's label, for example "winemac.so", "NVIDIA mode" or
+    /// "nvapi64.dll".
     public var label: String
     public var state: State
 
@@ -100,6 +101,9 @@ public struct WinePart: Sendable, Hashable {
         /// A setting that holds the user's own value for these keys, kept as
         /// it is. The engine counts it as patched.
         case ownValues(keys: [String])
+        /// Cuvee put this file in place and something has replaced it since.
+        /// Apply puts it back.
+        case reverted
     }
 
     public init(_ label: String, _ state: State) {
@@ -131,6 +135,7 @@ public struct WinePart: Sendable, Hashable {
         case .partlyPatched: "\(label): partly patched."
         case .patchedUnsigned: "\(label): patched, not signed."
         case .unrecognised(let reason): "\(label): \(reason)"
+        case .reverted: "\(label): replaced since; Apply puts it back."
         }
     }
 }
@@ -296,6 +301,10 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     public var backend: GraphicsBackend
     public var identity: BottleIdentity
     public var gptk: ComponentState
+    /// GPTK in the bottle file by file, as the engine read it: whether the
+    /// bottle trusts Cuvee's signing root, then the NVIDIA DLLs Cuvee puts
+    /// in its system32. Empty when the engine does not report them.
+    public var gptkParts: [WinePart]
     public var dxmt: ComponentState
     public var pickedByHand: Bool
 
@@ -306,6 +315,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         backend: GraphicsBackend,
         identity: BottleIdentity,
         gptk: ComponentState = .absent,
+        gptkParts: [WinePart] = [],
         dxmt: ComponentState = .absent,
         pickedByHand: Bool = false
     ) {
@@ -315,8 +325,27 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         self.backend = backend
         self.identity = identity
         self.gptk = gptk
+        self.gptkParts = gptkParts
         self.dxmt = dxmt
         self.pickedByHand = pickedByHand
+    }
+
+    /// GPTK's files in the bottle in one state: patched when every part is,
+    /// original when none is and none was replaced since, partly patched
+    /// otherwise. Nil when the engine does not report the parts.
+    public var gptkFiles: PatchState? {
+        guard !gptkParts.isEmpty else { return nil }
+        let patched = gptkParts.filter { $0.state == .patched }.count
+        if patched == gptkParts.count { return .patched }
+        if patched == 0, !gptkParts.contains(where: { $0.state == .reverted }) { return .original }
+        return .partlyPatched
+    }
+
+    /// What the GPTK row says beyond the badge: each part that tells more
+    /// than the summary.
+    public var gptkDetails: [String] {
+        guard let summary = gptkFiles else { return [] }
+        return gptkParts.filter { $0.addsTo(summary) }.map(\.sentence)
     }
 }
 
