@@ -12,8 +12,6 @@ mod listing;
 
 pub use cookies::{AppleCookie, AppleCookies};
 pub use error::AppleError;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use http::testing;
 pub use http::{AppleClient, Download, DownloadProgress};
 pub use listing::{GPTK_NAME_PREFIX, GptkRelease, ListingDate, ListingError, gptk_releases};
 

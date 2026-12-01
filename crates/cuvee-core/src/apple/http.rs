@@ -15,11 +15,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ureq::http::header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE};
 use ureq::http::{Response, StatusCode, Uri};
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body};
 
 use super::listing::is_disk_image_path;
 use super::{AppleCookies, AppleError, GptkRelease, ListingError, gptk_releases};
+use crate::net;
 
 /// Apple's developer site, where the listing and the download start.
 const ORIGIN: &str = "https://developer.apple.com";
@@ -39,10 +39,6 @@ const MAX_REDIRECTS: u32 = 5;
 /// The largest listing read, 10 MiB. Apple's lists every download of an
 /// account, a few hundred entries of a few hundred bytes each.
 const LISTING_LIMIT: u64 = 10_485_760;
-/// Time to connect, and to receive a response's head. The body of a large
-/// download has no total limit; it can be cancelled instead.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longest wait for any one read from the connection. A stalled body fails
 /// after it, since a cancel is only seen between reads.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -53,8 +49,6 @@ const UDIF_TRAILER: u64 = 512;
 const UDIF_MAGIC: &[u8; 4] = b"koly";
 /// The suffix of a download while it is incomplete.
 const PART_SUFFIX: &str = ".part";
-/// Sent as `User-Agent`.
-const USER_AGENT: &str = concat!("Cuvee/", env!("CARGO_PKG_VERSION"));
 
 /// How far a download has come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,21 +138,8 @@ impl AppleClient {
     }
 
     fn at(origin: String, trust: Trust, stall: Duration) -> AppleClient {
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
-            .root_certs(RootCerts::PlatformVerifier)
-            .build();
-        let config = Agent::config_builder()
-            .tls_config(tls)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .user_agent(USER_AGENT)
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(RESPONSE_TIMEOUT))
-            .timeout_per_read(Some(stall))
-            .build();
         AppleClient {
-            agent: Agent::new_with_config(config),
+            agent: net::agent(stall),
             origin,
             trust,
             clock: now,
@@ -446,116 +427,6 @@ fn is_udif(path: &Path) -> std::io::Result<bool> {
     let mut magic = [0; UDIF_MAGIC.len()];
     file.read_exact(&mut magic)?;
     Ok(&magic == UDIF_MAGIC)
-}
-
-/// A plain-HTTP server on this Mac that answers as a test tells it, standing
-/// in for Apple's endpoints.
-#[cfg(any(test, feature = "test-support"))]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test support: a panic is the test's failure"
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "some parts serve only core's own tests")
-)]
-pub(crate) mod testing {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::sync::{Arc, Mutex};
-    use std::thread;
-
-    /// One request as the server saw it.
-    #[derive(Debug, Clone)]
-    pub struct Seen {
-        pub method: String,
-        pub target: String,
-        pub cookie: Option<String>,
-    }
-
-    pub type Route = dyn Fn(&Seen, u16) -> Vec<u8> + Send + Sync;
-
-    /// A server answering every request with `route`, one connection each.
-    pub struct Server {
-        pub port: u16,
-        seen: Arc<Mutex<Vec<Seen>>>,
-    }
-
-    impl Server {
-        pub fn start(route: impl Fn(&Seen, u16) -> Vec<u8> + Send + Sync + 'static) -> Server {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let seen = Arc::new(Mutex::new(Vec::new()));
-            let log = Arc::clone(&seen);
-            let route: Box<Route> = Box::new(route);
-            thread::spawn(move || {
-                for stream in listener.incoming() {
-                    let Ok(mut stream) = stream else { break };
-                    let request = read_request(&stream);
-                    log.lock().unwrap().push(request.clone());
-                    let _ = stream.write_all(&route(&request, port));
-                }
-            });
-            Server { port, seen }
-        }
-
-        pub fn seen(&self) -> Vec<Seen> {
-            self.seen.lock().unwrap().clone()
-        }
-    }
-
-    pub(crate) fn read_request(stream: &TcpStream) -> Seen {
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let mut words = line.split_whitespace();
-        let method = words.next().unwrap_or_default().to_owned();
-        let target = words.next().unwrap_or_default().to_owned();
-        let mut cookie = None;
-        let mut length = 0;
-        loop {
-            let mut header = String::new();
-            reader.read_line(&mut header).unwrap();
-            let header = header.trim_end();
-            if header.is_empty() {
-                break;
-            }
-            let (name, value) = header.split_once(':').unwrap();
-            if name.eq_ignore_ascii_case("cookie") {
-                cookie = Some(value.trim().to_owned());
-            } else if name.eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse().unwrap();
-            }
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        Seen {
-            method,
-            target,
-            cookie,
-        }
-    }
-
-    /// A whole answer with `headers` and `body`, closing the connection.
-    pub fn answer(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
-        let mut out = format!("HTTP/1.1 {status} X\r\nConnection: close\r\n");
-        for (name, value) in headers {
-            out.push_str(&format!("{name}: {value}\r\n"));
-        }
-        out.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
-        let mut out = out.into_bytes();
-        out.extend_from_slice(body);
-        out
-    }
-
-    pub fn redirect(status: u16, location: &str, set_cookie: Option<&str>) -> Vec<u8> {
-        let mut headers = vec![("Location", location)];
-        if let Some(cookie) = set_cookie {
-            headers.push(("Set-Cookie", cookie));
-        }
-        answer(status, &headers, b"")
-    }
 }
 
 #[cfg(test)]

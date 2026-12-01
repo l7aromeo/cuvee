@@ -17,6 +17,7 @@ mod gptk;
 mod identity;
 mod jobs;
 mod macho;
+mod net;
 mod patch;
 mod paths;
 mod pattern;

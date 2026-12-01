@@ -5,11 +5,12 @@
 use std::net::TcpListener;
 use std::thread;
 
-use super::testing::{Seen, Server, answer, read_request, redirect};
 use super::*;
 use crate::apple::AppleCookie;
 use crate::apple::GPTK_NAME_PREFIX;
 use crate::apple::cookies::session;
+use crate::testing::server::read_request;
+use crate::testing::{Seen, Server, answer, redirect};
 
 /// A made-up cookie value that must never show in a message.
 const SECRET: &str = "made-up-secret-7f3a";

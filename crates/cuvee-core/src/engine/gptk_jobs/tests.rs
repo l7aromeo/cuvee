@@ -8,7 +8,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use super::*;
-use crate::apple::testing::{Server, answer, redirect};
 use crate::apple::{AppleClient, AppleCookie, AppleError, GPTK_NAME_PREFIX, gptk_releases};
 use crate::authenticode::SignatureState;
 use crate::crossover::ProcessProbe;
@@ -20,6 +19,7 @@ use crate::patch::testing::FakeSigner;
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState, Outcome};
 use crate::signing::testing::{identity, kept};
+use crate::testing::{Server, answer, redirect};
 
 /// A bottle's user.reg before anything trusts Cuvee's root.
 const BOTTLE_USER_REG: &str = "WINE REGISTRY Version 2

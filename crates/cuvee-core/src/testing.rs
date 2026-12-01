@@ -9,9 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub use crate::apple::testing::{Route, Seen, Server, answer, redirect};
+pub(crate) mod server;
+
 pub use crate::dmg::testing::hdiutil_lock;
 pub use crate::patch::testing::FakeSigner;
+pub use server::{Route, Seen, Server, answer, redirect};
 
 use crate::dmg::testing::compressed;
 use crate::gptk::Verifier;
