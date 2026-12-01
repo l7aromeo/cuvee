@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::bottle::Backend;
 use crate::error::Blocker;
 use crate::identity::GpuIdentity;
 use crate::report::Report;
@@ -48,9 +49,18 @@ pub struct Runner {
     /// without the `wine-` prefix and build suffix; `None` when the build id
     /// cannot be read unambiguously.
     pub wine_version: Option<String>,
+    /// The runner's own identity files: Wine's libraries, and for Yaagl
+    /// also dxmt.conf and DXMT's NVIDIA mode.
     pub wine: Report,
     pub gptk: Vec<GptkView>,
     pub dxmt_present: bool,
+    /// The backend the runner runs every game with, where the runner
+    /// chooses one: Yaagl's launcher does, per Wine build. Only under DXMT
+    /// do games see the identity in DXGI and NVAPI; under another backend
+    /// they see it in Wine alone. `None` for CrossOver, whose bottles each
+    /// choose (see [`crate::Bottle::backend`]), and when the launcher's
+    /// choice cannot be read unambiguously.
+    pub render_backend: Option<Backend>,
     /// Reasons a job on this runner would be refused right now.
     pub blockers: Vec<Blocker>,
 }

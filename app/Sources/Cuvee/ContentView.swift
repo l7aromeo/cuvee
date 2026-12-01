@@ -130,10 +130,16 @@ private struct RunnerRows: View {
 
     private func note(for runner: Runner) -> String? {
         switch section {
-        case .wine: Self.wineNote(runner.wine)
+        case .wine: Self.lines([Self.wineNote(runner.wine)] + runner.wineDetails)
         case .gptk: Self.gptkFoldersNote(runner.gptkFolders)
         case .dxmt: nil
         }
+    }
+
+    /// Lines for one note, or none when there is nothing to say.
+    static func lines(_ lines: [String?]) -> String? {
+        let present = lines.compactMap { $0 }
+        return present.isEmpty ? nil : present.joined(separator: "\n")
     }
 
     /// The runner's GPTK folders as found: D3DMetal version and the state of
@@ -263,7 +269,7 @@ private struct WineSection: View {
                     NotFoundRow(title: kind.title, detail: searchedPlace(kind), info: InfoText.wine(kind))
                 }
             }
-            ForEach(bottleKinds, id: \.bottlesRowID) { kind in
+            ForEach(model.wineBottleFamilies, id: \.bottlesRowID) { kind in
                 BottleIdentityRow(model: model, kind: kind)
             }
         } header: {
@@ -275,10 +281,6 @@ private struct WineSection: View {
                 .disabled(model.run.isRunning)
             }
         }
-    }
-
-    private var bottleKinds: [RunnerKind] {
-        RunnerKind.allCases.filter { kind in model.bottles.contains { $0.runner == kind } }
     }
 
     private var missingKinds: [RunnerKind] {

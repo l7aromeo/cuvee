@@ -14,8 +14,11 @@ use crate::report::{FileReport, Outcome, Report, Summary};
 use crate::runner::{self, GptkView, Runner, RunnerKind};
 use crate::yaagl::{self, YaaglInstall};
 
-/// Why Yaagl shows as found but not patchable.
-const YAAGL_NOT_YET: &str = "patching Yaagl is not available yet";
+/// A runner a job works on, with what it needs, checked.
+enum Prepared {
+    CrossOver(CrossOverInstall, Vec<Bottle>),
+    Yaagl(YaaglInstall),
+}
 
 fn log_files(sink: &dyn JobSink, files: &[FileReport]) {
     for f in files {
@@ -23,6 +26,7 @@ fn log_files(sink: &dyn JobSink, files: &[FileReport]) {
             Outcome::Unchanged => "unchanged".to_owned(),
             Outcome::Patched => "patched".to_owned(),
             Outcome::Resigned => "signed again".to_owned(),
+            Outcome::Removed => "removed".to_owned(),
             Outcome::Restored {
                 signature_verified: true,
             } => "restored".to_owned(),
@@ -33,6 +37,16 @@ fn log_files(sink: &dyn JobSink, files: &[FileReport]) {
             Outcome::Failed { reason } => format!("failed: {reason}"),
         };
         sink.log(&format!("{}: {what}", f.label));
+    }
+}
+
+/// The report of a runner whose files could not be judged at all.
+fn unsupported(e: Error) -> Report {
+    Report {
+        files: Vec::new(),
+        summary: Summary::Unsupported {
+            reason: e.to_string(),
+        },
     }
 }
 
@@ -234,14 +248,15 @@ impl Engine {
         self.find_bottles(RunnerKind::CrossOver.identity())
     }
 
+    /// A bottle folder picked by hand, judged against the identity of its
+    /// family. Only CrossOver has bottles: Yaagl's prefix is part of the
+    /// Yaagl runner.
+    pub fn bottle_at(&self, dir: &Path) -> Result<Bottle> {
+        self.inspect_bottle(dir, RunnerKind::CrossOver.identity())
+    }
+
     fn crossover_view(&self, install: &CrossOverInstall) -> Runner {
         let identity = RunnerKind::CrossOver.identity();
-        let unsupported = |e: Error| Report {
-            files: Vec::new(),
-            summary: Summary::Unsupported {
-                reason: e.to_string(),
-            },
-        };
         Runner {
             kind: RunnerKind::CrossOver,
             name: install.name.clone(),
@@ -266,33 +281,29 @@ impl Engine {
                 })
                 .collect(),
             dxmt_present: install.dxmt_dir.is_some(),
+            render_backend: None,
             blockers: self.preflight(install, identity),
         }
     }
 
     fn yaagl_view(&self, install: &YaaglInstall) -> Runner {
+        let identity = RunnerKind::Yaagl.identity();
         Runner {
             kind: RunnerKind::Yaagl,
-            name: install
-                .dir
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            name: install.name(),
             path: install.dir.clone(),
             version: None,
             wine_version: install
                 .wine_unix_dir
                 .as_deref()
                 .and_then(runner::wine_version),
-            wine: Report {
-                files: Vec::new(),
-                summary: Summary::Unsupported {
-                    reason: YAAGL_NOT_YET.into(),
-                },
-            },
+            wine: self
+                .yaagl_identity_status(install, identity)
+                .unwrap_or_else(unsupported),
             gptk: Vec::new(),
             dxmt_present: install.dxmt_dir.is_some(),
-            blockers: Vec::new(),
+            render_backend: install.render_backend(&self.paths),
+            blockers: self.yaagl_preflight(install, identity),
         }
     }
 
@@ -305,7 +316,10 @@ impl Engine {
         bottles: &[PathBuf],
         sink: &dyn JobSink,
     ) -> Result<JobReport> {
-        let (install, bottles) = self.prepare_job(runner, bottles)?;
+        let (install, bottles) = match self.prepare_job(runner, bottles)? {
+            Prepared::Yaagl(install) => return Ok(self.yaagl_job(&install, true, sink)),
+            Prepared::CrossOver(install, bottles) => (install, bottles),
+        };
         let identity = RunnerKind::CrossOver.identity();
         let runner = self.runner_step(&install, identity, true, sink);
         let gate = jobs::may_set_bottles(&install.name, &runner.wine.summary);
@@ -324,7 +338,10 @@ impl Engine {
         bottles: &[PathBuf],
         sink: &dyn JobSink,
     ) -> Result<JobReport> {
-        let (install, bottles) = self.prepare_job(runner, bottles)?;
+        let (install, bottles) = match self.prepare_job(runner, bottles)? {
+            Prepared::Yaagl(install) => return Ok(self.yaagl_job(&install, false, sink)),
+            Prepared::CrossOver(install, bottles) => (install, bottles),
+        };
         let identity = RunnerKind::CrossOver.identity();
         let runner = self.runner_step(&install, identity, false, sink);
         let mut family = self.find_crossover();
@@ -349,16 +366,19 @@ impl Engine {
 
     /// Checks everything a job names, then the blockers, before anything is
     /// touched.
-    fn prepare_job(
-        &self,
-        runner: &Path,
-        bottles: &[PathBuf],
-    ) -> Result<(CrossOverInstall, Vec<Bottle>)> {
-        if yaagl::inspect(runner).is_some() {
-            return Err(Error::NotSupported {
-                path: runner.to_path_buf(),
-                why: YAAGL_NOT_YET.into(),
-            });
+    fn prepare_job(&self, runner: &Path, bottles: &[PathBuf]) -> Result<Prepared> {
+        if let Some(install) = yaagl::inspect(runner) {
+            if let Some(bottle) = bottles.first() {
+                return Err(Error::NoBottles {
+                    path: bottle.clone(),
+                    runner: runner.to_path_buf(),
+                });
+            }
+            let reasons = self.yaagl_preflight(&install, RunnerKind::Yaagl.identity());
+            if !reasons.is_empty() {
+                return Err(Error::Blocked { reasons });
+            }
+            return Ok(Prepared::Yaagl(install));
         }
         let install = crossover::inspect(runner).map_err(|e| match e {
             Error::NotCrossOver { path, why } => Error::NotRunner { path, why },
@@ -373,7 +393,44 @@ impl Engine {
         if !reasons.is_empty() {
             return Err(Error::Blocked { reasons });
         }
-        Ok((install, bottles))
+        Ok(Prepared::CrossOver(install, bottles))
+    }
+
+    /// A whole job on a Yaagl folder: its four parts as one runner target,
+    /// and no bottles.
+    fn yaagl_job(&self, install: &YaaglInstall, apply: bool, sink: &dyn JobSink) -> JobReport {
+        let identity = RunnerKind::Yaagl.identity();
+        sink.step(if apply {
+            "Patching Wine and DXMT's settings"
+        } else {
+            "Restoring Wine and DXMT's settings"
+        });
+        let signer = self.signer.as_ref();
+        let wine = if apply {
+            yaagl::apply(install, &self.paths, identity, signer)
+        } else {
+            yaagl::restore(install, &self.paths, identity, signer)
+        }
+        .unwrap_or_else(unsupported);
+        log_files(sink, &wine.files);
+        let outcome = if wine.files.is_empty() {
+            jobs::TargetOutcome::Refused {
+                reason: describe_unsupported(&wine.summary),
+            }
+        } else {
+            jobs::fold(&wine.files)
+        };
+        sink.target_finished(&install.dir, &outcome);
+        JobReport {
+            runner: RunnerResult {
+                path: install.dir.clone(),
+                name: install.name(),
+                outcome,
+                wine,
+                gptk: Vec::new(),
+            },
+            bottles: Vec::new(),
+        }
     }
 
     /// Wine's files, then D3DMetal in every supported GPTK folder.
@@ -490,6 +547,54 @@ impl Engine {
         };
         sink.target_finished(&result.path, &result.outcome);
         result
+    }
+
+    /// Reasons changing a Yaagl install must not start now.
+    pub fn yaagl_preflight(&self, install: &YaaglInstall, identity: &GpuIdentity) -> Vec<Blocker> {
+        let targets = install
+            .wine_targets(&self.paths, identity)
+            .unwrap_or_default();
+        install.blockers(&self.paths, self.processes.as_ref(), &targets)
+    }
+
+    /// State of Yaagl's identity: winemac.so, win32u.so, dxmt.conf and
+    /// DXMT's NVIDIA mode.
+    pub fn yaagl_identity_status(
+        &self,
+        install: &YaaglInstall,
+        identity: &GpuIdentity,
+    ) -> Result<Report> {
+        yaagl::status(install, &self.paths, identity, self.signer.as_ref())
+    }
+
+    /// Applies all of Yaagl's identity, or nothing when a part is missing or
+    /// unknown.
+    pub fn apply_yaagl_identity(
+        &self,
+        install: &YaaglInstall,
+        identity: &GpuIdentity,
+    ) -> Result<Report> {
+        self.yaagl_guard(install, identity)?;
+        yaagl::apply(install, &self.paths, identity, self.signer.as_ref())
+    }
+
+    /// Puts back all of Yaagl's original files and settings.
+    pub fn restore_yaagl_identity(
+        &self,
+        install: &YaaglInstall,
+        identity: &GpuIdentity,
+    ) -> Result<Report> {
+        self.yaagl_guard(install, identity)?;
+        yaagl::restore(install, &self.paths, identity, self.signer.as_ref())
+    }
+
+    fn yaagl_guard(&self, install: &YaaglInstall, identity: &GpuIdentity) -> Result<()> {
+        let reasons = self.yaagl_preflight(install, identity);
+        if reasons.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Blocked { reasons })
+        }
     }
 
     fn guarded(

@@ -71,6 +71,13 @@ pub enum Error {
     NotSupported { path: PathBuf, why: String },
     #[error("{} is not a CrossOver bottle: {why}", .path.display())]
     NotBottle { path: PathBuf, why: String },
+    /// A job named a bottle for a runner that has none.
+    #[error(
+        "{} cannot be part of a job on {}, which runs its games in its own prefix",
+        .path.display(),
+        .runner.display()
+    )]
+    NoBottles { path: PathBuf, runner: PathBuf },
     #[error("{} cannot be edited: {why}", .path.display())]
     BottleConfig { path: PathBuf, why: String },
     #[error("the GPU identity cannot be written into a binary: {why}")]

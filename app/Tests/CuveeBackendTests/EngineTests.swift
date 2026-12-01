@@ -8,9 +8,9 @@ import Testing
 }
 
 /// A made-up home with its own applications folder, holding a CrossOver
-/// bundle with no Wine in it and one bottle. The engine never sees what is
-/// installed on the machine running the tests, and a job on this bundle
-/// finds nothing to patch.
+/// bundle with no Wine in it and one bottle, and a Yaagl folder where a test
+/// adds one. The engine never sees what is installed on the machine running
+/// the tests, and a job on this bundle finds nothing to patch.
 private struct World {
     let root: URL
 
@@ -27,6 +27,25 @@ private struct World {
     var applications: URL { root.appending(path: "Applications") }
     var app: URL { applications.appending(path: "CrossOver.app") }
     var bottle: URL { home.appending(path: "Library/Application Support/CrossOver/Bottles/Games") }
+
+    var yaagl: URL { home.appending(path: "Library/Application Support/Yaagl OS") }
+
+    /// Adds a Yaagl folder with an empty Wine in it, and its launcher app,
+    /// whose script runs that Wine build with DXMT.
+    func addYaagl() throws {
+        let files = FileManager.default
+        try files.createDirectory(at: yaagl.appending(path: "wine"), withIntermediateDirectories: true)
+        try files.createDirectory(at: yaagl.appending(path: ".storage"), withIntermediateDirectories: true)
+        try Self.yaaglWineTag.write(
+            to: yaagl.appending(path: ".storage/wine_tag.neustorage"), atomically: true, encoding: .utf8)
+        let resources = applications.appending(path: "Yaagl OS.app/Contents/Resources")
+        try files.createDirectory(at: resources, withIntermediateDirectories: true)
+        try "[{id:\"\(Self.yaaglWineTag)\",renderBackend:\"dxmt\"}]".write(
+            to: resources.appending(path: "resources.neu"), atomically: true, encoding: .utf8)
+    }
+
+    /// The made-up Yaagl folder's name for its Wine build.
+    static let yaaglWineTag = "1.0-made-up"
 
     var engine: CuveeEngine {
         CuveeEngine.inFolders(home: Self.path(home), applications: [Self.path(applications)])
@@ -110,6 +129,29 @@ private final class Heard: JobListener, @unchecked Sendable {
     #expect(bottle.backend == .d3dMetal)
     #expect(bottle.identity == .notSet)
     #expect(bottle.family == .crossOver)
+}
+
+@Test func aYaaglFolderArrivesAsARunnerThatTakesNoBottles() throws {
+    let world = try World()
+    defer { world.remove() }
+    try world.addYaagl()
+    let yaagl = World.path(world.yaagl)
+    let bottle = World.path(world.bottle)
+
+    let runner = try #require(world.engine.runners().last)
+    #expect(runner.kind == .yaagl)
+    #expect(runner.name == "Yaagl OS")
+    #expect(runner.path == yaagl)
+    #expect(runner.renderBackend == .dxmt)
+
+    do {
+        _ = try world.engine.applyIdentity(runner: yaagl, bottles: [bottle], listener: Heard())
+        Issue.record("a bottle was accepted for a runner that has none")
+    } catch let EngineError.NoBottles(path, runner, message) {
+        #expect(path == bottle)
+        #expect(runner == yaagl)
+        #expect(message.contains(bottle))
+    }
 }
 
 @Test func aPathThatIsNoRunnerThrowsTheEnginesSentence() throws {

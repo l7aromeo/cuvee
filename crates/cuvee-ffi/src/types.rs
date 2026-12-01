@@ -27,7 +27,8 @@ impl From<core::RunnerKind> for RunnerKind {
     }
 }
 
-/// What one binary holds at its patch sites.
+/// What one file holds where the identity goes: a binary at its patch
+/// sites, a settings file in its identity keys.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FileState {
     Missing,
@@ -37,6 +38,11 @@ pub enum FileState {
     PatchedUnsigned,
     PatchedEarlierIdentity,
     PartlyPatched,
+    /// A settings file holds the user's own values for these keys, which are
+    /// kept; the rest is set. The engine counts it as patched.
+    OwnValues {
+        keys: Vec<String>,
+    },
     Unrecognised {
         reason: String,
     },
@@ -51,18 +57,21 @@ impl From<core::FileState> for FileState {
             core::FileState::PatchedUnsigned => FileState::PatchedUnsigned,
             core::FileState::PatchedEarlierIdentity => FileState::PatchedEarlierIdentity,
             core::FileState::PartlyPatched => FileState::PartlyPatched,
+            core::FileState::OwnValues { keys } => FileState::OwnValues { keys },
             core::FileState::Unrecognised { reason } => FileState::Unrecognised { reason },
         }
     }
 }
 
-/// What an operation did to one binary.
+/// What an operation did to one file.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FileOutcome {
     Unchanged,
     Patched,
     /// It was patched already and only lacked a valid signature.
     Resigned,
+    /// Settings the engine wrote were taken out again.
+    Removed,
     Restored {
         /// Whether codesign accepts the original that was put back.
         signature_verified: bool,
@@ -81,6 +90,7 @@ impl From<core::Outcome> for FileOutcome {
             core::Outcome::Unchanged => FileOutcome::Unchanged,
             core::Outcome::Patched => FileOutcome::Patched,
             core::Outcome::Resigned => FileOutcome::Resigned,
+            core::Outcome::Removed => FileOutcome::Removed,
             core::Outcome::Restored { signature_verified } => {
                 FileOutcome::Restored { signature_verified }
             }
@@ -220,6 +230,10 @@ pub struct Runner {
     pub wine: PatchReport,
     pub gptk: Vec<GptkFolder>,
     pub dxmt_present: bool,
+    /// The backend the runner runs every game with, where the runner and
+    /// not a bottle chooses it; absent for CrossOver and when it cannot be
+    /// read.
+    pub render_backend: Option<Backend>,
     pub blockers: Vec<Blocker>,
 }
 
@@ -234,6 +248,7 @@ impl From<core::Runner> for Runner {
             wine: runner.wine.into(),
             gptk: runner.gptk.into_iter().map(Into::into).collect(),
             dxmt_present: runner.dxmt_present,
+            render_backend: runner.render_backend.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
         }
     }

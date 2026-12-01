@@ -21,14 +21,37 @@ private let signedIn = AppleSession(
     signedInAt: .distantPast
 )
 
-/// An engine whose every call blocks its thread for a while, the way the
-/// UniFFI bindings do, run through `offMainThread` as the real one must.
+/// How long `BlockingEngine` waits to be released before giving up: far
+/// beyond any scheduling delay, so only an engine that holds the main actor,
+/// which the release can then never reach, runs out of it.
+private let releaseTimeout: DispatchTimeInterval = .seconds(10)
+
+/// The engine gave up waiting for `release()`.
+private struct NeverReleased: Error {}
+
+/// An engine whose runner listing blocks its thread, the way the UniFFI
+/// bindings do, run through `offMainThread` as the real one must. It stays
+/// blocked until the test calls `release()`, so a test controls how long the
+/// engine is busy instead of guessing how long scheduling takes.
 private struct BlockingEngine: PatchEngine {
-    let delay: TimeInterval
+    /// Yields once when the blocking work begins.
+    let entered: AsyncStream<Void>
+    private let enter: AsyncStream<Void>.Continuation
+    private let gate = DispatchSemaphore(value: 0)
+
+    init() {
+        (entered, enter) = AsyncStream.makeStream(of: Void.self)
+    }
+
+    /// Lets the blocked listing return.
+    func release() { gate.signal() }
 
     func listRunners() async throws -> [Runner] {
-        try await offMainThread {
-            Thread.sleep(forTimeInterval: delay)
+        try await offMainThread { [enter, gate] in
+            enter.yield()
+            if gate.wait(timeout: .now() + releaseTimeout) == .timedOut {
+                throw NeverReleased()
+            }
             return []
         }
     }
@@ -113,16 +136,18 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
 }
 
 @Test @MainActor func windowStaysResponsiveWhileTheEngineBlocks() async throws {
-    let model = AppModel(engine: BlockingEngine(delay: 0.5), sessionStore: MemorySessionStore(), isSampleData: false)
+    let engine = BlockingEngine()
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: false)
     let refresh = Task { await model.refresh() }
-    // Yield once so the refresh starts and reaches the engine.
-    await Task.yield()
-    let started = ContinuousClock.now
-    // Work queued on the main actor must run while the engine is still busy.
-    let mainActorLatency = await Task { @MainActor in ContinuousClock.now - started }.value
-    #expect(model.detection.isLoading)
-    #expect(mainActorLatency < .milliseconds(200))
+    for await _ in engine.entered { break }
+    // The engine stays blocked until released, so this runs only if the main
+    // actor is free while it is busy; an engine holding the main actor would
+    // time out first and the detection would have failed.
+    let loadingWhileBlocked = await Task { @MainActor in model.detection.isLoading }.value
+    engine.release()
     await refresh.value
+    #expect(loadingWhileBlocked)
+    #expect(model.detection.value != nil)
 }
 
 // MARK: - Detection never invents state
@@ -172,7 +197,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     let (model, _, _) = model(.typical)
     await model.refresh()
     await model.addBottle(at: dxmtBottle)
-    #expect(model.bottles.count == 3)
+    #expect(model.bottles.count == 2)
     #expect(model.bottles.filter { $0.path == dxmtBottle }.map(\.backend) == [.dxmt])
 }
 
@@ -194,7 +219,8 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     let preview = try #require(byName["CrossOver Preview"])
     let yaagl = try #require(byName["Yaagl OS"])
     #expect(model.eligibility(of: preview, in: .wine) == .available)
-    #expect(!model.eligibility(of: yaagl, in: .wine).isAvailable)
+    // Partly patched: applying finishes the job.
+    #expect(model.eligibility(of: yaagl, in: .wine) == .available)
 }
 
 @Test @MainActor func patchedForAnotherIdentityCanBePatchedAgain() async throws {
@@ -221,9 +247,13 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
 @Test @MainActor func unsupportedBuildIsNotOffered() async throws {
     let (model, _, _) = model(.typical)
     await model.refresh()
-    let yaagl = try #require(model.runners.first { $0.kind == .yaagl })
-    #expect(model.eligibility(of: yaagl, in: .wine) == .unavailable("Patching Yaagl's Wine is not supported yet."))
-    #expect(!model.canRestore(runner: yaagl, in: .wine))
+    let old = URL(filePath: "/Applications/CrossOver 26.app", directoryHint: .isDirectory)
+    await model.addRunner(at: old)
+    let runner = try #require(model.runners.first { $0.path == old })
+    #expect(
+        model.eligibility(of: runner, in: .wine)
+            == .unavailable("CrossOver 26.1.0 has a winemac.so build the patch was not written for."))
+    #expect(!model.canRestore(runner: runner, in: .wine))
 }
 
 @Test @MainActor func neverOpenedBundleAsksToBeOpenedFirst() async throws {
@@ -241,7 +271,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     let (model, _, _) = model(.typical)
     await model.refresh()
     #expect(model.bottles(in: .gptk).map(\.name) == ["D3DMetal"])
-    #expect(model.bottles(in: .dxmt).map(\.name) == ["DXMT", "Yaagl prefix"])
+    #expect(model.bottles(in: .dxmt).map(\.name) == ["DXMT"])
     #expect(model.bottles(in: .wine).isEmpty)
     #expect(model.runners(in: .gptk).map(\.kind) == [.crossover])
 }

@@ -74,7 +74,8 @@ pub struct CuveeEngine {
 #[uniffi::export]
 impl CuveeEngine {
     /// The engine for the user running the app: their applications, their
-    /// CrossOver bottle folder, and Cuvee's own folder for kept originals.
+    /// CrossOver bottle folder, Yaagl's folders, and Cuvee's own folder for
+    /// kept originals.
     #[uniffi::constructor]
     pub fn for_current_user() -> Result<Arc<Self>, EngineError> {
         let paths = core::Paths::for_current_user()?;
@@ -113,15 +114,12 @@ impl CuveeEngine {
     /// The bottle at a path the user picked, judged as [`Self::bottles`]
     /// judges the ones it finds.
     pub fn inspect_bottle(&self, path: String) -> Result<Bottle, EngineError> {
-        let identity = core::RunnerKind::CrossOver.identity();
-        Ok(self
-            .engine
-            .inspect_bottle(Path::new(&path), identity)?
-            .into())
+        Ok(self.engine.bottle_at(Path::new(&path))?.into())
     }
 
-    /// Makes a runner report its family's NVIDIA card (Wine's files, then
-    /// D3DMetal) and gives the listed bottles the matching settings.
+    /// Makes a runner report its family's NVIDIA card and gives the listed
+    /// bottles the matching settings. A runner without bottles, such as
+    /// Yaagl, takes an empty list: its settings are part of the runner.
     pub fn apply_identity(
         &self,
         runner: String,

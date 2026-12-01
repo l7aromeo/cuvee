@@ -8,7 +8,9 @@
 //!   framework and its files as the first patch scripts left them (default
 //!   `/Applications/CrossOver Preview.app`);
 //! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so (default under
-//!   `~/Library/Application Support/Yaagl OS`).
+//!   `~/Library/Application Support/Yaagl OS`);
+//! - `CUVEE_YAAGL_APP`: Yaagl's launcher app, whose Wine build list is
+//!   read in place (default `/Applications/Yaagl OS.app`).
 //!
 //! A test whose input is missing prints `SKIPPED` and why, and passes.
 
@@ -825,4 +827,83 @@ fn runner_view_shows_wine_version_and_an_unsupported_gptk_folder() {
         "{report:?}"
     );
     assert_eq!(report.runner.gptk.len(), 1);
+}
+
+fn yaagl_win32u() -> PathBuf {
+    yaagl_winemac().with_file_name("win32u.so")
+}
+
+#[test]
+fn yaagl_layout_is_found_in_yaagl_s_wine_and_refused_in_crossover_s() {
+    if !have(
+        "yaagl_layout",
+        &[
+            originals().join("winemac.so"),
+            yaagl_winemac(),
+            yaagl_win32u(),
+        ],
+    ) {
+        return;
+    }
+    let sites = sites::yaagl_winemac(&GpuIdentity::YAAGL).unwrap();
+    let yaagl = Inspection::of(fs::read(yaagl_winemac()).unwrap(), &sites);
+    assert_eq!(yaagl.state, FileState::Original);
+    assert_eq!(
+        yaagl.site_ranges(),
+        vec![0x144EF..0x144F1, 0x14502..0x14560]
+    );
+    let crossover = Inspection::of(original("winemac.so"), &sites);
+    assert!(matches!(crossover.state, FileState::Unrecognised { .. }));
+    let win32u = Inspection::of(
+        fs::read(yaagl_win32u()).unwrap(),
+        &sites::win32u(&GpuIdentity::YAAGL, &[]).unwrap(),
+    );
+    assert_eq!(win32u.state, FileState::Original);
+    assert_eq!(win32u.site_ranges(), vec![0x1C6483..0x1C6483 + 13]);
+}
+
+fn yaagl_app() -> PathBuf {
+    input("CUVEE_YAAGL_APP", |_| {
+        PathBuf::from("/Applications/Yaagl OS.app")
+    })
+}
+
+#[test]
+fn yaagl_s_launcher_names_the_backend_of_its_wine_builds() {
+    use crate::Backend;
+    use crate::yaagl::launcher;
+    let app = yaagl_app();
+    if !have("yaagl_backend", &[app.join(launcher::RESOURCES)]) {
+        return;
+    }
+    let apps = [app];
+    assert_eq!(
+        launcher::render_backend(&apps, "11.8-dxmt-signed-experimental"),
+        Some(Backend::Dxmt)
+    );
+    assert_eq!(
+        launcher::render_backend(&apps, "9.9-dxmt"),
+        Some(Backend::Dxmt)
+    );
+    assert_eq!(launcher::render_backend(&apps, "no-such-build"), None);
+}
+
+#[test]
+fn yaagl_s_runner_view_reads_its_launcher_beside_it() {
+    let app = yaagl_app();
+    let data = yaagl_winemac()
+        .ancestors()
+        .nth(5)
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    if !have("yaagl_view", &[app.clone(), data.join("wine")]) {
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let mut paths = Paths::under_home(home.path());
+    paths.applications = app.parent().map(Path::to_path_buf).into_iter().collect();
+    let view = Engine::new(paths).inspect_runner(&data).unwrap();
+    assert_eq!(view.kind, crate::RunnerKind::Yaagl);
+    assert_eq!(view.wine.files.len(), 4, "{view:?}");
+    assert!(view.render_backend.is_some(), "{view:?}");
 }

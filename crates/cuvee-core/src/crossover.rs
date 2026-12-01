@@ -267,37 +267,50 @@ impl CrossOverInstall {
                 app: self.app.clone(),
             });
         }
-        let mut checked: Vec<PathBuf> = Vec::new();
-        let mut check = |path: &Path| {
-            if !checked.iter().any(|c| c == path) {
-                checked.push(path.to_path_buf());
-                if !writable(path) {
-                    blockers.push(Blocker::NotWritable {
-                        path: path.to_path_buf(),
-                    });
-                }
-            }
-        };
-        for target in targets {
-            let files =
-                std::iter::once(&target.installed.binary).chain(&target.installed.companions);
-            for file in files.filter(|f| f.exists()) {
-                check(file);
-                if let Some(dir) = file.parent() {
-                    check(dir);
-                }
-            }
-            // Where originals are kept: the nearest folder that exists must
-            // take the folders and files apply creates below it.
-            let kept = std::iter::once(&target.keep.binary).chain(&target.keep.companions);
-            for file in kept {
-                if let Some(existing) = file.ancestors().skip(1).find(|d| d.exists()) {
-                    check(existing);
-                }
-            }
-        }
+        let existing: Vec<PathBuf> = targets
+            .iter()
+            .flat_map(|t| std::iter::once(&t.installed.binary).chain(&t.installed.companions))
+            .cloned()
+            .collect();
+        let created: Vec<PathBuf> = targets
+            .iter()
+            .flat_map(|t| std::iter::once(&t.keep.binary).chain(&t.keep.companions))
+            .cloned()
+            .collect();
+        blockers.extend(not_writable(&existing, &created));
         blockers
     }
+}
+
+/// Blockers for files that are replaced (`existing`: the file and its
+/// folder, when the file exists) and files that may be created (`created`:
+/// the nearest folder above that exists, which must take what is created
+/// below it).
+pub(crate) fn not_writable(existing: &[PathBuf], created: &[PathBuf]) -> Vec<Blocker> {
+    let mut checked: Vec<PathBuf> = Vec::new();
+    let mut blockers = Vec::new();
+    let mut check = |path: &Path| {
+        if !checked.iter().any(|c| c == path) {
+            checked.push(path.to_path_buf());
+            if !writable(path) {
+                blockers.push(Blocker::NotWritable {
+                    path: path.to_path_buf(),
+                });
+            }
+        }
+    };
+    for file in existing.iter().filter(|f| f.exists()) {
+        check(file);
+        if let Some(dir) = file.parent() {
+            check(dir);
+        }
+    }
+    for file in created {
+        if let Some(existing) = file.ancestors().skip(1).find(|d| d.exists()) {
+            check(existing);
+        }
+    }
+    blockers
 }
 
 fn writable(path: &Path) -> bool {

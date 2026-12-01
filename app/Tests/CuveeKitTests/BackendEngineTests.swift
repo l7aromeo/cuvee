@@ -42,8 +42,9 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
         runners == [
             CuveeKit.Runner(
                 kind: .crossover, name: "CrossOver", path: world.crossOver, version: "27.0.0.1",
-                wineVersion: nil, wine: .missing, gptk: .notApplicable, gptkFolders: [], dxmt: .absent,
-                blockers: [])
+                wineVersion: nil, wine: .missing,
+                wineParts: [WinePart("winemac.so", .missing), WinePart("win32u.so", .missing)],
+                gptk: .notApplicable, gptkFolders: [], dxmt: .absent, blockers: [])
         ])
 
     let bottles = try await world.engine.listBottles()
@@ -227,6 +228,43 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     #expect(model.dxmtBuilds.value == nil)
 }
 
+@Test func yaaglIsListedAfterCrossOverWithItsBackendAndParts() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+    try world.addCrossOver()
+    try world.addYaagl()
+
+    let runners = try await world.engine.listRunners()
+
+    #expect(runners.map(\.kind) == [.crossover, .yaagl])
+    let yaagl = try #require(runners.last)
+    #expect(yaagl.path == world.yaagl)
+    #expect(yaagl.renderBackend == .dxmt)
+    #expect(yaagl.wineParts.map(\.label) == ["winemac.so", "win32u.so", "dxmt.conf", "NVIDIA mode"])
+    #expect(runners.first?.renderBackend == nil)
+}
+
+/// The fear: a bottle reaching a Yaagl job, which the engine refuses as a
+/// whole. With a CrossOver bottle on the Mac, applying and restoring Yaagl
+/// still reach the engine and end with its outcome for the runner.
+@Test @MainActor func yaaglJobsReachTheEngineWithoutTheBottlesOfCrossOver() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+    try world.addYaagl()
+    try world.addBottle("Games")
+    let model = AppModel(engine: world.engine, sessionStore: MemorySessionStore(), isSampleData: false)
+    await model.refresh()
+    #expect(model.bottles.map(\.path) == [world.bottle("Games")])
+
+    model.setSelected(true, world.yaagl, in: .wine)
+    await model.apply()
+    await model.restore(world.yaagl, in: .wine)
+
+    #expect(!model.log.contains { $0.text.contains("cannot be part of a job") })
+    #expect(model.results[ResultKey(.wine, world.yaagl)] != nil)
+    #expect(model.results[ResultKey(.wine, world.bottle("Games"))] == nil)
+}
+
 // MARK: - One bridge record at a time
 
 private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchReport {
@@ -237,7 +275,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let reason = "Wine 11.8 from Yaagl OS is a build Cuvee does not know."
     let runner = CuveeBackend.Runner(
         kind: .yaagl, name: "Yaagl OS", path: "/Library/Yaagl OS", version: nil, wineVersion: "11.8",
-        wine: report(.unsupported(reason: reason)), gptk: [], dxmtPresent: false, blockers: [])
+        wine: report(.unsupported(reason: reason)), gptk: [], dxmtPresent: false, renderBackend: nil, blockers: [])
 
     #expect(
         BackendEngine.runner(runner)
@@ -261,7 +299,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
             GptkFolder(dir: "/Apps/CrossOver.app/lib/apple_gptk", d3dmetalVersion: "4.0", identity: report(.original)),
             GptkFolder(dir: "/Apps/CrossOver.app/lib/apple_gptk3", d3dmetalVersion: nil, identity: report(.missing)),
         ],
-        dxmtPresent: true, blockers: blockers)
+        dxmtPresent: true, renderBackend: nil, blockers: blockers)
 
     let mapped = BackendEngine.runner(runner)
 
@@ -343,6 +381,9 @@ func everyBottleIdentityHasItsIdentity(_ identity: CuveeBackend.BottleIdentity, 
     CuveeBackend.EngineError.NotRunner(path: "/A", message: "/A is not a runner."),
     .NotSupported(path: "/Library/Yaagl OS", message: "Cuvee cannot patch Yaagl OS yet."),
     .NotBottle(path: "/B", message: "/B is not a bottle."),
+    .NoBottles(
+        path: "/B", runner: "/Library/Yaagl OS",
+        message: "/B cannot be part of a job on /Library/Yaagl OS, which runs its games in its own prefix"),
     .Blocked(blockers: [], message: "CrossOver is running."),
     .Failed(message: "could not read or write /C: denied"),
 ])
@@ -350,7 +391,7 @@ func everyEngineErrorKeepsItsSentence(_ error: CuveeBackend.EngineError) {
     let message: String =
         switch error {
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),
-            .Blocked(_, let message), .Failed(let message):
+            .NoBottles(_, _, let message), .Blocked(_, let message), .Failed(let message):
             message
         }
     #expect(BackendEngine.translate(error) == .failed(message))
@@ -365,4 +406,41 @@ func everyEngineErrorKeepsItsSentence(_ error: CuveeBackend.EngineError) {
     #expect(BackendEngine.path(of: URL(filePath: "/Apps/CrossOver.app", directoryHint: .notDirectory)) == "/Apps/CrossOver.app")
     #expect(BackendEngine.path(of: directory("/")) == "/")
     #expect(BackendEngine.url(of: "/Apps/CrossOver.app") == directory("/Apps/CrossOver.app"))
+}
+
+@Test func aYaaglRunnerBringsItsPartsAsTheyAreNowAndItsBackend() {
+    func file(_ label: String, before: FileState, after: FileState) -> FileReport {
+        FileReport(label: label, path: "/Library/Yaagl OS/\(label)", before: before, after: after, outcome: .unchanged)
+    }
+    let runner = CuveeBackend.Runner(
+        kind: .yaagl, name: "Yaagl OS", path: "/Library/Yaagl OS", version: nil, wineVersion: "11.8",
+        wine: report(
+            .patched,
+            files: [
+                file("winemac.so", before: .original, after: .patched),
+                file("dxmt.conf", before: .missing, after: .ownValues(keys: ["dxgi.customDeviceDesc"])),
+            ]),
+        gptk: [], dxmtPresent: true, renderBackend: .other(name: "wined3d"), blockers: [])
+
+    let mapped = BackendEngine.runner(runner)
+
+    #expect(
+        mapped.wineParts == [
+            WinePart("winemac.so", .patched), WinePart("dxmt.conf", .ownValues(keys: ["dxgi.customDeviceDesc"])),
+        ])
+    #expect(mapped.renderBackend == .other("wined3d"))
+}
+
+@Test(arguments: [
+    (FileState.missing, WinePart.State.missing),
+    (.original, .original),
+    (.patched, .patched),
+    (.patchedUnsigned, .patchedUnsigned),
+    (.patchedEarlierIdentity, .patchedEarlierIdentity),
+    (.partlyPatched, .partlyPatched),
+    (.unrecognised(reason: "unknown bytes"), .unrecognised(reason: "unknown bytes")),
+    (.ownValues(keys: ["DXMT_ENABLE_NVEXT"]), .ownValues(keys: ["DXMT_ENABLE_NVEXT"])),
+])
+func everyFileStateHasItsPartState(_ state: FileState, _ expected: WinePart.State) {
+    #expect(BackendEngine.part(state) == expected)
 }

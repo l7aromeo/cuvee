@@ -20,6 +20,11 @@ pub enum FileState {
     PatchedEarlierIdentity,
     /// Some sites are patched, some are original.
     PartlyPatched,
+    /// A setting file holds the user's own values for these keys, which win
+    /// and are kept; the rest is set. Counts as patched in the summary.
+    OwnValues {
+        keys: Vec<String>,
+    },
     /// Not a build the engine knows; it is never written.
     Unrecognised {
         reason: String,
@@ -34,6 +39,8 @@ pub enum Outcome {
     Patched,
     /// A patched file whose signature did not verify was signed again.
     Resigned,
+    /// Settings this engine wrote were taken out again.
+    Removed,
     /// The kept original is back. `signature_verified` is false when
     /// codesign does not accept it, which leaves the file as the vendor
     /// shipped it but worth reporting.
@@ -117,15 +124,17 @@ fn summarise(files: &[FileReport]) -> Summary {
     if files.iter().any(|f| f.after == FileState::PatchedUnsigned) {
         return Summary::PatchedUnsigned;
     }
+    let patched =
+        |state: &FileState| matches!(state, FileState::Patched | FileState::OwnValues { .. });
     let all = |state: FileState| files.iter().all(|f| f.after == state);
     if all(FileState::Original) {
         Summary::Original
-    } else if all(FileState::Patched) {
+    } else if files.iter().all(|f| patched(&f.after)) {
         Summary::Patched
     } else if files.iter().all(|f| {
         matches!(
             f.after,
-            FileState::Patched | FileState::PatchedEarlierIdentity
+            FileState::Patched | FileState::OwnValues { .. } | FileState::PatchedEarlierIdentity
         )
     }) {
         Summary::PatchedEarlierIdentity
@@ -209,6 +218,16 @@ mod tests {
             summary(&[Original, PatchedUnsigned]),
             Summary::PatchedUnsigned
         );
+    }
+
+    #[test]
+    fn own_values_count_as_patched() {
+        use FileState::*;
+        let own = OwnValues {
+            keys: vec!["k".into()],
+        };
+        assert_eq!(summary(&[Patched, own.clone()]), Summary::Patched);
+        assert_eq!(summary(&[Original, own]), Summary::PartlyPatched);
     }
 
     #[test]

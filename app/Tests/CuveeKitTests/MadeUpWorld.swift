@@ -27,6 +27,10 @@ struct MadeUpWorld {
         home.appending(path: "Library/Application Support/CrossOver/Bottles", directoryHint: .isDirectory)
     }
 
+    var yaagl: URL {
+        home.appending(path: "Library/Application Support/Yaagl OS", directoryHint: .isDirectory)
+    }
+
     func bottle(_ name: String) -> URL {
         bottles.appending(path: name, directoryHint: .isDirectory)
     }
@@ -64,6 +68,24 @@ struct MadeUpWorld {
         try FileManager.default.createDirectory(at: bottle(name), withIntermediateDirectories: true)
         try conf.write(to: bottle(name).appending(path: "cxbottle.conf"), atomically: true, encoding: .utf8)
     }
+
+    /// Adds a Yaagl data folder whose Wine holds nothing to patch, and its
+    /// launcher, which runs that Wine build with DXMT.
+    func addYaagl() throws {
+        let files = FileManager.default
+        try files.createDirectory(at: yaagl.appending(path: "wine"), withIntermediateDirectories: true)
+        try files.createDirectory(at: yaagl.appending(path: ".storage"), withIntermediateDirectories: true)
+        try Self.yaaglWineTag.write(
+            to: yaagl.appending(path: ".storage/wine_tag.neustorage"), atomically: true, encoding: .utf8)
+        let resources = applications.appending(path: "Yaagl OS.app/Contents/Resources")
+        try files.createDirectory(at: resources, withIntermediateDirectories: true)
+        try "[{id:\"\(Self.yaaglWineTag)\",renderBackend:\"dxmt\"}]".write(
+            to: resources.appending(path: "resources.neu"), atomically: true, encoding: .utf8)
+    }
+
+    /// The made-up Wine build's name, as Yaagl stores it and its launcher
+    /// lists it.
+    static let yaaglWineTag = "1.0-made-up"
 
     /// Puts a plain file where the bottles folder belongs, so listing
     /// bottles fails.

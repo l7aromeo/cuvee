@@ -31,10 +31,22 @@ const DXMT_OPTION_SEPARATOR: char = ';';
 pub enum Backend {
     D3DMetal,
     Dxmt,
-    /// Any other value of CX_GRAPHICS_BACKEND, such as `dxvk` or `wined3d`.
+    /// Any other name, such as CX_GRAPHICS_BACKEND `dxvk` or `wined3d`.
     Other(String),
     /// The bottle does not choose one.
     Unset,
+}
+
+impl Backend {
+    /// The backend a runner names in its settings, where CrossOver and
+    /// Yaagl's launcher use the same names.
+    pub(crate) fn from_name(name: &str) -> Backend {
+        match name {
+            "d3dmetal" => Backend::D3DMetal,
+            "dxmt" => Backend::Dxmt,
+            other => Backend::Other(other.to_owned()),
+        }
+    }
 }
 
 /// How a bottle's identity settings compare to one identity.
@@ -121,12 +133,9 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
             family: RunnerKind::CrossOver,
         });
     };
-    let backend = match env.value(BACKEND_KEY) {
-        Some("d3dmetal") => Backend::D3DMetal,
-        Some("dxmt") => Backend::Dxmt,
-        Some(other) => Backend::Other(other.to_owned()),
-        None => Backend::Unset,
-    };
+    let backend = env
+        .value(BACKEND_KEY)
+        .map_or(Backend::Unset, Backend::from_name);
     let nvidia_extension = env.value(DXMT_NVIDIA_SWITCH.0) == Some(DXMT_NVIDIA_SWITCH.1);
     let wanted = wanted_for(&backend, nvidia_extension, identity);
     let identity = match &wanted {

@@ -5,8 +5,9 @@
 //!
 //! 1. Everything named is checked before anything is touched: the runner
 //!    path must be a runner the engine knows and every bottle path a bottle,
-//!    or the job is an error naming the path; then the runner's blockers are
-//!    checked once, and any blocker makes the job an error.
+//!    or the job is an error naming the path; a Yaagl job names no bottles,
+//!    since Yaagl runs its games in its own prefix. Then the runner's
+//!    blockers are checked once, and any blocker makes the job an error.
 //! 2. Every target named gets exactly one outcome: the runner as one target,
 //!    each bottle as one, in the order given, and the sink hears
 //!    `target_finished` once for each.
@@ -15,13 +16,17 @@
 //!    bottles. A bottle gets the identity only if the runner's Wine reports
 //!    it afterwards (its summary is Patched); otherwise the bottle is left
 //!    alone and its outcome says why. Bottle settings and Wine then never
-//!    disagree because of this job.
+//!    disagree because of this job. On Yaagl, apply does Wine's files, then
+//!    dxmt.conf, then DXMT's NVIDIA mode, all as files of the one runner
+//!    target: nothing changes while a part is missing or unknown, and the
+//!    settings are left alone when Wine was not patched.
 //! 4. Restore does the runner first, then the bottles. A bottle loses the
 //!    identity only if no CrossOver install the engine knows of (the
 //!    defaults found, and the job's runner) still reports it in Wine; a
 //!    second install sharing the bottles keeps them consistent. Doing the
 //!    bottles first would strip them even when the runner's restore is then
-//!    refused, leaving Wine and DXGI disagreeing.
+//!    refused, leaving Wine and DXGI disagreeing. On Yaagl, restore puts all
+//!    four parts back.
 //! 5. A runner's file outcomes fold into one outcome (see [`fold`]); the
 //!    per-file detail stays in the result for the log.
 
@@ -92,7 +97,7 @@ pub fn fold(files: &[FileReport]) -> TargetOutcome {
     let changed = files.iter().any(|f| {
         matches!(
             f.outcome,
-            Outcome::Patched | Outcome::Resigned | Outcome::Restored { .. }
+            Outcome::Patched | Outcome::Resigned | Outcome::Restored { .. } | Outcome::Removed
         )
     });
     match (changed, refused.is_empty()) {
@@ -119,6 +124,8 @@ pub struct RunnerResult {
     pub path: PathBuf,
     pub name: String,
     pub outcome: TargetOutcome,
+    /// Wine's libraries, and for Yaagl also dxmt.conf and DXMT's NVIDIA
+    /// mode.
     pub wine: Report,
     pub gptk: Vec<GptkResult>,
 }

@@ -17,6 +17,15 @@ pub enum EngineError {
     /// The path is not a bottle.
     #[error("{message}")]
     NotBottle { path: String, message: String },
+    /// A job named a bottle for a runner that has none, such as Yaagl, whose
+    /// prefix is part of the runner.
+    #[error("{message}")]
+    NoBottles {
+        /// The bottle that was named.
+        path: String,
+        runner: String,
+        message: String,
+    },
     /// Patching must not start now; nothing was touched.
     #[error("{message}")]
     Blocked {
@@ -45,6 +54,11 @@ impl From<core::Error> for EngineError {
             },
             core::Error::NotBottle { path, .. } => EngineError::NotBottle {
                 path: text(&path),
+                message,
+            },
+            core::Error::NoBottles { path, runner } => EngineError::NoBottles {
+                path: text(&path),
+                runner: text(&runner),
                 message,
             },
             core::Error::Blocked { reasons } => EngineError::Blocked {

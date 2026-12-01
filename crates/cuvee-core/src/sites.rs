@@ -60,11 +60,10 @@ const WINEMAC_AFTER: [u8; 17] = [
     0xC3,
 ];
 
-/// Code that stores `identity` in the struct macdrv_gpu at %rbx and jumps
-/// to the "return 0" after the site, padded with NOPs to the site's length.
-fn winemac_code(identity: &GpuIdentity) -> Result<Vec<u8>> {
+/// Code that stores `identity` in the struct macdrv_gpu at %rbx.
+fn store_identity(identity: &GpuIdentity) -> Result<Vec<u8>> {
     let name = identity.winemac_name()?;
-    let mut code = Vec::with_capacity(WINEMAC_ORIGINAL.len());
+    let mut code = Vec::new();
     for (field, value) in [
         (MACDRV_GPU_VENDOR_ID, identity.vendor_id),
         (MACDRV_GPU_DEVICE_ID, identity.device_id),
@@ -79,15 +78,36 @@ fn winemac_code(identity: &GpuIdentity) -> Result<Vec<u8>> {
         code.extend(MOVQ_RAX_TO_RBX_DISP8);
         code.push(MACDRV_GPU_NAME + i);
     }
-    let jump_len = 2;
-    let skip = WINEMAC_ORIGINAL.len() - code.len() - jump_len;
-    code.push(JMP_REL8);
-    code.push(skip as u8);
-    code.resize(WINEMAC_ORIGINAL.len(), NOP);
     Ok(code)
 }
 
-/// winemac.so: PCI ids and name Wine takes for the card.
+/// Length of `jmp rel8`.
+const JMP_REL8_LEN: isize = 2;
+
+/// `code`, then a `jmp` to `target` (an offset from the start of the site,
+/// possibly before it), padded with NOPs to `site_len`.
+fn then_jump(mut code: Vec<u8>, target: isize, site_len: usize) -> Result<Vec<u8>> {
+    let rel = target - (code.len() as isize + JMP_REL8_LEN);
+    let rel = i8::try_from(rel).map_err(|_| crate::error::Error::Identity {
+        why: "the replacement code does not reach its return with a short jump".into(),
+    })?;
+    if code.len() + JMP_REL8_LEN as usize > site_len {
+        return Err(crate::error::Error::Identity {
+            why: "the replacement code does not fit the site".into(),
+        });
+    }
+    code.push(JMP_REL8);
+    code.push(rel.to_le_bytes()[0]);
+    code.resize(site_len, NOP);
+    Ok(code)
+}
+
+/// CrossOver's layout: store, then jump to the "return 0" right after the site.
+fn winemac_code(identity: &GpuIdentity) -> Result<Vec<u8>> {
+    let len = WINEMAC_ORIGINAL.len();
+    then_jump(store_identity(identity)?, len as isize, len)
+}
+
 /// Forms an earlier identity left at a site tagged `field`: `None` where it
 /// did not touch the site.
 fn earlier_forms(
@@ -101,6 +121,12 @@ fn earlier_forms(
         .collect()
 }
 
+/// winemac.so of CrossOver: PCI ids and name Wine takes for the card.
+///
+/// The context and original bytes are code from CodeWeavers' build of Wine
+/// (LGPL), the shortest run that pins the site down: the calls before it,
+/// the whole block it replaces, and the epilogue after it, with only the
+/// displacements that change per build masked.
 pub(crate) fn winemac(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Result<Vec<Site>> {
     Ok(vec![Site::new(
         "GPU identity",
@@ -114,6 +140,137 @@ pub(crate) fn winemac(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Re
         winemac_code(identity)?,
         earlier_forms(earlier, None, winemac_code)?,
     )])
+}
+
+/// Yaagl's Wine 11.8 builds the same function in another layout: after
+/// macdrv_get_gpu_info_from_entry succeeds, `cmpl $0, 0x8c(%rbx); je
+/// <block>` jumps to the family block placed after the epilogue, and the
+/// block jumps back to "return 0". The code before the `je`, two call
+/// displacements masked.
+const YAAGL_WINEMAC_BRANCH_BEFORE: [u8; 41] = [
+    0x41, 0x89, 0xC7, 0x48, 0x89, 0xDF, 0x89, 0xC6, 0xE8, 0x8D, 0x00, 0x00, 0x00, 0x41, 0x89, 0xC4,
+    0x44, 0x89, 0xFF, 0xE8, 0x60, 0xC9, 0x02, 0x00, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0x45, 0x85, 0xE4,
+    0x75, 0x0B, 0x83, 0xBB, 0x8C, 0x00, 0x00, 0x00, 0x00,
+];
+const YAAGL_WINEMAC_BRANCH_BEFORE_MASK: [Range<usize>; 2] = [9..13, 20..24];
+/// `je rel8` to the block, taken only when IOKit gave no device id.
+const YAAGL_WINEMAC_BRANCH: [u8; 2] = [0x74, 0x11];
+/// `jmp rel8` to the block, always taken: the identity is always stored.
+const YAAGL_WINEMAC_BRANCH_PATCHED: [u8; 2] = [0xEB, 0x11];
+
+/// The block, after the epilogue: a respondsToSelector check, then the
+/// family loop, then `jmp` back to "return 0". Four displacements masked.
+const YAAGL_WINEMAC_BLOCK: [u8; 94] = [
+    0x4C, 0x8B, 0x3D, 0xCF, 0x5E, 0x04, 0x00, 0x4C, 0x89, 0xF7, 0x4C, 0x89, 0xFE, 0xE8, 0xDA, 0xCD,
+    0x02, 0x00, 0x84, 0xC0, 0x74, 0xD9, 0xBA, 0xE9, 0x03, 0x00, 0x00, 0x4C, 0x89, 0xF7, 0x4C, 0x89,
+    0xFE, 0xFF, 0x15, 0x47, 0xF9, 0x03, 0x00, 0x84, 0xC0, 0x74, 0xC4, 0x41, 0xBC, 0xEA, 0x03, 0x00,
+    0x00, 0x4C, 0x8B, 0x2D, 0x36, 0xF9, 0x03, 0x00, 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00, 0x4C, 0x89,
+    0xF7, 0x4C, 0x89, 0xFE, 0x4C, 0x89, 0xE2, 0x41, 0xFF, 0xD5, 0x49, 0xFF, 0xC4, 0x84, 0xC0, 0x75,
+    0xED, 0x41, 0x83, 0xC4, 0xFE, 0x44, 0x89, 0xA3, 0x8C, 0x00, 0x00, 0x00, 0xEB, 0x91,
+];
+const YAAGL_WINEMAC_BLOCK_MASK: [Range<usize>; 4] = [3..7, 14..18, 35..39, 52..56];
+/// The prologue of the next function, which follows the block.
+const YAAGL_WINEMAC_BLOCK_AFTER: [u8; 13] = [
+    0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53,
+];
+
+/// Yaagl's layout: store, then jump back to the "return 0" (`xor %eax,
+/// %eax`) that starts the epilogue right before the block.
+fn yaagl_winemac_code(identity: &GpuIdentity) -> Result<Vec<u8>> {
+    let back = -(WINEMAC_AFTER.len() as isize);
+    then_jump(store_identity(identity)?, back, YAAGL_WINEMAC_BLOCK.len())
+}
+
+/// winemac.so of Yaagl's Wine 11.8: the branch always taken, and the block
+/// storing the identity. Code bytes from Yaagl's build of Wine (LGPL), the
+/// shortest runs that pin both sites down.
+pub(crate) fn yaagl_winemac(identity: &GpuIdentity) -> Result<Vec<Site>> {
+    let text = |before: Pattern, after: Pattern| Locator::Context {
+        segment: "__TEXT",
+        section: "__text",
+        before,
+        after,
+    };
+    Ok(vec![
+        Site::new(
+            "GPU identity branch",
+            text(
+                Pattern::masked(
+                    &YAAGL_WINEMAC_BRANCH_BEFORE,
+                    &YAAGL_WINEMAC_BRANCH_BEFORE_MASK,
+                ),
+                Pattern::exact(&WINEMAC_AFTER),
+            ),
+            Pattern::exact(&YAAGL_WINEMAC_BRANCH),
+            YAAGL_WINEMAC_BRANCH_PATCHED.to_vec(),
+            vec![],
+        ),
+        Site::new(
+            "GPU identity",
+            text(
+                Pattern::exact(&WINEMAC_AFTER),
+                Pattern::exact(&YAAGL_WINEMAC_BLOCK_AFTER),
+            ),
+            Pattern::masked(&YAAGL_WINEMAC_BLOCK, &YAAGL_WINEMAC_BLOCK_MASK),
+            yaagl_winemac_code(identity)?,
+            vec![],
+        ),
+    ])
+}
+
+/// Made-up binaries holding the sites as the known builds do.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// `__text` with Yaagl's layout: context, branch, epilogue, block, next
+    /// prologue; `displacement` fills every masked byte.
+    pub(crate) fn yaagl_winemac_text(displacement: u8) -> Vec<u8> {
+        let fill = |bytes: &[u8], mask: &[Range<usize>]| -> Vec<u8> {
+            bytes
+                .iter()
+                .enumerate()
+                .map(|(i, &b)| {
+                    if mask.iter().any(|m| m.contains(&i)) {
+                        displacement
+                    } else {
+                        b
+                    }
+                })
+                .collect()
+        };
+        let mut text = vec![0xCC; 16];
+        text.extend(fill(
+            &YAAGL_WINEMAC_BRANCH_BEFORE,
+            &YAAGL_WINEMAC_BRANCH_BEFORE_MASK,
+        ));
+        text.extend(YAAGL_WINEMAC_BRANCH);
+        text.extend(WINEMAC_AFTER);
+        text.extend(fill(&YAAGL_WINEMAC_BLOCK, &YAAGL_WINEMAC_BLOCK_MASK));
+        text.extend(YAAGL_WINEMAC_BLOCK_AFTER);
+        text.extend([0xCC; 16]);
+        text
+    }
+
+    /// Code around CrossOver's winemac site: padding, the code before it,
+    /// the original site and the code after it.
+    pub(crate) fn winemac_text() -> Vec<u8> {
+        let mut text = vec![NOP; 16];
+        text.extend(WINEMAC_BEFORE);
+        text.extend(WINEMAC_ORIGINAL);
+        text.extend(WINEMAC_AFTER);
+        text.extend([NOP; 16]);
+        text
+    }
+
+    /// Data of win32u.so around its driver version string.
+    pub(crate) fn win32u_data() -> Vec<u8> {
+        let mut data = vec![0u8; 32];
+        data.extend(b"35.0.10.1000\0");
+        data.extend(WIN32U_ORIGINAL_DRIVER);
+        data.extend([0u8; 16]);
+        data
+    }
 }
 
 /// Driver version win32u.so writes for NVIDIA cards (NVIDIA 560.94).
@@ -283,32 +440,6 @@ pub(crate) fn d3dmetal(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> R
         .collect()
 }
 
-/// Made-up binaries holding the sites as the known builds do.
-#[cfg(test)]
-pub(crate) mod testing {
-    use super::*;
-
-    /// Code around CrossOver's winemac site: padding, the code before it,
-    /// the original site and the code after it.
-    pub(crate) fn winemac_text() -> Vec<u8> {
-        let mut text = vec![NOP; 16];
-        text.extend(WINEMAC_BEFORE);
-        text.extend(WINEMAC_ORIGINAL);
-        text.extend(WINEMAC_AFTER);
-        text.extend([NOP; 16]);
-        text
-    }
-
-    /// Data of win32u.so around its driver version string.
-    pub(crate) fn win32u_data() -> Vec<u8> {
-        let mut data = vec![0u8; 32];
-        data.extend(b"35.0.10.1000\0");
-        data.extend(WIN32U_ORIGINAL_DRIVER);
-        data.extend([0u8; 16]);
-        data
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +485,33 @@ mod tests {
     }
 
     #[test]
+    fn yaagl_block_code_jumps_back_to_return_zero() {
+        let code = yaagl_winemac_code(&GpuIdentity::YAAGL).unwrap();
+        assert_eq!(code.len(), YAAGL_WINEMAC_BLOCK.len());
+        assert_eq!(&code[6..10], &[0x0DE, 0x10, 0, 0]);
+        assert_eq!(&code[16..20], &[0x84, 0x26, 0, 0]);
+        assert_eq!(&code[22..30], b"NVIDIA G");
+        // jmp from the end of the stores to 17 bytes before the block
+        assert_eq!(&code[62..64], &[JMP_REL8, 0xAF]);
+        assert_eq!(64 - 81, -(WINEMAC_AFTER.len() as isize));
+        assert!(code[64..].iter().all(|&b| b == NOP));
+    }
+
+    #[test]
+    fn yaagl_sites_are_found_once_whatever_the_displacements() {
+        use crate::macho::testing::image;
+        use crate::patch::Inspection;
+        let sites = yaagl_winemac(&GpuIdentity::YAAGL).unwrap();
+        for displacement in [0x00, 0x7F] {
+            let data = image(&testing::yaagl_winemac_text(displacement), b"");
+            assert_eq!(
+                Inspection::of(data, &sites).state,
+                crate::FileState::Original
+            );
+        }
+    }
+
+    #[test]
     fn win32u_forms_have_the_original_s_length() {
         let sites = win32u(&ID, CROSSOVER_EARLIER).unwrap();
         assert_eq!(sites[0].current, b"32.0.19.9999\0");
@@ -376,5 +534,14 @@ mod tests {
             number.earlier,
             vec![Some(vec![0xC7, 0x01, 0xAC, 0xF2, 0x00, 0x00])]
         );
+    }
+
+    /// Code that leaves exactly room for the jump fits its site; one byte
+    /// more does not.
+    #[test]
+    fn a_jump_back_fits_a_site_exactly_or_is_refused() {
+        let exact = then_jump(vec![NOP; 3], 0, 5).unwrap();
+        assert_eq!(exact, [NOP, NOP, NOP, JMP_REL8, (-5i8).to_le_bytes()[0]]);
+        assert!(then_jump(vec![NOP; 4], 0, 5).is_err());
     }
 }
