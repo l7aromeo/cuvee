@@ -5,6 +5,7 @@
 //! exposes it to Swift.
 
 mod apple;
+mod authenticode;
 mod bottle;
 mod crossover;
 mod engine;
@@ -21,9 +22,11 @@ mod pattern;
 mod real;
 mod report;
 mod runner;
+mod signing;
 mod sites;
 mod yaagl;
 
+pub use crate::authenticode::{AuthenticodeError, SignatureState, pe_signature, sign_pe};
 pub use apple::{
     AppleClient, AppleCookies, AppleError, Download, DownloadProgress, GPTK_NAME_PREFIX,
     GptkRelease, ListingDate, ListingError, gptk_releases,
@@ -41,6 +44,9 @@ pub use patch::{Codesign, Signer};
 pub use paths::Paths;
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{GptkView, Runner, RunnerKind};
+pub use signing::{
+    KEY_BITS, KeyStore, MemoryKeyStore, Origin, SigningError, SigningIdentity, load_or_create,
+};
 pub use yaagl::YaaglInstall;
 
 /// Version of the patching engine, shown in the app's About panel.
