@@ -1,0 +1,18 @@
+# Licences accepted in what a build of the app contains; generating
+# THIRD_PARTY_NOTICES.txt fails on any other, so a new one is reviewed first.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+]
+# The app is built for Macs only.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+# Cuvee's own licence is in LICENSE-MIT and LICENSE-APACHE; list only its
+# dependencies.
+private = { ignore = true }

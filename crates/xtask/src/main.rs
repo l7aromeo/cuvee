@@ -1,0 +1,306 @@
+//! The repository's own chores, run through `just`.
+
+mod changelog;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use changelog::Entries;
+
+/// Folder of the changelog fragments, from the repository root.
+const FRAGMENTS_DIR: &str = "changelog.d";
+/// The file in that folder that explains it, and is no fragment.
+const FRAGMENTS_README: &str = "README.md";
+const CHANGELOG: &str = "CHANGELOG.md";
+const CARGO_TOML: &str = "Cargo.toml";
+
+const USAGE: &str = "usage:
+  xtask changelog check                      check every fragment in changelog.d
+  xtask changelog assemble <version> <date>  move the fragments into CHANGELOG.md
+  xtask changelog notes <version>            print the changelog's section for a version";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match run(&root(), &args) {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs one chore on the repository at `root` and returns what to print.
+fn run(root: &Path, args: &[&str]) -> Result<String, String> {
+    match args {
+        ["changelog", "check"] => check(root),
+        ["changelog", "assemble", version, date] => assemble(root, version, date),
+        ["changelog", "notes", version] => notes(root, version),
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
+/// The repository root: two folders above this crate.
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| format!("{} could not be read: {e}", path.display()))
+}
+
+/// Every fragment with the path it came from, by pull request number.
+fn fragments(root: &Path) -> Result<Vec<(PathBuf, u64, Entries)>, String> {
+    let dir = root.join(FRAGMENTS_DIR);
+    let listing =
+        fs::read_dir(&dir).map_err(|e| format!("{} could not be read: {e}", dir.display()))?;
+    let mut found = Vec::new();
+    let mut problems = Vec::new();
+    for entry in listing {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // The folder's own README, and files the system leaves behind.
+        if name == FRAGMENTS_README || name.starts_with('.') {
+            continue;
+        }
+        let parsed = changelog::fragment_number(&name)
+            .and_then(|number| Ok((number, changelog::parse_fragment(&name, &read(&path)?)?)));
+        match parsed {
+            Ok((number, entries)) => found.push((path, number, entries)),
+            Err(problem) => problems.push(problem),
+        }
+    }
+    if !problems.is_empty() {
+        problems.sort();
+        return Err(problems.join("\n"));
+    }
+    found.sort_by_key(|(_, number, _)| *number);
+    Ok(found)
+}
+
+fn check(root: &Path) -> Result<String, String> {
+    let count = fragments(root)?.len();
+    Ok(format!("changelog: {count} fragment(s), all well formed"))
+}
+
+fn assemble(root: &Path, version: &str, date: &str) -> Result<String, String> {
+    if !changelog::is_version(version) {
+        return Err(format!(
+            "\"{version}\" is not a version such as 0.2.0 (no leading v)"
+        ));
+    }
+    let cargo = read(&root.join(CARGO_TOML))?;
+    let in_cargo = changelog::workspace_version(&cargo)
+        .ok_or("Cargo.toml has no [workspace.package] version")?;
+    if in_cargo != version {
+        return Err(format!(
+            "Cargo.toml says {in_cargo}, not {version}: set the version there first"
+        ));
+    }
+    let found = fragments(root)?;
+    let entries: Vec<(u64, Entries)> = found
+        .iter()
+        .map(|(_, number, entries)| (*number, entries.clone()))
+        .collect();
+    let path = root.join(CHANGELOG);
+    let assembled = changelog::assemble(&read(&path)?, version, date, &entries)?;
+    fs::write(&path, assembled)
+        .map_err(|e| format!("{} could not be written: {e}", path.display()))?;
+    for (fragment, _, _) in &found {
+        fs::remove_file(fragment)
+            .map_err(|e| format!("{} could not be removed: {e}", fragment.display()))?;
+    }
+    Ok(format!(
+        "changelog: v{version} written from {} fragment(s), which were removed",
+        found.len()
+    ))
+}
+
+fn notes(root: &Path, version: &str) -> Result<String, String> {
+    let log = read(&root.join(CHANGELOG))?;
+    match changelog::release_body(&log, version) {
+        Some(body) if !body.is_empty() => Ok(body.to_owned()),
+        Some(_) => Err(format!("the changelog's section for v{version} is empty")),
+        None => Err(format!("the changelog has no section for v{version}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEAD: &str = "# Changelog\n\nWhat changed.\n";
+    const ADDED: &str = "### Added\n\n- **One.** ([#1](u))\n";
+    const FIXED: &str = "### Fixed\n\n- **Two.** ([#2](u))\n";
+
+    /// A made-up repository at version 0.2.0 with the given fragment files.
+    fn repo(fragments: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join(CARGO_TOML),
+            "[workspace.package]\nversion = \"0.2.0\"\n",
+        )
+        .unwrap();
+        fs::write(root.join(CHANGELOG), HEAD).unwrap();
+        fs::create_dir(root.join(FRAGMENTS_DIR)).unwrap();
+        fs::write(root.join(FRAGMENTS_DIR).join(FRAGMENTS_README), "About.\n").unwrap();
+        for (name, text) in fragments {
+            fs::write(root.join(FRAGMENTS_DIR).join(name), text).unwrap();
+        }
+        dir
+    }
+
+    fn fragment_files(root: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(root.join(FRAGMENTS_DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_root_is_the_workspace() {
+        let cargo = fs::read_to_string(root().join(CARGO_TOML)).unwrap();
+        assert!(cargo.contains("[workspace]"));
+    }
+
+    #[test]
+    fn check_counts_the_fragments_and_skips_the_readme_and_hidden_files() {
+        let repo = repo(&[("1.md", ADDED), ("2.md", FIXED), (".DS_Store", "x")]);
+        assert_eq!(
+            run(repo.path(), &["changelog", "check"]),
+            Ok("changelog: 2 fragment(s), all well formed".into())
+        );
+    }
+
+    #[test]
+    fn check_names_every_bad_fragment() {
+        let repo = repo(&[("1.md", "prose\n"), ("notes.md", ADDED), ("2.md", FIXED)]);
+        let error = run(repo.path(), &["changelog", "check"]).unwrap_err();
+        assert_eq!(error.lines().count(), 2, "{error}");
+        assert!(error.contains("1.md:1:"), "{error}");
+        assert!(error.contains("notes.md: a fragment is named"), "{error}");
+    }
+
+    #[test]
+    fn check_fails_without_the_fragments_folder() {
+        let repo = repo(&[]);
+        fs::remove_dir_all(repo.path().join(FRAGMENTS_DIR)).unwrap();
+        let error = run(repo.path(), &["changelog", "check"]).unwrap_err();
+        assert!(error.contains("could not be read"), "{error}");
+    }
+
+    #[test]
+    fn assemble_writes_the_release_and_removes_only_the_fragments() {
+        let repo = repo(&[("1.md", ADDED), ("2.md", FIXED)]);
+        let said = run(
+            repo.path(),
+            &["changelog", "assemble", "0.2.0", "2026-12-01"],
+        )
+        .unwrap();
+        assert_eq!(
+            said,
+            "changelog: v0.2.0 written from 2 fragment(s), which were removed"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.path().join(CHANGELOG)).unwrap(),
+            "# Changelog\n\nWhat changed.\n\n## [v0.2.0] - 2026-12-01\n\n### Fixed\n\n- **Two.** ([#2](u))\n\n### Added\n\n- **One.** ([#1](u))\n"
+        );
+        assert_eq!(fragment_files(repo.path()), [FRAGMENTS_README]);
+        assert_eq!(
+            run(repo.path(), &["changelog", "notes", "0.2.0"]),
+            Ok("### Fixed\n\n- **Two.** ([#2](u))\n\n### Added\n\n- **One.** ([#1](u))".into())
+        );
+    }
+
+    #[test]
+    fn assemble_refuses_a_version_cargo_does_not_carry_and_changes_nothing() {
+        let repo = repo(&[("1.md", ADDED)]);
+        let error = run(
+            repo.path(),
+            &["changelog", "assemble", "0.3.0", "2026-12-01"],
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "Cargo.toml says 0.2.0, not 0.3.0: set the version there first"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.path().join(CHANGELOG)).unwrap(),
+            HEAD
+        );
+        assert_eq!(fragment_files(repo.path()), ["1.md", FRAGMENTS_README]);
+    }
+
+    #[test]
+    fn assemble_refuses_what_is_not_a_version() {
+        let repo = repo(&[("1.md", ADDED)]);
+        let error = run(
+            repo.path(),
+            &["changelog", "assemble", "v0.2.0", "2026-12-01"],
+        )
+        .unwrap_err();
+        assert!(error.contains("is not a version"), "{error}");
+        assert_eq!(fragment_files(repo.path()), ["1.md", FRAGMENTS_README]);
+    }
+
+    #[test]
+    fn assemble_refuses_a_bad_fragment_and_changes_nothing() {
+        let repo = repo(&[("1.md", ADDED), ("2.md", "prose\n")]);
+        assert!(
+            run(
+                repo.path(),
+                &["changelog", "assemble", "0.2.0", "2026-12-01"]
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(repo.path().join(CHANGELOG)).unwrap(),
+            HEAD
+        );
+        assert_eq!(
+            fragment_files(repo.path()),
+            ["1.md", "2.md", FRAGMENTS_README]
+        );
+    }
+
+    #[test]
+    fn notes_fail_for_a_version_the_changelog_lacks_or_leaves_empty() {
+        let repo = repo(&[]);
+        fs::write(
+            repo.path().join(CHANGELOG),
+            "# Changelog\n\n## [v0.1.0] - 2026-12-01\n\n## [v0.0.1] - 2026-11-01\n\nFirst.\n",
+        )
+        .unwrap();
+        assert_eq!(
+            run(repo.path(), &["changelog", "notes", "0.2.0"]),
+            Err("the changelog has no section for v0.2.0".into())
+        );
+        assert_eq!(
+            run(repo.path(), &["changelog", "notes", "0.1.0"]),
+            Err("the changelog's section for v0.1.0 is empty".into())
+        );
+        assert_eq!(
+            run(repo.path(), &["changelog", "notes", "0.0.1"]),
+            Ok("First.".into())
+        );
+    }
+
+    #[test]
+    fn anything_else_prints_the_usage() {
+        let repo = repo(&[]);
+        for args in [&[][..], &["changelog"], &["changelog", "assemble", "0.2.0"]] {
+            assert_eq!(run(repo.path(), args), Err(USAGE.to_owned()));
+        }
+    }
+}

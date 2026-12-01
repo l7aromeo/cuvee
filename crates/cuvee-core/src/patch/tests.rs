@@ -1,0 +1,612 @@
+//! Engine behaviour on small made-up Mach-O images.
+
+use super::testing::{FakeSigner, VENDOR};
+use super::*;
+use crate::macho::testing::{TEXT_OFFSET, image};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime};
+use tempfile::TempDir;
+
+const ADDR_SITE: usize = 8;
+const UNIQUE_SITE: usize = 32;
+const ORIG_A: [u8; 4] = [1, 2, 3, 4];
+const CURR_A: [u8; 4] = [9, 9, 9, 9];
+const EARL_A: [u8; 4] = [7, 7, 7, 7];
+
+fn sites() -> Vec<Site> {
+    vec![
+        Site::new(
+            "addressed",
+            Locator::Address((TEXT_OFFSET + ADDR_SITE) as u64),
+            Pattern::exact(&ORIG_A),
+            CURR_A.to_vec(),
+            vec![Some(EARL_A.to_vec())],
+        ),
+        Site::new(
+            "searched",
+            Locator::Unique,
+            Pattern::exact(b"ORIG"),
+            b"CURR".to_vec(),
+            vec![Some(b"EARL".to_vec())],
+        ),
+    ]
+}
+
+/// An image with `a` at the addressed site and `b` at the searched one;
+/// `variant` changes a byte outside both, making another build.
+fn build(a: &[u8; 4], b: &[u8; 4], variant: u8, signature: &[u8]) -> Vec<u8> {
+    let mut text = vec![0u8; 64];
+    text[ADDR_SITE..ADDR_SITE + 4].copy_from_slice(a);
+    text[UNIQUE_SITE..UNIQUE_SITE + 4].copy_from_slice(b);
+    text[60] = variant;
+    image(&text, signature)
+}
+
+fn original() -> Vec<u8> {
+    build(&ORIG_A, b"ORIG", 0, b"vendor signature")
+}
+
+fn patched() -> Vec<u8> {
+    build(&CURR_A, b"CURR", 0, b"adhoc")
+}
+
+struct Setup {
+    _dir: TempDir,
+    target: Target,
+}
+
+impl Setup {
+    /// A binary in a bundle, signed as the bundle, with a CodeResources
+    /// beside it: the D3DMetal shape.
+    fn new(installed: &[u8]) -> Setup {
+        Setup::make(installed, true)
+    }
+
+    /// A plain library signed on its own: the winemac.so shape.
+    fn plain(installed: &[u8]) -> Setup {
+        Setup::make(installed, false)
+    }
+
+    fn make(installed: &[u8], bundle: bool) -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let files = |folder: &str| Files {
+            binary: root.join(folder).join("lib.so"),
+            companions: if bundle {
+                vec![root.join(folder).join("CodeResources")]
+            } else {
+                vec![]
+            },
+        };
+        let target = Target {
+            label: "lib.so".into(),
+            installed: files("app"),
+            sign_path: if bundle {
+                root.join("app")
+            } else {
+                root.join("app/lib.so")
+            },
+            sites: sites(),
+            keep: files("keep"),
+            legacy: vec![files("legacy")],
+        };
+        fs::create_dir_all(root.join("app")).unwrap();
+        fs::write(&target.installed.binary, installed).unwrap();
+        for companion in &target.installed.companions {
+            fs::write(companion, b"vendor resources").unwrap();
+        }
+        Setup { _dir: dir, target }
+    }
+
+    fn installed(&self) -> Vec<u8> {
+        fs::read(&self.target.installed.binary).unwrap()
+    }
+
+    fn companion(&self) -> Vec<u8> {
+        fs::read(&self.target.installed.companions[0]).unwrap()
+    }
+
+    fn kept(&self) -> Option<Vec<u8>> {
+        fs::read(&self.target.keep.binary).ok()
+    }
+
+    fn put_kept(&self, files: &Files, binary: &[u8]) {
+        fs::create_dir_all(files.binary.parent().unwrap()).unwrap();
+        fs::write(&files.binary, binary).unwrap();
+        for companion in &files.companions {
+            fs::write(companion, b"vendor resources").unwrap();
+        }
+    }
+}
+
+fn state_of(data: Vec<u8>) -> FileState {
+    Inspection::of(data, &sites()).state
+}
+
+#[test]
+fn original_patched_earlier_and_partial_are_told_apart() {
+    assert_eq!(state_of(original()), FileState::Original);
+    assert_eq!(state_of(patched()), FileState::Patched);
+    assert_eq!(
+        state_of(build(&EARL_A, b"EARL", 0, b"")),
+        FileState::PatchedEarlierIdentity
+    );
+    assert_eq!(
+        state_of(build(&EARL_A, b"CURR", 0, b"")),
+        FileState::PatchedEarlierIdentity
+    );
+    assert_eq!(
+        state_of(build(&CURR_A, b"ORIG", 0, b"")),
+        FileState::PartlyPatched
+    );
+}
+
+#[test]
+fn unknown_bytes_at_a_site_are_unrecognised() {
+    assert!(matches!(
+        state_of(build(&[1, 2, 3, 5], b"ORIG", 0, b"")),
+        FileState::Unrecognised { .. }
+    ));
+}
+
+#[test]
+fn a_file_that_is_not_mach_o_is_unrecognised() {
+    assert!(matches!(
+        state_of(b"not a mach-o file".to_vec()),
+        FileState::Unrecognised { .. }
+    ));
+}
+
+#[test]
+fn a_searched_site_found_twice_is_unrecognised() {
+    let mut data = original();
+    data[TEXT_OFFSET + 40..TEXT_OFFSET + 44].copy_from_slice(b"CURR");
+    let FileState::Unrecognised { reason } = state_of(data) else {
+        panic!("accepted a site found twice");
+    };
+    assert!(reason.contains("found 2 times"), "{reason}");
+}
+
+#[test]
+fn a_searched_site_absent_is_unrecognised() {
+    assert!(matches!(
+        state_of(build(&ORIG_A, b"XXXX", 0, b"")),
+        FileState::Unrecognised { .. }
+    ));
+}
+
+#[test]
+fn earlier_entry_equal_to_the_original_counts_as_earlier_beside_patched_sites() {
+    // An earlier tool that left a site alone: its entry there is the original.
+    let sites = vec![
+        Site::new(
+            "changed",
+            Locator::Address((TEXT_OFFSET + ADDR_SITE) as u64),
+            Pattern::exact(&ORIG_A),
+            CURR_A.to_vec(),
+            vec![Some(EARL_A.to_vec())],
+        ),
+        Site::new(
+            "left alone",
+            Locator::Unique,
+            Pattern::exact(b"ORIG"),
+            b"CURR".to_vec(),
+            vec![None],
+        ),
+    ];
+    let state = |a, b| Inspection::of(build(a, b, 0, b""), &sites).state;
+    assert_eq!(state(&EARL_A, b"ORIG"), FileState::PatchedEarlierIdentity);
+    assert_eq!(state(&ORIG_A, b"ORIG"), FileState::Original);
+    assert_eq!(state(&CURR_A, b"ORIG"), FileState::PartlyPatched);
+}
+
+#[test]
+fn apply_patches_keeps_the_original_and_signs() {
+    let s = Setup::new(&original());
+    let signer = FakeSigner::default();
+    let report = apply(&s.target, &signer);
+    assert_eq!(report.before, FileState::Original);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.after, FileState::Patched);
+    assert_eq!(signer.signed.load(Ordering::SeqCst), 1);
+    assert_eq!(s.kept(), Some(original()));
+    assert_eq!(
+        fs::read(&s.target.keep.companions[0]).unwrap(),
+        b"vendor resources"
+    );
+}
+
+#[test]
+fn second_apply_changes_nothing() {
+    let s = Setup::new(&original());
+    let signer = FakeSigner::default();
+    apply(&s.target, &signer);
+    let before = s.installed();
+    let report = apply(&s.target, &signer);
+    assert_eq!(report.outcome, Outcome::Unchanged);
+    assert_eq!(s.installed(), before);
+    assert_eq!(signer.signed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_original_kept_already_is_not_written_again() {
+    let s = Setup::new(&original());
+    s.put_kept(&s.target.keep, &original());
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&s.target.keep.binary)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    apply(&s.target, &FakeSigner::default());
+    let modified = fs::metadata(&s.target.keep.binary)
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(modified, old);
+}
+
+#[test]
+fn a_kept_original_of_another_build_is_never_overwritten() {
+    let other = build(&ORIG_A, b"ORIG", 1, VENDOR);
+    let s = Setup::new(&original());
+    s.put_kept(&s.target.keep, &other);
+    let report = apply(&s.target, &FakeSigner::default());
+    let Outcome::Refused { reason } = report.outcome else {
+        panic!("patched without keeping its original: {report:?}");
+    };
+    assert!(reason.contains("another build"), "{reason}");
+    assert_eq!(s.kept(), Some(other));
+    assert_eq!(s.installed(), original());
+}
+
+#[test]
+fn a_kept_file_that_is_no_original_is_replaced() {
+    let s = Setup::new(&original());
+    s.put_kept(&s.target.keep, &patched());
+    apply(&s.target, &FakeSigner::default());
+    assert_eq!(s.kept(), Some(original()));
+}
+
+#[test]
+fn partly_patched_file_without_a_kept_original_is_not_kept() {
+    let s = Setup::new(&build(&CURR_A, b"ORIG", 0, b"adhoc"));
+    let report = apply(&s.target, &FakeSigner::default());
+    assert_eq!(report.before, FileState::PartlyPatched);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(s.kept(), None);
+}
+
+#[test]
+fn patched_file_whose_signature_fails_is_told_apart() {
+    let s = Setup::new(&patched());
+    let report = status(&s.target, &FakeSigner::default());
+    assert_eq!(report.before, FileState::PatchedUnsigned);
+}
+
+#[test]
+fn apply_signs_a_patched_file_whose_signature_fails() {
+    for s in [Setup::new(&patched()), Setup::plain(&patched())] {
+        let signer = FakeSigner::default();
+        let report = apply(&s.target, &signer);
+        assert_eq!(report.before, FileState::PatchedUnsigned);
+        assert_eq!(report.outcome, Outcome::Resigned);
+        assert_eq!(report.after, FileState::Patched);
+        assert_eq!(s.installed(), patched());
+        assert_eq!(s.kept(), None);
+    }
+}
+
+#[test]
+fn plain_file_is_signed_as_a_copy_under_its_own_name() {
+    let s = Setup::plain(&original());
+    let signer = FakeSigner::default();
+    let report = apply(&s.target, &signer);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.after, FileState::Patched);
+    assert_eq!(
+        *signer.identifiers.lock().unwrap(),
+        vec![Some("lib".to_owned())]
+    );
+    assert!(!crate::fsx::temp_path(&s.target.installed.binary).exists());
+}
+
+#[test]
+fn plain_file_that_cannot_be_signed_is_never_replaced() {
+    let s = Setup::plain(&original());
+    let signer = FakeSigner {
+        fail: true,
+        ..FakeSigner::default()
+    };
+    let report = apply(&s.target, &signer);
+    assert!(matches!(report.outcome, Outcome::Failed { .. }));
+    assert_eq!(s.installed(), original());
+    assert!(!crate::fsx::temp_path(&s.target.installed.binary).exists());
+}
+
+#[test]
+fn partly_patched_file_is_completed_and_never_kept() {
+    let s = Setup::new(&build(&CURR_A, b"ORIG", 0, b"adhoc"));
+    s.put_kept(&s.target.keep, &original());
+    let report = apply(&s.target, &FakeSigner::default());
+    assert_eq!(report.before, FileState::PartlyPatched);
+    assert_eq!(report.after, FileState::Patched);
+    assert_eq!(s.kept(), Some(original()));
+}
+
+#[test]
+fn earlier_identity_moves_to_current_and_nothing_is_kept() {
+    let s = Setup::new(&build(&EARL_A, b"EARL", 0, b"adhoc"));
+    let report = apply(&s.target, &FakeSigner::default());
+    assert_eq!(report.before, FileState::PatchedEarlierIdentity);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.after, FileState::Patched);
+    assert_eq!(s.kept(), None);
+}
+
+#[test]
+fn unrecognised_file_is_refused_and_not_written() {
+    let other = build(&[0xAA; 4], b"ORIG", 0, b"");
+    let s = Setup::new(&other);
+    let signer = FakeSigner::default();
+    let report = apply(&s.target, &signer);
+    assert!(matches!(report.outcome, Outcome::Refused { .. }));
+    assert_eq!(s.installed(), other);
+    assert_eq!(s.kept(), None);
+    assert_eq!(signer.signed.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn missing_file_is_reported_and_skipped() {
+    let s = Setup::new(&original());
+    fs::remove_file(&s.target.installed.binary).unwrap();
+    let report = apply(&s.target, &FakeSigner::default());
+    assert_eq!(report.before, FileState::Missing);
+    assert_eq!(report.outcome, Outcome::Unchanged);
+}
+
+#[test]
+fn failed_signing_puts_binary_and_companion_back() {
+    let s = Setup::new(&original());
+    let signer = FakeSigner {
+        fail: true,
+        ..FakeSigner::default()
+    };
+    let report = apply(&s.target, &signer);
+    assert!(matches!(report.outcome, Outcome::Failed { .. }));
+    assert_eq!(s.installed(), original());
+    assert_eq!(s.companion(), b"vendor resources");
+    assert_eq!(report.after, FileState::Original);
+}
+
+#[test]
+fn restore_puts_the_original_and_companion_back() {
+    let s = Setup::new(&original());
+    let signer = FakeSigner::default();
+    apply(&s.target, &signer);
+    assert_eq!(s.companion(), b"rewritten by signing");
+    let report = restore(&s.target, &signer);
+    assert_eq!(
+        report.outcome,
+        Outcome::Restored {
+            signature_verified: true
+        }
+    );
+    assert_eq!(s.installed(), original());
+    assert_eq!(s.companion(), b"vendor resources");
+    assert_eq!(restore(&s.target, &signer).outcome, Outcome::Unchanged);
+}
+
+#[test]
+fn restore_never_copies_a_kept_file_onto_another_build() {
+    let installed = build(&CURR_A, b"CURR", 1, b"adhoc");
+    let s = Setup::new(&installed);
+    s.put_kept(&s.target.keep, &original());
+    let report = restore(&s.target, &FakeSigner::default());
+    let Outcome::Refused { reason } = report.outcome else {
+        panic!("restored onto another build");
+    };
+    assert!(reason.contains("not this build's original"), "{reason}");
+    assert_eq!(s.installed(), installed);
+}
+
+#[test]
+fn restore_refuses_a_kept_file_that_is_not_an_original() {
+    let s = Setup::new(&patched());
+    s.put_kept(&s.target.keep, &patched());
+    let report = restore(&s.target, &FakeSigner::default());
+    let Outcome::Refused { reason } = report.outcome else {
+        panic!("restored a patched kept file");
+    };
+    assert!(reason.contains("not an original"), "{reason}");
+    assert_eq!(s.installed(), patched());
+}
+
+#[test]
+fn restore_leaves_an_unknown_installed_build_alone() {
+    let other = build(&[0xAA; 4], b"CURR", 0, b"");
+    let s = Setup::new(&other);
+    s.put_kept(&s.target.keep, &original());
+    let report = restore(&s.target, &FakeSigner::default());
+    assert!(matches!(report.outcome, Outcome::Refused { .. }));
+    assert_eq!(s.installed(), other);
+}
+
+#[test]
+fn restore_without_a_kept_original_refuses() {
+    let s = Setup::new(&patched());
+    let report = restore(&s.target, &FakeSigner::default());
+    let Outcome::Refused { reason } = report.outcome else {
+        panic!("restored from nothing");
+    };
+    assert!(reason.contains("no original"), "{reason}");
+}
+
+#[test]
+fn restore_reads_a_legacy_kept_original_without_changing_it() {
+    let s = Setup::new(&build(&EARL_A, b"EARL", 0, b"adhoc"));
+    let legacy = &s.target.legacy[0];
+    s.put_kept(legacy, &original());
+    let report = restore(&s.target, &FakeSigner::default());
+    assert!(matches!(report.outcome, Outcome::Restored { .. }));
+    assert_eq!(s.installed(), original());
+    assert_eq!(fs::read(&legacy.binary).unwrap(), original());
+    assert_eq!(s.kept(), None);
+}
+
+#[test]
+fn restore_skips_a_bad_kept_file_for_a_good_legacy_one() {
+    let s = Setup::new(&patched());
+    s.put_kept(&s.target.keep, &build(&ORIG_A, b"ORIG", 1, b""));
+    s.put_kept(&s.target.legacy[0], &original());
+    let report = restore(&s.target, &FakeSigner::default());
+    assert!(matches!(report.outcome, Outcome::Restored { .. }));
+    assert_eq!(s.installed(), original());
+}
+
+mod context {
+    use super::*;
+
+    const BEFORE: [u8; 4] = [0xB0, 0xB1, 0x00, 0xB3];
+    const AFTER: [u8; 2] = [0xA0, 0xA1];
+
+    fn wildcard(range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+        vec![range]
+    }
+
+    fn context_site() -> Vec<Site> {
+        vec![Site::new(
+            "in context",
+            Locator::Context {
+                segment: "__TEXT",
+                section: "__text",
+                // The third byte stands for a displacement that changes per build.
+                before: Pattern::masked(&BEFORE, &wildcard(2..3)),
+                after: Pattern::exact(&AFTER),
+            },
+            Pattern::masked(&[0x11, 0x00, 0x13], &wildcard(1..2)),
+            vec![0xEE, 0xEE, 0xEE],
+            vec![],
+        )]
+    }
+
+    fn text_with(places: &[usize], site: [u8; 3], displacement: u8) -> Vec<u8> {
+        let mut text = vec![0u8; 96];
+        for &at in places {
+            text[at..at + 4].copy_from_slice(&BEFORE);
+            text[at + 2] = displacement;
+            text[at + 4..at + 7].copy_from_slice(&site);
+            text[at + 7..at + 9].copy_from_slice(&AFTER);
+        }
+        image(&text, b"")
+    }
+
+    #[test]
+    fn site_is_found_whatever_the_masked_bytes_hold() {
+        for displacement in [0x00, 0x5C] {
+            let i = Inspection::of(
+                text_with(&[20], [0x11, 0x42, 0x13], displacement),
+                &context_site(),
+            );
+            assert_eq!(i.state, FileState::Original);
+            assert_eq!(i.site_ranges(), vec![TEXT_OFFSET + 24..TEXT_OFFSET + 27]);
+        }
+        let i = Inspection::of(text_with(&[20], [0xEE; 3], 0x5C), &context_site());
+        assert_eq!(i.state, FileState::Patched);
+    }
+
+    #[test]
+    fn context_found_twice_is_refused() {
+        let i = Inspection::of(text_with(&[10, 50], [0x11, 0, 0x13], 0), &context_site());
+        assert!(matches!(i.state, FileState::Unrecognised { .. }));
+    }
+
+    #[test]
+    fn missing_context_is_refused() {
+        let i = Inspection::of(text_with(&[], [0; 3], 0), &context_site());
+        assert!(matches!(i.state, FileState::Unrecognised { .. }));
+    }
+
+    #[test]
+    fn wrong_code_after_the_site_is_refused() {
+        let mut data = text_with(&[20], [0x11, 0, 0x13], 0);
+        data[TEXT_OFFSET + 27] = 0x00; // first byte of `after`
+        let i = Inspection::of(data, &context_site());
+        assert!(matches!(i.state, FileState::Unrecognised { .. }));
+    }
+
+    #[test]
+    fn unknown_bytes_in_the_right_context_are_refused() {
+        let i = Inspection::of(text_with(&[20], [0x12, 0, 0x13], 0), &context_site());
+        assert!(matches!(i.state, FileState::Unrecognised { .. }));
+    }
+}
+
+#[test]
+fn a_companion_signing_created_is_removed_when_signing_fails() {
+    let s = Setup::new(&original());
+    fs::remove_file(&s.target.installed.companions[0]).unwrap();
+    let signer = FakeSigner {
+        fail: true,
+        ..FakeSigner::default()
+    };
+    let report = apply(&s.target, &signer);
+    assert!(matches!(report.outcome, Outcome::Failed { .. }));
+    assert!(!s.target.installed.companions[0].exists());
+    assert_eq!(s.installed(), original());
+}
+
+#[test]
+fn a_failed_restore_without_companions_reports_nothing_changed() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new(&original());
+    let signer = FakeSigner::default();
+    apply(&s.target, &signer);
+    fs::remove_file(&s.target.installed.companions[0]).unwrap();
+    fs::remove_file(&s.target.keep.companions[0]).unwrap();
+    let app = s.target.installed.binary.parent().unwrap().to_path_buf();
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o555)).unwrap();
+    let report = restore(&s.target, &signer);
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+    let Outcome::Failed { reason } = report.outcome else {
+        panic!("restored into a read-only folder: {report:?}");
+    };
+    assert!(reason.ends_with("; nothing was changed"), "{reason}");
+}
+
+/// A program every Mac has, copied so signing it touches nothing else.
+const SYSTEM_BINARY: &str = "/usr/bin/true";
+
+#[test]
+fn codesign_signs_with_the_identifier_and_rejects_a_changed_byte() {
+    let dir = TempDir::new().unwrap();
+    let copy = dir.path().join("tool");
+    fs::copy(SYSTEM_BINARY, &copy).unwrap();
+    Codesign.sign(&copy, Some("cuvee.test.tool")).unwrap();
+    Codesign.verify(&copy).unwrap();
+    let shown = std::process::Command::new(CODESIGN)
+        .args(["--display", "--verbose=1"])
+        .arg(&copy)
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stderr);
+    assert!(shown.contains("Identifier=cuvee.test.tool"), "{shown}");
+    let mut data = fs::read(&copy).unwrap();
+    let first_slice = first_slice_offset(&data);
+    data[first_slice + 0x100] ^= 0xFF;
+    fs::write(&copy, &data).unwrap();
+    assert!(Codesign.verify(&copy).is_err());
+    assert!(Codesign.sign(&dir.path().join("missing"), None).is_err());
+}
+
+/// Where the first architecture starts in a universal file, or 0 in a
+/// thin one.
+fn first_slice_offset(data: &[u8]) -> usize {
+    let be = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap());
+    if be(0) == 0xCAFE_BABE {
+        be(16) as usize
+    } else {
+        0
+    }
+}

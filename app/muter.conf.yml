@@ -1,0 +1,13 @@
+executable: /usr/bin/swift
+arguments:
+- test
+- --filter
+- CuveeKitTests
+exclude:
+- Package.swift
+- Sources/Cuvee/
+- Sources/CuveeBackend/
+- Generated/
+- Tests/
+excludeCalls: []
+coverageThreshold: 0e+0

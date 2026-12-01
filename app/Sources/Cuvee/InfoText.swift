@@ -1,0 +1,88 @@
+import CuveeKit
+
+/// What each checkbox changes on disk and how to undo it, in plain words.
+/// Shown by the info button beside it.
+enum InfoText {
+    static let wineSection = """
+        Games ask Windows which graphics card the Mac has. Wine answers "Apple GPU", so some games hide \
+        NVIDIA features such as DLSS even when the graphics backend supports them. This patch makes Wine \
+        name an NVIDIA card instead.
+        """
+
+    static func wine(_ kind: RunnerKind) -> String {
+        switch kind {
+        case .crossover:
+            """
+            Changes two of CrossOver's Wine libraries (winemac.so and win32u.so) inside the app, and \
+            D3DMetal in each of its GPTK folders whose build Cuvee knows, so every bottle reports an \
+            NVIDIA GeForce RTX 5090 with driver 999.99. Each CrossOver bottle gets the matching card \
+            name too, once Wine reports it.
+
+            The original files are kept in ~/Library/Application Support/Cuvee. Restore puts them back; \
+            a bottle keeps the card name while another CrossOver still reports it. Updating CrossOver \
+            also replaces the patched files.
+            """
+        case .yaagl:
+            """
+            Changes Yaagl's Wine libraries (winemac.so and win32u.so) so its prefix reports an NVIDIA \
+            GeForce RTX 4090 with driver 999.99, the card DXMT itself reports.
+
+            The original files are kept in ~/Library/Application Support/Cuvee. Restore puts them back.
+            """
+        }
+    }
+
+    static let gptkSection = """
+        Apple's Game Porting Toolkit (D3DMetal) runs DirectX 11 and 12 games on Metal. CrossOver ships \
+        one version; Apple publishes newer ones for developers. Downloading them needs a free Apple \
+        Developer account.
+        """
+
+    static let appleAccount = """
+        You sign in on Apple's own page, shown inside Cuvee. Your password goes only to Apple: Cuvee \
+        never sees or stores it.
+
+        After you sign in, Cuvee keeps the cookies Apple sets, in your Keychain, and uses them only to \
+        list and download the toolkit. Sign Out deletes them.
+        """
+
+    static let gptkInstall = """
+        Replaces the D3DMetal files inside the app (lib/apple_gptk) with the chosen toolkit, signs its \
+        Windows DLLs and marks the folder with the version.
+
+        The previous files are kept in ~/Library/Application Support/Cuvee. Restore puts them back.
+        """
+
+    static let gptkBottle = """
+        Copies the toolkit's nvapi64.dll and nvngx.dll into the bottle's C:\\windows\\system32, where \
+        CrossOver leaves only placeholders, and tells the bottle to trust their signature.
+
+        The files they replace are kept. Restore puts them back.
+        """
+
+    static let dxmtSection = """
+        DXMT runs DirectX 10 and 11 games on Metal. Cuvee downloads a build from DXMT's GitHub project: \
+        the latest release, or a recent build of its main branch. Cuvee signs the DLLs before installing.
+        """
+
+    static let dxmtD3D12 = """
+        Also installs the build's d3d12.dll, DXMT's Direct3D 12 support, so Direct3D 12 games in DXMT \
+        bottles use it. Only some builds include it; for the others this switch is off.
+
+        Restore puts back what the install replaced.
+        """
+
+    static let dxmtInstall = """
+        Replaces the DXMT files inside the runner (lib/dxmt for CrossOver, the dxmt folder and Wine's \
+        library folders for Yaagl) with the chosen build.
+
+        The previous files are kept in ~/Library/Application Support/Cuvee. Restore puts them back.
+        """
+
+    static let dxmtBottle = """
+        Copies DXMT's winemetal.dll and NVIDIA extension DLLs into the bottle's system32 and syswow64, \
+        and tells the bottle to trust their signature.
+
+        The files they replace are kept. Restore puts them back.
+        """
+}

@@ -1,0 +1,82 @@
+# Contributing
+
+Thank you for helping with Cuvee. This page has what every change needs;
+[AGENTS.md](AGENTS.md) has the full rules a change is held to. AGENTS.md
+itself changes only with the maintainer's approval, given as the
+`agents-md-approved` label on the pull request.
+
+## Start with an issue
+
+Open an issue first, describing the problem or the need; the templates ask
+for what a fix needs. Then open a pull request that closes it, with
+`Fixes #N` in its description, so the issue and the change stay linked.
+Security issues are the exception: report those privately, as below.
+
+## Set up
+
+You need a Mac with:
+
+- Xcode 26 or later (Swift 6.2 or later);
+- a current stable Rust through [rustup](https://rustup.rs/);
+- [just](https://github.com/casey/just), the task runner. `just` alone lists
+  every recipe, and the `justfile` is the authority on each.
+
+A few more tools are needed only for the checks named beside them:
+
+```bash
+cargo install cargo-about --locked    # just notices, just check-notices
+cargo install cargo-mutants --locked  # just mutants
+brew install muter-mutation-testing/formulae/muter  # just mutants-app
+```
+
+## Check a change
+
+```bash
+just check
+```
+
+It runs `cargo fmt --check`, clippy with warnings as errors, the Rust tests,
+the Swift tests and the changelog check. CI runs the same recipe on every
+pull request, then mutation-tests the Rust lines the pull request changed.
+
+Cuvee patches other vendors' software, so its tests never write to a real
+install: they work on copies in temporary folders. Some Rust tests read the
+real CrossOver binaries when they are present and skip, saying so, when they
+are not. `CUVEE_ORIGINALS`, `CUVEE_CROSSOVER_APP` and `CUVEE_YAAGL_WINEMAC`
+point them elsewhere.
+
+## What a change includes
+
+- **Tests.** New behaviour comes with a test, and a fix with a test that
+  fails without it. One case per distinct way it can fail.
+- **Docs.** A change updates the docs and code comments it affects, in the
+  same change.
+- **A changelog fragment**, when users notice the change: a file
+  `changelog.d/<pull request number>.md`, as
+  [changelog.d/README.md](changelog.d/README.md) describes. Do not edit
+  `CHANGELOG.md`; it is assembled from the fragments when a release is
+  prepared.
+- **Third-party notices**, when `Cargo.lock` changes: run `just notices` and
+  commit `THIRD_PARTY_NOTICES.txt`.
+- **Commits.** [Conventional Commits](https://www.conventionalcommits.org/):
+  an imperative subject under 70 characters, such as `fix(core): refuse a
+  bundle that is running`, and a body that says why.
+
+## What must never be committed
+
+- Files, or more than the few bytes a patch site needs, from CrossOver, the
+  Game Porting Toolkit, Yaagl or any other software Cuvee patches.
+- Anything private: an Apple ID, cookies, tokens, host names, local paths
+  with a user name. Sample data is invented.
+- Plans, notes and other working files.
+
+## Security issues
+
+Report them privately, as [SECURITY.md](SECURITY.md) describes, not in an
+issue.
+
+## Licence
+
+Unless you say otherwise, a contribution you submit for inclusion is
+licensed as the project is, under MIT OR Apache-2.0, without any additional
+terms or conditions.

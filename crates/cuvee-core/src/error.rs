@@ -1,0 +1,162 @@
+//! Errors a person can act on: each message says what went wrong and where.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// A reason patching must not start. The app shows these before it offers
+/// to patch; apply and restore refuse on the same conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Blocker {
+    /// The bundle, or a bottle of it, is running: swapping libraries under
+    /// it would leave old and new code mapped side by side.
+    Running { app: PathBuf },
+    /// Whether the bundle is running could not be found out, so it is
+    /// treated as running.
+    CannotCheckRunning { app: PathBuf, why: String },
+    /// The bundle was downloaded and never opened. Gatekeeper checks every
+    /// file against the signature on that first open, so a patched file
+    /// makes macOS call the app damaged.
+    AwaitingFirstLaunch { app: PathBuf },
+    /// A file or folder that patching replaces is not writable.
+    NotWritable { path: PathBuf },
+}
+
+impl fmt::Display for Blocker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Blocker::Running { app } => write!(
+                f,
+                "{} is running. Quit it, including any running bottles, and try again.",
+                bundle_name(app)
+            ),
+            Blocker::CannotCheckRunning { app, why } => write!(
+                f,
+                "Whether {} is running could not be checked ({why}). Make sure it is quit, then try again.",
+                bundle_name(app)
+            ),
+            Blocker::AwaitingFirstLaunch { app } => write!(
+                f,
+                "{} has never been opened. Open it once and quit it, then try again.",
+                bundle_name(app)
+            ),
+            Blocker::NotWritable { path } => write!(
+                f,
+                "{} is not writable. Check its permissions, then try again.",
+                path.display()
+            ),
+        }
+    }
+}
+
+fn bundle_name(app: &Path) -> String {
+    app.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| app.display().to_string())
+}
+
+/// Every failure of the engine.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("could not read or write {}: {source}", .path.display())]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{} is not a CrossOver app: {why}", .path.display())]
+    NotCrossOver { path: PathBuf, why: String },
+    #[error("{} is not a runner Cuvee knows: {why}", .path.display())]
+    NotRunner { path: PathBuf, why: String },
+    #[error("{} cannot be patched yet: {why}", .path.display())]
+    NotSupported { path: PathBuf, why: String },
+    #[error("{} is not a CrossOver bottle: {why}", .path.display())]
+    NotBottle { path: PathBuf, why: String },
+    #[error("{} cannot be edited: {why}", .path.display())]
+    BottleConfig { path: PathBuf, why: String },
+    #[error("the GPU identity cannot be written into a binary: {why}")]
+    Identity { why: String },
+    #[error("the home folder is unknown because HOME is not set")]
+    NoHome,
+    #[error("{}", join_blockers(.reasons))]
+    Blocked { reasons: Vec<Blocker> },
+}
+
+fn join_blockers(reasons: &[Blocker]) -> String {
+    reasons
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Wraps an I/O error with the path it happened on.
+pub(crate) fn io_at(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+    move |source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blockers_read_as_the_window_shows_them() {
+        let app = PathBuf::from("/Applications/CrossOver Preview.app");
+        let cases = [
+            (
+                Blocker::Running { app: app.clone() },
+                "CrossOver Preview is running. Quit it, including any running bottles, and try again.",
+            ),
+            (
+                Blocker::CannotCheckRunning {
+                    app: app.clone(),
+                    why: "ps failed".into(),
+                },
+                "Whether CrossOver Preview is running could not be checked (ps failed). Make sure it is quit, then try again.",
+            ),
+            (
+                Blocker::AwaitingFirstLaunch { app },
+                "CrossOver Preview has never been opened. Open it once and quit it, then try again.",
+            ),
+            (
+                Blocker::NotWritable {
+                    path: "/x/winemac.so".into(),
+                },
+                "/x/winemac.so is not writable. Check its permissions, then try again.",
+            ),
+        ];
+        for (blocker, sentence) in cases {
+            assert_eq!(blocker.to_string(), sentence);
+        }
+    }
+
+    #[test]
+    fn a_path_without_a_name_is_shown_whole() {
+        let blocker = Blocker::AwaitingFirstLaunch { app: "/".into() };
+        assert_eq!(
+            blocker.to_string(),
+            "/ has never been opened. Open it once and quit it, then try again."
+        );
+    }
+
+    #[test]
+    fn several_blockers_read_as_one_message() {
+        let error = Error::Blocked {
+            reasons: vec![
+                Blocker::Running {
+                    app: "/A/CrossOver.app".into(),
+                },
+                Blocker::NotWritable { path: "/x".into() },
+            ],
+        };
+        assert_eq!(
+            error.to_string(),
+            "CrossOver is running. Quit it, including any running bottles, and try again. \
+             /x is not writable. Check its permissions, then try again."
+        );
+    }
+}

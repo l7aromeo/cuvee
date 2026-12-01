@@ -1,0 +1,4 @@
+# The workspace denies unwrap and expect so that expected failures are
+# returned as errors; a test may still use them, where a panic is the failure.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

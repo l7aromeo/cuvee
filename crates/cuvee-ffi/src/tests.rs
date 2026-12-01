@@ -1,0 +1,324 @@
+//! The bridge on a made-up home: a CrossOver bundle with no Wine in it and
+//! one bottle, so every call runs through the real engine and writes
+//! nothing but the bottle's own settings file.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use super::*;
+
+const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.codeweavers.CrossOver</string>
+	<key>CFBundleVersion</key>
+	<string>27.0.0.1</string>
+</dict>
+</plist>
+"#;
+
+const BOTTLE_CONF: &str = r#"[Bottle]
+"WineArch" = "win64"
+
+[EnvironmentVariables]
+"CX_GRAPHICS_BACKEND" = "d3dmetal"
+"#;
+
+/// A home folder with its own applications folder, so the engine never
+/// sees what is installed on the machine running the tests.
+struct World {
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    fn new() -> World {
+        let world = World {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let app = world.app();
+        fs::create_dir_all(app.join("Contents/SharedSupport/CrossOver")).unwrap();
+        fs::write(app.join("Contents/Info.plist"), INFO_PLIST).unwrap();
+        fs::create_dir_all(world.bottle()).unwrap();
+        fs::write(world.bottle().join("cxbottle.conf"), BOTTLE_CONF).unwrap();
+        world
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    fn applications(&self) -> PathBuf {
+        self.dir.path().join("Applications")
+    }
+
+    fn app(&self) -> PathBuf {
+        self.applications().join("CrossOver.app")
+    }
+
+    fn bottle(&self) -> PathBuf {
+        self.home()
+            .join("Library/Application Support/CrossOver/Bottles/Games")
+    }
+
+    fn engine(&self) -> Arc<CuveeEngine> {
+        CuveeEngine::in_folders(text(&self.home()), vec![text(&self.applications())])
+    }
+}
+
+fn text(path: &Path) -> String {
+    types::text(path)
+}
+
+#[derive(Default)]
+struct Heard {
+    steps: Mutex<Vec<String>>,
+    lines: Mutex<Vec<String>>,
+    finished: Mutex<Vec<(String, TargetOutcome)>>,
+}
+
+impl JobListener for Heard {
+    fn step(&self, text: String) {
+        self.steps.lock().unwrap().push(text);
+    }
+
+    fn log(&self, line: String) {
+        self.lines.lock().unwrap().push(line);
+    }
+
+    fn target_finished(&self, path: String, outcome: TargetOutcome) {
+        self.finished.lock().unwrap().push((path, outcome));
+    }
+}
+
+#[test]
+fn the_version_is_the_engine_s() {
+    assert_eq!(core_version(), core::version());
+}
+
+#[test]
+fn runners_are_listed_with_what_the_engine_read() {
+    let world = World::new();
+    let runners = world.engine().runners();
+    assert_eq!(runners.len(), 1, "{runners:?}");
+    let runner = &runners[0];
+    assert_eq!(runner.kind, RunnerKind::CrossOver);
+    assert_eq!(runner.name, "CrossOver");
+    assert_eq!(runner.path, text(&world.app()));
+    assert_eq!(runner.version.as_deref(), Some("27.0.0.1"));
+    assert_eq!(runner.wine_version, None);
+    assert_eq!(runner.wine.summary, PatchSummary::Missing);
+    assert!(runner.gptk.is_empty());
+    assert!(!runner.dxmt_present);
+    assert_eq!(runner.blockers, []);
+    assert_eq!(
+        world.engine().inspect_runner(text(&world.app())),
+        Ok(runner.clone())
+    );
+}
+
+#[test]
+fn bottles_are_listed_and_a_picked_one_is_judged_the_same() {
+    let world = World::new();
+    let bottles = world.engine().bottles().unwrap();
+    assert_eq!(bottles.len(), 1, "{bottles:?}");
+    let bottle = &bottles[0];
+    assert_eq!(bottle.path, text(&world.bottle()));
+    assert_eq!(bottle.name, "Games");
+    assert_eq!(bottle.backend, Backend::D3DMetal);
+    assert!(!bottle.nvidia_extension);
+    assert_eq!(bottle.identity, BottleIdentity::NotSet);
+    assert_eq!(bottle.family, RunnerKind::CrossOver);
+    assert_eq!(
+        world.engine().inspect_bottle(text(&world.bottle())),
+        Ok(bottle.clone())
+    );
+}
+
+#[test]
+fn a_path_that_is_no_runner_is_an_error_naming_it() {
+    let world = World::new();
+    let elsewhere = text(&world.home());
+    match world.engine().inspect_runner(elsewhere.clone()) {
+        Err(EngineError::NotRunner { path, message }) => {
+            assert_eq!(path, elsewhere);
+            assert!(message.contains(&elsewhere), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_path_that_is_no_bottle_is_an_error_naming_it() {
+    let world = World::new();
+    let elsewhere = text(&world.home());
+    match world.engine().inspect_bottle(elsewhere.clone()) {
+        Err(EngineError::NotBottle { path, message }) => {
+            assert_eq!(path, elsewhere);
+            assert!(message.contains(&elsewhere), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_job_reports_each_target_once_to_the_listener_and_in_its_report() {
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let report = world
+        .engine()
+        .apply_identity(
+            text(&world.app()),
+            vec![text(&world.bottle())],
+            heard.clone(),
+        )
+        .unwrap();
+
+    // The bundle has no Wine, so nothing reports the identity and the
+    // bottle is left alone, with the engine's reason.
+    assert_eq!(report.runner.path, text(&world.app()));
+    assert_eq!(report.runner.wine.summary, PatchSummary::Missing);
+    assert_eq!(report.bottles.len(), 1);
+    let bottle = &report.bottles[0];
+    assert_eq!(bottle.path, text(&world.bottle()));
+    assert!(
+        matches!(&bottle.outcome, TargetOutcome::Refused { reason } if reason.starts_with("Left alone")),
+        "{:?}",
+        bottle.outcome
+    );
+    assert_eq!(
+        fs::read_to_string(world.bottle().join("cxbottle.conf")).unwrap(),
+        BOTTLE_CONF
+    );
+
+    assert_eq!(
+        *heard.finished.lock().unwrap(),
+        [
+            (report.runner.path.clone(), report.runner.outcome.clone()),
+            (bottle.path.clone(), bottle.outcome.clone()),
+        ]
+    );
+    assert_eq!(
+        heard.steps.lock().unwrap().first().map(String::as_str),
+        Some("Patching Wine")
+    );
+    assert!(!heard.lines.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_job_on_what_is_no_runner_fails_before_the_listener_hears_anything() {
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let result = world.engine().restore_identity(
+        text(&world.home()),
+        vec![text(&world.bottle())],
+        heard.clone(),
+    );
+    assert!(
+        matches!(result, Err(EngineError::NotRunner { .. })),
+        "{result:?}"
+    );
+    assert!(heard.steps.lock().unwrap().is_empty());
+    assert!(heard.lines.lock().unwrap().is_empty());
+    assert!(heard.finished.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_job_naming_what_is_no_bottle_fails_before_anything_is_touched() {
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let result =
+        world
+            .engine()
+            .apply_identity(text(&world.app()), vec![text(&world.home())], heard.clone());
+    assert!(
+        matches!(result, Err(EngineError::NotBottle { .. })),
+        "{result:?}"
+    );
+    assert!(heard.finished.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_blocker_keeps_its_kind_its_path_and_the_engine_s_sentence() {
+    let app = PathBuf::from("/Applications/CrossOver.app");
+    let file = PathBuf::from("/Applications/CrossOver.app/lib/winemac.so");
+    for (blocker, kind, path) in [
+        (
+            core::Blocker::Running { app: app.clone() },
+            BlockerKind::Running,
+            &app,
+        ),
+        (
+            core::Blocker::CannotCheckRunning {
+                app: app.clone(),
+                why: "ps failed".into(),
+            },
+            BlockerKind::CannotCheckRunning,
+            &app,
+        ),
+        (
+            core::Blocker::AwaitingFirstLaunch { app: app.clone() },
+            BlockerKind::AwaitingFirstLaunch,
+            &app,
+        ),
+        (
+            core::Blocker::NotWritable { path: file.clone() },
+            BlockerKind::NotWritable,
+            &file,
+        ),
+    ] {
+        let sentence = blocker.to_string();
+        assert_eq!(
+            Blocker::from(blocker),
+            Blocker {
+                kind,
+                path: text(path),
+                message: sentence,
+            }
+        );
+    }
+}
+
+#[test]
+fn a_blocked_job_carries_its_blockers_and_the_engine_s_sentence() {
+    let reasons = vec![core::Blocker::Running {
+        app: PathBuf::from("/Applications/CrossOver.app"),
+    }];
+    let error = core::Error::Blocked {
+        reasons: reasons.clone(),
+    };
+    let sentence = error.to_string();
+    assert_eq!(
+        EngineError::from(error),
+        EngineError::Blocked {
+            blockers: reasons.into_iter().map(Into::into).collect(),
+            message: sentence.clone(),
+        }
+    );
+    assert!(sentence.contains("CrossOver is running"), "{sentence}");
+}
+
+#[test]
+fn other_engine_errors_keep_their_sentence() {
+    let path = PathBuf::from("/somewhere/Yaagl OS");
+    let unsupported = core::Error::NotSupported {
+        path: path.clone(),
+        why: "not yet".into(),
+    };
+    let sentence = unsupported.to_string();
+    assert_eq!(
+        EngineError::from(unsupported),
+        EngineError::NotSupported {
+            path: text(&path),
+            message: sentence,
+        }
+    );
+    let no_home = core::Error::NoHome;
+    let sentence = no_home.to_string();
+    assert_eq!(
+        EngineError::from(no_home),
+        EngineError::Failed { message: sentence }
+    );
+}

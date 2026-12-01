@@ -1,0 +1,112 @@
+import CuveeBackend
+import Foundation
+
+@testable import CuveeKit
+
+/// A made-up home with its own Applications folder in a temporary folder.
+/// The real engine reads only this, never what is installed on the machine
+/// running the tests.
+///
+/// It starts empty; each builder adds the least the engine accepts: a
+/// CrossOver bundle with no Wine in it, or a bottle with only its config.
+struct MadeUpWorld {
+    let root: URL
+
+    init() throws {
+        root = URL(
+            filePath: FileManager.default.temporaryDirectory.appending(path: "cuvee-\(UUID().uuidString)").path(),
+            directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
+    }
+
+    var home: URL { root.appending(path: "home", directoryHint: .isDirectory) }
+    var applications: URL { root.appending(path: "Applications", directoryHint: .isDirectory) }
+    var crossOver: URL { applications.appending(path: "CrossOver.app", directoryHint: .isDirectory) }
+    var bottles: URL {
+        home.appending(path: "Library/Application Support/CrossOver/Bottles", directoryHint: .isDirectory)
+    }
+
+    func bottle(_ name: String) -> URL {
+        bottles.appending(path: name, directoryHint: .isDirectory)
+    }
+
+    /// The bridge's engine over this world.
+    var bridge: CuveeEngine {
+        CuveeEngine.inFolders(
+            home: BackendEngine.path(of: home), applications: [BackendEngine.path(of: applications)])
+    }
+
+    /// The app's engine over this world.
+    var engine: BackendEngine { BackendEngine(engine: bridge) }
+
+    /// Adds a CrossOver bundle with no Wine inside: the engine finds it and
+    /// has nothing to patch.
+    func addCrossOver() throws {
+        let support = crossOver.appending(path: "Contents/SharedSupport/CrossOver")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try Self.infoPlist.write(
+            to: crossOver.appending(path: "Contents/Info.plist"), atomically: true, encoding: .utf8)
+    }
+
+    /// Adds a bottle set to D3DMetal.
+    func addBottle(_ name: String) throws {
+        try write(Self.bottleConf, toBottle: name)
+    }
+
+    /// Adds a bottle set to D3DMetal that already reports the NVIDIA card:
+    /// the two settings Cuvee writes, with the values it writes.
+    func addBottleWithIdentity(_ name: String) throws {
+        try write(Self.bottleConf + Self.identityLines, toBottle: name)
+    }
+
+    private func write(_ conf: String, toBottle name: String) throws {
+        try FileManager.default.createDirectory(at: bottle(name), withIntermediateDirectories: true)
+        try conf.write(to: bottle(name).appending(path: "cxbottle.conf"), atomically: true, encoding: .utf8)
+    }
+
+    /// Puts a plain file where the bottles folder belongs, so listing
+    /// bottles fails.
+    func breakBottlesFolder() throws {
+        try FileManager.default.createDirectory(
+            at: bottles.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: URL(filePath: BackendEngine.path(of: bottles), directoryHint: .notDirectory))
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// The version is a CrossOver 27 build number; the identifier is what
+    /// the engine checks to call a bundle CrossOver.
+    static let infoPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+        <key>CFBundleIdentifier</key>
+        <string>com.codeweavers.CrossOver</string>
+        <key>CFBundleVersion</key>
+        <string>27.0.0.1</string>
+        </dict>
+        </plist>
+
+        """
+
+    static let bottleConf = """
+        [Bottle]
+        "WineArch" = "win64"
+
+        [EnvironmentVariables]
+        "CX_GRAPHICS_BACKEND" = "d3dmetal"
+
+        """
+
+    /// Appended to the [EnvironmentVariables] section above: the RTX 5090's
+    /// device id and name, as the engine sets them.
+    static let identityLines = """
+        "D3DM_DEVICE_ID" = "0x2B85"
+        "D3DM_DEVICE_DESCRIPTION" = "NVIDIA GeForce RTX 5090"
+
+        """
+}

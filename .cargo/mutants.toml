@@ -1,0 +1,6 @@
+# uniffi-bindgen is UniFFI's generator behind a two-line main; there is
+# nothing of ours in it to test.
+exclude_globs = ["crates/uniffi-bindgen/**"]
+# A program's `main` only runs as a process; what it does is in functions
+# the tests call.
+exclude_re = ["replace main -> ExitCode"]

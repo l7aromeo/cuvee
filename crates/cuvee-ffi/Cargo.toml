@@ -1,0 +1,25 @@
+[package]
+name = "cuvee-ffi"
+description = "The Swift-facing surface of cuvee-core, generated with UniFFI."
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+# staticlib is what the app links; cdylib is what uniffi-bindgen reads the
+# interface from.
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+cuvee-core.workspace = true
+thiserror.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

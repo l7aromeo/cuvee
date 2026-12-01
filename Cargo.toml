@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/cuvee-core", "crates/cuvee-ffi", "crates/uniffi-bindgen", "crates/xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/l7aromeo/cuvee"
+publish = false
+
+[workspace.dependencies]
+cuvee-core = { path = "crates/cuvee-core" }
+thiserror = "2"
+uniffi = "0.33"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# Expected failures are returned as errors; a panic is for broken invariants.
+unwrap_used = "deny"
+expect_used = "deny"

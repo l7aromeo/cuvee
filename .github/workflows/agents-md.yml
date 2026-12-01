@@ -1,0 +1,57 @@
+name: AGENTS.md
+
+# AGENTS.md changes only with the maintainer's `agents-md-approved` label. The
+# guard is a workflow of its own so that a label change re-runs it alone,
+# leaving the code checks' results on the commit as they are.
+on:
+  pull_request:
+    # `labeled` and `unlabeled` re-run it when the approval label changes,
+    # `edited` when the base branch changes.
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agents-md-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: AGENTS.md
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # The guard reads its pull request's labels as they are when it runs.
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its parents: the guard compares it with its
+          # first parent. Fetched here, while the checkout has credentials.
+          fetch-depth: 2
+          persist-credentials: false
+
+      # HEAD is the pull request merged into its base as the base is now, and
+      # its first parent is that base, so their diff is the pull request's own
+      # change. The labels are read from the pull request, never from the
+      # event, which a re-run replays as it was sent: a re-run sees an
+      # approval added since.
+      - name: Guard AGENTS.md
+        env:
+          APPROVAL_LABEL: agents-md-approved
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- AGENTS.md; then
+            echo "AGENTS.md is unchanged."
+            exit 0
+          fi
+          labels=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          if ! grep -qxF "$APPROVAL_LABEL" <<< "$labels"; then
+            echo "::error file=AGENTS.md::AGENTS.md changed without the maintainer's '$APPROVAL_LABEL' label."
+            exit 1
+          fi
+          echo "AGENTS.md changed, with the maintainer's '$APPROVAL_LABEL' label."

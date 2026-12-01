@@ -1,0 +1,20 @@
+{
+  "fill" : {
+    "solid" : "srgb:0.06275,0.07059,0.09412,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "image-name" : "icon.png",
+          "name" : "bubble"
+        }
+      ]
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS"
+    ]
+  }
+}

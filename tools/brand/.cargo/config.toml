@@ -1,0 +1,6 @@
+# meo-canvas links a patched Skia downloaded from these archives, the line its
+# README gives. Set here rather than only in a recipe so that a bare `cargo`
+# run in this folder gets it too: without it the build caches crates.io's
+# stock Skia in target/ and later builds fail to link.
+[env]
+SKIA_BINARIES_URL = "https://github.com/l7aromeo/meo-skia-canvas/releases/download/skia-binaries-0.156.0-3f566dd7198c/skia-binaries-{key}.tar.gz"

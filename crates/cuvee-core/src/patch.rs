@@ -1,0 +1,657 @@
+//! The patch engine: finds each site in a Mach-O binary, tells original from
+//! patched from anything else, replaces bytes atomically, keeps the
+//! untouched file once, re-signs, and restores.
+//!
+//! The engine prefers refusing to guessing. A site must be found exactly
+//! once and must hold bytes it knows; a kept file goes back only onto the
+//! build it came from; a file with patched sites is never kept as an
+//! original.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::fsx;
+use crate::macho::{self, Image};
+use crate::pattern::Pattern;
+use crate::report::{FileReport, FileState, Outcome};
+
+/// Signs and checks binaries. The engine signs after every change because
+/// macOS refuses to load a Mach-O whose code no longer matches its
+/// signature.
+pub trait Signer: Send + Sync {
+    /// Signs `path` ad hoc, replacing any signature, under `identifier`
+    /// when given.
+    fn sign(&self, path: &Path, identifier: Option<&str>) -> Result<(), String>;
+    /// Checks the signature of `path`.
+    fn verify(&self, path: &Path) -> Result<(), String>;
+}
+
+/// Apple's codesign tool, which ships with macOS.
+const CODESIGN: &str = "/usr/bin/codesign";
+
+/// [`Signer`] backed by `/usr/bin/codesign`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Codesign;
+
+impl Signer for Codesign {
+    fn sign(&self, path: &Path, identifier: Option<&str>) -> Result<(), String> {
+        let mut args = vec!["--force", "--sign", "-"];
+        if let Some(identifier) = identifier {
+            args.extend(["--identifier", identifier]);
+        }
+        run_codesign(&args, path)
+    }
+
+    fn verify(&self, path: &Path) -> Result<(), String> {
+        run_codesign(&["--verify"], path)
+    }
+}
+
+fn run_codesign(args: &[&str], path: &Path) -> Result<(), String> {
+    let output = Command::new(CODESIGN)
+        .args(args)
+        .arg(path)
+        .output()
+        .map_err(|e| format!("codesign could not be started: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+/// How a site is found in a binary.
+#[derive(Debug, Clone)]
+pub(crate) enum Locator {
+    /// At this virtual address: for one exact build.
+    Address(u64),
+    /// Wherever its bytes (original or any patched form) occur, which must
+    /// be exactly once in the file.
+    Unique,
+    /// Between `before` and `after` in one section, found exactly once.
+    /// The context is code the patch never touches, with build-specific
+    /// displacements masked, so it survives rebuilds that keep the layout.
+    Context {
+        segment: &'static str,
+        section: &'static str,
+        before: Pattern,
+        after: Pattern,
+    },
+}
+
+/// Bytes the engine replaces, and every form it accepts there.
+#[derive(Debug, Clone)]
+pub(crate) struct Site {
+    pub label: &'static str,
+    pub locator: Locator,
+    /// What the vendor shipped, displacements masked.
+    pub original: Pattern,
+    /// The identity asked for.
+    pub current: Vec<u8>,
+    /// One entry per earlier identity, in the order of that list; `None`
+    /// where that tool left the site as the vendor shipped it.
+    pub earlier: Vec<Option<Vec<u8>>>,
+}
+
+impl Site {
+    pub(crate) fn new(
+        label: &'static str,
+        locator: Locator,
+        original: Pattern,
+        current: Vec<u8>,
+        earlier: Vec<Option<Vec<u8>>>,
+    ) -> Site {
+        // A patch never moves code: every form of a site has one length.
+        assert!(
+            current.len() == original.len()
+                && earlier.iter().flatten().all(|e| e.len() == original.len()),
+            "site {label}: all forms must have the same length"
+        );
+        Site {
+            label,
+            locator,
+            original,
+            current,
+            earlier,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.original.len()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Located {
+    offset: usize,
+    original: bool,
+    current: bool,
+    earlier: Vec<bool>,
+}
+
+/// A binary read and judged against its sites.
+#[derive(Debug, Clone)]
+pub(crate) struct Inspection {
+    pub data: Vec<u8>,
+    pub state: FileState,
+    located: Vec<Located>,
+    lengths: Vec<usize>,
+}
+
+impl Inspection {
+    pub(crate) fn of(data: Vec<u8>, sites: &[Site]) -> Inspection {
+        let image = match Image::parse(&data) {
+            Ok(image) => image,
+            Err(reason) => return Inspection::unrecognised(data, reason),
+        };
+        let mut located = Vec::with_capacity(sites.len());
+        for site in sites {
+            match locate(&data, &image, site) {
+                Ok(found) => located.push(found),
+                Err(reason) => {
+                    return Inspection::unrecognised(data, format!("{}: {reason}", site.label));
+                }
+            }
+        }
+        let earlier_count = sites.first().map_or(0, |s| s.earlier.len());
+        let state = judge(&located, earlier_count);
+        Inspection {
+            data,
+            state,
+            located,
+            lengths: sites.iter().map(Site::len).collect(),
+        }
+    }
+
+    fn unrecognised(data: Vec<u8>, reason: String) -> Inspection {
+        Inspection {
+            data,
+            state: FileState::Unrecognised { reason },
+            located: Vec::new(),
+            lengths: Vec::new(),
+        }
+    }
+
+    /// File ranges of the sites.
+    pub(crate) fn site_ranges(&self) -> Vec<Range<usize>> {
+        self.located
+            .iter()
+            .zip(&self.lengths)
+            .map(|(l, len)| l.offset..l.offset + len)
+            .collect()
+    }
+}
+
+fn judge(located: &[Located], earlier_count: usize) -> FileState {
+    if located.iter().all(|l| l.current) {
+        FileState::Patched
+    } else if located.iter().all(|l| l.original) {
+        FileState::Original
+    } else if (0..earlier_count).any(|e| {
+        // Every site holds that identity or the current one, and at least
+        // one holds bytes only that earlier identity explains.
+        located.iter().all(|l| l.current || l.earlier[e])
+            && located
+                .iter()
+                .any(|l| l.earlier[e] && !l.current && !l.original)
+    }) {
+        FileState::PatchedEarlierIdentity
+    } else {
+        FileState::PartlyPatched
+    }
+}
+
+fn locate(data: &[u8], image: &Image, site: &Site) -> Result<Located, String> {
+    let len = site.len();
+    let offset = match &site.locator {
+        Locator::Address(addr) => image
+            .offset_of(*addr, len)
+            .ok_or_else(|| format!("address {addr:#x} is outside the file's sections"))?,
+        Locator::Unique => {
+            let mut hits: BTreeSet<usize> = site.original.find_all(data).into_iter().collect();
+            for form in std::iter::once(&site.current).chain(site.earlier.iter().flatten()) {
+                hits.extend(Pattern::exact(form).find_all(data));
+            }
+            match hits.len() {
+                1 => hits.into_iter().next().unwrap_or_default(),
+                0 => return Err("not found in the file".into()),
+                n => return Err(format!("found {n} times, so which one to patch is unknown")),
+            }
+        }
+        Locator::Context {
+            segment,
+            section,
+            before,
+            after,
+        } => {
+            let range = image
+                .section(segment, section)
+                .ok_or_else(|| format!("the file has no {segment},{section} section"))?
+                .file_range();
+            let haystack = data.get(range.clone()).unwrap_or_default();
+            let hits: Vec<usize> = before
+                .find_all(haystack)
+                .into_iter()
+                .filter(|&at| after.matches_at(haystack, at + before.len() + len))
+                .collect();
+            match hits.as_slice() {
+                [at] => range.start + at + before.len(),
+                [] => return Err("the code around it was not found".into()),
+                many => {
+                    return Err(format!(
+                        "the code around it was found {} times, so which one to patch is unknown",
+                        many.len()
+                    ));
+                }
+            }
+        }
+    };
+    let bytes = data.get(offset..offset + len).unwrap_or_default();
+    let original = site.original.matches_at(data, offset);
+    let found = Located {
+        offset,
+        original,
+        current: bytes == site.current.as_slice(),
+        earlier: site
+            .earlier
+            .iter()
+            .map(|form| form.as_ref().map_or(original, |e| bytes == e.as_slice()))
+            .collect(),
+    };
+    if found.original || found.current || found.earlier.iter().any(|&e| e) {
+        Ok(found)
+    } else {
+        Err(format!(
+            "the bytes at {offset:#x} are neither the original nor a known patch"
+        ))
+    }
+}
+
+/// A binary and the files codesign rewrites beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Files {
+    pub binary: PathBuf,
+    pub companions: Vec<PathBuf>,
+}
+
+/// One binary to patch, with where its original is kept.
+#[derive(Debug, Clone)]
+pub(crate) struct Target {
+    pub label: String,
+    pub installed: Files,
+    /// What codesign signs after a change: the file, or the bundle around it.
+    pub sign_path: PathBuf,
+    pub sites: Vec<Site>,
+    /// Where the engine keeps the untouched file.
+    pub keep: Files,
+    /// Folders earlier tools kept originals in. Read only, used by restore
+    /// when `keep` holds nothing usable.
+    pub legacy: Vec<Files>,
+}
+
+impl Target {
+    fn report(&self, before: FileState, after: FileState, outcome: Outcome) -> FileReport {
+        FileReport {
+            label: self.label.clone(),
+            path: self.installed.binary.clone(),
+            before,
+            after,
+            outcome,
+        }
+    }
+
+    /// Reads and judges a binary of this target; `None` when it does not
+    /// exist.
+    fn load(&self, path: &Path) -> Result<Option<Inspection>, String> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let data =
+            fs::read(path).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+        Ok(Some(Inspection::of(data, &self.sites)))
+    }
+
+    /// The installed file's state. A patched file whose signature does not
+    /// verify (the process stopped between writing and signing) is told
+    /// apart, since macOS refuses to load it.
+    fn judge(&self, installed: &Inspection, signer: &dyn Signer) -> FileState {
+        if installed.state == FileState::Patched && signer.verify(&self.sign_path).is_err() {
+            FileState::PatchedUnsigned
+        } else {
+            installed.state.clone()
+        }
+    }
+
+    fn state_now(&self, signer: &dyn Signer) -> FileState {
+        match self.load(&self.installed.binary) {
+            Ok(Some(i)) => self.judge(&i, signer),
+            Ok(None) => FileState::Missing,
+            Err(reason) => FileState::Unrecognised { reason },
+        }
+    }
+
+    /// A plain file signed on its own, rather than a bundle around it.
+    fn signs_itself(&self) -> bool {
+        self.sign_path == self.installed.binary
+    }
+
+    /// Loads the installed binary, or the report to return when there is
+    /// nothing to work on.
+    fn load_installed(&self) -> Result<Inspection, Box<FileReport>> {
+        match self.load(&self.installed.binary) {
+            Ok(Some(i)) => Ok(i),
+            Ok(None) => Err(Box::new(self.report(
+                FileState::Missing,
+                FileState::Missing,
+                Outcome::Unchanged,
+            ))),
+            Err(reason) => {
+                let state = FileState::Unrecognised {
+                    reason: reason.clone(),
+                };
+                Err(Box::new(self.report(
+                    state.clone(),
+                    state,
+                    Outcome::Failed { reason },
+                )))
+            }
+        }
+    }
+}
+
+pub(crate) fn status(target: &Target, signer: &dyn Signer) -> FileReport {
+    let state = target.state_now(signer);
+    target.report(state.clone(), state, Outcome::Unchanged)
+}
+
+pub(crate) fn apply(target: &Target, signer: &dyn Signer) -> FileReport {
+    let installed = match target.load_installed() {
+        Ok(i) => i,
+        Err(report) => return *report,
+    };
+    let before = target.judge(&installed, signer);
+    let outcome = match &before {
+        FileState::Unrecognised { reason } => Outcome::Refused {
+            reason: format!("{reason}. This build is not supported, so it was left untouched."),
+        },
+        FileState::Patched | FileState::Missing => Outcome::Unchanged,
+        FileState::PatchedUnsigned => install(
+            target,
+            &installed,
+            installed.data.clone(),
+            signer,
+            Outcome::Resigned,
+        ),
+        FileState::Original => match keep_original(target, &installed) {
+            Ok(()) => patch(target, &installed, signer),
+            Err(outcome) => outcome,
+        },
+        // Only an untouched file is worth keeping: one with patched sites
+        // must never replace an original kept earlier.
+        FileState::PartlyPatched | FileState::PatchedEarlierIdentity => {
+            patch(target, &installed, signer)
+        }
+    };
+    target.report(before, target.state_now(signer), outcome)
+}
+
+fn patch(target: &Target, installed: &Inspection, signer: &dyn Signer) -> Outcome {
+    let mut patched = installed.data.clone();
+    for (site, found) in target.sites.iter().zip(&installed.located) {
+        if !found.current {
+            patched[found.offset..found.offset + site.len()].copy_from_slice(&site.current);
+        }
+    }
+    install(target, installed, patched, signer, Outcome::Patched)
+}
+
+/// Puts `bytes` in place, signed. A plain file is written and signed as a
+/// copy beside it, then renamed over it, so it is never in place unsigned.
+/// A framework can only be signed where it is: the binary is written, the
+/// bundle signed, and on failure the binary and the files codesign
+/// rewrites are put back.
+fn install(
+    target: &Target,
+    installed: &Inspection,
+    bytes: Vec<u8>,
+    signer: &dyn Signer,
+    done: Outcome,
+) -> Outcome {
+    let binary = &target.installed.binary;
+    if target.signs_itself() {
+        let copy = fsx::temp_path(binary);
+        // codesign names an ad hoc signature after the file unless told;
+        // the copy's name is temporary, so the binary's own stem is given.
+        let identifier = binary
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let signed = (|| -> Result<(), String> {
+            let permissions = fs::metadata(binary)
+                .map_err(|e| e.to_string())?
+                .permissions();
+            fsx::write_new(&copy, &bytes, Some(permissions)).map_err(|e| e.to_string())?;
+            signer.sign(&copy, Some(&identifier))?;
+            signer.verify(&copy)?;
+            fsx::rename(&copy, binary).map_err(|e| e.to_string())
+        })();
+        return match signed {
+            Ok(()) => done,
+            Err(why) => {
+                let _ = fs::remove_file(&copy);
+                Outcome::Failed {
+                    reason: format!("it could not be signed ({why}), so it was left as it was"),
+                }
+            }
+        };
+    }
+    let companions = Snapshot::take(&target.installed.companions);
+    if let Err(e) = fsx::write_atomically(binary, &bytes, None) {
+        return Outcome::Failed {
+            reason: e.to_string(),
+        };
+    }
+    let signed = signer
+        .sign(&target.sign_path, None)
+        .and_then(|()| signer.verify(&target.sign_path));
+    match signed {
+        Ok(()) => done,
+        Err(why) => {
+            let put_back = fsx::write_atomically(binary, &installed.data, None)
+                .map_err(|e| e.to_string())
+                .and_then(|()| companions.put_back());
+            Outcome::Failed {
+                reason: match put_back {
+                    Ok(()) => {
+                        format!("it could not be re-signed ({why}), so it was put back as it was")
+                    }
+                    Err(e) => format!(
+                        "it could not be re-signed ({why}), and putting it back failed too: {e}"
+                    ),
+                },
+            }
+        }
+    }
+}
+
+/// Keeps the installed original unless the same build's original is kept
+/// already. A kept original of another build is never replaced: patching
+/// is refused instead. Companions are written first and the binary last,
+/// so a kept binary always comes with its companions.
+fn keep_original(target: &Target, installed: &Inspection) -> Result<(), Outcome> {
+    match target.load(&target.keep.binary) {
+        Ok(Some(kept)) if kept.state == FileState::Original => {
+            return match same_build(&kept, installed) {
+                Ok(()) => Ok(()),
+                Err(_) => Err(Outcome::Refused {
+                    reason: format!(
+                        "{} holds the original of another build, which must not be lost. Move it elsewhere, then try again.",
+                        target.keep.binary.display()
+                    ),
+                }),
+            };
+        }
+        Err(reason) => return Err(Outcome::Failed { reason }),
+        // Nothing kept, or a kept file that is no original: (re)write it.
+        Ok(_) => {}
+    }
+    let failed = |reason: String| Outcome::Failed { reason };
+    for (from, to) in target
+        .installed
+        .companions
+        .iter()
+        .zip(&target.keep.companions)
+    {
+        if from.exists() {
+            fsx::copy_atomically(from, to).map_err(|e| failed(e.to_string()))?;
+        } else if to.exists() {
+            fs::remove_file(to)
+                .map_err(|e| failed(format!("{} could not be removed: {e}", to.display())))?;
+        }
+    }
+    let permissions = fs::metadata(&target.installed.binary)
+        .map_err(|e| failed(e.to_string()))?
+        .permissions();
+    if let Some(dir) = target.keep.binary.parent() {
+        fs::create_dir_all(dir)
+            .map_err(|e| failed(format!("{} could not be created: {e}", dir.display())))?;
+    }
+    fsx::write_atomically(&target.keep.binary, &installed.data, Some(permissions))
+        .map_err(|e| failed(e.to_string()))
+}
+
+fn same_build(a: &Inspection, b: &Inspection) -> Result<(), String> {
+    let mut masked = a.site_ranges();
+    masked.extend(b.site_ranges());
+    macho::same_build(&a.data, &b.data, &masked)
+}
+
+pub(crate) fn restore(target: &Target, signer: &dyn Signer) -> FileReport {
+    let installed = match target.load_installed() {
+        Ok(i) => i,
+        Err(report) => return *report,
+    };
+    let before = target.judge(&installed, signer);
+    let outcome = match &before {
+        FileState::Unrecognised { reason } => Outcome::Refused {
+            reason: format!(
+                "{reason}. The installed file is a build this engine does not know, so it was left untouched."
+            ),
+        },
+        FileState::Original | FileState::Missing => Outcome::Unchanged,
+        FileState::Patched
+        | FileState::PatchedUnsigned
+        | FileState::PatchedEarlierIdentity
+        | FileState::PartlyPatched => match find_kept(target, &installed) {
+            Ok((files, kept)) => put_back(target, &files, &kept, signer),
+            Err(reason) => Outcome::Refused { reason },
+        },
+    };
+    target.report(before, target.state_now(signer), outcome)
+}
+
+/// The first kept copy that is an original of the installed build.
+fn find_kept(target: &Target, installed: &Inspection) -> Result<(Files, Inspection), String> {
+    let mut rejected = Vec::new();
+    for files in std::iter::once(&target.keep).chain(&target.legacy) {
+        let kept = match target.load(&files.binary) {
+            Ok(Some(kept)) => kept,
+            Ok(None) => continue,
+            Err(reason) => {
+                rejected.push(reason);
+                continue;
+            }
+        };
+        if kept.state != FileState::Original {
+            rejected.push(format!(
+                "the kept file {} is not an original",
+                files.binary.display()
+            ));
+            continue;
+        }
+        match same_build(&kept, installed) {
+            Ok(()) => return Ok((files.clone(), kept)),
+            Err(why) => rejected.push(format!(
+                "the kept file {} is not this build's original ({why})",
+                files.binary.display()
+            )),
+        }
+    }
+    if rejected.is_empty() {
+        Err("no original of this file was kept. Reinstalling the app brings it back.".into())
+    } else {
+        Err(format!(
+            "{}. The installed file was left untouched.",
+            rejected.join("; ")
+        ))
+    }
+}
+
+fn put_back(
+    target: &Target,
+    kept_files: &Files,
+    kept: &Inspection,
+    signer: &dyn Signer,
+) -> Outcome {
+    let companions = Snapshot::take(&target.installed.companions);
+    let written = (|| -> Result<(), String> {
+        for (from, to) in kept_files
+            .companions
+            .iter()
+            .zip(&target.installed.companions)
+        {
+            if from.exists() {
+                fsx::copy_atomically(from, to).map_err(|e| e.to_string())?;
+            }
+        }
+        fsx::write_atomically(&target.installed.binary, &kept.data, None).map_err(|e| e.to_string())
+    })();
+    match written {
+        Ok(()) => Outcome::Restored {
+            signature_verified: signer.verify(&target.sign_path).is_ok(),
+        },
+        Err(reason) => {
+            let reason = match companions.put_back() {
+                Ok(()) => format!("{reason}; nothing was changed"),
+                Err(e) => format!("{reason}; putting the companion files back failed too: {e}"),
+            };
+            Outcome::Failed { reason }
+        }
+    }
+}
+
+/// Contents of files before an operation, to put back if it fails.
+struct Snapshot(Vec<(PathBuf, Option<Vec<u8>>)>);
+
+impl Snapshot {
+    fn take(paths: &[PathBuf]) -> Snapshot {
+        Snapshot(
+            paths
+                .iter()
+                .map(|p| (p.clone(), fs::read(p).ok()))
+                .collect(),
+        )
+    }
+
+    fn put_back(&self) -> Result<(), String> {
+        for (path, data) in &self.0 {
+            match data {
+                Some(data) => fsx::write_atomically(path, data, None).map_err(|e| e.to_string())?,
+                None if path.exists() => {
+                    fs::remove_file(path)
+                        .map_err(|e| format!("{} could not be removed: {e}", path.display()))?;
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing;
+#[cfg(test)]
+mod tests;

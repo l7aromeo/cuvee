@@ -1,0 +1,52 @@
+//! Finds Wine-based game runners on a Mac (CrossOver, Yaagl) and patches them:
+//! the GPU identity Wine reports, Apple's Game Porting Toolkit, and DXMT.
+//!
+//! Everything here is plain Rust with no knowledge of the app; `cuvee-ffi`
+//! exposes it to Swift.
+
+mod bottle;
+mod crossover;
+mod engine;
+mod error;
+mod fsx;
+mod identity;
+mod jobs;
+mod macho;
+mod patch;
+mod paths;
+mod pattern;
+#[cfg(test)]
+mod real;
+mod report;
+mod runner;
+mod sites;
+mod yaagl;
+
+pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
+pub use crossover::{CrossOverInstall, GptkDir, ProcessProbe, Ps};
+pub use engine::Engine;
+pub use error::{Blocker, Error, Result};
+pub use identity::{DriverVersion, GpuIdentity, NVIDIA_VENDOR_ID, arch};
+pub use jobs::{
+    BottleResult, GptkResult, JobReport, JobSink, NoSink, RunnerResult, TargetOutcome, fold,
+};
+pub use patch::{Codesign, Signer};
+pub use paths::Paths;
+pub use report::{FileReport, FileState, Outcome, Report, Summary};
+pub use runner::{GptkView, Runner, RunnerKind};
+pub use yaagl::YaaglInstall;
+
+/// Version of the patching engine, shown in the app's About panel.
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_is_the_package_version() {
+        assert_eq!(version(), env!("CARGO_PKG_VERSION"));
+    }
+}

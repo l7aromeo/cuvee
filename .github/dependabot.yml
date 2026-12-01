@@ -1,0 +1,31 @@
+version: 2
+updates:
+  # Rust dependencies. A bump changes Cargo.lock, so its pull request needs
+  # `just notices` run on the branch before it merges; the check fails without
+  # it. Majors are kept out of the group because they need reading, not merging.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: ['type: dependencies']
+    commit-message:
+      prefix: deps
+    groups:
+      rust:
+        update-types: [minor, patch]
+
+  # Actions are pinned by commit; Dependabot moves the pin and its version
+  # comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    labels: ['type: dependencies']
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ['*']

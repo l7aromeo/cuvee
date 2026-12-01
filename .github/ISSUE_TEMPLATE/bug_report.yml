@@ -1,0 +1,105 @@
+name: Bug report
+description: Cuvee does something other than what it says
+labels: ['type: bug', 'status: needs triage']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Do not use this form for a security vulnerability: report it
+        privately, as [SECURITY.md](https://github.com/l7aromeo/cuvee/blob/main/SECURITY.md)
+        describes. Never paste an Apple ID, a cookie or a token.
+
+  - type: checkboxes
+    id: prerequisites
+    attributes:
+      label: Before you file
+      options:
+        - label: I searched existing issues and found nothing matching
+          required: true
+        - label: I can reproduce this on the latest release of Cuvee
+          required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you expected, and what you got instead. Quote any message word for word.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: >
+        What you ticked and pressed, in order, starting from opening Cuvee. Say what state each
+        row showed before you started (for example "CrossOver Preview: Not patched").
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Where the problem shows up. Pick the closest one.
+      options:
+        - Patch Wine (CrossOver)
+        - Patch Wine (Yaagl)
+        - Patch GPTK
+        - Apple sign-in
+        - Patch DXMT
+        - Restore
+        - Finding runners or bottles, or the state shown for one
+        - A game after patching
+        - The window itself
+        - Building from source
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: cuvee-version
+    attributes:
+      label: Cuvee version
+      description: From Cuvee > About Cuvee, or the commit when built from source.
+      placeholder: 0.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS version and Mac
+      placeholder: macOS 26.1, MacBook Pro M4 Pro
+    validations:
+      required: true
+
+  - type: input
+    id: runner
+    attributes:
+      label: Runner and its version
+      description: As Cuvee shows it under the runner's name.
+      placeholder: CrossOver Preview 27.0.0.41303, Wine 11.21
+    validations:
+      required: true
+
+  - type: input
+    id: regression
+    attributes:
+      label: Last version where this worked
+      description: If this is a regression, the most recent Cuvee version where it behaved correctly.
+
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: If the problem shows in a game, which one and from which launcher.
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: >
+        The text from Show Log in Cuvee. Replace your user name in paths if you prefer to keep it
+        private.
+      render: text

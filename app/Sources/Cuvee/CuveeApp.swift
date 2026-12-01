@@ -1,0 +1,104 @@
+import AppKit
+import CuveeKit
+import SwiftUI
+
+@main
+struct CuveeApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var model = Launch.current.makeModel()
+
+    var body: some Scene {
+        Window("Cuvee", id: "main") {
+            ContentView(model: model)
+                .task {
+                    await model.refresh()
+                    if Launch.current.autoApply { await Launch.tickEverything(in: model) }
+                }
+        }
+        .windowResizability(.contentMinSize)
+    }
+}
+
+/// Run as a plain executable (`swift run`), the process is not an app bundle,
+/// so macOS gives it no Dock icon and does not bring its window forward
+/// unless asked.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        if let appearance = Launch.current.appearance { NSApp.appearance = NSAppearance(named: appearance) }
+        NSApp.activate()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+/// What the command line asked for.
+///
+/// - `--sample[=scenario]` runs on sample data instead of the engine, with
+///   the session kept in memory only. Scenarios: typical, fresh, allStates,
+///   empty.
+/// - `--sample-apply` (with `--sample`) ticks every row it can and applies,
+///   to show the window while it works.
+/// - `--sample-sign-in` (with `--sample`) opens Apple's sign-in sheet at
+///   launch, to check the page loads.
+/// - `--appearance=light` or `=dark` overrides the system appearance, to
+///   check the window in both.
+struct Launch {
+    var scenario: PreviewEngine.Scenario?
+    var autoApply: Bool
+    var showSignIn: Bool
+    var appearance: NSAppearance.Name?
+
+    static let current = Launch(arguments: CommandLine.arguments)
+
+    init(arguments: [String]) {
+        scenario = nil
+        autoApply = false
+        showSignIn = false
+        appearance = nil
+        for argument in arguments.dropFirst() {
+            if argument == "--sample" {
+                scenario = .typical
+            } else if argument.hasPrefix("--sample=") {
+                scenario = PreviewEngine.Scenario(rawValue: String(argument.dropFirst("--sample=".count))) ?? .typical
+            } else if argument == "--sample-apply" {
+                autoApply = true
+            } else if argument == "--sample-sign-in" {
+                showSignIn = true
+            } else if argument == "--appearance=light" {
+                appearance = .aqua
+            } else if argument == "--appearance=dark" {
+                appearance = .darkAqua
+            }
+        }
+        if scenario == nil {
+            autoApply = false
+            showSignIn = false
+        }
+    }
+
+    @MainActor
+    func makeModel() -> AppModel {
+        if let scenario {
+            return AppModel(
+                engine: PreviewEngine(scenario: scenario),
+                sessionStore: MemorySessionStore(),
+                isSampleData: true
+            )
+        }
+        return AppModel(engine: BackendEngine(), sessionStore: KeychainSessionStore(), isSampleData: false)
+    }
+
+    @MainActor
+    static func tickEverything(in model: AppModel) async {
+        for section in PatchSection.allCases where section != .gptk || model.appleSession != nil {
+            for runner in model.runners(in: section) where model.eligibility(of: runner, in: section).isAvailable {
+                model.setSelected(true, runner.path, in: section)
+            }
+            for bottle in model.bottles(in: section) where model.eligibility(of: bottle, in: section).isAvailable {
+                model.setSelected(true, bottle.path, in: section)
+            }
+        }
+        await model.apply()
+    }
+}

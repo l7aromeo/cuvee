@@ -1,0 +1,593 @@
+//! Just enough of the Mach-O format to map addresses to file offsets and to
+//! tell whether two files are the same build.
+
+use std::ops::Range;
+
+/// Thin 64-bit Mach-O, little-endian: the only layout the patch sites hold for.
+const MH_MAGIC_64: u32 = 0xFEED_FACF;
+/// Universal ("fat") files, read big-endian, in either byte order.
+const FAT_MAGICS: [u32; 2] = [0xCAFE_BABE, 0xBEBA_FECA];
+const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+const HEADER_LEN: usize = 32;
+const LC_SEGMENT_64: u32 = 0x19;
+const LC_CODE_SIGNATURE: u32 = 0x1D;
+const SEGMENT_COMMAND_LEN: usize = 72;
+const SECTION_LEN: usize = 80;
+/// Section types with no bytes in the file (S_ZEROFILL, S_GB_ZEROFILL,
+/// S_THREAD_LOCAL_ZEROFILL).
+const ZEROFILL_TYPES: [u32; 3] = [0x1, 0xC, 0x12];
+const SECTION_TYPE_MASK: u32 = 0xFF;
+/// Segment holding the code signature and symbol tables; signing rewrites it.
+const LINKEDIT: &str = "__LINKEDIT";
+
+/// Fields a re-signature changes: `(load command, segment name or "",
+/// byte range inside the command)`. In a segment_command_64 vmsize sits at
+/// 32..40 and filesize at 48..56; in a linkedit_data_command datasize sits
+/// at 12..16. Nothing else outside __LINKEDIT's contents differs between an
+/// original and the same file signed ad hoc (checked on CrossOver Preview
+/// 27.0.0.41303's winemac.so and win32u.so and on D3DMetal 4.0b3).
+const SIGNING_FIELDS: [(u32, &str, Range<usize>); 3] = [
+    (LC_SEGMENT_64, LINKEDIT, 32..40),
+    (LC_SEGMENT_64, LINKEDIT, 48..56),
+    (LC_CODE_SIGNATURE, "", 12..16),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Section {
+    pub segment: String,
+    pub name: String,
+    pub addr: u64,
+    pub size: u64,
+    pub offset: u32,
+    pub zerofill: bool,
+}
+
+impl Section {
+    /// Bytes of the section inside the file; empty for zerofill.
+    pub(crate) fn file_range(&self) -> Range<usize> {
+        if self.zerofill {
+            return 0..0;
+        }
+        let start = self.offset as usize;
+        start..start + self.size as usize
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Image {
+    pub sections: Vec<Section>,
+    commands_end: usize,
+}
+
+impl Image {
+    pub(crate) fn parse(data: &[u8]) -> Result<Image, String> {
+        let magic = read_u32(data, 0).ok_or("the file is too short to be a Mach-O binary")?;
+        if FAT_MAGICS.contains(&u32::from_be_bytes(magic.to_le_bytes())) {
+            return Err("the file is a universal binary, not a thin x86_64 one".into());
+        }
+        if magic != MH_MAGIC_64 {
+            return Err("the file is not a 64-bit Mach-O binary".into());
+        }
+        if read_u32(data, 4) != Some(CPU_TYPE_X86_64) {
+            return Err("the binary is not x86_64".into());
+        }
+        let ncmds = read_u32(data, 16).ok_or(TRUNCATED)? as usize;
+        let sizeofcmds = read_u32(data, 20).ok_or(TRUNCATED)? as usize;
+        let commands_end = HEADER_LEN + sizeofcmds;
+        if commands_end > data.len() {
+            return Err(TRUNCATED.into());
+        }
+        let mut sections = Vec::new();
+        let mut at = HEADER_LEN;
+        for _ in 0..ncmds {
+            let cmd = read_u32(data, at).ok_or(TRUNCATED)?;
+            let cmdsize = read_u32(data, at + 4).ok_or(TRUNCATED)? as usize;
+            if cmdsize < 8 || at + cmdsize > commands_end {
+                return Err("a load command runs past the load commands".into());
+            }
+            if cmd == LC_SEGMENT_64 {
+                let nsects = read_u32(data, at + 64).ok_or(TRUNCATED)? as usize;
+                if SEGMENT_COMMAND_LEN + nsects * SECTION_LEN > cmdsize {
+                    return Err("a segment lists more sections than it holds".into());
+                }
+                for i in 0..nsects {
+                    let s = at + SEGMENT_COMMAND_LEN + i * SECTION_LEN;
+                    let section = Section {
+                        name: name16(data, s).ok_or(TRUNCATED)?,
+                        segment: name16(data, s + 16).ok_or(TRUNCATED)?,
+                        addr: read_u64(data, s + 32).ok_or(TRUNCATED)?,
+                        size: read_u64(data, s + 40).ok_or(TRUNCATED)?,
+                        offset: read_u32(data, s + 48).ok_or(TRUNCATED)?,
+                        zerofill: ZEROFILL_TYPES.contains(
+                            &(read_u32(data, s + 64).ok_or(TRUNCATED)? & SECTION_TYPE_MASK),
+                        ),
+                    };
+                    if section.file_range().end > data.len() {
+                        return Err(format!(
+                            "section {} runs past the end of the file",
+                            section.name
+                        ));
+                    }
+                    sections.push(section);
+                }
+            }
+            at += cmdsize;
+        }
+        Ok(Image {
+            sections,
+            commands_end,
+        })
+    }
+
+    /// File offset of `len` bytes at virtual address `addr`, when one
+    /// section holds all of them.
+    pub(crate) fn offset_of(&self, addr: u64, len: usize) -> Option<usize> {
+        self.sections.iter().find_map(|s| {
+            let end = addr.checked_add(len as u64)?;
+            (!s.zerofill && addr >= s.addr && end <= s.addr + s.size)
+                .then(|| s.offset as usize + (addr - s.addr) as usize)
+        })
+    }
+
+    pub(crate) fn section(&self, segment: &str, name: &str) -> Option<&Section> {
+        self.sections
+            .iter()
+            .find(|s| s.segment == segment && s.name == name)
+    }
+}
+
+const TRUNCATED: &str = "the Mach-O load commands are truncated";
+
+/// Whether `a` and `b` are the same build, one possibly patched and
+/// re-signed. The header must be identical; load commands identical except
+/// [`SIGNING_FIELDS`]; every section outside __LINKEDIT byte-identical
+/// except inside `masked` (the patch sites, as file offsets, which are the
+/// same in both once the load commands agree). Returns why not.
+pub(crate) fn same_build(a: &[u8], b: &[u8], masked: &[Range<usize>]) -> Result<(), String> {
+    let image_a = Image::parse(a)?;
+    let image_b = Image::parse(b)?;
+    if a.get(..HEADER_LEN) != b.get(..HEADER_LEN) {
+        return Err("the Mach-O headers differ".into());
+    }
+    if image_a.commands_end != image_b.commands_end {
+        return Err("the load commands differ in size".into());
+    }
+    let mut at = HEADER_LEN;
+    while at < image_a.commands_end {
+        let cmd = read_u32(a, at).ok_or(TRUNCATED)?;
+        let size = read_u32(a, at + 4).ok_or(TRUNCATED)? as usize;
+        if size < 8 || at + size > image_a.commands_end {
+            break;
+        }
+        let segment = if cmd == LC_SEGMENT_64 {
+            name16(a, at + 8).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let allowed: Vec<Range<usize>> = SIGNING_FIELDS
+            .iter()
+            .filter(|(c, s, _)| *c == cmd && *s == segment)
+            .map(|(_, _, r)| at + r.start..at + r.end)
+            .collect();
+        if !equal_except(a, b, at..at + size, &allowed) {
+            return Err(format!("load command {cmd:#x} at {at:#x} differs"));
+        }
+        at += size;
+    }
+    if image_a.sections != image_b.sections {
+        return Err("the section tables differ".into());
+    }
+    for section in image_a.sections.iter().filter(|s| s.segment != LINKEDIT) {
+        if !equal_except(a, b, section.file_range(), masked) {
+            return Err(format!(
+                "section {},{} differs outside the patch sites",
+                section.segment, section.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn equal_except(a: &[u8], b: &[u8], range: Range<usize>, masked: &[Range<usize>]) -> bool {
+    let (Some(x), Some(y)) = (a.get(range.clone()), b.get(range.clone())) else {
+        return false;
+    };
+    x.iter()
+        .zip(y)
+        .enumerate()
+        .all(|(i, (p, q))| p == q || masked.iter().any(|m| m.contains(&(range.start + i))))
+}
+
+pub(crate) fn read_u32(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn read_u64(data: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?))
+}
+
+fn name16(data: &[u8], at: usize) -> Option<String> {
+    let raw = data.get(at..at + 16)?;
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    Some(String::from_utf8_lossy(&raw[..end]).into_owned())
+}
+
+/// Builds small Mach-O images for tests: one __TEXT,__text section, a
+/// __LINKEDIT segment and a code signature command.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// File offset (and virtual address) of __text in built images.
+    pub(crate) const TEXT_OFFSET: usize = 0x200;
+
+    pub(crate) fn image(text: &[u8], linkedit: &[u8]) -> Vec<u8> {
+        let linkedit_offset = TEXT_OFFSET + text.len();
+        let mut out = vec![0u8; linkedit_offset + linkedit.len()];
+        let mut cmds = Vec::new();
+        // __TEXT with one section
+        cmds.extend(u32s(&[
+            LC_SEGMENT_64,
+            (SEGMENT_COMMAND_LEN + SECTION_LEN) as u32,
+        ]));
+        cmds.extend(name(b"__TEXT"));
+        cmds.extend(u64s(&[
+            0,
+            linkedit_offset as u64,
+            0,
+            linkedit_offset as u64,
+        ]));
+        cmds.extend(u32s(&[5, 5, 1, 0]));
+        cmds.extend(name(b"__text"));
+        cmds.extend(name(b"__TEXT"));
+        cmds.extend(u64s(&[TEXT_OFFSET as u64, text.len() as u64]));
+        cmds.extend(u32s(&[TEXT_OFFSET as u32, 4, 0, 0, 0x8000_0400, 0, 0, 0]));
+        // __LINKEDIT
+        cmds.extend(u32s(&[LC_SEGMENT_64, SEGMENT_COMMAND_LEN as u32]));
+        cmds.extend(name(b"__LINKEDIT"));
+        let le = linkedit_offset as u64;
+        let ll = linkedit.len() as u64;
+        cmds.extend(u64s(&[le, ll, le, ll]));
+        cmds.extend(u32s(&[1, 1, 0, 0]));
+        // LC_CODE_SIGNATURE covering all of __LINKEDIT
+        cmds.extend(u32s(&[
+            LC_CODE_SIGNATURE,
+            16,
+            linkedit_offset as u32,
+            linkedit.len() as u32,
+        ]));
+        let header = u32s(&[
+            MH_MAGIC_64,
+            CPU_TYPE_X86_64,
+            3,
+            6,
+            3,
+            cmds.len() as u32,
+            0x85,
+            0,
+        ]);
+        out[..HEADER_LEN].copy_from_slice(&header);
+        out[HEADER_LEN..HEADER_LEN + cmds.len()].copy_from_slice(&cmds);
+        out[TEXT_OFFSET..linkedit_offset].copy_from_slice(text);
+        out[linkedit_offset..].copy_from_slice(linkedit);
+        out
+    }
+
+    /// A header and exactly these load commands, then `trailing` bytes
+    /// counted in sizeofcmds, and nothing after.
+    pub(crate) fn raw(commands: &[Vec<u8>], trailing: &[u8]) -> Vec<u8> {
+        let size: usize = commands.iter().map(Vec::len).sum::<usize>() + trailing.len();
+        let mut out = u32s(&[
+            MH_MAGIC_64,
+            CPU_TYPE_X86_64,
+            3,
+            6,
+            commands.len() as u32,
+            size as u32,
+            0x85,
+            0,
+        ]);
+        out.extend(commands.concat());
+        out.extend(trailing);
+        out
+    }
+
+    /// One section of a segment command: `(name, addr, size, offset, flags)`.
+    pub(crate) type SectionSpec<'a> = (&'a [u8], u64, u64, u32, u32);
+
+    /// A segment_command_64 with these sections, padded to `cmdsize` when
+    /// that is larger than the sections need, and claiming `nsects`.
+    pub(crate) fn segment(
+        segname: &[u8],
+        sections: &[SectionSpec],
+        nsects: u32,
+        cmdsize: usize,
+    ) -> Vec<u8> {
+        let mut cmd = u32s(&[LC_SEGMENT_64, cmdsize as u32]);
+        cmd.extend(name(segname));
+        cmd.extend(u64s(&[0, 0, 0, 0]));
+        cmd.extend(u32s(&[5, 5, nsects, 0]));
+        for (sectname, addr, size, offset, flags) in sections {
+            cmd.extend(name(sectname));
+            cmd.extend(name(segname));
+            cmd.extend(u64s(&[*addr, *size]));
+            cmd.extend(u32s(&[*offset, 4, 0, 0, *flags, 0, 0, 0]));
+        }
+        cmd.resize(cmdsize.max(cmd.len()), 0);
+        cmd
+    }
+
+    /// A load command of `cmdsize` bytes the parser does not interpret.
+    pub(crate) fn other(cmd: u32, cmdsize: u32) -> Vec<u8> {
+        let mut out = u32s(&[cmd, cmdsize]);
+        out.resize(cmdsize.max(8) as usize, 0);
+        out
+    }
+
+    fn u32s(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    fn u64s(values: &[u64]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    fn name(text: &[u8]) -> [u8; 16] {
+        let mut out = [0; 16];
+        out[..text.len()].copy_from_slice(text);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{TEXT_OFFSET, image, other, raw, segment};
+    use super::*;
+
+    /// A load command type with no meaning to the parser.
+    const LC_OTHER: u32 = 0x99;
+    /// S_REGULAR with the attributes a code section carries.
+    const CODE: u32 = 0x8000_0400;
+    /// S_ZEROFILL.
+    const ZEROFILL: u32 = 0x1;
+    /// Where image() puts its load commands: __TEXT (one section), then
+    /// __LINKEDIT, then LC_CODE_SIGNATURE.
+    const LINKEDIT_CMD: usize = HEADER_LEN + SEGMENT_COMMAND_LEN + SECTION_LEN;
+    const SIGNATURE_CMD: usize = LINKEDIT_CMD + SEGMENT_COMMAND_LEN;
+
+    #[test]
+    fn load_commands_may_end_exactly_at_the_end_of_the_file() {
+        let data = raw(&[other(LC_OTHER, 8)], &[]);
+        let img = Image::parse(&data).unwrap();
+        assert!(img.sections.is_empty());
+        assert_eq!(same_build(&data, &data, &[]), Ok(()));
+    }
+
+    #[test]
+    fn load_commands_claimed_past_the_file_are_truncated() {
+        let mut data = raw(&[], &[]);
+        data[20..24].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(Image::parse(&data).unwrap_err(), TRUNCATED);
+    }
+
+    #[test]
+    fn a_load_command_shorter_than_its_own_header_is_refused() {
+        let mut short = other(LC_OTHER, 8);
+        short[4..8].copy_from_slice(&4u32.to_le_bytes());
+        let data = raw(&[short], &[]);
+        assert!(Image::parse(&data).is_err());
+    }
+
+    #[test]
+    fn a_load_command_running_past_the_others_is_refused() {
+        let mut long = other(LC_OTHER, 8);
+        long[4..8].copy_from_slice(&16u32.to_le_bytes());
+        let data = raw(&[long], &[0; 8]);
+        assert!(Image::parse(&data).is_ok(), "16 bytes do fit");
+        let mut data = raw(&[long_command(32)], &[0; 8]);
+        data.extend([0; 64]);
+        assert!(Image::parse(&data).is_err());
+    }
+
+    fn long_command(cmdsize: u32) -> Vec<u8> {
+        let mut cmd = other(LC_OTHER, 16);
+        cmd[4..8].copy_from_slice(&cmdsize.to_le_bytes());
+        cmd
+    }
+
+    #[test]
+    fn a_segment_claiming_more_sections_than_it_holds_is_refused() {
+        let seg = segment(b"__TEXT", &[], 1, SEGMENT_COMMAND_LEN);
+        // A next command long enough that reading a section would succeed.
+        let data = raw(&[seg, other(LC_OTHER, SECTION_LEN as u32)], &[]);
+        assert_eq!(
+            Image::parse(&data).unwrap_err(),
+            "a segment lists more sections than it holds"
+        );
+    }
+
+    #[test]
+    fn a_segment_padded_past_its_sections_is_read() {
+        let seg = segment(b"__LINKEDIT", &[], 0, SEGMENT_COMMAND_LEN + 8);
+        assert!(Image::parse(&raw(&[seg], &[])).is_ok());
+    }
+
+    #[test]
+    fn every_section_of_a_segment_is_read_at_its_place() {
+        let seg = segment(
+            b"__DATA",
+            &[
+                (b"__data", 0x1000, 8, 0x200, 0),
+                (b"__bss", 0x2000, 0x10_0000, 0, ZEROFILL),
+                (b"__const", 0x3000, 4, 0x208, CODE),
+            ],
+            3,
+            SEGMENT_COMMAND_LEN + 3 * SECTION_LEN,
+        );
+        let mut data = raw(&[seg], &[]);
+        data.resize(0x20C, 0);
+        let img = Image::parse(&data).unwrap();
+        let summary: Vec<(&str, u64, u64, u32, bool)> = img
+            .sections
+            .iter()
+            .map(|s| (s.name.as_str(), s.addr, s.size, s.offset, s.zerofill))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("__data", 0x1000, 8, 0x200, false),
+                ("__bss", 0x2000, 0x10_0000, 0, true),
+                ("__const", 0x3000, 4, 0x208, false),
+            ]
+        );
+        assert!(img.sections.iter().all(|s| s.segment == "__DATA"));
+        assert_eq!(img.offset_of(0x2000, 4), None, "zerofill has no bytes");
+        assert_eq!(img.section("__DATA", "__const").unwrap().addr, 0x3000);
+        assert_eq!(img.section("__DATA", "__text"), None);
+        assert_eq!(img.section("__TEXT", "__data"), None);
+    }
+
+    #[test]
+    fn a_section_past_the_end_of_the_file_is_refused() {
+        let seg = segment(
+            b"__DATA",
+            &[(b"__data", 0x1000, 8, 0x200, 0)],
+            1,
+            SEGMENT_COMMAND_LEN + SECTION_LEN,
+        );
+        let mut data = raw(&[seg], &[]);
+        data.resize(0x207, 0);
+        assert!(Image::parse(&data).is_err());
+        data.push(0);
+        assert!(Image::parse(&data).is_ok());
+    }
+
+    /// Bytes after the last load command that sizeofcmds still counts, as
+    /// a linker may leave: compared up to where they stop looking like a
+    /// load command.
+    #[test]
+    fn padding_after_the_load_commands_is_tolerated() {
+        for trailing in [
+            [LC_OTHER, 4].map(u32::to_le_bytes).concat(),
+            [LC_OTHER, 0x1000].map(u32::to_le_bytes).concat(),
+        ] {
+            let data = raw(&[other(LC_OTHER, 8)], &trailing);
+            assert_eq!(same_build(&data, &data, &[]), Ok(()), "{trailing:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_after_an_eight_byte_one_is_still_compared() {
+        let a = raw(&[other(LC_OTHER, 8), other(LC_OTHER, 16)], &[]);
+        let mut b = a.clone();
+        b[HEADER_LEN + 8 + 12] = 1;
+        assert!(same_build(&a, &b, &[]).is_err());
+    }
+
+    #[test]
+    fn only_linkedit_s_and_the_signature_s_sizes_may_differ() {
+        let a = image(&[1; 32], &[0xAA; 16]);
+        for (at, what) in [
+            (HEADER_LEN + 32, "__TEXT vmsize"),
+            (HEADER_LEN + 48, "__TEXT filesize"),
+            (LINKEDIT_CMD + 24, "__LINKEDIT vmaddr"),
+            (LINKEDIT_CMD + 40, "__LINKEDIT fileoff"),
+            (LINKEDIT_CMD + 56, "__LINKEDIT maxprot"),
+            (SIGNATURE_CMD + 8, "signature dataoff"),
+        ] {
+            let mut b = a.clone();
+            b[at] ^= 1;
+            assert!(same_build(&a, &b, &[]).is_err(), "{what}");
+        }
+        for (at, what) in [
+            (LINKEDIT_CMD + 32, "__LINKEDIT vmsize"),
+            (LINKEDIT_CMD + 48, "__LINKEDIT filesize"),
+            (SIGNATURE_CMD + 12, "signature datasize"),
+        ] {
+            let mut b = a.clone();
+            b[at] ^= 1;
+            assert_eq!(same_build(&a, &b, &[]), Ok(()), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_site_masks_exactly_its_own_bytes() {
+        let a = image(&[1; 32], &[]);
+        let site = TEXT_OFFSET + 4..TEXT_OFFSET + 6;
+        for (at, same) in [
+            (TEXT_OFFSET + 3, false),
+            (TEXT_OFFSET + 4, true),
+            (TEXT_OFFSET + 5, true),
+            (TEXT_OFFSET + 6, false),
+        ] {
+            let mut b = a.clone();
+            b[at] ^= 1;
+            assert_eq!(
+                same_build(&a, &b, std::slice::from_ref(&site)).is_ok(),
+                same,
+                "{at:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_sections_and_maps_addresses() {
+        let data = image(&[0x90; 64], &[0xAA; 32]);
+        let img = Image::parse(&data).unwrap();
+        let text = img.section("__TEXT", "__text").unwrap();
+        assert_eq!(text.file_range(), TEXT_OFFSET..TEXT_OFFSET + 64);
+        assert_eq!(
+            img.offset_of(TEXT_OFFSET as u64 + 8, 4),
+            Some(TEXT_OFFSET + 8)
+        );
+        assert_eq!(img.offset_of(TEXT_OFFSET as u64 + 62, 4), None);
+    }
+
+    #[test]
+    fn refuses_what_is_not_thin_x86_64() {
+        assert!(Image::parse(b"not a mach-o file").is_err());
+        assert!(Image::parse(&[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2]).is_err());
+        let mut arm = image(&[0; 8], &[]);
+        arm[4..8].copy_from_slice(&0x0100_000Cu32.to_le_bytes());
+        assert!(Image::parse(&arm).is_err());
+    }
+
+    #[test]
+    fn refuses_truncated_load_commands() {
+        let data = image(&[0; 8], &[]);
+        assert!(Image::parse(&data[..100]).is_err());
+    }
+
+    #[test]
+    fn resigned_copy_is_the_same_build() {
+        let a = image(&[1; 32], &[0xAA; 16]);
+        let b = image(&[1; 32], &[0xBB; 24]); // longer signature
+        assert_eq!(same_build(&a, &b, &[]), Ok(()));
+    }
+
+    #[test]
+    fn change_inside_a_site_is_allowed() {
+        let a = image(&[1; 32], &[]);
+        let mut b = a.clone();
+        b[TEXT_OFFSET + 4] = 9;
+        let site = TEXT_OFFSET + 4..TEXT_OFFSET + 6;
+        assert_eq!(same_build(&a, &b, &[site]), Ok(()));
+    }
+
+    #[test]
+    fn change_outside_the_sites_is_another_build() {
+        let a = image(&[1; 32], &[]);
+        let mut b = a.clone();
+        b[TEXT_OFFSET + 10] = 9;
+        let site = TEXT_OFFSET + 4..TEXT_OFFSET + 6;
+        assert!(same_build(&a, &b, &[site]).is_err());
+    }
+
+    #[test]
+    fn change_in_a_load_command_outside_signing_fields_is_another_build() {
+        let a = image(&[1; 32], &[]);
+        let mut b = a.clone();
+        b[HEADER_LEN + 24] ^= 1; // __TEXT vmaddr
+        assert!(same_build(&a, &b, &[]).is_err());
+    }
+}

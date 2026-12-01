@@ -1,0 +1,581 @@
+//! The job rules: folding, the bottle gates, and every target getting one
+//! outcome, on made-up runners and bottles.
+
+use super::*;
+use crate::crossover::ProcessProbe;
+use crate::crossover::testing::crossover_bundle;
+use crate::error::{Blocker, Error};
+use crate::report::FileState;
+use crate::{Engine, Paths};
+use std::cell::RefCell;
+use std::fs;
+use tempfile::TempDir;
+
+fn file(label: &str, outcome: Outcome) -> FileReport {
+    FileReport {
+        label: label.into(),
+        path: PathBuf::from(label),
+        before: FileState::Original,
+        after: FileState::Original,
+        outcome,
+    }
+}
+
+fn refused(reason: &str) -> Outcome {
+    Outcome::Refused {
+        reason: reason.into(),
+    }
+}
+
+#[test]
+fn nothing_done_folds_to_unchanged() {
+    let files = [file("a", Outcome::Unchanged), file("b", Outcome::Unchanged)];
+    assert_eq!(fold(&files), TargetOutcome::Unchanged);
+}
+
+#[test]
+fn a_change_beside_unchanged_files_is_done() {
+    let files = [file("a", Outcome::Unchanged), file("b", Outcome::Patched)];
+    assert_eq!(fold(&files), TargetOutcome::Done);
+    let files = [file(
+        "a",
+        Outcome::Restored {
+            signature_verified: true,
+        },
+    )];
+    assert_eq!(fold(&files), TargetOutcome::Done);
+    assert_eq!(fold(&[file("a", Outcome::Resigned)]), TargetOutcome::Done);
+}
+
+#[test]
+fn a_change_beside_a_refusal_is_partly_done_and_names_the_file() {
+    let files = [
+        file("winemac.so", Outcome::Unchanged),
+        file("win32u.so", Outcome::Patched),
+        file("D3DMetal", refused("unknown build")),
+    ];
+    assert_eq!(
+        fold(&files),
+        TargetOutcome::PartlyDone {
+            reason: "D3DMetal: unknown build".into()
+        }
+    );
+}
+
+#[test]
+fn refusals_alone_are_refused() {
+    let files = [file("a", refused("x")), file("b", Outcome::Unchanged)];
+    assert_eq!(
+        fold(&files),
+        TargetOutcome::Refused {
+            reason: "a: x".into()
+        }
+    );
+}
+
+#[test]
+fn any_failure_wins() {
+    let files = [
+        file("a", Outcome::Patched),
+        file("b", refused("x")),
+        file("c", Outcome::Failed { reason: "y".into() }),
+    ];
+    assert_eq!(
+        fold(&files),
+        TargetOutcome::Failed {
+            reason: "c: y".into()
+        }
+    );
+}
+
+#[test]
+fn bottles_get_the_identity_only_when_wine_reports_it() {
+    assert_eq!(may_set_bottles("CrossOver", &Summary::Patched), Ok(()));
+    for other in [
+        Summary::Original,
+        Summary::PatchedUnsigned,
+        Summary::PatchedEarlierIdentity,
+        Summary::PartlyPatched,
+        Summary::Missing,
+        Summary::Unsupported { reason: "r".into() },
+    ] {
+        let Err(reason) = may_set_bottles("CrossOver", &other) else {
+            panic!("bottles set while Wine is {other:?}");
+        };
+        assert!(
+            reason.starts_with("Left alone, because CrossOver's Wine"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_bottle_left_alone_says_what_wine_is() {
+    for (summary, why) in [
+        (Summary::Original, "it is original"),
+        (Summary::PatchedUnsigned, "it is patched but unsigned"),
+        (
+            Summary::PatchedEarlierIdentity,
+            "it carries an earlier identity",
+        ),
+        (Summary::PartlyPatched, "it is partly patched"),
+        (Summary::Missing, "its files are missing"),
+        (
+            Summary::Unsupported {
+                reason: "unknown build".into(),
+            },
+            "unsupported: unknown build",
+        ),
+    ] {
+        assert_eq!(
+            may_set_bottles("CrossOver", &summary),
+            Err(format!(
+                "Left alone, because CrossOver's Wine does not report the identity ({why})."
+            ))
+        );
+    }
+    assert_eq!(describe(&Summary::Patched), "it is patched");
+}
+
+#[test]
+fn bottles_lose_the_identity_only_when_no_wine_reports_it() {
+    assert_eq!(may_unset_bottles(&[]), Ok(()));
+    let Err(reason) = may_unset_bottles(&["CrossOver".into()]) else {
+        panic!("bottles unset while CrossOver still reports the identity");
+    };
+    assert!(reason.contains("CrossOver still reports"), "{reason}");
+}
+
+#[test]
+fn a_wine_with_any_patched_part_still_reports_the_identity() {
+    assert!(reports_identity(&Summary::Patched));
+    assert!(reports_identity(&Summary::PatchedUnsigned));
+    assert!(reports_identity(&Summary::PatchedEarlierIdentity));
+    assert!(reports_identity(&Summary::PartlyPatched));
+    assert!(!reports_identity(&Summary::Original));
+    assert!(!reports_identity(&Summary::Missing));
+    assert!(!reports_identity(&Summary::Unsupported {
+        reason: "r".into()
+    }));
+}
+
+#[test]
+fn bottle_changes_map_to_outcomes() {
+    let changed = BottleChange {
+        changed: true,
+        ..BottleChange::default()
+    };
+    assert_eq!(bottle_outcome(&Ok(changed)), TargetOutcome::Done);
+    assert_eq!(
+        bottle_outcome(&Ok(BottleChange::default())),
+        TargetOutcome::Unchanged
+    );
+    let skipped = BottleChange {
+        skipped: Some("backend dxvk".into()),
+        ..BottleChange::default()
+    };
+    assert_eq!(
+        bottle_outcome(&Ok(skipped)),
+        TargetOutcome::Refused {
+            reason: "backend dxvk".into()
+        }
+    );
+    assert!(matches!(
+        bottle_outcome(&Err(Error::NoHome)),
+        TargetOutcome::Failed { .. }
+    ));
+}
+
+/// What a sink heard, in order.
+#[derive(Default)]
+struct Heard {
+    finished: RefCell<Vec<(PathBuf, TargetOutcome)>>,
+    steps: RefCell<Vec<String>>,
+    logs: RefCell<Vec<String>>,
+}
+
+impl JobSink for Heard {
+    fn step(&self, text: &str) {
+        self.steps.borrow_mut().push(text.into());
+    }
+    fn log(&self, line: &str) {
+        self.logs.borrow_mut().push(line.into());
+    }
+    fn target_finished(&self, path: &Path, outcome: &TargetOutcome) {
+        self.finished
+            .borrow_mut()
+            .push((path.to_path_buf(), outcome.clone()));
+    }
+}
+
+struct Running(Vec<PathBuf>);
+
+impl ProcessProbe for Running {
+    fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+const CONF: &str = "[EnvironmentVariables]\n\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n";
+
+/// A CrossOver-shaped bundle whose Wine is no build the engine knows, and
+/// two D3DMetal bottles.
+struct Job {
+    dir: TempDir,
+    app: PathBuf,
+    bottles: Vec<PathBuf>,
+}
+
+impl Job {
+    fn new() -> Job {
+        Job::with_wine(false)
+    }
+
+    /// The bundle with a Wine the engine knows.
+    fn known() -> Job {
+        Job::with_wine(true)
+    }
+
+    fn with_wine(known: bool) -> Job {
+        let dir = TempDir::new().unwrap();
+        let app = dir.path().join("CrossOver.app");
+        crossover_bundle(&app, known);
+        let bottles: Vec<PathBuf> = ["One", "Two"]
+            .iter()
+            .map(|n| dir.path().join("Bottles").join(n))
+            .collect();
+        for b in &bottles {
+            fs::create_dir_all(b).unwrap();
+            fs::write(b.join("cxbottle.conf"), CONF).unwrap();
+        }
+        Job { dir, app, bottles }
+    }
+
+    fn engine(&self, running: Vec<PathBuf>) -> Engine {
+        let mut paths = Paths::under_home(&self.dir.path().join("home"));
+        paths.applications = vec![self.dir.path().to_path_buf()];
+        paths.bottle_dir = self.dir.path().join("Bottles");
+        Engine::new(paths)
+            .with_signer(Box::new(crate::patch::testing::FakeSigner::default()))
+            .with_process_probe(Box::new(Running(running)))
+    }
+
+    fn confs(&self) -> Vec<String> {
+        self.bottles
+            .iter()
+            .map(|b| fs::read_to_string(b.join("cxbottle.conf")).unwrap())
+            .collect()
+    }
+}
+
+#[test]
+fn a_refused_runner_leaves_every_named_bottle_alone_with_one_outcome_each() {
+    let job = Job::new();
+    let heard = Heard::default();
+    for restore in [false, true] {
+        heard.finished.borrow_mut().clear();
+        let engine = job.engine(vec![]);
+        let report = if restore {
+            engine
+                .restore_identity(&job.app, &job.bottles, &heard)
+                .unwrap()
+        } else {
+            engine
+                .apply_identity(&job.app, &job.bottles, &heard)
+                .unwrap()
+        };
+        assert!(
+            matches!(report.runner.outcome, TargetOutcome::Refused { .. }),
+            "{report:?}"
+        );
+        assert_eq!(report.bottles.len(), 2);
+        assert_eq!(
+            report
+                .bottles
+                .iter()
+                .map(|b| b.path.clone())
+                .collect::<Vec<_>>(),
+            job.bottles
+        );
+        if !restore {
+            for b in &report.bottles {
+                let TargetOutcome::Refused { reason } = &b.outcome else {
+                    panic!("bottle touched under a refused runner: {b:?}");
+                };
+                assert!(reason.starts_with("Left alone"), "{reason}");
+            }
+        }
+        let finished: Vec<PathBuf> = heard
+            .finished
+            .borrow()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert_eq!(
+            finished,
+            vec![
+                job.app.clone(),
+                job.bottles[0].clone(),
+                job.bottles[1].clone()
+            ]
+        );
+    }
+    assert_eq!(job.confs(), vec![CONF.to_owned(), CONF.to_owned()]);
+}
+
+#[test]
+fn a_path_that_is_no_runner_is_an_error_naming_it() {
+    let job = Job::new();
+    let nowhere = job.dir.path().join("Nothing.app");
+    let Err(Error::NotRunner { path, .. }) =
+        job.engine(vec![])
+            .apply_identity(&nowhere, &job.bottles, &NoSink)
+    else {
+        panic!("a job ran on no runner");
+    };
+    assert_eq!(path, nowhere);
+    assert!(job.engine(vec![]).inspect_runner(&nowhere).is_err());
+}
+
+#[test]
+fn a_path_that_is_no_bottle_is_an_error_before_anything_is_touched() {
+    let job = Job::new();
+    let mut bottles = job.bottles.clone();
+    let nowhere = job.dir.path().join("not a bottle");
+    fs::create_dir_all(&nowhere).unwrap();
+    bottles.push(nowhere.clone());
+    let heard = Heard::default();
+    let Err(Error::NotBottle { path, .. }) = job
+        .engine(vec![])
+        .apply_identity(&job.app, &bottles, &heard)
+    else {
+        panic!("a job ran with a folder that is no bottle");
+    };
+    assert_eq!(path, nowhere);
+    assert!(heard.finished.borrow().is_empty());
+    assert!(heard.steps.borrow().is_empty());
+}
+
+#[test]
+fn a_yaagl_folder_cannot_take_a_job_yet() {
+    let job = Job::new();
+    let yaagl = job.dir.path().join("Yaagl OS");
+    fs::create_dir_all(yaagl.join("wine")).unwrap();
+    assert!(matches!(
+        job.engine(vec![]).apply_identity(&yaagl, &[], &NoSink),
+        Err(Error::NotSupported { .. })
+    ));
+}
+
+#[test]
+fn blockers_stop_the_job_before_anything_is_touched() {
+    let job = Job::new();
+    let exe = job.app.join("Contents/MacOS/CrossOver");
+    let heard = Heard::default();
+    let Err(Error::Blocked { reasons }) =
+        job.engine(vec![exe])
+            .apply_identity(&job.app, &job.bottles, &heard)
+    else {
+        panic!("a job ran while CrossOver runs");
+    };
+    assert_eq!(
+        reasons,
+        vec![Blocker::Running {
+            app: job.app.clone()
+        }]
+    );
+    assert!(heard.finished.borrow().is_empty());
+    assert_eq!(job.confs(), vec![CONF.to_owned(), CONF.to_owned()]);
+}
+
+#[test]
+fn the_runner_view_has_everything_in_one_value() {
+    let job = Job::new();
+    let engine = job.engine(vec![]);
+    let runners = engine.runners();
+    assert_eq!(runners.len(), 1);
+    let runner = &runners[0];
+    assert_eq!(runner.kind, crate::RunnerKind::CrossOver);
+    assert_eq!(runner.name, "CrossOver");
+    assert_eq!(runner.version.as_deref(), Some("27.0.0.1"));
+    assert_eq!(runner.wine_version, None);
+    assert!(matches!(runner.wine.summary, Summary::Unsupported { .. }));
+    assert!(runner.blockers.is_empty());
+    assert!(!runner.dxmt_present);
+    assert_eq!(engine.inspect_runner(&job.app).unwrap(), *runner);
+}
+
+#[test]
+fn bottles_belong_to_the_crossover_family() {
+    let job = Job::new();
+    let bottles = job.engine(vec![]).bottles().unwrap();
+    assert_eq!(bottles.len(), 2);
+    assert!(
+        bottles
+            .iter()
+            .all(|b| b.family == crate::RunnerKind::CrossOver)
+    );
+}
+
+#[test]
+fn bottle_log_lines_say_what_changed() {
+    let change = BottleChange {
+        changed: true,
+        added: vec!["A".into(), "B".into()],
+        removed: vec!["C".into()],
+        kept_own: vec!["D".into()],
+        skipped: None,
+    };
+    assert_eq!(
+        bottle_log("Games", &Ok(change)),
+        vec![
+            "Games: set A, B",
+            "Games: removed C",
+            "Games: kept its own D",
+        ]
+    );
+    let skipped = BottleChange {
+        skipped: Some("backend dxvk has no GPU identity setting".into()),
+        ..BottleChange::default()
+    };
+    assert_eq!(
+        bottle_log("Games", &Ok(skipped)),
+        vec!["Games: left alone: backend dxvk has no GPU identity setting"]
+    );
+    assert_eq!(
+        bottle_log("Games", &Ok(BottleChange::default())),
+        vec!["Games: unchanged"]
+    );
+    assert_eq!(
+        bottle_log("Games", &Err(Error::NoHome)),
+        vec!["Games: failed: the home folder is unknown because HOME is not set"]
+    );
+}
+
+#[test]
+fn a_job_logs_every_file_and_bottle_as_sentences() {
+    let job = Job::known();
+    let engine = job.engine(vec![]);
+    let heard = Heard::default();
+    let report = engine
+        .apply_identity(&job.app, &job.bottles, &heard)
+        .unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:?}");
+    assert_eq!(
+        *heard.logs.borrow(),
+        vec![
+            "winemac.so: patched",
+            "win32u.so: patched",
+            "One: set D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
+            "Two: set D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
+        ]
+    );
+    let heard = Heard::default();
+    engine
+        .apply_identity(&job.app, &job.bottles, &heard)
+        .unwrap();
+    assert_eq!(
+        *heard.logs.borrow(),
+        vec![
+            "winemac.so: unchanged",
+            "win32u.so: unchanged",
+            "One: unchanged",
+            "Two: unchanged",
+        ]
+    );
+    let heard = Heard::default();
+    engine
+        .restore_identity(&job.app, &job.bottles, &heard)
+        .unwrap();
+    assert_eq!(
+        *heard.logs.borrow(),
+        vec![
+            "winemac.so: restored",
+            "win32u.so: restored",
+            "One: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
+            "Two: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
+        ]
+    );
+    assert_eq!(job.confs(), vec![CONF.to_owned(), CONF.to_owned()]);
+}
+
+#[test]
+fn a_bottle_left_alone_is_logged_with_the_reason() {
+    let job = Job::new();
+    let heard = Heard::default();
+    job.engine(vec![])
+        .apply_identity(&job.app, &job.bottles[..1], &heard)
+        .unwrap();
+    let logs = heard.logs.borrow();
+    assert_eq!(
+        logs.last().map(String::as_str),
+        Some(
+            "One: Left alone, because CrossOver's Wine does not report the identity (unsupported: winemac.so: GPU identity: the code around it was not found)."
+        ),
+        "{logs:?}"
+    );
+}
+
+/// Rule 4 with an install picked by hand beside a default one: its Wine
+/// still reports the identity after a refused restore, so the bottles keep
+/// it, although the default install reports nothing.
+#[test]
+fn bottles_keep_the_identity_while_the_job_s_own_install_still_reports_it() {
+    let job = Job::new();
+    let hand = job.dir.path().join("Elsewhere/CrossOver.app");
+    crossover_bundle(&hand, true);
+    let engine = job.engine(vec![]);
+    assert_eq!(engine.find_crossover().len(), 1, "the default install");
+    let report = engine.apply_identity(&hand, &job.bottles, &NoSink).unwrap();
+    assert!(
+        report
+            .bottles
+            .iter()
+            .all(|b| b.outcome == TargetOutcome::Done)
+    );
+    // Without its kept originals the restore is refused.
+    fs::remove_dir_all(engine.paths().keep_root.join("Originals")).unwrap();
+    let report = engine
+        .restore_identity(&hand, &job.bottles, &NoSink)
+        .unwrap();
+    assert!(
+        matches!(report.runner.outcome, TargetOutcome::Refused { .. }),
+        "{report:?}"
+    );
+    for bottle in &report.bottles {
+        assert_eq!(
+            bottle.outcome,
+            TargetOutcome::Refused {
+                reason: "Left alone, because Wine of CrossOver still reports the identity.".into()
+            }
+        );
+    }
+}
+
+#[test]
+fn the_engine_sets_and_unsets_a_bottle_s_identity() {
+    let job = Job::new();
+    let engine = job.engine(vec![]);
+    let identity = crate::RunnerKind::CrossOver.identity();
+    let bottle = engine.inspect_bottle(&job.bottles[0], identity).unwrap();
+    let set = engine.set_bottle_identity(&bottle, identity).unwrap();
+    assert_eq!(set.added.len(), 2, "{set:?}");
+    let unset = engine.unset_bottle_identity(&bottle, identity).unwrap();
+    assert_eq!(unset.removed, set.added);
+    assert_eq!(job.confs()[0], CONF);
+}
+
+#[test]
+fn yaagl_folders_are_found_as_runners() {
+    let job = Job::new();
+    let mut paths = job.engine(vec![]).paths().clone();
+    paths.application_support = job.dir.path().join("support");
+    fs::create_dir_all(paths.application_support.join("Yaagl OS/wine")).unwrap();
+    let engine = Engine::new(paths);
+    assert_eq!(engine.find_yaagl().len(), 1);
+    let kinds: Vec<crate::RunnerKind> = engine.runners().iter().map(|r| r.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![crate::RunnerKind::CrossOver, crate::RunnerKind::Yaagl]
+    );
+}

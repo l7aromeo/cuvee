@@ -1,0 +1,300 @@
+//! Bottle settings on a made-up cxbottle.conf shaped like CrossOver's.
+
+use super::*;
+use tempfile::TempDir;
+
+const ID: GpuIdentity = GpuIdentity::CROSSOVER;
+
+const D3DMETAL_CONF: &str = r#";; CrossOver Bottle Configuration File
+[Bottle]
+"WineArch" = "win64"
+
+;; User defined environment variables
+[EnvironmentVariables]
+"CX_GRAPHICS_BACKEND" = "d3dmetal"
+"D3DM_ENABLE_METALFX" = "1"
+"DXMT_ENABLE_NVEXT" = "1"
+;;"PROMPT" = "$p$g"
+
+[ManagedUpdatePolicy]
+"Enabled" = "1"
+"#;
+
+fn dxmt_conf() -> String {
+    D3DMETAL_CONF.replace(
+        r#""CX_GRAPHICS_BACKEND" = "d3dmetal""#,
+        r#""CX_GRAPHICS_BACKEND" = "dxmt""#,
+    )
+}
+
+struct B {
+    dir: TempDir,
+}
+
+impl B {
+    fn new(conf: &str) -> B {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join(CONFIG_FILE), conf).unwrap();
+        B { dir }
+    }
+
+    fn conf(&self) -> String {
+        fs::read_to_string(self.dir.path().join(CONFIG_FILE)).unwrap()
+    }
+
+    fn bottle(&self) -> Bottle {
+        inspect(self.dir.path(), &ID).unwrap()
+    }
+
+    fn set(&self) -> BottleChange {
+        set(&self.bottle(), &ID).unwrap()
+    }
+
+    fn unset(&self) -> BottleChange {
+        unset(&self.bottle(), &ID).unwrap()
+    }
+}
+
+fn after_line(conf: &str, header: &str) -> String {
+    let mut lines = conf.lines();
+    lines.find(|l| *l == header);
+    lines.next().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn d3dmetal_bottle_gets_both_keys_after_the_header() {
+    let b = B::new(D3DMETAL_CONF);
+    assert_eq!(b.bottle().backend, Backend::D3DMetal);
+    assert_eq!(b.bottle().identity, BottleIdentity::NotSet);
+    let change = b.set();
+    assert!(change.changed);
+    assert_eq!(change.added, vec![D3DMETAL_ID_KEY, D3DMETAL_NAME_KEY]);
+    let conf = b.conf();
+    assert_eq!(conf.lines().count(), D3DMETAL_CONF.lines().count() + 2);
+    assert_eq!(
+        after_line(&conf, ENV_SECTION),
+        r#""D3DM_DEVICE_ID" = "0x2B85""#
+    );
+    assert!(conf.contains("\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 5090\"\n"));
+    assert_eq!(b.bottle().identity, BottleIdentity::Set);
+}
+
+#[test]
+fn second_set_changes_nothing() {
+    let b = B::new(D3DMETAL_CONF);
+    b.set();
+    let before = b.conf();
+    assert_eq!(
+        b.set(),
+        BottleChange::default(),
+        "our values are not the bottle's own"
+    );
+    assert_eq!(b.conf(), before);
+}
+
+#[test]
+fn unset_returns_the_original_file_and_then_finds_nothing() {
+    let b = B::new(D3DMETAL_CONF);
+    b.set();
+    assert_eq!(b.unset().removed, vec![D3DMETAL_ID_KEY, D3DMETAL_NAME_KEY]);
+    assert_eq!(b.conf(), D3DMETAL_CONF);
+    assert!(!b.unset().changed);
+}
+
+#[test]
+fn own_device_id_is_kept_and_survives_unset() {
+    let own = D3DMETAL_CONF.replace(
+        "\"D3DM_ENABLE_METALFX\" = \"1\"\n",
+        "\"D3DM_ENABLE_METALFX\" = \"1\"\n\"D3DM_DEVICE_ID\" = \"0x1234\"\n",
+    );
+    let b = B::new(&own);
+    assert_eq!(
+        b.bottle().identity,
+        BottleIdentity::Partial {
+            missing: vec![D3DMETAL_NAME_KEY.into()]
+        }
+    );
+    let change = b.set();
+    assert_eq!(change.kept_own, vec![D3DMETAL_ID_KEY]);
+    assert_eq!(change.added, vec![D3DMETAL_NAME_KEY]);
+    assert_eq!(b.conf().matches("\"D3DM_DEVICE_ID\"").count(), 1);
+    assert_eq!(
+        b.bottle().identity,
+        BottleIdentity::OwnValues {
+            keys: vec![D3DMETAL_ID_KEY.into()]
+        }
+    );
+    b.unset();
+    assert_eq!(b.conf(), own);
+}
+
+#[test]
+fn crlf_endings_survive_set_and_unset() {
+    let crlf = D3DMETAL_CONF.replace('\n', "\r\n");
+    let b = B::new(&crlf);
+    b.set();
+    assert!(b.conf().contains("\"D3DM_DEVICE_ID\" = \"0x2B85\"\r\n"));
+    assert!(
+        b.conf()
+            .contains("\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 5090\"\r\n")
+    );
+    b.unset();
+    assert_eq!(b.conf(), crlf);
+}
+
+#[test]
+fn dxmt_bottle_gets_one_line_with_escaped_quotes() {
+    let b = B::new(&dxmt_conf());
+    assert_eq!(b.bottle().backend, Backend::Dxmt);
+    assert!(b.bottle().nvidia_extension);
+    let change = b.set();
+    assert_eq!(change.added, vec![DXMT_ID_OPTION, DXMT_NAME_OPTION]);
+    let conf = b.conf();
+    assert_eq!(conf.lines().count(), dxmt_conf().lines().count() + 1);
+    assert!(conf.contains(
+        "\"DXMT_CONFIG\" = \"dxgi.customDeviceId=2B85;dxgi.customDeviceDesc=\\\"NVIDIA GeForce RTX 5090\\\"\"\n"
+    ));
+    assert!(!conf.contains("D3DM_DEVICE"));
+    assert_eq!(b.bottle().identity, BottleIdentity::Set);
+    let before = b.conf();
+    assert_eq!(
+        b.set(),
+        BottleChange::default(),
+        "our values are not the bottle's own"
+    );
+    assert_eq!(b.conf(), before);
+    b.unset();
+    assert_eq!(b.conf(), dxmt_conf());
+}
+
+#[test]
+fn dxmt_options_of_the_bottle_stay_and_ours_are_appended() {
+    let own = dxmt_conf().replace(
+        "[EnvironmentVariables]\n",
+        "[EnvironmentVariables]\n\"DXMT_CONFIG\" = \"d3d11.preferredMaxFrameRate=60\"\n",
+    );
+    let b = B::new(&own);
+    b.set();
+    assert!(b.conf().contains(
+        "\"DXMT_CONFIG\" = \"d3d11.preferredMaxFrameRate=60;dxgi.customDeviceId=2B85;dxgi.customDeviceDesc=\\\"NVIDIA GeForce RTX 5090\\\"\"\n"
+    ));
+    assert_eq!(b.conf().matches("\"DXMT_CONFIG\"").count(), 1);
+    b.unset();
+    assert_eq!(b.conf(), own);
+}
+
+#[test]
+fn dxmt_own_device_id_is_kept() {
+    let own = dxmt_conf().replace(
+        "[EnvironmentVariables]\n",
+        "[EnvironmentVariables]\n\"DXMT_CONFIG\" = \"dxgi.customDeviceId=1234\"\n",
+    );
+    let b = B::new(&own);
+    let change = b.set();
+    assert_eq!(change.kept_own, vec![DXMT_ID_OPTION]);
+    assert!(b.conf().contains(
+        "\"DXMT_CONFIG\" = \"dxgi.customDeviceId=1234;dxgi.customDeviceDesc=\\\"NVIDIA GeForce RTX 5090\\\"\"\n"
+    ));
+    b.unset();
+    assert_eq!(b.conf(), own);
+}
+
+#[test]
+fn dxmt_without_the_nvidia_extension_is_left_alone() {
+    let conf = dxmt_conf().replace("\"DXMT_ENABLE_NVEXT\" = \"1\"\n", "");
+    let b = B::new(&conf);
+    assert!(matches!(
+        b.bottle().identity,
+        BottleIdentity::NotApplicable { .. }
+    ));
+    let change = b.set();
+    assert!(!change.changed);
+    assert!(change.skipped.unwrap().contains("NVIDIA extension"));
+    assert_eq!(b.conf(), conf);
+}
+
+#[test]
+fn other_backend_is_left_alone() {
+    let conf = D3DMETAL_CONF.replace("\"d3dmetal\"", "\"dxvk\"");
+    let b = B::new(&conf);
+    assert_eq!(b.bottle().backend, Backend::Other("dxvk".into()));
+    let change = b.set();
+    assert!(change.skipped.unwrap().contains("backend dxvk"));
+    assert_eq!(b.conf(), conf);
+}
+
+#[test]
+fn missing_backend_is_reported() {
+    let conf = D3DMETAL_CONF.replace("\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n", "");
+    let b = B::new(&conf);
+    assert_eq!(b.bottle().backend, Backend::Unset);
+    assert!(b.set().skipped.unwrap().contains("not set"));
+}
+
+#[test]
+fn missing_section_is_reported_and_untouched() {
+    let conf = D3DMETAL_CONF.replace("[EnvironmentVariables]\n", "");
+    let b = B::new(&conf);
+    assert!(matches!(
+        b.bottle().identity,
+        BottleIdentity::NotApplicable { .. }
+    ));
+    assert!(
+        b.set()
+            .skipped
+            .unwrap()
+            .contains("no [EnvironmentVariables] section")
+    );
+    assert_eq!(b.conf(), conf);
+}
+
+#[test]
+fn folder_without_cxbottle_conf_is_not_a_bottle() {
+    let dir = TempDir::new().unwrap();
+    assert!(matches!(
+        inspect(dir.path(), &ID),
+        Err(Error::NotBottle { .. })
+    ));
+}
+
+#[test]
+fn escaped_quotes_and_backslashes_round_trip() {
+    let line = r#""NAME" = "a \"quoted\" \\ value""#;
+    let (name, value) = env_entry(line).unwrap();
+    assert_eq!(name, "NAME");
+    assert_eq!(value, r#"a "quoted" \ value"#);
+    assert_eq!(
+        format!("\"{}\" = \"{}\"", escape(&name), escape(&value)),
+        line
+    );
+}
+
+#[test]
+fn commented_lines_are_not_entries() {
+    assert_eq!(env_entry(r#";;"PROMPT" = "$p$g""#), None);
+}
+
+#[test]
+fn find_lists_bottles_by_name() {
+    let root = TempDir::new().unwrap();
+    for name in ["DXMT", "D3DMetal"] {
+        fs::create_dir_all(root.path().join(name)).unwrap();
+        fs::write(root.path().join(name).join(CONFIG_FILE), D3DMETAL_CONF).unwrap();
+    }
+    fs::create_dir_all(root.path().join("not a bottle")).unwrap();
+    let names: Vec<_> = find(root.path(), &ID)
+        .unwrap()
+        .into_iter()
+        .map(|b| b.name)
+        .collect();
+    assert_eq!(names, vec!["D3DMetal", "DXMT"]);
+    assert!(find(&root.path().join("missing"), &ID).unwrap().is_empty());
+}
+
+#[test]
+fn a_bottle_folder_that_cannot_be_read_is_an_error() {
+    let root = TempDir::new().unwrap();
+    let file = root.path().join("Bottles");
+    fs::write(&file, b"not a folder").unwrap();
+    assert!(matches!(find(&file, &ID), Err(Error::Io { .. })));
+}

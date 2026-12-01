@@ -1,0 +1,40 @@
+name: Feature request
+description: Propose something Cuvee does not do
+labels: ['type: feature', 'status: needs triage']
+body:
+  - type: checkboxes
+    id: prerequisites
+    attributes:
+      label: Before you file
+      options:
+        - label: I searched existing issues and found nothing matching
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: >
+        What you are trying to do, and where Cuvee gets in the way. Describe the situation rather
+        than the solution you have in mind: the runner, the game, and what you do today instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What you would like Cuvee to do.
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Anything you tried, or other shapes this could take.
+
+  - type: checkboxes
+    id: compatibility
+    attributes:
+      label: Compatibility
+      options:
+        - label: This would change what Cuvee does today for a runner it already patches

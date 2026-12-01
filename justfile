@@ -1,0 +1,198 @@
+# The authority on how this project is built, tested and run.
+
+generated := "app/Generated"
+swift_bindings := "app/Sources/CuveeBackend/Generated"
+
+# Lists the recipes.
+default:
+    @just --list
+
+# Builds the Rust workspace.
+build:
+    cargo build --workspace
+
+# Runs the Rust tests.
+test:
+    cargo test --workspace
+
+# Formatting and lints.
+lint:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# Everything a pull request must pass; CI runs exactly this.
+check: lint test app-test check-changelog
+
+# Refuses a changelog fragment the changelog could not take as it is.
+check-changelog:
+    cargo run -q -p xtask -- changelog check
+
+# Moves the fragments in changelog.d into CHANGELOG.md as this version's
+# section, when a release is prepared. Set the version in Cargo.toml first.
+[doc("Moves the changelog fragments into CHANGELOG.md as a version's section.")]
+changelog-assemble version:
+    cargo run -q -p xtask -- changelog assemble {{version}} "$(date +%F)"
+
+# Prints what the changelog says about a version; the release notes.
+changelog-notes version:
+    cargo run -q -p xtask -- changelog notes {{version}}
+
+# Rewrites THIRD_PARTY_NOTICES.txt from what the app links. Run after any
+# change to Cargo.lock. Needs cargo-about.
+[doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links.")]
+notices: (_notices "THIRD_PARTY_NOTICES.txt")
+
+# Fails when THIRD_PARTY_NOTICES.txt no longer matches Cargo.lock.
+check-notices:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    fresh="$(mktemp)"
+    trap 'rm -f "$fresh"' EXIT
+    just _notices "$fresh"
+    diff "$fresh" THIRD_PARTY_NOTICES.txt || { echo "THIRD_PARTY_NOTICES.txt is out of date: run \`just notices\`" >&2; exit 1; }
+
+# Some crates ship their licence text with Windows line endings. They are
+# dropped, so the file is the same bytes whatever git does to line endings on
+# the machine that commits it or checks it out.
+_notices output:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo about generate --locked --fail -c about.toml -m crates/cuvee-ffi/Cargo.toml about.hbs | tr -d '\r' > "{{output}}"
+
+# Mutation-tests the Rust code: changes it in small ways and reports each
+# change no test notices. Arguments go to cargo-mutants, such as
+# `just mutants --in-diff changes.diff`. Needs cargo-mutants.
+[doc("Mutation-tests the Rust code and reports changes no test notices.")]
+mutants *args:
+    cargo mutants {{args}}
+
+# Mutation-tests the Swift model, CuveeKit, with Muter (app/muter.conf.yml).
+# Name files under app/ to limit the run. Coverage is skipped because Muter's
+# coverage step fails on this package. Needs Muter, from its Homebrew tap.
+[doc("Mutation-tests CuveeKit with Muter; name files under app/ to limit it.")]
+mutants-app *files: ffi
+    cd app && muter run --skip-coverage --skip-update-check {{ if files == "" { "" } else { "--files-to-mutate " + files } }}
+
+# Rebuilds what the Swift package links against: the Rust static library, the
+# UniFFI Swift bindings and the XCFramework wrapping both. Run after any change
+# under crates/. `profile` is debug while developing and release for an app
+# that ships, so the engine in it is optimised.
+[doc("Rebuilds the Rust library and Swift bindings the app links against.")]
+ffi profile="debug":
+    cargo build -p cuvee-ffi {{ if profile == "release" { "--release" } else if profile == "debug" { "" } else { error("profile is debug or release") } }}
+    rm -rf {{generated}} {{swift_bindings}}
+    mkdir -p {{generated}}/include {{swift_bindings}}
+    cargo run -q -p uniffi-bindgen -- generate --library target/{{profile}}/libcuvee_ffi.dylib --language swift --out-dir {{generated}}/bindings
+    mv {{generated}}/bindings/cuvee_ffi.swift {{swift_bindings}}/
+    mv {{generated}}/bindings/cuvee_ffiFFI.h {{generated}}/include/
+    mv {{generated}}/bindings/cuvee_ffiFFI.modulemap {{generated}}/include/module.modulemap
+    rmdir {{generated}}/bindings
+    xcodebuild -create-xcframework -library target/{{profile}}/libcuvee_ffi.a -headers {{generated}}/include -output {{generated}}/CuveeFFI.xcframework
+
+# Builds the Swift app against a fresh Rust build.
+app: ffi
+    swift build --package-path app
+
+# Runs the Swift tests, which call into Rust.
+app-test: ffi
+    swift test --package-path app
+
+# Builds and opens the app.
+run: ffi
+    swift run --package-path app Cuvee
+
+# Redraws Cuvee's artwork into assets/brand with meo-canvas: the app icon's
+# Icon Composer document, the animated icon and the README banners.
+# tools/brand is its own workspace, so nothing else here builds the Skia it
+# links; the config file it is given carries the Skia archive's address.
+[doc("Redraws the artwork in assets/brand with meo-canvas (tools/brand).")]
+brand:
+    cargo run --release --manifest-path tools/brand/Cargo.toml --config tools/brand/.cargo/config.toml -- assets/brand
+
+# Formatting, lints and tests of the artwork tool, apart from `check`
+# because it builds Skia.
+[doc("Checks the artwork tool in tools/brand.")]
+brand-check:
+    cargo fmt --manifest-path tools/brand/Cargo.toml --check
+    cargo clippy --manifest-path tools/brand/Cargo.toml --config tools/brand/.cargo/config.toml --all-targets -- -D warnings
+    cargo test --release --manifest-path tools/brand/Cargo.toml --config tools/brand/.cargo/config.toml
+
+# The oldest macOS the app runs on, as app/Package.swift declares it.
+macos_minimum := "15.0"
+
+# Compiles the app icon into `folder` as an app bundle's Resources take it:
+# Assets.car for macOS 26 and later, AppIcon.icns for earlier systems, and
+# AppIcon-Info.plist with the two Info.plist keys naming them. Needs Xcode 26
+# or later, whose actool reads Icon Composer documents.
+[doc("Compiles assets/brand/AppIcon.icon into an app's icon resources.")]
+app-icon folder:
+    mkdir -p {{folder}}
+    xcrun actool assets/brand/AppIcon.icon --compile {{folder}} --platform macosx --minimum-deployment-target {{macos_minimum}} --app-icon AppIcon --output-partial-info-plist {{folder}}/AppIcon-Info.plist --output-format human-readable-text --notices --warnings --errors
+
+# The app's bundle identifier, as Apple and the Keychain know it.
+bundle_id := "com.l7aromeo.cuvee"
+
+# The version an app or installer carries: the Cargo workspace's, the one
+# place it is set.
+_version:
+    @cargo pkgid -p cuvee-ffi | sed 's/.*[#@]//'
+
+# Builds build/Cuvee.app: the app in release against a release engine, its
+# Info.plist, its icon, and an ad hoc signature with the hardened runtime.
+# Ad hoc means signed by no one: macOS asks the user to allow the first open.
+[doc("Builds build/Cuvee.app, ad hoc signed.")]
+bundle: (ffi "release")
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(just _version)"
+    # Assembled in a staging folder and moved into place whole: Launch
+    # Services remembers a path it saw as a half-built bundle, without its
+    # Info.plist, and then shows it with a blank document icon.
+    rm -rf build/staging build/icon
+    swift build --package-path app -c release --product Cuvee
+    bin="$(swift build --package-path app -c release --show-bin-path)"
+    mkdir -p build/staging/Cuvee.app/Contents/MacOS build/staging/Cuvee.app/Contents/Resources
+    cp "$bin/Cuvee" build/staging/Cuvee.app/Contents/MacOS/Cuvee
+    # SwiftPM writes a target's resources as a bundle beside the executable;
+    # an app finds them in Contents/Resources.
+    for resources in "$bin"/*.bundle; do
+        if [ -e "$resources" ]; then cp -R "$resources" build/staging/Cuvee.app/Contents/Resources/; fi
+    done
+    just app-icon build/icon
+    cp build/icon/Assets.car build/icon/AppIcon.icns build/staging/Cuvee.app/Contents/Resources/
+    plist=build/staging/Cuvee.app/Contents/Info.plist
+    plutil -create xml1 "$plist"
+    plutil -insert CFBundleIdentifier -string {{bundle_id}} "$plist"
+    plutil -insert CFBundleExecutable -string Cuvee "$plist"
+    plutil -insert CFBundlePackageType -string APPL "$plist"
+    plutil -insert CFBundleInfoDictionaryVersion -string 6.0 "$plist"
+    plutil -insert CFBundleName -string Cuvee "$plist"
+    plutil -insert CFBundleDisplayName -string Cuvee "$plist"
+    plutil -insert CFBundleShortVersionString -string "$version" "$plist"
+    plutil -insert CFBundleVersion -string "$version" "$plist"
+    plutil -insert LSMinimumSystemVersion -string {{macos_minimum}} "$plist"
+    plutil -insert LSApplicationCategoryType -string public.app-category.utilities "$plist"
+    plutil -insert NSHighResolutionCapable -bool true "$plist"
+    # The icon's keys as actool wrote them, merged rather than restated.
+    /usr/libexec/PlistBuddy -c "Merge build/icon/AppIcon-Info.plist" "$plist"
+    plutil -lint "$plist"
+    codesign --force --sign - --options runtime build/staging/Cuvee.app
+    codesign --verify --deep --strict build/staging/Cuvee.app
+    rm -rf build/Cuvee.app
+    mv build/staging/Cuvee.app build/Cuvee.app
+    rmdir build/staging
+
+# Packs build/Cuvee.app into build/Cuvee-<version>.dmg, a disk image to drag
+# the app from into Applications, with its SHA-256 beside it.
+[doc("Builds build/Cuvee-<version>.dmg and its checksum.")]
+dmg: bundle
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(just _version)"
+    rm -rf build/dmg build/Cuvee-*.dmg build/Cuvee-*.dmg.sha256
+    mkdir -p build/dmg
+    ditto build/Cuvee.app build/dmg/Cuvee.app
+    ln -s /Applications build/dmg/Applications
+    hdiutil create -volname Cuvee -srcfolder build/dmg -format UDZO -ov "build/Cuvee-$version.dmg"
+    rm -rf build/dmg
+    (cd build && shasum -a 256 "Cuvee-$version.dmg" > "Cuvee-$version.dmg.sha256")

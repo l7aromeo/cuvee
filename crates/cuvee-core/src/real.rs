@@ -1,0 +1,828 @@
+//! Scenarios on copies of the real binaries, which cannot be committed.
+//!
+//! Inputs, each read only and copied into a temporary bundle first:
+//! - `CUVEE_ORIGINALS`: folder with the untouched `winemac.so`, `win32u.so`,
+//!   `D3DMetal` and `CodeResources` of CrossOver Preview 27.0.0.41303
+//!   (default `~/.cx-gpu-identity/CrossOver Preview`);
+//! - `CUVEE_CROSSOVER_APP`: that CrossOver install, for its D3DMetal
+//!   framework and its files as the first patch scripts left them (default
+//!   `/Applications/CrossOver Preview.app`);
+//! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so (default under
+//!   `~/Library/Application Support/Yaagl OS`).
+//!
+//! A test whose input is missing prints `SKIPPED` and why, and passes.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tempfile::TempDir;
+
+use crate::crossover::{CrossOverInstall, ProcessProbe};
+use crate::macho;
+use crate::patch::{Inspection, Site};
+use crate::{Engine, FileState, GpuIdentity, Outcome, Paths, Summary, sites};
+
+const ID: GpuIdentity = GpuIdentity::CROSSOVER;
+const APP_NAME: &str = "CrossOver Preview.app";
+const WINE_UNIX: &str = "Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix";
+const FRAMEWORK: &str =
+    "Contents/SharedSupport/CrossOver/lib/apple_gptk/external/D3DMetal.framework";
+const BINARIES: [&str; 4] = ["winemac.so", "win32u.so", "D3DMetal", "CodeResources"];
+
+fn input(var: &str, default: impl FnOnce(&Path) -> PathBuf) -> PathBuf {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default(Path::new(&std::env::var_os("HOME").unwrap_or_default())))
+}
+
+fn originals() -> PathBuf {
+    input("CUVEE_ORIGINALS", |h| {
+        h.join(".cx-gpu-identity/CrossOver Preview")
+    })
+}
+
+fn real_app() -> PathBuf {
+    input("CUVEE_CROSSOVER_APP", |_| {
+        PathBuf::from("/Applications").join(APP_NAME)
+    })
+}
+
+fn yaagl_winemac() -> PathBuf {
+    input("CUVEE_YAAGL_WINEMAC", |h| {
+        h.join("Library/Application Support/Yaagl OS/wine/lib/wine/x86_64-unix/winemac.so")
+    })
+}
+
+/// True when every path exists; otherwise says which is missing.
+fn have(test: &str, paths: &[PathBuf]) -> bool {
+    match paths.iter().find(|p| !p.exists()) {
+        Some(missing) => {
+            eprintln!(
+                "SKIPPED {test}: {} not found (see crate::real for the variables)",
+                missing.display()
+            );
+            false
+        }
+        None => true,
+    }
+}
+
+fn have_originals(test: &str) -> bool {
+    let mut needed: Vec<PathBuf> = BINARIES.iter().map(|b| originals().join(b)).collect();
+    needed.push(real_app().join(FRAMEWORK));
+    have(test, &needed)
+}
+
+struct Idle;
+
+impl ProcessProbe for Idle {
+    fn executables(&self) -> Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// A CrossOver-shaped bundle holding copies of the binaries, with keep and
+/// legacy folders of its own.
+struct Tree {
+    dir: TempDir,
+    engine: Engine,
+    install: CrossOverInstall,
+}
+
+impl Tree {
+    /// Bundle with the untouched originals.
+    fn original() -> Tree {
+        let from = originals();
+        Tree::with(
+            &from.join("winemac.so"),
+            &from.join("win32u.so"),
+            &from.join("D3DMetal"),
+            &from.join("CodeResources"),
+        )
+    }
+
+    /// Bundle with the files of the real install, as the first patch
+    /// scripts left them.
+    fn as_installed() -> Tree {
+        let app = real_app();
+        let framework = app.join(FRAMEWORK).join("Versions/A");
+        Tree::with(
+            &app.join(WINE_UNIX).join("winemac.so"),
+            &app.join(WINE_UNIX).join("win32u.so"),
+            &framework.join("D3DMetal"),
+            &framework.join("_CodeSignature/CodeResources"),
+        )
+    }
+
+    fn with(winemac: &Path, win32u: &Path, d3dmetal: &Path, resources: &Path) -> Tree {
+        let dir = TempDir::new().unwrap();
+        let app = dir.path().join(APP_NAME);
+        fs::create_dir_all(app.join(WINE_UNIX)).unwrap();
+        fs::create_dir_all(app.join(FRAMEWORK).parent().unwrap()).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert(
+            "CFBundleIdentifier".into(),
+            "com.codeweavers.CrossOver".into(),
+        );
+        info.insert("CFBundleVersion".into(), "27.0.0.41303".into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(app.join("Contents/Info.plist"))
+            .unwrap();
+        let ditto = Command::new("/usr/bin/ditto")
+            .arg(real_app().join(FRAMEWORK))
+            .arg(app.join(FRAMEWORK))
+            .status()
+            .unwrap();
+        assert!(ditto.success());
+        fs::copy(winemac, app.join(WINE_UNIX).join("winemac.so")).unwrap();
+        fs::copy(win32u, app.join(WINE_UNIX).join("win32u.so")).unwrap();
+        fs::copy(d3dmetal, app.join(FRAMEWORK).join("Versions/A/D3DMetal")).unwrap();
+        fs::copy(
+            resources,
+            app.join(FRAMEWORK)
+                .join("Versions/A/_CodeSignature/CodeResources"),
+        )
+        .unwrap();
+        // Wine's build id, for the runner view's Wine version.
+        fs::copy(
+            real_app().join(WINE_UNIX).join("ntdll.so"),
+            app.join(WINE_UNIX).join("ntdll.so"),
+        )
+        .unwrap();
+        let mut paths = Paths::under_home(&dir.path().join("home"));
+        paths.legacy_keep_roots = vec![dir.path().join("legacy")];
+        // Only this tree's bundle is found, never the real install.
+        paths.applications = vec![dir.path().to_path_buf()];
+        paths.bottle_dir = dir.path().join("Bottles");
+        let engine = Engine::new(paths).with_process_probe(Box::new(Idle));
+        let install = engine.inspect_crossover(&app).unwrap();
+        Tree {
+            dir,
+            engine,
+            install,
+        }
+    }
+
+    fn app(&self) -> &Path {
+        &self.install.app
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        match name {
+            "D3DMetal" => self.app().join(FRAMEWORK).join("Versions/A/D3DMetal"),
+            "CodeResources" => self
+                .app()
+                .join(FRAMEWORK)
+                .join("Versions/A/_CodeSignature/CodeResources"),
+            wine => self.app().join(WINE_UNIX).join(wine),
+        }
+    }
+
+    fn kept(&self, name: &str) -> PathBuf {
+        let relative = self
+            .file(name)
+            .strip_prefix(self.app())
+            .unwrap()
+            .to_path_buf();
+        self.engine
+            .paths()
+            .originals("CrossOver Preview", &self.install.version)
+            .join(relative)
+    }
+
+    fn read(&self, name: &str) -> Vec<u8> {
+        fs::read(self.file(name)).unwrap()
+    }
+
+    fn snapshot(&self) -> Vec<Vec<u8>> {
+        BINARIES.iter().map(|b| self.read(b)).collect()
+    }
+
+    fn apply_wine(&self) -> crate::Report {
+        self.engine.apply_wine_identity(&self.install, &ID).unwrap()
+    }
+
+    fn restore_wine(&self) -> crate::Report {
+        self.engine
+            .restore_wine_identity(&self.install, &ID)
+            .unwrap()
+    }
+
+    fn apply_d3dmetal(&self) -> crate::Report {
+        self.engine
+            .apply_d3dmetal_identity(&self.install, &self.install.gptk[0], &ID)
+            .unwrap()
+    }
+
+    fn restore_d3dmetal(&self) -> crate::Report {
+        self.engine
+            .restore_d3dmetal_identity(&self.install, &self.install.gptk[0], &ID)
+            .unwrap()
+    }
+
+    fn write_at(&self, name: &str, offset: usize, bytes: &[u8]) {
+        let mut data = self.read(name);
+        data[offset..offset + bytes.len()].copy_from_slice(bytes);
+        fs::write(self.file(name), data).unwrap();
+    }
+}
+
+fn original(name: &str) -> Vec<u8> {
+    fs::read(originals().join(name)).unwrap()
+}
+
+fn at(data: &[u8], offset: usize, len: usize) -> &[u8] {
+    &data[offset..offset + len]
+}
+
+fn verifies(path: &Path) -> bool {
+    Command::new("/usr/bin/codesign")
+        .arg("--verify")
+        .arg(path)
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn count(haystack: &[u8], needle: &[u8]) -> usize {
+    haystack
+        .windows(needle.len())
+        .filter(|w| *w == needle)
+        .count()
+}
+
+fn outcomes(report: &crate::Report) -> Vec<Outcome> {
+    report.files.iter().map(|f| f.outcome.clone()).collect()
+}
+
+#[test]
+fn wine_apply_patches_wine_only_and_keeps_originals() {
+    if !have_originals("wine_apply") {
+        return;
+    }
+    let t = Tree::original();
+    let report = t.apply_wine();
+    assert_eq!(outcomes(&report), vec![Outcome::Patched, Outcome::Patched]);
+    assert_eq!(report.summary, Summary::Patched);
+    let winemac = t.read("winemac.so");
+    assert_eq!(
+        at(&winemac, 0x11438, 10),
+        [0xC7, 0x83, 0x88, 0, 0, 0, 0xDE, 0x10, 0, 0]
+    );
+    assert_eq!(
+        at(&winemac, 0x11442, 10),
+        [0xC7, 0x83, 0x8C, 0, 0, 0, 0x85, 0x2B, 0, 0]
+    );
+    let win32u = t.read("win32u.so");
+    assert_eq!(count(&win32u, b"32.0.19.9999\0"), 1);
+    assert_eq!(count(&win32u, b"35.0.15.6094\0"), 0);
+    assert!(verifies(&t.file("winemac.so")));
+    assert!(verifies(&t.file("win32u.so")));
+    assert_eq!(
+        fs::read(t.kept("winemac.so")).unwrap(),
+        original("winemac.so")
+    );
+    assert_eq!(
+        fs::read(t.kept("win32u.so")).unwrap(),
+        original("win32u.so")
+    );
+    assert_eq!(t.read("D3DMetal"), original("D3DMetal"));
+    assert!(!t.kept("D3DMetal").exists());
+}
+
+#[test]
+fn d3dmetal_apply_patches_nvapi_identity_and_branch() {
+    if !have_originals("d3dmetal_apply") {
+        return;
+    }
+    let t = Tree::original();
+    let report = t.apply_d3dmetal();
+    assert_eq!(outcomes(&report), vec![Outcome::Patched]);
+    let d = t.read("D3DMetal");
+    let driver = 99_999u32.to_le_bytes();
+    assert_eq!(at(&d, 0x17C589, 4), driver);
+    assert_eq!(at(&d, 0x17C5AE, 4), driver);
+    assert_eq!(at(&d, 0x17C58F, 8), b"r999_99\0");
+    assert_eq!(at(&d, 0x17C5B4, 8), b"r999_99\0");
+    assert_eq!(at(&d, 0x17C5DB, 8), [0xB0, 0x01, 0, 0, 0x02, 0, 0, 0]);
+    assert_eq!(at(&d, 0x17CC52, 8), b"RTX 5090");
+    assert_eq!(at(&d, 0x4EF530, 8), u64::from(99_999u32).to_le_bytes());
+    assert_eq!(at(&d, 0x484F8E, 13), b"32.0.19.9999\0");
+    assert_eq!(at(&d, 0x4EF540, 8), 0x2B85u64.to_le_bytes());
+    // The vendor table's own copy of the branch string stays as shipped.
+    assert_eq!(at(&d, 0x484F9B, 8), b"r616_41\0");
+    assert!(verifies(&t.app().join(FRAMEWORK)));
+    assert_eq!(fs::read(t.kept("D3DMetal")).unwrap(), original("D3DMetal"));
+    assert_eq!(
+        fs::read(t.kept("CodeResources")).unwrap(),
+        original("CodeResources")
+    );
+}
+
+#[test]
+fn second_apply_changes_nothing_and_restore_returns_originals() {
+    if !have_originals("apply_restore") {
+        return;
+    }
+    let t = Tree::original();
+    t.apply_wine();
+    t.apply_d3dmetal();
+    let patched = t.snapshot();
+    assert_eq!(
+        outcomes(&t.apply_wine()),
+        vec![Outcome::Unchanged, Outcome::Unchanged]
+    );
+    assert_eq!(outcomes(&t.apply_d3dmetal()), vec![Outcome::Unchanged]);
+    assert_eq!(t.snapshot(), patched);
+
+    let report = t.restore_wine();
+    assert!(report.files.iter().all(|f| f.outcome
+        == Outcome::Restored {
+            signature_verified: true
+        }));
+    assert_eq!(report.summary, Summary::Original);
+    assert_eq!(t.read("winemac.so"), original("winemac.so"));
+    assert_eq!(t.read("win32u.so"), original("win32u.so"));
+    assert_eq!(at(&t.read("D3DMetal"), 0x17CC52, 8), b"RTX 5090");
+
+    let report = t.restore_d3dmetal();
+    assert_eq!(
+        outcomes(&report),
+        vec![Outcome::Restored {
+            signature_verified: true
+        }]
+    );
+    assert_eq!(t.read("D3DMetal"), original("D3DMetal"));
+    assert_eq!(t.read("CodeResources"), original("CodeResources"));
+
+    assert_eq!(
+        outcomes(&t.restore_wine()),
+        vec![Outcome::Unchanged, Outcome::Unchanged]
+    );
+    assert_eq!(outcomes(&t.restore_d3dmetal()), vec![Outcome::Unchanged]);
+}
+
+#[test]
+fn install_patched_with_the_earlier_identity_moves_to_current_and_restores_from_legacy() {
+    if !have_originals("earlier_identity") {
+        return;
+    }
+    let t = Tree::as_installed();
+    let wine = t.engine.wine_identity_status(&t.install, &ID).unwrap();
+    let states: Vec<_> = wine.files.iter().map(|f| f.before.clone()).collect();
+    // winemac.so carries no driver version, so its earlier patch is the current one.
+    assert_eq!(
+        states,
+        vec![FileState::Patched, FileState::PatchedEarlierIdentity]
+    );
+    assert_eq!(wine.summary, Summary::PatchedEarlierIdentity);
+    let gptk = &t.install.gptk[0];
+    let d3dm = t
+        .engine
+        .d3dmetal_identity_status(&t.install, gptk, &ID)
+        .unwrap();
+    assert_eq!(d3dm.files[0].before, FileState::PatchedEarlierIdentity);
+
+    let report = t.apply_wine();
+    assert_eq!(
+        outcomes(&report),
+        vec![Outcome::Unchanged, Outcome::Patched]
+    );
+    assert_eq!(report.summary, Summary::Patched);
+    assert_eq!(t.apply_d3dmetal().summary, Summary::Patched);
+    assert_eq!(at(&t.read("D3DMetal"), 0x17C58F, 8), b"r999_99\0");
+    assert!(
+        !t.engine.paths().keep_root.exists(),
+        "a patched file was kept as an original"
+    );
+
+    // No original kept by the engine: restore reads the earlier tool's folder.
+    let legacy = t.dir.path().join("legacy/CrossOver Preview");
+    fs::create_dir_all(&legacy).unwrap();
+    for name in BINARIES {
+        fs::copy(originals().join(name), legacy.join(name)).unwrap();
+    }
+    assert_eq!(t.restore_wine().summary, Summary::Original);
+    assert_eq!(t.restore_d3dmetal().summary, Summary::Original);
+    assert_eq!(t.read("winemac.so"), original("winemac.so"));
+    assert_eq!(t.read("D3DMetal"), original("D3DMetal"));
+    assert_eq!(t.read("CodeResources"), original("CodeResources"));
+    for name in BINARIES {
+        assert_eq!(
+            fs::read(legacy.join(name)).unwrap(),
+            original(name),
+            "{name} changed"
+        );
+    }
+}
+
+/// Sites of a real binary, located in the original.
+fn real_sites(name: &str) -> Vec<Site> {
+    let earlier = crate::identity::CROSSOVER_EARLIER;
+    match name {
+        "winemac.so" => sites::winemac(&ID, earlier),
+        "win32u.so" => sites::win32u(&ID, earlier),
+        _ => sites::d3dmetal(&ID, earlier),
+    }
+    .unwrap()
+}
+
+#[test]
+fn same_build_rule_holds_for_the_real_install_and_catches_one_changed_byte() {
+    let app = real_app();
+    let installed = [
+        ("winemac.so", app.join(WINE_UNIX).join("winemac.so")),
+        ("win32u.so", app.join(WINE_UNIX).join("win32u.so")),
+        ("D3DMetal", app.join(FRAMEWORK).join("Versions/A/D3DMetal")),
+    ];
+    if !have_originals("same_build")
+        || !have(
+            "same_build",
+            &installed.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>(),
+        )
+    {
+        return;
+    }
+    for (name, path) in installed {
+        let sites = real_sites(name);
+        let kept = Inspection::of(original(name), &sites);
+        let patched = Inspection::of(fs::read(&path).unwrap(), &sites);
+        assert_eq!(kept.state, FileState::Original, "{name}");
+        assert_ne!(
+            patched.state,
+            FileState::Original,
+            "{name} is not patched in the install"
+        );
+        let mut masked = kept.site_ranges();
+        masked.extend(patched.site_ranges());
+        assert_eq!(
+            macho::same_build(&kept.data, &patched.data, &masked),
+            Ok(()),
+            "{name}"
+        );
+
+        // One byte changed inside __text, away from every site.
+        let text = macho::Image::parse(&patched.data)
+            .unwrap()
+            .section("__TEXT", "__text")
+            .unwrap()
+            .file_range();
+        let spot = text.start + 0x100;
+        assert!(masked.iter().all(|m| !m.contains(&spot)));
+        let mut other = patched.data.clone();
+        other[spot] ^= 0xFF;
+        assert!(
+            macho::same_build(&kept.data, &other, &masked).is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn another_build_is_left_alone_and_nothing_is_kept() {
+    if !have_originals("another_build") {
+        return;
+    }
+    let t = Tree::original();
+    t.write_at("winemac.so", 0x11440, &[0]); // inside the site
+    fs::write(t.file("win32u.so"), b"not a mach-o file").unwrap();
+    t.write_at("D3DMetal", 0x484F90, &[0]); // inside the driver string
+    let before = t.snapshot();
+    let mut reports = t.apply_wine().files;
+    reports.extend(t.apply_d3dmetal().files);
+    assert!(
+        reports
+            .iter()
+            .all(|f| matches!(f.outcome, Outcome::Refused { .. })),
+        "{reports:?}"
+    );
+    assert_eq!(t.snapshot(), before);
+    assert!(!t.engine.paths().keep_root.exists());
+
+    // Kept originals are never copied onto these builds either.
+    for name in BINARIES {
+        let kept = t.kept(name);
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::copy(originals().join(name), kept).unwrap();
+    }
+    let mut reports = t.restore_wine().files;
+    reports.extend(t.restore_d3dmetal().files);
+    assert!(
+        reports
+            .iter()
+            .all(|f| matches!(f.outcome, Outcome::Refused { .. })),
+        "{reports:?}"
+    );
+    assert_eq!(t.snapshot(), before);
+}
+
+#[test]
+fn restore_refuses_a_kept_file_that_is_not_an_original() {
+    if !have_originals("kept_not_original") {
+        return;
+    }
+    let t = Tree::original();
+    t.apply_wine();
+    fs::copy(t.file("winemac.so"), t.kept("winemac.so")).unwrap();
+    let before = t.read("winemac.so");
+    let report = t.restore_wine();
+    let Outcome::Refused { reason } = &report.files[0].outcome else {
+        panic!("restored a patched kept file: {report:?}");
+    };
+    assert!(reason.contains("not an original"), "{reason}");
+    assert_eq!(t.read("winemac.so"), before);
+}
+
+#[test]
+fn partly_patched_file_is_completed_and_the_kept_original_survives() {
+    if !have_originals("partly_patched") {
+        return;
+    }
+    let t = Tree::original();
+    let kept = t.kept("D3DMetal");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::copy(originals().join("D3DMetal"), &kept).unwrap();
+    t.write_at("D3DMetal", 0x17C589, &99_999u32.to_le_bytes()); // driver number only
+    let report = t.apply_d3dmetal();
+    assert_eq!(report.files[0].before, FileState::PartlyPatched);
+    assert_eq!(report.files[0].outcome, Outcome::Patched);
+    assert_eq!(at(&t.read("D3DMetal"), 0x17CC52, 8), b"RTX 5090");
+    assert_eq!(fs::read(&kept).unwrap(), original("D3DMetal"));
+}
+
+#[test]
+fn missing_files_are_reported() {
+    if !have_originals("missing") {
+        return;
+    }
+    let t = Tree::original();
+    fs::remove_file(t.file("winemac.so")).unwrap();
+    fs::remove_file(t.file("win32u.so")).unwrap();
+    let report = t.apply_wine();
+    assert!(report.files.iter().all(|f| f.before == FileState::Missing));
+    assert_eq!(report.summary, Summary::Missing);
+}
+
+#[test]
+fn signature_locator_finds_crossover_s_site_and_refuses_yaagl_s_build() {
+    if !have(
+        "signature",
+        &[originals().join("winemac.so"), yaagl_winemac()],
+    ) {
+        return;
+    }
+    let sites = real_sites("winemac.so");
+    let crossover = Inspection::of(original("winemac.so"), &sites);
+    assert_eq!(crossover.state, FileState::Original);
+    assert_eq!(crossover.site_ranges(), vec![0x11438..0x11438 + 86]);
+
+    let yaagl = Inspection::of(fs::read(yaagl_winemac()).unwrap(), &sites);
+    let FileState::Unrecognised { reason } = yaagl.state else {
+        panic!("accepted Yaagl's winemac.so: {:?}", yaagl.state);
+    };
+    assert!(reason.contains("code around it was not found"), "{reason}");
+}
+
+#[test]
+fn same_named_bundles_of_different_builds_keep_their_own_originals() {
+    if !have_originals("same_name") {
+        return;
+    }
+    let first = Tree::original();
+    let second = Tree::original();
+    // The second is another build of another version, picked by hand from
+    // elsewhere: one byte of code differs and its version says so.
+    let text = macho::Image::parse(&original("winemac.so"))
+        .unwrap()
+        .section("__TEXT", "__text")
+        .unwrap()
+        .file_range();
+    let byte = second.read("winemac.so")[text.start + 0x100];
+    second.write_at("winemac.so", text.start + 0x100, &[byte ^ 0xFF]);
+    let info = second.app().join("Contents/Info.plist");
+    let mut plist = plist::Value::from_file(&info).unwrap();
+    plist
+        .as_dictionary_mut()
+        .unwrap()
+        .insert("CFBundleVersion".into(), "27.0.0.99999".into());
+    plist.to_file_xml(&info).unwrap();
+    let shared = Engine::new(first.engine.paths().clone()).with_process_probe(Box::new(Idle));
+    let second_install = shared.inspect_crossover(second.app()).unwrap();
+    let first_bytes = first.read("winemac.so");
+    let second_bytes = second.read("winemac.so");
+    assert_ne!(first_bytes, second_bytes);
+
+    for install in [&first.install, &second_install] {
+        let report = shared.apply_wine_identity(install, &ID).unwrap();
+        assert_eq!(report.files[0].outcome, Outcome::Patched, "{report:?}");
+    }
+    for install in [&first.install, &second_install] {
+        let report = shared.restore_wine_identity(install, &ID).unwrap();
+        assert!(
+            matches!(report.files[0].outcome, Outcome::Restored { .. }),
+            "{report:?}"
+        );
+    }
+    assert_eq!(first.read("winemac.so"), first_bytes);
+    assert_eq!(second.read("winemac.so"), second_bytes);
+}
+
+#[test]
+fn patched_file_left_unsigned_is_reported_and_repaired() {
+    if !have_originals("unsigned") {
+        return;
+    }
+    let t = Tree::original();
+    // Patched bytes in place without a signature, as a stop between writing
+    // and signing would leave them: winemac.so and the D3DMetal framework.
+    for name in ["winemac.so", "D3DMetal"] {
+        let sites = real_sites(name);
+        let mut data = original(name);
+        let inspection = Inspection::of(data.clone(), &sites);
+        for (site, range) in sites.iter().zip(inspection.site_ranges()) {
+            data[range].copy_from_slice(&site.current);
+        }
+        fs::write(t.file(name), data).unwrap();
+    }
+    assert!(!verifies(&t.file("winemac.so")));
+    assert!(!verifies(&t.app().join(FRAMEWORK)));
+
+    let wine = t.engine.wine_identity_status(&t.install, &ID).unwrap();
+    assert_eq!(wine.files[0].before, FileState::PatchedUnsigned);
+    assert_eq!(wine.summary, Summary::PatchedUnsigned);
+    let gptk = &t.install.gptk[0];
+    let d3dm = t
+        .engine
+        .d3dmetal_identity_status(&t.install, gptk, &ID)
+        .unwrap();
+    assert_eq!(d3dm.summary, Summary::PatchedUnsigned);
+
+    let report = t.apply_wine();
+    assert_eq!(report.files[0].outcome, Outcome::Resigned);
+    assert_eq!(t.apply_d3dmetal().files[0].outcome, Outcome::Resigned);
+    assert!(verifies(&t.file("winemac.so")));
+    assert!(verifies(&t.app().join(FRAMEWORK)));
+    assert_eq!(t.apply_d3dmetal().summary, Summary::Patched);
+}
+
+const D3DMETAL_BOTTLE: &str = "[EnvironmentVariables]\n\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n";
+const DXMT_BOTTLE: &str =
+    "[EnvironmentVariables]\n\"CX_GRAPHICS_BACKEND\" = \"dxmt\"\n\"DXMT_ENABLE_NVEXT\" = \"1\"\n";
+
+impl Tree {
+    fn bottles(&self) -> Vec<PathBuf> {
+        [("D3DMetal", D3DMETAL_BOTTLE), ("DXMT", DXMT_BOTTLE)]
+            .iter()
+            .map(|(name, conf)| {
+                let dir = self.dir.path().join("Bottles").join(name);
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("cxbottle.conf"), conf).unwrap();
+                dir
+            })
+            .collect()
+    }
+}
+
+fn conf(bottle: &Path) -> String {
+    fs::read_to_string(bottle.join("cxbottle.conf")).unwrap()
+}
+
+#[test]
+fn whole_apply_and_restore_jobs_on_a_copy() {
+    if !have_originals("jobs") {
+        return;
+    }
+    let t = Tree::original();
+    let bottles = t.bottles();
+    let report = t
+        .engine
+        .apply_identity(t.app(), &bottles, &crate::NoSink)
+        .unwrap();
+    assert_eq!(
+        report.runner.outcome,
+        crate::TargetOutcome::Done,
+        "{report:?}"
+    );
+    assert_eq!(report.runner.wine.summary, Summary::Patched);
+    assert_eq!(report.runner.gptk.len(), 1);
+    assert_eq!(report.runner.gptk[0].report.summary, Summary::Patched);
+    for b in &report.bottles {
+        assert_eq!(b.outcome, crate::TargetOutcome::Done, "{b:?}");
+        assert_eq!(b.identity, crate::BottleIdentity::Set);
+    }
+    assert!(conf(&bottles[0]).contains("\"D3DM_DEVICE_ID\" = \"0x2B85\""));
+    assert!(conf(&bottles[1]).contains("dxgi.customDeviceId=2B85"));
+    // A second apply does only what is missing: nothing.
+    let again = t
+        .engine
+        .apply_identity(t.app(), &bottles, &crate::NoSink)
+        .unwrap();
+    assert_eq!(again.runner.outcome, crate::TargetOutcome::Unchanged);
+    assert!(
+        again
+            .bottles
+            .iter()
+            .all(|b| b.outcome == crate::TargetOutcome::Unchanged)
+    );
+
+    let report = t
+        .engine
+        .restore_identity(t.app(), &bottles, &crate::NoSink)
+        .unwrap();
+    assert_eq!(
+        report.runner.outcome,
+        crate::TargetOutcome::Done,
+        "{report:?}"
+    );
+    assert_eq!(report.runner.wine.summary, Summary::Original);
+    assert!(
+        report
+            .bottles
+            .iter()
+            .all(|b| b.outcome == crate::TargetOutcome::Done)
+    );
+    assert_eq!(conf(&bottles[0]), D3DMETAL_BOTTLE);
+    assert_eq!(conf(&bottles[1]), DXMT_BOTTLE);
+    for name in BINARIES {
+        assert_eq!(t.read(name), original(name), "{name}");
+    }
+}
+
+#[test]
+fn restore_keeps_bottles_while_another_install_still_reports_the_identity() {
+    if !have_originals("family") {
+        return;
+    }
+    let first = Tree::original();
+    let second = Tree::original();
+    let bottles = first.bottles();
+    let mut paths = first.engine.paths().clone();
+    paths.applications = vec![
+        first.dir.path().to_path_buf(),
+        second.dir.path().to_path_buf(),
+    ];
+    let engine = Engine::new(paths).with_process_probe(Box::new(Idle));
+    engine
+        .apply_identity(first.app(), &bottles, &crate::NoSink)
+        .unwrap();
+    engine
+        .apply_identity(second.app(), &[], &crate::NoSink)
+        .unwrap();
+    let report = engine
+        .restore_identity(first.app(), &bottles, &crate::NoSink)
+        .unwrap();
+    assert_eq!(report.runner.outcome, crate::TargetOutcome::Done);
+    for b in &report.bottles {
+        let crate::TargetOutcome::Refused { reason } = &b.outcome else {
+            panic!("bottle stripped while another install reports the identity: {b:?}");
+        };
+        assert!(reason.contains("still reports"), "{reason}");
+        assert_eq!(b.identity, crate::BottleIdentity::Set);
+    }
+}
+
+#[test]
+fn runner_view_shows_wine_version_and_an_unsupported_gptk_folder() {
+    let gptk3 = real_app().join("Contents/SharedSupport/CrossOver/lib/apple_gptk3");
+    if !have_originals("runner_view") || !have("runner_view", std::slice::from_ref(&gptk3)) {
+        return;
+    }
+    let t = Tree::original();
+    let ditto = Command::new("/usr/bin/ditto")
+        .arg(&gptk3)
+        .arg(
+            t.app()
+                .join("Contents/SharedSupport/CrossOver/lib/apple_gptk3"),
+        )
+        .status()
+        .unwrap();
+    assert!(ditto.success());
+    let runners = t.engine.runners();
+    assert_eq!(runners.len(), 1);
+    let r = &runners[0];
+    assert_eq!(r.wine_version.as_deref(), Some("11.21"));
+    assert_eq!(r.version.as_deref(), Some("27.0.0.41303"));
+    assert_eq!(r.wine.summary, Summary::Original);
+    let versions: Vec<_> = r.gptk.iter().map(|g| g.d3dmetal_version.clone()).collect();
+    assert_eq!(
+        versions,
+        vec![Some("4.0b3".to_owned()), Some("3.0".to_owned())]
+    );
+    assert_eq!(r.gptk[0].identity.summary, Summary::Original);
+    assert!(matches!(
+        r.gptk[1].identity.summary,
+        Summary::Unsupported { .. }
+    ));
+    // A job leaves the unsupported folder out and is still done.
+    let report = t
+        .engine
+        .apply_identity(t.app(), &[], &crate::NoSink)
+        .unwrap();
+    assert_eq!(
+        report.runner.outcome,
+        crate::TargetOutcome::Done,
+        "{report:?}"
+    );
+    assert_eq!(report.runner.gptk.len(), 1);
+}
