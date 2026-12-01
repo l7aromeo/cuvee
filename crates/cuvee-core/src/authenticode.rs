@@ -133,10 +133,19 @@ fn embed(mut out: Vec<u8>, signature: &[u8]) -> Result<Vec<u8>, AuthenticodeErro
 
 /// Whose signature `image` carries, checked against `root`.
 pub fn pe_signature(image: &[u8], root: &Certificate) -> Result<SignatureState, AuthenticodeError> {
+    signature_state(image, Some(root))
+}
+
+/// Whose signature `image` carries, checked against `root` when there is
+/// one; with none, every signature is someone else's.
+pub(crate) fn signature_state(
+    image: &[u8],
+    root: Option<&Certificate>,
+) -> Result<SignatureState, AuthenticodeError> {
     with_pe(image, |pe| state(pe, root))
 }
 
-fn state(pe: &dyn PeTrait, root: &Certificate) -> SignatureState {
+fn state(pe: &dyn PeTrait, root: Option<&Certificate>) -> SignatureState {
     let invalid = |why: &str| SignatureState::Invalid {
         why: why.to_owned(),
     };
@@ -155,9 +164,11 @@ fn state(pe: &dyn PeTrait, root: &Certificate) -> SignatureState {
     let Some(signer) = signer_certificate(&signature) else {
         return invalid("its signature does not include the signer's certificate");
     };
-    if signer.tbs_certificate.issuer != root.tbs_certificate.subject {
+    let Some(root) =
+        root.filter(|root| signer.tbs_certificate.issuer == root.tbs_certificate.subject)
+    else {
         return SignatureState::Others;
-    }
+    };
     if !issued_by(signer, root) {
         return invalid("its signer's certificate was not issued by this root");
     }
@@ -384,6 +395,71 @@ pub(crate) fn checksum(image: &[u8], field: usize) -> Option<u32> {
         sum = (sum & 0xffff) + (sum >> 16);
     }
     u32::try_from(image.len()).ok()?.checked_add(sum)
+}
+
+/// PE files built byte by byte, for tests.
+#[cfg(test)]
+pub(crate) mod testing {
+    /// `IMAGE_FILE_MACHINE_I386` and `IMAGE_FILE_MACHINE_AMD64`.
+    pub(crate) const I386: u16 = 0x014c;
+    pub(crate) const AMD64: u16 = 0x8664;
+    /// Where the PE header starts, and the file alignment of sections.
+    pub(crate) const PE_HEADER: usize = 0x40;
+    pub(crate) const FILE_ALIGNMENT: usize = 0x200;
+
+    /// A minimal DLL: headers, `sections` sections of one file-aligned block
+    /// each, then `overlay` bytes after them.
+    pub(crate) fn pe(machine: u16, sections: usize, overlay: usize) -> Vec<u8> {
+        let wide = machine == AMD64;
+        let optional_size: usize = if wide { 240 } else { 224 };
+        let mut out = vec![0; FILE_ALIGNMENT];
+        out[..2].copy_from_slice(b"MZ");
+        out[0x3c..0x40].copy_from_slice(&(PE_HEADER as u32).to_le_bytes());
+        let mut header = Vec::new();
+        header.extend_from_slice(b"PE\0\0");
+        header.extend_from_slice(&machine.to_le_bytes());
+        header.extend_from_slice(&(sections as u16).to_le_bytes());
+        header.extend_from_slice(&[0; 12]);
+        header.extend_from_slice(&(optional_size as u16).to_le_bytes());
+        header.extend_from_slice(&0x2102u16.to_le_bytes());
+
+        let mut optional = vec![0u8; optional_size];
+        let put16 =
+            |o: &mut [u8], at: usize, v: u16| o[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        let put32 =
+            |o: &mut [u8], at: usize, v: u32| o[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put16(&mut optional, 0, if wide { 0x20b } else { 0x10b });
+        put32(&mut optional, 32, 0x1000);
+        put32(&mut optional, 36, FILE_ALIGNMENT as u32);
+        put16(&mut optional, 40, 6);
+        put16(&mut optional, 48, 6);
+        put32(&mut optional, 56, 0x1000 * (sections as u32 + 1));
+        put32(&mut optional, 60, FILE_ALIGNMENT as u32);
+        put16(&mut optional, 68, 3);
+        put32(&mut optional, if wide { 108 } else { 92 }, 16);
+        header.extend_from_slice(&optional);
+
+        for index in 0..sections {
+            let mut section = [0u8; 40];
+            section[..5].copy_from_slice(b".data");
+            section[8..12].copy_from_slice(&(FILE_ALIGNMENT as u32).to_le_bytes());
+            section[12..16].copy_from_slice(&(0x1000 * (index as u32 + 1)).to_le_bytes());
+            section[16..20].copy_from_slice(&(FILE_ALIGNMENT as u32).to_le_bytes());
+            section[20..24].copy_from_slice(&((FILE_ALIGNMENT * (index + 1)) as u32).to_le_bytes());
+            section[36..40].copy_from_slice(&0xc000_0040u32.to_le_bytes());
+            header.extend_from_slice(&section);
+        }
+        out[PE_HEADER..PE_HEADER + header.len()].copy_from_slice(&header);
+        for index in 0..sections {
+            out.extend((0..FILE_ALIGNMENT).map(|i| (i * 7 + index * 13) as u8));
+        }
+        out.extend((0..overlay).map(|i| (i * 3) as u8));
+        out
+    }
+
+    pub(crate) fn dll() -> Vec<u8> {
+        pe(AMD64, 2, 0)
+    }
 }
 
 #[cfg(test)]

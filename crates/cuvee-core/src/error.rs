@@ -19,7 +19,17 @@ pub enum Blocker {
     AwaitingFirstLaunch { app: PathBuf },
     /// A file or folder that patching replaces is not writable.
     NotWritable { path: PathBuf },
+    /// The volume holding `path` has `available` bytes free, fewer than the
+    /// `needed` an install writes there.
+    NotEnoughSpace {
+        path: PathBuf,
+        needed: u64,
+        available: u64,
+    },
 }
+
+/// Bytes in a megabyte as the Finder counts them, so sizes read as there.
+const BYTES_PER_MB: u64 = 1_000_000;
 
 impl fmt::Display for Blocker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -43,6 +53,17 @@ impl fmt::Display for Blocker {
                 f,
                 "{} is not writable. Check its permissions, then try again.",
                 path.display()
+            ),
+            Blocker::NotEnoughSpace {
+                path,
+                needed,
+                available,
+            } => write!(
+                f,
+                "{} has {} MB free, but installing GPTK needs about {} MB there. Free some space, then try again.",
+                path.display(),
+                available / BYTES_PER_MB,
+                needed.div_ceil(BYTES_PER_MB)
             ),
         }
     }
@@ -86,6 +107,17 @@ pub enum Error {
     NoHome,
     #[error("{}", join_blockers(.reasons))]
     Blocked { reasons: Vec<Blocker> },
+    #[error(transparent)]
+    Apple(#[from] crate::apple::AppleError),
+    #[error(transparent)]
+    Dmg(#[from] crate::dmg::DmgError),
+    #[error(transparent)]
+    Payload(#[from] crate::gptk::PayloadError),
+    #[error(transparent)]
+    Signing(#[from] crate::signing::SigningError),
+    /// The job was cancelled before it changed anything.
+    #[error("Cancelled. Nothing was changed.")]
+    Cancelled,
 }
 
 fn join_blockers(reasons: &[Blocker]) -> String {
@@ -134,6 +166,14 @@ mod tests {
                     path: "/x/winemac.so".into(),
                 },
                 "/x/winemac.so is not writable. Check its permissions, then try again.",
+            ),
+            (
+                Blocker::NotEnoughSpace {
+                    path: "/Applications".into(),
+                    needed: 200_000_001,
+                    available: 150_999_999,
+                },
+                "/Applications has 150 MB free, but installing GPTK needs about 201 MB there. Free some space, then try again.",
             ),
         ];
         for (blocker, sentence) in cases {

@@ -1,0 +1,782 @@
+//! Apple's GPTK put into one CrossOver's `lib/apple_gptk`, and CrossOver's
+//! own put back.
+//!
+//! The rules, each tested in `install::tests`:
+//!
+//! 1. Before anything else, what an interrupted run left beside
+//!    `apple_gptk` is repaired ([`tree::repair`]).
+//! 2. Every check that can refuse runs before the first change: the tree
+//!    already holding the release, an original that cannot be kept, and
+//!    D3DMetal's identity original of another build kept already. A refusal
+//!    changes nothing.
+//! 3. CodeWeavers' own tree is kept once, under the keep root, before it is
+//!    first replaced, with its true original D3DMetal even when D3DMetal
+//!    carries the identity now. A kept tree is never overwritten.
+//! 4. The new tree is built beside the old one: copied from the image, DLSS
+//!    under its own name, every unsigned DLL signed with Cuvee's chain, the
+//!    framework checked for Apple's signature again, and D3DMetal given the
+//!    identity. Only a whole, checked tree takes the old one's place, in one
+//!    swap; anything that fails before leaves the old tree as it was.
+//! 5. Restore puts back the kept tree of this CrossOver's version, checked
+//!    against what was recorded when it was kept.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use x509_cert::Certificate;
+
+use super::Verifier;
+use super::payload::{
+    EXTERNAL, FRAMEWORK, NVNGX, NVNGX_ON_METALFX, Payload, UNIX_DIR, WINDOWS_DIR, WINE,
+};
+use super::tree::{self, Manifest};
+use crate::authenticode::{self, SignatureState};
+use crate::crossover::{CrossOverInstall, GptkDir};
+use crate::fsx;
+use crate::identity::GpuIdentity;
+use crate::patch::{self, Files, Signer, Target};
+use crate::paths::Paths;
+use crate::report::{FileState, Outcome};
+use crate::signing::SigningIdentity;
+
+/// The GPTK folder Cuvee installs into. `apple_gptk3`, CodeWeavers'
+/// D3DMetal 3 fallback, is only shown.
+pub(crate) const CURRENT_DIR: &str = "apple_gptk";
+/// The file an earlier tool (`gptk-patch`) leaves in a GPTK folder it
+/// installed, holding the release's name.
+const STAMP: &str = ".gptk-patch-version";
+/// Extensions of the two sides of a Wine module.
+const DLL: &str = "dll";
+const SO: &str = "so";
+/// D3DMetal's binary and the file codesign rewrites beside it, relative to
+/// a GPTK folder: what the identity patch changes, so Cuvee's record of
+/// what it installed leaves them out and holds whatever the identity is.
+const IDENTITY_FILES: [&str; 2] = [
+    "external/D3DMetal.framework/Versions/A/D3DMetal",
+    "external/D3DMetal.framework/Versions/A/_CodeSignature/CodeResources",
+];
+/// Names of the kept original tree and of its record, beside the other
+/// originals of the bundle version.
+const KEPT_DIR: &str = "apple_gptk";
+const KEPT_MANIFEST: &str = "apple_gptk.json";
+
+/// Which GPTK folder of a CrossOver a view is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GptkKind {
+    /// `apple_gptk`, which CrossOver uses and Cuvee installs into.
+    Current,
+    /// Another, such as `apple_gptk3`; shown, never changed.
+    Fallback,
+}
+
+/// Where the GPTK in a folder came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GptkSource {
+    /// As CrossOver shipped it: every DLL signed by someone else.
+    CodeWeavers,
+    /// Installed by Cuvee, and unchanged since but for the identity.
+    Cuvee { release: String },
+    /// Installed by an earlier tool, which left its stamp.
+    EarlierTool { stamp: String },
+    /// None of these; the reason says what is unlike them.
+    Unrecognised { reason: String },
+}
+
+/// Whose signature one of a GPTK folder's Windows DLLs carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DllSignature {
+    /// The file's name, such as `dxgi.dll`.
+    pub label: String,
+    pub path: PathBuf,
+    pub state: SignatureState,
+}
+
+pub(crate) fn kind(dir: &Path) -> GptkKind {
+    if dir.file_name().is_some_and(|name| name == CURRENT_DIR) {
+        GptkKind::Current
+    } else {
+        GptkKind::Fallback
+    }
+}
+
+/// The `apple_gptk` folder of `install`, whether or not it exists: beside
+/// the GPTK folders found, or in the library folder of Wine.
+pub(crate) fn current_dir(install: &CrossOverInstall) -> Option<PathBuf> {
+    let lib = install
+        .gptk
+        .first()
+        .and_then(|gptk| gptk.dir.parent())
+        .or_else(|| install.wine_unix_dir.as_deref()?.parent()?.parent())?;
+    Some(lib.join(CURRENT_DIR))
+}
+
+/// The Windows DLLs of the GPTK folder `dir`, by name, with whose signature
+/// each carries; `root` tells Cuvee's apart.
+pub(crate) fn dlls(dir: &Path, root: Option<&Certificate>) -> Vec<DllSignature> {
+    let folder = dir.join(WINE).join(WINDOWS_DIR);
+    let Ok(entries) = fs::read_dir(&folder) else {
+        return Vec::new();
+    };
+    let mut found: Vec<DllSignature> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == DLL))
+        .map(|path| DllSignature {
+            label: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            state: signature_of(&path, root),
+            path,
+        })
+        .collect();
+    found.sort_by(|a, b| a.label.cmp(&b.label));
+    found
+}
+
+fn signature_of(path: &Path, root: Option<&Certificate>) -> SignatureState {
+    match fs::read(path) {
+        Ok(data) => authenticode::signature_state(&data, root)
+            .unwrap_or_else(|e| SignatureState::Invalid { why: e.to_string() }),
+        Err(e) => SignatureState::Invalid {
+            why: format!("it could not be read: {e}"),
+        },
+    }
+}
+
+/// Where the GPTK folder `dir` of `install` came from, judged from what is
+/// on disk.
+pub(crate) fn source(
+    paths: &Paths,
+    install: &CrossOverInstall,
+    dir: &Path,
+    dlls: &[DllSignature],
+) -> GptkSource {
+    let record = paths.installed_gptk(&install.name, &install.version);
+    if kind(dir) == GptkKind::Current
+        && let Ok(Some(manifest)) = Manifest::read(&record)
+        && manifest.files == ours(dir).map(|m| m.files).unwrap_or_default()
+    {
+        return GptkSource::Cuvee {
+            release: manifest.release.unwrap_or_default(),
+        };
+    }
+    if let Ok(stamp) = fs::read_to_string(dir.join(STAMP)) {
+        return GptkSource::EarlierTool {
+            stamp: stamp.trim().to_owned(),
+        };
+    }
+    if dlls.is_empty() {
+        return GptkSource::Unrecognised {
+            reason: format!("it holds no Windows DLLs in {WINE}/{WINDOWS_DIR}"),
+        };
+    }
+    match dlls.iter().find(|dll| dll.state != SignatureState::Others) {
+        None => GptkSource::CodeWeavers,
+        Some(dll) => GptkSource::Unrecognised {
+            reason: match &dll.state {
+                SignatureState::Unsigned => format!("{} is not signed", dll.label),
+                SignatureState::Ours => format!(
+                    "{} is signed by Cuvee, but Cuvee has no record of installing this folder",
+                    dll.label
+                ),
+                SignatureState::Invalid { why } => {
+                    format!("{}'s signature is broken: {why}", dll.label)
+                }
+                SignatureState::Others => String::new(),
+            },
+        },
+    }
+}
+
+/// Whether CrossOver's own tree is kept for `install`'s version.
+pub(crate) fn original_kept(paths: &Paths, install: &CrossOverInstall) -> bool {
+    kept_dir(paths, install).is_dir()
+}
+
+fn kept_dir(paths: &Paths, install: &CrossOverInstall) -> PathBuf {
+    paths
+        .originals(&install.name, &install.version)
+        .join(KEPT_DIR)
+}
+
+fn kept_manifest(paths: &Paths, install: &CrossOverInstall) -> PathBuf {
+    paths
+        .originals(&install.name, &install.version)
+        .join(KEPT_MANIFEST)
+}
+
+/// The record of a tree Cuvee installed: every file but those the identity
+/// patch changes.
+fn ours(dir: &Path) -> Result<Manifest, String> {
+    let mut manifest = Manifest::of_tree(dir, None)?;
+    for file in IDENTITY_FILES {
+        manifest.files.remove(file);
+    }
+    Ok(manifest)
+}
+
+/// D3DMetal of the GPTK folder `dir` of `install`, with the sites of
+/// `identity`.
+pub(crate) fn d3dmetal_of(
+    paths: &Paths,
+    install: &CrossOverInstall,
+    identity: &GpuIdentity,
+    dir: &Path,
+) -> Result<Target, String> {
+    let gptk = GptkDir {
+        dir: dir.to_path_buf(),
+        d3dmetal_version: None,
+    };
+    install
+        .d3dmetal_target(paths, &gptk, identity)
+        .map_err(|e| e.to_string())
+}
+
+/// What one install or restore needs besides what it puts in.
+pub(crate) struct Work<'a> {
+    pub paths: &'a Paths,
+    pub install: &'a CrossOverInstall,
+    /// D3DMetal of a GPTK folder of the install, as the identity patch
+    /// sees it ([`d3dmetal_of`] outside tests).
+    pub d3dmetal: &'a dyn Fn(&Path) -> Result<Target, String>,
+    pub signer: &'a dyn Signer,
+    /// Hears a line for the log.
+    pub log: &'a dyn Fn(&str),
+}
+
+/// How an install or restore ended without failing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Done {
+    Changed,
+    /// Nothing needed doing; the reason says why.
+    Unchanged(String),
+}
+
+/// Why an install or restore stopped. A refusal changed nothing; a failure
+/// says what was put back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Refused(String),
+    Failed(String),
+}
+
+impl Work<'_> {
+    fn dir(&self) -> Result<PathBuf, Stop> {
+        current_dir(self.install).ok_or_else(|| {
+            Stop::Refused(format!(
+                "{} has no library folder to install GPTK into.",
+                self.install.name
+            ))
+        })
+    }
+
+    fn d3dmetal(&self, dir: &Path) -> Result<Target, Stop> {
+        (self.d3dmetal)(dir).map_err(Stop::Failed)
+    }
+
+    fn repair(&self, dir: &Path) -> Result<(), Stop> {
+        for line in tree::repair(dir).map_err(Stop::Failed)? {
+            (self.log)(&line);
+        }
+        Ok(())
+    }
+}
+
+/// Installs `payload`, Apple's `release`, into the `apple_gptk` of
+/// `work.install`, signing its DLLs with `chain`.
+pub(crate) fn install(
+    work: &Work,
+    payload: &Payload,
+    release: &str,
+    verifier: &dyn Verifier,
+    chain: &SigningIdentity,
+) -> Result<Done, Stop> {
+    let dir = work.dir()?;
+    work.repair(&dir)?;
+    let before = dlls(&dir, Some(chain.root()));
+    let source = source(work.paths, work.install, &dir, &before);
+    if source
+        == (GptkSource::Cuvee {
+            release: release.to_owned(),
+        })
+    {
+        return Ok(Done::Unchanged(format!("it already holds {release}")));
+    }
+    let target = work.d3dmetal(&dir)?;
+    let kept = kept_dir(work.paths, work.install);
+    let keep = source == GptkSource::CodeWeavers && !kept.exists();
+    let current = current_original(&target, &dir);
+    let original = if keep {
+        current.clone().map_err(|reason| {
+            Stop::Refused(format!(
+                "CrossOver's own GPTK cannot be kept, because its D3DMetal carries the identity and {reason}"
+            ))
+        })?
+    } else {
+        fs::read(kept.join(IDENTITY_FILES[0])).ok()
+    };
+    // D3DMetal's identity original is redundant where the kept GPTK tree
+    // holds it for good, or where it is the original of a tree Cuvee
+    // installed: Apple's file, which comes again with its download.
+    let cuvee = matches!(source, GptkSource::Cuvee { .. });
+    let retire = redundant_keep(&target, original.as_ref())
+        || cuvee && redundant_keep(&target, current.ok().flatten().as_ref());
+    let incoming_d3dmetal = payload
+        .external()
+        .join(FRAMEWORK)
+        .join("Versions/A/D3DMetal");
+    let new_d3dmetal = fs::read(&incoming_d3dmetal).map_err(|e| {
+        Stop::Failed(format!(
+            "{} could not be read: {e}",
+            incoming_d3dmetal.display()
+        ))
+    })?;
+    if let Some(reason) = patch::keep_refusal(&target, new_d3dmetal)
+        && !retire
+    {
+        return Err(Stop::Refused(reason));
+    }
+    if keep {
+        keep_tree(work, &dir, &kept, original.as_ref())?;
+    }
+    if retire {
+        retire_keep(work, &target)?;
+    }
+    let keep_existed = target.keep.binary.exists();
+    let incoming = tree::incoming(&dir);
+    let staged = stage(
+        work,
+        payload,
+        &incoming,
+        verifier,
+        chain,
+        &target.moved(&dir, &incoming),
+    )
+    .and_then(|()| ours(&incoming).map_err(Stop::Failed));
+    let manifest = match staged {
+        Ok(mut manifest) => {
+            manifest.release = Some(release.to_owned());
+            manifest
+        }
+        Err(stop) => {
+            return Err(abandon(
+                &incoming,
+                &target,
+                keep_existed,
+                &work.paths.keep_root,
+                stop,
+            ));
+        }
+    };
+    match tree::swap(&dir) {
+        Ok(note) => {
+            if let Some(note) = note {
+                (work.log)(&note);
+            }
+        }
+        Err(why) => {
+            let stop = Stop::Failed(why);
+            return Err(abandon(
+                &incoming,
+                &target,
+                keep_existed,
+                &work.paths.keep_root,
+                stop,
+            ));
+        }
+    }
+    let record = work
+        .paths
+        .installed_gptk(&work.install.name, &work.install.version);
+    if let Err(why) = manifest.write(&record) {
+        (work.log)(&format!(
+            "the record of what was installed could not be written ({why}); the folder will read as unrecognised"
+        ));
+    }
+    Ok(Done::Changed)
+}
+
+/// The bytes of the original of the D3DMetal in the tree at `dir`: the file
+/// itself, or the identity original kept for it. `None` when there is no
+/// D3DMetal; `Err` names why its original cannot be found.
+fn current_original(target: &Target, dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    let Ok(current) = fs::read(dir.join(IDENTITY_FILES[0])) else {
+        return Ok(None);
+    };
+    match patch::original_of(target, current.clone())? {
+        None => Ok(Some(current)),
+        Some(files) => fs::read(&files.binary)
+            .map(Some)
+            .map_err(|e| format!("{} could not be read: {e}", files.binary.display())),
+    }
+}
+
+/// Whether the identity original kept for D3DMetal is the same file as the
+/// original GPTK tree's D3DMetal, so it need not stay kept apart.
+fn redundant_keep(target: &Target, original: Option<&Vec<u8>>) -> bool {
+    match (fs::read(&target.keep.binary), original) {
+        (Ok(kept), Some(original)) => &kept == original,
+        _ => false,
+    }
+}
+
+/// Keeps CrossOver's tree at `dir` under `kept`, whole or not at all, with
+/// D3DMetal's original files in place of identity-patched ones.
+fn keep_tree(work: &Work, dir: &Path, kept: &Path, original: Option<&Vec<u8>>) -> Result<(), Stop> {
+    let building = tree::incoming(kept);
+    let _ = fs::remove_dir_all(&building);
+    let result = (|| {
+        if let Some(parent) = kept.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("{} could not be created: {e}", parent.display()))?;
+        }
+        tree::copy(dir, &building)?;
+        let target = (work.d3dmetal)(dir)?;
+        let current = fs::read(&target.installed.binary).unwrap_or_default();
+        if let Some(files) = patch::original_of(&target, current)? {
+            put_original(&target, &files, dir, &building)?;
+        }
+        let d3dmetal = fs::read(building.join(IDENTITY_FILES[0])).ok();
+        if d3dmetal.as_ref() != original {
+            return Err("the copy's D3DMetal is not the original".to_owned());
+        }
+        Manifest::of_tree(&building, None)?.write(&kept_manifest(work.paths, work.install))?;
+        fs::rename(&building, kept)
+            .map_err(|e| format!("{} could not be created: {e}", kept.display()))
+    })();
+    match result {
+        Ok(()) => {
+            (work.log)(&format!("kept CrossOver's own GPTK in {}", kept.display()));
+            Ok(())
+        }
+        Err(why) => {
+            let _ = fs::remove_dir_all(&building);
+            let _ = fs::remove_file(kept_manifest(work.paths, work.install));
+            Err(Stop::Failed(format!(
+                "CrossOver's own GPTK could not be kept: {why}"
+            )))
+        }
+    }
+}
+
+/// Copies the kept original files of D3DMetal over their patched copies in
+/// `copy`, a copy of `dir`.
+fn put_original(target: &Target, files: &Files, dir: &Path, copy: &Path) -> Result<(), String> {
+    let installed = std::iter::once(&target.installed.binary).chain(&target.installed.companions);
+    let originals = std::iter::once(&files.binary).chain(&files.companions);
+    for (installed, original) in installed.zip(originals) {
+        let at = copy.join(
+            installed
+                .strip_prefix(dir)
+                .map_err(|_| format!("{} is outside {}", installed.display(), dir.display()))?,
+        );
+        if original.exists() {
+            fsx::copy_atomically(original, &at).map_err(|e| e.to_string())?;
+        } else {
+            fsx::remove_if_present(&at)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes D3DMetal's kept identity original, which the kept GPTK tree
+/// holds too, so the new build's original can be kept.
+fn retire_keep(work: &Work, target: &Target) -> Result<(), Stop> {
+    for file in std::iter::once(&target.keep.binary).chain(&target.keep.companions) {
+        fsx::remove_if_present(file).map_err(Stop::Failed)?;
+    }
+    (work.log)(&format!(
+        "{}: no longer kept apart, since the kept GPTK holds the same file",
+        target.keep.binary.display()
+    ));
+    Ok(())
+}
+
+/// Builds the new tree at `incoming` from `payload`, `staged` being its
+/// D3DMetal as the identity patch sees it there.
+fn stage(
+    work: &Work,
+    payload: &Payload,
+    incoming: &Path,
+    verifier: &dyn Verifier,
+    chain: &SigningIdentity,
+    staged: &Target,
+) -> Result<(), Stop> {
+    payload
+        .copy_to(incoming)
+        .map_err(|e| Stop::Failed(e.to_string()))?;
+    for (folder, extension) in [(WINDOWS_DIR, DLL), (UNIX_DIR, SO)] {
+        let folder = incoming.join(WINE).join(folder);
+        let from = folder.join(format!("{NVNGX_ON_METALFX}.{extension}"));
+        if from.exists() {
+            fsx::rename(&from, &folder.join(format!("{NVNGX}.{extension}")))
+                .map_err(|e| Stop::Failed(e.to_string()))?;
+        }
+    }
+    for dll in dlls(incoming, Some(chain.root())) {
+        match dll.state {
+            SignatureState::Unsigned => {
+                let data = fsx::read(&dll.path).map_err(|e| Stop::Failed(e.to_string()))?;
+                let signed = authenticode::sign_pe(&data, chain)
+                    .map_err(|e| Stop::Failed(format!("{} could not be signed: {e}", dll.label)))?;
+                fsx::write_atomically(&dll.path, &signed, None)
+                    .map_err(|e| Stop::Failed(e.to_string()))?;
+                (work.log)(&format!("{}: signed", dll.label));
+            }
+            SignatureState::Ours | SignatureState::Others => {}
+            SignatureState::Invalid { why } => {
+                return Err(Stop::Refused(format!(
+                    "The image's {} carries a broken signature ({why}), so it was not installed.",
+                    dll.label
+                )));
+            }
+        }
+    }
+    if let Some(dll) = dlls(incoming, Some(chain.root()))
+        .into_iter()
+        .find(|dll| !matches!(dll.state, SignatureState::Ours | SignatureState::Others))
+    {
+        return Err(Stop::Failed(format!(
+            "{} does not carry a signature after signing ({:?})",
+            dll.label, dll.state
+        )));
+    }
+    verifier
+        .verify_apple(&incoming.join(EXTERNAL).join(FRAMEWORK))
+        .map_err(|why| {
+            Stop::Refused(format!(
+                "D3DMetal does not carry Apple's signature after the copy ({why}), so it was not installed."
+            ))
+        })?;
+    let report = patch::apply(staged, work.signer);
+    match (&report.before, &report.outcome) {
+        (_, Outcome::Patched | Outcome::Unchanged | Outcome::Resigned) => Ok(()),
+        (FileState::Unrecognised { reason }, Outcome::Refused { .. }) => {
+            (work.log)(&format!(
+                "D3DMetal: installed without the identity, since {reason}"
+            ));
+            Ok(())
+        }
+        (_, Outcome::Refused { reason }) => Err(Stop::Refused(reason.clone())),
+        (_, Outcome::Failed { reason }) => Err(Stop::Failed(reason.clone())),
+        (_, other) => Err(Stop::Failed(format!("D3DMetal: unexpected {other:?}"))),
+    }
+}
+
+/// Undoes what building the new tree left: the tree, and D3DMetal's
+/// identity original if this install kept it, with the folders made for
+/// it under `keep_root` once empty.
+fn abandon(
+    incoming: &Path,
+    target: &Target,
+    keep_existed: bool,
+    keep_root: &Path,
+    stop: Stop,
+) -> Stop {
+    let _ = fs::remove_dir_all(incoming);
+    if !keep_existed {
+        for file in std::iter::once(&target.keep.binary).chain(&target.keep.companions) {
+            let _ = fsx::remove_if_present(file);
+            // Each removal stops at the first folder that is not empty.
+            for dir in file.ancestors().skip(1) {
+                if !dir.starts_with(keep_root) || fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    stop
+}
+
+/// Puts back CrossOver's own tree kept for this version.
+pub(crate) fn restore(work: &Work) -> Result<Done, Stop> {
+    let dir = work.dir()?;
+    work.repair(&dir)?;
+    let kept = kept_dir(work.paths, work.install);
+    let manifest = match Manifest::read(&kept_manifest(work.paths, work.install)) {
+        Ok(Some(manifest)) if kept.is_dir() => manifest,
+        Ok(_) => {
+            return Err(Stop::Refused(format!(
+                "{} {}'s own GPTK was never kept, so there is nothing to put back. Reinstalling CrossOver brings it back.",
+                work.install.name, work.install.version
+            )));
+        }
+        Err(why) => return Err(Stop::Failed(why)),
+    };
+    if !manifest.matches(&kept).map_err(Stop::Failed)? {
+        return Err(Stop::Refused(format!(
+            "The kept copy of CrossOver's own GPTK in {} has changed since it was kept, so it was not put back.",
+            kept.display()
+        )));
+    }
+    if manifest.matches(&dir).unwrap_or(false) {
+        return Ok(Done::Unchanged(
+            "it already holds CrossOver's own GPTK".into(),
+        ));
+    }
+    let target = work.d3dmetal(&dir)?;
+    let replaced = current_original(&target, &dir).ok().flatten();
+    let incoming = tree::incoming(&dir);
+    let staged = tree::copy(&kept, &incoming).and_then(|()| {
+        if manifest.matches(&incoming)? {
+            Ok(())
+        } else {
+            Err("the copy differs from the kept tree".into())
+        }
+    });
+    if let Err(why) = staged {
+        let _ = fs::remove_dir_all(&incoming);
+        return Err(Stop::Failed(format!(
+            "CrossOver's own GPTK could not be copied: {why}"
+        )));
+    }
+    if let Some(note) = tree::swap(&dir).map_err(|why| {
+        let _ = fs::remove_dir_all(&incoming);
+        Stop::Failed(why)
+    })? {
+        (work.log)(&note);
+    }
+    let record = work
+        .paths
+        .installed_gptk(&work.install.name, &work.install.version);
+    if let Err(why) = fsx::remove_if_present(&record) {
+        (work.log)(&why);
+    }
+    // D3DMetal's identity original kept for the build just removed would
+    // stop the identity from being applied to the build put back; that
+    // build is Apple's and comes again with its download.
+    if redundant_keep(&target, replaced.as_ref()) {
+        let restored = fs::read(&target.installed.binary).ok();
+        if restored != replaced {
+            retire_keep(work, &target).map_err(|stop| match stop {
+                Stop::Refused(why) | Stop::Failed(why) => {
+                    Stop::Failed(format!("CrossOver's own GPTK is back, but {why}"))
+                }
+            })?;
+        }
+    }
+    Ok(Done::Changed)
+}
+
+/// Made-up GPTK trees for tests: DLLs built byte by byte, signed by a
+/// made-up vendor or not at all, and a D3DMetal that is a small Mach-O
+/// with one identity site found by its bytes.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use super::{DLL, SO};
+    use crate::authenticode::{self, testing::dll};
+    use crate::gptk::payload::{EXTERNAL, FRAMEWORK, UNIX_DIR, WINDOWS_DIR, WINE};
+    use crate::macho::testing::image;
+    use crate::signing::SigningIdentity;
+    use crate::signing::testing::foreign_identity;
+
+    /// D3DMetal's made-up identity site: as the vendor ships it, and patched.
+    pub(crate) const ORIGINAL_SITE: &[u8; 4] = b"ORIG";
+    pub(crate) const IDENTITY_SITE: &[u8; 4] = b"CURR";
+    /// Bytes where no site is found: a build the engine has no sites for.
+    pub(crate) const UNKNOWN_SITE: &[u8; 4] = b"XXXX";
+    /// The Wine modules a GPTK tree holds besides DLSS.
+    pub(crate) const MODULES: [&str; 6] =
+        ["d3d10", "d3d11", "d3d12", "d3d12core", "dxgi", "nvapi64"];
+    pub(crate) const DLSS_IN_IMAGE: &str = "nvngx-on-metalfx";
+    pub(crate) const DLSS: &str = "nvngx";
+
+    /// D3DMetal with `site` at its identity site; `build` changes a byte
+    /// outside it, making another build.
+    pub(crate) fn d3dmetal(site: &[u8; 4], build: u8) -> Vec<u8> {
+        let mut text = vec![0u8; 64];
+        text[32..36].copy_from_slice(site);
+        text[60] = build;
+        image(&text, b"made-up signature")
+    }
+
+    /// A DLL signed by `by`, or unsigned.
+    pub(crate) fn signed_dll(by: Option<&SigningIdentity>, variant: u8) -> Vec<u8> {
+        let mut data = dll();
+        let last = data.len() - 1;
+        data[last] = variant;
+        match by {
+            Some(chain) => authenticode::sign_pe(&data, chain).unwrap(),
+            None => data,
+        }
+    }
+
+    /// How a made-up GPTK tree is made.
+    pub(crate) struct Gptk<'a> {
+        /// Signs every DLL but DLSS; `None` leaves them unsigned.
+        pub(crate) modules: Option<&'a SigningIdentity>,
+        pub(crate) d3dmetal: Vec<u8>,
+        pub(crate) dlss: &'a str,
+        /// Changes every DLL's content, telling trees apart.
+        pub(crate) variant: u8,
+    }
+
+    impl Gptk<'_> {
+        /// CrossOver's own: everything signed by the vendor.
+        pub(crate) fn crossover(site: &[u8; 4], build: u8) -> Gptk<'static> {
+            Gptk {
+                modules: Some(foreign_identity()),
+                d3dmetal: d3dmetal(site, build),
+                dlss: DLSS,
+                variant: 1,
+            }
+        }
+
+        /// Apple's image: DLLs unsigned but DLSS, under its MetalFX name.
+        pub(crate) fn image(site: &[u8; 4], build: u8) -> Gptk<'static> {
+            Gptk {
+                modules: None,
+                d3dmetal: d3dmetal(site, build),
+                dlss: DLSS_IN_IMAGE,
+                variant: 2,
+            }
+        }
+
+        /// Writes the tree's `external` and `wine` under `dir`.
+        pub(crate) fn write(&self, dir: &Path) {
+            let framework = dir.join(EXTERNAL).join(FRAMEWORK);
+            fs::create_dir_all(framework.join("Versions/A/_CodeSignature")).unwrap();
+            fs::write(framework.join("Versions/A/D3DMetal"), &self.d3dmetal).unwrap();
+            fs::write(
+                framework.join("Versions/A/_CodeSignature/CodeResources"),
+                [
+                    b"resources ".as_slice(),
+                    &self.d3dmetal[self.d3dmetal.len() - 4..],
+                ]
+                .concat(),
+            )
+            .unwrap();
+            symlink("A", framework.join("Versions/Current")).unwrap();
+            symlink("Versions/Current/D3DMetal", framework.join("D3DMetal")).unwrap();
+            fs::write(
+                dir.join(EXTERNAL).join("libd3dshared.dylib"),
+                [self.variant],
+            )
+            .unwrap();
+            for (folder, extension) in [(WINDOWS_DIR, DLL), (UNIX_DIR, SO)] {
+                let folder = dir.join(WINE).join(folder);
+                fs::create_dir_all(&folder).unwrap();
+                for module in MODULES.iter().chain([&self.dlss]) {
+                    let path = folder.join(format!("{module}.{extension}"));
+                    if extension == SO {
+                        fs::write(path, [self.variant]).unwrap();
+                        continue;
+                    }
+                    let by = if *module == self.dlss {
+                        Some(foreign_identity())
+                    } else {
+                        self.modules
+                    };
+                    fs::write(path, signed_dll(by, self.variant)).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -60,15 +60,43 @@ impl Paths {
     /// two same-named bundles of different builds (one picked by hand)
     /// from sharing a kept original.
     pub(crate) fn originals(&self, bundle_name: &str, version: &str) -> PathBuf {
-        let version = if version.is_empty() {
-            UNKNOWN_VERSION
-        } else {
-            version
-        };
         self.keep_root
             .join("Originals")
             .join(bundle_name)
-            .join(version)
+            .join(version_dir(version))
+    }
+
+    /// Cuvee's record of the GPTK it installed into one bundle version.
+    pub(crate) fn installed_gptk(&self, bundle_name: &str, version: &str) -> PathBuf {
+        let mut name = version_dir(version).to_owned();
+        name.push_str(".json");
+        self.keep_root
+            .join("Installed")
+            .join(bundle_name)
+            .join(name)
+    }
+
+    /// Where the signing chain's certificates are kept.
+    pub(crate) fn signing(&self) -> PathBuf {
+        self.keep_root.join("Signing")
+    }
+
+    /// Where downloads go until they are installed.
+    pub(crate) fn downloads(&self) -> PathBuf {
+        self.keep_root.join("Downloads")
+    }
+
+    /// Where disk images are attached.
+    pub(crate) fn mounts(&self) -> PathBuf {
+        self.keep_root.join("Mounts")
+    }
+}
+
+fn version_dir(version: &str) -> &str {
+    if version.is_empty() {
+        UNKNOWN_VERSION
+    } else {
+        version
     }
 }
 
@@ -156,5 +184,17 @@ mod tests {
             p.originals("CrossOver", ""),
             Path::new("/h/Library/Application Support/Cuvee/Originals/CrossOver/unknown version")
         );
+        let keep = Path::new("/h/Library/Application Support/Cuvee");
+        assert_eq!(
+            p.installed_gptk("CrossOver", "27.0"),
+            keep.join("Installed/CrossOver/27.0.json")
+        );
+        assert_eq!(
+            p.installed_gptk("CrossOver", ""),
+            keep.join("Installed/CrossOver/unknown version.json")
+        );
+        assert_eq!(p.signing(), keep.join("Signing"));
+        assert_eq!(p.downloads(), keep.join("Downloads"));
+        assert_eq!(p.mounts(), keep.join("Mounts"));
     }
 }

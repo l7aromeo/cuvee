@@ -7,40 +7,36 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::patch::{Codesign, run_codesign};
 
 /// The folders the payload is found by, both inside one `lib` folder.
 const LIB: &str = "lib";
-const EXTERNAL: &str = "external";
-const WINE: &str = "wine";
+pub(super) const EXTERNAL: &str = "external";
+pub(super) const WINE: &str = "wine";
 /// How deep under the mount point `lib` may sit. The image nests it a few
 /// folders down; this bounds the search on a hostile image.
 const MAX_DEPTH: usize = 8;
 /// What `external` holds, and nothing else.
-const FRAMEWORK: &str = "D3DMetal.framework";
+pub(super) const FRAMEWORK: &str = "D3DMetal.framework";
 const SHARED_LIBRARY: &str = "libd3dshared.dylib";
 /// The two folders of `wine`: the DLLs and their Unix sides.
-const WINDOWS_DIR: &str = "x86_64-windows";
-const UNIX_DIR: &str = "x86_64-unix";
+pub(super) const WINDOWS_DIR: &str = "x86_64-windows";
+pub(super) const UNIX_DIR: &str = "x86_64-unix";
 /// Modules each of those holds, as `.dll` and `.so`.
 const MODULES: [&str; 6] = ["d3d10", "d3d11", "d3d12", "d3d12core", "dxgi", "nvapi64"];
 /// NVIDIA's DLSS module, shipped under its MetalFX name to be renamed on
 /// install, or already under its own.
-const NVNGX: &str = "nvngx";
-const NVNGX_ON_METALFX: &str = "nvngx-on-metalfx";
+pub(super) const NVNGX: &str = "nvngx";
+pub(super) const NVNGX_ON_METALFX: &str = "nvngx-on-metalfx";
 /// `codesign` requirement a framework signed by Apple itself meets.
 const APPLE_REQUIREMENT: &str = "-R=anchor apple";
 /// The Finder's folder notes, which an image may carry anywhere and which
 /// are never code.
 const FINDER_NOTES: &str = ".DS_Store";
-/// macOS's copier, which keeps symbolic links, modes and extended
-/// attributes, so the framework's signature still verifies after a copy.
-const DITTO: &str = "/usr/bin/ditto";
 
 /// Checks that a framework carries Apple's own signature.
-pub trait Verifier {
+pub trait Verifier: Send + Sync {
     fn verify_apple(&self, framework: &Path) -> Result<(), String>;
 }
 
@@ -117,16 +113,7 @@ impl Payload {
             )));
         }
         for (from, name) in [(self.external(), EXTERNAL), (self.wine(), WINE)] {
-            let output = Command::new(DITTO)
-                .arg(&from)
-                .arg(to.join(name))
-                .output()
-                .map_err(|e| PayloadError::Copy(format!("{DITTO} could not be run: {e}")))?;
-            if !output.status.success() {
-                return Err(PayloadError::Copy(
-                    String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-                ));
-            }
+            super::tree::copy(&from, &to.join(name)).map_err(PayloadError::Copy)?;
         }
         Ok(())
     }
