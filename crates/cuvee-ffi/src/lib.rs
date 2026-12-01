@@ -21,9 +21,10 @@ use cuvee_core as core;
 
 pub use error::EngineError;
 pub use types::{
-    Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult, FileOutcome,
-    FileReport, FileState, GptkFolder, GptkResult, JobReport, PatchReport, PatchSummary, Runner,
-    RunnerKind, RunnerResult, TargetOutcome,
+    Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult,
+    DllSignature, FileOutcome, FileReport, FileState, GptkFolder, GptkKind, GptkResult, GptkSource,
+    JobReport, PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult, SignatureState,
+    TargetOutcome,
 };
 
 uniffi::setup_scaffolding!();

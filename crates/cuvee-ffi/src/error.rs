@@ -32,8 +32,21 @@ pub enum EngineError {
         blockers: Vec<Blocker>,
         message: String,
     },
+    /// Apple's session has lapsed. The app signs in again and retries once.
+    #[error("{message}")]
+    AppleSignInNeeded { message: String },
+    /// Apple lists GPTK, but this Apple ID may not download it.
+    #[error("{message}")]
+    GptkNotEntitled { message: String },
+    /// Apple lists no GPTK to download.
+    #[error("{message}")]
+    NoGptkListed { message: String },
+    /// The job was cancelled before anything changed.
+    #[error("{message}")]
+    Cancelled { message: String },
     /// Anything else: a file that could not be read or written, a bottle's
-    /// settings that could not be edited.
+    /// settings that could not be edited, a download, disk image or signing
+    /// step that failed.
     #[error("{message}")]
     Failed { message: String },
 }
@@ -65,10 +78,24 @@ impl From<core::Error> for EngineError {
                 blockers: reasons.into_iter().map(Into::into).collect(),
                 message,
             },
+            core::Error::Apple(core::AppleError::SignInNeeded) => {
+                EngineError::AppleSignInNeeded { message }
+            }
+            core::Error::Apple(core::AppleError::NotEntitled) => {
+                EngineError::GptkNotEntitled { message }
+            }
+            core::Error::Apple(core::AppleError::NoGptkListed) => {
+                EngineError::NoGptkListed { message }
+            }
+            core::Error::Cancelled => EngineError::Cancelled { message },
             core::Error::Io { .. }
             | core::Error::BottleConfig { .. }
             | core::Error::Identity { .. }
-            | core::Error::NoHome => EngineError::Failed { message },
+            | core::Error::NoHome
+            | core::Error::Apple(_)
+            | core::Error::Dmg(_)
+            | core::Error::Payload(_)
+            | core::Error::Signing(_) => EngineError::Failed { message },
         }
     }
 }

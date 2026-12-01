@@ -351,6 +351,15 @@ fn a_blocker_keeps_its_kind_its_path_and_the_engine_s_sentence() {
             BlockerKind::NotWritable,
             &file,
         ),
+        (
+            core::Blocker::NotEnoughSpace {
+                path: app.clone(),
+                needed: 3_000_000_000,
+                available: 1_000_000_000,
+            },
+            BlockerKind::NotEnoughSpace,
+            &app,
+        ),
     ] {
         let sentence = blocker.to_string();
         assert_eq!(
@@ -404,4 +413,129 @@ fn other_engine_errors_keep_their_sentence() {
         EngineError::from(no_home),
         EngineError::Failed { message: sentence }
     );
+}
+
+#[test]
+fn apple_s_answers_the_app_acts_on_get_their_own_case_with_the_engine_s_sentence() {
+    type Case = fn(String) -> EngineError;
+    let cases: [(core::Error, Case); 4] = [
+        (
+            core::Error::Apple(core::AppleError::SignInNeeded),
+            |message| EngineError::AppleSignInNeeded { message },
+        ),
+        (
+            core::Error::Apple(core::AppleError::NotEntitled),
+            |message| EngineError::GptkNotEntitled { message },
+        ),
+        (
+            core::Error::Apple(core::AppleError::NoGptkListed),
+            |message| EngineError::NoGptkListed { message },
+        ),
+        (core::Error::Cancelled, |message| EngineError::Cancelled {
+            message,
+        }),
+    ];
+    for (error, case) in cases {
+        let sentence = error.to_string();
+        assert!(!sentence.is_empty());
+        assert_eq!(EngineError::from(error), case(sentence));
+    }
+}
+
+#[test]
+fn every_other_download_image_or_signing_failure_is_failed_with_its_sentence() {
+    for error in [
+        core::Error::Apple(core::AppleError::UnexpectedStatus {
+            status: 500,
+            at: "developer.apple.com/services-account/download".into(),
+        }),
+        core::Error::Signing(core::SigningError::KeyStore(
+            "no key store was given".into(),
+        )),
+    ] {
+        let sentence = error.to_string();
+        assert_eq!(
+            EngineError::from(error),
+            EngineError::Failed { message: sentence }
+        );
+    }
+}
+
+#[test]
+fn a_gptk_folder_carries_its_kind_source_kept_original_and_dll_signatures() {
+    let dir = PathBuf::from("/Applications/CrossOver.app/lib/apple_gptk");
+    let dll = dir.join("wine/x86_64-windows/dxgi.dll");
+    let view = core::GptkView {
+        dir: dir.clone(),
+        d3dmetal_version: Some("3.0".into()),
+        identity: core::Report {
+            files: Vec::new(),
+            summary: core::Summary::Original,
+        },
+        kind: core::GptkKind::Current,
+        source: core::GptkSource::Cuvee {
+            release: "4.0 beta 3".into(),
+        },
+        original_kept: true,
+        dlls: vec![core::DllSignature {
+            label: "dxgi.dll".into(),
+            path: dll.clone(),
+            state: core::SignatureState::Invalid {
+                why: "the file changed after it was signed".into(),
+            },
+        }],
+    };
+    let folder = GptkFolder::from(view);
+    assert_eq!(folder.dir, text(&dir));
+    assert_eq!(folder.kind, GptkKind::Current);
+    assert_eq!(
+        folder.source,
+        GptkSource::Cuvee {
+            release: "4.0 beta 3".into()
+        }
+    );
+    assert!(folder.original_kept);
+    assert_eq!(
+        folder.dlls,
+        vec![DllSignature {
+            label: "dxgi.dll".into(),
+            path: text(&dll),
+            state: SignatureState::Invalid {
+                why: "the file changed after it was signed".into()
+            },
+        }]
+    );
+}
+
+#[test]
+fn every_gptk_source_kind_and_signature_state_crosses_unchanged() {
+    assert_eq!(GptkKind::from(core::GptkKind::Fallback), GptkKind::Fallback);
+    for (source, expected) in [
+        (core::GptkSource::CodeWeavers, GptkSource::CodeWeavers),
+        (
+            core::GptkSource::EarlierTool {
+                stamp: "4.0 beta 3".into(),
+            },
+            GptkSource::EarlierTool {
+                stamp: "4.0 beta 3".into(),
+            },
+        ),
+        (
+            core::GptkSource::Unrecognised {
+                reason: "no D3DMetal".into(),
+            },
+            GptkSource::Unrecognised {
+                reason: "no D3DMetal".into(),
+            },
+        ),
+    ] {
+        assert_eq!(GptkSource::from(source), expected);
+    }
+    for (state, expected) in [
+        (core::SignatureState::Unsigned, SignatureState::Unsigned),
+        (core::SignatureState::Ours, SignatureState::Ours),
+        (core::SignatureState::Others, SignatureState::Others),
+    ] {
+        assert_eq!(SignatureState::from(state), expected);
+    }
 }
