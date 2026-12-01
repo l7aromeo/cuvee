@@ -1,17 +1,25 @@
-//! Asking GitHub's API about DXMT. Listing needs no sign-in and follows no
-//! redirect: every call goes to api.github.com and nowhere else.
+//! Asking GitHub about DXMT. Nothing needs a sign-in. A listing call goes
+//! to api.github.com and follows no redirect; a download goes to
+//! github.com and follows its redirect only to GitHub's asset host.
 
 use std::time::Duration;
 
-use ureq::Agent;
-use ureq::http::{StatusCode, Uri};
+use ureq::http::{Response, StatusCode, Uri};
+use ureq::{Agent, Body};
 
 use super::GithubError;
 use super::listing::{self, DxmtBuilds, DxmtCommitBuild};
 use crate::net;
 
-/// GitHub's API, where every listing call goes.
+/// GitHub's API, where every listing call goes, and GitHub's site, where
+/// every download starts.
 const API: &str = "https://api.github.com";
+const WEB: &str = "https://github.com";
+/// The hosts a release download may go to, over HTTPS: github.com, and
+/// the host its redirect names, as measured on DXMT's releases.
+const RELEASE_HOSTS: [&str; 2] = ["github.com", "release-assets.githubusercontent.com"];
+/// HTTPS, the only scheme a real download takes.
+const HTTPS: (&str, u16) = ("https", 443);
 /// DXMT's repository, as the API names it.
 const REPOSITORY: &str = "/repos/3Shain/dxmt";
 /// DXMT's CI workflow, by its file, whose runs build each commit.
@@ -36,10 +44,13 @@ const API_VERSION: (&str, &str) = ("X-GitHub-Api-Version", "2022-11-28");
 const RATE_REMAINING: &str = "x-ratelimit-remaining";
 const RATE_RESET: &str = "x-ratelimit-reset";
 
-/// A client for GitHub's API.
+/// A client for GitHub.
 pub struct GithubClient {
-    agent: Agent,
-    origin: String,
+    pub(crate) agent: Agent,
+    api: String,
+    pub(crate) web: String,
+    /// Where a release download may go.
+    pub(crate) release_hosts: Hosts,
 }
 
 impl Default for GithubClient {
@@ -49,9 +60,20 @@ impl Default for GithubClient {
 }
 
 impl GithubClient {
-    /// api.github.com over HTTPS, trusting the certificates macOS trusts.
+    /// api.github.com and github.com over HTTPS, trusting the certificates
+    /// macOS trusts.
     pub fn new() -> GithubClient {
-        GithubClient::at(API.into(), STALL_TIMEOUT)
+        let (scheme, port) = HTTPS;
+        GithubClient::at(
+            API.into(),
+            WEB.into(),
+            Hosts {
+                scheme,
+                port: Some(port),
+                names: RELEASE_HOSTS.map(str::to_owned).to_vec(),
+            },
+            STALL_TIMEOUT,
+        )
     }
 
     /// A client for a plain-HTTP server on this Mac, standing in for
@@ -60,13 +82,23 @@ impl GithubClient {
     /// elsewhere.
     #[cfg(any(test, feature = "test-support"))]
     pub fn local(port: u16, stall: Duration) -> GithubClient {
-        GithubClient::at(format!("http://127.0.0.1:{port}"), stall)
+        let origin = format!("http://127.0.0.1:{port}");
+        // Any port, so a test can stand a second server in for the host a
+        // redirect names.
+        let hosts = Hosts {
+            scheme: "http",
+            port: None,
+            names: vec!["127.0.0.1".into()],
+        };
+        GithubClient::at(origin.clone(), origin, hosts, stall)
     }
 
-    fn at(origin: String, stall: Duration) -> GithubClient {
+    fn at(api: String, web: String, release_hosts: Hosts, stall: Duration) -> GithubClient {
         GithubClient {
             agent: net::agent(stall),
-            origin,
+            api,
+            web,
+            release_hosts,
         }
     }
 
@@ -112,12 +144,13 @@ impl GithubClient {
         path: &str,
         read: impl FnOnce(&[u8]) -> Result<T, String>,
     ) -> Result<T, GithubError> {
-        let uri: Uri = format!("{}{path}", self.origin).parse().map_err(|_| {
-            GithubError::UnexpectedAnswer {
-                at: path.to_owned(),
-                why: "the address cannot be read".into(),
-            }
-        })?;
+        let uri: Uri =
+            format!("{}{path}", self.api)
+                .parse()
+                .map_err(|_| GithubError::UnexpectedAnswer {
+                    at: path.to_owned(),
+                    why: "the address cannot be read".into(),
+                })?;
         let at = format!("{}{}", uri.host().unwrap_or_default(), uri.path());
         let mut response = self
             .agent
@@ -129,30 +162,8 @@ impl GithubClient {
                 at: at.clone(),
                 why: error.to_string(),
             })?;
-        let status = response.status();
-        if !status.is_success() {
-            let header = |name: &str| {
-                response
-                    .headers()
-                    .get(name)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned)
-            };
-            let spent = header(RATE_REMAINING).as_deref() == Some("0");
-            return Err(
-                if status == StatusCode::TOO_MANY_REQUESTS
-                    || (status == StatusCode::FORBIDDEN && spent)
-                {
-                    GithubError::RateLimited {
-                        reset: header(RATE_RESET).and_then(|text| text.parse().ok()),
-                    }
-                } else {
-                    GithubError::UnexpectedStatus {
-                        status: status.as_u16(),
-                        at,
-                    }
-                },
-            );
+        if !response.status().is_success() {
+            return Err(refusal(&response, at));
         }
         let body = response
             .body_mut()
@@ -170,5 +181,54 @@ impl GithubClient {
                 },
             })?;
         read(&body).map_err(|why| GithubError::UnexpectedAnswer { at, why })
+    }
+}
+
+/// The addresses a download may go to: a scheme, a port (any, for a test
+/// server), and the exact host names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Hosts {
+    scheme: &'static str,
+    port: Option<u16>,
+    names: Vec<String>,
+}
+
+impl Hosts {
+    pub(crate) fn allow(&self, uri: &Uri) -> bool {
+        let default = match uri.scheme_str() {
+            Some("https") => 443,
+            _ => 80,
+        };
+        uri.scheme_str() == Some(self.scheme)
+            && self
+                .port
+                .is_none_or(|port| uri.port_u16().unwrap_or(default) == port)
+            && uri
+                .host()
+                .is_some_and(|host| self.names.iter().any(|name| name == host))
+    }
+}
+
+/// Why GitHub's answer is not a success: its request limit, or the
+/// status.
+pub(crate) fn refusal(response: &Response<Body>, at: String) -> GithubError {
+    let status = response.status();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let spent = header(RATE_REMAINING).as_deref() == Some("0");
+    if status == StatusCode::TOO_MANY_REQUESTS || (status == StatusCode::FORBIDDEN && spent) {
+        GithubError::RateLimited {
+            reset: header(RATE_RESET).and_then(|text| text.parse().ok()),
+        }
+    } else {
+        GithubError::UnexpectedStatus {
+            status: status.as_u16(),
+            at,
+        }
     }
 }

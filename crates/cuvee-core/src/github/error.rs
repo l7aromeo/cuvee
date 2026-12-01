@@ -16,4 +16,16 @@ pub enum GithubError {
     TooLarge { at: String, limit: u64 },
     #[error("GitHub's answer at {at} is not one Cuvee reads: {why}.")]
     UnexpectedAnswer { at: String, why: String },
+    #[error("{tag} is not a DXMT release Cuvee lists.")]
+    UnknownRelease { tag: String },
+    #[error("GitHub lists no checksum for {name}, so Cuvee cannot check it.")]
+    NoChecksum { name: String },
+    #[error("{name} did not arrive intact: {why}.")]
+    Damaged { name: String, why: String },
+    #[error("GitHub sent the download on to {at}, which Cuvee does not download from.")]
+    UntrustedRedirect { at: String },
+    #[error("GitHub redirected more than {max} times, last to {at}.")]
+    TooManyRedirects { max: u32, at: String },
+    #[error("{path} could not be written: {why}.")]
+    Io { path: String, why: String },
 }

@@ -6,6 +6,7 @@
 //! are accepted; anything else is refused with a sentence naming it, so a
 //! change on GitHub's side is looked at rather than guessed through.
 
+mod download;
 mod error;
 mod http;
 mod listing;

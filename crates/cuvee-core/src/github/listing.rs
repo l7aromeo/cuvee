@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 /// The release archive's name for a tag, as DXMT names it: one archive per
 /// release, holding the 64-bit and 32-bit DLLs and winemetal.so.
-fn archive_name(tag: &str) -> String {
+pub(crate) fn archive_name(tag: &str) -> String {
     format!("dxmt-{tag}-builtin.tar.gz")
 }
 
@@ -271,7 +271,7 @@ fn is_hex(text: &str, digits: usize) -> bool {
 }
 
 /// A tag safe in a path and an address: letters, digits, `.`, `-`, `_`.
-fn is_tag(tag: &str) -> bool {
+pub(crate) fn is_tag(tag: &str) -> bool {
     !tag.is_empty()
         && !tag.starts_with('.')
         && tag
