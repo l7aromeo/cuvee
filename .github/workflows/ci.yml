@@ -16,10 +16,17 @@ permissions:
 
 jobs:
   # The one gate: the same `just check` a contributor runs, then the notices.
+  #
+  # macos-26 runners went unassigned for 15 minutes even for this job alone,
+  # and GitHub cancelled the job, so it runs on macos-15. That image's default
+  # Xcode is 16.4, whose Swift is too old for the app (it needs Swift 6.2), so
+  # the newest Xcode 26 the image carries is selected.
   check:
     name: Check
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -39,10 +46,9 @@ jobs:
   # build, so the mutants are split across parallel runners. cargo-mutants
   # numbers shards from 0.
   #
-  # macos-26 runners are scarce: beside one running job, more of them waited
-  # 15 minutes for a runner and were cancelled. The shards need only Rust and
-  # the system's hdiutil and codesign, so they run on macos-15, and only once
-  # Check has passed.
+  # The shards start once Check has passed and run on macos-15 like it: three
+  # of them, so a run holds at most three macOS runners at a time. They need
+  # only Rust and the system's hdiutil and codesign.
   mutants-shard:
     name: Mutants on changed lines (shard ${{ matrix.shard }}/3)
     if: github.event_name == 'pull_request'
