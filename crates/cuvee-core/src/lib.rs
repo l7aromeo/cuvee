@@ -4,11 +4,13 @@
 //! Everything here is plain Rust with no knowledge of the app; `cuvee-ffi`
 //! exposes it to Swift.
 
+mod apple;
 mod bottle;
 mod crossover;
 mod engine;
 mod error;
 mod fsx;
+mod gptk;
 mod identity;
 mod jobs;
 mod macho;
@@ -22,10 +24,12 @@ mod runner;
 mod sites;
 mod yaagl;
 
+pub use apple::{GPTK_NAME_PREFIX, GptkRelease, ListingDate, ListingError, gptk_releases};
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
 pub use crossover::{CrossOverInstall, GptkDir, ProcessProbe, Ps};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
+pub use gptk::{GptkVersion, Prerelease};
 pub use identity::{DriverVersion, GpuIdentity, NVIDIA_VENDOR_ID, arch};
 pub use jobs::{
     BottleResult, GptkResult, JobReport, JobSink, NoSink, RunnerResult, TargetOutcome, fold,
