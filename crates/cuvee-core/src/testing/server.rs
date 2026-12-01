@@ -12,6 +12,8 @@ pub struct Seen {
     pub method: String,
     pub target: String,
     pub cookie: Option<String>,
+    /// Every header, its name in lower case, in the order sent.
+    pub headers: Vec<(String, String)>,
 }
 
 pub type Route = dyn Fn(&Seen, u16) -> Vec<u8> + Send + Sync;
@@ -54,6 +56,7 @@ pub(crate) fn read_request(stream: &TcpStream) -> Seen {
     let target = words.next().unwrap_or_default().to_owned();
     let mut cookie = None;
     let mut length = 0;
+    let mut headers = Vec::new();
     loop {
         let mut header = String::new();
         reader.read_line(&mut header).unwrap();
@@ -62,6 +65,7 @@ pub(crate) fn read_request(stream: &TcpStream) -> Seen {
             break;
         }
         let (name, value) = header.split_once(':').unwrap();
+        headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
         if name.eq_ignore_ascii_case("cookie") {
             cookie = Some(value.trim().to_owned());
         } else if name.eq_ignore_ascii_case("content-length") {
@@ -74,6 +78,7 @@ pub(crate) fn read_request(stream: &TcpStream) -> Seen {
         method,
         target,
         cookie,
+        headers,
     }
 }
 
@@ -87,6 +92,16 @@ pub fn answer(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
     let mut out = out.into_bytes();
     out.extend_from_slice(body);
     out
+}
+
+impl Seen {
+    /// The value of header `name`, given in lower case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(seen, _)| seen == name)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 pub fn redirect(status: u16, location: &str, set_cookie: Option<&str>) -> Vec<u8> {

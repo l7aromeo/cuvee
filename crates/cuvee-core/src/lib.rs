@@ -13,6 +13,7 @@ mod dmg;
 mod engine;
 mod error;
 mod fsx;
+mod github;
 mod gptk;
 mod identity;
 mod jobs;
@@ -48,6 +49,9 @@ pub use crossover::{CrossOverInstall, GptkDir, ProcessProbe, Ps};
 pub use dmg::{Attached, DmgError, sweep as sweep_mounts};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
+pub use github::{
+    DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset, RunArtifact,
+};
 pub use gptk::{
     DllSignature, GptkKind, GptkSource, GptkVersion, Payload, PayloadError, Prerelease, Verifier,
 };
