@@ -10,7 +10,7 @@ import Synchronization
 /// block and their records are not `Sendable`, so each call runs on a
 /// background queue and is turned into this module's own types there.
 ///
-/// The engine cannot list or install DXMT builds yet; those calls throw
+/// The engine cannot install DXMT builds yet; those jobs throw
 /// ``EngineError/notImplemented(_:)``, and ``unavailableSections`` says so
 /// for the window.
 public struct BackendEngine: PatchEngine {
@@ -80,8 +80,8 @@ public struct BackendEngine: PatchEngine {
         }
     }
 
-    public func listDXMTBuilds() async throws -> [DXMTBuild] {
-        throw EngineError.notImplemented("listing DXMT builds")
+    public func listDXMTBuilds() async throws -> DXMTListing {
+        try await call { engine in try Self.listing(try engine.listDxmtBuilds()) }
     }
 
     public func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
@@ -276,6 +276,36 @@ extension BackendEngine {
                 year: Int(date.year), month: Int(date.month), day: Int(date.day), hour: Int(date.hour),
                 minute: Int(date.minute)))
         return GPTKVersion(id: release.remotePath, version: release.version, name: release.name, published: published)
+    }
+
+    /// The engine's DXMT listing in the app's terms, each build keeping the
+    /// engine's record. A date the app cannot read fails the listing.
+    static func listing(_ builds: DxmtBuilds) throws -> DXMTListing {
+        let releases = try builds.releases.map { release in
+            var build = DXMTBuild(
+                source: .release(tag: release.tag), date: try date(release.published, of: release.tag),
+                subject: "DXMT \(release.tag)", carriesD3D12: release.carriesD3d12)
+            build.record = .release(release: release)
+            return build
+        }
+        let commits = try builds.commits.map { commit in
+            var build = DXMTBuild(
+                source: .commit(sha: commit.sha), date: try date(commit.date, of: String(commit.sha.prefix(DXMTBuild.shortHashLength))),
+                subject: commit.title, carriesD3D12: commit.carriesD3d12)
+            build.record = .commit(build: commit)
+            return build
+        }
+        return DXMTListing(
+            builds: releases + commits, heldBack: builds.withheld.map { HeldBackDXMTBuild(sha: $0.sha, why: $0.why) })
+    }
+
+    /// A date of DXMT's listing: ISO 8601 in UTC, as GitHub writes it.
+    static func date(_ text: String, of build: String) throws -> Date {
+        do {
+            return try Date(text, strategy: .iso8601)
+        } catch {
+            throw EngineError.failed("DXMT's listing gives \(build) a date Cuvee cannot read: \(text).")
+        }
     }
 
     /// The release the engine listed, rebuilt from the version the window

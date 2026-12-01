@@ -10,9 +10,13 @@ import Testing
 
 /// Answers each DXMT listing with the next of its listings; a nil one fails.
 private final class ListingsEngine: PatchEngine {
-    private let listings: Mutex<[[DXMTBuild]?]>
+    private let listings: Mutex<[DXMTListing?]>
 
     init(_ listings: [[DXMTBuild]?]) {
+        self.listings = Mutex(listings.map { $0.map { DXMTListing(builds: $0) } })
+    }
+
+    init(listings: [DXMTListing]) {
         self.listings = Mutex(listings)
     }
 
@@ -25,7 +29,7 @@ private final class ListingsEngine: PatchEngine {
     }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
 
-    func listDXMTBuilds() async throws -> [DXMTBuild] {
+    func listDXMTBuilds() async throws -> DXMTListing {
         let next = listings.withLock { $0.isEmpty ? nil : $0.removeFirst() }
         guard let next else { throw EngineError.failed("GitHub could not be reached.") }
         return next

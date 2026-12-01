@@ -188,15 +188,12 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     #expect(isFailure(failure, containing: BackendEngine.path(of: world.home)))
 }
 
-@Test func dxmtSaysItIsNotThereYet() async throws {
+@Test func dxmtJobsSayTheyAreNotThereYet() async throws {
     let world = try MadeUpWorld()
     defer { world.remove() }
     let engine = world.engine
 
     #expect(Set(engine.unavailableSections.keys) == [.dxmt])
-    await #expect(throws: CuveeKit.EngineError.notImplemented("listing DXMT builds")) {
-        try await engine.listDXMTBuilds()
-    }
     for job in [Job.restoreDXMT(runners: [world.crossOver], bottles: [])] {
         let (events, error) = await drain(engine.run(job))
         #expect(events.isEmpty)
@@ -770,7 +767,7 @@ private struct StampedEngine: PatchEngine {
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
         AppleReply(.success([madeUpVersion]), cookies: nil)
     }
-    func listDXMTBuilds() async throws -> [DXMTBuild] { [] }
+    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
 }
 

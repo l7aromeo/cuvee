@@ -17,7 +17,7 @@ private struct BottlesEngine: PatchEngine {
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
         AppleReply(.success([]), cookies: nil)
     }
-    func listDXMTBuilds() async throws -> [DXMTBuild] { [] }
+    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
 }
 

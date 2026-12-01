@@ -202,7 +202,8 @@ public protocol PatchEngine: Sendable {
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]>
     /// Every DXMT release, newest first, and the recent builds of main the
     /// engine offers, newest first. There may be no recent builds at all.
-    func listDXMTBuilds() async throws -> [DXMTBuild]
+    /// Builds of main it holds back come apart, with the reason.
+    func listDXMTBuilds() async throws -> DXMTListing
     /// Sections this engine cannot serve yet, each with the sentence the
     /// window shows for it. Empty when every section works.
     var unavailableSections: [PatchSection: String] { get }

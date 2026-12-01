@@ -1,3 +1,4 @@
+import CuveeBackend
 import Foundation
 
 /// Which family of Wine runner an install belongs to. The family decides
@@ -395,10 +396,15 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
     public var date: Date
     /// First line of the commit message, or the release title.
     public var subject: String
-    /// True when the build includes DXMT's Direct3D 12 DLL, as the engine
-    /// reports it. Optional at build time and off in some builds, so the app
-    /// never assumes it.
-    public var carriesD3D12: Bool
+    /// Whether the build includes DXMT's Direct3D 12 DLL, as the engine
+    /// reports it; nil until the engine knows, which for a release is only
+    /// once it is downloaded. The DLL is optional at build time and off in
+    /// some builds, so the app never assumes it.
+    public var carriesD3D12: Bool?
+    /// The engine's own record of the build, handed back unchanged to
+    /// install it; nil for a build the engine did not list, such as the
+    /// sample's.
+    var record: CuveeBackend.DxmtBuild?
 
     public var id: String {
         switch source {
@@ -407,7 +413,7 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
         }
     }
 
-    public init(source: Source, date: Date, subject: String, carriesD3D12: Bool) {
+    public init(source: Source, date: Date, subject: String, carriesD3D12: Bool?) {
         self.source = source
         self.date = date
         self.subject = subject
@@ -424,4 +430,36 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
 
     /// Length of a shortened commit hash, as git and GitHub print it.
     static let shortHashLength = 7
+}
+
+/// What the engine lists of DXMT.
+public struct DXMTListing: Sendable, Equatable {
+    /// The builds Cuvee offers: every release and the recent builds of main
+    /// the mirror holds unchanged, each newest first.
+    public var builds: [DXMTBuild]
+    /// Builds of main the mirror holds that are not offered.
+    public var heldBack: [HeldBackDXMTBuild]
+
+    public init(builds: [DXMTBuild], heldBack: [HeldBackDXMTBuild] = []) {
+        self.builds = builds
+        self.heldBack = heldBack
+    }
+}
+
+/// A build of main the engine does not offer, and the engine's reason.
+public struct HeldBackDXMTBuild: Sendable, Equatable {
+    /// The full commit hash.
+    public var sha: String
+    public var why: String
+
+    public init(sha: String, why: String) {
+        self.sha = sha
+        self.why = why
+    }
+
+    /// The name the mirror gives the build's release: "dxmt-" and the short
+    /// hash.
+    public var mirrorName: String {
+        "dxmt-" + sha.prefix(DXMTBuild.shortHashLength)
+    }
 }

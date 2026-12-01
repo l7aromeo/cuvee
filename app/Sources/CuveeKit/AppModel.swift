@@ -661,7 +661,11 @@ public final class AppModel {
     /// Whether the Direct3D 12 toggle can be used with the chosen build.
     public var dxmtD3D12Eligibility: Eligibility {
         guard let build = chosenDXMTBuild else { return .unavailable(noDXMTBuildReason) }
-        return build.carriesD3D12 ? .available : .unavailable("\(build.shortName) is built without Direct3D 12.")
+        switch build.carriesD3D12 {
+        case true?: return .available
+        case false?: return .unavailable("\(build.shortName) is built without Direct3D 12.")
+        case nil: return .unavailable("Whether \(build.shortName) has Direct3D 12 is known once it is downloaded.")
+        }
     }
 
     /// What an install will do: the wish, held only for a build that has it.
@@ -676,14 +680,18 @@ public final class AppModel {
     public func loadDXMTBuilds() async {
         let chosen = dxmtBuilds.value?.first { $0.id == chosenDXMTBuildID }
         dxmtBuilds = .loading
-        let builds: [DXMTBuild]
+        let listing: DXMTListing
         do {
-            builds = try await engine.listDXMTBuilds()
+            listing = try await engine.listDXMTBuilds()
         } catch {
             dxmtBuilds = .failed(error.localizedDescription)
             return
         }
+        let builds = listing.builds
         dxmtBuilds = .loaded(builds)
+        for held in listing.heldBack {
+            appendLog("\(held.mirrorName) is held back: \(held.why)")
+        }
         guard let id = chosenDXMTBuildID else { return }
         if dxmtStableBuilds.first?.id == id {
             chosenDXMTBuildID = nil

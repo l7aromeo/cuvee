@@ -62,7 +62,7 @@ private struct BlockingEngine: PatchEngine {
     func listBottles() async throws -> [Bottle] { [] }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
-    func listDXMTBuilds() async throws -> [DXMTBuild] { [] }
+    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
 }
 
@@ -75,7 +75,7 @@ private struct SilentEngine: PatchEngine {
     func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
     func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
-    func listDXMTBuilds() async throws -> [DXMTBuild] { [] }
+    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
         AsyncThrowingStream { continuation in
             continuation.yield(.step("Working"))
@@ -110,7 +110,7 @@ private final class ScriptedRunEngine: PatchEngine, @unchecked Sendable {
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
         await inner.listGPTKVersions(session: session)
     }
-    func listDXMTBuilds() async throws -> [DXMTBuild] { try await inner.listDXMTBuilds() }
+    func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
         lock.withLock { recorded.append(job) }
         return AsyncThrowingStream { script(job, $0) }
@@ -352,7 +352,9 @@ private struct CommitsFirstEngine: PatchEngine {
     func listBottles() async throws -> [Bottle] { [] }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
-    func listDXMTBuilds() async throws -> [DXMTBuild] { Sample.dxmtBuilds.filter { !$0.isRelease } + Sample.dxmtBuilds.filter(\.isRelease) }
+    func listDXMTBuilds() async throws -> DXMTListing {
+        DXMTListing(builds: Sample.dxmtBuilds.filter { !$0.isRelease } + Sample.dxmtBuilds.filter(\.isRelease))
+    }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
 }
 

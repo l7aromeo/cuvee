@@ -143,9 +143,9 @@ public actor PreviewEngine: PatchEngine {
     /// The sample engine serves every section.
     public nonisolated var unavailableSections: [PatchSection: String] { [:] }
 
-    public func listDXMTBuilds() async throws -> [DXMTBuild] {
+    public func listDXMTBuilds() async throws -> DXMTListing {
         try await pause()
-        return builds
+        return DXMTListing(builds: builds)
     }
 
     public nonisolated func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
@@ -498,9 +498,9 @@ enum Sample {
     ]
 
     static let dxmtBuilds: [DXMTBuild] = [
-        DXMTBuild(source: .release(tag: "v0.80"), date: date("2026-04-23"), subject: "DXMT v0.80", carriesD3D12: false),
-        DXMTBuild(source: .release(tag: "v0.74"), date: date("2026-02-10"), subject: "DXMT v0.74", carriesD3D12: false),
-        DXMTBuild(source: .release(tag: "v0.71"), date: date("2025-12-02"), subject: "DXMT v0.71", carriesD3D12: false),
+        DXMTBuild(source: .release(tag: "v0.80"), date: date("2026-04-23"), subject: "DXMT v0.80", carriesD3D12: nil),
+        DXMTBuild(source: .release(tag: "v0.74"), date: date("2026-02-10"), subject: "DXMT v0.74", carriesD3D12: nil),
+        DXMTBuild(source: .release(tag: "v0.71"), date: date("2025-12-02"), subject: "DXMT v0.71", carriesD3D12: nil),
         DXMTBuild(
             source: .commit(sha: "f0f9000c3a41d2be97f0e8a6d1c5b4a3e2f10987"), date: date("2026-11-30"),
             subject: "d3d11: handle typeless depth formats in CopyResource", carriesD3D12: true),
