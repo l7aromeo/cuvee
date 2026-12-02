@@ -13,6 +13,9 @@ struct AppleSignInSheet: View {
     let onSignedIn: ([SessionCookie]) -> Void
     let onFrameHost: (String) -> Void
     let onCancel: () -> Void
+    /// Sample data's stand-in for an Apple that cannot be reached: every
+    /// load fails as one without a network does, and nothing is fetched.
+    var failsToLoad = false
 
     @State private var host: String?
     @State private var isLoading = true
@@ -20,6 +23,10 @@ struct AppleSignInSheet: View {
     /// False until the page has drawn something: WebKit reports the page
     /// loaded seconds before Apple's form appears.
     @State private var isPageShown = false
+    /// Why the page could not be loaded, shown in its place with Try Again.
+    @State private var failure: String?
+    /// Counts the loads asked for, so Try Again loads the page once more.
+    @State private var attempt = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,7 +34,8 @@ struct AppleSignInSheet: View {
                 Image(systemName: isSecure ? "lock.fill" : "lock.open.fill")
                     .foregroundStyle(isSecure ? Color.secondary : Color.red)
                     .accessibilityLabel(isSecure ? "Secure connection" : "Not secure")
-                Text(host ?? "apple.com")
+                // Before the first page answers, the address it was asked for.
+                Text(host ?? AppleSession.signInURL.host() ?? "")
                     .font(.callout.monospaced())
                     .accessibilityLabel("Page address: \(host ?? "loading")")
                 if isLoading, isPageShown { ProgressView().controlSize(.small) }
@@ -39,6 +47,8 @@ struct AppleSignInSheet: View {
             Divider()
             ZStack {
                 SignInWebView(
+                    attempt: attempt,
+                    failsToLoad: failsToLoad,
                     onSignedIn: onSignedIn,
                     onFrameHost: onFrameHost,
                     onPageChange: { url, loading in
@@ -46,8 +56,23 @@ struct AppleSignInSheet: View {
                         isSecure = url?.scheme == "https"
                         isLoading = loading
                     },
-                    onPageShown: { isPageShown = $0 })
-                if !isPageShown {
+                    onPageShown: { isPageShown = $0 },
+                    onFailure: { failure = $0 })
+                if let failure {
+                    VStack(spacing: 12) {
+                        Label(failure, systemImage: "wifi.exclamationmark")
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Try Again") {
+                            self.failure = nil
+                            attempt += 1
+                        }
+                        .keyboardShortcut(.defaultAction)
+                    }
+                    .padding(32)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.background)
+                } else if !isPageShown {
                     ProgressView("Loading Apple's sign-in page…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(.background)
@@ -68,14 +93,19 @@ struct AppleSignInSheet: View {
 }
 
 private struct SignInWebView: NSViewRepresentable {
+    /// Which load this is; a new value loads the page again.
+    let attempt: Int
+    let failsToLoad: Bool
     let onSignedIn: ([SessionCookie]) -> Void
     let onFrameHost: (String) -> Void
     let onPageChange: (URL?, Bool) -> Void
     let onPageShown: (Bool) -> Void
+    let onFailure: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
-            onSignedIn: onSignedIn, onFrameHost: onFrameHost, onPageChange: onPageChange, onPageShown: onPageShown)
+            onSignedIn: onSignedIn, onFrameHost: onFrameHost, onPageChange: onPageChange, onPageShown: onPageShown,
+            onFailure: onFailure)
     }
 
     func makeNSView(context: Context) -> WKWebView {
@@ -84,11 +114,15 @@ private struct SignInWebView: NSViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        webView.load(URLRequest(url: AppleSession.signInURL))
+        context.coordinator.load(webView, attempt: attempt, failing: failsToLoad)
         return webView
     }
 
-    func updateNSView(_ webView: WKWebView, context: Context) {}
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        if context.coordinator.attempt != attempt {
+            context.coordinator.load(webView, attempt: attempt, failing: failsToLoad)
+        }
+    }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -96,7 +130,10 @@ private struct SignInWebView: NSViewRepresentable {
         private let onFrameHost: (String) -> Void
         private let onPageChange: (URL?, Bool) -> Void
         private let onPageShown: (Bool) -> Void
+        private let onFailure: (String) -> Void
         private var isDone = false
+        /// The load last started.
+        private(set) var attempt = 0
         private var paintWatch: Task<Void, Never>?
 
         /// How often the page's snapshot is checked while it is still blank.
@@ -107,12 +144,36 @@ private struct SignInWebView: NSViewRepresentable {
 
         init(
             onSignedIn: @escaping ([SessionCookie]) -> Void, onFrameHost: @escaping (String) -> Void,
-            onPageChange: @escaping (URL?, Bool) -> Void, onPageShown: @escaping (Bool) -> Void
+            onPageChange: @escaping (URL?, Bool) -> Void, onPageShown: @escaping (Bool) -> Void,
+            onFailure: @escaping (String) -> Void
         ) {
             self.onSignedIn = onSignedIn
             self.onFrameHost = onFrameHost
             self.onPageChange = onPageChange
             self.onPageShown = onPageShown
+            self.onFailure = onFailure
+        }
+
+        /// Loads Apple's sign-in page, or with `failing` fails at once as a
+        /// load without a network does.
+        func load(_ webView: WKWebView, attempt: Int, failing: Bool) {
+            self.attempt = attempt
+            guard failing else {
+                webView.load(URLRequest(url: AppleSession.signInURL))
+                return
+            }
+            // After the view update that asked for the load, as a real
+            // failure arrives.
+            Task { @MainActor in
+                onPageChange(AppleSession.signInURL, false)
+                stopWatching(showPage: true)
+                failed(PreviewEngine.signInUnreachable)
+            }
+        }
+
+        /// Says why a load failed, unless it stopped on purpose.
+        private func failed(_ error: any Error) {
+            if let sentence = AppleSession.signInLoadFailure(error) { onFailure(sentence) }
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -132,6 +193,7 @@ private struct SignInWebView: NSViewRepresentable {
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
             onPageChange(webView.url, false)
             stopWatching(showPage: true)
+            failed(error)
         }
 
         func webView(
@@ -139,6 +201,7 @@ private struct SignInWebView: NSViewRepresentable {
         ) {
             onPageChange(webView.url, false)
             stopWatching(showPage: true)
+            failed(error)
         }
 
         /// Until a new page has drawn, the spinner covers it. Checked on

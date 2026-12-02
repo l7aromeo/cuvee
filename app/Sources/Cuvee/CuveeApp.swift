@@ -65,7 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///   a bundle's updates without the real engine; Cuvee quits after the
 ///   install instead of opening again, so no copy starts without `--sample`.
 /// - `--sample-sign-in` (with `--sample`) opens Apple's sign-in sheet at
-///   launch, to check the page loads.
+///   launch, to check the page loads; `--sample-sign-in=unreachable` opens
+///   it as without a network, loading nothing.
 /// - `--sample-signed-in` (with `--sample`) starts with a made-up Apple
 ///   session, so GPTK rows can be ticked without Apple's page.
 /// - `--sample-session-ends` (with `--sample`) starts signed in, and the
@@ -93,6 +94,7 @@ struct Launch {
     var slowDownload: Bool
     var addsHandPicked: Bool
     var failsRechecks: Bool
+    var signInUnreachable: Bool
     var appearance: NSAppearance.Name?
     var glassTint: Double?
 
@@ -110,6 +112,7 @@ struct Launch {
         slowDownload = false
         addsHandPicked = false
         failsRechecks = false
+        signInUnreachable = false
         appearance = nil
         glassTint = nil
         for argument in arguments.dropFirst() {
@@ -141,6 +144,9 @@ struct Launch {
                 addsHandPicked = true
             } else if argument == "--sample-recheck=fails" {
                 failsRechecks = true
+            } else if argument == "--sample-sign-in=unreachable" {
+                showSignIn = true
+                signInUnreachable = true
             } else if argument == "--appearance=light" {
                 appearance = .aqua
             } else if argument == "--appearance=dark" {
@@ -160,6 +166,7 @@ struct Launch {
             slowDownload = false
             addsHandPicked = false
             failsRechecks = false
+            signInUnreachable = false
         }
     }
 

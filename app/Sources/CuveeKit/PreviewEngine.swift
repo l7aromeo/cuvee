@@ -14,14 +14,16 @@ public actor PreviewEngine: PatchEngine {
         case fresh
         /// One of every state the window can show, including a running app.
         case allStates
-        /// Nothing installed.
+        /// Nothing installed, and the developer Mac's two leftover drivers
+        /// still running.
         case empty
         /// Like typical, with no CrossOver bottle at all.
         case noBottles
         /// Like typical, with bottles that all use D3DMetal.
         case noDXMTBottle
         /// No CrossOver; three Yaagl editions: one with DXMT, one without a
-        /// DXMT folder, one whose Wine runs D3DMetal.
+        /// DXMT folder, one whose Wine runs D3DMetal; and the developer Mac's
+        /// two leftover drivers still running.
         case yaaglOnly
         /// Like typical, with DXMT's builds failing to list, as offline.
         case offline
@@ -106,9 +108,10 @@ public actor PreviewEngine: PatchEngine {
         let sample = Sample.make(scenario)
         runners = sample.runners
         bottles = sample.bottles
-        // The developer Mac's own case, and one that cannot be ended.
+        // The developer Mac's own case, the same with no CrossOver left to
+        // list them, and one that cannot be ended.
         switch scenario {
-        case .typical: leftovers = Sample.leftovers
+        case .typical, .empty, .yaaglOnly: leftovers = Sample.leftovers
         case .allStates: leftovers = Sample.stuckLeftovers
         default: leftovers = []
         }
@@ -133,6 +136,12 @@ public actor PreviewEngine: PatchEngine {
     /// A Yaagl edition outside the folder Cuvee looks in, to add by hand:
     /// the listing never returns it.
     public static let handPickedEdition = Sample.handPickedEdition
+
+    /// What loading Apple's sign-in page fails with in sample data's
+    /// stand-in for an Apple that cannot be reached: the error, and the
+    /// sentence, of a load made without a network.
+    public static let signInUnreachable = URLError(
+        .notConnectedToInternet, userInfo: [NSLocalizedDescriptionKey: Sample.offlineCheck])
 
     /// Makes every check of the disk from now on fail, or succeed again.
     public func setChecksFail(_ fail: Bool) {

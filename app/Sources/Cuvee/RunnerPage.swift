@@ -31,7 +31,7 @@ struct RunnerPage: View {
                     PageWarning(text: blocker.message)
                 }
                 if let leftover = model.leftoverNote(of: runner) {
-                    LeftoverWarning(model: model, runner: runner, text: leftover)
+                    LeftoverWarning(model: model, processes: model.leftovers(shownOn: runner), text: leftover)
                 }
                 GamesSeeCard(seen: model.gamesSee[runner.path])
                 Card(title: "Components") {
@@ -375,7 +375,7 @@ private struct BottleRow: View {
 
 /// A warning for the whole page, under its title: orange, in full, however
 /// long the engine's sentence is.
-private struct PageWarning<Accessory: View>: View {
+struct PageWarning<Accessory: View>: View {
     let text: String
     @ViewBuilder var accessory: Accessory
 
@@ -402,13 +402,14 @@ extension PageWarning where Accessory == EmptyView {
 
 /// The note on Wine processes a removed CrossOver left running, with the
 /// button that ends exactly those, and why any could not be ended.
-private struct LeftoverWarning: View {
+struct LeftoverWarning: View {
     let model: AppModel
-    let runner: Runner
+    /// The processes the note lists and Force Quit ends.
+    let processes: [WineProcess]
     let text: String
 
     var body: some View {
-        let listed = model.leftovers(shownOn: runner)
+        let listed = processes
         PageWarning(text: text) {
             HStack(spacing: 8) {
                 Button(listed.count == 1 ? "Force Quit It" : "Force Quit Them") {
@@ -421,7 +422,7 @@ private struct LeftoverWarning: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Force quitting")
                 }
             }
-            ForEach(model.forceQuitFailures(of: runner), id: \.self) { failure in
+            ForEach(model.forceQuitFailures(of: listed), id: \.self) { failure in
                 Text(failure).font(PageType.secondary).foregroundStyle(.orange)
             }
         }

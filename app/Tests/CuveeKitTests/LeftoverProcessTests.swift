@@ -7,7 +7,8 @@ import Testing
 
 // Windows processes a removed CrossOver left running: read from the bridge
 // on each refresh, shown on every CrossOver page when they hold a bottle
-// open, and logged once when no page shows them.
+// open, and otherwise on every page, the one shown with no runner included,
+// and logged once.
 
 private let bottle = Sample.bottleRoot.appending(path: "D3DMetal")
 private let removedCrossOver =
@@ -90,23 +91,21 @@ private func loaded(
             + "winedevice.exe (pid 2535).")
 }
 
-@Test @MainActor func aProcessInNoBottleGoesToTheLogNotThePage() async throws {
+@Test @MainActor func aProcessInNoBottleIsListedOnEveryPageAndLogged() async throws {
     let (model, _) = await loaded(leftovers: [outsideBottles])
-    let preview = try #require(model.runners.first { $0.kind == .crossover })
-    #expect(model.leftoverNote(of: preview) == nil)
-    #expect(
-        leftoverLines(model) == [
-            "A Wine process from a CrossOver that is no longer installed is still running: "
-                + "winedevice.exe (pid 4100). Force Quit it in Activity Monitor."
-        ])
+    let note =
+        "A Wine process from a CrossOver that is no longer installed is still running: winedevice.exe (pid 4100)."
+    #expect(model.strayLeftovers.map(\.pid) == [4100])
+    #expect(model.runners.allSatisfy { model.leftoverNote(of: $0) == note })
+    #expect(leftoverLines(model) == [note])
 }
 
-@Test @MainActor func severalLoggedProcessesAreToldToQuitInThePlural() async {
+@Test @MainActor func severalStrayProcessesAreLoggedInThePlural() async {
     let (model, _) = await loaded(leftovers: [outsideBottles, process(4200, ["/private/tmp"])])
     #expect(
         leftoverLines(model) == [
             "Wine processes from a CrossOver that is no longer installed are still running: "
-                + "winedevice.exe (pid 4100), winedevice.exe (pid 4200). Force Quit them in Activity Monitor."
+                + "winedevice.exe (pid 4100), winedevice.exe (pid 4200)."
         ])
 }
 
@@ -135,13 +134,45 @@ private func loaded(
     #expect(leftoverLines(model).count == 2)
 }
 
-@Test @MainActor func aProcessInABottleIsLoggedWhenNoCrossOverIsInstalled() async {
+@Test @MainActor func aProcessInABottleIsOnEveryPageWhenNoCrossOverIsInstalled() async {
     let (model, _) = await loaded(leftovers: [inBottle], keepRunners: { $0.kind != .crossover })
     #expect(model.runners.allSatisfy { $0.kind == .yaagl })
+    #expect(model.runners.allSatisfy { model.leftovers(shownOn: $0).map(\.pid) == [2535] })
     #expect(leftoverLines(model).first?.contains("pid 2535") == true)
 }
 
-@Test @MainActor func aProcessInAYaaglPrefixIsNotPutOnTheCrossOverPage() async throws {
+@Test @MainActor func withNoRunnerTheLeftoversAreForThePageShownInstead() async {
+    let (model, _) = await loaded(.empty)
+    #expect(model.runners.isEmpty)
+    #expect(model.strayLeftovers.map(\.pid) == [2535, 92902])
+    #expect(
+        model.leftoverNote(for: model.strayLeftovers)
+            == "Wine processes from a CrossOver that is no longer installed are still running: "
+            + "winedevice.exe (pid 2535), winedevice.exe (pid 92902).")
+}
+
+@Test @MainActor func forceQuitEndsTheLeftoversListedWithNoRunner() async {
+    let (model, _) = await loaded(.empty)
+    await model.forceQuit(model.strayLeftovers)
+    #expect(model.strayLeftovers.isEmpty)
+    #expect(model.leftoverNote(for: model.strayLeftovers) == nil)
+}
+
+@Test @MainActor func aLeftoverListedWithNoRunnerKeepsItsReasonWhenItCannotBeEnded() async {
+    let (model, engine) = await loaded(.empty)
+    await engine.stick(2535)
+    await model.forceQuit(model.strayLeftovers)
+    #expect(model.strayLeftovers.map(\.pid) == [2535])
+    #expect(model.forceQuitFailures(of: model.strayLeftovers).count == 1)
+}
+
+@Test @MainActor func theSampleWithoutCrossOverShowsItsLeftoversOnEveryYaaglPage() async {
+    let (model, _) = await loaded(.yaaglOnly)
+    #expect(!model.runners.isEmpty)
+    #expect(model.runners.allSatisfy { model.leftovers(shownOn: $0).count == 2 })
+}
+
+@Test @MainActor func aProcessInAYaaglPrefixIsListedOnEveryPage() async throws {
     let prefix = URL(filePath: "/yaagl/prefix", directoryHint: .isDirectory)
     let engine = PreviewEngine(scenario: .typical, stepDelay: .zero)
     await engine.add(
@@ -149,8 +180,9 @@ private func loaded(
     await engine.set(leftovers: [process(5000, ["/yaagl/prefix/drive_c"])])
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
-    let preview = try #require(model.runners.first { $0.kind == .crossover })
-    #expect(model.leftoverNote(of: preview) == nil)
+    // A Yaagl prefix is no CrossOver bottle, so no CrossOver page claims it.
+    #expect(model.strayLeftovers.map(\.pid) == [5000])
+    #expect(model.runners.allSatisfy { model.leftovers(shownOn: $0).map(\.pid) == [5000] })
     #expect(leftoverLines(model).first?.contains("pid 5000") == true)
 }
 
@@ -278,8 +310,11 @@ private final class QuitEngine: PatchEngine {
     let engine = QuitEngine([listed, elsewhere], answers: [:])
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
-    await model.forceQuit(model.leftovers(shownOn: try crossOverPage(model)))
-    #expect(engine.asked.withLock { $0 } == [[20]])
+    // The page lists the one in its bottle and the one no page claims.
+    let shown = model.leftovers(shownOn: try crossOverPage(model))
+    #expect(shown.map(\.pid) == [20, 21])
+    await model.forceQuit(shown)
+    #expect(engine.asked.withLock { $0 } == [[20, 21]])
 }
 
 @Test @MainActor func nothingListedAsksNothing() async {
