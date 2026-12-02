@@ -112,15 +112,14 @@ impl Mirror {
                 reason: reason.clone(),
             },
             _ => match self.try_mirror(dll, source, root) {
-                Ok(true) => Outcome::Patched,
-                Ok(false) => Outcome::Unchanged,
+                Ok(()) => Outcome::Patched,
                 Err(outcome) => outcome,
             },
         };
         self.report(dll, before, self.state(dll), outcome)
     }
 
-    fn try_mirror(&self, dll: &str, source: &Path, root: &Certificate) -> Result<bool, Outcome> {
+    fn try_mirror(&self, dll: &str, source: &Path, root: &Certificate) -> Result<(), Outcome> {
         let refused = |reason: String| Outcome::Refused { reason };
         let failed = |reason: String| Outcome::Failed { reason };
         let data = match fs::read(source) {
@@ -151,10 +150,6 @@ impl Mirror {
         let written = digest::sha256_hex(&data);
         let record = self.read_record().map_err(failed)?;
         let current = read_if_present(&file).map_err(failed)?;
-        let recorded = record.get(dll) == Some(&written);
-        if current.as_deref() == Some(data.as_slice()) && recorded {
-            return Ok(false);
-        }
         let kept = self.kept.join(dll);
         if let Some(current) = &current
             && current != &data
@@ -166,9 +161,8 @@ impl Mirror {
         let mut updated = record.clone();
         updated.insert(dll.to_owned(), written);
         self.write_record(&updated).map_err(failed)?;
-        if current.as_deref() == Some(data.as_slice()) {
-            return Ok(true);
-        }
+        // Written again even when it already is this DLL: a mirror applied
+        // again is done from scratch.
         if let Err(e) = fsx::write_atomically(&file, &data, None) {
             let back = self.write_record(&record).err();
             return Err(failed(match back {
@@ -176,7 +170,7 @@ impl Mirror {
                 Some(back) => format!("{e}; the record could not be put back: {back}"),
             }));
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Puts back what `dll` replaced.

@@ -96,10 +96,17 @@ struct Recorder {
     cancel_on_progress: Option<CancelToken>,
     /// Cancels once this target is finished.
     cancel_after: Option<(PathBuf, CancelToken)>,
+    /// Cancels once a step starting with this begins.
+    cancel_at_step: Option<(&'static str, CancelToken)>,
 }
 
 impl JobSink for Recorder {
     fn step(&self, text: &str) {
+        if let Some((at, token)) = &self.cancel_at_step
+            && text.starts_with(at)
+        {
+            token.cancel();
+        }
         self.steps.borrow_mut().push(text.to_owned());
     }
 
@@ -507,28 +514,27 @@ fn a_cancel_when_nothing_changed_is_reported_as_cancelled() {
     let f = fixture();
     let apps = [f.app("CrossOver"), f.app("CrossOver Preview")];
     let _hdiutil = hdiutil_lock();
-    let first = f.install(
-        &f.engine(),
-        &apps[..1],
-        &Recorder::default(),
-        &CancelToken::new(),
-    );
-    assert_eq!(outcomes(&first.unwrap()), [TargetOutcome::Done]);
+    // Made first: it writes the chain's certificates.
+    let engine = f.engine();
     let before = f.snapshot();
+    // Cancelled once the image is downloaded, before any CrossOver changed.
     let cancel = CancelToken::new();
     let sink = Recorder {
-        cancel_after_install: Some(cancel.clone()),
+        cancel_at_step: Some(("Checking GPTK", cancel.clone())),
         ..Recorder::default()
     };
-    let error = f.install(&f.engine(), &apps, &sink, &cancel).unwrap_err();
+    let error = f.install(&engine, &apps, &sink, &cancel).unwrap_err();
     assert!(matches!(error, Error::Cancelled), "{error:?}");
+    let refused = TargetOutcome::Refused {
+        reason: "Cancelled before GPTK went in, so it was left as it was.".into(),
+    };
     assert_eq!(
         sink.finished
             .borrow()
             .iter()
             .map(|(_, o)| o.clone())
-            .collect::<Vec<_>>()[0],
-        TargetOutcome::Unchanged
+            .collect::<Vec<_>>(),
+        [refused.clone(), refused]
     );
     assert_eq!(f.snapshot(), before);
     f.nothing_attached_or_downloaded();
@@ -834,9 +840,8 @@ fn a_cancel_after_the_installs_leaves_the_bottles() {
 
 #[test]
 fn a_bottle_that_changed_counts_when_the_job_is_cancelled_after_it() {
-    // GPTK is there already, so the install is Unchanged; Wine put its own
-    // nvngx.dll back, so the first bottle changes; then the job is
-    // cancelled.
+    // GPTK goes in again; Wine put its own nvngx.dll back, so the first
+    // bottle changes; then the job is cancelled.
     let f = fixture();
     let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
@@ -861,7 +866,7 @@ fn a_bottle_that_changed_counts_when_the_job_is_cancelled_after_it() {
     let report = f
         .install_into(&engine, &[app], &[games, others], &sink, &cancel)
         .unwrap();
-    assert_eq!(outcomes(&report), [TargetOutcome::Unchanged]);
+    assert_eq!(outcomes(&report), [TargetOutcome::Done]);
     assert_eq!(
         bottle_outcomes(&report),
         [

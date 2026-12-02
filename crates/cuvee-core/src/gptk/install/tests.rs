@@ -289,27 +289,28 @@ fn the_record_names_the_release_by_its_version_as_the_listing_writes_it() {
         .unwrap()
         .unwrap();
     assert_eq!(record.release.as_deref(), Some("4.0 beta 3"));
-    let (done, _) = f.run(&Codesigner(true), |work| {
-        install(work, &payload, &listed.version, &Apple(true), identity())
-    });
-    assert_eq!(
-        done,
-        Ok(Done::Unchanged("it already holds 4.0 beta 3".into()))
-    );
 }
 
 #[test]
-fn the_release_already_installed_is_not_installed_again() {
+fn the_release_already_installed_goes_in_again_from_scratch() {
     let f = fixture();
     let payload = f.payload(&Gptk::image(ORIGINAL_SITE, 2));
     assert_eq!(f.install(&payload, RELEASE).0, Ok(Done::Changed));
     let before = f.snapshot();
-    let (done, _) = f.install(&payload, RELEASE);
-    assert_eq!(
-        done,
-        Ok(Done::Unchanged(format!("it already holds {RELEASE}")))
+    let (done, lines) = f.install(&payload, RELEASE);
+    assert_eq!(done, Ok(Done::Changed));
+    // Built again beside it and swapped in; the kept original stays.
+    assert!(
+        lines.iter().any(|line| line.ends_with(": signed")),
+        "{lines:?}"
     );
     assert_eq!(f.snapshot(), before);
+    assert_eq!(
+        f.source(),
+        GptkSource::Cuvee {
+            release: RELEASE.into()
+        }
+    );
 }
 
 #[test]

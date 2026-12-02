@@ -5,10 +5,10 @@
 //!
 //! 1. Before anything else, what an interrupted run left beside
 //!    `apple_gptk` is repaired ([`tree::repair`]).
-//! 2. Every check that can refuse runs before the first change: the tree
-//!    already holding the release, an original that cannot be kept, and
-//!    D3DMetal's identity original of another build kept already. A refusal
-//!    changes nothing.
+//! 2. Every check that can refuse runs before the first change: an
+//!    original that cannot be kept, and D3DMetal's identity original of
+//!    another build kept already. A refusal changes nothing. A tree that
+//!    already holds the release gets it again from scratch, as any other.
 //! 3. CodeWeavers' own tree is kept once, under the keep root, before it is
 //!    first replaced, with its true original D3DMetal even when D3DMetal
 //!    carries the identity now. A kept tree is never overwritten.
@@ -301,13 +301,6 @@ pub(crate) fn install(
     work.repair(&dir)?;
     let before = dlls(&dir, Some(chain.root()));
     let source = source(work.paths, work.install, &dir, &before);
-    if source
-        == (GptkSource::Cuvee {
-            release: release.to_owned(),
-        })
-    {
-        return Ok(Done::Unchanged(format!("it already holds {release}")));
-    }
     let target = work.d3dmetal(&dir)?;
     let kept = kept_dir(work.paths, work.install);
     let keep = source == GptkSource::CodeWeavers && !kept.exists();
