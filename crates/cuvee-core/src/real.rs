@@ -1,22 +1,22 @@
 //! Scenarios on copies of the real binaries, which cannot be committed.
 //!
-//! Inputs, each read only and copied into a temporary bundle first:
+//! Inputs, each named by a variable and read only; a test copies what it
+//! changes into a temporary folder first. None has a default, so no test
+//! reaches a real install unless told where it is:
 //! - `CUVEE_ORIGINALS`: folder with the untouched `winemac.so`, `win32u.so`,
-//!   `D3DMetal` and `CodeResources` of CrossOver Preview 27.0.0.41303
-//!   (default `~/.cx-gpu-identity/CrossOver Preview`);
+//!   `D3DMetal` and `CodeResources` of CrossOver Preview 27.0.0.41303;
 //! - `CUVEE_CROSSOVER_APP`: that CrossOver install, for its D3DMetal
-//!   framework and its files as the first patch scripts left them (default
-//!   `/Applications/CrossOver Preview.app`);
-//! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so (default under
-//!   `~/Library/Application Support/Yaagl OS`);
+//!   framework and its files as the first patch scripts left them;
+//! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so, in its data folder;
 //! - `CUVEE_YAAGL_APP`: Yaagl's launcher app, whose Wine build list is
-//!   read in place (default `/Applications/Yaagl OS.app`);
+//!   read in place;
 //! - `CUVEE_USER_REG`: a Wine bottle's user.reg whose trusted roots Wine
-//!   has saved (no default: bottles are named by their owner).
+//!   has saved;
 //! - `CUVEE_DXMT_NVAPI`: DXMT v0.80's x86_64 `nvapi64.dll`, read and
-//!   patched in memory only (no default).
+//!   patched in memory only.
 //!
-//! A test whose input is missing prints `SKIPPED` and why, and passes.
+//! A test whose input is not set or missing prints `SKIPPED` and why, and
+//! passes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,32 +36,36 @@ const FRAMEWORK: &str =
     "Contents/SharedSupport/CrossOver/lib/apple_gptk/external/D3DMetal.framework";
 const BINARIES: [&str; 4] = ["winemac.so", "win32u.so", "D3DMetal", "CodeResources"];
 
-fn input(var: &str, default: impl FnOnce(&Path) -> PathBuf) -> PathBuf {
+/// The path `var` names, or `$var` when it is not set, which [`have`]
+/// reports as such.
+fn input(var: &str) -> PathBuf {
     std::env::var_os(var)
         .map(PathBuf::from)
-        .unwrap_or_else(|| default(Path::new(&std::env::var_os("HOME").unwrap_or_default())))
+        .unwrap_or_else(|| PathBuf::from(format!("${var}")))
 }
 
 fn originals() -> PathBuf {
-    input("CUVEE_ORIGINALS", |h| {
-        h.join(".cx-gpu-identity/CrossOver Preview")
-    })
+    input("CUVEE_ORIGINALS")
 }
 
 fn real_app() -> PathBuf {
-    input("CUVEE_CROSSOVER_APP", |_| {
-        PathBuf::from("/Applications").join(APP_NAME)
-    })
+    input("CUVEE_CROSSOVER_APP")
 }
 
 fn yaagl_winemac() -> PathBuf {
-    input("CUVEE_YAAGL_WINEMAC", |h| {
-        h.join("Library/Application Support/Yaagl OS/wine/lib/wine/x86_64-unix/winemac.so")
-    })
+    input("CUVEE_YAAGL_WINEMAC")
 }
 
-/// True when every path exists; otherwise says which is missing.
+/// True when every path is absolute and exists; otherwise says which is
+/// not.
 fn have(test: &str, paths: &[PathBuf]) -> bool {
+    if let Some(unset) = paths.iter().find(|p| !p.is_absolute()) {
+        eprintln!(
+            "SKIPPED {test}: {} is not an absolute path; set the variable it names (see crate::real)",
+            unset.display()
+        );
+        return false;
+    }
     match paths.iter().find(|p| !p.exists()) {
         Some(missing) => {
             eprintln!(
@@ -867,9 +871,7 @@ fn yaagl_layout_is_found_in_yaagl_s_wine_and_refused_in_crossover_s() {
 }
 
 fn yaagl_app() -> PathBuf {
-    input("CUVEE_YAAGL_APP", |_| {
-        PathBuf::from("/Applications/Yaagl OS.app")
-    })
+    input("CUVEE_YAAGL_APP")
 }
 
 #[test]
