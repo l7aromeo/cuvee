@@ -1,0 +1,90 @@
+name: Release
+
+# A version tag builds Cuvee, signs it with Cuvee's certificate, packs the
+# DMG, signs it with the update key and writes the update feed, then attaches
+# all of them to a draft release. The maintainer tries the DMG and publishes
+# the draft; only then does the feed's "latest" address lead to it, so no
+# installed copy sees a version before it is published.
+on:
+  push:
+    tags: ['v*']
+
+# One release at a time, and never cancelled half-way.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # The same macOS image and Xcode as CI's Check (ci.yml says why). No Rust
+  # cache: a release is built from its source alone.
+  release:
+    name: Release
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      # To create the draft release and attach its files.
+      contents: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: just,cargo-about
+      - name: The tag names the version in Cargo.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(just _version)"
+          if [ "${TAG}" != "v${version}" ]; then
+            echo "::error::The tag ${TAG} does not name the version in Cargo.toml, ${version}."
+            exit 1
+          fi
+      - name: The update key's public half is set
+        run: |
+          if [ -z "$(just --evaluate sparkle_public_key)" ]; then
+            echo "::error::sparkle_public_key in the justfile is empty; installed copies could not verify this update."
+            exit 1
+          fi
+      - name: Lint, Rust tests, Swift tests, changelog
+        run: just check
+      - name: Third-party notices match Cargo.lock and the app's fonts
+        run: just check-notices
+      - name: Open the signing keychain
+        env:
+          CUVEE_SIGNING_P12: ${{ secrets.CUVEE_SIGNING_P12 }}
+          CUVEE_SIGNING_P12_PASSWORD: ${{ secrets.CUVEE_SIGNING_P12_PASSWORD }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/signing"
+          printf '%s' "${CUVEE_SIGNING_P12}" | base64 --decode > "${RUNNER_TEMP}/signing/Cuvee.p12"
+          identity="$(just signing-keychain "${RUNNER_TEMP}/signing/Cuvee.p12" "${RUNNER_TEMP}/signing")"
+          rm "${RUNNER_TEMP}/signing/Cuvee.p12"
+          echo "SIGNING_IDENTITY=${identity}" >> "${GITHUB_ENV}"
+      - name: Build, sign and pack the DMG
+        run: just dmg "${SIGNING_IDENTITY}" "${RUNNER_TEMP}/signing/signing.keychain-db"
+      - name: Sign the update and write the feed
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: just appcast
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(just _version)"
+          just changelog-notes "${version}" > "${RUNNER_TEMP}/notes.md"
+          gh release create "${TAG}" --draft --verify-tag \
+            --title "Cuvee ${version}" --notes-file "${RUNNER_TEMP}/notes.md" \
+            "build/Cuvee-${version}.dmg" "build/Cuvee-${version}.dmg.sha256" build/appcast.xml
+      # The keychain holds the certificate's private key: gone whatever
+      # happened above.
+      - name: Delete the signing keychain
+        if: always()
+        run: |
+          if [ -e "${RUNNER_TEMP}/signing/signing.keychain-db" ]; then
+            security delete-keychain "${RUNNER_TEMP}/signing/signing.keychain-db"
+          fi
+          rm -rf "${RUNNER_TEMP}/signing"

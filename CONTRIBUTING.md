@@ -114,6 +114,17 @@ backup of each outside GitHub:
   an Apple Developer ID, so Sparkle cannot rotate to a new key: without this
   one, installed copies can never update again.
 
+## Releasing
+
+Set the version in `Cargo.toml`, run `just changelog-assemble <version>`,
+and merge that. A tag `v<version>` on it then runs
+`.github/workflows/release.yml`: `just check`, the signed DMG, its checksum
+and the update feed, attached to a draft release. The maintainer tries the
+DMG and publishes the draft; installed copies see the version only then,
+because a draft never becomes the latest release the feed address leads
+to. The workflow reads three secrets: `CUVEE_SIGNING_P12` (the `.p12` file
+in base64), `CUVEE_SIGNING_P12_PASSWORD` and `SPARKLE_ED_PRIVATE_KEY`.
+
 ## Security issues
 
 Report them privately, as [SECURITY.md](SECURITY.md) describes, not in an
