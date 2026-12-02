@@ -213,3 +213,57 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
     await model.apply()
     #expect(!model.isSelected(Sample.crossOverPreview, in: .dxmt))
 }
+
+// MARK: - A bottle's components
+
+@Test @MainActor func aBottlesGPTKNeedsACrossOverWithCuveesGPTKFirst() async {
+    let games = bottle("Games", .d3dmetal)
+    let model = AppModel(
+        engine: FixedEngine(runners: [crossOver], bottles: [games]), sessionStore: MemorySessionStore(),
+        isSampleData: true)
+    await model.refresh()
+    #expect(model.eligibility(of: games, in: .gptk) == .unavailable(AppModel.gptkOnACrossOverFirst))
+    model.setSelected(true, crossOver.path, in: .gptk)
+    #expect(model.eligibility(of: games, in: .gptk).canTick)
+}
+
+@Test @MainActor func aBottlesGPTKTickGoesWithTheCrossOversThatItNeeded() async {
+    let games = bottle("Games", .d3dmetal)
+    let model = AppModel(
+        engine: FixedEngine(runners: [crossOver], bottles: [games]), sessionStore: MemorySessionStore(),
+        isSampleData: true)
+    await model.refresh()
+    model.setSelected(true, crossOver.path, in: .gptk)
+    model.setSelected(true, games.path, in: .gptk)
+    model.setSelected(false, crossOver.path, in: .gptk)
+    #expect(!model.isSelected(games.path, in: .gptk))
+}
+
+@Test @MainActor func aCrossOverWithCuveesGPTKLetsABottleTakeItAlone() async {
+    var withGPTK = crossOver
+    withGPTK.gptk = .installed(version: "4.0 beta 3")
+    let games = bottle("Games", .d3dmetal)
+    let model = AppModel(
+        engine: FixedEngine(runners: [withGPTK], bottles: [games]), sessionStore: MemorySessionStore(),
+        isSampleData: true)
+    await model.refresh()
+    #expect(model.eligibility(of: games, in: .gptk) == .available)
+}
+
+@Test @MainActor func aYaaglWithAnythingDoesNotCountAsACrossOversGPTK() async {
+    var yaagl = crossOver
+    yaagl.kind = .yaagl
+    yaagl.gptk = .installed(version: "4.0 beta 3")
+    let games = bottle("Games", .d3dmetal)
+    let model = AppModel(
+        engine: FixedEngine(runners: [yaagl], bottles: [games]), sessionStore: MemorySessionStore(),
+        isSampleData: true)
+    await model.refresh()
+    #expect(model.eligibility(of: games, in: .gptk) == .unavailable(AppModel.gptkOnACrossOverFirst))
+}
+
+@Test @MainActor func aBottlesDXMTRowSaysItIsComing() async {
+    let model = await loaded(.typical)
+    let dxmtBottle = model.bottles.first { $0.backend == .dxmt }
+    #expect(dxmtBottle.map { model.eligibility(of: $0, in: .dxmt) } == .unavailable(AppModel.dxmtBottlesComing))
+}

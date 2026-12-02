@@ -206,7 +206,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     let bottle = try #require(model.bottles.first)
     for section in PatchSection.allCases { #expect(model.unavailableReason(section) == nil) }
     // DXMT goes into runners only: a bottle says so and cannot be ticked.
-    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtBottlesNotYet))
+    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtBottlesComing))
     #expect(!model.canRestore(bottle: bottle, in: .dxmt))
     // A refresh lists DXMT's builds now that they can be installed.
     #expect(model.dxmtBuilds.value == [])

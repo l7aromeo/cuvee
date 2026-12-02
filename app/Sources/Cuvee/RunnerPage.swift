@@ -91,9 +91,6 @@ struct RunnerPage: View {
             case .crossover: sentences.append("The DXMT build and Direct3D 12 apply to every runner with DXMT.")
             case .yaagl: sentences.append("The DXMT build applies to every runner with DXMT.")
             }
-            if model.pageBottles(of: runner.kind).contains(where: { model.bottles(in: .dxmt).contains($0) }) {
-                sentences.append(AppModel.dxmtNotForBottles)
-            }
         }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
@@ -318,9 +315,7 @@ private struct BottleRow: View {
                     result: model.results[ResultKey(section, bottle.path)],
                     resultNotes: model.resultNotes[ResultKey(section, bottle.path)] ?? [],
                     details: section == .gptk ? bottle.gptkDetails : [],
-                    // The page says once that DXMT cannot go into bottles.
-                    hidesReason: model.unavailableReason(section) != nil
-                        || model.eligibility(of: bottle, in: section) == .unavailable(AppModel.dxmtBottlesNotYet),
+                    hidesReason: model.unavailableReason(section) != nil,
                     restore: { Task { await model.restore(bottle.path, in: section) } }
                 )
             }

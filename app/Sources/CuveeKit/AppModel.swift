@@ -356,12 +356,15 @@ public final class AppModel {
             case .ownValues, .partial, .notSet: return .available
             }
         case .gptk:
+            // The engine leaves a bottle alone when no CrossOver ends the job
+            // with Cuvee's GPTK, so the row says so before a run.
+            if !hasOrGetsCuveesGPTK { return .unavailable(Self.gptkOnACrossOverFirst) }
             switch bottle.gptkFiles {
             case nil: return componentEligibility(bottle.gptk, wanted: chosenGPTKVersion?.version)
             case .patched: return .redo("Already has GPTK's files. Ticking it copies them again.")
             default: return .available
             }
-        case .dxmt: return .unavailable(Self.dxmtBottlesNotYet)
+        case .dxmt: return .unavailable(Self.dxmtBottlesComing)
         }
     }
 
@@ -428,6 +431,9 @@ public final class AppModel {
             selection[section, default: []].insert(target)
         } else {
             selection[section, default: []].remove(target)
+            // A row that needed this one, as a bottle's GPTK needs a
+            // CrossOver's, loses its tick with it.
+            pruneSelection()
         }
     }
 
@@ -1006,11 +1012,22 @@ public final class AppModel {
         return .install(version: version, runners: runners, bottles: bottles)
     }
 
-    /// Why a bottle cannot take DXMT, in the engine's words: it installs
-    /// into runners only for now, and refuses a job that names a bottle.
-    public static let dxmtBottlesNotYet = "\(dxmtNotForBottles) Pick runners only."
-    /// That DXMT cannot go into bottles, as the page says it once.
-    public static let dxmtNotForBottles = "DXMT cannot go into bottles yet."
+    /// Why a bottle's DXMT row cannot be ticked: the engine installs DXMT
+    /// into runners only for now; bottles get it in a later version.
+    public static let dxmtBottlesComing = "DXMT for bottles is coming in a later version of Cuvee."
+
+    /// Why a bottle's GPTK row cannot be ticked while no CrossOver has
+    /// Cuvee's GPTK or is ticked to get it.
+    public static let gptkOnACrossOverFirst = "Install GPTK on a CrossOver first (tick it in Components)."
+
+    /// True when a CrossOver has Cuvee's GPTK installed, or is ticked to get
+    /// it in the next Apply.
+    private var hasOrGetsCuveesGPTK: Bool {
+        let ticked = selection[.gptk, default: []]
+        return runners.contains { runner in
+            runner.kind == .crossover && (Self.isCuveeInstall(runner.gptk) || ticked.contains(runner.path))
+        }
+    }
 
     /// Result of a target the engine never reported on: it was not checked,
     /// and saying nothing would let the row look done.
