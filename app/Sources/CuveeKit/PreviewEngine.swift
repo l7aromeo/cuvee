@@ -322,8 +322,9 @@ public actor PreviewEngine: PatchEngine {
         case .restoreWineIdentity: ["Finding the kept originals"]
         case .installGPTK: ["Opening the disk image", "Signing DLLs"]
         case .restoreGPTK: ["Finding the kept originals"]
-        case .installDXMT(let build, let d3d12, _, _):
+        case .installDXMT(let build?, let d3d12, _, _):
             ["Downloading DXMT \(build.shortName)" + (d3d12 ? " with Direct3D 12" : ""), "Signing DLLs"]
+        case .installDXMT(nil, _, _, _): ["Copying DXMT's NVIDIA DLLs"]
         case .restoreDXMT: ["Finding the kept originals"]
         }
     }
@@ -348,6 +349,7 @@ public actor PreviewEngine: PatchEngine {
                 runners[index].gptk = .installed(version: version.version)
             case .restoreGPTK: runners[index].gptk = .stock(version: "3.0")
             case .installDXMT(let build, let d3d12, _, _):
+                guard let build else { break }
                 runners[index].dxmt = .installed(version: build.shortName)
                 runners[index].dxmtNotes = Self.dxmtNotes(d3d12: d3d12)
                 runners[index].dxmtHasD3D12 = d3d12
@@ -363,8 +365,19 @@ public actor PreviewEngine: PatchEngine {
             case .restoreWineIdentity: bottles[index].identity = .notSet
             case .installGPTK(let version, _, _, _): bottles[index].gptk = .installed(version: version.version)
             case .restoreGPTK: bottles[index].gptk = .absent
-            case .installDXMT(let build, _, _, _): bottles[index].dxmt = .installed(version: build.shortName)
-            case .restoreDXMT: bottles[index].dxmt = .absent
+            case .installDXMT:
+                // The engine reads the bottle's DLLs by whose copy they are.
+                bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: .dxmt)
+                if !bottles[index].nvidiaExtension {
+                    bottles[index].nvidiaExtension = true
+                    bottles[index].nvidiaExtensionAdded = true
+                }
+            case .restoreDXMT:
+                bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: nil)
+                if bottles[index].nvidiaExtensionAdded {
+                    bottles[index].nvidiaExtension = false
+                    bottles[index].nvidiaExtensionAdded = false
+                }
             }
         }
     }
@@ -388,6 +401,14 @@ enum Sample {
     /// A second Yaagl edition, with its own folder and Wine.
     static let yaaglZZZ = home.appending(path: "Library/Application Support/Yaagl ZZZ OS", directoryHint: .isDirectory)
     static let bottleRoot = home.appending(path: "CrossOverBottles", directoryHint: .isDirectory)
+
+    /// A bottle's trusted root and NVIDIA DLLs: `copier`'s copies with the
+    /// root trusted, or the vendor's without it.
+    static func dxmtBottleParts(copier: DLLCopier?) -> [WinePart] {
+        let state: WinePart.State = copier == nil ? .original : .patched
+        return [WinePart(BackendEngine.trustedRoot, state)]
+            + ["nvapi64.dll", "nvngx.dll"].map { WinePart($0, state, copier: copier) }
+    }
 
     /// Two device drivers a removed CrossOver left running in the D3DMetal
     /// bottle, as on the developer Mac.
@@ -442,9 +463,12 @@ enum Sample {
                     Bottle(
                         name: "D3DMetal", path: bottleRoot.appending(path: "D3DMetal"), runner: .crossover,
                         backend: .d3dmetal, identity: .set, gptk: .installed(version: "4.0 beta 3")),
+                    // The developer Mac's DXMT bottle: the vendor's DLLs
+                    // in system32, and its own DXMT_ENABLE_NVEXT=1.
                     Bottle(
                         name: "DXMT", path: bottleRoot.appending(path: "DXMT"), runner: .crossover,
-                        backend: .dxmt, identity: .set, dxmt: .installed(version: "v0.80")),
+                        backend: .dxmt, identity: .set, mirrorParts: dxmtBottleParts(copier: nil),
+                        dxmt: .unknown, nvidiaExtension: true),
                 ]
             )
         case .fresh:

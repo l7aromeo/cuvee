@@ -104,6 +104,10 @@ public struct WinePart: Sendable, Hashable {
     /// "nvapi64.dll".
     public var label: String
     public var state: State
+    /// For a DLL Cuvee mirrors into a bottle: whose copy is there now. Nil
+    /// for everything else, and for a DLL that is the vendor's, someone
+    /// else's, replaced since or missing.
+    public var copier: DLLCopier?
 
     public enum State: Sendable, Hashable {
         case missing
@@ -124,9 +128,10 @@ public struct WinePart: Sendable, Hashable {
         case reverted
     }
 
-    public init(_ label: String, _ state: State) {
+    public init(_ label: String, _ state: State, copier: DLLCopier? = nil) {
         self.label = label
         self.state = state
+        self.copier = copier
     }
 
     /// True when the part says something its runner's summary does not.
@@ -340,11 +345,16 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     public var backend: GraphicsBackend
     public var identity: BottleIdentity
     public var gptk: ComponentState
-    /// GPTK in the bottle file by file, as the engine read it: whether the
-    /// bottle trusts Cuvee's signing root, then the NVIDIA DLLs Cuvee puts
-    /// in its system32. Empty when the engine does not report them.
-    public var gptkParts: [WinePart]
+    /// What GPTK and DXMT put in the bottle, file by file, as the engine
+    /// read it: whether the bottle trusts Cuvee's signing root first, then
+    /// the NVIDIA DLLs either mirrors into its system32, each with whose
+    /// copy it is. Empty when the engine does not report them.
+    public var mirrorParts: [WinePart]
     public var dxmt: ComponentState
+    /// DXMT_ENABLE_NVEXT is "1", which DXMT needs to present an NVIDIA card.
+    public var nvidiaExtension: Bool
+    /// DXMT_ENABLE_NVEXT is "1" because Cuvee added it, and still is.
+    public var nvidiaExtensionAdded: Bool
     public var pickedByHand: Bool
 
     public init(
@@ -354,8 +364,10 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         backend: GraphicsBackend,
         identity: BottleIdentity,
         gptk: ComponentState = .absent,
-        gptkParts: [WinePart] = [],
+        mirrorParts: [WinePart] = [],
         dxmt: ComponentState = .absent,
+        nvidiaExtension: Bool = false,
+        nvidiaExtensionAdded: Bool = false,
         pickedByHand: Bool = false
     ) {
         self.name = name
@@ -364,27 +376,55 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         self.backend = backend
         self.identity = identity
         self.gptk = gptk
-        self.gptkParts = gptkParts
+        self.mirrorParts = mirrorParts
         self.dxmt = dxmt
+        self.nvidiaExtension = nvidiaExtension
+        self.nvidiaExtensionAdded = nvidiaExtensionAdded
         self.pickedByHand = pickedByHand
     }
 
-    /// GPTK's files in the bottle in one state: patched when every part is,
-    /// original when none is and none was replaced since, partly patched
-    /// otherwise. Nil when the engine does not report the parts.
-    public var gptkFiles: PatchState? {
-        guard !gptkParts.isEmpty else { return nil }
-        let patched = gptkParts.filter { $0.state == .patched }.count
-        if patched == gptkParts.count { return .patched }
-        if patched == 0, !gptkParts.contains(where: { $0.state == .reverted }) { return .original }
+    /// GPTK's files in the bottle in one state.
+    public var gptkFiles: PatchState? { files(of: .gptk) }
+
+    /// DXMT's files in the bottle in one state.
+    public var dxmtFiles: PatchState? { files(of: .dxmt) }
+
+    /// One mirror's files in one state: patched when the root is trusted
+    /// and every DLL is its copy, original when nothing is and nothing was
+    /// replaced since, partly patched otherwise. The other mirror's copy
+    /// counts as not this one's. Nil when the engine does not report them.
+    public func files(of copier: DLLCopier) -> PatchState? {
+        guard !mirrorParts.isEmpty else { return nil }
+        let ours = mirrorParts.filter { $0.state == .patched && ($0.copier == nil || $0.copier == copier) }.count
+        if ours == mirrorParts.count { return .patched }
+        if ours == 0, !mirrorParts.contains(where: { $0.state == .reverted }) { return .original }
         return .partlyPatched
     }
 
-    /// What the GPTK row says beyond the badge: each part that tells more
+    /// The other mirror, when its copy is where `copier` puts a DLL.
+    public func replacement(of copier: DLLCopier) -> DLLCopier? {
+        mirrorParts.lazy.compactMap(\.copier).first { $0 != copier }
+    }
+
+    /// What a mirror's row says beyond the badge: each part that tells more
     /// than the summary.
-    public var gptkDetails: [String] {
-        guard let summary = gptkFiles else { return [] }
-        return gptkParts.filter { $0.addsTo(summary) }.map(\.sentence)
+    public func details(of copier: DLLCopier) -> [String] {
+        guard let summary = files(of: copier) else { return [] }
+        return mirrorParts.filter { $0.addsTo(summary) }.map(\.sentence)
+    }
+}
+
+/// Which of Cuvee's mirrors put a DLL in a bottle's system32: GPTK's and
+/// DXMT's builds each carry their own nvapi64.dll and nvngx.dll.
+public enum DLLCopier: Sendable, Hashable {
+    case gptk
+    case dxmt
+
+    public var title: String {
+        switch self {
+        case .gptk: "GPTK"
+        case .dxmt: "DXMT"
+        }
     }
 }
 

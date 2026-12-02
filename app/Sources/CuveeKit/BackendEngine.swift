@@ -157,7 +157,10 @@ public struct BackendEngine: PatchEngine {
                 let (apps, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
                 work = { _ = try engine.restoreGptk(apps: apps, bottles: bottles, listener: listener) }
             case .installDXMT(let build, let d3d12, let runners, let bottles):
-                guard let record = build.record else {
+                // No build names bottles alone: the engine takes DXMT's DLLs
+                // from a CrossOver that has Cuvee's DXMT.
+                let record = build?.record
+                if let build, record == nil {
                     continuation.finish(
                         throwing: EngineError.failed(
                             "DXMT \(build.shortName) was not listed by the engine. List DXMT's builds again."))
@@ -411,6 +414,10 @@ extension BackendEngine {
         for result in report.runners where !result.notes.isEmpty {
             continuation.yield(.notes(target: url(of: result.path), result.notes))
         }
+        for result in report.bottles {
+            let notes = result.notes + result.files.compactMap { file in file.note.map { "\(file.label): \($0)" } }
+            if !notes.isEmpty { continuation.yield(.notes(target: url(of: result.path), notes)) }
+        }
     }
 
     static func runner(_ runner: CuveeBackend.Runner, dxmt view: Result<DxmtView, EngineError>? = nil) -> Runner {
@@ -501,10 +508,21 @@ extension BackendEngine {
             backend: backend(bottle.backend),
             identity: identity(bottle.identity),
             gptk: .unknown,
-            gptkParts: [WinePart(trustedRoot, part(bottle.trustsCuveeCa))]
-                + bottle.gptkDlls.map { WinePart($0.label, part($0.after)) },
-            dxmt: .unknown
+            mirrorParts: [WinePart(trustedRoot, part(bottle.trustsCuveeCa))]
+                + bottle.mirroredDlls.map { dll in
+                    WinePart(dll.file.label, part(dll.file.after), copier: dll.copier.map(copier))
+                },
+            dxmt: .unknown,
+            nvidiaExtension: bottle.nvidiaExtension,
+            nvidiaExtensionAdded: bottle.nvidiaExtensionAdded
         )
+    }
+
+    static func copier(_ copier: CuveeBackend.Copier) -> DLLCopier {
+        switch copier {
+        case .gptk: .gptk
+        case .dxmt: .dxmt
+        }
     }
 
     static func kind(_ kind: CuveeBackend.RunnerKind) -> RunnerKind {

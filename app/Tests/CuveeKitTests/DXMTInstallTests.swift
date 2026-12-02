@@ -11,7 +11,7 @@ import Testing
 
 /// What the stand-in engine was asked for an install.
 private struct InstallCall: Sendable {
-    var build: CuveeBackend.DxmtBuild
+    var build: CuveeBackend.DxmtBuild?
     var runners: [String]
     var bottles: [String]
     var d3d12: Bool
@@ -42,7 +42,7 @@ private final class InstallBridge: CuveeEngine, @unchecked Sendable {
     }
 
     override func installDxmt(
-        build: CuveeBackend.DxmtBuild, runners: [String], bottles: [String], d3d12: Bool, listener: JobListener,
+        build: CuveeBackend.DxmtBuild?, runners: [String], bottles: [String], d3d12: Bool, listener: JobListener,
         cancel: CancelToken
     ) throws -> DxmtJobReport {
         installs.withLock {
@@ -67,7 +67,7 @@ private final class InstallBridge: CuveeEngine, @unchecked Sendable {
                 DxmtRunnerResult(
                     path: path, name: "Made-up", kind: .crossOver, outcome: outcome, notes: notes,
                     view: view(source: .vendor))
-            })
+            }, bottles: [])
     }
 }
 
@@ -272,19 +272,18 @@ private final class NotingEngine: PatchEngine {
     #expect(model.resultNotes[ResultKey(.dxmt, crossOver)] == nil)
 }
 
-@Test @MainActor func dxmtIsPlannedForRunnersOnlyEvenIfABottleIsTicked() async throws {
+@Test @MainActor func aTickedDXMTBottleGoesWithTheRunnersInOneJob() async throws {
     let model = AppModel(
         engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     let bottle = try #require(model.bottles.first { $0.name == "DXMT" })
-    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtBottlesComing))
     model.setSelected(true, bottle.path, in: .dxmt)
-    #expect(model.plannedJobs().isEmpty)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
-    guard case .installDXMT(_, _, let runners, let bottles) = model.plannedJobs().first else {
+    guard case .installDXMT(let build, _, let runners, let bottles) = model.plannedJobs().first else {
         Issue.record("a ticked DXMT runner must plan a DXMT job")
         return
     }
+    #expect(build != nil)
     #expect(runners == [Sample.crossOverPreview])
-    #expect(bottles.isEmpty)
+    #expect(bottles == [bottle.path])
 }

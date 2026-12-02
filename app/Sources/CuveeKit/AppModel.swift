@@ -446,9 +446,41 @@ public final class AppModel {
             case .patched: return .redo("Already has GPTK's files. Ticking it copies them again.")
             default: return .available
             }
-        case .dxmt: return .unavailable(Self.dxmtBottlesComing)
+        case .dxmt:
+            // The engine leaves these bottles alone, saying why only once a
+            // job runs; the row says it before.
+            switch bottle.backend {
+            case .dxmt: break
+            case .d3dmetal: return .unavailable(Self.dxmtNotOnD3DMetal)
+            case .other, .unset: return .unavailable(Self.dxmtNotUsed)
+            }
+            if !hasOrGetsCuveesDXMT { return .unavailable(Self.dxmtOnACrossOverFirst) }
+            switch bottle.dxmtFiles {
+            case nil: return componentEligibility(bottle.dxmt, wanted: chosenDXMTBuild?.shortName)
+            case .patched: return .redo("Already has DXMT's NVIDIA DLLs. Ticking it copies them again.")
+            default: return .available
+            }
         }
     }
+
+    /// What a DXMT bottle's row says about DXMT_ENABLE_NVEXT, which DXMT
+    /// needs to present an NVIDIA card. A value of the bottle's own other
+    /// than "1" is seen only in a job's note.
+    public func nvidiaExtensionNote(of bottle: Bottle) -> String {
+        if bottle.nvidiaExtensionAdded { return Self.nvidiaExtensionAdded }
+        if bottle.nvidiaExtension { return Self.nvidiaExtensionOwn }
+        let notes = resultNotes[ResultKey(.dxmt, bottle.path)] ?? []
+        if notes.contains(where: { $0.hasSuffix(Self.nvidiaExtensionTurnedOff) }) {
+            return Self.nvidiaExtensionTurnedOff + "."
+        }
+        return Self.nvidiaExtensionWillBeAdded
+    }
+
+    public static let nvidiaExtensionAdded = "Cuvee turned on DXMT's NVIDIA extension."
+    public static let nvidiaExtensionOwn = "NVIDIA extension on in this bottle's settings."
+    /// The engine's note when a bottle's own value keeps the extension off.
+    public static let nvidiaExtensionTurnedOff = "NVIDIA extension turned off in this bottle's settings"
+    public static let nvidiaExtensionWillBeAdded = "Ticking it also turns on DXMT's NVIDIA extension."
 
     private func componentEligibility(_ state: ComponentState, wanted: String?) -> Eligibility {
         switch state {
@@ -484,7 +516,9 @@ public final class AppModel {
             // GPTK files is Cuvee's, or was until something replaced it.
             guard let files = bottle.gptkFiles else { return Self.isCuveeInstall(bottle.gptk) }
             return files != .original
-        case .dxmt: return false
+        case .dxmt:
+            // Restore takes out DXMT's copies and the switch Cuvee added.
+            return bottle.mirrorParts.contains { $0.copier == .dxmt } || bottle.nvidiaExtensionAdded
         }
     }
 
@@ -542,12 +576,20 @@ public final class AppModel {
         if !(gptkRunners.isEmpty && gptkBottles.isEmpty), let version = chosenGPTKVersion, let session = appleSession {
             jobs.append(.installGPTK(version: version, session: session, runners: gptkRunners, bottles: gptkBottles))
         }
-        // DXMT goes into runners only for now; a bottle is never named.
-        let dxmtRunners = ticked(in: .dxmt).runners
-        if !dxmtRunners.isEmpty, let build = chosenDXMTBuild {
-            jobs.append(.installDXMT(build: build, d3d12: installsDXMTD3D12, runners: dxmtRunners, bottles: []))
-        }
+        if let dxmt = plannedDXMTJob { jobs.append(dxmt) }
         return jobs
+    }
+
+    /// The DXMT install for the ticked rows: runners with the chosen build
+    /// and the bottles with them; bottles alone, without a build, when no
+    /// runner can go and a CrossOver already has Cuvee's DXMT.
+    private var plannedDXMTJob: Job? {
+        let (runners, bottles) = ticked(in: .dxmt)
+        if !runners.isEmpty, let build = chosenDXMTBuild {
+            return .installDXMT(build: build, d3d12: installsDXMTD3D12, runners: runners, bottles: bottles)
+        }
+        guard !bottles.isEmpty, hasCuveesDXMT else { return nil }
+        return .installDXMT(build: nil, d3d12: false, runners: [], bottles: bottles)
     }
 
     private func ticked(in section: PatchSection) -> (runners: [URL], bottles: [URL]) {
@@ -564,7 +606,7 @@ public final class AppModel {
         let gptkTicked = !selection[.gptk, default: []].isEmpty
         if gptkTicked, appleSession == nil { return "Sign in with Apple to install GPTK." }
         if gptkTicked, chosenGPTKVersion == nil { return "Waiting for the list of GPTK versions." }
-        if dxmtTickedWithoutBuild, !othersTicked { return noDXMTBuildReason }
+        if dxmtTickedWithoutBuild, !othersTicked, plannedDXMTJob == nil { return noDXMTBuildReason }
         if selection.values.allSatisfy(\.isEmpty) { return "Tick what you want to patch." }
         return nil
     }
@@ -572,12 +614,17 @@ public final class AppModel {
     /// Why Apply leaves the ticked DXMT rows out while it goes ahead with
     /// the rest: no DXMT build can be chosen. They stay ticked for later.
     public var dxmtLeftOutReason: String? {
-        guard dxmtTickedWithoutBuild, othersTicked, !run.isRunning else { return nil }
+        guard dxmtRunnersWithoutBuild, othersTicked || plannedDXMTJob != nil, !run.isRunning else { return nil }
         return "DXMT is left out: \(noDXMTBuildReason)"
     }
 
     private var dxmtTickedWithoutBuild: Bool {
         !selection[.dxmt, default: []].isEmpty && chosenDXMTBuild == nil
+    }
+
+    /// Runners ticked for DXMT with no build to install.
+    private var dxmtRunnersWithoutBuild: Bool {
+        !ticked(in: .dxmt).runners.isEmpty && chosenDXMTBuild == nil
     }
 
     private var othersTicked: Bool {
@@ -1094,13 +1141,31 @@ public final class AppModel {
         return .install(version: version, runners: runners, bottles: bottles)
     }
 
-    /// Why a bottle's DXMT row cannot be ticked: the engine installs DXMT
-    /// into runners only for now; bottles get it in a later version.
-    public static let dxmtBottlesComing = "DXMT for bottles is coming in a later version of Cuvee."
+    /// Why a bottle's DXMT row cannot be ticked while no CrossOver has
+    /// Cuvee's DXMT or is ticked to get it: its DLLs come from there.
+    public static let dxmtOnACrossOverFirst = "Install DXMT on a CrossOver first (tick it in Components)."
+    /// The engine's sentences for bottles a DXMT job leaves alone.
+    public static let dxmtNotOnD3DMetal =
+        "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK."
+    public static let dxmtNotUsed = "This bottle does not use DXMT."
 
     /// Why a bottle's GPTK row cannot be ticked while no CrossOver has
     /// Cuvee's GPTK or is ticked to get it.
     public static let gptkOnACrossOverFirst = "Install GPTK on a CrossOver first (tick it in Components)."
+
+    /// True when a CrossOver has Cuvee's DXMT, or is ticked to get it with a
+    /// build chosen.
+    private var hasOrGetsCuveesDXMT: Bool {
+        let ticked = selection[.dxmt, default: []]
+        return hasCuveesDXMT
+            || chosenDXMTBuild != nil
+                && runners.contains { $0.kind == .crossover && ticked.contains($0.path) }
+    }
+
+    /// True when a CrossOver has Cuvee's DXMT installed.
+    private var hasCuveesDXMT: Bool {
+        runners.contains { $0.kind == .crossover && Self.isCuveeInstall($0.dxmt) }
+    }
 
     /// True when a CrossOver has Cuvee's GPTK installed, or is ticked to get
     /// it in the next Apply.
