@@ -69,8 +69,10 @@ image they attach; one left behind by an interrupted run shows in
   [changelog.d/README.md](changelog.d/README.md) describes. Do not edit
   `CHANGELOG.md`; it is assembled from the fragments when a release is
   prepared.
-- **Third-party notices**, when `Cargo.lock` changes: run `just notices` and
-  commit `THIRD_PARTY_NOTICES.txt`.
+- **Third-party notices**, when `Cargo.lock` or the app's bundled fonts
+  change: run `just notices` and commit `THIRD_PARTY_NOTICES.txt`. A font
+  under `app/Sources/Cuvee/Resources/Fonts` has its licence file in the same
+  folder.
 - **Commits.** [Conventional Commits](https://www.conventionalcommits.org/):
   an imperative subject under 70 characters, such as `fix(core): refuse a
   bundle that is running`, and a body that says why.
