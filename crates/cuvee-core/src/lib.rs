@@ -63,7 +63,7 @@ pub use gptk::{
 };
 pub use identity::{DriverVersion, GpuIdentity, NVIDIA_VENDOR_ID, arch};
 pub use jobs::{
-    BottleResult, CancelToken, DxmtJobReport, DxmtRunnerResult, GptkBottleResult,
+    BottleResult, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, GptkBottleResult,
     GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink, NoSink, RunnerResult,
     TargetOutcome, fold,
 };

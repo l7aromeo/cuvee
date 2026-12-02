@@ -20,9 +20,10 @@
 //! 5. A bottle gets Cuvee's root, then GPTK's NVIDIA DLLs, from the first
 //!    CrossOver that ends the job with Cuvee's GPTK in place; with none,
 //!    it is left alone. Earlier roots of Cuvee's are taken out.
-//! 6. A DXMT bottle is left alone whole: DXMT brings its own DLLs, and the
-//!    root is only there for the DLLs Cuvee signs.
-//! 7. Restore puts back each bottle's DLLs, then takes out Cuvee's roots.
+//! 6. A DXMT bottle is left alone whole: the DXMT job puts DXMT's DLLs
+//!    into it.
+//! 7. Restore puts back what GPTK's copies replaced, leaving DXMT's, then
+//!    takes out Cuvee's roots once no DLL in the bottle is Cuvee's copy.
 
 use std::fs;
 use std::ops::ControlFlow;
@@ -38,7 +39,7 @@ use crate::crossover::{self, CrossOverInstall, GptkDir};
 use crate::dmg::{self, Attached};
 use crate::error::{Blocker, Error, Result};
 use crate::gptk::install::{self, Done, GptkKind, GptkSource, Stop, Work};
-use crate::gptk::mirror::{self, MIRRORED, Mirror};
+use crate::gptk::mirror::{self, Copier, MIRRORED, Mirror};
 use crate::gptk::{Payload, tree};
 use crate::jobs::{
     self, CancelToken, GptkBottleResult, GptkInstallResult, GptkJobReport, JobSink, TargetOutcome,
@@ -62,14 +63,16 @@ const USER_REG: &str = "user.reg";
 /// In a bottle's keep folder, the thumbprints of the roots Cuvee added,
 /// which any feature's DLLs may need.
 const CA_RECORD: &str = "ca.added";
-/// In a bottle's keep folder, GPTK's own: what its mirror replaced and
-/// wrote, apart from other features that mirror DLLs of the same names.
-const GPTK_KEEP: &str = "gptk";
+/// In a bottle's keep folder, the mirror's: what GPTK's and DXMT's copies
+/// replaced, and the record of who wrote each. Both write DLLs of the same
+/// names, so they share it.
+const MIRROR_KEEP: &str = "gptk";
 /// Why restore leaves the root in a bottle whose DLL it could not put back.
-const KEPT_FOR_DLLS: &str =
+pub(super) const KEPT_FOR_DLLS: &str =
     "kept, because a DLL in the bottle is still Cuvee's copy, which needs it";
 /// Why install leaves the DLLs of a bottle that does not trust the root.
-const NOT_TRUSTED: &str = "left as it was, because the bottle does not trust Cuvee's root";
+pub(super) const NOT_TRUSTED: &str =
+    "left as it was, because the bottle does not trust Cuvee's root";
 
 /// The downloaded image, deleted when the job is done with it.
 struct Image(PathBuf);
@@ -192,7 +195,7 @@ impl Engine {
                     for dll in MIRRORED {
                         files.push(match &gptk {
                             Some(gptk) if trusts => {
-                                mirror.mirror(dll, &mirror::source(gptk, dll), root)
+                                mirror.mirror(dll, &mirror::source(gptk, dll), root, Copier::Gptk)
                             }
                             _ => untouched(mirror.status(dll), NOT_TRUSTED),
                         });
@@ -252,8 +255,10 @@ impl Engine {
                     // The DLLs go first, the root they need last, and only
                     // once none is Cuvee's copy; the report still lists the
                     // root first.
-                    let mut files: Vec<FileReport> =
-                        MIRRORED.iter().map(|dll| mirror.restore(dll)).collect();
+                    let mut files: Vec<FileReport> = MIRRORED
+                        .iter()
+                        .map(|dll| mirror.restore(dll, Copier::Gptk))
+                        .collect();
                     let needed = files.iter().any(|f| f.after == FileState::Patched);
                     let trusted = match (&root, needed) {
                         (Some(root), false) => trust.unset(root),
@@ -309,7 +314,7 @@ impl Engine {
             reasons.extend(self.others_running(&installs));
         }
         for bottle in changing {
-            let (trust, mirror) = self.gptk_bottle(&bottle.dir);
+            let (trust, mirror) = self.bottle_mirror(&bottle.dir);
             let (mut existing, mut created) = mirror.written();
             existing.extend([trust.user_reg, trust.added_record.clone()]);
             created.push(trust.added_record);
@@ -328,7 +333,7 @@ impl Engine {
 
     /// Blockers for each CrossOver found but not named that is running: a
     /// bottle may be running in it. Those named have their own.
-    fn others_running(&self, named: &[CrossOverInstall]) -> Vec<Blocker> {
+    pub(super) fn others_running(&self, named: &[CrossOverInstall]) -> Vec<Blocker> {
         let others: Vec<PathBuf> = crossover::find(&self.paths)
             .into_iter()
             .map(|install| install.app)
@@ -360,20 +365,21 @@ impl Engine {
         reasons
     }
 
-    /// The trusted root and the mirrored DLLs of the bottle at `dir`.
-    pub(crate) fn gptk_bottle(&self, dir: &Path) -> (RootTrust, Mirror) {
+    /// The trusted root and the mirrored DLLs of the bottle at `dir`, which
+    /// GPTK's and DXMT's jobs share.
+    pub(crate) fn bottle_mirror(&self, dir: &Path) -> (RootTrust, Mirror) {
         let keep = self.paths.bottle(dir);
         let trust = RootTrust {
             user_reg: dir.join(USER_REG),
             added_record: keep.join(CA_RECORD),
         };
-        (trust, Mirror::new(dir, &keep.join(GPTK_KEEP)))
+        (trust, Mirror::new(dir, &keep.join(MIRROR_KEEP)))
     }
 
     /// The bottle at `dir` as GPTK sees it: whether it trusts Cuvee's
     /// root, and each mirrored DLL. The root is the one kept, if any.
     pub(crate) fn gptk_bottle_status(&self, dir: &Path) -> (FileState, Vec<FileReport>) {
-        let (trust, mirror) = self.gptk_bottle(dir);
+        let (trust, mirror) = self.bottle_mirror(dir);
         let root = signing::kept_root(&self.paths.signing());
         let trusted = match &root {
             Some(root) => trust.state(root),
@@ -393,7 +399,7 @@ impl Engine {
         sink: &dyn JobSink,
         act: impl FnOnce(&RootTrust, &Mirror) -> Vec<FileReport>,
     ) -> GptkBottleResult {
-        let (trust, mirror) = self.gptk_bottle(&bottle.dir);
+        let (trust, mirror) = self.bottle_mirror(&bottle.dir);
         let (outcome, files) = match gate {
             Err(reason) => {
                 sink.log(&format!("{}: {reason}", bottle.name));

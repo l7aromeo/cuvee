@@ -28,6 +28,9 @@ const DXMT_ID_OPTION: &str = "dxgi.customDeviceId";
 const DXMT_NAME_OPTION: &str = "dxgi.customDeviceDesc";
 const DXMT_OPTION_SEPARATOR: char = ';';
 
+mod nvext;
+pub(crate) use nvext::NvidiaSwitch;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Backend {
     D3DMetal,
@@ -83,11 +86,11 @@ pub struct Bottle {
     /// bottles of its family.
     pub family: RunnerKind,
     /// Whether the bottle trusts the root of Cuvee's signing chain, which
-    /// the GPTK DLLs Cuvee signs need. Filled by the engine, which knows
-    /// where the root and the records are kept.
+    /// the GPTK and DXMT DLLs Cuvee signs need. Filled by the engine, which
+    /// knows where the root and the records are kept.
     pub trusts_cuvee_ca: FileState,
-    /// GPTK's NVIDIA DLLs in the bottle's `system32`, as Cuvee mirrored
-    /// them. Filled by the engine, as above.
+    /// The NVIDIA DLLs in the bottle's `system32` that Cuvee mirrors, from
+    /// GPTK or from DXMT. Filled by the engine, as above.
     pub gptk_dlls: Vec<FileReport>,
 }
 

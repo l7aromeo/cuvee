@@ -1058,7 +1058,7 @@ fn restore_without_a_kept_root_still_takes_out_cuvee_s_roots() {
     let f = fixture();
     let games = f.bottle("Games", "d3dmetal");
     let engine = f.engine_without_key();
-    let (trust, _) = engine.gptk_bottle(&games);
+    let (trust, _) = engine.bottle_mirror(&games);
     assert_eq!(trust.set(identity().root()).outcome, Outcome::Patched);
     let view = engine.bottle_at(&games).unwrap();
     assert_eq!(view.trusts_cuvee_ca, FileState::Original, "no root is kept");
@@ -1155,7 +1155,7 @@ fn restore_keeps_the_root_while_a_dll_is_still_cuvee_s_copy() {
     let kept = f
         .paths
         .bottle(&games)
-        .join(GPTK_KEEP)
+        .join(MIRROR_KEEP)
         .join("system32")
         .join(MIRRORED[0]);
     fs::set_permissions(&kept, fs::Permissions::from_mode(0o000)).unwrap();

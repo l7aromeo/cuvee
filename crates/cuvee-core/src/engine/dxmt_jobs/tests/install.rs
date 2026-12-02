@@ -9,6 +9,7 @@ use crate::dxmt::DxmtSource;
 use crate::dxmt::nvapi::tests::pe::Dll;
 use crate::dxmt::payload::tests::builtin_dll;
 use crate::gptk::install::testing::signed_dll;
+use crate::report::Outcome;
 use crate::signing::testing::foreign_identity;
 
 const YAAGL_VERSION: &str = "654f547";
@@ -156,34 +157,37 @@ fn a_build_is_downloaded_once_and_goes_into_each_runner_with_its_own_nvapi() {
 }
 
 #[test]
-fn a_job_on_bottles_or_on_nothing_is_refused_before_anything_is_asked() {
+fn a_job_on_nothing_or_on_what_is_not_there_is_refused_before_anything_is_asked() {
     let setup = Setup::release();
     let runners = setup.runners();
     let engine = setup.job_engine(Vec::new());
     let build = DxmtBuild::Release(release(&setup.archive));
     let sink = Recorder::new(None);
-    let bottle = setup.tmp.path().join("Bottles/Steam");
+    let games = setup.bottle("Games", DXMT_ENV);
     let error = engine
         .install_dxmt(
             &build,
-            std::slice::from_ref(&runners.crossover),
-            std::slice::from_ref(&bottle),
+            &[],
+            std::slice::from_ref(&games),
             false,
             &sink,
             &sink.cancel,
         )
         .unwrap_err();
-    assert!(
-        matches!(error, Error::Dxmt(DxmtError::BottlesNotYet)),
-        "{error:?}"
-    );
-    let error = engine
-        .restore_dxmt(std::slice::from_ref(&runners.crossover), &[bottle], &sink)
+    assert!(matches!(error, Error::NothingNamed), "{error:?}");
+    let error = engine.restore_dxmt(&[], &[], &sink).unwrap_err();
+    assert!(matches!(error, Error::NothingNamed), "{error:?}");
+    for job in [true, false] {
+        let not_a_bottle = [setup.tmp.path().join("Bottles/Steam")];
+        let crossover = std::slice::from_ref(&runners.crossover);
+        let error = if job {
+            engine.install_dxmt(&build, crossover, &not_a_bottle, false, &sink, &sink.cancel)
+        } else {
+            engine.restore_dxmt(crossover, &not_a_bottle, &sink)
+        }
         .unwrap_err();
-    assert!(
-        matches!(error, Error::Dxmt(DxmtError::BottlesNotYet)),
-        "{error:?}"
-    );
+        assert!(matches!(error, Error::NotBottle { .. }), "{error:?}");
+    }
     let error = engine
         .install_dxmt(&build, &[], &[], false, &sink, &sink.cancel)
         .unwrap_err();
@@ -490,4 +494,443 @@ fn a_job_needs_room_for_the_build_each_new_folder_and_each_first_kept_folder() {
             (yaagl.dir.clone(), FOLDER_BYTES),
         ]
     );
+}
+
+// Bottles.
+
+const DXMT_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"dxmt\"\n";
+const NVEXT_LINE: &str = "\"DXMT_ENABLE_NVEXT\" = \"1\"";
+const BOTTLE_USER_REG: &str = "WINE REGISTRY Version 2
+;; All keys relative to REGISTRY\\\\User\\\\S-1-5-21-0-0-0-1000
+
+#arch=win64
+
+[Environment] 1794223111
+\"TEMP\"=\"C:\\\\temp\"
+";
+
+impl Setup {
+    /// A made-up bottle named `name` with `env` in its environment, and
+    /// CrossOver's placeholders in system32.
+    fn bottle(&self, name: &str, env: &str) -> PathBuf {
+        let dir = self.paths.bottle_dir.join(name);
+        fs::create_dir_all(dir.join("drive_c/windows/system32")).unwrap();
+        fs::write(
+            dir.join("cxbottle.conf"),
+            format!("[EnvironmentVariables]\n{env}"),
+        )
+        .unwrap();
+        fs::write(dir.join("user.reg"), BOTTLE_USER_REG).unwrap();
+        for dll in MIRRORED {
+            fs::write(system32(&dir, dll), format!("placeholder for {dll}")).unwrap();
+        }
+        dir
+    }
+
+    fn install_with(
+        &self,
+        engine: &Engine,
+        runners: &[PathBuf],
+        bottles: &[PathBuf],
+        sink: &Recorder,
+    ) -> Result<DxmtJobReport> {
+        engine.install_dxmt(
+            &DxmtBuild::Release(release(&self.archive)),
+            runners,
+            bottles,
+            false,
+            sink,
+            &sink.cancel,
+        )
+    }
+}
+
+fn system32(bottle: &Path, dll: &str) -> PathBuf {
+    bottle.join("drive_c/windows/system32").join(dll)
+}
+
+fn files(result: &DxmtBottleResult) -> Vec<(String, Outcome)> {
+    result
+        .files
+        .iter()
+        .map(|f| (f.label.clone(), f.outcome.clone()))
+        .collect()
+}
+
+#[test]
+fn a_dxmt_bottle_gets_the_root_the_switch_and_dxmt_s_nvidia_dlls() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let report = setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    let [bottle] = &report.bottles[..] else {
+        panic!("{report:?}");
+    };
+    assert_eq!(bottle.path, games);
+    assert_eq!(bottle.name, "Games");
+    assert_eq!(bottle.outcome, TargetOutcome::Done);
+    assert_eq!(
+        files(bottle),
+        [
+            (crate::certstore::TRUSTED_ROOT.to_owned(), Outcome::Patched),
+            ("DXMT_ENABLE_NVEXT".to_owned(), Outcome::Patched),
+            ("nvapi64.dll".to_owned(), Outcome::Patched),
+            ("nvngx.dll".to_owned(), Outcome::Patched),
+        ]
+    );
+    assert!(bottle.files.iter().all(|f| f.after == FileState::Patched));
+    let dxmt = runners
+        .crossover
+        .join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows");
+    for dll in MIRRORED {
+        assert_eq!(
+            fs::read(system32(&games, dll)).unwrap(),
+            fs::read(dxmt.join(dll)).unwrap(),
+            "{dll}"
+        );
+    }
+    let conf = fs::read_to_string(games.join("cxbottle.conf")).unwrap();
+    assert!(conf.contains(NVEXT_LINE), "{conf}");
+}
+
+#[test]
+fn a_bottle_s_own_switch_is_kept_and_its_dlls_still_go_in() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let off = format!("{DXMT_ENV}\"DXMT_ENABLE_NVEXT\" = \"0\"\n");
+    let games = setup.bottle("Games", &off);
+    let report = setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    let switch = &report.bottles[0].files[1];
+    assert_eq!(switch.outcome, Outcome::Unchanged);
+    assert_eq!(
+        switch.note.as_deref(),
+        Some("NVIDIA extension turned off in this bottle's settings")
+    );
+    assert_eq!(report.bottles[0].files[2].outcome, Outcome::Patched);
+    assert_eq!(
+        fs::read_to_string(games.join("cxbottle.conf")).unwrap(),
+        format!("[EnvironmentVariables]\n{off}")
+    );
+}
+
+#[test]
+fn a_bottle_of_another_backend_is_left_alone_saying_why() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let named = [
+        (
+            setup.bottle("D3DMetal", "\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n"),
+            "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK.",
+        ),
+        (
+            setup.bottle("Dxvk", "\"CX_GRAPHICS_BACKEND\" = \"dxvk\"\n"),
+            "This bottle does not use DXMT (CX_GRAPHICS_BACKEND is dxvk).",
+        ),
+        (
+            setup.bottle("None", ""),
+            "This bottle does not use DXMT (CX_GRAPHICS_BACKEND is not set).",
+        ),
+    ];
+    let before: Vec<_> = named.iter().map(|(dir, _)| snapshot(dir)).collect();
+    let bottles: Vec<PathBuf> = named.iter().map(|(dir, _)| dir.clone()).collect();
+    let report = setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            &bottles,
+            &Recorder::new(None),
+        )
+        .unwrap();
+    for (((dir, why), result), before) in named.iter().zip(&report.bottles).zip(&before) {
+        assert_eq!(
+            result.outcome,
+            TargetOutcome::Refused {
+                reason: (*why).to_owned()
+            }
+        );
+        assert_eq!(result.files.len(), 4);
+        assert!(result.files.iter().all(|f| f.outcome == Outcome::Unchanged));
+        assert_eq!(&snapshot(dir), before);
+    }
+}
+
+#[test]
+fn a_bottle_waits_for_a_crossover_of_the_job_with_cuvee_s_dxmt() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let before = snapshot(&games);
+    let engine = setup.job_engine(Vec::new());
+    let report = setup
+        .install_with(
+            &engine,
+            std::slice::from_ref(&runners.yaagl),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    assert_eq!(
+        report.bottles[0].outcome,
+        TargetOutcome::Refused {
+            reason: "Install DXMT into a CrossOver first.".into()
+        }
+    );
+    // A folder Cuvee cannot tell, so CrossOver's install is refused.
+    write(
+        &runners
+            .crossover
+            .join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows/d3d11.dll"),
+        &signed_dll(Some(identity()), 7),
+    );
+    let report = setup
+        .install_with(
+            &engine,
+            &[runners.crossover.clone(), runners.yaagl.clone()],
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    assert_eq!(
+        report.bottles[0].outcome,
+        TargetOutcome::Refused {
+            reason: "Install DXMT into CrossOver first.".into()
+        }
+    );
+    assert_eq!(snapshot(&games), before);
+}
+
+#[test]
+fn a_cancel_before_a_bottle_leaves_it() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let before = snapshot(&games);
+    let report = setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(Some("Installing DXMT")),
+        )
+        .unwrap();
+    assert_eq!(outcomes(&report), [TargetOutcome::Done]);
+    assert_eq!(
+        report.bottles[0].outcome,
+        TargetOutcome::Refused {
+            reason: CANCELLED_BEFORE_BOTTLE.into()
+        }
+    );
+    assert_eq!(snapshot(&games), before);
+}
+
+#[test]
+fn a_bottle_in_use_or_another_crossover_running_blocks_before_the_download() {
+    use crate::crossover::testing::{WineRunning, winedevice};
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let in_use = setup
+        .job_engine(Vec::new())
+        .with_process_probe(Box::new(WineRunning(Ok(vec![winedevice(
+            7,
+            &[&games.join("drive_c/windows/system32")],
+        )]))));
+    let other = crate::testing::crossover_bundle(setup.tmp.path(), "CrossOver Preview", "27.0.0.2");
+    let running = setup.job_engine(vec![other.join("Contents/MacOS/CrossOver")]);
+    for (engine, blocker) in [
+        (
+            in_use,
+            Blocker::InUse {
+                app: games.clone(),
+                pid: 7,
+                name: "winedevice.exe".into(),
+            },
+        ),
+        (running, Blocker::Running { app: other.clone() }),
+    ] {
+        let error = setup
+            .install_with(
+                &engine,
+                std::slice::from_ref(&runners.crossover),
+                std::slice::from_ref(&games),
+                &Recorder::new(None),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Blocked { reasons } if reasons == std::slice::from_ref(&blocker)),
+            "{error:?}"
+        );
+    }
+    assert!(setup.server.seen().is_empty());
+}
+
+#[test]
+fn another_crossover_running_does_not_block_a_bottle_left_alone() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let d3dmetal = setup.bottle("D3DMetal", "\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n");
+    let other = crate::testing::crossover_bundle(setup.tmp.path(), "CrossOver Preview", "27.0.0.2");
+    let report = setup
+        .install_with(
+            &setup.job_engine(vec![other.join("Contents/MacOS/CrossOver")]),
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&d3dmetal),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    assert!(matches!(
+        report.bottles[0].outcome,
+        TargetOutcome::Refused { .. }
+    ));
+}
+
+#[test]
+fn a_bottle_that_cannot_be_written_blocks_the_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let locked = games.join("drive_c/windows/system32");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let error = setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap_err();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(&error, Error::Blocked { reasons } if reasons == &[Blocker::NotWritable { path: locked.clone() }]),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn restore_puts_back_what_a_bottle_had_before_dxmt() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let before = snapshot(&games);
+    let engine = setup.job_engine(Vec::new());
+    setup
+        .install_with(
+            &engine,
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    // The bottle alone: its CrossOver need not be named.
+    let report = engine
+        .restore_dxmt(&[], std::slice::from_ref(&games), &Recorder::new(None))
+        .unwrap();
+    let [bottle] = &report.bottles[..] else {
+        panic!("{report:?}");
+    };
+    assert_eq!(bottle.outcome, TargetOutcome::Done);
+    assert_eq!(
+        files(bottle),
+        [
+            (crate::certstore::TRUSTED_ROOT.to_owned(), Outcome::Removed),
+            ("DXMT_ENABLE_NVEXT".to_owned(), Outcome::Removed),
+            (
+                "nvapi64.dll".to_owned(),
+                Outcome::Restored {
+                    signature_verified: true
+                }
+            ),
+            (
+                "nvngx.dll".to_owned(),
+                Outcome::Restored {
+                    signature_verified: true
+                }
+            ),
+        ]
+    );
+    assert_eq!(snapshot(&games), before);
+    assert!(!setup.paths.bottle(&games).join(NVEXT_RECORD).exists());
+}
+
+#[test]
+fn restore_leaves_gptk_s_copy_and_the_root_it_needs() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let engine = setup.job_engine(Vec::new());
+    setup
+        .install_with(
+            &engine,
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    // GPTK's copy of nvngx.dll replaces DXMT's since.
+    let gptk = setup.tmp.path().join("gptk-nvngx.dll");
+    fs::write(&gptk, signed_dll(Some(identity()), 3)).unwrap();
+    let root = crate::signing::kept_root(&setup.paths.signing()).unwrap();
+    let (_, mirror) = engine.bottle_mirror(&games);
+    mirror.mirror("nvngx.dll", &gptk, &root, Copier::Gptk);
+    let report = engine
+        .restore_dxmt(&[], std::slice::from_ref(&games), &Recorder::new(None))
+        .unwrap();
+    let files = files(&report.bottles[0]);
+    assert_eq!(
+        files[0],
+        (
+            crate::certstore::TRUSTED_ROOT.to_owned(),
+            Outcome::Refused {
+                reason: KEPT_FOR_DLLS.into()
+            }
+        )
+    );
+    assert_eq!(files[3], ("nvngx.dll".to_owned(), Outcome::Unchanged));
+    assert_eq!(
+        fs::read(system32(&games, "nvngx.dll")).unwrap(),
+        signed_dll(Some(identity()), 3)
+    );
+    assert_eq!(
+        fs::read(system32(&games, "nvapi64.dll")).unwrap(),
+        b"placeholder for nvapi64.dll"
+    );
+}
+
+#[test]
+fn a_bottle_s_settings_that_cannot_be_written_block_the_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let conf = games.join("cxbottle.conf");
+    fs::set_permissions(&conf, fs::Permissions::from_mode(0o444)).unwrap();
+    let error = setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap_err();
+    fs::set_permissions(&conf, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        matches!(&error, Error::Blocked { reasons } if reasons == &[Blocker::NotWritable { path: conf.clone() }]),
+        "{error:?}"
+    );
+    assert!(setup.server.seen().is_empty());
 }

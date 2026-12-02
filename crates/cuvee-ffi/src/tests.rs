@@ -1292,6 +1292,7 @@ fn a_dxmt_job_report_crosses_whole() {
                 }],
             },
         }],
+        bottles: Vec::new(),
     };
     assert_eq!(
         DxmtJobReport::from(report),
@@ -1371,26 +1372,38 @@ fn made_up_dxmt_release() -> DxmtBuild {
 }
 
 #[test]
-fn a_dxmt_install_naming_bottles_is_refused_before_github_is_asked() {
+fn a_dxmt_install_naming_bottles_alone_is_refused_before_github_is_asked() {
     let world = World::new();
     let github = dxmt_github();
     let error = dxmt_engine(&world, &github)
         .install_dxmt(
             made_up_dxmt_release(),
-            vec![text(&world.app())],
+            vec![],
             vec![text(&world.home().join("CrossOverBottles/Steam"))],
             false,
             Arc::new(Heard::default()),
             CancelToken::new(),
         )
         .unwrap_err();
-    assert_eq!(
-        error,
-        EngineError::Failed {
-            message: core::DxmtError::BottlesNotYet.to_string()
-        }
+    assert!(
+        matches!(error, EngineError::NothingNamed { .. }),
+        "{error:?}"
     );
     assert!(github.seen().is_empty());
+}
+
+#[test]
+fn a_dxmt_restore_naming_a_folder_that_is_no_bottle_says_so() {
+    let world = World::new();
+    let github = dxmt_github();
+    let error = dxmt_engine(&world, &github)
+        .restore_dxmt(
+            vec![],
+            vec![text(&world.home().join("CrossOverBottles/Steam"))],
+            Arc::new(Heard::default()),
+        )
+        .unwrap_err();
+    assert!(matches!(error, EngineError::NotBottle { .. }), "{error:?}");
 }
 
 #[test]
