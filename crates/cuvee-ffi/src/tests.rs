@@ -1591,7 +1591,21 @@ fn games_see_of_what_is_no_runner_or_no_bottle_says_so() {
 
 /// Stands in for `ps` and `lsof`: no runner executable is running, and the
 /// Windows processes given are.
-struct WindowsProcesses(Vec<core::WineProcess>);
+/// Force Quit ends a process here: it leaves the list and is recorded, so
+/// no test signals a real process.
+struct WindowsProcesses {
+    running: Mutex<Vec<core::WineProcess>>,
+    quit: Arc<Mutex<Vec<u32>>>,
+}
+
+impl WindowsProcesses {
+    fn new(running: Vec<core::WineProcess>) -> WindowsProcesses {
+        WindowsProcesses {
+            running: Mutex::new(running),
+            quit: Arc::default(),
+        }
+    }
+}
 
 impl core::ProcessProbe for WindowsProcesses {
     fn executables(&self) -> Result<Vec<PathBuf>, String> {
@@ -1599,7 +1613,36 @@ impl core::ProcessProbe for WindowsProcesses {
     }
 
     fn wine_processes(&self) -> Result<Vec<core::WineProcess>, String> {
-        Ok(self.0.clone())
+        Ok(self.running.lock().unwrap().clone())
+    }
+
+    fn force_quit(&self, pid: u32) -> Result<(), String> {
+        self.running
+            .lock()
+            .unwrap()
+            .retain(|process| process.pid != pid);
+        self.quit.lock().unwrap().push(pid);
+        Ok(())
+    }
+}
+
+/// An engine whose Windows processes are `running`.
+fn engine_with_processes(world: &World, probe: WindowsProcesses) -> CuveeEngine {
+    let mut paths = core::Paths::under_home(&world.home());
+    paths.applications = vec![world.applications()];
+    CuveeEngine {
+        engine: core::Engine::new(paths).with_process_probe(Box::new(probe)),
+    }
+}
+
+fn leftover(world: &World, pid: u32) -> core::WineProcess {
+    core::WineProcess {
+        pid,
+        name: "winedevice.exe".into(),
+        files: vec![
+            PathBuf::from("/Applications/Gone.app/Contents/SharedSupport/wine/lib/nls"),
+            world.bottle().join("drive_c/windows"),
+        ],
     }
 }
 
@@ -1618,12 +1661,7 @@ fn a_windows_process_of_no_runner_found_is_a_leftover_with_its_files() {
         name: "game.exe".into(),
         files: vec![world.app().join("Contents/SharedSupport/CrossOver/lib")],
     };
-    let mut paths = core::Paths::under_home(&world.home());
-    paths.applications = vec![world.applications()];
-    let engine = CuveeEngine {
-        engine: core::Engine::new(paths)
-            .with_process_probe(Box::new(WindowsProcesses(vec![leftover, of_a_runner]))),
-    };
+    let engine = engine_with_processes(&world, WindowsProcesses::new(vec![leftover, of_a_runner]));
     assert_eq!(
         engine.leftover_wine_processes(),
         vec![WineProcess {
@@ -1674,5 +1712,48 @@ fn a_dxmt_build_handed_in_reaches_the_engine() {
             assert!(message.contains("signing key"), "{message}");
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn force_quit_ends_a_leftover_and_says_so_with_the_engine_s_sentence() {
+    let world = World::new();
+    let probe = WindowsProcesses::new(vec![leftover(&world, 2535)]);
+    let quit = probe.quit.clone();
+    let engine = engine_with_processes(&world, probe);
+    assert_eq!(
+        engine.force_quit_leftovers(vec![2535, 404]),
+        vec![
+            QuitResult {
+                pid: 2535,
+                name: Some("winedevice.exe".into()),
+                outcome: QuitOutcome::Quit,
+                message: "winedevice.exe (pid 2535) has ended.".into(),
+            },
+            QuitResult {
+                pid: 404,
+                name: None,
+                outcome: QuitOutcome::Gone,
+                message: "pid 404 had already ended.".into(),
+            },
+        ]
+    );
+    assert_eq!(*quit.lock().unwrap(), [2535]);
+}
+
+#[test]
+fn every_force_quit_outcome_crosses_unchanged() {
+    let why = "winedevice.exe (pid 2535) is still running after Force Quit.".to_owned();
+    let outcomes = [
+        (core::QuitOutcome::Quit, QuitOutcome::Quit),
+        (core::QuitOutcome::Gone, QuitOutcome::Gone),
+        (core::QuitOutcome::NotLeftover, QuitOutcome::NotLeftover),
+        (
+            core::QuitOutcome::Failed { why: why.clone() },
+            QuitOutcome::Failed { why },
+        ),
+    ];
+    for (core, bridged) in outcomes {
+        assert_eq!(QuitOutcome::from(core), bridged);
     }
 }

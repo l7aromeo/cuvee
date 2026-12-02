@@ -28,8 +28,8 @@ pub use types::{
     DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
     FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult,
     GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport, Layer, LayerReport,
-    ListingDate, MirroredDll, NvapiIdentity, PatchReport, PatchSummary, Runner, RunnerKind,
-    RunnerResult, SignatureState, TargetOutcome, WineProcess, WithheldBuild,
+    ListingDate, MirroredDll, NvapiIdentity, PatchReport, PatchSummary, QuitOutcome, QuitResult,
+    Runner, RunnerKind, RunnerResult, SignatureState, TargetOutcome, WineProcess, WithheldBuild,
 };
 
 use handles::ForeignKeyStore;
@@ -233,6 +233,17 @@ impl CuveeEngine {
     pub fn leftover_wine_processes(&self) -> Vec<WineProcess> {
         self.engine
             .leftover_wine_processes()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// Force quits each of `pids` that is still a leftover Wine process,
+    /// one result per pid in the order given. A pid that belongs to a
+    /// runner now is left running.
+    pub fn force_quit_leftovers(&self, pids: Vec<u32>) -> Vec<QuitResult> {
+        self.engine
+            .force_quit_leftovers(&pids)
             .into_iter()
             .map(Into::into)
             .collect()
