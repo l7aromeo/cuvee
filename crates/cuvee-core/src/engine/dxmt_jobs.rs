@@ -1,7 +1,8 @@
 //! The DXMT jobs. Preparing a build: a release's archive from DXMT, or a
 //! commit build's two archives from the mirror, downloaded and checked,
-//! unpacked, DXMT's files recognised and gathered, and signed, ready to go
-//! into CrossOver, Yaagl and the bottles.
+//! unpacked, DXMT's files recognised and gathered with an NVAPI for each
+//! runner kind, and signed, ready to go into CrossOver, Yaagl and the
+//! bottles.
 //!
 //! The rules, each tested in `dxmt_jobs::tests`:
 //!

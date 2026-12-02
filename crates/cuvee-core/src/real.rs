@@ -13,6 +13,8 @@
 //!   read in place (default `/Applications/Yaagl OS.app`);
 //! - `CUVEE_USER_REG`: a Wine bottle's user.reg whose trusted roots Wine
 //!   has saved (no default: bottles are named by their owner).
+//! - `CUVEE_DXMT_NVAPI`: DXMT v0.80's x86_64 `nvapi64.dll`, read and
+//!   patched in memory only (no default).
 //!
 //! A test whose input is missing prints `SKIPPED` and why, and passes.
 
@@ -944,4 +946,56 @@ fn a_bottle_s_trusted_roots_read_as_wine_saved_them_and_a_root_comes_and_goes() 
     assert_eq!(trust.state(root), FileState::Patched);
     assert_eq!(trust.unset(root).outcome, Outcome::Removed);
     assert_eq!(fs::read(&trust.user_reg).unwrap(), original);
+}
+
+/// DXMT v0.80's `nvapi64.dll` as the owner's earlier scripts signed it
+/// ("DXMT Code Signing"); the same file without that signature; and that
+/// one at Cuvee's identity, which is the owner's probed file without the
+/// signature.
+const NVAPI_V080_SIGNED: &str = "a910e3fd4426c873326d30d38960fb0bc9d703790031de554edf34fd3b27b506";
+const NVAPI_V080: &str = "6bacbc99fd9ddb377d33aad5faa8e69d55b442d426da1f35fa3990d6ed73d7bc";
+const NVAPI_V080_PATCHED: &str = "73bb617adffcf5751323e13fac3ba9a9d09a220976df12a32e85a81c05721130";
+
+#[test]
+fn dxmt_v0_80_nvapi_is_patched_at_its_three_places_to_the_probed_file() {
+    use crate::dxmt::nvapi::{self, NvapiState};
+    let Some(path) = std::env::var_os("CUVEE_DXMT_NVAPI").map(PathBuf::from) else {
+        eprintln!("SKIPPED dxmt_nvapi: CUVEE_DXMT_NVAPI is not set (see crate::real)");
+        return;
+    };
+    if !have("dxmt_nvapi", std::slice::from_ref(&path)) {
+        return;
+    }
+    let mut data = fs::read(&path).unwrap();
+    if crate::digest::sha256_hex(&data) == NVAPI_V080_SIGNED {
+        assert_eq!(nvapi::inspect(&data, &ID), NvapiState::Original);
+        assert_eq!(
+            nvapi::patch(&data, &ID).unwrap_err(),
+            "it is signed, and a change would break its signature"
+        );
+        data = crate::authenticode::without_signature(&data).unwrap();
+    }
+    if crate::digest::sha256_hex(&data) != NVAPI_V080 {
+        eprintln!(
+            "SKIPPED dxmt_nvapi: {} is not DXMT v0.80's nvapi64.dll",
+            path.display()
+        );
+        return;
+    }
+    assert_eq!(nvapi::inspect(&data, &ID), NvapiState::Original);
+    let patched = nvapi::patch(&data, &ID).unwrap();
+    let changed: Vec<usize> = (0..data.len())
+        .filter(|&at| data[at] != patched[at])
+        .collect();
+    // "RTX 4090", the architecture pair and "r{}_000", where the probe
+    // found them.
+    let places = [0x207C..0x2084, 0x13B2..0x13BA, 0x10C04A..0x10C052];
+    assert!(
+        changed
+            .iter()
+            .all(|at| places.iter().any(|place| place.contains(at)))
+    );
+    assert_eq!(crate::digest::sha256_hex(&patched), NVAPI_V080_PATCHED);
+    assert_eq!(nvapi::inspect(&patched, &ID), NvapiState::Patched);
+    assert_eq!(nvapi::patch(&data, &GpuIdentity::YAAGL).unwrap(), data);
 }
