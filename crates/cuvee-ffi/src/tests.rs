@@ -518,12 +518,53 @@ fn other_engine_errors_keep_their_sentence() {
     );
 }
 
+/// Each answer of Apple's that reads as an ended session, made up.
+fn refusals() -> [core::AppleRefusal; 4] {
+    let listing = "developer.apple.com/services-account/listDownloads.action";
+    [
+        core::AppleRefusal::Unauthorized {
+            from: listing.into(),
+            status: 302,
+            to: "developer.apple.com/unauthorized".into(),
+        },
+        core::AppleRefusal::NotJson {
+            at: listing.into(),
+            status: 200,
+            content_type: Some("text/html".into()),
+        },
+        core::AppleRefusal::ResultCode {
+            at: listing.into(),
+            code: 1100,
+            result_string: Some("Made up".into()),
+            user_string: None,
+        },
+        core::AppleRefusal::WebPage {
+            at: "developer.apple.com/services-account/download".into(),
+            status: 200,
+            content_type: None,
+        },
+    ]
+}
+
+#[test]
+fn every_answer_that_ends_apple_s_session_asks_to_sign_in_again_with_its_sentence() {
+    for refusal in refusals() {
+        let error = core::Error::Apple(core::AppleError::SignInNeeded(refusal));
+        let sentence = error.to_string();
+        assert_eq!(
+            EngineError::from(error),
+            EngineError::AppleSignInNeeded { message: sentence }
+        );
+    }
+}
+
 #[test]
 fn apple_s_answers_the_app_acts_on_get_their_own_case_with_the_engine_s_sentence() {
     type Case = fn(String) -> EngineError;
+    let [refusal, ..] = refusals();
     let cases: [(core::Error, Case); 4] = [
         (
-            core::Error::Apple(core::AppleError::SignInNeeded),
+            core::Error::Apple(core::AppleError::SignInNeeded(refusal)),
             |message| EngineError::AppleSignInNeeded { message },
         ),
         (

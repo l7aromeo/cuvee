@@ -17,6 +17,7 @@ use ureq::http::header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION, SET_COO
 use ureq::http::{Response, StatusCode, Uri};
 use ureq::{Agent, Body};
 
+use super::error::{Answer, AppleRefusal, shown};
 use super::listing::is_disk_image_path;
 use super::{AppleCookies, AppleError, GptkRelease, ListingError, gptk_releases};
 use crate::net::{self, CHUNK, Download, DownloadProgress, Part};
@@ -147,6 +148,8 @@ impl AppleClient {
             })?;
         let (mut response, at) = self.follow(Method::Post, uri, cookies)?;
         expect_success(&response, &at)?;
+        let status = response.status().as_u16();
+        let content_type = content_type(&response);
         let body = response
             .body_mut()
             .with_config()
@@ -158,7 +161,16 @@ impl AppleClient {
                 },
                 other => network(&at, &other),
             })?;
-        gptk_releases(&body).map_err(AppleError::from)
+        gptk_releases(&body).map_err(|error| {
+            AppleError::listing(
+                error,
+                Answer {
+                    at,
+                    status,
+                    content_type,
+                },
+            )
+        })
     }
 
     /// Downloads `release`'s disk image to `to`, through `to` + `.part`
@@ -184,17 +196,16 @@ impl AppleClient {
             })?;
         let (response, at) = self.follow(Method::Get, uri, cookies)?;
         expect_success(&response, &at)?;
-        let is_html = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|kind| {
-                kind.trim_start()
-                    .to_ascii_lowercase()
-                    .starts_with("text/html")
-            });
+        let content_type = content_type(&response);
+        let is_html = content_type
+            .as_deref()
+            .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/html"));
         if is_html {
-            return Err(AppleError::SignInNeeded);
+            return Err(AppleError::SignInNeeded(AppleRefusal::WebPage {
+                at,
+                status: response.status().as_u16(),
+                content_type,
+            }));
         }
         let total = response
             .headers()
@@ -270,9 +281,13 @@ impl AppleClient {
                 .get(LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|location| resolve(&uri, location))
-                .ok_or(AppleError::UnreadableRedirect { at })?;
+                .ok_or_else(|| AppleError::UnreadableRedirect { at: at.clone() })?;
             if uri.path().starts_with(UNAUTHORIZED_PATH) {
-                return Err(AppleError::SignInNeeded);
+                return Err(AppleError::SignInNeeded(AppleRefusal::Unauthorized {
+                    from: at,
+                    status: status.as_u16(),
+                    to: place(&uri),
+                }));
             }
             if status != StatusCode::TEMPORARY_REDIRECT && status != StatusCode::PERMANENT_REDIRECT
             {
@@ -337,6 +352,16 @@ fn resolve(from: &Uri, location: &str) -> Option<Uri> {
 /// of the file asked for and could hold anything a redirect puts there.
 fn place(uri: &Uri) -> String {
     format!("{}{}", uri.host().unwrap_or_default(), uri.path())
+}
+
+/// The answer's Content-Type, as a message may show it; `None` when there
+/// is none or it is not text.
+fn content_type(response: &Response<Body>) -> Option<String> {
+    response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(shown)
 }
 
 fn expect_success(response: &Response<Body>, at: &str) -> Result<(), AppleError> {

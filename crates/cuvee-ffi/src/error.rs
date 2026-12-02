@@ -82,7 +82,7 @@ impl From<core::Error> for EngineError {
                 blockers: reasons.into_iter().map(Into::into).collect(),
                 message,
             },
-            core::Error::Apple(core::AppleError::SignInNeeded) => {
+            core::Error::Apple(core::AppleError::SignInNeeded(_)) => {
                 EngineError::AppleSignInNeeded { message }
             }
             core::Error::Apple(core::AppleError::NotEntitled) => {
