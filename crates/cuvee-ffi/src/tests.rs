@@ -1523,3 +1523,48 @@ fn games_see_of_what_is_no_runner_or_no_bottle_says_so() {
         "a folder that is no bottle"
     );
 }
+
+/// Stands in for `ps` and `lsof`: no runner executable is running, and the
+/// Windows processes given are.
+struct WindowsProcesses(Vec<core::WineProcess>);
+
+impl core::ProcessProbe for WindowsProcesses {
+    fn executables(&self) -> Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
+
+    fn wine_processes(&self) -> Result<Vec<core::WineProcess>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn a_windows_process_of_no_runner_found_is_a_leftover_with_its_files() {
+    let world = World::new();
+    let gone = PathBuf::from("/Applications/Gone.app/Contents/SharedSupport/wine/lib/nls");
+    let working = world.bottle().join("drive_c/windows");
+    let leftover = core::WineProcess {
+        pid: 2535,
+        name: "winedevice.exe".into(),
+        files: vec![gone.clone(), working.clone()],
+    };
+    let of_a_runner = core::WineProcess {
+        pid: 4242,
+        name: "game.exe".into(),
+        files: vec![world.app().join("Contents/SharedSupport/CrossOver/lib")],
+    };
+    let mut paths = core::Paths::under_home(&world.home());
+    paths.applications = vec![world.applications()];
+    let engine = CuveeEngine {
+        engine: core::Engine::new(paths)
+            .with_process_probe(Box::new(WindowsProcesses(vec![leftover, of_a_runner]))),
+    };
+    assert_eq!(
+        engine.leftover_wine_processes(),
+        vec![WineProcess {
+            pid: 2535,
+            name: "winedevice.exe".into(),
+            files: vec![text(&gone), text(&working)],
+        }]
+    );
+}

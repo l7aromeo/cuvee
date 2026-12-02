@@ -1149,3 +1149,24 @@ impl From<core::GamesSee> for GamesSee {
         }
     }
 }
+
+/// A Windows process still running whose open files are under no runner
+/// Cuvee finds, such as one a since-removed CrossOver left behind.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WineProcess {
+    pub pid: u32,
+    /// Its file name, such as `winedevice.exe`.
+    pub name: String,
+    /// The files and folders it has open, its working folder included.
+    pub files: Vec<String>,
+}
+
+impl From<core::WineProcess> for WineProcess {
+    fn from(process: core::WineProcess) -> Self {
+        WineProcess {
+            pid: process.pid,
+            name: process.name,
+            files: process.files.iter().map(|file| text(file)).collect(),
+        }
+    }
+}
