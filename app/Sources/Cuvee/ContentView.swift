@@ -3,27 +3,55 @@ import SwiftUI
 
 /// The window: runners in the sidebar, one page per runner, and the plan
 /// bar across the bottom of the page.
+///
+/// The sidebar is Cuvee's own column rather than a NavigationSplitView's:
+/// the split view can only show or hide its sidebar, and the owner wants it
+/// to narrow to a rail of icons. Only the column's width animates; what is
+/// inside it keeps its layout.
 struct ContentView: View {
     @Bindable var model: AppModel
     @State private var selection: SidebarItem?
+    @SceneStorage("sidebarIsRail") private var isSidebarRail = false
+
+    /// How the sidebar narrows and widens.
+    private static let sidebarAnimation = Animation.smooth(duration: 0.3)
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar(model: model, selection: $selection)
-        } detail: {
+        HStack(spacing: 0) {
+            Sidebar(model: model, selection: $selection, isCollapsed: isSidebarRail)
+                .frame(width: isSidebarRail ? SidebarMetrics.railWidth : SidebarMetrics.fullWidth, alignment: .leading)
+                .clipped()
+                .background { WindowGlass().ignoresSafeArea() }
+            Rectangle().fill(Palette.hairline).frame(width: 1).ignoresSafeArea()
             detail
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if model.isSampleData {
-                        Banner(text: "Sample data. Nothing on this Mac was checked or will be changed.", symbol: "theatermasks")
-                    }
-                }
                 .safeAreaInset(edge: .bottom, spacing: 0) { PlanBar(model: model) }
         }
-        .navigationTitle("Cuvee")
+        // The page and the sidebar's glass run up under the traffic lights:
+        // the toolbar has no band or title of its own.
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .toolbar(removing: .title)
         .tint(Palette.gold)
         .frame(minWidth: 860, idealWidth: 1040, minHeight: 600, idealHeight: 760)
         .onChange(of: model.runners.map(\.path), initial: true) { _, paths in keepSelection(paths) }
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    withAnimation(Self.sidebarAnimation) { isSidebarRail.toggle() }
+                } label: {
+                    Label(isSidebarRail ? "Widen Sidebar" : "Narrow Sidebar", systemImage: "sidebar.left")
+                }
+                .keyboardShortcut("s", modifiers: [.control, .command])
+                .help(isSidebarRail ? "Show the sidebar in full (⌃⌘S)" : "Narrow the sidebar to icons (⌃⌘S)")
+            }
+            if model.isSampleData {
+                ToolbarItem(placement: .navigation) {
+                    Label("Sample data", systemImage: "theatermasks")
+                        .labelStyle(.titleAndIcon)
+                        .font(.caption)
+                        .foregroundStyle(Palette.secondaryInk)
+                        .help("Sample data. Nothing on this Mac was checked or will be changed.")
+                }
+            }
             ToolbarItem {
                 Button {
                     Task { await model.refresh() }
@@ -125,18 +153,3 @@ private struct EmptyPage: View {
     }
 }
 
-/// A strip across the top of the page.
-struct Banner: View {
-    let text: String
-    let symbol: String
-
-    var body: some View {
-        Label(text, systemImage: symbol)
-            .font(.callout)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .foregroundStyle(Palette.ink)
-            .background(Palette.raised)
-            .overlay(alignment: .bottom) { Divider().overlay(Palette.hairline) }
-    }
-}

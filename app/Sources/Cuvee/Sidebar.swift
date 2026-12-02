@@ -2,132 +2,196 @@ import AppKit
 import CuveeKit
 import SwiftUI
 
-/// What the detail column shows.
+/// What the page beside the sidebar shows.
 enum SidebarItem: Hashable {
     case runner(URL)
     case activity
 }
 
-/// The sidebar: the brand, one row per runner, and the app's own things
-/// (activity, the Apple account, the version) at the bottom. Its material
-/// is the system's own sidebar glass.
+/// The sidebar's two widths. Its content is always laid out at the full
+/// width and clipped, so narrowing it to the rail moves nothing inside it:
+/// the icons stay put and the labels fade.
+enum SidebarMetrics {
+    /// The full sidebar: wide enough for a runner's name and card line.
+    static let fullWidth: CGFloat = 250
+    /// The rail: one icon column, as in the owner's reference.
+    static let railWidth: CGFloat = 64
+    /// The size of a row's icon.
+    static let iconSize: CGFloat = 24
+    /// Space between a row's highlight and the sidebar's edges.
+    static let highlightInset: CGFloat = 8
+}
+
+/// The sidebar: Cuvee's icon and wordmark, one row per runner, adding a
+/// runner, Activity, and the Apple account. It narrows to a rail of icons
+/// and widens back; its glass is the system's behind-window material under
+/// Cuvee's tint.
 struct Sidebar: View {
     @Bindable var model: AppModel
     @Binding var selection: SidebarItem?
+    let isCollapsed: Bool
 
     var body: some View {
-        List(selection: $selection) {
-            Section("Runners") {
-                ForEach(model.runners) { runner in
-                    RunnerSidebarRow(model: model, runner: runner)
-                        .tag(SidebarItem.runner(runner.path))
-                }
-                if model.detection.value != nil {
-                    ForEach(missingKinds, id: \.self) { kind in
-                        Label("No \(kind.title) found", systemImage: "magnifyingglass")
+        VStack(alignment: .leading, spacing: 0) {
+            brand
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    heading("Runners")
+                    ForEach(model.runners) { runner in
+                        SidebarButton(
+                            title: runner.name, subtitle: subtitle(runner),
+                            isSelected: selection == .runner(runner.path), isCollapsed: isCollapsed,
+                            status: StatusDot.label(model.status(of: runner))
+                        ) {
+                            selection = .runner(runner.path)
+                        } icon: {
+                            RunnerIcon(runner: runner)
+                                .overlay(alignment: .bottomTrailing) {
+                                    StatusDot(status: model.status(of: runner)).offset(x: 3, y: 3)
+                                }
+                        }
+                    }
+                    if model.detection.value != nil {
+                        ForEach(missingKinds, id: \.self) { kind in missingRow(kind) }
+                    }
+                    AddRunnerMenu(model: model, isCollapsed: isCollapsed)
+                    Spacer().frame(height: 14)
+                    SidebarButton(
+                        title: "Activity", subtitle: nil, isSelected: selection == .activity, isCollapsed: isCollapsed
+                    ) {
+                        selection = .activity
+                    } icon: {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 16))
                             .foregroundStyle(Palette.secondaryInk)
-                            .help(searchedPlace(kind))
-                            .selectionDisabled()
                     }
                 }
-                Button {
-                    Task { if let url = await OpenPanel.chooseApp() { await model.addRunner(at: url) } }
-                } label: {
-                    Label("Add Runner…", systemImage: "plus")
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(Palette.secondaryInk)
-                .disabled(model.run.isRunning)
-                .selectionDisabled()
+                .padding(.vertical, 6)
             }
-            Section {
-                Label("Activity", systemImage: "clock.arrow.circlepath")
-                    .tag(SidebarItem.activity)
-            }
+            .scrollIndicators(isCollapsed ? .hidden : .automatic)
+            AccountFooter(model: model, isCollapsed: isCollapsed)
         }
-        .listStyle(.sidebar)
-        // The system's sidebar material stays; the tint over it makes it
-        // read as graphite rather than clear glass.
-        .scrollContentBackground(.hidden)
-        .background { GlassTint() }
-        .safeAreaInset(edge: .top, spacing: 0) { brand }
-        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
-        .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)
+        .frame(width: SidebarMetrics.fullWidth, alignment: .leading)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sidebar")
     }
 
     private var brand: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 0) {
             AppIconImage(size: 30)
+                .frame(width: SidebarMetrics.railWidth)
             Text("Cuvee")
                 .font(BrandFont.serif(24, relativeTo: .title))
                 .foregroundStyle(Palette.ink)
+                .opacity(isCollapsed ? 0 : 1)
             Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-        .accessibilityElement(children: .combine)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Cuvee")
     }
 
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            AccountRow(model: model)
-            Text(versionLine)
-                .font(.caption)
-                .foregroundStyle(Palette.secondaryInk)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .overlay(alignment: .top) { Divider().overlay(Palette.hairline) }
+    private func heading(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Palette.secondaryInk)
+            .padding(.leading, SidebarMetrics.highlightInset + 8)
+            .padding(.bottom, 2)
+            .opacity(isCollapsed ? 0 : 1)
+            .accessibilityAddTraits(.isHeader)
     }
 
-    private var versionLine: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        let line = version.map { "Cuvee \($0)" } ?? "Cuvee, development build"
-        return model.isSampleData ? line + " · sample data" : line
+    private func subtitle(_ runner: Runner) -> String {
+        let queued = model.queuedCount(of: runner)
+        return queued > 0 ? "\(runner.reportedCard) · \(queued) queued" : runner.reportedCard
+    }
+
+    private func missingRow(_ kind: RunnerKind) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14))
+                .frame(width: SidebarMetrics.railWidth, height: SidebarMetrics.iconSize)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(missingTitle(kind)).font(.callout)
+                Text("\(searchedPlace(kind)). Use + to add one from elsewhere.")
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.trailing, 12)
+            .opacity(isCollapsed ? 0 : 1)
+        }
+        .foregroundStyle(Palette.secondaryInk)
+        .padding(.vertical, 4)
+        .help("\(missingTitle(kind)). \(searchedPlace(kind)).")
+        .accessibilityElement(children: .combine)
     }
 
     private var missingKinds: [RunnerKind] {
         RunnerKind.allCases.filter { kind in !model.runners.contains { $0.kind == kind } }
     }
 
+    private func missingTitle(_ kind: RunnerKind) -> String {
+        switch kind {
+        case .crossover: "No CrossOver found"
+        case .yaagl: "No Yaagl edition found"
+        }
+    }
+
     private func searchedPlace(_ kind: RunnerKind) -> String {
         switch kind {
-        case .crossover: "Looked for CrossOver and CrossOver Preview in /Applications"
-        case .yaagl: "Looked for Yaagl editions in ~/Library/Application Support"
+        case .crossover: "Cuvee looked in /Applications"
+        case .yaagl: "Cuvee looked in ~/Library/Application Support"
         }
     }
 }
 
-/// One runner in the sidebar: its icon, name, the card it reports and its
-/// queued changes, and a dot saying how it stands.
-private struct RunnerSidebarRow: View {
-    let model: AppModel
-    let runner: Runner
+/// One selectable row: an icon on the rail's centre line, a title and
+/// subtitle that fade when the sidebar narrows, and a highlight as wide as
+/// the sidebar is.
+private struct SidebarButton<Icon: View>: View {
+    let title: String
+    let subtitle: String?
+    let isSelected: Bool
+    let isCollapsed: Bool
+    var status: String? = nil
+    let action: () -> Void
+    @ViewBuilder var icon: Icon
 
     var body: some View {
-        HStack(spacing: 10) {
-            RunnerIcon(runner: runner)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(runner.name).lineLimit(1)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(Palette.secondaryInk)
-                    .lineLimit(1)
+        Button(action: action) {
+            HStack(spacing: 0) {
+                icon
+                    .frame(width: SidebarMetrics.iconSize, height: SidebarMetrics.iconSize)
+                    .frame(width: SidebarMetrics.railWidth)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).lineLimit(1).foregroundStyle(Palette.ink)
+                    if let subtitle {
+                        Text(subtitle).font(.caption).foregroundStyle(Palette.secondaryInk).lineLimit(1)
+                    }
+                }
+                .opacity(isCollapsed ? 0 : 1)
+                Spacer(minLength: 8)
             }
-            Spacer(minLength: 4)
-            StatusDot(status: model.status(of: runner))
+            .padding(.vertical, 5)
+            .contentShape(.rect)
         }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(StatusDot.label(model.status(of: runner)))
-    }
-
-    private var subtitle: String {
-        let queued = model.queuedCount(of: runner)
-        return queued > 0 ? "\(runner.reportedCard) · \(queued) queued" : runner.reportedCard
+        .buttonStyle(.plain)
+        .background(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(isSelected ? Palette.gold.opacity(0.18) : .clear)
+                .frame(
+                    width: (isCollapsed ? SidebarMetrics.railWidth : SidebarMetrics.fullWidth)
+                        - 2 * SidebarMetrics.highlightInset
+                )
+                .padding(.leading, SidebarMetrics.highlightInset)
+        }
+        .help(title)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue([status, subtitle].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 
@@ -139,28 +203,26 @@ struct RunnerIcon: View {
         if runner.path.pathExtension == "app" {
             Image(nsImage: NSWorkspace.shared.icon(forFile: runner.path.path(percentEncoded: false)))
                 .resizable()
-                .frame(width: 24, height: 24)
                 .accessibilityHidden(true)
         } else {
             Image(systemName: "gamecontroller")
                 .font(.system(size: 15))
-                .frame(width: 24, height: 24)
                 .foregroundStyle(Palette.secondaryInk)
                 .accessibilityHidden(true)
         }
     }
 }
 
-/// The dot beside a runner: gold queued, green consistent, grey untouched,
-/// orange needs attention.
+/// The dot on a runner's icon: gold queued, green consistent, grey
+/// untouched, orange needs attention.
 struct StatusDot: View {
     let status: RunnerStatus
 
     var body: some View {
         Circle()
             .fill(color)
-            .frame(width: 8, height: 8)
-            .help(Self.label(status))
+            .frame(width: 9, height: 9)
+            .overlay(Circle().strokeBorder(Palette.glassTint, lineWidth: 1.5))
             .accessibilityHidden(true)
     }
 
@@ -168,7 +230,7 @@ struct StatusDot: View {
         switch status {
         case .queued: Palette.gold
         case .consistent: .green
-        case .untouched: Palette.secondaryInk.opacity(0.6)
+        case .untouched: Color(nsColor: .systemGray)
         case .needsAttention: .orange
         }
     }
@@ -183,34 +245,115 @@ struct StatusDot: View {
     }
 }
 
-/// The Apple Developer account, for GPTK downloads.
-private struct AccountRow: View {
+/// The + row: adds a runner Cuvee did not find, by kind. Cuvee finds
+/// CrossOver in Applications and every Yaagl edition in Application Support
+/// on its own; this is for one that lives elsewhere.
+private struct AddRunnerMenu: View {
     let model: AppModel
+    let isCollapsed: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: model.appleSession == nil ? "person.crop.circle" : "person.crop.circle.badge.checkmark")
-                    .foregroundStyle(model.appleSession == nil ? Palette.secondaryInk : Palette.goldInk)
-                    .accessibilityHidden(true)
-                Text("Apple Developer").font(.callout).lineLimit(1)
-                InfoButton(subject: "Apple Developer account", text: InfoText.appleAccount)
-            }
-            HStack(spacing: 6) {
-                Text(model.appleSession == nil ? "Signed out" : "Signed in")
-                    .font(.caption)
-                    .foregroundStyle(Palette.secondaryInk)
-                Spacer(minLength: 4)
-                if model.appleSession == nil {
-                    Button("Sign In…") { model.requestSignIn() }
-                        .controlSize(.small)
-                        .disabled(model.run.isRunning || model.unavailableReason(.gptk) != nil)
-                } else {
-                    Button("Sign Out") { model.signOut() }
-                        .controlSize(.small)
-                        .disabled(model.run.isRunning)
+        Menu {
+            Section("Add a runner Cuvee did not find") {
+                Button("CrossOver App…") {
+                    Task { if let url = await OpenPanel.chooseApp() { await model.addRunner(at: url) } }
+                }
+                Button("Yaagl Edition…") {
+                    Task { if let url = await OpenPanel.chooseYaaglEdition() { await model.addRunner(at: url) } }
                 }
             }
+        } label: {
+            HStack(spacing: 0) {
+                Image(systemName: "plus")
+                    .font(.system(size: 14))
+                    .frame(width: SidebarMetrics.railWidth, height: SidebarMetrics.iconSize)
+                Text("Add runner").opacity(isCollapsed ? 0 : 1)
+                Spacer(minLength: 8)
+            }
+            .foregroundStyle(Palette.secondaryInk)
+            .padding(.vertical, 5)
+            .contentShape(.rect)
         }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .disabled(model.run.isRunning)
+        .help(
+            "Add a runner Cuvee did not find. It finds CrossOver in Applications and every Yaagl edition in "
+                + "Application Support on its own; add one only if it lives somewhere else.")
+        .accessibilityLabel("Add Runner")
+    }
+}
+
+/// The Apple Developer account, for GPTK downloads, and the version line.
+/// On the rail only its icon shows, and it opens the same actions.
+private struct AccountFooter: View {
+    let model: AppModel
+    let isCollapsed: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 0) {
+                Menu {
+                    if model.appleSession == nil {
+                        Button("Sign In to Apple Developer…") { model.requestSignIn() }
+                            .disabled(model.unavailableReason(.gptk) != nil)
+                    } else {
+                        Button("Sign Out of Apple Developer") { model.signOut() }
+                    }
+                } label: {
+                    Image(systemName: model.appleSession == nil ? "person.crop.circle" : "person.crop.circle.badge.checkmark")
+                        .font(.system(size: 17))
+                        .foregroundStyle(model.appleSession == nil ? Palette.secondaryInk : Palette.goldInk)
+                        .frame(width: SidebarMetrics.railWidth, height: SidebarMetrics.iconSize)
+                        .contentShape(.rect)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .disabled(model.run.isRunning)
+                .help(model.appleSession == nil ? "Apple Developer: signed out" : "Apple Developer: signed in")
+                .accessibilityLabel("Apple Developer account")
+                .accessibilityValue(model.appleSession == nil ? "Signed out" : "Signed in")
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 4) {
+                        Text("Apple Developer").font(.callout).lineLimit(1)
+                        InfoButton(subject: "Apple Developer account", text: InfoText.appleAccount)
+                    }
+                    Text(model.appleSession == nil ? "Signed out" : "Signed in")
+                        .font(.caption)
+                        .foregroundStyle(Palette.secondaryInk)
+                }
+                .opacity(isCollapsed ? 0 : 1)
+                .allowsHitTesting(!isCollapsed)
+                Spacer(minLength: 4)
+                Group {
+                    if model.appleSession == nil {
+                        Button("Sign In…") { model.requestSignIn() }
+                            .disabled(model.run.isRunning || model.unavailableReason(.gptk) != nil)
+                    } else {
+                        Button("Sign Out") { model.signOut() }
+                            .disabled(model.run.isRunning)
+                    }
+                }
+                .controlSize(.small)
+                .padding(.trailing, 14)
+                .opacity(isCollapsed ? 0 : 1)
+                .allowsHitTesting(!isCollapsed)
+            }
+            Text(versionLine)
+                .font(.caption)
+                .foregroundStyle(Palette.secondaryInk)
+                .padding(.leading, SidebarMetrics.highlightInset + 8)
+                .opacity(isCollapsed ? 0 : 1)
+        }
+        .padding(.vertical, 12)
+        .overlay(alignment: .top) { Divider().overlay(Palette.hairline) }
+    }
+
+    private var versionLine: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let line = version.map { "Cuvee \($0)" } ?? "Cuvee, development build"
+        return model.isSampleData ? line + " · sample data" : line
     }
 }

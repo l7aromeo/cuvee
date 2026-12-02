@@ -113,3 +113,22 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
     await model.addBottle(at: URL(filePath: "/tmp/Other", directoryHint: .isDirectory))
     #expect(model.pageBottles(of: .crossover).map(\.name) == ["Other"])
 }
+
+// MARK: - Picking a runner by kind
+
+@Test @MainActor func aYaaglEditionsFolderPickedByHandIsAYaaglRunner() async throws {
+    let model = await loaded(.empty)
+    let folder = URL(filePath: "/Volumes/Games/Yaagl HSR OS", directoryHint: .isDirectory)
+    await model.addRunner(at: folder)
+    let edition = try #require(model.runners.first { $0.path == folder })
+    #expect(edition.kind == .yaagl)
+    #expect(edition.name == "Yaagl HSR OS")
+    #expect(model.notice == nil)
+}
+
+@Test @MainActor func aFolderThatIsNoYaaglEditionIsRefusedWithItsName() async {
+    let model = await loaded(.empty)
+    await model.addRunner(at: URL(filePath: "/Volumes/Games/Steam", directoryHint: .isDirectory))
+    #expect(model.runners.isEmpty)
+    #expect(model.notice?.contains("Steam is neither a Yaagl edition's folder nor a CrossOver app") == true)
+}

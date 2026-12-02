@@ -10,8 +10,6 @@ enum Palette {
     static let page = dynamic(dark: 0x14161C, light: 0xF4F0E8)
     /// A card on the page.
     static let card = dynamic(dark: 0x1B1E26, light: 0xFBF8F2)
-    /// A strip lifted off the page, such as the sample-data banner.
-    static let raised = dynamic(dark: 0x22252E, light: 0xEDE8DE)
     /// Laid over the system's blur in the sidebar and the plan bar, so the
     /// glass reads as graphite (or paper) with only a faint wash of what is
     /// behind the window.
@@ -62,30 +60,48 @@ extension NSColor {
     }
 }
 
+/// The window target's own resources: the wordmark's typeface and the app
+/// icon. Found without SwiftPM's `Bundle.module`, which stops the app when
+/// its bundle is missing; a missing resource here only loses the brand.
+enum BrandResources {
+    /// The bundle SwiftPM writes the target's resources into: beside the
+    /// executable under `swift run`, in Contents/Resources in the app.
+    private static let bundleName = "Cuvee_Cuvee.bundle"
+
+    /// A resource file by name, extension and folder, or nil.
+    static func url(_ name: String, _ ext: String, in folder: String) -> URL? {
+        let places = [Bundle.main.resourceURL, Bundle.main.bundleURL, Bundle.main.executableURL?.deletingLastPathComponent()]
+        for place in places.compactMap({ $0 }) {
+            // Bundle finds the file whether the resource bundle is flat or
+            // has a Contents/Resources folder, as builds differ.
+            if let bundle = Bundle(url: place.appending(path: bundleName)),
+                let url = bundle.url(forResource: name, withExtension: ext, subdirectory: folder)
+            {
+                return url
+            }
+        }
+        return nil
+    }
+
+    /// Cuvee's icon, rendered from assets/brand/AppIcon.icon, for a run
+    /// outside an app bundle, where macOS would show a generic one.
+    static var appIcon: NSImage? {
+        url("AppIcon", "png", in: "Icon").flatMap(NSImage.init(contentsOf:))
+    }
+}
+
 /// The brand's typefaces. The wordmark is DM Serif Display, bundled with its
 /// licence (SIL OFL 1.1); text stays in the system font so controls stay
 /// native.
 enum BrandFont {
     /// The wordmark face's PostScript name.
     static let serifName = "DMSerifDisplay-Regular"
-    /// The bundle SwiftPM writes the target's resources into: beside the
-    /// executable under `swift run`, in Contents/Resources in the app.
-    private static let resourceBundleName = "Cuvee_Cuvee.bundle"
 
     /// Registers the bundled serif for this process; true when it is ready.
-    /// Without it (a resource bundle that was not copied) the wordmark falls
-    /// back to the system serif rather than stopping the app.
+    /// Without it the wordmark falls back to the system serif.
     @MainActor static let isSerifRegistered: Bool = {
-        let places = [Bundle.main.resourceURL, Bundle.main.bundleURL, Bundle.main.executableURL?.deletingLastPathComponent()]
-        for place in places.compactMap({ $0 }) {
-            // Bundle finds the file whether the resource bundle is flat or
-            // has a Contents/Resources folder, as builds differ.
-            guard let bundle = Bundle(url: place.appending(path: resourceBundleName)),
-                let font = bundle.url(forResource: serifName, withExtension: "ttf", subdirectory: "Fonts")
-            else { continue }
-            return CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil) || NSFont(name: serifName, size: 12) != nil
-        }
-        return false
+        guard let font = BrandResources.url(serifName, "ttf", in: "Fonts") else { return false }
+        return CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil) || NSFont(name: serifName, size: 12) != nil
     }()
 
     /// The serif at a size, scaling with Dynamic Type relative to a style.
@@ -97,11 +113,17 @@ enum BrandFont {
 }
 
 /// The app's own icon, as macOS shows it in the Dock; not a redrawn copy.
+/// Outside an app bundle macOS has only a generic icon, so Cuvee's comes
+/// from its resources there.
 struct AppIconImage: View {
     let size: CGFloat
 
+    @MainActor private static let image: NSImage =
+        Bundle.main.bundleURL.pathExtension == "app"
+        ? NSApp.applicationIconImage : (BrandResources.appIcon ?? NSApp.applicationIconImage)
+
     var body: some View {
-        Image(nsImage: NSApp.applicationIconImage)
+        Image(nsImage: Self.image)
             .resizable()
             .interpolation(.high)
             .frame(width: size, height: size)

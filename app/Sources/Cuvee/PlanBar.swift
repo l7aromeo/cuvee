@@ -130,6 +130,19 @@ enum OpenPanel {
         return await run(panel)
     }
 
+    /// A Yaagl edition's data folder (the one Yaagl keeps its Wine in),
+    /// starting in Application Support, where Yaagl puts them.
+    static func chooseYaaglEdition() async -> URL? {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a Yaagl edition's folder, such as \"Yaagl OS\""
+        panel.prompt = "Choose"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Application Support", directoryHint: .isDirectory)
+        return await run(panel)
+    }
+
     /// A bottle folder, starting in CrossOver's bottle folder when it exists.
     static func chooseBottle() async -> URL? {
         let panel = NSOpenPanel()

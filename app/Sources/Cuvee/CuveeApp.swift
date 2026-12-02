@@ -17,6 +17,9 @@ struct CuveeApp: App {
                 }
         }
         .windowResizability(.contentMinSize)
+        // One bar with the window: no title (the sidebar carries the
+        // wordmark), and the page runs up under the traffic lights.
+        .windowToolbarStyle(.unified(showsTitle: false))
     }
 }
 
@@ -26,6 +29,11 @@ struct CuveeApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        // Outside an app bundle macOS has no icon for the process; Cuvee's
+        // own goes to the Dock and to the window, never a generic one.
+        if Bundle.main.bundleURL.pathExtension != "app", let icon = BrandResources.appIcon {
+            NSApp.applicationIconImage = icon
+        }
         if let appearance = Launch.current.appearance { NSApp.appearance = NSAppearance(named: appearance) }
         NSApp.activate()
     }

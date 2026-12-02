@@ -83,7 +83,17 @@ public actor PreviewEngine: PatchEngine {
         try await pause()
         if let known = runners.first(where: { $0.path == url }) { return known }
         guard url.pathExtension == "app" else {
-            throw EngineError.failed("\(url.lastPathComponent) is not a CrossOver app.")
+            // Like the engine, a folder is taken as a Yaagl edition's when
+            // it looks like one.
+            guard url.lastPathComponent.hasPrefix("Yaagl") else {
+                throw EngineError.failed("\(url.lastPathComponent) is neither a Yaagl edition's folder nor a CrossOver app.")
+            }
+            let edition = Runner(
+                kind: .yaagl, name: url.lastPathComponent, path: url, version: nil, wineVersion: "11.8",
+                wine: .original, wineParts: Sample.yaaglParts(.original, .original, .original, .original),
+                renderBackend: .dxmt, dxmt: .stock(version: "v0.74"))
+            runners.append(edition)
+            return edition
         }
         let runner = Runner(
             kind: .crossover,
