@@ -50,6 +50,27 @@ pub(crate) struct DxgiOptions {
     pub name: Option<String>,
 }
 
+impl DxgiOptions {
+    /// The options among `lines`, each read the way DXMT reads a line of
+    /// dxmt.conf or a piece of DXMT_CONFIG; a later one wins.
+    pub(crate) fn of<'a>(lines: impl IntoIterator<Item = &'a str>) -> DxgiOptions {
+        let mut found = DxgiOptions::default();
+        for (key, value) in lines.into_iter().filter_map(option) {
+            match key.as_str() {
+                VENDOR_OPTION => found.vendor_id = Some(value),
+                DEVICE_OPTION => found.device_id = Some(value),
+                NAME_OPTION => found.name = Some(value),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    pub(crate) fn sets_any(&self) -> bool {
+        self.vendor_id.is_some() || self.device_id.is_some() || self.name.is_some()
+    }
+}
+
 /// The launcher's dxmt.conf, and where the engine notes what it added.
 pub(crate) struct DxmtConf {
     pub path: PathBuf,
@@ -98,18 +119,9 @@ impl DxmtConf {
         let Some(lines) = self.read()? else {
             return Ok(DxgiOptions::default());
         };
-        let present = lines.global_options();
-        let value = |key: &str| {
-            present
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.clone())
-        };
-        Ok(DxgiOptions {
-            vendor_id: value(VENDOR_OPTION),
-            device_id: value(DEVICE_OPTION),
-            name: value(NAME_OPTION),
-        })
+        Ok(DxgiOptions::of(
+            lines.lines[..lines.global_end()].iter().map(String::as_str),
+        ))
     }
 
     /// The keys the engine added, from the record; none without one.

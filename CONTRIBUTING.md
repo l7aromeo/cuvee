@@ -45,7 +45,8 @@ install: they work on copies in temporary folders. Some Rust tests read real
 binaries, only where a variable names them, and skip, saying so, when it is
 not set: `CUVEE_ORIGINALS` and `CUVEE_CROSSOVER_APP` for CrossOver,
 `CUVEE_YAAGL_WINEMAC` and `CUVEE_YAAGL_APP` for Yaagl, `CUVEE_USER_REG` for a
-bottle's `user.reg` and `CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll`. The
+bottle's `user.reg`, `CUVEE_BOTTLE` for a CrossOver bottle and
+`CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll`. The
 `real` module in `cuvee-core` says what each must hold.
 
 The Authenticode tests sign DLLs with throwaway keys. When

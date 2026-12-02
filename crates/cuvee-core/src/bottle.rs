@@ -91,6 +91,36 @@ pub struct Bottle {
     pub gptk_dlls: Vec<FileReport>,
 }
 
+/// What a bottle's settings tell its backend about the GPU, as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GpuSettings {
+    /// The bottle's cxbottle.conf.
+    pub config: PathBuf,
+    pub backend: Backend,
+    /// DXMT_ENABLE_NVEXT is "1".
+    pub nvidia_extension: bool,
+    pub d3dmetal_id: Option<String>,
+    pub d3dmetal_name: Option<String>,
+    /// DXMT_CONFIG, its `;`-separated options as written.
+    pub dxmt_config: Option<String>,
+}
+
+/// The GPU settings of the bottle at `dir`; a bottle without an
+/// environment section sets none.
+pub(crate) fn gpu_settings(dir: &Path) -> Result<GpuSettings> {
+    let conf = Conf::read(dir)?;
+    let env = conf.env();
+    let value = |key: &str| env.as_ref().and_then(|e| e.value(key)).map(str::to_owned);
+    Ok(GpuSettings {
+        backend: value(BACKEND_KEY).map_or(Backend::Unset, |name| Backend::from_name(&name)),
+        nvidia_extension: value(DXMT_NVIDIA_SWITCH.0).as_deref() == Some(DXMT_NVIDIA_SWITCH.1),
+        d3dmetal_id: value(D3DMETAL_ID_KEY),
+        d3dmetal_name: value(D3DMETAL_NAME_KEY),
+        dxmt_config: value(DXMT_CONFIG_KEY),
+        config: conf.path,
+    })
+}
+
 /// What set or unset did.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BottleChange {

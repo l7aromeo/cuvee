@@ -14,6 +14,8 @@
 //!   read in place;
 //! - `CUVEE_USER_REG`: a Wine bottle's user.reg whose trusted roots Wine
 //!   has saved;
+//! - `CUVEE_BOTTLE`: a bottle of the CrossOver `CUVEE_CROSSOVER_APP` names,
+//!   which what games see is read from in place;
 //! - `CUVEE_DXMT_NVAPI`: DXMT v0.80's x86_64 `nvapi64.dll`, read and
 //!   patched in memory only.
 //!
@@ -1041,5 +1043,29 @@ fn games_see_on_yaagl() {
         // winemac.so is at <data>/wine/lib/wine/x86_64-unix/winemac.so.
         let data = winemac.ancestors().nth(5).unwrap().to_path_buf();
         assert_eq!(games_see_in_place("games_see_on_yaagl", &data).len(), 3);
+    }
+}
+
+#[test]
+fn games_see_on_a_bottle() {
+    let bottle = input("CUVEE_BOTTLE");
+    if have("games_see_on_a_bottle", &[bottle.clone(), real_app()]) {
+        let home = TempDir::new().unwrap();
+        let mut paths = Paths::under_home(home.path());
+        paths.applications = vec![real_app().parent().unwrap().to_path_buf()];
+        let layers = Engine::new(paths).games_see_bottle(&bottle).unwrap().layers;
+        for row in &layers {
+            eprintln!("games_see_on_a_bottle: {row:?}");
+            let why = row.why_unknown.as_deref().unwrap_or_default();
+            assert!(!why.contains("partly patched"), "{why}");
+        }
+        assert_eq!(
+            layers.iter().map(|r| r.layer).collect::<Vec<_>>(),
+            [
+                crate::Layer::WineDevices,
+                crate::Layer::Dxgi,
+                crate::Layer::Nvapi
+            ]
+        );
     }
 }

@@ -653,3 +653,346 @@ fn a_yaagl_without_dxmt_says_so() {
     fs::remove_dir_all(y.nvapi().parent().unwrap()).unwrap();
     assert_eq!(y.see()[1..], no_dxmt());
 }
+
+#[test]
+fn d3dmetal_s_device_id_is_read_as_strtoull_reads_it() {
+    for (text, id) in [
+        ("0x2B85", Some(0x2B85)),
+        ("0X2b85", Some(0x2B85)),
+        ("11141", Some(11141)),
+        ("0255", Some(0o255)),
+        ("  +0x10zz", Some(0x10)),
+        ("0x", Some(0)),
+        ("12ab", Some(12)),
+        ("NVIDIA", None),
+        ("", None),
+        ("70000", None),
+    ] {
+        assert_eq!(d3dmetal_device_id(text), id, "{text:?}");
+    }
+}
+
+/// GPTK's nvapi64.dll in a made-up GPTK folder: any bytes do, since the
+/// bottle's copy is matched against them.
+const GPTK_NVAPI: &[u8] = b"GPTK nvapi64 forwarder";
+const OTHER_NVAPI: &[u8] = b"another nvapi64";
+
+/// A Wine placeholder DLL, as CrossOver leaves in system32.
+fn placeholder() -> Vec<u8> {
+    let mut data = vec![0u8; 1032];
+    data[..2].copy_from_slice(b"MZ");
+    data[PLACEHOLDER_AT..PLACEHOLDER_AT + PLACEHOLDER_MARK.len()].copy_from_slice(PLACEHOLDER_MARK);
+    data
+}
+
+struct Bottle {
+    c: CrossOver,
+    dir: PathBuf,
+}
+
+impl Bottle {
+    /// A bottle with `env` in its environment and CrossOver's placeholder
+    /// in system32, beside a CrossOver whose apple_gptk holds an original
+    /// D3DMetal and GPTK's NVAPI, and whose DXMT is as shipped when `dxmt`.
+    fn new(env: &str, dxmt: bool) -> Bottle {
+        let c = CrossOver::new(1, dxmt);
+        let gptk_nvapi = c.lib().join("apple_gptk/wine/x86_64-windows/nvapi64.dll");
+        fs::create_dir_all(gptk_nvapi.parent().unwrap()).unwrap();
+        fs::write(gptk_nvapi, GPTK_NVAPI).unwrap();
+        let dir = c.dir.path().join("Bottles/Games");
+        fs::create_dir_all(dir.join("drive_c/windows/system32")).unwrap();
+        fs::write(
+            dir.join("cxbottle.conf"),
+            format!("[Bottle]\n\"WineArch\" = \"win64\"\n\n[EnvironmentVariables]\n{env}"),
+        )
+        .unwrap();
+        let bottle = Bottle { c, dir };
+        bottle.nvapi(Some(&placeholder()));
+        bottle
+    }
+
+    fn conf(&self) -> PathBuf {
+        self.dir.join("cxbottle.conf")
+    }
+
+    fn system32_nvapi(&self) -> PathBuf {
+        self.dir.join("drive_c/windows/system32/nvapi64.dll")
+    }
+
+    /// system32's nvapi64.dll holding `data`, or none.
+    fn nvapi(&self, data: Option<&[u8]>) {
+        match data {
+            Some(data) => fs::write(self.system32_nvapi(), data).unwrap(),
+            None => fs::remove_file(self.system32_nvapi()).unwrap(),
+        }
+    }
+
+    /// What the bottle shows with the CrossOvers in the bundle's folder.
+    fn see(&self) -> Vec<LayerReport> {
+        let mut paths = Paths::under_home(&self.c.dir.path().join("home"));
+        paths.applications = vec![self.c.dir.path().to_path_buf()];
+        Engine::new(paths)
+            .games_see_bottle(&self.dir)
+            .unwrap()
+            .layers
+    }
+}
+
+const D3DMETAL_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n";
+const DXMT_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"dxmt\"\n";
+const NVEXT_ENV: &str = "\"DXMT_ENABLE_NVEXT\" = \"1\"\n";
+
+#[test]
+fn a_d3dmetal_bottle_tells_its_crossover_s_wine_and_current_d3dmetal() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    let layers = b.see();
+    assert_eq!(
+        shape(&layers),
+        vec![
+            (Layer::WineDevices, None),
+            (Layer::Dxgi, D3DMETAL),
+            (Layer::Nvapi, D3DMETAL),
+        ]
+    );
+    let runner = b.c.see();
+    assert_eq!(layers[0], runner[0], "Wine is the CrossOver's");
+    assert_eq!(layers[1], runner[1], "DXGI is D3DMetal's own");
+    assert_eq!(layers[2], runner[3], "the placeholder loads GPTK's NVAPI");
+}
+
+#[test]
+fn a_d3dmetal_bottle_s_settings_override_d3dmetal_s_dxgi() {
+    let b = Bottle::new(
+        &format!(
+            "{D3DMETAL_ENV}\"D3DM_DEVICE_ID\" = \"0x2B85\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 5090\"\n"
+        ),
+        false,
+    );
+    let dxgi = row(&b.see(), Layer::Dxgi, D3DMETAL);
+    assert_eq!(
+        dxgi,
+        LayerReport {
+            layer: Layer::Dxgi,
+            backend: D3DMETAL,
+            source: Some(b.conf()),
+            card: Some("NVIDIA GeForce RTX 5090".into()),
+            vendor_id: Some(NVIDIA_VENDOR_ID),
+            device_id: Some(0x2B85),
+            driver: Some("32.0.16.1656".into()),
+            why_unknown: None,
+        }
+    );
+}
+
+#[test]
+fn a_d3dmetal_device_id_alone_leaves_the_name_unknown() {
+    let b = Bottle::new(
+        &format!("{D3DMETAL_ENV}\"D3DM_DEVICE_ID\" = \"0x2B85\"\n"),
+        false,
+    );
+    let dxgi = row(&b.see(), Layer::Dxgi, D3DMETAL);
+    assert_eq!(dxgi.source, Some(b.conf()));
+    assert_eq!(dxgi.device_id, Some(0x2B85));
+    assert_eq!(dxgi.card, None);
+    assert_eq!(dxgi.why_unknown.as_deref(), Some(D3DMETAL_NAME_FROM_BOTTLE));
+}
+
+#[test]
+fn a_copy_of_a_gptk_folder_s_nvapi_tells_that_folder_s_d3dmetal() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    // A second folder, patched, whose NVAPI the bottle holds.
+    let second = b.c.d3dmetal("apple_gptk3");
+    fs::create_dir_all(second.parent().unwrap()).unwrap();
+    fs::write(&second, d3dmetal_original()).unwrap();
+    put(&second, &crossover_sites(sites::d3dmetal), current);
+    let nvapi =
+        b.c.lib()
+            .join("apple_gptk3/wine/x86_64-windows/nvapi64.dll");
+    fs::create_dir_all(nvapi.parent().unwrap()).unwrap();
+    fs::write(nvapi, OTHER_NVAPI).unwrap();
+    b.nvapi(Some(OTHER_NVAPI));
+    let row = row(&b.see(), Layer::Nvapi, D3DMETAL);
+    assert_eq!(row.source, Some(second));
+    assert_eq!(row.card.as_deref(), Some("RTX 5090"));
+}
+
+#[test]
+fn a_d3dmetal_bottle_with_an_nvapi_no_gptk_folder_has_is_unknown() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    b.nvapi(Some(OTHER_NVAPI));
+    assert_eq!(
+        row(&b.see(), Layer::Nvapi, D3DMETAL),
+        LayerReport::unknown(
+            Layer::Nvapi,
+            D3DMETAL,
+            Some(b.system32_nvapi()),
+            NOT_GPTK_NVAPI
+        )
+    );
+}
+
+#[test]
+fn a_bottle_without_nvapi64_has_no_nvapi() {
+    for env in [D3DMETAL_ENV, DXMT_ENV] {
+        let b = Bottle::new(env, true);
+        b.nvapi(None);
+        let nvapi = b.see().pop().unwrap();
+        assert_eq!(nvapi.layer, Layer::Nvapi);
+        assert_eq!(
+            nvapi.why_unknown.as_deref(),
+            Some(NO_NVAPI_IN_BOTTLE),
+            "{env}"
+        );
+    }
+}
+
+#[test]
+fn a_dxmt_bottle_s_placeholder_loads_dxmt_s_nvapi_behind_its_switch() {
+    let on = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    let nvapi = row(&on.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.source, Some(on.c.nvapi()));
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 4090"));
+    let off = Bottle::new(DXMT_ENV, true);
+    assert_eq!(
+        row(&off.see(), Layer::Nvapi, DXMT),
+        LayerReport::unknown(Layer::Nvapi, DXMT, Some(off.c.nvapi()), NVAPI_OFF)
+    );
+}
+
+#[test]
+fn a_dxmt_bottle_s_own_nvapi_is_read_itself() {
+    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    let shipped = fs::read(b.c.nvapi()).unwrap();
+    b.nvapi(Some(&nvapi::patch(&shipped, &CROSSOVER).unwrap()));
+    let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.source, Some(b.system32_nvapi()));
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 5090"));
+}
+
+#[test]
+fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
+    let b = Bottle::new(
+        &format!(
+            "{DXMT_ENV}{NVEXT_ENV}\"DXMT_CONFIG\" = \"dxgi.customDeviceId=2B85;dxgi.customDeviceDesc=\\\"NVIDIA GeForce RTX 5090\\\"\"\n"
+        ),
+        true,
+    );
+    assert_eq!(
+        row(&b.see(), Layer::Dxgi, DXMT),
+        LayerReport {
+            layer: Layer::Dxgi,
+            backend: DXMT,
+            source: Some(b.conf()),
+            card: Some("NVIDIA GeForce RTX 5090".into()),
+            vendor_id: Some(NVIDIA_VENDOR_ID),
+            device_id: Some(0x2B85),
+            driver: None,
+            why_unknown: None,
+        }
+    );
+}
+
+#[test]
+fn a_dxmt_bottle_without_settings_tells_the_mac_s_own_gpu() {
+    let b = Bottle::new(DXMT_ENV, true);
+    assert_eq!(
+        row(&b.see(), Layer::Dxgi, DXMT),
+        LayerReport {
+            vendor_id: Some(APPLE_VENDOR_ID),
+            device_id: Some(DXMT_DEFAULT_DEVICE_ID),
+            ..LayerReport::unknown(Layer::Dxgi, DXMT, None, DXMT_NAMES_MAC)
+        }
+    );
+}
+
+#[test]
+fn a_bottle_whose_backend_no_crossover_has_says_so() {
+    for (env, why) in [(DXMT_ENV, NO_DXMT), (D3DMETAL_ENV, NO_D3DMETAL)] {
+        let b = Bottle::new(env, false);
+        fs::remove_dir_all(b.c.lib().join("apple_gptk")).unwrap();
+        for layer in [Layer::Dxgi, Layer::Nvapi] {
+            let r = b.see().into_iter().find(|r| r.layer == layer).unwrap();
+            assert_eq!(r.why_unknown.as_deref(), Some(why), "{env} {layer:?}");
+            assert_eq!(r.source, None);
+        }
+    }
+}
+
+#[test]
+fn a_bottle_of_another_backend_or_none_says_so() {
+    let other = Bottle::new("\"CX_GRAPHICS_BACKEND\" = \"dxvk\"\n", false);
+    let dxvk = Some(Backend::Other("dxvk".into()));
+    let layers = other.see();
+    assert_eq!(
+        row(&layers, Layer::Dxgi, dxvk.clone())
+            .why_unknown
+            .as_deref(),
+        Some("This bottle runs games with dxvk, whose DXGI Cuvee does not read.")
+    );
+    assert_eq!(
+        row(&layers, Layer::Nvapi, dxvk).why_unknown.as_deref(),
+        Some("This bottle runs games with dxvk, whose NVAPI Cuvee does not read.")
+    );
+    let unset = Bottle::new("", false);
+    let layers = unset.see();
+    for layer in [Layer::Dxgi, Layer::Nvapi] {
+        assert_eq!(
+            row(&layers, layer, Some(Backend::Unset))
+                .why_unknown
+                .as_deref(),
+            Some(NO_BACKEND)
+        );
+    }
+}
+
+#[test]
+fn crossovers_that_disagree_on_wine_each_have_a_row() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    let preview = b.c.dir.path().join("CrossOver Preview.app");
+    crossover_bundle(&preview, true);
+    assert_eq!(
+        b.see()
+            .iter()
+            .filter(|r| r.layer == Layer::WineDevices)
+            .count(),
+        1,
+        "two original Wines agree"
+    );
+    let winemac = preview.join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/winemac.so");
+    put(&winemac, &crossover_sites(sites::winemac), current);
+    let wine: Vec<Option<String>> = b
+        .see()
+        .into_iter()
+        .filter(|r| r.layer == Layer::WineDevices)
+        .map(|r| r.card)
+        .collect();
+    assert_eq!(wine, vec![None, Some("NVIDIA GeForce RTX 5090".into())]);
+}
+
+#[test]
+fn a_bottle_with_no_crossover_has_no_wine_to_tell() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    fs::remove_dir_all(&b.c.app).unwrap();
+    assert_eq!(
+        b.see()[0],
+        LayerReport::unknown(Layer::WineDevices, None, None, NO_CROSSOVER)
+    );
+}
+
+#[test]
+fn a_folder_that_is_no_bottle_is_an_error() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    let err = Engine::new(Paths::under_home(b.c.dir.path()))
+        .games_see_bottle(b.c.dir.path())
+        .unwrap_err();
+    assert!(matches!(err, Error::NotBottle { .. }), "{err:?}");
+}
+
+#[test]
+fn a_bottle_s_nvapi64_that_cannot_be_read_says_so() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    b.nvapi(None);
+    fs::create_dir(b.system32_nvapi()).unwrap();
+    let why = row(&b.see(), Layer::Nvapi, D3DMETAL).why_unknown.unwrap();
+    assert!(why.starts_with("nvapi64.dll could not be read: "), "{why}");
+}

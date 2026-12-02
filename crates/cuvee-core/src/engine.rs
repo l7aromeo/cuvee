@@ -407,6 +407,18 @@ impl Engine {
         Ok(games_see::crossover(&self.paths, &install))
     }
 
+    /// What each layer of the bottle at `bottle` tells a game about the GPU,
+    /// with the bottle's own settings, read from the files as they are now.
+    pub fn games_see_bottle(&self, bottle: &Path) -> Result<GamesSee> {
+        let settings = bottle::gpu_settings(bottle)?;
+        Ok(games_see::bottle(
+            &self.paths,
+            &self.find_crossover(),
+            bottle,
+            &settings,
+        ))
+    }
+
     /// Applies the identity of the runner's kind to the runner at
     /// `runner`, then to the bottles at `bottles`. The rules are in the
     /// `jobs` module.

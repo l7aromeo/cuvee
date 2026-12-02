@@ -49,6 +49,11 @@ pub(crate) struct Mirror {
     record: PathBuf,
 }
 
+/// Where `dll` is in the `system32` of the bottle at `bottle`.
+pub(crate) fn in_bottle(bottle: &Path, dll: &str) -> PathBuf {
+    bottle.join(SYSTEM32).join(dll)
+}
+
 /// Where `dll` is in the GPTK folder `gptk`.
 pub(crate) fn source(gptk: &Path, dll: &str) -> PathBuf {
     gptk.join(WINE).join(WINDOWS_DIR).join(dll)
