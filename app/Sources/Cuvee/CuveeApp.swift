@@ -61,7 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// - `--sample-update=answer` (with `--sample`) makes the update check at
 ///   launch answer so: upToDate (the default), offline, found, noKey; or
 ///   `sparkle` runs the real check from Info.plist's feed and key, to prove
-///   a bundle's updates without the real engine.
+///   a bundle's updates without the real engine; Cuvee quits after the
+///   install instead of opening again, so no copy starts without `--sample`.
 /// - `--sample-sign-in` (with `--sample`) opens Apple's sign-in sheet at
 ///   launch, to check the page loads.
 /// - `--appearance=light` or `=dark` overrides the system appearance, to
@@ -138,7 +139,9 @@ struct Launch {
     /// Sample data's updater with sample data, unless asked for Sparkle.
     @MainActor
     func makeUpdater() -> any AppUpdater {
-        scenario == nil || sampleUsesSparkle ? SparkleUpdater() : SampleUpdater(answer: updateAnswer)
+        if scenario == nil { return SparkleUpdater() }
+        if sampleUsesSparkle { return SparkleUpdater(relaunches: false) }
+        return SampleUpdater(answer: updateAnswer)
     }
 
     @MainActor

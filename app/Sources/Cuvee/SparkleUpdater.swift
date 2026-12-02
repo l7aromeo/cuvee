@@ -8,6 +8,10 @@ import CuveeKit
 /// come from Info.plist, which the release build writes.
 @MainActor
 final class SparkleUpdater: NSObject, AppUpdater {
+    /// Whether Cuvee opens again after an update. A sample launch that
+    /// proves an update installs does not: Sparkle would relaunch it
+    /// without its arguments, on the real engine.
+    private let relaunches: Bool
     private var updater: SPUUpdater?
     private var checking: CheckedContinuation<UpdateCheck, Never>?
     private var installing: CheckedContinuation<String, Never>?
@@ -21,6 +25,10 @@ final class SparkleUpdater: NSObject, AppUpdater {
     /// key every update is signed with.
     private static let feedKey = "SUFeedURL"
     private static let publicKeyKey = "SUPublicEDKey"
+
+    init(relaunches: Bool = true) {
+        self.relaunches = relaunches
+    }
 
     var canVerifyUpdates: Bool {
         let info = Bundle.main.infoDictionary ?? [:]
@@ -159,6 +167,10 @@ extension SparkleUpdater: SPUUserDriver {
 }
 
 extension SparkleUpdater: SPUUpdaterDelegate {
+    nonisolated func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
+        MainActor.assumeIsolated { relaunches }
+    }
+
     nonisolated func updater(
         _ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?
     ) {
