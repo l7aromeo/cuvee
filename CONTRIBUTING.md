@@ -97,6 +97,13 @@ update. `just bundle <identity> <keychain>` signs with it, and
 trying this; keep it and its keychain in a temporary folder, never in the
 login keychain, and delete them with `security delete-keychain` and `rm`.
 
+Updates are signed apart from the app, with an EdDSA key Sparkle checks
+before it installs anything. `just sparkle-key <file>` creates one without
+the Keychain and prints its public half, which goes in the justfile's
+`sparkle_public_key`; `just appcast` writes the update feed for a DMG with
+the private key from `SPARKLE_ED_PRIVATE_KEY`, and `just check-appcast`
+checks the feed against the DMG.
+
 Two secrets cannot be replaced without cost, so the maintainer keeps a
 backup of each outside GitHub:
 

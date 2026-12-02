@@ -196,6 +196,23 @@ _app-icon-png output:
 # The app's bundle identifier, as Apple and the Keychain know it.
 bundle_id := "com.l7aromeo.cuvee"
 
+# The GitHub repository whose releases carry Cuvee and its update feed.
+repository := "l7aromeo/cuvee"
+
+# The update feed every installed Cuvee reads: the appcast attached to the
+# newest published release. GitHub redirects "latest" to it, and a draft or a
+# pre-release never becomes the latest.
+sparkle_feed_url := "https://github.com/" + repository + "/releases/latest/download/appcast.xml"
+
+# The public half of the EdDSA key that signs updates, in base64, as Sparkle
+# reads it. Empty until the maintainer creates the key (`just sparkle-key`);
+# a release refuses to build without it.
+sparkle_public_key := ""
+
+# Sparkle's command-line tools, from the Sparkle package SwiftPM fetched for
+# the app, so they are the version of the framework the app links.
+sparkle_bin := "app/.build/artifacts/sparkle/Sparkle/bin"
+
 # The version an app or installer carries: the Cargo workspace's, the one
 # place it is set.
 _version:
@@ -243,6 +260,15 @@ bundle identity="" keychain="": (ffi "release")
     plutil -insert LSMinimumSystemVersion -string {{macos_minimum}} "$plist"
     plutil -insert LSApplicationCategoryType -string public.app-category.utilities "$plist"
     plutil -insert NSHighResolutionCapable -bool true "$plist"
+    # Sparkle's settings. The app runs its own check at launch, so Sparkle's
+    # schedule, and the prompt asking the user to allow it, stay off. An
+    # update must carry a valid EdDSA signature before it is unpacked, and
+    # the feed and its release notes must be signed too.
+    plutil -insert SUFeedURL -string "{{sparkle_feed_url}}" "$plist"
+    if [ -n "{{sparkle_public_key}}" ]; then plutil -insert SUPublicEDKey -string "{{sparkle_public_key}}" "$plist"; fi
+    plutil -insert SUEnableAutomaticChecks -bool false "$plist"
+    plutil -insert SUVerifyUpdateBeforeExtraction -bool true "$plist"
+    plutil -insert SURequireSignedFeed -bool true "$plist"
     # The icon's keys as actool wrote them, merged rather than restated.
     /usr/libexec/PlistBuddy -c "Merge build/icon/AppIcon-Info.plist" "$plist"
     plutil -lint "$plist"
@@ -346,3 +372,77 @@ dmg identity="" keychain="": (bundle identity keychain)
     hdiutil create -volname Cuvee -srcfolder build/dmg -format UDZO -ov "build/Cuvee-$version.dmg"
     rm -rf build/dmg
     (cd build && shasum -a 256 "Cuvee-$version.dmg" > "Cuvee-$version.dmg.sha256")
+
+# Creates the EdDSA key that signs Cuvee's updates: writes the private key to
+# `file`, which must not exist, and prints the public key for
+# `sparkle_public_key`. For the maintainer to run once; the private key then
+# goes into the release workflow's secrets and a backup (CONTRIBUTING.md).
+# Sparkle's own generate_keys would keep it in the login keychain instead.
+[doc("Creates the EdDSA key that signs updates (maintainer only).")]
+sparkle-key file:
+    swift tools/release/ed25519.swift generate "{{file}}"
+
+# Writes build/appcast.xml, the update feed announcing
+# build/Cuvee-<version>.dmg: one item with the DMG's address on this
+# version's release, its EdDSA signature, and the version's changelog as its
+# release notes. The private key is read from SPARKLE_ED_PRIVATE_KEY and
+# reaches Sparkle on standard input only. Run `just dmg` first.
+[doc("Writes build/appcast.xml for the DMG, signed with the update key.")]
+appcast: _check-sparkle-key
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(just _version)"
+    dmg="build/Cuvee-$version.dmg"
+    if [ ! -f "$dmg" ]; then echo "$dmg is missing: run \`just dmg\` first" >&2; exit 1; fi
+    # generate_appcast reads every archive in its folder, so it gets a folder
+    # with this DMG alone, and the version's notes beside it under its name.
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    cp "$dmg" "$work/"
+    just changelog-notes "$version" > "$work/Cuvee-$version.md"
+    printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "{{sparkle_bin}}/generate_appcast" --ed-key-file - \
+        --download-url-prefix "https://github.com/{{repository}}/releases/download/v$version/" \
+        --embed-release-notes --maximum-deltas 0 -o "$work/appcast.xml" "$work"
+    mv "$work/appcast.xml" build/appcast.xml
+    just check-appcast
+
+# Fails unless build/appcast.xml announces build/Cuvee-<version>.dmg and
+# nothing else: one item, with the DMG's address, version and length, an
+# EdDSA signature that sparkle_public_key accepts, and a feed signature
+# Sparkle accepts. Needs SPARKLE_ED_PRIVATE_KEY, as sign_update checks the
+# feed against the key's public half.
+[doc("Fails unless build/appcast.xml matches the DMG it announces.")]
+check-appcast: _check-sparkle-key
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(just _version)"
+    dmg="build/Cuvee-$version.dmg"
+    feed=build/appcast.xml
+    field() { xmllint --xpath "$1" "$feed"; }
+    problems=0
+    expect() {
+        if [ "$2" != "$3" ]; then
+            echo "$feed: $1 is \"$2\", not \"$3\"" >&2
+            problems=1
+        fi
+    }
+    expect "the number of items" "$(field 'count(//item)')" 1
+    expect "the download address" "$(field 'string(//item/enclosure/@url)')" "https://github.com/{{repository}}/releases/download/v$version/Cuvee-$version.dmg"
+    expect "the version" "$(field 'string(//item/*[local-name()="version"])')" "$version"
+    expect "the version shown" "$(field 'string(//item/*[local-name()="shortVersionString"])')" "$version"
+    expect "the length" "$(field 'string(//item/enclosure/@length)')" "$(stat -f %z "$dmg")"
+    if [ "$problems" != 0 ]; then exit 1; fi
+    swift tools/release/ed25519.swift verify "{{sparkle_public_key}}" "$dmg" "$(field 'string(//item/enclosure/@*[local-name()="edSignature"])')"
+    printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "{{sparkle_bin}}/sign_update" --verify --ed-key-file - "$feed"
+
+# Fails unless SPARKLE_ED_PRIVATE_KEY is the key whose public half the app
+# carries: an update signed with any other is one no installed copy accepts.
+_check-sparkle-key:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${SPARKLE_ED_PRIVATE_KEY:?set it to the private EdDSA key that signs updates}"
+    if [ -z "{{sparkle_public_key}}" ]; then echo "sparkle_public_key is empty: the app would carry no key to check updates with" >&2; exit 1; fi
+    if [ "$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | swift tools/release/ed25519.swift public)" != "{{sparkle_public_key}}" ]; then
+        echo "SPARKLE_ED_PRIVATE_KEY is not the key whose public half is sparkle_public_key" >&2
+        exit 1
+    fi
