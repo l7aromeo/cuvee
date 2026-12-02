@@ -154,10 +154,17 @@ macos_minimum := "15.0"
 # Assets.car for macOS 26 and later, AppIcon.icns for earlier systems, and
 # AppIcon-Info.plist with the two Info.plist keys naming them. Needs Xcode 26
 # or later, whose actool reads Icon Composer documents.
+#
+# actool gets absolute paths: it can resolve relative ones against the
+# folder of an earlier run, such as another checkout's, and then reads and
+# writes there.
 [doc("Compiles assets/brand/AppIcon.icon into an app's icon resources.")]
 app-icon folder:
-    mkdir -p {{folder}}
-    xcrun actool assets/brand/AppIcon.icon --compile {{folder}} --platform macosx --minimum-deployment-target {{macos_minimum}} --app-icon AppIcon --output-partial-info-plist {{folder}}/AppIcon-Info.plist --output-format human-readable-text --notices --warnings --errors
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "{{folder}}"
+    folder="$(cd "{{folder}}" && pwd)"
+    xcrun actool "$PWD/assets/brand/AppIcon.icon" --compile "$folder" --platform macosx --minimum-deployment-target {{macos_minimum}} --app-icon AppIcon --output-partial-info-plist "$folder/AppIcon-Info.plist" --output-format human-readable-text --notices --warnings --errors
 
 # The app icon as a plain picture in the app's resources, for a run outside an
 # app bundle (`just run`), where macOS has no icon for the process.
