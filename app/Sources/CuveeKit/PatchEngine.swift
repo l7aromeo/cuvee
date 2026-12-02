@@ -207,6 +207,12 @@ public protocol PatchEngine: Sendable {
     /// engine offers, newest first. There may be no recent builds at all.
     /// Builds of main it holds back come apart, with the reason.
     func listDXMTBuilds() async throws -> DXMTListing
+
+    /// What each layer of a runner tells games about the graphics card.
+    func gamesSee(runner: URL) async throws -> GamesSee
+
+    /// What each layer of a bottle tells games about the graphics card.
+    func gamesSee(bottle: URL) async throws -> GamesSee
     /// Sections this engine cannot serve yet, each with the sentence the
     /// window shows for it. Empty when every section works.
     var unavailableSections: [PatchSection: String] { get }
@@ -221,6 +227,15 @@ public protocol PatchEngine: Sendable {
 extension PatchEngine {
     /// By default an engine serves every section.
     public var unavailableSections: [PatchSection: String] { [:] }
+
+    /// By default an engine does not read what games see.
+    public func gamesSee(runner: URL) async throws -> GamesSee {
+        throw EngineError.notImplemented("reading what games see")
+    }
+
+    public func gamesSee(bottle: URL) async throws -> GamesSee {
+        throw EngineError.notImplemented("reading what games see")
+    }
 
     /// By default a job cannot be cancelled and runs to its end.
     public func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {

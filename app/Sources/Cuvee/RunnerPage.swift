@@ -22,6 +22,7 @@ struct RunnerPage: View {
                     .lineSpacing(PageType.lineSpacing)
                     .fixedSize(horizontal: false, vertical: true)
                 }
+                GamesSeeCard(seen: model.gamesSee[runner.path])
                 Card(title: "Components") {
                     ForEach(Array(model.sections(of: runner).enumerated()), id: \.element) { index, section in
                         if index > 0 { RowSeparator() }
@@ -300,6 +301,7 @@ private struct BottleRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            GamesSeeCard(seen: model.gamesSee[bottle.path], compact: true)
             ForEach(sections, id: \.self) { section in
                 PatchRow(
                     title: section == .gptk ? "Game Porting Toolkit" : "DXMT",

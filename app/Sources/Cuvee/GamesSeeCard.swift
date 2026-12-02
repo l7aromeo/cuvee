@@ -1,0 +1,135 @@
+import CuveeKit
+import SwiftUI
+
+/// What games are told about the graphics card: the card Wine names, its
+/// driver, and a pill per layer. A layer that tells games something else is
+/// the most important thing a page can show, so it heads the card in the
+/// engine's words.
+struct GamesSeeCard: View {
+    let seen: Loadable<GamesSee>?
+    /// A bottle's row shows a smaller card.
+    var compact = false
+
+    /// The card name's size: large on a runner's page, smaller in a row.
+    private var headlineSize: CGFloat { compact ? 16 : 22 }
+
+    var body: some View {
+        switch seen {
+        case nil, .idle?, .loading?:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Reading what games see…").foregroundStyle(Palette.secondaryInk)
+            }
+            .font(PageType.secondary)
+        case .failed(let message)?:
+            Note(text: message, symbol: "exclamationmark.triangle", tint: .orange).padding(.leading, -22)
+        case .loaded(let games)?:
+            content(games)
+        }
+    }
+
+    @ViewBuilder private func content(_ games: GamesSee) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            if !compact {
+                Text("Games see").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(games.card ?? "No NVIDIA card")
+                    .font(.system(size: headlineSize, weight: .semibold))
+                    .tracking(PageType.titleTracking)
+                    .foregroundStyle(Palette.ink)
+                if let driver = games.driver {
+                    Text("Driver \(driver)").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                }
+                Spacer(minLength: 8)
+                pills(games)
+            }
+            if games.card == nil, let why = games.readings.first(where: { $0.layer == .wine })?.whyUnknown {
+                Text(why).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+            }
+            if !games.disagreements.isEmpty {
+                DisagreementBlock(sentences: games.disagreements, compact: compact)
+            }
+        }
+        .padding(compact ? 0 : 16)
+        .background {
+            if !compact { Palette.card.clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous)) }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func pills(_ games: GamesSee) -> some View {
+        HStack(spacing: 6) {
+            ForEach(GamesSeeLayer.allCases, id: \.self) { layer in
+                LayerPill(layer: layer, status: games.status(of: layer))
+            }
+        }
+    }
+}
+
+/// The warning that layers disagree: orange, above everything else in the
+/// card's body, with each of the engine's sentences.
+private struct DisagreementBlock: View {
+    let sentences: [String]
+    let compact: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Games may see different cards", systemImage: "exclamationmark.triangle.fill")
+                .font(PageType.body.weight(.semibold))
+                .foregroundStyle(.orange)
+            ForEach(sentences, id: \.self) { sentence in
+                Text(sentence)
+                    .font(PageType.body)
+                    .foregroundStyle(Palette.ink)
+                    .padding(.leading, 22)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(compact ? 8 : 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Color.orange.opacity(Self.tint), in: .rect(cornerRadius: PanelMetrics.cornerRadius - 4, style: .continuous))
+    }
+
+    /// How strongly the warning's background is tinted: enough to stand out
+    /// on the card in both modes without a border.
+    static let tint = 0.14
+}
+
+/// One layer's pill: a check when it agrees with Wine, a warning when it
+/// tells games something else, a question mark when it could not be read.
+private struct LayerPill: View {
+    let layer: GamesSeeLayer
+    let status: LayerStatus
+
+    var body: some View {
+        switch status {
+        case .absent:
+            EmptyView()
+        case .agrees:
+            pill(symbol: "checkmark.circle.fill", tint: .green, help: "\(layer.title) agrees with Wine.")
+        case .differs(let sentences):
+            pill(symbol: "exclamationmark.triangle.fill", tint: .orange, help: sentences.joined(separator: "\n"))
+        case .unknown(let whys):
+            pill(symbol: "questionmark.circle", tint: .secondary, help: whys.joined(separator: "\n"))
+        }
+    }
+
+    private func pill(symbol: String, tint: Color, help: String) -> some View {
+        Label(layer.title, systemImage: symbol)
+            .labelStyle(.titleAndIcon)
+            .font(PageType.secondary.weight(.medium))
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(tint == .secondary ? AnyShapeStyle(Palette.secondaryInk) : AnyShapeStyle(tint))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(tint.opacity(Self.fill), in: .capsule)
+            .help(help)
+            .accessibilityLabel("\(layer.title): \(help)")
+    }
+
+    /// The pill's fill behind its tint.
+    static let fill = 0.15
+}
