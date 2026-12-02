@@ -1324,6 +1324,44 @@ fn a_dxmt_job_report_crosses_whole() {
                     }],
                 },
             }],
+            bottles: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn a_dxmt_bottle_s_result_crosses_whole() {
+    let switch = core::FileReport {
+        label: "DXMT_ENABLE_NVEXT".into(),
+        path: "/made/up/Bottles/DXMT/cxbottle.conf".into(),
+        before: core::FileState::OwnValues {
+            keys: vec!["DXMT_ENABLE_NVEXT".into()],
+        },
+        after: core::FileState::OwnValues {
+            keys: vec!["DXMT_ENABLE_NVEXT".into()],
+        },
+        outcome: core::Outcome::Unchanged,
+        note: Some("NVIDIA extension turned off in this bottle's settings".into()),
+    };
+    let report = core::DxmtJobReport {
+        runners: Vec::new(),
+        bottles: vec![core::DxmtBottleResult {
+            path: "/made/up/Bottles/DXMT".into(),
+            name: "DXMT".into(),
+            outcome: core::TargetOutcome::Done,
+            files: vec![switch.clone()],
+        }],
+    };
+    assert_eq!(
+        DxmtJobReport::from(report),
+        DxmtJobReport {
+            runners: Vec::new(),
+            bottles: vec![DxmtBottleResult {
+                path: "/made/up/Bottles/DXMT".into(),
+                name: "DXMT".into(),
+                outcome: TargetOutcome::Done,
+                files: vec![FileReport::from(switch)],
+            }],
         }
     );
 }

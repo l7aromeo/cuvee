@@ -24,9 +24,9 @@ pub use error::{EngineError, KeyStoreError};
 pub use handles::{CancelToken, CookieJar, KeyStore};
 pub use types::{
     AppleCookie, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult,
-    DllSignature, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport, DxmtRelease,
-    DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView, FileOutcome,
-    FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult,
+    DllSignature, DxmtBottleResult, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport,
+    DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
+    FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult,
     GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport, Layer, LayerReport,
     ListingDate, NvapiIdentity, PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult,
     SignatureState, TargetOutcome, WineProcess, WithheldBuild,

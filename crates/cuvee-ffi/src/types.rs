@@ -1069,16 +1069,41 @@ impl From<core::DxmtRunnerResult> for DxmtRunnerResult {
     }
 }
 
-/// What a DXMT install or restore did, one result per runner named.
+/// What a DXMT job did to one bottle.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtBottleResult {
+    pub path: String,
+    pub name: String,
+    pub outcome: TargetOutcome,
+    /// The trusted root, DXMT_ENABLE_NVEXT, then each mirrored DLL: what
+    /// was done to it and its state after the job, read from disk.
+    pub files: Vec<FileReport>,
+}
+
+impl From<core::DxmtBottleResult> for DxmtBottleResult {
+    fn from(result: core::DxmtBottleResult) -> Self {
+        DxmtBottleResult {
+            path: text(&result.path),
+            name: result.name,
+            outcome: result.outcome.into(),
+            files: result.files.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// What a DXMT install or restore did: one result per runner named and
+/// one per bottle named, each in the order given.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DxmtJobReport {
     pub runners: Vec<DxmtRunnerResult>,
+    pub bottles: Vec<DxmtBottleResult>,
 }
 
 impl From<core::DxmtJobReport> for DxmtJobReport {
     fn from(report: core::DxmtJobReport) -> Self {
         DxmtJobReport {
             runners: report.runners.into_iter().map(Into::into).collect(),
+            bottles: report.bottles.into_iter().map(Into::into).collect(),
         }
     }
 }
