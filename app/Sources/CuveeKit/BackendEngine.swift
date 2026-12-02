@@ -9,10 +9,6 @@ import Synchronization
 /// engine as it is; the model decides what the window offers. The bindings
 /// block and their records are not `Sendable`, so each call runs on a
 /// background queue and is turned into this module's own types there.
-///
-/// The engine cannot install DXMT builds yet; those jobs throw
-/// ``EngineError/notImplemented(_:)``, and ``unavailableSections`` says so
-/// for the window.
 public struct BackendEngine: PatchEngine {
     private let engine: Result<CuveeEngine, EngineError>
 
@@ -36,20 +32,25 @@ public struct BackendEngine: PatchEngine {
     /// Version of the Rust engine the app was built with.
     public var version: String { Engine.version }
 
-    public var unavailableSections: [PatchSection: String] { Self.unavailable }
-
-    /// What the engine does not offer yet, in the words the window shows.
-    static let unavailable: [PatchSection: String] = [
-        .dxmt: "Cuvee cannot download or install DXMT builds yet. The rows show what it found.",
-    ]
+    /// Every section is served.
+    public var unavailableSections: [PatchSection: String] { [:] }
 
     public func listRunners() async throws -> [Runner] {
-        try await call { engine in engine.runners().map(Self.runner) }
+        try await call { engine in engine.runners().map { Self.runner($0, dxmt: Self.dxmtView(of: $0, in: engine)) } }
     }
 
     public func inspectRunner(at url: URL) async throws -> Runner {
         let path = Self.path(of: url)
-        return try await call { engine in Self.runner(try engine.inspectRunner(path: path)) }
+        return try await call { engine in
+            let runner = try engine.inspectRunner(path: path)
+            return Self.runner(runner, dxmt: Self.dxmtView(of: runner, in: engine))
+        }
+    }
+
+    /// The engine's reading of a runner's DXMT folder, when it has one.
+    static func dxmtView(of runner: CuveeBackend.Runner, in engine: CuveeEngine) -> Result<DxmtView, EngineError>? {
+        guard runner.dxmtPresent else { return nil }
+        return Result { try engine.dxmtView(runner: runner.path) }.mapError(translate)
     }
 
     public func listBottles() async throws -> [Bottle] {
@@ -129,14 +130,33 @@ public struct BackendEngine: PatchEngine {
             case .restoreGPTK(let runners, let bottles):
                 let (apps, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
                 work = { _ = try engine.restoreGptk(apps: apps, bottles: bottles, listener: listener) }
-            case .installDXMT, .restoreDXMT:
-                continuation.finish(throwing: EngineError.notImplemented("installing or restoring DXMT"))
-                return
+            case .installDXMT(let build, let d3d12, let runners, let bottles):
+                guard let record = build.record else {
+                    continuation.finish(
+                        throwing: EngineError.failed(
+                            "DXMT \(build.shortName) was not listed by the engine. List DXMT's builds again."))
+                    return
+                }
+                let token = CancelToken()
+                cancellation.onCancel { token.cancel() }
+                let (paths, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
+                work = {
+                    let report = try engine.installDxmt(
+                        build: record, runners: paths, bottles: bottles, d3d12: d3d12, listener: listener, cancel: token)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
+            case .restoreDXMT(let runners, let bottles):
+                let (paths, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
+                work = {
+                    let report = try engine.restoreDxmt(runners: paths, bottles: bottles, listener: listener)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     // The engine reports each target and logs each change
-                    // itself while the job runs; the report adds nothing.
+                    // itself while the job runs; a DXMT job's report adds
+                    // only its notes.
                     try work()
                     continuation.finish()
                 } catch {
@@ -327,7 +347,16 @@ extension BackendEngine {
             remotePath: version.id)
     }
 
-    static func runner(_ runner: CuveeBackend.Runner) -> Runner {
+    /// Each runner's notes from a DXMT job's report, after its outcome.
+    static func yieldNotes(
+        of report: DxmtJobReport, to continuation: AsyncThrowingStream<JobEvent, any Error>.Continuation
+    ) {
+        for result in report.runners where !result.notes.isEmpty {
+            continuation.yield(.notes(target: url(of: result.path), result.notes))
+        }
+    }
+
+    static func runner(_ runner: CuveeBackend.Runner, dxmt view: Result<DxmtView, EngineError>? = nil) -> Runner {
         Runner(
             kind: kind(runner.kind),
             name: runner.name,
@@ -344,7 +373,8 @@ extension BackendEngine {
                     identity: state(folder.identity.summary))
             },
             gptkOriginalKept: runner.gptk.first { $0.kind == .current }?.originalKept,
-            dxmt: runner.dxmtPresent ? .present(version: nil) : .absent,
+            dxmt: dxmt(view),
+            dxmtNotes: (try? view?.get()).map(dxmtNotes) ?? [],
             blockers: runner.blockers.map(blocker)
         )
     }
@@ -361,6 +391,43 @@ extension BackendEngine {
         case .earlierTool: return .present(version: current.d3dmetalVersion)
         case .unrecognised(let reason): return .unsupported(reason: reason)
         }
+    }
+
+    /// DXMT as the runner's folder holds it. No folder means no place for
+    /// it; a folder the engine could not read says why.
+    static func dxmt(_ view: Result<DxmtView, EngineError>?) -> ComponentState {
+        guard let view else { return .absent }
+        switch view {
+        case .failure(let error): return .unsupported(reason: error.localizedDescription)
+        case .success(let view):
+            switch view.source {
+            case .vendor: return .stock(version: nil)
+            case .cuvee(let build): return .installed(version: build)
+            case .earlierTool: return .present(version: nil)
+            case .unrecognised(let why): return .unsupported(reason: why)
+            case .missing: return .absent
+            }
+        }
+    }
+
+    /// What the window says of a runner's DXMT beyond its state, from the
+    /// engine's reading of the folder.
+    static func dxmtNotes(_ view: DxmtView) -> [String] {
+        var notes: [String] = []
+        switch view.nvapi {
+        case .patched: notes.append("Its NVAPI tells the runner's RTX card.")
+        case .asShipped(let why): notes.append("Its NVAPI is as DXMT ships it: \(why)")
+        }
+        if view.d3d12 { notes.append("Direct3D 12 is installed.") }
+        switch view.source {
+        case .earlierTool:
+            notes.append("Built and signed by an earlier tool. Installing replaces it and keeps nothing to restore.")
+        case .cuvee where !view.originalKept:
+            notes.append("The vendor's DXMT was not kept, so Restore cannot put it back.")
+        default:
+            break
+        }
+        return notes
     }
 
     static func bottle(_ bottle: CuveeBackend.Bottle) -> Bottle {

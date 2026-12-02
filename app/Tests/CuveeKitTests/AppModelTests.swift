@@ -162,7 +162,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     defer { world.remove() }
     try world.addCrossOver()
     try world.breakBottlesFolder()
-    let model = AppModel(engine: world.engine, sessionStore: MemorySessionStore(), isSampleData: false)
+    let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
     await model.refresh()
     #expect(model.detection.failure?.contains(BackendEngine.path(of: world.bottles)) == true)
     #expect(model.runners.isEmpty)

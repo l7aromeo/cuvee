@@ -77,8 +77,10 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
 
     for section in [PatchSection.gptk, .dxmt] {
         #expect(model.canRestore(runner: gptkRunner, in: section) == !unavailable)
-        #expect(model.canRestore(bottle: bottle, in: section) == !unavailable)
     }
+    #expect(model.canRestore(bottle: bottle, in: .gptk) == !unavailable)
+    // DXMT goes into runners only, so a bottle has none of Cuvee's to put back.
+    #expect(!model.canRestore(bottle: bottle, in: .dxmt))
 }
 
 // MARK: - Wine states

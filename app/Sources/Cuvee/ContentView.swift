@@ -139,10 +139,11 @@ private struct RunnerRows: View {
     }
 
     private func note(for runner: Runner) -> String? {
+        let said = model.resultNotes[ResultKey(section, runner.path)] ?? []
         switch section {
-        case .wine: Self.lines([Self.wineNote(runner.wine)] + runner.wineDetails)
-        case .gptk: Self.lines([Self.gptkFoldersNote(runner.gptkFolders), Self.gptkOriginalNote(runner)])
-        case .dxmt: nil
+        case .wine: return Self.lines([Self.wineNote(runner.wine)] + runner.wineDetails + said)
+        case .gptk: return Self.lines([Self.gptkFoldersNote(runner.gptkFolders), Self.gptkOriginalNote(runner)] + said)
+        case .dxmt: return Self.lines(runner.dxmtNotes + said)
         }
     }
 

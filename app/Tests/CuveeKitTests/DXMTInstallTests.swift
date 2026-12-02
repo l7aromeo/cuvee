@@ -1,0 +1,290 @@
+import CuveeBackend
+import Foundation
+import Synchronization
+import Testing
+
+@testable import CuveeKit
+
+// DXMT's install and restore through the bridge, over a stand-in engine that
+// records what it is asked and answers with made-up reports: nothing is
+// downloaded and no runner is written to.
+
+/// What the stand-in engine was asked for an install.
+private struct InstallCall: Sendable {
+    var build: CuveeBackend.DxmtBuild
+    var runners: [String]
+    var bottles: [String]
+    var d3d12: Bool
+    var cancelledAtStart: Bool
+}
+
+/// An engine with nothing behind it that answers DXMT's install and
+/// restore. Any other call would reach for a Rust engine that is not there.
+private final class InstallBridge: CuveeEngine, @unchecked Sendable {
+    private let outcome: TargetOutcome
+    private let notes: [String]
+    private let failure: CuveeBackend.EngineError?
+    let installs = Mutex<[InstallCall]>([])
+    let restores = Mutex<[(runners: [String], bottles: [String])]>([])
+
+    init(outcome: TargetOutcome = .done, notes: [String] = [], failure: CuveeBackend.EngineError? = nil) {
+        self.outcome = outcome
+        self.notes = notes
+        self.failure = failure
+        super.init(noHandle: NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) {
+        outcome = .done
+        notes = []
+        failure = nil
+        super.init(unsafeFromHandle: handle)
+    }
+
+    override func installDxmt(
+        build: CuveeBackend.DxmtBuild, runners: [String], bottles: [String], d3d12: Bool, listener: JobListener,
+        cancel: CancelToken
+    ) throws -> DxmtJobReport {
+        installs.withLock {
+            $0.append(
+                InstallCall(
+                    build: build, runners: runners, bottles: bottles, d3d12: d3d12,
+                    cancelledAtStart: cancel.isCancelled()))
+        }
+        return try answer(runners, listener)
+    }
+
+    override func restoreDxmt(runners: [String], bottles: [String], listener: JobListener) throws -> DxmtJobReport {
+        restores.withLock { $0.append((runners, bottles)) }
+        return try answer(runners, listener)
+    }
+
+    private func answer(_ runners: [String], _ listener: JobListener) throws -> DxmtJobReport {
+        if let failure { throw failure }
+        for runner in runners { listener.targetFinished(path: runner, outcome: outcome) }
+        return DxmtJobReport(
+            runners: runners.map { path in
+                DxmtRunnerResult(
+                    path: path, name: "Made-up", kind: .crossOver, outcome: outcome, notes: notes,
+                    view: view(source: .vendor))
+            })
+    }
+}
+
+private func view(
+    source: DxmtSource, nvapi: NvapiIdentity = .patched, d3d12: Bool = false, originalKept: Bool = true
+) -> DxmtView {
+    DxmtView(dir: "/Apps/CrossOver.app/lib/dxmt", source: source, nvapi: nvapi, d3d12: d3d12, originalKept: originalKept, dlls: [])
+}
+
+private let crossOver = URL(filePath: "/Apps/CrossOver.app", directoryHint: .isDirectory)
+
+/// A build as the engine listed it, carrying the engine's record.
+private func listed() throws -> DXMTBuild {
+    let release = DxmtRelease(
+        tag: "v0.80", published: "2026-04-23T12:34:56Z", prerelease: false,
+        asset: DxmtReleaseAsset(id: 7, name: "dxmt-v0.80.tar.gz", size: 1_000, sha256: nil), carriesD3d12: true)
+    return try #require(
+        BackendEngine.listing(DxmtBuilds(releases: [release], commits: [], withheld: [])).builds.first)
+}
+
+private func drain(
+    _ stream: AsyncThrowingStream<JobEvent, any Error>
+) async -> (events: [JobEvent], error: (any Error)?) {
+    var events: [JobEvent] = []
+    do {
+        for try await event in stream { events.append(event) }
+        return (events, nil)
+    } catch {
+        return (events, error)
+    }
+}
+
+// MARK: - Install
+
+@Test func anInstallHandsBackTheListedRecordUnchanged() async throws {
+    let bridge = InstallBridge(notes: ["Its NVAPI now tells the RTX 5090."])
+    let build = try listed()
+    let job = Job.installDXMT(build: build, d3d12: true, runners: [crossOver], bottles: [])
+    let (events, error) = await drain(BackendEngine(engine: bridge).run(job))
+
+    #expect(error == nil)
+    let call = try #require(bridge.installs.withLock { $0.first })
+    #expect(call.build == build.record)
+    #expect(call.runners == ["/Apps/CrossOver.app"])
+    #expect(call.bottles.isEmpty)
+    #expect(call.d3d12)
+    #expect(!call.cancelledAtStart)
+    #expect(events == [
+        .finished(target: crossOver, .done), .notes(target: crossOver, ["Its NVAPI now tells the RTX 5090."]),
+    ])
+}
+
+@Test func anInstallWithoutDirect3D12SaysSo() async throws {
+    let bridge = InstallBridge()
+    _ = await drain(BackendEngine(engine: bridge).run(.installDXMT(build: try listed(), d3d12: false, runners: [crossOver], bottles: [])))
+    #expect(bridge.installs.withLock { $0.first?.d3d12 } == false)
+}
+
+@Test func aReportWithoutNotesSendsNone() async throws {
+    let (events, _) = await drain(
+        BackendEngine(engine: InstallBridge()).run(.installDXMT(build: try listed(), d3d12: false, runners: [crossOver], bottles: [])))
+    #expect(events == [.finished(target: crossOver, .done)])
+}
+
+@Test func aBuildTheEngineDidNotListIsRefusedBeforeTheEngine() async {
+    let bridge = InstallBridge()
+    let sample = DXMTBuild(source: .release(tag: "v0.80"), date: .distantPast, subject: "DXMT v0.80", carriesD3D12: nil)
+    let (events, error) = await drain(
+        BackendEngine(engine: bridge).run(.installDXMT(build: sample, d3d12: false, runners: [crossOver], bottles: [])))
+    #expect(events.isEmpty)
+    #expect(
+        error as? CuveeKit.EngineError
+            == .failed("DXMT v0.80 was not listed by the engine. List DXMT's builds again."))
+    #expect(bridge.installs.withLock { $0.isEmpty })
+}
+
+@Test func cancellingTheJobReachesTheEnginesToken() async throws {
+    let bridge = InstallBridge()
+    let cancellation = Cancellation()
+    cancellation.cancel()
+    _ = await drain(
+        BackendEngine(engine: bridge).run(
+            .installDXMT(build: try listed(), d3d12: false, runners: [crossOver], bottles: []), cancellation: cancellation))
+    #expect(bridge.installs.withLock { $0.first?.cancelledAtStart } == true)
+}
+
+@Test func theEnginesRefusalKeepsItsSentence() async throws {
+    let sentence = "DXMT cannot go into bottles yet. Pick runners only."
+    let (_, error) = await drain(
+        BackendEngine(engine: InstallBridge(failure: .Failed(message: sentence))).run(
+            .installDXMT(build: try listed(), d3d12: false, runners: [crossOver], bottles: [])))
+    #expect(error as? CuveeKit.EngineError == .failed(sentence))
+}
+
+// MARK: - Restore
+
+@Test func aRestoreNamesTheRunnersAndPassesTheEnginesOutcome() async {
+    let way = "An earlier tool's DXMT was replaced and not kept. Reinstall CrossOver to get its own back."
+    let bridge = InstallBridge(outcome: .refused(reason: way))
+    let (events, error) = await drain(BackendEngine(engine: bridge).run(.restoreDXMT(runners: [crossOver], bottles: [])))
+    #expect(error == nil)
+    #expect(bridge.restores.withLock { $0.map(\.runners) } == [["/Apps/CrossOver.app"]])
+    #expect(bridge.restores.withLock { $0.map(\.bottles) } == [[]])
+    #expect(events == [.finished(target: crossOver, .refused(way))])
+}
+
+@Test func aRestoreSendsTheEnginesNotes() async {
+    let note = "The vendor's DXMT is back."
+    let (events, _) = await drain(
+        BackendEngine(engine: InstallBridge(notes: [note])).run(.restoreDXMT(runners: [crossOver], bottles: [])))
+    #expect(events == [.finished(target: crossOver, .done), .notes(target: crossOver, [note])])
+}
+
+// MARK: - What the folder holds
+
+@Test(arguments: [
+    (DxmtSource.vendor, ComponentState.stock(version: nil)),
+    (.cuvee(build: "v0.80"), .installed(version: "v0.80")),
+    (.earlierTool, .present(version: nil)),
+    (.unrecognised(why: "an unknown d3d11.dll"), .unsupported(reason: "an unknown d3d11.dll")),
+    (.missing, .absent),
+])
+func aDXMTFolderReadsAsItsSource(_ source: DxmtSource, _ state: ComponentState) {
+    #expect(BackendEngine.dxmt(.success(view(source: source))) == state)
+}
+
+@Test func aRunnerWithoutADXMTFolderHasNone() {
+    #expect(BackendEngine.dxmt(nil) == .absent)
+}
+
+@Test func aFolderTheEngineCouldNotReadSaysWhy() {
+    #expect(BackendEngine.dxmt(.failure(.failed("could not read lib/dxmt"))) == .unsupported(reason: "could not read lib/dxmt"))
+}
+
+@Test func theNotesSayWhatTheFolderHolds() {
+    #expect(BackendEngine.dxmtNotes(view(source: .vendor)) == ["Its NVAPI tells the runner's RTX card."])
+    #expect(
+        BackendEngine.dxmtNotes(view(source: .vendor, nvapi: .asShipped(why: "Yaagl keeps DXMT's own"), d3d12: true))
+            == ["Its NVAPI is as DXMT ships it: Yaagl keeps DXMT's own", "Direct3D 12 is installed."])
+    #expect(
+        BackendEngine.dxmtNotes(view(source: .earlierTool)).last
+            == "Built and signed by an earlier tool. Installing replaces it and keeps nothing to restore.")
+    #expect(
+        BackendEngine.dxmtNotes(view(source: .cuvee(build: "v0.80"), originalKept: false)).last
+            == "The vendor's DXMT was not kept, so Restore cannot put it back.")
+    // Kept, or not Cuvee's: nothing to warn of.
+    #expect(BackendEngine.dxmtNotes(view(source: .cuvee(build: "v0.80"))).count == 1)
+    #expect(BackendEngine.dxmtNotes(view(source: .vendor, originalKept: false)).count == 1)
+}
+
+// MARK: - The model
+
+/// Answers each job by finishing each target and then sending the next of
+/// its notes, if any.
+private final class NotingEngine: PatchEngine {
+    private let notes: Mutex<[[String]]>
+
+    init(_ notes: [[String]]) {
+        self.notes = Mutex(notes)
+    }
+
+    func listRunners() async throws -> [CuveeKit.Runner] {
+        [CuveeKit.Runner(kind: .crossover, name: "CrossOver", path: crossOver, version: nil, wine: .original, dxmt: .stock(version: nil))]
+    }
+    func inspectRunner(at url: URL) async throws -> CuveeKit.Runner { throw CuveeKit.EngineError.notImplemented("") }
+    func listBottles() async throws -> [CuveeKit.Bottle] { [] }
+    func inspectBottle(at url: URL) async throws -> CuveeKit.Bottle { throw CuveeKit.EngineError.notImplemented("") }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        AppleReply(.success([]), cookies: nil)
+    }
+    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
+        let notes = self.notes.withLock { $0.isEmpty ? [] : $0.removeFirst() }
+        return AsyncThrowingStream { continuation in
+            for target in job.targets {
+                continuation.yield(.finished(target: target, .done))
+                if !notes.isEmpty { continuation.yield(.notes(target: target, notes)) }
+            }
+            continuation.finish()
+        }
+    }
+}
+
+@Test @MainActor func aRowKeepsTheEnginesNotesUntilItsNextRun() async {
+    let note = "Direct3D 12 was not put in: Yaagl's Wine has no place for it."
+    let model = AppModel(engine: NotingEngine([[note]]), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await model.restore(crossOver, in: .dxmt)
+    #expect(model.resultNotes[ResultKey(.dxmt, crossOver)] == [note])
+    // The other sections' rows hear nothing of it.
+    #expect(model.resultNotes[ResultKey(.wine, crossOver)] == nil)
+    model.clearResults()
+    #expect(model.resultNotes.isEmpty)
+}
+
+@Test @MainActor func aNewRunOfTheRowForgetsItsLastNotes() async {
+    let model = AppModel(engine: NotingEngine([["First run."], []]), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await model.restore(crossOver, in: .dxmt)
+    #expect(model.resultNotes[ResultKey(.dxmt, crossOver)] == ["First run."])
+    await model.restore(crossOver, in: .dxmt)
+    #expect(model.resultNotes[ResultKey(.dxmt, crossOver)] == nil)
+}
+
+@Test @MainActor func dxmtIsPlannedForRunnersOnlyEvenIfABottleIsTicked() async throws {
+    let model = AppModel(
+        engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    let bottle = try #require(model.bottles.first { $0.name == "DXMT" })
+    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtBottlesNotYet))
+    model.setSelected(true, bottle.path, in: .dxmt)
+    #expect(model.plannedJobs().isEmpty)
+    model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
+    guard case .installDXMT(_, _, let runners, let bottles) = model.plannedJobs().first else {
+        Issue.record("a ticked DXMT runner must plan a DXMT job")
+        return
+    }
+    #expect(runners == [Sample.crossOverPreview])
+    #expect(bottles.isEmpty)
+}

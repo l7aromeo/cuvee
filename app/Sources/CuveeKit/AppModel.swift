@@ -208,6 +208,8 @@ public final class AppModel {
     public private(set) var isCancelling = false
     public private(set) var log: [LogLine] = []
     public private(set) var results: [ResultKey: Outcome] = [:]
+    /// What the engine said of a row beside its outcome in the last run.
+    public private(set) var resultNotes: [ResultKey: [String]] = [:]
     /// A message about the session or a hand-picked item that failed, shown
     /// once and then cleared by the window.
     public var notice: String?
@@ -350,7 +352,7 @@ public final class AppModel {
             case .patched: return .redo("Already has GPTK's files. Ticking it copies them again.")
             default: return .available
             }
-        case .dxmt: return componentEligibility(bottle.dxmt, wanted: chosenDXMTBuild?.shortName)
+        case .dxmt: return .unavailable(Self.dxmtBottlesNotYet)
         }
     }
 
@@ -388,7 +390,7 @@ public final class AppModel {
             // GPTK files is Cuvee's, or was until something replaced it.
             guard let files = bottle.gptkFiles else { return Self.isCuveeInstall(bottle.gptk) }
             return files != .original
-        case .dxmt: return Self.isCuveeInstall(bottle.dxmt)
+        case .dxmt: return false
         }
     }
 
@@ -443,10 +445,10 @@ public final class AppModel {
         if !(gptkRunners.isEmpty && gptkBottles.isEmpty), let version = chosenGPTKVersion, let session = appleSession {
             jobs.append(.installGPTK(version: version, session: session, runners: gptkRunners, bottles: gptkBottles))
         }
-        let (dxmtRunners, dxmtBottles) = ticked(in: .dxmt)
-        if !(dxmtRunners.isEmpty && dxmtBottles.isEmpty), let build = chosenDXMTBuild {
-            jobs.append(
-                .installDXMT(build: build, d3d12: installsDXMTD3D12, runners: dxmtRunners, bottles: dxmtBottles))
+        // DXMT goes into runners only for now; a bottle is never named.
+        let dxmtRunners = ticked(in: .dxmt).runners
+        if !dxmtRunners.isEmpty, let build = chosenDXMTBuild {
+            jobs.append(.installDXMT(build: build, d3d12: installsDXMTD3D12, runners: dxmtRunners, bottles: []))
         }
         return jobs
     }
@@ -791,7 +793,10 @@ public final class AppModel {
     private func perform(_ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool) async {
         guard !jobs.isEmpty else { return }
         for (job, section) in zip(jobs, labels) {
-            for target in job.targets { results[ResultKey(section, target)] = nil }
+            for target in job.targets {
+                results[ResultKey(section, target)] = nil
+                resultNotes[ResultKey(section, target)] = nil
+            }
         }
         run = .running(step: "Starting")
         let cancellation = Cancellation()
@@ -831,6 +836,8 @@ public final class AppModel {
                         reported.insert(target)
                         results[ResultKey(section, target)] = outcome
                         tally.count(outcome)
+                    case .notes(let target, let notes):
+                        resultNotes[ResultKey(section, target)] = notes
                     }
                 }
             } catch EngineError.cancelled(let message) {
@@ -877,12 +884,17 @@ public final class AppModel {
         return .install(version: version, runners: runners, bottles: bottles)
     }
 
+    /// Why a bottle cannot take DXMT, in the engine's words: it installs
+    /// into runners only for now, and refuses a job that names a bottle.
+    static let dxmtBottlesNotYet = "DXMT cannot go into bottles yet. Pick runners only."
+
     /// Result of a target the engine never reported on: it was not checked,
     /// and saying nothing would let the row look done.
     static let noReport = "The engine did not report a result."
 
     public func clearResults() {
         results = [:]
+        resultNotes = [:]
         if !run.isRunning { run = .idle }
     }
 
