@@ -218,6 +218,9 @@ impl ProcessProbe for Running {
     fn wine_processes(&self) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
         Ok(Vec::new())
     }
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        Err(format!("no test of this probe quits pid {pid}"))
+    }
 }
 
 const CONF: &str = "[EnvironmentVariables]\n\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n";
@@ -667,4 +670,260 @@ fn leftovers_are_wine_processes_of_no_runner_found() {
     assert_eq!(pids, vec![2]);
     let failing = job.engine_with(Box::new(WineRunning(Err("no lsof".into()))));
     assert!(failing.leftover_wine_processes().is_empty());
+}
+
+/// A probe that lists `listings` in turn, the last one again once they run
+/// out, and records each pid it is asked to force quit, answering `quit`.
+struct Quitting {
+    listings: std::sync::Mutex<
+        std::collections::VecDeque<std::result::Result<Vec<crate::crossover::WineProcess>, String>>,
+    >,
+    quit: std::result::Result<(), String>,
+    quits: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+}
+
+impl ProcessProbe for Quitting {
+    fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
+    fn wine_processes(&self) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
+        let mut listings = self.listings.lock().unwrap();
+        if listings.len() > 1 {
+            listings.pop_front().unwrap()
+        } else {
+            listings.front().unwrap().clone()
+        }
+    }
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        self.quits.lock().unwrap().push(pid);
+        self.quit.clone()
+    }
+}
+
+type Listing = std::result::Result<Vec<crate::crossover::WineProcess>, String>;
+
+/// A runner the engine finds, a leftover's file under a CrossOver since
+/// removed, and a file of the runner's own.
+struct Quits {
+    job: Job,
+    removed: PathBuf,
+    in_app: PathBuf,
+}
+
+impl Quits {
+    fn new() -> Quits {
+        let job = Job::known();
+        let removed = job.dir.path().join("Removed.app/Contents/lib/a.dll");
+        let in_app = job
+            .app
+            .join("Contents/SharedSupport/CrossOver/lib/wine/a.dll");
+        Quits {
+            job,
+            removed,
+            in_app,
+        }
+    }
+
+    fn leftover(&self, pid: u32) -> crate::crossover::WineProcess {
+        crate::crossover::testing::winedevice(pid, &[&self.removed])
+    }
+
+    fn runners(&self, pid: u32) -> crate::crossover::WineProcess {
+        crate::crossover::testing::winedevice(pid, &[&self.in_app])
+    }
+
+    /// Force Quits `pids` with a probe listing `listings` and answering
+    /// `quit`; the results and the pids signalled.
+    fn run(
+        &self,
+        listings: Vec<Listing>,
+        quit: std::result::Result<(), String>,
+        pids: &[u32],
+    ) -> (Vec<crate::QuitResult>, Vec<u32>) {
+        let quits = std::sync::Arc::default();
+        let engine = self.job.engine_with(Box::new(Quitting {
+            listings: std::sync::Mutex::new(listings.into()),
+            quit,
+            quits: std::sync::Arc::clone(&quits),
+        }));
+        let results = engine.force_quit_leftovers(pids);
+        let quits = quits.lock().unwrap().clone();
+        (results, quits)
+    }
+}
+
+fn messages(results: &[crate::QuitResult]) -> Vec<String> {
+    results.iter().map(crate::QuitResult::message).collect()
+}
+
+#[test]
+fn a_leftover_force_quit_ends_and_says_so() {
+    let q = Quits::new();
+    let (results, quits) = q.run(
+        vec![Ok(vec![q.leftover(2535)]), Ok(vec![])],
+        Ok(()),
+        &[2535],
+    );
+    assert_eq!(quits, vec![2535]);
+    assert_eq!(
+        results,
+        vec![crate::QuitResult {
+            pid: 2535,
+            name: Some("winedevice.exe".into()),
+            outcome: crate::QuitOutcome::Quit,
+        }]
+    );
+    assert_eq!(
+        messages(&results),
+        vec!["winedevice.exe (pid 2535) has ended."]
+    );
+}
+
+#[test]
+fn a_leftover_ending_on_a_later_check_is_quit() {
+    let q = Quits::new();
+    let left = Ok(vec![q.leftover(2535)]);
+    let (results, _) = q.run(
+        vec![left.clone(), left.clone(), left, Ok(vec![])],
+        Ok(()),
+        &[2535],
+    );
+    assert_eq!(results[0].outcome, crate::QuitOutcome::Quit);
+}
+
+#[test]
+fn a_leftover_already_ended_is_gone_and_not_signalled() {
+    let q = Quits::new();
+    let (results, quits) = q.run(vec![Ok(vec![])], Ok(()), &[2535]);
+    assert!(quits.is_empty());
+    assert_eq!(results[0].outcome, crate::QuitOutcome::Gone);
+    assert_eq!(results[0].name, None);
+    assert_eq!(messages(&results), vec!["pid 2535 had already ended."]);
+}
+
+#[test]
+fn a_leftover_ending_as_it_is_signalled_is_gone() {
+    let q = Quits::new();
+    let (results, quits) = q.run(
+        vec![Ok(vec![q.leftover(2535)]), Ok(vec![])],
+        Err("kill: 2535: No such process".into()),
+        &[2535],
+    );
+    assert_eq!(quits, vec![2535]);
+    assert_eq!(results[0].outcome, crate::QuitOutcome::Gone);
+    assert_eq!(
+        messages(&results),
+        vec!["winedevice.exe (pid 2535) had already ended."]
+    );
+}
+
+#[test]
+fn a_pid_reused_by_a_runner_s_process_is_left_running() {
+    let q = Quits::new();
+    let (results, quits) = q.run(vec![Ok(vec![q.runners(2535)])], Ok(()), &[2535]);
+    assert!(quits.is_empty(), "a runner's process is never signalled");
+    assert_eq!(results[0].outcome, crate::QuitOutcome::NotLeftover);
+    assert_eq!(
+        messages(&results),
+        vec!["pid 2535 is no longer a leftover Wine process, so it was left running."]
+    );
+}
+
+#[test]
+fn a_leftover_that_cannot_be_signalled_says_why() {
+    let q = Quits::new();
+    let (results, _) = q.run(
+        vec![Ok(vec![q.leftover(2535)])],
+        Err("kill: 2535: Operation not permitted".into()),
+        &[2535],
+    );
+    assert_eq!(
+        messages(&results),
+        vec![
+            "winedevice.exe (pid 2535) could not be force quit: kill: 2535: Operation not permitted"
+        ]
+    );
+}
+
+#[test]
+fn a_leftover_surviving_force_quit_fails() {
+    let q = Quits::new();
+    let (results, quits) = q.run(vec![Ok(vec![q.leftover(2535)])], Ok(()), &[2535]);
+    assert_eq!(quits, vec![2535], "signalled once, then only looked for");
+    assert_eq!(
+        results[0].outcome,
+        crate::QuitOutcome::Failed {
+            why: "winedevice.exe (pid 2535) is still running after Force Quit.".into()
+        }
+    );
+}
+
+#[test]
+fn processes_that_cannot_be_listed_are_left_running() {
+    let q = Quits::new();
+    let (results, quits) = q.run(vec![Err("lsof: denied".into())], Ok(()), &[2535]);
+    assert!(quits.is_empty());
+    assert_eq!(
+        messages(&results),
+        vec!["pid 2535 was left running: the Wine processes could not be listed (lsof: denied)."]
+    );
+}
+
+#[test]
+fn a_force_quit_that_cannot_be_checked_says_so() {
+    let q = Quits::new();
+    let (results, _) = q.run(
+        vec![Ok(vec![q.leftover(2535)]), Err("lsof: denied".into())],
+        Ok(()),
+        &[2535],
+    );
+    assert_eq!(
+        messages(&results),
+        vec![
+            "winedevice.exe (pid 2535) was sent Force Quit, but whether it ended could not be checked (lsof: denied)."
+        ]
+    );
+}
+
+#[test]
+fn no_pids_quit_nothing() {
+    let q = Quits::new();
+    let (results, quits) = q.run(vec![Ok(vec![q.leftover(2535)])], Ok(()), &[]);
+    assert!(results.is_empty());
+    assert!(quits.is_empty());
+}
+
+#[test]
+fn the_processes_listed_now_decide_not_the_pids_given() {
+    let q = Quits::new();
+    let (results, quits) = q.run(
+        vec![
+            Ok(vec![q.runners(2), q.leftover(1)]),
+            Ok(vec![q.runners(2)]),
+        ],
+        Ok(()),
+        &[3, 2, 1],
+    );
+    assert_eq!(quits, vec![1]);
+    let outcomes: Vec<_> = results.iter().map(|r| (r.pid, r.outcome.clone())).collect();
+    assert_eq!(
+        outcomes,
+        vec![
+            (3, crate::QuitOutcome::Gone),
+            (2, crate::QuitOutcome::NotLeftover),
+            (1, crate::QuitOutcome::Quit),
+        ]
+    );
+}
+
+#[test]
+fn a_pid_given_twice_is_quit_once() {
+    let q = Quits::new();
+    let (results, quits) = q.run(
+        vec![Ok(vec![q.leftover(2535)]), Ok(vec![])],
+        Ok(()),
+        &[2535, 2535],
+    );
+    assert_eq!(quits, vec![2535]);
+    assert_eq!(results.len(), 1);
 }

@@ -221,6 +221,10 @@ public final class AppModel {
     /// The leftover processes last written to the log, so a refresh that
     /// finds the same ones does not repeat it.
     private var loggedLeftovers: Set<UInt32> = []
+    /// Why the last Force Quit could not end a process, by its pid.
+    private var forceQuitFailures: [UInt32: String] = [:]
+    /// True while a Force Quit runs.
+    public private(set) var isForceQuitting = false
     /// Why Cuvee may be out of date, from the check at launch.
     public private(set) var updateProblem: UpdateProblem?
     public private(set) var results: [ResultKey: Outcome] = [:]
@@ -290,17 +294,51 @@ public final class AppModel {
         leftoverProcesses = await engine.leftoverWineProcesses()
         let unshown = leftoverProcesses.filter { !isShownOnAPage($0) }
         let pids = Set(unshown.map(\.pid))
-        if !unshown.isEmpty, pids != loggedLeftovers { appendLog(Self.leftoverNote(unshown)) }
+        if !unshown.isEmpty, pids != loggedLeftovers {
+            appendLog(Self.leftoverNote(unshown) + " " + Self.forceQuitInActivityMonitor(unshown))
+        }
         loggedLeftovers = pids
     }
 
-    /// The note a CrossOver's page shows for the leftover processes that
-    /// keep files open in its bottles; nil for Yaagl and when there are none.
-    /// Every CrossOver shares the same bottles, so each page shows them.
+    /// The leftover processes a CrossOver's page lists: those keeping files
+    /// open in its bottles. Every CrossOver shares the same bottles, so each
+    /// page lists them; a Yaagl page lists none.
+    public func leftovers(shownOn runner: Runner) -> [WineProcess] {
+        guard runner.kind == .crossover else { return [] }
+        return leftoverProcesses.filter(isInACrossOverBottle)
+    }
+
+    /// The note a CrossOver's page shows for its leftover processes, beside
+    /// a Force Quit button; nil when there are none.
     public func leftoverNote(of runner: Runner) -> String? {
-        guard runner.kind == .crossover else { return nil }
-        let here = leftoverProcesses.filter(isInACrossOverBottle)
+        let here = leftovers(shownOn: runner)
         return here.isEmpty ? nil : Self.leftoverNote(here)
+    }
+
+    /// Why the last Force Quit could not end the processes a page lists.
+    public func forceQuitFailures(of runner: Runner) -> [String] {
+        leftovers(shownOn: runner).compactMap { forceQuitFailures[$0.pid] }
+    }
+
+    /// Ends these leftover processes off the main thread, then reads the
+    /// disk again. What did not simply end goes to the log; a failure also
+    /// stays under the note until the next Force Quit.
+    public func forceQuit(_ processes: [WineProcess]) async {
+        guard !isForceQuitting, !run.isRunning, !processes.isEmpty else { return }
+        isForceQuitting = true
+        let results = await engine.forceQuitLeftovers(processes.map(\.pid))
+        forceQuitFailures = [:]
+        for result in results {
+            switch result.outcome {
+            case .quit: break
+            case .gone(let sentence), .notLeftover(let sentence): appendLog(sentence)
+            case .failed(let sentence):
+                appendLog(sentence)
+                forceQuitFailures[result.pid] = sentence
+            }
+        }
+        isForceQuitting = false
+        await refresh()
     }
 
     private func isShownOnAPage(_ process: WineProcess) -> Bool {
@@ -318,16 +356,19 @@ public final class AppModel {
         return path == folder || path.hasPrefix(folder + "/")
     }
 
-    /// One note listing every process. Force Quit, because these ignore a
-    /// plain quit.
+    /// One note listing every process.
     static func leftoverNote(_ processes: [WineProcess]) -> String {
         let listed = processes.map { "\($0.name) (pid \($0.pid))" }.joined(separator: ", ")
         if processes.count == 1 {
-            return "A Wine process from a CrossOver that is no longer installed is still running: \(listed). "
-                + "Force Quit it in Activity Monitor."
+            return "A Wine process from a CrossOver that is no longer installed is still running: \(listed)."
         }
-        return "Wine processes from a CrossOver that is no longer installed are still running: \(listed). "
-            + "Force Quit them in Activity Monitor."
+        return "Wine processes from a CrossOver that is no longer installed are still running: \(listed)."
+    }
+
+    /// The way out where no button is shown. Force Quit, because these
+    /// ignore a plain quit.
+    static func forceQuitInActivityMonitor(_ processes: [WineProcess]) -> String {
+        processes.count == 1 ? "Force Quit it in Activity Monitor." : "Force Quit them in Activity Monitor."
     }
 
     private static func loadable<Value: Sendable>(

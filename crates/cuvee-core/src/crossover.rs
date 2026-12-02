@@ -35,6 +35,9 @@ const QUARANTINE_USER_APPROVED: u32 = 0x0040;
 const PS: &str = "/bin/ps";
 /// Lister of open files that ships with macOS.
 const LSOF: &str = "/usr/sbin/lsof";
+/// Signal sender that ships with macOS. Force Quit sends `-KILL`, which a
+/// leftover Wine process cannot ignore as the two seen ignored `-TERM`.
+const KILL: &str = "/bin/kill";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrossOverInstall {
@@ -367,13 +370,66 @@ impl WineProcess {
     }
 }
 
+/// What a Force Quit of one leftover Wine process came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuitOutcome {
+    /// It was signalled and has ended.
+    Quit,
+    /// It had ended before it could be signalled.
+    Gone,
+    /// The pid is a Wine process of a runner Cuvee finds now, so it was not
+    /// signalled.
+    NotLeftover,
+    /// It could not be signalled, or was and is still running. `why` is the
+    /// whole sentence.
+    Failed { why: String },
+}
+
+/// One pid a Force Quit was asked for, and what came of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuitResult {
+    pub pid: u32,
+    /// Its file name, such as `winedevice.exe`, when a listing showed it.
+    pub name: Option<String>,
+    pub outcome: QuitOutcome,
+}
+
+impl QuitResult {
+    /// The process as a sentence names it: its name and pid, or the pid
+    /// alone when no listing showed it.
+    pub(crate) fn label(pid: u32, name: Option<&str>) -> String {
+        match name {
+            Some(name) => format!("{name} (pid {pid})"),
+            None => format!("pid {pid}"),
+        }
+    }
+
+    /// What to tell someone about it.
+    pub fn message(&self) -> String {
+        let label = QuitResult::label(self.pid, self.name.as_deref());
+        match &self.outcome {
+            QuitOutcome::Quit => format!("{label} has ended."),
+            QuitOutcome::Gone => format!("{label} had already ended."),
+            QuitOutcome::NotLeftover => format!(
+                "pid {} is no longer a leftover Wine process, so it was left running.",
+                self.pid
+            ),
+            QuitOutcome::Failed { why } => why.clone(),
+        }
+    }
+}
+
 /// Lists running processes, so patching can refuse while a runner or a
-/// bottle is in use. Injectable so tests decide what runs.
+/// bottle is in use, and ends leftover Wine processes when asked.
+/// Injectable so tests decide what runs and no test signals a real process.
 pub trait ProcessProbe: Send + Sync {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String>;
 
     /// The Windows processes running, each with the files it has open.
     fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String>;
+
+    /// Ends process `pid` at once, as Activity Monitor's Force Quit does.
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String>;
 }
 
 /// Adds each of `more` not in `blockers` yet: ps failing for both checks of
@@ -484,6 +540,30 @@ impl ProcessProbe for Ps {
             },
         )
     }
+
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        signalled(
+            Command::new(KILL)
+                .args(["-KILL", &pid.to_string()])
+                .output()
+                .map_err(|e| format!("kill could not be started: {e}")),
+        )
+    }
+}
+
+/// Whether `kill` delivered its signal: it exits 0 only when it did, and
+/// says why not on stderr.
+fn signalled(output: std::result::Result<Output, String>) -> std::result::Result<(), String> {
+    let output = output?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let why = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if why.is_empty() {
+        Err(format!("kill failed ({})", output.status))
+    } else {
+        Err(why)
+    }
 }
 
 /// The Windows processes `ps` lists, each with the files `lsof`, given
@@ -539,6 +619,10 @@ pub(crate) mod testing {
 
         fn wine_processes(&self) -> std::result::Result<Vec<super::WineProcess>, String> {
             self.0.clone()
+        }
+
+        fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+            Err(format!("no test of this probe quits pid {pid}"))
         }
     }
 

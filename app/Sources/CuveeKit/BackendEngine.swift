@@ -78,6 +78,24 @@ public struct BackendEngine: PatchEngine {
         (try? await call { engine in engine.leftoverWineProcesses().map(Self.process) }) ?? []
     }
 
+    public func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {
+        // The engine checks each pid again before it ends it, which takes a
+        // moment; a missing engine ends nothing.
+        let ended = try? await call { engine in engine.forceQuitLeftovers(pids: pids).map(Self.quitResult) }
+        return ended ?? pids.map { ForceQuitResult(pid: $0, .failed(cannotForceQuit)) }
+    }
+
+    /// The engine's sentence is kept for every outcome but Quit, which the
+    /// window shows by the note going.
+    static func quitResult(_ result: QuitResult) -> ForceQuitResult {
+        switch result.outcome {
+        case .quit: ForceQuitResult(pid: result.pid, .quit)
+        case .gone: ForceQuitResult(pid: result.pid, .gone(result.message))
+        case .notLeftover: ForceQuitResult(pid: result.pid, .notLeftover(result.message))
+        case .failed: ForceQuitResult(pid: result.pid, .failed(result.message))
+        }
+    }
+
     static func process(_ process: CuveeBackend.WineProcess) -> WineProcess {
         WineProcess(pid: process.pid, name: process.name, files: process.files)
     }

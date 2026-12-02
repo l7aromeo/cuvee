@@ -47,6 +47,8 @@ public actor PreviewEngine: PatchEngine {
     var bottles: [Bottle]
     /// Windows processes a removed CrossOver left running.
     var leftovers: [WineProcess]
+    /// Leftovers a Force Quit cannot end, to show that path.
+    var unkillable: Set<UInt32>
     private let builds: [DXMTBuild]
     /// Why DXMT's builds cannot be listed, as the engine says it; nil when
     /// they can.
@@ -77,8 +79,13 @@ public actor PreviewEngine: PatchEngine {
         let sample = Sample.make(scenario)
         runners = sample.runners
         bottles = sample.bottles
-        // Only the developer Mac's own case has them.
-        leftovers = scenario == .typical ? Sample.leftovers : []
+        // The developer Mac's own case, and one that cannot be ended.
+        switch scenario {
+        case .typical: leftovers = Sample.leftovers
+        case .allStates: leftovers = Sample.stuckLeftovers
+        default: leftovers = []
+        }
+        unkillable = scenario == .allStates ? [Sample.stuckPID] : []
         builds = Sample.dxmtBuilds
         dxmtListingFailure = sample.dxmtListingFailure
         versions = Sample.gptkVersions
@@ -136,6 +143,19 @@ public actor PreviewEngine: PatchEngine {
 
     public func leftoverWineProcesses() async -> [WineProcess] {
         leftovers
+    }
+
+    public func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {
+        pids.map { pid in
+            guard let process = leftovers.first(where: { $0.pid == pid }) else {
+                return ForceQuitResult(pid: pid, .gone("pid \(pid) had already ended."))
+            }
+            if unkillable.contains(pid) {
+                return ForceQuitResult(pid: pid, .failed(Sample.cannotEnd(process)))
+            }
+            leftovers.removeAll { $0.pid == pid }
+            return ForceQuitResult(pid: pid, .quit)
+        }
     }
 
     public func inspectBottle(at url: URL) async throws -> Bottle {
@@ -408,6 +428,23 @@ enum Sample {
         let state: WinePart.State = copier == nil ? .original : .patched
         return [WinePart(BackendEngine.trustedRoot, state)]
             + ["nvapi64.dll", "nvngx.dll"].map { WinePart($0, state, copier: copier) }
+    }
+
+    /// A leftover the sample cannot end, beside one it can. Their CrossOver
+    /// is gone, while this scenario's CrossOver.app is installed.
+    static let stuckPID: UInt32 = 3310
+    static let stuckLeftovers = [(UInt32(2535), "winedevice.exe"), (stuckPID, "services.exe")].map { pid, name in
+        WineProcess(
+            pid: pid, name: name,
+            files: [
+                "/Applications/CrossOver 25.app/Contents/SharedSupport/CrossOver/lib/wine/x86_64-windows/\(name)",
+                bottleRoot.appending(path: "D3DMetal/drive_c/windows").path(percentEncoded: false),
+            ])
+    }
+
+    /// The engine's sentence for a process it could not end.
+    static func cannotEnd(_ process: WineProcess) -> String {
+        "\(process.name) (pid \(process.pid)) could not be force quit: operation not permitted"
     }
 
     /// Two device drivers a removed CrossOver left running in the D3DMetal

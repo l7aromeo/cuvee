@@ -86,6 +86,9 @@ impl ProcessProbe for Running {
     fn wine_processes(&self) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
         Ok(Vec::new())
     }
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        Err(format!("no test of this probe quits pid {pid}"))
+    }
 }
 
 /// Hears a job, and cancels it when told to, after the first install or
@@ -986,6 +989,9 @@ fn a_crossover_that_cannot_be_checked_stops_a_bottle_job() {
             &self,
         ) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
             Err("ps failed".into())
+        }
+        fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+            Err(format!("no test of this probe quits pid {pid}"))
         }
     }
     let f = fixture();

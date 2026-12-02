@@ -1,11 +1,15 @@
 //! The entry point: one value holding where to look and how to sign and
 //! check for running processes, with every operation the app needs.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange};
-use crate::crossover::{self, CrossOverInstall, GptkDir, ProcessProbe, Ps, WineProcess};
+use crate::crossover::{
+    self, CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, WineProcess,
+};
 use crate::error::{Blocker, Error, Result};
 use crate::games_see::{self, GamesSee};
 use crate::github::{DxmtBuilds, GithubClient, GithubError};
@@ -18,6 +22,22 @@ use crate::report::{FileReport, Outcome, Report, Summary};
 use crate::runner::{self, GptkView, Runner, RunnerKind};
 use crate::signing::{self, KeyStore};
 use crate::yaagl::{self, YaaglInstall};
+
+/// How many times the Wine processes are listed after Force Quit before one
+/// still listed counts as surviving it: `-KILL` cannot be refused, but the
+/// process is torn down after `kill` returns.
+const QUIT_CHECKS: u32 = 5;
+/// The wait between those listings, giving a process 0.4 s in all to go.
+const QUIT_CHECK_WAIT: Duration = Duration::from_millis(100);
+
+/// One pid a Force Quit was asked for, before it is known whether it ended.
+struct Asked {
+    pid: u32,
+    /// Its name, when the listing before the signal showed it.
+    name: Option<String>,
+    /// What `kill` said, when it was a leftover and so was signalled.
+    kill: Option<std::result::Result<(), String>>,
+}
 
 /// A runner a job works on, with what it needs, checked.
 enum Prepared {
@@ -527,14 +547,131 @@ impl Engine {
     /// runner since removed. None when the processes cannot be listed; the
     /// check before a job reports that.
     pub fn leftover_wine_processes(&self) -> Vec<WineProcess> {
+        self.leftovers(self.processes.wine_processes().unwrap_or_default())
+    }
+
+    /// Those of `listed` with no file open under a runner Cuvee finds.
+    fn leftovers(&self, listed: Vec<WineProcess>) -> Vec<WineProcess> {
         let mut known: Vec<PathBuf> = self.find_crossover().into_iter().map(|i| i.app).collect();
         known.extend(self.find_yaagl().into_iter().map(|y| y.dir));
-        self.processes
-            .wine_processes()
-            .unwrap_or_default()
+        listed
             .into_iter()
             .filter(|process| !known.iter().any(|dir| process.uses(dir)))
             .collect()
+    }
+
+    /// Force Quits each of `pids` that is still a leftover Wine process,
+    /// one result per pid in the order given, a repeated pid once.
+    ///
+    /// The processes are listed again first and only a pid that is a
+    /// leftover now is signalled: one reused since by a runner's process,
+    /// or by a process that is no Wine's, is never touched. Each one
+    /// signalled is then looked for until it is gone.
+    pub fn force_quit_leftovers(&self, pids: &[u32]) -> Vec<QuitResult> {
+        let mut seen = BTreeSet::new();
+        let pids: Vec<u32> = pids
+            .iter()
+            .copied()
+            .filter(|pid| seen.insert(*pid))
+            .collect();
+        if pids.is_empty() {
+            return Vec::new();
+        }
+        let listed = match self.processes.wine_processes() {
+            Ok(listed) => listed,
+            Err(why) => {
+                return pids
+                    .into_iter()
+                    .map(|pid| QuitResult {
+                        pid,
+                        name: None,
+                        outcome: QuitOutcome::Failed {
+                            why: format!(
+                                "pid {pid} was left running: the Wine processes could not be listed ({why})."
+                            ),
+                        },
+                    })
+                    .collect();
+            }
+        };
+        let leftovers = self.leftovers(listed.clone());
+        let named = |pid: u32, among: &[WineProcess]| {
+            among
+                .iter()
+                .find(|process| process.pid == pid)
+                .map(|process| process.name.clone())
+        };
+        let sent: Vec<Asked> = pids
+            .into_iter()
+            .map(|pid| match named(pid, &leftovers) {
+                Some(name) => Asked {
+                    pid,
+                    name: Some(name),
+                    kill: Some(self.processes.force_quit(pid)),
+                },
+                None => Asked {
+                    pid,
+                    name: named(pid, &listed),
+                    kill: None,
+                },
+            })
+            .collect();
+        let signalled: Vec<u32> = sent
+            .iter()
+            .filter(|asked| asked.kill.is_some())
+            .map(|asked| asked.pid)
+            .collect();
+        let still = if signalled.is_empty() {
+            Ok(Vec::new())
+        } else {
+            self.still_running(&signalled)
+        };
+        sent.into_iter()
+            .map(|Asked { pid, name, kill }| {
+                let label = QuitResult::label(pid, name.as_deref());
+                let outcome = match (kill, &still) {
+                    (None, _) if name.is_some() => QuitOutcome::NotLeftover,
+                    (None, _) => QuitOutcome::Gone,
+                    (Some(_), Err(why)) => QuitOutcome::Failed {
+                        why: format!(
+                            "{label} was sent Force Quit, but whether it ended could not be checked ({why})."
+                        ),
+                    },
+                    (Some(kill), Ok(still)) => match (kill, still.contains(&pid)) {
+                        (Ok(()), false) => QuitOutcome::Quit,
+                        // kill found no such process: it ended on its own.
+                        (Err(_), false) => QuitOutcome::Gone,
+                        (Ok(()), true) => QuitOutcome::Failed {
+                            why: format!("{label} is still running after Force Quit."),
+                        },
+                        (Err(why), true) => QuitOutcome::Failed {
+                            why: format!("{label} could not be force quit: {why}"),
+                        },
+                    },
+                };
+                QuitResult { pid, name, outcome }
+            })
+            .collect()
+    }
+
+    /// Those of `pids` the Wine processes still list, looked for up to
+    /// [`QUIT_CHECKS`] times while any is.
+    fn still_running(&self, pids: &[u32]) -> std::result::Result<Vec<u32>, String> {
+        let listed = |listing: Vec<WineProcess>| -> Vec<u32> {
+            pids.iter()
+                .copied()
+                .filter(|pid| listing.iter().any(|process| process.pid == *pid))
+                .collect()
+        };
+        let mut still = listed(self.processes.wine_processes()?);
+        for _ in 1..QUIT_CHECKS {
+            if still.is_empty() {
+                break;
+            }
+            std::thread::sleep(QUIT_CHECK_WAIT);
+            still = listed(self.processes.wine_processes()?);
+        }
+        Ok(still)
     }
 
     /// A whole job on a Yaagl folder: its four parts as one runner target,

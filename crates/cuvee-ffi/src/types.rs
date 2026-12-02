@@ -1236,3 +1236,50 @@ impl From<core::MirroredDll> for MirroredDll {
         }
     }
 }
+
+/// How a Force Quit of one leftover Wine process went.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum QuitOutcome {
+    /// It was signalled and has ended.
+    Quit,
+    /// It had ended before it could be signalled.
+    Gone,
+    /// It belongs to a runner Cuvee finds now, so it was left running.
+    NotLeftover,
+    /// It could not be ended; `why` is the engine's whole sentence.
+    Failed { why: String },
+}
+
+impl From<core::QuitOutcome> for QuitOutcome {
+    fn from(outcome: core::QuitOutcome) -> Self {
+        match outcome {
+            core::QuitOutcome::Quit => QuitOutcome::Quit,
+            core::QuitOutcome::Gone => QuitOutcome::Gone,
+            core::QuitOutcome::NotLeftover => QuitOutcome::NotLeftover,
+            core::QuitOutcome::Failed { why } => QuitOutcome::Failed { why },
+        }
+    }
+}
+
+/// What a Force Quit did to one pid.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct QuitResult {
+    pub pid: u32,
+    /// Its file name, when a listing showed it.
+    pub name: Option<String>,
+    pub outcome: QuitOutcome,
+    /// The engine's sentence about it.
+    pub message: String,
+}
+
+impl From<core::QuitResult> for QuitResult {
+    fn from(result: core::QuitResult) -> Self {
+        let message = result.message();
+        QuitResult {
+            pid: result.pid,
+            name: result.name,
+            outcome: result.outcome.into(),
+            message,
+        }
+    }
+}

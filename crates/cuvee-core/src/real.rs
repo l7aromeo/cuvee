@@ -97,6 +97,9 @@ impl ProcessProbe for Idle {
     fn wine_processes(&self) -> Result<Vec<crate::crossover::WineProcess>, String> {
         Ok(Vec::new())
     }
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        Err(format!("no test of this probe quits pid {pid}"))
+    }
 }
 
 /// A CrossOver-shaped bundle holding copies of the binaries, with keep and
