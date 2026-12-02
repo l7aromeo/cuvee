@@ -184,9 +184,9 @@ version in `Cargo.toml`, and an empty `sparkle_public_key` or
 then `just release-dmg` and `just appcast`, and attaches the DMG, its
 checksum and the update feed to a draft release whose notes are
 `just changelog-notes <version>`. The `.p12` file is deleted however the
-run ends. The maintainer tries the DMG and publishes the draft; installed copies see the version only then,
-because a draft never becomes the latest release the feed address leads
-to. The workflow reads three secrets: `CUVEE_SIGNING_P12` (the `.p12` file
+run ends. The maintainer tries the DMG and publishes the draft; installed
+copies see the version only then, because a draft never becomes the latest
+release the feed address leads to. The workflow reads three secrets: `CUVEE_SIGNING_P12` (the `.p12` file
 in base64), `CUVEE_SIGNING_P12_PASSWORD` and `SPARKLE_ED_PRIVATE_KEY`.
 
 ## Security issues
