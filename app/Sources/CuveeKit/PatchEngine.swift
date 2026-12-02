@@ -15,8 +15,10 @@ public enum Job: Sendable, Equatable {
     /// Put back what an earlier GPTK install replaced.
     case restoreGPTK(runners: [URL], bottles: [URL])
     /// Download a DXMT build and install it; with `d3d12`, its Direct3D 12
-    /// DLL too. Only asked for when the build carries one.
-    case installDXMT(build: DXMTBuild, d3d12: Bool, runners: [URL], bottles: [URL])
+    /// DLL too. Only asked for when the build carries one. Bottles take
+    /// DXMT's NVIDIA DLLs from a CrossOver with Cuvee's DXMT; with no build,
+    /// only bottles are named and nothing is downloaded.
+    case installDXMT(build: DXMTBuild?, d3d12: Bool, runners: [URL], bottles: [URL])
     /// Put back what an earlier DXMT install replaced.
     case restoreDXMT(runners: [URL], bottles: [URL])
 

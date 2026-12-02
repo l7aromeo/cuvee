@@ -161,6 +161,15 @@ impl Place {
         }
     }
 
+    /// Where this runner's DXMT folder holds the 64-bit `dll`.
+    pub(crate) fn dll_64(&self, dll: &str) -> PathBuf {
+        if self.flat() {
+            self.dir.join(dll)
+        } else {
+            self.dir.join(X86_64_WINDOWS).join(dll)
+        }
+    }
+
     /// Where the folder at `dir` holds `d3d12.dll`; `None` on Yaagl.
     fn d3d12_in(&self, dir: &Path) -> Option<PathBuf> {
         (!self.flat()).then(|| dir.join(X86_64_WINDOWS).join(D3D12))

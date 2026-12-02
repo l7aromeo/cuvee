@@ -58,12 +58,13 @@ pub use github::{
     DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset,
     RunArtifact, WithheldBuild,
 };
+pub use gptk::mirror::{Copier, MirroredDll};
 pub use gptk::{
     DllSignature, GptkKind, GptkSource, GptkVersion, Payload, PayloadError, Prerelease, Verifier,
 };
 pub use identity::{DriverVersion, GpuIdentity, NVIDIA_VENDOR_ID, arch};
 pub use jobs::{
-    BottleResult, CancelToken, DxmtJobReport, DxmtRunnerResult, GptkBottleResult,
+    BottleResult, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, GptkBottleResult,
     GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink, NoSink, RunnerResult,
     TargetOutcome, fold,
 };

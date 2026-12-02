@@ -668,11 +668,14 @@ fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
     assert_eq!(view[0].trusts_cuvee_ca, FileState::Patched);
     assert_eq!(
         view[0]
-            .gptk_dlls
+            .mirrored_dlls
             .iter()
-            .map(|d| d.after.clone())
+            .map(|d| (d.file.after.clone(), d.copier))
             .collect::<Vec<_>>(),
-        [FileState::Patched, FileState::Patched]
+        [
+            (FileState::Patched, Some(Copier::Gptk)),
+            (FileState::Patched, Some(Copier::Gptk))
+        ]
     );
 
     let sink = Recorder::default();
@@ -1058,7 +1061,7 @@ fn restore_without_a_kept_root_still_takes_out_cuvee_s_roots() {
     let f = fixture();
     let games = f.bottle("Games", "d3dmetal");
     let engine = f.engine_without_key();
-    let (trust, _) = engine.gptk_bottle(&games);
+    let (trust, _) = engine.bottle_mirror(&games);
     assert_eq!(trust.set(identity().root()).outcome, Outcome::Patched);
     let view = engine.bottle_at(&games).unwrap();
     assert_eq!(view.trusts_cuvee_ca, FileState::Original, "no root is kept");
@@ -1089,13 +1092,13 @@ fn a_bottle_without_user_reg_reads_as_missing_without_a_root() {
     let view = f.engine_without_key().bottle_at(&games).unwrap();
     assert_eq!(view.trusts_cuvee_ca, FileState::Missing);
     assert_eq!(
-        view.gptk_dlls
+        view.mirrored_dlls
             .iter()
-            .map(|d| (d.label.as_str(), d.after.clone()))
+            .map(|d| (d.file.label.as_str(), d.file.after.clone(), d.copier))
             .collect::<Vec<_>>(),
         [
-            (MIRRORED[0], FileState::Original),
-            (MIRRORED[1], FileState::Original)
+            (MIRRORED[0], FileState::Original, None),
+            (MIRRORED[1], FileState::Original, None)
         ]
     );
 }
@@ -1155,7 +1158,7 @@ fn restore_keeps_the_root_while_a_dll_is_still_cuvee_s_copy() {
     let kept = f
         .paths
         .bottle(&games)
-        .join(GPTK_KEEP)
+        .join(MIRROR_KEEP)
         .join("system32")
         .join(MIRRORED[0]);
     fs::set_permissions(&kept, fs::Permissions::from_mode(0o000)).unwrap();

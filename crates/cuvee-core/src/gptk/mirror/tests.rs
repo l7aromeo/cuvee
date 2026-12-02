@@ -59,7 +59,16 @@ impl Bottle {
     }
 
     fn mirror(&self, dll: &str, source: &Path) -> FileReport {
-        self.mirror.mirror(dll, source, root())
+        self.mirror_by(dll, source, Copier::Gptk)
+    }
+
+    fn mirror_by(&self, dll: &str, source: &Path, copier: Copier) -> FileReport {
+        self.mirror.mirror(dll, source, root(), copier)
+    }
+
+    fn write_record(&self, text: &str) {
+        fs::create_dir_all(self.mirror.record.parent().unwrap()).unwrap();
+        fs::write(&self.mirror.record, text).unwrap();
     }
 }
 
@@ -101,7 +110,7 @@ fn a_signed_dll_goes_in_and_the_file_it_replaces_is_kept() {
     assert_eq!(bottle.kept(NVAPI), Some(placeholder(1)));
     assert_eq!(
         bottle.record(),
-        Some(format!("{NVAPI} {}\n", digest::sha256_hex(&ours(1))))
+        Some(format!("{NVAPI} {} gptk\n", digest::sha256_hex(&ours(1))))
     );
 }
 
@@ -254,7 +263,10 @@ fn a_copy_cuvee_signed_is_never_kept_as_an_original() {
     let report = bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(2)));
     assert_eq!(report.outcome, Outcome::Patched);
     assert_eq!(bottle.kept(NVAPI), None);
-    assert_eq!(bottle.mirror.restore(NVAPI).outcome, Outcome::Removed);
+    assert_eq!(
+        bottle.mirror.restore(NVAPI, Copier::Gptk).outcome,
+        Outcome::Removed
+    );
     assert_eq!(bottle.read(NVAPI), None);
 }
 
@@ -282,7 +294,7 @@ fn the_same_bytes_there_already_are_recorded_not_kept() {
     assert_eq!(bottle.kept(NVNGX), None);
     assert_eq!(
         bottle.record(),
-        Some(format!("{NVNGX} {}\n", digest::sha256_hex(&apple)))
+        Some(format!("{NVNGX} {} gptk\n", digest::sha256_hex(&apple)))
     );
 }
 
@@ -326,7 +338,7 @@ fn restore_puts_the_kept_file_back_and_forgets_it() {
     let bottle = Bottle::new();
     bottle.put(NVAPI, &placeholder(1));
     bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
-    let report = bottle.mirror.restore(NVAPI);
+    let report = bottle.mirror.restore(NVAPI, Copier::Gptk);
     assert_eq!(
         outcome(&report),
         (
@@ -339,14 +351,17 @@ fn restore_puts_the_kept_file_back_and_forgets_it() {
     );
     assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
     assert_eq!((bottle.kept(NVAPI), bottle.record()), (None, None));
-    assert_eq!(bottle.mirror.restore(NVAPI).outcome, Outcome::Unchanged);
+    assert_eq!(
+        bottle.mirror.restore(NVAPI, Copier::Gptk).outcome,
+        Outcome::Unchanged
+    );
 }
 
 #[test]
 fn restore_removes_a_dll_that_was_not_there_before() {
     let bottle = Bottle::new();
     bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
-    let report = bottle.mirror.restore(NVAPI);
+    let report = bottle.mirror.restore(NVAPI, Copier::Gptk);
     assert_eq!(
         outcome(&report),
         (FileState::Patched, FileState::Original, Outcome::Removed)
@@ -360,7 +375,7 @@ fn restore_leaves_a_dll_replaced_since_and_says_so() {
     bottle.put(NVAPI, &placeholder(1));
     bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
     bottle.put(NVAPI, &placeholder(2));
-    let report = bottle.mirror.restore(NVAPI);
+    let report = bottle.mirror.restore(NVAPI, Copier::Gptk);
     assert_eq!(
         outcome(&report),
         (
@@ -383,7 +398,7 @@ fn restore_of_a_dll_that_is_the_kept_one_again_only_forgets() {
     bottle.put(NVAPI, &placeholder(1));
     bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
     bottle.put(NVAPI, &placeholder(1));
-    let report = bottle.mirror.restore(NVAPI);
+    let report = bottle.mirror.restore(NVAPI, Copier::Gptk);
     assert_eq!(
         outcome(&report),
         (FileState::Reverted, FileState::Original, Outcome::Unchanged)
@@ -398,7 +413,10 @@ fn restore_drops_a_file_kept_by_a_run_that_stopped_before_recording() {
     bottle.put(NVAPI, &placeholder(1));
     fs::create_dir_all(&bottle.mirror.kept).unwrap();
     fs::write(bottle.mirror.kept.join(NVAPI), placeholder(1)).unwrap();
-    assert_eq!(bottle.mirror.restore(NVAPI).outcome, Outcome::Unchanged);
+    assert_eq!(
+        bottle.mirror.restore(NVAPI, Copier::Gptk).outcome,
+        Outcome::Unchanged
+    );
     assert_eq!(bottle.kept(NVAPI), None);
     assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
 }
@@ -408,10 +426,10 @@ fn restoring_one_dll_keeps_the_other_s_record() {
     let bottle = Bottle::new();
     bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
     bottle.mirror(NVNGX, &bottle.source(NVNGX, &ours(2)));
-    bottle.mirror.restore(NVAPI);
+    bottle.mirror.restore(NVAPI, Copier::Gptk);
     assert_eq!(
         bottle.record(),
-        Some(format!("{NVNGX} {}\n", digest::sha256_hex(&ours(2))))
+        Some(format!("{NVNGX} {} gptk\n", digest::sha256_hex(&ours(2))))
     );
     assert_eq!(bottle.mirror.state(NVNGX), FileState::Patched);
 }
@@ -438,7 +456,7 @@ fn a_record_cuvee_did_not_write_stops_everything() {
         }
     );
     assert_eq!(
-        bottle.mirror.restore(NVAPI).outcome,
+        bottle.mirror.restore(NVAPI, Copier::Gptk).outcome,
         Outcome::Failed { reason }
     );
     assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
@@ -485,4 +503,173 @@ fn what_a_mirror_writes_is_named_for_the_writability_check() {
     }
     assert!(existing.contains(&bottle.mirror.record));
     assert!(created.contains(&bottle.mirror.record));
+}
+
+#[test]
+fn a_dll_dxmt_does_not_have_is_refused_in_dxmt_s_name() {
+    let bottle = Bottle::new();
+    let report = bottle.mirror_by(NVNGX, &bottle.gptk().join(NVNGX), Copier::Dxmt);
+    assert_eq!(
+        report.outcome,
+        Outcome::Refused {
+            reason: format!("DXMT has no {NVNGX}")
+        }
+    );
+}
+
+#[test]
+fn replacing_the_other_mirror_s_copy_says_so_and_keeps_the_original() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    let report = bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(2)), Copier::Dxmt);
+    assert_eq!(
+        outcome(&report),
+        (FileState::Patched, FileState::Patched, Outcome::Patched)
+    );
+    assert_eq!(report.note.as_deref(), Some("Replaced GPTK's copy."));
+    assert_eq!(bottle.kept(NVAPI), Some(placeholder(1)));
+    assert_eq!(
+        bottle.record(),
+        Some(format!("{NVAPI} {} dxmt\n", digest::sha256_hex(&ours(2))))
+    );
+    bottle.mirror.restore(NVAPI, Copier::Dxmt);
+    assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
+}
+
+#[test]
+fn gptk_replacing_dxmt_s_copy_says_so() {
+    let bottle = Bottle::new();
+    bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(1)), Copier::Dxmt);
+    let report = bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(2)));
+    assert_eq!(report.note.as_deref(), Some("Replaced DXMT's copy."));
+}
+
+#[test]
+fn the_same_mirror_again_says_nothing() {
+    let bottle = Bottle::new();
+    bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(1)), Copier::Dxmt);
+    let report = bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(2)), Copier::Dxmt);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.note, None);
+}
+
+#[test]
+fn a_copy_replaced_since_is_not_called_the_other_mirror_s() {
+    let bottle = Bottle::new();
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    bottle.put(NVAPI, &placeholder(2));
+    let report = bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(2)), Copier::Dxmt);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.note, None);
+}
+
+#[test]
+fn a_copy_the_other_mirror_wrote_is_never_kept_as_an_original() {
+    // No file before GPTK's, and GPTK's copy is signed by Apple, not Cuvee.
+    let bottle = Bottle::new();
+    let apple = signed_dll(Some(foreign_identity()), 1);
+    bottle.mirror(NVNGX, &bottle.source(NVNGX, &apple));
+    let report = bottle.mirror_by(NVNGX, &bottle.source(NVNGX, &ours(2)), Copier::Dxmt);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(bottle.kept(NVNGX), None);
+    assert_eq!(
+        bottle.mirror.restore(NVNGX, Copier::Dxmt).outcome,
+        Outcome::Removed
+    );
+    assert_eq!(bottle.read(NVNGX), None);
+}
+
+#[test]
+fn a_record_line_without_a_copier_is_gptk_s() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &ours(1));
+    bottle.write_record(&format!("{NVAPI} {}\n", digest::sha256_hex(&ours(1))));
+    assert_eq!(bottle.mirror.state(NVAPI), FileState::Patched);
+    let report = bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(2)), Copier::Dxmt);
+    assert_eq!(report.note.as_deref(), Some("Replaced GPTK's copy."));
+}
+
+#[test]
+fn a_record_naming_no_known_mirror_stops_everything() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &ours(1));
+    let hash = digest::sha256_hex(&ours(1));
+    let reason = format!(
+        "{} is not a record Cuvee wrote",
+        bottle.mirror.record.display()
+    );
+    for text in [
+        format!("{NVAPI} {hash} vkd3d\n"),
+        format!("{NVAPI} {hash} gptk extra\n"),
+    ] {
+        bottle.write_record(&text);
+        assert_eq!(
+            bottle.mirror.state(NVAPI),
+            FileState::Unrecognised {
+                reason: reason.clone()
+            },
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn restore_leaves_the_other_mirror_s_copy_for_its_own() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    let report = bottle.mirror.restore(NVAPI, Copier::Dxmt);
+    assert_eq!(
+        outcome(&report),
+        (FileState::Patched, FileState::Patched, Outcome::Unchanged)
+    );
+    assert_eq!(
+        report.note.as_deref(),
+        Some("This is GPTK's copy, so GPTK's Restore puts it back.")
+    );
+    assert_eq!(bottle.read(NVAPI), Some(ours(1)));
+    assert_eq!(bottle.kept(NVAPI), Some(placeholder(1)));
+    assert_eq!(
+        bottle.mirror.restore(NVAPI, Copier::Gptk).outcome,
+        Outcome::Restored {
+            signature_verified: true
+        }
+    );
+    assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
+}
+
+#[test]
+fn restore_puts_back_what_came_before_either_copy() {
+    // GPTK's copy replaced the original, DXMT's replaced GPTK's.
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(2)), Copier::Dxmt);
+    assert_eq!(
+        bottle.mirror.restore(NVAPI, Copier::Gptk).outcome,
+        Outcome::Unchanged
+    );
+    bottle.mirror.restore(NVAPI, Copier::Dxmt);
+    assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
+    assert_eq!(bottle.record(), None);
+}
+
+#[test]
+fn a_view_says_whose_copy_each_dll_is() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    let copier = |dll| bottle.mirror.view(dll).copier;
+    assert_eq!((copier(NVAPI), copier(NVNGX)), (None, None));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    bottle.mirror_by(NVNGX, &bottle.source(NVNGX, &ours(2)), Copier::Dxmt);
+    assert_eq!(
+        (copier(NVAPI), copier(NVNGX)),
+        (Some(Copier::Gptk), Some(Copier::Dxmt))
+    );
+    let view = bottle.mirror.view(NVAPI);
+    assert_eq!(view.file, bottle.mirror.status(NVAPI));
+    // Replaced since: the record names GPTK, but the file is not its copy.
+    bottle.put(NVAPI, &placeholder(2));
+    assert_eq!(copier(NVAPI), None);
 }

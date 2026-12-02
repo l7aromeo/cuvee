@@ -23,11 +23,11 @@ pub enum DxmtError {
     /// Direct3D 12 was asked for, but the build has no `d3d12.dll`.
     #[error("DXMT {build} has no Direct3D 12, so it was not installed.")]
     NoD3d12 { build: String },
-    /// Bottles take DXMT only once Cuvee can put it into them.
-    #[error("DXMT cannot go into bottles yet. Pick runners only.")]
-    BottlesNotYet,
     #[error("{path} could not be read or written: {why}.")]
     Io { path: String, why: String },
+    /// A runner was named without a build to install into it.
+    #[error("No DXMT build was picked, so none can go into a runner.")]
+    NoBuild,
     #[error(transparent)]
     Download(#[from] crate::github::GithubError),
 }

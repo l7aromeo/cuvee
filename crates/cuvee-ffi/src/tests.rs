@@ -993,38 +993,52 @@ fn a_mirrored_file_something_replaced_crosses_as_reverted() {
 }
 
 #[test]
-fn a_bottle_carries_its_trust_in_cuvee_s_root_and_its_gptk_dlls() {
+fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
     let dir = PathBuf::from("/Bottles/Games");
     let dll = dir.join("drive_c/windows/system32/nvapi64.dll");
     let bottle = Bottle::from(core::Bottle {
         dir: dir.clone(),
         name: "Games".into(),
         backend: core::Backend::D3DMetal,
-        nvidia_extension: false,
+        nvidia_extension: true,
+        nvidia_extension_added: true,
         identity: core::BottleIdentity::NotSet,
         family: core::RunnerKind::CrossOver,
         trusts_cuvee_ca: core::FileState::Patched,
-        gptk_dlls: vec![core::FileReport {
-            label: "nvapi64.dll".into(),
-            path: dll.clone(),
-            before: core::FileState::Reverted,
-            after: core::FileState::Patched,
-            outcome: core::Outcome::Patched,
-            note: None,
+        mirrored_dlls: vec![core::MirroredDll {
+            file: core::FileReport {
+                label: "nvapi64.dll".into(),
+                path: dll.clone(),
+                before: core::FileState::Reverted,
+                after: core::FileState::Patched,
+                outcome: core::Outcome::Patched,
+                note: None,
+            },
+            copier: Some(core::Copier::Dxmt),
         }],
     });
     assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);
+    assert!(bottle.nvidia_extension_added);
     assert_eq!(
-        bottle.gptk_dlls,
-        vec![FileReport {
-            label: "nvapi64.dll".into(),
-            path: text(&dll),
-            before: FileState::Reverted,
-            after: FileState::Patched,
-            outcome: FileOutcome::Patched,
-            note: None,
+        bottle.mirrored_dlls,
+        vec![MirroredDll {
+            file: FileReport {
+                label: "nvapi64.dll".into(),
+                path: text(&dll),
+                before: FileState::Reverted,
+                after: FileState::Patched,
+                outcome: FileOutcome::Patched,
+                note: None,
+            },
+            copier: Some(Copier::Dxmt),
         }]
     );
+}
+
+#[test]
+fn every_copier_crosses_unchanged() {
+    assert_eq!(Copier::from(core::Copier::Gptk), Copier::Gptk);
+    assert_eq!(Copier::from(core::Copier::Dxmt), Copier::Dxmt);
 }
 
 #[test]
@@ -1148,7 +1162,7 @@ fn dxmt_github() -> Server {
                     run(7)
                 )
             }
-            "/repos/l7aromeo/DXMT-MIRROR-UNNAMED/releases" => {
+            "/repos/l7aromeo/dxmt-builds/releases" => {
                 format!("[{},{}]", mirrored(8, NOT_DXMT), mirrored(7, DXMT_64))
             }
             "/repos/3Shain/dxmt/actions/runs/7/artifacts"
@@ -1292,6 +1306,7 @@ fn a_dxmt_job_report_crosses_whole() {
                 }],
             },
         }],
+        bottles: Vec::new(),
     };
     assert_eq!(
         DxmtJobReport::from(report),
@@ -1318,6 +1333,47 @@ fn a_dxmt_job_report_crosses_whole() {
                         state: SignatureState::Ours,
                     }],
                 },
+            }],
+            bottles: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn a_dxmt_bottle_s_result_crosses_whole() {
+    let note = "Took DXMT v0.80 from CrossOver; CrossOver Preview holds DXMT f0f9000.".to_owned();
+    let switch = core::FileReport {
+        label: "DXMT_ENABLE_NVEXT".into(),
+        path: "/made/up/Bottles/DXMT/cxbottle.conf".into(),
+        before: core::FileState::OwnValues {
+            keys: vec!["DXMT_ENABLE_NVEXT".into()],
+        },
+        after: core::FileState::OwnValues {
+            keys: vec!["DXMT_ENABLE_NVEXT".into()],
+        },
+        outcome: core::Outcome::Unchanged,
+        note: Some("NVIDIA extension turned off in this bottle's settings".into()),
+    };
+    let report = core::DxmtJobReport {
+        runners: Vec::new(),
+        bottles: vec![core::DxmtBottleResult {
+            path: "/made/up/Bottles/DXMT".into(),
+            name: "DXMT".into(),
+            outcome: core::TargetOutcome::Done,
+            notes: vec![note.clone()],
+            files: vec![switch.clone()],
+        }],
+    };
+    assert_eq!(
+        DxmtJobReport::from(report),
+        DxmtJobReport {
+            runners: Vec::new(),
+            bottles: vec![DxmtBottleResult {
+                path: "/made/up/Bottles/DXMT".into(),
+                name: "DXMT".into(),
+                outcome: TargetOutcome::Done,
+                notes: vec![note],
+                files: vec![FileReport::from(switch)],
             }],
         }
     );
@@ -1371,26 +1427,35 @@ fn made_up_dxmt_release() -> DxmtBuild {
 }
 
 #[test]
-fn a_dxmt_install_naming_bottles_is_refused_before_github_is_asked() {
+fn a_dxmt_install_naming_a_folder_that_is_no_bottle_asks_github_nothing() {
     let world = World::new();
     let github = dxmt_github();
     let error = dxmt_engine(&world, &github)
         .install_dxmt(
-            made_up_dxmt_release(),
-            vec![text(&world.app())],
+            Some(made_up_dxmt_release()),
+            vec![],
             vec![text(&world.home().join("CrossOverBottles/Steam"))],
             false,
             Arc::new(Heard::default()),
             CancelToken::new(),
         )
         .unwrap_err();
-    assert_eq!(
-        error,
-        EngineError::Failed {
-            message: core::DxmtError::BottlesNotYet.to_string()
-        }
-    );
+    assert!(matches!(error, EngineError::NotBottle { .. }), "{error:?}");
     assert!(github.seen().is_empty());
+}
+
+#[test]
+fn a_dxmt_restore_naming_a_folder_that_is_no_bottle_says_so() {
+    let world = World::new();
+    let github = dxmt_github();
+    let error = dxmt_engine(&world, &github)
+        .restore_dxmt(
+            vec![],
+            vec![text(&world.home().join("CrossOverBottles/Steam"))],
+            Arc::new(Heard::default()),
+        )
+        .unwrap_err();
+    assert!(matches!(error, EngineError::NotBottle { .. }), "{error:?}");
 }
 
 #[test]
@@ -1567,4 +1632,47 @@ fn a_windows_process_of_no_runner_found_is_a_leftover_with_its_files() {
             files: vec![text(&gone), text(&working)],
         }]
     );
+}
+
+#[test]
+fn a_dxmt_install_of_a_bottle_alone_needs_no_build_and_reports_the_bottle() {
+    let world = World::new();
+    let github = dxmt_github();
+    let report = dxmt_engine(&world, &github)
+        .install_dxmt(
+            None,
+            vec![],
+            vec![text(&world.bottle())],
+            false,
+            Arc::new(Heard::default()),
+            CancelToken::new(),
+        )
+        .unwrap();
+    assert!(report.runners.is_empty());
+    let paths: Vec<&str> = report.bottles.iter().map(|b| b.path.as_str()).collect();
+    assert_eq!(paths, [text(&world.bottle())]);
+    assert!(github.seen().is_empty());
+}
+
+#[test]
+fn a_dxmt_build_handed_in_reaches_the_engine() {
+    let world = World::new().with_yaagl();
+    let github = dxmt_github();
+    let result = dxmt_engine(&world, &github).install_dxmt(
+        Some(made_up_dxmt_release()),
+        vec![text(&world.yaagl())],
+        vec![],
+        false,
+        Arc::new(Heard::default()),
+        CancelToken::new(),
+    );
+    // The made-up engine has no key store, so the job stops there: past
+    // the point where a missing build would have stopped it.
+    match result {
+        Err(EngineError::Failed { message }) => {
+            assert!(!message.contains("No DXMT build"), "{message}");
+            assert!(message.contains("signing key"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
 }

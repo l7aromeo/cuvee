@@ -33,12 +33,68 @@ use crate::digest;
 use crate::fsx;
 use crate::report::{FileReport, FileState, Outcome};
 
+/// Who put a copy in `system32`. Both write the same names, so a bottle
+/// that changes backend has one replace the other's copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copier {
+    Gptk,
+    Dxmt,
+}
+
+impl Copier {
+    /// The name people know it by.
+    fn name(self) -> &'static str {
+        match self {
+            Copier::Gptk => "GPTK",
+            Copier::Dxmt => "DXMT",
+        }
+    }
+
+    /// Its word in the record.
+    fn tag(self) -> &'static str {
+        match self {
+            Copier::Gptk => "gptk",
+            Copier::Dxmt => "dxmt",
+        }
+    }
+
+    fn of_tag(tag: &str) -> Option<Copier> {
+        [Copier::Gptk, Copier::Dxmt]
+            .into_iter()
+            .find(|copier| copier.tag() == tag)
+    }
+}
+
+/// One mirrored DLL of a bottle as it is now, and whose copy it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirroredDll {
+    pub file: FileReport,
+    /// Whose copy is in `system32`, as the record says; `None` when it is
+    /// not one either mirror wrote: the vendor's, someone else's, or none.
+    pub copier: Option<Copier>,
+}
+
+/// What a restore of one copier's DLL came to.
+enum Restored {
+    Done(Outcome),
+    /// The DLL is the other copier's, and was left.
+    Others(Copier),
+}
+
+/// One DLL in the record: the digest of what was written, and who wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Written {
+    hash: String,
+    copier: Copier,
+}
+
 /// The DLLs mirrored, named the same in a GPTK folder and in `system32`.
 pub(crate) const MIRRORED: [&str; 2] = ["nvapi64.dll", "nvngx.dll"];
 /// A bottle's Windows system folder, relative to the bottle.
 const SYSTEM32: &str = "drive_c/windows/system32";
 /// In a bottle's keep folder: the files a mirror replaced, and the record
-/// of what it wrote, one `<name> <sha256>` line per DLL.
+/// of what it wrote, one `<name> <sha256> <copier>` line per DLL. A line
+/// without the copier is GPTK's.
 const KEPT_DIR: &str = "system32";
 const RECORD: &str = "mirrored";
 
@@ -95,7 +151,7 @@ impl Mirror {
             return FileState::Original;
         };
         match fs::read(self.system32.join(dll)) {
-            Ok(data) if digest::sha256_hex(&data) == *written => FileState::Patched,
+            Ok(data) if digest::sha256_hex(&data) == written.hash => FileState::Patched,
             _ => FileState::Reverted,
         }
     }
@@ -105,10 +161,35 @@ impl Mirror {
         self.report(dll, state.clone(), state, Outcome::Unchanged)
     }
 
-    /// Puts the DLL at `source` in place of `dll`; `root` tells copies
-    /// Cuvee signed apart.
-    pub(crate) fn mirror(&self, dll: &str, source: &Path, root: &Certificate) -> FileReport {
+    /// `dll` as it is now, with whose copy it is.
+    pub(crate) fn view(&self, dll: &str) -> MirroredDll {
+        MirroredDll {
+            file: self.status(dll),
+            copier: self.copier(dll),
+        }
+    }
+
+    /// The mirror whose copy `dll` is, by the record: the one whose digest
+    /// the file in `system32` still has.
+    fn copier(&self, dll: &str) -> Option<Copier> {
+        let record = self.read_record().ok()?;
+        let written = record.get(dll)?;
+        let data = fs::read(self.system32.join(dll)).ok()?;
+        (digest::sha256_hex(&data) == written.hash).then_some(written.copier)
+    }
+
+    /// Puts the DLL at `source`, from `copier`, in place of `dll`; `root`
+    /// tells copies Cuvee signed apart. Replacing the other copier's copy
+    /// says so in the report's note.
+    pub(crate) fn mirror(
+        &self,
+        dll: &str,
+        source: &Path,
+        root: &Certificate,
+        copier: Copier,
+    ) -> FileReport {
         let before = self.state(dll);
+        let mut note = None;
         let outcome = match &before {
             FileState::Missing => Outcome::Refused {
                 reason: format!("{} does not exist", self.system32.display()),
@@ -116,21 +197,35 @@ impl Mirror {
             FileState::Unrecognised { reason } => Outcome::Refused {
                 reason: reason.clone(),
             },
-            _ => match self.try_mirror(dll, source, root) {
-                Ok(()) => Outcome::Patched,
+            _ => match self.try_mirror(dll, source, root, copier) {
+                Ok(replaced) => {
+                    note = replaced.map(|other| format!("Replaced {}'s copy.", other.name()));
+                    Outcome::Patched
+                }
                 Err(outcome) => outcome,
             },
         };
-        self.report(dll, before, self.state(dll), outcome)
+        FileReport {
+            note,
+            ..self.report(dll, before, self.state(dll), outcome)
+        }
     }
 
-    fn try_mirror(&self, dll: &str, source: &Path, root: &Certificate) -> Result<(), Outcome> {
+    /// Writes the copy; the other copier whose copy it replaced, if any.
+    fn try_mirror(
+        &self,
+        dll: &str,
+        source: &Path,
+        root: &Certificate,
+        copier: Copier,
+    ) -> Result<Option<Copier>, Outcome> {
         let refused = |reason: String| Outcome::Refused { reason };
         let failed = |reason: String| Outcome::Failed { reason };
+        let from = copier.name();
         let data = match fs::read(source) {
             Ok(data) => data,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(refused(format!("GPTK has no {dll}")));
+                return Err(refused(format!("{from} has no {dll}")));
             }
             Err(e) => {
                 return Err(failed(format!(
@@ -142,29 +237,42 @@ impl Mirror {
         match authenticode::signature_state(&data, Some(root)) {
             Ok(SignatureState::Ours | SignatureState::Others) => {}
             Ok(SignatureState::Unsigned) => {
-                return Err(refused(format!("GPTK's {dll} is not signed")));
+                return Err(refused(format!("{from}'s {dll} is not signed")));
             }
             Ok(SignatureState::Invalid { why }) => {
                 return Err(refused(format!(
-                    "GPTK's {dll} has a broken signature: {why}"
+                    "{from}'s {dll} has a broken signature: {why}"
                 )));
             }
-            Err(e) => return Err(refused(format!("GPTK's {dll} could not be read: {e}"))),
+            Err(e) => return Err(refused(format!("{from}'s {dll} could not be read: {e}"))),
         }
         let file = self.system32.join(dll);
         let written = digest::sha256_hex(&data);
         let record = self.read_record().map_err(failed)?;
         let current = read_if_present(&file).map_err(failed)?;
         let kept = self.kept.join(dll);
+        // What a mirror wrote is never kept as an original, whoever signed it.
+        let mirrored = current
+            .as_deref()
+            .map(digest::sha256_hex)
+            .and_then(|hash| record.get(dll).filter(|w| w.hash == hash).map(|w| w.copier));
         if let Some(current) = &current
             && current != &data
             && !kept.exists()
+            && mirrored.is_none()
             && !signed_by(current, root)
         {
             fsx::copy_atomically(&file, &kept).map_err(|e| failed(e.to_string()))?;
         }
+        let replaced = mirrored.filter(|&other| other != copier);
         let mut updated = record.clone();
-        updated.insert(dll.to_owned(), written);
+        updated.insert(
+            dll.to_owned(),
+            Written {
+                hash: written,
+                copier,
+            },
+        );
         self.write_record(&updated).map_err(failed)?;
         // Written again even when it already is this DLL: a mirror applied
         // again is done from scratch.
@@ -175,31 +283,46 @@ impl Mirror {
                 Some(back) => format!("{e}; the record could not be put back: {back}"),
             }));
         }
-        Ok(())
+        Ok(replaced)
     }
 
-    /// Puts back what `dll` replaced.
-    pub(crate) fn restore(&self, dll: &str) -> FileReport {
+    /// Puts back what `copier`'s copy of `dll` replaced. The other
+    /// copier's copy is left for its own Restore, and the note says so.
+    pub(crate) fn restore(&self, dll: &str, copier: Copier) -> FileReport {
         let before = self.state(dll);
-        let outcome = self
-            .try_restore(dll)
-            .unwrap_or_else(|reason| Outcome::Failed { reason });
-        self.report(dll, before, self.state(dll), outcome)
+        let (outcome, note) = match self.try_restore(dll, copier) {
+            Ok(Restored::Done(outcome)) => (outcome, None),
+            Ok(Restored::Others(other)) => (
+                Outcome::Unchanged,
+                Some(format!(
+                    "This is {0}'s copy, so {0}'s Restore puts it back.",
+                    other.name()
+                )),
+            ),
+            Err(reason) => (Outcome::Failed { reason }, None),
+        };
+        FileReport {
+            note,
+            ..self.report(dll, before, self.state(dll), outcome)
+        }
     }
 
-    fn try_restore(&self, dll: &str) -> Result<Outcome, String> {
+    fn try_restore(&self, dll: &str, copier: Copier) -> Result<Restored, String> {
         let mut record = self.read_record()?;
         let kept = self.kept.join(dll);
         let Some(written) = record.get(dll).cloned() else {
             // Kept by a run that stopped before recording: nothing was
             // written over it, so the file in system32 is the same.
             fsx::remove_if_present(&kept)?;
-            return Ok(Outcome::Unchanged);
+            return Ok(Restored::Done(Outcome::Unchanged));
         };
+        if written.copier != copier {
+            return Ok(Restored::Others(written.copier));
+        }
         let file = self.system32.join(dll);
         let current = read_if_present(&file)?;
         let kept_data = read_if_present(&kept)?;
-        let outcome = if current.as_deref().map(digest::sha256_hex) == Some(written) {
+        let outcome = if current.as_deref().map(digest::sha256_hex) == Some(written.hash) {
             match kept_data {
                 Some(_) => {
                     fsx::copy_atomically(&kept, &file).map_err(|e| e.to_string())?;
@@ -216,18 +339,18 @@ impl Mirror {
         } else if current.is_some() && current == kept_data {
             Outcome::Unchanged
         } else {
-            return Ok(Outcome::Refused {
+            return Ok(Restored::Done(Outcome::Refused {
                 reason: format!(
                     "{dll} was replaced after Cuvee put it there, so it was left as it is"
                 ),
-            });
+            }));
         };
         // The record goes before the kept file, so a run that stops between
         // the two leaves a kept file without a record, which is dropped.
         record.remove(dll);
         self.write_record(&record)?;
         fsx::remove_if_present(&kept)?;
-        Ok(outcome)
+        Ok(Restored::Done(outcome))
     }
 
     fn report(
@@ -247,7 +370,7 @@ impl Mirror {
         }
     }
 
-    fn read_record(&self) -> Result<BTreeMap<String, String>, String> {
+    fn read_record(&self) -> Result<BTreeMap<String, Written>, String> {
         let Some(data) = read_if_present(&self.record)? else {
             return Ok(BTreeMap::new());
         };
@@ -256,20 +379,36 @@ impl Mirror {
             .map_err(|_| unreadable())?
             .lines()
             .map(|line| {
-                let (name, hash) = line.split_once(' ').ok_or_else(unreadable)?;
-                Ok((name.to_owned(), hash.to_owned()))
+                let mut fields = line.split(' ');
+                let (Some(name), Some(hash)) = (fields.next(), fields.next()) else {
+                    return Err(unreadable());
+                };
+                let copier = match fields.next() {
+                    None => Copier::Gptk,
+                    Some(tag) => Copier::of_tag(tag).ok_or_else(unreadable)?,
+                };
+                if fields.next().is_some() {
+                    return Err(unreadable());
+                }
+                Ok((
+                    name.to_owned(),
+                    Written {
+                        hash: hash.to_owned(),
+                        copier,
+                    },
+                ))
             })
             .collect()
     }
 
     /// Writes `record`, or removes the file when it is empty.
-    fn write_record(&self, record: &BTreeMap<String, String>) -> Result<(), String> {
+    fn write_record(&self, record: &BTreeMap<String, Written>) -> Result<(), String> {
         if record.is_empty() {
             return fsx::remove_if_present(&self.record);
         }
         let text: String = record
             .iter()
-            .map(|(name, hash)| format!("{name} {hash}\n"))
+            .map(|(name, w)| format!("{name} {} {}\n", w.hash, w.copier.tag()))
             .collect();
         fsx::write_note(&self.record, text.as_bytes())
     }

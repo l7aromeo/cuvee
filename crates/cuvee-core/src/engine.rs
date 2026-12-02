@@ -174,18 +174,22 @@ impl Engine {
     pub fn find_bottles(&self, identity: &GpuIdentity) -> Result<Vec<Bottle>> {
         Ok(bottle::find(&self.paths.bottle_dir, identity)?
             .into_iter()
-            .map(|b| self.with_gptk(b))
+            .map(|b| self.with_mirror(b))
             .collect())
     }
 
     /// A bottle folder picked by hand.
     pub fn inspect_bottle(&self, dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
-        bottle::inspect(dir, identity).map(|b| self.with_gptk(b))
+        bottle::inspect(dir, identity).map(|b| self.with_mirror(b))
     }
 
-    /// `bottle` with what GPTK put there.
-    fn with_gptk(&self, mut bottle: Bottle) -> Bottle {
-        (bottle.trusts_cuvee_ca, bottle.gptk_dlls) = self.gptk_bottle_status(&bottle.dir);
+    /// `bottle` with what GPTK's and DXMT's steps put there.
+    fn with_mirror(&self, mut bottle: Bottle) -> Bottle {
+        (
+            bottle.trusts_cuvee_ca,
+            bottle.mirrored_dlls,
+            bottle.nvidia_extension_added,
+        ) = self.bottle_status(&bottle.dir);
         bottle
     }
 

@@ -1,0 +1,375 @@
+import CuveeBackend
+import Foundation
+import Synchronization
+import Testing
+
+@testable import CuveeKit
+
+// DXMT in a bottle: whose NVIDIA DLLs are in its system32, when its DXMT
+// row can be ticked, what it says about DXMT_ENABLE_NVEXT, how it is
+// planned and restored, and the sample's DXMT bottle before and after.
+
+private let dxmtBottlePath = Sample.bottleRoot.appending(path: "DXMT")
+
+private func parts(root: WinePart.State = .patched, _ dlls: (WinePart.State, DLLCopier?)...) -> [WinePart] {
+    [WinePart("Trusted root", root)]
+        + zip(["nvapi64.dll", "nvngx.dll"], dlls).map { WinePart($0, $1.0, copier: $1.1) }
+}
+
+private func bottle(
+    _ backend: GraphicsBackend = .dxmt, parts: [WinePart] = [], nvidiaExtension: Bool = false, added: Bool = false
+) -> CuveeKit.Bottle {
+    CuveeKit.Bottle(
+        name: "Games", path: URL(filePath: "/Bottles/Games", directoryHint: .isDirectory), runner: .crossover,
+        backend: backend, identity: .notSet, mirrorParts: parts, dxmt: .unknown, nvidiaExtension: nvidiaExtension,
+        nvidiaExtensionAdded: added)
+}
+
+extension PreviewEngine {
+    /// Gives every runner of `kind` this DXMT, and these bottles when given.
+    fileprivate func change(dxmt: ComponentState, of kind: CuveeKit.RunnerKind, bottles: [CuveeKit.Bottle]? = nil) {
+        for index in runners.indices where runners[index].kind == kind { runners[index].dxmt = dxmt }
+        if let bottles { self.bottles = bottles }
+    }
+}
+
+/// The typical sample with its CrossOver's DXMT set to `dxmt`, and these
+/// bottles when given.
+@MainActor
+private func model(
+    crossOverDXMT dxmt: ComponentState = .installed(version: "v0.80"), bottles: [CuveeKit.Bottle]? = nil
+) async -> (AppModel, PreviewEngine) {
+    let engine = PreviewEngine(scenario: .typical, stepDelay: .zero)
+    await engine.change(dxmt: dxmt, of: .crossover, bottles: bottles)
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    return (model, engine)
+}
+
+// MARK: - Whose copy
+
+@Test func dxmtsCopiesOfBothDLLsMeanDXMTsFilesAreIn() {
+    let games = bottle(parts: parts((.patched, .dxmt), (.patched, .dxmt)))
+    #expect(games.dxmtFiles == .patched)
+    #expect(games.gptkFiles == .partlyPatched)
+    #expect(games.replacement(of: .gptk) == .dxmt)
+    #expect(games.replacement(of: .dxmt) == nil)
+}
+
+@Test func gptksCopiesReadAsReplacedOnTheDXMTRow() {
+    let games = bottle(parts: parts((.patched, .gptk), (.patched, .gptk)))
+    #expect(games.gptkFiles == .patched)
+    #expect(games.dxmtFiles == .partlyPatched)
+    #expect(games.replacement(of: .dxmt) == .gptk)
+    #expect(games.replacement(of: .gptk) == nil)
+}
+
+@Test func theVendorsDLLsAreNeithersCopy() {
+    let games = bottle(parts: parts(root: .original, (.original, nil), (.original, nil)))
+    #expect(games.dxmtFiles == .original)
+    #expect(games.gptkFiles == .original)
+    #expect(games.replacement(of: .dxmt) == nil)
+}
+
+@Test func oneDLLOfDXMTsIsPartlyDone() {
+    #expect(bottle(parts: parts((.patched, .dxmt), (.original, nil))).dxmtFiles == .partlyPatched)
+}
+
+@Test func dxmtFilesAreUnknownWithoutReportedParts() {
+    #expect(bottle().dxmtFiles == nil)
+}
+
+// MARK: - Ticking
+
+@Test @MainActor func aD3DMetalBottleSaysDXMTDoesNotLoadThere() async {
+    let (model, _) = await model()
+    #expect(
+        model.eligibility(of: bottle(.d3dmetal), in: .dxmt)
+            == .unavailable(
+                "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK."))
+}
+
+@Test(arguments: [GraphicsBackend.other("OpenGL"), .unset])
+@MainActor func aBottleOfAnotherBackendDoesNotUseDXMT(backend: GraphicsBackend) async {
+    let (model, _) = await model()
+    #expect(model.eligibility(of: bottle(backend), in: .dxmt) == .unavailable("This bottle does not use DXMT."))
+}
+
+@Test @MainActor func aDXMTBottleWaitsForACrossOverWithCuveesDXMT() async {
+    let (model, _) = await model(crossOverDXMT: .stock(version: "v0.71"))
+    #expect(
+        model.eligibility(of: bottle(parts: parts((.original, nil), (.original, nil))), in: .dxmt)
+            == .unavailable("Install DXMT on a CrossOver first (tick it in Components)."))
+}
+
+@Test @MainActor func aCrossOverTickedForDXMTWithABuildLetsTheBottleGo() async {
+    let (model, _) = await model(crossOverDXMT: .stock(version: "v0.71"))
+    model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
+    #expect(model.chosenDXMTBuild != nil)
+    #expect(model.eligibility(of: bottle(parts: parts((.original, nil), (.original, nil))), in: .dxmt) == .available)
+}
+
+@Test @MainActor func aCrossOverTickedWithoutABuildDoesNotLetTheBottleGo() async {
+    let games = bottle(parts: parts((.original, nil), (.original, nil)))
+    let model = AppModel(
+        engine: FixedDXMTEngine([games], crossOverDXMT: .stock(version: "v0.71")), sessionStore: MemorySessionStore(),
+        isSampleData: true)
+    await model.refresh()
+    model.setSelected(true, Sample.crossOver, in: .dxmt)
+    #expect(model.chosenDXMTBuild == nil)
+    #expect(model.eligibility(of: games, in: .dxmt) == .unavailable(AppModel.dxmtOnACrossOverFirst))
+}
+
+@Test @MainActor func aYaaglTickedForDXMTDoesNotLetTheBottleGo() async throws {
+    let (model, _) = await model(crossOverDXMT: .stock(version: "v0.71"))
+    let yaagl = try #require(model.runners.first { $0.kind == .yaagl })
+    model.setSelected(true, yaagl.path, in: .dxmt)
+    #expect(model.chosenDXMTBuild != nil)
+    #expect(
+        model.eligibility(of: bottle(parts: parts((.original, nil), (.original, nil))), in: .dxmt)
+            == .unavailable(AppModel.dxmtOnACrossOverFirst))
+}
+
+@Test @MainActor func aYaaglWithCuveesDXMTDoesNotCount() async {
+    let (model, _) = await model(crossOverDXMT: .stock(version: "v0.71"))
+    #expect(model.runners.contains { $0.kind == .yaagl })
+    let engine = PreviewEngine(scenario: .yaaglOnly, stepDelay: .zero)
+    await engine.change(
+        dxmt: .installed(version: "v0.80"), of: .yaagl, bottles: [bottle(parts: parts((.original, nil), (.original, nil)))])
+    let yaaglOnly = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await yaaglOnly.refresh()
+    #expect(
+        yaaglOnly.eligibility(of: bottle(parts: parts((.original, nil), (.original, nil))), in: .dxmt)
+            == .unavailable(AppModel.dxmtOnACrossOverFirst))
+}
+
+@Test @MainActor func aBottleWithDXMTsCopiesIsDoneAgainFromScratch() async {
+    let (model, _) = await model()
+    #expect(
+        model.eligibility(of: bottle(parts: parts((.patched, .dxmt), (.patched, .dxmt))), in: .dxmt)
+            == .redo("Already has DXMT's NVIDIA DLLs. Ticking it copies them again."))
+}
+
+// MARK: - The NVIDIA extension
+
+@Test @MainActor func theExtensionLineSaysWhoTurnedItOn() async {
+    let (model, _) = await model()
+    #expect(model.nvidiaExtensionNote(of: bottle(nvidiaExtension: true, added: true)) == "Cuvee turned on DXMT's NVIDIA extension.")
+    #expect(model.nvidiaExtensionNote(of: bottle(nvidiaExtension: true)) == "NVIDIA extension on in this bottle's settings.")
+    #expect(model.nvidiaExtensionNote(of: bottle()) == "Ticking it also turns on DXMT's NVIDIA extension.")
+}
+
+/// A CrossOver with Cuvee's DXMT, the bottles given, no DXMT build listed,
+/// and jobs that end each target unchanged with the notes given, as the
+/// engine does for a bottle whose own DXMT_ENABLE_NVEXT=0 it keeps.
+private final class FixedDXMTEngine: PatchEngine {
+    let bottles: [CuveeKit.Bottle]
+    let notes: [String]
+    let crossOverDXMT: ComponentState
+
+    init(_ bottles: [CuveeKit.Bottle], notes: [String] = [], crossOverDXMT: ComponentState = .installed(version: "v0.80")) {
+        self.bottles = bottles
+        self.notes = notes
+        self.crossOverDXMT = crossOverDXMT
+    }
+
+    func listRunners() async throws -> [CuveeKit.Runner] {
+        [CuveeKit.Runner(
+            kind: .crossover, name: "CrossOver", path: Sample.crossOver, version: nil, wine: .original,
+            dxmt: crossOverDXMT)]
+    }
+    func inspectRunner(at url: URL) async throws -> CuveeKit.Runner { throw CuveeKit.EngineError.notImplemented("") }
+    func listBottles() async throws -> [CuveeKit.Bottle] { bottles }
+    func inspectBottle(at url: URL) async throws -> CuveeKit.Bottle { throw CuveeKit.EngineError.notImplemented("") }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        AppleReply(.success([]), cookies: nil)
+    }
+    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
+        let notes = self.notes
+        return AsyncThrowingStream { continuation in
+            for target in job.targets {
+                continuation.yield(.finished(target: target, .unchanged))
+                if !notes.isEmpty { continuation.yield(.notes(target: target, notes)) }
+            }
+            continuation.finish()
+        }
+    }
+}
+
+@Test @MainActor func aJobNoteThatTheBottleTurnedItOffIsShown() async throws {
+    let games = bottle(parts: parts((.original, nil), (.original, nil)))
+    let model = AppModel(
+        engine: FixedDXMTEngine(
+            [games], notes: ["DXMT_ENABLE_NVEXT: NVIDIA extension turned off in this bottle's settings"]),
+        sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    model.setSelected(true, games.path, in: .dxmt)
+    await model.apply()
+    #expect(model.nvidiaExtensionNote(of: games) == "NVIDIA extension turned off in this bottle's settings.")
+}
+
+// MARK: - Restore
+
+@Test @MainActor func restoreIsOfferedForDXMTsCopiesOrTheSwitchCuveeAdded() async {
+    let (model, _) = await model()
+    #expect(model.canRestore(bottle: bottle(parts: parts((.patched, .dxmt), (.original, nil))), in: .dxmt))
+    #expect(model.canRestore(bottle: bottle(nvidiaExtension: true, added: true), in: .dxmt))
+    #expect(!model.canRestore(bottle: bottle(parts: parts((.patched, .gptk), (.patched, .gptk))), in: .dxmt))
+    #expect(!model.canRestore(bottle: bottle(nvidiaExtension: true), in: .dxmt))
+}
+
+// MARK: - Planning
+
+@Test @MainActor func aBottleAloneIsPlannedWithoutABuildWhileACrossOverHasCuveesDXMT() async {
+    let (model, _) = await model()
+    model.setSelected(true, dxmtBottlePath, in: .dxmt)
+    #expect(model.plannedJobs() == [.installDXMT(build: nil, d3d12: false, runners: [], bottles: [dxmtBottlePath])])
+    #expect(model.applyBlockedReason == nil)
+    #expect(model.dxmtLeftOutReason == nil)
+}
+
+@Test @MainActor func aBottleAloneWithoutABuildIsNotLeftOut() async {
+    let games = bottle(parts: parts((.original, nil), (.original, nil)))
+    let model = AppModel(engine: FixedDXMTEngine([games]), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    model.setSelected(true, games.path, in: .dxmt)
+    #expect(model.chosenDXMTBuild == nil)
+    #expect(model.plannedJobs() == [.installDXMT(build: nil, d3d12: false, runners: [], bottles: [games.path])])
+    #expect(model.dxmtLeftOutReason == nil)
+    #expect(model.applyBlockedReason == nil)
+}
+
+@Test @MainActor func aBottleTickedWhileNoCrossOverHasCuveesDXMTIsNotPlanned() async {
+    let games = bottle(parts: parts((.original, nil), (.original, nil)))
+    let model = AppModel(
+        engine: FixedDXMTEngine([games], crossOverDXMT: .stock(version: "v0.71")), sessionStore: MemorySessionStore(),
+        isSampleData: true)
+    await model.refresh()
+    model.setSelected(true, games.path, in: .dxmt)
+    #expect(model.plannedJobs().isEmpty)
+    #expect(model.applyBlockedReason != nil)
+}
+
+@Test @MainActor func aRunnerWithoutABuildIsLeftOutWhileTheBottleGoesAlone() async throws {
+    let games = bottle(parts: parts((.original, nil), (.original, nil)))
+    let model = AppModel(engine: FixedDXMTEngine([games]), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    model.setSelected(true, games.path, in: .dxmt)
+    model.setSelected(true, Sample.crossOver, in: .dxmt)
+    #expect(model.chosenDXMTBuild == nil)
+    #expect(model.plannedJobs() == [.installDXMT(build: nil, d3d12: false, runners: [], bottles: [games.path])])
+    #expect(model.applyBlockedReason == nil)
+    #expect(model.dxmtLeftOutReason?.hasPrefix("DXMT is left out: ") == true)
+}
+
+// MARK: - The bridge
+
+/// Answers a DXMT install with one bottle's report, its switch note
+/// included.
+private final class BottleBridge: CuveeEngine, @unchecked Sendable {
+    /// The build each install was asked for, nil for bottles alone.
+    let builds = Mutex<[CuveeBackend.DxmtBuild?]>([])
+
+    init() { super.init(noHandle: NoHandle()) }
+
+    required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
+
+    override func installDxmt(
+        build: CuveeBackend.DxmtBuild?, runners: [String], bottles: [String], d3d12: Bool, listener: JobListener,
+        cancel: CancelToken
+    ) throws -> DxmtJobReport {
+        builds.withLock { $0.append(build) }
+        let switchReport = FileReport(
+            label: "DXMT_ENABLE_NVEXT", path: "/Bottles/Games/cxbottle.conf", before: .ownValues(keys: ["DXMT_ENABLE_NVEXT"]),
+            after: .ownValues(keys: ["DXMT_ENABLE_NVEXT"]), outcome: .unchanged,
+            note: "NVIDIA extension turned off in this bottle's settings")
+        let dll = FileReport(
+            label: "nvapi64.dll", path: "/Bottles/Games/drive_c/windows/system32/nvapi64.dll", before: .original,
+            after: .patched, outcome: .patched)
+        return DxmtJobReport(
+            runners: [],
+            bottles: [
+                DxmtBottleResult(
+                    path: "/Bottles/Games", name: "Games", outcome: .done,
+                    notes: ["Took DXMT v0.80 from CrossOver; CrossOver Preview holds DXMT f0f9000."],
+                    files: [switchReport, dll])
+            ])
+    }
+}
+
+@Test func aBottlesFileNotesComeAcrossFromADXMTJob() async throws {
+    let engine = BackendEngine(engine: BottleBridge())
+    let build = try #require(
+        BackendEngine.listing(
+            DxmtBuilds(
+                releases: [
+                    DxmtRelease(
+                        tag: "v0.80", published: "2026-04-23T12:34:56Z", prerelease: false,
+                        asset: DxmtReleaseAsset(id: 7, name: "dxmt-v0.80.tar.gz", size: 1_000, sha256: nil),
+                        carriesD3d12: false)
+                ], commits: [], withheld: [])
+        ).builds.first)
+    var notes: [JobEvent] = []
+    let games = URL(filePath: "/Bottles/Games", directoryHint: .isDirectory)
+    for try await event in engine.run(
+        .installDXMT(build: build, d3d12: false, runners: [Sample.crossOver], bottles: [games]))
+    {
+        if case .notes = event { notes.append(event) }
+    }
+    #expect(
+        notes == [
+            .notes(
+                target: games,
+                [
+                    "Took DXMT v0.80 from CrossOver; CrossOver Preview holds DXMT f0f9000.",
+                    "DXMT_ENABLE_NVEXT: NVIDIA extension turned off in this bottle's settings",
+                ])
+        ])
+}
+
+@Test func bottlesAloneAreInstalledWithoutABuild() async throws {
+    let bridge = BottleBridge()
+    let engine = BackendEngine(engine: bridge)
+    for try await _ in engine.run(.installDXMT(build: nil, d3d12: false, runners: [], bottles: [dxmtBottlePath])) {}
+    #expect(bridge.builds.withLock { $0 } == [nil])
+}
+
+// MARK: - The sample's DXMT bottle
+
+@Test @MainActor func theSamplesDXMTBottleTakesDXMTsCopiesAndKeepsItsOwnSwitch() async throws {
+    let model = AppModel(
+        engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    var games = try #require(model.bottles.first { $0.path == dxmtBottlePath })
+    #expect(games.dxmtFiles == .original)
+    #expect(model.nvidiaExtensionNote(of: games) == AppModel.nvidiaExtensionOwn)
+    #expect(model.eligibility(of: games, in: .dxmt) == .available)
+    #expect(!model.canRestore(bottle: games, in: .dxmt))
+
+    model.setSelected(true, games.path, in: .dxmt)
+    await model.apply()
+    games = try #require(model.bottles.first { $0.path == dxmtBottlePath })
+    #expect(games.dxmtFiles == .patched)
+    #expect(model.nvidiaExtensionNote(of: games) == AppModel.nvidiaExtensionOwn)
+    #expect(model.canRestore(bottle: games, in: .dxmt))
+
+    await model.restore(games.path, in: .dxmt)
+    games = try #require(model.bottles.first { $0.path == dxmtBottlePath })
+    #expect(games.dxmtFiles == .original)
+    #expect(model.nvidiaExtensionNote(of: games) == AppModel.nvidiaExtensionOwn)
+}
+
+@Test @MainActor func aBottleWithoutTheSwitchGetsItFromCuveeAndLosesItOnRestore() async throws {
+    let plain = CuveeKit.Bottle(
+        name: "DXMT", path: dxmtBottlePath, runner: .crossover, backend: .dxmt, identity: .notSet,
+        mirrorParts: Sample.dxmtBottleParts(copier: nil), dxmt: .unknown)
+    let (model, _) = await model(bottles: [plain])
+    model.setSelected(true, dxmtBottlePath, in: .dxmt)
+    await model.apply()
+    var games = try #require(model.bottles.first)
+    #expect(model.nvidiaExtensionNote(of: games) == AppModel.nvidiaExtensionAdded)
+    await model.restore(dxmtBottlePath, in: .dxmt)
+    games = try #require(model.bottles.first)
+    #expect(!games.nvidiaExtension)
+}

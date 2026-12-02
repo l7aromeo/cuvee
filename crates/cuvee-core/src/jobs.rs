@@ -226,11 +226,27 @@ pub struct DxmtRunnerResult {
     pub view: DxmtView,
 }
 
+/// One bottle's part of a DXMT job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DxmtBottleResult {
+    pub path: PathBuf,
+    pub name: String,
+    pub outcome: TargetOutcome,
+    /// The trusted root, DXMT_ENABLE_NVEXT, then each mirrored DLL: what
+    /// was done to it and its state after the job, read from disk.
+    pub files: Vec<FileReport>,
+    /// Sentences on how the work was done, such as which CrossOver's DXMT
+    /// went in when those found hold different builds.
+    pub notes: Vec<String>,
+}
+
 /// What a DXMT install or restore did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DxmtJobReport {
     /// One per runner named, in the order given.
     pub runners: Vec<DxmtRunnerResult>,
+    /// One per bottle named, in the order given.
+    pub bottles: Vec<DxmtBottleResult>,
 }
 
 /// Whether a bottle may get the identity after the runner step of apply.

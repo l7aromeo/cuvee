@@ -53,7 +53,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
             CuveeKit.Bottle(
                 name: "Games", path: world.bottle("Games"), runner: .crossover, backend: .d3dmetal,
                 identity: .notSet, gptk: .unknown,
-                gptkParts: [
+                mirrorParts: [
                     WinePart("Trusted root", .missing), WinePart("nvapi64.dll", .missing),
                     WinePart("nvngx.dll", .missing),
                 ], dxmt: .unknown)
@@ -194,7 +194,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     #expect(world.engine.unavailableSections.isEmpty)
 }
 
-@Test @MainActor func everySectionIsOfferedAndDXMTOnlyForRunners() async throws {
+@Test @MainActor func everySectionIsOfferedAndAD3DMetalBottleSaysWhyDXMTSkipsIt() async throws {
     let world = try MadeUpWorld()
     defer { world.remove() }
     try world.addCrossOver()
@@ -205,8 +205,8 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
     let bottle = try #require(model.bottles.first)
     for section in PatchSection.allCases { #expect(model.unavailableReason(section) == nil) }
-    // DXMT goes into runners only: a bottle says so and cannot be ticked.
-    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtBottlesComing))
+    // The engine leaves a D3DMetal bottle out of DXMT; the row says why.
+    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtNotOnD3DMetal))
     #expect(!model.canRestore(bottle: bottle, in: .dxmt))
     // A refresh lists DXMT's builds now that they can be installed.
     #expect(model.dxmtBuilds.value == [])
@@ -321,33 +321,36 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
 
 @Test func aBottleKeepsItsFamilyBackendAndIdentity() {
     let bottle = CuveeBackend.Bottle(
-        path: "/Bottles/Games", name: "Games", backend: .dxmt, nvidiaExtension: true,
-        identity: .ownValues(keys: ["dxgi.customDeviceId"]), family: .yaagl, trustsCuveeCa: .missing, gptkDlls: [])
+        path: "/Bottles/Games", name: "Games", backend: .dxmt, nvidiaExtension: true, nvidiaExtensionAdded: true,
+        identity: .ownValues(keys: ["dxgi.customDeviceId"]), family: .yaagl, trustsCuveeCa: .missing, mirroredDlls: [])
 
     #expect(
         BackendEngine.bottle(bottle)
             == CuveeKit.Bottle(
                 name: "Games", path: directory("/Bottles/Games"), runner: .yaagl, backend: .dxmt,
                 identity: .ownValues(keys: ["dxgi.customDeviceId"]), gptk: .unknown,
-                gptkParts: [WinePart("Trusted root", .missing)], dxmt: .unknown))
+                mirrorParts: [WinePart("Trusted root", .missing)], dxmt: .unknown, nvidiaExtension: true,
+                nvidiaExtensionAdded: true))
 }
 
-@Test func aBottlesGPTKFilesComeAcrossTrustedRootFirstAsTheyAreNow() {
+@Test func aBottlesMirroredDLLsComeAcrossTrustedRootFirstWithWhoseCopyEachIs() {
     func dll(_ label: String, before: FileState, after: FileState) -> FileReport {
         FileReport(
             label: label, path: "/Bottles/Games/drive_c/windows/system32/\(label)", before: before, after: after,
             outcome: .unchanged)
     }
     let bottle = CuveeBackend.Bottle(
-        path: "/Bottles/Games", name: "Games", backend: .d3dMetal, nvidiaExtension: false, identity: .set,
-        family: .crossOver, trustsCuveeCa: .patched,
-        gptkDlls: [
-            dll("nvapi64.dll", before: .patched, after: .reverted), dll("nvngx.dll", before: .original, after: .patched),
+        path: "/Bottles/Games", name: "Games", backend: .d3dMetal, nvidiaExtension: false, nvidiaExtensionAdded: false,
+        identity: .set, family: .crossOver, trustsCuveeCa: .patched,
+        mirroredDlls: [
+            MirroredDll(file: dll("nvapi64.dll", before: .patched, after: .reverted), copier: nil),
+            MirroredDll(file: dll("nvngx.dll", before: .original, after: .patched), copier: .dxmt),
         ])
 
     #expect(
-        BackendEngine.bottle(bottle).gptkParts == [
-            WinePart("Trusted root", .patched), WinePart("nvapi64.dll", .reverted), WinePart("nvngx.dll", .patched),
+        BackendEngine.bottle(bottle).mirrorParts == [
+            WinePart("Trusted root", .patched), WinePart("nvapi64.dll", .reverted),
+            WinePart("nvngx.dll", .patched, copier: .dxmt),
         ])
 }
 

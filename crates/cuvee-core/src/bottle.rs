@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::fsx;
+use crate::gptk::mirror::MirroredDll;
 use crate::identity::GpuIdentity;
-use crate::report::{FileReport, FileState};
+use crate::report::FileState;
 use crate::runner::RunnerKind;
 
 const CONFIG_FILE: &str = "cxbottle.conf";
@@ -27,6 +28,9 @@ const DXMT_NVIDIA_SWITCH: (&str, &str) = ("DXMT_ENABLE_NVEXT", "1");
 const DXMT_ID_OPTION: &str = "dxgi.customDeviceId";
 const DXMT_NAME_OPTION: &str = "dxgi.customDeviceDesc";
 const DXMT_OPTION_SEPARATOR: char = ';';
+
+mod nvext;
+pub(crate) use nvext::NvidiaSwitch;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Backend {
@@ -78,17 +82,21 @@ pub struct Bottle {
     pub backend: Backend,
     /// DXMT_ENABLE_NVEXT is "1".
     pub nvidia_extension: bool,
+    /// DXMT_ENABLE_NVEXT is "1" because Cuvee added it, as its note in the
+    /// bottle's keep folder says, rather than by the bottle's own setting.
+    /// Filled by the engine, which knows where the note is kept.
+    pub nvidia_extension_added: bool,
     pub identity: BottleIdentity,
     /// The runner family the bottle belongs to: jobs on a runner take the
     /// bottles of its family.
     pub family: RunnerKind,
     /// Whether the bottle trusts the root of Cuvee's signing chain, which
-    /// the GPTK DLLs Cuvee signs need. Filled by the engine, which knows
-    /// where the root and the records are kept.
+    /// the GPTK and DXMT DLLs Cuvee signs need. Filled by the engine, which
+    /// knows where the root and the records are kept.
     pub trusts_cuvee_ca: FileState,
-    /// GPTK's NVIDIA DLLs in the bottle's `system32`, as Cuvee mirrored
-    /// them. Filled by the engine, as above.
-    pub gptk_dlls: Vec<FileReport>,
+    /// The NVIDIA DLLs in the bottle's `system32` that Cuvee mirrors, each
+    /// with whose copy it is. Filled by the engine, as above.
+    pub mirrored_dlls: Vec<MirroredDll>,
 }
 
 /// What a bottle's settings tell its backend about the GPU, as written.
@@ -165,12 +173,13 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
             name,
             backend: Backend::Unset,
             nvidia_extension: false,
+            nvidia_extension_added: false,
             identity: BottleIdentity::NotApplicable {
                 reason: format!("{CONFIG_FILE} has no {ENV_SECTION} section"),
             },
             family: RunnerKind::CrossOver,
             trusts_cuvee_ca: FileState::Missing,
-            gptk_dlls: Vec::new(),
+            mirrored_dlls: Vec::new(),
         });
     };
     let backend = env
@@ -189,10 +198,11 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
         name,
         backend,
         nvidia_extension,
+        nvidia_extension_added: false,
         identity,
         family: RunnerKind::CrossOver,
         trusts_cuvee_ca: FileState::Missing,
-        gptk_dlls: Vec::new(),
+        mirrored_dlls: Vec::new(),
     })
 }
 

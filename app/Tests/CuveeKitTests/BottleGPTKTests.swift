@@ -33,7 +33,7 @@ private func bottle(_ root: WinePart.State, _ nvapi: WinePart.State, _ nvngx: Wi
     Bottle(
         name: "Games", path: URL(filePath: "/Bottles/Games", directoryHint: .isDirectory), runner: .crossover,
         backend: .d3dmetal, identity: .set, gptk: .unknown,
-        gptkParts: [WinePart("Trusted root", root), WinePart("nvapi64.dll", nvapi), WinePart("nvngx.dll", nvngx)])
+        mirrorParts: [WinePart("Trusted root", root), WinePart("nvapi64.dll", nvapi), WinePart("nvngx.dll", nvngx)])
 }
 
 @MainActor
@@ -60,18 +60,18 @@ func aBottlesGPTKFilesReadAsOneState(_ bottle: Bottle, _ files: PatchState) {
         name: "Games", path: URL(filePath: "/Bottles/Games"), runner: .crossover, backend: .d3dmetal, identity: .set,
         gptk: .installed(version: "4.0 beta 3"))
     #expect(bare.gptkFiles == nil)
-    #expect(bare.gptkDetails.isEmpty)
+    #expect(bare.details(of: .gptk).isEmpty)
 }
 
 @Test func theRowSaysWhichFileWasReplacedSince() {
     // Partly patched says nothing per file, so every file is listed, as a
     // runner's Wine files are.
     #expect(
-        bottle(.patched, .reverted, .patched).gptkDetails == [
+        bottle(.patched, .reverted, .patched).details(of: .gptk) == [
             "Trusted root: patched.", "nvapi64.dll: replaced since; Apply puts it back.", "nvngx.dll: patched.",
         ])
-    #expect(bottle(.missing, .original, .original).gptkDetails == ["Trusted root: not found."])
-    #expect(bottle(.patched, .patched, .patched).gptkDetails.isEmpty)
+    #expect(bottle(.missing, .original, .original).details(of: .gptk) == ["Trusted root: not found."])
+    #expect(bottle(.patched, .patched, .patched).details(of: .gptk).isEmpty)
 }
 
 @Test @MainActor func aBottleWithEveryGPTKFileIsDoneAndCanBeRestored() async throws {

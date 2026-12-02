@@ -420,7 +420,7 @@ fn a_work_folder_that_cannot_be_looked_into_stops_before_downloading() {
 }
 
 const COMMIT: &str = "f0f9000034f5c67d20798784df0cf53d9db6976d";
-const MIRROR_RUN: &str = "/l7aromeo/DXMT-MIRROR-UNNAMED/releases/download/run-41/";
+const MIRROR_RUN: &str = "/l7aromeo/dxmt-builds/releases/download/run-41/";
 
 /// A CI artifact as GitHub serves it: a zip of meson's install folder.
 fn artifact_zip(tree: impl FnOnce(&Path)) -> Vec<u8> {

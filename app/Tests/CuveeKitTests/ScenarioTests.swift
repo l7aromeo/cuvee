@@ -262,8 +262,8 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
     #expect(model.eligibility(of: games, in: .gptk) == .unavailable(AppModel.gptkOnACrossOverFirst))
 }
 
-@Test @MainActor func aBottlesDXMTRowSaysItIsComing() async {
+@Test @MainActor func aDXMTBottleCanBeTickedWhileACrossOverHasCuveesDXMT() async {
     let model = await loaded(.typical)
     let dxmtBottle = model.bottles.first { $0.backend == .dxmt }
-    #expect(dxmtBottle.map { model.eligibility(of: $0, in: .dxmt) } == .unavailable(AppModel.dxmtBottlesComing))
+    #expect(dxmtBottle.map { model.eligibility(of: $0, in: .dxmt) } == .available)
 }

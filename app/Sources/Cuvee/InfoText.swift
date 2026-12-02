@@ -102,9 +102,12 @@ enum InfoText {
         """
 
     static let dxmtBottle = """
-        Copies DXMT's winemetal.dll and NVIDIA extension DLLs into the bottle's system32 and syswow64, \
-        and tells the bottle to trust their signature.
+        Copies DXMT's nvapi64.dll and nvngx.dll from a CrossOver with Cuvee's DXMT into the bottle's \
+        system32, makes the bottle trust Cuvee's certificate, and turns on DXMT's NVIDIA extension \
+        (DXMT_ENABLE_NVEXT=1) unless the bottle sets it itself. Games that look these DLLs up by path \
+        then find DXMT's.
 
-        The files they replace are kept. Restore puts them back.
+        Restore puts back what DXMT's copies replaced, leaves GPTK's, and turns the extension off \
+        only where Cuvee turned it on.
         """
 }

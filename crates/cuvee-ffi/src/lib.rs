@@ -24,12 +24,12 @@ pub use error::{EngineError, KeyStoreError};
 pub use handles::{CancelToken, CookieJar, KeyStore};
 pub use types::{
     AppleCookie, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult,
-    DllSignature, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport, DxmtRelease,
-    DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView, FileOutcome,
-    FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult,
+    Copier, DllSignature, DxmtBottleResult, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport,
+    DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
+    FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult,
     GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport, Layer, LayerReport,
-    ListingDate, NvapiIdentity, PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult,
-    SignatureState, TargetOutcome, WineProcess, WithheldBuild,
+    ListingDate, MirroredDll, NvapiIdentity, PatchReport, PatchSummary, Runner, RunnerKind,
+    RunnerResult, SignatureState, TargetOutcome, WineProcess, WithheldBuild,
 };
 
 use handles::ForeignKeyStore;
@@ -185,19 +185,23 @@ impl CuveeEngine {
 
     /// Downloads `build`, checks and signs it, and installs it into each
     /// runner at `runners`: a CrossOver app or a Yaagl data folder.
-    /// `d3d12` puts Direct3D 12 into CrossOver. Bottles are refused until
-    /// DXMT can go into them. `cancel` stops the job between steps.
+    /// `d3d12` puts Direct3D 12 into CrossOver. Each bottle at `bottles`
+    /// gets DXMT's NVIDIA DLLs from a CrossOver of the job, or, with no
+    /// runner named, from a CrossOver found holding Cuvee's DXMT, in which
+    /// case no build is needed and nothing is downloaded. `cancel` stops
+    /// the job between steps.
     pub fn install_dxmt(
         &self,
-        build: DxmtBuild,
+        build: Option<DxmtBuild>,
         runners: Vec<String>,
         bottles: Vec<String>,
         d3d12: bool,
         listener: Arc<dyn JobListener>,
         cancel: Arc<CancelToken>,
     ) -> Result<DxmtJobReport, EngineError> {
+        let build: Option<core::DxmtBuild> = build.map(Into::into);
         let report = self.engine.install_dxmt(
-            &build.into(),
+            build.as_ref(),
             &path_bufs(runners),
             &path_bufs(bottles),
             d3d12,

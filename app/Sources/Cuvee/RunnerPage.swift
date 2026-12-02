@@ -301,7 +301,7 @@ private struct BottleRow: View {
             ForEach(sections, id: \.self) { section in
                 PatchRow(
                     title: section == .gptk ? "Game Porting Toolkit" : "DXMT",
-                    summary: section == .gptk ? "NVIDIA DLLs in system32" : "DXMT's DLLs in system32 and syswow64",
+                    summary: "NVIDIA DLLs in system32",
                     info: section == .gptk ? InfoText.gptkBottle : InfoText.dxmtBottle,
                     badge: badge(section),
                     eligibility: model.eligibility(of: bottle, in: section),
@@ -312,7 +312,8 @@ private struct BottleRow: View {
                     isBusy: model.run.isRunning,
                     result: model.results[ResultKey(section, bottle.path)],
                     resultNotes: model.resultNotes[ResultKey(section, bottle.path)] ?? [],
-                    details: section == .gptk ? bottle.gptkDetails : [],
+                    note: note(section),
+                    details: bottle.details(of: Self.copier(section)),
                     hidesReason: model.unavailableReason(section) != nil,
                     restore: { Task { await model.restore(bottle.path, in: section) } }
                 )
@@ -326,13 +327,28 @@ private struct BottleRow: View {
         PatchSection.allCases.filter { model.bottles(in: $0).contains(bottle) }
     }
 
+    private static func copier(_ section: PatchSection) -> DLLCopier {
+        section == .gptk ? .gptk : .dxmt
+    }
+
+    /// The NVIDIA extension's line, on a DXMT bottle's DXMT row only.
+    private func note(_ section: PatchSection) -> String? {
+        guard section == .dxmt, bottle.backend == .dxmt else { return nil }
+        return model.nvidiaExtensionNote(of: bottle)
+    }
+
     private func badge(_ section: PatchSection) -> StateBadge {
+        let copier = Self.copier(section)
+        if let other = bottle.replacement(of: copier) {
+            return StateBadge(text: "Replaced by \(other.title)'s copy", symbol: "arrow.left.arrow.right", tint: .orange)
+        }
         switch section {
         case .gptk:
-            bottle.gptkFiles.map(StateBadge.wine)
+            return bottle.gptkFiles.map(StateBadge.wine)
                 ?? StateBadge.component(bottle.gptk, wanted: model.chosenGPTKVersion?.version)
         default:
-            StateBadge.component(bottle.dxmt, wanted: model.chosenDXMTBuild?.shortName)
+            return bottle.dxmtFiles.map(StateBadge.wine)
+                ?? StateBadge.component(bottle.dxmt, wanted: model.chosenDXMTBuild?.shortName)
         }
     }
 }
