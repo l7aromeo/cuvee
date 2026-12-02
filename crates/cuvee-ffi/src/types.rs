@@ -43,6 +43,9 @@ pub enum FileState {
     OwnValues {
         keys: Vec<String>,
     },
+    /// Cuvee mirrored this file and something has replaced it since; Apply
+    /// puts it back.
+    Reverted,
     Unrecognised {
         reason: String,
     },
@@ -58,6 +61,7 @@ impl From<core::FileState> for FileState {
             core::FileState::PatchedEarlierIdentity => FileState::PatchedEarlierIdentity,
             core::FileState::PartlyPatched => FileState::PartlyPatched,
             core::FileState::OwnValues { keys } => FileState::OwnValues { keys },
+            core::FileState::Reverted => FileState::Reverted,
             core::FileState::Unrecognised { reason } => FileState::Unrecognised { reason },
         }
     }
@@ -408,6 +412,12 @@ pub struct Bottle {
     pub identity: BottleIdentity,
     /// The runner family whose jobs take this bottle.
     pub family: RunnerKind,
+    /// Whether the bottle trusts the root of Cuvee's signing chain, which
+    /// the GPTK DLLs Cuvee signs need.
+    pub trusts_cuvee_ca: FileState,
+    /// GPTK's NVIDIA DLLs in the bottle's `system32`, as Cuvee mirrored
+    /// them.
+    pub gptk_dlls: Vec<FileReport>,
 }
 
 impl From<core::Bottle> for Bottle {
@@ -419,6 +429,8 @@ impl From<core::Bottle> for Bottle {
             nvidia_extension: bottle.nvidia_extension,
             identity: bottle.identity.into(),
             family: bottle.family.into(),
+            trusts_cuvee_ca: bottle.trusts_cuvee_ca.into(),
+            gptk_dlls: bottle.gptk_dlls.into_iter().map(Into::into).collect(),
         }
     }
 }

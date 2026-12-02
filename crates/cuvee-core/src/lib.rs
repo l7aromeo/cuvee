@@ -45,8 +45,8 @@ pub use gptk::{
 };
 pub use identity::{DriverVersion, GpuIdentity, NVIDIA_VENDOR_ID, arch};
 pub use jobs::{
-    BottleResult, CancelToken, GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink,
-    NoSink, RunnerResult, TargetOutcome, fold,
+    BottleResult, CancelToken, GptkBottleResult, GptkInstallResult, GptkJobReport, GptkResult,
+    JobReport, JobSink, NoSink, RunnerResult, TargetOutcome, fold,
 };
 pub use patch::{Codesign, Signer};
 pub use paths::Paths;

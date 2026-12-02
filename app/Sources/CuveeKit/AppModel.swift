@@ -283,7 +283,12 @@ public final class AppModel {
             case .notApplicable(let reason): return .unavailable(reason)
             case .ownValues, .partial, .notSet: return .available
             }
-        case .gptk: return componentEligibility(bottle.gptk, wanted: chosenGPTKVersion?.version)
+        case .gptk:
+            switch bottle.gptkFiles {
+            case nil: return componentEligibility(bottle.gptk, wanted: chosenGPTKVersion?.version)
+            case .patched: return .done("Already has GPTK's files.")
+            default: return .available
+            }
         case .dxmt: return componentEligibility(bottle.dxmt, wanted: chosenDXMTBuild?.shortName)
         }
     }
@@ -316,7 +321,11 @@ public final class AppModel {
         guard unavailableReason(section) == nil else { return false }
         switch section {
         case .wine: return Self.carriesIdentity(bottle)
-        case .gptk: return Self.isCuveeInstall(bottle.gptk)
+        case .gptk:
+            // Restore has something to put back once any of the bottle's
+            // GPTK files is Cuvee's, or was until something replaced it.
+            guard let files = bottle.gptkFiles else { return Self.isCuveeInstall(bottle.gptk) }
+            return files != .original
         case .dxmt: return Self.isCuveeInstall(bottle.dxmt)
         }
     }

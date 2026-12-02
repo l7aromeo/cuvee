@@ -158,35 +158,97 @@ impl RootTrust {
     }
 
     /// Adds `root` to the prefix's trusted roots, unless a key for it is
-    /// there already.
+    /// there already, and takes out every other root this engine added
+    /// that its key still holds: a root of a chain Cuvee no longer signs
+    /// with. Done on every call, so a run that stopped after making a new
+    /// chain leaves no earlier root trusted.
     pub fn set(&self, root: &Certificate) -> FileReport {
         let before = self.state(root);
         let outcome = match before {
-            FileState::Original => match self.try_set(root) {
-                Ok(()) => Outcome::Patched,
+            FileState::Missing | FileState::Unrecognised { .. } => Outcome::Unchanged,
+            _ => match self.try_set(root, before == FileState::Original) {
+                Ok(true) => Outcome::Patched,
+                Ok(false) => Outcome::Unchanged,
                 Err(reason) => Outcome::Failed { reason },
             },
-            _ => Outcome::Unchanged,
         };
         self.report(before, self.state(root), outcome)
     }
 
-    fn try_set(&self, root: &Certificate) -> Result<(), String> {
+    /// Adds `root` when `add`, and retires the earlier roots; true when
+    /// user.reg changed.
+    fn try_set(&self, root: &Certificate, add: bool) -> Result<bool, String> {
         let mut file = self.read()?;
-        let thumbprint = thumbprint(root)?;
-        let der = root.to_der().map_err(|e| e.to_string())?;
+        let current = thumbprint(root)?;
+        let added = self.added()?;
+        let earlier: Vec<&String> = added.iter().filter(|t| **t != current).collect();
+        if !add && earlier.is_empty() {
+            return Ok(false);
+        }
         // Recorded before the key is written, so no added key is ever
         // unrecorded.
-        let mut added = self.added()?;
-        if !added.contains(&thumbprint) {
-            added.push(thumbprint.clone());
+        let mut record = added.clone();
+        if add && !record.contains(&current) {
+            record.push(current.clone());
         }
-        let record: String = added.iter().map(|t| format!("{t}\n")).collect();
-        fsx::write_note(&self.added_record, record.as_bytes())?;
-        let mut lines = vec![TIME_LINE.to_owned()];
-        lines.extend(hex_lines(BLOB, &blob(&der)?));
-        file.append_key(&format!(r"{ROOT_STORE}\{thumbprint}"), &lines);
-        file.write(&self.user_reg)
+        if record != added {
+            self.write_record(&record)?;
+        }
+        let mut changed = false;
+        for thumbprint in &earlier {
+            changed |= remove_held(&mut file, thumbprint);
+        }
+        if add {
+            let der = root.to_der().map_err(|e| e.to_string())?;
+            let mut lines = vec![TIME_LINE.to_owned()];
+            lines.extend(hex_lines(BLOB, &blob(&der)?));
+            file.append_key(&format!(r"{ROOT_STORE}\{current}"), &lines);
+            changed = true;
+        }
+        if changed {
+            file.write(&self.user_reg)?;
+        }
+        // An earlier root is forgotten once its key is gone, or once its
+        // key no longer holds it and so is no longer this engine's.
+        let left: Vec<String> = record.iter().filter(|t| **t == current).cloned().collect();
+        if left.is_empty() {
+            fsx::remove_if_present(&self.added_record)?;
+        } else if left != record {
+            self.write_record(&left)?;
+        }
+        Ok(changed)
+    }
+
+    fn write_record(&self, thumbprints: &[String]) -> Result<(), String> {
+        let record: String = thumbprints.iter().map(|t| format!("{t}\n")).collect();
+        fsx::write_note(&self.added_record, record.as_bytes())
+    }
+
+    /// [`RootTrust::status`] when no signing root is kept: none can be
+    /// trusted, so the state is Original, or Missing without user.reg.
+    pub(crate) fn status_without_root(&self) -> FileReport {
+        let state = self.without_root();
+        self.report(state.clone(), state, Outcome::Unchanged)
+    }
+
+    /// [`RootTrust::unset`] when no signing root is kept, which still takes
+    /// out every root this engine added.
+    pub(crate) fn unset_without_root(&self) -> FileReport {
+        let before = self.without_root();
+        let outcome = match self.try_unset() {
+            Ok(true) => Outcome::Removed,
+            Ok(false) => Outcome::Unchanged,
+            Err(reason) => Outcome::Failed { reason },
+        };
+        self.report(before, self.without_root(), outcome)
+    }
+
+    fn without_root(&self) -> FileState {
+        if self.user_reg.exists() {
+            FileState::Original
+        } else {
+            FileState::Missing
+        }
     }
 
     /// Takes out every root this engine added that its key still holds,
@@ -212,20 +274,7 @@ impl RootTrust {
         };
         let mut removed = false;
         for thumbprint in &added {
-            let name = format!(r"{ROOT_STORE}\{thumbprint}");
-            // Last first, so earlier keys keep their place.
-            for key in file.keys(&name).into_iter().rev() {
-                let held = file
-                    .value(&key, BLOB)
-                    .and_then(|span| file.hex_value(span))
-                    .and_then(|blob| {
-                        certificate_in(&blob).map(|der| hex_upper(&Sha1::digest(der)))
-                    });
-                if held.as_deref() == Some(thumbprint.as_str()) {
-                    file.remove_key(&key);
-                    removed = true;
-                }
-            }
+            removed |= remove_held(&mut file, thumbprint);
         }
         if removed {
             file.write(&self.user_reg)?;
@@ -233,6 +282,25 @@ impl RootTrust {
         fsx::remove_if_present(&self.added_record)?;
         Ok(removed)
     }
+}
+
+/// Removes every key named for `thumbprint` whose blob holds the
+/// certificate the thumbprint names; true when one was removed.
+fn remove_held(file: &mut RegFile, thumbprint: &str) -> bool {
+    let name = format!(r"{ROOT_STORE}\{thumbprint}");
+    let mut removed = false;
+    // Last first, so earlier keys keep their place.
+    for key in file.keys(&name).into_iter().rev() {
+        let held = file
+            .value(&key, BLOB)
+            .and_then(|span| file.hex_value(span))
+            .and_then(|blob| certificate_in(&blob).map(|der| hex_upper(&Sha1::digest(der))));
+        if held.as_deref() == Some(thumbprint) {
+            file.remove_key(&key);
+            removed = true;
+        }
+    }
+    removed
 }
 
 /// Whether `key`'s blob holds the certificate `der`.
