@@ -18,7 +18,7 @@ const FOURTH: &str = "0df86100000000000000000000000000000000cc";
 /// Made-up digests of the 32-bit build and of a file that is not DXMT's.
 const DIGEST_32: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const FOREIGN: &str = "2222222222222222222222222222222222222222222222222222222222222222";
-const MIRROR: &str = "/repos/l7aromeo/DXMT-MIRROR-UNNAMED/releases";
+const MIRROR: &str = "/repos/l7aromeo/dxmt-builds/releases";
 const X86_64_ZIP: &str = "clang-release-x86_64-windows-cross.zip";
 const X86_ZIP: &str = "clang-release-x86-windows-cross.zip";
 const JSON: (&str, &str) = ("Content-Type", "application/json");
@@ -279,7 +279,7 @@ fn every_call_asks_github_s_api_in_its_documented_form_and_signs_nothing_in() {
         [
             "/repos/3Shain/dxmt/releases?per_page=30",
             "/repos/3Shain/dxmt/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=10",
-            "/repos/l7aromeo/DXMT-MIRROR-UNNAMED/releases?per_page=30",
+            "/repos/l7aromeo/dxmt-builds/releases?per_page=30",
             "/repos/3Shain/dxmt/actions/runs/41/artifacts?per_page=100",
             "/repos/3Shain/dxmt/actions/runs/42/artifacts?per_page=100",
             "/repos/3Shain/dxmt/actions/runs/43/artifacts?per_page=100",

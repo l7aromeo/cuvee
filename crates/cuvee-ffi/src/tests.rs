@@ -1148,7 +1148,7 @@ fn dxmt_github() -> Server {
                     run(7)
                 )
             }
-            "/repos/l7aromeo/DXMT-MIRROR-UNNAMED/releases" => {
+            "/repos/l7aromeo/dxmt-builds/releases" => {
                 format!("[{},{}]", mirrored(8, NOT_DXMT), mirrored(7, DXMT_64))
             }
             "/repos/3Shain/dxmt/actions/runs/7/artifacts"

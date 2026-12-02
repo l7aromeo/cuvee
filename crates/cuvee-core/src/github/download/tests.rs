@@ -391,7 +391,7 @@ fn the_progress_seen_is_in_order() {
     );
 }
 
-const MIRROR_PAGE: &str = "/l7aromeo/DXMT-MIRROR-UNNAMED/releases/download/run-41/";
+const MIRROR_PAGE: &str = "/l7aromeo/dxmt-builds/releases/download/run-41/";
 const X86_64_ZIP: &str = "clang-release-x86_64-windows-cross.zip";
 const X86_ZIP: &str = "clang-release-x86-windows-cross.zip";
 
