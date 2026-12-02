@@ -45,15 +45,19 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
 
 // MARK: - Queued changes and the dot
 
-@Test @MainActor func aRunnersQueuedCountIsItsOwnTickedRows() async throws {
-    let model = await loaded(.typical)
+@Test @MainActor func aRunnersQueuedCountIsItsOwnAndItsPagesBottlesTickedRows() async throws {
+    let model = await loaded(.twoCrossOvers)
     let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    let crossOver = try #require(model.runners.first { $0.path == Sample.crossOver })
     #expect(model.queuedCount(of: preview) == 0)
     model.setSelected(true, preview.path, in: .wine)
     model.setSelected(true, preview.path, in: .dxmt)
-    // A ticked bottle belongs to every CrossOver; it is not this runner's.
+    // A ticked bottle shows on every CrossOver's page, so each counts it.
     model.setSelected(true, Sample.bottleRoot.appending(path: "DXMT"), in: .dxmt)
-    #expect(model.queuedCount(of: preview) == 2)
+    #expect(model.queuedCount(of: preview) == 3)
+    #expect(model.queuedCount(of: crossOver) == 1)
+    #expect(model.status(of: crossOver) == .queued)
+    #expect(model.subtitle(of: crossOver) == "Apple GPU · Cuvee's GPTK · 1 queued")
 }
 
 @Test @MainActor func queuedChangesComeFirstEvenOnABlockedRunner() async throws {
@@ -84,11 +88,123 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
     #expect(model.status(of: blocked) == .needsAttention)
 }
 
+@Test(arguments: [
+    (ComponentState.installed(version: "3.0"), ComponentState.notApplicable, "Cuvee's GPTK"),
+    (.notApplicable, .installed(version: "v0.80"), "Cuvee's DXMT"),
+    (.installed(version: "3.0"), .installed(version: "v0.80"), "Cuvee's GPTK and DXMT"),
+])
+@MainActor func anUnpatchedWineWithCuveesComponentsSaysWhatIsCuvees(
+    _ gptk: ComponentState, _ dxmt: ComponentState, _ parts: String
+) async {
+    let model = await loaded(.empty)
+    let made = runner(gptk: gptk, dxmt: dxmt)
+    #expect(model.status(of: made) == .consistent)
+    #expect(model.statusLabel(of: made) == "\(parts) installed, Wine not patched")
+    #expect(model.subtitle(of: made) == "Apple GPU · \(parts)")
+}
+
+@Test @MainActor func onlyAPatchedWineReadsPatched() async {
+    let model = await loaded(.empty)
+    let patched = runner(wine: .patched, gptk: .installed(version: "3.0"))
+    #expect(model.statusLabel(of: patched) == "Patched")
+    #expect(model.subtitle(of: patched) == "RTX 5090")
+    #expect(model.statusLabel(of: runner()) == "Not changed by Cuvee")
+    #expect(model.statusLabel(of: runner(wine: .partlyPatched)) == "Needs attention")
+}
+
+@Test @MainActor func aDisagreementInABottleOnTheRunnersPageNeedsAttention() async throws {
+    let model = await loaded(.twoCrossOvers)
+    let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    #expect(preview.wine == .patched)
+    #expect(model.status(of: preview) == .needsAttention)
+    #expect(model.statusLabel(of: preview) == "Needs attention: games may see different cards")
+    // The same bottle under the unpatched CrossOver agrees with its Wine.
+    let crossOver = try #require(model.runners.first { $0.path == Sample.crossOver })
+    #expect(model.status(of: crossOver) == .consistent)
+}
+
+@Test @MainActor func aDisagreementInTheRunnersOwnReadingNeedsAttention() async throws {
+    let engine = Forwarding(PreviewEngine(scenario: .noBottles, stepDelay: .zero))
+    engine.runnerReading = GamesSee(readings: [
+        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090"),
+        LayerReading(layer: .nvapi, card: "RTX 4090", disagreement: Sample.dxmtNVAPIDisagrees),
+    ])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    let yaagl = try #require(model.runners.first { $0.path == Sample.yaagl })
+    #expect(yaagl.wine == .patched)
+    #expect(model.status(of: yaagl) == .needsAttention)
+}
+
 @Test @MainActor func anUnpatchedWineWithCuveesComponentsIsConsistent() async {
     let model = await loaded(.empty)
     #expect(model.status(of: runner(gptk: .installed(version: "3.0"))) == .consistent)
     #expect(model.status(of: runner(dxmt: .installed(version: "v0.80"))) == .consistent)
     #expect(model.status(of: runner(gptk: .stock(version: "3.0"), dxmt: .stock(version: "v0.71"))) == .untouched)
+}
+
+// MARK: - The GPU identity row's bottles
+
+@Test @MainActor func theIdentityRowTellsOfEveryBottleItsOwnRunLeftAndNoOthers() async throws {
+    let engine = Forwarding(PreviewEngine(scenario: .twoCrossOvers, stepDelay: .zero))
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    let crossOver = try #require(model.runners.first { $0.path == Sample.crossOver })
+    let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    let bottles = model.bottles.filter { $0.runner == .crossover }
+    #expect(bottles.count >= 2)
+    engine.identityOutcomes = [.refused("Another install still reports it."), .failed("Made up.")]
+    model.setSelected(true, crossOver.path, in: .wine)
+    await model.apply()
+    #expect(
+        model.identityBottleProblems(of: crossOver) == [
+            "\(bottles[0].name): left alone: Another install still reports it.",
+            "\(bottles[1].name): failed: Made up.",
+        ])
+    #expect(model.identityBottleProblems(of: preview).isEmpty)
+}
+
+/// The sample engine, with a reading of every runner and the outcomes of
+/// an identity job's bottles set by the test.
+private final class Forwarding: PatchEngine, @unchecked Sendable {
+    let inner: PreviewEngine
+    /// What games see on every runner, when set.
+    var runnerReading: GamesSee?
+    /// The outcome of each bottle of a GPU identity job, in order; the
+    /// runner is done.
+    var identityOutcomes: [Outcome] = []
+
+    init(_ inner: PreviewEngine) { self.inner = inner }
+
+    func listRunners() async throws -> [Runner] { try await inner.listRunners() }
+    func inspectRunner(at url: URL) async throws -> Runner { try await inner.inspectRunner(at: url) }
+    func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
+    func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        await inner.listGPTKVersions(session: session)
+    }
+    func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
+    func gamesSee(runner: URL) async throws -> GamesSee {
+        if let runnerReading { return runnerReading }
+        return try await inner.gamesSee(runner: runner)
+    }
+    func gamesSee(bottle: URL, runner: URL) async throws -> GamesSee {
+        try await inner.gamesSee(bottle: bottle, runner: runner)
+    }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { run(job, cancellation: Cancellation()) }
+    func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
+        guard case .applyWineIdentity(let runner, let bottles) = job, !identityOutcomes.isEmpty else {
+            return inner.run(job, cancellation: cancellation)
+        }
+        let events =
+            [JobEvent.finished(target: runner, .done)]
+            + zip(bottles, identityOutcomes).map { JobEvent.finished(target: $0, $1) }
+            + bottles.dropFirst(identityOutcomes.count).map { JobEvent.finished(target: $0, .unchanged) }
+        return AsyncThrowingStream { continuation in
+            for event in events { continuation.yield(event) }
+            continuation.finish()
+        }
+    }
 }
 
 // MARK: - Components and bottles on a page

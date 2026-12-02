@@ -261,9 +261,17 @@ impl CuveeEngine {
     }
 
     /// What each layer of the bottle at `bottle` tells a game about the
-    /// GPU, with the bottle's own settings.
-    pub fn games_see_bottle(&self, bottle: String) -> Result<GamesSee, EngineError> {
-        Ok(self.engine.games_see_bottle(Path::new(&bottle))?.into())
+    /// GPU when the CrossOver at `runner` runs it, with the bottle's own
+    /// settings.
+    pub fn games_see_bottle(
+        &self,
+        bottle: String,
+        runner: String,
+    ) -> Result<GamesSee, EngineError> {
+        Ok(self
+            .engine
+            .games_see_bottle(Path::new(&bottle), Path::new(&runner))?
+            .into())
     }
 
     /// Downloads `release` with `jar`'s cookies, installs it into each

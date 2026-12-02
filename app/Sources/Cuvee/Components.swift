@@ -53,16 +53,11 @@ enum RunnerText {
 /// of them.
 @MainActor
 enum BottleIdentityText {
-    /// The first bottle the last run failed on or left alone, for the
-    /// row's own line.
-    static func problem(_ model: AppModel, _ kind: RunnerKind) -> String? {
-        bottles(model, kind).lazy.compactMap { bottle in
-            switch model.results[ResultKey(.wine, bottle.path)] {
-            case .failed(let why): "\(bottle.name): failed: \(why)"
-            case .refused(let why): "\(bottle.name): left alone: \(why)"
-            default: nil
-            }
-        }.first
+    /// Every bottle the runner's own last identity run failed on or left
+    /// alone, one per line, for the row's own line.
+    static func problem(_ model: AppModel, _ runner: Runner) -> String? {
+        let problems = model.identityBottleProblems(of: runner)
+        return problems.isEmpty ? nil : problems.joined(separator: "\n")
     }
 
     /// One sentence for the info popover on what each bottle reports.

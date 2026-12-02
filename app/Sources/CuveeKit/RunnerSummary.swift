@@ -31,32 +31,104 @@ extension Runner {
 public enum RunnerStatus: Sendable, Equatable {
     /// Something of it is ticked and waits for Apply.
     case queued
-    /// Patched by Cuvee and in the state Cuvee leaves it.
+    /// Cuvee's change is in and consistent: Wine patched, or Cuvee's GPTK
+    /// or DXMT installed.
     case consistent
     /// Nothing of Cuvee's is on it.
     case untouched
-    /// Something stops it from being patched, or it is half done.
+    /// Something stops it from being patched, it is half done, or games on
+    /// it may see different cards.
     case needsAttention
 }
 
 extension AppModel {
-    /// How many of a runner's own rows are ticked. Its bottles are counted
-    /// apart: CrossOver's bottles are shared by every CrossOver install.
+    /// How many rows on a runner's page are ticked: its own and its
+    /// family's bottles'. The bottles are shared by every install of the
+    /// family, and each of their pages shows them, so each counts them.
     public func queuedCount(of runner: Runner) -> Int {
-        PatchSection.allCases.filter { isSelected(runner.path, in: $0) }.count
+        let ownRows = PatchSection.allCases.filter { isSelected(runner.path, in: $0) }.count
+        let bottleRows = pageBottles(of: runner.kind).reduce(0) { count, bottle in
+            count + PatchSection.allCases.filter { isSelected(bottle.path, in: $0) }.count
+        }
+        return ownRows + bottleRows
+    }
+
+    /// Whether the runner's reading, or a bottle on its page as the runner
+    /// runs it, tells games a card or driver other than Wine's.
+    public func gamesMaySeeDifferentCards(on runner: Runner) -> Bool {
+        let readings =
+            [gamesSee[runner.path]?.value]
+            + pageBottles(of: runner.kind).map { gamesSee(of: $0, on: runner)?.value }
+        return readings.contains { !($0?.disagreements.isEmpty ?? true) }
     }
 
     /// The runner's dot: queued changes first, then whatever needs the
     /// user, then whether Cuvee has changed it at all.
     public func status(of runner: Runner) -> RunnerStatus {
         if queuedCount(of: runner) > 0 { return .queued }
-        if !runner.blockers.isEmpty { return .needsAttention }
+        if !runner.blockers.isEmpty || gamesMaySeeDifferentCards(on: runner) { return .needsAttention }
         switch runner.wine {
         case .patched: return .consistent
         case .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned, .unsupported, .missing:
             return .needsAttention
         case .original:
             return Self.isCuveeInstall(runner.gptk) || Self.isCuveeInstall(runner.dxmt) ? .consistent : .untouched
+        }
+    }
+
+    /// What the runner's dot means, in words: for VoiceOver and the sidebar's
+    /// help. "Patched" only when Wine is; otherwise what of Cuvee's is there.
+    public func statusLabel(of runner: Runner) -> String {
+        switch status(of: runner) {
+        case .queued: "Changes queued"
+        case .needsAttention:
+            gamesMaySeeDifferentCards(on: runner)
+                ? "Needs attention: games may see different cards" : "Needs attention"
+        case .untouched: "Not changed by Cuvee"
+        case .consistent:
+            if case .patched = runner.wine {
+                "Patched"
+            } else {
+                "\(Self.cuveeParts(of: runner)) installed, Wine not patched"
+            }
+        }
+    }
+
+    /// The line under a runner's name in the sidebar: the card Wine reports,
+    /// what of Cuvee's is there besides when Wine is not patched, and how
+    /// many changes are queued.
+    public func subtitle(of runner: Runner) -> String {
+        var parts = [runner.reportedCard]
+        if case .original = runner.wine, Self.isCuveeInstall(runner.gptk) || Self.isCuveeInstall(runner.dxmt) {
+            parts.append(Self.cuveeParts(of: runner))
+        }
+        let queued = queuedCount(of: runner)
+        if queued > 0 { parts.append("\(queued) queued") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The components Cuvee installed on a runner, as "Cuvee's GPTK",
+    /// "Cuvee's DXMT" or "Cuvee's GPTK and DXMT".
+    static func cuveeParts(of runner: Runner) -> String {
+        let parts = [
+            isCuveeInstall(runner.gptk) ? "GPTK" : nil,
+            isCuveeInstall(runner.dxmt) ? "DXMT" : nil,
+        ].compactMap { $0 }
+        return "Cuvee's " + parts.joined(separator: " and ")
+    }
+
+    /// The bottles the runner's own GPU identity job failed on or left
+    /// alone in its last run, each as one line. A bottle another install's
+    /// job changed is that install's to tell.
+    public func identityBottleProblems(of runner: Runner) -> [String] {
+        bottles.filter { $0.runner == runner.kind }.compactMap { bottle in
+            let key = ResultKey(.wine, bottle.path)
+            guard resultRunners[key]?.contains(runner.path) == true else { return nil }
+            switch results[key] {
+            case .failed(let why): return "\(bottle.name): failed: \(why)"
+            case .refused(let why): return "\(bottle.name): left alone: \(why)"
+            default: return nil
+            }
         }
     }
 

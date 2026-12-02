@@ -53,12 +53,30 @@ extension PreviewEngine {
     #expect(model.gamesSee[edition]?.value != nil)
 }
 
-@Test @MainActor func aBottlePickedByHandHasWhatGamesSeeOnceAdded() async {
+@Test @MainActor func aBottlePickedByHandHasWhatGamesSeeUnderEachCrossOverOnceAdded() async throws {
     let (model, _) = sampleModel()
     await model.refresh()
     let bottle = URL(filePath: "/Users/sample/Elsewhere/Picked", directoryHint: .isDirectory)
     await model.addBottle(at: bottle)
-    #expect(model.gamesSee[bottle]?.value != nil)
+    let added = try #require(model.bottles.first { $0.path == bottle })
+    let crossOvers = model.runners.filter { $0.kind == added.runner }
+    #expect(!crossOvers.isEmpty)
+    for runner in crossOvers {
+        #expect(model.gamesSee(of: added, on: runner)?.value != nil, "\(runner.name)")
+    }
+}
+
+@Test @MainActor func aCrossOverPickedByHandHasWhatGamesSeeInEachBottleOnceAdded() async throws {
+    let (model, _) = sampleModel()
+    await model.refresh()
+    let app = URL(filePath: "/Users/sample/Elsewhere/CrossOver.app", directoryHint: .isDirectory)
+    await model.addRunner(at: app)
+    let added = try #require(model.runners.first { $0.path == app })
+    let bottles = model.bottles.filter { $0.runner == .crossover }
+    #expect(!bottles.isEmpty)
+    for bottle in bottles {
+        #expect(model.gamesSee(of: bottle, on: added)?.value != nil, "\(bottle.name)")
+    }
 }
 
 @Test func theSampleListsNoPlacePickedByHand() async throws {
@@ -229,11 +247,13 @@ private func dxmtBottleAfterARun() async -> (AppModel, PreviewEngine) {
 @Test @MainActor func aBottlesOutcomeGoesOnceItsCopiesAreReplaced() async {
     let (model, engine) = await dxmtBottleAfterARun()
     #expect(model.results[ResultKey(.dxmt, dxmtBottle)] == .done)
+    #expect(model.resultRunners[ResultKey(.dxmt, dxmtBottle)] != nil)
 
     await engine.replaceDXMTCopiesOutsideCuvee(dxmtBottle)
     await model.refresh()
 
     #expect(model.results[ResultKey(.dxmt, dxmtBottle)] == nil)
+    #expect(model.resultRunners[ResultKey(.dxmt, dxmtBottle)] == nil)
 }
 
 @Test @MainActor func aBottlesDXMTOutcomeStaysWhenOnlyGPTKsCopiesChange() async {

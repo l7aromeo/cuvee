@@ -730,14 +730,23 @@ impl Bottle {
         }
     }
 
-    /// What the bottle shows with the CrossOvers in the bundle's folder.
+    /// What the bottle shows run by its own CrossOver.
     fn see(&self) -> Vec<LayerReport> {
+        self.see_under(&self.c.app)
+    }
+
+    /// What the bottle shows run by the CrossOver at `app`.
+    fn see_under(&self, app: &Path) -> Vec<LayerReport> {
+        self.engine()
+            .games_see_bottle(&self.dir, app)
+            .unwrap()
+            .layers
+    }
+
+    fn engine(&self) -> Engine {
         let mut paths = Paths::under_home(&self.c.dir.path().join("home"));
         paths.applications = vec![self.c.dir.path().to_path_buf()];
         Engine::new(paths)
-            .games_see_bottle(&self.dir)
-            .unwrap()
-            .layers
     }
 }
 
@@ -951,36 +960,44 @@ fn a_bottle_of_another_backend_or_none_says_so() {
 }
 
 #[test]
-fn crossovers_that_disagree_on_wine_each_have_a_row() {
+fn each_crossover_shows_the_bottle_with_its_own_wine_only() {
     let b = Bottle::new(D3DMETAL_ENV, false);
     let preview = b.c.dir.path().join("CrossOver Preview.app");
     crossover_bundle(&preview, true);
-    assert_eq!(
-        b.see()
-            .iter()
-            .filter(|r| r.layer == Layer::WineDevices)
-            .count(),
-        1,
-        "two original Wines agree"
-    );
     let winemac = preview.join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/winemac.so");
     put(&winemac, &crossover_sites(sites::winemac), current);
-    let wine: Vec<Option<String>> = b
-        .see()
-        .into_iter()
-        .filter(|r| r.layer == Layer::WineDevices)
-        .map(|r| r.card)
-        .collect();
-    assert_eq!(wine, vec![None, Some("NVIDIA GeForce RTX 5090".into())]);
+    let wine = |layers: Vec<LayerReport>| -> Vec<Option<String>> {
+        layers
+            .into_iter()
+            .filter(|r| r.layer == Layer::WineDevices)
+            .map(|r| r.card)
+            .collect()
+    };
+    assert_eq!(wine(b.see()), vec![None], "the unpatched CrossOver");
+    assert_eq!(
+        wine(b.see_under(&preview)),
+        vec![Some("NVIDIA GeForce RTX 5090".into())],
+        "the patched one"
+    );
 }
 
 #[test]
-fn a_bottle_with_no_crossover_has_no_wine_to_tell() {
+fn a_bottle_under_what_is_no_crossover_is_an_error() {
     let b = Bottle::new(D3DMETAL_ENV, false);
-    fs::remove_dir_all(&b.c.app).unwrap();
-    assert_eq!(
-        b.see()[0],
-        LayerReport::unknown(Layer::WineDevices, None, None, NO_CROSSOVER)
+    let gone = b.c.app.clone();
+    fs::remove_dir_all(&gone).unwrap();
+    let err = b.engine().games_see_bottle(&b.dir, &gone).unwrap_err();
+    assert!(matches!(err, Error::NotRunner { .. }), "{err:?}");
+}
+
+#[test]
+fn a_bottle_under_a_yaagl_folder_is_an_error_saying_yaagl_runs_none() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    let y = Yaagl::new();
+    let err = b.engine().games_see_bottle(&b.dir, &y.data).unwrap_err();
+    assert!(
+        matches!(&err, Error::NotRunner { why, .. } if why.contains("Yaagl runs no CrossOver bottle")),
+        "{err:?}"
     );
 }
 
@@ -988,7 +1005,7 @@ fn a_bottle_with_no_crossover_has_no_wine_to_tell() {
 fn a_folder_that_is_no_bottle_is_an_error() {
     let b = Bottle::new(D3DMETAL_ENV, false);
     let err = Engine::new(Paths::under_home(b.c.dir.path()))
-        .games_see_bottle(b.c.dir.path())
+        .games_see_bottle(b.c.dir.path(), &b.c.app)
         .unwrap_err();
     assert!(matches!(err, Error::NotBottle { .. }), "{err:?}");
 }
@@ -1122,30 +1139,31 @@ fn a_bottle_s_row_is_judged_by_the_wine_of_its_own_crossover() {
     put(&b.c.unix(WIN32U), &crossover_sites(sites::win32u), current);
     // Yaagl's RTX 4090 in the other's Wine, which its shipped NVAPI tells.
     let preview = second_crossover(&b, first_other);
-    let rows: Vec<(PathBuf, Option<String>)> = b
-        .see()
-        .into_iter()
-        .filter(|r| r.layer == Layer::Nvapi)
-        .map(|r| (r.source.unwrap(), r.disagreement))
-        .collect();
-    let mut expected = vec![
-        (
+    let nvapi = |layers: Vec<LayerReport>| -> Vec<(PathBuf, Option<String>)> {
+        layers
+            .into_iter()
+            .filter(|r| r.layer == Layer::Nvapi)
+            .map(|r| (r.source.unwrap(), r.disagreement))
+            .collect()
+    };
+    assert_eq!(
+        nvapi(b.see()),
+        vec![(
             b.c.nvapi(),
             Some("NVAPI says RTX 4090, while Wine says RTX 5090.".to_owned()),
-        ),
-        (
+        )]
+    );
+    assert_eq!(
+        nvapi(b.see_under(&preview)),
+        vec![(
             preview.join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows/nvapi64.dll"),
             None,
-        ),
-    ];
-    let mut rows = rows;
-    rows.sort();
-    expected.sort();
-    assert_eq!(rows, expected);
+        )]
+    );
 }
 
 #[test]
-fn a_row_of_the_bottle_alone_is_judged_by_every_wine() {
+fn a_row_of_the_bottle_alone_is_judged_by_the_wine_it_runs_under() {
     let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
     put(
         &b.c.unix(WINEMAC),
@@ -1153,13 +1171,18 @@ fn a_row_of_the_bottle_alone_is_judged_by_every_wine() {
         current,
     );
     put(&b.c.unix(WIN32U), &crossover_sites(sites::win32u), current);
-    second_crossover(&b, first_other);
+    let preview = second_crossover(&b, first_other);
     b.nvapi(Some(&Dll::shipped().bytes()));
     let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
     assert_eq!(nvapi.source, Some(b.system32_nvapi()));
     assert_eq!(
         nvapi.disagreement.as_deref(),
         Some("NVAPI says RTX 4090, while Wine says RTX 5090.")
+    );
+    // The other's Wine says RTX 4090 too, so there the bottle agrees.
+    assert_eq!(
+        row(&b.see_under(&preview), Layer::Nvapi, DXMT).disagreement,
+        None
     );
 }
 

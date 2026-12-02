@@ -67,9 +67,10 @@ public struct BackendEngine: PatchEngine {
         return try await call { engine in Self.gamesSee(try engine.gamesSee(runner: path)) }
     }
 
-    public func gamesSee(bottle url: URL) async throws -> GamesSee {
+    public func gamesSee(bottle url: URL, runner: URL) async throws -> GamesSee {
         let path = Self.path(of: url)
-        return try await call { engine in Self.gamesSee(try engine.gamesSeeBottle(bottle: path)) }
+        let runner = Self.path(of: runner)
+        return try await call { engine in Self.gamesSee(try engine.gamesSeeBottle(bottle: path, runner: runner)) }
     }
 
     public func leftoverWineProcesses() async -> [WineProcess] {

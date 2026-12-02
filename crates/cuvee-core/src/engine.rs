@@ -70,6 +70,10 @@ fn log_files(sink: &dyn JobSink, prefix: &str, files: &[FileReport]) {
     }
 }
 
+/// Why a Yaagl folder cannot be asked what a bottle tells games: its Wine
+/// runs its own prefix, never a CrossOver bottle.
+const YAAGL_RUNS_NO_BOTTLE: &str = "it is a Yaagl folder, and Yaagl runs no CrossOver bottle";
+
 /// The CrossOver app at `path`, for a caller that has found no Yaagl folder
 /// there.
 fn crossover_runner(path: &Path) -> Result<CrossOverInstall> {
@@ -431,16 +435,20 @@ impl Engine {
         Ok(games_see::crossover(&self.paths, &install))
     }
 
-    /// What each layer of the bottle at `bottle` tells a game about the GPU,
-    /// with the bottle's own settings, read from the files as they are now.
-    pub fn games_see_bottle(&self, bottle: &Path) -> Result<GamesSee> {
+    /// What each layer of the bottle at `bottle` tells a game about the GPU
+    /// when the CrossOver at `runner` runs it, with the bottle's own
+    /// settings, read from the files as they are now. A Yaagl folder runs no
+    /// bottle.
+    pub fn games_see_bottle(&self, bottle: &Path, runner: &Path) -> Result<GamesSee> {
         let settings = bottle::gpu_settings(bottle)?;
-        Ok(games_see::bottle(
-            &self.paths,
-            &self.find_crossover(),
-            bottle,
-            &settings,
-        ))
+        if yaagl::inspect(runner).is_some() {
+            return Err(Error::NotRunner {
+                path: runner.to_path_buf(),
+                why: YAAGL_RUNS_NO_BOTTLE.into(),
+            });
+        }
+        let install = crossover_runner(runner)?;
+        Ok(games_see::bottle(&self.paths, &install, bottle, &settings))
     }
 
     /// Applies the identity of the runner's kind to the runner at

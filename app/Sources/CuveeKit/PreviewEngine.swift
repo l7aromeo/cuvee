@@ -29,6 +29,10 @@ public actor PreviewEngine: PatchEngine {
         case offline
         /// Two CrossOvers with DXMT, only one of them with Direct3D 12.
         case dxmtD3D12
+        /// Two CrossOvers, only one patched: CrossOver with its own Wine and
+        /// Cuvee's GPTK, CrossOver Preview with Cuvee's identity. The shared
+        /// bottles tell games something different under each.
+        case twoCrossOvers
     }
 
     /// How Apple answers the GPTK listing, each with the engine's sentence.
@@ -706,6 +710,18 @@ enum Sample {
                     kind: .crossover, name: "CrossOver", path: crossOver, version: "27.0.0.41303",
                     wineVersion: "11.21", wine: .patched, gptk: .stock(version: "3.0"),
                     dxmt: .installed(version: "v0.80"), dxmtNotes: PreviewEngine.dxmtNotes(d3d12: false)),
+                at: 0)
+            return set
+        case .twoCrossOvers:
+            var set = make(.typical)
+            if let preview = set.runners.firstIndex(where: { $0.path == crossOverPreview }) {
+                set.runners[preview].wine = .patched
+            }
+            set.runners.insert(
+                Runner(
+                    kind: .crossover, name: "CrossOver", path: crossOver, version: "27.0.0.41303",
+                    wineVersion: "11.21", wine: .original, gptk: .installed(version: "4.0 beta 3"),
+                    dxmt: .stock(version: "v0.74")),
                 at: 0)
             return set
         }

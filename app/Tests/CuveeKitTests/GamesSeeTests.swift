@@ -110,8 +110,8 @@ private final class GamesSeeBridge: CuveeEngine, @unchecked Sendable {
         return CuveeBackend.GamesSee(layers: [])
     }
 
-    override func gamesSeeBottle(bottle: String) throws -> CuveeBackend.GamesSee {
-        asked.withLock { $0.append("bottle \(bottle)") }
+    override func gamesSeeBottle(bottle: String, runner: String) throws -> CuveeBackend.GamesSee {
+        asked.withLock { $0.append("bottle \(bottle) under \(runner)") }
         throw CuveeBackend.EngineError.NotBottle(path: bottle, message: "\(bottle) is not a bottle.")
     }
 }
@@ -120,10 +120,15 @@ private final class GamesSeeBridge: CuveeEngine, @unchecked Sendable {
     let bridge = GamesSeeBridge()
     let engine = BackendEngine(engine: bridge)
     let runner = try? await engine.gamesSee(runner: URL(filePath: "/Apps/CrossOver.app", directoryHint: .isDirectory))
-    let bottle = try? await engine.gamesSee(bottle: URL(filePath: "/Bottles/Games", directoryHint: .isDirectory))
+    let bottle = try? await engine.gamesSee(
+        bottle: URL(filePath: "/Bottles/Games", directoryHint: .isDirectory),
+        runner: URL(filePath: "/Apps/CrossOver.app", directoryHint: .isDirectory))
     #expect(runner == GamesSee(readings: []))
     #expect(bottle == nil)
-    #expect(bridge.asked.withLock { $0 } == ["runner /Apps/CrossOver.app", "bottle /Bottles/Games"])
+    #expect(
+        bridge.asked.withLock { $0 } == [
+            "runner /Apps/CrossOver.app", "bottle /Bottles/Games under /Apps/CrossOver.app",
+        ])
 }
 
 // MARK: - In the model
@@ -136,11 +141,36 @@ private final class GamesSeeBridge: CuveeEngine, @unchecked Sendable {
     return model
 }
 
-@Test @MainActor func everyRunnerAndBottleIsReadOnACheck() async {
-    let model = await loaded(.typical)
-    let paths = Set(model.runners.map(\.path) + model.bottles.map(\.path))
-    #expect(Set(model.gamesSee.keys) == paths)
+@Test @MainActor func everyRunnerAndEachBottleUnderEachCrossOverIsReadOnACheck() async {
+    let model = await loaded(.twoCrossOvers)
+    #expect(Set(model.gamesSee.keys) == Set(model.runners.map(\.path)))
+    let crossOvers = model.runners.filter { $0.kind == .crossover }
+    #expect(crossOvers.count == 2)
+    let pairs = crossOvers.flatMap { runner in
+        model.bottles.map { BottleReading(runner: runner.path, bottle: $0.path) }
+    }
+    #expect(Set(model.bottleGamesSee.keys) == Set(pairs))
     #expect(model.gamesSee.values.allSatisfy { $0.value != nil })
+    #expect(model.bottleGamesSee.values.allSatisfy { $0.value != nil })
+}
+
+/// What games see in `bottle` as the CrossOver at `runner` runs it.
+@MainActor private func seen(_ model: AppModel, _ bottle: CuveeKit.Bottle, under runner: URL) throws
+    -> CuveeKit.GamesSee
+{
+    let runner = try #require(model.runners.first { $0.path == runner })
+    return try #require(model.gamesSee(of: bottle, on: runner)?.value)
+}
+
+@Test @MainActor func eachCrossOverShowsABottleWithItsOwnWine() async throws {
+    let model = await loaded(.twoCrossOvers)
+    let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
+    let unpatched = try seen(model, bottle, under: Sample.crossOver)
+    #expect(unpatched.card == nil)
+    #expect(unpatched.disagreements.isEmpty)
+    let patched = try seen(model, bottle, under: Sample.crossOverPreview)
+    #expect(patched.card == "NVIDIA GeForce RTX 5090")
+    #expect(patched.disagreements == [Sample.dxmtNVAPIDisagrees])
 }
 
 @Test @MainActor func anEngineThatCannotReadItKeepsItsSentence() async {
@@ -184,7 +214,7 @@ private struct FailingGamesSee: PatchEngine {
 @Test @MainActor func theDXMTBottlesNVAPISaysRTX4090UnderAnRTX5090() async throws {
     let model = await loaded(.typical)
     let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
-    let games = try #require(model.gamesSee[bottle.path]?.value)
+    let games = try seen(model, bottle, under: Sample.crossOverPreview)
     #expect(games.status(of: .dxgi) == .agrees)
     #expect(games.status(of: .nvapi) == .differs([Sample.dxmtNVAPIDisagrees]))
 }
@@ -192,7 +222,7 @@ private struct FailingGamesSee: PatchEngine {
 @Test @MainActor func aD3DMetalBottleAgreesThroughout() async throws {
     let model = await loaded(.typical)
     let bottle = try #require(model.bottles.first { $0.backend == .d3dmetal })
-    let games = try #require(model.gamesSee[bottle.path]?.value)
+    let games = try seen(model, bottle, under: Sample.crossOverPreview)
     #expect(games.disagreements.isEmpty)
     #expect(GamesSeeLayer.allCases.allSatisfy { games.status(of: $0) == .agrees })
 }
@@ -236,13 +266,16 @@ private struct FailingGamesSee: PatchEngine {
 @Test @MainActor func aBottleIsReadUnderItsOwnFamilysWine() async throws {
     let model = await loaded(.typical)
     let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
-    #expect(try #require(model.gamesSee[bottle.path]?.value).card == "NVIDIA GeForce RTX 5090")
+    #expect(try seen(model, bottle, under: Sample.crossOverPreview).card == "NVIDIA GeForce RTX 5090")
+    let yaagl = try #require(model.runners.first { $0.kind == .yaagl })
+    #expect(model.gamesSee(of: bottle, on: yaagl) == nil)
 }
 
 @Test @MainActor func aBottleWithoutItsIdentityNamesNoNVIDIACard() async throws {
     let model = await loaded(.fresh)
     let steam = try #require(model.bottles.first { $0.name == "Steam" })
-    let games = try #require(model.gamesSee[steam.path]?.value)
+    let crossOver = try #require(model.runners.first { $0.kind == .crossover })
+    let games = try seen(model, steam, under: crossOver.path)
     #expect(games.status(of: .dxgi) == .unknown([Sample.wineNamesMac]))
     #expect(games.status(of: .nvapi) == .unknown(["nvapi64.dll is not in the bottle, so games find no NVAPI."]))
 }

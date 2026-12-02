@@ -3,7 +3,8 @@ import Foundation
 // What games see in the sample, modelled on the developer Mac's readings:
 // CrossOver Preview still on the earlier identity, with apple_gptk's DXGI
 // on the RTX 4090's id and DXMT's NVAPI saying RTX 4090, and a DXMT bottle
-// whose NVAPI says RTX 4090 under a Wine that says RTX 5090.
+// whose NVAPI says RTX 4090 under a Wine that says RTX 5090. A bottle is
+// read as each CrossOver runs it, with that CrossOver's Wine.
 
 extension PreviewEngine {
     public func gamesSee(runner url: URL) async throws -> GamesSee {
@@ -14,12 +15,15 @@ extension PreviewEngine {
         return Sample.gamesSee(of: runner)
     }
 
-    public func gamesSee(bottle url: URL) async throws -> GamesSee {
+    public func gamesSee(bottle url: URL, runner: URL) async throws -> GamesSee {
         try await self.pause()
         guard let bottle = bottles.first(where: { $0.path == url }) else {
             throw EngineError.failed("\(url.lastPathComponent) is not a bottle.")
         }
-        return Sample.gamesSee(of: bottle, under: runners)
+        guard let crossOver = runners.first(where: { $0.path == runner && $0.kind == bottle.runner }) else {
+            throw EngineError.failed("\(runner.lastPathComponent) is not a CrossOver that runs bottles.")
+        }
+        return Sample.gamesSee(of: bottle, under: crossOver)
     }
 }
 
@@ -91,12 +95,8 @@ extension Sample {
         }
     }
 
-    static func gamesSee(of bottle: Bottle, under runners: [Runner]) -> GamesSee {
-        let crossOver = runners.first { $0.kind == bottle.runner }
-        let wine =
-            crossOver.map(wineReading)
-            ?? LayerReading(
-                layer: .wine, whyUnknown: "No CrossOver was found, so the Wine this bottle runs is unknown.")
+    static func gamesSee(of bottle: Bottle, under crossOver: Runner) -> GamesSee {
+        let wine = wineReading(crossOver)
         let card = bottle.identity == .set ? rtx5090 : nil
         let dxgi = LayerReading(
             layer: .dxgi, backend: bottle.backend, source: "cxbottle.conf", card: card?.name, deviceID: card?.id,
@@ -105,9 +105,11 @@ extension Sample {
         case .dxmt:
             return GamesSee(readings: [
                 wine, dxgi,
+                // DXMT's shipped NVAPI disagrees only with a Wine that
+                // names a card.
                 LayerReading(
                     layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: rtx4090.short,
-                    driver: "999.99 (r57218_000)", disagreement: dxmtNVAPIDisagrees),
+                    driver: "999.99 (r57218_000)", disagreement: wine.card == nil ? nil : dxmtNVAPIDisagrees),
             ])
         case .d3dmetal:
             return GamesSee(readings: [

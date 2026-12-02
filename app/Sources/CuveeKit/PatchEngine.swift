@@ -23,15 +23,25 @@ public enum Job: Sendable, Equatable {
     case restoreDXMT(runners: [URL], bottles: [URL])
 
     /// Every install and bottle the job writes to, runners first.
-    public var targets: [URL] {
+    public var targets: [URL] { runners + bottles }
+
+    /// The installs the job writes to.
+    public var runners: [URL] {
         switch self {
-        case .applyWineIdentity(let runner, let bottles), .restoreWineIdentity(let runner, let bottles):
-            [runner] + bottles
-        case .installGPTK(_, _, let runners, let bottles),
-            .restoreGPTK(let runners, let bottles),
-            .installDXMT(_, _, let runners, let bottles),
-            .restoreDXMT(let runners, let bottles):
-            runners + bottles
+        case .applyWineIdentity(let runner, _), .restoreWineIdentity(let runner, _): [runner]
+        case .installGPTK(_, _, let runners, _), .restoreGPTK(let runners, _),
+            .installDXMT(_, _, let runners, _), .restoreDXMT(let runners, _):
+            runners
+        }
+    }
+
+    /// The bottles the job writes to.
+    public var bottles: [URL] {
+        switch self {
+        case .applyWineIdentity(_, let bottles), .restoreWineIdentity(_, let bottles): bottles
+        case .installGPTK(_, _, _, let bottles), .restoreGPTK(_, let bottles),
+            .installDXMT(_, _, _, let bottles), .restoreDXMT(_, let bottles):
+            bottles
         }
     }
 }
@@ -213,8 +223,10 @@ public protocol PatchEngine: Sendable {
     /// What each layer of a runner tells games about the graphics card.
     func gamesSee(runner: URL) async throws -> GamesSee
 
-    /// What each layer of a bottle tells games about the graphics card.
-    func gamesSee(bottle: URL) async throws -> GamesSee
+    /// What each layer of a bottle tells games about the graphics card
+    /// when the CrossOver at `runner` runs it. Every CrossOver can run any
+    /// bottle, and each tells games what its own Wine and backends do.
+    func gamesSee(bottle: URL, runner: URL) async throws -> GamesSee
 
     /// Windows processes still running from no runner the engine finds.
     /// Empty when there are none or they cannot be listed.
@@ -242,7 +254,7 @@ extension PatchEngine {
         throw EngineError.notImplemented("reading what games see")
     }
 
-    public func gamesSee(bottle: URL) async throws -> GamesSee {
+    public func gamesSee(bottle: URL, runner: URL) async throws -> GamesSee {
         throw EngineError.notImplemented("reading what games see")
     }
 

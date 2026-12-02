@@ -98,6 +98,19 @@ public struct RunningDownload: Sendable, Equatable {
     public let progress: DownloadProgress
 }
 
+/// One bottle as one CrossOver runs it. Every CrossOver runs every bottle,
+/// and each tells games what its own Wine and backends do, so a bottle has
+/// a reading per CrossOver page.
+public struct BottleReading: Sendable, Hashable {
+    public let runner: URL
+    public let bottle: URL
+
+    public init(runner: URL, bottle: URL) {
+        self.runner = runner
+        self.bottle = bottle
+    }
+}
+
 /// How many targets of a run ended which way.
 public struct Tally: Sendable, Equatable {
     /// Patched, installed or restored: different from before.
@@ -260,12 +273,17 @@ public final class AppModel {
     /// What each runner and bottle tells games about the graphics card, read
     /// again with every check of the disk.
     public private(set) var gamesSee: [URL: Loadable<GamesSee>] = [:]
+    /// What games see in each bottle as each CrossOver runs it.
+    public private(set) var bottleGamesSee: [BottleReading: Loadable<GamesSee>] = [:]
     /// What the engine said of a row beside its outcome in the last run.
     public private(set) var resultNotes: [ResultKey: [String]] = [:]
     /// What each row with an outcome looked like at the first check after
     /// its run. A later check that finds the row otherwise drops the outcome,
     /// which no longer describes what is there.
     private var outcomeStates: [ResultKey: [AnyHashable]] = [:]
+    /// The runners whose job wrote a bottle's last outcome, so a runner's row
+    /// tells only of the bottles its own job changed.
+    public private(set) var resultRunners: [ResultKey: Set<URL>] = [:]
     /// A message about the session or a hand-picked item that failed, shown
     /// once and then cleared by the window.
     public var notice: String?
@@ -327,17 +345,27 @@ public final class AppModel {
         if unavailableReason(.gptk) == nil, appleSession != nil, gptkVersions.value == nil { await loadGPTKVersions() }
     }
 
-    /// Reads what games see for every runner and bottle listed, keeping the
-    /// engine's sentence for one it could not read.
+    /// Reads what games see for every runner listed, and for each bottle as
+    /// each runner of its family runs it, keeping the engine's sentence for
+    /// one it could not read.
     private func loadGamesSee() async {
         var read: [URL: Loadable<GamesSee>] = [:]
+        var bottleRead: [BottleReading: Loadable<GamesSee>] = [:]
         for runner in runners {
             read[runner.path] = await Self.loadable { try await self.engine.gamesSee(runner: runner.path) }
-        }
-        for bottle in bottles {
-            read[bottle.path] = await Self.loadable { try await self.engine.gamesSee(bottle: bottle.path) }
+            for bottle in bottles where bottle.runner == runner.kind {
+                bottleRead[BottleReading(runner: runner.path, bottle: bottle.path)] = await Self.loadable {
+                    try await self.engine.gamesSee(bottle: bottle.path, runner: runner.path)
+                }
+            }
         }
         gamesSee = read
+        bottleGamesSee = bottleRead
+    }
+
+    /// What games see in `bottle` when `runner` runs it.
+    public func gamesSee(of bottle: Bottle, on runner: Runner) -> Loadable<GamesSee>? {
+        bottleGamesSee[BottleReading(runner: runner.path, bottle: bottle.path)]
     }
 
     /// Reads the Windows processes a removed runner left running. Those no
@@ -490,16 +518,27 @@ public final class AppModel {
         }
     }
 
-    /// Reads what games see on one runner, as a check of the disk does for
-    /// every runner.
+    /// Reads what games see on one runner, and in each bottle of its family
+    /// as it runs them, as a check of the disk does for every runner.
     private func readGamesSee(runner: Runner) async {
         gamesSee[runner.path] = await Self.loadable { try await self.engine.gamesSee(runner: runner.path) }
+        for bottle in bottles where bottle.runner == runner.kind {
+            await readGamesSee(bottle: bottle, on: runner)
+        }
     }
 
-    /// Reads what games see in one bottle, as a check of the disk does for
-    /// every bottle.
+    /// Reads what games see in one bottle as each runner of its family runs
+    /// it, as a check of the disk does for every bottle.
     private func readGamesSee(bottle: Bottle) async {
-        gamesSee[bottle.path] = await Self.loadable { try await self.engine.gamesSee(bottle: bottle.path) }
+        for runner in runners where runner.kind == bottle.runner {
+            await readGamesSee(bottle: bottle, on: runner)
+        }
+    }
+
+    private func readGamesSee(bottle: Bottle, on runner: Runner) async {
+        bottleGamesSee[BottleReading(runner: runner.path, bottle: bottle.path)] = await Self.loadable {
+            try await self.engine.gamesSee(bottle: bottle.path, runner: runner.path)
+        }
     }
 
     /// The sentence a runner's page shows when the last check of the disk
@@ -527,16 +566,21 @@ public final class AppModel {
             let state = rowState(key)
             if let seen = outcomeStates[key] {
                 guard state != seen else { continue }
-                results[key] = nil
-                resultNotes[key] = nil
-                outcomeStates[key] = nil
+                dropOutcome(key)
             } else if let state {
                 outcomeStates[key] = state
             } else {
-                results[key] = nil
-                resultNotes[key] = nil
+                dropOutcome(key)
             }
         }
+    }
+
+    /// Forgets a row's outcome and everything kept beside it.
+    private func dropOutcome(_ key: ResultKey) {
+        results[key] = nil
+        resultNotes[key] = nil
+        resultRunners[key] = nil
+        outcomeStates[key] = nil
     }
 
     /// What a row's outcome speaks of, as the engine last read it: the
@@ -1360,6 +1404,9 @@ public final class AppModel {
                 results[ResultKey(section, target)] = nil
                 resultNotes[ResultKey(section, target)] = nil
                 outcomeStates[ResultKey(section, target)] = nil
+            }
+            for bottle in job.bottles {
+                resultRunners[ResultKey(section, bottle)] = Set(job.runners)
             }
         }
         run = .running(step: "Starting")

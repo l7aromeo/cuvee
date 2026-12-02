@@ -1059,7 +1059,10 @@ fn games_see_on_a_bottle() {
         let home = TempDir::new().unwrap();
         let mut paths = Paths::under_home(home.path());
         paths.applications = vec![real_app().parent().unwrap().to_path_buf()];
-        let layers = Engine::new(paths).games_see_bottle(&bottle).unwrap().layers;
+        let layers = Engine::new(paths)
+            .games_see_bottle(&bottle, &real_app())
+            .unwrap()
+            .layers;
         for row in &layers {
             eprintln!("games_see_on_a_bottle: {row:?}");
             let why = row.why_unknown.as_deref().unwrap_or_default();

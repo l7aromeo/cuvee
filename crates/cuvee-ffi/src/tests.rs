@@ -1623,7 +1623,7 @@ fn what_a_bottle_tells_games_is_read_through_the_bridge() {
     let world = World::new();
     let seen = world
         .engine()
-        .games_see_bottle(text(&world.bottle()))
+        .games_see_bottle(text(&world.bottle()), text(&world.app()))
         .unwrap();
     assert!(
         seen.layers
@@ -1647,10 +1647,17 @@ fn games_see_of_what_is_no_runner_or_no_bottle_says_so() {
     );
     assert!(
         matches!(
-            engine.games_see_bottle(elsewhere),
+            engine.games_see_bottle(elsewhere.clone(), text(&world.app())),
             Err(EngineError::NotBottle { .. })
         ),
         "a folder that is no bottle"
+    );
+    assert!(
+        matches!(
+            engine.games_see_bottle(text(&world.bottle()), elsewhere),
+            Err(EngineError::NotRunner { .. })
+        ),
+        "a bottle under a folder that is no runner"
     );
 }
 

@@ -41,7 +41,7 @@ struct RunnerPage: View {
                     }
                 }
                 if runner.kind.hasBottles {
-                    BottlesCard(model: model, kind: runner.kind, downloadRow: model.downloadRow(onPageOf: runner))
+                    BottlesCard(model: model, runner: runner, downloadRow: model.downloadRow(onPageOf: runner))
                 }
                 if let scope {
                     Text(scope)
@@ -231,7 +231,7 @@ private struct ComponentRow: View {
     /// the Wine state means.
     private var note: String? {
         switch section {
-        case .wine: BottleIdentityText.problem(model, runner.kind) ?? RunnerText.wineNote(runner.wine)
+        case .wine: BottleIdentityText.problem(model, runner) ?? RunnerText.wineNote(runner.wine)
         case .gptk, .dxmt: model.usageNote(of: runner, in: section)
         }
     }
@@ -254,9 +254,13 @@ private struct ComponentRow: View {
 /// same bottles show on each CrossOver page.
 struct BottlesCard: View {
     @Bindable var model: AppModel
-    let kind: RunnerKind
+    /// The page's runner: its family's bottles are shown, each as it runs
+    /// them.
+    let runner: Runner
     /// The row on this page that shows the running download, if a bottle's.
     let downloadRow: ResultKey?
+
+    private var kind: RunnerKind { runner.kind }
 
     var body: some View {
         Card(
@@ -287,7 +291,7 @@ struct BottlesCard: View {
             } else {
                 ForEach(Array(bottles.enumerated()), id: \.element.id) { index, bottle in
                     if index > 0 { RowSeparator() }
-                    BottleRow(model: model, bottle: bottle, downloadRow: downloadRow)
+                    BottleRow(model: model, runner: runner, bottle: bottle, downloadRow: downloadRow)
                 }
             }
         }
@@ -303,6 +307,9 @@ struct BottlesCard: View {
 /// One bottle: a row per component it can take.
 private struct BottleRow: View {
     @Bindable var model: AppModel
+    /// The runner whose page shows the bottle: what games see is read as it
+    /// runs the bottle.
+    let runner: Runner
     let bottle: Bottle
     let downloadRow: ResultKey?
 
@@ -321,7 +328,7 @@ private struct BottleRow: View {
             if let note = bottle.unreadableNote {
                 Note(text: note, symbol: "exclamationmark.triangle", tint: .orange)
             } else {
-                GamesSeeCard(seen: model.gamesSee[bottle.path], compact: true)
+                GamesSeeCard(seen: model.gamesSee(of: bottle, on: runner), compact: true)
             }
             ForEach(sections, id: \.self) { section in
                 PatchRow(
