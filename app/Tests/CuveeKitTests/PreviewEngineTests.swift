@@ -20,7 +20,9 @@ private let signedIn = AppleSession(
 
 @Test @MainActor func theSampleEngineInstallsOnlyIntoTheTargetBottle() async throws {
     let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero)
-    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(signedIn), isSampleData: true)
+    let model = AppModel(
+        engine: engine, sessionStore: MemorySessionStore(signedIn), termsStore: MemoryTermsStore(accepted: true),
+        isSampleData: true)
     await model.refresh()
     await model.addBottle(at: picked)
     model.setSelected(true, steam, in: .gptk)

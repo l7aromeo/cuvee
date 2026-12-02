@@ -317,7 +317,16 @@ fn write_certificate(path: &Path, certificate: &Certificate) -> Result<(), Signi
 }
 
 /// Throwaway chains for tests, made once per test run.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is the test's failure"
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "some parts serve only core's own tests")
+)]
 pub(crate) mod testing {
     use std::sync::OnceLock;
     use std::time::SystemTime;

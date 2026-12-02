@@ -26,6 +26,13 @@ mod report;
 mod runner;
 mod signing;
 mod sites;
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is the test's failure"
+)]
+pub mod testing;
 mod winereg;
 mod yaagl;
 

@@ -31,6 +31,29 @@ public enum Loadable<Value: Sendable>: Sendable {
     }
 }
 
+/// The GPTK downloads Apple offers the signed-in Apple ID, as far as the
+/// app knows. The messages are the engine's own sentences.
+public enum GPTKListing: Sendable, Equatable {
+    /// Not asked: nobody is signed in.
+    case idle
+    case loading
+    /// Newest first, as the engine orders them.
+    case loaded([GPTKVersion])
+    /// Apple no longer accepts the session; signing in again lists them.
+    case signInNeeded(String)
+    /// Apple lists the toolkit for this Apple ID, with no file to download.
+    case notEntitled(String)
+    /// Apple lists no toolkit at all.
+    case noneListed(String)
+    /// Anything else: an unexpected listing, a network failure.
+    case failed(String)
+
+    public var value: [GPTKVersion]? {
+        if case .loaded(let versions) = self { return versions }
+        return nil
+    }
+}
+
 /// Whether a row's checkbox can be ticked, and if not, why.
 public enum Eligibility: Sendable, Equatable {
     case available
@@ -140,7 +163,26 @@ public final class AppModel {
     public var selection: [PatchSection: Set<URL>] = [:]
 
     public private(set) var appleSession: AppleSession?
-    public private(set) var gptkVersions: Loadable<[GPTKVersion]> = .idle
+    public private(set) var gptkVersions: GPTKListing = .idle
+    /// True while the window should show Apple's sign-in sheet: the user
+    /// asked for it, or Apple ended the session in the middle of a call.
+    public private(set) var isSignInRequested = false
+    /// The call to make again once the user has signed in, when Apple ended
+    /// the session in the middle of it. Made once only, so a session Apple
+    /// keeps refusing never brings the sheet back by itself.
+    private var retryAfterSignIn: Retry?
+
+    private enum Retry {
+        case listing
+        case install(version: GPTKVersion, runners: [URL], bottles: [URL])
+    }
+
+    private let termsStore: any TermsStore
+    /// The time, asked for when a cookie's expiry matters; tests set it.
+    private let now: @Sendable () -> Date
+    /// True while the window asks the user to accept Apple's GPTK terms,
+    /// before the first download.
+    public private(set) var isAskingForGPTKTerms = false
     /// The chosen GPTK download; nil means the latest.
     public var chosenGPTKVersionID: String?
 
@@ -152,15 +194,28 @@ public final class AppModel {
     public var wantsDXMTD3D12 = false
 
     public private(set) var run: RunState = .idle
+    /// How far the running download has come; nil when nothing downloads.
+    public private(set) var progress: DownloadProgress?
+    /// Cancels the running Apply; nil when nothing runs.
+    private var cancellation: Cancellation?
+    /// True once the user cancelled the running Apply, until it ends.
+    public private(set) var isCancelling = false
     public private(set) var log: [LogLine] = []
     public private(set) var results: [ResultKey: Outcome] = [:]
     /// A message about the session or a hand-picked item that failed, shown
     /// once and then cleared by the window.
     public var notice: String?
 
-    public init(engine: any PatchEngine, sessionStore: any SessionStore, isSampleData: Bool) {
+    /// `termsStore` defaults to one that forgets at quit, as tests and the
+    /// sample-data mode want; the app passes ``DefaultsTermsStore``.
+    public init(
+        engine: any PatchEngine, sessionStore: any SessionStore, termsStore: any TermsStore = MemoryTermsStore(),
+        isSampleData: Bool, now: @escaping @Sendable () -> Date = { .now }
+    ) {
         self.engine = engine
         self.sessionStore = sessionStore
+        self.termsStore = termsStore
+        self.now = now
         self.isSampleData = isSampleData
         appleSession = try? sessionStore.load()
     }
@@ -312,7 +367,7 @@ public final class AppModel {
             case .patched, .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned: return true
             default: return false
             }
-        case .gptk: return Self.isCuveeInstall(runner.gptk)
+        case .gptk: return Self.isCuveeInstall(runner.gptk) && runner.gptkOriginalKept != false
         case .dxmt: return Self.isCuveeInstall(runner.dxmt)
         }
     }
@@ -422,9 +477,26 @@ public final class AppModel {
         return versions.first { $0.id == chosenGPTKVersionID } ?? versions.first
     }
 
+    /// Asks the window for Apple's sign-in sheet.
+    public func requestSignIn() {
+        isSignInRequested = true
+    }
+
+    /// The user closed the sign-in sheet without signing in. A call waiting
+    /// for the sign-in is dropped; the section keeps saying why it stopped.
+    public func signInCancelled() {
+        isSignInRequested = false
+        retryAfterSignIn = nil
+    }
+
     /// Takes the cookies of a finished sign-in, keeps them in the session
-    /// store and checks them by asking Apple for the downloads.
+    /// store and checks them by asking Apple for the downloads. A call Apple
+    /// stopped for want of a sign-in is made once more.
+    ///
+    /// Nothing here asks for the sheet again: a session Apple refuses right
+    /// after a sign-in is shown with its reason, never as a loop of sheets.
     public func signedIn(with cookies: [SessionCookie]) async {
+        isSignInRequested = false
         let session = AppleSession(cookies: AppleSession.appleCookies(from: cookies), signedInAt: .now)
         appleSession = session
         do {
@@ -433,34 +505,120 @@ public final class AppModel {
             notice = "Signed in, but the session could not be kept: \(error.localizedDescription)"
         }
         appendLog("Signed in to Apple Developer (\(session.cookies.count) cookies kept)")
-        await loadGPTKVersions()
+        await loadGPTKVersions(asksForSignIn: false)
+        await retryIfSignedIn()
+    }
+
+    /// Makes the call Apple stopped again, once there is a new session and
+    /// nothing else runs; a sign-in during Apply waits for Apply to end. A
+    /// listing needs nothing more: signing in lists the downloads anyway.
+    private func retryIfSignedIn() async {
+        guard !run.isRunning, let retry = retryAfterSignIn, let session = appleSession else { return }
+        retryAfterSignIn = nil
+        if case .install(let version, let runners, let bottles) = retry {
+            let job = Job.installGPTK(version: version, session: session, runners: runners, bottles: bottles)
+            await perform([job], labels: [.gptk], asksForSignIn: false)
+        }
     }
 
     /// Forgets the session, here and in the session store.
     public func signOut() {
-        appleSession = nil
+        forgetSession()
+        retryAfterSignIn = nil
         gptkVersions = .idle
         chosenGPTKVersionID = nil
         selection[.gptk] = []
-        try? sessionStore.delete()
         appendLog("Signed out of Apple Developer")
     }
 
+    private func forgetSession() {
+        appleSession = nil
+        try? sessionStore.delete()
+    }
+
+    /// Asks Apple for the downloads. When Apple asks to sign in again, the
+    /// sign-in sheet is asked for and the listing made again after it.
     public func loadGPTKVersions() async {
-        guard let session = appleSession else { return }
+        await loadGPTKVersions(asksForSignIn: true)
+    }
+
+    private func loadGPTKVersions(asksForSignIn: Bool) async {
+        guard appleSession != nil else { return }
+        guard let session = liveSession() else {
+            sessionEnded(Self.signInExpired, retry: asksForSignIn ? .listing : nil)
+            return
+        }
         gptkVersions = .loading
+        let reply = await engine.listGPTKVersions(session: session)
+        keepReturned(reply.cookies)
         do {
-            gptkVersions = .loaded(try await engine.listGPTKVersions(session: session))
-        } catch EngineError.appleSessionExpired {
-            expireSession()
+            gptkVersions = .loaded(try reply.result.get())
+        } catch EngineError.appleSessionExpired(let message) {
+            sessionEnded(message, retry: asksForSignIn ? .listing : nil)
+        } catch EngineError.gptkNotEntitled(let message) {
+            gptkVersions = .notEntitled(message)
+        } catch EngineError.noGPTKListed(let message) {
+            gptkVersions = .noneListed(message)
         } catch {
             gptkVersions = .failed(error.localizedDescription)
         }
     }
 
-    private func expireSession() {
-        signOut()
-        notice = EngineError.appleSessionExpired.errorDescription
+    /// Said when the account cookie has expired by its own date, so the app
+    /// does not ask Apple at all.
+    static let signInExpired = "The Apple sign-in has expired. Sign in again."
+
+    /// The session to hand the engine: without the cookies that have
+    /// expired, which are forgotten in the store too. Nil when the account
+    /// cookie itself is gone, so Apple cannot know the user.
+    private func liveSession() -> AppleSession? {
+        guard let session = appleSession else { return nil }
+        let live = session.droppingExpired(at: now())
+        if live != session { keep(live) }
+        return live.hasAccountCookie ? live : nil
+    }
+
+    /// Takes the engine's cookies after a call to Apple into the session
+    /// and its store. Nothing of a cookie's value is logged.
+    private func keepReturned(_ returned: [ReturnedCookie]?) {
+        guard let returned, let session = appleSession else { return }
+        let merged = session.merging(returned)
+        if merged != session { keep(merged) }
+    }
+
+    private func keep(_ session: AppleSession) {
+        appleSession = session
+        do {
+            try sessionStore.save(session)
+        } catch {
+            notice = "The Apple session could not be kept: \(error.localizedDescription)"
+        }
+    }
+
+    /// Apple no longer accepts the session. It is forgotten, the section
+    /// says why with the engine's sentence, and with a call to make again,
+    /// the sheet is asked for.
+    private func sessionEnded(_ message: String, retry: Retry?) {
+        forgetSession()
+        gptkVersions = .signInNeeded(message)
+        appendLog(message)
+        retryAfterSignIn = retry
+        if retry != nil { isSignInRequested = true }
+    }
+
+    // MARK: - Apple's GPTK terms
+
+    /// The user's answer to Apple's terms. Accepting is kept and Apply goes
+    /// on; declining downloads nothing.
+    public func answerGPTKTerms(accepted: Bool) async {
+        isAskingForGPTKTerms = false
+        guard accepted else {
+            appendLog("Apple's GPTK terms were not accepted; nothing was downloaded")
+            return
+        }
+        termsStore.acceptGPTKTerms()
+        appendLog("Accepted Apple's GPTK terms")
+        await apply()
     }
 
     /// Hosts the sign-in page loaded frames from, in this launch.
@@ -509,11 +667,32 @@ public final class AppModel {
 
     /// Runs every planned job, one after another, then checks the disk again
     /// so the rows show what is really there now.
+    ///
+    /// Before the first GPTK download, Apple's terms are asked for instead,
+    /// and nothing runs until the user accepts them.
     public func apply() async {
         guard applyBlockedReason == nil else { return }
         let jobs = plannedJobs()
-        await perform(jobs, labels: jobs.map(Self.section(of:)))
+        if !termsStore.acceptedGPTKTerms, jobs.contains(where: Self.downloadsGPTK) {
+            isAskingForGPTKTerms = true
+            return
+        }
+        await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true)
         selection = [:]
+    }
+
+    private static func downloadsGPTK(_ job: Job) -> Bool {
+        if case .installGPTK = job { return true }
+        return false
+    }
+
+    /// Asks the running Apply to stop. The engine still reports every
+    /// target; one it did not get to stays as it was.
+    public func cancelRun() {
+        guard let cancellation, !isCancelling else { return }
+        cancellation.cancel()
+        isCancelling = true
+        appendLog("Cancelling")
     }
 
     /// Puts one row back the way it was.
@@ -530,7 +709,7 @@ public final class AppModel {
         case .dxmt:
             job = .restoreDXMT(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
         }
-        await perform([job], labels: [section])
+        await perform([job], labels: [section], asksForSignIn: true)
     }
 
     /// Families whose bottles the Wine section lists, because they follow a
@@ -558,31 +737,69 @@ public final class AppModel {
         }
     }
 
-    private func perform(_ jobs: [Job], labels: [PatchSection]) async {
+    /// Runs the jobs one after another. A GPTK install Apple stops for want
+    /// of a sign-in asks for the sheet when `asksForSignIn`, and is made
+    /// again after it.
+    private func perform(_ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool) async {
         guard !jobs.isEmpty else { return }
         for (job, section) in zip(jobs, labels) {
             for target in job.targets { results[ResultKey(section, target)] = nil }
         }
         run = .running(step: "Starting")
+        let cancellation = Cancellation()
+        self.cancellation = cancellation
         var tally = Tally()
 
         for (job, section) in zip(jobs, labels) {
             var reported = Set<URL>()
+            var job = job
+            if case .installGPTK(let version, _, let runners, let bottles) = job {
+                // An account cookie past its date ends the session without
+                // asking Apple; the install waits for a sign-in like one
+                // Apple stopped.
+                guard let live = liveSession() else {
+                    sessionEnded(Self.signInExpired, retry: asksForSignIn ? Self.retry(of: job) : nil)
+                    for target in job.targets {
+                        results[ResultKey(section, target)] = .failed(Self.signInExpired)
+                        tally.count(.failed(Self.signInExpired))
+                    }
+                    continue
+                }
+                job = .installGPTK(version: version, session: live, runners: runners, bottles: bottles)
+            }
             do {
-                for try await event in engine.run(job) {
+                for try await event in engine.run(job, cancellation: cancellation) {
                     switch event {
                     case .step(let step):
                         run = .running(step: step)
+                        progress = nil
                     case .log(let line):
                         appendLog(line)
+                    case .progress(let now):
+                        progress = now
+                    case .cookies(let returned):
+                        keepReturned(returned)
                     case .finished(let target, let outcome):
                         reported.insert(target)
                         results[ResultKey(section, target)] = outcome
                         tally.count(outcome)
                     }
                 }
+            } catch EngineError.cancelled(let message) {
+                // Cancelled before anything changed: every target the engine
+                // did not report on is as it was.
+                progress = nil
+                appendLog(message)
+                for target in job.targets where !reported.contains(target) {
+                    results[ResultKey(section, target)] = .unchanged
+                    reported.insert(target)
+                    tally.count(.unchanged)
+                }
             } catch {
-                if case EngineError.appleSessionExpired = error { expireSession() }
+                progress = nil
+                if case EngineError.appleSessionExpired(let message) = error {
+                    sessionEnded(message, retry: asksForSignIn ? Self.retry(of: job) : nil)
+                }
                 appendLog("Failed: \(error.localizedDescription)")
                 for target in job.targets where !reported.contains(target) {
                     results[ResultKey(section, target)] = .failed(error.localizedDescription)
@@ -597,9 +814,19 @@ public final class AppModel {
                 tally.count(.failed(Self.noReport))
             }
         }
+        progress = nil
+        self.cancellation = nil
+        isCancelling = false
         run = .finished(tally)
         appendLog("Finished: \(tally.summary)")
         await refresh()
+        await retryIfSignedIn()
+    }
+
+    /// The install to make again after a sign-in; nil for any other job.
+    private static func retry(of job: Job) -> Retry? {
+        guard case .installGPTK(let version, _, let runners, let bottles) = job else { return nil }
+        return .install(version: version, runners: runners, bottles: bottles)
     }
 
     /// Result of a target the engine never reported on: it was not checked,

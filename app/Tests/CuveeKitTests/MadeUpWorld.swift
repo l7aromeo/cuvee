@@ -35,14 +35,18 @@ struct MadeUpWorld {
         bottles.appending(path: name, directoryHint: .isDirectory)
     }
 
-    /// The bridge's engine over this world.
-    var bridge: CuveeEngine {
+    /// The bridge's engine over this world, its signing key kept in memory.
+    var bridge: CuveeEngine { bridge(keys: MemoryKeys()) }
+
+    func bridge(keys: MemoryKeys) -> CuveeEngine {
         CuveeEngine.inFolders(
-            home: BackendEngine.path(of: home), applications: [BackendEngine.path(of: applications)])
+            home: BackendEngine.path(of: home), applications: [BackendEngine.path(of: applications)], keyStore: keys)
     }
 
     /// The app's engine over this world.
     var engine: BackendEngine { BackendEngine(engine: bridge) }
+
+    func engine(keys: MemoryKeys) -> BackendEngine { BackendEngine(engine: bridge(keys: keys)) }
 
     /// Adds a CrossOver bundle with no Wine inside: the engine finds it and
     /// has nothing to patch.
@@ -131,4 +135,26 @@ struct MadeUpWorld {
         "D3DM_DEVICE_DESCRIPTION" = "NVIDIA GeForce RTX 5090"
 
         """
+}
+
+/// The signing key in memory, as the Keychain would hold it, never the real
+/// Keychain. With a `failure`, every load and save fails with that sentence.
+final class MemoryKeys: KeyStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var key: Data?
+    private let failure: String?
+
+    init(failure: String? = nil) {
+        self.failure = failure
+    }
+
+    func load() throws -> Data? {
+        if let failure { throw KeyStoreError.Failed(message: failure) }
+        return lock.withLock { key }
+    }
+
+    func save(key: Data) throws {
+        if let failure { throw KeyStoreError.Failed(message: failure) }
+        lock.withLock { self.key = key }
+    }
 }

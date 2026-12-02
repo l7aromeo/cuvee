@@ -398,7 +398,16 @@ pub(crate) fn checksum(image: &[u8], field: usize) -> Option<u32> {
 }
 
 /// PE files built byte by byte, for tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is the test's failure"
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "some parts serve only core's own tests")
+)]
 pub(crate) mod testing {
     /// `IMAGE_FILE_MACHINE_I386` and `IMAGE_FILE_MACHINE_AMD64`.
     pub(crate) const I386: u16 = 0x014c;

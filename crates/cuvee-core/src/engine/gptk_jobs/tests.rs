@@ -5,7 +5,6 @@
 
 use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::*;
@@ -13,8 +12,7 @@ use crate::apple::testing::{Server, answer, redirect};
 use crate::apple::{AppleClient, AppleCookie, AppleError, GPTK_NAME_PREFIX, gptk_releases};
 use crate::authenticode::SignatureState;
 use crate::crossover::ProcessProbe;
-use crate::dmg::testing::{compressed, hdiutil_lock};
-use crate::gptk::install::testing::{Gptk, ORIGINAL_SITE};
+use crate::dmg::testing::hdiutil_lock;
 use crate::gptk::mirror::{self, MIRRORED};
 use crate::gptk::tree::Manifest;
 use crate::gptk::{GptkSource, Verifier};
@@ -75,14 +73,6 @@ fn apple(image: Vec<u8>) -> Server {
             redirect(302, "/unauthorized/", None)
         }
     })
-}
-
-struct Accept;
-
-impl Verifier for Accept {
-    fn verify_apple(&self, _: &Path) -> std::result::Result<(), String> {
-        Ok(())
-    }
 }
 
 /// Lists `running` as the only running programs.
@@ -147,38 +137,13 @@ struct Fixture {
 
 /// A made-up CrossOver bundle named `name`, holding CrossOver's own GPTK.
 fn bundle(root: &Path, name: &str) -> PathBuf {
-    let app = root.join(format!("Applications/{name}.app"));
-    let lib = app.join("Contents/SharedSupport/CrossOver/lib");
-    fs::create_dir_all(lib.join("wine/x86_64-unix")).unwrap();
-    let mut info = plist::Dictionary::new();
-    info.insert(
-        "CFBundleIdentifier".into(),
-        "com.codeweavers.CrossOver".into(),
-    );
-    info.insert("CFBundleVersion".into(), VERSION.into());
-    plist::Value::Dictionary(info)
-        .to_file_xml(app.join("Contents/Info.plist"))
-        .unwrap();
-    Gptk::crossover(ORIGINAL_SITE, 1).write(&lib.join("apple_gptk"));
-    // CrossOver's fallback, which is only shown.
-    Gptk::crossover(ORIGINAL_SITE, 7).write(&lib.join("apple_gptk3"));
-    app
+    crate::testing::crossover_bundle(root, name, VERSION)
 }
 
 /// Apple's image as these tests serve it, made once per run: converting
 /// takes seconds, and every test would pay them again per mutant.
 fn image() -> Vec<u8> {
-    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
-    IMAGE
-        .get_or_init(|| {
-            let _hdiutil = hdiutil_lock();
-            let dir = tempfile::tempdir().unwrap();
-            let image = compressed(dir.path(), "GPTK", |source| {
-                Gptk::image(ORIGINAL_SITE, 2).write(&source.join("redist/lib"));
-            });
-            fs::read(image).unwrap()
-        })
-        .clone()
+    crate::testing::gptk_image()
 }
 
 fn fixture() -> Fixture {
@@ -223,7 +188,7 @@ impl Fixture {
     fn engine_without_key(&self) -> Engine {
         Engine::new(self.paths.clone())
             .with_apple(AppleClient::local(self.server.port, Duration::from_secs(2)))
-            .with_verifier(Box::new(Accept))
+            .with_verifier(Box::new(crate::testing::AcceptApple))
             .with_process_probe(Box::new(Running(Vec::new())))
             .with_signer(Box::new(FakeSigner::default()))
     }

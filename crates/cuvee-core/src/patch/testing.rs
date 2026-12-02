@@ -11,7 +11,7 @@ use super::Signer;
 /// verifies only with content that was signed, or an original's vendor
 /// signature.
 #[derive(Default)]
-pub(crate) struct FakeSigner {
+pub struct FakeSigner {
     pub fail: bool,
     pub signed: AtomicUsize,
     pub contents: Mutex<Vec<Vec<u8>>>,

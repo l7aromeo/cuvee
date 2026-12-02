@@ -47,8 +47,10 @@ private struct World {
     /// The made-up Yaagl folder's name for its Wine build.
     static let yaaglWineTag = "1.0-made-up"
 
-    var engine: CuveeEngine {
-        CuveeEngine.inFolders(home: Self.path(home), applications: [Self.path(applications)])
+    var engine: CuveeEngine { engine(keys: Keys()) }
+
+    func engine(keys: Keys) -> CuveeEngine {
+        CuveeEngine.inFolders(home: Self.path(home), applications: [Self.path(applications)], keyStore: keys)
     }
 
     func remove() {
@@ -90,6 +92,7 @@ private final class Heard: JobListener, @unchecked Sendable {
     private var heardSteps: [String] = []
     private var heardLines: [String] = []
     private var heardFinished: [(path: String, outcome: TargetOutcome)] = []
+    private var heardProgress: [(done: UInt64, total: UInt64?)] = []
 
     func step(text: String) {
         lock.withLock { heardSteps.append(text) }
@@ -103,10 +106,53 @@ private final class Heard: JobListener, @unchecked Sendable {
         lock.withLock { heardFinished.append((path, outcome)) }
     }
 
+    func progress(done: UInt64, total: UInt64?) {
+        lock.withLock { heardProgress.append((done, total)) }
+    }
+
     var steps: [String] { lock.withLock { heardSteps } }
     var lines: [String] { lock.withLock { heardLines } }
     var finished: [(path: String, outcome: TargetOutcome)] { lock.withLock { heardFinished } }
+    var heardNothing: Bool {
+        lock.withLock { heardSteps.isEmpty && heardLines.isEmpty && heardFinished.isEmpty && heardProgress.isEmpty }
+    }
 }
+
+/// A key store in memory, as the Keychain would be, that fails with
+/// `failure` when one is given.
+private final class Keys: KeyStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var key: Data?
+    private let failure: String?
+
+    init(failure: String? = nil) {
+        self.failure = failure
+    }
+
+    func load() throws -> Data? {
+        if let failure { throw KeyStoreError.Failed(message: failure) }
+        return lock.withLock { key }
+    }
+
+    func save(key: Data) throws {
+        if let failure { throw KeyStoreError.Failed(message: failure) }
+        lock.withLock { self.key = key }
+    }
+}
+
+/// Cookies of each kind the jar keeps; the values are made up.
+private let madeUpCookies = [
+    AppleCookie(name: "myacinfo", value: "made-up-session", domain: "apple.com", path: "/", expires: nil),
+    AppleCookie(
+        name: "DSESSIONID", value: "\"made-up-quoted\"", domain: "developer.apple.com",
+        path: "/services-account", expires: 1_900_000_000),
+]
+
+/// A release as the engine lists one; the path is made up.
+private let madeUpRelease = GptkRelease(
+    name: "Evaluation environment for Windows games 4.0 beta 3", version: "4.0 beta 3",
+    date: ListingDate(year: 2026, month: 10, day: 7, hour: 18, minute: 5),
+    remotePath: "/Developer_Tools/made_up/made_up.dmg")
 
 @Test func runnersAndBottlesArriveAsTheEngineReadThem() throws {
     let world = try World()
@@ -203,4 +249,45 @@ private final class Heard: JobListener, @unchecked Sendable {
     #expect(heard.steps.isEmpty)
     #expect(heard.lines.isEmpty)
     #expect(heard.finished.isEmpty)
+}
+
+@Test func aCookieJarGivesBackTheCookiesSwiftMadeItWith() throws {
+    let jar = try CookieJar(cookies: madeUpCookies)
+    #expect(jar.cookies() == madeUpCookies)
+}
+
+@Test func anInstallCancelledBeforeItStartsThrowsCancelledWithoutAskingApple() throws {
+    let world = try World()
+    defer { world.remove() }
+    let heard = Heard()
+    let jar = try CookieJar(cookies: madeUpCookies)
+    let cancel = CancelToken()
+    cancel.cancel()
+
+    #expect {
+        try world.engine.installGptk(
+            apps: [World.path(world.app)], bottles: [], release: madeUpRelease, jar: jar, listener: heard, cancel: cancel)
+    } throws: { error in
+        guard case EngineError.Cancelled = error else { return false }
+        return true
+    }
+    #expect(heard.heardNothing)
+    #expect(jar.cookies() == madeUpCookies)
+}
+
+@Test func aSwiftKeyStoreFailureStopsAnInstallWithItsSentence() throws {
+    let world = try World()
+    defer { world.remove() }
+    let heard = Heard()
+    let jar = try CookieJar(cookies: madeUpCookies)
+
+    #expect {
+        try world.engine(keys: Keys(failure: "The Keychain is locked.")).installGptk(
+            apps: [World.path(world.app)], bottles: [], release: madeUpRelease, jar: jar, listener: heard,
+            cancel: CancelToken())
+    } throws: { error in
+        guard case EngineError.Failed(let message) = error else { return false }
+        return message.contains("The Keychain is locked.")
+    }
+    #expect(heard.heardNothing)
 }

@@ -6,6 +6,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
+
+use cuvee_core::testing::{Server, answer};
 
 use super::*;
 
@@ -27,6 +30,15 @@ const BOTTLE_CONF: &str = r#"[Bottle]
 [EnvironmentVariables]
 "CX_GRAPHICS_BACKEND" = "d3dmetal"
 "#;
+
+/// How long the local Apple may stall before a read gives up.
+const APPLE_STALL: Duration = Duration::from_secs(5);
+
+/// A local Apple that answers every request with an error, for jobs that
+/// must stop before they ask Apple anything.
+fn unreachable_apple() -> Server {
+    Server::start(|_, _| answer(500, &[], b""))
+}
 
 /// The made-up Yaagl folder's name for its Wine build.
 const YAAGL_WINE_TAG: &str = "1.0-made-up";
@@ -89,7 +101,23 @@ impl World {
     }
 
     fn engine(&self) -> Arc<CuveeEngine> {
-        CuveeEngine::in_folders(text(&self.home()), vec![text(&self.applications())])
+        self.engine_with(Arc::new(Keys::default()))
+    }
+
+    fn engine_with(&self, keys: Arc<Keys>) -> Arc<CuveeEngine> {
+        CuveeEngine::in_folders(text(&self.home()), vec![text(&self.applications())], keys)
+    }
+
+    /// An engine for GPTK jobs, whose Apple is `apple`: a local server, so
+    /// no test reaches Apple.
+    fn gptk_engine(&self, keys: Arc<Keys>, apple: &Server) -> Arc<CuveeEngine> {
+        let mut paths = core::Paths::under_home(&self.home());
+        paths.applications = vec![self.applications()];
+        Arc::new(CuveeEngine {
+            engine: core::Engine::new(paths)
+                .with_key_store(Box::new(handles::ForeignKeyStore(keys)))
+                .with_apple(core::AppleClient::local(apple.port, APPLE_STALL)),
+        })
     }
 }
 
@@ -102,6 +130,7 @@ struct Heard {
     steps: Mutex<Vec<String>>,
     lines: Mutex<Vec<String>>,
     finished: Mutex<Vec<(String, TargetOutcome)>>,
+    progress: Mutex<Vec<(u64, Option<u64>)>>,
 }
 
 impl JobListener for Heard {
@@ -115,6 +144,50 @@ impl JobListener for Heard {
 
     fn target_finished(&self, path: String, outcome: TargetOutcome) {
         self.finished.lock().unwrap().push((path, outcome));
+    }
+
+    fn progress(&self, done: u64, total: Option<u64>) {
+        self.progress.lock().unwrap().push((done, total));
+    }
+}
+
+impl Heard {
+    fn heard_nothing(&self) -> bool {
+        self.steps.lock().unwrap().is_empty()
+            && self.lines.lock().unwrap().is_empty()
+            && self.finished.lock().unwrap().is_empty()
+            && self.progress.lock().unwrap().is_empty()
+    }
+}
+
+/// A key store in memory, as the app's Keychain would be, that fails with
+/// `failure` when one is set.
+#[derive(Default)]
+struct Keys {
+    key: Mutex<Option<Vec<u8>>>,
+    failure: Option<String>,
+}
+
+impl KeyStore for Keys {
+    fn load(&self) -> Result<Option<Vec<u8>>, KeyStoreError> {
+        match &self.failure {
+            Some(message) => Err(KeyStoreError::Failed {
+                message: message.clone(),
+            }),
+            None => Ok(self.key.lock().unwrap().clone()),
+        }
+    }
+
+    fn save(&self, key: Vec<u8>) -> Result<(), KeyStoreError> {
+        match &self.failure {
+            Some(message) => Err(KeyStoreError::Failed {
+                message: message.clone(),
+            }),
+            None => {
+                *self.key.lock().unwrap() = Some(key);
+                Ok(())
+            }
+        }
     }
 }
 
@@ -540,6 +613,332 @@ fn every_gptk_source_kind_and_signature_state_crosses_unchanged() {
     }
 }
 
+/// A cookie of each kind the jar keeps: a session cookie for one host and
+/// a lasting one for a domain. The values are made up.
+fn made_up_cookies() -> Vec<AppleCookie> {
+    vec![
+        AppleCookie {
+            name: "myacinfo".into(),
+            value: "made-up-session".into(),
+            domain: "apple.com".into(),
+            path: "/".into(),
+            expires: None,
+        },
+        AppleCookie {
+            name: "DSESSIONID".into(),
+            value: "\"made-up-quoted\"".into(),
+            domain: "developer.apple.com".into(),
+            path: "/services-account".into(),
+            expires: Some(1_900_000_000),
+        },
+    ]
+}
+
+/// A release as the engine lists one; the path is made up.
+fn made_up_release() -> GptkRelease {
+    GptkRelease {
+        name: "Evaluation environment for Windows games 4.0 beta 3".into(),
+        version: "4.0 beta 3".into(),
+        date: ListingDate {
+            year: 2026,
+            month: 10,
+            day: 7,
+            hour: 18,
+            minute: 5,
+        },
+        remote_path: "/Developer_Tools/made_up/made_up.dmg".into(),
+    }
+}
+
+#[test]
+fn a_cookie_jar_gives_back_every_field_of_the_cookies_it_was_made_with() {
+    let jar = CookieJar::new(made_up_cookies()).unwrap();
+    assert_eq!(jar.cookies(), made_up_cookies());
+}
+
+#[test]
+fn a_cookie_jar_refuses_a_name_given_twice_with_the_engine_s_sentence() {
+    let mut cookies = made_up_cookies();
+    cookies[1].name = cookies[0].name.clone();
+    let result = CookieJar::new(cookies);
+    let expected = core::AppleError::DuplicateCookie {
+        name: "myacinfo".into(),
+    }
+    .to_string();
+    assert!(
+        matches!(&result, Err(EngineError::Failed { message }) if *message == expected),
+        "{:?}",
+        result.err()
+    );
+}
+
+#[test]
+fn a_cookie_s_value_is_never_printed() {
+    let printed = format!("{:?}", made_up_cookies());
+    assert!(printed.contains("myacinfo"), "{printed}");
+    assert!(!printed.contains("made-up-session"), "{printed}");
+    assert!(!printed.contains("made-up-quoted"), "{printed}");
+}
+
+#[test]
+fn a_release_the_engine_lists_comes_back_from_the_app_unchanged() {
+    let listed = core::GptkRelease {
+        name: "Evaluation environment for Windows games 4.0 beta 3".into(),
+        version: core::GptkVersion::parse("4.0 beta 3").unwrap(),
+        date: core::ListingDate {
+            year: 2026,
+            month: 10,
+            day: 7,
+            hour: 18,
+            minute: 5,
+        },
+        remote_path: "/Developer_Tools/made_up/made_up.dmg".into(),
+    };
+    let crossed = GptkRelease::from(listed.clone());
+    assert_eq!(crossed, made_up_release());
+    assert_eq!(core::GptkRelease::try_from(crossed).unwrap(), listed);
+}
+
+#[test]
+fn a_release_whose_version_the_engine_would_not_write_is_refused_naming_it() {
+    let mut release = made_up_release();
+    release.version = "four".into();
+    let result = core::GptkRelease::try_from(release);
+    assert!(
+        matches!(&result, Err(EngineError::Failed { message }) if message.contains("\"four\"")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_cancel_from_the_app_is_seen_by_the_engine_s_token() {
+    let cancel = CancelToken::new();
+    assert!(!cancel.is_cancelled());
+    let engine_side = cancel.0.clone();
+    cancel.cancel();
+    assert!(engine_side.is_cancelled());
+    assert!(cancel.is_cancelled());
+}
+
+#[test]
+fn the_engine_keeps_its_key_in_the_app_s_store_and_reads_it_back() {
+    let keys = Arc::new(Keys::default());
+    let store = handles::ForeignKeyStore(keys.clone());
+    assert_eq!(core::KeyStore::load(&store), Ok(None));
+    core::KeyStore::save(&store, b"made-up key").unwrap();
+    assert_eq!(
+        keys.key.lock().unwrap().as_deref(),
+        Some(&b"made-up key"[..])
+    );
+    assert_eq!(
+        core::KeyStore::load(&store),
+        Ok(Some(b"made-up key".to_vec()))
+    );
+}
+
+#[test]
+fn a_key_store_failure_reaches_the_engine_as_the_app_s_sentence() {
+    let keys = Arc::new(Keys {
+        failure: Some("The Keychain is locked.".into()),
+        ..Keys::default()
+    });
+    let store = handles::ForeignKeyStore(keys);
+    assert_eq!(
+        core::KeyStore::load(&store),
+        Err("The Keychain is locked.".to_owned())
+    );
+    assert_eq!(
+        core::KeyStore::save(&store, b"made-up key"),
+        Err("The Keychain is locked.".to_owned())
+    );
+}
+
+#[test]
+fn an_undeclared_swift_error_in_the_key_store_keeps_its_reason() {
+    let error = KeyStoreError::from(uniffi::UnexpectedUniFFICallbackError::new("made-up reason"));
+    assert_eq!(error.to_string(), "made-up reason");
+}
+
+#[test]
+fn download_progress_reaches_the_listener_as_the_engine_counted_it() {
+    let heard = Arc::new(Heard::default());
+    let listening = Listening(heard.clone());
+    core::JobSink::progress(&listening, 5, Some(10));
+    core::JobSink::progress(&listening, 7, None);
+    assert_eq!(*heard.progress.lock().unwrap(), [(5, Some(10)), (7, None)]);
+}
+
+#[test]
+fn installing_gptk_into_what_is_no_crossover_fails_before_apple_is_asked() {
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let jar = CookieJar::new(made_up_cookies()).unwrap();
+    let apple = unreachable_apple();
+    let result = world
+        .gptk_engine(Arc::new(Keys::default()), &apple)
+        .install_gptk(
+            vec![text(&world.home())],
+            Vec::new(),
+            made_up_release(),
+            jar.clone(),
+            heard.clone(),
+            CancelToken::new(),
+        );
+    assert!(
+        matches!(result, Err(EngineError::NotRunner { .. })),
+        "{result:?}"
+    );
+    assert!(heard.heard_nothing());
+    assert_eq!(jar.cookies(), made_up_cookies());
+    assert!(apple.seen().is_empty(), "{:?}", apple.seen());
+}
+
+#[test]
+fn an_install_cancelled_before_it_starts_is_cancelled_without_asking_apple() {
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let jar = CookieJar::new(made_up_cookies()).unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let apple = unreachable_apple();
+    let result = world
+        .gptk_engine(Arc::new(Keys::default()), &apple)
+        .install_gptk(
+            vec![text(&world.app())],
+            Vec::new(),
+            made_up_release(),
+            jar.clone(),
+            heard.clone(),
+            cancel,
+        );
+    assert!(
+        matches!(result, Err(EngineError::Cancelled { .. })),
+        "{result:?}"
+    );
+    assert!(heard.heard_nothing());
+    assert_eq!(jar.cookies(), made_up_cookies());
+    assert!(apple.seen().is_empty(), "{:?}", apple.seen());
+}
+
+#[test]
+fn restoring_gptk_on_what_is_no_crossover_fails_before_the_listener_hears_anything() {
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let result = world
+        .engine()
+        .restore_gptk(vec![text(&world.home())], Vec::new(), heard.clone());
+    assert!(
+        matches!(result, Err(EngineError::NotRunner { .. })),
+        "{result:?}"
+    );
+    assert!(heard.heard_nothing());
+}
+
+#[test]
+fn a_gptk_job_s_report_carries_each_install_and_bottle_as_the_engine_read_them() {
+    let app = PathBuf::from("/Applications/CrossOver.app");
+    let bottle = PathBuf::from("/Bottles/Games");
+    let mirrored = bottle.join("drive_c/windows/system32/nvngx.dll");
+    let dll =
+        app.join("Contents/SharedSupport/CrossOver/lib/apple_gptk/wine/x86_64-windows/dxgi.dll");
+    let report = GptkJobReport::from(core::GptkJobReport {
+        installs: vec![core::GptkInstallResult {
+            path: app.clone(),
+            name: "CrossOver".into(),
+            outcome: core::TargetOutcome::Done,
+            source: core::GptkSource::Cuvee {
+                release: "4.0 beta 3".into(),
+            },
+            dlls: vec![core::DllSignature {
+                label: "dxgi.dll".into(),
+                path: dll.clone(),
+                state: core::SignatureState::Ours,
+            }],
+            identity: core::Report {
+                files: Vec::new(),
+                summary: core::Summary::Patched,
+            },
+        }],
+        bottles: vec![core::GptkBottleResult {
+            path: bottle.clone(),
+            name: "Games".into(),
+            outcome: core::TargetOutcome::PartlyDone {
+                reason: "made-up reason".into(),
+            },
+            files: vec![core::FileReport {
+                label: "nvngx.dll".into(),
+                path: mirrored.clone(),
+                before: core::FileState::Missing,
+                after: core::FileState::Patched,
+                outcome: core::Outcome::Patched,
+            }],
+        }],
+    });
+    assert_eq!(
+        report,
+        GptkJobReport {
+            installs: vec![GptkInstallResult {
+                path: text(&app),
+                name: "CrossOver".into(),
+                outcome: TargetOutcome::Done,
+                source: GptkSource::Cuvee {
+                    release: "4.0 beta 3".into()
+                },
+                dlls: vec![DllSignature {
+                    label: "dxgi.dll".into(),
+                    path: text(&dll),
+                    state: SignatureState::Ours,
+                }],
+                identity: PatchReport {
+                    files: Vec::new(),
+                    summary: PatchSummary::Patched,
+                },
+            }],
+            bottles: vec![GptkBottleResult {
+                path: text(&bottle),
+                name: "Games".into(),
+                outcome: TargetOutcome::PartlyDone {
+                    reason: "made-up reason".into()
+                },
+                files: vec![FileReport {
+                    label: "nvngx.dll".into(),
+                    path: text(&mirrored),
+                    before: FileState::Missing,
+                    after: FileState::Patched,
+                    outcome: FileOutcome::Patched,
+                }],
+            }],
+        }
+    );
+}
+
+#[test]
+fn an_install_whose_key_store_fails_stops_with_the_app_s_sentence_before_apple_is_asked() {
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let jar = CookieJar::new(made_up_cookies()).unwrap();
+    let keys = Arc::new(Keys {
+        failure: Some("The Keychain is locked.".into()),
+        ..Keys::default()
+    });
+    let apple = unreachable_apple();
+    let result = world.gptk_engine(keys, &apple).install_gptk(
+        vec![text(&world.app())],
+        Vec::new(),
+        made_up_release(),
+        jar.clone(),
+        heard.clone(),
+        CancelToken::new(),
+    );
+    assert!(
+        matches!(&result, Err(EngineError::Failed { message }) if message.contains("The Keychain is locked.")),
+        "{result:?}"
+    );
+    assert!(heard.heard_nothing());
+    assert_eq!(jar.cookies(), made_up_cookies());
+    assert!(apple.seen().is_empty(), "{:?}", apple.seen());
+}
+
 #[test]
 fn a_job_given_nothing_to_work_on_is_nothing_named_with_the_engine_s_sentence() {
     let sentence = core::Error::NothingNamed.to_string();
@@ -588,5 +987,80 @@ fn a_bottle_carries_its_trust_in_cuvee_s_root_and_its_gptk_dlls() {
             after: FileState::Patched,
             outcome: FileOutcome::Patched,
         }]
+    );
+}
+
+#[test]
+fn the_listing_comes_from_apple_with_its_renewed_cookie_in_the_jar() {
+    let world = World::new();
+    let apple = Server::start(|_, _| {
+        let body = format!(
+            r#"{{"resultCode":0,"downloads":[{{"name":"{}4.0 beta 3","dateModified":"10/7/26 18:05","files":[{{"remotePath":"/Developer_Tools/made_up/made_up.dmg"}}]}}]}}"#,
+            core::GPTK_NAME_PREFIX
+        );
+        answer(
+            200,
+            &[
+                ("Content-Type", "application/json"),
+                ("Set-Cookie", "myacinfo=made-up-renewed; Path=/"),
+            ],
+            body.as_bytes(),
+        )
+    });
+    let jar = CookieJar::new(made_up_cookies()).unwrap();
+    let releases = world
+        .gptk_engine(Arc::new(Keys::default()), &apple)
+        .list_gptk_releases(jar.clone())
+        .unwrap();
+    assert_eq!(releases, vec![made_up_release()]);
+    assert_eq!(apple.seen().len(), 1);
+    let renewed = jar
+        .cookies()
+        .into_iter()
+        .find(|cookie| cookie.domain == "127.0.0.1")
+        .unwrap();
+    assert_eq!(renewed.name, "myacinfo");
+    assert_eq!(renewed.value, "made-up-renewed");
+}
+
+#[test]
+fn an_install_naming_only_bottles_is_nothing_named_before_apple_is_asked() {
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let jar = CookieJar::new(made_up_cookies()).unwrap();
+    let apple = unreachable_apple();
+    let result = world
+        .gptk_engine(Arc::new(Keys::default()), &apple)
+        .install_gptk(
+            Vec::new(),
+            vec![text(&world.bottle())],
+            made_up_release(),
+            jar.clone(),
+            heard.clone(),
+            CancelToken::new(),
+        );
+    assert!(
+        matches!(result, Err(EngineError::NothingNamed { .. })),
+        "{result:?}"
+    );
+    assert!(heard.heard_nothing());
+    assert!(apple.seen().is_empty(), "{:?}", apple.seen());
+}
+
+#[test]
+fn restoring_a_bottle_alone_reports_it_once_to_the_listener_and_in_the_report() {
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let report = world
+        .engine()
+        .restore_gptk(Vec::new(), vec![text(&world.bottle())], heard.clone())
+        .unwrap();
+    assert!(report.installs.is_empty());
+    assert_eq!(report.bottles.len(), 1, "{report:?}");
+    let bottle = &report.bottles[0];
+    assert_eq!(bottle.path, text(&world.bottle()));
+    assert_eq!(
+        *heard.finished.lock().unwrap(),
+        [(bottle.path.clone(), bottle.outcome.clone())]
     );
 }

@@ -12,6 +12,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod error;
+mod handles;
 mod types;
 
 use std::path::{Path, PathBuf};
@@ -19,13 +20,17 @@ use std::sync::Arc;
 
 use cuvee_core as core;
 
-pub use error::EngineError;
+pub use error::{EngineError, KeyStoreError};
+pub use handles::{CancelToken, CookieJar, KeyStore};
 pub use types::{
-    Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult,
-    DllSignature, FileOutcome, FileReport, FileState, GptkFolder, GptkKind, GptkResult, GptkSource,
-    JobReport, PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult, SignatureState,
+    AppleCookie, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult,
+    DllSignature, FileOutcome, FileReport, FileState, GptkBottleResult, GptkFolder,
+    GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport,
+    ListingDate, PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult, SignatureState,
     TargetOutcome,
 };
+
+use handles::ForeignKeyStore;
 
 uniffi::setup_scaffolding!();
 
@@ -44,8 +49,13 @@ pub trait JobListener: Send + Sync {
     /// A line for the log.
     fn log(&self, line: String);
     /// One target of the job is done. Each target is reported exactly once:
-    /// the runner first, then each bottle in the order given.
+    /// for an identity job the runner first, then each bottle in the order
+    /// given; for a GPTK job each CrossOver, then each bottle, in the order
+    /// given.
     fn target_finished(&self, path: String, outcome: TargetOutcome);
+    /// How far a long step has come, such as a download: `done` of
+    /// `total`, when the total is known.
+    fn progress(&self, done: u64, total: Option<u64>);
 }
 
 /// Hands the engine's progress to a [`JobListener`].
@@ -64,6 +74,14 @@ impl core::JobSink for Listening {
         self.0
             .target_finished(types::text(path), outcome.clone().into());
     }
+
+    fn progress(&self, done: u64, total: Option<u64>) {
+        self.0.progress(done, total);
+    }
+}
+
+fn path_bufs(texts: Vec<String>) -> Vec<PathBuf> {
+    texts.into_iter().map(PathBuf::from).collect()
 }
 
 /// The patching engine for one user's folders.
@@ -76,25 +94,26 @@ pub struct CuveeEngine {
 impl CuveeEngine {
     /// The engine for the user running the app: their applications, their
     /// CrossOver bottle folder, Yaagl's folders, and Cuvee's own folder for
-    /// kept originals.
+    /// kept originals. The key that signs GPTK's DLLs is kept in
+    /// `key_store`.
     #[uniffi::constructor]
-    pub fn for_current_user() -> Result<Arc<Self>, EngineError> {
+    pub fn for_current_user(key_store: Arc<dyn KeyStore>) -> Result<Arc<Self>, EngineError> {
         let paths = core::Paths::for_current_user()?;
-        Ok(Arc::new(CuveeEngine {
-            engine: core::Engine::new(paths),
-        }))
+        Ok(CuveeEngine::with(paths, key_store))
     }
 
     /// An engine that takes `home` as the home folder and looks for apps
     /// only in `applications`. For tests, which must never see what is
     /// installed on the machine they run on.
     #[uniffi::constructor]
-    pub fn in_folders(home: String, applications: Vec<String>) -> Arc<Self> {
+    pub fn in_folders(
+        home: String,
+        applications: Vec<String>,
+        key_store: Arc<dyn KeyStore>,
+    ) -> Arc<Self> {
         let mut paths = core::Paths::under_home(Path::new(&home));
-        paths.applications = applications.into_iter().map(PathBuf::from).collect();
-        Arc::new(CuveeEngine {
-            engine: core::Engine::new(paths),
-        })
+        paths.applications = path_bufs(applications);
+        CuveeEngine::with(paths, key_store)
     }
 
     /// Every runner found in its usual place.
@@ -147,6 +166,62 @@ impl CuveeEngine {
             self.engine
                 .restore_identity(Path::new(&runner), &bottles, &Listening(listener))?;
         Ok(report.into())
+    }
+
+    /// The GPTK releases Apple offers the signed-in Apple ID, newest first.
+    /// `jar` is left as Apple left it, whether the call succeeds or not.
+    pub fn list_gptk_releases(&self, jar: Arc<CookieJar>) -> Result<Vec<GptkRelease>, EngineError> {
+        let releases = self.engine.list_gptk_releases(&mut jar.held())?;
+        Ok(releases.into_iter().map(Into::into).collect())
+    }
+
+    /// Downloads `release` with `jar`'s cookies, installs it into each
+    /// CrossOver at `apps` and puts it into each bottle at `bottles`. `jar`
+    /// is left as Apple left it. `cancel` stops the job between steps.
+    pub fn install_gptk(
+        &self,
+        apps: Vec<String>,
+        bottles: Vec<String>,
+        release: GptkRelease,
+        jar: Arc<CookieJar>,
+        listener: Arc<dyn JobListener>,
+        cancel: Arc<CancelToken>,
+    ) -> Result<GptkJobReport, EngineError> {
+        let release = core::GptkRelease::try_from(release)?;
+        let report = self.engine.install_gptk(
+            &path_bufs(apps),
+            &path_bufs(bottles),
+            &release,
+            &mut jar.held(),
+            &Listening(listener),
+            &cancel.0,
+        )?;
+        Ok(report.into())
+    }
+
+    /// Puts CrossOver's own GPTK back into each CrossOver at `apps`, where
+    /// it was kept for that version, and puts back what each bottle at
+    /// `bottles` had before GPTK.
+    pub fn restore_gptk(
+        &self,
+        apps: Vec<String>,
+        bottles: Vec<String>,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<GptkJobReport, EngineError> {
+        let report = self.engine.restore_gptk(
+            &path_bufs(apps),
+            &path_bufs(bottles),
+            &Listening(listener),
+        )?;
+        Ok(report.into())
+    }
+}
+
+impl CuveeEngine {
+    fn with(paths: core::Paths, key_store: Arc<dyn KeyStore>) -> Arc<Self> {
+        Arc::new(CuveeEngine {
+            engine: core::Engine::new(paths).with_key_store(Box::new(ForeignKeyStore(key_store))),
+        })
     }
 }
 

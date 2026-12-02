@@ -21,3 +21,13 @@ unsafe_code = "forbid"
 # Expected failures are returned as errors; a panic is for broken invariants.
 unwrap_used = "deny"
 expect_used = "deny"
+
+# RSA key generation runs in tests (Cuvee's signing chain), and unoptimised
+# big-integer arithmetic makes one 3072-bit key take tens of seconds. These
+# two crates are built optimised even in debug and test builds, so a test
+# that reaches key generation finishes in a second.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3

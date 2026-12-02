@@ -7,6 +7,12 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Made-up stand-ins (a local server for Apple, a made-up GPTK image and
+# CrossOver bundle) for tests of crates built on this one; off in every
+# release build.
+test-support = []
+
 [dependencies]
 authenticode = { version = "0.6.0", features = ["object", "std"] }
 cms = { version = "0.2.3", features = ["builder"] }

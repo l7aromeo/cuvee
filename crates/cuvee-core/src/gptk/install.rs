@@ -667,7 +667,16 @@ pub(crate) fn restore(work: &Work) -> Result<Done, Stop> {
 /// Made-up GPTK trees for tests: DLLs built byte by byte, signed by a
 /// made-up vendor or not at all, and a D3DMetal that is a small Mach-O
 /// with one identity site found by its bytes.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is the test's failure"
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "some parts serve only core's own tests")
+)]
 pub(crate) mod testing {
     use std::fs;
     use std::os::unix::fs::symlink;

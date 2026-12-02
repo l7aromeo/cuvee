@@ -1,5 +1,6 @@
 import CuveeBackend
 import Foundation
+import Synchronization
 
 /// The real engine: the Rust code behind the UniFFI bindings in
 /// `CuveeBackend`.
@@ -9,18 +10,18 @@ import Foundation
 /// block and their records are not `Sendable`, so each call runs on a
 /// background queue and is turned into this module's own types there.
 ///
-/// The engine cannot list or install GPTK or DXMT builds yet; those calls
-/// throw ``EngineError/notImplemented(_:)``, and ``unavailableSections``
-/// says so for the window.
+/// The engine cannot list or install DXMT builds yet; those calls throw
+/// ``EngineError/notImplemented(_:)``, and ``unavailableSections`` says so
+/// for the window.
 public struct BackendEngine: PatchEngine {
     private let engine: Result<CuveeEngine, EngineError>
 
     /// The engine for the signed-in Mac user: their home folder and the
-    /// usual Applications folders. If it cannot start, every call throws
-    /// the reason.
+    /// usual Applications folders, with the signing key in their Keychain.
+    /// If it cannot start, every call throws the reason.
     public init() {
         do {
-            engine = .success(try CuveeEngine.forCurrentUser())
+            engine = .success(try CuveeEngine.forCurrentUser(keyStore: KeychainSigningKeyStore()))
         } catch {
             engine = .failure(Self.translate(error))
         }
@@ -39,7 +40,6 @@ public struct BackendEngine: PatchEngine {
 
     /// What the engine does not offer yet, in the words the window shows.
     static let unavailable: [PatchSection: String] = [
-        .gptk: "Cuvee cannot download or install GPTK yet. The rows show what it found.",
         .dxmt: "Cuvee cannot download or install DXMT builds yet. The rows show what it found.",
     ]
 
@@ -61,8 +61,23 @@ public struct BackendEngine: PatchEngine {
         return try await call { engine in Self.bottle(try engine.inspectBottle(path: path)) }
     }
 
-    public func listGPTKVersions(session: AppleSession) async throws -> [GPTKVersion] {
-        throw EngineError.notImplemented("listing GPTK versions")
+    public func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        let engine: CuveeEngine
+        let jar: CookieJar
+        do {
+            engine = try self.engine.get()
+            jar = try Self.jar(session)
+        } catch {
+            return AppleReply(.failure(error), cookies: nil)
+        }
+        // Apple may renew the session on a failed call too, so the jar goes
+        // back either way.
+        do {
+            let versions = try await offMainThread { try engine.listGptkReleases(jar: jar).map(Self.version) }
+            return AppleReply(.success(versions), cookies: Self.returned(jar))
+        } catch {
+            return AppleReply(.failure(Self.translate(error)), cookies: Self.returned(jar))
+        }
     }
 
     public func listDXMTBuilds() async throws -> [DXMTBuild] {
@@ -70,6 +85,10 @@ public struct BackendEngine: PatchEngine {
     }
 
     public func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
+        run(job, cancellation: Cancellation())
+    }
+
+    public func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
         AsyncThrowingStream { continuation in
             let engine: CuveeEngine
             do {
@@ -78,33 +97,47 @@ public struct BackendEngine: PatchEngine {
                 continuation.finish(throwing: error)
                 return
             }
-            let runner: URL
-            let bottles: [URL]
-            let restoring: Bool
+            let listener = StreamListener(continuation)
+            let work: @Sendable () throws -> Void
             switch job {
-            case .applyWineIdentity(let target, let targets):
-                (runner, bottles, restoring) = (target, targets, false)
-            case .restoreWineIdentity(let target, let targets):
-                (runner, bottles, restoring) = (target, targets, true)
-            case .installGPTK, .restoreGPTK:
-                continuation.finish(throwing: EngineError.notImplemented("installing or restoring GPTK"))
-                return
+            case .applyWineIdentity(let runner, let bottles):
+                let (runner, bottles) = (Self.path(of: runner), bottles.map(Self.path(of:)))
+                work = { _ = try engine.applyIdentity(runner: runner, bottles: bottles, listener: listener) }
+            case .restoreWineIdentity(let runner, let bottles):
+                let (runner, bottles) = (Self.path(of: runner), bottles.map(Self.path(of:)))
+                work = { _ = try engine.restoreIdentity(runner: runner, bottles: bottles, listener: listener) }
+            case .installGPTK(let version, let session, let runners, let bottles):
+                let release: GptkRelease
+                let jar: CookieJar
+                do {
+                    release = try Self.release(of: version)
+                    jar = try Self.jar(session)
+                } catch {
+                    continuation.finish(throwing: error)
+                    return
+                }
+                let token = CancelToken()
+                cancellation.onCancel { token.cancel() }
+                let (apps, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
+                work = {
+                    // Apple may renew the session on a failed call too, so
+                    // the jar goes back either way, before the job ends.
+                    defer { continuation.yield(.cookies(Self.returned(jar))) }
+                    _ = try engine.installGptk(
+                        apps: apps, bottles: bottles, release: release, jar: jar, listener: listener, cancel: token)
+                }
+            case .restoreGPTK(let runners, let bottles):
+                let (apps, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
+                work = { _ = try engine.restoreGptk(apps: apps, bottles: bottles, listener: listener) }
             case .installDXMT, .restoreDXMT:
                 continuation.finish(throwing: EngineError.notImplemented("installing or restoring DXMT"))
                 return
             }
-            let runnerPath = Self.path(of: runner)
-            let bottlePaths = bottles.map(Self.path(of:))
-            let listener = StreamListener(continuation)
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    // The engine logs each file and each bottle's change
-                    // itself while the job runs; the report adds nothing to
-                    // the log.
-                    _ =
-                        restoring
-                        ? try engine.restoreIdentity(runner: runnerPath, bottles: bottlePaths, listener: listener)
-                        : try engine.applyIdentity(runner: runnerPath, bottles: bottlePaths, listener: listener)
+                    // The engine reports each target and logs each change
+                    // itself while the job runs; the report adds nothing.
+                    try work()
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: Self.translate(error))
@@ -127,8 +160,15 @@ public struct BackendEngine: PatchEngine {
 /// Hands what a running job tells its listener to the job's stream. The
 /// engine calls it on the thread the job runs on; the continuation may be
 /// used from any thread.
-private final class StreamListener: JobListener, Sendable {
+final class StreamListener: JobListener, Sendable {
     private let continuation: AsyncThrowingStream<JobEvent, any Error>.Continuation
+    /// Bytes of the download last passed on, nil before the first.
+    private let lastProgress = Mutex<UInt64?>(nil)
+
+    /// Bytes between two progress events. The engine reports every chunk it
+    /// writes, far more often than a progress bar can show; a mebibyte is
+    /// about 2,400 events for Apple's 2.4 GB disk image.
+    static let progressStep: UInt64 = 1 << 20
 
     init(_ continuation: AsyncThrowingStream<JobEvent, any Error>.Continuation) {
         self.continuation = continuation
@@ -145,6 +185,20 @@ private final class StreamListener: JobListener, Sendable {
     func targetFinished(path: String, outcome: TargetOutcome) {
         continuation.yield(.finished(target: BackendEngine.url(of: path), BackendEngine.outcome(outcome)))
     }
+
+    /// Passes on the first report, the last and one per ``progressStep``,
+    /// and any that goes back, as when a download starts over.
+    func progress(done: UInt64, total: UInt64?) {
+        let due = lastProgress.withLock { last in
+            let due = last.map { done < $0 || done - $0 >= Self.progressStep } ?? true
+            guard due || done == total else { return false }
+            last = done
+            return true
+        }
+        guard due else { return }
+        let total = total.map { Int64(clamping: $0) }
+        continuation.yield(.progress(DownloadProgress(received: Int64(clamping: done), total: total)))
+    }
 }
 
 // MARK: - Translation, one bridge type to one app type
@@ -155,12 +209,12 @@ extension BackendEngine {
         if let error = error as? EngineError { return error }
         guard let error = error as? CuveeBackend.EngineError else { return .failed(error.localizedDescription) }
         switch error {
-        // The window signs in again on its own words, not the engine's.
-        case .AppleSignInNeeded:
-            return .appleSessionExpired
+        case .AppleSignInNeeded(let message): return .appleSessionExpired(message)
+        case .GptkNotEntitled(let message): return .gptkNotEntitled(message)
+        case .NoGptkListed(let message): return .noGPTKListed(message)
+        case .Cancelled(let message): return .cancelled(message)
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),
-            .NoBottles(_, _, let message), .Blocked(_, let message), .GptkNotEntitled(let message),
-            .NoGptkListed(let message), .Cancelled(let message), .NothingNamed(let message),
+            .NoBottles(_, _, let message), .Blocked(_, let message), .NothingNamed(let message),
             .Failed(let message):
             return .failed(message)
         }
@@ -177,6 +231,72 @@ extension BackendEngine {
         return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
     }
 
+    /// Apple's session as a jar the engine sends and updates. A cookie the
+    /// engine refuses to send means the stored session is unusable, so it
+    /// reads as Apple asking to sign in again, in the engine's words.
+    static func jar(_ session: AppleSession) throws -> CookieJar {
+        do {
+            return try CookieJar(cookies: session.cookies.map(appleCookie))
+        } catch CuveeBackend.EngineError.Failed(let message) {
+            throw EngineError.appleSessionExpired(message)
+        } catch {
+            throw translate(error)
+        }
+    }
+
+    /// The bridge takes a domain without the leading dot a browser writes,
+    /// and dates in whole seconds since 1970.
+    static func appleCookie(_ cookie: SessionCookie) -> AppleCookie {
+        let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
+        let expires = cookie.expires.map { Int64($0.timeIntervalSince1970.rounded(.down)) }
+        return AppleCookie(name: cookie.name, value: cookie.value, domain: domain, path: cookie.path, expires: expires)
+    }
+
+    /// Every cookie the jar holds now, for the model to keep.
+    static func returned(_ jar: CookieJar) -> [ReturnedCookie] {
+        jar.cookies().map { cookie in
+            ReturnedCookie(
+                name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path,
+                expires: cookie.expires.map { Date(timeIntervalSince1970: TimeInterval($0)) })
+        }
+    }
+
+    /// Apple's listing writes dates without a zone. Read and written back as
+    /// UTC, a date reaches the engine again exactly as it was listed.
+    static let listingCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
+
+    static func version(_ release: GptkRelease) -> GPTKVersion {
+        let date = release.date
+        let published = listingCalendar.date(
+            from: DateComponents(
+                year: Int(date.year), month: Int(date.month), day: Int(date.day), hour: Int(date.hour),
+                minute: Int(date.minute)))
+        return GPTKVersion(id: release.remotePath, version: release.version, name: release.name, published: published)
+    }
+
+    /// The release the engine listed, rebuilt from the version the window
+    /// chose. One without its date was not listed by the engine.
+    static func release(of version: GPTKVersion) throws -> GptkRelease {
+        let parts = version.published.map { listingCalendar.dateComponents([.year, .month, .day, .hour, .minute], from: $0) }
+        guard let parts,
+            let year = parts.year.flatMap(UInt16.init(exactly:)),
+            let month = parts.month.flatMap(UInt8.init(exactly:)),
+            let day = parts.day.flatMap(UInt8.init(exactly:)),
+            let hour = parts.hour.flatMap(UInt8.init(exactly:)),
+            let minute = parts.minute.flatMap(UInt8.init(exactly:))
+        else {
+            throw EngineError.failed("GPTK \(version.version) was not listed by the engine. List Apple's releases again.")
+        }
+        return GptkRelease(
+            name: version.name, version: version.version,
+            date: ListingDate(year: year, month: month, day: day, hour: hour, minute: minute),
+            remotePath: version.id)
+    }
+
     static func runner(_ runner: CuveeBackend.Runner) -> Runner {
         Runner(
             kind: kind(runner.kind),
@@ -187,17 +307,30 @@ extension BackendEngine {
             wine: state(runner.wine.summary),
             wineParts: runner.wine.files.map { WinePart($0.label, part($0.after)) },
             renderBackend: runner.renderBackend.map(backend),
-            // The runner view says which GPTK folders exist, not what Cuvee
-            // installed in them.
-            gptk: runner.gptk.isEmpty ? .notApplicable : .unknown,
+            gptk: gptk(runner.gptk),
             gptkFolders: runner.gptk.map { folder in
                 GPTKFolder(
                     name: URL(filePath: folder.dir).lastPathComponent, version: folder.d3dmetalVersion,
                     identity: state(folder.identity.summary))
             },
+            gptkOriginalKept: runner.gptk.first { $0.kind == .current }?.originalKept,
             dxmt: runner.dxmtPresent ? .present(version: nil) : .absent,
             blockers: runner.blockers.map(blocker)
         )
+    }
+
+    /// GPTK as the folder CrossOver uses holds it. A runner with no GPTK
+    /// folder at all has no place for it; one with only older folders has
+    /// none in the place Cuvee installs to.
+    static func gptk(_ folders: [CuveeBackend.GptkFolder]) -> ComponentState {
+        guard !folders.isEmpty else { return .notApplicable }
+        guard let current = folders.first(where: { $0.kind == .current }) else { return .absent }
+        switch current.source {
+        case .codeWeavers: return .stock(version: current.d3dmetalVersion)
+        case .cuvee(let release): return .installed(version: release)
+        case .earlierTool: return .present(version: current.d3dmetalVersion)
+        case .unrecognised(let reason): return .unsupported(reason: reason)
+        }
     }
 
     static func bottle(_ bottle: CuveeBackend.Bottle) -> Bottle {

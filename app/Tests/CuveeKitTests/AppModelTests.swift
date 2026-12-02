@@ -13,7 +13,10 @@ private func model(
 ) -> (AppModel, PreviewEngine, MemorySessionStore) {
     let engine = PreviewEngine(scenario: scenario, stepDelay: .zero, failing: failing)
     let store = MemorySessionStore(session)
-    return (AppModel(engine: engine, sessionStore: store, isSampleData: true), engine, store)
+    // Apple's terms are accepted, so a GPTK install runs at once; the terms
+    // themselves are tested on their own.
+    let terms = MemoryTermsStore(accepted: true)
+    return (AppModel(engine: engine, sessionStore: store, termsStore: terms, isSampleData: true), engine, store)
 }
 
 private let signedIn = AppleSession(
@@ -58,7 +61,7 @@ private struct BlockingEngine: PatchEngine {
     func inspectRunner(at url: URL) async throws -> Runner { throw EngineError.notImplemented("") }
     func listBottles() async throws -> [Bottle] { [] }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }
-    func listGPTKVersions(session: AppleSession) async throws -> [GPTKVersion] { [] }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
     func listDXMTBuilds() async throws -> [DXMTBuild] { [] }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
 }
@@ -71,7 +74,7 @@ private struct SilentEngine: PatchEngine {
     func inspectRunner(at url: URL) async throws -> Runner { try await inner.inspectRunner(at: url) }
     func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
     func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
-    func listGPTKVersions(session: AppleSession) async throws -> [GPTKVersion] { [] }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
     func listDXMTBuilds() async throws -> [DXMTBuild] { [] }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
         AsyncThrowingStream { continuation in
@@ -104,8 +107,8 @@ private final class ScriptedRunEngine: PatchEngine, @unchecked Sendable {
     func inspectRunner(at url: URL) async throws -> Runner { try await inner.inspectRunner(at: url) }
     func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
     func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
-    func listGPTKVersions(session: AppleSession) async throws -> [GPTKVersion] {
-        try await inner.listGPTKVersions(session: session)
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        await inner.listGPTKVersions(session: session)
     }
     func listDXMTBuilds() async throws -> [DXMTBuild] { try await inner.listDXMTBuilds() }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
@@ -348,7 +351,7 @@ private struct CommitsFirstEngine: PatchEngine {
     func inspectRunner(at url: URL) async throws -> Runner { throw EngineError.notImplemented("") }
     func listBottles() async throws -> [Bottle] { [] }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }
-    func listGPTKVersions(session: AppleSession) async throws -> [GPTKVersion] { [] }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
     func listDXMTBuilds() async throws -> [DXMTBuild] { Array(Sample.dxmtBuilds.reversed()) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
 }
@@ -422,8 +425,10 @@ extension DXMTBuild {
     await model.refresh()
     model.chosenGPTKVersionID = Sample.gptkVersions[1].id
     model.setSelected(true, Sample.crossOverPreview, in: .gptk)
+    // The listing renewed the session; the install takes it as it is now.
+    let session = try #require(model.appleSession)
     #expect(model.plannedJobs() == [
-        .installGPTK(version: Sample.gptkVersions[1], session: signedIn, runners: [Sample.crossOverPreview], bottles: [])
+        .installGPTK(version: Sample.gptkVersions[1], session: session, runners: [Sample.crossOverPreview], bottles: [])
     ])
     await model.apply()
     #expect(model.runners.first { $0.path == Sample.crossOverPreview }?.gptk == .installed(version: "4.0 beta 2"))
@@ -498,7 +503,8 @@ extension DXMTBuild {
     await model.refresh()
     #expect(model.appleSession == nil)
     #expect(try store.load() == nil)
-    #expect(model.notice == EngineError.appleSessionExpired.errorDescription)
+    #expect(model.gptkVersions == .signInNeeded("Apple asks to sign in again."))
+    #expect(model.notice == nil)
 }
 
 @Test @MainActor func signInKeepsOnlyAppleCookies() async throws {

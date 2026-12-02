@@ -30,6 +30,35 @@ public struct SessionCookie: Codable, Sendable, Hashable {
     }
 }
 
+/// One cookie as the engine holds it after a call to Apple: as it was handed
+/// in, renewed by Apple, or newly set.
+///
+/// The engine hands its whole jar back after each call to Apple (GPTK pull
+/// request 6); the bridge (pull request 7) may reshape how it arrives.
+public struct ReturnedCookie: Sendable, Hashable {
+    public var name: String
+    public var value: String
+    public var domain: String
+    public var path: String
+    /// Exactly as the engine holds it: the date handed in for a cookie Apple
+    /// left alone, Apple's new one for a renewed cookie, nil for a session
+    /// cookie.
+    public var expires: Date?
+    /// As Apple set it, when the bridge says; nil when it does not.
+    public var httpOnly: Bool?
+
+    public init(
+        name: String, value: String, domain: String, path: String = "/", expires: Date?, httpOnly: Bool? = nil
+    ) {
+        self.name = name
+        self.value = value
+        self.domain = domain
+        self.path = path
+        self.expires = expires
+        self.httpOnly = httpOnly
+    }
+}
+
 /// A signed-in Apple Developer session: only the cookies Apple set, never
 /// the Apple ID's password, which stays inside Apple's own sign-in page.
 public struct AppleSession: Codable, Sendable, Equatable {
@@ -71,8 +100,28 @@ public struct AppleSession: Codable, Sendable, Equatable {
 
     /// Keeps only cookies for Apple's own domains; anything else the page set
     /// has no business in the session handed to the engine.
+    ///
+    /// One cookie per name: the engine matches cookies by name and refuses a
+    /// name handed in twice. Of two with one name, the one with the most
+    /// specific domain, the longest, is kept, as a browser would send it
+    /// first; the first one wins a tie. Whether Apple's sign-in ever sets
+    /// two is still to be seen on a real sign-in.
     public static func appleCookies(from cookies: [SessionCookie]) -> [SessionCookie] {
-        cookies.filter { isAppleHost($0.domain) }
+        var kept: [SessionCookie] = []
+        for cookie in cookies where isAppleHost(cookie.domain) {
+            guard let index = kept.firstIndex(where: { $0.name == cookie.name }) else {
+                kept.append(cookie)
+                continue
+            }
+            if specificity(cookie.domain) > specificity(kept[index].domain) { kept[index] = cookie }
+        }
+        return kept
+    }
+
+    /// How specific a cookie's domain is: its length without the leading
+    /// dot, which only says that subdomains match too.
+    private static func specificity(_ domain: String) -> Int {
+        domain.hasPrefix(".") ? domain.count - 1 : domain.count
     }
 
     /// True when the sign-in sheet may show this page in its main frame:
@@ -88,6 +137,47 @@ public struct AppleSession: Codable, Sendable, Equatable {
     public static func looksSignedIn(at url: URL?, cookies: [SessionCookie]) -> Bool {
         guard let url, url.host() == developerHost, url.path().hasPrefix("/download") else { return false }
         return cookies.contains { $0.name == accountCookieName }
+    }
+
+    /// True while the session holds Apple's account cookie: without it,
+    /// Apple cannot know the user, so a call is not worth making.
+    public var hasAccountCookie: Bool {
+        cookies.contains { $0.name == Self.accountCookieName }
+    }
+
+    /// The session without the cookies that have expired by `now`, which
+    /// Apple would no longer accept.
+    public func droppingExpired(at now: Date) -> AppleSession {
+        var live = self
+        live.cookies.removeAll { cookie in cookie.expires.map { $0 <= now } ?? false }
+        return live
+    }
+
+    /// The session after a call to Apple, given the engine's whole jar as it
+    /// stands after it. A cookie the jar holds takes its value and date, a
+    /// nil date included, and keeps its domain, path and flags; one the jar
+    /// no longer holds, because Apple deleted it, is removed; one the session
+    /// did not have is added as Apple set it, so a renewed session under a
+    /// new name or a new trust cookie is not lost.
+    public func merging(_ returned: [ReturnedCookie]) -> AppleSession {
+        let byName = Dictionary(returned.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
+        var merged = self
+        merged.cookies = cookies.compactMap { cookie in
+            guard let now = byName[cookie.name] else { return nil }
+            var kept = cookie
+            kept.value = now.value
+            kept.expires = now.expires
+            return kept
+        }
+        let known = Set(cookies.map(\.name))
+        var added = Set<String>()
+        for cookie in returned where !known.contains(cookie.name) && added.insert(cookie.name).inserted {
+            merged.cookies.append(
+                SessionCookie(
+                    name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path,
+                    expires: cookie.expires, secure: true, httpOnly: cookie.httpOnly ?? true))
+        }
+        return merged
     }
 
     /// Cookies worth offering to a fresh sign-in page so Apple recognises the
@@ -194,6 +284,14 @@ extension SessionCookie: CustomStringConvertible, CustomDebugStringConvertible, 
     public var debugDescription: String { "SessionCookie(\(description))" }
     public var customMirror: Mirror {
         Mirror(self, children: ["name": name, "domain": domain], displayStyle: .struct)
+    }
+}
+
+extension ReturnedCookie: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "\(name) @ \(domain)" }
+    public var debugDescription: String { "ReturnedCookie(\(description))" }
+    public var customMirror: Mirror {
+        Mirror(self, children: ["name": name, "domain": domain, "expires": expires as Any], displayStyle: .struct)
     }
 }
 

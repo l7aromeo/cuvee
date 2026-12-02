@@ -250,7 +250,16 @@ fn entity_mounts(dictionary: Option<&plist::Dictionary>) -> Vec<PathBuf> {
 }
 
 /// Synthetic disk images for tests, made with `hdiutil create`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is the test's failure"
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "some parts serve only core's own tests")
+)]
 pub(crate) mod testing {
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -258,7 +267,7 @@ pub(crate) mod testing {
     /// Held by every test that attaches an image: hdiutil refuses
     /// ("Resource temporarily unavailable") attaches made at once from
     /// parallel test threads.
-    pub(crate) fn hdiutil_lock() -> std::sync::MutexGuard<'static, ()> {
+    pub fn hdiutil_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

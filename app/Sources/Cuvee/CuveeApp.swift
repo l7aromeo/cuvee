@@ -11,6 +11,7 @@ struct CuveeApp: App {
         Window("Cuvee", id: "main") {
             ContentView(model: model)
                 .task {
+                    if Launch.current.showSignIn { model.requestSignIn() }
                     await model.refresh()
                     if Launch.current.autoApply { await Launch.tickEverything(in: model) }
                 }
@@ -35,8 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// What the command line asked for.
 ///
 /// - `--sample[=scenario]` runs on sample data instead of the engine, with
-///   the session kept in memory only. Scenarios: typical, fresh, allStates,
-///   empty.
+///   the session and the acceptance of Apple's terms kept in memory only.
+///   Scenarios: typical, fresh, allStates, empty.
+/// - `--sample-apple=answer` (with `--sample`) makes Apple's GPTK listing
+///   answer so: versions, signInNeeded, notEntitled, noneListed, unexpected.
 /// - `--sample-apply` (with `--sample`) ticks every row it can and applies,
 ///   to show the window while it works.
 /// - `--sample-sign-in` (with `--sample`) opens Apple's sign-in sheet at
@@ -45,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///   check the window in both.
 struct Launch {
     var scenario: PreviewEngine.Scenario?
+    var appleAnswer: PreviewEngine.AppleAnswer
     var autoApply: Bool
     var showSignIn: Bool
     var appearance: NSAppearance.Name?
@@ -53,6 +57,7 @@ struct Launch {
 
     init(arguments: [String]) {
         scenario = nil
+        appleAnswer = .versions
         autoApply = false
         showSignIn = false
         appearance = nil
@@ -61,6 +66,8 @@ struct Launch {
                 scenario = .typical
             } else if argument.hasPrefix("--sample=") {
                 scenario = PreviewEngine.Scenario(rawValue: String(argument.dropFirst("--sample=".count))) ?? .typical
+            } else if argument.hasPrefix("--sample-apple=") {
+                appleAnswer = PreviewEngine.AppleAnswer(rawValue: String(argument.dropFirst("--sample-apple=".count))) ?? .versions
             } else if argument == "--sample-apply" {
                 autoApply = true
             } else if argument == "--sample-sign-in" {
@@ -81,12 +88,14 @@ struct Launch {
     func makeModel() -> AppModel {
         if let scenario {
             return AppModel(
-                engine: PreviewEngine(scenario: scenario),
+                engine: PreviewEngine(scenario: scenario, appleAnswer: appleAnswer),
                 sessionStore: MemorySessionStore(),
                 isSampleData: true
             )
         }
-        return AppModel(engine: BackendEngine(), sessionStore: KeychainSessionStore(), isSampleData: false)
+        return AppModel(
+            engine: BackendEngine(), sessionStore: KeychainSessionStore(), termsStore: DefaultsTermsStore(),
+            isSampleData: false)
     }
 
     @MainActor
