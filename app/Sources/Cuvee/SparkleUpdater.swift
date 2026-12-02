@@ -10,7 +10,9 @@ import CuveeKit
 final class SparkleUpdater: NSObject, AppUpdater {
     /// Whether Cuvee opens again after an update. A sample launch that
     /// proves an update installs does not: Sparkle would relaunch it
-    /// without its arguments, on the real engine.
+    /// without its arguments, on the real engine. That launch quits on its
+    /// own once the update is staged, and Sparkle installs it on the way
+    /// out.
     private let relaunches: Bool
     private var updater: SPUUpdater?
     private var checking: CheckedContinuation<UpdateCheck, Never>?
@@ -147,7 +149,15 @@ extension SparkleUpdater: SPUUserDriver {
     func showExtractionReceivedProgress(_ progress: Double) {}
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        reply(.install)
+        // "Install" has Sparkle's installer quit Cuvee and open it again.
+        // Without a relaunch Sparkle would abort here instead, leaving the
+        // staged update to install whenever Cuvee next quits; quitting now
+        // installs it at once.
+        if relaunches {
+            reply(.install)
+        } else {
+            NSApp.terminate(nil)
+        }
     }
 
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {}
