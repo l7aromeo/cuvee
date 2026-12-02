@@ -220,6 +220,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             device_id: None,
             driver: Some("576.02 (r616_41)".into()),
             why_unknown: None,
+            disagreement: None,
         }
     );
     assert_eq!(
@@ -233,6 +234,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             device_id: None,
             driver: Some("999.99 (r57218_000)".into()),
             why_unknown: None,
+            disagreement: None,
         }
     );
 }
@@ -585,6 +587,7 @@ fn a_patched_yaagl_tells_its_rtx_4090_in_every_layer() {
             device_id: Some(0x2684),
             driver: None,
             why_unknown: None,
+            disagreement: None,
         }
     );
     assert_eq!(layers[2].card.as_deref(), Some("RTX 4090"));
@@ -780,6 +783,7 @@ fn a_d3dmetal_bottle_s_settings_override_d3dmetal_s_dxgi() {
             device_id: Some(0x2B85),
             driver: Some("32.0.16.1656".into()),
             why_unknown: None,
+            disagreement: None,
         }
     );
 }
@@ -888,6 +892,7 @@ fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
             device_id: Some(0x2B85),
             driver: None,
             why_unknown: None,
+            disagreement: None,
         }
     );
 }
@@ -995,4 +1000,192 @@ fn a_bottle_s_nvapi64_that_cannot_be_read_says_so() {
     fs::create_dir(b.system32_nvapi()).unwrap();
     let why = row(&b.see(), Layer::Nvapi, D3DMETAL).why_unknown.unwrap();
     assert!(why.starts_with("nvapi64.dll could not be read: "), "{why}");
+}
+
+// Rule 6: what disagrees with Wine.
+
+/// A bundle beside `b`'s CrossOver whose Wine and DXMT NVAPI are as given.
+fn second_crossover(b: &Bottle, wine: Form) -> PathBuf {
+    let preview = b.c.dir.path().join("CrossOver Preview.app");
+    crossover_bundle(&preview, true);
+    let unix = preview.join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix");
+    put(&unix.join(WINEMAC), &crossover_sites(sites::winemac), wine);
+    put(&unix.join(WIN32U), &crossover_sites(sites::win32u), wine);
+    let nvapi =
+        preview.join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows/nvapi64.dll");
+    fs::create_dir_all(nvapi.parent().unwrap()).unwrap();
+    fs::write(&nvapi, Dll::shipped().bytes()).unwrap();
+    preview
+}
+
+#[test]
+fn an_id_other_than_wine_s_is_a_disagreement() {
+    let c = CrossOver::new(1, false);
+    c.put_all(last_other);
+    assert_eq!(
+        row(&c.see(), Layer::Dxgi, D3DMETAL).disagreement.as_deref(),
+        Some("DXGI reports device 10DE:2684 (RTX 4090), while Wine reports 10DE:2B85 (RTX 5090).")
+    );
+}
+
+#[test]
+fn a_driver_in_another_form_agrees() {
+    // 621.24 under Wine's 32.0.16.2124.
+    let c = CrossOver::new(1, false);
+    c.put_all(last_other);
+    let nvapi = row(&c.see(), Layer::Nvapi, D3DMETAL);
+    assert_eq!(nvapi.driver.as_deref(), Some("621.24 (r616_41)"));
+    assert_eq!(nvapi.disagreement, None);
+}
+
+#[test]
+fn an_nvapi_card_other_than_wine_s_is_a_disagreement() {
+    let c = CrossOver::new(0, true);
+    put(&c.unix(WINEMAC), &crossover_sites(sites::winemac), current);
+    put(&c.unix(WIN32U), &crossover_sites(sites::win32u), current);
+    assert_eq!(
+        row(&c.see(), Layer::Nvapi, DXMT).disagreement.as_deref(),
+        Some("NVAPI says RTX 4090, while Wine says RTX 5090.")
+    );
+}
+
+#[test]
+fn a_dxgi_name_other_than_wine_s_is_a_disagreement() {
+    let b = Bottle::new(
+        &format!(
+            "{D3DMETAL_ENV}\"D3DM_DEVICE_ID\" = \"0x2B85\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n"
+        ),
+        false,
+    );
+    b.c.put_all(current);
+    assert_eq!(
+        row(&b.see(), Layer::Dxgi, D3DMETAL).disagreement.as_deref(),
+        Some("DXGI says NVIDIA GeForce RTX 4090, while Wine says NVIDIA GeForce RTX 5090.")
+    );
+}
+
+#[test]
+fn a_driver_other_than_wine_s_is_a_disagreement() {
+    // win32u.so as shipped: Wine reports NVIDIA's 560.94.
+    let c = CrossOver::new(1, false);
+    put(&c.unix(WINEMAC), &crossover_sites(sites::winemac), current);
+    put(
+        &c.d3dmetal("apple_gptk"),
+        &crossover_sites(sites::d3dmetal),
+        current,
+    );
+    let layers = c.see();
+    assert_eq!(
+        row(&layers, Layer::WineDevices, None).driver.as_deref(),
+        Some("35.0.15.6094")
+    );
+    assert_eq!(
+        row(&layers, Layer::Nvapi, D3DMETAL).disagreement.as_deref(),
+        Some("NVAPI reports driver 999.99 (r999_99), while Wine reports 35.0.15.6094.")
+    );
+}
+
+#[test]
+fn rows_that_tell_wine_s_card_agree() {
+    let c = CrossOver::new(1, true);
+    c.put_all(current);
+    let patched = nvapi::patch(&fs::read(c.nvapi()).unwrap(), &CROSSOVER).unwrap();
+    fs::write(c.nvapi(), patched).unwrap();
+    for r in c.see() {
+        assert_eq!(r.disagreement, None, "{r:?}");
+    }
+}
+
+#[test]
+fn nothing_is_compared_with_an_unknown_side() {
+    // Wine unknown: the shipped NVAPIs say RTX 4090 and agree with nothing.
+    let c = CrossOver::new(1, true);
+    for r in c.see() {
+        assert_eq!(r.disagreement, None, "{r:?}");
+    }
+    // NVAPI unknown under a known Wine.
+    put(&c.unix(WINEMAC), &crossover_sites(sites::winemac), current);
+    fs::write(c.nvapi(), b"no NVAPI").unwrap();
+    let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.card, None);
+    assert_eq!(nvapi.disagreement, None);
+}
+
+#[test]
+fn a_bottle_s_row_is_judged_by_the_wine_of_its_own_crossover() {
+    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    put(
+        &b.c.unix(WINEMAC),
+        &crossover_sites(sites::winemac),
+        current,
+    );
+    put(&b.c.unix(WIN32U), &crossover_sites(sites::win32u), current);
+    // Yaagl's RTX 4090 in the other's Wine, which its shipped NVAPI tells.
+    let preview = second_crossover(&b, first_other);
+    let rows: Vec<(PathBuf, Option<String>)> = b
+        .see()
+        .into_iter()
+        .filter(|r| r.layer == Layer::Nvapi)
+        .map(|r| (r.source.unwrap(), r.disagreement))
+        .collect();
+    let mut expected = vec![
+        (
+            b.c.nvapi(),
+            Some("NVAPI says RTX 4090, while Wine says RTX 5090.".to_owned()),
+        ),
+        (
+            preview.join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows/nvapi64.dll"),
+            None,
+        ),
+    ];
+    let mut rows = rows;
+    rows.sort();
+    expected.sort();
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn a_row_of_the_bottle_alone_is_judged_by_every_wine() {
+    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    put(
+        &b.c.unix(WINEMAC),
+        &crossover_sites(sites::winemac),
+        current,
+    );
+    put(&b.c.unix(WIN32U), &crossover_sites(sites::win32u), current);
+    second_crossover(&b, first_other);
+    b.nvapi(Some(&Dll::shipped().bytes()));
+    let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.source, Some(b.system32_nvapi()));
+    assert_eq!(
+        nvapi.disagreement.as_deref(),
+        Some("NVAPI says RTX 4090, while Wine says RTX 5090.")
+    );
+}
+
+#[test]
+fn drivers_are_read_as_nvidia_numbers_them() {
+    for (text, number) in [
+        ("999.99 (r999_99)", Some(99_999)),
+        ("621.24", Some(62_124)),
+        ("32.0.16.2124", Some(62_124)),
+        ("35.0.15.6094", Some(56_094)),
+        ("621.2", None),
+        ("32.0.16.212", None),
+        ("32.0.1x.2124", None),
+        ("1.2.3", None),
+        ("", None),
+    ] {
+        assert_eq!(driver_number(text), number, "{text:?}");
+    }
+}
+
+#[test]
+fn identities_that_share_a_card_name_share_their_nvapi_name() {
+    // Rule 6 finds Wine's identity by its card name alone.
+    for a in known_identities() {
+        for b in known_identities().filter(|b| b.name == a.name) {
+            assert_eq!(a.nvapi_name, b.nvapi_name, "{}", a.name);
+        }
+    }
 }
