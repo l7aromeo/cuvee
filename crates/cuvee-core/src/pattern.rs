@@ -22,6 +22,12 @@ impl Pattern {
         )
     }
 
+    /// The bytes this pattern matches, `fill` where any byte would do.
+    #[cfg(test)]
+    pub(crate) fn filled(&self, fill: u8) -> Vec<u8> {
+        self.0.iter().map(|b| b.unwrap_or(fill)).collect()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }

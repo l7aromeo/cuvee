@@ -41,6 +41,15 @@ fn wanted(identity: &GpuIdentity) -> [(&'static str, String); 3] {
     ]
 }
 
+/// The DXGI options of dxmt.conf that apply to every executable, as DXMT
+/// reads them, whoever set them; each `None` when the file does not set it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DxgiOptions {
+    pub vendor_id: Option<String>,
+    pub device_id: Option<String>,
+    pub name: Option<String>,
+}
+
 /// The launcher's dxmt.conf, and where the engine notes what it added.
 pub(crate) struct DxmtConf {
     pub path: PathBuf,
@@ -82,6 +91,25 @@ impl DxmtConf {
             },
             Err(reason) => FileState::Unrecognised { reason },
         }
+    }
+
+    /// The DXGI options the file sets; none when it does not exist.
+    pub(crate) fn dxgi_options(&self) -> Result<DxgiOptions, String> {
+        let Some(lines) = self.read()? else {
+            return Ok(DxgiOptions::default());
+        };
+        let present = lines.global_options();
+        let value = |key: &str| {
+            present
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+        };
+        Ok(DxgiOptions {
+            vendor_id: value(VENDOR_OPTION),
+            device_id: value(DEVICE_OPTION),
+            name: value(NAME_OPTION),
+        })
     }
 
     /// The keys the engine added, from the record; none without one.
@@ -336,6 +364,19 @@ impl NvidiaMode {
     /// The NVIDIA switch's lines in the `[Environment]` key, if it is there.
     fn nvext(file: &RegFile, key: &Key) -> Option<std::ops::Range<usize>> {
         file.value(key, NVEXT_KEY)
+    }
+
+    /// Whether DXMT finds its NVIDIA switch on in the prefix: the value is
+    /// there and is "1". A prefix not made yet, or without the key, has it
+    /// off.
+    pub(crate) fn on(&self) -> Result<bool, String> {
+        let Some(file) = RegFile::read(&self.user_reg)? else {
+            return Ok(false);
+        };
+        Ok(file
+            .key(ENVIRONMENT_KEY)
+            .and_then(|key| Self::nvext(&file, &key))
+            .is_some_and(|span| file.lines(span) == [NVEXT_LINE.to_vec()]))
     }
 
     pub(crate) fn state(&self) -> FileState {

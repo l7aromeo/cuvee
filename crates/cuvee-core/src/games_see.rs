@@ -1,0 +1,533 @@
+//! What a game is told about the GPU in each layer of a runner, read from
+//! the runner's files as they are now.
+//!
+//! The rules, each tested in `games_see::tests`:
+//!
+//! 1. A value comes only from bytes or settings in a file, never from
+//!    Cuvee's records. A patched binary is matched site by site against
+//!    every form the engine knows: the vendor's original, each runner
+//!    kind's identity and each identity earlier tools wrote. Every site
+//!    must hold the same one; a binary whose sites mix forms is partly
+//!    patched and tells no card, whichever form is closest.
+//! 2. Where the file names no card, the card is unknown and `why_unknown`
+//!    says why: original Wine and DXMT name the Mac's own GPU as Metal
+//!    does, at run time; D3DMetal takes its DXGI name from a bottle.
+//! 3. The layers come in order: Wine's device list, then DXGI, then NVAPI.
+//!    DXGI and NVAPI have one row per backend that can serve a game: on
+//!    CrossOver, D3DMetal (one row each per GPTK folder) and then DXMT; on
+//!    Yaagl, DXMT.
+//! 4. What DXMT tells follows its source at commit f0f9000, the same in
+//!    v0.80: DXGI's name, vendor and device id are dxmt.conf's
+//!    `dxgi.customDeviceDesc`, `dxgi.customVendorId` and
+//!    `dxgi.customDeviceId`, else Metal's name for the Mac's GPU, Apple's
+//!    vendor id (NVIDIA's with DXMT_ENABLE_NVEXT=1) and device 0; NVAPI
+//!    finds no NVIDIA GPU unless DXMT_ENABLE_NVEXT=1. On CrossOver every
+//!    one of these is a bottle's setting, so the runner's DXMT DXGI row
+//!    defers to the bottle.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::bottle::Backend;
+use crate::crossover::{CrossOverInstall, GptkDir};
+use crate::dxmt::install::Place;
+use crate::dxmt::nvapi::{self, NvapiState};
+use crate::identity::{
+    CROSSOVER_EARLIER, DriverVersion, EarlierIdentity, Field, GpuIdentity, NVIDIA_VENDOR_ID,
+};
+use crate::patch::{Held, Inspection, Site, Target};
+use crate::paths::Paths;
+use crate::sites::{self, d3dmetal_original};
+use crate::yaagl::YaaglInstall;
+use crate::yaagl::settings::{DxgiOptions, DxmtConf, NvidiaMode};
+
+/// Apple's PCI vendor id, which DXMT's DXGI reports when neither dxmt.conf
+/// nor its NVIDIA switch says otherwise.
+const APPLE_VENDOR_ID: u16 = 0x106B;
+/// The device id DXMT's DXGI reports when dxmt.conf sets none.
+const DXMT_DEFAULT_DEVICE_ID: u16 = 0;
+/// Hex digits in a PCI id DXMT accepts from dxmt.conf; any other length
+/// it ignores.
+const PCI_ID_DIGITS: usize = 4;
+
+const WINE_NAMES_MAC: &str = "Wine reports this Mac's own GPU, as Metal names it.";
+const DXMT_NAMES_MAC: &str = "DXMT reports this Mac's own GPU, as Metal names it.";
+const D3DMETAL_NAME_FROM_BOTTLE: &str =
+    "D3DMetal takes the card's name from a bottle's D3DM_DEVICE_DESCRIPTION.";
+const DXMT_PER_BOTTLE: &str =
+    "Each bottle sets what DXMT reports, in DXMT_CONFIG and DXMT_ENABLE_NVEXT.";
+const NVAPI_OFF: &str = "NVAPI finds no NVIDIA GPU, because DXMT's NVIDIA mode is off.";
+const NO_D3DMETAL: &str = "This CrossOver has no D3DMetal.";
+const NO_DXMT: &str = "This runner has no DXMT.";
+const NO_WINE: &str = "This runner's Wine libraries were not found.";
+const WINEMAC: &str = "winemac.so";
+const WIN32U: &str = "win32u.so";
+
+/// Where a game learns about the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    /// Wine's device list, registry and WMI.
+    WineDevices,
+    Dxgi,
+    Nvapi,
+}
+
+/// What one layer tells a game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerReport {
+    pub layer: Layer,
+    /// The backend serving the layer; `None` for Wine's device list, which
+    /// every backend shares.
+    pub backend: Option<Backend>,
+    /// The file the answer was read from.
+    pub source: Option<PathBuf>,
+    /// The card's name as the layer gives it: NVAPI's short form, such as
+    /// `RTX 5090`, stays short.
+    pub card: Option<String>,
+    pub vendor_id: Option<u16>,
+    pub device_id: Option<u16>,
+    /// The driver as the layer writes it: Windows' `32.0.19.9999` form for
+    /// Wine and DXGI, NVAPI's `999.99 (r999_99)`.
+    pub driver: Option<String>,
+    /// Why the card is unknown; set whenever `card` is `None`.
+    pub why_unknown: Option<String>,
+}
+
+/// What each layer of a runner tells a game, in the order of rule 3.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GamesSee {
+    pub layers: Vec<LayerReport>,
+}
+
+impl LayerReport {
+    fn unknown(
+        layer: Layer,
+        backend: Option<Backend>,
+        source: Option<PathBuf>,
+        why: impl Into<String>,
+    ) -> LayerReport {
+        LayerReport {
+            layer,
+            backend,
+            source,
+            card: None,
+            vendor_id: None,
+            device_id: None,
+            driver: None,
+            why_unknown: Some(why.into()),
+        }
+    }
+}
+
+/// What a binary's sites hold, read by rule 1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Seen {
+    Original,
+    /// An identity, with the fields its writer left as the vendor shipped
+    /// them.
+    Identity {
+        identity: GpuIdentity,
+        untouched: &'static [Field],
+    },
+    Unknown(String),
+}
+
+/// Builds a binary's sites for an identity and the other forms it accepts.
+type SitesFor = fn(&GpuIdentity, &[EarlierIdentity]) -> crate::error::Result<Vec<Site>>;
+
+/// Every identity a binary built by `sites_for` may hold besides `own`:
+/// the other runner kind's, then each in `earlier`. One that cannot be
+/// written into the binary, such as Yaagl's branch into D3DMetal, is none
+/// of its forms.
+fn other_forms(
+    sites_for: SitesFor,
+    own: &GpuIdentity,
+    earlier: &[EarlierIdentity],
+) -> Vec<EarlierIdentity> {
+    [GpuIdentity::CROSSOVER, GpuIdentity::YAAGL]
+        .into_iter()
+        .filter(|identity| identity != own)
+        .map(|identity| EarlierIdentity {
+            identity,
+            untouched: &[],
+        })
+        .chain(earlier.iter().cloned())
+        .filter(|form| sites_for(&form.identity, &[]).is_ok())
+        .collect()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// The file at `path`, or a sentence saying why it cannot be read.
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    let name = file_name(path);
+    fs::read(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{name} is missing."),
+        _ => format!("{name} could not be read: {e}."),
+    })
+}
+
+fn seen(path: &Path, sites_for: SitesFor, own: &GpuIdentity, earlier: &[EarlierIdentity]) -> Seen {
+    let name = file_name(path);
+    let data = match read(path) {
+        Ok(data) => data,
+        Err(why) => return Seen::Unknown(why),
+    };
+    let forms = other_forms(sites_for, own, earlier);
+    let sites = match sites_for(own, &forms) {
+        Ok(sites) => sites,
+        Err(e) => return Seen::Unknown(e.to_string()),
+    };
+    match Inspection::of(data, &sites).held() {
+        Ok(Held::Original) => Seen::Original,
+        Ok(Held::Current) => Seen::Identity {
+            identity: own.clone(),
+            untouched: &[],
+        },
+        Ok(Held::Earlier(e)) => match forms.get(e) {
+            Some(form) => Seen::Identity {
+                identity: form.identity.clone(),
+                untouched: form.untouched,
+            },
+            None => Seen::Unknown(format!("{name} holds a form the engine did not ask for.")),
+        },
+        Ok(Held::Mixed) => Seen::Unknown(format!("{name} is partly patched.")),
+        Err(reason) => Seen::Unknown(format!("{name}: {reason}.")),
+    }
+}
+
+/// `text` up to its first terminator.
+fn until_nul(text: &[u8]) -> String {
+    let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+    String::from_utf8_lossy(&text[..end]).into_owned()
+}
+
+/// NVAPI's way of writing a driver: `999.99 (r999_99)`.
+fn nvapi_driver(driver: DriverVersion, branch: &str) -> String {
+    let hundredths = driver.nvapi();
+    format!("{}.{:02} ({branch})", hundredths / 100, hundredths % 100)
+}
+
+/// Wine's device list: the card from winemac.so, the driver from win32u.so,
+/// both where the runner's `targets` place them.
+fn wine_devices(
+    targets: crate::error::Result<Vec<Target>>,
+    winemac_sites: SitesFor,
+    own: &GpuIdentity,
+    earlier: &[EarlierIdentity],
+) -> LayerReport {
+    let targets = match targets {
+        Ok(targets) => targets,
+        Err(e) => return LayerReport::unknown(Layer::WineDevices, None, None, e.to_string()),
+    };
+    let binary = |label: &str| {
+        targets
+            .iter()
+            .find(|t| t.label == label)
+            .map(|t| t.installed.binary.clone())
+    };
+    let (Some(winemac), Some(win32u)) = (binary(WINEMAC), binary(WIN32U)) else {
+        return LayerReport::unknown(Layer::WineDevices, None, None, NO_WINE);
+    };
+    let (winemac, win32u) = (winemac.as_path(), win32u.as_path());
+    let source = Some(winemac.to_path_buf());
+    let identity = match seen(winemac, winemac_sites, own, earlier) {
+        Seen::Identity { identity, .. } => identity,
+        Seen::Original => {
+            return LayerReport::unknown(Layer::WineDevices, None, source, WINE_NAMES_MAC);
+        }
+        Seen::Unknown(why) => return LayerReport::unknown(Layer::WineDevices, None, source, why),
+    };
+    // win32u.so writes its string for NVIDIA cards only, which Wine reports
+    // only once winemac.so names one.
+    let driver = match seen(win32u, sites::win32u, own, earlier) {
+        Seen::Original => Some(until_nul(sites::WIN32U_ORIGINAL_DRIVER)),
+        Seen::Identity { identity, .. } => identity.driver.windows_string().ok(),
+        Seen::Unknown(_) => None,
+    };
+    LayerReport {
+        layer: Layer::WineDevices,
+        backend: None,
+        source,
+        card: Some(identity.name.to_owned()),
+        vendor_id: Some(identity.vendor_id),
+        device_id: Some(identity.device_id),
+        driver,
+        why_unknown: None,
+    }
+}
+
+/// What a D3DMetal binary answers, by the form its sites hold.
+struct D3dmetalAnswers {
+    device_id: Option<u16>,
+    nvapi_name: String,
+    driver: DriverVersion,
+    branch: String,
+    driver_string: String,
+}
+
+impl D3dmetalAnswers {
+    fn original() -> D3dmetalAnswers {
+        use d3dmetal_original as og;
+        D3dmetalAnswers {
+            device_id: u16::try_from(og::TABLE_DEVICE_ID).ok(),
+            nvapi_name: until_nul(og::NVAPI_NAME),
+            driver: DriverVersion(og::DRIVER),
+            branch: until_nul(og::BRANCH),
+            driver_string: until_nul(og::DRIVER_STRING),
+        }
+    }
+
+    /// `identity`'s answers, with the vendor's where its writer left a field.
+    fn of(identity: &GpuIdentity, untouched: &[Field]) -> D3dmetalAnswers {
+        let original = D3dmetalAnswers::original();
+        D3dmetalAnswers {
+            device_id: if untouched.contains(&Field::D3DMetalTableDeviceId) {
+                original.device_id
+            } else {
+                Some(identity.device_id)
+            },
+            nvapi_name: identity.nvapi_name.to_owned(),
+            driver: identity.driver,
+            branch: if untouched.contains(&Field::D3DMetalBranch) {
+                original.branch
+            } else {
+                identity.branch.to_owned()
+            },
+            driver_string: identity
+                .driver
+                .windows_string()
+                .unwrap_or(original.driver_string),
+        }
+    }
+}
+
+/// D3DMetal's DXGI and NVAPI rows for the GPTK folder `gptk`.
+fn d3dmetal(paths: &Paths, install: &CrossOverInstall, gptk: &GptkDir) -> [LayerReport; 2] {
+    let backend = Some(Backend::D3DMetal);
+    let own = &GpuIdentity::CROSSOVER;
+    let target = match install.d3dmetal_target(paths, gptk, own) {
+        Ok(target) => target,
+        Err(e) => {
+            let why = e.to_string();
+            return [
+                LayerReport::unknown(Layer::Dxgi, backend.clone(), None, why.clone()),
+                LayerReport::unknown(Layer::Nvapi, backend, None, why),
+            ];
+        }
+    };
+    let binary = target.installed.binary;
+    let source = Some(binary.clone());
+    let answers = match seen(&binary, sites::d3dmetal, own, CROSSOVER_EARLIER) {
+        Seen::Original => D3dmetalAnswers::original(),
+        Seen::Identity {
+            identity,
+            untouched,
+        } => D3dmetalAnswers::of(&identity, untouched),
+        Seen::Unknown(why) => {
+            return [
+                LayerReport::unknown(Layer::Dxgi, backend.clone(), source.clone(), why.clone()),
+                LayerReport::unknown(Layer::Nvapi, backend, source, why),
+            ];
+        }
+    };
+    [
+        LayerReport {
+            // DXGIAdapter reports the vendor table's NVIDIA entry.
+            vendor_id: Some(NVIDIA_VENDOR_ID),
+            device_id: answers.device_id,
+            driver: Some(answers.driver_string),
+            ..LayerReport::unknown(
+                Layer::Dxgi,
+                backend.clone(),
+                source.clone(),
+                D3DMETAL_NAME_FROM_BOTTLE,
+            )
+        },
+        LayerReport {
+            layer: Layer::Nvapi,
+            backend,
+            source,
+            card: Some(answers.nvapi_name),
+            vendor_id: None,
+            device_id: None,
+            driver: Some(nvapi_driver(answers.driver, &answers.branch)),
+            why_unknown: None,
+        },
+    ]
+}
+
+/// The NVAPI row of DXMT's `nvapi64.dll` at `path`; `nvidia` is whether its
+/// NVIDIA switch is on, where the runner decides it.
+fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport {
+    let backend = Some(Backend::Dxmt);
+    let source = Some(path.to_path_buf());
+    let unknown =
+        |why: String| LayerReport::unknown(Layer::Nvapi, backend.clone(), source.clone(), why);
+    let name = file_name(path);
+    let data = match read(path) {
+        Ok(data) => data,
+        Err(why) => return unknown(why),
+    };
+    match nvidia {
+        Some(Ok(false)) => return unknown(NVAPI_OFF.to_owned()),
+        Some(Err(why)) => return unknown(why),
+        Some(Ok(true)) | None => {}
+    }
+    let crossover = &GpuIdentity::CROSSOVER;
+    let (card, driver) = match nvapi::inspect(&data, crossover) {
+        NvapiState::Original => (
+            until_nul(nvapi::SHIPPED_NAME),
+            nvapi_driver(nvapi::SHIPPED_DRIVER, nvapi::SHIPPED_BRANCH),
+        ),
+        NvapiState::Patched => (
+            crossover.nvapi_name.to_owned(),
+            nvapi_driver(crossover.driver, crossover.branch),
+        ),
+        NvapiState::Unrecognised { why } => return unknown(format!("{name}: {why}.")),
+    };
+    LayerReport {
+        card: Some(card),
+        driver: Some(driver),
+        why_unknown: None,
+        ..unknown(String::new())
+    }
+}
+
+/// A PCI id as DXMT reads it from dxmt.conf: exactly four hex digits, in
+/// either case, and nothing else.
+fn pci_id(text: &str) -> Option<u16> {
+    if text.len() == PCI_ID_DIGITS && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        u16::from_str_radix(text, 16).ok()
+    } else {
+        None
+    }
+}
+
+/// Yaagl's DXMT DXGI row, from dxmt.conf and the NVIDIA switch (rule 4).
+fn yaagl_dxgi(conf: &DxmtConf, nvidia: &Result<bool, String>) -> LayerReport {
+    let backend = Some(Backend::Dxmt);
+    let options = match conf.dxgi_options() {
+        Ok(options) => options,
+        Err(why) => {
+            return LayerReport::unknown(Layer::Dxgi, backend, Some(conf.path.clone()), why);
+        }
+    };
+    let DxgiOptions {
+        vendor_id,
+        device_id,
+        name,
+    } = options;
+    let sets_any = vendor_id.is_some() || device_id.is_some() || name.is_some();
+    let name = name.filter(|n| !n.is_empty());
+    let vendor_id = match vendor_id.as_deref().and_then(pci_id) {
+        Some(id) => Some(id),
+        None => match nvidia {
+            Ok(true) => Some(NVIDIA_VENDOR_ID),
+            Ok(false) => Some(APPLE_VENDOR_ID),
+            Err(_) => None,
+        },
+    };
+    let device_id = device_id
+        .as_deref()
+        .and_then(pci_id)
+        .or(Some(DXMT_DEFAULT_DEVICE_ID));
+    LayerReport {
+        layer: Layer::Dxgi,
+        backend,
+        source: sets_any.then(|| conf.path.clone()),
+        why_unknown: name.is_none().then(|| DXMT_NAMES_MAC.to_owned()),
+        card: name,
+        vendor_id,
+        device_id,
+        driver: None,
+    }
+}
+
+/// The DXMT rows of a runner without DXMT.
+fn no_dxmt() -> [LayerReport; 2] {
+    [
+        LayerReport::unknown(Layer::Dxgi, Some(Backend::Dxmt), None, NO_DXMT),
+        LayerReport::unknown(Layer::Nvapi, Some(Backend::Dxmt), None, NO_DXMT),
+    ]
+}
+
+/// Orders rows by rule 3: layer, then D3DMetal before DXMT, keeping the
+/// order of GPTK folders.
+fn in_order(mut layers: Vec<LayerReport>) -> GamesSee {
+    let rank = |r: &LayerReport| (r.layer as u8, matches!(r.backend, Some(Backend::Dxmt)));
+    layers.sort_by_key(rank);
+    GamesSee { layers }
+}
+
+pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall) -> GamesSee {
+    let own = &GpuIdentity::CROSSOVER;
+    let earlier = CROSSOVER_EARLIER;
+    let mut layers = vec![wine_devices(
+        install.wine_targets(paths, own),
+        sites::winemac,
+        own,
+        earlier,
+    )];
+    if install.gptk.is_empty() {
+        layers.push(LayerReport::unknown(
+            Layer::Dxgi,
+            Some(Backend::D3DMetal),
+            None,
+            NO_D3DMETAL,
+        ));
+        layers.push(LayerReport::unknown(
+            Layer::Nvapi,
+            Some(Backend::D3DMetal),
+            None,
+            NO_D3DMETAL,
+        ));
+    }
+    for gptk in &install.gptk {
+        layers.extend(d3dmetal(paths, install, gptk));
+    }
+    match install
+        .dxmt_dir
+        .as_ref()
+        .and(Place::crossover(paths, install))
+    {
+        Some(place) => {
+            layers.push(LayerReport::unknown(
+                Layer::Dxgi,
+                Some(Backend::Dxmt),
+                None,
+                DXMT_PER_BOTTLE,
+            ));
+            layers.push(dxmt_nvapi(&place.nvapi_in(&place.dir), None));
+        }
+        None => layers.extend(no_dxmt()),
+    }
+    in_order(layers)
+}
+
+pub(crate) fn yaagl(paths: &Paths, install: &YaaglInstall) -> GamesSee {
+    let own = &GpuIdentity::YAAGL;
+    let mut layers = vec![wine_devices(
+        install.wine_targets(paths, own),
+        sites::yaagl_winemac,
+        own,
+        &[],
+    )];
+    let place = Place::yaagl(paths, install);
+    if place.dir.is_dir() {
+        let nvidia = NvidiaMode::on(&install.nvidia_mode(paths));
+        layers.push(yaagl_dxgi(&install.dxmt_conf(paths), &nvidia));
+        layers.push(dxmt_nvapi(&place.nvapi_in(&place.dir), Some(nvidia)));
+    } else {
+        layers.extend(no_dxmt());
+    }
+    in_order(layers)
+}
+
+#[cfg(test)]
+mod tests;
