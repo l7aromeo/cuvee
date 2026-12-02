@@ -8,6 +8,7 @@
 //! left out.
 
 mod error;
+pub(crate) mod install;
 pub(crate) mod nvapi;
 pub(crate) mod payload;
 mod sign;
@@ -15,6 +16,7 @@ mod unpack;
 
 pub use error::DxmtError;
 pub(crate) use error::io_error;
+pub use install::{DxmtSource, DxmtView};
 pub use nvapi::NvapiIdentity;
 pub use payload::DxmtPayload;
 pub(crate) use sign::sign;

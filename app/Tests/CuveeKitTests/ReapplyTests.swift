@@ -43,8 +43,6 @@ import Testing
     let sentence = "Already has v0.80. Ticking it installs it again from scratch."
     let runner = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(model.eligibility(of: runner, in: .dxmt) == .redo(sentence))
-    let bottle = try #require(model.bottles.first { $0.name == "DXMT" })
-    #expect(model.eligibility(of: bottle, in: .dxmt) == .redo(sentence))
 }
 
 @Test @MainActor func aPatchedRowKeepsItsTickAndIsPlanned() async throws {
@@ -56,14 +54,23 @@ import Testing
     #expect(model.applyBlockedReason == nil)
 }
 
-@Test @MainActor func aBottleAtTheChosenBuildKeepsItsTickAndIsPlanned() async throws {
-    let model = await loaded(.typical)
-    let bottle = try #require(model.bottles.first { $0.name == "DXMT" })
-    model.setSelected(true, bottle.path, in: .dxmt)
+@Test @MainActor func aBottleAtTheChosenVersionKeepsItsTickAndIsPlanned() async throws {
+    let model = AppModel(
+        engine: PreviewEngine(scenario: .typical, stepDelay: .zero),
+        sessionStore: MemorySessionStore(
+            AppleSession(cookies: [SessionCookie(name: "myacinfo", value: "x", domain: ".apple.com")], signedInAt: .distantPast)),
+        termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
     await model.refresh()
-    #expect(model.isSelected(bottle.path, in: .dxmt))
-    guard case .installDXMT(_, _, let runners, let bottles) = model.plannedJobs().first else {
-        Issue.record("a ticked DXMT bottle must plan a DXMT job")
+    let bottle = try #require(model.bottles.first { $0.name == "D3DMetal" })
+    guard case .redo = model.eligibility(of: bottle, in: .gptk) else {
+        Issue.record("a bottle at the chosen GPTK version must be offered again")
+        return
+    }
+    model.setSelected(true, bottle.path, in: .gptk)
+    await model.refresh()
+    #expect(model.isSelected(bottle.path, in: .gptk))
+    guard case .installGPTK(_, _, let runners, let bottles) = model.plannedJobs().first else {
+        Issue.record("a ticked GPTK bottle must plan a GPTK job")
         return
     }
     #expect(runners.isEmpty)

@@ -963,3 +963,116 @@ impl From<core::WithheldBuild> for WithheldBuild {
         }
     }
 }
+
+/// Where the DXMT in a runner's folder came from.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DxmtSource {
+    /// As the runner's vendor put it there: CodeWeavers, or Yaagl's launcher.
+    Vendor,
+    /// Installed by Cuvee and unchanged since: a release's tag or a commit's
+    /// short id.
+    Cuvee { build: String },
+    /// Built and signed by an earlier tool ("DXMT Code Signing").
+    EarlierTool,
+    /// None of these, and why.
+    Unrecognised { why: String },
+    /// The runner has no DXMT folder.
+    Missing,
+}
+
+impl From<core::DxmtSource> for DxmtSource {
+    fn from(source: core::DxmtSource) -> Self {
+        match source {
+            core::DxmtSource::Vendor => DxmtSource::Vendor,
+            core::DxmtSource::Cuvee { build } => DxmtSource::Cuvee { build },
+            core::DxmtSource::EarlierTool => DxmtSource::EarlierTool,
+            core::DxmtSource::Unrecognised { why } => DxmtSource::Unrecognised { why },
+            core::DxmtSource::Missing => DxmtSource::Missing,
+        }
+    }
+}
+
+/// Whether a DXMT NVAPI tells the runner's card.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NvapiIdentity {
+    Patched,
+    /// Left as DXMT ships it, for this reason.
+    AsShipped {
+        why: String,
+    },
+}
+
+impl From<core::NvapiIdentity> for NvapiIdentity {
+    fn from(identity: core::NvapiIdentity) -> Self {
+        match identity {
+            core::NvapiIdentity::Patched => NvapiIdentity::Patched,
+            core::NvapiIdentity::AsShipped { why } => NvapiIdentity::AsShipped { why },
+        }
+    }
+}
+
+/// What a runner's DXMT folder holds, read from disk.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtView {
+    pub dir: String,
+    pub source: DxmtSource,
+    pub nvapi: NvapiIdentity,
+    /// Whether `d3d12.dll` is in place; never on Yaagl.
+    pub d3d12: bool,
+    /// Whether the vendor's folder is kept for this runner build.
+    pub original_kept: bool,
+    pub dlls: Vec<DllSignature>,
+}
+
+impl From<core::DxmtView> for DxmtView {
+    fn from(view: core::DxmtView) -> Self {
+        DxmtView {
+            dir: text(&view.dir),
+            source: view.source.into(),
+            nvapi: view.nvapi.into(),
+            d3d12: view.d3d12,
+            original_kept: view.original_kept,
+            dlls: view.dlls.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// What a DXMT job did to one runner.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtRunnerResult {
+    pub path: String,
+    pub name: String,
+    pub kind: RunnerKind,
+    pub outcome: TargetOutcome,
+    /// What the runner should know beside its outcome.
+    pub notes: Vec<String>,
+    /// Its DXMT folder after the job, read from disk.
+    pub view: DxmtView,
+}
+
+impl From<core::DxmtRunnerResult> for DxmtRunnerResult {
+    fn from(result: core::DxmtRunnerResult) -> Self {
+        DxmtRunnerResult {
+            path: text(&result.path),
+            name: result.name,
+            kind: result.kind.into(),
+            outcome: result.outcome.into(),
+            notes: result.notes,
+            view: result.view.into(),
+        }
+    }
+}
+
+/// What a DXMT install or restore did, one result per runner named.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtJobReport {
+    pub runners: Vec<DxmtRunnerResult>,
+}
+
+impl From<core::DxmtJobReport> for DxmtJobReport {
+    fn from(report: core::DxmtJobReport) -> Self {
+        DxmtJobReport {
+            runners: report.runners.into_iter().map(Into::into).collect(),
+        }
+    }
+}

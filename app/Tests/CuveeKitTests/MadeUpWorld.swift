@@ -48,6 +48,11 @@ struct MadeUpWorld {
 
     func engine(keys: MemoryKeys) -> BackendEngine { BackendEngine(engine: bridge(keys: keys)) }
 
+    /// The engine for a model: the real one over these folders, except that
+    /// DXMT's listing, which a refresh asks for and which would reach
+    /// GitHub, answers with no builds. No test reaches the network.
+    var offline: OfflineDXMT { OfflineDXMT(engine) }
+
     /// Adds a CrossOver bundle with no Wine inside: the engine finds it and
     /// has nothing to patch.
     func addCrossOver() throws {
@@ -156,5 +161,29 @@ final class MemoryKeys: KeyStore, @unchecked Sendable {
     func save(key: Data) throws {
         if let failure { throw KeyStoreError.Failed(message: failure) }
         lock.withLock { self.key = key }
+    }
+}
+
+/// An engine that answers DXMT's listing with no builds and hands
+/// everything else to the real engine.
+struct OfflineDXMT: PatchEngine {
+    let real: BackendEngine
+
+    init(_ real: BackendEngine) {
+        self.real = real
+    }
+
+    var unavailableSections: [PatchSection: String] { real.unavailableSections }
+    func listRunners() async throws -> [CuveeKit.Runner] { try await real.listRunners() }
+    func inspectRunner(at url: URL) async throws -> CuveeKit.Runner { try await real.inspectRunner(at: url) }
+    func listBottles() async throws -> [CuveeKit.Bottle] { try await real.listBottles() }
+    func inspectBottle(at url: URL) async throws -> CuveeKit.Bottle { try await real.inspectBottle(at: url) }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        await real.listGPTKVersions(session: session)
+    }
+    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { real.run(job) }
+    func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
+        real.run(job, cancellation: cancellation)
     }
 }

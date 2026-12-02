@@ -129,7 +129,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
-    let model = AppModel(engine: world.engine, sessionStore: MemorySessionStore(), isSampleData: false)
+    let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
     await model.refresh()
 
     model.setSelected(true, world.crossOver, in: .wine)
@@ -147,7 +147,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     defer { world.remove() }
     try world.addCrossOver()
     try world.addBottleWithIdentity("Games")
-    let model = AppModel(engine: world.engine, sessionStore: MemorySessionStore(), isSampleData: false)
+    let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
     await model.refresh()
     #expect(model.bottles.map(\.identity) == [.set])
 
@@ -188,43 +188,28 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     #expect(isFailure(failure, containing: BackendEngine.path(of: world.home)))
 }
 
-@Test func dxmtJobsSayTheyAreNotThereYet() async throws {
+@Test func theEngineServesEverySection() throws {
     let world = try MadeUpWorld()
     defer { world.remove() }
-    let engine = world.engine
-
-    #expect(Set(engine.unavailableSections.keys) == [.dxmt])
-    for job in [Job.restoreDXMT(runners: [world.crossOver], bottles: [])] {
-        let (events, error) = await drain(engine.run(job))
-        #expect(events.isEmpty)
-        #expect(error as? CuveeKit.EngineError == .notImplemented("installing or restoring DXMT"))
-    }
+    #expect(world.engine.unavailableSections.isEmpty)
 }
 
-@Test @MainActor func theWindowOffersNothingInSectionsTheEngineCannotServe() async throws {
+@Test @MainActor func everySectionIsOfferedAndDXMTOnlyForRunners() async throws {
     let world = try MadeUpWorld()
     defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
-    let model = AppModel(engine: world.engine, sessionStore: MemorySessionStore(), isSampleData: false)
+    let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
 
     await model.refresh()
 
-    let runner = try #require(model.runners.first)
     let bottle = try #require(model.bottles.first)
-    #expect(model.unavailableReason(.wine) == nil)
-    #expect(model.unavailableReason(.gptk) == nil)
-    for section in [PatchSection.dxmt] {
-        let reason = try #require(model.unavailableReason(section))
-        #expect(reason == BackendEngine.unavailable[section])
-        #expect(model.eligibility(of: runner, in: section) == .unavailable(reason))
-        #expect(model.eligibility(of: bottle, in: section) == .unavailable(reason))
-        #expect(!model.canRestore(runner: runner, in: section))
-        #expect(!model.canRestore(bottle: bottle, in: section))
-    }
-    // Nothing asks the engine for builds it cannot install.
-    #expect(model.dxmtBuilds.failure == nil)
-    #expect(model.dxmtBuilds.value == nil)
+    for section in PatchSection.allCases { #expect(model.unavailableReason(section) == nil) }
+    // DXMT goes into runners only: a bottle says so and cannot be ticked.
+    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtBottlesNotYet))
+    #expect(!model.canRestore(bottle: bottle, in: .dxmt))
+    // A refresh lists DXMT's builds now that they can be installed.
+    #expect(model.dxmtBuilds.value == [])
 }
 
 @Test func yaaglIsListedAfterCrossOverWithItsBackendAndParts() async throws {
@@ -251,7 +236,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     defer { world.remove() }
     try world.addYaagl()
     try world.addBottle("Games")
-    let model = AppModel(engine: world.engine, sessionStore: MemorySessionStore(), isSampleData: false)
+    let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
     await model.refresh()
     #expect(model.bottles.map(\.path) == [world.bottle("Games")])
 
@@ -305,7 +290,10 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
         ],
         dxmtPresent: true, renderBackend: nil, blockers: blockers)
 
-    let mapped = BackendEngine.runner(runner)
+    let dxmt = DxmtView(
+        dir: "/Apps/CrossOver.app/lib/dxmt", source: .vendor, nvapi: .asShipped(why: "not patched yet"), d3d12: false,
+        originalKept: false, dlls: [])
+    let mapped = BackendEngine.runner(runner, dxmt: .success(dxmt))
 
     #expect(mapped.wine == .patched)
     #expect(mapped.gptk == .stock(version: "4.0"))
@@ -315,7 +303,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
             GPTKFolder(name: "apple_gptk", version: "4.0", identity: .original),
             GPTKFolder(name: "apple_gptk3", version: nil, identity: .missing),
         ])
-    #expect(mapped.dxmt == .present(version: nil))
+    #expect(mapped.dxmt == .stock(version: nil))
+    #expect(mapped.dxmtNotes == ["Its NVAPI is as DXMT ships it: not patched yet"])
     #expect(
         mapped.blockers == [
             CuveeKit.Blocker(.running, blockers[0].message),

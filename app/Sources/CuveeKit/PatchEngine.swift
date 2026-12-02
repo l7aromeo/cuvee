@@ -71,6 +71,9 @@ public enum JobEvent: Sendable, Equatable {
     case cookies([ReturnedCookie])
     /// One target is done.
     case finished(target: URL, Outcome)
+    /// What one target should know beside its outcome, in the engine's
+    /// words; sent with the job's report, after the target is done.
+    case notes(target: URL, [String])
 }
 
 /// How far a download has come, in bytes.

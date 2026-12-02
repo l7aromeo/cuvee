@@ -210,6 +210,10 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// (GPTK pull request 7) may bring it with the install's source.
     public var gptkOriginalKept: Bool?
     public var dxmt: ComponentState
+    /// What the engine read of its DXMT folder beyond the state, one
+    /// sentence each: its NVAPI, Direct3D 12, and whether the vendor's
+    /// folder is kept for Restore.
+    public var dxmtNotes: [String]
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
     /// True when the user picked it by hand rather than it being found.
@@ -228,6 +232,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         gptkFolders: [GPTKFolder] = [],
         gptkOriginalKept: Bool? = nil,
         dxmt: ComponentState = .notApplicable,
+        dxmtNotes: [String] = [],
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
     ) {
@@ -243,6 +248,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.gptkFolders = gptkFolders
         self.gptkOriginalKept = gptkOriginalKept
         self.dxmt = dxmt
+        self.dxmtNotes = dxmtNotes
         self.blockers = blockers
         self.pickedByHand = pickedByHand
     }

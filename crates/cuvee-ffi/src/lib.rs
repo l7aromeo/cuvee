@@ -24,11 +24,12 @@ pub use error::{EngineError, KeyStoreError};
 pub use handles::{CancelToken, CookieJar, KeyStore};
 pub use types::{
     AppleCookie, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult,
-    DllSignature, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, DxmtReleaseAsset,
-    DxmtRunArtifact, FileOutcome, FileReport, FileState, GptkBottleResult, GptkFolder,
-    GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport,
-    ListingDate, PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult, SignatureState,
-    TargetOutcome, WithheldBuild,
+    DllSignature, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport, DxmtRelease,
+    DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView, FileOutcome,
+    FileReport, FileState, GptkBottleResult, GptkFolder, GptkInstallResult, GptkJobReport,
+    GptkKind, GptkRelease, GptkResult, GptkSource, JobReport, ListingDate, NvapiIdentity,
+    PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult, SignatureState, TargetOutcome,
+    WithheldBuild,
 };
 
 use handles::ForeignKeyStore;
@@ -180,6 +181,51 @@ impl CuveeEngine {
     /// each newest first. Needs no sign-in.
     pub fn list_dxmt_builds(&self) -> Result<DxmtBuilds, EngineError> {
         Ok(self.engine.list_dxmt_builds()?.into())
+    }
+
+    /// Downloads `build`, checks and signs it, and installs it into each
+    /// runner at `runners`: a CrossOver app or a Yaagl data folder.
+    /// `d3d12` puts Direct3D 12 into CrossOver. Bottles are refused until
+    /// DXMT can go into them. `cancel` stops the job between steps.
+    pub fn install_dxmt(
+        &self,
+        build: DxmtBuild,
+        runners: Vec<String>,
+        bottles: Vec<String>,
+        d3d12: bool,
+        listener: Arc<dyn JobListener>,
+        cancel: Arc<CancelToken>,
+    ) -> Result<DxmtJobReport, EngineError> {
+        let report = self.engine.install_dxmt(
+            &build.into(),
+            &path_bufs(runners),
+            &path_bufs(bottles),
+            d3d12,
+            &Listening(listener),
+            &cancel.0,
+        )?;
+        Ok(report.into())
+    }
+
+    /// Puts back each runner's kept DXMT folder, onto the same runner build
+    /// only.
+    pub fn restore_dxmt(
+        &self,
+        runners: Vec<String>,
+        bottles: Vec<String>,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<DxmtJobReport, EngineError> {
+        let report = self.engine.restore_dxmt(
+            &path_bufs(runners),
+            &path_bufs(bottles),
+            &Listening(listener),
+        )?;
+        Ok(report.into())
+    }
+
+    /// What the DXMT folder of the runner at `runner` holds now.
+    pub fn dxmt_view(&self, runner: String) -> Result<DxmtView, EngineError> {
+        Ok(self.engine.dxmt_view(Path::new(&runner))?.into())
     }
 
     /// Downloads `release` with `jar`'s cookies, installs it into each

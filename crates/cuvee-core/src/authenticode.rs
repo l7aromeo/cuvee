@@ -185,6 +185,18 @@ fn state(pe: &dyn PeTrait, root: Option<&Certificate>) -> SignatureState {
     SignatureState::Ours
 }
 
+/// The subject of the certificate that signed `image`, as RFC 4514 writes
+/// it; `None` when it is not signed or the signer cannot be read.
+pub(crate) fn signer_subject(image: &[u8]) -> Option<String> {
+    with_pe(image, |pe| {
+        let entry = AttributeCertificateIterator::new(pe).ok()??.next()?.ok()?;
+        let signature = entry.get_authenticode_signature().ok()?;
+        signer_certificate(&signature).map(|signer| signer.tbs_certificate.subject.to_string())
+    })
+    .ok()
+    .flatten()
+}
+
 /// The certificate the signer info names by issuer and serial number.
 fn signer_certificate(signature: &AuthenticodeSignature) -> Option<&Certificate> {
     let SignerIdentifier::IssuerAndSerialNumber(id) = &signature.signer_info().sid else {

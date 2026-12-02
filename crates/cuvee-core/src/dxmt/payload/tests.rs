@@ -91,7 +91,7 @@ impl Build {
     }
 
     fn gather(&self, sources: &[&Path]) -> Result<DxmtPayload, DxmtError> {
-        DxmtPayload::gather(sources, &self.gathered())
+        DxmtPayload::gather(sources, &self.gathered(), "v0.80")
     }
 }
 
@@ -134,6 +134,7 @@ fn a_release_s_files_are_gathered_and_nothing_else() {
     write_release(&release);
     let payload = build.gather(&[&release]).unwrap();
     assert_eq!(payload.root(), build.gathered());
+    assert_eq!(payload.build(), "v0.80");
     assert!(!payload.has_d3d12());
     assert_eq!(listing(payload.root()), expected(false));
     assert_eq!(fs::read(payload.unix_lib()).unwrap(), unix_lib());
