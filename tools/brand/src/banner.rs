@@ -18,10 +18,13 @@ pub const HEIGHT: f32 = 400.0;
 /// The icon's side: large enough that its light reads, small enough that
 /// the name leads.
 const ICON: f32 = 208.0;
-/// The family the name is set in, registered from `fonts/` under this name.
-pub const DISPLAY_FONT: &str = "DM Serif Display";
-/// The family the line beneath it is set in, from the same design family.
+/// The family the name and the line beneath it are set in, registered from
+/// `fonts/` under this name. A sans without bracketed serifs, as the app's
+/// own text is.
 pub const TEXT_FONT: &str = "DM Sans";
+/// Tightens the name a little: letters this large read loose at the
+/// family's default spacing.
+const NAME_TRACKING: f32 = -3.0;
 const NAME: &str = "Cuvee";
 /// What Cuvee does, in one line.
 pub const TAGLINE: &str = "Makes Windows games on your Mac see an NVIDIA GPU.";
@@ -105,7 +108,9 @@ pub fn frame(page: PageInfo, theme: Theme) -> Element {
             .children(icon::square(ICON, true, Motion::at(page.cycle))),
         Column::new().gap(px(14.0)).children([
             Text::new(NAME)
-                .font_family(DISPLAY_FONT.to_owned())
+                .font_family(TEXT_FONT.to_owned())
+                .bold()
+                .letter_spacing(px(NAME_TRACKING))
                 .font_size(128.0)
                 .line_height(LineHeight::Number(1.0))
                 .color(hex(theme.ink)),

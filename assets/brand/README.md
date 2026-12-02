@@ -42,10 +42,10 @@ small bubbles rise a little further, the higher one a moment behind.
 
 ## The banner
 
-The name is set in DM Serif Display and the line beneath it in DM Sans, from
-the same design family. Both are in
-[`tools/brand/fonts`](../../tools/brand/fonts), each in its own folder
-beside its licence, the SIL Open Font License 1.1, as published in
+The name is set in DM Sans Bold, slightly tightened, and the line beneath
+it in DM Sans: a sans without bracketed serifs, as the app's own text is.
+The font is in [`tools/brand/fonts`](../../tools/brand/fonts), in its own
+folder beside its licence, the SIL Open Font License 1.1, as published in
 [google/fonts](https://github.com/google/fonts). The banner uses no font of
 the machine drawing it, so the type does not change with the machine.
 

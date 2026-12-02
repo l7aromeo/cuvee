@@ -54,22 +54,13 @@ const WEBP_QUALITY: f32 = 0.9;
 
 /// The fonts the banner sets its text in, each in a folder beside its
 /// licence. Bundled, so every machine draws the same pixels.
-const FONTS: [(&str, &str); 2] = [
-    (
-        banner::DISPLAY_FONT,
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/fonts/dmserifdisplay/DMSerifDisplay-Regular.ttf"
-        ),
+const FONTS: [(&str, &str); 1] = [(
+    banner::TEXT_FONT,
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fonts/dmsans/DMSans[opsz,wght].ttf"
     ),
-    (
-        banner::TEXT_FONT,
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/fonts/dmsans/DMSans[opsz,wght].ttf"
-        ),
-    ),
-];
+)];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
