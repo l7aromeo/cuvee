@@ -13,14 +13,10 @@ struct RunnerPage: View {
                 header
                 if let blocker = runner.blockers.first {
                     // Said once for the whole runner, not on every row.
-                    Label {
-                        Text(blocker.message).foregroundStyle(Palette.ink)
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    }
-                    .font(PageType.body)
-                    .lineSpacing(PageType.lineSpacing)
-                    .fixedSize(horizontal: false, vertical: true)
+                    PageWarning(text: blocker.message)
+                }
+                if let leftover = model.leftoverNote(of: runner) {
+                    PageWarning(text: leftover)
                 }
                 GamesSeeCard(seen: model.gamesSee[runner.path])
                 Card(title: "Components") {
@@ -338,5 +334,22 @@ private struct BottleRow: View {
         default:
             StateBadge.component(bottle.dxmt, wanted: model.chosenDXMTBuild?.shortName)
         }
+    }
+}
+
+/// A warning for the whole page, under its title: orange, in full, however
+/// long the engine's sentence is.
+private struct PageWarning: View {
+    let text: String
+
+    var body: some View {
+        Label {
+            Text(text).foregroundStyle(Palette.ink)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+        .font(PageType.body)
+        .lineSpacing(PageType.lineSpacing)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

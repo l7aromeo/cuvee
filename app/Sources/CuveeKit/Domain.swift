@@ -51,6 +51,23 @@ public enum PatchState: Sendable, Hashable {
 }
 
 /// Something that stops the engine from writing to an install right now.
+/// A Windows process still running from no runner Cuvee finds, such as one
+/// a removed CrossOver left behind. It keeps files open in a bottle and
+/// ignores a plain quit.
+public struct WineProcess: Sendable, Hashable {
+    public let pid: UInt32
+    /// Its file name, such as `winedevice.exe`.
+    public let name: String
+    /// The files and folders it has open, its working folder included.
+    public let files: [String]
+
+    public init(pid: UInt32, name: String, files: [String]) {
+        self.pid = pid
+        self.name = name
+        self.files = files
+    }
+}
+
 /// The engine checks these before every apply and restore, and refuses with
 /// the same list.
 public struct Blocker: Sendable, Hashable {

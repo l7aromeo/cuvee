@@ -213,6 +213,10 @@ public protocol PatchEngine: Sendable {
 
     /// What each layer of a bottle tells games about the graphics card.
     func gamesSee(bottle: URL) async throws -> GamesSee
+
+    /// Windows processes still running from no runner the engine finds.
+    /// Empty when there are none or they cannot be listed.
+    func leftoverWineProcesses() async -> [WineProcess]
     /// Sections this engine cannot serve yet, each with the sentence the
     /// window shows for it. Empty when every section works.
     var unavailableSections: [PatchSection: String] { get }
@@ -236,6 +240,8 @@ extension PatchEngine {
     public func gamesSee(bottle: URL) async throws -> GamesSee {
         throw EngineError.notImplemented("reading what games see")
     }
+
+    public func leftoverWineProcesses() async -> [WineProcess] { [] }
 
     /// By default a job cannot be cancelled and runs to its end.
     public func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
