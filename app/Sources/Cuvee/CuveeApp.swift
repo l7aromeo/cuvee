@@ -46,12 +46,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///   launch, to check the page loads.
 /// - `--appearance=light` or `=dark` overrides the system appearance, to
 ///   check the window in both.
+/// - `--glass-tint=<0…1>` sets how much graphite covers the glass of the
+///   sidebar and the plan bar, to tune it against different wallpapers.
 struct Launch {
     var scenario: PreviewEngine.Scenario?
     var appleAnswer: PreviewEngine.AppleAnswer
     var autoApply: Bool
     var showSignIn: Bool
     var appearance: NSAppearance.Name?
+    var glassTint: Double?
 
     static let current = Launch(arguments: CommandLine.arguments)
 
@@ -61,6 +64,7 @@ struct Launch {
         autoApply = false
         showSignIn = false
         appearance = nil
+        glassTint = nil
         for argument in arguments.dropFirst() {
             if argument == "--sample" {
                 scenario = .typical
@@ -76,6 +80,10 @@ struct Launch {
                 appearance = .aqua
             } else if argument == "--appearance=dark" {
                 appearance = .darkAqua
+            } else if argument.hasPrefix("--glass-tint="),
+                let value = Double(argument.dropFirst("--glass-tint=".count)), (0...1).contains(value)
+            {
+                glassTint = value
             }
         }
         if scenario == nil {

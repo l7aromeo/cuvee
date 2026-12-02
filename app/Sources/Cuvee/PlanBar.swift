@@ -101,13 +101,13 @@ struct ActivityPage: View {
                         .padding(16)
                 }
                 .defaultScrollAnchor(.bottom)
-                .background(Palette.surface, in: .rect(cornerRadius: 12))
+                .background(Palette.card, in: .rect(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.hairline))
                 .padding([.horizontal, .bottom], 24)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Palette.field)
+        .background(Palette.page)
     }
 
     private var text: String {

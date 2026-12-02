@@ -30,7 +30,7 @@ struct RunnerPage: View {
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Palette.field)
+        .background(Palette.page)
     }
 
     private var header: some View {
@@ -86,7 +86,7 @@ struct Card<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 content
             }
-            .background(Palette.surface, in: .rect(cornerRadius: 12))
+            .background(Palette.card, in: .rect(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.hairline))
         }
     }
@@ -134,11 +134,13 @@ private struct ComponentRow: View {
         case .gptk:
             if model.unavailableReason(.gptk) == nil {
                 GPTKVersionPicker(model: model).padding(.leading, 22)
+                ChoiceScopeNote(text: "The version applies to every CrossOver install.")
             }
             if let progress = model.progress { DownloadRow(model: model, progress: progress).padding(.leading, 22) }
         case .dxmt:
             if model.unavailableReason(.dxmt) == nil {
                 DXMTControls(model: model).padding(.leading, 22)
+                ChoiceScopeNote(text: "The build and Direct3D 12 apply to every runner and bottle with DXMT.")
             }
         }
     }
@@ -273,5 +275,17 @@ private struct BottleRow: View {
         default:
             StateBadge.component(bottle.dxmt, wanted: model.chosenDXMTBuild?.shortName)
         }
+    }
+}
+
+/// Says a picker's choice is shared by every page, not this runner's own.
+private struct ChoiceScopeNote: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(Palette.secondaryInk)
+            .padding(.leading, 22)
     }
 }

@@ -5,12 +5,17 @@ import SwiftUI
 /// The brand's colours, each for dark and light and for Increase Contrast.
 /// Gold is the only accent; everything else is graphite or paper and ink.
 enum Palette {
-    /// The window's field behind the content.
-    static let field = dynamic(dark: 0x0E1015, light: 0xF4F0E8)
-    /// A card lifted off the field.
-    static let surface = dynamic(dark: 0x14161C, light: 0xFBF8F2)
-    /// A control or row lifted off a card.
-    static let raised = dynamic(dark: 0x1B1E26, light: 0xEDE8DE)
+    /// The page behind the content: opaque, a shade lighter than the
+    /// tinted glass of the sidebar, as in the owner's reference.
+    static let page = dynamic(dark: 0x14161C, light: 0xF4F0E8)
+    /// A card on the page.
+    static let card = dynamic(dark: 0x1B1E26, light: 0xFBF8F2)
+    /// A strip lifted off the page, such as the sample-data banner.
+    static let raised = dynamic(dark: 0x22252E, light: 0xEDE8DE)
+    /// Laid over the system's blur in the sidebar and the plan bar, so the
+    /// glass reads as graphite (or paper) with only a faint wash of what is
+    /// behind the window.
+    static let glassTint = dynamic(dark: 0x0E1015, light: 0xE9E4D9)
     /// Body text.
     static let ink = dynamic(dark: 0xF2F0EB, light: 0x16181E)
     /// Secondary text; brighter (or darker) under Increase Contrast.
@@ -104,17 +109,31 @@ struct AppIconImage: View {
     }
 }
 
-/// The bars that float over the window: the sidebar's bottom and the plan
-/// bar. Translucent to what is behind the window, with the system's own
-/// behind-window material; solid under Reduce Transparency.
-struct WindowGlass: View {
+/// How much of the graphite tint covers the system's blur: the owner's
+/// reference lets about a tenth to a fifth of the wallpaper's colour through
+/// and no shapes. `--glass-tint=<0…1>` overrides it, to tune it against a
+/// bright wallpaper and a dark one.
+@MainActor let glassTintOpacity: Double = Launch.current.glassTint ?? 0.85
+
+/// The tint over the system's blur: graphite at ``glassTintOpacity``, solid
+/// under Reduce Transparency or Increase Contrast. The blur is always the
+/// system's; only the tint is Cuvee's.
+struct GlassTint: View {
     @Environment(\.accessibilityReduceTransparency) private var reducesTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        if reducesTransparency {
-            Palette.surface
-        } else {
+        Palette.glassTint.opacity(reducesTransparency || contrast == .increased ? 1 : glassTintOpacity)
+    }
+}
+
+/// The plan bar's glass: the system's behind-window material, as macOS
+/// gives sidebars, under the graphite tint.
+struct WindowGlass: View {
+    var body: some View {
+        ZStack {
             BehindWindowMaterial()
+            GlassTint()
         }
     }
 }

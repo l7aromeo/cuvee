@@ -46,6 +46,10 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        // The system's sidebar material stays; the tint over it makes it
+        // read as graphite rather than clear glass.
+        .scrollContentBackground(.hidden)
+        .background { GlassTint() }
         .safeAreaInset(edge: .top, spacing: 0) { brand }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)

@@ -121,7 +121,7 @@ private struct EmptyPage: View {
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Palette.field)
+        .background(Palette.page)
     }
 }
 
