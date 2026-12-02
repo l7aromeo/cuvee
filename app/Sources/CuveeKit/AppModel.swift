@@ -195,9 +195,17 @@ public final class AppModel {
     public private(set) var dxmtBuilds: Loadable<[DXMTBuild]> = .idle
     /// The chosen DXMT build; nil means the latest stable release.
     public var chosenDXMTBuildID: String?
-    /// The user's wish to install DXMT's Direct3D 12 DLL too. Off by
-    /// default; it only takes effect for a build that carries the DLL.
-    public var wantsDXMTD3D12 = false
+    /// The user's wish to install DXMT's Direct3D 12 DLL too. Until the
+    /// user changes it, it follows the disk: on when every CrossOver with
+    /// DXMT already has the DLL. Every check of the disk starts it over. It
+    /// only takes effect for a build that carries the DLL.
+    public var wantsDXMTD3D12: Bool {
+        get { d3d12Choice ?? dxmtD3D12OnDisk }
+        set { d3d12Choice = newValue }
+    }
+    /// The user's own choice since the last check of the disk; nil follows
+    /// the disk.
+    private var d3d12Choice: Bool?
 
     public private(set) var run: RunState = .idle
     /// How far the running download has come; nil when nothing downloads.
@@ -234,6 +242,7 @@ public final class AppModel {
     public func refresh() async {
         guard !run.isRunning else { return }
         detection = .loading
+        d3d12Choice = nil
         do {
             async let foundRunners = engine.listRunners()
             async let foundBottles = engine.listBottles()
@@ -467,9 +476,24 @@ public final class AppModel {
         let gptkTicked = !selection[.gptk, default: []].isEmpty
         if gptkTicked, appleSession == nil { return "Sign in with Apple to install GPTK." }
         if gptkTicked, chosenGPTKVersion == nil { return "Waiting for the list of GPTK versions." }
-        if !selection[.dxmt, default: []].isEmpty, chosenDXMTBuild == nil { return noDXMTBuildReason }
+        if dxmtTickedWithoutBuild, !othersTicked { return noDXMTBuildReason }
         if selection.values.allSatisfy(\.isEmpty) { return "Tick what you want to patch." }
         return nil
+    }
+
+    /// Why Apply leaves the ticked DXMT rows out while it goes ahead with
+    /// the rest: no DXMT build can be chosen. They stay ticked for later.
+    public var dxmtLeftOutReason: String? {
+        guard dxmtTickedWithoutBuild, othersTicked, !run.isRunning else { return nil }
+        return "DXMT is left out: \(noDXMTBuildReason)"
+    }
+
+    private var dxmtTickedWithoutBuild: Bool {
+        !selection[.dxmt, default: []].isEmpty && chosenDXMTBuild == nil
+    }
+
+    private var othersTicked: Bool {
+        selection.contains { section, paths in section != .dxmt && !paths.isEmpty }
     }
 
     /// Number of rows ticked across all sections.
@@ -663,18 +687,115 @@ public final class AppModel {
 
     /// Why no DXMT build is chosen.
     private var noDXMTBuildReason: String {
-        guard let builds = dxmtBuilds.value else { return "Waiting for the list of DXMT builds." }
-        return builds.isEmpty ? "No DXMT build is listed." : "No DXMT release is listed. Choose a recent build."
+        switch dxmtBuilds {
+        case .failed: return "DXMT's builds could not be listed."
+        case .loaded(let builds):
+            return builds.isEmpty ? "No DXMT build is listed." : "No DXMT release is listed. Choose a recent build."
+        case .idle, .loading: return "Waiting for the list of DXMT builds."
+        }
     }
 
-    /// Whether the Direct3D 12 toggle can be used with the chosen build.
+    /// Whether the Direct3D 12 switch can be used with the chosen build,
+    /// and if not, the way to a build that can take it.
     public var dxmtD3D12Eligibility: Eligibility {
         guard let build = chosenDXMTBuild else { return .unavailable(noDXMTBuildReason) }
+        let elsewhere =
+            newestDXMTD3D12Build == nil
+            ? "None of DXMT's listed builds of main has it." : "Recent builds of main have it."
         switch build.carriesD3D12 {
         case true?: return .available
-        case false?: return .unavailable("\(build.shortName) is built without Direct3D 12.")
-        case nil: return .unavailable("Whether \(build.shortName) has Direct3D 12 is known once it is downloaded.")
+        case false?: return .unavailable("\(build.shortName) is built without Direct3D 12. \(elsewhere)")
+        case nil:
+            return .unavailable(
+                "Whether \(build.shortName) has Direct3D 12 is known once it is downloaded. \(elsewhere)")
         }
+    }
+
+    /// The build to switch to for Direct3D 12 when the chosen one cannot
+    /// take it: the newest recent build of main that carries it.
+    public var dxmtD3D12Build: DXMTBuild? {
+        dxmtD3D12Eligibility.canTick ? nil : newestDXMTD3D12Build
+    }
+
+    private var newestDXMTD3D12Build: DXMTBuild? {
+        dxmtRecentBuilds.first { $0.carriesD3D12 == true }
+    }
+
+    /// Chooses ``dxmtD3D12Build`` and turns Direct3D 12 on.
+    public func chooseDXMTD3D12Build() {
+        guard let build = dxmtD3D12Build else { return }
+        chosenDXMTBuildID = build.id
+        wantsDXMTD3D12 = true
+    }
+
+    /// What Yaagl's DXMT row says in place of the Direct3D 12 switch, in
+    /// the engine's words: the engine puts the DLL into CrossOver only.
+    public static let yaaglD3D12 = "Yaagl's launcher does not use Direct3D 12."
+
+    /// True when every CrossOver with a DXMT folder has Direct3D 12 in it.
+    var dxmtD3D12OnDisk: Bool {
+        let withDXMT = crossOversWithDXMT
+        return !withDXMT.isEmpty && withDXMT.allSatisfy(\.dxmtHasD3D12)
+    }
+
+    /// Names the CrossOvers that have Direct3D 12 when others with DXMT do
+    /// not, since the switch then shows neither.
+    public var dxmtD3D12Split: String? {
+        let withDXMT = crossOversWithDXMT
+        let holders = withDXMT.filter(\.dxmtHasD3D12)
+        guard !holders.isEmpty, holders.count < withDXMT.count else { return nil }
+        return "Only \(holders.map(\.name).formatted(.list(type: .and))) has Direct3D 12 in place."
+    }
+
+    private var crossOversWithDXMT: [Runner] {
+        runners.filter { runner in
+            guard runner.kind == .crossover else { return false }
+            switch runner.dxmt {
+            case .absent, .notApplicable, .unknown: return false
+            case .stock, .installed, .present, .unsupported: return true
+            }
+        }
+    }
+
+    /// Why a runner's GPTK or DXMT would not be used yet and how to change
+    /// that, or nil. It never blocks the install: it is valid ahead of time.
+    public func usageNote(of runner: Runner, in section: PatchSection) -> String? {
+        switch (runner.kind, section) {
+        case (.crossover, .dxmt):
+            return familyUses(.dxmt, runner.kind)
+                ? nil : "No bottle uses DXMT yet. In CrossOver, set a bottle's graphics backend to DXMT."
+        case (.crossover, .gptk):
+            return familyUses(.d3dmetal, runner.kind)
+                ? nil : "No bottle uses D3DMetal yet. In CrossOver, set a bottle's graphics backend to D3DMetal."
+        case (.yaagl, .dxmt):
+            if runner.dxmt == .absent { return "This edition has no DXMT yet; installing adds it." }
+            switch runner.renderBackend {
+            case .d3dmetal?, .other?:
+                let backend = runner.renderBackend?.title ?? ""
+                return "Yaagl runs this edition with \(backend), so it won't use DXMT until you pick a DXMT "
+                    + "Wine build in Yaagl."
+            case .dxmt?, .unset?, nil:
+                return nil
+            }
+        default:
+            return nil
+        }
+    }
+
+    /// What a family's Bottles section says when it has no row: none
+    /// found invites making one; some found that use neither D3DMetal nor
+    /// DXMT says how to change that. Nil when it has rows.
+    public func bottlesEmptyNote(of kind: RunnerKind) -> String? {
+        guard pageBottles(of: kind).isEmpty else { return nil }
+        guard bottles.contains(where: { $0.runner == kind }) else {
+            return "No \(kind.title) bottles yet. Create one in \(kind.title), then come back."
+        }
+        return "None of your \(kind.title) bottles uses D3DMetal or DXMT. In \(kind.title), set a bottle's "
+            + "graphics backend to one of them."
+    }
+
+    private func familyUses(_ backend: GraphicsBackend, _ kind: RunnerKind) -> Bool {
+        bottles.contains { $0.runner == kind && $0.backend == backend }
     }
 
     /// What an install will do: the wish, held only for a build that has it.
@@ -726,8 +847,9 @@ public final class AppModel {
             isAskingForGPTKTerms = true
             return
         }
+        let leftOut = dxmtLeftOutReason == nil ? nil : selection[.dxmt]
         await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true)
-        selection = [:]
+        selection = leftOut.map { [.dxmt: $0] } ?? [:]
     }
 
     private static func downloadsGPTK(_ job: Job) -> Bool {
@@ -886,7 +1008,9 @@ public final class AppModel {
 
     /// Why a bottle cannot take DXMT, in the engine's words: it installs
     /// into runners only for now, and refuses a job that names a bottle.
-    public static let dxmtBottlesNotYet = "DXMT cannot go into bottles yet. Pick runners only."
+    public static let dxmtBottlesNotYet = "\(dxmtNotForBottles) Pick runners only."
+    /// That DXMT cannot go into bottles, as the page says it once.
+    public static let dxmtNotForBottles = "DXMT cannot go into bottles yet."
 
     /// Result of a target the engine never reported on: it was not checked,
     /// and saying nothing would let the row look done.

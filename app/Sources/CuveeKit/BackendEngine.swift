@@ -393,6 +393,7 @@ extension BackendEngine {
             gptkOriginalKept: runner.gptk.first { $0.kind == .current }?.originalKept,
             dxmt: dxmt(view),
             dxmtNotes: (try? view?.get()).map(dxmtNotes) ?? [],
+            dxmtHasD3D12: (try? view?.get())?.d3d12 ?? false,
             blockers: runner.blockers.map(blocker)
         )
     }

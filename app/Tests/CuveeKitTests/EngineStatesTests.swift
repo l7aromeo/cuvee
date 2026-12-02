@@ -347,12 +347,16 @@ func signInSheetStaysOnApple(url: String, allowed: Bool) {
     #expect(!model.wantsDXMTD3D12)
     // Whether the latest release has it is not known before it is downloaded.
     #expect(
-        model.dxmtD3D12Eligibility == .unavailable("Whether v0.80 has Direct3D 12 is known once it is downloaded."))
+        model.dxmtD3D12Eligibility
+            == .unavailable(
+                "Whether v0.80 has Direct3D 12 is known once it is downloaded. Recent builds of main have it."))
     model.wantsDXMTD3D12 = true
     #expect(!model.installsDXMTD3D12)
 
     model.chosenDXMTBuildID = Sample.dxmtBuilds.first { $0.carriesD3D12 == false }?.id
-    #expect(model.dxmtD3D12Eligibility == .unavailable("c47d8e2 is built without Direct3D 12."))
+    #expect(
+        model.dxmtD3D12Eligibility
+            == .unavailable("c47d8e2 is built without Direct3D 12. Recent builds of main have it."))
     #expect(!model.installsDXMTD3D12)
 
     model.chosenDXMTBuildID = Sample.dxmtBuilds.first { $0.carriesD3D12 == true }?.id

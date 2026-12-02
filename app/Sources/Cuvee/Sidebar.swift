@@ -68,6 +68,7 @@ struct Sidebar: View {
                     }
                 }
                 .padding(.vertical, 6)
+                .trackFreeScroller()
             }
             .scrollIndicators(isCollapsed ? .hidden : .automatic)
             AccountFooter(model: model, isCollapsed: isCollapsed)

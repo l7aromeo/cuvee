@@ -142,10 +142,13 @@ private func drain(_ stream: AsyncThrowingStream<JobEvent, any Error>) async -> 
 @Test @MainActor func aDXMTRestoredInTheSampleHasNoNotesLeft() async throws {
     let model = await loaded(.typical)
     await model.loadDXMTBuilds()
+    model.chooseDXMTD3D12Build()
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
     await model.apply()
+    #expect(try #require(model.runners.first { $0.path == Sample.crossOverPreview }).dxmtHasD3D12)
     await model.restore(Sample.crossOverPreview, in: .dxmt)
     let runner = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(runner.dxmtNotes.isEmpty)
+    #expect(!runner.dxmtHasD3D12)
     #expect(model.resultNotes[ResultKey(.dxmt, Sample.crossOverPreview)] == nil)
 }

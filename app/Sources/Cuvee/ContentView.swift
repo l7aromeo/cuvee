@@ -170,7 +170,6 @@ private struct PagePanel<Page: View>: View {
                     .safeAreaPadding(.top, titleBand)
                     .mask { EdgeFade(top: titleBand) }
                     .modifier(WithoutSystemEdgeEffect())
-                    .modifier(OverlayScrollers())
                     .background(Palette.page)
                     .clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
                     .padding([.top, .trailing], PanelMetrics.margin)
@@ -211,22 +210,5 @@ private struct WithoutSystemEdgeEffect: ViewModifier {
         } else {
             content
         }
-    }
-}
-
-/// The page's scrollers: the system's overlay scrollers, shown only while
-/// scrolling and without a track. Where macOS draws legacy scrollers
-/// instead ("Show scroll bars: Always", or "Automatic" with a mouse
-/// connected), SwiftUI cannot make them overlay, so the page hides them;
-/// the fades at its edges show there is more to scroll.
-private struct OverlayScrollers: ViewModifier {
-    @State private var style = NSScroller.preferredScrollerStyle
-
-    func body(content: Content) -> some View {
-        content
-            .scrollIndicators(style == .overlay ? .automatic : .hidden)
-            .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
-                style = NSScroller.preferredScrollerStyle
-            }
     }
 }

@@ -39,9 +39,12 @@ struct RunnerPage: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(PanelMetrics.contentInset)
+            .padding(.horizontal, PanelMetrics.contentInset)
+            .padding(.bottom, PanelMetrics.contentInset)
+            .padding(.top, PanelMetrics.titleGap)
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .trackFreeScroller()
         }
         .background(Palette.page)
     }
@@ -84,9 +87,12 @@ struct RunnerPage: View {
             sentences.append("\(shared.joined(separator: " and ")) \(verb) shared by every \(runner.kind.title) install.")
         }
         if sections.contains(.dxmt) {
-            sentences.append("The DXMT build and Direct3D 12 apply to every runner with DXMT.")
+            switch runner.kind {
+            case .crossover: sentences.append("The DXMT build and Direct3D 12 apply to every runner with DXMT.")
+            case .yaagl: sentences.append("The DXMT build applies to every runner with DXMT.")
+            }
             if model.pageBottles(of: runner.kind).contains(where: { model.bottles(in: .dxmt).contains($0) }) {
-                sentences.append(AppModel.dxmtBottlesNotYet)
+                sentences.append(AppModel.dxmtNotForBottles)
             }
         }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
@@ -175,7 +181,7 @@ private struct ComponentRow: View {
             if let progress = model.progress { DownloadRow(model: model, progress: progress).padding(.leading, 22) }
         case .dxmt:
             if model.unavailableReason(.dxmt) == nil {
-                DXMTControls(model: model).padding(.leading, 22)
+                DXMTControls(model: model, kind: runner.kind).padding(.leading, 22)
             }
         }
     }
@@ -217,7 +223,7 @@ private struct ComponentRow: View {
     private var note: String? {
         switch section {
         case .wine: BottleIdentityText.problem(model, runner.kind) ?? RunnerText.wineNote(runner.wine)
-        case .gptk, .dxmt: nil
+        case .gptk, .dxmt: model.usageNote(of: runner, in: section)
         }
     }
 
@@ -244,17 +250,28 @@ struct BottlesCard: View {
     var body: some View {
         Card(
             title: "Bottles",
-            trailing: AnyView(
-                Button("Choose Bottle…") {
-                    Task { if let url = await OpenPanel.chooseBottle() { await model.addBottle(at: url) } }
-                }
-                .controlSize(.small)
-                .disabled(model.run.isRunning))
+            // The empty state carries its own buttons.
+            trailing: model.bottlesEmptyNote(of: kind) != nil
+                ? nil
+                : AnyView(
+                    Button("Choose Bottle…") { chooseBottle() }
+                        .controlSize(.small)
+                        .disabled(model.run.isRunning))
         ) {
-            if bottles.isEmpty {
-                Text("No \(kind.title) bottle uses D3DMetal or DXMT.")
-                    .foregroundStyle(Palette.secondaryInk)
-                    .padding(16)
+            if let empty = model.bottlesEmptyNote(of: kind) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(empty)
+                        .foregroundStyle(Palette.ink)
+                        .lineSpacing(PageType.lineSpacing)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Choose Bottle…") { chooseBottle() }
+                        Button("Check Again") { Task { await model.refresh() } }
+                    }
+                    .controlSize(.small)
+                    .disabled(model.run.isRunning)
+                }
+                .padding(16)
             } else {
                 ForEach(Array(bottles.enumerated()), id: \.element.id) { index, bottle in
                     if index > 0 { RowSeparator() }
@@ -265,6 +282,10 @@ struct BottlesCard: View {
     }
 
     private var bottles: [Bottle] { model.pageBottles(of: kind) }
+
+    private func chooseBottle() {
+        Task { if let url = await OpenPanel.chooseBottle() { await model.addBottle(at: url) } }
+    }
 }
 
 /// One bottle: a row per component it can take.

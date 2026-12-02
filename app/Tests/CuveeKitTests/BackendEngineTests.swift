@@ -305,6 +305,10 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
         ])
     #expect(mapped.dxmt == .stock(version: nil))
     #expect(mapped.dxmtNotes == ["Its NVAPI is as DXMT ships it: not patched yet"])
+    #expect(!mapped.dxmtHasD3D12)
+    var withD3D12 = dxmt
+    withD3D12.d3d12 = true
+    #expect(BackendEngine.runner(runner, dxmt: .success(withD3D12)).dxmtHasD3D12)
     #expect(
         mapped.blockers == [
             CuveeKit.Blocker(.running, blockers[0].message),

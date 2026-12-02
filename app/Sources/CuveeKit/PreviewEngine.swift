@@ -16,6 +16,17 @@ public actor PreviewEngine: PatchEngine {
         case allStates
         /// Nothing installed.
         case empty
+        /// Like typical, with no CrossOver bottle at all.
+        case noBottles
+        /// Like typical, with bottles that all use D3DMetal.
+        case noDXMTBottle
+        /// No CrossOver; three Yaagl editions: one with DXMT, one without a
+        /// DXMT folder, one whose Wine runs D3DMetal.
+        case yaaglOnly
+        /// Like typical, with DXMT's builds failing to list, as offline.
+        case offline
+        /// Two CrossOvers with DXMT, only one of them with Direct3D 12.
+        case dxmtD3D12
     }
 
     /// How Apple answers the GPTK listing, each with the engine's sentence.
@@ -35,6 +46,9 @@ public actor PreviewEngine: PatchEngine {
     private var runners: [Runner]
     private var bottles: [Bottle]
     private let builds: [DXMTBuild]
+    /// Why DXMT's builds cannot be listed, as the engine says it; nil when
+    /// they can.
+    private let dxmtListingFailure: String?
     private let versions: [GPTKVersion]
     /// Pause between simulated steps; zero in tests.
     private let stepDelay: Duration
@@ -62,6 +76,7 @@ public actor PreviewEngine: PatchEngine {
         runners = sample.runners
         bottles = sample.bottles
         builds = Sample.dxmtBuilds
+        dxmtListingFailure = sample.dxmtListingFailure
         versions = Sample.gptkVersions
         self.stepDelay = stepDelay
         self.failing = failing.union(sample.failing)
@@ -155,6 +170,7 @@ public actor PreviewEngine: PatchEngine {
 
     public func listDXMTBuilds() async throws -> DXMTListing {
         try await pause()
+        if let dxmtListingFailure { throw EngineError.failed(dxmtListingFailure) }
         return DXMTListing(builds: builds)
     }
 
@@ -264,7 +280,7 @@ public actor PreviewEngine: PatchEngine {
         }
     }
 
-    private static func dxmtNotes(d3d12: Bool) -> [String] {
+    static func dxmtNotes(d3d12: Bool) -> [String] {
         [BackendEngine.nvapiPatchedNote] + (d3d12 ? [BackendEngine.d3d12InstalledNote] : [])
     }
 
@@ -326,9 +342,11 @@ public actor PreviewEngine: PatchEngine {
             case .installDXMT(let build, let d3d12, _, _):
                 runners[index].dxmt = .installed(version: build.shortName)
                 runners[index].dxmtNotes = Self.dxmtNotes(d3d12: d3d12)
+                runners[index].dxmtHasD3D12 = d3d12
             case .restoreDXMT:
                 runners[index].dxmt = .stock(version: "v0.71")
                 runners[index].dxmtNotes = []
+                runners[index].dxmtHasD3D12 = false
             }
         }
         if let index = bottles.firstIndex(where: { $0.path == target }) {
@@ -350,12 +368,15 @@ enum Sample {
         var runners: [Runner]
         var bottles: [Bottle]
         var failing: Swift.Set<URL> = []
+        var dxmtListingFailure: String? = nil
     }
 
     static let home = URL(filePath: "/Users/sample", directoryHint: .isDirectory)
     static let crossOver = URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory)
     static let crossOverPreview = URL(filePath: "/Applications/CrossOver Preview.app", directoryHint: .isDirectory)
     static let yaagl = home.appending(path: "Library/Application Support/Yaagl OS", directoryHint: .isDirectory)
+    /// A Yaagl edition whose folder has no DXMT yet.
+    static let yaaglHSR = home.appending(path: "Library/Application Support/Yaagl HSR", directoryHint: .isDirectory)
     /// A second Yaagl edition, with its own folder and Wine.
     static let yaaglZZZ = home.appending(path: "Library/Application Support/Yaagl ZZZ OS", directoryHint: .isDirectory)
     static let bottleRoot = home.appending(path: "CrossOverBottles", directoryHint: .isDirectory)
@@ -476,8 +497,50 @@ enum Sample {
             )
         case .empty:
             return Set(runners: [], bottles: [])
+        case .noBottles:
+            var set = make(.typical)
+            set.bottles = []
+            return set
+        case .noDXMTBottle:
+            var set = make(.typical)
+            set.bottles.removeAll { $0.backend == .dxmt }
+            return set
+        case .yaaglOnly:
+            var editions = make(.typical).runners.filter { $0.kind == .yaagl }
+            if let zzz = editions.firstIndex(where: { $0.path == yaaglZZZ }) {
+                editions[zzz].renderBackend = .d3dmetal
+            }
+            editions.insert(
+                Runner(
+                    kind: .yaagl, name: "Yaagl HSR", path: yaaglHSR, version: nil, wineVersion: "11.8",
+                    wine: .original, wineParts: yaaglParts(.original, .original, .original, .original),
+                    renderBackend: .dxmt, dxmt: .absent),
+                at: 1)
+            return Set(runners: editions, bottles: [])
+        case .offline:
+            var set = make(.typical)
+            set.dxmtListingFailure = offlineListing
+            return set
+        case .dxmtD3D12:
+            var set = make(.typical)
+            let main = dxmtBuilds.first { $0.carriesD3D12 == true }?.shortName ?? "main"
+            if let preview = set.runners.firstIndex(where: { $0.path == crossOverPreview }) {
+                set.runners[preview].dxmt = .installed(version: main)
+                set.runners[preview].dxmtHasD3D12 = true
+                set.runners[preview].dxmtNotes = PreviewEngine.dxmtNotes(d3d12: true)
+            }
+            set.runners.insert(
+                Runner(
+                    kind: .crossover, name: "CrossOver", path: crossOver, version: "27.0.0.41303",
+                    wineVersion: "11.21", wine: .patched, gptk: .stock(version: "3.0"),
+                    dxmt: .installed(version: "v0.80"), dxmtNotes: PreviewEngine.dxmtNotes(d3d12: false)),
+                at: 0)
+            return set
         }
     }
+
+    /// What the sample's engine says when DXMT's builds cannot be listed.
+    static let offlineListing = "GitHub could not be reached: the Internet connection appears to be offline."
 
     /// How many progress reports a sample download makes.
     static let downloadParts = 8

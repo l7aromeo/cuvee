@@ -45,7 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///
 /// - `--sample[=scenario]` runs on sample data instead of the engine, with
 ///   the session and the acceptance of Apple's terms kept in memory only.
-///   Scenarios: typical, fresh, allStates, empty.
+///   Scenarios: typical, fresh, allStates, empty, noBottles, noDXMTBottle,
+///   yaaglOnly, offline, dxmtD3D12.
 /// - `--sample-apple=answer` (with `--sample`) makes Apple's GPTK listing
 ///   answer so: versions, signInNeeded, notEntitled, noneListed, unexpected.
 /// - `--sample-apply` (with `--sample`) ticks every row it can and applies,

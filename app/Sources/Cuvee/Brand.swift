@@ -203,6 +203,9 @@ enum PanelMetrics {
     static let margin: CGFloat = 8
     /// How far the page's content sits in from the panel's edges.
     static let contentInset: CGFloat = 24
+    /// Room between the title bar and a page's title: small, so the title
+    /// sits close under the toolbar's row.
+    static let titleGap: CGFloat = 4
 }
 
 /// The page's type: the system font, set a step larger and looser than

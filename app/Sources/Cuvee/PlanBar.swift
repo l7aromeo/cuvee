@@ -50,7 +50,7 @@ struct PlanBar: View {
                 Text(queued)
                     .font(PageType.body.weight(.medium))
                     .foregroundStyle(model.tickedCount > 0 ? Palette.goldInk : Palette.ink)
-                if let reason = model.applyBlockedReason, model.tickedCount > 0 {
+                if let reason = model.applyBlockedReason ?? model.dxmtLeftOutReason, model.tickedCount > 0 {
                     Text(reason).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                 } else if model.tickedCount == 0 {
                     Text("Tick a component to queue it.").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
@@ -86,7 +86,8 @@ struct ActivityPage: View {
                 }
                 .disabled(lines.isEmpty)
             }
-            .padding(PanelMetrics.contentInset)
+            .padding([.horizontal, .bottom], PanelMetrics.contentInset)
+            .padding(.top, PanelMetrics.titleGap)
             if lines.isEmpty {
                 Text("Nothing has run yet.")
                     .foregroundStyle(Palette.secondaryInk)
@@ -100,6 +101,7 @@ struct ActivityPage: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(16)
+                        .trackFreeScroller()
                 }
                 .defaultScrollAnchor(.bottom)
                 .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))

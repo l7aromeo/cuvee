@@ -207,27 +207,47 @@ struct GPTKTermsSheet: View {
 /// DXMT row: one build is chosen for all.
 struct DXMTControls: View {
     @Bindable var model: AppModel
+    /// The family of the page: Yaagl's launcher has no use for Direct3D 12.
+    let kind: RunnerKind
 
     var body: some View {
         buildPicker
-        d3d12Toggle
+        if model.dxmtBuilds.value != nil {
+            switch kind {
+            case .crossover: d3d12
+            case .yaagl:
+                Note(text: AppModel.yaaglD3D12, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+            }
+        }
     }
 
-    private var d3d12Toggle: some View {
+    /// The switch, and when it cannot be used, why and the way to a build
+    /// that can take it.
+    @ViewBuilder private var d3d12: some View {
         HStack(spacing: 8) {
-            Toggle("Direct3D 12", isOn: $model.wantsDXMTD3D12)
-                .toggleStyle(.switch)
-                .disabled(!model.dxmtD3D12Eligibility.canTick || model.run.isRunning)
-            InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12, details: d3d12Reason.map { [$0] } ?? [])
+            Toggle(
+                "Direct3D 12",
+                isOn: Binding(get: { model.installsDXMTD3D12 }, set: { model.wantsDXMTD3D12 = $0 })
+            )
+            .toggleStyle(.switch)
+            .disabled(!model.dxmtD3D12Eligibility.canTick || model.run.isRunning)
+            InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
         }
-    }
-
-    /// Why Direct3D 12 cannot be switched, once there are builds to judge.
-    private var d3d12Reason: String? {
-        guard case .unavailable(let reason) = model.dxmtD3D12Eligibility, model.dxmtBuilds.value != nil else {
-            return nil
+        if let split = model.dxmtD3D12Split {
+            Note(text: split, symbol: "circle.lefthalf.filled", tint: .secondary).padding(.leading, -22)
         }
-        return reason
+        if case .unavailable(let reason) = model.dxmtD3D12Eligibility {
+            HStack(alignment: .firstTextBaseline) {
+                Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                Spacer()
+                if let build = model.dxmtD3D12Build {
+                    Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build() }
+                        .controlSize(.small)
+                        .disabled(model.run.isRunning)
+                        .help("Choose \(build.shortName), the newest build of main with Direct3D 12, and turn it on.")
+                }
+            }
+        }
     }
 
     private static func day(_ date: Date) -> String {
@@ -239,11 +259,15 @@ struct DXMTControls: View {
         case .idle, .loading:
             LabeledContent("Build") { ProgressView().controlSize(.small) }
         case .failed(let message):
-            LabeledContent("Build") {
-                HStack {
-                    Text(message).foregroundStyle(.red).lineLimit(2)
-                    Button("Try Again") { Task { await model.loadDXMTBuilds() } }
-                }
+            HStack(alignment: .firstTextBaseline) {
+                Note(
+                    text: "Could not list DXMT's builds. \(message)", symbol: "wifi.exclamationmark", tint: .orange
+                )
+                .padding(.leading, -22)
+                Spacer()
+                Button("Try Again") { Task { await model.loadDXMTBuilds() } }
+                    .controlSize(.small)
+                    .disabled(model.run.isRunning)
             }
         case .loaded:
             let stable = model.dxmtStableBuilds

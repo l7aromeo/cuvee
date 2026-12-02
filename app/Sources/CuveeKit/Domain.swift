@@ -214,6 +214,8 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// sentence each: its NVAPI, Direct3D 12, and whether the vendor's
     /// folder is kept for Restore.
     public var dxmtNotes: [String]
+    /// True when its DXMT folder holds Direct3D 12's DLL.
+    public var dxmtHasD3D12: Bool
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
     /// True when the user picked it by hand rather than it being found.
@@ -233,6 +235,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         gptkOriginalKept: Bool? = nil,
         dxmt: ComponentState = .notApplicable,
         dxmtNotes: [String] = [],
+        dxmtHasD3D12: Bool = false,
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
     ) {
@@ -249,6 +252,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.gptkOriginalKept = gptkOriginalKept
         self.dxmt = dxmt
         self.dxmtNotes = dxmtNotes
+        self.dxmtHasD3D12 = dxmtHasD3D12
         self.blockers = blockers
         self.pickedByHand = pickedByHand
     }

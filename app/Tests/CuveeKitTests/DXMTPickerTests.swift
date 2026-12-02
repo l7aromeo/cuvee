@@ -170,6 +170,30 @@ private let second = commit("b", 39)
     #expect(model.chosenDXMTBuild == first)
 }
 
+// MARK: - The way to Direct3D 12
+
+@Test @MainActor func aBuildWithoutDirect3D12OffersTheNewestBuildOfMainWithIt() async {
+    let model = await model(listing: [[newest, first, second]])
+    #expect(
+        model.dxmtD3D12Eligibility == .unavailable("v0.80 is built without Direct3D 12. Recent builds of main have it."))
+    #expect(model.dxmtD3D12Build == first)
+    model.chooseDXMTD3D12Build()
+    #expect(model.chosenDXMTBuild == first)
+    #expect(model.installsDXMTD3D12)
+    #expect(model.dxmtD3D12Build == nil)
+}
+
+@Test @MainActor func withNoBuildOfMainCarryingDirect3D12NoneIsOffered() async {
+    let model = await model(listing: [[newest, older]])
+    #expect(
+        model.dxmtD3D12Eligibility
+            == .unavailable("v0.80 is built without Direct3D 12. None of DXMT's listed builds of main has it."))
+    #expect(model.dxmtD3D12Build == nil)
+    model.chooseDXMTD3D12Build()
+    #expect(model.chosenDXMTBuild == newest)
+    #expect(!model.installsDXMTD3D12)
+}
+
 // MARK: - Nothing to default to
 
 @Test @MainActor func withNoReleaseListedABuildOfMainMustBeChosen() async {
