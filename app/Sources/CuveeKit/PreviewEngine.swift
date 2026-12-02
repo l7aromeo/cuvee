@@ -67,6 +67,9 @@ public actor PreviewEngine: PatchEngine {
     public static let diskImageSize: Int64 = 2_400_000_000
     /// Size of the sample disk image, nil to download without a known size.
     private let diskImageSize: Int64?
+    /// The sample DXMT build's archive size: about what a release of DXMT
+    /// weighs, so its bar moves at a believable pace beside GPTK's.
+    public static let dxmtArchiveSize: Int64 = 18_700_000
 
     public init(
         scenario: Scenario = .typical,
@@ -232,14 +235,25 @@ public actor PreviewEngine: PatchEngine {
     ) async throws {
         try refuseBottlesWhereThereAreNone(job)
         let targets = job.targets
-        if case .installGPTK(let version, let session, _, _) = job {
+        var downloaded = true
+        switch job {
+        case .installGPTK(let version, let session, _, _):
             emit(.cookies(Sample.returnedAfterDownload(session)))
             guard acceptsSession else { throw Sample.signInNeeded }
-            guard try await download(version, cancellation: cancellation, emit: emit) else {
-                emit(.log("Download cancelled; the partial file was removed."))
-                for target in targets { emit(.finished(target: target, .unchanged)) }
-                return
-            }
+            downloaded = try await download(
+                "GPTK \(version.version)", size: diskImageSize ?? Self.diskImageSize, total: diskImageSize,
+                cancellation: cancellation, emit: emit)
+        case .installDXMT(let build?, let d3d12, _, _):
+            downloaded = try await download(
+                "DXMT \(build.shortName)" + (d3d12 ? " with Direct3D 12" : ""), size: Self.dxmtArchiveSize,
+                total: Self.dxmtArchiveSize, cancellation: cancellation, emit: emit)
+        default:
+            break
+        }
+        guard downloaded else {
+            emit(.log("Download cancelled; the partial file was removed."))
+            for target in targets { emit(.finished(target: target, .unchanged)) }
+            return
         }
         for step in Self.steps(for: job) {
             emit(.step(step))
@@ -273,20 +287,18 @@ public actor PreviewEngine: PatchEngine {
         }
     }
 
-    /// Downloads the sample disk image in steps, reporting how far it came.
-    /// False when it was cancelled before the end.
+    /// Downloads `size` sample bytes of `what` in steps, reporting how far
+    /// it came against `total`, nil when the size is not known. False when
+    /// it was cancelled before the end.
     private func download(
-        _ version: GPTKVersion, cancellation: Cancellation, emit: @Sendable (JobEvent) -> Void
+        _ what: String, size: Int64, total: Int64?, cancellation: Cancellation, emit: @Sendable (JobEvent) -> Void
     ) async throws -> Bool {
-        let step = "Downloading GPTK \(version.version)"
+        let step = "Downloading \(what)"
         emit(.step(step))
         emit(.log(step))
-        let size = diskImageSize ?? Self.diskImageSize
         for part in 0...Sample.downloadParts {
             if cancellation.isCancelled { return false }
-            emit(
-                .progress(
-                    DownloadProgress(received: size * Int64(part) / Int64(Sample.downloadParts), total: diskImageSize)))
+            emit(.progress(DownloadProgress(received: size * Int64(part) / Int64(Sample.downloadParts), total: total)))
             if stepDelay > .zero { try await Task.sleep(for: stepDelay / 4) }
         }
         return true
@@ -345,8 +357,7 @@ public actor PreviewEngine: PatchEngine {
         case .restoreWineIdentity: ["Finding the kept originals"]
         case .installGPTK: ["Opening the disk image", "Signing DLLs"]
         case .restoreGPTK: ["Finding the kept originals"]
-        case .installDXMT(let build?, let d3d12, _, _):
-            ["Downloading DXMT \(build.shortName)" + (d3d12 ? " with Direct3D 12" : ""), "Signing DLLs"]
+        case .installDXMT(.some, _, _, _): ["Signing DLLs"]
         case .installDXMT(nil, _, _, _): ["Copying DXMT's NVIDIA DLLs"]
         case .restoreDXMT: ["Finding the kept originals"]
         }

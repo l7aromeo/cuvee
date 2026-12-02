@@ -153,7 +153,7 @@ struct GPTKVersionPicker: View {
     }
 }
 
-/// The download of Apple's disk image while it runs, with a way to stop it.
+/// A download while it runs, under the row it is for, with a way to stop it.
 struct DownloadRow: View {
     let model: AppModel
     let progress: DownloadProgress
@@ -161,7 +161,7 @@ struct DownloadRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                // Without a size from Apple the bar does not pretend to know
+                // Without a known size the bar does not pretend to know
                 // how far along it is.
                 if let fraction = progress.fraction {
                     ProgressView(value: fraction).accessibilityLabel("Downloading")

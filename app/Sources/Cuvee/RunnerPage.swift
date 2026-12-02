@@ -26,7 +26,7 @@ struct RunnerPage: View {
                     }
                 }
                 if runner.kind.hasBottles {
-                    BottlesCard(model: model, kind: runner.kind)
+                    BottlesCard(model: model, kind: runner.kind, downloadRow: model.downloadRow(onPageOf: runner))
                 }
                 if let scope {
                     Text(scope)
@@ -160,6 +160,9 @@ private struct ComponentRow: View {
                 restore: { Task { await model.restore(runner.path, in: section) } }
             )
             extras
+            if model.downloadRow(onPageOf: runner) == ResultKey(section, runner.path), let download = model.download {
+                DownloadRow(model: model, progress: download.progress).padding(.leading, 22)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -173,7 +176,6 @@ private struct ComponentRow: View {
             if model.unavailableReason(.gptk) == nil {
                 GPTKVersionPicker(model: model).padding(.leading, 22)
             }
-            if let progress = model.progress { DownloadRow(model: model, progress: progress).padding(.leading, 22) }
         case .dxmt:
             if model.unavailableReason(.dxmt) == nil {
                 DXMTControls(model: model, kind: runner.kind).padding(.leading, 22)
@@ -241,6 +243,8 @@ private struct ComponentRow: View {
 struct BottlesCard: View {
     @Bindable var model: AppModel
     let kind: RunnerKind
+    /// The row on this page that shows the running download, if a bottle's.
+    let downloadRow: ResultKey?
 
     var body: some View {
         Card(
@@ -270,7 +274,7 @@ struct BottlesCard: View {
             } else {
                 ForEach(Array(bottles.enumerated()), id: \.element.id) { index, bottle in
                     if index > 0 { RowSeparator() }
-                    BottleRow(model: model, bottle: bottle)
+                    BottleRow(model: model, bottle: bottle, downloadRow: downloadRow)
                 }
             }
         }
@@ -287,6 +291,7 @@ struct BottlesCard: View {
 private struct BottleRow: View {
     @Bindable var model: AppModel
     let bottle: Bottle
+    let downloadRow: ResultKey?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -318,6 +323,9 @@ private struct BottleRow: View {
                     hidesReason: model.unavailableReason(section) != nil,
                     restore: { Task { await model.restore(bottle.path, in: section) } }
                 )
+                if downloadRow == ResultKey(section, bottle.path), let download = model.download {
+                    DownloadRow(model: model, progress: download.progress).padding(.leading, 22)
+                }
             }
         }
         .padding(.horizontal, 16)

@@ -89,6 +89,15 @@ public struct ResultKey: Sendable, Hashable {
     }
 }
 
+/// A download that is running, with the section and the targets of the job
+/// it fetches for, so the bar shows under that job's row and no other.
+public struct RunningDownload: Sendable, Equatable {
+    public let section: PatchSection
+    /// The job's targets, runners first.
+    public let targets: [URL]
+    public let progress: DownloadProgress
+}
+
 /// How many targets of a run ended which way.
 public struct Tally: Sendable, Equatable {
     /// Patched, installed or restored: different from before.
@@ -208,8 +217,9 @@ public final class AppModel {
     private var d3d12Choice: Bool?
 
     public private(set) var run: RunState = .idle
-    /// How far the running download has come; nil when nothing downloads.
-    public private(set) var progress: DownloadProgress?
+    /// How far the running download has come, and what for; nil when
+    /// nothing downloads.
+    public private(set) var download: RunningDownload?
     /// Cancels the running Apply; nil when nothing runs.
     private var cancellation: Cancellation?
     /// True once the user cancelled the running Apply, until it ends.
@@ -1131,11 +1141,11 @@ public final class AppModel {
                     switch event {
                     case .step(let step):
                         run = .running(step: step)
-                        progress = nil
+                        download = nil
                     case .log(let line):
                         appendLog(line)
                     case .progress(let now):
-                        progress = now
+                        download = RunningDownload(section: section, targets: job.targets, progress: now)
                     case .cookies(let returned):
                         keepReturned(returned)
                     case .finished(let target, let outcome):
@@ -1149,7 +1159,6 @@ public final class AppModel {
             } catch EngineError.cancelled(let message) {
                 // Cancelled before anything changed: every target the engine
                 // did not report on is as it was.
-                progress = nil
                 appendLog(message)
                 for target in job.targets where !reported.contains(target) {
                     results[ResultKey(section, target)] = .unchanged
@@ -1157,7 +1166,6 @@ public final class AppModel {
                     tally.count(.unchanged)
                 }
             } catch {
-                progress = nil
                 if case EngineError.appleSessionExpired(let message) = error {
                     sessionEnded(message, retry: asksForSignIn ? Self.retry(of: job) : nil)
                 }
@@ -1168,6 +1176,9 @@ public final class AppModel {
                     tally.count(.failed(error.localizedDescription))
                 }
             }
+            // A download belongs to its job; the next job's row must not
+            // show it.
+            download = nil
             // A target the engine never reported on was not checked; saying
             // nothing would let the row look done.
             for target in job.targets where !reported.contains(target) {
@@ -1175,7 +1186,6 @@ public final class AppModel {
                 tally.count(.failed(Self.noReport))
             }
         }
-        progress = nil
         self.cancellation = nil
         isCancelling = false
         run = .finished(tally)

@@ -66,6 +66,18 @@ extension AppModel {
         PatchSection.allCases.filter { section in runners(in: section).contains { $0.path == runner.path } }
     }
 
+    /// The row on a runner's page that shows the running download: the
+    /// runner's own row of the download's section when the job is for it,
+    /// otherwise the first of the job's bottles the page shows. One row at
+    /// most, so a page never shows the same download twice; nil when
+    /// nothing on the page is what downloads.
+    public func downloadRow(onPageOf runner: Runner) -> ResultKey? {
+        guard let download else { return nil }
+        if download.targets.contains(runner.path) { return ResultKey(download.section, runner.path) }
+        let shown = Set(pageBottles(of: runner.kind).map(\.path))
+        return download.targets.first { shown.contains($0) }.map { ResultKey(download.section, $0) }
+    }
+
     /// The bottles shown on a page of a runner family: each of its bottles
     /// that has a row in some section, once, in the engine's order. A Yaagl
     /// edition has none; its prefix is part of it.
