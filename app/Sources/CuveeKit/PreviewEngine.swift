@@ -541,6 +541,7 @@ enum Sample {
 
     /// What the sample's engine says when DXMT's builds cannot be listed.
     static let offlineListing = "GitHub could not be reached: the Internet connection appears to be offline."
+    static let offlineCheck = "The Internet connection appears to be offline."
 
     /// How many progress reports a sample download makes.
     static let downloadParts = 8

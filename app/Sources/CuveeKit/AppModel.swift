@@ -1066,6 +1066,12 @@ public final class AppModel {
         if !run.isRunning { run = .idle }
     }
 
+    /// Adds a line from outside the engine to the log, such as what the
+    /// update check at launch found.
+    public func note(_ text: String) {
+        appendLog(text)
+    }
+
     private func appendLog(_ text: String) {
         log.append(LogLine(id: log.count, time: .now, text: text))
     }
