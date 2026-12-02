@@ -1,5 +1,4 @@
 import AppKit
-import CoreText
 import SwiftUI
 
 /// The brand's colours, each for dark and light and for Increase Contrast.
@@ -11,9 +10,9 @@ enum Palette {
     static let page = dynamic(dark: 0x14161C, light: 0xF4F0E8)
     /// A card on the page.
     static let card = dynamic(dark: 0x1B1E26, light: 0xFBF8F2)
-    /// Laid over the system's blur in the sidebar and the plan bar, so the
-    /// glass reads as graphite (or paper) with only a faint wash of what is
-    /// behind the window.
+    /// Laid lightly over the system's blur around the page, so the glass
+    /// reads a little darker (or warmer) than the bare material while the
+    /// wallpaper's colour still comes through.
     static let glassTint = dynamic(dark: 0x0E1015, light: 0xE9E4D9)
     /// Body text.
     static let ink = dynamic(dark: 0xF2F0EB, light: 0x16181E)
@@ -63,9 +62,9 @@ extension NSColor {
     }
 }
 
-/// The window target's own resources: the wordmark's typeface and the app
-/// icon. Found without SwiftPM's `Bundle.module`, which stops the app when
-/// its bundle is missing; a missing resource here only loses the brand.
+/// The window target's own resources: the app icon. Found without
+/// SwiftPM's `Bundle.module`, which stops the app when its bundle is
+/// missing; a missing resource here only loses the icon.
 enum BrandResources {
     /// The bundle SwiftPM writes the target's resources into: beside the
     /// executable under `swift run`, in Contents/Resources in the app.
@@ -93,26 +92,13 @@ enum BrandResources {
     }
 }
 
-/// The brand's typefaces. The wordmark is DM Serif Display, bundled with its
-/// licence (SIL OFL 1.1); text stays in the system font so controls stay
-/// native.
-enum BrandFont {
-    /// The wordmark face's PostScript name.
-    static let serifName = "DMSerifDisplay-Regular"
-
-    /// Registers the bundled serif for this process; true when it is ready.
-    /// Without it the wordmark falls back to the system serif.
-    @MainActor static let isSerifRegistered: Bool = {
-        guard let font = BrandResources.url(serifName, "ttf", in: "Fonts") else { return false }
-        return CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil) || NSFont(name: serifName, size: 12) != nil
-    }()
-
-    /// The serif at a size, scaling with Dynamic Type relative to a style.
-    @MainActor static func serif(_ size: CGFloat, relativeTo style: Font.TextStyle) -> Font {
-        isSerifRegistered
-            ? .custom(serifName, size: size, relativeTo: style)
-            : .system(size: size, weight: .regular, design: .serif)
-    }
+/// The wordmark beside the icon: the system font at display size, so the
+/// name reads as part of the same type as everything else.
+enum Wordmark {
+    /// Sized to sit level with the 30 pt icon.
+    static let font = Font.system(size: 22, weight: .semibold)
+    /// A little tighter than the font's own, as for page titles.
+    static let tracking: CGFloat = -0.3
 }
 
 /// The app's own icon, as macOS shows it in the Dock; not a redrawn copy.
@@ -134,11 +120,11 @@ struct AppIconImage: View {
     }
 }
 
-/// How much of the graphite tint covers the system's blur: the owner chose
-/// 90 %, letting about a tenth of the wallpaper's colour through and no
-/// shapes. `--glass-tint=<0…1>` overrides it, to tune it against a
-/// bright wallpaper and a dark one.
-@MainActor let glassTintOpacity: Double = Launch.current.glassTint ?? 0.90
+/// How much of the graphite tint covers the system's blur: light, so the
+/// wallpaper's colour clearly comes through, blurred, only a touch darker
+/// than the bare material. `--glass-tint=<0…1>` overrides it, to tune it
+/// by eye against a bright wallpaper and a dark one.
+@MainActor let glassTintOpacity: Double = Launch.current.glassTint ?? 0.30
 
 /// The tint over the system's blur: graphite at ``glassTintOpacity``, solid
 /// under Reduce Transparency or Increase Contrast. The blur is always the
@@ -212,9 +198,11 @@ struct RowSeparator: View {
 enum PanelMetrics {
     /// The panel's corner radius.
     static let cornerRadius: CGFloat = 12
-    /// Glass showing between the panel and the window's right and bottom
+    /// Glass showing between the panel and the window's top and right
     /// edges.
     static let margin: CGFloat = 8
+    /// How far the page's content sits in from the panel's edges.
+    static let contentInset: CGFloat = 24
 }
 
 /// The page's type: the system font, set a step larger and looser than
@@ -228,4 +216,9 @@ enum PageType {
     static let lineSpacing: CGFloat = 4
     /// Metadata, state badges and a row's one secondary line.
     static let secondary = Font.system(size: 13)
+    /// A page's title: the system font at display size, semibold.
+    static let title = Font.system(size: 26, weight: .semibold)
+    /// A title's tracking: a little tighter than the font's own, without
+    /// the letters touching.
+    static let titleTracking: CGFloat = -0.3
 }

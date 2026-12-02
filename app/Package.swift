@@ -25,7 +25,7 @@ let package = Package(
         // copied as they are.
         .executableTarget(
             name: "Cuvee", dependencies: ["CuveeKit"],
-            resources: [.copy("Resources/Fonts"), .copy("Resources/Icon")]),
+            resources: [.copy("Resources/Icon")]),
         .testTarget(name: "CuveeBackendTests", dependencies: ["CuveeBackend"]),
         // The real engine runs in tests only over made-up folders.
         .testTarget(name: "CuveeKitTests", dependencies: ["CuveeKit", "CuveeBackend"]),

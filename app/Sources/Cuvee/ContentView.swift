@@ -134,7 +134,8 @@ private struct EmptyPage: View {
                 Button("Try Again") { Task { await model.refresh() } }
             } else {
                 Text("No CrossOver or Yaagl edition found")
-                    .font(BrandFont.serif(24, relativeTo: .title))
+                    .font(PageType.title)
+                    .tracking(PageType.titleTracking)
                     .foregroundStyle(Palette.ink)
                 Text("Cuvee looks for CrossOver in /Applications and for Yaagl editions in ~/Library/Application Support.")
                     .multilineTextAlignment(.center)
@@ -153,44 +154,41 @@ private struct EmptyPage: View {
 
 /// The page as a rounded panel laid on the glass, running up under the
 /// title bar in its own colour; tone alone separates it from the sidebar.
-/// The plan bar floats at its foot. Content scrolling under the title bar
-/// or the plan bar fades out rather than ending at a hard edge.
+/// The plan bar sits on the glass below it. Content scrolling under the
+/// title bar or to the panel's foot fades out rather than ending at a hard
+/// edge.
 private struct PagePanel<Page: View>: View {
     let model: AppModel
     @ViewBuilder let page: Page
-    /// The floating plan bar's height with its margins, measured.
-    @State private var planBarHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { column in
             // The title bar's height, less the glass above the panel.
             let titleBand = max(0, column.safeAreaInsets.top - PanelMetrics.margin)
-            ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
                 page
                     .safeAreaPadding(.top, titleBand)
-                    .safeAreaPadding(.bottom, planBarHeight)
-                    .mask { EdgeFade(top: titleBand, bottom: planBarHeight) }
+                    .mask { EdgeFade(top: titleBand) }
                     .modifier(WithoutSystemEdgeEffect())
+                    .modifier(OverlayScrollers())
+                    .background(Palette.page)
+                    .clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
+                    .padding([.top, .trailing], PanelMetrics.margin)
                 PlanBar(model: model)
-                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { planBarHeight = $0 }
             }
-            .background(Palette.page)
-            .clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
-            .padding([.top, .trailing, .bottom], PanelMetrics.margin)
             .ignoresSafeArea(.container, edges: .top)
         }
     }
 }
 
-/// An opacity ramp over the page: clear under the title bar and the plan
-/// bar, opaque between, with ``length`` of fade at each edge. Opacity only:
+/// An opacity ramp over the page: clear under the title bar, opaque below
+/// it, with ``length`` of fade there and at the panel's foot. Opacity only:
 /// what shows through is the panel's own colour.
 private struct EdgeFade: View {
-    /// How far content takes to fade out as it reaches a bar.
+    /// How far content takes to fade out as it reaches an edge.
     static let length: CGFloat = 28
 
     let top: CGFloat
-    let bottom: CGFloat
 
     var body: some View {
         VStack(spacing: 0) {
@@ -200,7 +198,6 @@ private struct EdgeFade: View {
             Color.black
             LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
                 .frame(height: Self.length)
-            Color.clear.frame(height: bottom)
         }
     }
 }
@@ -214,5 +211,22 @@ private struct WithoutSystemEdgeEffect: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// The page's scrollers: the system's overlay scrollers, shown only while
+/// scrolling and without a track. Where macOS draws legacy scrollers
+/// instead ("Show scroll bars: Always", or "Automatic" with a mouse
+/// connected), SwiftUI cannot make them overlay, so the page hides them;
+/// the fades at its edges show there is more to scroll.
+private struct OverlayScrollers: ViewModifier {
+    @State private var style = NSScroller.preferredScrollerStyle
+
+    func body(content: Content) -> some View {
+        content
+            .scrollIndicators(style == .overlay ? .automatic : .hidden)
+            .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
+                style = NSScroller.preferredScrollerStyle
+            }
     }
 }

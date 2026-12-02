@@ -39,7 +39,7 @@ struct RunnerPage: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(24)
+            .padding(PanelMetrics.contentInset)
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -50,7 +50,8 @@ struct RunnerPage: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(runner.name)
-                    .font(BrandFont.serif(30, relativeTo: .largeTitle))
+                    .font(PageType.title)
+                    .tracking(PageType.titleTracking)
                     .foregroundStyle(Palette.ink)
                 Text(RunnerText.detail(of: runner))
                     .font(PageType.secondary)

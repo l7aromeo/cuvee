@@ -3,9 +3,9 @@ import CuveeKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The plan bar floating at the bottom of the page's panel, like a
-/// composer: what Apply will do or is doing, and Apply as the one primary
-/// button. A step lighter than the page; no border.
+/// The plan bar on the glass below the page's panel: what Apply will do or
+/// is doing, and Apply as the one primary button. The panel's rounded edge
+/// parts them; no border.
 struct PlanBar: View {
     let model: AppModel
 
@@ -23,12 +23,10 @@ struct PlanBar: View {
                 .disabled(model.applyBlockedReason != nil)
                 .help(model.applyBlockedReason ?? "Make the queued changes")
         }
-        .padding(.horizontal, 16)
+        // Lined up with the page's text above it.
+        .padding(.leading, PanelMetrics.contentInset)
+        .padding(.trailing, PanelMetrics.contentInset + PanelMetrics.margin)
         .padding(.vertical, 10)
-        .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
-        .padding(.top, 4)
     }
 
     @ViewBuilder private var status: some View {
@@ -78,7 +76,8 @@ struct ActivityPage: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Activity")
-                    .font(BrandFont.serif(30, relativeTo: .largeTitle))
+                    .font(PageType.title)
+                    .tracking(PageType.titleTracking)
                     .foregroundStyle(Palette.ink)
                 Spacer()
                 Button("Copy Log") {
@@ -87,7 +86,7 @@ struct ActivityPage: View {
                 }
                 .disabled(lines.isEmpty)
             }
-            .padding(24)
+            .padding(PanelMetrics.contentInset)
             if lines.isEmpty {
                 Text("Nothing has run yet.")
                     .foregroundStyle(Palette.secondaryInk)
