@@ -1201,3 +1201,23 @@ fn a_crossover_left_with_cuvee_s_gptk_serves_the_bottles() {
     );
     assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
 }
+
+#[test]
+fn a_file_left_untouched_is_refused_and_carries_no_note() {
+    let report = FileReport {
+        label: "nvngx.dll".into(),
+        path: PathBuf::from("nvngx.dll"),
+        before: FileState::Patched,
+        after: FileState::Patched,
+        outcome: Outcome::Patched,
+        note: Some("Redone from the installed file.".into()),
+    };
+    let left = untouched(report, "kept for the DLLs");
+    assert_eq!(
+        left.outcome,
+        Outcome::Refused {
+            reason: "kept for the DLLs".into()
+        }
+    );
+    assert_eq!(left.note, None, "nothing was redone");
+}

@@ -59,6 +59,7 @@ impl DxmtConf {
             before,
             after,
             outcome,
+            note: None,
         }
     }
 
@@ -314,6 +315,7 @@ impl NvidiaMode {
             before,
             after,
             outcome,
+            note: None,
         }
     }
 

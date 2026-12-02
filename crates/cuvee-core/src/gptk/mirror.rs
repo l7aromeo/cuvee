@@ -238,6 +238,7 @@ impl Mirror {
             before,
             after,
             outcome,
+            note: None,
         }
     }
 

@@ -18,6 +18,7 @@ fn file(label: &str, outcome: Outcome) -> FileReport {
         before: FileState::Original,
         after: FileState::Original,
         outcome,
+        note: None,
     }
 }
 
@@ -456,6 +457,31 @@ fn bottle_log_lines_say_what_changed() {
 }
 
 #[test]
+fn a_patch_redone_with_no_original_kept_says_so() {
+    let job = Job::known();
+    let engine = job.engine(vec![]);
+    engine
+        .apply_identity(&job.app, &[], &Heard::default())
+        .unwrap();
+    let keep_root = Paths::under_home(&job.dir.path().join("home")).keep_root;
+    fs::remove_dir_all(&keep_root).unwrap();
+    let heard = Heard::default();
+    let report = engine.apply_identity(&job.app, &[], &heard).unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:?}");
+    let redone = crate::patch::REDONE_FROM_INSTALLED;
+    for file in &report.runner.wine.files {
+        assert_eq!(file.note.as_deref(), Some(redone), "{file:?}");
+    }
+    assert_eq!(
+        *heard.logs.borrow(),
+        vec![
+            format!("winemac.so: patched. {redone}"),
+            format!("win32u.so: patched. {redone}"),
+        ]
+    );
+}
+
+#[test]
 fn a_job_logs_every_file_and_bottle_as_sentences() {
     let job = Job::known();
     let engine = job.engine(vec![]);
@@ -480,8 +506,8 @@ fn a_job_logs_every_file_and_bottle_as_sentences() {
     assert_eq!(
         *heard.logs.borrow(),
         vec![
-            "winemac.so: unchanged",
-            "win32u.so: unchanged",
+            "winemac.so: patched",
+            "win32u.so: patched",
             "One: unchanged",
             "Two: unchanged",
         ]

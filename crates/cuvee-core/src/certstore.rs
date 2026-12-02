@@ -99,6 +99,7 @@ impl RootTrust {
             before,
             after,
             outcome,
+            note: None,
         }
     }
 

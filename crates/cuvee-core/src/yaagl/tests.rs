@@ -393,7 +393,7 @@ mod identity {
         assert_eq!(heard.steps.borrow().len(), 1);
         assert!(y.user_reg().contains("\"DXMT_ENABLE_NVEXT\"=\"1\"\n"));
         let again = y.engine.apply_identity(&y.data(), &[], &heard).unwrap();
-        assert_eq!(again.runner.outcome, TargetOutcome::Unchanged, "{again:?}");
+        assert_eq!(again.runner.outcome, TargetOutcome::Done, "{again:?}");
     }
 
     #[test]
@@ -549,9 +549,11 @@ fn a_refused_file_is_left_as_it_was_before() {
         before: FileState::Patched,
         after: FileState::Original,
         outcome: Outcome::Unchanged,
+        note: Some("Redone from the installed file.".into()),
     };
     let report = refuse_all(vec![file], "the runner is open");
     assert_eq!(report.files[0].after, FileState::Patched);
+    assert_eq!(report.files[0].note, None, "nothing was redone");
     assert_eq!(
         report.files[0].outcome,
         Outcome::Refused {

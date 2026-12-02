@@ -19,7 +19,10 @@
 //!    disagree because of this job. On Yaagl, apply does Wine's files, then
 //!    dxmt.conf, then DXMT's NVIDIA mode, all as files of the one runner
 //!    target: nothing changes while a part is missing or unknown, and the
-//!    settings are left alone when Wine was not patched.
+//!    settings are left alone when Wine was not patched. A binary already
+//!    patched is patched again from scratch and signed: from its build's
+//!    kept original, or from the installed file when none is kept, which
+//!    the file's note then says.
 //! 4. Restore does the runner first, then the bottles. A bottle loses the
 //!    identity only if no CrossOver install the engine knows of (the
 //!    defaults found, and the job's runner) still reports it in Wine; a

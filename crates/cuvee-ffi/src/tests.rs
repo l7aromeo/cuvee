@@ -276,6 +276,20 @@ fn what_a_settings_file_holds_and_what_was_done_to_it_cross_unchanged() {
 }
 
 #[test]
+fn a_file_s_note_crosses_unchanged() {
+    let note = "Redone from the installed file.".to_owned();
+    let report = FileReport::from(core::FileReport {
+        label: "winemac.so".into(),
+        path: PathBuf::from("/Runner/winemac.so"),
+        before: core::FileState::Patched,
+        after: core::FileState::Patched,
+        outcome: core::Outcome::Patched,
+        note: Some(note.clone()),
+    });
+    assert_eq!(report.note, Some(note));
+}
+
+#[test]
 fn bottles_are_listed_and_a_picked_one_is_judged_the_same() {
     let world = World::new();
     let bottles = world.engine().bottles().unwrap();
@@ -874,6 +888,7 @@ fn a_gptk_job_s_report_carries_each_install_and_bottle_as_the_engine_read_them()
                 before: core::FileState::Missing,
                 after: core::FileState::Patched,
                 outcome: core::Outcome::Patched,
+                note: None,
             }],
         }],
     });
@@ -909,6 +924,7 @@ fn a_gptk_job_s_report_carries_each_install_and_bottle_as_the_engine_read_them()
                     before: FileState::Missing,
                     after: FileState::Patched,
                     outcome: FileOutcome::Patched,
+                    note: None,
                 }],
             }],
         }
@@ -978,6 +994,7 @@ fn a_bottle_carries_its_trust_in_cuvee_s_root_and_its_gptk_dlls() {
             before: core::FileState::Reverted,
             after: core::FileState::Patched,
             outcome: core::Outcome::Patched,
+            note: None,
         }],
     });
     assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);
@@ -989,6 +1006,7 @@ fn a_bottle_carries_its_trust_in_cuvee_s_root_and_its_gptk_dlls() {
             before: FileState::Reverted,
             after: FileState::Patched,
             outcome: FileOutcome::Patched,
+            note: None,
         }]
     );
 }

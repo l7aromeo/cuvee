@@ -315,6 +315,7 @@ impl Target {
             before,
             after,
             outcome,
+            note: None,
         }
     }
 
@@ -377,6 +378,11 @@ impl Target {
     }
 }
 
+/// The note on a patch redone from the installed file, which happens when
+/// no original of its build is kept to redo it from.
+pub(crate) const REDONE_FROM_INSTALLED: &str =
+    "Redone from the installed file, because no original of this build is kept.";
+
 pub(crate) fn status(target: &Target, signer: &dyn Signer) -> FileReport {
     let state = target.state_now(signer);
     target.report(state.clone(), state, Outcome::Unchanged)
@@ -388,16 +394,29 @@ pub(crate) fn apply(target: &Target, signer: &dyn Signer) -> FileReport {
         Err(report) => return *report,
     };
     let before = target.judge(&installed, signer);
+    let mut note = None;
     let outcome = match &before {
         FileState::Unrecognised { reason } => Outcome::Refused {
             reason: format!("{reason}. This build is not supported, so it was left untouched."),
         },
         // Binaries never hold own values or read as reverted; only setting
         // files and mirrored DLLs do.
-        FileState::Patched
-        | FileState::Missing
-        | FileState::OwnValues { .. }
-        | FileState::Reverted => Outcome::Unchanged,
+        FileState::Missing | FileState::OwnValues { .. } | FileState::Reverted => {
+            Outcome::Unchanged
+        }
+        // Applied again, the patch is redone from scratch: from this build's
+        // kept original when there is one, else from the installed file,
+        // and signed again either way.
+        FileState::Patched => match find_kept(target, &installed) {
+            Ok((_, kept)) => patch(target, &installed, &kept, signer),
+            Err(_) => {
+                let outcome = patch(target, &installed, &installed, signer);
+                if outcome == Outcome::Patched {
+                    note = Some(REDONE_FROM_INSTALLED.to_owned());
+                }
+                outcome
+            }
+        },
         FileState::PatchedUnsigned => install(
             target,
             &installed,
@@ -406,21 +425,32 @@ pub(crate) fn apply(target: &Target, signer: &dyn Signer) -> FileReport {
             Outcome::Resigned,
         ),
         FileState::Original => match keep_original(target, &installed) {
-            Ok(()) => patch(target, &installed, signer),
+            Ok(()) => patch(target, &installed, &installed, signer),
             Err(outcome) => outcome,
         },
         // Only an untouched file is worth keeping: one with patched sites
         // must never replace an original kept earlier.
         FileState::PartlyPatched | FileState::PatchedEarlierIdentity => {
-            patch(target, &installed, signer)
+            patch(target, &installed, &installed, signer)
         }
     };
-    target.report(before, target.state_now(signer), outcome)
+    FileReport {
+        note,
+        ..target.report(before, target.state_now(signer), outcome)
+    }
 }
 
-fn patch(target: &Target, installed: &Inspection, signer: &dyn Signer) -> Outcome {
-    let mut patched = installed.data.clone();
-    for (site, found) in target.sites.iter().zip(&installed.located) {
+/// Writes `from` with every site patched in place of `installed`, the file
+/// put back if signing fails. `from` is the installed file itself or the
+/// kept original of its build.
+fn patch(
+    target: &Target,
+    installed: &Inspection,
+    from: &Inspection,
+    signer: &dyn Signer,
+) -> Outcome {
+    let mut patched = from.data.clone();
+    for (site, found) in target.sites.iter().zip(&from.located) {
         if !found.current {
             patched[found.offset..found.offset + site.len()].copy_from_slice(&site.current);
         }
