@@ -993,15 +993,15 @@ fn a_mirrored_file_something_replaced_crosses_as_reverted() {
 }
 
 #[test]
-fn a_bottle_carries_its_trust_in_cuvee_s_root_and_its_gptk_dlls() {
+fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
     let dir = PathBuf::from("/Bottles/Games");
     let dll = dir.join("drive_c/windows/system32/nvapi64.dll");
     let bottle = Bottle::from(core::Bottle {
         dir: dir.clone(),
         name: "Games".into(),
         backend: core::Backend::D3DMetal,
-        nvidia_extension: false,
-        nvidia_extension_added: false,
+        nvidia_extension: true,
+        nvidia_extension_added: true,
         identity: core::BottleIdentity::NotSet,
         family: core::RunnerKind::CrossOver,
         trusts_cuvee_ca: core::FileState::Patched,
@@ -1014,21 +1014,31 @@ fn a_bottle_carries_its_trust_in_cuvee_s_root_and_its_gptk_dlls() {
                 outcome: core::Outcome::Patched,
                 note: None,
             },
-            copier: Some(core::Copier::Gptk),
+            copier: Some(core::Copier::Dxmt),
         }],
     });
     assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);
+    assert!(bottle.nvidia_extension_added);
     assert_eq!(
-        bottle.gptk_dlls,
-        vec![FileReport {
-            label: "nvapi64.dll".into(),
-            path: text(&dll),
-            before: FileState::Reverted,
-            after: FileState::Patched,
-            outcome: FileOutcome::Patched,
-            note: None,
+        bottle.mirrored_dlls,
+        vec![MirroredDll {
+            file: FileReport {
+                label: "nvapi64.dll".into(),
+                path: text(&dll),
+                before: FileState::Reverted,
+                after: FileState::Patched,
+                outcome: FileOutcome::Patched,
+                note: None,
+            },
+            copier: Some(Copier::Dxmt),
         }]
     );
+}
+
+#[test]
+fn every_copier_crosses_unchanged() {
+    assert_eq!(Copier::from(core::Copier::Gptk), Copier::Gptk);
+    assert_eq!(Copier::from(core::Copier::Dxmt), Copier::Dxmt);
 }
 
 #[test]

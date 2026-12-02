@@ -416,15 +416,17 @@ pub struct Bottle {
     pub backend: Backend,
     /// DXMT's NVIDIA mode is on in the bottle.
     pub nvidia_extension: bool,
+    /// Cuvee turned DXMT's NVIDIA mode on, and it is still on.
+    pub nvidia_extension_added: bool,
     pub identity: BottleIdentity,
     /// The runner family whose jobs take this bottle.
     pub family: RunnerKind,
     /// Whether the bottle trusts the root of Cuvee's signing chain, which
     /// the GPTK DLLs Cuvee signs need.
     pub trusts_cuvee_ca: FileState,
-    /// GPTK's NVIDIA DLLs in the bottle's `system32`, as Cuvee mirrored
-    /// them.
-    pub gptk_dlls: Vec<FileReport>,
+    /// The NVIDIA DLLs GPTK or DXMT mirror into the bottle's `system32`,
+    /// each with whose copy it is.
+    pub mirrored_dlls: Vec<MirroredDll>,
 }
 
 impl From<core::Bottle> for Bottle {
@@ -434,14 +436,11 @@ impl From<core::Bottle> for Bottle {
             name: bottle.name,
             backend: bottle.backend.into(),
             nvidia_extension: bottle.nvidia_extension,
+            nvidia_extension_added: bottle.nvidia_extension_added,
             identity: bottle.identity.into(),
             family: bottle.family.into(),
             trusts_cuvee_ca: bottle.trusts_cuvee_ca.into(),
-            gptk_dlls: bottle
-                .mirrored_dlls
-                .into_iter()
-                .map(|dll| dll.file.into())
-                .collect(),
+            mirrored_dlls: bottle.mirrored_dlls.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1196,6 +1195,40 @@ impl From<core::WineProcess> for WineProcess {
             pid: process.pid,
             name: process.name,
             files: process.files.iter().map(|file| text(file)).collect(),
+        }
+    }
+}
+
+/// Who put a mirrored DLL into a bottle's `system32`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Copier {
+    Gptk,
+    Dxmt,
+}
+
+impl From<core::Copier> for Copier {
+    fn from(copier: core::Copier) -> Self {
+        match copier {
+            core::Copier::Gptk => Copier::Gptk,
+            core::Copier::Dxmt => Copier::Dxmt,
+        }
+    }
+}
+
+/// One mirrored DLL of a bottle as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MirroredDll {
+    pub file: FileReport,
+    /// Whose copy is in `system32`; none when neither mirror wrote it:
+    /// the vendor's, someone else's, one replaced since, or a missing one.
+    pub copier: Option<Copier>,
+}
+
+impl From<core::MirroredDll> for MirroredDll {
+    fn from(dll: core::MirroredDll) -> Self {
+        MirroredDll {
+            file: dll.file.into(),
+            copier: dll.copier.map(Into::into),
         }
     }
 }
