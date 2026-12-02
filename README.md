@@ -113,7 +113,8 @@ as [SECURITY.md](SECURITY.md) describes.
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT), at your option. The third-party code in a build
-is listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+is listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt), which the app
+carries in `Contents/Resources`.
 
 Cuvee is an independent project. It is not affiliated with or endorsed by
 CodeWeavers, Apple, NVIDIA, the Yaagl project or the DXMT project. CrossOver,

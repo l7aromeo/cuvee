@@ -296,7 +296,8 @@ _version:
     @cargo pkgid -p cuvee-ffi | sed 's/.*[#@]//'
 
 # Builds build/Cuvee.app: the app in release against a release engine, its
-# Info.plist, its icon, and a signature with the hardened runtime.
+# Info.plist, its icon, the third-party notices, and a signature with the
+# hardened runtime.
 #
 # With no `identity` the signature is ad hoc: signed by no one, so its
 # designated requirement is the code's own hash and changes with every build;
@@ -347,6 +348,8 @@ bundle identity="" keychain="": (ffi "release")
     done
     just app-icon build/icon
     cp build/icon/Assets.car build/icon/AppIcon.icns build/staging/Cuvee.app/Contents/Resources/
+    # The licences of the code the app carries ask to travel with it.
+    cp THIRD_PARTY_NOTICES.txt build/staging/Cuvee.app/Contents/Resources/
     plist=build/staging/Cuvee.app/Contents/Info.plist
     plutil -create xml1 "$plist"
     plutil -insert CFBundleIdentifier -string {{bundle_id}} "$plist"
