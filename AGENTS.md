@@ -126,7 +126,8 @@ messages, issues or pull requests. Sample data is invented.
 - A change updates the docs and code comments it affects in the same
   change, adds a changelog fragment when users notice it
   ([changelog.d](changelog.d/README.md)), and regenerates
-  `THIRD_PARTY_NOTICES.txt` when `Cargo.lock` changes (`just notices`).
+  `THIRD_PARTY_NOTICES.txt` when `Cargo.lock`, `app/Package.resolved` or
+  the bundled fonts change (`just notices`).
 - Commits follow Conventional Commits: an imperative subject under 70
   characters and a body that says why.
 - In CI, use the latest stable release of each action and toolchain, pinned
