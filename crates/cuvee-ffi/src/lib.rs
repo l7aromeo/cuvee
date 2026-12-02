@@ -185,20 +185,23 @@ impl CuveeEngine {
 
     /// Downloads `build`, checks and signs it, and installs it into each
     /// runner at `runners`: a CrossOver app or a Yaagl data folder.
-    /// `d3d12` puts Direct3D 12 into CrossOver. Bottles are refused until
-    /// DXMT can go into them. `cancel` stops the job between steps.
+    /// `d3d12` puts Direct3D 12 into CrossOver. Each bottle at `bottles`
+    /// gets DXMT's NVIDIA DLLs from a CrossOver of the job, or, with no
+    /// runner named, from a CrossOver found holding Cuvee's DXMT, in which
+    /// case no build is needed and nothing is downloaded. `cancel` stops
+    /// the job between steps.
     pub fn install_dxmt(
         &self,
-        build: DxmtBuild,
+        build: Option<DxmtBuild>,
         runners: Vec<String>,
         bottles: Vec<String>,
         d3d12: bool,
         listener: Arc<dyn JobListener>,
         cancel: Arc<CancelToken>,
     ) -> Result<DxmtJobReport, EngineError> {
-        let build = build.into();
+        let build: Option<core::DxmtBuild> = build.map(Into::into);
         let report = self.engine.install_dxmt(
-            Some(&build),
+            build.as_ref(),
             &path_bufs(runners),
             &path_bufs(bottles),
             d3d12,

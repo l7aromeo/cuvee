@@ -1341,6 +1341,7 @@ fn a_dxmt_job_report_crosses_whole() {
 
 #[test]
 fn a_dxmt_bottle_s_result_crosses_whole() {
+    let note = "Took DXMT v0.80 from CrossOver; CrossOver Preview holds DXMT f0f9000.".to_owned();
     let switch = core::FileReport {
         label: "DXMT_ENABLE_NVEXT".into(),
         path: "/made/up/Bottles/DXMT/cxbottle.conf".into(),
@@ -1359,6 +1360,7 @@ fn a_dxmt_bottle_s_result_crosses_whole() {
             path: "/made/up/Bottles/DXMT".into(),
             name: "DXMT".into(),
             outcome: core::TargetOutcome::Done,
+            notes: vec![note.clone()],
             files: vec![switch.clone()],
         }],
     };
@@ -1370,6 +1372,7 @@ fn a_dxmt_bottle_s_result_crosses_whole() {
                 path: "/made/up/Bottles/DXMT".into(),
                 name: "DXMT".into(),
                 outcome: TargetOutcome::Done,
+                notes: vec![note],
                 files: vec![FileReport::from(switch)],
             }],
         }
@@ -1429,7 +1432,7 @@ fn a_dxmt_install_naming_a_folder_that_is_no_bottle_asks_github_nothing() {
     let github = dxmt_github();
     let error = dxmt_engine(&world, &github)
         .install_dxmt(
-            made_up_dxmt_release(),
+            Some(made_up_dxmt_release()),
             vec![],
             vec![text(&world.home().join("CrossOverBottles/Steam"))],
             false,
@@ -1629,4 +1632,47 @@ fn a_windows_process_of_no_runner_found_is_a_leftover_with_its_files() {
             files: vec![text(&gone), text(&working)],
         }]
     );
+}
+
+#[test]
+fn a_dxmt_install_of_a_bottle_alone_needs_no_build_and_reports_the_bottle() {
+    let world = World::new();
+    let github = dxmt_github();
+    let report = dxmt_engine(&world, &github)
+        .install_dxmt(
+            None,
+            vec![],
+            vec![text(&world.bottle())],
+            false,
+            Arc::new(Heard::default()),
+            CancelToken::new(),
+        )
+        .unwrap();
+    assert!(report.runners.is_empty());
+    let paths: Vec<&str> = report.bottles.iter().map(|b| b.path.as_str()).collect();
+    assert_eq!(paths, [text(&world.bottle())]);
+    assert!(github.seen().is_empty());
+}
+
+#[test]
+fn a_dxmt_build_handed_in_reaches_the_engine() {
+    let world = World::new().with_yaagl();
+    let github = dxmt_github();
+    let result = dxmt_engine(&world, &github).install_dxmt(
+        Some(made_up_dxmt_release()),
+        vec![text(&world.yaagl())],
+        vec![],
+        false,
+        Arc::new(Heard::default()),
+        CancelToken::new(),
+    );
+    // The made-up engine has no key store, so the job stops there: past
+    // the point where a missing build would have stopped it.
+    match result {
+        Err(EngineError::Failed { message }) => {
+            assert!(!message.contains("No DXMT build"), "{message}");
+            assert!(message.contains("signing key"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
 }

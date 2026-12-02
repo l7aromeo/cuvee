@@ -1074,6 +1074,9 @@ pub struct DxmtBottleResult {
     pub path: String,
     pub name: String,
     pub outcome: TargetOutcome,
+    /// What the bottle should know beside its outcome, such as which
+    /// CrossOver's DXMT it took.
+    pub notes: Vec<String>,
     /// The trusted root, DXMT_ENABLE_NVEXT, then each mirrored DLL: what
     /// was done to it and its state after the job, read from disk.
     pub files: Vec<FileReport>,
@@ -1085,6 +1088,7 @@ impl From<core::DxmtBottleResult> for DxmtBottleResult {
             path: text(&result.path),
             name: result.name,
             outcome: result.outcome.into(),
+            notes: result.notes,
             files: result.files.into_iter().map(Into::into).collect(),
         }
     }
