@@ -50,7 +50,7 @@ private final class SteppedEngine: PatchEngine, @unchecked Sendable {
     private var listedWith: [AppleSession] = []
     /// The session of every listing asked for, in order.
     var listings: [AppleSession] { lock.withLock { listedWith } }
-    func listDXMTBuilds() async throws -> [DXMTBuild] { try await inner.listDXMTBuilds() }
+    func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { run(job, cancellation: Cancellation()) }
     func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: JobEvent.self, throwing: (any Error).self)

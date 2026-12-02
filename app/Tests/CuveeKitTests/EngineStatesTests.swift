@@ -49,7 +49,7 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
     func listBottles() async throws -> [Bottle] { bottles }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
-    func listDXMTBuilds() async throws -> [DXMTBuild] { [] }
+    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
         lock.withLock { recorded.append(job) }
         let pairs = Array(zip(job.targets, outcomes))
@@ -343,12 +343,17 @@ func signInSheetStaysOnApple(url: String, allowed: Bool) {
 @Test @MainActor func direct3D12IsOffByDefaultAndNeedsABuildWithIt() async {
     let model = await loaded(.fresh)
     #expect(!model.wantsDXMTD3D12)
-    // The latest release is built without it.
-    #expect(model.dxmtD3D12Eligibility == .unavailable("v0.80 is built without Direct3D 12."))
+    // Whether the latest release has it is not known before it is downloaded.
+    #expect(
+        model.dxmtD3D12Eligibility == .unavailable("Whether v0.80 has Direct3D 12 is known once it is downloaded."))
     model.wantsDXMTD3D12 = true
     #expect(!model.installsDXMTD3D12)
 
-    model.chosenDXMTBuildID = Sample.dxmtBuilds[1].id
+    model.chosenDXMTBuildID = Sample.dxmtBuilds.first { $0.carriesD3D12 == false }?.id
+    #expect(model.dxmtD3D12Eligibility == .unavailable("c47d8e2 is built without Direct3D 12."))
+    #expect(!model.installsDXMTD3D12)
+
+    model.chosenDXMTBuildID = Sample.dxmtBuilds.first { $0.carriesD3D12 == true }?.id
     #expect(model.dxmtD3D12Eligibility == .available)
     #expect(model.installsDXMTD3D12)
 }
@@ -362,7 +367,7 @@ func signInSheetStaysOnApple(url: String, allowed: Bool) {
         return
     }
     #expect(!withoutIt)
-    model.chosenDXMTBuildID = Sample.dxmtBuilds[1].id
+    model.chosenDXMTBuildID = Sample.dxmtBuilds.first { $0.carriesD3D12 == true }?.id
     guard case .installDXMT(_, let withIt, _, _) = model.plannedJobs().first else { return }
     #expect(withIt)
 }

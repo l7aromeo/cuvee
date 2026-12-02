@@ -752,3 +752,209 @@ impl From<AppleCookie> for core::AppleCookie {
         }
     }
 }
+
+/// What Cuvee can install of DXMT: its releases and the commit builds the
+/// mirror holds unchanged, each newest first.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtBuilds {
+    pub releases: Vec<DxmtRelease>,
+    pub commits: Vec<DxmtCommitBuild>,
+    /// Commit builds the mirror holds that are not offered, and why.
+    pub withheld: Vec<WithheldBuild>,
+}
+
+impl From<core::DxmtBuilds> for DxmtBuilds {
+    fn from(builds: core::DxmtBuilds) -> Self {
+        DxmtBuilds {
+            releases: builds.releases.into_iter().map(Into::into).collect(),
+            commits: builds.commits.into_iter().map(Into::into).collect(),
+            withheld: builds.withheld.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// A build to install: a release, or one commit's build from the mirror.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DxmtBuild {
+    Release { release: DxmtRelease },
+    Commit { build: DxmtCommitBuild },
+}
+
+impl From<DxmtBuild> for core::DxmtBuild {
+    fn from(build: DxmtBuild) -> Self {
+        match build {
+            DxmtBuild::Release { release } => core::DxmtBuild::Release(release.into()),
+            DxmtBuild::Commit { build } => core::DxmtBuild::Commit(build.into()),
+        }
+    }
+}
+
+/// A stable release of DXMT.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtRelease {
+    /// Such as `v0.80`.
+    pub tag: String,
+    /// ISO 8601, UTC, as GitHub writes it.
+    pub published: String,
+    pub prerelease: bool,
+    pub asset: DxmtReleaseAsset,
+    /// Whether the build has Direct3D 12: none until it is downloaded.
+    pub carries_d3d12: Option<bool>,
+}
+
+impl From<core::DxmtRelease> for DxmtRelease {
+    fn from(release: core::DxmtRelease) -> Self {
+        let carries_d3d12 = core::DxmtBuild::Release(release.clone()).carries_d3d12();
+        DxmtRelease {
+            tag: release.tag,
+            published: release.published,
+            prerelease: release.prerelease,
+            asset: release.asset.into(),
+            carries_d3d12,
+        }
+    }
+}
+
+/// The engine's answer, without what it reported of the build.
+impl From<DxmtRelease> for core::DxmtRelease {
+    fn from(release: DxmtRelease) -> Self {
+        core::DxmtRelease {
+            tag: release.tag,
+            published: release.published,
+            prerelease: release.prerelease,
+            asset: release.asset.into(),
+        }
+    }
+}
+
+/// A release's archive.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtReleaseAsset {
+    pub id: u64,
+    pub name: String,
+    pub size: u64,
+    /// SHA-256 in lower-case hex, when GitHub gives one.
+    pub sha256: Option<String>,
+}
+
+impl From<core::ReleaseAsset> for DxmtReleaseAsset {
+    fn from(asset: core::ReleaseAsset) -> Self {
+        DxmtReleaseAsset {
+            id: asset.id,
+            name: asset.name,
+            size: asset.size,
+            sha256: asset.sha256,
+        }
+    }
+}
+
+impl From<DxmtReleaseAsset> for core::ReleaseAsset {
+    fn from(asset: DxmtReleaseAsset) -> Self {
+        core::ReleaseAsset {
+            id: asset.id,
+            name: asset.name,
+            size: asset.size,
+            sha256: asset.sha256,
+        }
+    }
+}
+
+/// The build of one commit on DXMT's `main`, as the mirror holds it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtCommitBuild {
+    /// The full commit id.
+    pub sha: String,
+    /// The first line of its message.
+    pub title: String,
+    /// When its run started: ISO 8601, UTC, as GitHub writes it.
+    pub date: String,
+    pub run_id: u64,
+    /// The 64-bit build.
+    pub x86_64: DxmtRunArtifact,
+    /// The 32-bit build.
+    pub x86: DxmtRunArtifact,
+    /// Whether the build has Direct3D 12, as far as its listing tells.
+    pub carries_d3d12: Option<bool>,
+}
+
+impl From<core::DxmtCommitBuild> for DxmtCommitBuild {
+    fn from(build: core::DxmtCommitBuild) -> Self {
+        let carries_d3d12 = core::DxmtBuild::Commit(build.clone()).carries_d3d12();
+        DxmtCommitBuild {
+            sha: build.sha,
+            title: build.title,
+            date: build.date,
+            run_id: build.run_id,
+            x86_64: build.x86_64.into(),
+            x86: build.x86.into(),
+            carries_d3d12,
+        }
+    }
+}
+
+/// The engine's answer, without what it reported of the build.
+impl From<DxmtCommitBuild> for core::DxmtCommitBuild {
+    fn from(build: DxmtCommitBuild) -> Self {
+        core::DxmtCommitBuild {
+            sha: build.sha,
+            title: build.title,
+            date: build.date,
+            run_id: build.run_id,
+            x86_64: build.x86_64.into(),
+            x86: build.x86.into(),
+        }
+    }
+}
+
+/// One archive of a commit build.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtRunArtifact {
+    /// The mirror's copy's size.
+    pub size: u64,
+    /// SHA-256 in lower-case hex, as DXMT's CI lists it.
+    pub sha256: String,
+    /// DXMT's own copy is gone; the mirror's stays.
+    pub expired: bool,
+    /// When DXMT's copy expires or expired: ISO 8601, UTC.
+    pub expires: String,
+}
+
+impl From<core::RunArtifact> for DxmtRunArtifact {
+    fn from(artifact: core::RunArtifact) -> Self {
+        DxmtRunArtifact {
+            size: artifact.size,
+            sha256: artifact.sha256,
+            expired: artifact.expired,
+            expires: artifact.expires,
+        }
+    }
+}
+
+impl From<DxmtRunArtifact> for core::RunArtifact {
+    fn from(artifact: DxmtRunArtifact) -> Self {
+        core::RunArtifact {
+            size: artifact.size,
+            sha256: artifact.sha256,
+            expired: artifact.expired,
+            expires: artifact.expires,
+        }
+    }
+}
+
+/// A commit build the mirror holds that Cuvee does not offer.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WithheldBuild {
+    pub sha: String,
+    pub run_id: u64,
+    pub why: String,
+}
+
+impl From<core::WithheldBuild> for WithheldBuild {
+    fn from(build: core::WithheldBuild) -> Self {
+        WithheldBuild {
+            sha: build.sha,
+            run_id: build.run_id,
+            why: build.why,
+        }
+    }
+}

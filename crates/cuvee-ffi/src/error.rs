@@ -113,6 +113,16 @@ impl From<core::AppleError> for EngineError {
     }
 }
 
+/// GitHub's answers reach the app as failures with their sentence; none
+/// asks the window for anything but trying again.
+impl From<core::GithubError> for EngineError {
+    fn from(error: core::GithubError) -> Self {
+        EngineError::Failed {
+            message: error.to_string(),
+        }
+    }
+}
+
 /// Why the app's key store could not load or save the signing key.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum KeyStoreError {

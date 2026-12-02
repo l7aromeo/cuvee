@@ -24,10 +24,11 @@ pub use error::{EngineError, KeyStoreError};
 pub use handles::{CancelToken, CookieJar, KeyStore};
 pub use types::{
     AppleCookie, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult,
-    DllSignature, FileOutcome, FileReport, FileState, GptkBottleResult, GptkFolder,
+    DllSignature, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, DxmtReleaseAsset,
+    DxmtRunArtifact, FileOutcome, FileReport, FileState, GptkBottleResult, GptkFolder,
     GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport,
     ListingDate, PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult, SignatureState,
-    TargetOutcome,
+    TargetOutcome, WithheldBuild,
 };
 
 use handles::ForeignKeyStore;
@@ -173,6 +174,12 @@ impl CuveeEngine {
     pub fn list_gptk_releases(&self, jar: Arc<CookieJar>) -> Result<Vec<GptkRelease>, EngineError> {
         let releases = self.engine.list_gptk_releases(&mut jar.held())?;
         Ok(releases.into_iter().map(Into::into).collect())
+    }
+
+    /// DXMT's releases and the commit builds its mirror holds unchanged,
+    /// each newest first. Needs no sign-in.
+    pub fn list_dxmt_builds(&self) -> Result<DxmtBuilds, EngineError> {
+        Ok(self.engine.list_dxmt_builds()?.into())
     }
 
     /// Downloads `release` with `jar`'s cookies, installs it into each
