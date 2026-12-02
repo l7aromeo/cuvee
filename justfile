@@ -386,9 +386,11 @@ sparkle-key file:
 # build/Cuvee-<version>.dmg: one item with the DMG's address on this
 # version's release, its EdDSA signature, and the version's changelog as its
 # release notes. The private key is read from SPARKLE_ED_PRIVATE_KEY and
-# reaches Sparkle on standard input only. Run `just dmg` first.
+# reaches Sparkle on standard input only. Run `just dmg` first. The feed is
+# checked after, in the same run, so values given with `--set` apply to the
+# check too.
 [doc("Writes build/appcast.xml for the DMG, signed with the update key.")]
-appcast: _check-sparkle-key
+appcast: _check-sparkle-key && check-appcast
     #!/usr/bin/env bash
     set -euo pipefail
     version="$(just _version)"
@@ -404,7 +406,6 @@ appcast: _check-sparkle-key
         --download-url-prefix "https://github.com/{{repository}}/releases/download/v$version/" \
         --embed-release-notes --maximum-deltas 0 -o "$work/appcast.xml" "$work"
     mv "$work/appcast.xml" build/appcast.xml
-    just check-appcast
 
 # Fails unless build/appcast.xml announces build/Cuvee-<version>.dmg and
 # nothing else: one item, with the DMG's address, version and length, an
