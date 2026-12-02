@@ -35,7 +35,7 @@ extension Sample {
     static let nvapiDriver = "999.99 (r999_99)"
 
     static let dxmtNVAPIDisagrees = "NVAPI says RTX 4090, while Wine says RTX 5090."
-    static let gptkDXGIDisagrees = "DXGI says device 10DE:2684, while Wine says 10DE:2B85."
+    static let gptkDXGIDisagrees = "DXGI reports device 10DE:2684 (RTX 4090), while Wine reports 10DE:2B85 (RTX 5090)."
     static let nameFromBottle = "D3DMetal takes the card's name from a bottle's D3DM_DEVICE_DESCRIPTION."
     static let dxmtPerBottle = "Each bottle sets what DXMT reports, in DXMT_CONFIG and DXMT_ENABLE_NVEXT."
     static let wineNamesMac = "Wine reports this Mac's own GPU, as Metal names it."

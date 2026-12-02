@@ -370,8 +370,7 @@ extension BackendEngine {
                 LayerReading(
                     layer: layer(report.layer), backend: report.backend.map(backend), source: report.source,
                     card: report.card, deviceID: report.deviceId, driver: report.driver,
-                    // The bridge does not carry the engine's disagreement yet.
-                    whyUnknown: report.whyUnknown, disagreement: nil)
+                    whyUnknown: report.whyUnknown, disagreement: report.disagreement)
             })
     }
 
