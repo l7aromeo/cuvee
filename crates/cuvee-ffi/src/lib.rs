@@ -26,10 +26,10 @@ pub use types::{
     AppleCookie, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult,
     DllSignature, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport, DxmtRelease,
     DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView, FileOutcome,
-    FileReport, FileState, GptkBottleResult, GptkFolder, GptkInstallResult, GptkJobReport,
-    GptkKind, GptkRelease, GptkResult, GptkSource, JobReport, ListingDate, NvapiIdentity,
-    PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult, SignatureState, TargetOutcome,
-    WithheldBuild,
+    FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult,
+    GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport, Layer, LayerReport,
+    ListingDate, NvapiIdentity, PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult,
+    SignatureState, TargetOutcome, WithheldBuild,
 };
 
 use handles::ForeignKeyStore;
@@ -226,6 +226,18 @@ impl CuveeEngine {
     /// What the DXMT folder of the runner at `runner` holds now.
     pub fn dxmt_view(&self, runner: String) -> Result<DxmtView, EngineError> {
         Ok(self.engine.dxmt_view(Path::new(&runner))?.into())
+    }
+
+    /// What each layer of the runner at `runner` tells a game about the
+    /// GPU, read from its files as they are now.
+    pub fn games_see(&self, runner: String) -> Result<GamesSee, EngineError> {
+        Ok(self.engine.games_see(Path::new(&runner))?.into())
+    }
+
+    /// What each layer of the bottle at `bottle` tells a game about the
+    /// GPU, with the bottle's own settings.
+    pub fn games_see_bottle(&self, bottle: String) -> Result<GamesSee, EngineError> {
+        Ok(self.engine.games_see_bottle(Path::new(&bottle))?.into())
     }
 
     /// Downloads `release` with `jar`'s cookies, installs it into each
