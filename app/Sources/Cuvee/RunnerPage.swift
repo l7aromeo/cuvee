@@ -220,8 +220,10 @@ private struct ComponentRow: View {
     private var badge: StateBadge {
         switch section {
         case .wine: StateBadge.wine(runner.wine)
-        case .gptk: StateBadge.component(runner.gptk, wanted: model.chosenGPTKVersion?.version)
-        case .dxmt: StateBadge.component(runner.dxmt, wanted: model.chosenDXMTBuild?.shortName)
+        case .gptk, .dxmt:
+            StateBadge.component(section == .gptk ? runner.gptk : runner.dxmt) {
+                model.installedVersion($0, in: section, queued: model.isSelected(runner.path, in: section))
+            }
         }
     }
 
@@ -363,14 +365,11 @@ private struct BottleRow: View {
             return StateBadge(
                 text: "Replaced by \(other.title)'s copy", symbol: "arrow.left.arrow.right", tint: .orange)
         }
-        switch section {
-        case .gptk:
-            return bottle.gptkFiles.map(StateBadge.wine)
-                ?? StateBadge.component(bottle.gptk, wanted: model.chosenGPTKVersion?.version)
-        default:
-            return bottle.dxmtFiles.map(StateBadge.wine)
-                ?? StateBadge.component(bottle.dxmt, wanted: model.chosenDXMTBuild?.shortName)
-        }
+        let files = section == .gptk ? bottle.gptkFiles : bottle.dxmtFiles
+        return files.map(StateBadge.wine)
+            ?? StateBadge.component(section == .gptk ? bottle.gptk : bottle.dxmt) {
+                model.installedVersion($0, in: section, queued: model.isSelected(bottle.path, in: section))
+            }
     }
 }
 

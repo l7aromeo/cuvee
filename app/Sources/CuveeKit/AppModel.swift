@@ -210,14 +210,16 @@ public final class AppModel {
     public var chosenDXMTBuildID: String?
     /// The user's wish to install DXMT's Direct3D 12 DLL too. Until the
     /// user changes it, it follows the disk: on when every CrossOver with
-    /// DXMT already has the DLL. Every check of the disk starts it over. It
-    /// only takes effect for a build that carries the DLL.
+    /// DXMT already has the DLL. The choice lasts while a DXMT change is
+    /// queued; a check of the disk or an Apply that leaves none queued
+    /// starts it over. It only takes effect for a build that carries the
+    /// DLL.
     public var wantsDXMTD3D12: Bool {
         get { d3d12Choice ?? dxmtD3D12OnDisk }
         set { d3d12Choice = newValue }
     }
-    /// The user's own choice since the last check of the disk; nil follows
-    /// the disk.
+    /// The user's own choice, kept while a DXMT change is queued; nil
+    /// follows the disk.
     private var d3d12Choice: Bool?
 
     public private(set) var run: RunState = .idle
@@ -288,7 +290,6 @@ public final class AppModel {
     public func refresh() async {
         guard !run.isRunning else { return }
         detection = .loading
-        d3d12Choice = nil
         let before = Dictionary(
             (runners.map { ($0.path, $0.name) } + bottles.map { ($0.path, $0.name) }), uniquingKeysWith: { a, _ in a })
         do {
@@ -319,6 +320,7 @@ public final class AppModel {
         }
         sayWhatWasDropped(namedAs: before)
         pruneSelection()
+        forgetD3D12ChoiceUnlessQueued()
         await loadGamesSee()
         await loadLeftovers()
         if unavailableReason(.dxmt) == nil, dxmtBuilds.value == nil { await loadDXMTBuilds() }
@@ -939,11 +941,13 @@ public final class AppModel {
             return
         }
         appendLog(Self.askingForDownloads(session))
+        let chosen = chosenGPTKVersion
         gptkVersions = .loading
         let reply = await engine.listGPTKVersions(session: session)
         keepReturned(reply.cookies)
         do {
             gptkVersions = .loaded(try reply.result.get())
+            settleChosenGPTKVersion(was: chosen)
         } catch EngineError.appleSessionExpired(let message) {
             sessionEnded(message, retry: asksForSignIn ? .listing : nil)
         } catch EngineError.gptkNotEntitled(let message) {
@@ -952,6 +956,22 @@ public final class AppModel {
             gptkVersions = .noneListed(message)
         } catch {
             gptkVersions = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Keeps the chosen GPTK version where the new listing still holds it.
+    /// One it no longer holds gives way to the newest, and the log says so,
+    /// as for DXMT's builds; so does one that has become the newest, since
+    /// the picker shows that one as the default.
+    private func settleChosenGPTKVersion(was chosen: GPTKVersion?) {
+        guard let id = chosenGPTKVersionID, let versions = gptkVersions.value else { return }
+        if versions.first?.id == id {
+            chosenGPTKVersionID = nil
+        } else if !versions.contains(where: { $0.id == id }) {
+            chosenGPTKVersionID = nil
+            let name = chosen.map { "GPTK \($0.version)" } ?? "The chosen GPTK version"
+            let instead = versions.first.map { "\($0.version) is chosen instead" } ?? "choose another version"
+            appendLog("\(name) is no longer listed; \(instead)")
         }
     }
 
@@ -1224,6 +1244,13 @@ public final class AppModel {
         if dxmtLeftOutReason != nil { leftOut[.dxmt] = selection[.dxmt] }
         await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true)
         selection = leftOut
+        forgetD3D12ChoiceUnlessQueued()
+    }
+
+    /// The Direct3D 12 switch follows the disk again once no DXMT change is
+    /// queued: the user's choice belongs to the change it was made for.
+    private func forgetD3D12ChoiceUnlessQueued() {
+        if selection[.dxmt, default: []].isEmpty { d3d12Choice = nil }
     }
 
     private static func downloadsGPTK(_ job: Job) -> Bool {
