@@ -64,9 +64,10 @@ private let november = Date(timeIntervalSince1970: 1_796_025_600)
     let without = commit("b", date: "2026-04-23T12:34:56Z", d3d12: false)
     let listing = try await listed(.success(builds(releases: [early, stable], commits: [built, without])))
 
-    #expect(listing.builds.map(\.source) == [
-        .release(tag: "v0.81-rc1"), .release(tag: "v0.80"), .commit(sha: built.sha), .commit(sha: without.sha),
-    ])
+    #expect(
+        listing.builds.map(\.source) == [
+            .release(tag: "v0.81-rc1"), .release(tag: "v0.80"), .commit(sha: built.sha), .commit(sha: without.sha),
+        ])
     #expect(listing.builds.map(\.date) == [november, april, november, april])
     #expect(listing.builds.map(\.subject) == ["DXMT v0.81-rc1", "DXMT v0.80", "change a", "change b"])
     // A release says nothing of Direct3D 12 before it is downloaded.
@@ -98,7 +99,9 @@ private let november = Date(timeIntervalSince1970: 1_796_025_600)
     (builds(commits: [commit("a", date: "2026-11-30", d3d12: nil)]), "aaaaaaa", "2026-11-30"),
 ])
 func aDateTheAppCannotReadFailsTheListing(_ answer: DxmtBuilds, _ build: String, _ text: String) async {
-    await #expect(throws: CuveeKit.EngineError.failed("DXMT's listing gives \(build) a date Cuvee cannot read: \(text).")) {
+    await #expect(
+        throws: CuveeKit.EngineError.failed("DXMT's listing gives \(build) a date Cuvee cannot read: \(text).")
+    ) {
         try await listed(.success(answer))
     }
 }
@@ -122,10 +125,11 @@ func aDateTheAppCannotReadFailsTheListing(_ answer: DxmtBuilds, _ build: String,
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.loadDXMTBuilds()
 
-    #expect(model.log.map(\.text) == [
-        "dxmt-ccccccc is held back: its digest does not match DXMT's",
-        "dxmt-ddddddd is held back: DXMT's run failed",
-    ])
+    #expect(
+        model.log.map(\.text) == [
+            "dxmt-ccccccc is held back: its digest does not match DXMT's",
+            "dxmt-ddddddd is held back: DXMT's run failed",
+        ])
     // A held-back build is never offered.
     #expect(model.dxmtBuilds.value == [newest])
 }

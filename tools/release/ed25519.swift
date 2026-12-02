@@ -29,7 +29,7 @@ func fail(_ message: String, _ status: Int32) -> Never {
 func privateKey(base64 text: String) -> Curve25519.Signing.PrivateKey {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let seed = Data(base64Encoded: trimmed),
-          let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: seed)
+        let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: seed)
     else { fail("the private key is not the base64 of a 32-byte Ed25519 seed", dataError) }
     return key
 }
@@ -45,14 +45,17 @@ case "generate" where arguments.count == 2:
     let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
     if descriptor < 0 { fail("could not create \(path): \(String(cString: strerror(errno)))", dataError) }
     let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-    do { try handle.write(contentsOf: text); try handle.close() } catch { fail("could not write \(path): \(error)", dataError) }
+    do {
+        try handle.write(contentsOf: text)
+        try handle.close()
+    } catch { fail("could not write \(path): \(error)", dataError) }
     print(key.publicKey.rawRepresentation.base64EncodedString())
 case "public" where arguments.count == 1:
     let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
     print(privateKey(base64: input).publicKey.rawRepresentation.base64EncodedString())
 case "verify" where arguments.count == 4:
     guard let publicBytes = Data(base64Encoded: arguments[1]),
-          let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: publicBytes)
+        let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: publicBytes)
     else { fail("the public key is not the base64 of 32 bytes", dataError) }
     guard let file = FileManager.default.contents(atPath: arguments[2])
     else { fail("cannot read \(arguments[2])", dataError) }
@@ -62,5 +65,7 @@ case "verify" where arguments.count == 4:
         fail("the signature does not match \(arguments[2])", mismatch)
     }
 default:
-    fail("usage: ed25519.swift generate <private-key-file> | public | verify <public-key> <file> <signature>", usageError)
+    fail(
+        "usage: ed25519.swift generate <private-key-file> | public | verify <public-key> <file> <signature>", usageError
+    )
 }

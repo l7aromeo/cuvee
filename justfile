@@ -15,12 +15,26 @@ build:
 test:
     cargo test --workspace
 
+# Formats the Rust and the Swift code in place.
+fmt:
+    cargo fmt --all
+    just _swift-format format --in-place
+
 # Formatting, lints, and doc comments rustdoc can read (a broken link or
 # stray HTML in one is an error).
 lint:
     cargo fmt --all --check
+    just _swift-format lint --strict
     cargo clippy --workspace --all-targets -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items
+
+# Runs the selected Xcode's swift-format, held to .swift-format, over every
+# Swift file git tracks or would track. The bindings `just ffi` writes are
+# ignored by git, so UniFFI's layout is left alone. The version comes first
+# because releases lay code out differently, and CI's Xcode may not be yours.
+_swift-format +args:
+    xcrun swift-format --version
+    git ls-files -z --cached --others --exclude-standard '*.swift' | xargs -0 xcrun swift-format {{args}}
 
 # Everything a pull request must pass; CI runs exactly this.
 check: lint test app-test check-changelog

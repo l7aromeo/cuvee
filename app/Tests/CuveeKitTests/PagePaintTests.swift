@@ -73,11 +73,13 @@ private let darkPage = CGColor(red: 0.12, green: 0.12, blue: 0.12, alpha: 1)
           \(delayMilliseconds));
         </script></body></html>
         """
-    let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 560, height: 680), configuration: {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        return configuration
-    }())
+    let webView = WKWebView(
+        frame: CGRect(x: 0, y: 0, width: 560, height: 680),
+        configuration: {
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            return configuration
+        }())
     let window = NSWindow(
         contentRect: CGRect(x: -20_000, y: -20_000, width: 560, height: 680), styleMask: [.borderless],
         backing: .buffered, defer: false)
@@ -114,8 +116,9 @@ private let darkPage = CGColor(red: 0.12, green: 0.12, blue: 0.12, alpha: 1)
     model.noteSignInFrameHost("IDMSA.apple.com")
     model.noteSignInFrameHost("appleid.cdn-apple.com")
     #expect(model.signInFrameHosts == ["idmsa.apple.com", "appleid.cdn-apple.com"])
-    #expect(model.log.map(\.text) == [
-        "Sign-in page loaded a frame from idmsa.apple.com",
-        "Sign-in page loaded a frame from appleid.cdn-apple.com",
-    ])
+    #expect(
+        model.log.map(\.text) == [
+            "Sign-in page loaded a frame from idmsa.apple.com",
+            "Sign-in page loaded a frame from appleid.cdn-apple.com",
+        ])
 }

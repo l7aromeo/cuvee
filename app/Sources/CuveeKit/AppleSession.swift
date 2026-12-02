@@ -301,6 +301,7 @@ extension AppleSession: CustomStringConvertible, CustomDebugStringConvertible, C
     }
     public var debugDescription: String { description }
     public var customMirror: Mirror {
-        Mirror(self, children: ["cookies": cookies.map(\.description), "signedInAt": signedInAt], displayStyle: .struct)
+        Mirror(
+            self, children: ["cookies": cookies.map(\.description), "signedInAt": signedInAt], displayStyle: .struct)
     }
 }

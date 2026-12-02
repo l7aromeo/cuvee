@@ -96,11 +96,14 @@ struct Launch {
             } else if argument.hasPrefix("--sample=") {
                 scenario = PreviewEngine.Scenario(rawValue: String(argument.dropFirst("--sample=".count))) ?? .typical
             } else if argument.hasPrefix("--sample-apple=") {
-                appleAnswer = PreviewEngine.AppleAnswer(rawValue: String(argument.dropFirst("--sample-apple=".count))) ?? .versions
+                appleAnswer =
+                    PreviewEngine.AppleAnswer(rawValue: String(argument.dropFirst("--sample-apple=".count)))
+                    ?? .versions
             } else if argument == "--sample-update=sparkle" {
                 sampleUsesSparkle = true
             } else if argument.hasPrefix("--sample-update=") {
-                updateAnswer = SampleUpdater.Answer(rawValue: String(argument.dropFirst("--sample-update=".count))) ?? .upToDate
+                updateAnswer =
+                    SampleUpdater.Answer(rawValue: String(argument.dropFirst("--sample-update=".count))) ?? .upToDate
             } else if argument == "--sample-apply" {
                 autoApply = true
             } else if argument == "--sample-sign-in" {

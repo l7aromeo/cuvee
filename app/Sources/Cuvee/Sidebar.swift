@@ -283,7 +283,8 @@ private struct AddRunnerMenu: View {
         .disabled(model.run.isRunning)
         .help(
             "Add a runner Cuvee did not find. It finds CrossOver in Applications and every Yaagl edition in "
-                + "Application Support on its own; add one only if it lives somewhere else.")
+                + "Application Support on its own; add one only if it lives somewhere else."
+        )
         .accessibilityLabel("Add Runner")
     }
 }
@@ -305,11 +306,14 @@ private struct AccountFooter: View {
                         Button("Sign Out of Apple Developer") { model.signOut() }
                     }
                 } label: {
-                    Image(systemName: model.appleSession == nil ? "person.crop.circle" : "person.crop.circle.badge.checkmark")
-                        .font(.system(size: 17))
-                        .foregroundStyle(model.appleSession == nil ? Palette.secondaryInk : Palette.goldInk)
-                        .frame(width: SidebarMetrics.railWidth, height: SidebarMetrics.iconSize)
-                        .contentShape(.rect)
+                    Image(
+                        systemName: model.appleSession == nil
+                            ? "person.crop.circle" : "person.crop.circle.badge.checkmark"
+                    )
+                    .font(.system(size: 17))
+                    .foregroundStyle(model.appleSession == nil ? Palette.secondaryInk : Palette.goldInk)
+                    .frame(width: SidebarMetrics.railWidth, height: SidebarMetrics.iconSize)
+                    .contentShape(.rect)
                 }
                 .menuStyle(.button)
                 .buttonStyle(.plain)

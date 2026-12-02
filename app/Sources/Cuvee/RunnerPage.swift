@@ -81,7 +81,8 @@ struct RunnerPage: View {
         if !shared.isEmpty {
             // Bottles, alone or with the version, are plural.
             let verb = shared.first == "Bottles" ? "are" : "is"
-            sentences.append("\(shared.joined(separator: " and ")) \(verb) shared by every \(runner.kind.title) install.")
+            sentences.append(
+                "\(shared.joined(separator: " and ")) \(verb) shared by every \(runner.kind.title) install.")
         }
         if sections.contains(.dxmt) {
             switch runner.kind {
@@ -340,7 +341,8 @@ private struct BottleRow: View {
     private func badge(_ section: PatchSection) -> StateBadge {
         let copier = Self.copier(section)
         if let other = bottle.replacement(of: copier) {
-            return StateBadge(text: "Replaced by \(other.title)'s copy", symbol: "arrow.left.arrow.right", tint: .orange)
+            return StateBadge(
+                text: "Replaced by \(other.title)'s copy", symbol: "arrow.left.arrow.right", tint: .orange)
         }
         switch section {
         case .gptk:

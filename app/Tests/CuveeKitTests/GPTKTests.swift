@@ -426,7 +426,8 @@ private func install(_ runners: [URL] = [preview]) -> Job {
     }
     #expect(progress.count == Sample.downloadParts + 1)
     #expect(progress.first == DownloadProgress(received: 0, total: PreviewEngine.diskImageSize))
-    #expect(progress.last == DownloadProgress(received: PreviewEngine.diskImageSize, total: PreviewEngine.diskImageSize))
+    #expect(
+        progress.last == DownloadProgress(received: PreviewEngine.diskImageSize, total: PreviewEngine.diskImageSize))
     #expect(progress.map(\.received) == progress.map(\.received).sorted())
 }
 
@@ -511,7 +512,9 @@ private final class TestClock: Sendable {
 }
 
 private func cookie(_ name: String, _ value: String, expires: Date? = nil) -> SessionCookie {
-    SessionCookie(name: name, value: value, domain: ".apple.com", path: "/account", expires: expires, secure: true, httpOnly: false)
+    SessionCookie(
+        name: name, value: value, domain: ".apple.com", path: "/account", expires: expires, secure: true,
+        httpOnly: false)
 }
 
 private func cookieSession(account expires: Date? = clock + day, trust: Date? = clock + 30 * day) -> AppleSession {
@@ -533,7 +536,8 @@ private func cookieModel(
 
 @Test func aRenewedCookieTakesItsNewValueAndDateAndKeepsItsPlace() {
     let renewed = cookieSession().merging([
-        ReturnedCookie(name: "myacinfo", value: "new", domain: "elsewhere.apple.com", path: "/", expires: clock + 2 * day),
+        ReturnedCookie(
+            name: "myacinfo", value: "new", domain: "elsewhere.apple.com", path: "/", expires: clock + 2 * day),
         ReturnedCookie(name: "DES123", value: trustValue, domain: ".apple.com", expires: clock + 30 * day),
     ])
     let account = renewed.cookies[0]
@@ -572,7 +576,8 @@ private func cookieModel(
 @Test func aCookieTheEngineNoLongerHoldsIsRemovedAndANewOneIsAddedAsSet() throws {
     let merged = cookieSession().merging([
         ReturnedCookie(name: "myacinfo", value: accountValue, domain: ".apple.com", expires: clock + day),
-        ReturnedCookie(name: "ADCDownloadAuth", value: "download", domain: "apple.com", path: "/dl", expires: clock + day),
+        ReturnedCookie(
+            name: "ADCDownloadAuth", value: "download", domain: "apple.com", path: "/dl", expires: clock + day),
         ReturnedCookie(name: "DES999", value: "t", domain: "idmsa.apple.com", expires: nil, httpOnly: false),
         ReturnedCookie(name: "DES999", value: "again", domain: "idmsa.apple.com", expires: nil, httpOnly: false),
     ])
@@ -702,7 +707,10 @@ func aCookieExpiredByNowIsDropped(_ expires: Date?, _ kept: Bool) {
     let returned = ReturnedCookie(name: "myacinfo", value: accountValue, domain: ".apple.com", expires: nil)
     let shown =
         model.log.map(\.text) + [model.notice ?? "", "\(model.gptkVersions)", "\(model.results)"]
-        + [returned.description, returned.debugDescription, String(reflecting: returned), "\(JobEvent.cookies([returned]))"]
+        + [
+            returned.description, returned.debugDescription, String(reflecting: returned),
+            "\(JobEvent.cookies([returned]))",
+        ]
     for text in shown {
         #expect(!text.contains(accountValue) && !text.contains(trustValue), "\(text)")
         #expect(!text.contains(Sample.renewedAccountValue) && !text.contains("sample-download-auth"), "\(text)")

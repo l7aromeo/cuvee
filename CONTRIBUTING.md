@@ -49,11 +49,17 @@ real engine, which changes real runners and bottles when you apply.
 just check
 ```
 
-It runs `cargo fmt --check`, clippy with warnings as errors, rustdoc with
-warnings as errors (so a broken link in a doc comment fails), the Rust tests,
-the Swift tests and the changelog check. CI runs the same recipe on every
-pull request, then `just check-notices`. Once both pass, it mutation-tests
-the Rust lines the pull request changed, in three shards.
+It runs `cargo fmt --check`, `swift-format lint --strict`, clippy with
+warnings as errors, rustdoc with warnings as errors (so a broken link in a doc
+comment fails), the Rust tests, the Swift tests and the changelog check. CI
+runs the same recipe on every pull request, then `just check-notices`. Once
+both pass, it mutation-tests the Rust lines the pull request changed, in three
+shards.
+
+`just fmt` formats the Rust with rustfmt and the Swift with the swift-format
+that comes with Xcode. `.swift-format` keeps swift-format's defaults except
+two that match how the code is written: 4-space indentation, and lines up to
+120 characters, since SwiftUI modifier chains and test names run long.
 
 Cuvee patches other vendors' software, so its tests never write to a real
 install: they work on copies in temporary folders. Some Rust tests read real

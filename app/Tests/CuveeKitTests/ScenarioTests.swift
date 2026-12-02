@@ -37,7 +37,8 @@ private struct FixedEngine: PatchEngine {
 }
 
 private let crossOver = Runner(
-    kind: .crossover, name: "CrossOver", path: URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory),
+    kind: .crossover, name: "CrossOver",
+    path: URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory),
     version: nil, wine: .original, gptk: .stock(version: "3.0"), dxmt: .stock(version: "v0.71"))
 
 private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
@@ -118,7 +119,8 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
         model.usageNote(of: preview, in: .gptk)
             == "No bottle uses D3DMetal yet. In CrossOver, set a bottle's graphics backend to D3DMetal.")
     #expect(model.usageNote(of: preview, in: .dxmt) != nil)
-    #expect(model.bottlesEmptyNote(of: .crossover) == "No CrossOver bottles yet. Create one in CrossOver, then come back.")
+    #expect(
+        model.bottlesEmptyNote(of: .crossover) == "No CrossOver bottles yet. Create one in CrossOver, then come back.")
 }
 
 @Test @MainActor func bottlesOnOtherBackendsAreToldHowToUseOneOfCuvees() async {

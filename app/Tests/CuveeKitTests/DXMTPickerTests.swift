@@ -131,7 +131,9 @@ private let second = commit("b", 39)
 }
 
 @Test @MainActor func aChosenBuildStillListedStaysChosen() async {
-    let model = await model(listing: [[newest, first, second], [release("v0.81", 50), newest, commit("c", 41), second]])
+    let model = await model(listing: [
+        [newest, first, second], [release("v0.81", 50), newest, commit("c", 41), second],
+    ])
     model.chosenDXMTBuildID = second.id
     let logged = model.log.count
     await model.loadDXMTBuilds()
@@ -175,7 +177,8 @@ private let second = commit("b", 39)
 @Test @MainActor func aBuildWithoutDirect3D12OffersTheNewestBuildOfMainWithIt() async {
     let model = await model(listing: [[newest, first, second]])
     #expect(
-        model.dxmtD3D12Eligibility == .unavailable("v0.80 is built without Direct3D 12. Recent builds of main have it."))
+        model.dxmtD3D12Eligibility == .unavailable("v0.80 is built without Direct3D 12. Recent builds of main have it.")
+    )
     #expect(model.dxmtD3D12Build == first)
     model.chooseDXMTD3D12Build()
     #expect(model.chosenDXMTBuild == first)

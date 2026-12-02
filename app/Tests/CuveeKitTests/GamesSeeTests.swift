@@ -152,7 +152,8 @@ private final class GamesSeeBridge: CuveeEngine, @unchecked Sendable {
 /// Lists one runner and fails to read what games see.
 private struct FailingGamesSee: PatchEngine {
     static let runner = CuveeKit.Runner(
-        kind: .crossover, name: "CrossOver", path: URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory),
+        kind: .crossover, name: "CrossOver",
+        path: URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory),
         version: nil, wine: .original)
 
     func listRunners() async throws -> [CuveeKit.Runner] { [Self.runner] }
@@ -164,7 +165,9 @@ private struct FailingGamesSee: PatchEngine {
     }
     func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
-    func gamesSee(runner: URL) async throws -> CuveeKit.GamesSee { throw CuveeKit.EngineError.failed("No games for you.") }
+    func gamesSee(runner: URL) async throws -> CuveeKit.GamesSee {
+        throw CuveeKit.EngineError.failed("No games for you.")
+    }
 }
 
 // MARK: - The sample's readings, after the developer Mac

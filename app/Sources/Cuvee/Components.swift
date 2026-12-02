@@ -12,7 +12,9 @@ enum RunnerText {
         let parts = folders.map { folder in
             var facts: [String] = []
             if let version = folder.version { facts.append("D3DMetal \(version)") }
-            if let identity = folder.identity { facts.append("identity " + StateBadge.wine(identity).text.lowercased()) }
+            if let identity = folder.identity {
+                facts.append("identity " + StateBadge.wine(identity).text.lowercased())
+            }
             return facts.isEmpty ? folder.name : "\(folder.name) (\(facts.joined(separator: ", ")))"
         }
         return "GPTK folders: " + parts.joined(separator: "; ")
