@@ -10,6 +10,48 @@ public enum UpdateCheck: Sendable, Equatable {
     case failed(String)
 }
 
+/// How the update check at launch ended, when the window may show.
+public enum UpdateOutcome: Sendable, Equatable {
+    /// The build carries no key to verify an update with.
+    case skipped
+    case upToDate
+    /// The check did not finish, with why.
+    case checkFailed(String)
+    /// A release was found and could not be installed, with why.
+    case installFailed(version: String, String)
+
+    /// The line for the log.
+    public var logLine: String {
+        switch self {
+        case .skipped: LaunchUpdate.noKey
+        case .upToDate: LaunchUpdate.upToDate
+        case .checkFailed(let why): LaunchUpdate.couldNotCheck(why)
+        case .installFailed(let version, let why): LaunchUpdate.couldNotInstall(version, why)
+        }
+    }
+
+    /// What the window keeps showing until the next launch, when the check
+    /// left Cuvee possibly out of date; nil when there is nothing to fix.
+    public var problem: UpdateProblem? {
+        switch self {
+        case .skipped, .upToDate: nil
+        case .checkFailed(let why): UpdateProblem(title: UpdateProblem.couldNotCheck, why: why)
+        case .installFailed(let version, let why):
+            UpdateProblem(title: UpdateProblem.couldNotInstall, why: LaunchUpdate.couldNotInstall(version, why))
+        }
+    }
+}
+
+/// A short title for the window's version line and the full reason for
+/// its help.
+public struct UpdateProblem: Sendable, Equatable {
+    public let title: String
+    public let why: String
+
+    public static let couldNotCheck = "Couldn't check for updates"
+    public static let couldNotInstall = "Couldn't install the update"
+}
+
 /// What installs Cuvee's own updates. The app's adapter drives Sparkle; the
 /// decisions around it live in `LaunchUpdate`.
 @MainActor
@@ -28,7 +70,7 @@ public protocol AppUpdater: AnyObject {
 
 /// The update check at launch, before the window shows anything else. A
 /// newer release is installed, with no way to skip it; anything that stops
-/// the check opens the window as usual and says why in the log.
+/// the check opens the window as usual and says why.
 @MainActor
 @Observable
 public final class LaunchUpdate {
@@ -46,36 +88,36 @@ public final class LaunchUpdate {
     /// network that never answers does not keep Cuvee closed.
     public static let checkTimeout: Duration = .seconds(10)
 
-    public static let noKey = "Update check skipped: this build carries no update key."
-    public static let upToDate = "Cuvee is up to date."
-    public static let noAnswer = "The releases did not answer in time."
+    nonisolated public static let noKey = "Update check skipped: this build carries no update key."
+    nonisolated public static let upToDate = "Cuvee is up to date."
+    nonisolated public static let noAnswer = "The releases did not answer in time."
 
-    public static func couldNotCheck(_ why: String) -> String { "Could not check for updates: \(why)" }
-    public static func couldNotInstall(_ version: String, _ why: String) -> String {
+    nonisolated public static func couldNotCheck(_ why: String) -> String { "Could not check for updates: \(why)" }
+    nonisolated public static func couldNotInstall(_ version: String, _ why: String) -> String {
         "Could not install Cuvee \(version): \(why)"
     }
 
     public init() {}
 
-    /// Runs the check and, when a release is found, the install. Returns the
-    /// line for the log once the window may show; a successful install
+    /// Runs the check and, when a release is found, the install. Returns
+    /// how it ended once the window may show; a successful install
     /// relaunches Cuvee and never returns.
-    public func run(_ updater: some AppUpdater, timeout: Duration = checkTimeout) async -> String {
+    public func run(_ updater: some AppUpdater, timeout: Duration = checkTimeout) async -> UpdateOutcome {
         defer { phase = .done }
-        guard updater.canVerifyUpdates else { return Self.noKey }
+        guard updater.canVerifyUpdates else { return .skipped }
         phase = .checking
         let check = await Self.check(updater, timeout: timeout)
         switch check {
         case .upToDate:
-            return Self.upToDate
+            return .upToDate
         case .failed(let why):
-            return Self.couldNotCheck(why)
+            return .checkFailed(why)
         case .found(let version):
             phase = .installing(version: version, progress: nil)
             let why = await updater.installUpdate { [weak self] share in
                 self?.phase = .installing(version: version, progress: share)
             }
-            return Self.couldNotInstall(version, why)
+            return .installFailed(version: version, why)
         }
     }
 

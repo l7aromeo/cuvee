@@ -64,12 +64,21 @@ private final class FakeUpdater: AppUpdater {
     }
 }
 
+/// What one launch's check left: the log line and the problem the window
+/// shows, as the model recorded them, and the gate.
+private struct Ran {
+    let line: String?
+    let problem: UpdateProblem?
+    let launch: LaunchUpdate
+}
+
 @MainActor
-private func run(_ updater: FakeUpdater, timeout: Duration = LaunchUpdate.checkTimeout) async -> (String, LaunchUpdate) {
+private func run(_ updater: FakeUpdater, timeout: Duration = LaunchUpdate.checkTimeout) async -> Ran {
     let launch = LaunchUpdate()
     updater.launch = launch
-    let line = await launch.run(updater, timeout: timeout)
-    return (line, launch)
+    let model = AppModel(engine: PreviewEngine(scenario: .typical), sessionStore: MemorySessionStore(), isSampleData: true)
+    model.recordUpdate(await launch.run(updater, timeout: timeout))
+    return Ran(line: model.log.last?.text, problem: model.updateProblem, launch: launch)
 }
 
 @MainActor @Test func aLaunchStartsByChecking() {
@@ -78,45 +87,51 @@ private func run(_ updater: FakeUpdater, timeout: Duration = LaunchUpdate.checkT
 
 @MainActor @Test func aBuildWithoutAnUpdateKeyDoesNotCheckAndSaysSo() async {
     let updater = FakeUpdater(canVerifyUpdates: false, answer: .now(.found(version: "9.9.9")))
-    let (line, launch) = await run(updater)
-    #expect(line == "Update check skipped: this build carries no update key.")
+    let ran = await run(updater)
+    #expect(ran.line == "Update check skipped: this build carries no update key.")
+    #expect(ran.problem == nil)
     #expect(updater.checks == 0)
     #expect(updater.installs == 0)
-    #expect(launch.phase == .done)
+    #expect(ran.launch.phase == .done)
 }
 
 @MainActor @Test func anUpToDateCuveeOpensTheWindow() async {
     let updater = FakeUpdater(answer: .now(.upToDate))
-    let (line, launch) = await run(updater)
-    #expect(line == "Cuvee is up to date.")
+    let ran = await run(updater)
+    #expect(ran.line == "Cuvee is up to date.")
+    #expect(ran.problem == nil)
     #expect(updater.checks == 1)
     #expect(updater.installs == 0)
-    #expect(launch.phase == .done)
+    #expect(ran.launch.phase == .done)
 }
 
 @MainActor @Test func aFailedCheckOpensTheWindowAndSaysWhy() async {
     let updater = FakeUpdater(answer: .now(.failed("The Internet connection appears to be offline.")))
-    let (line, launch) = await run(updater)
-    #expect(line == "Could not check for updates: The Internet connection appears to be offline.")
+    let ran = await run(updater)
+    #expect(ran.line == "Could not check for updates: The Internet connection appears to be offline.")
+    #expect(ran.problem == UpdateProblem(
+        title: "Couldn't check for updates", why: "The Internet connection appears to be offline."))
     #expect(updater.installs == 0)
     #expect(updater.cancels == 0)
-    #expect(launch.phase == .done)
+    #expect(ran.launch.phase == .done)
 }
 
 @MainActor @Test func aSlowAnswerWithinTheTimeoutIsTaken() async {
     let updater = FakeUpdater(answer: .after(.milliseconds(100), .upToDate))
-    let (line, _) = await run(updater, timeout: .seconds(30))
-    #expect(line == "Cuvee is up to date.")
+    let ran = await run(updater, timeout: .seconds(30))
+    #expect(ran.line == "Cuvee is up to date.")
     #expect(updater.cancels == 0)
 }
 
 @MainActor @Test func aCheckWithNoAnswerIsCancelledAtTheTimeout() async {
     let updater = FakeUpdater(answer: .never)
-    let (line, launch) = await run(updater, timeout: .milliseconds(50))
-    #expect(line == "Could not check for updates: The releases did not answer in time.")
+    let ran = await run(updater, timeout: .milliseconds(50))
+    #expect(ran.line == "Could not check for updates: The releases did not answer in time.")
+    #expect(ran.problem == UpdateProblem(
+        title: "Couldn't check for updates", why: "The releases did not answer in time."))
     #expect(updater.cancels == 1)
     #expect(updater.installs == 0)
-    #expect(launch.phase == .done)
+    #expect(ran.launch.phase == .done)
 }
 
 @MainActor @Test func aFoundReleaseIsInstalledWithItsProgressShown() async {
@@ -129,15 +144,18 @@ private func run(_ updater: FakeUpdater, timeout: Duration = LaunchUpdate.checkT
 
 @MainActor @Test func anInstallThatFailsOpensTheWindowAndSaysWhy() async {
     let updater = FakeUpdater(answer: .now(.found(version: "1.2.0")), installFailure: "The update's signature is not valid.")
-    let (line, launch) = await run(updater)
-    #expect(line == "Could not install Cuvee 1.2.0: The update's signature is not valid.")
-    #expect(launch.phase == .done)
+    let ran = await run(updater)
+    #expect(ran.line == "Could not install Cuvee 1.2.0: The update's signature is not valid.")
+    #expect(ran.problem == UpdateProblem(
+        title: "Couldn't install the update",
+        why: "Could not install Cuvee 1.2.0: The update's signature is not valid."))
+    #expect(ran.launch.phase == .done)
 }
 
-@MainActor @Test func aLineNotedOnTheModelReachesTheLog() {
+@MainActor @Test func aModelStartsWithNoUpdateProblem() {
     let model = AppModel(engine: PreviewEngine(scenario: .typical), sessionStore: MemorySessionStore(), isSampleData: true)
-    model.note(LaunchUpdate.upToDate)
-    #expect(model.log.map(\.text) == ["Cuvee is up to date."])
+    #expect(model.updateProblem == nil)
+    #expect(model.log.isEmpty)
 }
 
 // MARK: - Sample data
@@ -153,7 +171,7 @@ private func run(_ updater: FakeUpdater, timeout: Duration = LaunchUpdate.checkT
     #expect(!SampleUpdater(answer: .noKey, step: .zero).canVerifyUpdates)
     #expect(SampleUpdater(answer: .found, step: .zero).canVerifyUpdates)
     let launch = LaunchUpdate()
-    #expect(await launch.run(SampleUpdater(answer: .noKey, step: .zero)) == LaunchUpdate.noKey)
+    #expect(await launch.run(SampleUpdater(answer: .noKey, step: .zero)) == .skipped)
 }
 
 @MainActor @Test func theSampleInstallRunsItsProgressToTheEndAndInstallsNothing() async {

@@ -215,6 +215,8 @@ public final class AppModel {
     /// True once the user cancelled the running Apply, until it ends.
     public private(set) var isCancelling = false
     public private(set) var log: [LogLine] = []
+    /// Why Cuvee may be out of date, from the check at launch.
+    public private(set) var updateProblem: UpdateProblem?
     public private(set) var results: [ResultKey: Outcome] = [:]
     /// What each runner and bottle tells games about the graphics card, read
     /// again with every check of the disk.
@@ -1066,10 +1068,11 @@ public final class AppModel {
         if !run.isRunning { run = .idle }
     }
 
-    /// Adds a line from outside the engine to the log, such as what the
-    /// update check at launch found.
-    public func note(_ text: String) {
-        appendLog(text)
+    /// Records how the update check at launch ended: a line in the log,
+    /// and a problem the window shows until the next launch.
+    public func recordUpdate(_ outcome: UpdateOutcome) {
+        appendLog(outcome.logLine)
+        updateProblem = outcome.problem
     }
 
     private func appendLog(_ text: String) {

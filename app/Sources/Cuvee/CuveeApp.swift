@@ -20,7 +20,7 @@ struct CuveeApp: App {
             }
             .task {
                 // Before any page: a newer release is installed first.
-                model.note(await launch.run(Launch.current.makeUpdater()))
+                model.recordUpdate(await launch.run(Launch.current.makeUpdater()))
             }
         }
         .windowResizability(.contentMinSize)
