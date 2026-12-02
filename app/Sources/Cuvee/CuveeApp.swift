@@ -15,6 +15,7 @@ struct CuveeApp: App {
                     .task {
                         if Launch.current.showSignIn { model.requestSignIn() }
                         await model.refresh()
+                        if Launch.current.addsHandPicked { await model.addRunner(at: PreviewEngine.handPickedEdition) }
                         if Launch.current.autoApply { await Launch.tickEverything(in: model) }
                     }
             }
@@ -71,6 +72,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///   sample's Apple ends the session at the first GPTK download.
 /// - `--sample-slow-download` (with `--sample`) makes sample downloads take
 ///   seconds, long enough to cancel one.
+/// - `--sample-hand-picked` (with `--sample`) adds a Yaagl edition by hand
+///   at launch, one the listing never returns, as Add Runner would.
+/// - `--sample-recheck=fails` (with `--sample`) lets the first check of the
+///   disk succeed and every later one fail, to show the pages after a
+///   failed check.
 /// - `--appearance=light` or `=dark` overrides the system appearance, to
 ///   check the window in both.
 /// - `--glass-tint=<0…1>` sets how much graphite covers the glass of the
@@ -85,6 +91,8 @@ struct Launch {
     var startsSignedIn: Bool
     var endsSessionAtDownload: Bool
     var slowDownload: Bool
+    var addsHandPicked: Bool
+    var failsRechecks: Bool
     var appearance: NSAppearance.Name?
     var glassTint: Double?
 
@@ -100,6 +108,8 @@ struct Launch {
         startsSignedIn = false
         endsSessionAtDownload = false
         slowDownload = false
+        addsHandPicked = false
+        failsRechecks = false
         appearance = nil
         glassTint = nil
         for argument in arguments.dropFirst() {
@@ -127,6 +137,10 @@ struct Launch {
                 endsSessionAtDownload = true
             } else if argument == "--sample-slow-download" {
                 slowDownload = true
+            } else if argument == "--sample-hand-picked" {
+                addsHandPicked = true
+            } else if argument == "--sample-recheck=fails" {
+                failsRechecks = true
             } else if argument == "--appearance=light" {
                 appearance = .aqua
             } else if argument == "--appearance=dark" {
@@ -144,6 +158,8 @@ struct Launch {
             startsSignedIn = false
             endsSessionAtDownload = false
             slowDownload = false
+            addsHandPicked = false
+            failsRechecks = false
         }
     }
 
@@ -153,7 +169,8 @@ struct Launch {
             return AppModel(
                 engine: PreviewEngine(
                     scenario: scenario, appleAnswer: appleAnswer, endsSessionAtDownload: endsSessionAtDownload,
-                    downloadPause: slowDownload ? PreviewEngine.slowDownloadPause : nil),
+                    downloadPause: slowDownload ? PreviewEngine.slowDownloadPause : nil,
+                    checksBeforeFailing: failsRechecks ? 1 : nil),
                 sessionStore: MemorySessionStore(startsSignedIn ? PreviewEngine.madeUpSession : nil),
                 isSampleData: true
             )

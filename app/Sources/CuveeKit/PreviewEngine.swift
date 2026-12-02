@@ -85,6 +85,12 @@ public actor PreviewEngine: PatchEngine {
     private var endsSessionAtDownload: Bool
     /// The pause between two reports of a download; nil for a quarter step.
     private let downloadPause: Duration?
+    /// Places picked by hand. Like the engine's, the sample's listing never
+    /// returns one; only inspecting it again does.
+    private var pickedByHand: Swift.Set<URL> = []
+    /// How many checks of the disk succeed before every later one fails, to
+    /// show a page after a failed check; nil when none fails.
+    private var checksBeforeFailing: Int?
 
     public init(
         scenario: Scenario = .typical,
@@ -94,7 +100,8 @@ public actor PreviewEngine: PatchEngine {
         appleAnswer: AppleAnswer = .versions,
         diskImageSize: Int64? = PreviewEngine.diskImageSize,
         endsSessionAtDownload: Bool = false,
-        downloadPause: Duration? = nil
+        downloadPause: Duration? = nil,
+        checksBeforeFailing: Int? = nil
     ) {
         let sample = Sample.make(scenario)
         runners = sample.runners
@@ -116,20 +123,35 @@ public actor PreviewEngine: PatchEngine {
         self.diskImageSize = diskImageSize
         self.endsSessionAtDownload = endsSessionAtDownload
         self.downloadPause = downloadPause
+        self.checksBeforeFailing = checksBeforeFailing
     }
 
     public func setAcceptsSession(_ accepts: Bool) {
         acceptsSession = accepts
     }
 
+    /// A Yaagl edition outside the folder Cuvee looks in, to add by hand:
+    /// the listing never returns it.
+    public static let handPickedEdition = Sample.handPickedEdition
+
+    /// Makes every check of the disk from now on fail, or succeed again.
+    public func setChecksFail(_ fail: Bool) {
+        checksBeforeFailing = fail ? 0 : nil
+    }
+
     public func listRunners() async throws -> [Runner] {
         try await pause()
-        return runners
+        if let left = checksBeforeFailing {
+            guard left > 0 else { throw EngineError.failed(Sample.checkFailure) }
+            checksBeforeFailing = left - 1
+        }
+        return runners.filter { !pickedByHand.contains($0.path) }
     }
 
     public func inspectRunner(at url: URL) async throws -> Runner {
         try await pause()
         if let known = runners.first(where: { $0.path == url }) { return known }
+        pickedByHand.insert(url)
         guard url.pathExtension == "app" else {
             // Like the engine, a folder is taken as a Yaagl edition's when
             // it looks like one.
@@ -161,7 +183,7 @@ public actor PreviewEngine: PatchEngine {
 
     public func listBottles() async throws -> [Bottle] {
         try await pause()
-        return bottles
+        return bottles.filter { !pickedByHand.contains($0.path) }
     }
 
     public func leftoverWineProcesses() async -> [WineProcess] {
@@ -184,6 +206,7 @@ public actor PreviewEngine: PatchEngine {
     public func inspectBottle(at url: URL) async throws -> Bottle {
         try await pause()
         if let known = bottles.first(where: { $0.path == url }) { return known }
+        pickedByHand.insert(url)
         let bottle = Bottle(
             name: url.lastPathComponent,
             path: url,
@@ -669,6 +692,13 @@ enum Sample {
     /// What the sample's engine says when DXMT's builds cannot be listed.
     static let offlineListing = "GitHub could not be reached: the Internet connection appears to be offline."
     static let offlineCheck = "The Internet connection appears to be offline."
+
+    /// What the sample's engine says when a check of the disk fails.
+    static let checkFailure = "/Applications could not be read: Operation not permitted."
+
+    /// A Yaagl edition outside the folder Cuvee looks in, for adding by
+    /// hand: the sample's listing never returns it.
+    static let handPickedEdition = home.appending(path: "Games/Yaagl Elsewhere", directoryHint: .isDirectory)
 
     /// How many progress reports a sample download makes.
     static let downloadParts = 8

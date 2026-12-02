@@ -172,6 +172,10 @@ public final class AppModel {
     public let isSampleData: Bool
 
     public private(set) var detection: Loadable<Void> = .idle
+    /// When the engine last listed what is installed; nil before the first
+    /// check that succeeded. After a failed check the pages show what this
+    /// one found, and say so.
+    public private(set) var lastCheck: Date?
     public private(set) var runners: [Runner] = []
     public private(set) var bottles: [Bottle] = []
 
@@ -249,12 +253,17 @@ public final class AppModel {
     public private(set) var isForceQuitting = false
     /// Why Cuvee may be out of date, from the check at launch.
     public private(set) var updateProblem: UpdateProblem?
+    /// How each row's last run ended, until a check finds the row changed.
     public private(set) var results: [ResultKey: Outcome] = [:]
     /// What each runner and bottle tells games about the graphics card, read
     /// again with every check of the disk.
     public private(set) var gamesSee: [URL: Loadable<GamesSee>] = [:]
     /// What the engine said of a row beside its outcome in the last run.
     public private(set) var resultNotes: [ResultKey: [String]] = [:]
+    /// What each row with an outcome looked like at the first check after
+    /// its run. A later check that finds the row otherwise drops the outcome,
+    /// which no longer describes what is there.
+    private var outcomeStates: [ResultKey: [AnyHashable]] = [:]
     /// A message about the session or a hand-picked item that failed, shown
     /// once and then cleared by the window.
     public var notice: String?
@@ -286,9 +295,25 @@ public final class AppModel {
             async let foundRunners = engine.listRunners()
             async let foundBottles = engine.listBottles()
             let (newRunners, newBottles) = try await (foundRunners, foundBottles)
-            runners = keepHandPicked(from: runners, adding: newRunners)
-            bottles = keepHandPicked(from: bottles, adding: newBottles)
+            let pickedRunners = runners.filter(\.pickedByHand)
+            let pickedBottles = bottles.filter(\.pickedByHand)
+            runners =
+                newRunners
+                + (await inspectAgain(pickedRunners, missingFrom: newRunners) { [engine] in
+                    var runner = try await engine.inspectRunner(at: $0)
+                    runner.pickedByHand = true
+                    return runner
+                })
+            bottles =
+                newBottles
+                + (await inspectAgain(pickedBottles, missingFrom: newBottles) { [engine] in
+                    var bottle = try await engine.inspectBottle(at: $0)
+                    bottle.pickedByHand = true
+                    return bottle
+                })
             detection = .loaded(())
+            lastCheck = now()
+            settleOutcomes()
         } catch {
             detection = .failed(error.localizedDescription)
         }
@@ -406,22 +431,23 @@ public final class AppModel {
         }
     }
 
-    /// Items the user picked by hand are not in the engine's listing; the
-    /// engine is asked about each again so their state stays current.
-    private func keepHandPicked<Item: Identifiable & Sendable>(
-        from old: [Item], adding found: [Item]
-    ) -> [Item] where Item.ID == URL {
+    /// Items the user picked by hand that the listing did not return, as the
+    /// engine finds them now: it is asked about each again, since its
+    /// listing never covers a place picked by hand. One it can no longer
+    /// inspect is dropped, with the engine's reason in the log.
+    private func inspectAgain<Item: Identifiable & Sendable>(
+        _ picked: [Item], missingFrom found: [Item], inspect: (URL) async throws -> Item
+    ) async -> [Item] where Item.ID == URL {
         let foundIDs = Set(found.map(\.id))
-        let handPicked = old.filter { item in
-            !foundIDs.contains(item.id) && Self.isHandPicked(item)
+        var current: [Item] = []
+        for item in picked where !foundIDs.contains(item.id) {
+            do {
+                current.append(try await inspect(item.id))
+            } catch {
+                appendLog("Left out \(item.id.path(percentEncoded: false)): \(error.localizedDescription)")
+            }
         }
-        return found + handPicked
-    }
-
-    private static func isHandPicked(_ item: some Identifiable) -> Bool {
-        if let runner = item as? Runner { return runner.pickedByHand }
-        if let bottle = item as? Bottle { return bottle.pickedByHand }
-        return false
+        return current
     }
 
     /// Adds a runner the user picked with the open panel.
@@ -432,6 +458,7 @@ public final class AppModel {
             runners.removeAll { $0.path == runner.path }
             runners.append(runner)
             appendLog("Added \(runner.name) at \(url.path)")
+            await readGamesSee(runner: runner)
         } catch {
             notice = "Could not use \(url.lastPathComponent): \(error.localizedDescription)"
         }
@@ -445,9 +472,86 @@ public final class AppModel {
             bottles.removeAll { $0.path == bottle.path }
             bottles.append(bottle)
             appendLog("Added bottle \(bottle.name) at \(url.path)")
+            await readGamesSee(bottle: bottle)
         } catch {
             notice = "Could not use \(url.lastPathComponent): \(error.localizedDescription)"
         }
+    }
+
+    /// Reads what games see on one runner, as a check of the disk does for
+    /// every runner.
+    private func readGamesSee(runner: Runner) async {
+        gamesSee[runner.path] = await Self.loadable { try await self.engine.gamesSee(runner: runner.path) }
+    }
+
+    /// Reads what games see in one bottle, as a check of the disk does for
+    /// every bottle.
+    private func readGamesSee(bottle: Bottle) async {
+        gamesSee[bottle.path] = await Self.loadable { try await self.engine.gamesSee(bottle: bottle.path) }
+    }
+
+    /// The sentence a runner's page shows when the last check of the disk
+    /// failed: why, and that its runners and bottles are an earlier check's
+    /// findings. What games see is read again even so. Nil while the last
+    /// check succeeded.
+    public var checkFailedNote: String? {
+        guard let failure = detection.failure else { return nil }
+        let shown =
+            lastCheck.map {
+                "The runners and bottles below are as Cuvee found them at "
+                    + "\($0.formatted(date: .omitted, time: .shortened))."
+            } ?? "The runners and bottles below are as Cuvee found them earlier."
+        return "Could not check this Mac again: \(failure) \(shown)"
+    }
+
+    // MARK: - Outcomes
+
+    /// Drops each outcome whose row a check finds otherwise than the first
+    /// check after its run did, or no longer finds. Outcomes that are new
+    /// since the last check have their row's state noted. The log keeps
+    /// every run's outcome.
+    private func settleOutcomes() {
+        for key in Array(results.keys) {
+            let state = rowState(key)
+            if let seen = outcomeStates[key] {
+                guard state != seen else { continue }
+                results[key] = nil
+                resultNotes[key] = nil
+                outcomeStates[key] = nil
+            } else if let state {
+                outcomeStates[key] = state
+            } else {
+                results[key] = nil
+                resultNotes[key] = nil
+            }
+        }
+    }
+
+    /// What a row's outcome speaks of, as the engine last read it: the
+    /// parts of its runner or bottle that the row's job changes. Nil when
+    /// neither is listed any more.
+    private func rowState(_ key: ResultKey) -> [AnyHashable]? {
+        if let runner = runners.first(where: { $0.path == key.target }) {
+            return switch key.section {
+            case .wine: [runner.wine, runner.wineParts]
+            case .gptk: [runner.gptk, runner.gptkOriginalKept]
+            case .dxmt: [runner.dxmt, runner.dxmtHasD3D12]
+            }
+        }
+        if let bottle = bottles.first(where: { $0.path == key.target }) {
+            let copier: DLLCopier? =
+                switch key.section {
+                case .wine: nil
+                case .gptk: .gptk
+                case .dxmt: .dxmt
+                }
+            guard let copier else { return [bottle.identity] }
+            // The trusted root has no copier: either copy changes it.
+            let parts = bottle.mirrorParts.filter { $0.copier == copier || $0.copier == nil }
+            return copier == .gptk
+                ? [bottle.gptk, parts] : [bottle.dxmt, parts, bottle.nvidiaExtension, bottle.nvidiaExtensionAdded]
+        }
+        return nil
     }
 
     // MARK: - Rows per section
@@ -1215,6 +1319,7 @@ public final class AppModel {
             for target in job.targets {
                 results[ResultKey(section, target)] = nil
                 resultNotes[ResultKey(section, target)] = nil
+                outcomeStates[ResultKey(section, target)] = nil
             }
         }
         run = .running(step: "Starting")
@@ -1365,12 +1470,6 @@ public final class AppModel {
     /// Result of a target the engine never reported on: it was not checked,
     /// and saying nothing would let the row look done.
     static let noReport = "The engine did not report a result."
-
-    public func clearResults() {
-        results = [:]
-        resultNotes = [:]
-        if !run.isRunning { run = .idle }
-    }
 
     /// Records how the update check at launch ended: a line in the log,
     /// and a problem the window shows until the next launch.

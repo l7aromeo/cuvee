@@ -11,6 +11,14 @@ struct RunnerPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                if let failed = model.checkFailedNote {
+                    // Above everything: every state below is an earlier check's.
+                    PageWarning(text: failed) {
+                        Button("Try Again") { Task { await model.refresh() } }
+                            .controlSize(.small)
+                            .disabled(model.run.isRunning || model.detection.isLoading)
+                    }
+                }
                 if let busy = model.busyNote {
                     // Every control below waits for the run; say for what.
                     Label(busy, systemImage: "clock")
