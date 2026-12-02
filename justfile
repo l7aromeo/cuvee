@@ -203,6 +203,10 @@ _app-icon-png output:
 # The app's bundle identifier, as Apple and the Keychain know it.
 bundle_id := "com.l7aromeo.cuvee"
 
+# What the app's signature allows it beyond the hardened runtime's
+# defaults; the file says why.
+app_entitlements := "tools/release/Cuvee.entitlements"
+
 # The GitHub repository whose releases carry Cuvee and its update feed.
 repository := "l7aromeo/cuvee"
 
@@ -247,6 +251,26 @@ bundle identity="" keychain="": (ffi "release")
     bin="$(swift build --package-path app -c release --show-bin-path)"
     mkdir -p build/staging/Cuvee.app/Contents/MacOS build/staging/Cuvee.app/Contents/Resources
     cp "$bin/Cuvee" build/staging/Cuvee.app/Contents/MacOS/Cuvee
+    # Frameworks the app links, such as Sparkle, go in Contents/Frameworks,
+    # copied with ditto to keep their symbolic links.
+    for framework in "$bin"/*.framework; do
+        if [ -e "$framework" ]; then
+            mkdir -p build/staging/Cuvee.app/Contents/Frameworks
+            ditto "$framework" "build/staging/Cuvee.app/Contents/Frameworks/$(basename "$framework")"
+        fi
+    done
+    # The executable looks for them there. SwiftPM's search paths outside
+    # the system point into the build machine's toolchains, which name the
+    # builder's home folder and which an installed app has no use for, so
+    # they go; the signature that changes is made again below.
+    executable=build/staging/Cuvee.app/Contents/MacOS/Cuvee
+    otool -l "$executable" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }' | while read -r rpath; do
+        case "$rpath" in
+            /usr/lib/* | @*) ;;
+            *) install_name_tool -delete_rpath "$rpath" "$executable" 2> /dev/null ;;
+        esac
+    done
+    install_name_tool -add_rpath @executable_path/../Frameworks "$executable" 2> /dev/null
     # SwiftPM writes a target's resources as a bundle beside the executable;
     # an app finds them in Contents/Resources.
     for resources in "$bin"/*.bundle; do
@@ -288,15 +312,32 @@ bundle identity="" keychain="": (ffi "release")
 # then verifies it and prints its designated requirement. No secure
 # timestamp: only notarisation checks one, and a self-signed app is not
 # notarised.
+#
+# Code inside the app is signed first, innermost first, because a signature
+# seals the signatures of the code it contains: each framework's helpers
+# (Sparkle's XPC services, Updater.app and Autoupdate), then the framework,
+# then the app. A helper keeps the entitlements it was built with, such as
+# the downloader's sandbox. The app gets Cuvee's own entitlements.
 _sign app identity keychain:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ -z "{{identity}}" ]; then
-        codesign --force --sign - --options runtime "{{app}}"
-    else
-        if [ -z "{{keychain}}" ]; then echo "an identity needs the keychain holding it" >&2; exit 1; fi
-        codesign --force --sign "{{identity}}" --keychain "{{keychain}}" --options runtime --timestamp=none "{{app}}"
-    fi
+    if [ -n "{{identity}}" ] && [ -z "{{keychain}}" ]; then echo "an identity needs the keychain holding it" >&2; exit 1; fi
+    sign() {
+        if [ -z "{{identity}}" ]; then
+            codesign --force --sign - --options runtime "$@"
+        else
+            codesign --force --sign "{{identity}}" --keychain "{{keychain}}" --options runtime --timestamp=none "$@"
+        fi
+    }
+    for framework in "{{app}}"/Contents/Frameworks/*.framework; do
+        if [ ! -e "$framework" ]; then continue; fi
+        current="$framework/Versions/Current"
+        for helper in "$current"/XPCServices/*.xpc "$current"/*.app "$current"/Autoupdate; do
+            if [ -e "$helper" ]; then sign --preserve-metadata=entitlements "$helper"; fi
+        done
+        sign "$framework"
+    done
+    sign --entitlements "{{app_entitlements}}" "{{app}}"
     codesign --verify --deep --strict "{{app}}"
     # An ad hoc signature's requirement is implied, printed after a `#`.
     codesign --display --requirements - "{{app}}" 2>&1 | grep -E '^(# )?designated =>'

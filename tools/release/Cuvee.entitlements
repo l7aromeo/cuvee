@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	The hardened runtime loads a library only when it is Apple's or signed by
+	the app's own Apple team. Cuvee's certificate is self-signed and has no
+	team, so without this the app cannot load the Sparkle.framework it
+	carries, though Cuvee signs that framework itself.
+	-->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

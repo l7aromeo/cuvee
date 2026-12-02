@@ -93,6 +93,12 @@ same designated requirement and the Keychain keeps trusting the app after an
 update. `just bundle <identity> <keychain>` signs with it, and
 `just signing-keychain` opens a keychain file holding it.
 
+`just bundle` puts the frameworks the app links, Sparkle's among them, in
+`Contents/Frameworks` and signs everything inside the app before the app.
+The app's signature carries `tools/release/Cuvee.entitlements`, which turns
+off library validation: a self-signed certificate has no Apple team, and
+without it the app could not load the Sparkle it carries.
+
 The maintainer creates the certificate and the update key once, in their
 own terminal; the private halves never leave their Mac and its backups:
 
