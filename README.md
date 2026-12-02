@@ -66,8 +66,8 @@ Apple ID password; it keeps the sign-in cookies in your Keychain.
 Open `Cuvee-<version>.dmg` and drag Cuvee onto the Applications folder
 beside it.
 
-Cuvee is signed ad hoc, not by an identified developer, so macOS stops it
-the first time it opens:
+Cuvee is signed with its own certificate, not by a developer Apple has
+identified, so macOS stops it the first time it opens:
 
 1. Open Cuvee. macOS says “Cuvee” Not Opened: Apple could not verify
    “Cuvee” is free of malware that may harm your Mac or compromise your
@@ -88,8 +88,8 @@ You need Xcode 26 or later, a current stable [Rust](https://rustup.rs/) and
 just run
 ```
 
-`just bundle` builds `build/Cuvee.app`, and `just dmg` packs it into
-`build/Cuvee-<version>.dmg` with its SHA-256 beside it.
+`just bundle` builds `build/Cuvee.app`, signed ad hoc, and `just dmg` packs
+it into `build/Cuvee-<version>.dmg` with its SHA-256 beside it.
 
 `just` lists every recipe. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks
 a change must pass.
