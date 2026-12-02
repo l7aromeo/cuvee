@@ -126,6 +126,17 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
     #expect(model.notice == nil)
 }
 
+@Test @MainActor func aYaaglEditionPickedByHandIsPatchedLikeAFoundOne() async throws {
+    let model = await loaded(.empty)
+    let folder = URL(filePath: "/Volumes/Games/Yaagl HSR OS", directoryHint: .isDirectory)
+    await model.addRunner(at: folder)
+    model.setSelected(true, folder, in: .wine)
+    await model.apply()
+    #expect(model.results[ResultKey(.wine, folder)] == .done)
+    let edition = try #require(model.runners.first { $0.path == folder })
+    #expect(edition.wine == .patched)
+}
+
 @Test @MainActor func aFolderThatIsNoYaaglEditionIsRefusedWithItsName() async {
     let model = await loaded(.empty)
     await model.addRunner(at: URL(filePath: "/Volumes/Games/Steam", directoryHint: .isDirectory))
