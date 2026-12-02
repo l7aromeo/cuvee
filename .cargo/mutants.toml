@@ -1,6 +1,13 @@
 # uniffi-bindgen is UniFFI's generator behind a two-line main; there is
 # nothing of ours in it to test.
 exclude_globs = ["crates/uniffi-bindgen/**"]
-# A program's `main` only runs as a process; what it does is in functions
-# the tests call.
-exclude_re = ["replace main -> ExitCode"]
+exclude_re = [
+    # A program's `main` only runs as a process; what it does is in
+    # functions the tests call.
+    "replace main -> ExitCode",
+    # Ps::wine_processes runs the real /bin/ps and /usr/sbin/lsof. A test
+    # machine has no Windows process for it to find, so replacing it with an
+    # empty list cannot be told apart. listed_wine_processes carries its
+    # logic and is tested.
+    ': replace <impl ProcessProbe for Ps>::wine_processes -> std::result::Result<Vec<WineProcess>, String> with Ok\(vec!\[\]\)$',
+]

@@ -461,6 +461,22 @@ fn a_blocker_keeps_its_kind_its_path_and_the_engine_s_sentence() {
 }
 
 #[test]
+fn a_process_in_use_crosses_as_running_with_its_sentence() {
+    let app = PathBuf::from("/Applications/CrossOver.app");
+    let blocker = Blocker::from(core::Blocker::InUse {
+        app: app.clone(),
+        pid: 2535,
+        name: "winedevice.exe".into(),
+    });
+    assert_eq!(blocker.kind, BlockerKind::Running);
+    assert_eq!(blocker.path, text(&app));
+    assert_eq!(
+        blocker.message,
+        "CrossOver is in use: winedevice.exe (pid 2535) is still running from it. Force Quit it in Activity Monitor, or restart the Mac, and try again."
+    );
+}
+
+#[test]
 fn a_blocked_job_carries_its_blockers_and_the_engine_s_sentence() {
     let reasons = vec![core::Blocker::Running {
         app: PathBuf::from("/Applications/CrossOver.app"),

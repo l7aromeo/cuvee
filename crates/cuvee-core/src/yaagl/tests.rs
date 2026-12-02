@@ -45,6 +45,11 @@ mod identity {
         fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
             Ok(self.0.clone())
         }
+        fn wine_processes(
+            &self,
+        ) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
+            Ok(Vec::new())
+        }
     }
 
     fn winemac() -> Vec<u8> {
@@ -313,6 +318,58 @@ mod identity {
             Err(Error::Blocked { .. })
         ));
         assert_eq!(y.user_reg(), USER_REG_TEXT);
+    }
+
+    #[test]
+    fn a_windows_process_of_its_wine_blocks() {
+        use crate::crossover::testing::{WineRunning, winedevice};
+        let y = Yaagl::new();
+        let dll = y.data().join("wine/lib/wine/x86_64-windows/a.dll");
+        let engine = Engine::new(y.engine.paths().clone())
+            .with_signer(Box::new(FakeSigner::default()))
+            .with_process_probe(Box::new(WineRunning(Ok(vec![winedevice(7, &[&dll])]))));
+        let Err(Error::Blocked { reasons }) = engine.apply_yaagl_identity(&y.install, &ID) else {
+            panic!("applied while a process of Yaagl's Wine runs");
+        };
+        assert_eq!(
+            reasons,
+            vec![Blocker::InUse {
+                app: y.data(),
+                pid: 7,
+                name: "winedevice.exe".into()
+            }]
+        );
+        assert_eq!(y.user_reg(), USER_REG_TEXT);
+    }
+
+    #[test]
+    fn processes_that_cannot_be_listed_block_once() {
+        use crate::crossover::testing::WineRunning;
+        struct Broken;
+        impl ProcessProbe for Broken {
+            fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+                Err("ps failed".into())
+            }
+            fn wine_processes(
+                &self,
+            ) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
+                WineRunning(Err("ps failed".into())).wine_processes()
+            }
+        }
+        let y = Yaagl::new();
+        let engine = Engine::new(y.engine.paths().clone())
+            .with_signer(Box::new(FakeSigner::default()))
+            .with_process_probe(Box::new(Broken));
+        let Err(Error::Blocked { reasons }) = engine.apply_yaagl_identity(&y.install, &ID) else {
+            panic!("applied while the processes could not be listed");
+        };
+        assert_eq!(
+            reasons,
+            vec![Blocker::CannotCheckRunning {
+                app: y.data(),
+                why: "ps failed".into()
+            }]
+        );
     }
 
     #[test]

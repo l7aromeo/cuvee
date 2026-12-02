@@ -94,6 +94,9 @@ impl ProcessProbe for Idle {
     fn executables(&self) -> Result<Vec<PathBuf>, String> {
         Ok(Vec::new())
     }
+    fn wine_processes(&self) -> Result<Vec<crate::crossover::WineProcess>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// A CrossOver-shaped bundle holding copies of the binaries, with keep and

@@ -199,6 +199,8 @@ impl From<core::Blocker> for Blocker {
         let message = blocker.to_string();
         let (kind, path) = match &blocker {
             core::Blocker::Running { app } => (BlockerKind::Running, app),
+            // The process, its pid and what to do are in the message.
+            core::Blocker::InUse { app, .. } => (BlockerKind::Running, app),
             core::Blocker::CannotCheckRunning { app, .. } => (BlockerKind::CannotCheckRunning, app),
             core::Blocker::AwaitingFirstLaunch { app } => (BlockerKind::AwaitingFirstLaunch, app),
             core::Blocker::NotWritable { path } => (BlockerKind::NotWritable, path),
