@@ -66,7 +66,7 @@ const CA_RECORD: &str = "ca.added";
 /// In a bottle's keep folder, the mirror's: what GPTK's and DXMT's copies
 /// replaced, and the record of who wrote each. Both write DLLs of the same
 /// names, so they share it.
-const MIRROR_KEEP: &str = "gptk";
+const MIRROR_KEEP: &str = "mirror";
 /// Why restore leaves the root in a bottle whose DLL it could not put back.
 pub(super) const KEPT_FOR_DLLS: &str =
     "kept, because a DLL in the bottle is still Cuvee's copy, which needs it";

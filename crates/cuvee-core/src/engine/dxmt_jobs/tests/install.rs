@@ -934,3 +934,39 @@ fn a_bottle_s_settings_that_cannot_be_written_block_the_job() {
     );
     assert!(setup.server.seen().is_empty());
 }
+
+#[test]
+fn a_bottle_s_originals_and_record_are_kept_under_mirror() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    let keep = setup.paths.bottle(&games);
+    let mut kept: Vec<String> = crate::gptk::tree::Manifest::of_tree(&keep, None)
+        .unwrap()
+        .files
+        .into_keys()
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            "ca.added",
+            "mirror/mirrored",
+            "mirror/system32/nvapi64.dll",
+            "mirror/system32/nvngx.dll",
+            "nvext.added",
+        ]
+    );
+    assert_eq!(
+        fs::read(keep.join("mirror/system32/nvapi64.dll")).unwrap(),
+        b"placeholder for nvapi64.dll"
+    );
+}
