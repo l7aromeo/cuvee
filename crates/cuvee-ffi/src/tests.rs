@@ -1424,7 +1424,7 @@ fn made_up_dxmt_release() -> DxmtBuild {
 }
 
 #[test]
-fn a_dxmt_install_naming_bottles_alone_is_refused_before_github_is_asked() {
+fn a_dxmt_install_naming_a_folder_that_is_no_bottle_asks_github_nothing() {
     let world = World::new();
     let github = dxmt_github();
     let error = dxmt_engine(&world, &github)
@@ -1437,10 +1437,7 @@ fn a_dxmt_install_naming_bottles_alone_is_refused_before_github_is_asked() {
             CancelToken::new(),
         )
         .unwrap_err();
-    assert!(
-        matches!(error, EngineError::NothingNamed { .. }),
-        "{error:?}"
-    );
+    assert!(matches!(error, EngineError::NotBottle { .. }), "{error:?}");
     assert!(github.seen().is_empty());
 }
 

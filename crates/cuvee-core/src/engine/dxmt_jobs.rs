@@ -4,8 +4,9 @@
 //!
 //! The rules, each tested in `dxmt_jobs::tests`:
 //!
-//! 1. An install names at least one runner; a restore a runner or a
-//!    bottle. Everything named is checked before anything is downloaded or
+//! 1. A job names a runner or a bottle. An install that names a runner
+//!    needs a build; one that names bottles alone needs none, and downloads
+//!    nothing. Everything named is checked before anything is downloaded or
 //!    touched: each runner must be a CrossOver app or a Yaagl folder and
 //!    each bottle a bottle, none may be running or awaiting its first
 //!    launch, every folder written to must be writable and every volume
@@ -27,9 +28,11 @@
 //! 6. A bottle that runs games with DXMT gets Cuvee's root, then
 //!    DXMT_ENABLE_NVEXT=1 where it sets none, then nvapi64.dll and
 //!    nvngx.dll from the first CrossOver of the job that ends with Cuvee's
-//!    DXMT. A DLL goes in only when its signature holds. A bottle of
-//!    another backend, or with no such CrossOver, is left alone, saying
-//!    why. A bottle's own DXMT_ENABLE_NVEXT is kept, "0" included.
+//!    DXMT; with no runner named, from the first CrossOver found that holds
+//!    Cuvee's DXMT, saying so when others found hold other builds. A DLL
+//!    goes in only when its signature holds. A bottle of another backend,
+//!    or with no such CrossOver, is left alone, saying why. A bottle's own
+//!    DXMT_ENABLE_NVEXT is kept, "0" included.
 //! 7. Restore puts back what DXMT's copies replaced and leaves GPTK's,
 //!    takes out DXMT_ENABLE_NVEXT only where Cuvee added it, then Cuvee's
 //!    roots once no DLL in the bottle is Cuvee's copy.
@@ -180,24 +183,30 @@ impl Engine {
     /// Downloads `build` and installs it into each runner at `runners`: a
     /// CrossOver app (its `lib/dxmt`) or a Yaagl folder (its `dxmt`), with
     /// Direct3D 12 where `d3d12` and the runner takes it; then into each
-    /// CrossOver bottle at `bottles`. The rules are in this module's
-    /// documentation.
+    /// CrossOver bottle at `bottles`. With bottles alone, `build` and
+    /// `d3d12` go unused: the bottles take Cuvee's DXMT from a CrossOver
+    /// found. The rules are in this module's documentation.
     pub fn install_dxmt(
         &self,
-        build: &DxmtBuild,
+        build: Option<&DxmtBuild>,
         runners: &[PathBuf],
         bottles: &[PathBuf],
         d3d12: bool,
         sink: &dyn JobSink,
         cancel: &CancelToken,
     ) -> Result<DxmtJobReport> {
-        // Bottles alone have no DXMT to come from.
-        if runners.is_empty() {
+        if runners.is_empty() && bottles.is_empty() {
             return Err(Error::NothingNamed);
         }
         let named = self.dxmt_runners(runners)?;
         let bottles = self.dxmt_bottles(bottles)?;
-        if self.key_store.is_none() {
+        let build = match build {
+            Some(build) => Some(build),
+            None if named.is_empty() => None,
+            None => return Err(DxmtError::NoBuild.into()),
+        };
+        // Bottles alone sign nothing.
+        if !named.is_empty() && self.key_store.is_none() {
             return Err(Error::Signing(SigningError::KeyStore(
                 "no key store was given".into(),
             )));
@@ -206,6 +215,12 @@ impl Engine {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        let Some(build) = build.filter(|_| !named.is_empty()) else {
+            let root = signing::kept_root(&self.paths.signing());
+            let source = self.found_source(root.as_ref());
+            let bottles = self.install_bottles(&bottles, source, root.as_ref(), sink, cancel);
+            return finished(Vec::new(), bottles, false, cancel);
+        };
         let payload = self.prepare_dxmt(build, sink, cancel)?;
         let report = self.install_payload(&named, &bottles, &payload, d3d12, sink, cancel);
         // The prepared build has served; a later install downloads again.
@@ -338,8 +353,55 @@ impl Engine {
                 matches!(runner, Runner::CrossOver(_))
                     && matches!(result.view.source, DxmtSource::Cuvee { .. })
             })
-            .map(|((_, place), _)| place);
-        let bottles_done: Vec<DxmtBottleResult> = bottles
+            .map(|((_, place), _)| (place.clone(), Vec::new()))
+            .ok_or_else(|| no_source(named));
+        let bottles_done = self.install_bottles(bottles, source, root.as_ref(), sink, cancel);
+        finished(results, bottles_done, changed, cancel)
+    }
+
+    /// The first CrossOver found that holds Cuvee's DXMT, for bottles named
+    /// without a runner, with a note when others found hold other builds.
+    fn found_source(&self, root: Option<&Certificate>) -> Source {
+        let found: Vec<(Place, String)> = crossover::find(&self.paths)
+            .iter()
+            .filter_map(|install| {
+                let place = Place::crossover(&self.paths, install)?;
+                match dxmt_install::view(&place, root).source {
+                    DxmtSource::Cuvee { build } => Some((place, build)),
+                    _ => None,
+                }
+            })
+            .collect();
+        let Some(((place, build), rest)) = found.split_first() else {
+            return Err(no_source(&[]));
+        };
+        let others: Vec<String> = rest
+            .iter()
+            .filter(|(_, other)| other != build)
+            .map(|(other, other_build)| format!("{} holds DXMT {other_build}", other.name))
+            .collect();
+        let notes = if others.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!(
+                "Took DXMT {build} from {}; {}.",
+                place.name,
+                others.join("; ")
+            )]
+        };
+        Ok((place.clone(), notes))
+    }
+
+    /// Puts the DXMT of `source` into each of `bottles`, or says why not.
+    fn install_bottles(
+        &self,
+        bottles: &[Bottle],
+        source: Source,
+        root: Option<&Certificate>,
+        sink: &dyn JobSink,
+        cancel: &CancelToken,
+    ) -> Vec<DxmtBottleResult> {
+        bottles
             .iter()
             .map(|bottle| {
                 let gate = if cancel.is_cancelled() {
@@ -347,20 +409,24 @@ impl Engine {
                 } else if let Err(reason) = uses_dxmt(bottle) {
                     Err(reason)
                 } else {
-                    match (source, &root) {
-                        (None, _) => Err(no_source(named)),
-                        (Some(_), None) => Err(NO_ROOT.to_owned()),
-                        (Some(source), Some(root)) => Ok((source, root)),
+                    match (&source, root) {
+                        (Err(reason), _) => Err(reason.clone()),
+                        (Ok(_), None) => Err(NO_ROOT.to_owned()),
+                        (Ok(source), Some(root)) => Ok((source, root)),
                     }
                 };
+                let notes = match &gate {
+                    Ok(((_, notes), _)) => notes.clone(),
+                    Err(_) => Vec::new(),
+                };
                 let step = format!("Putting DXMT into {}", bottle.name);
-                self.dxmt_bottle_step(
+                let result = self.dxmt_bottle_step(
                     bottle,
                     &step,
                     gate,
-                    root.as_ref(),
+                    root,
                     sink,
-                    |(source, root), trust, switch, mirror| {
+                    |((source, _), root), trust, switch, mirror| {
                         let trusted = trust.set(root);
                         let trusts = matches!(
                             trusted.after,
@@ -376,22 +442,10 @@ impl Engine {
                         }
                         files
                     },
-                )
+                );
+                DxmtBottleResult { notes, ..result }
             })
-            .collect();
-        changed |= bottles_done.iter().any(|b| {
-            matches!(
-                b.outcome,
-                TargetOutcome::Done | TargetOutcome::PartlyDone { .. }
-            )
-        });
-        if !changed && cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        Ok(DxmtJobReport {
-            runners: results,
-            bottles: bottles_done,
-        })
+            .collect()
     }
 
     /// The runners at `runners`, each with its DXMT folder.
@@ -467,6 +521,7 @@ impl Engine {
             name: bottle.name.clone(),
             outcome,
             files,
+            notes: Vec::new(),
         }
     }
 
@@ -658,6 +713,31 @@ impl Engine {
         dxmt::sign(&payload, &chain, self.signer.as_ref())?;
         Ok(payload)
     }
+}
+
+/// The CrossOver DXMT folder bottles take their DLLs from, with notes on
+/// the choice; or why there is none.
+type Source = std::result::Result<(Place, Vec<String>), String>;
+
+/// The report of an install, or [`Error::Cancelled`] when a cancel left
+/// every runner and bottle as it was.
+fn finished(
+    runners: Vec<DxmtRunnerResult>,
+    bottles: Vec<DxmtBottleResult>,
+    runners_changed: bool,
+    cancel: &CancelToken,
+) -> Result<DxmtJobReport> {
+    let changed = runners_changed
+        || bottles.iter().any(|b| {
+            matches!(
+                b.outcome,
+                TargetOutcome::Done | TargetOutcome::PartlyDone { .. }
+            )
+        });
+    if !changed && cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    Ok(DxmtJobReport { runners, bottles })
 }
 
 /// Why `bottle` takes no DXMT, if it does not run games with it.

@@ -235,6 +235,9 @@ pub struct DxmtBottleResult {
     /// The trusted root, DXMT_ENABLE_NVEXT, then each mirrored DLL: what
     /// was done to it and its state after the job, read from disk.
     pub files: Vec<FileReport>,
+    /// Sentences on how the work was done, such as which CrossOver's DXMT
+    /// went in when those found hold different builds.
+    pub notes: Vec<String>,
 }
 
 /// What a DXMT install or restore did.

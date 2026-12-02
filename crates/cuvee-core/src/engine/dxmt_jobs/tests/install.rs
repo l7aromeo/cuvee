@@ -118,7 +118,7 @@ fn a_build_is_downloaded_once_and_goes_into_each_runner_with_its_own_nvapi() {
     let sink = Recorder::new(None);
     let report = engine
         .install_dxmt(
-            &DxmtBuild::Release(release(&setup.archive)),
+            Some(&DxmtBuild::Release(release(&setup.archive))),
             &[runners.crossover.clone(), runners.yaagl.clone()],
             &[],
             false,
@@ -163,25 +163,38 @@ fn a_job_on_nothing_or_on_what_is_not_there_is_refused_before_anything_is_asked(
     let engine = setup.job_engine(Vec::new());
     let build = DxmtBuild::Release(release(&setup.archive));
     let sink = Recorder::new(None);
-    let games = setup.bottle("Games", DXMT_ENV);
+    let error = engine
+        .install_dxmt(Some(&build), &[], &[], false, &sink, &sink.cancel)
+        .unwrap_err();
+    assert!(matches!(error, Error::NothingNamed), "{error:?}");
     let error = engine
         .install_dxmt(
-            &build,
+            None,
+            std::slice::from_ref(&runners.crossover),
             &[],
-            std::slice::from_ref(&games),
             false,
             &sink,
             &sink.cancel,
         )
         .unwrap_err();
-    assert!(matches!(error, Error::NothingNamed), "{error:?}");
+    assert!(
+        matches!(error, Error::Dxmt(DxmtError::NoBuild)),
+        "{error:?}"
+    );
     let error = engine.restore_dxmt(&[], &[], &sink).unwrap_err();
     assert!(matches!(error, Error::NothingNamed), "{error:?}");
     for job in [true, false] {
         let not_a_bottle = [setup.tmp.path().join("Bottles/Steam")];
         let crossover = std::slice::from_ref(&runners.crossover);
         let error = if job {
-            engine.install_dxmt(&build, crossover, &not_a_bottle, false, &sink, &sink.cancel)
+            engine.install_dxmt(
+                Some(&build),
+                crossover,
+                &not_a_bottle,
+                false,
+                &sink,
+                &sink.cancel,
+            )
         } else {
             engine.restore_dxmt(crossover, &not_a_bottle, &sink)
         }
@@ -189,12 +202,12 @@ fn a_job_on_nothing_or_on_what_is_not_there_is_refused_before_anything_is_asked(
         assert!(matches!(error, Error::NotBottle { .. }), "{error:?}");
     }
     let error = engine
-        .install_dxmt(&build, &[], &[], false, &sink, &sink.cancel)
+        .install_dxmt(Some(&build), &[], &[], false, &sink, &sink.cancel)
         .unwrap_err();
     assert!(matches!(error, Error::NothingNamed), "{error:?}");
     let error = engine
         .install_dxmt(
-            &build,
+            Some(&build),
             &[setup.tmp.path().join("nothing here")],
             &[],
             false,
@@ -218,7 +231,7 @@ fn a_running_runner_blocks_the_job_before_the_download() {
         let error = setup
             .job_engine(vec![running.clone()])
             .install_dxmt(
-                &DxmtBuild::Release(release(&setup.archive)),
+                Some(&DxmtBuild::Release(release(&setup.archive))),
                 &[runners.crossover.clone(), runners.yaagl.clone()],
                 &[],
                 false,
@@ -246,7 +259,7 @@ fn a_folder_that_cannot_be_written_blocks_the_job_before_the_download() {
     let error = setup
         .job_engine(Vec::new())
         .install_dxmt(
-            &DxmtBuild::Release(release(&setup.archive)),
+            Some(&DxmtBuild::Release(release(&setup.archive))),
             std::slice::from_ref(&runners.yaagl),
             &[],
             false,
@@ -274,7 +287,7 @@ fn without_a_key_store_the_job_asks_nothing() {
         .with_process_probe(Box::new(Running(Vec::new())));
     let error = engine
         .install_dxmt(
-            &DxmtBuild::Release(release(&setup.archive)),
+            Some(&DxmtBuild::Release(release(&setup.archive))),
             &[runners.crossover],
             &[],
             false,
@@ -298,7 +311,7 @@ fn direct3d_12_asked_of_a_build_without_it_changes_no_runner() {
     let error = setup
         .job_engine(Vec::new())
         .install_dxmt(
-            &DxmtBuild::Release(release(&setup.archive)),
+            Some(&DxmtBuild::Release(release(&setup.archive))),
             std::slice::from_ref(&runners.crossover),
             &[],
             true,
@@ -322,7 +335,7 @@ fn direct3d_12_goes_into_crossover_and_yaagl_says_it_does_not_use_it() {
     let report = setup
         .job_engine(Vec::new())
         .install_dxmt(
-            &DxmtBuild::Release(release(&setup.archive)),
+            Some(&DxmtBuild::Release(release(&setup.archive))),
             &[runners.crossover.clone(), runners.yaagl.clone()],
             &[],
             true,
@@ -354,7 +367,7 @@ fn a_cancel_during_the_download_changes_no_runner() {
     let error = setup
         .job_engine(Vec::new())
         .install_dxmt(
-            &DxmtBuild::Release(release(&setup.archive)),
+            Some(&DxmtBuild::Release(release(&setup.archive))),
             &[runners.crossover.clone(), runners.yaagl.clone()],
             &[],
             false,
@@ -375,7 +388,7 @@ fn a_cancel_after_one_runner_reports_it_and_leaves_the_rest() {
     let report = setup
         .job_engine(Vec::new())
         .install_dxmt(
-            &DxmtBuild::Release(release(&setup.archive)),
+            Some(&DxmtBuild::Release(release(&setup.archive))),
             &[runners.crossover, runners.yaagl.clone()],
             &[],
             false,
@@ -408,7 +421,7 @@ fn a_cancel_that_left_every_runner_as_it_was_is_reported_as_cancelled() {
     let error = setup
         .job_engine(Vec::new())
         .install_dxmt(
-            &DxmtBuild::Release(release(&setup.archive)),
+            Some(&DxmtBuild::Release(release(&setup.archive))),
             std::slice::from_ref(&runners.yaagl),
             &[],
             false,
@@ -429,7 +442,7 @@ fn restore_puts_each_runner_s_own_dxmt_back() {
     let named = [runners.crossover.clone(), runners.yaagl.clone()];
     engine
         .install_dxmt(
-            &DxmtBuild::Release(release(&setup.archive)),
+            Some(&DxmtBuild::Release(release(&setup.archive))),
             &named,
             &[],
             false,
@@ -535,7 +548,7 @@ impl Setup {
         sink: &Recorder,
     ) -> Result<DxmtJobReport> {
         engine.install_dxmt(
-            &DxmtBuild::Release(release(&self.archive)),
+            Some(&DxmtBuild::Release(release(&self.archive))),
             runners,
             bottles,
             false,
@@ -1003,4 +1016,206 @@ fn a_bottle_s_view_tells_dxmt_s_copies_and_the_switch_cuvee_added() {
         .restore_dxmt(&[], std::slice::from_ref(&games), &Recorder::new(None))
         .unwrap();
     assert_eq!(seen(&engine), (vec![None, None], false, false));
+}
+
+// Bottles alone.
+
+impl Setup {
+    /// Another CrossOver named `name`, with its own DXMT.
+    fn another_crossover(&self, name: &str) -> PathBuf {
+        let app = crate::testing::crossover_bundle(self.tmp.path(), name, "27.0.0.2");
+        let dxmt = app.join("Contents/SharedSupport/CrossOver/lib/dxmt");
+        write(
+            &dxmt.join("x86_64-windows/d3d11.dll"),
+            &signed_dll(Some(foreign_identity()), 1),
+        );
+        write(
+            &dxmt.join("x86_64-windows/nvapi64.dll"),
+            &Dll::shipped().bytes(),
+        );
+        write(&dxmt.join("x86_64-unix/winemetal.so"), b"vendor winemetal");
+        app
+    }
+
+    /// An engine without a key store, which bottles alone do not need.
+    fn keyless_engine(&self) -> Engine {
+        Engine::new(self.paths_here())
+            .with_github(GithubClient::local(
+                self.server.port,
+                Duration::from_secs(2),
+            ))
+            .with_signer(Box::new(FakeSigner::default()))
+            .with_process_probe(Box::new(Running(Vec::new())))
+    }
+
+    /// Installs `bottles` alone, with no build.
+    fn bottles_alone(&self, engine: &Engine, bottles: &[PathBuf]) -> Result<DxmtJobReport> {
+        let sink = Recorder::new(None);
+        engine.install_dxmt(None, &[], bottles, false, &sink, &sink.cancel)
+    }
+}
+
+const NO_CROSSOVER_WITH_CUVEE_S: &str = "Install DXMT into a CrossOver first.";
+
+#[test]
+fn bottles_alone_take_cuvee_s_dxmt_from_a_crossover_found_without_a_download() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            &[],
+            &Recorder::new(None),
+        )
+        .unwrap();
+    let asked = setup.server.seen().len();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let report = setup
+        .bottles_alone(&setup.keyless_engine(), std::slice::from_ref(&games))
+        .unwrap();
+    assert!(report.runners.is_empty());
+    let [bottle] = &report.bottles[..] else {
+        panic!("{report:?}");
+    };
+    assert_eq!(bottle.outcome, TargetOutcome::Done);
+    assert!(bottle.notes.is_empty());
+    let dxmt = runners
+        .crossover
+        .join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows");
+    for dll in MIRRORED {
+        assert_eq!(
+            fs::read(system32(&games, dll)).unwrap(),
+            fs::read(dxmt.join(dll)).unwrap(),
+            "{dll}"
+        );
+    }
+    assert_eq!(setup.server.seen().len(), asked, "no download");
+}
+
+#[test]
+fn bottles_alone_without_a_crossover_holding_cuvee_s_dxmt_are_left() {
+    // No CrossOver at all, then one whose DXMT is the vendor's.
+    let setup = Setup::release();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let before = snapshot(&games);
+    for with_vendor_crossover in [false, true] {
+        if with_vendor_crossover {
+            setup.runners();
+        }
+        let report = setup
+            .bottles_alone(&setup.keyless_engine(), std::slice::from_ref(&games))
+            .unwrap();
+        assert_eq!(
+            report.bottles[0].outcome,
+            TargetOutcome::Refused {
+                reason: NO_CROSSOVER_WITH_CUVEE_S.into()
+            },
+            "{with_vendor_crossover}"
+        );
+        assert_eq!(snapshot(&games), before);
+    }
+    assert!(setup.server.seen().is_empty());
+}
+
+#[test]
+fn bottles_alone_say_which_build_went_in_when_crossovers_hold_others() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let preview = setup.another_crossover("CrossOver Preview");
+    setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            &[runners.crossover.clone(), preview.clone()],
+            &[],
+            &Recorder::new(None),
+        )
+        .unwrap();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let report = setup
+        .bottles_alone(&setup.keyless_engine(), std::slice::from_ref(&games))
+        .unwrap();
+    assert!(report.bottles[0].notes.is_empty(), "the same build in both");
+    // The second holds another build now.
+    let install = crate::crossover::inspect(&preview).unwrap();
+    let place = Place::crossover(&setup.paths_here(), &install).unwrap();
+    let mut record = crate::gptk::tree::Manifest::read(&place.record)
+        .unwrap()
+        .unwrap();
+    record.release = Some("f0f9000".into());
+    record.write(&place.record).unwrap();
+    let report = setup
+        .bottles_alone(&setup.keyless_engine(), std::slice::from_ref(&games))
+        .unwrap();
+    assert_eq!(report.bottles[0].outcome, TargetOutcome::Done);
+    assert_eq!(
+        report.bottles[0].notes,
+        [format!(
+            "Took DXMT {TAG} from CrossOver; CrossOver Preview holds DXMT f0f9000."
+        )]
+    );
+}
+
+#[test]
+fn bottles_alone_are_blocked_as_any_bottle_job_is() {
+    use crate::crossover::testing::{WineRunning, winedevice};
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let in_use = setup
+        .keyless_engine()
+        .with_process_probe(Box::new(WineRunning(Ok(vec![winedevice(
+            7,
+            &[&games.join("drive_c/windows/system32")],
+        )]))));
+    let running = setup
+        .keyless_engine()
+        .with_process_probe(Box::new(Running(vec![
+            runners.crossover.join("Contents/MacOS/CrossOver"),
+        ])));
+    for (engine, blocker) in [
+        (
+            in_use,
+            Blocker::InUse {
+                app: games.clone(),
+                pid: 7,
+                name: "winedevice.exe".into(),
+            },
+        ),
+        (
+            running,
+            Blocker::Running {
+                app: runners.crossover.clone(),
+            },
+        ),
+    ] {
+        let error = setup
+            .bottles_alone(&engine, std::slice::from_ref(&games))
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Blocked { reasons } if reasons == std::slice::from_ref(&blocker)),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn bottles_alone_cancelled_before_they_start_change_nothing() {
+    let setup = Setup::release();
+    setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let sink = Recorder::new(None);
+    sink.cancel.cancel();
+    let error = setup
+        .keyless_engine()
+        .install_dxmt(
+            None,
+            &[],
+            std::slice::from_ref(&games),
+            false,
+            &sink,
+            &sink.cancel,
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::Cancelled), "{error:?}");
 }

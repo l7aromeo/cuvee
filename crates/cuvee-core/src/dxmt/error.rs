@@ -25,6 +25,9 @@ pub enum DxmtError {
     NoD3d12 { build: String },
     #[error("{path} could not be read or written: {why}.")]
     Io { path: String, why: String },
+    /// A runner was named without a build to install into it.
+    #[error("No DXMT build was picked, so none can go into a runner.")]
+    NoBuild,
     #[error(transparent)]
     Download(#[from] crate::github::GithubError),
 }

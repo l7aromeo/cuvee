@@ -196,8 +196,9 @@ impl CuveeEngine {
         listener: Arc<dyn JobListener>,
         cancel: Arc<CancelToken>,
     ) -> Result<DxmtJobReport, EngineError> {
+        let build = build.into();
         let report = self.engine.install_dxmt(
-            &build.into(),
+            Some(&build),
             &path_bufs(runners),
             &path_bufs(bottles),
             d3d12,
