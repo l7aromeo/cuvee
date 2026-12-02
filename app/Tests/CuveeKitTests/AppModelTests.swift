@@ -193,7 +193,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     await model.refresh()
     await model.addRunner(at: Sample.crossOverPreview)
     #expect(model.runners.filter { $0.path == Sample.crossOverPreview }.count == 1)
-    #expect(model.runners.count == 2)
+    #expect(model.runners.count == Sample.make(.typical).runners.count)
 }
 
 @Test @MainActor func pickingAListedBottleKeepsItsStateAndTheOthers() async {
@@ -234,14 +234,14 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     #expect(model.eligibility(of: runner, in: .wine) == .available)
 }
 
-@Test @MainActor func patchedRunnerIsDoneAndRestorable() async throws {
+@Test @MainActor func patchedRunnerCanBePatchedAgainAndRestored() async throws {
     let (model, _, _) = model(.fresh)
     await model.refresh()
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     await model.apply()
     let preview = try #require(model.runners.first { $0.name == "CrossOver Preview" })
-    guard case .done = model.eligibility(of: preview, in: .wine) else {
-        Issue.record("a patched runner must not be offered again")
+    guard case .redo = model.eligibility(of: preview, in: .wine) else {
+        Issue.record("a patched runner must be offered again, saying so")
         return
     }
     #expect(model.canRestore(runner: preview, in: .wine))
@@ -286,11 +286,11 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     #expect(model.bottles(in: .dxmt).count == 1)
 }
 
-@Test @MainActor func aComponentAlreadyAtTheChosenVersionIsDone() async throws {
+@Test @MainActor func aComponentAlreadyAtTheChosenVersionCanBeInstalledAgain() async throws {
     let (model, _, _) = model(.typical, session: signedIn)
     await model.refresh()
     let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
-    #expect(model.eligibility(of: preview, in: .gptk) == .done("Already has 4.0 beta 3."))
+    #expect(model.eligibility(of: preview, in: .gptk) == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
     model.chosenGPTKVersionID = Sample.gptkVersions[1].id
     #expect(model.eligibility(of: preview, in: .gptk) == .available)
 }
@@ -358,17 +358,22 @@ private struct CommitsFirstEngine: PatchEngine {
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
 }
 
-@Test @MainActor func ticksOnRowsThatBecameDoneAreDropped() async throws {
+@Test @MainActor func aRowPatchedByApplyCanBeTickedAndAppliedAgain() async throws {
     let (model, _, _) = model(.fresh)
     await model.refresh()
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     await model.apply()
-    // Applied and re-checked: the row is now patched, so no tick may remain
-    // and Apply has nothing to do.
+    // Applied: the ticks are spent and the row is now patched.
     #expect(model.tickedCount == 0)
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     await model.refresh()
-    #expect(!model.isSelected(Sample.crossOverPreview, in: .wine))
+    // A patched row keeps its tick, and Apply does it again.
+    #expect(model.isSelected(Sample.crossOverPreview, in: .wine))
+    #expect(model.plannedJobs() == [
+        .applyWineIdentity(runner: Sample.crossOverPreview, bottles: [Sample.bottleRoot.appending(path: "Steam")])
+    ])
+    await model.apply()
+    #expect(model.results[ResultKey(.wine, Sample.crossOverPreview)] == .done)
 }
 
 // MARK: - Running

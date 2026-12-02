@@ -484,6 +484,7 @@ fn untouched(report: FileReport, reason: &str) -> FileReport {
         outcome: crate::report::Outcome::Refused {
             reason: reason.to_owned(),
         },
+        note: None,
         ..report
     }
 }

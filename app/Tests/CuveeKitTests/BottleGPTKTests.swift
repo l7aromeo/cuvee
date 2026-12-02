@@ -68,7 +68,7 @@ func aBottlesGPTKFilesReadAsOneState(_ bottle: Bottle, _ files: PatchState) {
 
 @Test @MainActor func aBottleWithEveryGPTKFileIsDoneAndCanBeRestored() async throws {
     let (model, shown) = try await shown(bottle(.patched, .patched, .patched))
-    #expect(model.eligibility(of: shown, in: .gptk) == .done("Already has GPTK's files."))
+    #expect(model.eligibility(of: shown, in: .gptk) == .redo("Already has GPTK's files. Ticking it copies them again."))
     #expect(model.canRestore(bottle: shown, in: .gptk))
 }
 

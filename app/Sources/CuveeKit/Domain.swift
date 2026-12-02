@@ -176,13 +176,15 @@ public struct GPTKFolder: Sendable, Hashable {
     }
 }
 
-/// One Wine runner install: a CrossOver bundle or a Yaagl folder.
+/// One Wine runner install: a CrossOver bundle or one Yaagl edition's
+/// folder. Each Yaagl edition (Yaagl, Yaagl OS, Yaagl ZZZ OS, …) has its own
+/// Wine and prefix, and is a runner of its own.
 public struct Runner: Identifiable, Sendable, Hashable {
     public var id: URL { path }
     public var kind: RunnerKind
     /// Display name, for example "CrossOver Preview".
     public var name: String
-    /// The .app bundle for CrossOver, the support folder for Yaagl.
+    /// The .app bundle for CrossOver, the edition's support folder for Yaagl.
     public var path: URL
     /// Version of the runner itself, for example "27.0.0.41303", when known.
     public var version: String?
@@ -301,7 +303,7 @@ public enum BottleIdentity: Sendable, Hashable {
     case notApplicable(reason: String)
 }
 
-/// One Wine prefix: a CrossOver bottle or Yaagl's prefix.
+/// One Wine prefix: a CrossOver bottle or a Yaagl edition's prefix.
 public struct Bottle: Identifiable, Sendable, Hashable {
     public var id: URL { path }
     public var name: String

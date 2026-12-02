@@ -217,15 +217,103 @@ fn apply_patches_keeps_the_original_and_signs() {
 }
 
 #[test]
-fn second_apply_changes_nothing() {
+fn second_apply_redoes_the_patch() {
     let s = Setup::new(&original());
     let signer = FakeSigner::default();
     apply(&s.target, &signer);
     let before = s.installed();
     let report = apply(&s.target, &signer);
-    assert_eq!(report.outcome, Outcome::Unchanged);
+    assert_eq!(report.before, FileState::Patched);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.after, FileState::Patched);
+    assert_eq!(report.note, None);
     assert_eq!(s.installed(), before);
+    assert_eq!(signer.signed.load(Ordering::SeqCst), 2);
+    assert_eq!(s.kept(), Some(original()));
+}
+
+/// A signer that already signed `patched()`, so it reads as Patched rather
+/// than unsigned.
+fn signed_patched() -> FakeSigner {
+    let signer = FakeSigner::default();
+    signer.contents.lock().unwrap().push(patched());
+    signer
+}
+
+#[test]
+fn a_patched_file_is_redone_from_its_kept_original() {
+    let s = Setup::new(&patched());
+    s.put_kept(&s.target.keep, &original());
+    let signer = signed_patched();
+    let report = apply(&s.target, &signer);
+    assert_eq!(report.before, FileState::Patched);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.after, FileState::Patched);
+    assert_eq!(report.note, None);
+    assert_eq!(s.installed(), build(&CURR_A, b"CURR", 0, VENDOR));
+    assert_eq!(s.companion(), b"rewritten by signing");
     assert_eq!(signer.signed.load(Ordering::SeqCst), 1);
+    assert_eq!(s.kept(), Some(original()));
+}
+
+#[test]
+fn a_patched_file_is_redone_from_an_original_an_earlier_version_kept() {
+    let s = Setup::new(&patched());
+    s.put_kept(&s.target.legacy[0], &original());
+    let report = apply(&s.target, &signed_patched());
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.note, None);
+    assert_eq!(s.installed(), build(&CURR_A, b"CURR", 0, VENDOR));
+}
+
+#[test]
+fn a_patched_file_without_a_kept_original_is_redone_from_itself() {
+    for s in [Setup::new(&patched()), Setup::plain(&patched())] {
+        let signer = signed_patched();
+        let report = apply(&s.target, &signer);
+        assert_eq!(report.before, FileState::Patched);
+        assert_eq!(report.outcome, Outcome::Patched);
+        assert_eq!(report.after, FileState::Patched);
+        assert_eq!(report.note.as_deref(), Some(REDONE_FROM_INSTALLED));
+        assert_eq!(s.installed(), patched());
+        assert_eq!(signer.signed.load(Ordering::SeqCst), 1);
+        assert_eq!(s.kept(), None);
+    }
+}
+
+#[test]
+fn a_kept_original_of_another_build_is_not_used_to_redo_a_patch() {
+    let other = build(&ORIG_A, b"ORIG", 1, VENDOR);
+    let s = Setup::new(&patched());
+    s.put_kept(&s.target.keep, &other);
+    let report = apply(&s.target, &signed_patched());
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.note.as_deref(), Some(REDONE_FROM_INSTALLED));
+    assert_eq!(s.installed(), patched());
+    assert_eq!(s.kept(), Some(other));
+}
+
+#[test]
+fn a_redo_that_cannot_be_signed_leaves_the_file_as_it_was() {
+    for kept in [true, false] {
+        for s in [Setup::new(&patched()), Setup::plain(&patched())] {
+            if kept {
+                s.put_kept(&s.target.keep, &original());
+            }
+            let signer = FakeSigner {
+                fail: true,
+                ..signed_patched()
+            };
+            let report = apply(&s.target, &signer);
+            assert!(
+                matches!(report.outcome, Outcome::Failed { .. }),
+                "{report:?}"
+            );
+            assert_eq!(report.note, None);
+            assert_eq!(report.after, FileState::Patched);
+            assert_eq!(s.installed(), patched());
+        }
+    }
 }
 
 #[test]

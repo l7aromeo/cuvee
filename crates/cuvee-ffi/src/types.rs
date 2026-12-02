@@ -112,6 +112,10 @@ pub struct FileReport {
     pub before: FileState,
     pub after: FileState,
     pub outcome: FileOutcome,
+    /// A sentence to show beside the outcome, such as that a patch was
+    /// redone from the installed file because no original is kept.
+    #[uniffi(default = None)]
+    pub note: Option<String>,
 }
 
 impl From<core::FileReport> for FileReport {
@@ -122,6 +126,7 @@ impl From<core::FileReport> for FileReport {
             before: report.before.into(),
             after: report.after.into(),
             outcome: report.outcome.into(),
+            note: report.note,
         }
     }
 }

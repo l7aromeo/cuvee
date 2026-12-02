@@ -517,7 +517,7 @@ private struct DXMTSection: View {
             HStack(spacing: 8) {
                 Toggle("Direct3D 12", isOn: $model.wantsDXMTD3D12)
                     .toggleStyle(.switch)
-                    .disabled(!eligibility.isAvailable || model.run.isRunning)
+                    .disabled(!eligibility.canTick || model.run.isRunning)
                 InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
             }
             if case .unavailable(let reason) = eligibility, model.dxmtBuilds.value != nil {

@@ -784,5 +784,5 @@ private struct StampedEngine: PatchEngine {
 
     let runner = try #require(model.runners.first)
     #expect(model.chosenGPTKVersion == madeUpVersion)
-    #expect(model.eligibility(of: runner, in: .gptk) == .done("Already has 4.0 beta 3."))
+    #expect(model.eligibility(of: runner, in: .gptk) == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
 }

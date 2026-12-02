@@ -68,6 +68,9 @@ pub struct FileReport {
     pub before: FileState,
     pub after: FileState,
     pub outcome: Outcome,
+    /// A sentence to show beside the outcome, when how the work was done
+    /// matters to the person reading it.
+    pub note: Option<String>,
 }
 
 /// One word for a runner's state, derived from its files so every caller
@@ -157,6 +160,7 @@ mod tests {
             before: after.clone(),
             after,
             outcome: Outcome::Unchanged,
+            note: None,
         }
     }
 

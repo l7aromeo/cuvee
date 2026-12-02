@@ -24,7 +24,8 @@ enum Prepared {
     Yaagl(YaaglInstall),
 }
 
-/// Logs what was done to each file, each line starting with `prefix`.
+/// Logs what was done to each file, each line starting with `prefix` and
+/// ending with the file's note, if it has one.
 fn log_files(sink: &dyn JobSink, prefix: &str, files: &[FileReport]) {
     for f in files {
         let what = match &f.outcome {
@@ -41,7 +42,10 @@ fn log_files(sink: &dyn JobSink, prefix: &str, files: &[FileReport]) {
             Outcome::Refused { reason } => format!("left alone: {reason}"),
             Outcome::Failed { reason } => format!("failed: {reason}"),
         };
-        sink.log(&format!("{prefix}{}: {what}", f.label));
+        match &f.note {
+            Some(note) => sink.log(&format!("{prefix}{}: {what}. {note}", f.label)),
+            None => sink.log(&format!("{prefix}{}: {what}", f.label)),
+        }
     }
 }
 

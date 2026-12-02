@@ -268,6 +268,7 @@ fn refuse_all(files: Vec<FileReport>, why: &str) -> Report {
                 outcome: Outcome::Refused {
                     reason: format!("Nothing was changed, because {why}."),
                 },
+                note: None,
                 ..f
             })
             .collect(),

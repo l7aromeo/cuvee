@@ -106,7 +106,7 @@ fn a_signed_dll_goes_in_and_the_file_it_replaces_is_kept() {
 }
 
 #[test]
-fn a_dll_already_mirrored_is_left_as_it_is() {
+fn a_dll_already_mirrored_is_written_again() {
     let bottle = Bottle::new();
     bottle.put(NVAPI, &placeholder(1));
     let source = bottle.source(NVAPI, &ours(1));
@@ -115,8 +115,9 @@ fn a_dll_already_mirrored_is_left_as_it_is() {
     let report = bottle.mirror(NVAPI, &source);
     assert_eq!(
         outcome(&report),
-        (FileState::Patched, FileState::Patched, Outcome::Unchanged)
+        (FileState::Patched, FileState::Patched, Outcome::Patched)
     );
+    assert_eq!(bottle.read(NVAPI), Some(ours(1)));
     assert_eq!(bottle.record(), record);
     assert_eq!(bottle.kept(NVAPI), Some(placeholder(1)));
 }
