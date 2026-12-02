@@ -1,0 +1,374 @@
+//! DXMT's NVAPI made to tell a runner's card. As shipped, DXMT's
+//! `nvapi64.dll` answers as an RTX 4090 (AD100, AD102), driver 999.99, on
+//! branch `r57218_000`. Three places in it make NVAPI tell an identity's
+//! card instead, so it agrees with the runner's Wine and DXGI.
+//!
+//! The rules, each tested in `nvapi::tests`:
+//!
+//! 1. Each place is found exactly once, holding DXMT's bytes or the
+//!    identity's: the name and the branch in the whole file, the
+//!    architecture inside the functions that check both versions of
+//!    NVAPI's architecture structure, which is only GetArchInfo.
+//! 2. A place lies in a section Windows loads and keeps, and no base
+//!    relocation touches it.
+//! 3. DXMT's bytes at every place is a file as shipped; the identity's at
+//!    every place is a patched one. A mix, or a place rule 1 or 2 refuses,
+//!    is not a file Cuvee can tell, and the reason is kept.
+//! 4. Only a file as shipped and unsigned is patched, and only at the
+//!    three places. An identity DXMT already answers with leaves it as it
+//!    is; one whose driver differs from DXMT's is refused, since the driver
+//!    is not one of the places.
+
+use std::ops::Range;
+
+use object::LittleEndian as LE;
+use object::pe::{
+    IMAGE_DIRECTORY_ENTRY_EXCEPTION, IMAGE_DIRECTORY_ENTRY_SECURITY, IMAGE_REL_BASED_ABSOLUTE,
+    IMAGE_SCN_MEM_DISCARDABLE,
+};
+use object::read::pe::{DataDirectories, PeFile64, SectionTable};
+
+use crate::identity::{DriverVersion, GpuIdentity, arch};
+
+/// What DXMT's NVAPI answers as shipped (nvapi.cpp: GetFullName,
+/// GetArchInfo, GetDriverAndBranchVersion).
+const SHIPPED_NAME: &[u8; 8] = b"RTX 4090";
+const SHIPPED_ARCHITECTURE: u32 = arch::AD100;
+const SHIPPED_IMPLEMENTATION: u32 = arch::AD102;
+const SHIPPED_DRIVER: DriverVersion = DriverVersion(99_999);
+/// The branch DXMT answers: its format below, filled in with the NVAPI SDK
+/// version its headers carry, 57218.
+const SHIPPED_BRANCH: &str = "r57218_000";
+/// That format, with its terminator. A branch of the same length replaces
+/// it, and the unused argument is ignored.
+const SHIPPED_BRANCH_FORMAT: &[u8; 8] = b"r{}_000\0";
+/// `NV_GPU_ARCH_INFO_VER_1` and `_VER_2`: the structure's size with its
+/// version in the high half. GetArchInfo checks a caller's structure
+/// against both.
+const ARCH_INFO_V1: u32 = 0x0001_0010;
+const ARCH_INFO_V2: u32 = 0x0002_0010;
+/// One `.pdata` entry: a function's start, end and unwind data, as RVAs.
+const FUNCTION_ENTRY_LEN: usize = 12;
+/// What one base relocation may change, taken for every kind: the 8 bytes
+/// of `IMAGE_REL_BASED_DIR64`, so no relocated byte is missed.
+const RELOCATED_LEN: u32 = 8;
+
+/// What became of a build's NVAPI for one runner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NvapiIdentity {
+    /// It answers as the runner's card.
+    Patched,
+    /// It is left as DXMT ships it, since it is not a build Cuvee can
+    /// patch, for this reason.
+    AsShipped { why: String },
+}
+
+/// What an `nvapi64.dll` holds at the places an identity changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NvapiState {
+    /// DXMT's bytes at every place.
+    Original,
+    /// The identity's bytes at every place, where they differ from DXMT's.
+    Patched,
+    /// Not a file Cuvee can tell, for this reason.
+    Unrecognised { why: String },
+}
+
+/// What `data` holds at the places that make NVAPI answer as `identity`.
+pub(crate) fn inspect(data: &[u8], identity: &GpuIdentity) -> NvapiState {
+    match located(data, identity) {
+        Ok(found) if found.iter().all(|place| place.holds == Holds::Shipped) => {
+            NvapiState::Original
+        }
+        Ok(found)
+            if found
+                .iter()
+                .all(|place| place.holds == Holds::Identity || place.unchanged) =>
+        {
+            NvapiState::Patched
+        }
+        Ok(_) => NvapiState::Unrecognised {
+            why: "it is partly patched".into(),
+        },
+        Err(why) => NvapiState::Unrecognised { why },
+    }
+}
+
+/// `data` made to answer as `identity`, or why it cannot be.
+pub(crate) fn patch(data: &[u8], identity: &GpuIdentity) -> Result<Vec<u8>, String> {
+    if Layout::of(data)?.signed {
+        return Err("it is signed, and a change would break its signature".into());
+    }
+    let found = located(data, identity)?;
+    if found.iter().any(|place| place.holds != Holds::Shipped) {
+        return Err(match inspect(data, identity) {
+            NvapiState::Patched => "it is already patched".into(),
+            _ => "it is partly patched".into(),
+        });
+    }
+    let mut out = data.to_vec();
+    for place in found {
+        out[place.at..place.at + place.bytes.len()].copy_from_slice(&place.bytes);
+    }
+    Ok(out)
+}
+
+/// One place an identity changes.
+struct Site {
+    what: &'static str,
+    shipped: Vec<u8>,
+    identity: Vec<u8>,
+    /// Found only inside GetArchInfo, since the bytes also occur elsewhere.
+    in_arch_info: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Shipped,
+    Identity,
+}
+
+/// A site found: where, what it holds, and the identity's bytes for it.
+struct Place {
+    at: usize,
+    holds: Holds,
+    bytes: Vec<u8>,
+    /// The identity's bytes are DXMT's.
+    unchanged: bool,
+}
+
+fn sites(identity: &GpuIdentity) -> Result<[Site; 3], String> {
+    if identity.driver != SHIPPED_DRIVER {
+        return Err(format!(
+            "DXMT's NVAPI answers driver {}, and Cuvee does not change it",
+            SHIPPED_DRIVER.0
+        ));
+    }
+    let name = identity
+        .nvapi_name_bytes()
+        .map_err(|error| error.to_string())?;
+    let branch = if identity.branch == SHIPPED_BRANCH {
+        SHIPPED_BRANCH_FORMAT.to_vec()
+    } else {
+        identity
+            .branch_bytes()
+            .map_err(|error| error.to_string())?
+            .to_vec()
+    };
+    let arch = |architecture: u32, implementation: u32| {
+        [architecture, implementation]
+            .map(u32::to_le_bytes)
+            .concat()
+    };
+    Ok([
+        Site {
+            what: "card name",
+            shipped: SHIPPED_NAME.to_vec(),
+            identity: name.to_vec(),
+            in_arch_info: false,
+        },
+        Site {
+            what: "architecture",
+            shipped: arch(SHIPPED_ARCHITECTURE, SHIPPED_IMPLEMENTATION),
+            identity: arch(identity.architecture, identity.implementation),
+            in_arch_info: true,
+        },
+        Site {
+            what: "branch",
+            shipped: SHIPPED_BRANCH_FORMAT.to_vec(),
+            identity: branch,
+            in_arch_info: false,
+        },
+    ])
+}
+
+/// Each site of `identity` in `data`, checked by rules 1 and 2.
+fn located(data: &[u8], identity: &GpuIdentity) -> Result<Vec<Place>, String> {
+    let layout = Layout::of(data)?;
+    let arch_info = layout.arch_info(data);
+    let mut found = Vec::new();
+    for site in sites(identity)? {
+        let mut candidates: Vec<(usize, Holds)> = occurrences(data, &site.shipped)
+            .map(|at| (at, Holds::Shipped))
+            .collect();
+        // Bytes DXMT already has are found once, as DXMT's.
+        if site.identity != site.shipped {
+            candidates.extend(occurrences(data, &site.identity).map(|at| (at, Holds::Identity)));
+        }
+        if site.in_arch_info {
+            candidates.retain(|&(at, _)| {
+                arch_info
+                    .iter()
+                    .any(|function| function.start <= at && at + site.shipped.len() <= function.end)
+            });
+        }
+        let (at, holds) = match candidates.as_slice() {
+            [one] => *one,
+            [] => return Err(format!("its {} is not there", site.what)),
+            many => {
+                return Err(format!("its {} is found {} times", site.what, many.len()));
+            }
+        };
+        layout.check(at..at + site.shipped.len(), site.what)?;
+        found.push(Place {
+            at,
+            holds,
+            unchanged: site.identity == site.shipped,
+            bytes: site.identity,
+        });
+    }
+    Ok(found)
+}
+
+/// Where `needle` starts in `data`.
+fn occurrences<'a>(data: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    data.windows(needle.len())
+        .enumerate()
+        .filter(move |(_, window)| *window == needle)
+        .map(|(at, _)| at)
+}
+
+/// What rules 1 and 2 need of the PE file.
+struct Layout {
+    sections: Vec<Section>,
+    /// Each function's code, as file offsets.
+    functions: Vec<Range<usize>>,
+    /// What base relocations change, as RVAs.
+    relocated: Vec<Range<u32>>,
+    signed: bool,
+}
+
+/// A section's bytes Windows loads.
+struct Section {
+    file: Range<usize>,
+    rva: u32,
+    discardable: bool,
+}
+
+impl Layout {
+    fn of(data: &[u8]) -> Result<Layout, String> {
+        let pe = PeFile64::parse(data).map_err(|_| "it is not a 64-bit Windows DLL".to_owned())?;
+        let table = pe.section_table();
+        let directories = pe.data_directories();
+        let sections: Vec<Section> = table
+            .iter()
+            .map(|header| {
+                let start = header.pointer_to_raw_data.get(LE) as usize;
+                let loaded = header
+                    .size_of_raw_data
+                    .get(LE)
+                    .min(header.virtual_size.get(LE)) as usize;
+                Section {
+                    file: start..start + loaded,
+                    rva: header.virtual_address.get(LE),
+                    discardable: header.characteristics.get(LE) & IMAGE_SCN_MEM_DISCARDABLE != 0,
+                }
+            })
+            .collect();
+        let functions = functions(data, &directories, &table, &sections)?;
+        let relocated = relocated(data, &directories, &table)?;
+        let signed = directories
+            .get(IMAGE_DIRECTORY_ENTRY_SECURITY)
+            .is_some_and(|directory| directory.size.get(LE) != 0);
+        Ok(Layout {
+            sections,
+            functions,
+            relocated,
+            signed,
+        })
+    }
+
+    /// The functions holding both versions of the architecture structure.
+    fn arch_info<'a>(&'a self, data: &[u8]) -> Vec<&'a Range<usize>> {
+        let holds =
+            |code: &[u8], value: u32| occurrences(code, &value.to_le_bytes()).next().is_some();
+        self.functions
+            .iter()
+            .filter(|function| {
+                data.get((*function).clone())
+                    .is_some_and(|code| holds(code, ARCH_INFO_V1) && holds(code, ARCH_INFO_V2))
+            })
+            .collect()
+    }
+
+    /// Rule 2 for the bytes at `place`.
+    fn check(&self, place: Range<usize>, what: &str) -> Result<(), String> {
+        let section = self
+            .sections
+            .iter()
+            .find(|section| section.file.start <= place.start && place.end <= section.file.end)
+            .ok_or_else(|| format!("its {what} lies outside what Windows loads"))?;
+        if section.discardable {
+            return Err(format!("its {what} lies in a section Windows discards"));
+        }
+        let start = section.rva + (place.start - section.file.start) as u32;
+        let rva = start..start + (place.end - place.start) as u32;
+        if self
+            .relocated
+            .iter()
+            .any(|changed| changed.start < rva.end && rva.start < changed.end)
+        {
+            return Err(format!("a relocation changes its {what}"));
+        }
+        Ok(())
+    }
+}
+
+/// Each function `.pdata` lists, as file offsets.
+fn functions(
+    data: &[u8],
+    directories: &DataDirectories<'_>,
+    table: &SectionTable<'_>,
+    sections: &[Section],
+) -> Result<Vec<Range<usize>>, String> {
+    let Some(directory) = directories.get(IMAGE_DIRECTORY_ENTRY_EXCEPTION) else {
+        return Ok(Vec::new());
+    };
+    let entries = directory
+        .data(data, table)
+        .map_err(|_| "its function table lies outside the file".to_owned())?;
+    let file_offset = |rva: u32| {
+        sections.iter().find_map(|section| {
+            let offset = rva.checked_sub(section.rva)? as usize;
+            (offset < section.file.len()).then_some(section.file.start + offset)
+        })
+    };
+    Ok(entries
+        .as_chunks::<FUNCTION_ENTRY_LEN>()
+        .0
+        .iter()
+        .filter_map(|entry| {
+            let rva = |at: usize| {
+                u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]])
+            };
+            let start = file_offset(rva(0))?;
+            let end = start + rva(4).checked_sub(rva(0))? as usize;
+            Some(start..end)
+        })
+        .collect())
+}
+
+/// What the base relocations change, as RVAs.
+fn relocated(
+    data: &[u8],
+    directories: &DataDirectories<'_>,
+    table: &SectionTable<'_>,
+) -> Result<Vec<Range<u32>>, String> {
+    let broken = |_| "its relocations are not ones Cuvee reads".to_owned();
+    let mut relocated = Vec::new();
+    let Some(mut blocks) = directories.relocation_blocks(data, table).map_err(broken)? else {
+        return Ok(relocated);
+    };
+    while let Some(block) = blocks.next().map_err(broken)? {
+        for relocation in block {
+            if relocation.typ != IMAGE_REL_BASED_ABSOLUTE {
+                let start = relocation.virtual_address;
+                relocated.push(start..start.saturating_add(RELOCATED_LEN));
+            }
+        }
+    }
+    Ok(relocated)
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

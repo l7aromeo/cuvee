@@ -1,0 +1,360 @@
+//! NVAPI's places found, checked and patched in DLLs written byte by byte.
+
+pub(crate) mod pe;
+
+use pe::{
+    ABSOLUTE, ARCH_AT, ARCH_INFO, BRANCH_AT, DIR64, DISCARDABLE, Dll, FULL_NAME, NAME_AT, RDATA,
+    READ_ONLY, TEXT,
+};
+
+use super::*;
+
+const ID: GpuIdentity = GpuIdentity::CROSSOVER;
+const SHIPPED_ARCH: [u8; 8] = [0x90, 0x01, 0, 0, 0x02, 0, 0, 0];
+const CUVEE_ARCH: [u8; 8] = [0xb0, 0x01, 0, 0, 0x02, 0, 0, 0];
+
+fn unrecognised(dll: &Dll) -> String {
+    match inspect(&dll.bytes(), &ID) {
+        NvapiState::Unrecognised { why } => why,
+        other => panic!("expected an unrecognised file, got {other:?}"),
+    }
+}
+
+/// `dll` with Cuvee's bytes at every place.
+fn patched(mut dll: Dll) -> Dll {
+    dll.put(TEXT, NAME_AT, b"RTX 5090");
+    dll.put(TEXT, ARCH_AT, &CUVEE_ARCH);
+    dll.put(RDATA, BRANCH_AT, b"r999_99\0");
+    dll
+}
+
+#[test]
+fn a_file_as_dxmt_ships_it_is_original() {
+    assert_eq!(inspect(&Dll::shipped().bytes(), &ID), NvapiState::Original);
+}
+
+#[test]
+fn patching_changes_the_three_places_only_and_reads_as_patched() {
+    let dll = Dll::shipped();
+    let before = dll.bytes();
+    let after = patch(&before, &ID).unwrap();
+    assert_eq!(after, patched(Dll::shipped()).bytes());
+    let changed: Vec<usize> = (0..before.len())
+        .filter(|&at| before[at] != after[at])
+        .collect();
+    let name = dll.offset(TEXT, NAME_AT);
+    let arch = dll.offset(TEXT, ARCH_AT);
+    let branch = dll.offset(RDATA, BRANCH_AT);
+    // "RTX 4090" to "RTX 5090", 0x190 to 0x1B0, "{}_000" to "999_99".
+    let expected: Vec<usize> = [arch, name + 4]
+        .into_iter()
+        .chain(branch + 1..branch + 7)
+        .collect();
+    assert_eq!(changed, expected);
+    assert_eq!(inspect(&after, &ID), NvapiState::Patched);
+}
+
+#[test]
+fn a_patched_file_is_not_patched_again() {
+    let dll = patched(Dll::shipped());
+    assert_eq!(
+        patch(&dll.bytes(), &ID).unwrap_err(),
+        "it is already patched"
+    );
+}
+
+#[test]
+fn a_file_patched_at_some_places_only_is_left_alone() {
+    let mut dll = Dll::shipped();
+    dll.put(TEXT, NAME_AT, b"RTX 5090");
+    assert_eq!(unrecognised(&dll), "it is partly patched");
+    assert_eq!(
+        patch(&dll.bytes(), &ID).unwrap_err(),
+        "it is partly patched"
+    );
+}
+
+#[test]
+fn each_place_holding_neither_dxmt_s_bytes_nor_cuvee_s_is_not_there() {
+    for (section, at, bytes, what) in [
+        (TEXT, NAME_AT, &b"RTX 3090"[..], "card name"),
+        (
+            TEXT,
+            ARCH_AT,
+            &[0xa0, 0x01, 0, 0, 0x02, 0, 0, 0],
+            "architecture",
+        ),
+        (RDATA, BRANCH_AT, b"r{}_001\0", "branch"),
+    ] {
+        let mut dll = Dll::shipped();
+        dll.put(section, at, bytes);
+        assert_eq!(unrecognised(&dll), format!("its {what} is not there"));
+    }
+}
+
+#[test]
+fn a_branch_without_its_terminator_is_not_dxmt_s() {
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, BRANCH_AT + 7, b"0");
+    assert_eq!(unrecognised(&dll), "its branch is not there");
+}
+
+#[test]
+fn each_place_found_twice_is_refused() {
+    for (bytes, what) in [
+        (&b"RTX 4090"[..], "card name"),
+        (b"RTX 5090", "card name"),
+        (b"r{}_000\0", "branch"),
+        (b"r999_99\0", "branch"),
+    ] {
+        let mut dll = Dll::shipped();
+        dll.put(RDATA, 32, bytes);
+        assert_eq!(
+            unrecognised(&dll),
+            format!("its {what} is found 2 times"),
+            "{bytes:?}"
+        );
+    }
+}
+
+#[test]
+fn the_architecture_found_twice_in_get_arch_info_is_refused() {
+    let mut dll = Dll::shipped();
+    dll.put(TEXT, ARCH_INFO.start - 8, &CUVEE_ARCH);
+    dll.functions[0].1.start -= 8;
+    assert_eq!(unrecognised(&dll), "its architecture is found 2 times");
+}
+
+#[test]
+fn the_architecture_outside_get_arch_info_does_not_count() {
+    // DXMT's own file holds Cuvee's pair twice elsewhere.
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, 32, &CUVEE_ARCH);
+    dll.put(TEXT, FULL_NAME.end, &SHIPPED_ARCH);
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+}
+
+#[test]
+fn the_architecture_in_a_function_checking_one_version_only_is_not_there() {
+    for version in [0x0001_0010u32, 0x0002_0010] {
+        let mut dll = Dll::shipped();
+        let at = dll.sections[TEXT].data[ARCH_INFO.start as usize..]
+            .windows(4)
+            .position(|bytes| bytes == version.to_le_bytes())
+            .unwrap();
+        dll.put(TEXT, ARCH_INFO.start + at as u32, &[0; 4]);
+        assert_eq!(unrecognised(&dll), "its architecture is not there");
+    }
+}
+
+/// GetArchInfo starting at `start`, with the pair first and both
+/// versions after it.
+fn pair_first(start: u32) -> Dll {
+    let mut dll = Dll::shipped();
+    dll.put(TEXT, ARCH_INFO.end, &0x0001_0010u32.to_le_bytes());
+    dll.put(TEXT, ARCH_INFO.end + 4, &0x0002_0010u32.to_le_bytes());
+    dll.functions[0].1 = start..ARCH_INFO.end + 8;
+    dll
+}
+
+#[test]
+fn the_architecture_at_either_end_of_get_arch_info_is_found() {
+    let mut dll = Dll::shipped();
+    dll.functions[0].1.end = ARCH_AT + 8;
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+    assert_eq!(
+        inspect(&pair_first(ARCH_AT).bytes(), &ID),
+        NvapiState::Original
+    );
+}
+
+#[test]
+fn the_architecture_reaching_out_of_get_arch_info_is_not_there() {
+    let mut dll = Dll::shipped();
+    dll.functions[0].1.end = ARCH_AT + 7;
+    assert_eq!(unrecognised(&dll), "its architecture is not there");
+    assert_eq!(
+        unrecognised(&pair_first(ARCH_AT + 1)),
+        "its architecture is not there"
+    );
+}
+
+#[test]
+fn a_file_without_a_function_table_has_no_architecture() {
+    let mut dll = Dll::shipped();
+    dll.functions.clear();
+    assert_eq!(unrecognised(&dll), "its architecture is not there");
+}
+
+#[test]
+fn a_place_in_a_discardable_section_is_refused() {
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, BRANCH_AT, b"r{}_00X\0");
+    dll.section(".debug", b"..r{}_000\0", DISCARDABLE);
+    assert_eq!(
+        unrecognised(&dll),
+        "its branch lies in a section Windows discards"
+    );
+}
+
+#[test]
+fn a_place_past_what_windows_loads_is_refused() {
+    let mut dll = Dll::shipped();
+    dll.sections[RDATA].loaded = Some(BRANCH_AT + 7);
+    assert_eq!(
+        unrecognised(&dll),
+        "its branch lies outside what Windows loads"
+    );
+}
+
+#[test]
+fn a_place_ending_where_its_section_ends_is_found() {
+    let mut dll = Dll::shipped();
+    dll.sections[RDATA].loaded = Some(BRANCH_AT + 8);
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+    // And one starting where its section starts.
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, BRANCH_AT, b"r{}_00X\0");
+    dll.section(".rodata", b"r{}_000\0", READ_ONLY);
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+}
+
+#[test]
+fn a_place_in_no_section_is_refused() {
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, BRANCH_AT, b"r{}_00X\0");
+    let mut data = dll.bytes();
+    // Between the section headers and the first section.
+    data[0x300..0x308].copy_from_slice(b"r{}_000\0");
+    assert_eq!(
+        inspect(&data, &ID),
+        NvapiState::Unrecognised {
+            why: "its branch lies outside what Windows loads".into()
+        }
+    );
+}
+
+#[test]
+fn a_relocation_over_a_place_is_refused() {
+    for (section, at, what) in [
+        (TEXT, NAME_AT, "card name"),
+        (TEXT, ARCH_AT, "architecture"),
+        (RDATA, BRANCH_AT, "branch"),
+    ] {
+        // A relocation changes 8 bytes: one starting 7 before the place
+        // reaches it, and one at its last byte.
+        for start in [at - 7, at + 7] {
+            let mut dll = Dll::shipped();
+            dll.relocations.push((section, start, DIR64));
+            assert_eq!(
+                unrecognised(&dll),
+                format!("a relocation changes its {what}"),
+                "{start}"
+            );
+        }
+    }
+}
+
+#[test]
+fn relocations_beside_a_place_or_padding_over_it_are_harmless() {
+    for (section, at) in [(TEXT, NAME_AT), (TEXT, ARCH_AT), (RDATA, BRANCH_AT)] {
+        let mut dll = Dll::shipped();
+        dll.relocations.push((section, at - 8, DIR64));
+        dll.relocations.push((section, at + 8, DIR64));
+        dll.relocations.push((section, at, ABSOLUTE));
+        assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+    }
+}
+
+#[test]
+fn a_signed_file_is_read_but_not_patched() {
+    let mut dll = Dll::shipped();
+    dll.signed = true;
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+    assert_eq!(
+        patch(&dll.bytes(), &ID).unwrap_err(),
+        "it is signed, and a change would break its signature"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_a_64_bit_dll_is_refused() {
+    for data in [
+        b"not a DLL".to_vec(),
+        crate::authenticode::testing::pe(crate::authenticode::testing::I386, 2, 0),
+    ] {
+        assert_eq!(
+            inspect(&data, &ID),
+            NvapiState::Unrecognised {
+                why: "it is not a 64-bit Windows DLL".into()
+            }
+        );
+        assert_eq!(
+            patch(&data, &ID).unwrap_err(),
+            "it is not a 64-bit Windows DLL"
+        );
+    }
+}
+
+#[test]
+fn an_identity_nvapi_cannot_carry_is_refused() {
+    for identity in [
+        GpuIdentity {
+            nvapi_name: "RTX 5090D",
+            ..ID
+        },
+        GpuIdentity {
+            branch: "r999_999",
+            ..ID
+        },
+    ] {
+        assert!(matches!(
+            inspect(&Dll::shipped().bytes(), &identity),
+            NvapiState::Unrecognised { .. }
+        ));
+        assert!(patch(&Dll::shipped().bytes(), &identity).is_err());
+    }
+}
+
+#[test]
+fn yaagl_s_identity_is_what_dxmt_answers_so_patching_to_it_changes_nothing() {
+    let shipped = Dll::shipped().bytes();
+    assert_eq!(inspect(&shipped, &GpuIdentity::YAAGL), NvapiState::Original);
+    assert_eq!(patch(&shipped, &GpuIdentity::YAAGL).unwrap(), shipped);
+}
+
+#[test]
+fn an_identity_sharing_some_of_dxmt_s_bytes_patches_the_rest_and_reads_as_patched() {
+    let identity = GpuIdentity {
+        nvapi_name: "RTX 4090",
+        ..ID
+    };
+    let after = patch(&Dll::shipped().bytes(), &identity).unwrap();
+    let mut expected = patched(Dll::shipped());
+    expected.put(TEXT, NAME_AT, b"RTX 4090");
+    assert_eq!(after, expected.bytes());
+    assert_eq!(inspect(&after, &identity), NvapiState::Patched);
+}
+
+#[test]
+fn an_identity_with_another_driver_is_refused_since_the_driver_is_not_patched() {
+    let identity = GpuIdentity {
+        driver: crate::identity::DriverVersion(57_218),
+        ..ID
+    };
+    assert_eq!(
+        patch(&Dll::shipped().bytes(), &identity).unwrap_err(),
+        "DXMT's NVAPI answers driver 99999, and Cuvee does not change it"
+    );
+}
+
+#[test]
+fn a_function_starting_past_what_windows_loads_is_not_read() {
+    // `.text` is loaded up to where GetArchInfo starts; the name moves to
+    // `.rdata` so only the architecture depends on `.text`.
+    let mut dll = Dll::shipped();
+    dll.put(TEXT, NAME_AT, b"RTX 0000");
+    dll.put(RDATA, 40, b"RTX 4090");
+    dll.sections[TEXT].loaded = Some(ARCH_INFO.start);
+    assert_eq!(unrecognised(&dll), "its architecture is not there");
+}

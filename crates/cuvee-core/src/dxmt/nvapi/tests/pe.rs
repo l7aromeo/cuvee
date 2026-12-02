@@ -1,0 +1,238 @@
+//! 64-bit DLLs written byte by byte, laid out as DXMT's `nvapi64.dll` is
+//! where it matters: GetArchInfo and GetFullName in `.text` with their
+//! `.pdata` entries, the branch format in `.rdata`, and base relocations.
+
+use std::ops::Range;
+
+/// `.text`, `.rdata` and a discardable section, as their flags say.
+pub(crate) const CODE: u32 = 0x6000_0020;
+pub(crate) const READ_ONLY: u32 = 0x4000_0040;
+pub(crate) const DISCARDABLE: u32 = 0x4200_0040;
+/// `IMAGE_REL_BASED_DIR64` and `IMAGE_REL_BASED_ABSOLUTE`, the padding.
+pub(crate) const DIR64: u16 = 10;
+pub(crate) const ABSOLUTE: u16 = 0;
+/// The sections `Dll::shipped` has, by index.
+pub(crate) const TEXT: usize = 0;
+pub(crate) const RDATA: usize = 1;
+
+/// GetArchInfo in `.text`: it checks the caller's structure against
+/// version 1 and 2, then stores the architecture pair.
+pub(crate) const ARCH_INFO: Range<u32> = 16..43;
+pub(crate) const ARCH_AT: u32 = 34;
+/// GetFullName in `.text`: it stores the name's last 8 bytes as an
+/// immediate.
+pub(crate) const FULL_NAME: Range<u32> = 64..75;
+pub(crate) const NAME_AT: u32 = 66;
+/// The branch format in `.rdata`.
+pub(crate) const BRANCH_AT: u32 = 10;
+
+const HEADERS: usize = 0x400;
+const FILE_ALIGNMENT: usize = 0x200;
+const SECTION_ALIGNMENT: u32 = 0x1000;
+/// After the DOS header and Wine's builtin mark, as Wine's DLLs are.
+const PE_HEADER: usize = 0x80;
+const BUILTIN_MARK: &[u8] = b"Wine builtin DLL\0";
+const BUILTIN_MARK_AT: usize = 0x40;
+const OPTIONAL_LEN: usize = 240;
+const AMD64: u16 = 0x8664;
+/// Exception, security and base relocation directories.
+const EXCEPTION: usize = 3;
+const SECURITY: usize = 4;
+const BASERELOC: usize = 5;
+
+pub(crate) struct Section {
+    name: &'static str,
+    pub(crate) data: Vec<u8>,
+    pub(crate) flags: u32,
+    /// The virtual size, when less than the data.
+    pub(crate) loaded: Option<u32>,
+}
+
+pub(crate) struct Dll {
+    pub(crate) sections: Vec<Section>,
+    /// Functions `.pdata` lists: a section and the range in it.
+    pub(crate) functions: Vec<(usize, Range<u32>)>,
+    /// Base relocations: a section, the offset in it, and the kind.
+    pub(crate) relocations: Vec<(usize, u32, u16)>,
+    pub(crate) signed: bool,
+}
+
+impl Dll {
+    /// A DLL with DXMT's bytes at the three places.
+    pub(crate) fn shipped() -> Dll {
+        let mut text = vec![0xcc; 96];
+        let arch_info = [
+            &[0x81, 0x3a][..],
+            &0x0001_0010u32.to_le_bytes(),
+            &[0x74, 0x0b, 0x81, 0x3a],
+            &0x0002_0010u32.to_le_bytes(),
+            &[0x75, 0x0e, 0x48, 0xb8],
+            &[0x90, 0x01, 0, 0, 0x02, 0, 0, 0],
+            &[0xc3],
+        ]
+        .concat();
+        text[ARCH_INFO.start as usize..ARCH_INFO.end as usize].copy_from_slice(&arch_info);
+        let full_name = [&[0x48, 0xb8][..], b"RTX 4090", &[0xc3]].concat();
+        text[FULL_NAME.start as usize..FULL_NAME.end as usize].copy_from_slice(&full_name);
+        let mut rdata = [&b"place_aux\0"[..], b"r{}_000\0", b"basic_string::\0"].concat();
+        rdata.resize(64, 0);
+        Dll {
+            sections: vec![
+                Section {
+                    name: ".text",
+                    data: text,
+                    flags: CODE,
+                    loaded: None,
+                },
+                Section {
+                    name: ".rdata",
+                    data: rdata,
+                    flags: READ_ONLY,
+                    loaded: None,
+                },
+            ],
+            functions: vec![(TEXT, ARCH_INFO), (TEXT, FULL_NAME)],
+            relocations: vec![(TEXT, 0, DIR64), (RDATA, 24, DIR64), (RDATA, 0, ABSOLUTE)],
+            signed: false,
+        }
+    }
+
+    /// Adds a section; returns its index.
+    pub(crate) fn section(&mut self, name: &'static str, data: &[u8], flags: u32) -> usize {
+        self.sections.push(Section {
+            name,
+            data: data.to_vec(),
+            flags,
+            loaded: None,
+        });
+        self.sections.len() - 1
+    }
+
+    /// Writes `bytes` at `at` in a section.
+    pub(crate) fn put(&mut self, section: usize, at: u32, bytes: &[u8]) {
+        let at = at as usize;
+        self.sections[section].data[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// Where `at` in a section lands in the file.
+    pub(crate) fn offset(&self, section: usize, at: u32) -> usize {
+        self.layout()[section] + at as usize
+    }
+
+    fn layout(&self) -> Vec<usize> {
+        let mut at = HEADERS;
+        let mut starts = Vec::new();
+        for len in self
+            .sections
+            .iter()
+            .map(|section| section.data.len())
+            .chain([self.functions.len() * 12, 0x200, 0])
+        {
+            starts.push(at);
+            at += len.div_ceil(FILE_ALIGNMENT).max(1) * FILE_ALIGNMENT;
+        }
+        starts
+    }
+
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        let rva = |index: usize| SECTION_ALIGNMENT * (index as u32 + 1);
+        let mut pdata = Vec::new();
+        for (section, range) in &self.functions {
+            for value in [rva(*section) + range.start, rva(*section) + range.end, 0] {
+                pdata.extend(value.to_le_bytes());
+            }
+        }
+        let mut reloc = Vec::new();
+        for section in 0..self.sections.len() {
+            let mut entries: Vec<u16> = self
+                .relocations
+                .iter()
+                .filter(|(of, _, _)| *of == section)
+                .map(|(_, at, kind)| (kind << 12) | *at as u16)
+                .collect();
+            if entries.is_empty() {
+                continue;
+            }
+            if entries.len() % 2 == 1 {
+                entries.push(0);
+            }
+            reloc.extend(rva(section).to_le_bytes());
+            reloc.extend((8 + 2 * entries.len() as u32).to_le_bytes());
+            for entry in entries {
+                reloc.extend(entry.to_le_bytes());
+            }
+        }
+        let mut all: Vec<(&str, &[u8], u32, Option<u32>)> = self
+            .sections
+            .iter()
+            .map(|s| (s.name, s.data.as_slice(), s.flags, s.loaded))
+            .collect();
+        let pdata_index = all.len();
+        all.push((".pdata", &pdata, READ_ONLY, None));
+        all.push((".reloc", &reloc, DISCARDABLE, None));
+
+        let starts = self.layout();
+        let mut out = vec![0u8; HEADERS];
+        out[..2].copy_from_slice(b"MZ");
+        out[0x3c..0x40].copy_from_slice(&(PE_HEADER as u32).to_le_bytes());
+        out[BUILTIN_MARK_AT..BUILTIN_MARK_AT + BUILTIN_MARK.len()].copy_from_slice(BUILTIN_MARK);
+        let mut header = b"PE\0\0".to_vec();
+        header.extend(AMD64.to_le_bytes());
+        header.extend((all.len() as u16).to_le_bytes());
+        header.extend([0; 12]);
+        header.extend((OPTIONAL_LEN as u16).to_le_bytes());
+        header.extend(0x2022u16.to_le_bytes());
+        let mut optional = vec![0u8; OPTIONAL_LEN];
+        let put = |o: &mut [u8], at: usize, v: &[u8]| o[at..at + v.len()].copy_from_slice(v);
+        put(&mut optional, 0, &0x20bu16.to_le_bytes());
+        put(&mut optional, 24, &0x1_8000_0000u64.to_le_bytes());
+        put(&mut optional, 32, &SECTION_ALIGNMENT.to_le_bytes());
+        put(&mut optional, 36, &(FILE_ALIGNMENT as u32).to_le_bytes());
+        put(&mut optional, 40, &6u16.to_le_bytes());
+        put(&mut optional, 48, &6u16.to_le_bytes());
+        put(&mut optional, 56, &rva(all.len()).to_le_bytes());
+        put(&mut optional, 60, &(HEADERS as u32).to_le_bytes());
+        put(&mut optional, 68, &3u16.to_le_bytes());
+        put(&mut optional, 108, &16u32.to_le_bytes());
+        let directory = |o: &mut [u8], index: usize, at: u32, len: usize| {
+            put(o, 112 + 8 * index, &at.to_le_bytes());
+            put(o, 116 + 8 * index, &(len as u32).to_le_bytes());
+        };
+        if !pdata.is_empty() {
+            directory(&mut optional, EXCEPTION, rva(pdata_index), pdata.len());
+        }
+        if !reloc.is_empty() {
+            directory(&mut optional, BASERELOC, rva(pdata_index + 1), reloc.len());
+        }
+        let end = *starts.last().unwrap_or(&HEADERS);
+        if self.signed {
+            directory(&mut optional, SECURITY, end as u32, 16);
+        }
+        header.extend(&optional);
+        for (index, (name, data, flags, loaded)) in all.iter().enumerate() {
+            let mut entry = [0u8; 40];
+            entry[..name.len()].copy_from_slice(name.as_bytes());
+            let size = data.len().div_ceil(FILE_ALIGNMENT).max(1) * FILE_ALIGNMENT;
+            let virtual_size = loaded.unwrap_or(data.len().max(1) as u32);
+            entry[8..12].copy_from_slice(&virtual_size.to_le_bytes());
+            entry[12..16].copy_from_slice(&rva(index).to_le_bytes());
+            entry[16..20].copy_from_slice(&(size as u32).to_le_bytes());
+            entry[20..24].copy_from_slice(&(starts[index] as u32).to_le_bytes());
+            entry[36..40].copy_from_slice(&flags.to_le_bytes());
+            header.extend(entry);
+        }
+        out[PE_HEADER..PE_HEADER + header.len()].copy_from_slice(&header);
+        for (index, (_, data, _, _)) in all.iter().enumerate() {
+            out.resize(starts[index], 0);
+            out.extend_from_slice(data);
+        }
+        out.resize(end, 0);
+        if self.signed {
+            out.extend(16u32.to_le_bytes());
+            out.extend(0x0200u16.to_le_bytes());
+            out.extend(0x0002u16.to_le_bytes());
+            out.extend([0x30; 8]);
+        }
+        out
+    }
+}

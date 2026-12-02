@@ -11,24 +11,35 @@
 //!    builtin mark, so CrossOver loads it from its own DLL folder.
 //!    `winemetal.so` is a 64-bit Intel Mach-O.
 //! 4. Only those files are gathered; nothing else in the archive is kept.
+//! 5. `nvapi64.dll` is kept once per runner kind, under `nvapi64/<kind>/`
+//!    and never in `x86_64-windows`, patched to that kind's identity when
+//!    `nvapi::patch` can and as shipped otherwise, with the reason. So an
+//!    install takes its runner's copy, and the folders it copies whole hold
+//!    none.
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use super::error::{DxmtError, io_at};
+use super::nvapi::{self, NvapiIdentity};
 use crate::macho::{CPU_TYPE_X86_64, MH_MAGIC_64, read_u32};
+use crate::runner::RunnerKind;
 
 /// The folders a DXMT build installs, as meson names them.
 pub(crate) const X86_64_WINDOWS: &str = "x86_64-windows";
 pub(crate) const I386_WINDOWS: &str = "i386-windows";
 pub(crate) const X86_64_UNIX: &str = "x86_64-unix";
+/// DXMT's NVAPI, which tells a card and so is kept once per runner kind.
+const NVAPI: &str = "nvapi64.dll";
+/// The folder holding those copies, one folder per kind.
+const NVAPI_DIR: &str = "nvapi64";
 /// The 64-bit DLLs every build has.
 const DLLS_64: [&str; 6] = [
     "d3d10core.dll",
     "d3d11.dll",
     "dxgi.dll",
-    "nvapi64.dll",
+    NVAPI,
     "nvngx.dll",
     "winemetal.dll",
 ];
@@ -59,6 +70,8 @@ const PRIVATE: u32 = 0o700;
 pub struct DxmtPayload {
     root: PathBuf,
     d3d12: bool,
+    crossover_nvapi: NvapiIdentity,
+    yaagl_nvapi: NvapiIdentity,
 }
 
 impl DxmtPayload {
@@ -99,12 +112,32 @@ impl DxmtPayload {
             builder.create(&dir).map_err(io_at(&dir))?;
         }
         for (path, folder, name, _) in &picked {
+            if (*folder, *name) == (X86_64_WINDOWS, NVAPI) {
+                continue;
+            }
             let to = into.join(folder).join(name);
             fs::copy(path, &to).map_err(io_at(&to))?;
         }
+        let shipped_path = x86_64.join(NVAPI);
+        let shipped = fs::read(&shipped_path).map_err(io_at(&shipped_path))?;
+        let nvapi_dir = into.join(NVAPI_DIR);
+        builder.create(&nvapi_dir).map_err(io_at(&nvapi_dir))?;
+        let variant = |runner: RunnerKind| -> Result<NvapiIdentity, DxmtError> {
+            let (data, outcome) = match nvapi::patch(&shipped, runner.identity()) {
+                Ok(patched) => (patched, NvapiIdentity::Patched),
+                Err(why) => (shipped.clone(), NvapiIdentity::AsShipped { why }),
+            };
+            let to = nvapi_dll(into, runner);
+            let dir = into.join(NVAPI_DIR).join(runner_folder(runner));
+            builder.create(&dir).map_err(io_at(&dir))?;
+            fs::write(&to, data).map_err(io_at(&to))?;
+            Ok(outcome)
+        };
         Ok(DxmtPayload {
             root: into.to_path_buf(),
             d3d12,
+            crossover_nvapi: variant(RunnerKind::CrossOver)?,
+            yaagl_nvapi: variant(RunnerKind::Yaagl)?,
         })
     }
 
@@ -118,10 +151,24 @@ impl DxmtPayload {
         self.d3d12
     }
 
-    /// Every DLL of the build.
+    /// What became of NVAPI for runners of `runner`'s kind.
+    pub fn nvapi(&self, runner: RunnerKind) -> &NvapiIdentity {
+        match runner {
+            RunnerKind::CrossOver => &self.crossover_nvapi,
+            RunnerKind::Yaagl => &self.yaagl_nvapi,
+        }
+    }
+
+    /// The `nvapi64.dll` to install for runners of `runner`'s kind.
+    pub(crate) fn nvapi_dll(&self, runner: RunnerKind) -> PathBuf {
+        nvapi_dll(&self.root, runner)
+    }
+
+    /// Every DLL of the build, each runner kind's NVAPI included.
     pub(crate) fn dlls(&self) -> Vec<PathBuf> {
         let mut dlls: Vec<PathBuf> = DLLS_64
             .iter()
+            .filter(|&&name| name != NVAPI)
             .chain(self.d3d12.then_some(&D3D12))
             .map(|name| self.root.join(X86_64_WINDOWS).join(name))
             .collect();
@@ -130,12 +177,25 @@ impl DxmtPayload {
                 .iter()
                 .map(|name| self.root.join(I386_WINDOWS).join(name)),
         );
+        dlls.extend(RunnerKind::ALL.map(|runner| self.nvapi_dll(runner)));
         dlls
     }
 
     /// The build's `winemetal.so`.
     pub(crate) fn unix_lib(&self) -> PathBuf {
         self.root.join(X86_64_UNIX).join(UNIX_LIB)
+    }
+}
+
+/// Where a build under `root` keeps the NVAPI for `runner`'s kind.
+fn nvapi_dll(root: &Path, runner: RunnerKind) -> PathBuf {
+    root.join(NVAPI_DIR).join(runner_folder(runner)).join(NVAPI)
+}
+
+fn runner_folder(runner: RunnerKind) -> &'static str {
+    match runner {
+        RunnerKind::CrossOver => "crossover",
+        RunnerKind::Yaagl => "yaagl",
     }
 }
 

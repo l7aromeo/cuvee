@@ -41,11 +41,12 @@ the Swift tests and the changelog check. CI runs the same recipe on every
 pull request, then mutation-tests the Rust lines the pull request changed.
 
 Cuvee patches other vendors' software, so its tests never write to a real
-install: they work on copies in temporary folders. Some Rust tests read the
-real CrossOver binaries when they are present and skip, saying so, when they
-are not. `CUVEE_ORIGINALS`, `CUVEE_CROSSOVER_APP` and `CUVEE_YAAGL_WINEMAC`
-point them elsewhere. `CUVEE_USER_REG` names a bottle's `user.reg`, whose
-trusted roots a test reads and copies; without it that test is skipped.
+install: they work on copies in temporary folders. Some Rust tests read real
+binaries, only where a variable names them, and skip, saying so, when it is
+not set: `CUVEE_ORIGINALS` and `CUVEE_CROSSOVER_APP` for CrossOver,
+`CUVEE_YAAGL_WINEMAC` and `CUVEE_YAAGL_APP` for Yaagl, `CUVEE_USER_REG` for a
+bottle's `user.reg` and `CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll`. The
+`real` module in `cuvee-core` says what each must hold.
 
 The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the

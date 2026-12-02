@@ -49,7 +49,7 @@ pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
 pub use certstore::{RootTrust, TRUSTED_ROOT, thumbprint};
 pub use crossover::{CrossOverInstall, GptkDir, ProcessProbe, Ps};
 pub use dmg::{Attached, DmgError, sweep as sweep_mounts};
-pub use dxmt::{DxmtError, DxmtPayload};
+pub use dxmt::{DxmtError, DxmtPayload, NvapiIdentity};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
 pub use github::{

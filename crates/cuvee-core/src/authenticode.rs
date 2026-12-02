@@ -332,7 +332,7 @@ fn attribute(oid: ObjectIdentifier, value: Any) -> Result<Attribute, Authenticod
 
 /// `image` without its certificate table, which must end the file, and
 /// with the table's directory entry cleared.
-fn without_signature(image: &[u8]) -> Result<Vec<u8>, AuthenticodeError> {
+pub(crate) fn without_signature(image: &[u8]) -> Result<Vec<u8>, AuthenticodeError> {
     let (table, offsets) = with_pe(image, |pe| (pe.certificate_table_range(), pe.offsets()))?;
     let table = table.map_err(not_pe)?;
     let offsets = offsets.map_err(not_pe)?;

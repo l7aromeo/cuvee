@@ -1,20 +1,22 @@
 //! Scenarios on copies of the real binaries, which cannot be committed.
 //!
-//! Inputs, each read only and copied into a temporary bundle first:
+//! Inputs, each named by a variable and read only; a test copies what it
+//! changes into a temporary folder first. None has a default, so no test
+//! reaches a real install unless told where it is:
 //! - `CUVEE_ORIGINALS`: folder with the untouched `winemac.so`, `win32u.so`,
-//!   `D3DMetal` and `CodeResources` of CrossOver Preview 27.0.0.41303
-//!   (default `~/.cx-gpu-identity/CrossOver Preview`);
+//!   `D3DMetal` and `CodeResources` of CrossOver Preview 27.0.0.41303;
 //! - `CUVEE_CROSSOVER_APP`: that CrossOver install, for its D3DMetal
-//!   framework and its files as the first patch scripts left them (default
-//!   `/Applications/CrossOver Preview.app`);
-//! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so (default under
-//!   `~/Library/Application Support/Yaagl OS`);
+//!   framework and its files as the first patch scripts left them;
+//! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so, in its data folder;
 //! - `CUVEE_YAAGL_APP`: Yaagl's launcher app, whose Wine build list is
-//!   read in place (default `/Applications/Yaagl OS.app`);
+//!   read in place;
 //! - `CUVEE_USER_REG`: a Wine bottle's user.reg whose trusted roots Wine
-//!   has saved (no default: bottles are named by their owner).
+//!   has saved;
+//! - `CUVEE_DXMT_NVAPI`: DXMT v0.80's x86_64 `nvapi64.dll`, read and
+//!   patched in memory only.
 //!
-//! A test whose input is missing prints `SKIPPED` and why, and passes.
+//! A test whose input is not set or missing prints `SKIPPED` and why, and
+//! passes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,32 +36,36 @@ const FRAMEWORK: &str =
     "Contents/SharedSupport/CrossOver/lib/apple_gptk/external/D3DMetal.framework";
 const BINARIES: [&str; 4] = ["winemac.so", "win32u.so", "D3DMetal", "CodeResources"];
 
-fn input(var: &str, default: impl FnOnce(&Path) -> PathBuf) -> PathBuf {
+/// The path `var` names, or `$var` when it is not set, which [`have`]
+/// reports as such.
+fn input(var: &str) -> PathBuf {
     std::env::var_os(var)
         .map(PathBuf::from)
-        .unwrap_or_else(|| default(Path::new(&std::env::var_os("HOME").unwrap_or_default())))
+        .unwrap_or_else(|| PathBuf::from(format!("${var}")))
 }
 
 fn originals() -> PathBuf {
-    input("CUVEE_ORIGINALS", |h| {
-        h.join(".cx-gpu-identity/CrossOver Preview")
-    })
+    input("CUVEE_ORIGINALS")
 }
 
 fn real_app() -> PathBuf {
-    input("CUVEE_CROSSOVER_APP", |_| {
-        PathBuf::from("/Applications").join(APP_NAME)
-    })
+    input("CUVEE_CROSSOVER_APP")
 }
 
 fn yaagl_winemac() -> PathBuf {
-    input("CUVEE_YAAGL_WINEMAC", |h| {
-        h.join("Library/Application Support/Yaagl OS/wine/lib/wine/x86_64-unix/winemac.so")
-    })
+    input("CUVEE_YAAGL_WINEMAC")
 }
 
-/// True when every path exists; otherwise says which is missing.
+/// True when every path is absolute and exists; otherwise says which is
+/// not.
 fn have(test: &str, paths: &[PathBuf]) -> bool {
+    if let Some(unset) = paths.iter().find(|p| !p.is_absolute()) {
+        eprintln!(
+            "SKIPPED {test}: {} is not an absolute path; set the variable it names (see crate::real)",
+            unset.display()
+        );
+        return false;
+    }
     match paths.iter().find(|p| !p.exists()) {
         Some(missing) => {
             eprintln!(
@@ -865,9 +871,7 @@ fn yaagl_layout_is_found_in_yaagl_s_wine_and_refused_in_crossover_s() {
 }
 
 fn yaagl_app() -> PathBuf {
-    input("CUVEE_YAAGL_APP", |_| {
-        PathBuf::from("/Applications/Yaagl OS.app")
-    })
+    input("CUVEE_YAAGL_APP")
 }
 
 #[test]
@@ -944,4 +948,56 @@ fn a_bottle_s_trusted_roots_read_as_wine_saved_them_and_a_root_comes_and_goes() 
     assert_eq!(trust.state(root), FileState::Patched);
     assert_eq!(trust.unset(root).outcome, Outcome::Removed);
     assert_eq!(fs::read(&trust.user_reg).unwrap(), original);
+}
+
+/// DXMT v0.80's `nvapi64.dll` as the owner's earlier scripts signed it
+/// ("DXMT Code Signing"); the same file without that signature; and that
+/// one at Cuvee's identity, which is the owner's probed file without the
+/// signature.
+const NVAPI_V080_SIGNED: &str = "a910e3fd4426c873326d30d38960fb0bc9d703790031de554edf34fd3b27b506";
+const NVAPI_V080: &str = "6bacbc99fd9ddb377d33aad5faa8e69d55b442d426da1f35fa3990d6ed73d7bc";
+const NVAPI_V080_PATCHED: &str = "73bb617adffcf5751323e13fac3ba9a9d09a220976df12a32e85a81c05721130";
+
+#[test]
+fn dxmt_v0_80_nvapi_is_patched_at_its_three_places_to_the_probed_file() {
+    use crate::dxmt::nvapi::{self, NvapiState};
+    let Some(path) = std::env::var_os("CUVEE_DXMT_NVAPI").map(PathBuf::from) else {
+        eprintln!("SKIPPED dxmt_nvapi: CUVEE_DXMT_NVAPI is not set (see crate::real)");
+        return;
+    };
+    if !have("dxmt_nvapi", std::slice::from_ref(&path)) {
+        return;
+    }
+    let mut data = fs::read(&path).unwrap();
+    if crate::digest::sha256_hex(&data) == NVAPI_V080_SIGNED {
+        assert_eq!(nvapi::inspect(&data, &ID), NvapiState::Original);
+        assert_eq!(
+            nvapi::patch(&data, &ID).unwrap_err(),
+            "it is signed, and a change would break its signature"
+        );
+        data = crate::authenticode::without_signature(&data).unwrap();
+    }
+    if crate::digest::sha256_hex(&data) != NVAPI_V080 {
+        eprintln!(
+            "SKIPPED dxmt_nvapi: {} is not DXMT v0.80's nvapi64.dll",
+            path.display()
+        );
+        return;
+    }
+    assert_eq!(nvapi::inspect(&data, &ID), NvapiState::Original);
+    let patched = nvapi::patch(&data, &ID).unwrap();
+    let changed: Vec<usize> = (0..data.len())
+        .filter(|&at| data[at] != patched[at])
+        .collect();
+    // "RTX 4090", the architecture pair and "r{}_000", where the probe
+    // found them.
+    let places = [0x207C..0x2084, 0x13B2..0x13BA, 0x10C04A..0x10C052];
+    assert!(
+        changed
+            .iter()
+            .all(|at| places.iter().any(|place| place.contains(at)))
+    );
+    assert_eq!(crate::digest::sha256_hex(&patched), NVAPI_V080_PATCHED);
+    assert_eq!(nvapi::inspect(&patched, &ID), NvapiState::Patched);
+    assert_eq!(nvapi::patch(&data, &GpuIdentity::YAAGL).unwrap(), data);
 }

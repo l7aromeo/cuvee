@@ -18,6 +18,9 @@ pub enum RunnerKind {
 }
 
 impl RunnerKind {
+    /// Every kind, for what is prepared once per kind.
+    pub const ALL: [RunnerKind; 2] = [RunnerKind::CrossOver, RunnerKind::Yaagl];
+
     /// The identity runners of this kind are made to report.
     pub fn identity(self) -> &'static GpuIdentity {
         match self {
