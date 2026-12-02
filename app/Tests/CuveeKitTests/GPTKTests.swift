@@ -105,8 +105,8 @@ private func signedInModel(
     let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero, acceptsSession: false)
     let (model, store) = signedInModel(engine)
     await model.refresh()
-    #expect(model.gptkVersions == .signInNeeded("Apple asks to sign in again."))
-    #expect(model.log.last?.text == "Apple asks to sign in again.")
+    #expect(model.gptkVersions == .signInNeeded(Sample.signInNeededSentence))
+    #expect(model.log.last?.text == Sample.signInNeededSentence)
     #expect(model.isSignInRequested)
     #expect(model.appleSession == nil)
     #expect(try store.load() == nil)
@@ -117,6 +117,37 @@ private func signedInModel(
     #expect(model.gptkVersions == .loaded(Sample.gptkVersions))
 }
 
+/// A model signed in with `cookies`, whose engine asks to sign in again.
+@MainActor
+private func refusedModel(_ cookies: [SessionCookie]) -> AppModel {
+    AppModel(
+        engine: PreviewEngine(scenario: .fresh, stepDelay: .zero, acceptsSession: false),
+        sessionStore: MemorySessionStore(AppleSession(cookies: cookies, signedInAt: .distantPast)),
+        termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
+}
+
+@Test @MainActor func aListingNamesEachCookieItSendsBeforeAskingApple() async {
+    let cookies = [
+        SessionCookie(name: "myacinfo", value: "made-up-account", domain: ".apple.com"),
+        SessionCookie(name: "DES5a1b", value: "made-up-trust", domain: "idmsa.apple.com"),
+        SessionCookie(name: "dqsid", value: "made-up-session", domain: "developer.apple.com"),
+    ]
+    let model = refusedModel(cookies)
+    await model.refresh()
+    let asking = "Asking Apple for the downloads with cookies: myacinfo, DES5a1b, dqsid"
+    #expect(model.log.suffix(2).map(\.text) == [asking, Sample.signInNeededSentence])
+}
+
+@Test @MainActor func aListingDoesNotNameACookieThatHasExpired() async {
+    let cookies = [
+        SessionCookie(name: "myacinfo", value: "made-up-account", domain: ".apple.com"),
+        SessionCookie(name: "dqsid", value: "made-up-session", domain: ".apple.com", expires: .distantPast),
+    ]
+    let model = refusedModel(cookies)
+    await model.refresh()
+    #expect(model.log.contains { $0.text == "Asking Apple for the downloads with cookies: myacinfo" })
+}
+
 @Test @MainActor func aListingAfterASignInThatNeedsItAgainDoesNotAskAgain() async {
     let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero, acceptsSession: false)
     let (model, _) = signedInModel(engine)
@@ -124,7 +155,7 @@ private func signedInModel(
     #expect(model.isSignInRequested)
 
     await model.signedIn(with: newCookies)
-    #expect(model.gptkVersions == .signInNeeded("Apple asks to sign in again."))
+    #expect(model.gptkVersions == .signInNeeded(Sample.signInNeededSentence))
     #expect(!model.isSignInRequested)
 }
 
@@ -134,7 +165,7 @@ private func signedInModel(
     await model.refresh()
     model.signInCancelled()
     #expect(!model.isSignInRequested)
-    #expect(model.gptkVersions == .signInNeeded("Apple asks to sign in again."))
+    #expect(model.gptkVersions == .signInNeeded(Sample.signInNeededSentence))
     model.requestSignIn()
     #expect(model.isSignInRequested)
 }
@@ -153,7 +184,7 @@ private func tickGPTK(_ model: AppModel) async {
     await tickGPTK(model)
     await engine.setAcceptsSession(false)
     await model.apply()
-    #expect(model.results[ResultKey(.gptk, preview)] == .failed("Apple asks to sign in again."))
+    #expect(model.results[ResultKey(.gptk, preview)] == .failed(Sample.signInNeededSentence))
     #expect(model.isSignInRequested)
 
     await engine.setAcceptsSession(true)
@@ -176,8 +207,8 @@ private func tickGPTK(_ model: AppModel) async {
     #expect(await eventually { engine.jobs.count == 2 })
     engine.latest?.finish(throwing: Sample.signInNeeded)
     await signIn.value
-    #expect(model.results[ResultKey(.gptk, preview)] == .failed("Apple asks to sign in again."))
-    #expect(model.gptkVersions == .signInNeeded("Apple asks to sign in again."))
+    #expect(model.results[ResultKey(.gptk, preview)] == .failed(Sample.signInNeededSentence))
+    #expect(model.gptkVersions == .signInNeeded(Sample.signInNeededSentence))
     #expect(!model.isSignInRequested)
     #expect(engine.jobs.count == 2)
 }
@@ -192,7 +223,7 @@ private func tickGPTK(_ model: AppModel) async {
 
     await engine.setAcceptsSession(true)
     await model.signedIn(with: newCookies)
-    #expect(model.results[ResultKey(.gptk, preview)] == .failed("Apple asks to sign in again."))
+    #expect(model.results[ResultKey(.gptk, preview)] == .failed(Sample.signInNeededSentence))
     #expect(model.runners.first { $0.path == preview }?.gptk == .stock(version: "3.0"))
 }
 

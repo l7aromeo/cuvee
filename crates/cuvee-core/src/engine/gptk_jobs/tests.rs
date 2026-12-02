@@ -469,7 +469,7 @@ fn an_expired_session_ends_the_job_and_hands_back_what_apple_set() {
         )
         .unwrap_err();
     assert!(
-        matches!(error, Error::Apple(AppleError::SignInNeeded)),
+        matches!(error, Error::Apple(AppleError::SignInNeeded(_))),
         "{error:?}"
     );
     assert_eq!(

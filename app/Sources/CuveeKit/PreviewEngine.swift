@@ -672,7 +672,11 @@ enum Sample {
     }
 
     /// The engine's sentences for Apple's answers, as `AppleError` words them.
-    static let signInNeeded = EngineError.appleSessionExpired("Apple asks to sign in again.")
+    static let signInNeededSentence =
+        "Apple asks to sign in again. The downloads listing at "
+        + "developer.apple.com/services-account/QH65B2/downloadws/listDownloads.action answered HTTP 200 "
+        + "with Content-Type \"text/html;charset=UTF-8\", not JSON."
+    static let signInNeeded = EngineError.appleSessionExpired(signInNeededSentence)
     static let notEntitled =
         "This Apple ID may not download Apple's Game Porting Toolkit: Apple lists it, but with no file to download."
     static let noneListed = "Apple lists no Game Porting Toolkit to download."

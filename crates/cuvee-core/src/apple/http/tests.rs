@@ -146,16 +146,108 @@ fn the_engine_lists_through_its_client() {
     );
 }
 
+/// Where the test server answers the listing, as a message names it.
+fn listing_place() -> String {
+    format!("127.0.0.1{LISTING_PATH}")
+}
+
+/// What Apple refused, and its sentence, which never carries a cookie's
+/// value.
+fn refusal(error: AppleError) -> (AppleRefusal, String) {
+    let sentence = error.to_string();
+    assert!(!sentence.contains(SECRET), "{sentence}");
+    let AppleError::SignInNeeded(refusal) = error else {
+        panic!("{error:?}");
+    };
+    (refusal, sentence)
+}
+
 #[test]
-fn a_sign_in_page_or_a_failed_result_code_asks_to_sign_in_again() {
-    for body in [
-        html(),
-        json(r#"{"resultCode":1200,"resultString":"NotAllowed"}"#),
-    ] {
-        let server = Server::start(move |_, _| body.clone());
-        let error = server.client().list_releases(&mut cookies()).unwrap_err();
-        assert!(matches!(error, AppleError::SignInNeeded), "{error:?}");
-    }
+fn a_sign_in_page_asks_to_sign_in_again_naming_its_status_and_type() {
+    let server = Server::start(|_, _| html());
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
+    assert_eq!(
+        refusal(error),
+        (
+            AppleRefusal::NotJson {
+                at: listing_place(),
+                status: 200,
+                content_type: Some("text/html; charset=utf-8".into()),
+            },
+            format!(
+                "Apple asks to sign in again. The downloads listing at {} answered HTTP 200 \
+                 with Content-Type \"text/html; charset=utf-8\", not JSON.",
+                listing_place()
+            )
+        )
+    );
+}
+
+#[test]
+fn an_answer_with_no_type_that_is_not_json_says_it_had_none() {
+    let server = Server::start(|_, _| answer(200, &[], b"<html>"));
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
+    assert_eq!(
+        refusal(error),
+        (
+            AppleRefusal::NotJson {
+                at: listing_place(),
+                status: 200,
+                content_type: None,
+            },
+            format!(
+                "Apple asks to sign in again. The downloads listing at {} answered HTTP 200 \
+                 with no Content-Type, not JSON.",
+                listing_place()
+            )
+        )
+    );
+}
+
+#[test]
+fn a_failed_result_code_asks_to_sign_in_again_naming_the_code_and_apple_s_words() {
+    let server =
+        Server::start(|_, _| json(r#"{"resultCode":1200,"resultString":"Made-up refusal."}"#));
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
+    assert_eq!(
+        refusal(error),
+        (
+            AppleRefusal::ResultCode {
+                at: listing_place(),
+                code: 1200,
+                result_string: Some("Made-up refusal.".into()),
+                user_string: None,
+            },
+            format!(
+                "Apple asks to sign in again. The downloads listing at {} answered with \
+                 result code 1200 (resultString \"Made-up refusal.\").",
+                listing_place()
+            )
+        )
+    );
+}
+
+#[test]
+fn a_redirect_to_unauthorized_asks_to_sign_in_again_naming_both_places() {
+    let server = Server::start(|_, _| redirect(302, "/unauthorized/?next=made-up-query", None));
+    let error = server.client().list_releases(&mut cookies()).unwrap_err();
+    let (refused, sentence) = refusal(error);
+    assert_eq!(
+        refused,
+        AppleRefusal::Unauthorized {
+            from: listing_place(),
+            status: 302,
+            to: "127.0.0.1/unauthorized/".into(),
+        }
+    );
+    assert_eq!(
+        sentence,
+        format!(
+            "Apple asks to sign in again. {} redirected (HTTP 302) to 127.0.0.1/unauthorized/.",
+            listing_place()
+        )
+    );
+    assert_eq!(server.seen().len(), 1);
 }
 
 #[test]
@@ -221,7 +313,10 @@ fn a_redirect_is_followed_as_a_get_carrying_the_cookies_it_set() {
         }
     });
     let error = server.client().list_releases(&mut cookies()).unwrap_err();
-    assert!(matches!(error, AppleError::SignInNeeded), "{error:?}");
+    assert!(
+        matches!(&error, AppleError::SignInNeeded(AppleRefusal::NotJson { at, .. }) if at == "127.0.0.1/signin"),
+        "{error:?}"
+    );
     let seen = server.seen();
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[1].method, "GET");
@@ -396,7 +491,14 @@ fn a_cdn_refusal_or_a_page_instead_of_the_image_asks_to_sign_in_again() {
         .client()
         .download(&mut cookies(), &release(), &to, &mut keep_going)
         .unwrap_err();
-    assert!(matches!(error, AppleError::SignInNeeded), "{error:?}");
+    assert_eq!(
+        refusal(error).0,
+        AppleRefusal::Unauthorized {
+            from: "127.0.0.1/cdn/x.dmg".into(),
+            status: 302,
+            to: "127.0.0.1/unauthorized/".into(),
+        }
+    );
     assert_eq!(server.seen().len(), 2);
 
     let server = Server::start(|_, _| html());
@@ -404,7 +506,19 @@ fn a_cdn_refusal_or_a_page_instead_of_the_image_asks_to_sign_in_again() {
         .client()
         .download(&mut cookies(), &release(), &to, &mut keep_going)
         .unwrap_err();
-    assert!(matches!(error, AppleError::SignInNeeded), "{error:?}");
+    assert_eq!(
+        refusal(error),
+        (
+            AppleRefusal::WebPage {
+                at: "127.0.0.1/services-account/download".into(),
+                status: 200,
+                content_type: Some("text/html; charset=utf-8".into()),
+            },
+            "Apple asks to sign in again. The download at 127.0.0.1/services-account/download \
+             answered HTTP 200 with Content-Type \"text/html; charset=utf-8\", not a disk image."
+                .into()
+        )
+    );
     assert!(files_in(dir.path()).is_empty());
 }
 
@@ -751,7 +865,13 @@ fn a_failed_call_still_hands_back_what_apple_set_before_it_failed() {
             &mut keep_going,
         )
         .unwrap_err();
-    assert!(matches!(error, AppleError::SignInNeeded), "{error:?}");
+    assert!(
+        matches!(
+            error,
+            AppleError::SignInNeeded(AppleRefusal::WebPage { .. })
+        ),
+        "{error:?}"
+    );
     assert_eq!(jar.iter().last(), Some(&renewed()));
 }
 

@@ -11,7 +11,7 @@ mod http;
 mod listing;
 
 pub use cookies::{AppleCookie, AppleCookies};
-pub use error::AppleError;
+pub use error::{AppleError, AppleRefusal};
 pub use http::AppleClient;
 pub use listing::{GPTK_NAME_PREFIX, GptkRelease, ListingDate, ListingError, gptk_releases};
 

@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value};
 
+use super::error::{apple_said, shown};
 use crate::gptk::GptkVersion;
 
 /// How Apple names the GPTK downloads, up to the version: "Evaluation
@@ -84,8 +85,17 @@ pub enum ListingError {
         "Apple's downloads listing was JSON, but not an object with a resultCode and downloads."
     )]
     NotAnObject,
-    #[error("Apple's downloads listing answered with result code {0} instead of {RESULT_OK}.")]
-    ResultCode(i64),
+    /// `result_string` and `user_string` are Apple's own words, when the
+    /// answer has them as text: on one line, cut short, with no address.
+    #[error(
+        "Apple's downloads listing answered with result code {code} instead of {RESULT_OK}{}.",
+        apple_said(.result_string, .user_string)
+    )]
+    ResultCode {
+        code: i64,
+        result_string: Option<String>,
+        user_string: Option<String>,
+    },
     #[error("Apple's downloads listing has no {field} in {place}.")]
     Missing { field: &'static str, place: String },
     #[error("Apple's downloads listing has {field} in {place} as something other than {expected}.")]
@@ -129,7 +139,11 @@ pub fn gptk_releases(body: &[u8]) -> Result<Vec<GptkRelease>> {
         expected: "a whole number",
     })?;
     if code != RESULT_OK {
-        return Err(ListingError::ResultCode(code));
+        return Err(ListingError::ResultCode {
+            code,
+            result_string: apple_text(root, "resultString"),
+            user_string: apple_text(root, "userString"),
+        });
     }
     let downloads = array(
         field(root, "downloads", "the answer")?,
@@ -234,6 +248,13 @@ pub(crate) fn is_disk_image_path(path: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || PATH_PUNCTUATION.contains(&b))
         && !path.split('/').any(|part| part == "..")
+}
+
+/// Apple's text in `name`, as a message may show it. Optional: no failed
+/// answer of Apple's has been seen, so whether Apple uses the name at all
+/// is not known; anything other than text there is left out.
+fn apple_text(object: &Map<String, Value>, name: &str) -> Option<String> {
+    object.get(name)?.as_str().map(shown)
 }
 
 fn field<'a>(object: &'a Map<String, Value>, name: &'static str, place: &str) -> Result<&'a Value> {

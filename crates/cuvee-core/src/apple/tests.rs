@@ -193,8 +193,86 @@ fn json_that_is_not_an_object_is_refused() {
 #[test]
 fn a_result_code_other_than_zero_is_refused_naming_the_code() {
     let err = gptk_releases(br#"{"resultCode":1100,"downloads":[]}"#).unwrap_err();
-    assert_eq!(err, ListingError::ResultCode(1100));
-    assert!(err.to_string().contains("1100"), "{err}");
+    assert_eq!(
+        err,
+        ListingError::ResultCode {
+            code: 1100,
+            result_string: None,
+            user_string: None,
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        "Apple's downloads listing answered with result code 1100 instead of 0."
+    );
+}
+
+#[test]
+fn a_failed_result_code_carries_apple_s_own_words_named_by_their_field() {
+    let err = gptk_releases(
+        br#"{"resultCode":1100,"resultString":"Made-up refusal.","userString":"Sign in, made up."}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        ListingError::ResultCode {
+            code: 1100,
+            result_string: Some("Made-up refusal.".into()),
+            user_string: Some("Sign in, made up.".into()),
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        "Apple's downloads listing answered with result code 1100 instead of 0 \
+         (resultString \"Made-up refusal.\", userString \"Sign in, made up.\")."
+    );
+    let only_user = gptk_releases(br#"{"resultCode":1100,"userString":"Made up."}"#).unwrap_err();
+    assert!(
+        only_user
+            .to_string()
+            .ends_with(" instead of 0 (userString \"Made up.\")."),
+        "{only_user}"
+    );
+}
+
+#[test]
+fn apple_s_words_that_are_not_text_are_left_out() {
+    let err =
+        gptk_releases(br#"{"resultCode":1100,"resultString":7,"userString":null}"#).unwrap_err();
+    assert_eq!(
+        err,
+        ListingError::ResultCode {
+            code: 1100,
+            result_string: None,
+            user_string: None,
+        }
+    );
+}
+
+#[test]
+fn apple_s_words_are_shown_on_one_line() {
+    assert_eq!(
+        error::shown("  Sign in\n\tagain.\u{7}Now "),
+        "Sign in again. Now"
+    );
+}
+
+#[test]
+fn apple_s_words_with_an_at_sign_are_not_shown() {
+    assert_eq!(
+        error::shown("No session for someone@example.com, made up."),
+        format!("No session for {} made up.", error::ADDRESS_STAND_IN)
+    );
+}
+
+#[test]
+fn apple_s_words_are_cut_at_the_limit() {
+    let at_limit = "a".repeat(error::SHOWN_LIMIT);
+    assert_eq!(error::shown(&at_limit), at_limit);
+    let longer = format!("{at_limit}b");
+    assert_eq!(error::shown(&longer), format!("{at_limit}…"));
+    let wide = "é".repeat(error::SHOWN_LIMIT + 1);
+    assert_eq!(error::shown(&wide).chars().count(), error::SHOWN_LIMIT + 1);
 }
 
 #[test]
