@@ -48,6 +48,10 @@ body:
         - Patch GPTK
         - Apple sign-in
         - Patch DXMT
+        - DXMT in bottles
+        - What games see
+        - Running Wine processes and Force Quit
+        - Cuvee updating itself
         - Restore
         - Finding runners or bottles, or the state shown for one
         - A game after patching
