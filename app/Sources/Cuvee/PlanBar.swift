@@ -3,27 +3,30 @@ import CuveeKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The bar at the bottom: what Apply will do or is doing, the log, and Apply.
-struct ActionBar: View {
+/// The plan bar across the bottom of the page: what Apply will do or is
+/// doing, and Apply as the one primary button. Translucent to what is behind
+/// the window.
+struct PlanBar: View {
     let model: AppModel
-    @Binding var isLogShown: Bool
 
     var body: some View {
         HStack(spacing: 12) {
             status
             Spacer()
-            Button("Show Log") { isLogShown = true }
-                .disabled(model.log.isEmpty)
+            if case .running = model.run {
+                Button(model.isCancelling ? "Cancelling…" : "Cancel") { model.cancelRun() }
+                    .disabled(model.isCancelling)
+            }
             Button("Apply") { Task { await model.apply() } }
-                .buttonStyle(.borderedProminent)
+                .primaryButton()
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.applyBlockedReason != nil)
-                .help(model.applyBlockedReason ?? "Make the ticked changes")
+                .help(model.applyBlockedReason ?? "Make the queued changes")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .background { WindowGlass() }
+        .overlay(alignment: .top) { Divider().overlay(Palette.hairline) }
     }
 
     @ViewBuilder private var status: some View {
@@ -37,46 +40,74 @@ struct ActionBar: View {
                     .accessibilityLabel("Working")
                 Text(step)
                     .lineLimit(1)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.secondaryInk)
             }
         case .finished(let tally) where model.tickedCount == 0:
             Label(tally.summary, systemImage: tally.isClean ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .foregroundStyle(tally.isClean ? Color.green : Color.orange)
         default:
-            Text(model.applyBlockedReason ?? "\(model.tickedCount) selected")
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(queued)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(model.tickedCount > 0 ? Palette.goldInk : Palette.ink)
+                if let reason = model.applyBlockedReason, model.tickedCount > 0 {
+                    Text(reason).font(.caption).foregroundStyle(Palette.secondaryInk)
+                } else if model.tickedCount == 0 {
+                    Text("Tick a component to queue it.").font(.caption).foregroundStyle(Palette.secondaryInk)
+                }
+            }
+        }
+    }
+
+    private var queued: String {
+        switch model.tickedCount {
+        case 0: "No changes queued"
+        case 1: "1 change queued"
+        case let count: "\(count) changes queued"
         }
     }
 }
 
-/// The log of this launch, selectable and copyable.
-struct LogView: View {
+/// What Cuvee did in this launch: the log, selectable and copyable.
+struct ActivityPage: View {
     let lines: [LogLine]
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                Text(text)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-            }
-            .defaultScrollAnchor(.bottom)
-            Divider()
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Button("Copy") {
+                Text("Activity")
+                    .font(BrandFont.serif(30, relativeTo: .largeTitle))
+                    .foregroundStyle(Palette.ink)
+                Spacer()
+                Button("Copy Log") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                 }
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
+                .disabled(lines.isEmpty)
             }
-            .padding()
+            .padding(24)
+            if lines.isEmpty {
+                Text("Nothing has run yet.")
+                    .foregroundStyle(Palette.secondaryInk)
+                    .padding(.horizontal, 24)
+                Spacer()
+            } else {
+                ScrollView {
+                    Text(text)
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(Palette.ink)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                }
+                .defaultScrollAnchor(.bottom)
+                .background(Palette.surface, in: .rect(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.hairline))
+                .padding([.horizontal, .bottom], 24)
+            }
         }
-        .frame(minWidth: 560, minHeight: 360)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Palette.field)
     }
 
     private var text: String {

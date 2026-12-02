@@ -403,7 +403,7 @@ public final class AppModel {
         }
     }
 
-    private static func isCuveeInstall(_ state: ComponentState) -> Bool {
+    static func isCuveeInstall(_ state: ComponentState) -> Bool {
         if case .installed = state { return true }
         return false
     }
