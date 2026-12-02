@@ -103,10 +103,16 @@ public struct BackendEngine: PatchEngine {
             switch job {
             case .applyWineIdentity(let runner, let bottles):
                 let (runner, bottles) = (Self.path(of: runner), bottles.map(Self.path(of:)))
-                work = { _ = try engine.applyIdentity(runner: runner, bottles: bottles, listener: listener) }
+                work = {
+                    let report = try engine.applyIdentity(runner: runner, bottles: bottles, listener: listener)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             case .restoreWineIdentity(let runner, let bottles):
                 let (runner, bottles) = (Self.path(of: runner), bottles.map(Self.path(of:)))
-                work = { _ = try engine.restoreIdentity(runner: runner, bottles: bottles, listener: listener) }
+                work = {
+                    let report = try engine.restoreIdentity(runner: runner, bottles: bottles, listener: listener)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             case .installGPTK(let version, let session, let runners, let bottles):
                 let release: GptkRelease
                 let jar: CookieJar
@@ -155,8 +161,8 @@ public struct BackendEngine: PatchEngine {
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     // The engine reports each target and logs each change
-                    // itself while the job runs; a DXMT job's report adds
-                    // only its notes.
+                    // itself while the job runs; a report adds only its
+                    // notes.
                     try work()
                     continuation.finish()
                 } catch {
@@ -347,6 +353,18 @@ extension BackendEngine {
             remotePath: version.id)
     }
 
+    /// The notes on the runner's files from a GPU identity job's report,
+    /// each after its file's name, as the job log says them: a patch redone
+    /// from the installed file says so.
+    static func yieldNotes(
+        of report: JobReport, to continuation: AsyncThrowingStream<JobEvent, any Error>.Continuation
+    ) {
+        let files = report.runner.wine.files + report.runner.gptk.flatMap(\.report.files)
+        let notes = files.compactMap { file in file.note.map { "\(file.label): \($0)" } }
+        guard !notes.isEmpty else { return }
+        continuation.yield(.notes(target: url(of: report.runner.path), notes))
+    }
+
     /// Each runner's notes from a DXMT job's report, after its outcome.
     static func yieldNotes(
         of report: DxmtJobReport, to continuation: AsyncThrowingStream<JobEvent, any Error>.Continuation
@@ -410,15 +428,20 @@ extension BackendEngine {
         }
     }
 
+    /// The note on a DXMT whose NVAPI Cuvee patched.
+    static let nvapiPatchedNote = "Its NVAPI tells the runner's RTX card."
+    /// The note on a DXMT that has Direct3D 12.
+    static let d3d12InstalledNote = "Direct3D 12 is installed."
+
     /// What the window says of a runner's DXMT beyond its state, from the
     /// engine's reading of the folder.
     static func dxmtNotes(_ view: DxmtView) -> [String] {
         var notes: [String] = []
         switch view.nvapi {
-        case .patched: notes.append("Its NVAPI tells the runner's RTX card.")
+        case .patched: notes.append(nvapiPatchedNote)
         case .asShipped(let why): notes.append("Its NVAPI is as DXMT ships it: \(why)")
         }
-        if view.d3d12 { notes.append("Direct3D 12 is installed.") }
+        if view.d3d12 { notes.append(d3d12InstalledNote) }
         switch view.source {
         case .earlierTool:
             notes.append("Built and signed by an earlier tool. Installing replaces it and keeps nothing to restore.")

@@ -101,6 +101,8 @@ struct PatchRow: View {
     let canRestore: Bool
     let isBusy: Bool
     let result: Outcome?
+    /// What the engine said of the row in the last run, beside its outcome.
+    var resultNotes: [String] = []
     var note: String? = nil
     /// Facts for the info popover only.
     var details: [String] = []
@@ -118,7 +120,7 @@ struct PatchRow: View {
                 .toggleStyle(.checkbox)
                 .disabled(!eligibility.canTick || isBusy)
                 .accessibilityValue(accessibilityState)
-                InfoButton(subject: title, text: info, details: [summary] + lines.dropFirst().map(\.text) + details)
+                InfoButton(subject: title, text: info, details: [summary] + popoverLines + details)
                 Spacer(minLength: 12)
                 badge
                 if canRestore {
@@ -138,7 +140,7 @@ struct PatchRow: View {
     /// Every line the row could show, most pressing first.
     private var lines: [Note] {
         var lines: [Note] = []
-        if let result { lines.append(ResultLine.note(for: result)) }
+        if let result { lines.append(ResultLine.note(for: result, saying: resultNotes)) }
         if case .unavailable(let reason) = eligibility, !hidesReason {
             lines.append(Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange))
         }
@@ -147,6 +149,14 @@ struct PatchRow: View {
             lines.append(Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary))
         }
         return lines
+    }
+
+    /// What the row's line leaves out, for the info popover: the other
+    /// lines, and the last run's notes when the line gave its outcome.
+    private var popoverLines: [String] {
+        let rest = lines.dropFirst().map(\.text)
+        if let result, ResultLine.saysNotes(result) { return rest }
+        return resultNotes + rest
     }
 
     private var accessibilityState: String {
@@ -176,20 +186,31 @@ struct Note: View {
     }
 }
 
-/// How the last run ended for one row.
+/// How the last run ended for one row. A run that finished says what the
+/// engine noted, where it noted anything; one that did not says why.
 enum ResultLine {
-    static func note(for outcome: Outcome) -> Note {
+    static func note(for outcome: Outcome, saying notes: [String] = []) -> Note {
         switch outcome {
         case .done:
-            Note(text: "Done", symbol: "checkmark.circle.fill", tint: .green)
+            Note(text: notes.isEmpty ? "Done" : notes.joined(separator: " "), symbol: "checkmark.circle.fill", tint: .green)
+        case .unchanged:
+            Note(
+                text: notes.isEmpty ? "Nothing to change" : notes.joined(separator: " "), symbol: "equal.circle",
+                tint: .secondary)
         case .partlyDone(let why):
             Note(text: "Partly done: \(why)", symbol: "circle.lefthalf.filled", tint: .orange)
-        case .unchanged:
-            Note(text: "Nothing to change", symbol: "equal.circle", tint: .secondary)
         case .refused(let why):
             Note(text: "Left alone: \(why)", symbol: "hand.raised.fill", tint: .orange)
         case .failed(let why):
             Note(text: "Failed: \(why)", symbol: "xmark.octagon.fill", tint: .red)
+        }
+    }
+
+    /// True when the line for this outcome carries the run's notes.
+    static func saysNotes(_ outcome: Outcome) -> Bool {
+        switch outcome {
+        case .done, .unchanged: true
+        case .partlyDone, .refused, .failed: false
         }
     }
 }

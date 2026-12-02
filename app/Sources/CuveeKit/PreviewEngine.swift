@@ -220,8 +220,10 @@ public actor PreviewEngine: PatchEngine {
                 emit(.finished(target: target, .failed("Could not write winemac.so: permission denied.")))
             } else {
                 emit(.log("\(name): done"))
+                let notes = notes(job, target)
                 apply(job, to: target)
                 emit(.finished(target: target, .done))
+                if !notes.isEmpty { emit(.notes(target: target, notes)) }
             }
         }
     }
@@ -241,6 +243,29 @@ public actor PreviewEngine: PatchEngine {
             if stepDelay > .zero { try await Task.sleep(for: stepDelay / 4) }
         }
         return true
+    }
+
+    /// What the engine notes beside a runner's outcome, worked out before
+    /// the job changes it: a Wine patched again is redone from the
+    /// installed files, and an installed DXMT tells of its NVAPI and
+    /// Direct3D 12.
+    private func notes(_ job: Job, _ target: URL) -> [String] {
+        guard let runner = runners.first(where: { $0.path == target }) else { return [] }
+        switch job {
+        case .applyWineIdentity:
+            // A library already patched is redone from the installed file;
+            // Yaagl's DXMT settings are written afresh and noted nothing.
+            return runner.wineParts.filter { $0.state == .patched && $0.label.hasSuffix(".so") }
+                .map { "\($0.label): \(Sample.redone)" }
+        case .installDXMT(_, let d3d12, _, _):
+            return Self.dxmtNotes(d3d12: d3d12)
+        default:
+            return []
+        }
+    }
+
+    private static func dxmtNotes(d3d12: Bool) -> [String] {
+        [BackendEngine.nvapiPatchedNote] + (d3d12 ? [BackendEngine.d3d12InstalledNote] : [])
     }
 
     /// Restore without a kept original is refused, as the engine refuses it.
@@ -298,8 +323,12 @@ public actor PreviewEngine: PatchEngine {
                 if case .stock = runners[index].gptk { runners[index].gptkOriginalKept = true }
                 runners[index].gptk = .installed(version: version.version)
             case .restoreGPTK: runners[index].gptk = .stock(version: "3.0")
-            case .installDXMT(let build, _, _, _): runners[index].dxmt = .installed(version: build.shortName)
-            case .restoreDXMT: runners[index].dxmt = .stock(version: "v0.71")
+            case .installDXMT(let build, let d3d12, _, _):
+                runners[index].dxmt = .installed(version: build.shortName)
+                runners[index].dxmtNotes = Self.dxmtNotes(d3d12: d3d12)
+            case .restoreDXMT:
+                runners[index].dxmt = .stock(version: "v0.71")
+                runners[index].dxmtNotes = []
             }
         }
         if let index = bottles.firstIndex(where: { $0.path == target }) {
@@ -494,6 +523,9 @@ enum Sample {
     static let unexpectedListing =
         "Apple lists \"Evaluation environment for Windows games 4.1\" with the file \"/Developer_Tools/gptk.zip\", "
         + "which is not a disk image path."
+    /// The engine's note on a patch redone from the installed file, which
+    /// it does when no original of the build is kept.
+    static let redone = "Redone from the installed file."
     static let noOriginalKept =
         "No original of CrossOver's GPTK was kept, because another tool had replaced it first. "
         + "Reinstall CrossOver to get it back."

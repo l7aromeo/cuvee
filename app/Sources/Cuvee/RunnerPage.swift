@@ -84,7 +84,10 @@ struct RunnerPage: View {
             sentences.append("\(shared.joined(separator: " and ")) \(verb) shared by every \(runner.kind.title) install.")
         }
         if sections.contains(.dxmt) {
-            sentences.append("The DXMT build and Direct3D 12 apply to every runner and bottle with DXMT.")
+            sentences.append("The DXMT build and Direct3D 12 apply to every runner with DXMT.")
+            if model.pageBottles(of: runner.kind).contains(where: { model.bottles(in: .dxmt).contains($0) }) {
+                sentences.append(AppModel.dxmtBottlesNotYet)
+            }
         }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
@@ -149,6 +152,7 @@ private struct ComponentRow: View {
                 canRestore: model.canRestore(runner: runner, in: section),
                 isBusy: model.run.isRunning,
                 result: model.results[ResultKey(section, runner.path)],
+                resultNotes: model.resultNotes[ResultKey(section, runner.path)] ?? [],
                 note: note,
                 details: details,
                 hidesReason: model.unavailableReason(section) != nil || !runner.blockers.isEmpty,
@@ -225,7 +229,7 @@ private struct ComponentRow: View {
         case .gptk:
             [RunnerText.gptkOriginalNote(runner), RunnerText.gptkFoldersNote(runner.gptkFolders)].compactMap { $0 }
         case .dxmt:
-            []
+            runner.dxmtNotes
         }
     }
 }
@@ -291,8 +295,11 @@ private struct BottleRow: View {
                     canRestore: model.canRestore(bottle: bottle, in: section),
                     isBusy: model.run.isRunning,
                     result: model.results[ResultKey(section, bottle.path)],
+                    resultNotes: model.resultNotes[ResultKey(section, bottle.path)] ?? [],
                     details: section == .gptk ? bottle.gptkDetails : [],
-                    hidesReason: model.unavailableReason(section) != nil,
+                    // The page says once that DXMT cannot go into bottles.
+                    hidesReason: model.unavailableReason(section) != nil
+                        || model.eligibility(of: bottle, in: section) == .unavailable(AppModel.dxmtBottlesNotYet),
                     restore: { Task { await model.restore(bottle.path, in: section) } }
                 )
             }

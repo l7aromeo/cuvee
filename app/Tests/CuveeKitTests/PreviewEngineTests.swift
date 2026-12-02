@@ -42,7 +42,11 @@ private let signedIn = AppleSession(
     let logs = events.compactMap { if case .log(let text) = $0 { text } else { nil } }
     #expect(steps == ["Downloading DXMT v0.80", "Signing DLLs", "Updating CrossOver Preview.app"])
     #expect(logs.prefix(2) == ["Downloading DXMT v0.80", "Signing DLLs"])
-    #expect(events.last == .finished(target: Sample.crossOverPreview, .done))
+    #expect(
+        events.suffix(2) == [
+            .finished(target: Sample.crossOverPreview, .done),
+            .notes(target: Sample.crossOverPreview, [BackendEngine.nvapiPatchedNote]),
+        ])
 }
 
 @Test func theSampleEngineRefusesABottleOnAYaaglJob() async throws {

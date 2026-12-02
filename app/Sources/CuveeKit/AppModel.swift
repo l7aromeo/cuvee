@@ -886,7 +886,7 @@ public final class AppModel {
 
     /// Why a bottle cannot take DXMT, in the engine's words: it installs
     /// into runners only for now, and refuses a job that names a bottle.
-    static let dxmtBottlesNotYet = "DXMT cannot go into bottles yet. Pick runners only."
+    public static let dxmtBottlesNotYet = "DXMT cannot go into bottles yet. Pick runners only."
 
     /// Result of a target the engine never reported on: it was not checked,
     /// and saying nothing would let the row look done.
