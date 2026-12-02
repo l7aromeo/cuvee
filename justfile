@@ -39,12 +39,25 @@ changelog-assemble version:
 changelog-notes version:
     cargo run -q -p xtask -- changelog notes {{version}}
 
-# Rewrites THIRD_PARTY_NOTICES.txt from what the app links. Run after any
-# change to Cargo.lock. Needs cargo-about.
-[doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links.")]
+# Rewrites THIRD_PARTY_NOTICES.txt from what the app links and the fonts it
+# bundles. Run after any change to Cargo.lock, the app's Swift packages or
+# its fonts. Needs cargo-about.
+[doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links and bundles.")]
 notices: (_notices "THIRD_PARTY_NOTICES.txt")
 
-# Fails when THIRD_PARTY_NOTICES.txt no longer matches Cargo.lock.
+# The fonts the app bundles, each folder with the licence of the fonts in it.
+app_fonts := "app/Sources/Cuvee/Resources/Fonts"
+
+# The Swift packages the app links, as SwiftPM pins them.
+app_resolved := "app/Package.resolved"
+
+# One licence file per pinned Swift package, named after its identity in
+# app_resolved. Its first line is "<name> <version>": the version the licence
+# was taken from, which must be the pinned one.
+app_licenses := "tools/release/licenses"
+
+# Fails when THIRD_PARTY_NOTICES.txt no longer matches Cargo.lock, the app's
+# Swift packages and its fonts.
 check-notices:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -56,10 +69,71 @@ check-notices:
 # Some crates ship their licence text with Windows line endings. They are
 # dropped, so the file is the same bytes whatever git does to line endings on
 # the machine that commits it or checks it out.
+#
+# Each pinned Swift package's licence file follows the crates', whole: it
+# names the package, its version and where the licence came from. A pin
+# without a licence file, a licence from another version, or a file for a
+# package no longer pinned fails.
+#
+# A font's licence is the licence file in its folder, appended in the same
+# shape as the crates' licences. Only licences named below are known; a
+# folder with fonts and no known licence fails rather than ship unnoticed.
 _notices output:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo about generate --locked --fail -c about.toml -m crates/cuvee-ffi/Cargo.toml about.hbs | tr -d '\r' > "{{output}}"
+    pinned=""
+    if [ -f "{{app_resolved}}" ]; then
+        count="$(plutil -extract pins raw -o - "{{app_resolved}}")"
+        for ((i = 0; i < count; i++)); do
+            identity="$(plutil -extract "pins.$i.identity" raw -o - "{{app_resolved}}")"
+            version="$(plutil -extract "pins.$i.state.version" raw -o - "{{app_resolved}}")"
+            licence="{{app_licenses}}/$identity.txt"
+            if [ ! -f "$licence" ]; then
+                echo "{{app_resolved}} pins $identity $version, which has no licence file: add $licence" >&2
+                exit 1
+            fi
+            # The first line names the package and the version its licence was taken from.
+            first="$(head -n 1 "$licence")"
+            if [ "${first##* }" != "$version" ]; then
+                echo "$licence is for \"$first\", but {{app_resolved}} pins $identity $version: take the licence from that version" >&2
+                exit 1
+            fi
+            pinned="$pinned $identity.txt"
+        done
+    fi
+    for licence in "{{app_licenses}}"/*.txt; do
+        if [ ! -e "$licence" ]; then continue; fi
+        case " $pinned " in
+            *" ${licence##*/} "*) ;;
+            *) echo "$licence is for a package {{app_resolved}} does not pin: remove it" >&2; exit 1 ;;
+        esac
+        {
+            printf '\n-------------------------------------------------------------------------------\n'
+            tr -d '\r' < "$licence"
+            printf '\n'
+        } >> "{{output}}"
+    done
+    if [ -d "{{app_fonts}}" ]; then
+        # The folders holding fonts, in a stable order.
+        find "{{app_fonts}}" -type f \( -name '*.ttf' -o -name '*.otf' -o -name '*.ttc' \) -exec dirname {} \; | LC_ALL=C sort -u | while read -r folder; do
+            # The SIL Open Font License names itself in its first heading.
+            if [ -f "$folder/OFL.txt" ] && grep -q '^SIL OPEN FONT LICENSE Version 1.1' "$folder/OFL.txt"; then
+                licence="$folder/OFL.txt"
+                name="SIL Open Font License 1.1"
+            else
+                echo "$folder has fonts but no licence the notices know: add an OFL.txt, or teach _notices its licence" >&2
+                exit 1
+            fi
+            {
+                printf '\n-------------------------------------------------------------------------------\n%s\n\nUsed by:\n' "$name"
+                find "$folder" -maxdepth 1 -type f \( -name '*.ttf' -o -name '*.otf' -o -name '*.ttc' \) -exec basename {} \; | LC_ALL=C sort | sed 's/^/  /'
+                printf '\n'
+                tr -d '\r' < "$licence"
+                printf '\n'
+            } >> "{{output}}"
+        done
+    fi
 
 # Mutation-tests the Rust code: changes it in small ways and reports each
 # change no test notices. Arguments go to cargo-mutants, such as
@@ -81,7 +155,7 @@ mutants-app *files: ffi
 # that ships, so the engine in it is optimised.
 [doc("Rebuilds the Rust library and Swift bindings the app links against.")]
 ffi profile="debug":
-    cargo build -p cuvee-ffi {{ if profile == "release" { "--release" } else if profile == "debug" { "" } else { error("profile is debug or release") } }}
+    just _build-ffi {{profile}}
     rm -rf {{generated}} {{swift_bindings}}
     mkdir -p {{generated}}/include {{swift_bindings}}
     cargo run -q -p uniffi-bindgen -- generate --library target/{{profile}}/libcuvee_ffi.dylib --language swift --out-dir {{generated}}/bindings
@@ -90,6 +164,26 @@ ffi profile="debug":
     mv {{generated}}/bindings/cuvee_ffiFFI.modulemap {{generated}}/include/module.modulemap
     rmdir {{generated}}/bindings
     xcodebuild -create-xcframework -library target/{{profile}}/libcuvee_ffi.a -headers {{generated}}/include -output {{generated}}/CuveeFFI.xcframework
+
+# Builds the engine library. A release build ships, so the paths rustc writes
+# into it, such as panic locations, are renamed: the Cargo and rustup homes
+# and this checkout become /cargo, /rustup and /cuvee, and the app names no
+# builder's folder (`check-bundle-paths`). Cargo's trim-paths would do this
+# but is not stable. Debug builds keep the real paths, and their cache.
+_build-ffi profile:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    remap() { printf -- '--remap-path-prefix=%s=%s' "$1" "$2"; }
+    case "{{profile}}" in
+        debug) cargo build -p cuvee-ffi ;;
+        release)
+            # One flag per field, separated as CARGO_ENCODED_RUSTFLAGS takes
+            # them, so a home folder with spaces stays one path.
+            flags="$(remap "${CARGO_HOME:-$HOME/.cargo}" /cargo)"$'\x1f'"$(remap "${RUSTUP_HOME:-$HOME/.rustup}" /rustup)"$'\x1f'"$(remap "{{justfile_directory()}}" /cuvee)"
+            CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p cuvee-ffi --release
+            ;;
+        *) echo "profile is debug or release" >&2; exit 1 ;;
+    esac
 
 # Builds the Swift app against a fresh Rust build.
 app: ffi
@@ -126,13 +220,75 @@ macos_minimum := "15.0"
 # Assets.car for macOS 26 and later, AppIcon.icns for earlier systems, and
 # AppIcon-Info.plist with the two Info.plist keys naming them. Needs Xcode 26
 # or later, whose actool reads Icon Composer documents.
+#
+# actool gets absolute paths: it can resolve relative ones against the
+# folder of an earlier run, such as another checkout's, and then reads and
+# writes there.
 [doc("Compiles assets/brand/AppIcon.icon into an app's icon resources.")]
 app-icon folder:
-    mkdir -p {{folder}}
-    xcrun actool assets/brand/AppIcon.icon --compile {{folder}} --platform macosx --minimum-deployment-target {{macos_minimum}} --app-icon AppIcon --output-partial-info-plist {{folder}}/AppIcon-Info.plist --output-format human-readable-text --notices --warnings --errors
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "{{folder}}"
+    folder="$(cd "{{folder}}" && pwd)"
+    xcrun actool "$PWD/assets/brand/AppIcon.icon" --compile "$folder" --platform macosx --minimum-deployment-target {{macos_minimum}} --app-icon AppIcon --output-partial-info-plist "$folder/AppIcon-Info.plist" --output-format human-readable-text --notices --warnings --errors
+
+# The app icon as a plain picture in the app's resources, for a run outside an
+# app bundle (`just run`), where macOS has no icon for the process.
+app_icon_png := "app/Sources/Cuvee/Resources/Icon/AppIcon.png"
+
+# Its width and height in pixels: a Dock icon at its largest magnification is
+# 256 points, 512 pixels on a Retina screen.
+app_icon_png_size := "512"
+
+# Rewrites the app's icon PNG from assets/brand/AppIcon.icon. Run after
+# `just brand` changes the icon. Needs Xcode 26 or later, as `app-icon` does.
+[doc("Rewrites the app's icon PNG from assets/brand/AppIcon.icon.")]
+app-icon-png: (_app-icon-png app_icon_png)
+
+# Fails when the app's icon PNG no longer matches assets/brand. Not part of
+# `check`: actool renders the icon, and only the Xcode it was written with is
+# known to give the same bytes.
+[doc("Fails when the app's icon PNG is out of date.")]
+check-app-icon-png:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    fresh="$(mktemp -d)"
+    trap 'rm -rf "$fresh"' EXIT
+    just _app-icon-png "$fresh/AppIcon.png"
+    cmp "$fresh/AppIcon.png" {{app_icon_png}} || { echo "{{app_icon_png}} is out of date: run \`just app-icon-png\`" >&2; exit 1; }
+
+_app-icon-png output:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    icon="$(mktemp -d)"
+    trap 'rm -rf "$icon"' EXIT
+    just --quiet app-icon "$icon" > /dev/null
+    mkdir -p "$(dirname "{{output}}")"
+    sips -s format png -Z {{app_icon_png_size}} "$icon/AppIcon.icns" --out "{{output}}" > /dev/null
 
 # The app's bundle identifier, as Apple and the Keychain know it.
 bundle_id := "com.l7aromeo.cuvee"
+
+# What the app's signature allows it beyond the hardened runtime's
+# defaults; the file says why.
+app_entitlements := "tools/release/Cuvee.entitlements"
+
+# The GitHub repository whose releases carry Cuvee and its update feed.
+repository := "l7aromeo/cuvee"
+
+# The update feed every installed Cuvee reads: the appcast attached to the
+# newest published release. GitHub redirects "latest" to it, and a draft or a
+# pre-release never becomes the latest.
+sparkle_feed_url := "https://github.com/" + repository + "/releases/latest/download/appcast.xml"
+
+# The public half of the EdDSA key that signs updates, in base64, as Sparkle
+# reads it, from `just sparkle-key`. The maintainer holds the private half;
+# every installed copy checks updates against this one, so it never changes.
+sparkle_public_key := "NxIuN5LulRKKb1DHfa21awspFDNDjXwyWB33/pajQac="
+
+# Sparkle's command-line tools, from the Sparkle package SwiftPM fetched for
+# the app, so they are the version of the framework the app links.
+sparkle_bin := "app/.build/artifacts/sparkle/Sparkle/bin"
 
 # The version an app or installer carries: the Cargo workspace's, the one
 # place it is set.
@@ -140,10 +296,17 @@ _version:
     @cargo pkgid -p cuvee-ffi | sed 's/.*[#@]//'
 
 # Builds build/Cuvee.app: the app in release against a release engine, its
-# Info.plist, its icon, and an ad hoc signature with the hardened runtime.
-# Ad hoc means signed by no one: macOS asks the user to allow the first open.
-[doc("Builds build/Cuvee.app, ad hoc signed.")]
-bundle: (ffi "release")
+# Info.plist, its icon, the third-party notices, and a signature with the
+# hardened runtime.
+#
+# With no `identity` the signature is ad hoc: signed by no one, so its
+# designated requirement is the code's own hash and changes with every build;
+# the Keychain then asks again after each update. A release is signed with
+# Cuvee's certificate instead: `identity` is its SHA-1 hash and `keychain` the
+# keychain file holding it (`just signing-keychain`). Either way macOS asks
+# the user to allow the first open, as the certificate is not Apple's.
+[doc("Builds build/Cuvee.app, signed ad hoc or with a given identity.")]
+bundle identity="" keychain="": (ffi "release")
     #!/usr/bin/env bash
     set -euo pipefail
     version="$(just _version)"
@@ -155,6 +318,29 @@ bundle: (ffi "release")
     bin="$(swift build --package-path app -c release --show-bin-path)"
     mkdir -p build/staging/Cuvee.app/Contents/MacOS build/staging/Cuvee.app/Contents/Resources
     cp "$bin/Cuvee" build/staging/Cuvee.app/Contents/MacOS/Cuvee
+    # Frameworks the app links, such as Sparkle, go in Contents/Frameworks,
+    # copied with ditto to keep their symbolic links.
+    for framework in "$bin"/*.framework; do
+        if [ -e "$framework" ]; then
+            mkdir -p build/staging/Cuvee.app/Contents/Frameworks
+            ditto "$framework" "build/staging/Cuvee.app/Contents/Frameworks/$(basename "$framework")"
+        fi
+    done
+    # The executable looks for them there. SwiftPM's search paths outside
+    # the system point into the build machine's toolchains, which name the
+    # builder's home folder and which an installed app has no use for, so
+    # they go; the signature that changes is made again below.
+    executable=build/staging/Cuvee.app/Contents/MacOS/Cuvee
+    otool -l "$executable" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }' | while read -r rpath; do
+        case "$rpath" in
+            /usr/lib/* | @*) ;;
+            *) install_name_tool -delete_rpath "$rpath" "$executable" 2> /dev/null ;;
+        esac
+    done
+    install_name_tool -add_rpath @executable_path/../Frameworks "$executable" 2> /dev/null
+    # The linker's debug map names every source folder and object file on
+    # the build machine; nothing reads it in an installed app.
+    strip -S "$executable"
     # SwiftPM writes a target's resources as a bundle beside the executable;
     # an app finds them in Contents/Resources.
     for resources in "$bin"/*.bundle; do
@@ -162,6 +348,8 @@ bundle: (ffi "release")
     done
     just app-icon build/icon
     cp build/icon/Assets.car build/icon/AppIcon.icns build/staging/Cuvee.app/Contents/Resources/
+    # The licences of the code the app carries ask to travel with it.
+    cp THIRD_PARTY_NOTICES.txt build/staging/Cuvee.app/Contents/Resources/
     plist=build/staging/Cuvee.app/Contents/Info.plist
     plutil -create xml1 "$plist"
     plutil -insert CFBundleIdentifier -string {{bundle_id}} "$plist"
@@ -175,21 +363,142 @@ bundle: (ffi "release")
     plutil -insert LSMinimumSystemVersion -string {{macos_minimum}} "$plist"
     plutil -insert LSApplicationCategoryType -string public.app-category.utilities "$plist"
     plutil -insert NSHighResolutionCapable -bool true "$plist"
+    # Sparkle's settings. The app runs its own check at launch, so Sparkle's
+    # schedule, and the prompt asking the user to allow it, stay off. An
+    # update must carry a valid EdDSA signature before it is unpacked, and
+    # the feed and its release notes must be signed too.
+    plutil -insert SUFeedURL -string "{{sparkle_feed_url}}" "$plist"
+    if [ -n "{{sparkle_public_key}}" ]; then plutil -insert SUPublicEDKey -string "{{sparkle_public_key}}" "$plist"; fi
+    plutil -insert SUEnableAutomaticChecks -bool false "$plist"
+    plutil -insert SUVerifyUpdateBeforeExtraction -bool true "$plist"
+    plutil -insert SURequireSignedFeed -bool true "$plist"
     # The icon's keys as actool wrote them, merged rather than restated.
     /usr/libexec/PlistBuddy -c "Merge build/icon/AppIcon-Info.plist" "$plist"
     plutil -lint "$plist"
-    codesign --force --sign - --options runtime build/staging/Cuvee.app
-    codesign --verify --deep --strict build/staging/Cuvee.app
+    just _sign build/staging/Cuvee.app "{{identity}}" "{{keychain}}"
     rm -rf build/Cuvee.app
     mv build/staging/Cuvee.app build/Cuvee.app
     rmdir build/staging
 
-# Packs build/Cuvee.app into build/Cuvee-<version>.dmg, a disk image to drag
-# the app from into Applications, with its SHA-256 beside it.
-[doc("Builds build/Cuvee-<version>.dmg and its checksum.")]
-dmg: bundle
+# Signs an app with the hardened runtime, ad hoc when `identity` is empty,
+# then verifies it and prints its designated requirement. No secure
+# timestamp: only notarisation checks one, and a self-signed app is not
+# notarised.
+#
+# Code inside the app is signed first, innermost first, because a signature
+# seals the signatures of the code it contains: each framework's helpers
+# (Sparkle's XPC services, Updater.app and Autoupdate), then the framework,
+# then the app. A helper keeps the entitlements it was built with, such as
+# the downloader's sandbox. The app gets Cuvee's own entitlements.
+_sign app identity keychain:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [ -n "{{identity}}" ] && [ -z "{{keychain}}" ]; then echo "an identity needs the keychain holding it" >&2; exit 1; fi
+    sign() {
+        if [ -z "{{identity}}" ]; then
+            codesign --force --sign - --options runtime "$@"
+        else
+            codesign --force --sign "{{identity}}" --keychain "{{keychain}}" --options runtime --timestamp=none "$@"
+        fi
+    }
+    for framework in "{{app}}"/Contents/Frameworks/*.framework; do
+        if [ ! -e "$framework" ]; then continue; fi
+        current="$framework/Versions/Current"
+        for helper in "$current"/XPCServices/*.xpc "$current"/*.app "$current"/Autoupdate; do
+            if [ -e "$helper" ]; then sign --preserve-metadata=entitlements "$helper"; fi
+        done
+        sign "$framework"
+    done
+    sign --entitlements "{{app_entitlements}}" "{{app}}"
+    codesign --verify --deep --strict "{{app}}"
+    # An ad hoc signature's requirement is implied, printed after a `#`.
+    codesign --display --requirements - "{{app}}" 2>&1 | grep -E '^(# )?designated =>'
+
+# Opens a keychain file in `folder` holding the code-signing identity in
+# `p12`, whose password is in CUVEE_SIGNING_P12_PASSWORD, and prints the
+# identity's SHA-1 hash for `just bundle`. The keychain is never added to the
+# search list and has a random password nobody keeps: codesign is pointed at
+# it by path, and it is deleted with `security delete-keychain` when done.
+[doc("Imports a .p12 into a new keychain file and prints its identity's hash.")]
+signing-keychain p12 folder:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${CUVEE_SIGNING_P12_PASSWORD:?set it to the password of the .p12 file}"
+    keychain="$(cd "{{folder}}" && pwd)/signing.keychain-db"
+    keychain_password="$(openssl rand -base64 32)"
+    security create-keychain -p "$keychain_password" "$keychain"
+    # No timeout and no lock on sleep, so a long build still finds it open.
+    security set-keychain-settings "$keychain"
+    security unlock-keychain -p "$keychain_password" "$keychain"
+    security import "{{p12}}" -k "$keychain" -f pkcs12 -P "$CUVEE_SIGNING_P12_PASSWORD" -T /usr/bin/codesign > /dev/null
+    # Lets codesign use the key without a dialog, which a runner cannot answer.
+    security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+    identities="$(security find-identity -p codesigning "$keychain" | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) .*/\1/p' | sort -u)"
+    if [ "$(printf '%s\n' "$identities" | grep -c .)" != 1 ]; then
+        echo "{{p12}} must hold exactly one code-signing identity" >&2
+        exit 1
+    fi
+    echo "$identities"
+
+# Days Cuvee's own certificate is valid. Long, because an expired
+# certificate cannot sign, and a new one has a new hash: the designated
+# requirement changes and every user's Keychain asks once more after the
+# update that brings it.
+signing_certificate_days := "7305"
+
+# The SHA-1 of Cuvee's signing certificate, as `just signing-certificate`
+# prints it. A release signed with any other certificate has a different
+# designated requirement, and every user's Keychain asks again, so a release
+# refuses one. The maintainer holds the certificate and its private key.
+signing_certificate_sha1 := "A544DBE3CDE5E7B4FC1A12550DD14505EABE5CB7"
+
+# Creates Cuvee's code-signing certificate, self-signed, as
+# `folder`/Cuvee.p12 with the password in CUVEE_SIGNING_P12_PASSWORD, and
+# prints its SHA-1 for `signing_certificate_sha1`. For the maintainer to run
+# once; the .p12 then goes into a backup and, for releases, the workflow's
+# secrets (CONTRIBUTING.md). The private key exists nowhere else.
+[doc("Creates Cuvee's self-signed code-signing certificate as a .p12 (owner only).")]
+signing-certificate folder: (_signing-certificate folder "Cuvee" signing_certificate_days)
+
+# A throwaway certificate for testing the signing recipes, valid for a day.
+[doc("Creates a throwaway code-signing certificate for tests, as a .p12.")]
+test-signing-certificate folder: (_signing-certificate folder "Cuvee Test" "1")
+
+# A self-signed RSA certificate limited to code signing, and its key, packed
+# into `folder`/<name>.p12 with algorithms `security import` reads. Never
+# over an existing .p12, which may hold the only copy of a key, and readable
+# by its owner only. The key's PEM file is deleted once packed. Prints the
+# certificate's name, expiry and SHA-1, nothing private.
+_signing-certificate folder name days:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${CUVEE_SIGNING_P12_PASSWORD:?set it to the password the .p12 file gets}"
+    p12="{{folder}}/{{name}}.p12"
+    if [ -e "$p12" ]; then echo "$p12 already exists" >&2; exit 1; fi
+    umask 077
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    openssl req -x509 -newkey rsa:3072 -noenc -quiet -keyout "$work/key.pem" -out "$work/cert.pem" \
+        -days {{days}} -subj "/CN={{name}}" \
+        -addext "basicConstraints=critical,CA:FALSE" \
+        -addext "keyUsage=critical,digitalSignature" \
+        -addext "extendedKeyUsage=critical,codeSigning" 2> "$work/req.log" || { cat "$work/req.log" >&2; exit 1; }
+    mkdir -p "{{folder}}"
+    openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" -name "{{name}}" \
+        -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 \
+        -passout env:CUVEE_SIGNING_P12_PASSWORD -out "$p12"
+    echo "wrote $p12"
+    openssl x509 -in "$work/cert.pem" -noout -subject -enddate
+    echo "signing_certificate_sha1: $(openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"
+
+# Packs build/Cuvee.app into build/Cuvee-<version>.dmg, a disk image to drag
+# the app from into Applications, with its SHA-256 beside it. `identity` and
+# `keychain` sign the app as `bundle` says.
+[doc("Builds build/Cuvee-<version>.dmg and its checksum.")]
+dmg identity="" keychain="": (bundle identity keychain)
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just check-bundle-paths build/Cuvee.app
     version="$(just _version)"
     rm -rf build/dmg build/Cuvee-*.dmg build/Cuvee-*.dmg.sha256
     mkdir -p build/dmg
@@ -198,3 +507,122 @@ dmg: bundle
     hdiutil create -volname Cuvee -srcfolder build/dmg -format UDZO -ov "build/Cuvee-$version.dmg"
     rm -rf build/dmg
     (cd build && shasum -a 256 "Cuvee-$version.dmg" > "Cuvee-$version.dmg.sha256")
+
+# Fails when any file in `app` contains the builder's home folder or another
+# path under /Users. Such a path is private (AGENTS.md), and a DMG would
+# carry it to everyone who downloads Cuvee; `just dmg` runs this first.
+[doc("Fails when an app bundle contains a path under a home folder.")]
+check-bundle-paths app="build/Cuvee.app":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    found=0
+    while IFS= read -r -d '' file; do
+        # grep finding nothing is the good case, not a failure.
+        count="$({ LC_ALL=C grep -a -o -F -e "$HOME" -e /Users/ "$file" || true; } | wc -l | tr -d ' ')"
+        if [ "$count" != 0 ]; then
+            echo "${file#"{{app}}"/} names a home folder $count times" >&2
+            found=1
+        fi
+    done < <(find "{{app}}" -type f -print0)
+    if [ "$found" != 0 ]; then echo "{{app}} must not ship as it is" >&2; exit 1; fi
+    echo "{{app}} names no home folder"
+
+# Builds build/Cuvee-<version>.dmg as a release is built: signed with the
+# certificate in `p12`, whose password is in CUVEE_SIGNING_P12_PASSWORD, and
+# carrying sparkle_public_key. Refuses a certificate other than
+# signing_certificate_sha1's. The keychain the certificate is opened in lives
+# in a temporary folder for this run only. Publishes nothing.
+[doc("Builds the DMG as a release is built, from Cuvee's .p12; publishes nothing.")]
+release-dmg p12:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "{{signing_certificate_sha1}}" ]; then echo "signing_certificate_sha1 is empty: set it to the certificate's SHA-1" >&2; exit 1; fi
+    if [ -z "{{sparkle_public_key}}" ]; then echo "sparkle_public_key is empty: the app would carry no key to check updates with" >&2; exit 1; fi
+    folder="$(mktemp -d)"
+    trap 'if [ -e "$folder/signing.keychain-db" ]; then security delete-keychain "$folder/signing.keychain-db"; fi; rm -rf "$folder"' EXIT
+    identity="$(just signing-keychain "{{p12}}" "$folder")"
+    if [ "$identity" != "{{signing_certificate_sha1}}" ]; then
+        echo "{{p12}} holds the certificate $identity, not signing_certificate_sha1 {{signing_certificate_sha1}}" >&2
+        exit 1
+    fi
+    # Passed on, as a nested just reads the justfile afresh.
+    just --set sparkle_public_key "{{sparkle_public_key}}" dmg "$identity" "$folder/signing.keychain-db"
+
+# Creates the EdDSA key that signs Cuvee's updates: writes the private key to
+# `file`, which must not exist, and prints the public key for
+# `sparkle_public_key`. For the maintainer to run once; the private key then
+# goes into the release workflow's secrets and a backup (CONTRIBUTING.md).
+# Sparkle's own generate_keys would keep it in the login keychain instead.
+[doc("Creates the EdDSA key that signs updates (maintainer only).")]
+sparkle-key file:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    public="$(swift tools/release/ed25519.swift generate "{{file}}")"
+    echo "wrote {{file}}"
+    echo "sparkle_public_key: $public"
+
+# Writes build/appcast.xml, the update feed announcing
+# build/Cuvee-<version>.dmg: one item with the DMG's address on this
+# version's release, its EdDSA signature, and the version's changelog as its
+# release notes. The private key is read from SPARKLE_ED_PRIVATE_KEY and
+# reaches Sparkle on standard input only. Run `just dmg` first. The feed is
+# checked after, in the same run, so values given with `--set` apply to the
+# check too.
+[doc("Writes build/appcast.xml for the DMG, signed with the update key.")]
+appcast: _check-sparkle-key && check-appcast
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(just _version)"
+    dmg="build/Cuvee-$version.dmg"
+    if [ ! -f "$dmg" ]; then echo "$dmg is missing: run \`just dmg\` first" >&2; exit 1; fi
+    # generate_appcast reads every archive in its folder, so it gets a folder
+    # with this DMG alone, and the version's notes beside it under its name.
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    cp "$dmg" "$work/"
+    just changelog-notes "$version" > "$work/Cuvee-$version.md"
+    printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "{{sparkle_bin}}/generate_appcast" --ed-key-file - \
+        --download-url-prefix "https://github.com/{{repository}}/releases/download/v$version/" \
+        --embed-release-notes --maximum-deltas 0 -o "$work/appcast.xml" "$work"
+    mv "$work/appcast.xml" build/appcast.xml
+
+# Fails unless build/appcast.xml announces build/Cuvee-<version>.dmg and
+# nothing else: one item, with the DMG's address, version and length, an
+# EdDSA signature that sparkle_public_key accepts, and a feed signature
+# Sparkle accepts. Needs SPARKLE_ED_PRIVATE_KEY, as sign_update checks the
+# feed against the key's public half.
+[doc("Fails unless build/appcast.xml matches the DMG it announces.")]
+check-appcast: _check-sparkle-key
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(just _version)"
+    dmg="build/Cuvee-$version.dmg"
+    feed=build/appcast.xml
+    field() { xmllint --xpath "$1" "$feed"; }
+    problems=0
+    expect() {
+        if [ "$2" != "$3" ]; then
+            echo "$feed: $1 is \"$2\", not \"$3\"" >&2
+            problems=1
+        fi
+    }
+    expect "the number of items" "$(field 'count(//item)')" 1
+    expect "the download address" "$(field 'string(//item/enclosure/@url)')" "https://github.com/{{repository}}/releases/download/v$version/Cuvee-$version.dmg"
+    expect "the version" "$(field 'string(//item/*[local-name()="version"])')" "$version"
+    expect "the version shown" "$(field 'string(//item/*[local-name()="shortVersionString"])')" "$version"
+    expect "the length" "$(field 'string(//item/enclosure/@length)')" "$(stat -f %z "$dmg")"
+    if [ "$problems" != 0 ]; then exit 1; fi
+    swift tools/release/ed25519.swift verify "{{sparkle_public_key}}" "$dmg" "$(field 'string(//item/enclosure/@*[local-name()="edSignature"])')"
+    printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "{{sparkle_bin}}/sign_update" --verify --ed-key-file - "$feed"
+
+# Fails unless SPARKLE_ED_PRIVATE_KEY is the key whose public half the app
+# carries: an update signed with any other is one no installed copy accepts.
+_check-sparkle-key:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${SPARKLE_ED_PRIVATE_KEY:?set it to the private EdDSA key that signs updates}"
+    if [ -z "{{sparkle_public_key}}" ]; then echo "sparkle_public_key is empty: the app would carry no key to check updates with" >&2; exit 1; fi
+    if [ "$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | swift tools/release/ed25519.swift public)" != "{{sparkle_public_key}}" ]; then
+        echo "SPARKLE_ED_PRIVATE_KEY is not the key whose public half is sparkle_public_key" >&2
+        exit 1
+    fi

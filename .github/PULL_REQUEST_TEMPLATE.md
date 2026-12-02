@@ -24,7 +24,7 @@ which file you edited.
 - [ ] `just check` passes
 - [ ] A new test fails without this change, or the change alters no behaviour
 - [ ] The docs and the code comments it affects are updated
-- [ ] `THIRD_PARTY_NOTICES.txt` is regenerated, or `Cargo.lock` did not change
+- [ ] `THIRD_PARTY_NOTICES.txt` is regenerated, or neither `Cargo.lock`, the app's Swift packages nor its fonts changed
 - [ ] Nothing wrote to a real install: tests work on copies
 - [ ] No files or copied bytes from CrossOver, the Game Porting Toolkit or Yaagl beyond what a patch site needs
 - [ ] No plans, notes or other working files are committed

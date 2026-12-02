@@ -69,8 +69,13 @@ image they attach; one left behind by an interrupted run shows in
   [changelog.d/README.md](changelog.d/README.md) describes. Do not edit
   `CHANGELOG.md`; it is assembled from the fragments when a release is
   prepared.
-- **Third-party notices**, when `Cargo.lock` changes: run `just notices` and
-  commit `THIRD_PARTY_NOTICES.txt`.
+- **Third-party notices**, when `Cargo.lock`, the app's Swift packages or
+  its bundled fonts change: run `just notices` and commit
+  `THIRD_PARTY_NOTICES.txt`. Each package `app/Package.resolved` pins has its
+  licence in `tools/release/licenses/<identity>.txt`, copied unchanged from
+  the pinned release under a first line naming that version. A font under
+  `app/Sources/Cuvee/Resources/Fonts` has its licence file in the same
+  folder.
 - **Commits.** [Conventional Commits](https://www.conventionalcommits.org/):
   an imperative subject under 70 characters, such as `fix(core): refuse a
   bundle that is running`, and a body that says why.
@@ -82,6 +87,81 @@ image they attach; one left behind by an interrupted run shows in
 - Anything private: an Apple ID, cookies, tokens, host names, local paths
   with a user name. Sample data is invented.
 - Plans, notes and other working files.
+
+## Signing a release
+
+A local `just bundle` or `just dmg` signs the app ad hoc. A release is
+signed with Cuvee's own self-signed certificate, so every version has the
+same designated requirement and the Keychain keeps trusting the app after an
+update. `just bundle <identity> <keychain>` signs with it, and
+`just signing-keychain` opens a keychain file holding it.
+
+`just bundle` puts the frameworks the app links, Sparkle's among them, in
+`Contents/Frameworks` and signs everything inside the app before the app.
+The app's signature carries `tools/release/Cuvee.entitlements`, which turns
+off library validation: a self-signed certificate has no Apple team, and
+without it the app could not load the Sparkle it carries.
+
+Nothing in a shipped app may name the machine it was built on. A release
+build of the engine renames the Cargo and rustup homes and the checkout to
+`/cargo`, `/rustup` and `/cuvee`, `just bundle` strips the executable's
+debug map, and `just dmg` refuses a bundle in which
+`just check-bundle-paths` still finds a home folder.
+
+The maintainer creates the certificate and the update key once, in their
+own terminal; the private halves never leave their Mac and its backups:
+
+```bash
+read -rs CUVEE_SIGNING_P12_PASSWORD && export CUVEE_SIGNING_P12_PASSWORD
+just signing-certificate <folder>
+just sparkle-key <file>
+```
+
+`signing-certificate` writes `<folder>/Cuvee.p12` and prints the
+certificate's name, its expiry and `signing_certificate_sha1: <hash>`;
+`sparkle-key` writes the private key to `<file>` and prints
+`sparkle_public_key: <key>`. Neither overwrites an existing file, both
+files are readable by their owner only, and neither prints anything
+private. The two printed values go into the justfile's constants of the
+same names.
+
+`just release-dmg <folder>/Cuvee.p12`, with the same password set, builds
+the DMG as a release is built: signed with that certificate, which must be
+`signing_certificate_sha1`'s, and carrying `sparkle_public_key`. It
+publishes nothing.
+
+`just test-signing-certificate <folder>` makes a throwaway certificate for
+trying this; keep it and its keychain in a temporary folder, never in the
+login keychain, and delete them with `security delete-keychain` and `rm`.
+
+Updates are signed apart from the app, with an EdDSA key Sparkle checks
+before it installs anything. `just sparkle-key <file>` creates one without
+the Keychain and prints its public half, which goes in the justfile's
+`sparkle_public_key`; `just appcast` writes the update feed for a DMG with
+the private key from `SPARKLE_ED_PRIVATE_KEY`, and `just check-appcast`
+checks the feed against the DMG.
+
+Two secrets cannot be replaced without cost, so the maintainer keeps a
+backup of each outside GitHub:
+
+- **The certificate's `.p12` file and its password.** A new certificate
+  changes the designated requirement, and every user's Keychain asks again
+  after the update that brings it.
+- **The private EdDSA key that signs updates.** Cuvee's certificate is not
+  an Apple Developer ID, so Sparkle cannot rotate to a new key: without this
+  one, installed copies can never update again.
+
+## Releasing
+
+Set the version in `Cargo.toml`, run `just changelog-assemble <version>`,
+and merge that. A tag `v<version>` on it then runs
+`.github/workflows/release.yml`: `just check`, then `just release-dmg` and
+`just appcast`, whose DMG, checksum and update feed are attached to a draft
+release. The maintainer tries the
+DMG and publishes the draft; installed copies see the version only then,
+because a draft never becomes the latest release the feed address leads
+to. The workflow reads three secrets: `CUVEE_SIGNING_P12` (the `.p12` file
+in base64), `CUVEE_SIGNING_P12_PASSWORD` and `SPARKLE_ED_PRIVATE_KEY`.
 
 ## Security issues
 
