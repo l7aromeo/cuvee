@@ -29,10 +29,12 @@ use x509_cert::time::{Time, Validity};
 
 use crate::authenticode::issued_by;
 
-/// RSA modulus size for both keys (decision D3).
+/// RSA modulus size for both keys: 3072 bits is 128-bit security
+/// (NIST SP 800-57), enough for the certificates' whole lifetime.
 pub const KEY_BITS: usize = 3072;
-/// How long both certificates are valid: ten 365-day years, in seconds
-/// (decision D3).
+/// How long both certificates are valid: ten 365-day years, in seconds.
+/// Long, because the root's key is dropped once it has issued the leaf:
+/// a new leaf needs a new root, registered again in every bottle.
 const VALIDITY: Duration = Duration::from_secs(315_360_000);
 /// Bytes of randomness in a serial number. 16 keeps it unique and, with
 /// the top bit cleared, within RFC 5280's 20 positive octets.

@@ -56,7 +56,7 @@ jobs:
           fi
       - name: Lint, Rust tests, Swift tests, changelog
         run: just check
-      - name: Third-party notices match Cargo.lock and the app's fonts
+      - name: Third-party notices match Cargo.lock, the Swift packages and the fonts
         run: just check-notices
       # The same recipe the maintainer builds a local DMG with. It opens the
       # certificate in a keychain of its own and deletes it when done.

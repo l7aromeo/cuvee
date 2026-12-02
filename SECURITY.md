@@ -1,8 +1,10 @@
 # Security
 
-Cuvee rewrites binaries of other apps on your Mac, re-signs them, downloads
-software and holds an Apple Developer sign-in. A flaw in any of those
-matters.
+Cuvee rewrites binaries of other apps on your Mac and re-signs them. It
+adds its own root certificate to CrossOver bottles and signs the DLLs it
+puts there with a key kept in your Keychain. It downloads software, holds
+an Apple Developer sign-in, updates itself at every launch and can end
+leftover Wine processes. A flaw in any of those matters.
 
 ## Report a vulnerability
 
@@ -32,8 +34,16 @@ Fixes go into the next release. Only the latest release is supported.
 - The Apple sign-in: anything that lets the password reach Cuvee, lets the
   sign-in page load from a host that is not Apple's, or puts the session
   cookies anywhere but the Keychain, including a log.
+- Cuvee's signing chain: anything that makes Cuvee sign a file it did not
+  install, gets its signing key out of the Keychain, or has a bottle trust
+  a root that is not Cuvee's.
 - Downloads: anything that lets a download be replaced on the way, or
-  installed without the check it should pass.
+  installed without the check it should pass, including DXMT's builds from
+  [l7aromeo/dxmt-builds](https://github.com/l7aromeo/dxmt-builds).
+- Updates: anything that gets an update installed without a signature from
+  Cuvee's update key, or a list of releases the key did not sign.
+- Force Quit: anything that makes Cuvee end a process that is not a
+  leftover Wine process.
 - The release builds and the workflow that makes them.
 
 Out of scope: that a patched runner no longer carries its vendor's code
