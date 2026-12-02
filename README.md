@@ -10,9 +10,9 @@ A macOS app that patches Wine-based game runners so Windows games see the
 graphics setup they expect. It works on [CrossOver](https://www.codeweavers.com/crossover)
 and [Yaagl](https://github.com/yaagl/yet-another-anime-game-launcher).
 
-> **Status: early development.** Nothing is released, and the app on `main`
-> does not patch anything yet. This page describes what is being built; it
-> is updated as each part lands.
+> **Status: not released yet.** The app on `main` does everything this page
+> describes; the first release is being prepared. Until then, build it from
+> source.
 
 ## What it is for
 
@@ -22,18 +22,33 @@ Windows that the GPU is Apple's: in the device list, in `EnumDisplayDevices`
 and in WMI (`Win32_VideoController`). A game that asks there concludes that
 no NVIDIA card is present and hides features such as DLSS.
 
-Cuvee makes the three agree, and keeps the runner's graphics components
-current:
+Cuvee makes them agree, and keeps the runner's graphics components current.
+Each runner has its own page; changes are queued and applied together.
 
-- **Patch Wine.** The GPU identity Wine reports (`winemac.so`, `win32u.so`),
-  and the matching settings of each bottle.
-- **Patch GPTK.** Apple's Game Porting Toolkit (D3DMetal), downloaded from
-  Apple with your own Apple Developer account and installed into the runner.
-- **Patch DXMT.** A [DXMT](https://github.com/3Shain/dxmt) build from its
-  GitHub releases or recent builds, installed into the runner.
+- **Patch Wine.** Wine (`winemac.so`, `win32u.so`) reports an NVIDIA card,
+  and each bottle's settings give D3DMetal or DXMT the same one. CrossOver
+  reports an NVIDIA GeForce RTX 5090, Yaagl an RTX 4090, both with driver
+  999.99. On Yaagl, DXMT's settings (`dxmt.conf`) and its NVIDIA mode are
+  set too. Each Yaagl edition, such as Yaagl OS or Yaagl ZZZ OS, has its
+  own Wine and its own page.
+- **Install GPTK.** Apple's Game Porting Toolkit (D3DMetal), downloaded
+  from Apple with your own Apple Account and installed into CrossOver. Each
+  D3DMetal bottle gets GPTK's `nvapi64.dll` and `nvngx.dll`.
+- **Install DXMT.** A [DXMT](https://github.com/3Shain/dxmt) release, or a
+  recent build of its main branch, installed into CrossOver or Yaagl with
+  an NVAPI that reports the runner's card. Direct3D 12 is optional, and on
+  CrossOver only. Each DXMT bottle gets DXMT's `nvapi64.dll` and
+  `nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none; a bottle can
+  take them from a CrossOver that already has Cuvee's DXMT, with no new
+  build.
+- **What games see.** Each runner and bottle shows the card and driver
+  that Wine's device list, DXGI and NVAPI each report, and warns when one
+  of them names a different card.
 
 Every change can be put back: Cuvee keeps the original of each file it
-replaces and restores it only onto the build it came from.
+replaces and restores it only onto the build it came from. One exception: a
+DXMT folder another tool built and signed is replaced without being kept,
+because the vendor's files were already gone; the log says so.
 
 ## What it changes on your Mac
 
@@ -41,25 +56,71 @@ Cuvee changes files inside software you installed. Read this before using
 it.
 
 - It replaces bytes in binaries inside the runner's app bundle and re-signs
-  them ad hoc. The runner's own code signature no longer covers those files.
-- It refuses to guess. A binary it does not recognise exactly is left
-  untouched and reported as unsupported.
-- It does not start while the runner is open, and it does not touch a
-  runner that was downloaded and never opened.
+  them ad hoc, and it replaces the runner's D3DMetal and DXMT folders. The
+  runner's own code signature no longer covers those files.
+- In a CrossOver bottle it changes `cxbottle.conf` (the card the backend
+  reports, and `DXMT_ENABLE_NVEXT`), adds Cuvee's own root certificate to
+  the trusted roots in `user.reg`, and puts DLLs into `system32`. Restore
+  takes out only what Cuvee added.
+- The DLLs it puts into bottles are signed by Cuvee's own certificate
+  chain, which the bottle trusts through that root. The signing key is made
+  on this Mac the first time it is needed and kept in your Keychain, for
+  this Mac only; it is never synced or written to a file.
+- It refuses to guess. A binary or folder it does not recognise exactly is
+  left untouched and reported as unsupported.
+- It does not start while the runner is open, while a Windows process of
+  the runner or of a bottle it would change is running, while a file it
+  needs is not writable or its disk has no room, or on a runner that was
+  downloaded and never opened. The refusal names what is in the way.
+- A Wine process left by a runner that is no longer installed blocks
+  nothing, but Cuvee lists it, with a Force Quit button. That ends only the
+  processes listed, after checking again that each is still such a
+  leftover.
 - A game with anti-cheat may object to a modified runner or to the GPU it is
   shown. That risk is yours to weigh.
 - Updating the runner brings its own files back. Cuvee then shows the runner
   as not patched.
 
+Cuvee keeps what it needs in `~/Library/Application Support/Cuvee`: the
+originals under `Originals/<runner>/<version>`, each bottle's under
+`Bottles/`, a record of what it installed under `Installed/`, its public
+certificates under `Signing/`, and downloads while they are prepared.
+
 Cuvee ships no part of CrossOver, Yaagl, the Game Porting Toolkit or DXMT.
 The Game Porting Toolkit is downloaded from Apple under Apple's terms, with
 the account you sign in with on Apple's own page. Cuvee never sees your
-Apple ID password; it keeps the sign-in cookies in your Keychain.
+Apple ID password; it keeps the sign-in cookies in your Keychain. DXMT's
+releases come from DXMT's own repository; its recent builds come from
+[l7aromeo/dxmt-builds](https://github.com/l7aromeo/dxmt-builds), which
+republishes the builds DXMT's CI makes, so no GitHub sign-in is needed.
+
+## Updates
+
+Each time Cuvee opens, before its window shows anything else, it checks for
+a newer release and installs it; there is no way to skip one. An update is
+installed only if it carries a signature from Cuvee's update key, and the
+list of releases must be signed too. When the check cannot finish, for
+example offline, Cuvee opens as usual and says why. The app `just run`
+starts carries no update key and does not check.
+
+## What it connects to
+
+- `developer.apple.com` and Apple's sign-in pages, to sign in and to list
+  and download the Game Porting Toolkit. The sign-in window loads Apple's
+  pages only.
+- `api.github.com`, `github.com` and `release-assets.githubusercontent.com`,
+  to list and download DXMT builds.
+- Cuvee's own releases on `github.com`, to check for and download updates.
+
+Nothing else: no analytics and no account of Cuvee's own.
 
 ## Requirements
 
 - macOS 15 or later on Apple silicon.
 - CrossOver or Yaagl, installed and opened at least once.
+- For GPTK, an Apple Account that can sign in to developer.apple.com.
+- An internet connection for GPTK, DXMT and updates; patching Wine needs
+  none.
 
 ## Install
 
@@ -85,8 +146,13 @@ You need Xcode 26 or later, a current stable [Rust](https://rustup.rs/) and
 [just](https://github.com/casey/just).
 
 ```bash
-just run
+just sample
 ```
+
+opens the app on sample data, with no engine behind it, so no runner or
+bottle changes; `just sample --sample=allStates` shows one of every state
+the window has. `just run` opens it on the real engine, which changes your
+runners and bottles when you apply.
 
 `just bundle` builds `build/Cuvee.app`, signed ad hoc, and `just dmg` packs
 it into `build/Cuvee-<version>.dmg` with its SHA-256 beside it.
@@ -96,11 +162,17 @@ a change must pass.
 
 ## How it is built
 
-- `crates/cuvee-core`: the patching engine, plain Rust. All logic lives
-  here.
+- `crates/cuvee-core`: the engine, plain Rust. All logic lives here.
 - `crates/cuvee-ffi`: the engine's Swift-facing surface, through
-  [UniFFI](https://mozilla.github.io/uniffi-rs/).
-- `app`: the SwiftUI app, a Swift package.
+  [UniFFI](https://mozilla.github.io/uniffi-rs/); `crates/uniffi-bindgen`
+  writes the bindings.
+- `app`: a Swift package. `Cuvee` is the SwiftUI app, `CuveeKit` its model
+  and everything testable without a window, `CuveeBackend` the generated
+  bindings.
+- `crates/xtask`: the repository's chores, such as the changelog.
+- `tools/brand`: draws the artwork in `assets/brand`.
+- `tools/release`: what a release needs besides the code, such as the
+  app's entitlements and the licences of the Swift packages.
 
 ## Contributing
 
