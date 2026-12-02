@@ -516,7 +516,7 @@ private struct CommitsFirstEngine: PatchEngine {
     await model.refresh()
     #expect(model.appleSession == nil)
     #expect(try store.load() == nil)
-    #expect(model.gptkVersions == .signInNeeded("Apple asks to sign in again."))
+    #expect(model.gptkVersions == .signInNeeded(Sample.signInNeededSentence))
     #expect(model.notice == nil)
 }
 
