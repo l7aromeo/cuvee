@@ -20,6 +20,10 @@ private let inBottle = process(2535, [removedCrossOver, bottle.appending(path: "
 private let outsideBottles = process(4100, [removedCrossOver, "/private/tmp"])
 
 extension PreviewEngine {
+    fileprivate func stick(_ pid: UInt32?) {
+        unkillable = pid.map { [$0] } ?? []
+    }
+
     fileprivate func set(leftovers: [CuveeKit.WineProcess], runners: [CuveeKit.Runner]? = nil) {
         self.leftovers = leftovers
         if let runners { self.runners = runners }
@@ -55,7 +59,7 @@ private func loaded(
     #expect(
         model.leftoverNote(of: preview)
             == "Wine processes from a CrossOver that is no longer installed are still running: "
-            + "winedevice.exe (pid 2535), winedevice.exe (pid 92902). Force Quit them in Activity Monitor.")
+            + "winedevice.exe (pid 2535), winedevice.exe (pid 92902).")
     #expect(leftoverLines(model).isEmpty)
 }
 
@@ -79,7 +83,7 @@ private func loaded(
     #expect(
         model.leftoverNote(of: preview)
             == "A Wine process from a CrossOver that is no longer installed is still running: "
-            + "winedevice.exe (pid 2535). Force Quit it in Activity Monitor.")
+            + "winedevice.exe (pid 2535).")
 }
 
 @Test @MainActor func aProcessInNoBottleGoesToTheLogNotThePage() async throws {
@@ -90,6 +94,15 @@ private func loaded(
         leftoverLines(model) == [
             "A Wine process from a CrossOver that is no longer installed is still running: "
                 + "winedevice.exe (pid 4100). Force Quit it in Activity Monitor."
+        ])
+}
+
+@Test @MainActor func severalLoggedProcessesAreToldToQuitInThePlural() async {
+    let (model, _) = await loaded(leftovers: [outsideBottles, process(4200, ["/private/tmp"])])
+    #expect(
+        leftoverLines(model) == [
+            "Wine processes from a CrossOver that is no longer installed are still running: "
+                + "winedevice.exe (pid 4100), winedevice.exe (pid 4200). Force Quit them in Activity Monitor."
         ])
 }
 
@@ -171,4 +184,138 @@ private final class LeftoverBridge: CuveeEngine, @unchecked Sendable {
         await BackendEngine(engine: LeftoverBridge()).leftoverWineProcesses() == [
             CuveeKit.WineProcess(pid: 2535, name: "winedevice.exe", files: ["/Gone/CrossOver.app", "/B/D3DMetal/drive_c"])
         ])
+}
+
+// MARK: - Force Quit
+
+/// Lists the leftovers given and answers a Force Quit as told, counting
+/// the calls.
+private final class QuitEngine: PatchEngine {
+    let leftovers: Mutex<[CuveeKit.WineProcess]>
+    let answers: Mutex<[UInt32: ForceQuitResult.Outcome]>
+    let asked = Mutex<[[UInt32]]>([])
+
+    init(_ leftovers: [CuveeKit.WineProcess], answers: [UInt32: ForceQuitResult.Outcome]) {
+        self.leftovers = Mutex(leftovers)
+        self.answers = Mutex(answers)
+    }
+
+    func listRunners() async throws -> [CuveeKit.Runner] {
+        [CuveeKit.Runner(kind: .crossover, name: "CrossOver", path: Sample.crossOver, version: nil, wine: .original)]
+    }
+    func inspectRunner(at url: URL) async throws -> CuveeKit.Runner { throw CuveeKit.EngineError.notImplemented("") }
+    func listBottles() async throws -> [CuveeKit.Bottle] {
+        [CuveeKit.Bottle(name: "D3DMetal", path: bottle, runner: .crossover, backend: .d3dmetal, identity: .notSet)]
+    }
+    func inspectBottle(at url: URL) async throws -> CuveeKit.Bottle { throw CuveeKit.EngineError.notImplemented("") }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        AppleReply(.success([]), cookies: nil)
+    }
+    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
+    func leftoverWineProcesses() async -> [CuveeKit.WineProcess] { leftovers.withLock { $0 } }
+    func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {
+        asked.withLock { $0.append(pids) }
+        return pids.map { pid in
+            let outcome = answers.withLock { $0[pid] } ?? .quit
+            if outcome == .quit { leftovers.withLock { $0.removeAll { $0.pid == pid } } }
+            return ForceQuitResult(pid: pid, outcome)
+        }
+    }
+}
+
+@MainActor private func crossOverPage(_ model: AppModel) throws -> CuveeKit.Runner {
+    try #require(model.runners.first { $0.kind == .crossover })
+}
+
+@Test @MainActor func forceQuitEndsTheSamplesLeftoversAndTheNoteGoes() async throws {
+    let (model, _) = await loaded()
+    let preview = try crossOverPage(model)
+    let before = model.log.count
+    await model.forceQuit(model.leftovers(shownOn: preview))
+    #expect(model.leftoverProcesses.isEmpty)
+    #expect(model.leftoverNote(of: try crossOverPage(model)) == nil)
+    #expect(model.log.count == before)
+    #expect(!model.isForceQuitting)
+}
+
+@Test @MainActor func aProcessThatCannotBeEndedStaysWithItsReasonUnderTheNote() async throws {
+    let (model, _) = await loaded(.allStates)
+    let page = try crossOverPage(model)
+    await model.forceQuit(model.leftovers(shownOn: page))
+    let after = try crossOverPage(model)
+    #expect(model.leftovers(shownOn: after).map(\.pid) == [Sample.stuckPID])
+    #expect(model.forceQuitFailures(of: after) == ["Could not force quit services.exe (pid 3310): operation not permitted."])
+    #expect(model.log.last?.text == "Could not force quit services.exe (pid 3310): operation not permitted.")
+}
+
+@Test @MainActor func aGoneOrNoLongerLeftoverProcessIsLoggedButNotKeptOnThePage() async throws {
+    let gone = process(10, [bottle.appending(path: "drive_c").path(percentEncoded: false)])
+    let moved = process(11, [bottle.appending(path: "drive_c").path(percentEncoded: false)])
+    let engine = QuitEngine(
+        [gone, moved], answers: [10: .gone("pid 10 had already ended."), 11: .notLeftover("pid 11 is a game now.")])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await model.forceQuit(model.leftovers(shownOn: try crossOverPage(model)))
+    #expect(model.log.suffix(2).map(\.text) == ["pid 10 had already ended.", "pid 11 is a game now."])
+    #expect(model.forceQuitFailures(of: try crossOverPage(model)).isEmpty)
+}
+
+@Test @MainActor func onlyTheListedProcessesAreAskedToEnd() async throws {
+    let listed = process(20, [bottle.appending(path: "drive_c").path(percentEncoded: false)])
+    let elsewhere = process(21, ["/private/tmp"])
+    let engine = QuitEngine([listed, elsewhere], answers: [:])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await model.forceQuit(model.leftovers(shownOn: try crossOverPage(model)))
+    #expect(engine.asked.withLock { $0 } == [[20]])
+}
+
+@Test @MainActor func nothingListedAsksNothing() async {
+    let engine = QuitEngine([], answers: [:])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await model.forceQuit([])
+    #expect(engine.asked.withLock { $0 }.isEmpty)
+}
+
+@Test @MainActor func aFailureGoesOnceTheNextForceQuitEndsIt() async throws {
+    let stuck = process(30, [bottle.appending(path: "drive_c").path(percentEncoded: false)])
+    let (model, engine) = await loaded(leftovers: [stuck])
+    await engine.stick(30)
+    await model.forceQuit(model.leftovers(shownOn: try crossOverPage(model)))
+    #expect(model.forceQuitFailures(of: try crossOverPage(model)).count == 1)
+    await engine.stick(nil)
+    await model.forceQuit(model.leftovers(shownOn: try crossOverPage(model)))
+    #expect(model.forceQuitFailures(of: try crossOverPage(model)).isEmpty)
+    #expect(model.leftoverNote(of: try crossOverPage(model)) == nil)
+}
+
+@Test @MainActor func aFailureIsClearedByTheNextForceQuitEvenWhileStillListed() async throws {
+    let stuck = process(40, [bottle.appending(path: "drive_c").path(percentEncoded: false)])
+    let engine = QuitEngine([stuck], answers: [40: .failed("pid 40 would not end.")])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await model.forceQuit(model.leftovers(shownOn: try crossOverPage(model)))
+    #expect(model.forceQuitFailures(of: try crossOverPage(model)) == ["pid 40 would not end."])
+    engine.answers.withLock { $0[40] = .gone("pid 40 had already ended.") }
+    await model.forceQuit(model.leftovers(shownOn: try crossOverPage(model)))
+    #expect(model.leftovers(shownOn: try crossOverPage(model)).map(\.pid) == [40])
+    #expect(model.forceQuitFailures(of: try crossOverPage(model)).isEmpty)
+}
+
+@Test @MainActor func aFailureIsNotShownOnceItsProcessIsNoLongerListed() async throws {
+    let stuck = process(50, [bottle.appending(path: "drive_c").path(percentEncoded: false)])
+    let engine = QuitEngine([stuck], answers: [50: .failed("pid 50 would not end.")])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await model.forceQuit(model.leftovers(shownOn: try crossOverPage(model)))
+    engine.leftovers.withLock { $0 = [] }
+    await model.refresh()
+    #expect(model.forceQuitFailures(of: try crossOverPage(model)).isEmpty)
+}
+
+@Test func anEngineThatCannotEndProcessesSaysSoForEach() async {
+    let results = await BackendEngine(engine: LeftoverBridge()).forceQuitLeftovers([1, 2])
+    #expect(results == [ForceQuitResult(pid: 1, .failed(cannotForceQuit)), ForceQuitResult(pid: 2, .failed(cannotForceQuit))])
 }

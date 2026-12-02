@@ -68,6 +68,27 @@ public struct WineProcess: Sendable, Hashable {
     }
 }
 
+/// How a Force Quit of one leftover process ended, with the engine's
+/// sentence where it did not simply end it.
+public struct ForceQuitResult: Sendable, Hashable {
+    public enum Outcome: Sendable, Hashable {
+        case quit
+        /// It had already ended.
+        case gone(String)
+        /// It is no longer a leftover, so it was left running.
+        case notLeftover(String)
+        case failed(String)
+    }
+
+    public let pid: UInt32
+    public let outcome: Outcome
+
+    public init(pid: UInt32, _ outcome: Outcome) {
+        self.pid = pid
+        self.outcome = outcome
+    }
+}
+
 /// The engine checks these before every apply and restore, and refuses with
 /// the same list.
 public struct Blocker: Sendable, Hashable {

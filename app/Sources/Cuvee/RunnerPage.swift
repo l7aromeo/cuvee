@@ -16,7 +16,7 @@ struct RunnerPage: View {
                     PageWarning(text: blocker.message)
                 }
                 if let leftover = model.leftoverNote(of: runner) {
-                    PageWarning(text: leftover)
+                    LeftoverWarning(model: model, runner: runner, text: leftover)
                 }
                 GamesSeeCard(seen: model.gamesSee[runner.path])
                 Card(title: "Components") {
@@ -355,17 +355,55 @@ private struct BottleRow: View {
 
 /// A warning for the whole page, under its title: orange, in full, however
 /// long the engine's sentence is.
-private struct PageWarning: View {
+private struct PageWarning<Accessory: View>: View {
     let text: String
+    @ViewBuilder var accessory: Accessory
 
     var body: some View {
         Label {
-            Text(text).foregroundStyle(Palette.ink)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(text).foregroundStyle(Palette.ink)
+                accessory
+            }
         } icon: {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         }
         .font(PageType.body)
         .lineSpacing(PageType.lineSpacing)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension PageWarning where Accessory == EmptyView {
+    init(text: String) {
+        self.init(text: text) { EmptyView() }
+    }
+}
+
+/// The note on Wine processes a removed CrossOver left running, with the
+/// button that ends exactly those, and why any could not be ended.
+private struct LeftoverWarning: View {
+    let model: AppModel
+    let runner: Runner
+    let text: String
+
+    var body: some View {
+        let listed = model.leftovers(shownOn: runner)
+        PageWarning(text: text) {
+            HStack(spacing: 8) {
+                Button(listed.count == 1 ? "Force Quit It" : "Force Quit Them") {
+                    Task { await model.forceQuit(listed) }
+                }
+                .controlSize(.small)
+                .disabled(model.isForceQuitting || model.run.isRunning)
+                .help("Ends only the processes listed here, without asking them to quit first.")
+                if model.isForceQuitting {
+                    ProgressView().controlSize(.small).accessibilityLabel("Force quitting")
+                }
+            }
+            ForEach(model.forceQuitFailures(of: runner), id: \.self) { failure in
+                Text(failure).font(PageType.secondary).foregroundStyle(.orange)
+            }
+        }
     }
 }

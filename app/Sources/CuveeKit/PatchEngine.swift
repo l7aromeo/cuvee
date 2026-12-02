@@ -219,6 +219,9 @@ public protocol PatchEngine: Sendable {
     /// Windows processes still running from no runner the engine finds.
     /// Empty when there are none or they cannot be listed.
     func leftoverWineProcesses() async -> [WineProcess]
+
+    /// Ends these leftover processes, each only while it still is one.
+    func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult]
     /// Sections this engine cannot serve yet, each with the sentence the
     /// window shows for it. Empty when every section works.
     var unavailableSections: [PatchSection: String] { get }
@@ -245,6 +248,10 @@ extension PatchEngine {
 
     public func leftoverWineProcesses() async -> [WineProcess] { [] }
 
+    public func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {
+        pids.map { ForceQuitResult(pid: $0, .failed(cannotForceQuit)) }
+    }
+
     /// By default a job cannot be cancelled and runs to its end.
     public func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
         run(job)
@@ -259,6 +266,9 @@ extension PatchEngine {
 /// what keeps the work off the main thread, whatever isolation the caller
 /// has; it also keeps blocking calls off Swift's cooperative threads, which
 /// are few and must never wait.
+/// What an engine that cannot end processes says for each one.
+public let cannotForceQuit = "This engine cannot force quit processes."
+
 public nonisolated(nonsending) func offMainThread<T: Sendable>(
     _ work: @escaping @Sendable () throws -> T
 ) async throws -> T {
