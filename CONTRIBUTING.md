@@ -16,7 +16,8 @@ Security issues are the exception: report those privately, as below.
 
 You need a Mac with:
 
-- Xcode 26 or later (Swift 6.2 or later);
+- Xcode 26 or later: the app's code needs Swift 6.2, although
+  `app/Package.swift` declares tools version 6.0;
 - a current stable Rust through [rustup](https://rustup.rs/);
 - [just](https://github.com/casey/just), the task runner. `just` alone lists
   every recipe, and the `justfile` is the authority on each.
@@ -29,6 +30,19 @@ cargo install cargo-mutants --locked  # just mutants
 brew install muter-mutation-testing/formulae/muter  # just mutants-app
 ```
 
+## Try the window
+
+```bash
+just sample
+```
+
+opens the app on sample data, with no engine behind it, so no runner or
+bottle on your Mac changes. Arguments go to the app:
+`just sample --sample=allStates` shows one of every state the window has,
+and `app/Sources/Cuvee/CuveeApp.swift` lists the other scenarios and
+options. Try every change to the window this way. `just run` opens it on the
+real engine, which changes real runners and bottles when you apply.
+
 ## Check a change
 
 ```bash
@@ -38,7 +52,8 @@ just check
 It runs `cargo fmt --check`, clippy with warnings as errors, rustdoc with
 warnings as errors (so a broken link in a doc comment fails), the Rust tests,
 the Swift tests and the changelog check. CI runs the same recipe on every
-pull request, then mutation-tests the Rust lines the pull request changed.
+pull request, then `just check-notices`. Once both pass, it mutation-tests
+the Rust lines the pull request changed, in three shards.
 
 Cuvee patches other vendors' software, so its tests never write to a real
 install: they work on copies in temporary folders. Some Rust tests read real
@@ -93,8 +108,10 @@ image they attach; one left behind by an interrupted run shows in
 A local `just bundle` or `just dmg` signs the app ad hoc. A release is
 signed with Cuvee's own self-signed certificate, so every version has the
 same designated requirement and the Keychain keeps trusting the app after an
-update. `just bundle <identity> <keychain>` signs with it, and
-`just signing-keychain` opens a keychain file holding it.
+update. `just signing-keychain <p12> <folder>`, with the `.p12` file's
+password in `CUVEE_SIGNING_P12_PASSWORD`, opens the certificate in a new
+keychain file, `<folder>/signing.keychain-db`, and prints its SHA-1;
+`just bundle <sha1> <folder>/signing.keychain-db` signs with it.
 
 `just bundle` puts the frameworks the app links, Sparkle's among them, in
 `Contents/Frameworks` and signs everything inside the app before the app.
@@ -130,16 +147,22 @@ the DMG as a release is built: signed with that certificate, which must be
 `signing_certificate_sha1`'s, and carrying `sparkle_public_key`. It
 publishes nothing.
 
-`just test-signing-certificate <folder>` makes a throwaway certificate for
-trying this; keep it and its keychain in a temporary folder, never in the
-login keychain, and delete them with `security delete-keychain` and `rm`.
+`release-dmg` refuses any other certificate. To try signing without
+Cuvee's, `just test-signing-certificate <folder>` makes a throwaway one,
+`<folder>/Cuvee Test.p12`; open it with
+`just signing-keychain "<folder>/Cuvee Test.p12" <folder>` and pass the
+printed SHA-1 and the keychain to `just dmg`. Keep both in a temporary
+folder, never in the login keychain, and delete them with
+`security delete-keychain` and `rm`.
 
 Updates are signed apart from the app, with an EdDSA key Sparkle checks
 before it installs anything. `just sparkle-key <file>` creates one without
 the Keychain and prints its public half, which goes in the justfile's
-`sparkle_public_key`; `just appcast` writes the update feed for a DMG with
-the private key from `SPARKLE_ED_PRIVATE_KEY`, and `just check-appcast`
-checks the feed against the DMG.
+`sparkle_public_key`. After `just dmg`, `just appcast` writes the update
+feed for the DMG with the private key from `SPARKLE_ED_PRIVATE_KEY`, then
+checks it with `just check-appcast`. Both refuse a key whose public half is
+not `sparkle_public_key`, since no installed copy would accept what it
+signs.
 
 Two secrets cannot be replaced without cost, so the maintainer keeps a
 backup of each outside GitHub:
@@ -155,10 +178,13 @@ backup of each outside GitHub:
 
 Set the version in `Cargo.toml`, run `just changelog-assemble <version>`,
 and merge that. A tag `v<version>` on it then runs
-`.github/workflows/release.yml`: `just check`, then `just release-dmg` and
-`just appcast`, whose DMG, checksum and update feed are attached to a draft
-release. The maintainer tries the
-DMG and publishes the draft; installed copies see the version only then,
+`.github/workflows/release.yml`. It refuses a tag that does not name the
+version in `Cargo.toml`, and an empty `sparkle_public_key` or
+`signing_certificate_sha1`. It runs `just check` and `just check-notices`,
+then `just release-dmg` and `just appcast`, and attaches the DMG, its
+checksum and the update feed to a draft release whose notes are
+`just changelog-notes <version>`. The `.p12` file is deleted however the
+run ends. The maintainer tries the DMG and publishes the draft; installed copies see the version only then,
 because a draft never becomes the latest release the feed address leads
 to. The workflow reads three secrets: `CUVEE_SIGNING_P12` (the `.p12` file
 in base64), `CUVEE_SIGNING_P12_PASSWORD` and `SPARKLE_ED_PRIVATE_KEY`.
