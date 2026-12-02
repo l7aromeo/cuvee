@@ -24,18 +24,22 @@ enum InfoText {
             """
         case .yaagl:
             """
-            Makes Yaagl report an NVIDIA GeForce RTX 4090 everywhere a game looks: in Wine itself \
-            (Windows' device list, WMI and the registry), in DXGI and in NVAPI. It patches two of Wine's \
-            libraries (winemac.so and win32u.so), adds the GPU options to DXMT's dxmt.conf and turns on \
-            DXMT's NVIDIA mode in the game's prefix. Every game gets the same identity.
+            Yaagl comes as one edition per game and region, such as Yaagl, Yaagl OS, Yaagl HSR or \
+            Yaagl ZZZ OS. Each edition has its own Wine and game prefix, so each is a row of its own and \
+            is patched separately.
 
-            These settings override DXMT's built-in AMD profile for Genshin Impact and Zenless Zone Zero, \
-            so those games see the NVIDIA card too. Under a backend other than DXMT, games see the NVIDIA \
-            identity in Wine only.
+            The patch makes an edition report an NVIDIA GeForce RTX 4090 everywhere a game looks: in \
+            Wine itself (Windows' device list, WMI and the registry), in DXGI and in NVAPI. It patches \
+            two of the edition's Wine libraries (winemac.so and win32u.so), adds the GPU options to \
+            DXMT's dxmt.conf and turns on DXMT's NVIDIA mode in its prefix.
 
-            Quit Yaagl before Apply or Restore. Restore puts back Wine's original libraries, kept in \
-            ~/Library/Application Support/Cuvee, and removes every setting Cuvee added, leaving your own \
-            settings as they were. Use it if a game misbehaves.
+            DXMT has a built-in AMD profile for Genshin Impact and Zenless Zone Zero, whichever edition \
+            runs them; these settings override it, so those games see the NVIDIA card too. Under a \
+            backend other than DXMT, games see the NVIDIA identity in Wine only.
+
+            Quit the edition before Apply or Restore. Restore puts back its Wine's original libraries, \
+            kept in ~/Library/Application Support/Cuvee, and removes every setting Cuvee added, leaving \
+            your own settings as they were. Use it if a game misbehaves.
             """
         }
     }

@@ -108,7 +108,7 @@ struct PatchRow: View {
                     }
                 }
                 .toggleStyle(.checkbox)
-                .disabled(!eligibility.isAvailable || isBusy)
+                .disabled(!eligibility.canTick || isBusy)
                 .accessibilityValue(accessibilityState)
                 InfoButton(subject: title, text: info)
                 Spacer(minLength: 12)
@@ -123,6 +123,9 @@ struct PatchRow: View {
             if case .unavailable(let reason) = eligibility, !hidesReason {
                 Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange)
             }
+            if case .redo(let sentence) = eligibility {
+                Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary)
+            }
             if let note {
                 Note(text: note, symbol: "info.circle", tint: .secondary)
             }
@@ -136,7 +139,7 @@ struct PatchRow: View {
     private var accessibilityState: String {
         switch eligibility {
         case .available: badge.text
-        case .done(let why): "\(badge.text). \(why)"
+        case .redo(let why): "\(badge.text). \(why)"
         case .unavailable(let why): "\(badge.text). Unavailable: \(why)"
         }
     }

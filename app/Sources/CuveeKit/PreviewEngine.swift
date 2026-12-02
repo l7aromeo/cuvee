@@ -6,9 +6,9 @@ import Foundation
 public actor PreviewEngine: PatchEngine {
     /// A named set of sample installs and bottles.
     public enum Scenario: String, Sendable, CaseIterable {
-        /// Like the developer Mac: CrossOver Preview patched, Yaagl patched
-        /// with one setting of the user's own, one D3DMetal and one DXMT
-        /// bottle.
+        /// Like the developer Mac: CrossOver Preview patched, two Yaagl
+        /// editions (Yaagl OS patched with one setting of the user's own,
+        /// Yaagl ZZZ OS not patched), one D3DMetal and one DXMT bottle.
         case typical
         /// Fresh installs: nothing patched, one bundle never opened.
         case fresh
@@ -317,6 +317,8 @@ enum Sample {
     static let crossOver = URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory)
     static let crossOverPreview = URL(filePath: "/Applications/CrossOver Preview.app", directoryHint: .isDirectory)
     static let yaagl = home.appending(path: "Library/Application Support/Yaagl OS", directoryHint: .isDirectory)
+    /// A second Yaagl edition, with its own folder and Wine.
+    static let yaaglZZZ = home.appending(path: "Library/Application Support/Yaagl ZZZ OS", directoryHint: .isDirectory)
     static let bottleRoot = home.appending(path: "CrossOverBottles", directoryHint: .isDirectory)
 
     /// Yaagl's four parts, as the engine labels them.
@@ -351,6 +353,10 @@ enum Sample {
                         wine: .patched,
                         wineParts: yaaglParts(
                             .patched, .patched, .ownValues(keys: ["dxgi.customDeviceDesc"]), .patched),
+                        renderBackend: .dxmt, dxmt: .stock(version: "v0.74")),
+                    Runner(
+                        kind: .yaagl, name: "Yaagl ZZZ OS", path: yaaglZZZ, version: nil, wineVersion: "11.8",
+                        wine: .original, wineParts: yaaglParts(.original, .original, .original, .original),
                         renderBackend: .dxmt, dxmt: .stock(version: "v0.74")),
                 ],
                 bottles: [

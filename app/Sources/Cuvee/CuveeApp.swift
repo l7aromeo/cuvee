@@ -101,10 +101,11 @@ struct Launch {
     @MainActor
     static func tickEverything(in model: AppModel) async {
         for section in PatchSection.allCases where section != .gptk || model.appleSession != nil {
-            for runner in model.runners(in: section) where model.eligibility(of: runner, in: section).isAvailable {
+            // Only rows Apply would change; a patched row is not done again.
+            for runner in model.runners(in: section) where model.eligibility(of: runner, in: section) == .available {
                 model.setSelected(true, runner.path, in: section)
             }
-            for bottle in model.bottles(in: section) where model.eligibility(of: bottle, in: section).isAvailable {
+            for bottle in model.bottles(in: section) where model.eligibility(of: bottle, in: section) == .available {
                 model.setSelected(true, bottle.path, in: section)
             }
         }

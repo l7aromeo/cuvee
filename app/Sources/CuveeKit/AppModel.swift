@@ -57,12 +57,18 @@ public enum GPTKListing: Sendable, Equatable {
 /// Whether a row's checkbox can be ticked, and if not, why.
 public enum Eligibility: Sendable, Equatable {
     case available
-    /// Already in the state the patch would produce.
-    case done(String)
+    /// Already in the state the patch would produce. It can still be ticked:
+    /// Apply then does the work again from scratch, keeping the vendor's
+    /// original as it was. The sentence says both.
+    case redo(String)
     /// Cannot be patched, with the reason shown beside the row.
     case unavailable(String)
 
-    public var isAvailable: Bool { self == .available }
+    /// True when the checkbox can be ticked.
+    public var canTick: Bool {
+        if case .unavailable = self { return false }
+        return true
+    }
 }
 
 /// One line of the log the user can open.
@@ -320,7 +326,7 @@ public final class AppModel {
         case .wine:
             switch runner.wine {
             case .original, .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned: return .available
-            case .patched: return .done("Already reports the RTX card.")
+            case .patched: return .redo("Already reports the RTX card. Ticking it patches it again from scratch.")
             case .unsupported(let reason): return .unavailable(reason)
             case .missing: return .unavailable("Its Wine libraries were not found.")
             }
@@ -334,14 +340,14 @@ public final class AppModel {
         switch section {
         case .wine:
             switch bottle.identity {
-            case .set: return .done("Identity already set.")
+            case .set: return .redo("Identity already set. Ticking it sets it again.")
             case .notApplicable(let reason): return .unavailable(reason)
             case .ownValues, .partial, .notSet: return .available
             }
         case .gptk:
             switch bottle.gptkFiles {
             case nil: return componentEligibility(bottle.gptk, wanted: chosenGPTKVersion?.version)
-            case .patched: return .done("Already has GPTK's files.")
+            case .patched: return .redo("Already has GPTK's files. Ticking it copies them again.")
             default: return .available
             }
         case .dxmt: return componentEligibility(bottle.dxmt, wanted: chosenDXMTBuild?.shortName)
@@ -352,7 +358,8 @@ public final class AppModel {
         switch state {
         case .notApplicable: .unavailable("Has no place for this component.")
         case .unsupported(let reason): .unavailable(reason)
-        case .installed(let version) where version == wanted: .done("Already has \(version).")
+        case .installed(let version) where version == wanted:
+            .redo("Already has \(version). Ticking it installs it again from scratch.")
         case .unknown: .unavailable("The engine does not report this yet.")
         case .absent, .stock, .installed, .present: .available
         }
@@ -418,8 +425,8 @@ public final class AppModel {
     private func pruneSelection() {
         for section in PatchSection.allCases {
             let allowed = Set(
-                runners(in: section).filter { eligibility(of: $0, in: section).isAvailable }.map(\.path)
-                    + bottles(in: section).filter { eligibility(of: $0, in: section).isAvailable }.map(\.path)
+                runners(in: section).filter { eligibility(of: $0, in: section).canTick }.map(\.path)
+                    + bottles(in: section).filter { eligibility(of: $0, in: section).canTick }.map(\.path)
             )
             selection[section] = selection[section, default: []].intersection(allowed)
         }
@@ -670,7 +677,7 @@ public final class AppModel {
 
     /// What an install will do: the wish, held only for a build that has it.
     public var installsDXMTD3D12: Bool {
-        wantsDXMTD3D12 && dxmtD3D12Eligibility.isAvailable
+        wantsDXMTD3D12 && dxmtD3D12Eligibility.canTick
     }
 
     /// Lists DXMT's builds again. A chosen build the new list no longer
@@ -753,8 +760,9 @@ public final class AppModel {
     }
 
     /// Families whose bottles the Wine section lists, because they follow a
-    /// Wine job: those that have bottles and have any found. Yaagl's prefix is
-    /// part of the runner, so it never gets bottle rows there.
+    /// Wine job: those that have bottles and have any found. A Yaagl
+    /// edition's prefix is part of the runner, so it never gets bottle rows
+    /// there.
     public var wineBottleFamilies: [RunnerKind] {
         RunnerKind.allCases.filter { kind in kind.hasBottles && bottles.contains { $0.runner == kind } }
     }
