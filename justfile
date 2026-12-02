@@ -109,7 +109,7 @@ mutants-app *files: ffi
 # that ships, so the engine in it is optimised.
 [doc("Rebuilds the Rust library and Swift bindings the app links against.")]
 ffi profile="debug":
-    cargo build -p cuvee-ffi {{ if profile == "release" { "--release" } else if profile == "debug" { "" } else { error("profile is debug or release") } }}
+    just _build-ffi {{profile}}
     rm -rf {{generated}} {{swift_bindings}}
     mkdir -p {{generated}}/include {{swift_bindings}}
     cargo run -q -p uniffi-bindgen -- generate --library target/{{profile}}/libcuvee_ffi.dylib --language swift --out-dir {{generated}}/bindings
@@ -118,6 +118,26 @@ ffi profile="debug":
     mv {{generated}}/bindings/cuvee_ffiFFI.modulemap {{generated}}/include/module.modulemap
     rmdir {{generated}}/bindings
     xcodebuild -create-xcframework -library target/{{profile}}/libcuvee_ffi.a -headers {{generated}}/include -output {{generated}}/CuveeFFI.xcframework
+
+# Builds the engine library. A release build ships, so the paths rustc writes
+# into it, such as panic locations, are renamed: the Cargo and rustup homes
+# and this checkout become /cargo, /rustup and /cuvee, and the app names no
+# builder's folder (`check-bundle-paths`). Cargo's trim-paths would do this
+# but is not stable. Debug builds keep the real paths, and their cache.
+_build-ffi profile:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    remap() { printf -- '--remap-path-prefix=%s=%s' "$1" "$2"; }
+    case "{{profile}}" in
+        debug) cargo build -p cuvee-ffi ;;
+        release)
+            # One flag per field, separated as CARGO_ENCODED_RUSTFLAGS takes
+            # them, so a home folder with spaces stays one path.
+            flags="$(remap "${CARGO_HOME:-$HOME/.cargo}" /cargo)"$'\x1f'"$(remap "${RUSTUP_HOME:-$HOME/.rustup}" /rustup)"$'\x1f'"$(remap "{{justfile_directory()}}" /cuvee)"
+            CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p cuvee-ffi --release
+            ;;
+        *) echo "profile is debug or release" >&2; exit 1 ;;
+    esac
 
 # Builds the Swift app against a fresh Rust build.
 app: ffi
@@ -271,6 +291,9 @@ bundle identity="" keychain="": (ffi "release")
         esac
     done
     install_name_tool -add_rpath @executable_path/../Frameworks "$executable" 2> /dev/null
+    # The linker's debug map names every source folder and object file on
+    # the build machine; nothing reads it in an installed app.
+    strip -S "$executable"
     # SwiftPM writes a target's resources as a bundle beside the executable;
     # an app finds them in Contents/Resources.
     for resources in "$bin"/*.bundle; do
@@ -426,6 +449,7 @@ _signing-certificate folder name days:
 dmg identity="" keychain="": (bundle identity keychain)
     #!/usr/bin/env bash
     set -euo pipefail
+    just check-bundle-paths build/Cuvee.app
     version="$(just _version)"
     rm -rf build/dmg build/Cuvee-*.dmg build/Cuvee-*.dmg.sha256
     mkdir -p build/dmg
@@ -434,6 +458,25 @@ dmg identity="" keychain="": (bundle identity keychain)
     hdiutil create -volname Cuvee -srcfolder build/dmg -format UDZO -ov "build/Cuvee-$version.dmg"
     rm -rf build/dmg
     (cd build && shasum -a 256 "Cuvee-$version.dmg" > "Cuvee-$version.dmg.sha256")
+
+# Fails when any file in `app` contains the builder's home folder or another
+# path under /Users. Such a path is private (AGENTS.md), and a DMG would
+# carry it to everyone who downloads Cuvee; `just dmg` runs this first.
+[doc("Fails when an app bundle contains a path under a home folder.")]
+check-bundle-paths app="build/Cuvee.app":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    found=0
+    while IFS= read -r -d '' file; do
+        # grep finding nothing is the good case, not a failure.
+        count="$({ LC_ALL=C grep -a -o -F -e "$HOME" -e /Users/ "$file" || true; } | wc -l | tr -d ' ')"
+        if [ "$count" != 0 ]; then
+            echo "${file#"{{app}}"/} names a home folder $count times" >&2
+            found=1
+        fi
+    done < <(find "{{app}}" -type f -print0)
+    if [ "$found" != 0 ]; then echo "{{app}} must not ship as it is" >&2; exit 1; fi
+    echo "{{app}} names no home folder"
 
 # Builds build/Cuvee-<version>.dmg as a release is built: signed with the
 # certificate in `p12`, whose password is in CUVEE_SIGNING_P12_PASSWORD, and

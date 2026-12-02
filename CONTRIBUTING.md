@@ -99,6 +99,12 @@ The app's signature carries `tools/release/Cuvee.entitlements`, which turns
 off library validation: a self-signed certificate has no Apple team, and
 without it the app could not load the Sparkle it carries.
 
+Nothing in a shipped app may name the machine it was built on. A release
+build of the engine renames the Cargo and rustup homes and the checkout to
+`/cargo`, `/rustup` and `/cuvee`, `just bundle` strips the executable's
+debug map, and `just dmg` refuses a bundle in which
+`just check-bundle-paths` still finds a home folder.
+
 The maintainer creates the certificate and the update key once, in their
 own terminal; the private halves never leave their Mac and its backups:
 
