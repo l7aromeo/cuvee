@@ -20,8 +20,12 @@ let package = Package(
         // The app's model: what the engine found, what the user ticked, what
         // is running. No SwiftUI, so it is tested on its own.
         .target(name: "CuveeKit", dependencies: ["CuveeBackend"]),
-        // The window.
-        .executableTarget(name: "Cuvee", dependencies: ["CuveeKit"]),
+        // The window. Its resources are the brand's wordmark typeface with
+        // its licence, and the app icon for a run outside an app bundle,
+        // copied as they are.
+        .executableTarget(
+            name: "Cuvee", dependencies: ["CuveeKit"],
+            resources: [.copy("Resources/Icon")]),
         .testTarget(name: "CuveeBackendTests", dependencies: ["CuveeBackend"]),
         // The real engine runs in tests only over made-up folders.
         .testTarget(name: "CuveeKitTests", dependencies: ["CuveeKit", "CuveeBackend"]),

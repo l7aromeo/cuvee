@@ -277,7 +277,7 @@ private final class NotingEngine: PatchEngine {
         engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     let bottle = try #require(model.bottles.first { $0.name == "DXMT" })
-    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtBottlesNotYet))
+    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtBottlesComing))
     model.setSelected(true, bottle.path, in: .dxmt)
     #expect(model.plannedJobs().isEmpty)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)

@@ -206,7 +206,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     let bottle = try #require(model.bottles.first)
     for section in PatchSection.allCases { #expect(model.unavailableReason(section) == nil) }
     // DXMT goes into runners only: a bottle says so and cannot be ticked.
-    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtBottlesNotYet))
+    #expect(model.eligibility(of: bottle, in: .dxmt) == .unavailable(AppModel.dxmtBottlesComing))
     #expect(!model.canRestore(bottle: bottle, in: .dxmt))
     // A refresh lists DXMT's builds now that they can be installed.
     #expect(model.dxmtBuilds.value == [])
@@ -305,6 +305,10 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
         ])
     #expect(mapped.dxmt == .stock(version: nil))
     #expect(mapped.dxmtNotes == ["Its NVAPI is as DXMT ships it: not patched yet"])
+    #expect(!mapped.dxmtHasD3D12)
+    var withD3D12 = dxmt
+    withD3D12.d3d12 = true
+    #expect(BackendEngine.runner(runner, dxmt: .success(withD3D12)).dxmtHasD3D12)
     #expect(
         mapped.blockers == [
             CuveeKit.Blocker(.running, blockers[0].message),

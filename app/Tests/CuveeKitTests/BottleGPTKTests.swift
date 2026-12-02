@@ -6,11 +6,19 @@ import Testing
 // A bottle's GPTK files as the engine reports them: their summary, what the
 // row adds to it, and what the window offers.
 
-/// Lists fixed bottles and nothing else.
+/// Lists fixed bottles and a CrossOver with Cuvee's GPTK, which a bottle's
+/// GPTK row needs before it can be ticked.
 private struct BottlesEngine: PatchEngine {
     let bottles: [Bottle]
 
-    func listRunners() async throws -> [Runner] { [] }
+    func listRunners() async throws -> [Runner] {
+        [
+            Runner(
+                kind: .crossover, name: "CrossOver",
+                path: URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory), version: nil,
+                wine: .original, gptk: .installed(version: "4.0 beta 3"))
+        ]
+    }
     func inspectRunner(at url: URL) async throws -> Runner { throw EngineError.notImplemented("") }
     func listBottles() async throws -> [Bottle] { bottles }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }

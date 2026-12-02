@@ -2,10 +2,14 @@ import CuveeKit
 import SwiftUI
 
 /// The `i` beside a checkbox: hovering shows the text as a tooltip, clicking
-/// (or pressing Space when focused) opens it in a popover that stays.
+/// (or pressing Space when focused) opens it in a popover that stays. The
+/// popover also holds the facts a row keeps off its face.
 struct InfoButton: View {
     let subject: String
     let text: String
+    /// What the engine found that the row does not show, said after the
+    /// text.
+    var details: [String] = []
     @State private var isShown = false
 
     var body: some View {
@@ -19,11 +23,17 @@ struct InfoButton: View {
         .help(text)
         .accessibilityLabel("About \(subject)")
         .popover(isPresented: $isShown, arrowEdge: .trailing) {
-            Text(text)
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: 320, alignment: .leading)
-                .padding()
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(details.enumerated()), id: \.offset) { _, detail in
+                    Text(detail).foregroundStyle(Palette.ink)
+                }
+                Text(text).foregroundStyle(details.isEmpty ? Palette.ink : Palette.secondaryInk)
+            }
+            .font(PageType.secondary)
+            .lineSpacing(PageType.lineSpacing / 2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: 340, alignment: .leading)
+            .padding()
         }
     }
 }
@@ -37,7 +47,7 @@ struct StateBadge: View {
     var body: some View {
         Label(text, systemImage: symbol)
             .labelStyle(.titleAndIcon)
-            .font(.callout)
+            .font(PageType.secondary)
             .foregroundStyle(tint)
             .lineLimit(1)
     }
@@ -76,11 +86,14 @@ struct StateBadge: View {
     static let notFound = StateBadge(text: "Not found", symbol: "questionmark.circle", tint: .secondary)
 }
 
-/// One checkbox row: what it is, what the engine found, why it cannot be
-/// ticked if it cannot, how the last run ended for it, and a way back.
+/// One checkbox row: its title, what the engine found, a way back, and one
+/// secondary line at most, the most pressing of how the last run ended,
+/// why it cannot be ticked, the row's own note and what ticking it again
+/// does. What the line leaves out is in the info popover.
 struct PatchRow: View {
     let title: String
-    let detail: String
+    /// What the component is, in a few words; heads the info popover.
+    let summary: String
     let info: String
     let badge: StateBadge
     let eligibility: Eligibility
@@ -88,9 +101,13 @@ struct PatchRow: View {
     let canRestore: Bool
     let isBusy: Bool
     let result: Outcome?
+    /// What the engine said of the row in the last run, beside its outcome.
+    var resultNotes: [String] = []
     var note: String? = nil
-    /// True when the section already says why nothing in it can be ticked,
-    /// so each row need not repeat it.
+    /// Facts for the info popover only.
+    var details: [String] = []
+    /// True when the page already says why nothing in it can be ticked,
+    /// so the row need not repeat it.
     var hidesReason = false
     let restore: () -> Void
 
@@ -98,19 +115,12 @@ struct PatchRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 8) {
                 Toggle(isOn: $isOn) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(title)
-                        Text(detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
+                    Text(title).font(PageType.body).foregroundStyle(Palette.ink)
                 }
                 .toggleStyle(.checkbox)
                 .disabled(!eligibility.canTick || isBusy)
                 .accessibilityValue(accessibilityState)
-                InfoButton(subject: title, text: info)
+                InfoButton(subject: title, text: info, details: [summary] + popoverLines + details)
                 Spacer(minLength: 12)
                 badge
                 if canRestore {
@@ -120,20 +130,33 @@ struct PatchRow: View {
                         .help("Put back the files that were there before.")
                 }
             }
-            if case .unavailable(let reason) = eligibility, !hidesReason {
-                Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange)
-            }
-            if case .redo(let sentence) = eligibility {
-                Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary)
-            }
-            if let note {
-                Note(text: note, symbol: "info.circle", tint: .secondary)
-            }
-            if let result {
-                ResultLine(outcome: result)
+            if let line = lines.first {
+                line
             }
         }
         .padding(.vertical, 2)
+    }
+
+    /// Every line the row could show, most pressing first.
+    private var lines: [Note] {
+        var lines: [Note] = []
+        if let result { lines.append(ResultLine.note(for: result, saying: resultNotes)) }
+        if case .unavailable(let reason) = eligibility, !hidesReason {
+            lines.append(Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange))
+        }
+        if let note { lines.append(Note(text: note, symbol: "info.circle", tint: .secondary)) }
+        if case .redo(let sentence) = eligibility {
+            lines.append(Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary))
+        }
+        return lines
+    }
+
+    /// What the row's line leaves out, for the info popover: the other
+    /// lines, and the last run's notes when the line gave its outcome.
+    private var popoverLines: [String] {
+        let rest = lines.dropFirst().map(\.text)
+        if let result, ResultLine.saysNotes(result) { return rest }
+        return resultNotes + rest
     }
 
     private var accessibilityState: String {
@@ -142,30 +165,6 @@ struct PatchRow: View {
         case .redo(let why): "\(badge.text). \(why)"
         case .unavailable(let why): "\(badge.text). Unavailable: \(why)"
         }
-    }
-}
-
-/// A row for a runner the engine did not find, so its absence is visible.
-struct NotFoundRow: View {
-    let title: String
-    let detail: String
-    let info: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Toggle(isOn: .constant(false)) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .toggleStyle(.checkbox)
-            .disabled(true)
-            InfoButton(subject: title, text: info)
-            Spacer(minLength: 12)
-            StateBadge.notFound
-        }
-        .padding(.vertical, 2)
     }
 }
 
@@ -181,45 +180,37 @@ struct Note: View {
         } icon: {
             Image(systemName: symbol).foregroundStyle(tint)
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .font(PageType.secondary)
+        .foregroundStyle(Palette.secondaryInk)
         .padding(.leading, 22)
     }
 }
 
-/// How the last run ended for one row.
-struct ResultLine: View {
-    let outcome: Outcome
-
-    var body: some View {
+/// How the last run ended for one row. A run that finished says what the
+/// engine noted, where it noted anything; one that did not says why.
+enum ResultLine {
+    static func note(for outcome: Outcome, saying notes: [String] = []) -> Note {
         switch outcome {
         case .done:
-            Note(text: "Done", symbol: "checkmark.circle.fill", tint: .green)
+            Note(text: notes.isEmpty ? "Done" : notes.joined(separator: " "), symbol: "checkmark.circle.fill", tint: .green)
+        case .unchanged:
+            Note(
+                text: notes.isEmpty ? "Nothing to change" : notes.joined(separator: " "), symbol: "equal.circle",
+                tint: .secondary)
         case .partlyDone(let why):
             Note(text: "Partly done: \(why)", symbol: "circle.lefthalf.filled", tint: .orange)
-        case .unchanged:
-            Note(text: "Nothing to change", symbol: "equal.circle", tint: .secondary)
         case .refused(let why):
             Note(text: "Left alone: \(why)", symbol: "hand.raised.fill", tint: .orange)
         case .failed(let why):
             Note(text: "Failed: \(why)", symbol: "xmark.octagon.fill", tint: .red)
         }
     }
-}
 
-/// A section title with its info button and an optional trailing control.
-struct SectionHeader<Trailing: View>: View {
-    let title: String
-    let info: String
-    @ViewBuilder var trailing: Trailing
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title).font(.headline)
-            InfoButton(subject: title, text: info)
-            Spacer()
-            trailing
+    /// True when the line for this outcome carries the run's notes.
+    static func saysNotes(_ outcome: Outcome) -> Bool {
+        switch outcome {
+        case .done, .unchanged: true
+        case .partlyDone, .refused, .failed: false
         }
-        .textCase(nil)
     }
 }

@@ -59,8 +59,9 @@ enum InfoText {
         """
 
     static let gptkInstall = """
-        Downloads the chosen toolkit from Apple, checks that Apple signed it, and replaces the D3DMetal \
-        files inside the app (lib/apple_gptk) with it, signing its Windows DLLs.
+        Installs Apple's Game Porting Toolkit into this CrossOver app: downloads the chosen toolkit from \
+        Apple, checks that Apple signed it, and replaces the D3DMetal files inside the app \
+        (lib/apple_gptk) with it, signing its Windows DLLs.
 
         Before the first install, CrossOver's own copy is kept in ~/Library/Application Support/Cuvee. \
         Restore puts it back. A copy another tool had already replaced is not CrossOver's own and is \
@@ -74,8 +75,8 @@ enum InfoText {
         """
 
     static let gptkBottle = """
-        Copies the toolkit's nvapi64.dll and nvngx.dll into the bottle's C:\\windows\\system32, where \
-        CrossOver leaves only placeholders, and tells the bottle to trust their signature.
+        Copies GPTK's nvapi64.dll and nvngx.dll into this bottle and makes the bottle trust Cuvee's \
+        certificate, for games that check the DLL in system32. Needs a CrossOver with Cuvee's GPTK.
 
         The files they replace are kept. Restore puts them back.
         """

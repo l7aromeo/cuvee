@@ -1,0 +1,340 @@
+import CuveeKit
+import SwiftUI
+
+/// Everything about one runner on one page: its header, its components
+/// (GPU identity, GPTK, DXMT) and its family's bottles.
+struct RunnerPage: View {
+    @Bindable var model: AppModel
+    let runner: Runner
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                if let blocker = runner.blockers.first {
+                    // Said once for the whole runner, not on every row.
+                    Label {
+                        Text(blocker.message).foregroundStyle(Palette.ink)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(PageType.body)
+                    .lineSpacing(PageType.lineSpacing)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                Card(title: "Components") {
+                    ForEach(Array(model.sections(of: runner).enumerated()), id: \.element) { index, section in
+                        if index > 0 { RowSeparator() }
+                        ComponentRow(model: model, runner: runner, section: section)
+                    }
+                }
+                if runner.kind.hasBottles {
+                    BottlesCard(model: model, kind: runner.kind)
+                }
+                if let scope {
+                    Text(scope)
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.secondaryInk)
+                        .lineSpacing(PageType.lineSpacing / 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, PanelMetrics.contentInset)
+            .padding(.bottom, PanelMetrics.contentInset)
+            .padding(.top, PanelMetrics.titleGap)
+            .frame(maxWidth: 820, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .trackFreeScroller()
+        }
+        .background(Palette.page)
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(runner.name)
+                    .font(PageType.title)
+                    .tracking(PageType.titleTracking)
+                    .foregroundStyle(Palette.ink)
+                Text(RunnerText.detail(of: runner))
+                    .font(PageType.secondary)
+                    .foregroundStyle(Palette.secondaryInk)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+            Spacer()
+            Button("Restore Originals") { Task { await restoreAll() } }
+                .disabled(restorable.isEmpty || model.run.isRunning)
+                .help(
+                    restorable.isEmpty
+                        ? "Nothing of Cuvee's on this runner can be put back."
+                        : "Put back the vendor's original files of every component Cuvee changed here.")
+        }
+    }
+
+    /// What on this page is shared beyond this runner, said once here
+    /// rather than under each control.
+    private var scope: String? {
+        let sections = model.sections(of: runner).filter { model.unavailableReason($0) == nil }
+        var shared: [String] = []
+        if runner.kind.hasBottles, !model.pageBottles(of: runner.kind).isEmpty { shared.append("Bottles") }
+        if sections.contains(.gptk) { shared.append(shared.isEmpty ? "The GPTK version" : "the GPTK version") }
+        var sentences: [String] = []
+        if !shared.isEmpty {
+            // Bottles, alone or with the version, are plural.
+            let verb = shared.first == "Bottles" ? "are" : "is"
+            sentences.append("\(shared.joined(separator: " and ")) \(verb) shared by every \(runner.kind.title) install.")
+        }
+        if sections.contains(.dxmt) {
+            switch runner.kind {
+            case .crossover: sentences.append("The DXMT build and Direct3D 12 apply to every runner with DXMT.")
+            case .yaagl: sentences.append("The DXMT build applies to every runner with DXMT.")
+            }
+        }
+        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
+    }
+
+    /// The runner's components that Restore can put back.
+    private var restorable: [PatchSection] {
+        model.sections(of: runner).filter { model.canRestore(runner: runner, in: $0) }
+    }
+
+    private func restoreAll() async {
+        for section in restorable {
+            await model.restore(runner.path, in: section)
+        }
+    }
+}
+
+/// A group of rows on one surface a step lighter than the page, with faint
+/// inset lines between rows and no stroke, under a quiet heading.
+struct Card<Content: View>: View {
+    let title: String
+    var trailing: AnyView? = nil
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                    .font(PageType.body)
+                    .foregroundStyle(Palette.secondaryInk)
+                Spacer()
+                trailing
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                content
+            }
+            .font(PageType.body)
+            .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
+        }
+    }
+}
+
+/// One component of a runner: its checkbox row and what belongs with it.
+private struct ComponentRow: View {
+    @Bindable var model: AppModel
+    let runner: Runner
+    let section: PatchSection
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let reason = model.unavailableReason(section) {
+                NotYetNote(text: reason)
+            }
+            PatchRow(
+                title: title,
+                summary: summary,
+                info: info,
+                badge: badge,
+                eligibility: model.eligibility(of: runner, in: section),
+                isOn: Binding(
+                    get: { model.isSelected(runner.path, in: section) },
+                    set: { model.setSelected($0, runner.path, in: section) }),
+                canRestore: model.canRestore(runner: runner, in: section),
+                isBusy: model.run.isRunning,
+                result: model.results[ResultKey(section, runner.path)],
+                resultNotes: model.resultNotes[ResultKey(section, runner.path)] ?? [],
+                note: note,
+                details: details,
+                hidesReason: model.unavailableReason(section) != nil || !runner.blockers.isEmpty,
+                restore: { Task { await model.restore(runner.path, in: section) } }
+            )
+            extras
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    @ViewBuilder private var extras: some View {
+        switch section {
+        case .wine:
+            EmptyView()
+        case .gptk:
+            if model.unavailableReason(.gptk) == nil {
+                GPTKVersionPicker(model: model).padding(.leading, 22)
+            }
+            if let progress = model.progress { DownloadRow(model: model, progress: progress).padding(.leading, 22) }
+        case .dxmt:
+            if model.unavailableReason(.dxmt) == nil {
+                DXMTControls(model: model, kind: runner.kind).padding(.leading, 22)
+            }
+        }
+    }
+
+    private var title: String {
+        switch section {
+        case .wine: "GPU identity"
+        case .gptk: "Game Porting Toolkit"
+        case .dxmt: "DXMT"
+        }
+    }
+
+    private var summary: String {
+        switch section {
+        case .wine: "The graphics card games see"
+        case .gptk: "D3DMetal for DirectX 11 and 12"
+        case .dxmt: "DirectX 10 and 11 on Metal"
+        }
+    }
+
+    private var info: String {
+        switch section {
+        case .wine: InfoText.wine(runner.kind)
+        case .gptk: InfoText.gptkInstall
+        case .dxmt: InfoText.dxmtInstall
+        }
+    }
+
+    private var badge: StateBadge {
+        switch section {
+        case .wine: StateBadge.wine(runner.wine)
+        case .gptk: StateBadge.component(runner.gptk, wanted: model.chosenGPTKVersion?.version)
+        case .dxmt: StateBadge.component(runner.dxmt, wanted: model.chosenDXMTBuild?.shortName)
+        }
+    }
+
+    /// The row's own line: a bottle the last run did not finish, else what
+    /// the Wine state means.
+    private var note: String? {
+        switch section {
+        case .wine: BottleIdentityText.problem(model, runner.kind) ?? RunnerText.wineNote(runner.wine)
+        case .gptk, .dxmt: model.usageNote(of: runner, in: section)
+        }
+    }
+
+    /// The facts for the info popover.
+    private var details: [String] {
+        switch section {
+        case .wine:
+            runner.wineDetails + [BottleIdentityText.summary(model, runner.kind)].compactMap { $0 }
+        case .gptk:
+            [RunnerText.gptkOriginalNote(runner), RunnerText.gptkFoldersNote(runner.gptkFolders)].compactMap { $0 }
+        case .dxmt:
+            runner.dxmtNotes
+        }
+    }
+}
+
+/// The bottles of one runner family, each with a row per component it can
+/// take. CrossOver's bottles are shared by every CrossOver install, so the
+/// same bottles show on each CrossOver page.
+struct BottlesCard: View {
+    @Bindable var model: AppModel
+    let kind: RunnerKind
+
+    var body: some View {
+        Card(
+            title: "Bottles",
+            // The empty state carries its own buttons.
+            trailing: model.bottlesEmptyNote(of: kind) != nil
+                ? nil
+                : AnyView(
+                    Button("Choose Bottle…") { chooseBottle() }
+                        .controlSize(.small)
+                        .disabled(model.run.isRunning))
+        ) {
+            if let empty = model.bottlesEmptyNote(of: kind) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(empty)
+                        .foregroundStyle(Palette.ink)
+                        .lineSpacing(PageType.lineSpacing)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Choose Bottle…") { chooseBottle() }
+                        Button("Check Again") { Task { await model.refresh() } }
+                    }
+                    .controlSize(.small)
+                    .disabled(model.run.isRunning)
+                }
+                .padding(16)
+            } else {
+                ForEach(Array(bottles.enumerated()), id: \.element.id) { index, bottle in
+                    if index > 0 { RowSeparator() }
+                    BottleRow(model: model, bottle: bottle)
+                }
+            }
+        }
+    }
+
+    private var bottles: [Bottle] { model.pageBottles(of: kind) }
+
+    private func chooseBottle() {
+        Task { if let url = await OpenPanel.chooseBottle() { await model.addBottle(at: url) } }
+    }
+}
+
+/// One bottle: a row per component it can take.
+private struct BottleRow: View {
+    @Bindable var model: AppModel
+    let bottle: Bottle
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(bottle.name).font(PageType.body.weight(.medium)).foregroundStyle(Palette.ink)
+                Text("\(bottle.backend.title) · \(bottle.path.path(percentEncoded: false).abbreviatingHome)")
+                    .font(PageType.secondary)
+                    .foregroundStyle(Palette.secondaryInk)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            ForEach(sections, id: \.self) { section in
+                PatchRow(
+                    title: section == .gptk ? "Game Porting Toolkit" : "DXMT",
+                    summary: section == .gptk ? "NVIDIA DLLs in system32" : "DXMT's DLLs in system32 and syswow64",
+                    info: section == .gptk ? InfoText.gptkBottle : InfoText.dxmtBottle,
+                    badge: badge(section),
+                    eligibility: model.eligibility(of: bottle, in: section),
+                    isOn: Binding(
+                        get: { model.isSelected(bottle.path, in: section) },
+                        set: { model.setSelected($0, bottle.path, in: section) }),
+                    canRestore: model.canRestore(bottle: bottle, in: section),
+                    isBusy: model.run.isRunning,
+                    result: model.results[ResultKey(section, bottle.path)],
+                    resultNotes: model.resultNotes[ResultKey(section, bottle.path)] ?? [],
+                    details: section == .gptk ? bottle.gptkDetails : [],
+                    hidesReason: model.unavailableReason(section) != nil,
+                    restore: { Task { await model.restore(bottle.path, in: section) } }
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var sections: [PatchSection] {
+        PatchSection.allCases.filter { model.bottles(in: $0).contains(bottle) }
+    }
+
+    private func badge(_ section: PatchSection) -> StateBadge {
+        switch section {
+        case .gptk:
+            bottle.gptkFiles.map(StateBadge.wine)
+                ?? StateBadge.component(bottle.gptk, wanted: model.chosenGPTKVersion?.version)
+        default:
+            StateBadge.component(bottle.dxmt, wanted: model.chosenDXMTBuild?.shortName)
+        }
+    }
+}

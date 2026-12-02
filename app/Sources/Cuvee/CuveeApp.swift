@@ -17,6 +17,9 @@ struct CuveeApp: App {
                 }
         }
         .windowResizability(.contentMinSize)
+        // One bar with the window: no title (the sidebar carries the
+        // wordmark), and the page runs up under the traffic lights.
+        .windowToolbarStyle(.unified(showsTitle: false))
     }
 }
 
@@ -26,6 +29,11 @@ struct CuveeApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        // Outside an app bundle macOS has no icon for the process; Cuvee's
+        // own goes to the Dock and to the window, never a generic one.
+        if Bundle.main.bundleURL.pathExtension != "app", let icon = BrandResources.appIcon {
+            NSApp.applicationIconImage = icon
+        }
         if let appearance = Launch.current.appearance { NSApp.appearance = NSAppearance(named: appearance) }
         NSApp.activate()
     }
@@ -37,7 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///
 /// - `--sample[=scenario]` runs on sample data instead of the engine, with
 ///   the session and the acceptance of Apple's terms kept in memory only.
-///   Scenarios: typical, fresh, allStates, empty.
+///   Scenarios: typical, fresh, allStates, empty, noBottles, noDXMTBottle,
+///   yaaglOnly, offline, dxmtD3D12.
 /// - `--sample-apple=answer` (with `--sample`) makes Apple's GPTK listing
 ///   answer so: versions, signInNeeded, notEntitled, noneListed, unexpected.
 /// - `--sample-apply` (with `--sample`) ticks every row it can and applies,
@@ -46,12 +55,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///   launch, to check the page loads.
 /// - `--appearance=light` or `=dark` overrides the system appearance, to
 ///   check the window in both.
+/// - `--glass-tint=<0…1>` sets how much graphite covers the glass of the
+///   sidebar and the plan bar, to tune it against different wallpapers.
 struct Launch {
     var scenario: PreviewEngine.Scenario?
     var appleAnswer: PreviewEngine.AppleAnswer
     var autoApply: Bool
     var showSignIn: Bool
     var appearance: NSAppearance.Name?
+    var glassTint: Double?
 
     static let current = Launch(arguments: CommandLine.arguments)
 
@@ -61,6 +73,7 @@ struct Launch {
         autoApply = false
         showSignIn = false
         appearance = nil
+        glassTint = nil
         for argument in arguments.dropFirst() {
             if argument == "--sample" {
                 scenario = .typical
@@ -76,6 +89,10 @@ struct Launch {
                 appearance = .aqua
             } else if argument == "--appearance=dark" {
                 appearance = .darkAqua
+            } else if argument.hasPrefix("--glass-tint="),
+                let value = Double(argument.dropFirst("--glass-tint=".count)), (0...1).contains(value)
+            {
+                glassTint = value
             }
         }
         if scenario == nil {

@@ -1,0 +1,173 @@
+import AppKit
+import CuveeKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The plan bar on the glass below the page's panel: what Apply will do or
+/// is doing, and Apply as the one primary button. The panel's rounded edge
+/// parts them; no border.
+struct PlanBar: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            status
+            Spacer()
+            if case .running = model.run {
+                Button(model.isCancelling ? "Cancelling…" : "Cancel") { model.cancelRun() }
+                    .disabled(model.isCancelling)
+            }
+            Button("Apply") { Task { await model.apply() } }
+                .primaryButton()
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.applyBlockedReason != nil)
+                .help(model.applyBlockedReason ?? "Make the queued changes")
+        }
+        // Lined up with the page's text above it.
+        .padding(.leading, PanelMetrics.contentInset)
+        .padding(.trailing, PanelMetrics.contentInset + PanelMetrics.margin)
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder private var status: some View {
+        switch model.run {
+        case .running(let step):
+            // The engine reports steps, not a fraction, so the bar does not
+            // pretend to know how far along it is.
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Working")
+                Text(step)
+                    .lineLimit(1)
+                    .foregroundStyle(Palette.secondaryInk)
+            }
+        case .finished(let tally) where model.tickedCount == 0:
+            Label(tally.summary, systemImage: tally.isClean ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(tally.isClean ? Color.green : Color.orange)
+        default:
+            VStack(alignment: .leading, spacing: 1) {
+                Text(queued)
+                    .font(PageType.body.weight(.medium))
+                    .foregroundStyle(model.tickedCount > 0 ? Palette.goldInk : Palette.ink)
+                if let reason = model.applyBlockedReason ?? model.dxmtLeftOutReason, model.tickedCount > 0 {
+                    Text(reason).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                } else if model.tickedCount == 0 {
+                    Text("Tick a component to queue it.").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                }
+            }
+        }
+    }
+
+    private var queued: String {
+        switch model.tickedCount {
+        case 0: "No changes queued"
+        case 1: "1 change queued"
+        case let count: "\(count) changes queued"
+        }
+    }
+}
+
+/// What Cuvee did in this launch: the log, selectable and copyable.
+struct ActivityPage: View {
+    let lines: [LogLine]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Activity")
+                    .font(PageType.title)
+                    .tracking(PageType.titleTracking)
+                    .foregroundStyle(Palette.ink)
+                Spacer()
+                Button("Copy Log") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                .disabled(lines.isEmpty)
+            }
+            .padding([.horizontal, .bottom], PanelMetrics.contentInset)
+            .padding(.top, PanelMetrics.titleGap)
+            if lines.isEmpty {
+                Text("Nothing has run yet.")
+                    .foregroundStyle(Palette.secondaryInk)
+                    .padding(.horizontal, 24)
+                Spacer()
+            } else {
+                ScrollView {
+                    Text(text)
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(Palette.ink)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .trackFreeScroller()
+                }
+                .defaultScrollAnchor(.bottom)
+                .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
+                .padding([.horizontal, .bottom], 24)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Palette.page)
+    }
+
+    private var text: String {
+        lines.map { "\($0.time.formatted(date: .omitted, time: .standard))  \($0.text)" }
+            .joined(separator: "\n")
+    }
+}
+
+/// The open panels for picking what detection did not find.
+@MainActor
+enum OpenPanel {
+    /// A runner's .app bundle, starting in /Applications.
+    static func chooseApp() async -> URL? {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a CrossOver app"
+        panel.prompt = "Choose"
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(filePath: "/Applications", directoryHint: .isDirectory)
+        panel.treatsFilePackagesAsDirectories = false
+        return await run(panel)
+    }
+
+    /// A Yaagl edition's data folder (the one Yaagl keeps its Wine in),
+    /// starting in Application Support, where Yaagl puts them.
+    static func chooseYaaglEdition() async -> URL? {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a Yaagl edition's folder, such as \"Yaagl OS\""
+        panel.prompt = "Choose"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Application Support", directoryHint: .isDirectory)
+        return await run(panel)
+    }
+
+    /// A bottle folder, starting in CrossOver's bottle folder when it exists.
+    static func chooseBottle() async -> URL? {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a bottle folder (the one that holds drive_c)"
+        panel.prompt = "Choose"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.directoryURL = crossOverBottleFolder
+        return await run(panel)
+    }
+
+    /// CrossOver's bottle folder: its BottleDir preference, else its default.
+    private static var crossOverBottleFolder: URL {
+        if let custom = UserDefaults(suiteName: "com.codeweavers.CrossOver")?.string(forKey: "BottleDir"), !custom.isEmpty {
+            return URL(filePath: (custom as NSString).expandingTildeInPath, directoryHint: .isDirectory)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Application Support/CrossOver/Bottles", directoryHint: .isDirectory)
+    }
+
+    private static func run(_ panel: NSOpenPanel) async -> URL? {
+        panel.allowsMultipleSelection = false
+        let response = await panel.begin()
+        return response == .OK ? panel.url : nil
+    }
+}
