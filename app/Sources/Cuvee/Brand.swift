@@ -5,8 +5,9 @@ import SwiftUI
 /// The brand's colours, each for dark and light and for Increase Contrast.
 /// Gold is the only accent; everything else is graphite or paper and ink.
 enum Palette {
-    /// The page behind the content: opaque, a shade lighter than the
-    /// tinted glass of the sidebar, as in the owner's reference.
+    /// The page behind the content: opaque, so text keeps its contrast,
+    /// and a shade lighter than the tinted glass, so the two read apart
+    /// without a line.
     static let page = dynamic(dark: 0x14161C, light: 0xF4F0E8)
     /// A card on the page.
     static let card = dynamic(dark: 0x1B1E26, light: 0xFBF8F2)
@@ -24,9 +25,11 @@ enum Palette {
     static let goldInk = dynamic(dark: 0xF2BE5C, light: 0x8A5F12, contrastLight: 0x6B4706)
     /// Text on a gold fill.
     static let onGold = Color(nsColor: NSColor(srgbHex: 0x0E1015))
-    /// Lines between rows and around cards.
-    static let hairline = dynamic(
-        dark: 0xFFFFFF, light: 0x000000, alphaDark: 0.08, alphaLight: 0.10, contrastAlpha: 0.35)
+    /// The faint line between rows inside a card: inset from both edges,
+    /// never edge to edge, and barely there; tone separates everything
+    /// else.
+    static let separator = dynamic(
+        dark: 0xFFFFFF, light: 0x000000, alphaDark: 0.06, alphaLight: 0.07, contrastAlpha: 0.30)
 
     private static func dynamic(
         dark: UInt32, light: UInt32, contrastDark: UInt32? = nil, contrastLight: UInt32? = nil,
@@ -131,11 +134,11 @@ struct AppIconImage: View {
     }
 }
 
-/// How much of the graphite tint covers the system's blur: the owner's
-/// reference lets about a tenth to a fifth of the wallpaper's colour through
-/// and no shapes. `--glass-tint=<0…1>` overrides it, to tune it against a
+/// How much of the graphite tint covers the system's blur: the owner chose
+/// 90 %, letting about a tenth of the wallpaper's colour through and no
+/// shapes. `--glass-tint=<0…1>` overrides it, to tune it against a
 /// bright wallpaper and a dark one.
-@MainActor let glassTintOpacity: Double = Launch.current.glassTint ?? 0.85
+@MainActor let glassTintOpacity: Double = Launch.current.glassTint ?? 0.90
 
 /// The tint over the system's blur: graphite at ``glassTintOpacity``, solid
 /// under Reduce Transparency or Increase Contrast. The blur is always the
@@ -149,8 +152,9 @@ struct GlassTint: View {
     }
 }
 
-/// The plan bar's glass: the system's behind-window material, as macOS
-/// gives sidebars, under the graphite tint.
+/// The window's glass, behind the sidebar, the title bar and around the
+/// page: the system's behind-window material, as macOS gives sidebars,
+/// under the graphite tint.
 struct WindowGlass: View {
     var body: some View {
         ZStack {
@@ -187,4 +191,41 @@ struct PrimaryButtonStyleModifier: ViewModifier {
 
 extension View {
     func primaryButton() -> some View { modifier(PrimaryButtonStyleModifier()) }
+}
+
+/// The faint line between two rows of a card, inset from both edges.
+struct RowSeparator: View {
+    /// How far the line stays from each edge of the card.
+    static let inset: CGFloat = 16
+
+    var body: some View {
+        Rectangle()
+            .fill(Palette.separator)
+            .frame(height: 1)
+            .padding(.horizontal, Self.inset)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The page's panel: a rounded sheet laid on the glass with continuous
+/// corners and no stroke, so the page and the glass read apart by tone.
+enum PanelMetrics {
+    /// The panel's corner radius.
+    static let cornerRadius: CGFloat = 12
+    /// Glass showing between the panel and the window's right and bottom
+    /// edges.
+    static let margin: CGFloat = 8
+}
+
+/// The page's type: the system font, set a step larger and looser than
+/// macOS's 13 pt body so a page reads at a glance, with grey kept for
+/// metadata and a row's one secondary line.
+enum PageType {
+    /// Row titles and the page's sentences.
+    static let body = Font.system(size: 14)
+    /// Extra room between a sentence's lines, for a line height of about
+    /// 1.45 times the size.
+    static let lineSpacing: CGFloat = 4
+    /// Metadata, state badges and a row's one secondary line.
+    static let secondary = Font.system(size: 13)
 }

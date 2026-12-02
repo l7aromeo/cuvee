@@ -21,11 +21,9 @@ struct ContentView: View {
             Sidebar(model: model, selection: $selection, isCollapsed: isSidebarRail)
                 .frame(width: isSidebarRail ? SidebarMetrics.railWidth : SidebarMetrics.fullWidth, alignment: .leading)
                 .clipped()
-                .background { WindowGlass().ignoresSafeArea() }
-            Rectangle().fill(Palette.hairline).frame(width: 1).ignoresSafeArea()
-            detail
-                .safeAreaInset(edge: .bottom, spacing: 0) { PlanBar(model: model) }
+            PagePanel(model: model) { detail }
         }
+        .background { WindowGlass().ignoresSafeArea() }
         // The page and the sidebar's glass run up under the traffic lights:
         // the toolbar has no band or title of its own.
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -153,3 +151,68 @@ private struct EmptyPage: View {
     }
 }
 
+/// The page as a rounded panel laid on the glass, running up under the
+/// title bar in its own colour; tone alone separates it from the sidebar.
+/// The plan bar floats at its foot. Content scrolling under the title bar
+/// or the plan bar fades out rather than ending at a hard edge.
+private struct PagePanel<Page: View>: View {
+    let model: AppModel
+    @ViewBuilder let page: Page
+    /// The floating plan bar's height with its margins, measured.
+    @State private var planBarHeight: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { column in
+            // The title bar's height, less the glass above the panel.
+            let titleBand = max(0, column.safeAreaInsets.top - PanelMetrics.margin)
+            ZStack(alignment: .bottom) {
+                page
+                    .safeAreaPadding(.top, titleBand)
+                    .safeAreaPadding(.bottom, planBarHeight)
+                    .mask { EdgeFade(top: titleBand, bottom: planBarHeight) }
+                    .modifier(WithoutSystemEdgeEffect())
+                PlanBar(model: model)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { planBarHeight = $0 }
+            }
+            .background(Palette.page)
+            .clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
+            .padding([.top, .trailing, .bottom], PanelMetrics.margin)
+            .ignoresSafeArea(.container, edges: .top)
+        }
+    }
+}
+
+/// An opacity ramp over the page: clear under the title bar and the plan
+/// bar, opaque between, with ``length`` of fade at each edge. Opacity only:
+/// what shows through is the panel's own colour.
+private struct EdgeFade: View {
+    /// How far content takes to fade out as it reaches a bar.
+    static let length: CGFloat = 28
+
+    let top: CGFloat
+    let bottom: CGFloat
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: max(0, top - Self.length))
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: min(top, Self.length))
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: Self.length)
+            Color.clear.frame(height: bottom)
+        }
+    }
+}
+
+/// Turns off the system's own scroll edge effect, where it has one, so the
+/// page fades once, by ``EdgeFade``, the same on every macOS.
+private struct WithoutSystemEdgeEffect: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.scrollEdgeEffectHidden(true, for: .vertical)
+        } else {
+            content
+        }
+    }
+}

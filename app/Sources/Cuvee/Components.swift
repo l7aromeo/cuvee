@@ -5,12 +5,6 @@ import SwiftUI
 /// is terse.
 @MainActor
 enum RunnerText {
-    /// Lines for one note, or none when there is nothing to say.
-    static func lines(_ lines: [String?]) -> String? {
-        let present = lines.compactMap { $0 }
-        return present.isEmpty ? nil : present.joined(separator: "\n")
-    }
-
     /// The runner's GPTK folders as found: D3DMetal version and the state of
     /// its GPU identity patch.
     static func gptkFoldersNote(_ folders: [GPTKFolder]) -> String? {
@@ -52,54 +46,40 @@ enum RunnerText {
     }
 }
 
-/// The bottles of one runner family under the GPU identity row: whether
-/// each reports the same card as its Wine. They are not ticked on their
-/// own; they follow the install patched.
-struct BottleIdentityList: View {
-    let model: AppModel
-    let kind: RunnerKind
+/// What a family's bottles say of the GPU identity: they are not ticked on
+/// their own but follow the install patched, so the GPU identity row tells
+/// of them.
+@MainActor
+enum BottleIdentityText {
+    /// The first bottle the last run failed on or left alone, for the
+    /// row's own line.
+    static func problem(_ model: AppModel, _ kind: RunnerKind) -> String? {
+        bottles(model, kind).lazy.compactMap { bottle in
+            switch model.results[ResultKey(.wine, bottle.path)] {
+            case .failed(let why): "\(bottle.name): failed: \(why)"
+            case .refused(let why): "\(bottle.name): left alone: \(why)"
+            default: nil
+            }
+        }.first
+    }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("\(kind.title) bottles follow this patch")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Palette.secondaryInk)
-            ForEach(model.bottles.filter { $0.runner == kind }) { bottle in
-                line(bottle).padding(.leading, -22)
+    /// One sentence for the info popover on what each bottle reports.
+    static func summary(_ model: AppModel, _ kind: RunnerKind) -> String? {
+        let parts = bottles(model, kind).map { bottle in
+            switch bottle.identity {
+            case .set: "\(bottle.name) reports the same card"
+            case .ownValues(let keys): "\(bottle.name) keeps its own \(keys.joined(separator: ", "))"
+            case .partial(let missing): "\(bottle.name) is partly set, missing \(missing.joined(separator: ", "))"
+            case .notSet: "\(bottle.name) reports the Apple GPU"
+            case .notApplicable(let reason): "\(bottle.name): \(reason)"
             }
         }
-        .padding(.leading, 22)
-        .accessibilityElement(children: .combine)
+        guard !parts.isEmpty else { return nil }
+        return "\(kind.title) bottles follow this patch. " + parts.joined(separator: "; ") + "."
     }
 
-    @ViewBuilder private func line(_ bottle: Bottle) -> some View {
-        switch model.results[ResultKey(.wine, bottle.path)] {
-        case .failed(let why):
-            Note(text: "\(bottle.name): failed: \(why)", symbol: "xmark.octagon.fill", tint: .red)
-        case .refused(let why):
-            Note(text: "\(bottle.name): left alone: \(why)", symbol: "hand.raised.fill", tint: .orange)
-        default:
-            identityNote(bottle)
-        }
-    }
-
-    private func identityNote(_ bottle: Bottle) -> Note {
-        switch bottle.identity {
-        case .set:
-            Note(text: "\(bottle.name): reports the same card", symbol: "checkmark.circle", tint: .green)
-        case .ownValues(let keys):
-            Note(
-                text: "\(bottle.name): keeps its own \(keys.joined(separator: ", "))",
-                symbol: "person.crop.circle", tint: .secondary)
-        case .partial(let missing):
-            Note(
-                text: "\(bottle.name): partly set, missing \(missing.joined(separator: ", "))",
-                symbol: "circle.lefthalf.filled", tint: .orange)
-        case .notSet:
-            Note(text: "\(bottle.name): reports the Apple GPU", symbol: "circle.dashed", tint: .secondary)
-        case .notApplicable(let reason):
-            Note(text: "\(bottle.name): \(reason)", symbol: "minus.circle", tint: .secondary)
-        }
+    private static func bottles(_ model: AppModel, _ kind: RunnerKind) -> [Bottle] {
+        model.bottles.filter { $0.runner == kind }
     }
 }
 
@@ -233,19 +213,21 @@ struct DXMTControls: View {
         d3d12Toggle
     }
 
-    @ViewBuilder private var d3d12Toggle: some View {
-        let eligibility = model.dxmtD3D12Eligibility
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Toggle("Direct3D 12", isOn: $model.wantsDXMTD3D12)
-                    .toggleStyle(.switch)
-                    .disabled(!eligibility.canTick || model.run.isRunning)
-                InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
-            }
-            if case .unavailable(let reason) = eligibility, model.dxmtBuilds.value != nil {
-                Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
-            }
+    private var d3d12Toggle: some View {
+        HStack(spacing: 8) {
+            Toggle("Direct3D 12", isOn: $model.wantsDXMTD3D12)
+                .toggleStyle(.switch)
+                .disabled(!model.dxmtD3D12Eligibility.canTick || model.run.isRunning)
+            InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12, details: d3d12Reason.map { [$0] } ?? [])
         }
+    }
+
+    /// Why Direct3D 12 cannot be switched, once there are builds to judge.
+    private var d3d12Reason: String? {
+        guard case .unavailable(let reason) = model.dxmtD3D12Eligibility, model.dxmtBuilds.value != nil else {
+            return nil
+        }
+        return reason
     }
 
     private static func day(_ date: Date) -> String {

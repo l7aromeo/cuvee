@@ -13,17 +13,30 @@ struct RunnerPage: View {
                 header
                 if let blocker = runner.blockers.first {
                     // Said once for the whole runner, not on every row.
-                    Note(text: blocker.message, symbol: "exclamationmark.triangle.fill", tint: .orange)
-                        .padding(.leading, -22)
+                    Label {
+                        Text(blocker.message).foregroundStyle(Palette.ink)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(PageType.body)
+                    .lineSpacing(PageType.lineSpacing)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 Card(title: "Components") {
                     ForEach(Array(model.sections(of: runner).enumerated()), id: \.element) { index, section in
-                        if index > 0 { Divider().overlay(Palette.hairline) }
+                        if index > 0 { RowSeparator() }
                         ComponentRow(model: model, runner: runner, section: section)
                     }
                 }
                 if runner.kind.hasBottles {
                     BottlesCard(model: model, kind: runner.kind)
+                }
+                if let scope {
+                    Text(scope)
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.secondaryInk)
+                        .lineSpacing(PageType.lineSpacing / 2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(24)
@@ -40,7 +53,7 @@ struct RunnerPage: View {
                     .font(BrandFont.serif(30, relativeTo: .largeTitle))
                     .foregroundStyle(Palette.ink)
                 Text(RunnerText.detail(of: runner))
-                    .font(.callout)
+                    .font(PageType.secondary)
                     .foregroundStyle(Palette.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -56,6 +69,25 @@ struct RunnerPage: View {
         }
     }
 
+    /// What on this page is shared beyond this runner, said once here
+    /// rather than under each control.
+    private var scope: String? {
+        let sections = model.sections(of: runner).filter { model.unavailableReason($0) == nil }
+        var shared: [String] = []
+        if runner.kind.hasBottles, !model.pageBottles(of: runner.kind).isEmpty { shared.append("Bottles") }
+        if sections.contains(.gptk) { shared.append(shared.isEmpty ? "The GPTK version" : "the GPTK version") }
+        var sentences: [String] = []
+        if !shared.isEmpty {
+            // Bottles, alone or with the version, are plural.
+            let verb = shared.first == "Bottles" ? "are" : "is"
+            sentences.append("\(shared.joined(separator: " and ")) \(verb) shared by every \(runner.kind.title) install.")
+        }
+        if sections.contains(.dxmt) {
+            sentences.append("The DXMT build and Direct3D 12 apply to every runner and bottle with DXMT.")
+        }
+        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
+    }
+
     /// The runner's components that Restore can put back.
     private var restorable: [PatchSection] {
         model.sections(of: runner).filter { model.canRestore(runner: runner, in: $0) }
@@ -68,7 +100,8 @@ struct RunnerPage: View {
     }
 }
 
-/// A titled group of rows on one surface, with hairlines between rows.
+/// A group of rows on one surface a step lighter than the page, with faint
+/// inset lines between rows and no stroke, under a quiet heading.
 struct Card<Content: View>: View {
     let title: String
     var trailing: AnyView? = nil
@@ -78,16 +111,16 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(title)
-                    .font(.headline)
-                    .foregroundStyle(Palette.ink)
+                    .font(PageType.body)
+                    .foregroundStyle(Palette.secondaryInk)
                 Spacer()
                 trailing
             }
             VStack(alignment: .leading, spacing: 0) {
                 content
             }
-            .background(Palette.card, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.hairline))
+            .font(PageType.body)
+            .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
         }
     }
 }
@@ -105,7 +138,7 @@ private struct ComponentRow: View {
             }
             PatchRow(
                 title: title,
-                detail: detail,
+                summary: summary,
                 info: info,
                 badge: badge,
                 eligibility: model.eligibility(of: runner, in: section),
@@ -116,6 +149,7 @@ private struct ComponentRow: View {
                 isBusy: model.run.isRunning,
                 result: model.results[ResultKey(section, runner.path)],
                 note: note,
+                details: details,
                 hidesReason: model.unavailableReason(section) != nil || !runner.blockers.isEmpty,
                 restore: { Task { await model.restore(runner.path, in: section) } }
             )
@@ -128,19 +162,15 @@ private struct ComponentRow: View {
     @ViewBuilder private var extras: some View {
         switch section {
         case .wine:
-            if runner.kind.hasBottles, model.bottles.contains(where: { $0.runner == runner.kind }) {
-                BottleIdentityList(model: model, kind: runner.kind)
-            }
+            EmptyView()
         case .gptk:
             if model.unavailableReason(.gptk) == nil {
                 GPTKVersionPicker(model: model).padding(.leading, 22)
-                ChoiceScopeNote(text: "The version applies to every CrossOver install.")
             }
             if let progress = model.progress { DownloadRow(model: model, progress: progress).padding(.leading, 22) }
         case .dxmt:
             if model.unavailableReason(.dxmt) == nil {
                 DXMTControls(model: model).padding(.leading, 22)
-                ChoiceScopeNote(text: "The build and Direct3D 12 apply to every runner and bottle with DXMT.")
             }
         }
     }
@@ -153,7 +183,7 @@ private struct ComponentRow: View {
         }
     }
 
-    private var detail: String {
+    private var summary: String {
         switch section {
         case .wine: "The graphics card games see"
         case .gptk: "D3DMetal for DirectX 11 and 12"
@@ -177,11 +207,24 @@ private struct ComponentRow: View {
         }
     }
 
+    /// The row's own line: a bottle the last run did not finish, else what
+    /// the Wine state means.
     private var note: String? {
         switch section {
-        case .wine: RunnerText.lines([RunnerText.wineNote(runner.wine)] + runner.wineDetails)
-        case .gptk: RunnerText.lines([RunnerText.gptkFoldersNote(runner.gptkFolders), RunnerText.gptkOriginalNote(runner)])
-        case .dxmt: nil
+        case .wine: BottleIdentityText.problem(model, runner.kind) ?? RunnerText.wineNote(runner.wine)
+        case .gptk, .dxmt: nil
+        }
+    }
+
+    /// The facts for the info popover.
+    private var details: [String] {
+        switch section {
+        case .wine:
+            runner.wineDetails + [BottleIdentityText.summary(model, runner.kind)].compactMap { $0 }
+        case .gptk:
+            [RunnerText.gptkOriginalNote(runner), RunnerText.gptkFoldersNote(runner.gptkFolders)].compactMap { $0 }
+        case .dxmt:
+            []
         }
     }
 }
@@ -205,17 +248,11 @@ struct BottlesCard: View {
         ) {
             if bottles.isEmpty {
                 Text("No \(kind.title) bottle uses D3DMetal or DXMT.")
-                    .font(.callout)
                     .foregroundStyle(Palette.secondaryInk)
                     .padding(16)
             } else {
-                Text("Shared by every \(kind.title) install.")
-                    .font(.caption)
-                    .foregroundStyle(Palette.secondaryInk)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
                 ForEach(Array(bottles.enumerated()), id: \.element.id) { index, bottle in
-                    if index > 0 { Divider().overlay(Palette.hairline) }
+                    if index > 0 { RowSeparator() }
                     BottleRow(model: model, bottle: bottle)
                 }
             }
@@ -233,9 +270,9 @@ private struct BottleRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(bottle.name).font(.body.weight(.medium)).foregroundStyle(Palette.ink)
+                Text(bottle.name).font(PageType.body.weight(.medium)).foregroundStyle(Palette.ink)
                 Text("\(bottle.backend.title) · \(bottle.path.path(percentEncoded: false).abbreviatingHome)")
-                    .font(.caption)
+                    .font(PageType.secondary)
                     .foregroundStyle(Palette.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -243,7 +280,7 @@ private struct BottleRow: View {
             ForEach(sections, id: \.self) { section in
                 PatchRow(
                     title: section == .gptk ? "Game Porting Toolkit" : "DXMT",
-                    detail: section == .gptk ? "NVIDIA DLLs in system32" : "DXMT's DLLs in system32 and syswow64",
+                    summary: section == .gptk ? "NVIDIA DLLs in system32" : "DXMT's DLLs in system32 and syswow64",
                     info: section == .gptk ? InfoText.gptkBottle : InfoText.dxmtBottle,
                     badge: badge(section),
                     eligibility: model.eligibility(of: bottle, in: section),
@@ -253,7 +290,7 @@ private struct BottleRow: View {
                     canRestore: model.canRestore(bottle: bottle, in: section),
                     isBusy: model.run.isRunning,
                     result: model.results[ResultKey(section, bottle.path)],
-                    note: section == .gptk ? RunnerText.lines(bottle.gptkDetails) : nil,
+                    details: section == .gptk ? bottle.gptkDetails : [],
                     hidesReason: model.unavailableReason(section) != nil,
                     restore: { Task { await model.restore(bottle.path, in: section) } }
                 )
@@ -275,17 +312,5 @@ private struct BottleRow: View {
         default:
             StateBadge.component(bottle.dxmt, wanted: model.chosenDXMTBuild?.shortName)
         }
-    }
-}
-
-/// Says a picker's choice is shared by every page, not this runner's own.
-private struct ChoiceScopeNote: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(Palette.secondaryInk)
-            .padding(.leading, 22)
     }
 }

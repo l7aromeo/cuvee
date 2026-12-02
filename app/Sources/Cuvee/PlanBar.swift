@@ -3,9 +3,9 @@ import CuveeKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The plan bar across the bottom of the page: what Apply will do or is
-/// doing, and Apply as the one primary button. Translucent to what is behind
-/// the window.
+/// The plan bar floating at the bottom of the page's panel, like a
+/// composer: what Apply will do or is doing, and Apply as the one primary
+/// button. A step lighter than the page; no border.
 struct PlanBar: View {
     let model: AppModel
 
@@ -23,10 +23,12 @@ struct PlanBar: View {
                 .disabled(model.applyBlockedReason != nil)
                 .help(model.applyBlockedReason ?? "Make the queued changes")
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background { WindowGlass() }
-        .overlay(alignment: .top) { Divider().overlay(Palette.hairline) }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .padding(.top, 4)
     }
 
     @ViewBuilder private var status: some View {
@@ -48,12 +50,12 @@ struct PlanBar: View {
         default:
             VStack(alignment: .leading, spacing: 1) {
                 Text(queued)
-                    .font(.body.weight(.medium))
+                    .font(PageType.body.weight(.medium))
                     .foregroundStyle(model.tickedCount > 0 ? Palette.goldInk : Palette.ink)
                 if let reason = model.applyBlockedReason, model.tickedCount > 0 {
-                    Text(reason).font(.caption).foregroundStyle(Palette.secondaryInk)
+                    Text(reason).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                 } else if model.tickedCount == 0 {
-                    Text("Tick a component to queue it.").font(.caption).foregroundStyle(Palette.secondaryInk)
+                    Text("Tick a component to queue it.").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                 }
             }
         }
@@ -101,8 +103,7 @@ struct ActivityPage: View {
                         .padding(16)
                 }
                 .defaultScrollAnchor(.bottom)
-                .background(Palette.card, in: .rect(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.hairline))
+                .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
                 .padding([.horizontal, .bottom], 24)
             }
         }

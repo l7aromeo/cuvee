@@ -14,7 +14,8 @@ enum SidebarItem: Hashable {
 enum SidebarMetrics {
     /// The full sidebar: wide enough for a runner's name and card line.
     static let fullWidth: CGFloat = 250
-    /// The rail: one icon column, as in the owner's reference.
+    /// The rail: one column of icons, wide enough for an icon and its
+    /// status dot with the highlight around them.
     static let railWidth: CGFloat = 64
     /// The size of a row's icon.
     static let iconSize: CGFloat = 24
@@ -347,8 +348,8 @@ private struct AccountFooter: View {
                 .padding(.leading, SidebarMetrics.highlightInset + 8)
                 .opacity(isCollapsed ? 0 : 1)
         }
-        .padding(.vertical, 12)
-        .overlay(alignment: .top) { Divider().overlay(Palette.hairline) }
+        .padding(.top, 8)
+        .padding(.bottom, 12)
     }
 
     private var versionLine: String {
