@@ -6,6 +6,10 @@
 //! the download endpoint sets `ADCDownloadAuth` and redirects to the CDN,
 //! which serves the image only when that cookie comes back. Only HTTPS
 //! addresses under apple.com are followed.
+//!
+//! Apple gzips the listing, asked or not, and ureq decodes it. The disk image
+//! is asked for uncompressed, so its Content-Length is its size and progress
+//! has a total; one a server compresses anyway is still decoded.
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -13,7 +17,9 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ureq::http::header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE};
+use ureq::http::header::{
+    ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE,
+};
 use ureq::http::{Response, StatusCode, Uri};
 use ureq::{Agent, Body};
 
@@ -33,6 +39,9 @@ const LISTING_PATH: &str = "/services-account/QH65B2/downloadws/listDownloads.ac
 /// The download endpoint. `remotePath` follows unencoded, as the scripts
 /// send it.
 const DOWNLOAD_PATH: &str = "/services-account/download?path=";
+/// `Accept-Encoding` of every request of a download: the image as it is,
+/// so the Content-Length that progress takes its total from is the file's.
+const IMAGE_ENCODING: &str = "identity";
 /// Where the CDN sends a request without a valid `ADCDownloadAuth`.
 const UNAUTHORIZED_PATH: &str = "/unauthorized";
 /// Redirects followed before giving up. A download takes two hops.
@@ -146,7 +155,8 @@ impl AppleClient {
             .map_err(|_| AppleError::UnreadableRedirect {
                 at: self.origin.clone(),
             })?;
-        let (mut response, at) = self.follow(Method::Post, uri, cookies)?;
+        // ureq's own Accept-Encoding, gzip, which Apple sends either way.
+        let (mut response, at) = self.follow(Method::Post, uri, cookies, None)?;
         expect_success(&response, &at)?;
         let status = response.status().as_u16();
         let content_type = content_type(&response);
@@ -194,7 +204,7 @@ impl AppleClient {
                     path: release.remote_path.clone(),
                 })
             })?;
-        let (response, at) = self.follow(Method::Get, uri, cookies)?;
+        let (response, at) = self.follow(Method::Get, uri, cookies, Some(IMAGE_ENCODING))?;
         expect_success(&response, &at)?;
         let content_type = content_type(&response);
         let is_html = content_type
@@ -246,13 +256,15 @@ impl AppleClient {
     }
 
     /// Requests `uri` and follows its redirects, taking in every cookie set
-    /// on the way. Returns the first answer that is not a redirect, and the
-    /// host and path it came from.
+    /// on the way, each request asking for `encoding` when one is given.
+    /// Returns the first answer that is not a redirect, and the host and
+    /// path it came from.
     fn follow(
         &self,
         mut method: Method,
         mut uri: Uri,
         cookies: &mut AppleCookies,
+        encoding: Option<&str>,
     ) -> Result<(Response<Body>, String), AppleError> {
         for _ in 0..=MAX_REDIRECTS {
             let at = place(&uri);
@@ -260,7 +272,7 @@ impl AppleClient {
                 return Err(AppleError::UntrustedRedirect { at });
             }
             let response = method
-                .send(&self.agent, &uri, cookies.header((self.clock)()))
+                .send(&self.agent, &uri, cookies.header((self.clock)()), encoding)
                 .map_err(|error| network(&at, &error))?;
             for value in response.headers().get_all(SET_COOKIE) {
                 value
@@ -310,27 +322,30 @@ enum Method {
 }
 
 impl Method {
+    /// Sends the request with `cookie` and `encoding` as its `Cookie` and
+    /// `Accept-Encoding`, each when given.
     fn send(
         self,
         agent: &Agent,
         uri: &Uri,
         cookie: Option<String>,
+        encoding: Option<&str>,
     ) -> Result<Response<Body>, ureq::Error> {
+        let headers = cookie
+            .map(|cookie| (COOKIE, cookie))
+            .into_iter()
+            .chain(encoding.map(|encoding| (ACCEPT_ENCODING, encoding.to_owned())));
         match self {
-            Method::Get => {
-                let request = agent.get(uri.clone());
-                match cookie {
-                    Some(cookie) => request.header(COOKIE, cookie).call(),
-                    None => request.call(),
-                }
-            }
-            Method::Post => {
-                let request = agent.post(uri.clone());
-                match cookie {
-                    Some(cookie) => request.header(COOKIE, cookie).send_empty(),
-                    None => request.send_empty(),
-                }
-            }
+            Method::Get => headers
+                .fold(agent.get(uri.clone()), |request, (name, value)| {
+                    request.header(name, value)
+                })
+                .call(),
+            Method::Post => headers
+                .fold(agent.post(uri.clone()), |request, (name, value)| {
+                    request.header(name, value)
+                })
+                .send_empty(),
         }
     }
 }
