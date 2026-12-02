@@ -7,6 +7,7 @@ use std::process::Command;
 
 use rsa::sha2::{Digest, Sha256};
 
+use crate::digest;
 use crate::error::{Error, Result};
 
 /// macOS tool that reads app preferences; ships with macOS.
@@ -91,11 +92,8 @@ impl Paths {
     /// its path, since bottles of the same name live in different folders.
     pub(crate) fn bottle(&self, dir: &Path) -> PathBuf {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        let hash: String = Sha256::digest(dir.as_os_str().as_encoded_bytes())
-            .iter()
-            .take(BOTTLE_HASH_BYTES)
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let digest = Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let hash = digest::hex(&digest[..BOTTLE_HASH_BYTES]);
         self.keep_root
             .join("Bottles")
             .join(format!("{name}-{hash}"))

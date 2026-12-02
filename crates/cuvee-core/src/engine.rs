@@ -7,6 +7,7 @@ use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange};
 use crate::crossover::{self, CrossOverInstall, GptkDir, ProcessProbe, Ps};
 use crate::error::{Blocker, Error, Result};
+use crate::github::{DxmtBuilds, GithubClient, GithubError};
 use crate::gptk::{self, Verifier};
 use crate::identity::GpuIdentity;
 use crate::jobs::{self, BottleResult, GptkResult, JobReport, JobSink, RunnerResult};
@@ -66,6 +67,7 @@ pub struct Engine {
     signer: Box<dyn Signer>,
     processes: Box<dyn ProcessProbe>,
     apple: AppleClient,
+    github: GithubClient,
     /// Where the key that signs GPTK's DLLs is kept. None until the app
     /// gives one: a key kept nowhere would make a new chain every launch.
     key_store: Option<Box<dyn KeyStore>>,
@@ -74,13 +76,14 @@ pub struct Engine {
 
 impl Engine {
     /// An engine signing with codesign, listing processes with ps and
-    /// talking to developer.apple.com.
+    /// talking to developer.apple.com and api.github.com.
     pub fn new(paths: Paths) -> Engine {
         Engine {
             paths,
             signer: Box::new(Codesign),
             processes: Box::new(Ps),
             apple: AppleClient::new(),
+            github: GithubClient::new(),
             key_store: None,
             verifier: Box::new(Codesign),
         }
@@ -112,6 +115,17 @@ impl Engine {
     pub fn with_apple(mut self, apple: AppleClient) -> Engine {
         self.apple = apple;
         self
+    }
+
+    pub fn with_github(mut self, github: GithubClient) -> Engine {
+        self.github = github;
+        self
+    }
+
+    /// DXMT's releases, and the builds of the last commits on its `main`,
+    /// as GitHub lists them. Needs no sign-in.
+    pub fn list_dxmt_builds(&self) -> std::result::Result<DxmtBuilds, GithubError> {
+        self.github.list_dxmt_builds()
     }
 
     /// The GPTK releases Apple offers this Apple ID, newest first, asked
@@ -676,6 +690,7 @@ impl Engine {
     }
 }
 
+mod dxmt_jobs;
 mod gptk_jobs;
 
 #[cfg(test)]

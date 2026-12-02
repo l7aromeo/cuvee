@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use x509_cert::Certificate;
 
 use super::{Engine, log_files, unsupported};
-use crate::apple::{AppleCookies, Download, GptkRelease};
+use crate::apple::{AppleCookies, GptkRelease};
 use crate::bottle::{self, Backend, Bottle};
 use crate::certstore::RootTrust;
 use crate::crossover::{self, CrossOverInstall, GptkDir};
@@ -43,6 +43,7 @@ use crate::gptk::{Payload, tree};
 use crate::jobs::{
     self, CancelToken, GptkBottleResult, GptkInstallResult, GptkJobReport, JobSink, TargetOutcome,
 };
+use crate::net::Download;
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState};
 use crate::runner::RunnerKind;

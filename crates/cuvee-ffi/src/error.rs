@@ -100,7 +100,8 @@ impl From<core::Error> for EngineError {
             | core::Error::Apple(_)
             | core::Error::Dmg(_)
             | core::Error::Payload(_)
-            | core::Error::Signing(_) => EngineError::Failed { message },
+            | core::Error::Signing(_)
+            | core::Error::Dxmt(_) => EngineError::Failed { message },
         }
     }
 }

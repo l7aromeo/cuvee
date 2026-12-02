@@ -115,6 +115,8 @@ pub enum Error {
     Payload(#[from] crate::gptk::PayloadError),
     #[error(transparent)]
     Signing(#[from] crate::signing::SigningError),
+    #[error(transparent)]
+    Dxmt(#[from] crate::dxmt::DxmtError),
     /// The job was cancelled before it changed anything.
     #[error("Cancelled. Nothing was changed.")]
     Cancelled,

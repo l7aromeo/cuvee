@@ -25,11 +25,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rsa::sha2::{Digest, Sha256};
 use x509_cert::Certificate;
 
 use super::payload::{WINDOWS_DIR, WINE};
 use crate::authenticode::{self, SignatureState};
+use crate::digest;
 use crate::fsx;
 use crate::report::{FileReport, FileState, Outcome};
 
@@ -90,7 +90,7 @@ impl Mirror {
             return FileState::Original;
         };
         match fs::read(self.system32.join(dll)) {
-            Ok(data) if sha256(&data) == *written => FileState::Patched,
+            Ok(data) if digest::sha256_hex(&data) == *written => FileState::Patched,
             _ => FileState::Reverted,
         }
     }
@@ -148,7 +148,7 @@ impl Mirror {
             Err(e) => return Err(refused(format!("GPTK's {dll} could not be read: {e}"))),
         }
         let file = self.system32.join(dll);
-        let written = sha256(&data);
+        let written = digest::sha256_hex(&data);
         let record = self.read_record().map_err(failed)?;
         let current = read_if_present(&file).map_err(failed)?;
         let recorded = record.get(dll) == Some(&written);
@@ -200,7 +200,7 @@ impl Mirror {
         let file = self.system32.join(dll);
         let current = read_if_present(&file)?;
         let kept_data = read_if_present(&kept)?;
-        let outcome = if current.as_deref().map(sha256) == Some(written) {
+        let outcome = if current.as_deref().map(digest::sha256_hex) == Some(written) {
             match kept_data {
                 Some(_) => {
                     fsx::copy_atomically(&kept, &file).map_err(|e| e.to_string())?;
@@ -282,13 +282,6 @@ fn signed_by(data: &[u8], root: &Certificate) -> bool {
         authenticode::signature_state(data, Some(root)),
         Ok(SignatureState::Ours | SignatureState::Invalid { .. })
     )
-}
-
-fn sha256(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, String> {

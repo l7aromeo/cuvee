@@ -9,14 +9,18 @@ mod authenticode;
 mod bottle;
 mod certstore;
 mod crossover;
+mod digest;
 mod dmg;
+mod dxmt;
 mod engine;
 mod error;
 mod fsx;
+mod github;
 mod gptk;
 mod identity;
 mod jobs;
 mod macho;
+mod net;
 mod patch;
 mod paths;
 mod pattern;
@@ -38,15 +42,20 @@ mod yaagl;
 
 pub use crate::authenticode::{AuthenticodeError, SignatureState, pe_signature, sign_pe};
 pub use apple::{
-    AppleClient, AppleCookie, AppleCookies, AppleError, Download, DownloadProgress,
-    GPTK_NAME_PREFIX, GptkRelease, ListingDate, ListingError, gptk_releases,
+    AppleClient, AppleCookie, AppleCookies, AppleError, GPTK_NAME_PREFIX, GptkRelease, ListingDate,
+    ListingError, gptk_releases,
 };
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
 pub use certstore::{RootTrust, TRUSTED_ROOT, thumbprint};
 pub use crossover::{CrossOverInstall, GptkDir, ProcessProbe, Ps};
 pub use dmg::{Attached, DmgError, sweep as sweep_mounts};
+pub use dxmt::{DxmtError, DxmtPayload};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
+pub use github::{
+    DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset,
+    RunArtifact, WithheldBuild,
+};
 pub use gptk::{
     DllSignature, GptkKind, GptkSource, GptkVersion, Payload, PayloadError, Prerelease, Verifier,
 };
@@ -55,6 +64,7 @@ pub use jobs::{
     BottleResult, CancelToken, GptkBottleResult, GptkInstallResult, GptkJobReport, GptkResult,
     JobReport, JobSink, NoSink, RunnerResult, TargetOutcome, fold,
 };
+pub use net::{Download, DownloadProgress};
 pub use patch::{Codesign, Signer};
 pub use paths::Paths;
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
