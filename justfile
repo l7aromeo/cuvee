@@ -202,10 +202,16 @@ _version:
     @cargo pkgid -p cuvee-ffi | sed 's/.*[#@]//'
 
 # Builds build/Cuvee.app: the app in release against a release engine, its
-# Info.plist, its icon, and an ad hoc signature with the hardened runtime.
-# Ad hoc means signed by no one: macOS asks the user to allow the first open.
-[doc("Builds build/Cuvee.app, ad hoc signed.")]
-bundle: (ffi "release")
+# Info.plist, its icon, and a signature with the hardened runtime.
+#
+# With no `identity` the signature is ad hoc: signed by no one, so its
+# designated requirement is the code's own hash and changes with every build;
+# the Keychain then asks again after each update. A release is signed with
+# Cuvee's certificate instead: `identity` is its SHA-1 hash and `keychain` the
+# keychain file holding it (`just signing-keychain`). Either way macOS asks
+# the user to allow the first open, as the certificate is not Apple's.
+[doc("Builds build/Cuvee.app, signed ad hoc or with a given identity.")]
+bundle identity="" keychain="": (ffi "release")
     #!/usr/bin/env bash
     set -euo pipefail
     version="$(just _version)"
@@ -240,16 +246,96 @@ bundle: (ffi "release")
     # The icon's keys as actool wrote them, merged rather than restated.
     /usr/libexec/PlistBuddy -c "Merge build/icon/AppIcon-Info.plist" "$plist"
     plutil -lint "$plist"
-    codesign --force --sign - --options runtime build/staging/Cuvee.app
-    codesign --verify --deep --strict build/staging/Cuvee.app
+    just _sign build/staging/Cuvee.app "{{identity}}" "{{keychain}}"
     rm -rf build/Cuvee.app
     mv build/staging/Cuvee.app build/Cuvee.app
     rmdir build/staging
 
+# Signs an app with the hardened runtime, ad hoc when `identity` is empty,
+# then verifies it and prints its designated requirement. No secure
+# timestamp: only notarisation checks one, and a self-signed app is not
+# notarised.
+_sign app identity keychain:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "{{identity}}" ]; then
+        codesign --force --sign - --options runtime "{{app}}"
+    else
+        if [ -z "{{keychain}}" ]; then echo "an identity needs the keychain holding it" >&2; exit 1; fi
+        codesign --force --sign "{{identity}}" --keychain "{{keychain}}" --options runtime --timestamp=none "{{app}}"
+    fi
+    codesign --verify --deep --strict "{{app}}"
+    # An ad hoc signature's requirement is implied, printed after a `#`.
+    codesign --display --requirements - "{{app}}" 2>&1 | grep -E '^(# )?designated =>'
+
+# Opens a keychain file in `folder` holding the code-signing identity in
+# `p12`, whose password is in CUVEE_SIGNING_P12_PASSWORD, and prints the
+# identity's SHA-1 hash for `just bundle`. The keychain is never added to the
+# search list and has a random password nobody keeps: codesign is pointed at
+# it by path, and it is deleted with `security delete-keychain` when done.
+[doc("Imports a .p12 into a new keychain file and prints its identity's hash.")]
+signing-keychain p12 folder:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${CUVEE_SIGNING_P12_PASSWORD:?set it to the password of the .p12 file}"
+    keychain="$(cd "{{folder}}" && pwd)/signing.keychain-db"
+    keychain_password="$(openssl rand -base64 32)"
+    security create-keychain -p "$keychain_password" "$keychain"
+    # No timeout and no lock on sleep, so a long build still finds it open.
+    security set-keychain-settings "$keychain"
+    security unlock-keychain -p "$keychain_password" "$keychain"
+    security import "{{p12}}" -k "$keychain" -f pkcs12 -P "$CUVEE_SIGNING_P12_PASSWORD" -T /usr/bin/codesign > /dev/null
+    # Lets codesign use the key without a dialog, which a runner cannot answer.
+    security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+    identities="$(security find-identity -p codesigning "$keychain" | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) .*/\1/p' | sort -u)"
+    if [ "$(printf '%s\n' "$identities" | grep -c .)" != 1 ]; then
+        echo "{{p12}} must hold exactly one code-signing identity" >&2
+        exit 1
+    fi
+    echo "$identities"
+
+# Days Cuvee's own certificate is valid. Long, because an expired
+# certificate cannot sign, and a new one has a new hash: the designated
+# requirement changes and every user's Keychain asks once more after the
+# update that brings it.
+signing_certificate_days := "7305"
+
+# Creates Cuvee's code-signing certificate, self-signed, as
+# `folder`/Cuvee.p12 with the password in CUVEE_SIGNING_P12_PASSWORD. For the
+# owner to run once; the .p12 then goes into the release workflow's secrets
+# and a backup (CONTRIBUTING.md). The private key exists nowhere else.
+[doc("Creates Cuvee's self-signed code-signing certificate as a .p12 (owner only).")]
+signing-certificate folder: (_signing-certificate folder "Cuvee" signing_certificate_days)
+
+# A throwaway certificate for testing the signing recipes, valid for a day.
+[doc("Creates a throwaway code-signing certificate for tests, as a .p12.")]
+test-signing-certificate folder: (_signing-certificate folder "Cuvee Test" "1")
+
+# A self-signed RSA certificate limited to code signing, and its key, packed
+# into `folder`/<name>.p12 with algorithms `security import` reads. The
+# key's PEM file is deleted once packed.
+_signing-certificate folder name days:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${CUVEE_SIGNING_P12_PASSWORD:?set it to the password the .p12 file gets}"
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    openssl req -x509 -newkey rsa:3072 -noenc -quiet -keyout "$work/key.pem" -out "$work/cert.pem" \
+        -days {{days}} -subj "/CN={{name}}" \
+        -addext "basicConstraints=critical,CA:FALSE" \
+        -addext "keyUsage=critical,digitalSignature" \
+        -addext "extendedKeyUsage=critical,codeSigning"
+    mkdir -p "{{folder}}"
+    openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" -name "{{name}}" \
+        -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 \
+        -passout env:CUVEE_SIGNING_P12_PASSWORD -out "{{folder}}/{{name}}.p12"
+    openssl x509 -in "$work/cert.pem" -noout -subject -enddate -fingerprint -sha1
+
 # Packs build/Cuvee.app into build/Cuvee-<version>.dmg, a disk image to drag
-# the app from into Applications, with its SHA-256 beside it.
+# the app from into Applications, with its SHA-256 beside it. `identity` and
+# `keychain` sign the app as `bundle` says.
 [doc("Builds build/Cuvee-<version>.dmg and its checksum.")]
-dmg: bundle
+dmg identity="" keychain="": (bundle identity keychain)
     #!/usr/bin/env bash
     set -euo pipefail
     version="$(just _version)"

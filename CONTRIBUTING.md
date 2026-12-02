@@ -85,6 +85,28 @@ image they attach; one left behind by an interrupted run shows in
   with a user name. Sample data is invented.
 - Plans, notes and other working files.
 
+## Signing a release
+
+A local `just bundle` or `just dmg` signs the app ad hoc. A release is
+signed with Cuvee's own self-signed certificate, so every version has the
+same designated requirement and the Keychain keeps trusting the app after an
+update. `just bundle <identity> <keychain>` signs with it, and
+`just signing-keychain` opens a keychain file holding it.
+
+`just test-signing-certificate <folder>` makes a throwaway certificate for
+trying this; keep it and its keychain in a temporary folder, never in the
+login keychain, and delete them with `security delete-keychain` and `rm`.
+
+Two secrets cannot be replaced without cost, so the maintainer keeps a
+backup of each outside GitHub:
+
+- **The certificate's `.p12` file and its password.** A new certificate
+  changes the designated requirement, and every user's Keychain asks again
+  after the update that brings it.
+- **The private EdDSA key that signs updates.** Cuvee's certificate is not
+  an Apple Developer ID, so Sparkle cannot rotate to a new key: without this
+  one, installed copies can never update again.
+
 ## Security issues
 
 Report them privately, as [SECURITY.md](SECURITY.md) describes, not in an
