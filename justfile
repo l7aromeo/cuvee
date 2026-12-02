@@ -193,9 +193,19 @@ app: ffi
 app-test: ffi
     swift test --package-path app
 
-# Builds and opens the app.
+# Builds and opens the app. It drives the real engine: Apply changes the
+# real runners and bottles, so work on the window with `just sample`.
+[doc("Builds and opens the app on the real engine.")]
 run: ffi
     swift run --package-path app Cuvee
+
+# Builds and opens the app on sample data, with no engine behind it, so no
+# runner or bottle changes. Arguments go to the app, such as
+# `just sample --sample=allStates` for one of every state the window shows;
+# CuveeApp.swift lists the scenarios and the other options.
+[doc("Opens the app on sample data; no runner or bottle changes.")]
+sample *args: ffi
+    swift run --package-path app Cuvee --sample {{args}}
 
 # Redraws Cuvee's artwork into assets/brand with meo-canvas: the app icon's
 # Icon Composer document, the animated icon and the README banners.
