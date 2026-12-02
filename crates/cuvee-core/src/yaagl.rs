@@ -184,6 +184,28 @@ impl YaaglInstall {
         launcher::render_backend(&self.launchers(paths), self.wine_tag.as_deref()?)
     }
 
+    /// A blocker when the launcher app or anything under this folder runs,
+    /// such as its Wine, or when that cannot be told.
+    pub(crate) fn running(&self, paths: &Paths, processes: &dyn ProcessProbe) -> Vec<Blocker> {
+        let launchers = self.launchers(paths);
+        match processes.executables() {
+            Ok(running)
+                if running.iter().any(|exe| {
+                    exe.starts_with(&self.dir) || launchers.iter().any(|app| exe.starts_with(app))
+                }) =>
+            {
+                vec![Blocker::Running {
+                    app: self.dir.clone(),
+                }]
+            }
+            Ok(_) => Vec::new(),
+            Err(why) => vec![Blocker::CannotCheckRunning {
+                app: self.dir.clone(),
+                why,
+            }],
+        }
+    }
+
     /// Reasons changing this install must not start now. user.reg is read
     /// by the wineserver when it starts and written back when it stops, so
     /// nothing of Yaagl may run while it is edited.
@@ -193,24 +215,7 @@ impl YaaglInstall {
         processes: &dyn ProcessProbe,
         targets: &[Target],
     ) -> Vec<Blocker> {
-        let mut blockers = Vec::new();
-        let launchers = self.launchers(paths);
-        match processes.executables() {
-            Ok(running)
-                if running.iter().any(|exe| {
-                    exe.starts_with(&self.dir) || launchers.iter().any(|app| exe.starts_with(app))
-                }) =>
-            {
-                blockers.push(Blocker::Running {
-                    app: self.dir.clone(),
-                });
-            }
-            Ok(_) => {}
-            Err(why) => blockers.push(Blocker::CannotCheckRunning {
-                app: self.dir.clone(),
-                why,
-            }),
-        }
+        let mut blockers = self.running(paths, processes);
         let conf = self.dxmt_conf(paths);
         let mut existing: Vec<PathBuf> =
             targets.iter().map(|t| t.installed.binary.clone()).collect();

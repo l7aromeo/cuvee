@@ -38,8 +38,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bottle::{Bottle, BottleChange, BottleIdentity};
+use crate::dxmt::DxmtView;
 use crate::gptk::{DllSignature, GptkSource};
 use crate::report::{FileReport, Outcome, Report, Summary};
+use crate::runner::RunnerKind;
 
 /// Hears a job's progress. Called on the job's own thread, between steps.
 pub trait JobSink {
@@ -208,6 +210,27 @@ pub struct GptkJobReport {
     pub installs: Vec<GptkInstallResult>,
     /// One per bottle named, in the order given.
     pub bottles: Vec<GptkBottleResult>,
+}
+
+/// One runner's part of a DXMT job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DxmtRunnerResult {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: RunnerKind,
+    pub outcome: TargetOutcome,
+    /// What the runner should know beside its outcome, such as that it does
+    /// not use Direct3D 12.
+    pub notes: Vec<String>,
+    /// What its DXMT folder holds after the job, read from disk.
+    pub view: DxmtView,
+}
+
+/// What a DXMT install or restore did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DxmtJobReport {
+    /// One per runner named, in the order given.
+    pub runners: Vec<DxmtRunnerResult>,
 }
 
 /// Whether a bottle may get the identity after the runner step of apply.

@@ -69,6 +69,7 @@ const PRIVATE: u32 = 0o700;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DxmtPayload {
     root: PathBuf,
+    build: String,
     d3d12: bool,
     crossover_nvapi: NvapiIdentity,
     yaagl_nvapi: NvapiIdentity,
@@ -77,8 +78,13 @@ pub struct DxmtPayload {
 impl DxmtPayload {
     /// Finds the build's files under `sources`, the folders its archives
     /// were unpacked into, checks them and copies them into `into`, which
-    /// must not exist yet.
-    pub(crate) fn gather(sources: &[&Path], into: &Path) -> Result<DxmtPayload, DxmtError> {
+    /// must not exist yet. `build` names the build as people read it: a
+    /// release's tag or a commit's short id.
+    pub(crate) fn gather(
+        sources: &[&Path],
+        into: &Path,
+        build: &str,
+    ) -> Result<DxmtPayload, DxmtError> {
         let x86_64 = folder(sources, X86_64_WINDOWS)?;
         let i386 = folder(sources, I386_WINDOWS)?;
         let unix = folder(sources, X86_64_UNIX)?;
@@ -135,6 +141,7 @@ impl DxmtPayload {
         };
         Ok(DxmtPayload {
             root: into.to_path_buf(),
+            build: build.to_owned(),
             d3d12,
             crossover_nvapi: variant(RunnerKind::CrossOver)?,
             yaagl_nvapi: variant(RunnerKind::Yaagl)?,
@@ -144,6 +151,12 @@ impl DxmtPayload {
     /// The folder holding the build's three folders.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The build as people read it: a release's tag, such as `v0.80`, or a
+    /// commit's short id.
+    pub fn build(&self) -> &str {
+        &self.build
     }
 
     /// Whether the build has Direct3D 12.

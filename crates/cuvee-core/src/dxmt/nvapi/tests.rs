@@ -358,3 +358,40 @@ fn a_function_starting_past_what_windows_loads_is_not_read() {
     dll.sections[TEXT].loaded = Some(ARCH_INFO.start);
     assert_eq!(unrecognised(&dll), "its architecture is not there");
 }
+
+#[test]
+fn an_installed_copy_tells_the_card_it_holds_or_why_not() {
+    let shipped = Dll::shipped().bytes();
+    let as_shipped = |why: &str| NvapiIdentity::AsShipped { why: why.into() };
+    assert_eq!(
+        tells(&patched(Dll::shipped()).bytes(), &ID),
+        NvapiIdentity::Patched
+    );
+    assert_eq!(tells(&shipped, &GpuIdentity::YAAGL), NvapiIdentity::Patched);
+    assert_eq!(
+        tells(&shipped, &ID),
+        as_shipped("it answers as DXMT ships it")
+    );
+    let mut partly = Dll::shipped();
+    partly.put(TEXT, NAME_AT, b"RTX 5090");
+    assert_eq!(
+        tells(&partly.bytes(), &ID),
+        as_shipped("it is partly patched")
+    );
+    assert_eq!(
+        tells(b"not a DLL", &ID),
+        as_shipped("it is not a 64-bit Windows DLL")
+    );
+}
+
+#[test]
+fn a_file_patched_at_any_place_is_changed() {
+    let mut partly = Dll::shipped();
+    partly.put(TEXT, NAME_AT, b"RTX 5090");
+    assert!(changed(&partly.bytes(), &ID));
+    assert!(changed(&patched(Dll::shipped()).bytes(), &ID));
+    assert!(!changed(&Dll::shipped().bytes(), &ID));
+    // Yaagl's identity is DXMT's own, so nothing is ever changed for it.
+    assert!(!changed(&Dll::shipped().bytes(), &GpuIdentity::YAAGL));
+    assert!(!changed(b"not a DLL", &ID));
+}

@@ -18,7 +18,7 @@ fn build(d3d12: bool) -> Build {
     let source = dir.path().join("source");
     write_64(&source, d3d12);
     write_32(&source);
-    let payload = DxmtPayload::gather(&[&source], &dir.path().join("gathered")).unwrap();
+    let payload = DxmtPayload::gather(&[&source], &dir.path().join("gathered"), "v0.80").unwrap();
     Build { _dir: dir, payload }
 }
 

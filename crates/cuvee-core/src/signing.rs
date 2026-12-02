@@ -364,6 +364,24 @@ pub(crate) mod testing {
         })
     }
 
+    /// A chain named as the earlier tool `build-dxmt` named its own, which
+    /// signed DXMT's DLLs before Cuvee.
+    pub(crate) fn earlier_tool_identity() -> &'static SigningIdentity {
+        static IDENTITY: OnceLock<SigningIdentity> = OnceLock::new();
+        IDENTITY.get_or_init(|| {
+            // Dates matter to no test of it; it is valid when ours is.
+            let validity = identity().leaf().tbs_certificate.validity;
+            SigningIdentity::create_named(
+                TEST_BITS,
+                validity,
+                validity,
+                "CN=DXMT Root CA,O=DXMT,C=US",
+                "CN=DXMT Code Signing,O=DXMT,C=US",
+            )
+            .unwrap()
+        })
+    }
+
     /// A key store holding `identity`'s key, with its certificates written
     /// to `dir`, so [`super::load_or_create`] loads it rather than making
     /// a chain of full-size keys.

@@ -94,6 +94,37 @@ pub(crate) fn inspect(data: &[u8], identity: &GpuIdentity) -> NvapiState {
     }
 }
 
+/// What an installed `nvapi64.dll` tells a runner of `identity`: its card
+/// when every place holds the identity's bytes, which for an identity DXMT
+/// already answers with is DXMT's file as shipped; otherwise why not.
+pub(crate) fn tells(data: &[u8], identity: &GpuIdentity) -> NvapiIdentity {
+    let why = match located(data, identity) {
+        Ok(found)
+            if found
+                .iter()
+                .all(|place| place.holds == Holds::Identity || place.unchanged) =>
+        {
+            return NvapiIdentity::Patched;
+        }
+        Ok(found) if found.iter().all(|place| place.holds == Holds::Shipped) => {
+            "it answers as DXMT ships it".to_owned()
+        }
+        Ok(_) => "it is partly patched".to_owned(),
+        Err(why) => why,
+    };
+    NvapiIdentity::AsShipped { why }
+}
+
+/// Whether any place of `identity` in `data` holds the identity's bytes
+/// where they differ from DXMT's: a file patched, or partly.
+pub(crate) fn changed(data: &[u8], identity: &GpuIdentity) -> bool {
+    located(data, identity).is_ok_and(|found| {
+        found
+            .iter()
+            .any(|place| place.holds == Holds::Identity && !place.unchanged)
+    })
+}
+
 /// `data` made to answer as `identity`, or why it cannot be.
 pub(crate) fn patch(data: &[u8], identity: &GpuIdentity) -> Result<Vec<u8>, String> {
     if Layout::of(data)?.signed {

@@ -479,7 +479,7 @@ impl Engine {
 }
 
 /// `report` of a file a step did not touch, refused with `reason`.
-fn untouched(report: FileReport, reason: &str) -> FileReport {
+pub(super) fn untouched(report: FileReport, reason: &str) -> FileReport {
     FileReport {
         outcome: crate::report::Outcome::Refused {
             reason: reason.to_owned(),
@@ -500,7 +500,7 @@ fn left_alone(bottle: &Bottle) -> Option<String> {
 }
 
 /// The outcome of an install or restore, with its reason logged.
-fn outcome_of(
+pub(super) fn outcome_of(
     done: std::result::Result<Done, Stop>,
     name: &str,
     sink: &dyn JobSink,
@@ -551,7 +551,7 @@ fn space_needs(
 /// Blockers for volumes without room for what is written to them: `needs`
 /// pairs a path with the bytes written below it, and `volume` tells the
 /// volume a path is on and its free bytes.
-fn space_blockers(
+pub(super) fn space_blockers(
     needs: &[(PathBuf, u64)],
     volume: impl Fn(&Path) -> Option<(u64, u64)>,
 ) -> Vec<Blocker> {
@@ -577,7 +577,7 @@ fn space_blockers(
 }
 
 /// The volume `path` is on, or will be once made, and its free bytes.
-fn free_space(path: &Path) -> Option<(u64, u64)> {
+pub(super) fn free_space(path: &Path) -> Option<(u64, u64)> {
     let existing = path.ancestors().find(|dir| dir.exists())?;
     let stat = rustix::fs::statvfs(existing).ok()?;
     Some((stat.f_fsid, stat.f_bavail.saturating_mul(stat.f_frsize)))

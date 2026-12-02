@@ -101,7 +101,7 @@ impl JobSink for Recorder {
 }
 
 struct Setup {
-    _tmp: tempfile::TempDir,
+    tmp: tempfile::TempDir,
     paths: Paths,
     server: Server,
     archive: Vec<u8>,
@@ -120,7 +120,7 @@ impl Setup {
             }
         });
         Setup {
-            _tmp: tmp,
+            tmp,
             paths,
             server,
             archive: served,
@@ -177,6 +177,7 @@ fn a_release_is_downloaded_checked_gathered_and_signed() {
         )
         .unwrap();
     assert_eq!(payload.root(), setup.work().join(TAG));
+    assert_eq!(payload.build(), TAG);
     assert!(!payload.has_d3d12());
     for dll in payload.dlls() {
         let state =
@@ -496,7 +497,7 @@ impl Mirror {
         let tmp = tempfile::tempdir().unwrap();
         let paths = Paths::under_home(&tmp.path().join("home"));
         Setup {
-            _tmp: tmp,
+            tmp,
             paths,
             server: Server::start(|_, _| answer(404, &[], b"")),
             archive: Vec::new(),
@@ -530,6 +531,8 @@ fn a_commit_build_comes_from_the_mirror_in_two_halves_with_d3d12() {
         .unwrap();
     assert!(payload.has_d3d12());
     assert_eq!(payload.root(), setup.work().join("run-41"));
+    // A commit build is named by its short id.
+    assert_eq!(payload.build(), &mirror.build().sha[..7]);
     for dll in payload.dlls() {
         let state =
             authenticode::pe_signature(&fs::read(&dll).unwrap(), identity().root()).unwrap();
@@ -593,3 +596,5 @@ fn a_commit_build_missing_its_32_bit_half_is_refused() {
     );
     assert!(setup.left().is_empty());
 }
+
+mod install;

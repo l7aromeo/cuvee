@@ -82,6 +82,16 @@ impl Paths {
             .join(name)
     }
 
+    /// Cuvee's record of the DXMT it installed into one runner build: a
+    /// CrossOver bundle version, or a Yaagl folder's DXMT version.
+    pub(crate) fn installed_dxmt(&self, runner_name: &str, version: &str) -> PathBuf {
+        self.keep_root
+            .join("Installed")
+            .join(runner_name)
+            .join(version_dir(version))
+            .join("dxmt.json")
+    }
+
     /// Where the signing chain's certificates are kept.
     pub(crate) fn signing(&self) -> PathBuf {
         self.keep_root.join("Signing")
