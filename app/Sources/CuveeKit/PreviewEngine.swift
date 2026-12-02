@@ -148,7 +148,7 @@ public actor PreviewEngine: PatchEngine {
     public func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {
         pids.map { pid in
             guard let process = leftovers.first(where: { $0.pid == pid }) else {
-                return ForceQuitResult(pid: pid, .gone("The process with pid \(pid) had already ended."))
+                return ForceQuitResult(pid: pid, .gone("pid \(pid) had already ended."))
             }
             if unkillable.contains(pid) {
                 return ForceQuitResult(pid: pid, .failed(Sample.cannotEnd(process)))
@@ -442,8 +442,9 @@ enum Sample {
             ])
     }
 
+    /// The engine's sentence for a process it could not end.
     static func cannotEnd(_ process: WineProcess) -> String {
-        "Could not force quit \(process.name) (pid \(process.pid)): operation not permitted."
+        "\(process.name) (pid \(process.pid)) could not be force quit: operation not permitted"
     }
 
     /// Two device drivers a removed CrossOver left running in the D3DMetal

@@ -245,8 +245,8 @@ private final class QuitEngine: PatchEngine {
     await model.forceQuit(model.leftovers(shownOn: page))
     let after = try crossOverPage(model)
     #expect(model.leftovers(shownOn: after).map(\.pid) == [Sample.stuckPID])
-    #expect(model.forceQuitFailures(of: after) == ["Could not force quit services.exe (pid 3310): operation not permitted."])
-    #expect(model.log.last?.text == "Could not force quit services.exe (pid 3310): operation not permitted.")
+    #expect(model.forceQuitFailures(of: after) == ["services.exe (pid 3310) could not be force quit: operation not permitted"])
+    #expect(model.log.last?.text == "services.exe (pid 3310) could not be force quit: operation not permitted")
 }
 
 @Test @MainActor func aGoneOrNoLongerLeftoverProcessIsLoggedButNotKeptOnThePage() async throws {
@@ -315,7 +315,63 @@ private final class QuitEngine: PatchEngine {
     #expect(model.forceQuitFailures(of: try crossOverPage(model)).isEmpty)
 }
 
+/// An engine that cannot end processes, as one that is not a PatchEngine
+/// the bridge serves.
+private struct BareEngine: PatchEngine {
+    func listRunners() async throws -> [CuveeKit.Runner] { [] }
+    func inspectRunner(at url: URL) async throws -> CuveeKit.Runner { throw CuveeKit.EngineError.notImplemented("") }
+    func listBottles() async throws -> [CuveeKit.Bottle] { [] }
+    func inspectBottle(at url: URL) async throws -> CuveeKit.Bottle { throw CuveeKit.EngineError.notImplemented("") }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        AppleReply(.success([]), cookies: nil)
+    }
+    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
+}
+
 @Test func anEngineThatCannotEndProcessesSaysSoForEach() async {
-    let results = await BackendEngine(engine: LeftoverBridge()).forceQuitLeftovers([1, 2])
+    let results = await BareEngine().forceQuitLeftovers([1, 2])
     #expect(results == [ForceQuitResult(pid: 1, .failed(cannotForceQuit)), ForceQuitResult(pid: 2, .failed(cannotForceQuit))])
+}
+
+/// Answers a Force Quit with one result of each outcome, recording the
+/// pids asked.
+private final class QuitBridge: CuveeEngine, @unchecked Sendable {
+    let asked = Mutex<[[UInt32]]>([])
+
+    init() { super.init(noHandle: NoHandle()) }
+
+    required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
+
+    override func forceQuitLeftovers(pids: [UInt32]) -> [QuitResult] {
+        asked.withLock { $0.append(pids) }
+        return [
+            QuitResult(pid: 1, name: "winedevice.exe", outcome: .quit, message: "winedevice.exe (pid 1) has ended."),
+            QuitResult(pid: 2, name: nil, outcome: .gone, message: "pid 2 had already ended."),
+            QuitResult(
+                pid: 3, name: "game.exe", outcome: .notLeftover,
+                message: "pid 3 is no longer a leftover Wine process, so it was left running."),
+            QuitResult(
+                pid: 4, name: "services.exe", outcome: .failed(why: "operation not permitted"),
+                message: "services.exe (pid 4) could not be force quit: operation not permitted"),
+        ]
+    }
+}
+
+@Test func theBridgesResultsKeepTheEnginesSentences() async {
+    let bridge = QuitBridge()
+    let results = await BackendEngine(engine: bridge).forceQuitLeftovers([1, 2, 3, 4])
+    #expect(bridge.asked.withLock { $0 } == [[1, 2, 3, 4]])
+    #expect(
+        results == [
+            ForceQuitResult(pid: 1, .quit),
+            ForceQuitResult(pid: 2, .gone("pid 2 had already ended.")),
+            ForceQuitResult(pid: 3, .notLeftover("pid 3 is no longer a leftover Wine process, so it was left running.")),
+            ForceQuitResult(pid: 4, .failed("services.exe (pid 4) could not be force quit: operation not permitted")),
+        ])
+}
+
+@Test func theSampleSaysAProcessItDoesNotListHadAlreadyEnded() async {
+    let results = await PreviewEngine(scenario: .typical, stepDelay: .zero).forceQuitLeftovers([999])
+    #expect(results == [ForceQuitResult(pid: 999, .gone("pid 999 had already ended."))])
 }
