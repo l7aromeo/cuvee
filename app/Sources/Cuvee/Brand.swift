@@ -72,7 +72,9 @@ enum BrandResources {
 
     /// A resource file by name, extension and folder, or nil.
     static func url(_ name: String, _ ext: String, in folder: String) -> URL? {
-        let places = [Bundle.main.resourceURL, Bundle.main.bundleURL, Bundle.main.executableURL?.deletingLastPathComponent()]
+        let places = [
+            Bundle.main.resourceURL, Bundle.main.bundleURL, Bundle.main.executableURL?.deletingLastPathComponent(),
+        ]
         for place in places.compactMap({ $0 }) {
             // Bundle finds the file whether the resource bundle is flat or
             // has a Contents/Resources folder, as builds differ.

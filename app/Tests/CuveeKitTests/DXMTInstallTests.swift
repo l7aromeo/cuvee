@@ -74,7 +74,9 @@ private final class InstallBridge: CuveeEngine, @unchecked Sendable {
 private func view(
     source: DxmtSource, nvapi: NvapiIdentity = .patched, d3d12: Bool = false, originalKept: Bool = true
 ) -> DxmtView {
-    DxmtView(dir: "/Apps/CrossOver.app/lib/dxmt", source: source, nvapi: nvapi, d3d12: d3d12, originalKept: originalKept, dlls: [])
+    DxmtView(
+        dir: "/Apps/CrossOver.app/lib/dxmt", source: source, nvapi: nvapi, d3d12: d3d12, originalKept: originalKept,
+        dlls: [])
 }
 
 private let crossOver = URL(filePath: "/Apps/CrossOver.app", directoryHint: .isDirectory)
@@ -115,20 +117,24 @@ private func drain(
     #expect(call.bottles.isEmpty)
     #expect(call.d3d12)
     #expect(!call.cancelledAtStart)
-    #expect(events == [
-        .finished(target: crossOver, .done), .notes(target: crossOver, ["Its NVAPI now tells the RTX 5090."]),
-    ])
+    #expect(
+        events == [
+            .finished(target: crossOver, .done), .notes(target: crossOver, ["Its NVAPI now tells the RTX 5090."]),
+        ])
 }
 
 @Test func anInstallWithoutDirect3D12SaysSo() async throws {
     let bridge = InstallBridge()
-    _ = await drain(BackendEngine(engine: bridge).run(.installDXMT(build: try listed(), d3d12: false, runners: [crossOver], bottles: [])))
+    _ = await drain(
+        BackendEngine(engine: bridge).run(
+            .installDXMT(build: try listed(), d3d12: false, runners: [crossOver], bottles: [])))
     #expect(bridge.installs.withLock { $0.first?.d3d12 } == false)
 }
 
 @Test func aReportWithoutNotesSendsNone() async throws {
     let (events, _) = await drain(
-        BackendEngine(engine: InstallBridge()).run(.installDXMT(build: try listed(), d3d12: false, runners: [crossOver], bottles: [])))
+        BackendEngine(engine: InstallBridge()).run(
+            .installDXMT(build: try listed(), d3d12: false, runners: [crossOver], bottles: [])))
     #expect(events == [.finished(target: crossOver, .done)])
 }
 
@@ -150,7 +156,8 @@ private func drain(
     cancellation.cancel()
     _ = await drain(
         BackendEngine(engine: bridge).run(
-            .installDXMT(build: try listed(), d3d12: false, runners: [crossOver], bottles: []), cancellation: cancellation))
+            .installDXMT(build: try listed(), d3d12: false, runners: [crossOver], bottles: []),
+            cancellation: cancellation))
     #expect(bridge.installs.withLock { $0.first?.cancelledAtStart } == true)
 }
 
@@ -167,7 +174,8 @@ private func drain(
 @Test func aRestoreNamesTheRunnersAndPassesTheEnginesOutcome() async {
     let way = "An earlier tool's DXMT was replaced and not kept. Reinstall CrossOver to get its own back."
     let bridge = InstallBridge(outcome: .refused(reason: way))
-    let (events, error) = await drain(BackendEngine(engine: bridge).run(.restoreDXMT(runners: [crossOver], bottles: [])))
+    let (events, error) = await drain(
+        BackendEngine(engine: bridge).run(.restoreDXMT(runners: [crossOver], bottles: [])))
     #expect(error == nil)
     #expect(bridge.restores.withLock { $0.map(\.runners) } == [["/Apps/CrossOver.app"]])
     #expect(bridge.restores.withLock { $0.map(\.bottles) } == [[]])
@@ -199,7 +207,9 @@ func aDXMTFolderReadsAsItsSource(_ source: DxmtSource, _ state: ComponentState) 
 }
 
 @Test func aFolderTheEngineCouldNotReadSaysWhy() {
-    #expect(BackendEngine.dxmt(.failure(.failed("could not read lib/dxmt"))) == .unsupported(reason: "could not read lib/dxmt"))
+    #expect(
+        BackendEngine.dxmt(.failure(.failed("could not read lib/dxmt")))
+            == .unsupported(reason: "could not read lib/dxmt"))
 }
 
 @Test func theNotesSayWhatTheFolderHolds() {
@@ -230,7 +240,11 @@ private final class NotingEngine: PatchEngine {
     }
 
     func listRunners() async throws -> [CuveeKit.Runner] {
-        [CuveeKit.Runner(kind: .crossover, name: "CrossOver", path: crossOver, version: nil, wine: .original, dxmt: .stock(version: nil))]
+        [
+            CuveeKit.Runner(
+                kind: .crossover, name: "CrossOver", path: crossOver, version: nil, wine: .original,
+                dxmt: .stock(version: nil))
+        ]
     }
     func inspectRunner(at url: URL) async throws -> CuveeKit.Runner { throw CuveeKit.EngineError.notImplemented("") }
     func listBottles() async throws -> [CuveeKit.Bottle] { [] }
@@ -264,7 +278,8 @@ private final class NotingEngine: PatchEngine {
 }
 
 @Test @MainActor func aNewRunOfTheRowForgetsItsLastNotes() async {
-    let model = AppModel(engine: NotingEngine([["First run."], []]), sessionStore: MemorySessionStore(), isSampleData: true)
+    let model = AppModel(
+        engine: NotingEngine([["First run."], []]), sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     await model.restore(crossOver, in: .dxmt)
     #expect(model.resultNotes[ResultKey(.dxmt, crossOver)] == ["First run."])
@@ -274,7 +289,8 @@ private final class NotingEngine: PatchEngine {
 
 @Test @MainActor func aTickedDXMTBottleGoesWithTheRunnersInOneJob() async throws {
     let model = AppModel(
-        engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(), isSampleData: true)
+        engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(),
+        isSampleData: true)
     await model.refresh()
     let bottle = try #require(model.bottles.first { $0.name == "DXMT" })
     model.setSelected(true, bottle.path, in: .dxmt)

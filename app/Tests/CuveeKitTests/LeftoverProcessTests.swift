@@ -10,13 +10,15 @@ import Testing
 // open, and logged once when no page shows them.
 
 private let bottle = Sample.bottleRoot.appending(path: "D3DMetal")
-private let removedCrossOver = "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/lib/wine/x86_64-windows/winedevice.exe"
+private let removedCrossOver =
+    "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/lib/wine/x86_64-windows/winedevice.exe"
 
 private func process(_ pid: UInt32, _ files: [String]) -> CuveeKit.WineProcess {
     CuveeKit.WineProcess(pid: pid, name: "winedevice.exe", files: files)
 }
 
-private let inBottle = process(2535, [removedCrossOver, bottle.appending(path: "drive_c/windows").path(percentEncoded: false)])
+private let inBottle = process(
+    2535, [removedCrossOver, bottle.appending(path: "drive_c/windows").path(percentEncoded: false)])
 private let outsideBottles = process(4100, [removedCrossOver, "/private/tmp"])
 
 extension PreviewEngine {
@@ -41,7 +43,9 @@ private func loaded(
 ) async -> (AppModel, PreviewEngine) {
     let engine = PreviewEngine(scenario: scenario, stepDelay: .zero)
     if let leftovers { await engine.set(leftovers: leftovers) }
-    if let keepRunners { await engine.set(leftovers: await engine.leftovers, runners: await engine.runners.filter(keepRunners)) }
+    if let keepRunners {
+        await engine.set(leftovers: await engine.leftovers, runners: await engine.runners.filter(keepRunners))
+    }
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     return (model, engine)
@@ -175,14 +179,18 @@ private final class LeftoverBridge: CuveeEngine, @unchecked Sendable {
     required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
 
     override func leftoverWineProcesses() -> [CuveeBackend.WineProcess] {
-        [CuveeBackend.WineProcess(pid: 2535, name: "winedevice.exe", files: ["/Gone/CrossOver.app", "/B/D3DMetal/drive_c"])]
+        [
+            CuveeBackend.WineProcess(
+                pid: 2535, name: "winedevice.exe", files: ["/Gone/CrossOver.app", "/B/D3DMetal/drive_c"])
+        ]
     }
 }
 
 @Test func theBridgesLeftoversComeAcrossWhole() async {
     #expect(
         await BackendEngine(engine: LeftoverBridge()).leftoverWineProcesses() == [
-            CuveeKit.WineProcess(pid: 2535, name: "winedevice.exe", files: ["/Gone/CrossOver.app", "/B/D3DMetal/drive_c"])
+            CuveeKit.WineProcess(
+                pid: 2535, name: "winedevice.exe", files: ["/Gone/CrossOver.app", "/B/D3DMetal/drive_c"])
         ])
 }
 
@@ -245,7 +253,10 @@ private final class QuitEngine: PatchEngine {
     await model.forceQuit(model.leftovers(shownOn: page))
     let after = try crossOverPage(model)
     #expect(model.leftovers(shownOn: after).map(\.pid) == [Sample.stuckPID])
-    #expect(model.forceQuitFailures(of: after) == ["services.exe (pid 3310) could not be force quit: operation not permitted"])
+    #expect(
+        model.forceQuitFailures(of: after) == [
+            "services.exe (pid 3310) could not be force quit: operation not permitted"
+        ])
     #expect(model.log.last?.text == "services.exe (pid 3310) could not be force quit: operation not permitted")
 }
 
@@ -331,7 +342,10 @@ private struct BareEngine: PatchEngine {
 
 @Test func anEngineThatCannotEndProcessesSaysSoForEach() async {
     let results = await BareEngine().forceQuitLeftovers([1, 2])
-    #expect(results == [ForceQuitResult(pid: 1, .failed(cannotForceQuit)), ForceQuitResult(pid: 2, .failed(cannotForceQuit))])
+    #expect(
+        results == [
+            ForceQuitResult(pid: 1, .failed(cannotForceQuit)), ForceQuitResult(pid: 2, .failed(cannotForceQuit)),
+        ])
 }
 
 /// Answers a Force Quit with one result of each outcome, recording the
@@ -366,7 +380,8 @@ private final class QuitBridge: CuveeEngine, @unchecked Sendable {
         results == [
             ForceQuitResult(pid: 1, .quit),
             ForceQuitResult(pid: 2, .gone("pid 2 had already ended.")),
-            ForceQuitResult(pid: 3, .notLeftover("pid 3 is no longer a leftover Wine process, so it was left running.")),
+            ForceQuitResult(
+                pid: 3, .notLeftover("pid 3 is no longer a leftover Wine process, so it was left running.")),
             ForceQuitResult(pid: 4, .failed("services.exe (pid 4) could not be force quit: operation not permitted")),
         ])
 }

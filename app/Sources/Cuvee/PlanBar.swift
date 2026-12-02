@@ -158,7 +158,9 @@ enum OpenPanel {
 
     /// CrossOver's bottle folder: its BottleDir preference, else its default.
     private static var crossOverBottleFolder: URL {
-        if let custom = UserDefaults(suiteName: "com.codeweavers.CrossOver")?.string(forKey: "BottleDir"), !custom.isEmpty {
+        if let custom = UserDefaults(suiteName: "com.codeweavers.CrossOver")?.string(forKey: "BottleDir"),
+            !custom.isEmpty
+        {
             return URL(filePath: (custom as NSString).expandingTildeInPath, directoryHint: .isDirectory)
         }
         return FileManager.default.homeDirectoryForCurrentUser

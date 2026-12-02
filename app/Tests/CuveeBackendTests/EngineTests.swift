@@ -266,7 +266,8 @@ private let madeUpRelease = GptkRelease(
 
     #expect {
         try world.engine.installGptk(
-            apps: [World.path(world.app)], bottles: [], release: madeUpRelease, jar: jar, listener: heard, cancel: cancel)
+            apps: [World.path(world.app)], bottles: [], release: madeUpRelease, jar: jar, listener: heard,
+            cancel: cancel)
     } throws: { error in
         guard case EngineError.Cancelled = error else { return false }
         return true

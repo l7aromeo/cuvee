@@ -48,7 +48,9 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
     func inspectRunner(at url: URL) async throws -> Runner { throw EngineError.notImplemented("") }
     func listBottles() async throws -> [Bottle] { bottles }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }
-    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        AppleReply(.success([]), cookies: nil)
+    }
     func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
         lock.withLock { recorded.append(job) }
@@ -114,23 +116,29 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
     let restoring = runner(.patched, at: "/A.app")
     let other = runner(.patched, at: "/B.app")
     func bottle(_ name: String, _ identity: BottleIdentity) -> Bottle {
-        Bottle(name: name, path: URL(filePath: "/bottles/\(name)"), runner: .crossover, backend: .d3dmetal, identity: identity)
+        Bottle(
+            name: name, path: URL(filePath: "/bottles/\(name)"), runner: .crossover, backend: .d3dmetal,
+            identity: identity)
     }
     let yaaglPrefix = Bottle(
         name: "Prefix", path: URL(filePath: "/yaagl/prefix"), runner: .yaagl, backend: .dxmt, identity: .notSet)
     let kept = "Left alone, because Wine of B still reports the identity."
     let engine = ScriptedEngine(
         runners: [restoring, other],
-        bottles: [bottle("Set", .set), bottle("NotSet", .notSet), bottle("Other", .notApplicable(reason: "wined3d")), yaaglPrefix],
+        bottles: [
+            bottle("Set", .set), bottle("NotSet", .notSet), bottle("Other", .notApplicable(reason: "wined3d")),
+            yaaglPrefix,
+        ],
         outcomes: [.done, .refused(kept), .refused(kept), .refused(kept)])
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     await model.restore(restoring.path, in: .wine)
-    #expect(engine.jobs == [
-        .restoreWineIdentity(
-            runner: restoring.path,
-            bottles: ["Set", "NotSet", "Other"].map { URL(filePath: "/bottles/\($0)") })
-    ])
+    #expect(
+        engine.jobs == [
+            .restoreWineIdentity(
+                runner: restoring.path,
+                bottles: ["Set", "NotSet", "Other"].map { URL(filePath: "/bottles/\($0)") })
+        ])
     #expect(model.results[ResultKey(.wine, URL(filePath: "/bottles/Set"))] == .refused(kept))
     #expect(model.run == .finished(Tally(changed: 1, refused: 3)))
 }
@@ -247,8 +255,14 @@ private func yaagl(
 }
 
 @Test(arguments: [
-    (GraphicsBackend.d3dmetal, "Yaagl runs games with D3DMetal, so games see the NVIDIA identity in Wine only, not in DXGI or NVAPI."),
-    (.other("wined3d"), "Yaagl runs games with wined3d, so games see the NVIDIA identity in Wine only, not in DXGI or NVAPI."),
+    (
+        GraphicsBackend.d3dmetal,
+        "Yaagl runs games with D3DMetal, so games see the NVIDIA identity in Wine only, not in DXGI or NVAPI."
+    ),
+    (
+        .other("wined3d"),
+        "Yaagl runs games with wined3d, so games see the NVIDIA identity in Wine only, not in DXGI or NVAPI."
+    ),
 ])
 func aBackendOtherThanDXMTIsSaid(_ backend: GraphicsBackend, _ line: String) {
     #expect(yaagl(.patched, backend: backend).wineDetails == [line])
@@ -266,7 +280,8 @@ func dxmtOrNoKnownBackendSaysNothing(_ backend: GraphicsBackend?) {
     let engine = ScriptedEngine(
         runners: [a],
         bottles: [
-            Bottle(name: "B", path: URL(filePath: "/bottles/B"), runner: .crossover, backend: .d3dmetal, identity: .notSet),
+            Bottle(
+                name: "B", path: URL(filePath: "/bottles/B"), runner: .crossover, backend: .d3dmetal, identity: .notSet),
             Bottle(name: "C", path: URL(filePath: "/bottles/C"), runner: .crossover, backend: .dxmt, identity: .notSet),
         ],
         outcomes: [.done, .unchanged, .refused("no kept original of this build")])

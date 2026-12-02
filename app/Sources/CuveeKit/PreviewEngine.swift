@@ -112,7 +112,8 @@ public actor PreviewEngine: PatchEngine {
             // Like the engine, a folder is taken as a Yaagl edition's when
             // it looks like one.
             guard url.lastPathComponent.hasPrefix("Yaagl") else {
-                throw EngineError.failed("\(url.lastPathComponent) is neither a Yaagl edition's folder nor a CrossOver app.")
+                throw EngineError.failed(
+                    "\(url.lastPathComponent) is neither a Yaagl edition's folder nor a CrossOver app.")
             }
             let edition = Runner(
                 kind: .yaagl, name: url.lastPathComponent, path: url, version: nil, wineVersion: "11.8",
@@ -283,7 +284,9 @@ public actor PreviewEngine: PatchEngine {
         let size = diskImageSize ?? Self.diskImageSize
         for part in 0...Sample.downloadParts {
             if cancellation.isCancelled { return false }
-            emit(.progress(DownloadProgress(received: size * Int64(part) / Int64(Sample.downloadParts), total: diskImageSize)))
+            emit(
+                .progress(
+                    DownloadProgress(received: size * Int64(part) / Int64(Sample.downloadParts), total: diskImageSize)))
             if stepDelay > .zero { try await Task.sleep(for: stepDelay / 4) }
         }
         return true
@@ -515,7 +518,11 @@ enum Sample {
                         kind: .crossover, name: "CrossOver", path: crossOver, version: "27.0.0.41303",
                         wineVersion: "11.21", wine: .original, gptk: .stock(version: "3.0"),
                         dxmt: .stock(version: "v0.71"),
-                        blockers: [Blocker(.awaitingFirstLaunch, "CrossOver has never been opened. Open it once and quit it, then try again.")]),
+                        blockers: [
+                            Blocker(
+                                .awaitingFirstLaunch,
+                                "CrossOver has never been opened. Open it once and quit it, then try again.")
+                        ]),
                     Runner(
                         kind: .crossover, name: "CrossOver Preview", path: crossOverPreview,
                         version: "27.0.0.41303", wineVersion: "11.21", wine: .original,
@@ -540,7 +547,11 @@ enum Sample {
                             GPTKFolder(name: "apple_gptk3", version: "3.0", identity: .original),
                         ],
                         dxmt: .stock(version: "v0.71"),
-                        blockers: [Blocker(.running, "CrossOver is running. Quit it, including any running bottles, and try again.")]),
+                        blockers: [
+                            Blocker(
+                                .running, "CrossOver is running. Quit it, including any running bottles, and try again."
+                            )
+                        ]),
                     Runner(
                         kind: .crossover, name: "CrossOver Preview", path: crossOverPreview,
                         version: "27.0.0.41303", wineVersion: "11.21", wine: .partlyPatched,
@@ -571,7 +582,8 @@ enum Sample {
                     Bottle(
                         name: "Old Games", path: bottleRoot.appending(path: "Old Games"), runner: .crossover,
                         backend: .other("wined3d"),
-                        identity: .notApplicable(reason: "The identity applies to D3DMetal and DXMT bottles; this one uses wined3d.")),
+                        identity: .notApplicable(
+                            reason: "The identity applies to D3DMetal and DXMT bottles; this one uses wined3d.")),
                 ],
                 failing: [failingBottle]
             )
@@ -676,15 +688,18 @@ enum Sample {
 
     static let gptkVersions: [GPTKVersion] = [
         GPTKVersion(
-            id: "/Developer_Tools/Evaluation_environment_for_Windows_games_4.0_beta_3/Evaluation_environment_for_Windows_games_4.0_beta_3.dmg",
+            id:
+                "/Developer_Tools/Evaluation_environment_for_Windows_games_4.0_beta_3/Evaluation_environment_for_Windows_games_4.0_beta_3.dmg",
             version: "4.0 beta 3", name: "Evaluation environment for Windows games 4.0 beta 3",
             published: date("2026-11-12")),
         GPTKVersion(
-            id: "/Developer_Tools/Evaluation_environment_for_Windows_games_4.0_beta_2/Evaluation_environment_for_Windows_games_4.0_beta_2.dmg",
+            id:
+                "/Developer_Tools/Evaluation_environment_for_Windows_games_4.0_beta_2/Evaluation_environment_for_Windows_games_4.0_beta_2.dmg",
             version: "4.0 beta 2", name: "Evaluation environment for Windows games 4.0 beta 2",
             published: date("2026-10-01")),
         GPTKVersion(
-            id: "/Developer_Tools/Evaluation_environment_for_Windows_games_3.0/Evaluation_environment_for_Windows_games_3.0.dmg",
+            id:
+                "/Developer_Tools/Evaluation_environment_for_Windows_games_3.0/Evaluation_environment_for_Windows_games_3.0.dmg",
             version: "3.0", name: "Evaluation environment for Windows games 3.0",
             published: date("2026-06-09")),
     ]

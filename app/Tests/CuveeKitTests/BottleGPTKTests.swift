@@ -38,7 +38,8 @@ private func bottle(_ root: WinePart.State, _ nvapi: WinePart.State, _ nvngx: Wi
 
 @MainActor
 private func shown(_ bottle: Bottle) async throws -> (AppModel, Bottle) {
-    let model = AppModel(engine: BottlesEngine(bottles: [bottle]), sessionStore: MemorySessionStore(), isSampleData: true)
+    let model = AppModel(
+        engine: BottlesEngine(bottles: [bottle]), sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     return (model, try #require(model.bottles(in: .gptk).first))
 }

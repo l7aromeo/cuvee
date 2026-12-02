@@ -129,8 +129,8 @@ public struct Tally: Sendable, Equatable {
             (changed, "changed"), (partlyDone, "partly done"), (unchanged, "already done"),
             (refused, "left alone"), (failed, "failed"),
         ]
-            .filter { $0.0 > 0 }
-            .map { "\($0.0) \($0.1)" }
+        .filter { $0.0 > 0 }
+        .map { "\($0.0) \($0.1)" }
         return parts.isEmpty ? "Nothing to do" : parts.joined(separator: ", ")
     }
 }

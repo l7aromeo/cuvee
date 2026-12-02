@@ -135,7 +135,8 @@ private func model(
     #expect(model.runners.contains { $0.kind == .yaagl })
     let engine = PreviewEngine(scenario: .yaaglOnly, stepDelay: .zero)
     await engine.change(
-        dxmt: .installed(version: "v0.80"), of: .yaagl, bottles: [bottle(parts: parts((.original, nil), (.original, nil)))])
+        dxmt: .installed(version: "v0.80"), of: .yaagl,
+        bottles: [bottle(parts: parts((.original, nil), (.original, nil)))])
     let yaaglOnly = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await yaaglOnly.refresh()
     #expect(
@@ -154,8 +155,12 @@ private func model(
 
 @Test @MainActor func theExtensionLineSaysWhoTurnedItOn() async {
     let (model, _) = await model()
-    #expect(model.nvidiaExtensionNote(of: bottle(nvidiaExtension: true, added: true)) == "Cuvee turned on DXMT's NVIDIA extension.")
-    #expect(model.nvidiaExtensionNote(of: bottle(nvidiaExtension: true)) == "NVIDIA extension on in this bottle's settings.")
+    #expect(
+        model.nvidiaExtensionNote(of: bottle(nvidiaExtension: true, added: true))
+            == "Cuvee turned on DXMT's NVIDIA extension.")
+    #expect(
+        model.nvidiaExtensionNote(of: bottle(nvidiaExtension: true)) == "NVIDIA extension on in this bottle's settings."
+    )
     #expect(model.nvidiaExtensionNote(of: bottle()) == "Ticking it also turns on DXMT's NVIDIA extension.")
 }
 
@@ -167,16 +172,20 @@ private final class FixedDXMTEngine: PatchEngine {
     let notes: [String]
     let crossOverDXMT: ComponentState
 
-    init(_ bottles: [CuveeKit.Bottle], notes: [String] = [], crossOverDXMT: ComponentState = .installed(version: "v0.80")) {
+    init(
+        _ bottles: [CuveeKit.Bottle], notes: [String] = [], crossOverDXMT: ComponentState = .installed(version: "v0.80")
+    ) {
         self.bottles = bottles
         self.notes = notes
         self.crossOverDXMT = crossOverDXMT
     }
 
     func listRunners() async throws -> [CuveeKit.Runner] {
-        [CuveeKit.Runner(
-            kind: .crossover, name: "CrossOver", path: Sample.crossOver, version: nil, wine: .original,
-            dxmt: crossOverDXMT)]
+        [
+            CuveeKit.Runner(
+                kind: .crossover, name: "CrossOver", path: Sample.crossOver, version: nil, wine: .original,
+                dxmt: crossOverDXMT)
+        ]
     }
     func inspectRunner(at url: URL) async throws -> CuveeKit.Runner { throw CuveeKit.EngineError.notImplemented("") }
     func listBottles() async throws -> [CuveeKit.Bottle] { bottles }
@@ -281,7 +290,8 @@ private final class BottleBridge: CuveeEngine, @unchecked Sendable {
     ) throws -> DxmtJobReport {
         builds.withLock { $0.append(build) }
         let switchReport = FileReport(
-            label: "DXMT_ENABLE_NVEXT", path: "/Bottles/Games/cxbottle.conf", before: .ownValues(keys: ["DXMT_ENABLE_NVEXT"]),
+            label: "DXMT_ENABLE_NVEXT", path: "/Bottles/Games/cxbottle.conf",
+            before: .ownValues(keys: ["DXMT_ENABLE_NVEXT"]),
             after: .ownValues(keys: ["DXMT_ENABLE_NVEXT"]), outcome: .unchanged,
             note: "NVIDIA extension turned off in this bottle's settings")
         let dll = FileReport(
@@ -339,7 +349,8 @@ private final class BottleBridge: CuveeEngine, @unchecked Sendable {
 
 @Test @MainActor func theSamplesDXMTBottleTakesDXMTsCopiesAndKeepsItsOwnSwitch() async throws {
     let model = AppModel(
-        engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(), isSampleData: true)
+        engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(),
+        isSampleData: true)
     await model.refresh()
     var games = try #require(model.bottles.first { $0.path == dxmtBottlePath })
     #expect(games.dxmtFiles == .original)

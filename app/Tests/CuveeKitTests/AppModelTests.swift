@@ -61,7 +61,9 @@ private struct BlockingEngine: PatchEngine {
     func inspectRunner(at url: URL) async throws -> Runner { throw EngineError.notImplemented("") }
     func listBottles() async throws -> [Bottle] { [] }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }
-    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        AppleReply(.success([]), cookies: nil)
+    }
     func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
 }
@@ -74,7 +76,9 @@ private struct SilentEngine: PatchEngine {
     func inspectRunner(at url: URL) async throws -> Runner { try await inner.inspectRunner(at: url) }
     func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
     func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
-    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        AppleReply(.success([]), cookies: nil)
+    }
     func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
         AsyncThrowingStream { continuation in
@@ -290,7 +294,9 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     let (model, _, _) = model(.typical, session: signedIn)
     await model.refresh()
     let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
-    #expect(model.eligibility(of: preview, in: .gptk) == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
+    #expect(
+        model.eligibility(of: preview, in: .gptk)
+            == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
     model.chosenGPTKVersionID = Sample.gptkVersions[1].id
     #expect(model.eligibility(of: preview, in: .gptk) == .available)
 }
@@ -309,9 +315,10 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     let (model, _, _) = model(.fresh)
     await model.refresh()
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
-    #expect(model.plannedJobs() == [
-        .applyWineIdentity(runner: Sample.crossOverPreview, bottles: [Sample.bottleRoot.appending(path: "Steam")])
-    ])
+    #expect(
+        model.plannedJobs() == [
+            .applyWineIdentity(runner: Sample.crossOverPreview, bottles: [Sample.bottleRoot.appending(path: "Steam")])
+        ])
 }
 
 @Test @MainActor func gptkNeedsSignInBeforeApply() async throws {
@@ -351,7 +358,9 @@ private struct CommitsFirstEngine: PatchEngine {
     func inspectRunner(at url: URL) async throws -> Runner { throw EngineError.notImplemented("") }
     func listBottles() async throws -> [Bottle] { [] }
     func inspectBottle(at url: URL) async throws -> Bottle { throw EngineError.notImplemented("") }
-    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> { AppleReply(.success([]), cookies: nil) }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        AppleReply(.success([]), cookies: nil)
+    }
     func listDXMTBuilds() async throws -> DXMTListing {
         DXMTListing(builds: Sample.dxmtBuilds.filter { !$0.isRelease } + Sample.dxmtBuilds.filter(\.isRelease))
     }
@@ -369,9 +378,10 @@ private struct CommitsFirstEngine: PatchEngine {
     await model.refresh()
     // A patched row keeps its tick, and Apply does it again.
     #expect(model.isSelected(Sample.crossOverPreview, in: .wine))
-    #expect(model.plannedJobs() == [
-        .applyWineIdentity(runner: Sample.crossOverPreview, bottles: [Sample.bottleRoot.appending(path: "Steam")])
-    ])
+    #expect(
+        model.plannedJobs() == [
+            .applyWineIdentity(runner: Sample.crossOverPreview, bottles: [Sample.bottleRoot.appending(path: "Steam")])
+        ])
     await model.apply()
     #expect(model.results[ResultKey(.wine, Sample.crossOverPreview)] == .done)
 }
@@ -427,9 +437,11 @@ private struct CommitsFirstEngine: PatchEngine {
     model.setSelected(true, Sample.crossOverPreview, in: .gptk)
     // The listing renewed the session; the install takes it as it is now.
     let session = try #require(model.appleSession)
-    #expect(model.plannedJobs() == [
-        .installGPTK(version: Sample.gptkVersions[1], session: session, runners: [Sample.crossOverPreview], bottles: [])
-    ])
+    #expect(
+        model.plannedJobs() == [
+            .installGPTK(
+                version: Sample.gptkVersions[1], session: session, runners: [Sample.crossOverPreview], bottles: [])
+        ])
     await model.apply()
     #expect(model.runners.first { $0.path == Sample.crossOverPreview }?.gptk == .installed(version: "4.0 beta 2"))
 }
@@ -454,7 +466,8 @@ private struct CommitsFirstEngine: PatchEngine {
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     await model.restore(Sample.crossOverPreview, in: .wine)
-    #expect(engine.jobs == [.restoreWineIdentity(runner: Sample.crossOverPreview, bottles: [d3dMetalBottle, dxmtBottle])])
+    #expect(
+        engine.jobs == [.restoreWineIdentity(runner: Sample.crossOverPreview, bottles: [d3dMetalBottle, dxmtBottle])])
 }
 
 @Test @MainActor func aJobThatStopsCountsEachUnfinishedTargetFailedOnce() async {

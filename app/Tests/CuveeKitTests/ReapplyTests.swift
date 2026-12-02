@@ -58,7 +58,8 @@ import Testing
     let model = AppModel(
         engine: PreviewEngine(scenario: .typical, stepDelay: .zero),
         sessionStore: MemorySessionStore(
-            AppleSession(cookies: [SessionCookie(name: "myacinfo", value: "x", domain: ".apple.com")], signedInAt: .distantPast)),
+            AppleSession(
+                cookies: [SessionCookie(name: "myacinfo", value: "x", domain: ".apple.com")], signedInAt: .distantPast)),
         termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
     await model.refresh()
     let bottle = try #require(model.bottles.first { $0.name == "D3DMetal" })
@@ -100,8 +101,9 @@ import Testing
     let model = await loaded(.typical)
     model.setSelected(true, Sample.yaagl, in: .wine)
     model.setSelected(true, Sample.yaaglZZZ, in: .wine)
-    #expect(model.plannedJobs() == [
-        .applyWineIdentity(runner: Sample.yaagl, bottles: []),
-        .applyWineIdentity(runner: Sample.yaaglZZZ, bottles: []),
-    ])
+    #expect(
+        model.plannedJobs() == [
+            .applyWineIdentity(runner: Sample.yaagl, bottles: []),
+            .applyWineIdentity(runner: Sample.yaaglZZZ, bottles: []),
+        ])
 }

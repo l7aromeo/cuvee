@@ -393,7 +393,10 @@ func everyBackendHasItsBackend(_ backend: CuveeBackend.Backend, _ expected: Grap
     (.ownValues(keys: ["D3DM_DEVICE_ID"]), .ownValues(keys: ["D3DM_DEVICE_ID"])),
     (.partial(missing: ["D3DM_DEVICE_DESCRIPTION"]), .partial(missing: ["D3DM_DEVICE_DESCRIPTION"])),
     (.notSet, .notSet),
-    (.notApplicable(reason: "DXMT without its NVIDIA extension"), .notApplicable(reason: "DXMT without its NVIDIA extension")),
+    (
+        .notApplicable(reason: "DXMT without its NVIDIA extension"),
+        .notApplicable(reason: "DXMT without its NVIDIA extension")
+    ),
 ])
 func everyBottleIdentityHasItsIdentity(_ identity: CuveeBackend.BottleIdentity, _ expected: CuveeKit.BottleIdentity) {
     #expect(BackendEngine.identity(identity) == expected)
@@ -455,7 +458,9 @@ func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
 
 @Test func pathsReachTheBridgeWithoutATrailingSlash() {
     #expect(BackendEngine.path(of: directory("/Apps/CrossOver.app")) == "/Apps/CrossOver.app")
-    #expect(BackendEngine.path(of: URL(filePath: "/Apps/CrossOver.app", directoryHint: .notDirectory)) == "/Apps/CrossOver.app")
+    #expect(
+        BackendEngine.path(of: URL(filePath: "/Apps/CrossOver.app", directoryHint: .notDirectory))
+            == "/Apps/CrossOver.app")
     #expect(BackendEngine.path(of: directory("/")) == "/")
     #expect(BackendEngine.url(of: "/Apps/CrossOver.app") == directory("/Apps/CrossOver.app"))
 }
@@ -507,7 +512,8 @@ private let madeUpSession = AppleSession(
         SessionCookie(
             name: "myacinfo", value: "made-up-session", domain: ".apple.com",
             expires: Date(timeIntervalSince1970: 1_900_000_000.75)),
-        SessionCookie(name: "DSESSIONID", value: "made-up-id", domain: "developer.apple.com", path: "/services-account"),
+        SessionCookie(
+            name: "DSESSIONID", value: "made-up-id", domain: "developer.apple.com", path: "/services-account"),
     ],
     signedInAt: .now)
 
@@ -542,7 +548,8 @@ private let lockedKeychain = "The Keychain is locked."
     cancellation.cancel()
 
     let job = Job.installGPTK(version: madeUpVersion, session: madeUpSession, runners: [world.crossOver], bottles: [])
-    let (events, error) = await drain(world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job, cancellation: cancellation))
+    let (events, error) = await drain(
+        world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job, cancellation: cancellation))
 
     let ended = try #require(error as? CuveeKit.EngineError)
     guard case .cancelled = ended else {
@@ -695,9 +702,15 @@ private func folder(_ kind: GptkKind, _ source: GptkSource, kept: Bool = false) 
     ([GptkFolder](), ComponentState.notApplicable),
     ([folder(.fallback, .codeWeavers)], .absent),
     ([folder(.current, .codeWeavers)], .stock(version: "4.0")),
-    ([folder(.fallback, .codeWeavers), folder(.current, .cuvee(release: "4.0 beta 3"))], .installed(version: "4.0 beta 3")),
+    (
+        [folder(.fallback, .codeWeavers), folder(.current, .cuvee(release: "4.0 beta 3"))],
+        .installed(version: "4.0 beta 3")
+    ),
     ([folder(.current, .earlierTool(stamp: "gptk-patch"))], .present(version: "4.0")),
-    ([folder(.current, .unrecognised(reason: "D3DMetal is not Apple's"))], .unsupported(reason: "D3DMetal is not Apple's")),
+    (
+        [folder(.current, .unrecognised(reason: "D3DMetal is not Apple's"))],
+        .unsupported(reason: "D3DMetal is not Apple's")
+    ),
 ])
 func gptkReadsAsTheFolderCrossOverUsesHoldsIt(_ folders: [GptkFolder], _ state: ComponentState) {
     #expect(BackendEngine.gptk(folders) == state)
@@ -734,15 +747,17 @@ private func progressPassedOn(_ reports: [(UInt64, UInt64?)]) async -> [Download
         (0, total), (step - 1, total), (step, total), (step + 1, total), (2 * step + 1, total), (total, total),
     ])
     #expect(
-        passed == [0, step, 2 * step + 1, total].map {
-            DownloadProgress(received: Int64($0), total: Int64(total))
-        })
+        passed
+            == [0, step, 2 * step + 1, total].map {
+                DownloadProgress(received: Int64($0), total: Int64(total))
+            })
 }
 
 @Test func aDownloadThatStartsOverIsPassedOnAtOnce() async {
     let step = StreamListener.progressStep
     let passed = await progressPassedOn([(5 * step, nil), (5 * step + 1, nil), (1, nil)])
-    #expect(passed == [DownloadProgress(received: Int64(5 * step), total: nil), DownloadProgress(received: 1, total: nil)])
+    #expect(
+        passed == [DownloadProgress(received: Int64(5 * step), total: nil), DownloadProgress(received: 1, total: nil)])
 }
 
 @Test func aKeychainFailureSaysWhatTheKeychainSaid() {
@@ -780,5 +795,7 @@ private struct StampedEngine: PatchEngine {
 
     let runner = try #require(model.runners.first)
     #expect(model.chosenGPTKVersion == madeUpVersion)
-    #expect(model.eligibility(of: runner, in: .gptk) == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
+    #expect(
+        model.eligibility(of: runner, in: .gptk)
+            == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
 }

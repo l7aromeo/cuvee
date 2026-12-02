@@ -76,7 +76,8 @@ private struct Ran {
 private func run(_ updater: FakeUpdater, timeout: Duration = LaunchUpdate.checkTimeout) async -> Ran {
     let launch = LaunchUpdate()
     updater.launch = launch
-    let model = AppModel(engine: PreviewEngine(scenario: .typical), sessionStore: MemorySessionStore(), isSampleData: true)
+    let model = AppModel(
+        engine: PreviewEngine(scenario: .typical), sessionStore: MemorySessionStore(), isSampleData: true)
     model.recordUpdate(await launch.run(updater, timeout: timeout))
     return Ran(line: model.log.last?.text, problem: model.updateProblem, launch: launch)
 }
@@ -109,8 +110,10 @@ private func run(_ updater: FakeUpdater, timeout: Duration = LaunchUpdate.checkT
     let updater = FakeUpdater(answer: .now(.failed("The Internet connection appears to be offline.")))
     let ran = await run(updater)
     #expect(ran.line == "Could not check for updates: The Internet connection appears to be offline.")
-    #expect(ran.problem == UpdateProblem(
-        title: "Couldn't check for updates", why: "The Internet connection appears to be offline."))
+    #expect(
+        ran.problem
+            == UpdateProblem(
+                title: "Couldn't check for updates", why: "The Internet connection appears to be offline."))
     #expect(updater.installs == 0)
     #expect(updater.cancels == 0)
     #expect(ran.launch.phase == .done)
@@ -127,8 +130,10 @@ private func run(_ updater: FakeUpdater, timeout: Duration = LaunchUpdate.checkT
     let updater = FakeUpdater(answer: .never)
     let ran = await run(updater, timeout: .milliseconds(50))
     #expect(ran.line == "Could not check for updates: The releases did not answer in time.")
-    #expect(ran.problem == UpdateProblem(
-        title: "Couldn't check for updates", why: "The releases did not answer in time."))
+    #expect(
+        ran.problem
+            == UpdateProblem(
+                title: "Couldn't check for updates", why: "The releases did not answer in time."))
     #expect(updater.cancels == 1)
     #expect(updater.installs == 0)
     #expect(ran.launch.phase == .done)
@@ -143,17 +148,21 @@ private func run(_ updater: FakeUpdater, timeout: Duration = LaunchUpdate.checkT
 }
 
 @MainActor @Test func anInstallThatFailsOpensTheWindowAndSaysWhy() async {
-    let updater = FakeUpdater(answer: .now(.found(version: "1.2.0")), installFailure: "The update's signature is not valid.")
+    let updater = FakeUpdater(
+        answer: .now(.found(version: "1.2.0")), installFailure: "The update's signature is not valid.")
     let ran = await run(updater)
     #expect(ran.line == "Could not install Cuvee 1.2.0: The update's signature is not valid.")
-    #expect(ran.problem == UpdateProblem(
-        title: "Couldn't install the update",
-        why: "Could not install Cuvee 1.2.0: The update's signature is not valid."))
+    #expect(
+        ran.problem
+            == UpdateProblem(
+                title: "Couldn't install the update",
+                why: "Could not install Cuvee 1.2.0: The update's signature is not valid."))
     #expect(ran.launch.phase == .done)
 }
 
 @MainActor @Test func aModelStartsWithNoUpdateProblem() {
-    let model = AppModel(engine: PreviewEngine(scenario: .typical), sessionStore: MemorySessionStore(), isSampleData: true)
+    let model = AppModel(
+        engine: PreviewEngine(scenario: .typical), sessionStore: MemorySessionStore(), isSampleData: true)
     #expect(model.updateProblem == nil)
     #expect(model.log.isEmpty)
 }
@@ -162,8 +171,9 @@ private func run(_ updater: FakeUpdater, timeout: Duration = LaunchUpdate.checkT
 
 @MainActor @Test func theSampleAnswersAsAsked() async {
     #expect(await SampleUpdater(answer: .upToDate, step: .zero).checkForUpdate() == .upToDate)
-    #expect(await SampleUpdater(answer: .offline, step: .zero).checkForUpdate()
-        == .failed("The Internet connection appears to be offline."))
+    #expect(
+        await SampleUpdater(answer: .offline, step: .zero).checkForUpdate()
+            == .failed("The Internet connection appears to be offline."))
     #expect(await SampleUpdater(answer: .found, step: .zero).checkForUpdate() == .found(version: "9.9.9"))
 }
 

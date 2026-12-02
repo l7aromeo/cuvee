@@ -62,7 +62,8 @@ struct StateBadge: View {
             StateBadge(text: "Partly patched", symbol: "circle.lefthalf.filled", tint: .orange)
         case .patchedUnsigned:
             StateBadge(text: "Not signed", symbol: "signature", tint: .red)
-        case .unsupported: StateBadge(text: "Build not supported", symbol: "exclamationmark.triangle.fill", tint: .yellow)
+        case .unsupported:
+            StateBadge(text: "Build not supported", symbol: "exclamationmark.triangle.fill", tint: .yellow)
         case .missing: StateBadge(text: "Not found", symbol: "questionmark.circle", tint: .secondary)
         }
     }
@@ -192,7 +193,9 @@ enum ResultLine {
     static func note(for outcome: Outcome, saying notes: [String] = []) -> Note {
         switch outcome {
         case .done:
-            Note(text: notes.isEmpty ? "Done" : notes.joined(separator: " "), symbol: "checkmark.circle.fill", tint: .green)
+            Note(
+                text: notes.isEmpty ? "Done" : notes.joined(separator: " "), symbol: "checkmark.circle.fill",
+                tint: .green)
         case .unchanged:
             Note(
                 text: notes.isEmpty ? "Nothing to change" : notes.joined(separator: " "), symbol: "equal.circle",

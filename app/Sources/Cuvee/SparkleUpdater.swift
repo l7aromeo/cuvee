@@ -160,7 +160,9 @@ extension SparkleUpdater: SPUUserDriver {
         }
     }
 
-    func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {}
+    func showInstallingUpdate(
+        withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void
+    ) {}
 
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
         acknowledgement()

@@ -93,8 +93,10 @@ extension Sample {
 
     static func gamesSee(of bottle: Bottle, under runners: [Runner]) -> GamesSee {
         let crossOver = runners.first { $0.kind == bottle.runner }
-        let wine = crossOver.map(wineReading) ?? LayerReading(
-            layer: .wine, whyUnknown: "No CrossOver was found, so the Wine this bottle runs is unknown.")
+        let wine =
+            crossOver.map(wineReading)
+            ?? LayerReading(
+                layer: .wine, whyUnknown: "No CrossOver was found, so the Wine this bottle runs is unknown.")
         let card = bottle.identity == .set ? rtx5090 : nil
         let dxgi = LayerReading(
             layer: .dxgi, backend: bottle.backend, source: "cxbottle.conf", card: card?.name, deviceID: card?.id,
@@ -117,7 +119,9 @@ extension Sample {
             ])
         case .other, .unset:
             return GamesSee(readings: [
-                wine, LayerReading(layer: .dxgi, backend: bottle.backend, whyUnknown: "This bottle sets no graphics backend."),
+                wine,
+                LayerReading(
+                    layer: .dxgi, backend: bottle.backend, whyUnknown: "This bottle sets no graphics backend."),
             ])
         }
     }

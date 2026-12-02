@@ -145,9 +145,11 @@ private struct EmptyPage: View {
                     .font(PageType.title)
                     .tracking(PageType.titleTracking)
                     .foregroundStyle(Palette.ink)
-                Text("Cuvee looks for CrossOver in /Applications and for Yaagl editions in ~/Library/Application Support.")
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(Palette.secondaryInk)
+                Text(
+                    "Cuvee looks for CrossOver in /Applications and for Yaagl editions in ~/Library/Application Support."
+                )
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Palette.secondaryInk)
                 Button("Add Runner…") {
                     Task { if let url = await OpenPanel.chooseApp() { await model.addRunner(at: url) } }
                 }

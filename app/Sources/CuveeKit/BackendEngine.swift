@@ -189,7 +189,8 @@ public struct BackendEngine: PatchEngine {
                 let (paths, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
                 work = {
                     let report = try engine.installDxmt(
-                        build: record, runners: paths, bottles: bottles, d3d12: d3d12, listener: listener, cancel: token)
+                        build: record, runners: paths, bottles: bottles, d3d12: d3d12, listener: listener, cancel: token
+                    )
                     Self.yieldNotes(of: report, to: continuation)
                 }
             case .restoreDXMT(let runners, let bottles):
@@ -357,7 +358,8 @@ extension BackendEngine {
         }
         let commits = try builds.commits.map { commit in
             var build = DXMTBuild(
-                source: .commit(sha: commit.sha), date: try date(commit.date, of: String(commit.sha.prefix(DXMTBuild.shortHashLength))),
+                source: .commit(sha: commit.sha),
+                date: try date(commit.date, of: String(commit.sha.prefix(DXMTBuild.shortHashLength))),
                 subject: commit.title, carriesD3D12: commit.carriesD3d12)
             build.record = .commit(build: commit)
             return build
@@ -378,7 +380,9 @@ extension BackendEngine {
     /// The release the engine listed, rebuilt from the version the window
     /// chose. One without its date was not listed by the engine.
     static func release(of version: GPTKVersion) throws -> GptkRelease {
-        let parts = version.published.map { listingCalendar.dateComponents([.year, .month, .day, .hour, .minute], from: $0) }
+        let parts = version.published.map {
+            listingCalendar.dateComponents([.year, .month, .day, .hour, .minute], from: $0)
+        }
         guard let parts,
             let year = parts.year.flatMap(UInt16.init(exactly:)),
             let month = parts.month.flatMap(UInt8.init(exactly:)),
@@ -386,7 +390,8 @@ extension BackendEngine {
             let hour = parts.hour.flatMap(UInt8.init(exactly:)),
             let minute = parts.minute.flatMap(UInt8.init(exactly:))
         else {
-            throw EngineError.failed("GPTK \(version.version) was not listed by the engine. List Apple's releases again.")
+            throw EngineError.failed(
+                "GPTK \(version.version) was not listed by the engine. List Apple's releases again.")
         }
         return GptkRelease(
             name: version.name, version: version.version,
