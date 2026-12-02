@@ -236,9 +236,9 @@ repository := "l7aromeo/cuvee"
 sparkle_feed_url := "https://github.com/" + repository + "/releases/latest/download/appcast.xml"
 
 # The public half of the EdDSA key that signs updates, in base64, as Sparkle
-# reads it. Empty until the maintainer creates the key (`just sparkle-key`);
-# a release refuses to build without it.
-sparkle_public_key := ""
+# reads it, from `just sparkle-key`. The maintainer holds the private half;
+# every installed copy checks updates against this one, so it never changes.
+sparkle_public_key := "NxIuN5LulRKKb1DHfa21awspFDNDjXwyWB33/pajQac="
 
 # Sparkle's command-line tools, from the Sparkle package SwiftPM fetched for
 # the app, so they are the version of the framework the app links.
@@ -400,8 +400,8 @@ signing_certificate_days := "7305"
 # The SHA-1 of Cuvee's signing certificate, as `just signing-certificate`
 # prints it. A release signed with any other certificate has a different
 # designated requirement, and every user's Keychain asks again, so a release
-# refuses one. Empty until the maintainer creates the certificate.
-signing_certificate_sha1 := ""
+# refuses one. The maintainer holds the certificate and its private key.
+signing_certificate_sha1 := "A544DBE3CDE5E7B4FC1A12550DD14505EABE5CB7"
 
 # Creates Cuvee's code-signing certificate, self-signed, as
 # `folder`/Cuvee.p12 with the password in CUVEE_SIGNING_P12_PASSWORD, and
