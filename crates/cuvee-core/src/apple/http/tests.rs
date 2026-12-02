@@ -84,6 +84,11 @@ fn keep_going(_: DownloadProgress) -> ControlFlow<()> {
 /// redirects to the CDN, which serves `image` only when that cookie comes
 /// back and sends anything else to `/unauthorized/`.
 fn apple_download(image: Vec<u8>) -> Server {
+    apple_download_as(image, &[("Content-Type", "application/octet-stream")])
+}
+
+/// As [`apple_download`], the CDN sending `body` with `headers`.
+fn apple_download_as(body: Vec<u8>, headers: &'static [(&'static str, &'static str)]) -> Server {
     Server::start(move |seen, port| {
         if seen.target.starts_with(DOWNLOAD_PATH) {
             let path = &seen.target[DOWNLOAD_PATH.len()..];
@@ -97,11 +102,32 @@ fn apple_download(image: Vec<u8>) -> Server {
             .as_deref()
             .is_some_and(|c| c.contains("ADCDownloadAuth=adc-made-up"))
         {
-            answer(200, &[("Content-Type", "application/octet-stream")], &image)
+            answer(200, headers, &body)
         } else {
             redirect(302, "/unauthorized/", None)
         }
     })
+}
+
+/// `bytes` gzipped, as a server sends them with `Content-Encoding: gzip`.
+fn gzipped(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// A 200 answer of `body` with `headers`, delimited by the connection
+/// closing rather than by a Content-Length, as Apple sends its listing.
+fn closing(headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    let mut out = String::from("HTTP/1.1 200 X\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        out.push_str(&format!("{name}: {value}\r\n"));
+    }
+    out.push_str("\r\n");
+    let mut out = out.into_bytes();
+    out.extend_from_slice(body);
+    out
 }
 
 fn files_in(dir: &Path) -> Vec<String> {
@@ -111,6 +137,47 @@ fn files_in(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+#[test]
+fn a_gzipped_listing_without_a_length_is_decoded_and_read() {
+    let body = gzipped(listing().as_bytes());
+    let server = Server::start(move |_, _| {
+        closing(
+            &[
+                ("Content-Type", "application/json"),
+                ("Content-Encoding", "gzip"),
+            ],
+            &body,
+        )
+    });
+    let releases = server.client().list_releases(&mut cookies()).unwrap();
+    assert_eq!(releases, [release()]);
+}
+
+#[test]
+fn the_listing_asks_for_gzip_and_every_request_of_a_download_for_identity() {
+    let server = Server::start(|_, _| json(&listing()));
+    server.client().list_releases(&mut cookies()).unwrap();
+    assert_eq!(server.seen()[0].header("accept-encoding"), Some("gzip"));
+
+    let server = apple_download(disk_image(CHUNK));
+    let dir = tempfile::tempdir().unwrap();
+    server
+        .client()
+        .download(
+            &mut cookies(),
+            &release(),
+            &dir.path().join("gptk.dmg"),
+            &mut keep_going,
+        )
+        .unwrap();
+    let asked: Vec<_> = server
+        .seen()
+        .iter()
+        .map(|seen| seen.header("accept-encoding").map(str::to_owned))
+        .collect();
+    assert_eq!(asked, [Some("identity".into()), Some("identity".into())]);
 }
 
 #[test]
@@ -435,6 +502,34 @@ fn a_server_that_cannot_be_reached_is_a_network_error() {
         matches!(&error, AppleError::Network { at, .. } if at == &format!("127.0.0.1{LISTING_PATH}")),
         "{error:?}"
     );
+}
+
+#[test]
+fn a_gzipped_disk_image_is_decoded_with_progress_that_counts_the_decoded_bytes() {
+    let image = disk_image(3 * CHUNK + 700);
+    let server = apple_download_as(
+        gzipped(&image),
+        &[
+            ("Content-Type", "application/octet-stream"),
+            ("Content-Encoding", "gzip"),
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("gptk.dmg");
+    let mut reports = Vec::new();
+    let outcome = server
+        .client()
+        .download(&mut cookies(), &release(), &to, &mut |p| {
+            reports.push(p);
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    assert_eq!(outcome, Download::Complete);
+    assert_eq!(fs::read(&to).unwrap(), image);
+    // ureq drops the compressed Content-Length when it decodes, so no total
+    // is reported that the decoded bytes would run past.
+    assert!(reports.iter().all(|p| p.total.is_none()), "{reports:?}");
+    assert_eq!(reports.last().map(|p| p.received), Some(image.len() as u64));
 }
 
 #[test]
