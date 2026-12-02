@@ -1112,6 +1112,9 @@ pub struct LayerReport {
     pub driver: Option<String>,
     /// The engine's sentence saying why the card is unknown.
     pub why_unknown: Option<String>,
+    /// The engine's sentence when this layer tells games another card or
+    /// driver than the Wine device list it runs under.
+    pub disagreement: Option<String>,
 }
 
 impl From<core::LayerReport> for LayerReport {
@@ -1125,6 +1128,7 @@ impl From<core::LayerReport> for LayerReport {
             device_id: report.device_id,
             driver: report.driver,
             why_unknown: report.why_unknown,
+            disagreement: report.disagreement,
         }
     }
 }

@@ -1411,6 +1411,7 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
         device_id: Some(0x2b85),
         driver: Some("999.99 (r999_99)".into()),
         why_unknown: None,
+        disagreement: Some("NVAPI says RTX 5090, while Wine says RTX 4090.".into()),
     });
     assert_eq!(
         report,
@@ -1423,6 +1424,7 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
             device_id: Some(0x2b85),
             driver: Some("999.99 (r999_99)".into()),
             why_unknown: None,
+            disagreement: Some("NVAPI says RTX 5090, while Wine says RTX 4090.".into()),
         }
     );
 }
@@ -1446,6 +1448,7 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
             device_id: None,
             driver: None,
             why_unknown: Some(why.clone()),
+            disagreement: None,
         })
         .collect(),
     });
