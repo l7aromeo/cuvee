@@ -45,6 +45,8 @@ public actor PreviewEngine: PatchEngine {
 
     var runners: [Runner]
     var bottles: [Bottle]
+    /// Windows processes a removed CrossOver left running.
+    var leftovers: [WineProcess]
     private let builds: [DXMTBuild]
     /// Why DXMT's builds cannot be listed, as the engine says it; nil when
     /// they can.
@@ -75,6 +77,8 @@ public actor PreviewEngine: PatchEngine {
         let sample = Sample.make(scenario)
         runners = sample.runners
         bottles = sample.bottles
+        // Only the developer Mac's own case has them.
+        leftovers = scenario == .typical ? Sample.leftovers : []
         builds = Sample.dxmtBuilds
         dxmtListingFailure = sample.dxmtListingFailure
         versions = Sample.gptkVersions
@@ -128,6 +132,10 @@ public actor PreviewEngine: PatchEngine {
     public func listBottles() async throws -> [Bottle] {
         try await pause()
         return bottles
+    }
+
+    public func leftoverWineProcesses() async -> [WineProcess] {
+        leftovers
     }
 
     public func inspectBottle(at url: URL) async throws -> Bottle {
@@ -380,6 +388,17 @@ enum Sample {
     /// A second Yaagl edition, with its own folder and Wine.
     static let yaaglZZZ = home.appending(path: "Library/Application Support/Yaagl ZZZ OS", directoryHint: .isDirectory)
     static let bottleRoot = home.appending(path: "CrossOverBottles", directoryHint: .isDirectory)
+
+    /// Two device drivers a removed CrossOver left running in the D3DMetal
+    /// bottle, as on the developer Mac.
+    static let leftovers = [2535, 92902].map { pid in
+        WineProcess(
+            pid: UInt32(pid), name: "winedevice.exe",
+            files: [
+                "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/lib/wine/x86_64-windows/winedevice.exe",
+                bottleRoot.appending(path: "D3DMetal/drive_c/windows").path(percentEncoded: false),
+            ])
+    }
 
     /// Yaagl's four parts, as the engine labels them.
     static func yaaglParts(

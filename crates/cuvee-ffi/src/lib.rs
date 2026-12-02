@@ -29,7 +29,7 @@ pub use types::{
     FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult,
     GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport, Layer, LayerReport,
     ListingDate, NvapiIdentity, PatchReport, PatchSummary, Runner, RunnerKind, RunnerResult,
-    SignatureState, TargetOutcome, WithheldBuild,
+    SignatureState, TargetOutcome, WineProcess, WithheldBuild,
 };
 
 use handles::ForeignKeyStore;
@@ -221,6 +221,17 @@ impl CuveeEngine {
             &Listening(listener),
         )?;
         Ok(report.into())
+    }
+
+    /// Windows processes still running from no runner Cuvee finds, such
+    /// as ones a removed CrossOver left behind. Empty when there are none
+    /// or the processes cannot be listed.
+    pub fn leftover_wine_processes(&self) -> Vec<WineProcess> {
+        self.engine
+            .leftover_wine_processes()
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
 
     /// What the DXMT folder of the runner at `runner` holds now.

@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use crate::error::{Blocker, Error, Result};
 use crate::identity::{CROSSOVER_EARLIER, GpuIdentity};
@@ -33,6 +33,8 @@ const QUARANTINE_ATTR: &str = "com.apple.quarantine";
 const QUARANTINE_USER_APPROVED: u32 = 0x0040;
 /// Process lister that ships with macOS; `comm` is the executable's path.
 const PS: &str = "/bin/ps";
+/// Lister of open files that ships with macOS.
+const LSOF: &str = "/usr/sbin/lsof";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrossOverInstall {
@@ -262,6 +264,7 @@ impl CrossOverInstall {
                 why,
             }),
         }
+        extend_new(&mut blockers, wine_in(processes, &self.app));
         if awaiting_first_launch(&self.app) {
             blockers.push(Blocker::AwaitingFirstLaunch {
                 app: self.app.clone(),
@@ -335,14 +338,118 @@ fn quarantine_awaits_launch(value: &[u8]) -> bool {
     }
 }
 
-/// Lists running executables, so patching can refuse while a bundle is in
-/// use. Injectable so tests decide what runs.
+/// A Windows process of some Wine. Wine names it by its Windows path, such
+/// as `C:\windows\system32\winedevice.exe`, so the runner or bottle it
+/// belongs to is told by the files it has open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WineProcess {
+    pub pid: u32,
+    /// Its file name, such as `winedevice.exe`.
+    pub name: String,
+    /// Every file and folder it has open or mapped, its working folder
+    /// included.
+    pub files: Vec<PathBuf>,
+}
+
+impl WineProcess {
+    /// Whether it has a file open under `dir`.
+    pub fn uses(&self, dir: &Path) -> bool {
+        self.files.iter().any(|file| file.starts_with(dir))
+    }
+
+    /// What to tell someone about it when it belongs to no runner Cuvee
+    /// finds, as one left behind by a runner since removed.
+    pub fn leftover_message(&self) -> String {
+        format!(
+            "A Wine process from a runner that is no longer installed is still running ({}, pid {}). Force Quit it in Activity Monitor.",
+            self.name, self.pid
+        )
+    }
+}
+
+/// Lists running processes, so patching can refuse while a runner or a
+/// bottle is in use. Injectable so tests decide what runs.
 pub trait ProcessProbe: Send + Sync {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String>;
+
+    /// The Windows processes running, each with the files it has open.
+    fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String>;
+}
+
+/// Adds each of `more` not in `blockers` yet: ps failing for both checks of
+/// one folder is one reason, not two.
+pub(crate) fn extend_new(blockers: &mut Vec<Blocker>, more: Vec<Blocker>) {
+    for blocker in more {
+        if !blockers.contains(&blocker) {
+            blockers.push(blocker);
+        }
+    }
+}
+
+/// A blocker for each Windows process with a file open under `dir`, or one
+/// saying the processes could not be listed.
+pub(crate) fn wine_in(processes: &dyn ProcessProbe, dir: &Path) -> Vec<Blocker> {
+    match processes.wine_processes() {
+        Ok(found) => found
+            .into_iter()
+            .filter(|process| process.uses(dir))
+            .map(|process| Blocker::InUse {
+                app: dir.to_path_buf(),
+                pid: process.pid,
+                name: process.name,
+            })
+            .collect(),
+        Err(why) => vec![Blocker::CannotCheckRunning {
+            app: dir.to_path_buf(),
+            why,
+        }],
+    }
+}
+
+/// `(pid, name)` of each Windows process in `ps -o pid=,comm=` output: a
+/// `comm` that starts with a drive letter and `:\`.
+fn windows_processes(ps: &str) -> Vec<(u32, String)> {
+    ps.lines()
+        .filter_map(|line| {
+            let (pid, comm) = line.trim_start().split_once(char::is_whitespace)?;
+            let comm = comm.trim();
+            let mut chars = comm.chars();
+            let drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+                && chars.next() == Some(':')
+                && chars.next() == Some('\\');
+            let name = comm.rsplit('\\').next()?;
+            if !drive || name.is_empty() {
+                return None;
+            }
+            Some((pid.parse().ok()?, name.to_owned()))
+        })
+        .collect()
+}
+
+/// The absolute paths each process has open, from `lsof -F pn` output: a
+/// `p<pid>` line, then an `n<name>` line per file.
+fn open_files(lsof: &str) -> std::collections::BTreeMap<u32, Vec<PathBuf>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut pid = None;
+    for line in lsof.lines() {
+        if let Some(number) = line.strip_prefix('p') {
+            pid = number.parse::<u32>().ok();
+        } else if let (Some(pid), Some(name)) = (pid, line.strip_prefix('n'))
+            && name.starts_with('/')
+        {
+            files
+                .entry(pid)
+                .or_insert_with(Vec::new)
+                .push(PathBuf::from(name));
+        }
+    }
+    files
 }
 
 /// [`ProcessProbe`] backed by `ps`. CrossOver's app and the wineserver of
-/// any running bottle show with their path inside the bundle.
+/// any running bottle show with their path inside the bundle; a Windows
+/// process shows by its Windows path, so `lsof` lists the files it has
+/// open.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Ps;
 
@@ -360,6 +467,55 @@ impl ProcessProbe for Ps {
             .map(|l| PathBuf::from(l.trim()))
             .collect())
     }
+
+    fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
+        listed_wine_processes(
+            || {
+                Command::new(PS)
+                    .args(["-axww", "-o", "pid=,comm="])
+                    .output()
+                    .map_err(|e| format!("ps could not be started: {e}"))
+            },
+            |pids| {
+                Command::new(LSOF)
+                    .args(["-n", "-P", "-F", "pn", "-p", pids])
+                    .output()
+                    .map_err(|e| format!("lsof could not be started: {e}"))
+            },
+        )
+    }
+}
+
+/// The Windows processes `ps` lists, each with the files `lsof`, given
+/// their pids joined by commas, lists for it.
+fn listed_wine_processes(
+    ps: impl FnOnce() -> std::result::Result<Output, String>,
+    lsof: impl FnOnce(&str) -> std::result::Result<Output, String>,
+) -> std::result::Result<Vec<WineProcess>, String> {
+    let output = ps()?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let found = windows_processes(&String::from_utf8_lossy(&output.stdout));
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pids: Vec<String> = found.iter().map(|(pid, _)| pid.to_string()).collect();
+    let output = lsof(&pids.join(","))?;
+    // lsof also fails when a process ended after ps listed it; what it
+    // printed for the others still holds.
+    if !output.status.success() && output.stdout.is_empty() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let mut files = open_files(&String::from_utf8_lossy(&output.stdout));
+    Ok(found
+        .into_iter()
+        .map(|(pid, name)| WineProcess {
+            pid,
+            name,
+            files: files.remove(&pid).unwrap_or_default(),
+        })
+        .collect())
 }
 
 /// Made-up CrossOver bundles.
@@ -371,6 +527,29 @@ pub(crate) mod testing {
     use crate::macho::testing::image;
     use crate::patch::testing::VENDOR;
     use crate::sites::testing::{win32u_data, winemac_text};
+
+    /// A probe listing no executables and these Windows processes, or
+    /// failing to list them.
+    pub(crate) struct WineRunning(pub std::result::Result<Vec<super::WineProcess>, String>);
+
+    impl super::ProcessProbe for WineRunning {
+        fn executables(&self) -> std::result::Result<Vec<std::path::PathBuf>, String> {
+            Ok(Vec::new())
+        }
+
+        fn wine_processes(&self) -> std::result::Result<Vec<super::WineProcess>, String> {
+            self.0.clone()
+        }
+    }
+
+    /// A leftover winedevice.exe with `files` open.
+    pub(crate) fn winedevice(pid: u32, files: &[&Path]) -> super::WineProcess {
+        super::WineProcess {
+            pid,
+            name: "winedevice.exe".into(),
+            files: files.iter().map(|f| f.to_path_buf()).collect(),
+        }
+    }
 
     /// A CrossOver-shaped bundle at `app`. Its Wine is a build the engine
     /// knows when `known`, otherwise one it does not.

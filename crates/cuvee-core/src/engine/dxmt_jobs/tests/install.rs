@@ -20,6 +20,9 @@ impl ProcessProbe for Running {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
         Ok(self.0.clone())
     }
+    fn wine_processes(&self) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
+        Ok(Vec::new())
+    }
 }
 
 fn write(path: &Path, data: &[u8]) {

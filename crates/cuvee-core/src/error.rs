@@ -13,6 +13,14 @@ pub enum Blocker {
     /// Whether the bundle is running could not be found out, so it is
     /// treated as running.
     CannotCheckRunning { app: PathBuf, why: String },
+    /// A Windows process of a Wine has files open under `app`, a runner or
+    /// a bottle, so it belongs to it and is running. A leftover whose
+    /// wineserver is gone shows only this way, and may ignore a plain quit.
+    InUse {
+        app: PathBuf,
+        pid: u32,
+        name: String,
+    },
     /// The bundle was downloaded and never opened. Gatekeeper checks every
     /// file against the signature on that first open, so a patched file
     /// makes macOS call the app damaged.
@@ -42,6 +50,11 @@ impl fmt::Display for Blocker {
             Blocker::CannotCheckRunning { app, why } => write!(
                 f,
                 "Whether {} is running could not be checked ({why}). Make sure it is quit, then try again.",
+                bundle_name(app)
+            ),
+            Blocker::InUse { app, pid, name } => write!(
+                f,
+                "{} is in use: {name} (pid {pid}) is still running from it. Force Quit it in Activity Monitor, or restart the Mac, and try again.",
                 bundle_name(app)
             ),
             Blocker::AwaitingFirstLaunch { app } => write!(

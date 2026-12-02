@@ -461,6 +461,22 @@ fn a_blocker_keeps_its_kind_its_path_and_the_engine_s_sentence() {
 }
 
 #[test]
+fn a_process_in_use_crosses_as_running_with_its_sentence() {
+    let app = PathBuf::from("/Applications/CrossOver.app");
+    let blocker = Blocker::from(core::Blocker::InUse {
+        app: app.clone(),
+        pid: 2535,
+        name: "winedevice.exe".into(),
+    });
+    assert_eq!(blocker.kind, BlockerKind::Running);
+    assert_eq!(blocker.path, text(&app));
+    assert_eq!(
+        blocker.message,
+        "CrossOver is in use: winedevice.exe (pid 2535) is still running from it. Force Quit it in Activity Monitor, or restart the Mac, and try again."
+    );
+}
+
+#[test]
 fn a_blocked_job_carries_its_blockers_and_the_engine_s_sentence() {
     let reasons = vec![core::Blocker::Running {
         app: PathBuf::from("/Applications/CrossOver.app"),
@@ -1505,5 +1521,50 @@ fn games_see_of_what_is_no_runner_or_no_bottle_says_so() {
             Err(EngineError::NotBottle { .. })
         ),
         "a folder that is no bottle"
+    );
+}
+
+/// Stands in for `ps` and `lsof`: no runner executable is running, and the
+/// Windows processes given are.
+struct WindowsProcesses(Vec<core::WineProcess>);
+
+impl core::ProcessProbe for WindowsProcesses {
+    fn executables(&self) -> Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
+
+    fn wine_processes(&self) -> Result<Vec<core::WineProcess>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn a_windows_process_of_no_runner_found_is_a_leftover_with_its_files() {
+    let world = World::new();
+    let gone = PathBuf::from("/Applications/Gone.app/Contents/SharedSupport/wine/lib/nls");
+    let working = world.bottle().join("drive_c/windows");
+    let leftover = core::WineProcess {
+        pid: 2535,
+        name: "winedevice.exe".into(),
+        files: vec![gone.clone(), working.clone()],
+    };
+    let of_a_runner = core::WineProcess {
+        pid: 4242,
+        name: "game.exe".into(),
+        files: vec![world.app().join("Contents/SharedSupport/CrossOver/lib")],
+    };
+    let mut paths = core::Paths::under_home(&world.home());
+    paths.applications = vec![world.applications()];
+    let engine = CuveeEngine {
+        engine: core::Engine::new(paths)
+            .with_process_probe(Box::new(WindowsProcesses(vec![leftover, of_a_runner]))),
+    };
+    assert_eq!(
+        engine.leftover_wine_processes(),
+        vec![WineProcess {
+            pid: 2535,
+            name: "winedevice.exe".into(),
+            files: vec![text(&gone), text(&working)],
+        }]
     );
 }

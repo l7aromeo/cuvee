@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::bottle::Backend;
-use crate::crossover::{ProcessProbe, not_writable};
+use crate::crossover::{self, ProcessProbe, not_writable};
 use crate::error::{Blocker, Result};
 use crate::identity::GpuIdentity;
 use crate::patch::{self, Files, Signer, Target};
@@ -187,6 +187,14 @@ impl YaaglInstall {
     /// A blocker when the launcher app or anything under this folder runs,
     /// such as its Wine, or when that cannot be told.
     pub(crate) fn running(&self, paths: &Paths, processes: &dyn ProcessProbe) -> Vec<Blocker> {
+        let mut blockers = self.launched(paths, processes);
+        crossover::extend_new(&mut blockers, crossover::wine_in(processes, &self.dir));
+        blockers
+    }
+
+    /// Blockers for the folder's Wine or launcher running, as macOS lists
+    /// their executables.
+    fn launched(&self, paths: &Paths, processes: &dyn ProcessProbe) -> Vec<Blocker> {
         let launchers = self.launchers(paths);
         match processes.executables() {
             Ok(running)

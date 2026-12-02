@@ -215,6 +215,9 @@ impl ProcessProbe for Running {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
         Ok(self.0.clone())
     }
+    fn wine_processes(&self) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
+        Ok(Vec::new())
+    }
 }
 
 const CONF: &str = "[EnvironmentVariables]\n\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n";
@@ -253,12 +256,16 @@ impl Job {
     }
 
     fn engine(&self, running: Vec<PathBuf>) -> Engine {
+        self.engine_with(Box::new(Running(running)))
+    }
+
+    fn engine_with(&self, probe: Box<dyn ProcessProbe>) -> Engine {
         let mut paths = Paths::under_home(&self.dir.path().join("home"));
         paths.applications = vec![self.dir.path().to_path_buf()];
         paths.bottle_dir = self.dir.path().join("Bottles");
         Engine::new(paths)
             .with_signer(Box::new(crate::patch::testing::FakeSigner::default()))
-            .with_process_probe(Box::new(Running(running)))
+            .with_process_probe(probe)
     }
 
     fn confs(&self) -> Vec<String> {
@@ -607,4 +614,57 @@ fn yaagl_folders_are_found_as_runners() {
         kinds,
         vec![crate::RunnerKind::CrossOver, crate::RunnerKind::Yaagl]
     );
+}
+
+#[test]
+fn a_windows_process_in_a_bottle_blocks_a_job_naming_it() {
+    use crate::crossover::testing::{WineRunning, winedevice};
+    let job = Job::known();
+    let cwd = job.bottles[1].join("drive_c/windows");
+    let engine = job.engine_with(Box::new(WineRunning(Ok(vec![winedevice(2535, &[&cwd])]))));
+    let err = engine
+        .apply_identity(&job.app, &job.bottles, &Heard::default())
+        .unwrap_err();
+    let Error::Blocked { reasons } = err else {
+        panic!("not blocked: {err:?}");
+    };
+    assert_eq!(
+        reasons,
+        vec![Blocker::InUse {
+            app: job.bottles[1].clone(),
+            pid: 2535,
+            name: "winedevice.exe".into()
+        }]
+    );
+    let untouched = fs::read_to_string(job.bottles[1].join("cxbottle.conf")).unwrap();
+    assert_eq!(untouched, CONF);
+    assert!(
+        engine
+            .apply_identity(&job.app, &job.bottles[..1], &Heard::default())
+            .is_ok(),
+        "a job leaving that bottle out goes ahead"
+    );
+}
+
+#[test]
+fn leftovers_are_wine_processes_of_no_runner_found() {
+    use crate::crossover::testing::{WineRunning, winedevice};
+    let job = Job::known();
+    let in_app = job
+        .app
+        .join("Contents/SharedSupport/CrossOver/lib/wine/a.dll");
+    let removed = job.dir.path().join("Removed.app/Contents/lib/a.dll");
+    let bottle = job.bottles[0].join("drive_c/windows");
+    let engine = job.engine_with(Box::new(WineRunning(Ok(vec![
+        winedevice(1, &[&bottle, &in_app]),
+        winedevice(2, &[&bottle, &removed]),
+    ]))));
+    let pids: Vec<u32> = engine
+        .leftover_wine_processes()
+        .iter()
+        .map(|p| p.pid)
+        .collect();
+    assert_eq!(pids, vec![2]);
+    let failing = job.engine_with(Box::new(WineRunning(Err("no lsof".into()))));
+    assert!(failing.leftover_wine_processes().is_empty());
 }

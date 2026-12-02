@@ -291,7 +291,7 @@ impl Engine {
             .iter()
             .map(|dir| bottle::inspect(dir, identity))
             .collect::<Result<Vec<_>>>()?;
-        let mut reasons = Vec::new();
+        let mut reasons = self.bottles_in_use(&bottles);
         for install in &installs {
             reasons.extend(install.blockers(self.processes.as_ref(), &[]));
             let Some(dir) = install::current_dir(install) else {
@@ -337,20 +337,27 @@ impl Engine {
         if others.is_empty() {
             return Vec::new();
         }
-        match self.processes.executables() {
+        let mut reasons: Vec<Blocker> = match self.processes.executables() {
             Ok(running) => others
-                .into_iter()
+                .iter()
                 .filter(|app| running.iter().any(|exe| exe.starts_with(app)))
-                .map(|app| Blocker::Running { app })
+                .map(|app| Blocker::Running { app: app.clone() })
                 .collect(),
             Err(why) => others
-                .into_iter()
+                .iter()
                 .map(|app| Blocker::CannotCheckRunning {
-                    app,
+                    app: app.clone(),
                     why: why.clone(),
                 })
                 .collect(),
+        };
+        for app in &others {
+            crossover::extend_new(
+                &mut reasons,
+                crossover::wine_in(self.processes.as_ref(), app),
+            );
         }
+        reasons
     }
 
     /// The trusted root and the mirrored DLLs of the bottle at `dir`.

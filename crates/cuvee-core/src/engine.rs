@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange};
-use crate::crossover::{self, CrossOverInstall, GptkDir, ProcessProbe, Ps};
+use crate::crossover::{self, CrossOverInstall, GptkDir, ProcessProbe, Ps, WineProcess};
 use crate::error::{Blocker, Error, Result};
 use crate::games_see::{self, GamesSee};
 use crate::github::{DxmtBuilds, GithubClient, GithubError};
@@ -501,11 +501,36 @@ impl Engine {
             .iter()
             .map(|dir| self.inspect_bottle(dir, identity))
             .collect::<Result<Vec<_>>>()?;
-        let reasons = self.preflight(&install, identity);
+        let mut reasons = self.preflight(&install, identity);
+        reasons.extend(self.bottles_in_use(&bottles));
         if !reasons.is_empty() {
             return Err(Error::Blocked { reasons });
         }
         Ok(Prepared::CrossOver(install, bottles))
+    }
+
+    /// A blocker for each Windows process with files open in one of
+    /// `bottles`, which a job then must not write.
+    pub(crate) fn bottles_in_use(&self, bottles: &[Bottle]) -> Vec<Blocker> {
+        bottles
+            .iter()
+            .flat_map(|bottle| crossover::wine_in(self.processes.as_ref(), &bottle.dir))
+            .collect()
+    }
+
+    /// Windows processes still running whose open files are under no
+    /// CrossOver or Yaagl folder Cuvee finds, such as ones left behind by a
+    /// runner since removed. None when the processes cannot be listed; the
+    /// check before a job reports that.
+    pub fn leftover_wine_processes(&self) -> Vec<WineProcess> {
+        let mut known: Vec<PathBuf> = self.find_crossover().into_iter().map(|i| i.app).collect();
+        known.extend(self.find_yaagl().into_iter().map(|y| y.dir));
+        self.processes
+            .wine_processes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|process| !known.iter().any(|dir| process.uses(dir)))
+            .collect()
     }
 
     /// A whole job on a Yaagl folder: its four parts as one runner target,

@@ -147,6 +147,11 @@ impl ProcessProbe for Running {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
         self.0.clone()
     }
+
+    /// The same ps: it lists Windows processes as it lists executables.
+    fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
+        self.0.clone().map(|_| Vec::new())
+    }
 }
 
 struct Fixture {
@@ -213,12 +218,15 @@ fn a_process_in_a_sibling_bundle_does_not_block() {
 }
 
 #[test]
-fn an_unknown_process_list_blocks() {
+fn an_unknown_process_list_blocks_once() {
     let f = fixture();
-    assert!(matches!(
-        blockers(&f, Running(Err("no ps".into())))[..],
-        [Blocker::CannotCheckRunning { .. }]
-    ));
+    assert_eq!(
+        blockers(&f, Running(Err("no ps".into()))),
+        vec![Blocker::CannotCheckRunning {
+            app: f.install.app.clone(),
+            why: "no ps".into()
+        }]
+    );
 }
 
 #[test]
@@ -335,4 +343,184 @@ fn ps_lists_the_running_test_itself() {
         running.len()
     );
     assert!(running.iter().all(|exe| !exe.as_os_str().is_empty()));
+}
+
+#[test]
+fn windows_processes_are_told_by_their_drive_path() {
+    let ps = "  2535 C:\\windows\\system32\\winedevice.exe\n\
+                100 /Applications/X.app/Contents/MacOS/X\n\
+                300 Z:\\folder\\\n\
+                abc C:\\bad.exe\n\
+                7 c:\\games\\Game.EXE\n\
+                8 C:relative.exe\n";
+    assert_eq!(
+        windows_processes(ps),
+        vec![
+            (2535, "winedevice.exe".to_owned()),
+            (7, "Game.EXE".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn open_files_are_the_absolute_names_lsof_gives_each_pid() {
+    let lsof = "n/before/any/pid\np2535\nfcwd\nn/Bottles/Games/drive_c/windows\nftxt\nn/Apps/CrossOver.app/lib/a.dll\np99\nnpipe\nn/dev/null\npnot-a-pid\nn/ignored\n";
+    let files = open_files(lsof);
+    assert_eq!(
+        files.get(&2535),
+        Some(&vec![
+            PathBuf::from("/Bottles/Games/drive_c/windows"),
+            PathBuf::from("/Apps/CrossOver.app/lib/a.dll")
+        ])
+    );
+    assert_eq!(files.get(&99), Some(&vec![PathBuf::from("/dev/null")]));
+    assert_eq!(files.len(), 2);
+}
+
+#[test]
+fn a_windows_process_with_files_in_the_bundle_blocks() {
+    let f = fixture();
+    let dll = f
+        .install
+        .app
+        .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-windows/a.dll");
+    let elsewhere = Path::new("/Bottles/Games/drive_c/windows");
+    let probe = testing::WineRunning(Ok(vec![
+        testing::winedevice(2535, &[elsewhere, &dll]),
+        testing::winedevice(92902, &[elsewhere]),
+    ]));
+    let targets = f
+        .install
+        .wine_targets(&f.paths, &GpuIdentity::CROSSOVER)
+        .unwrap();
+    assert_eq!(
+        f.install.blockers(&probe, &targets),
+        vec![Blocker::InUse {
+            app: f.install.app.clone(),
+            pid: 2535,
+            name: "winedevice.exe".into()
+        }]
+    );
+}
+
+#[test]
+fn windows_processes_that_cannot_be_listed_block() {
+    let f = fixture();
+    let probe = testing::WineRunning(Err("lsof failed".into()));
+    let targets = f
+        .install
+        .wine_targets(&f.paths, &GpuIdentity::CROSSOVER)
+        .unwrap();
+    assert_eq!(
+        f.install.blockers(&probe, &targets),
+        vec![Blocker::CannotCheckRunning {
+            app: f.install.app.clone(),
+            why: "lsof failed".into()
+        }]
+    );
+}
+
+#[test]
+fn a_process_in_use_is_named_with_force_quit() {
+    let blocker = Blocker::InUse {
+        app: PathBuf::from("/Applications/CrossOver.app"),
+        pid: 2535,
+        name: "winedevice.exe".into(),
+    };
+    assert_eq!(
+        blocker.to_string(),
+        "CrossOver is in use: winedevice.exe (pid 2535) is still running from it. Force Quit it in Activity Monitor, or restart the Mac, and try again."
+    );
+}
+
+#[test]
+fn a_leftover_is_told_to_be_force_quit() {
+    assert_eq!(
+        testing::winedevice(2535, &[]).leftover_message(),
+        "A Wine process from a runner that is no longer installed is still running (winedevice.exe, pid 2535). Force Quit it in Activity Monitor."
+    );
+}
+
+#[test]
+fn ps_and_lsof_list_windows_processes() {
+    // No Wine need run: the listing itself must work on this Mac.
+    let found = Ps.wine_processes().unwrap();
+    assert!(found.iter().all(|p| p.pid > 0 && !p.name.is_empty()));
+}
+
+/// What a command printed, and the code it exited with.
+fn ran(code: i32, stdout: &str, stderr: &str) -> std::result::Result<Output, String> {
+    use std::os::unix::process::ExitStatusExt;
+    Ok(Output {
+        // A wait status holds the exit code in its second byte.
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+    })
+}
+
+const PS_TWO: &str = "  1 /sbin/launchd\n2535 C:\\windows\\system32\\winedevice.exe\n2540 C:\\windows\\explorer.exe\n";
+const LSOF_ONE: &str = "p2535\nn/Apps/CrossOver.app/lib/wine/x86_64-windows/apisetschema.dll\n";
+
+#[test]
+fn without_windows_processes_lsof_is_not_run() {
+    let found = listed_wine_processes(
+        || ran(0, "  1 /sbin/launchd\n", ""),
+        |_| panic!("lsof was run"),
+    );
+    assert_eq!(found, Ok(Vec::new()));
+}
+
+#[test]
+fn ps_that_fails_is_an_error() {
+    let found = listed_wine_processes(|| ran(1, "", "ps: denied\n"), |_| panic!());
+    assert_eq!(found, Err("ps: denied".into()));
+}
+
+#[test]
+fn lsof_is_asked_for_each_windows_process_s_files() {
+    let found = listed_wine_processes(
+        || ran(0, PS_TWO, ""),
+        |pids| {
+            assert_eq!(pids, "2535,2540");
+            ran(0, LSOF_ONE, "")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        found,
+        vec![
+            WineProcess {
+                pid: 2535,
+                name: "winedevice.exe".into(),
+                files: vec![PathBuf::from(
+                    "/Apps/CrossOver.app/lib/wine/x86_64-windows/apisetschema.dll"
+                )],
+            },
+            WineProcess {
+                pid: 2540,
+                name: "explorer.exe".into(),
+                files: Vec::new(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn lsof_listing_nothing_leaves_the_processes_without_files() {
+    let found = listed_wine_processes(|| ran(0, PS_TWO, ""), |_| ran(0, "", "")).unwrap();
+    assert!(found.iter().all(|p| p.files.is_empty()), "{found:?}");
+    assert_eq!(found.len(), 2);
+}
+
+#[test]
+fn lsof_failing_for_a_process_that_ended_keeps_the_others_files() {
+    let found = listed_wine_processes(|| ran(0, PS_TWO, ""), |_| ran(1, LSOF_ONE, "")).unwrap();
+    assert_eq!(found[0].files.len(), 1);
+}
+
+#[test]
+fn lsof_that_fails_printing_nothing_is_an_error() {
+    let found = listed_wine_processes(|| ran(0, PS_TWO, ""), |_| ran(1, "", "lsof: denied\n"));
+    assert_eq!(found, Err("lsof: denied".into()));
 }

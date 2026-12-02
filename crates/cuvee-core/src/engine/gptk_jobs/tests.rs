@@ -82,6 +82,10 @@ impl ProcessProbe for Running {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
         Ok(self.0.clone())
     }
+
+    fn wine_processes(&self) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// Hears a job, and cancels it when told to, after the first install or
@@ -930,10 +934,54 @@ fn any_crossover_running_stops_a_job_that_changes_bottles() {
 }
 
 #[test]
+fn a_windows_process_of_another_crossover_or_a_bottle_stops_a_bottle_job() {
+    use crate::crossover::testing::{WineRunning, winedevice};
+    let f = fixture();
+    let named = f.app("CrossOver");
+    let other = f.app("CrossOver Preview");
+    let games = f.bottle("Games", "d3dmetal");
+    let sink = Recorder::default();
+    let cases: Vec<(Engine, PathBuf)> = [
+        (
+            other.join("Contents/SharedSupport/CrossOver/lib/a.dll"),
+            other.clone(),
+        ),
+        (games.join("drive_c/windows"), games.clone()),
+    ]
+    .into_iter()
+    .map(|(files, app)| {
+        let probe = WineRunning(Ok(vec![winedevice(9, &[&files])]));
+        (f.engine().with_process_probe(Box::new(probe)), app)
+    })
+    .collect();
+    let before = f.snapshot();
+    for (engine, app) in cases {
+        let error = engine
+            .restore_gptk(
+                std::slice::from_ref(&named),
+                std::slice::from_ref(&games),
+                &sink,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Blocked { reasons } if reasons == &[Blocker::InUse { app: app.clone(), pid: 9, name: "winedevice.exe".into() }]),
+            "{error:?}"
+        );
+    }
+    assert_eq!(f.snapshot(), before);
+}
+
+#[test]
 fn a_crossover_that_cannot_be_checked_stops_a_bottle_job() {
     struct Broken;
     impl ProcessProbe for Broken {
         fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+            Err("ps failed".into())
+        }
+
+        fn wine_processes(
+            &self,
+        ) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
             Err("ps failed".into())
         }
     }
@@ -942,10 +990,14 @@ fn a_crossover_that_cannot_be_checked_stops_a_bottle_job() {
     let games = f.bottle("Games", "d3dmetal");
     let engine = f.engine().with_process_probe(Box::new(Broken));
     let error = engine
-        .restore_gptk(&[], &[games], &Recorder::default())
+        .restore_gptk(&[], std::slice::from_ref(&games), &Recorder::default())
         .unwrap_err();
+    let why = || "ps failed".to_owned();
     assert!(
-        matches!(&error, Error::Blocked { reasons } if reasons == &[Blocker::CannotCheckRunning { app, why: "ps failed".into() }]),
+        matches!(&error, Error::Blocked { reasons } if reasons == &[
+            Blocker::CannotCheckRunning { app: games, why: why() },
+            Blocker::CannotCheckRunning { app, why: why() },
+        ]),
         "{error:?}"
     );
 }

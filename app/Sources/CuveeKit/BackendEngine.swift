@@ -72,6 +72,16 @@ public struct BackendEngine: PatchEngine {
         return try await call { engine in Self.gamesSee(try engine.gamesSeeBottle(bottle: path)) }
     }
 
+    public func leftoverWineProcesses() async -> [WineProcess] {
+        // The engine answers an empty list when it cannot look; only a
+        // missing engine fails here, and it is reported elsewhere.
+        (try? await call { engine in engine.leftoverWineProcesses().map(Self.process) }) ?? []
+    }
+
+    static func process(_ process: CuveeBackend.WineProcess) -> WineProcess {
+        WineProcess(pid: process.pid, name: process.name, files: process.files)
+    }
+
     public func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
         let engine: CuveeEngine
         let jar: CookieJar

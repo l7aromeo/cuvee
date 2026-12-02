@@ -199,6 +199,8 @@ impl From<core::Blocker> for Blocker {
         let message = blocker.to_string();
         let (kind, path) = match &blocker {
             core::Blocker::Running { app } => (BlockerKind::Running, app),
+            // The process, its pid and what to do are in the message.
+            core::Blocker::InUse { app, .. } => (BlockerKind::Running, app),
             core::Blocker::CannotCheckRunning { app, .. } => (BlockerKind::CannotCheckRunning, app),
             core::Blocker::AwaitingFirstLaunch { app } => (BlockerKind::AwaitingFirstLaunch, app),
             core::Blocker::NotWritable { path } => (BlockerKind::NotWritable, path),
@@ -1144,6 +1146,27 @@ impl From<core::GamesSee> for GamesSee {
     fn from(seen: core::GamesSee) -> Self {
         GamesSee {
             layers: seen.layers.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// A Windows process still running whose open files are under no runner
+/// Cuvee finds, such as one a since-removed CrossOver left behind.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WineProcess {
+    pub pid: u32,
+    /// Its file name, such as `winedevice.exe`.
+    pub name: String,
+    /// The files and folders it has open, its working folder included.
+    pub files: Vec<String>,
+}
+
+impl From<core::WineProcess> for WineProcess {
+    fn from(process: core::WineProcess) -> Self {
+        WineProcess {
+            pid: process.pid,
+            name: process.name,
+            files: process.files.iter().map(|file| text(file)).collect(),
         }
     }
 }

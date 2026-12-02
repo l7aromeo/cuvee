@@ -215,6 +215,12 @@ public final class AppModel {
     /// True once the user cancelled the running Apply, until it ends.
     public private(set) var isCancelling = false
     public private(set) var log: [LogLine] = []
+    /// Windows processes a removed runner left running, from the last
+    /// refresh.
+    public private(set) var leftoverProcesses: [WineProcess] = []
+    /// The leftover processes last written to the log, so a refresh that
+    /// finds the same ones does not repeat it.
+    private var loggedLeftovers: Set<UInt32> = []
     /// Why Cuvee may be out of date, from the check at launch.
     public private(set) var updateProblem: UpdateProblem?
     public private(set) var results: [ResultKey: Outcome] = [:]
@@ -260,6 +266,7 @@ public final class AppModel {
         }
         pruneSelection()
         await loadGamesSee()
+        await loadLeftovers()
         if unavailableReason(.dxmt) == nil, dxmtBuilds.value == nil { await loadDXMTBuilds() }
         if unavailableReason(.gptk) == nil, appleSession != nil, gptkVersions.value == nil { await loadGPTKVersions() }
     }
@@ -275,6 +282,52 @@ public final class AppModel {
             read[bottle.path] = await Self.loadable { try await self.engine.gamesSee(bottle: bottle.path) }
         }
         gamesSee = read
+    }
+
+    /// Reads the Windows processes a removed runner left running. Those no
+    /// CrossOver page shows go to the log, once for each new set.
+    private func loadLeftovers() async {
+        leftoverProcesses = await engine.leftoverWineProcesses()
+        let unshown = leftoverProcesses.filter { !isShownOnAPage($0) }
+        let pids = Set(unshown.map(\.pid))
+        if !unshown.isEmpty, pids != loggedLeftovers { appendLog(Self.leftoverNote(unshown)) }
+        loggedLeftovers = pids
+    }
+
+    /// The note a CrossOver's page shows for the leftover processes that
+    /// keep files open in its bottles; nil for Yaagl and when there are none.
+    /// Every CrossOver shares the same bottles, so each page shows them.
+    public func leftoverNote(of runner: Runner) -> String? {
+        guard runner.kind == .crossover else { return nil }
+        let here = leftoverProcesses.filter(isInACrossOverBottle)
+        return here.isEmpty ? nil : Self.leftoverNote(here)
+    }
+
+    private func isShownOnAPage(_ process: WineProcess) -> Bool {
+        runners.contains { $0.kind == .crossover } && isInACrossOverBottle(process)
+    }
+
+    private func isInACrossOverBottle(_ process: WineProcess) -> Bool {
+        let roots = bottles.filter { $0.runner == .crossover }.map { $0.path.path(percentEncoded: false) }
+        return process.files.contains { file in roots.contains { Self.isPath(file, under: $0) } }
+    }
+
+    /// True when `path` is the folder `root` or anything inside it.
+    nonisolated static func isPath(_ path: String, under root: String) -> Bool {
+        let folder = root.hasSuffix("/") ? String(root.dropLast()) : root
+        return path == folder || path.hasPrefix(folder + "/")
+    }
+
+    /// One note listing every process. Force Quit, because these ignore a
+    /// plain quit.
+    static func leftoverNote(_ processes: [WineProcess]) -> String {
+        let listed = processes.map { "\($0.name) (pid \($0.pid))" }.joined(separator: ", ")
+        if processes.count == 1 {
+            return "A Wine process from a CrossOver that is no longer installed is still running: \(listed). "
+                + "Force Quit it in Activity Monitor."
+        }
+        return "Wine processes from a CrossOver that is no longer installed are still running: \(listed). "
+            + "Force Quit them in Activity Monitor."
     }
 
     private static func loadable<Value: Sendable>(
