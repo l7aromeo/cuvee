@@ -113,7 +113,14 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
 }
 
 @Test @MainActor func aDisagreementInABottleOnTheRunnersPageNeedsAttention() async throws {
-    let model = await loaded(.twoCrossOvers)
+    let engine = Forwarding(PreviewEngine(scenario: .twoCrossOvers, stepDelay: .zero))
+    engine.bottleReadings[Sample.crossOverPreview] = GamesSee(readings: [
+        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090"),
+        LayerReading(layer: .nvapi, card: "RTX 4090", disagreement: Sample.dxmtNVAPIDisagrees),
+    ])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    #expect(model.gamesSee[Sample.crossOverPreview]?.value?.disagreements == [])
     let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(preview.wine == .patched)
     #expect(model.status(of: preview) == .needsAttention)
@@ -170,6 +177,9 @@ private final class Forwarding: PatchEngine, @unchecked Sendable {
     let inner: PreviewEngine
     /// What games see on every runner, when set.
     var runnerReading: GamesSee?
+    /// What games see in every bottle under the runner at each key, when
+    /// set.
+    var bottleReadings: [URL: GamesSee] = [:]
     /// The outcome of each bottle of a GPU identity job, in order; the
     /// runner is done.
     var identityOutcomes: [Outcome] = []
@@ -189,7 +199,8 @@ private final class Forwarding: PatchEngine, @unchecked Sendable {
         return try await inner.gamesSee(runner: runner)
     }
     func gamesSee(bottle: URL, runner: URL) async throws -> GamesSee {
-        try await inner.gamesSee(bottle: bottle, runner: runner)
+        if let reading = bottleReadings[runner] { return reading }
+        return try await inner.gamesSee(bottle: bottle, runner: runner)
     }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { run(job, cancellation: Cancellation()) }
     func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {

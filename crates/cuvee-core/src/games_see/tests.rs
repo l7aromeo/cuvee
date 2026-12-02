@@ -1163,6 +1163,25 @@ fn a_bottle_s_row_is_judged_by_the_wine_of_its_own_crossover() {
 }
 
 #[test]
+fn a_dxmt_bottle_s_placeholder_tells_the_card_cuvee_patched_into_lib_dxmt() {
+    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    put(
+        &b.c.unix(WINEMAC),
+        &crossover_sites(sites::winemac),
+        current,
+    );
+    put(&b.c.unix(WIN32U), &crossover_sites(sites::win32u), current);
+    // What Cuvee's DXMT install leaves in lib/dxmt.
+    let patched = nvapi::patch(&fs::read(b.c.nvapi()).unwrap(), &CROSSOVER).unwrap();
+    fs::write(b.c.nvapi(), patched).unwrap();
+    let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.source, Some(b.c.nvapi()));
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 5090"));
+    assert_eq!(nvapi.driver.as_deref(), Some("999.99 (r999_99)"));
+    assert_eq!(nvapi.disagreement, None);
+}
+
+#[test]
 fn a_row_of_the_bottle_alone_is_judged_by_the_wine_it_runs_under() {
     let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
     put(

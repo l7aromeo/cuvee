@@ -2,9 +2,10 @@ import Foundation
 
 // What games see in the sample, modelled on the developer Mac's readings:
 // CrossOver Preview still on the earlier identity, with apple_gptk's DXGI
-// on the RTX 4090's id and DXMT's NVAPI saying RTX 4090, and a DXMT bottle
-// whose NVAPI says RTX 4090 under a Wine that says RTX 5090. A bottle is
-// read as each CrossOver runs it, with that CrossOver's Wine.
+// on the RTX 4090's id. DXMT's NVAPI, in lib/dxmt and in a DXMT bottle that
+// loads it, says RTX 4090 as DXMT ships it and the runner's card once the
+// runner's DXMT is Cuvee's. A bottle is read as each CrossOver runs it, with
+// that CrossOver's Wine.
 
 extension PreviewEngine {
     public func gamesSee(runner url: URL) async throws -> GamesSee {
@@ -38,6 +39,11 @@ extension Sample {
     /// NVAPI's driver version and branch as Cuvee's patch reports them.
     static let nvapiDriver = "999.99 (r999_99)"
 
+    /// What DXMT's NVAPI answers as shipped: driver 999.99 on its NVAPI
+    /// SDK's branch.
+    static let shippedDXMTDriver = "999.99 (r57218_000)"
+    static let noDXMT = "This runner has no DXMT."
+
     static let dxmtNVAPIDisagrees = "NVAPI says RTX 4090, while Wine says RTX 5090."
     static let gptkDXGIDisagrees = "DXGI reports device 10DE:2684 (RTX 4090), while Wine reports 10DE:2B85 (RTX 5090)."
     static let nameFromBottle = "D3DMetal takes the card's name from a bottle's D3DM_DEVICE_DESCRIPTION."
@@ -63,9 +69,7 @@ extension Sample {
                     layer: .nvapi, backend: .d3dmetal, source: "apple_gptk3",
                     whyUnknown: "apple_gptk3's D3DMetal is neither the original nor a known patch."),
                 LayerReading(layer: .dxgi, backend: .dxmt, source: "lib/dxmt", whyUnknown: dxmtPerBottle),
-                LayerReading(
-                    layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: rtx4090.short,
-                    driver: "999.99 (r57218_000)", disagreement: dxmtNVAPIDisagrees),
+                dxmtNVAPI(of: runner, under: wine),
             ])
         case .crossover:
             let card = runner.wine == .patched ? rtx5090 : nil
@@ -78,6 +82,7 @@ extension Sample {
                     layer: .nvapi, backend: .d3dmetal, source: "apple_gptk", card: card?.short,
                     driver: card.map { _ in nvapiDriver }, whyUnknown: card == nil ? wineNamesMac : nil),
                 LayerReading(layer: .dxgi, backend: .dxmt, source: "lib/dxmt", whyUnknown: dxmtPerBottle),
+                dxmtNVAPI(of: runner, under: wine),
             ])
         case .yaagl:
             let card = runner.wine == .patched ? rtx4090 : nil
@@ -103,14 +108,8 @@ extension Sample {
             driver: card.map { _ in windowsDriver }, whyUnknown: card == nil ? wineNamesMac : nil)
         switch bottle.backend {
         case .dxmt:
-            return GamesSee(readings: [
-                wine, dxgi,
-                // DXMT's shipped NVAPI disagrees only with a Wine that
-                // names a card.
-                LayerReading(
-                    layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: rtx4090.short,
-                    driver: "999.99 (r57218_000)", disagreement: wine.card == nil ? nil : dxmtNVAPIDisagrees),
-            ])
+            // The bottle's placeholder nvapi64.dll loads lib/dxmt's.
+            return GamesSee(readings: [wine, dxgi, dxmtNVAPI(of: crossOver, under: wine)])
         case .d3dmetal:
             return GamesSee(readings: [
                 wine, dxgi,
@@ -126,6 +125,59 @@ extension Sample {
                     layer: .dxgi, backend: bottle.backend, whyUnknown: "This bottle sets no graphics backend."),
             ])
         }
+    }
+
+    /// The NVAPI in a CrossOver's lib/dxmt: the RTX 4090 DXMT ships, or
+    /// the runner's card once its DXMT is Cuvee's, since Cuvee installs
+    /// DXMT with that NVAPI patched. It reads the state the DXMT row shows.
+    static func dxmtNVAPI(of crossOver: Runner, under wine: LayerReading) -> LayerReading {
+        guard dxmtIsThere(crossOver.dxmt) else {
+            return LayerReading(layer: .nvapi, backend: .dxmt, whyUnknown: noDXMT)
+        }
+        let (card, driver) =
+            AppModel.isCuveeInstall(crossOver.dxmt) ? (rtx5090.short, nvapiDriver) : (rtx4090.short, shippedDXMTDriver)
+        return LayerReading(
+            layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: card, driver: driver,
+            disagreement: nvapiDisagreement(card: card, driver: driver, wine: wine))
+    }
+
+    /// Whether a runner has a DXMT folder for its NVAPI to be read from.
+    private static func dxmtIsThere(_ state: ComponentState) -> Bool {
+        switch state {
+        case .absent, .notApplicable: return false
+        default: return true
+        }
+    }
+
+    /// The engine's rule for an NVAPI row against Wine's: its card against
+    /// the short name of Wine's, then its driver number against Wine's. A
+    /// Wine that names no card is not judged against.
+    static func nvapiDisagreement(card: String, driver: String, wine: LayerReading) -> String? {
+        guard let wineCard = wine.card else { return nil }
+        let expected = [rtx5090, rtx4090].first { $0.name == wineCard }?.short ?? wineCard
+        var said: [String] = []
+        if card != expected { said.append("NVAPI says \(card), while Wine says \(expected).") }
+        if let wineDriver = wine.driver, let ours = driverNumber(driver), let theirs = driverNumber(wineDriver),
+            ours != theirs
+        {
+            said.append("NVAPI reports driver \(driver), while Wine reports \(wineDriver).")
+        }
+        return said.isEmpty ? nil : said.joined(separator: " ")
+    }
+
+    /// A driver version as one number, as the engine compares them: NVAPI's
+    /// `999.99` and Windows' `32.0.19.9999` both read 99999.
+    static func driverNumber(_ text: String) -> Int? {
+        let groups = (text.split(separator: " ").first ?? "").split(separator: ".", omittingEmptySubsequences: false)
+        let digits: String
+        if groups.count == 2, groups[1].count == 2 {
+            digits = String(groups[0] + groups[1])
+        } else if groups.count == 4, groups[3].count == 4, let last = groups[2].last {
+            digits = String(last) + groups[3]
+        } else {
+            return nil
+        }
+        return digits.allSatisfy { ("0"..."9").contains($0) } ? Int(digits) : nil
     }
 
     /// Wine's device list for a runner, by its Wine's state.

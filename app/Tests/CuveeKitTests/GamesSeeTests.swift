@@ -170,7 +170,7 @@ private final class GamesSeeBridge: CuveeEngine, @unchecked Sendable {
     #expect(unpatched.disagreements.isEmpty)
     let patched = try seen(model, bottle, under: Sample.crossOverPreview)
     #expect(patched.card == "NVIDIA GeForce RTX 5090")
-    #expect(patched.disagreements == [Sample.dxmtNVAPIDisagrees])
+    #expect(patched.disagreements.isEmpty)
 }
 
 @Test @MainActor func anEngineThatCannotReadItKeepsItsSentence() async {
@@ -202,21 +202,61 @@ private struct FailingGamesSee: PatchEngine {
 
 // MARK: - The sample's readings, after the developer Mac
 
+/// Cuvee's DXMT NVAPI on a runner still on the earlier identity: the card
+/// agrees, the driver does not.
+private let earlierDriverDisagrees = "NVAPI reports driver 999.99 (r999_99), while Wine reports 32.0.16.2124."
+
 @Test @MainActor func theEarlierIdentitysCrossOverShowsBothDisagreements() async throws {
     let model = await loaded(.typical)
     let preview = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
     #expect(preview.card == "NVIDIA GeForce RTX 5090")
     #expect(preview.driver == Sample.earlierWindowsDriver)
-    #expect(preview.disagreements == [Sample.gptkDXGIDisagrees, Sample.dxmtNVAPIDisagrees])
+    #expect(preview.disagreements == [Sample.gptkDXGIDisagrees, earlierDriverDisagrees])
     #expect(preview.status(of: .wine) == .agrees)
 }
 
-@Test @MainActor func theDXMTBottlesNVAPISaysRTX4090UnderAnRTX5090() async throws {
+@Test @MainActor func aDXMTAsShippedSaysRTX4090InTheBottleUnderAnRTX5090() async throws {
     let model = await loaded(.typical)
+    model.setSelected(true, Sample.crossOverPreview, in: .wine)
+    await model.apply()
+    await model.restore(Sample.crossOverPreview, in: .dxmt)
     let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
     let games = try seen(model, bottle, under: Sample.crossOverPreview)
     #expect(games.status(of: .dxgi) == .agrees)
     #expect(games.status(of: .nvapi) == .differs([Sample.dxmtNVAPIDisagrees]))
+    let runner = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
+    #expect(runner.disagreements == [Sample.dxmtNVAPIDisagrees])
+}
+
+@Test @MainActor func applyingDXMTLeavesTheDXMTBottleAndItsRunnerAgreeing() async throws {
+    let model = await loaded(.typical)
+    model.setSelected(true, Sample.crossOverPreview, in: .wine)
+    model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
+    await model.apply()
+    let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
+    let games = try seen(model, bottle, under: Sample.crossOverPreview)
+    #expect(games.disagreements.isEmpty)
+    #expect(games.readings.last?.card == "RTX 5090")
+    let runner = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
+    #expect(runner.disagreements.isEmpty)
+    #expect(runner.readings.contains { $0.layer == .nvapi && $0.source == "lib/dxmt" && $0.card == "RTX 5090" })
+}
+
+@Test @MainActor func aCrossOverWithoutDXMTSaysSoForItsNVAPI() async throws {
+    let runner = CuveeKit.Runner(
+        kind: .crossover, name: "CrossOver", path: Sample.crossOver, version: nil, wine: .patched, dxmt: .absent)
+    let nvapi = Sample.gamesSee(of: runner).readings.filter { $0.layer == .nvapi && $0.backend == .dxmt }
+    #expect(nvapi == [LayerReading(layer: .nvapi, backend: .dxmt, whyUnknown: Sample.noDXMT)])
+}
+
+@Test func theSamplesDriverNumbersMatchTheEngines() {
+    #expect(Sample.driverNumber("999.99 (r999_99)") == 99999)
+    #expect(Sample.driverNumber(Sample.windowsDriver) == 99999)
+    #expect(Sample.driverNumber(Sample.earlierWindowsDriver) == 62124)
+    #expect(Sample.driverNumber("621.24") == 62124)
+    #expect(Sample.driverNumber("999.9") == nil)
+    #expect(Sample.driverNumber("32.0.19.999") == nil)
+    #expect(Sample.driverNumber("3a.0.19.99x9") == nil)
 }
 
 @Test @MainActor func aD3DMetalBottleAgreesThroughout() async throws {
@@ -252,7 +292,13 @@ private struct FailingGamesSee: PatchEngine {
     #expect(patched.status(of: .dxgi) == .agrees)
     let fresh = try #require(await loaded(.fresh).gamesSee[Sample.crossOver]?.value)
     #expect(fresh.card == nil)
-    #expect(fresh.status(of: .nvapi) == .unknown([Sample.wineNamesMac]))
+    let d3dmetal = fresh.readings.filter { $0.layer == .nvapi && $0.backend == .d3dmetal }
+    #expect(d3dmetal.map(\.whyUnknown) == [Sample.wineNamesMac])
+    // DXMT as shipped answers RTX 4090, which a Wine naming no card is not
+    // judged against.
+    let dxmt = fresh.readings.filter { $0.layer == .nvapi && $0.backend == .dxmt }
+    #expect(dxmt.map(\.card) == ["RTX 4090"])
+    #expect(fresh.disagreements.isEmpty)
 }
 
 @Test @MainActor func aPatchedYaaglEditionsDXGIAgreesAndAnUnpatchedOneNamesTheMac() async throws {
