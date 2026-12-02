@@ -316,17 +316,17 @@ private func tickGPTK(_ model: AppModel) async {
 
     let half = DownloadProgress(received: 50, total: 100)
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.progress == half })
+    #expect(await eventually { model.download?.progress == half })
     engine.latest?.yield(.step("Opening the disk image"))
     #expect(await eventually { model.run == .running(step: "Opening the disk image") })
-    #expect(model.progress == nil)
+    #expect(model.download == nil)
 
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.progress == half })
+    #expect(await eventually { model.download?.progress == half })
     engine.latest?.yield(.finished(target: preview, .done))
     engine.latest?.finish()
     await apply.value
-    #expect(model.progress == nil)
+    #expect(model.download == nil)
 }
 
 @Test @MainActor func cancellingAsksTheEngineAndKeepsEveryTargetReported() async {
