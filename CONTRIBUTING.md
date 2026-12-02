@@ -93,6 +93,28 @@ same designated requirement and the Keychain keeps trusting the app after an
 update. `just bundle <identity> <keychain>` signs with it, and
 `just signing-keychain` opens a keychain file holding it.
 
+The maintainer creates the certificate and the update key once, in their
+own terminal; the private halves never leave their Mac and its backups:
+
+```bash
+read -rs CUVEE_SIGNING_P12_PASSWORD && export CUVEE_SIGNING_P12_PASSWORD
+just signing-certificate <folder>
+just sparkle-key <file>
+```
+
+`signing-certificate` writes `<folder>/Cuvee.p12` and prints the
+certificate's name, its expiry and `signing_certificate_sha1: <hash>`;
+`sparkle-key` writes the private key to `<file>` and prints
+`sparkle_public_key: <key>`. Neither overwrites an existing file, both
+files are readable by their owner only, and neither prints anything
+private. The two printed values go into the justfile's constants of the
+same names.
+
+`just release-dmg <folder>/Cuvee.p12`, with the same password set, builds
+the DMG as a release is built: signed with that certificate, which must be
+`signing_certificate_sha1`'s, and carrying `sparkle_public_key`. It
+publishes nothing.
+
 `just test-signing-certificate <folder>` makes a throwaway certificate for
 trying this; keep it and its keychain in a temporary folder, never in the
 login keychain, and delete them with `security delete-keychain` and `rm`.
@@ -118,8 +140,9 @@ backup of each outside GitHub:
 
 Set the version in `Cargo.toml`, run `just changelog-assemble <version>`,
 and merge that. A tag `v<version>` on it then runs
-`.github/workflows/release.yml`: `just check`, the signed DMG, its checksum
-and the update feed, attached to a draft release. The maintainer tries the
+`.github/workflows/release.yml`: `just check`, then `just release-dmg` and
+`just appcast`, whose DMG, checksum and update feed are attached to a draft
+release. The maintainer tries the
 DMG and publishes the draft; installed copies see the version only then,
 because a draft never becomes the latest release the feed address leads
 to. The workflow reads three secrets: `CUVEE_SIGNING_P12` (the `.p12` file

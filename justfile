@@ -326,10 +326,17 @@ signing-keychain p12 folder:
 # update that brings it.
 signing_certificate_days := "7305"
 
+# The SHA-1 of Cuvee's signing certificate, as `just signing-certificate`
+# prints it. A release signed with any other certificate has a different
+# designated requirement, and every user's Keychain asks again, so a release
+# refuses one. Empty until the maintainer creates the certificate.
+signing_certificate_sha1 := ""
+
 # Creates Cuvee's code-signing certificate, self-signed, as
-# `folder`/Cuvee.p12 with the password in CUVEE_SIGNING_P12_PASSWORD. For the
-# owner to run once; the .p12 then goes into the release workflow's secrets
-# and a backup (CONTRIBUTING.md). The private key exists nowhere else.
+# `folder`/Cuvee.p12 with the password in CUVEE_SIGNING_P12_PASSWORD, and
+# prints its SHA-1 for `signing_certificate_sha1`. For the maintainer to run
+# once; the .p12 then goes into a backup and, for releases, the workflow's
+# secrets (CONTRIBUTING.md). The private key exists nowhere else.
 [doc("Creates Cuvee's self-signed code-signing certificate as a .p12 (owner only).")]
 signing-certificate folder: (_signing-certificate folder "Cuvee" signing_certificate_days)
 
@@ -338,24 +345,31 @@ signing-certificate folder: (_signing-certificate folder "Cuvee" signing_certifi
 test-signing-certificate folder: (_signing-certificate folder "Cuvee Test" "1")
 
 # A self-signed RSA certificate limited to code signing, and its key, packed
-# into `folder`/<name>.p12 with algorithms `security import` reads. The
-# key's PEM file is deleted once packed.
+# into `folder`/<name>.p12 with algorithms `security import` reads. Never
+# over an existing .p12, which may hold the only copy of a key, and readable
+# by its owner only. The key's PEM file is deleted once packed. Prints the
+# certificate's name, expiry and SHA-1, nothing private.
 _signing-certificate folder name days:
     #!/usr/bin/env bash
     set -euo pipefail
     : "${CUVEE_SIGNING_P12_PASSWORD:?set it to the password the .p12 file gets}"
+    p12="{{folder}}/{{name}}.p12"
+    if [ -e "$p12" ]; then echo "$p12 already exists" >&2; exit 1; fi
+    umask 077
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT
     openssl req -x509 -newkey rsa:3072 -noenc -quiet -keyout "$work/key.pem" -out "$work/cert.pem" \
         -days {{days}} -subj "/CN={{name}}" \
         -addext "basicConstraints=critical,CA:FALSE" \
         -addext "keyUsage=critical,digitalSignature" \
-        -addext "extendedKeyUsage=critical,codeSigning"
+        -addext "extendedKeyUsage=critical,codeSigning" 2> "$work/req.log" || { cat "$work/req.log" >&2; exit 1; }
     mkdir -p "{{folder}}"
     openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" -name "{{name}}" \
         -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 \
-        -passout env:CUVEE_SIGNING_P12_PASSWORD -out "{{folder}}/{{name}}.p12"
-    openssl x509 -in "$work/cert.pem" -noout -subject -enddate -fingerprint -sha1
+        -passout env:CUVEE_SIGNING_P12_PASSWORD -out "$p12"
+    echo "wrote $p12"
+    openssl x509 -in "$work/cert.pem" -noout -subject -enddate
+    echo "signing_certificate_sha1: $(openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"
 
 # Packs build/Cuvee.app into build/Cuvee-<version>.dmg, a disk image to drag
 # the app from into Applications, with its SHA-256 beside it. `identity` and
@@ -373,6 +387,27 @@ dmg identity="" keychain="": (bundle identity keychain)
     rm -rf build/dmg
     (cd build && shasum -a 256 "Cuvee-$version.dmg" > "Cuvee-$version.dmg.sha256")
 
+# Builds build/Cuvee-<version>.dmg as a release is built: signed with the
+# certificate in `p12`, whose password is in CUVEE_SIGNING_P12_PASSWORD, and
+# carrying sparkle_public_key. Refuses a certificate other than
+# signing_certificate_sha1's. The keychain the certificate is opened in lives
+# in a temporary folder for this run only. Publishes nothing.
+[doc("Builds the DMG as a release is built, from Cuvee's .p12; publishes nothing.")]
+release-dmg p12:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "{{signing_certificate_sha1}}" ]; then echo "signing_certificate_sha1 is empty: set it to the certificate's SHA-1" >&2; exit 1; fi
+    if [ -z "{{sparkle_public_key}}" ]; then echo "sparkle_public_key is empty: the app would carry no key to check updates with" >&2; exit 1; fi
+    folder="$(mktemp -d)"
+    trap 'if [ -e "$folder/signing.keychain-db" ]; then security delete-keychain "$folder/signing.keychain-db"; fi; rm -rf "$folder"' EXIT
+    identity="$(just signing-keychain "{{p12}}" "$folder")"
+    if [ "$identity" != "{{signing_certificate_sha1}}" ]; then
+        echo "{{p12}} holds the certificate $identity, not signing_certificate_sha1 {{signing_certificate_sha1}}" >&2
+        exit 1
+    fi
+    # Passed on, as a nested just reads the justfile afresh.
+    just --set sparkle_public_key "{{sparkle_public_key}}" dmg "$identity" "$folder/signing.keychain-db"
+
 # Creates the EdDSA key that signs Cuvee's updates: writes the private key to
 # `file`, which must not exist, and prints the public key for
 # `sparkle_public_key`. For the maintainer to run once; the private key then
@@ -380,7 +415,11 @@ dmg identity="" keychain="": (bundle identity keychain)
 # Sparkle's own generate_keys would keep it in the login keychain instead.
 [doc("Creates the EdDSA key that signs updates (maintainer only).")]
 sparkle-key file:
-    swift tools/release/ed25519.swift generate "{{file}}"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    public="$(swift tools/release/ed25519.swift generate "{{file}}")"
+    echo "wrote {{file}}"
+    echo "sparkle_public_key: $public"
 
 # Writes build/appcast.xml, the update feed announcing
 # build/Cuvee-<version>.dmg: one item with the DMG's address on this
