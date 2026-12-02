@@ -8,7 +8,7 @@
 //! left that it reads.
 
 pub(crate) mod launcher;
-mod settings;
+pub(crate) mod settings;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -120,7 +120,7 @@ impl YaaglInstall {
         let originals = paths.originals(&self.name(), self.wine_tag.as_deref().unwrap_or_default());
         let mut targets = Vec::new();
         for (name, sites) in [
-            ("winemac.so", sites::yaagl_winemac(identity)?),
+            ("winemac.so", sites::yaagl_winemac(identity, &[])?),
             ("win32u.so", sites::win32u(identity, &[])?),
         ] {
             let binary = self.wine_unix().join(name);

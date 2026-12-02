@@ -183,8 +183,12 @@ fn yaagl_winemac_code(identity: &GpuIdentity) -> Result<Vec<u8>> {
 
 /// winemac.so of Yaagl's Wine 11.8: the branch always taken, and the block
 /// storing the identity. Code bytes from Yaagl's build of Wine (LGPL), the
-/// shortest runs that pin both sites down.
-pub(crate) fn yaagl_winemac(identity: &GpuIdentity) -> Result<Vec<Site>> {
+/// shortest runs that pin both sites down. Every identity takes the branch
+/// the same way, so an earlier one differs only in the block.
+pub(crate) fn yaagl_winemac(
+    identity: &GpuIdentity,
+    earlier: &[EarlierIdentity],
+) -> Result<Vec<Site>> {
     let text = |before: Pattern, after: Pattern| Locator::Context {
         segment: "__TEXT",
         section: "__text",
@@ -203,7 +207,7 @@ pub(crate) fn yaagl_winemac(identity: &GpuIdentity) -> Result<Vec<Site>> {
             ),
             Pattern::exact(&YAAGL_WINEMAC_BRANCH),
             YAAGL_WINEMAC_BRANCH_PATCHED.to_vec(),
-            vec![],
+            earlier_forms(earlier, None, |_| Ok(YAAGL_WINEMAC_BRANCH_PATCHED.to_vec()))?,
         ),
         Site::new(
             "GPU identity",
@@ -213,7 +217,7 @@ pub(crate) fn yaagl_winemac(identity: &GpuIdentity) -> Result<Vec<Site>> {
             ),
             Pattern::masked(&YAAGL_WINEMAC_BLOCK, &YAAGL_WINEMAC_BLOCK_MASK),
             yaagl_winemac_code(identity)?,
-            vec![],
+            earlier_forms(earlier, None, yaagl_winemac_code)?,
         ),
     ])
 }
@@ -274,7 +278,7 @@ pub(crate) mod testing {
 }
 
 /// Driver version win32u.so writes for NVIDIA cards (NVIDIA 560.94).
-const WIN32U_ORIGINAL_DRIVER: &[u8] = b"35.0.15.6094\0";
+pub(crate) const WIN32U_ORIGINAL_DRIVER: &[u8] = b"35.0.15.6094\0";
 
 /// win32u.so: DriverVersion of the adapter. The string occurs once in the
 /// file, so it is found by search and holds for every build that has it.
@@ -289,7 +293,7 @@ pub(crate) fn win32u(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Res
 }
 
 /// What D3DMetal 4.0b3 ships with.
-mod d3dmetal_original {
+pub(crate) mod d3dmetal_original {
     pub const DRIVER: u32 = 57_602;
     pub const NVAPI_NAME: &[u8; 8] = b"RTX 4090";
     pub const BRANCH: &[u8; 8] = b"r616_41\0";
@@ -501,7 +505,7 @@ mod tests {
     fn yaagl_sites_are_found_once_whatever_the_displacements() {
         use crate::macho::testing::image;
         use crate::patch::Inspection;
-        let sites = yaagl_winemac(&GpuIdentity::YAAGL).unwrap();
+        let sites = yaagl_winemac(&GpuIdentity::YAAGL, &[]).unwrap();
         for displacement in [0x00, 0x7F] {
             let data = image(&testing::yaagl_winemac_text(displacement), b"");
             assert_eq!(

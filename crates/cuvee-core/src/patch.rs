@@ -185,6 +185,39 @@ impl Inspection {
     }
 }
 
+/// The one form every site of a recognised binary holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    Original,
+    Current,
+    /// The earlier identity at this index, where a site it left alone
+    /// counts when it holds the original.
+    Earlier(usize),
+    /// No one form at every site.
+    Mixed,
+}
+
+impl Inspection {
+    /// The form every site holds, checked in the order of [`Held`], or why
+    /// the binary is unrecognised.
+    pub(crate) fn held(&self) -> Result<Held, &str> {
+        if let FileState::Unrecognised { reason } = &self.state {
+            return Err(reason);
+        }
+        let all = |holds: &dyn Fn(&Located) -> bool| self.located.iter().all(holds);
+        let earlier_count = self.located.first().map_or(0, |l| l.earlier.len());
+        Ok(if all(&|l| l.original) {
+            Held::Original
+        } else if all(&|l| l.current) {
+            Held::Current
+        } else if let Some(e) = (0..earlier_count).find(|&e| all(&|l| l.earlier[e])) {
+            Held::Earlier(e)
+        } else {
+            Held::Mixed
+        })
+    }
+}
+
 fn judge(located: &[Located], earlier_count: usize) -> FileState {
     if located.iter().all(|l| l.current) {
         FileState::Patched

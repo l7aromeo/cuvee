@@ -6,12 +6,16 @@
 //! - `CUVEE_ORIGINALS`: folder with the untouched `winemac.so`, `win32u.so`,
 //!   `D3DMetal` and `CodeResources` of CrossOver Preview 27.0.0.41303;
 //! - `CUVEE_CROSSOVER_APP`: that CrossOver install, for its D3DMetal
-//!   framework and its files as the first patch scripts left them;
-//! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so, in its data folder;
+//!   framework and its files as the first patch scripts left them, and
+//!   for what games see in it, read in place;
+//! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so, in its data folder, which
+//!   what games see is read from in place;
 //! - `CUVEE_YAAGL_APP`: Yaagl's launcher app, whose Wine build list is
 //!   read in place;
 //! - `CUVEE_USER_REG`: a Wine bottle's user.reg whose trusted roots Wine
 //!   has saved;
+//! - `CUVEE_BOTTLE`: a bottle of the CrossOver `CUVEE_CROSSOVER_APP` names,
+//!   which what games see is read from in place;
 //! - `CUVEE_DXMT_NVAPI`: DXMT v0.80's x86_64 `nvapi64.dll`, read and
 //!   patched in memory only.
 //!
@@ -853,7 +857,7 @@ fn yaagl_layout_is_found_in_yaagl_s_wine_and_refused_in_crossover_s() {
     ) {
         return;
     }
-    let sites = sites::yaagl_winemac(&GpuIdentity::YAAGL).unwrap();
+    let sites = sites::yaagl_winemac(&GpuIdentity::YAAGL, &[]).unwrap();
     let yaagl = Inspection::of(fs::read(yaagl_winemac()).unwrap(), &sites);
     assert_eq!(yaagl.state, FileState::Original);
     assert_eq!(
@@ -1000,4 +1004,68 @@ fn dxmt_v0_80_nvapi_is_patched_at_its_three_places_to_the_probed_file() {
     assert_eq!(crate::digest::sha256_hex(&patched), NVAPI_V080_PATCHED);
     assert_eq!(nvapi::inspect(&patched, &ID), NvapiState::Patched);
     assert_eq!(nvapi::patch(&data, &GpuIdentity::YAAGL).unwrap(), data);
+}
+
+/// What games see in a real runner, read in place: no binary is partly
+/// patched, and Wine's device list is told or says why with one of the
+/// engine's sentences. A D3DMetal build without known sites says so.
+fn games_see_in_place(test: &str, runner: &Path) -> Vec<crate::LayerReport> {
+    let home = TempDir::new().unwrap();
+    let engine = Engine::new(Paths::under_home(home.path()));
+    let layers = engine.games_see(runner).unwrap().layers;
+    for row in &layers {
+        eprintln!("{test}: {row:?}");
+        let why = row.why_unknown.as_deref().unwrap_or_default();
+        assert!(!why.contains("partly patched"), "{test}: {why}");
+    }
+    let wine = layers[0].why_unknown.as_deref().unwrap_or_default();
+    assert!(!wine.contains(": "), "{test}: {wine}");
+    layers
+}
+
+#[test]
+fn games_see_on_crossover() {
+    if have("games_see_on_crossover", &[real_app()]) {
+        let layers = games_see_in_place("games_see_on_crossover", &real_app());
+        assert!(
+            layers
+                .iter()
+                .any(|r| r.layer == crate::Layer::Dxgi && r.device_id.is_some()),
+            "a D3DMetal this engine knows tells its device id"
+        );
+    }
+}
+
+#[test]
+fn games_see_on_yaagl() {
+    let winemac = yaagl_winemac();
+    if have("games_see_on_yaagl", std::slice::from_ref(&winemac)) {
+        // winemac.so is at <data>/wine/lib/wine/x86_64-unix/winemac.so.
+        let data = winemac.ancestors().nth(5).unwrap().to_path_buf();
+        assert_eq!(games_see_in_place("games_see_on_yaagl", &data).len(), 3);
+    }
+}
+
+#[test]
+fn games_see_on_a_bottle() {
+    let bottle = input("CUVEE_BOTTLE");
+    if have("games_see_on_a_bottle", &[bottle.clone(), real_app()]) {
+        let home = TempDir::new().unwrap();
+        let mut paths = Paths::under_home(home.path());
+        paths.applications = vec![real_app().parent().unwrap().to_path_buf()];
+        let layers = Engine::new(paths).games_see_bottle(&bottle).unwrap().layers;
+        for row in &layers {
+            eprintln!("games_see_on_a_bottle: {row:?}");
+            let why = row.why_unknown.as_deref().unwrap_or_default();
+            assert!(!why.contains("partly patched"), "{why}");
+        }
+        assert_eq!(
+            layers.iter().map(|r| r.layer).collect::<Vec<_>>(),
+            [
+                crate::Layer::WineDevices,
+                crate::Layer::Dxgi,
+                crate::Layer::Nvapi
+            ]
+        );
+    }
 }

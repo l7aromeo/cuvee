@@ -1399,3 +1399,111 @@ fn the_dxmt_view_of_a_folder_that_is_no_runner_says_so() {
         .unwrap_err();
     assert!(matches!(error, EngineError::NotRunner { .. }), "{error:?}");
 }
+
+#[test]
+fn every_field_of_a_layer_report_crosses_unchanged() {
+    let report = LayerReport::from(core::LayerReport {
+        layer: core::Layer::Nvapi,
+        backend: Some(core::Backend::Dxmt),
+        source: Some(PathBuf::from("/Runner/lib/dxmt/x86_64-windows/nvapi64.dll")),
+        card: Some("RTX 5090".into()),
+        vendor_id: Some(0x10de),
+        device_id: Some(0x2b85),
+        driver: Some("999.99 (r999_99)".into()),
+        why_unknown: None,
+        disagreement: Some("NVAPI says RTX 5090, while Wine says RTX 4090.".into()),
+    });
+    assert_eq!(
+        report,
+        LayerReport {
+            layer: Layer::Nvapi,
+            backend: Some(Backend::Dxmt),
+            source: Some("/Runner/lib/dxmt/x86_64-windows/nvapi64.dll".into()),
+            card: Some("RTX 5090".into()),
+            vendor_id: Some(0x10de),
+            device_id: Some(0x2b85),
+            driver: Some("999.99 (r999_99)".into()),
+            why_unknown: None,
+            disagreement: Some("NVAPI says RTX 5090, while Wine says RTX 4090.".into()),
+        }
+    );
+}
+
+#[test]
+fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
+    let why = "nvapi64.dll is not in the bottle, so games find no NVAPI.".to_owned();
+    let seen = GamesSee::from(core::GamesSee {
+        layers: [
+            core::Layer::WineDevices,
+            core::Layer::Dxgi,
+            core::Layer::Nvapi,
+        ]
+        .into_iter()
+        .map(|layer| core::LayerReport {
+            layer,
+            backend: None,
+            source: None,
+            card: None,
+            vendor_id: None,
+            device_id: None,
+            driver: None,
+            why_unknown: Some(why.clone()),
+            disagreement: None,
+        })
+        .collect(),
+    });
+    let layers: Vec<Layer> = seen.layers.iter().map(|report| report.layer).collect();
+    assert_eq!(layers, [Layer::WineDevices, Layer::Dxgi, Layer::Nvapi]);
+    assert!(
+        seen.layers
+            .iter()
+            .all(|report| report.why_unknown.as_ref() == Some(&why))
+    );
+}
+
+#[test]
+fn what_a_runner_tells_games_is_read_through_the_bridge() {
+    let world = World::new();
+    let seen = world.engine().games_see(text(&world.app())).unwrap();
+    assert_eq!(
+        seen.layers.first().map(|report| report.layer),
+        Some(Layer::WineDevices),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn what_a_bottle_tells_games_is_read_through_the_bridge() {
+    let world = World::new();
+    let seen = world
+        .engine()
+        .games_see_bottle(text(&world.bottle()))
+        .unwrap();
+    assert!(
+        seen.layers
+            .iter()
+            .any(|report| report.layer == Layer::Dxgi && report.backend == Some(Backend::D3DMetal)),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn games_see_of_what_is_no_runner_or_no_bottle_says_so() {
+    let world = World::new();
+    let elsewhere = text(&world.home());
+    let engine = world.engine();
+    assert!(
+        matches!(
+            engine.games_see(elsewhere.clone()),
+            Err(EngineError::NotRunner { .. })
+        ),
+        "a folder that is no runner"
+    );
+    assert!(
+        matches!(
+            engine.games_see_bottle(elsewhere),
+            Err(EngineError::NotBottle { .. })
+        ),
+        "a folder that is no bottle"
+    );
+}

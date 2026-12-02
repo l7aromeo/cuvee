@@ -1,0 +1,107 @@
+import Foundation
+
+/// What games are told about the graphics card, layer by layer, as the
+/// engine reads it from a runner's or a bottle's files. Several readings can
+/// share a layer: one per graphics backend and per GPTK folder.
+public struct GamesSee: Sendable, Hashable {
+    /// The readings in the engine's order: Wine's device list first.
+    public var readings: [LayerReading]
+
+    public init(readings: [LayerReading]) {
+        self.readings = readings
+    }
+
+    /// Wine's device list, which every game sees and the other layers are
+    /// held to.
+    public var wine: LayerReading? {
+        readings.first { $0.layer == .wine && $0.card != nil }
+    }
+
+    /// The card games are told, by Wine's device list.
+    public var card: String? { wine?.card }
+
+    /// The driver version games are told, by Wine's device list.
+    public var driver: String? { wine?.driver }
+
+    /// The engine's sentences on readings that tell games another card or
+    /// driver than the Wine they run under.
+    public var disagreements: [String] {
+        readings.compactMap(\.disagreement)
+    }
+
+    /// What one layer's pill shows.
+    public func status(of layer: GamesSeeLayer) -> LayerStatus {
+        let ofLayer = readings.filter { $0.layer == layer }
+        guard !ofLayer.isEmpty else { return .absent }
+        let differing = ofLayer.compactMap(\.disagreement)
+        if !differing.isEmpty { return .differs(differing) }
+        if ofLayer.allSatisfy(\.isUnknown) { return .unknown(ofLayer.compactMap(\.whyUnknown)) }
+        return .agrees
+    }
+}
+
+/// One of the places a game asks which card it runs on.
+public enum GamesSeeLayer: Sendable, Hashable, CaseIterable {
+    /// Wine's device list: Windows' device manager, WMI and the registry.
+    case wine
+    case dxgi
+    case nvapi
+
+    public var title: String {
+        switch self {
+        case .wine: "Wine"
+        case .dxgi: "DXGI"
+        case .nvapi: "NVAPI"
+        }
+    }
+}
+
+/// What a layer's pill says.
+public enum LayerStatus: Sendable, Hashable {
+    /// No reading of the layer disagrees with Wine's, and at least one
+    /// could be read.
+    case agrees
+    /// Some readings tell games another card or driver, each in the
+    /// engine's sentence.
+    case differs([String])
+    /// No reading of the layer could be read, with the engine's reasons.
+    case unknown([String])
+    /// The runner or bottle has nothing at this layer.
+    case absent
+}
+
+/// What one layer tells games, from one backend's or one folder's files.
+public struct LayerReading: Sendable, Hashable {
+    public var layer: GamesSeeLayer
+    public var backend: GraphicsBackend?
+    /// The file it was read from, as the engine names it.
+    public var source: String?
+    /// The card's name: NVAPI's short form ("RTX 5090"), the full name
+    /// elsewhere. Nil when it could not be read.
+    public var card: String?
+    public var deviceID: UInt16?
+    public var driver: String?
+    /// The engine's reason when the card could not be read.
+    public var whyUnknown: String?
+    /// The engine's sentence when this reading tells games another card or
+    /// driver than the Wine it runs under; nil when it agrees or either
+    /// side is unknown.
+    public var disagreement: String?
+
+    public init(
+        layer: GamesSeeLayer, backend: GraphicsBackend? = nil, source: String? = nil, card: String? = nil,
+        deviceID: UInt16? = nil, driver: String? = nil, whyUnknown: String? = nil, disagreement: String? = nil
+    ) {
+        self.layer = layer
+        self.backend = backend
+        self.source = source
+        self.card = card
+        self.deviceID = deviceID
+        self.driver = driver
+        self.whyUnknown = whyUnknown
+        self.disagreement = disagreement
+    }
+
+    /// True when it names neither a card nor a device.
+    var isUnknown: Bool { card == nil && deviceID == nil }
+}

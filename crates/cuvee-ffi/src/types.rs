@@ -1076,3 +1076,74 @@ impl From<core::DxmtJobReport> for DxmtJobReport {
         }
     }
 }
+
+/// Where a game learns about the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Layer {
+    /// Wine's device list, registry and WMI.
+    WineDevices,
+    Dxgi,
+    Nvapi,
+}
+
+impl From<core::Layer> for Layer {
+    fn from(layer: core::Layer) -> Self {
+        match layer {
+            core::Layer::WineDevices => Layer::WineDevices,
+            core::Layer::Dxgi => Layer::Dxgi,
+            core::Layer::Nvapi => Layer::Nvapi,
+        }
+    }
+}
+
+/// What one layer tells a game, as the engine read it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LayerReport {
+    pub layer: Layer,
+    /// The backend serving the layer; none for Wine's device list.
+    pub backend: Option<Backend>,
+    /// The file the answer was read from.
+    pub source: Option<String>,
+    /// The card's name as the layer gives it.
+    pub card: Option<String>,
+    pub vendor_id: Option<u16>,
+    pub device_id: Option<u16>,
+    /// The driver as the layer writes it.
+    pub driver: Option<String>,
+    /// The engine's sentence saying why the card is unknown.
+    pub why_unknown: Option<String>,
+    /// The engine's sentence when this layer tells games another card or
+    /// driver than the Wine device list it runs under.
+    pub disagreement: Option<String>,
+}
+
+impl From<core::LayerReport> for LayerReport {
+    fn from(report: core::LayerReport) -> Self {
+        LayerReport {
+            layer: report.layer.into(),
+            backend: report.backend.map(Into::into),
+            source: report.source.as_deref().map(text),
+            card: report.card,
+            vendor_id: report.vendor_id,
+            device_id: report.device_id,
+            driver: report.driver,
+            why_unknown: report.why_unknown,
+            disagreement: report.disagreement,
+        }
+    }
+}
+
+/// What each layer of a runner or a bottle tells a game, in the engine's
+/// order.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GamesSee {
+    pub layers: Vec<LayerReport>,
+}
+
+impl From<core::GamesSee> for GamesSee {
+    fn from(seen: core::GamesSee) -> Self {
+        GamesSee {
+            layers: seen.layers.into_iter().map(Into::into).collect(),
+        }
+    }
+}

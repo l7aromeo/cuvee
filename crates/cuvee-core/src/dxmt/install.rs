@@ -153,7 +153,7 @@ impl Place {
     }
 
     /// Where the folder at `dir` holds NVAPI.
-    fn nvapi_in(&self, dir: &Path) -> PathBuf {
+    pub(crate) fn nvapi_in(&self, dir: &Path) -> PathBuf {
         if self.flat() {
             dir.join(NVAPI)
         } else {

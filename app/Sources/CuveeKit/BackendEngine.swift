@@ -62,6 +62,16 @@ public struct BackendEngine: PatchEngine {
         return try await call { engine in Self.bottle(try engine.inspectBottle(path: path)) }
     }
 
+    public func gamesSee(runner url: URL) async throws -> GamesSee {
+        let path = Self.path(of: url)
+        return try await call { engine in Self.gamesSee(try engine.gamesSee(runner: path)) }
+    }
+
+    public func gamesSee(bottle url: URL) async throws -> GamesSee {
+        let path = Self.path(of: url)
+        return try await call { engine in Self.gamesSee(try engine.gamesSeeBottle(bottle: path)) }
+    }
+
     public func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
         let engine: CuveeEngine
         let jar: CookieJar
@@ -351,6 +361,25 @@ extension BackendEngine {
             name: version.name, version: version.version,
             date: ListingDate(year: year, month: month, day: day, hour: hour, minute: minute),
             remotePath: version.id)
+    }
+
+    /// The engine's layer readings, in its order.
+    static func gamesSee(_ seen: CuveeBackend.GamesSee) -> GamesSee {
+        GamesSee(
+            readings: seen.layers.map { report in
+                LayerReading(
+                    layer: layer(report.layer), backend: report.backend.map(backend), source: report.source,
+                    card: report.card, deviceID: report.deviceId, driver: report.driver,
+                    whyUnknown: report.whyUnknown, disagreement: report.disagreement)
+            })
+    }
+
+    static func layer(_ layer: CuveeBackend.Layer) -> GamesSeeLayer {
+        switch layer {
+        case .wineDevices: .wine
+        case .dxgi: .dxgi
+        case .nvapi: .nvapi
+        }
     }
 
     /// The notes on the runner's files from a GPU identity job's report,

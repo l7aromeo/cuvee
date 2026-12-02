@@ -43,8 +43,8 @@ public actor PreviewEngine: PatchEngine {
         case unexpected
     }
 
-    private var runners: [Runner]
-    private var bottles: [Bottle]
+    var runners: [Runner]
+    var bottles: [Bottle]
     private let builds: [DXMTBuild]
     /// Why DXMT's builds cannot be listed, as the engine says it; nil when
     /// they can.
@@ -194,7 +194,7 @@ public actor PreviewEngine: PatchEngine {
 
     // MARK: - Simulation
 
-    private func pause() async throws {
+    func pause() async throws {
         if stepDelay > .zero { try await Task.sleep(for: stepDelay / 2) }
     }
 

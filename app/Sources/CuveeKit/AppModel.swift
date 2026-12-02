@@ -216,6 +216,9 @@ public final class AppModel {
     public private(set) var isCancelling = false
     public private(set) var log: [LogLine] = []
     public private(set) var results: [ResultKey: Outcome] = [:]
+    /// What each runner and bottle tells games about the graphics card, read
+    /// again with every check of the disk.
+    public private(set) var gamesSee: [URL: Loadable<GamesSee>] = [:]
     /// What the engine said of a row beside its outcome in the last run.
     public private(set) var resultNotes: [ResultKey: [String]] = [:]
     /// A message about the session or a hand-picked item that failed, shown
@@ -254,8 +257,32 @@ public final class AppModel {
             detection = .failed(error.localizedDescription)
         }
         pruneSelection()
+        await loadGamesSee()
         if unavailableReason(.dxmt) == nil, dxmtBuilds.value == nil { await loadDXMTBuilds() }
         if unavailableReason(.gptk) == nil, appleSession != nil, gptkVersions.value == nil { await loadGPTKVersions() }
+    }
+
+    /// Reads what games see for every runner and bottle listed, keeping the
+    /// engine's sentence for one it could not read.
+    private func loadGamesSee() async {
+        var read: [URL: Loadable<GamesSee>] = [:]
+        for runner in runners {
+            read[runner.path] = await Self.loadable { try await self.engine.gamesSee(runner: runner.path) }
+        }
+        for bottle in bottles {
+            read[bottle.path] = await Self.loadable { try await self.engine.gamesSee(bottle: bottle.path) }
+        }
+        gamesSee = read
+    }
+
+    private static func loadable<Value: Sendable>(
+        _ load: () async throws -> Value
+    ) async -> Loadable<Value> {
+        do {
+            return .loaded(try await load())
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
     /// Items the user picked by hand are not in the engine's listing; the

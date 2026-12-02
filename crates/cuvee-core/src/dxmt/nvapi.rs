@@ -32,13 +32,13 @@ use crate::identity::{DriverVersion, GpuIdentity, arch};
 
 /// What DXMT's NVAPI answers as shipped (nvapi.cpp: GetFullName,
 /// GetArchInfo, GetDriverAndBranchVersion).
-const SHIPPED_NAME: &[u8; 8] = b"RTX 4090";
+pub(crate) const SHIPPED_NAME: &[u8; 8] = b"RTX 4090";
 const SHIPPED_ARCHITECTURE: u32 = arch::AD100;
 const SHIPPED_IMPLEMENTATION: u32 = arch::AD102;
-const SHIPPED_DRIVER: DriverVersion = DriverVersion(99_999);
+pub(crate) const SHIPPED_DRIVER: DriverVersion = DriverVersion(99_999);
 /// The branch DXMT answers: its format below, filled in with the NVAPI SDK
 /// version its headers carry, 57218.
-const SHIPPED_BRANCH: &str = "r57218_000";
+pub(crate) const SHIPPED_BRANCH: &str = "r57218_000";
 /// That format, with its terminator. A branch of the same length replaces
 /// it, and the unused argument is ignored.
 const SHIPPED_BRANCH_FORMAT: &[u8; 8] = b"r{}_000\0";

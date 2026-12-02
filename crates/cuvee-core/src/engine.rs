@@ -7,6 +7,7 @@ use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange};
 use crate::crossover::{self, CrossOverInstall, GptkDir, ProcessProbe, Ps};
 use crate::error::{Blocker, Error, Result};
+use crate::games_see::{self, GamesSee};
 use crate::github::{DxmtBuilds, GithubClient, GithubError};
 use crate::gptk::{self, Verifier};
 use crate::identity::GpuIdentity;
@@ -47,6 +48,18 @@ fn log_files(sink: &dyn JobSink, prefix: &str, files: &[FileReport]) {
             None => sink.log(&format!("{prefix}{}: {what}", f.label)),
         }
     }
+}
+
+/// The CrossOver app at `path`, for a caller that has found no Yaagl folder
+/// there.
+fn crossover_runner(path: &Path) -> Result<CrossOverInstall> {
+    crossover::inspect(path).map_err(|e| match e {
+        Error::NotCrossOver { why, .. } => Error::NotRunner {
+            path: path.to_path_buf(),
+            why: format!("it is neither a Yaagl folder nor a CrossOver app ({why})"),
+        },
+        e => e,
+    })
 }
 
 /// The report of a runner whose files could not be judged at all.
@@ -302,14 +315,7 @@ impl Engine {
         if let Some(yaagl) = yaagl::inspect(path) {
             return Ok(self.yaagl_view(&yaagl));
         }
-        match crossover::inspect(path) {
-            Ok(install) => Ok(self.crossover_view(&install)),
-            Err(Error::NotCrossOver { why, .. }) => Err(Error::NotRunner {
-                path: path.to_path_buf(),
-                why: format!("it is neither a Yaagl folder nor a CrossOver app ({why})"),
-            }),
-            Err(e) => Err(e),
-        }
+        Ok(self.crossover_view(&crossover_runner(path)?))
     }
 
     /// Bottles of the CrossOver family, judged against its identity.
@@ -388,6 +394,29 @@ impl Engine {
             render_backend: install.render_backend(&self.paths),
             blockers: self.yaagl_preflight(install, identity),
         }
+    }
+
+    /// What each layer of the runner at `runner` tells a game about the
+    /// GPU, read from its files as they are now. The rules are in the
+    /// `games_see` module.
+    pub fn games_see(&self, runner: &Path) -> Result<GamesSee> {
+        if let Some(install) = yaagl::inspect(runner) {
+            return Ok(games_see::yaagl(&self.paths, &install));
+        }
+        let install = crossover_runner(runner)?;
+        Ok(games_see::crossover(&self.paths, &install))
+    }
+
+    /// What each layer of the bottle at `bottle` tells a game about the GPU,
+    /// with the bottle's own settings, read from the files as they are now.
+    pub fn games_see_bottle(&self, bottle: &Path) -> Result<GamesSee> {
+        let settings = bottle::gpu_settings(bottle)?;
+        Ok(games_see::bottle(
+            &self.paths,
+            &self.find_crossover(),
+            bottle,
+            &settings,
+        ))
     }
 
     /// Applies the identity of the runner's kind to the runner at

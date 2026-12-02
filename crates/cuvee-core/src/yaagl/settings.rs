@@ -41,6 +41,36 @@ fn wanted(identity: &GpuIdentity) -> [(&'static str, String); 3] {
     ]
 }
 
+/// The DXGI options of dxmt.conf that apply to every executable, as DXMT
+/// reads them, whoever set them; each `None` when the file does not set it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DxgiOptions {
+    pub vendor_id: Option<String>,
+    pub device_id: Option<String>,
+    pub name: Option<String>,
+}
+
+impl DxgiOptions {
+    /// The options among `lines`, each read the way DXMT reads a line of
+    /// dxmt.conf or a piece of DXMT_CONFIG; a later one wins.
+    pub(crate) fn of<'a>(lines: impl IntoIterator<Item = &'a str>) -> DxgiOptions {
+        let mut found = DxgiOptions::default();
+        for (key, value) in lines.into_iter().filter_map(option) {
+            match key.as_str() {
+                VENDOR_OPTION => found.vendor_id = Some(value),
+                DEVICE_OPTION => found.device_id = Some(value),
+                NAME_OPTION => found.name = Some(value),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    pub(crate) fn sets_any(&self) -> bool {
+        self.vendor_id.is_some() || self.device_id.is_some() || self.name.is_some()
+    }
+}
+
 /// The launcher's dxmt.conf, and where the engine notes what it added.
 pub(crate) struct DxmtConf {
     pub path: PathBuf,
@@ -82,6 +112,16 @@ impl DxmtConf {
             },
             Err(reason) => FileState::Unrecognised { reason },
         }
+    }
+
+    /// The DXGI options the file sets; none when it does not exist.
+    pub(crate) fn dxgi_options(&self) -> Result<DxgiOptions, String> {
+        let Some(lines) = self.read()? else {
+            return Ok(DxgiOptions::default());
+        };
+        Ok(DxgiOptions::of(
+            lines.lines[..lines.global_end()].iter().map(String::as_str),
+        ))
     }
 
     /// The keys the engine added, from the record; none without one.
@@ -336,6 +376,19 @@ impl NvidiaMode {
     /// The NVIDIA switch's lines in the `[Environment]` key, if it is there.
     fn nvext(file: &RegFile, key: &Key) -> Option<std::ops::Range<usize>> {
         file.value(key, NVEXT_KEY)
+    }
+
+    /// Whether DXMT finds its NVIDIA switch on in the prefix: the value is
+    /// there and is "1". A prefix not made yet, or without the key, has it
+    /// off.
+    pub(crate) fn on(&self) -> Result<bool, String> {
+        let Some(file) = RegFile::read(&self.user_reg)? else {
+            return Ok(false);
+        };
+        Ok(file
+            .key(ENVIRONMENT_KEY)
+            .and_then(|key| Self::nvext(&file, &key))
+            .is_some_and(|span| file.lines(span) == [NVEXT_LINE.to_vec()]))
     }
 
     pub(crate) fn state(&self) -> FileState {
