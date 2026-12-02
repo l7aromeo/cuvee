@@ -131,6 +131,40 @@ app-icon folder:
     mkdir -p {{folder}}
     xcrun actool assets/brand/AppIcon.icon --compile {{folder}} --platform macosx --minimum-deployment-target {{macos_minimum}} --app-icon AppIcon --output-partial-info-plist {{folder}}/AppIcon-Info.plist --output-format human-readable-text --notices --warnings --errors
 
+# The app icon as a plain picture in the app's resources, for a run outside an
+# app bundle (`just run`), where macOS has no icon for the process.
+app_icon_png := "app/Sources/Cuvee/Resources/Icon/AppIcon.png"
+
+# Its width and height in pixels: a Dock icon at its largest magnification is
+# 256 points, 512 pixels on a Retina screen.
+app_icon_png_size := "512"
+
+# Rewrites the app's icon PNG from assets/brand/AppIcon.icon. Run after
+# `just brand` changes the icon. Needs Xcode 26 or later, as `app-icon` does.
+[doc("Rewrites the app's icon PNG from assets/brand/AppIcon.icon.")]
+app-icon-png: (_app-icon-png app_icon_png)
+
+# Fails when the app's icon PNG no longer matches assets/brand. Not part of
+# `check`: actool renders the icon, and only the Xcode it was written with is
+# known to give the same bytes.
+[doc("Fails when the app's icon PNG is out of date.")]
+check-app-icon-png:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    fresh="$(mktemp -d)"
+    trap 'rm -rf "$fresh"' EXIT
+    just _app-icon-png "$fresh/AppIcon.png"
+    cmp "$fresh/AppIcon.png" {{app_icon_png}} || { echo "{{app_icon_png}} is out of date: run \`just app-icon-png\`" >&2; exit 1; }
+
+_app-icon-png output:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    icon="$(mktemp -d)"
+    trap 'rm -rf "$icon"' EXIT
+    just --quiet app-icon "$icon" > /dev/null
+    mkdir -p "$(dirname "{{output}}")"
+    sips -s format png -Z {{app_icon_png_size}} "$icon/AppIcon.icns" --out "{{output}}" > /dev/null
+
 # The app's bundle identifier, as Apple and the Keychain know it.
 bundle_id := "com.l7aromeo.cuvee"
 
