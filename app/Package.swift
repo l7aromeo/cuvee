@@ -4,6 +4,11 @@ import PackageDescription
 let package = Package(
     name: "Cuvee",
     platforms: [.macOS(.v15)],
+    dependencies: [
+        // Cuvee updates itself at launch; the release pipeline embeds and
+        // signs the framework. Pinned, so a build always carries the same.
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1")
+    ],
     targets: [
         // The Rust engine as a static library with its C header, written by
         // `just ffi`. Building the package before that recipe has run fails
@@ -20,11 +25,10 @@ let package = Package(
         // The app's model: what the engine found, what the user ticked, what
         // is running. No SwiftUI, so it is tested on its own.
         .target(name: "CuveeKit", dependencies: ["CuveeBackend"]),
-        // The window. Its resources are the brand's wordmark typeface with
-        // its licence, and the app icon for a run outside an app bundle,
-        // copied as they are.
+        // The window, and Sparkle under it. Its resource is the app icon
+        // for a run outside an app bundle, copied as it is.
         .executableTarget(
-            name: "Cuvee", dependencies: ["CuveeKit"],
+            name: "Cuvee", dependencies: ["CuveeKit", .product(name: "Sparkle", package: "Sparkle")],
             resources: [.copy("Resources/Icon")]),
         .testTarget(name: "CuveeBackendTests", dependencies: ["CuveeBackend"]),
         // The real engine runs in tests only over made-up folders.

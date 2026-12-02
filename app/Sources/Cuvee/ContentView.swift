@@ -8,6 +8,14 @@ import SwiftUI
 /// the split view can only show or hide its sidebar, and the owner wants it
 /// to narrow to a rail of icons. Only the column's width animates; what is
 /// inside it keeps its layout.
+/// The window's size, the same whether it shows the launch gate or the
+/// pages, so it does not jump when the pages appear.
+struct WindowSize: ViewModifier {
+    func body(content: Content) -> some View {
+        content.frame(minWidth: 860, idealWidth: 1040, minHeight: 600, idealHeight: 760)
+    }
+}
+
 struct ContentView: View {
     @Bindable var model: AppModel
     @State private var selection: SidebarItem?
@@ -29,7 +37,7 @@ struct ContentView: View {
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .toolbar(removing: .title)
         .tint(Palette.gold)
-        .frame(minWidth: 860, idealWidth: 1040, minHeight: 600, idealHeight: 760)
+        .modifier(WindowSize())
         .onChange(of: model.runners.map(\.path), initial: true) { _, paths in keepSelection(paths) }
         .toolbar {
             ToolbarItem(placement: .navigation) {

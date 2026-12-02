@@ -344,11 +344,20 @@ private struct AccountFooter: View {
                 .opacity(isCollapsed ? 0 : 1)
                 .allowsHitTesting(!isCollapsed)
             }
-            Text(versionLine)
-                .font(.caption)
-                .foregroundStyle(Palette.secondaryInk)
-                .padding(.leading, SidebarMetrics.highlightInset + 8)
-                .opacity(isCollapsed ? 0 : 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(versionLine).lineLimit(1)
+                // Until the next launch: this copy may be out of date.
+                if let problem = model.updateProblem {
+                    Text(problem.title)
+                        .lineLimit(1)
+                        .help(problem.why)
+                        .accessibilityLabel("\(problem.title): \(problem.why)")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(Palette.secondaryInk)
+            .padding(.leading, SidebarMetrics.highlightInset + 8)
+            .opacity(isCollapsed ? 0 : 1)
         }
         .padding(.top, 8)
         .padding(.bottom, 12)

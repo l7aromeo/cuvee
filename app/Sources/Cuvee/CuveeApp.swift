@@ -6,15 +6,22 @@ import SwiftUI
 struct CuveeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = Launch.current.makeModel()
+    @State private var launch = LaunchUpdate()
 
     var body: some Scene {
         Window("Cuvee", id: "main") {
-            ContentView(model: model)
-                .task {
-                    if Launch.current.showSignIn { model.requestSignIn() }
-                    await model.refresh()
-                    if Launch.current.autoApply { await Launch.tickEverything(in: model) }
-                }
+            LaunchGate(launch: launch) {
+                ContentView(model: model)
+                    .task {
+                        if Launch.current.showSignIn { model.requestSignIn() }
+                        await model.refresh()
+                        if Launch.current.autoApply { await Launch.tickEverything(in: model) }
+                    }
+            }
+            .task {
+                // Before any page: a newer release is installed first.
+                model.recordUpdate(await launch.run(Launch.current.makeUpdater()))
+            }
         }
         .windowResizability(.contentMinSize)
         // One bar with the window: no title (the sidebar carries the
@@ -51,6 +58,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///   answer so: versions, signInNeeded, notEntitled, noneListed, unexpected.
 /// - `--sample-apply` (with `--sample`) ticks every row it can and applies,
 ///   to show the window while it works.
+/// - `--sample-update=answer` (with `--sample`) makes the update check at
+///   launch answer so: upToDate (the default), offline, found, noKey; or
+///   `sparkle` runs the real check from Info.plist's feed and key, to prove
+///   a bundle's updates without the real engine; Cuvee quits after the
+///   install instead of opening again, so no copy starts without `--sample`.
 /// - `--sample-sign-in` (with `--sample`) opens Apple's sign-in sheet at
 ///   launch, to check the page loads.
 /// - `--appearance=light` or `=dark` overrides the system appearance, to
@@ -60,6 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct Launch {
     var scenario: PreviewEngine.Scenario?
     var appleAnswer: PreviewEngine.AppleAnswer
+    var updateAnswer: SampleUpdater.Answer
+    var sampleUsesSparkle: Bool
     var autoApply: Bool
     var showSignIn: Bool
     var appearance: NSAppearance.Name?
@@ -70,6 +84,8 @@ struct Launch {
     init(arguments: [String]) {
         scenario = nil
         appleAnswer = .versions
+        updateAnswer = .upToDate
+        sampleUsesSparkle = false
         autoApply = false
         showSignIn = false
         appearance = nil
@@ -81,6 +97,10 @@ struct Launch {
                 scenario = PreviewEngine.Scenario(rawValue: String(argument.dropFirst("--sample=".count))) ?? .typical
             } else if argument.hasPrefix("--sample-apple=") {
                 appleAnswer = PreviewEngine.AppleAnswer(rawValue: String(argument.dropFirst("--sample-apple=".count))) ?? .versions
+            } else if argument == "--sample-update=sparkle" {
+                sampleUsesSparkle = true
+            } else if argument.hasPrefix("--sample-update=") {
+                updateAnswer = SampleUpdater.Answer(rawValue: String(argument.dropFirst("--sample-update=".count))) ?? .upToDate
             } else if argument == "--sample-apply" {
                 autoApply = true
             } else if argument == "--sample-sign-in" {
@@ -96,6 +116,7 @@ struct Launch {
             }
         }
         if scenario == nil {
+            sampleUsesSparkle = false
             autoApply = false
             showSignIn = false
         }
@@ -113,6 +134,14 @@ struct Launch {
         return AppModel(
             engine: BackendEngine(), sessionStore: KeychainSessionStore(), termsStore: DefaultsTermsStore(),
             isSampleData: false)
+    }
+
+    /// Sample data's updater with sample data, unless asked for Sparkle.
+    @MainActor
+    func makeUpdater() -> any AppUpdater {
+        if scenario == nil { return SparkleUpdater() }
+        if sampleUsesSparkle { return SparkleUpdater(relaunches: false) }
+        return SampleUpdater(answer: updateAnswer)
     }
 
     @MainActor
