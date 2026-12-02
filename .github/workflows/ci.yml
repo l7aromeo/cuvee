@@ -35,7 +35,7 @@ jobs:
           tool: just,cargo-about
       - name: Lint, Rust tests, Swift tests, changelog
         run: just check
-      - name: Third-party notices match Cargo.lock and the app's fonts
+      - name: Third-party notices match Cargo.lock, the Swift packages and the fonts
         run: just check-notices
 
   # Mutation-tests only the Rust lines the pull request changes, so a test

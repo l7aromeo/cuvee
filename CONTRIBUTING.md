@@ -69,9 +69,12 @@ image they attach; one left behind by an interrupted run shows in
   [changelog.d/README.md](changelog.d/README.md) describes. Do not edit
   `CHANGELOG.md`; it is assembled from the fragments when a release is
   prepared.
-- **Third-party notices**, when `Cargo.lock` or the app's bundled fonts
-  change: run `just notices` and commit `THIRD_PARTY_NOTICES.txt`. A font
-  under `app/Sources/Cuvee/Resources/Fonts` has its licence file in the same
+- **Third-party notices**, when `Cargo.lock`, the app's Swift packages or
+  its bundled fonts change: run `just notices` and commit
+  `THIRD_PARTY_NOTICES.txt`. Each package `app/Package.resolved` pins has its
+  licence in `tools/release/licenses/<identity>.txt`, copied unchanged from
+  the pinned release under a first line naming that version. A font under
+  `app/Sources/Cuvee/Resources/Fonts` has its licence file in the same
   folder.
 - **Commits.** [Conventional Commits](https://www.conventionalcommits.org/):
   an imperative subject under 70 characters, such as `fix(core): refuse a

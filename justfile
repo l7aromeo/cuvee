@@ -40,16 +40,24 @@ changelog-notes version:
     cargo run -q -p xtask -- changelog notes {{version}}
 
 # Rewrites THIRD_PARTY_NOTICES.txt from what the app links and the fonts it
-# bundles. Run after any change to Cargo.lock or the app's fonts. Needs
-# cargo-about.
+# bundles. Run after any change to Cargo.lock, the app's Swift packages or
+# its fonts. Needs cargo-about.
 [doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links and bundles.")]
 notices: (_notices "THIRD_PARTY_NOTICES.txt")
 
 # The fonts the app bundles, each folder with the licence of the fonts in it.
 app_fonts := "app/Sources/Cuvee/Resources/Fonts"
 
-# Fails when THIRD_PARTY_NOTICES.txt no longer matches Cargo.lock and the
-# app's fonts.
+# The Swift packages the app links, as SwiftPM pins them.
+app_resolved := "app/Package.resolved"
+
+# One licence file per pinned Swift package, named after its identity in
+# app_resolved. Its first line is "<name> <version>": the version the licence
+# was taken from, which must be the pinned one.
+app_licenses := "tools/release/licenses"
+
+# Fails when THIRD_PARTY_NOTICES.txt no longer matches Cargo.lock, the app's
+# Swift packages and its fonts.
 check-notices:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -62,6 +70,11 @@ check-notices:
 # dropped, so the file is the same bytes whatever git does to line endings on
 # the machine that commits it or checks it out.
 #
+# Each pinned Swift package's licence file follows the crates', whole: it
+# names the package, its version and where the licence came from. A pin
+# without a licence file, a licence from another version, or a file for a
+# package no longer pinned fails.
+#
 # A font's licence is the licence file in its folder, appended in the same
 # shape as the crates' licences. Only licences named below are known; a
 # folder with fonts and no known licence fails rather than ship unnoticed.
@@ -69,25 +82,58 @@ _notices output:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo about generate --locked --fail -c about.toml -m crates/cuvee-ffi/Cargo.toml about.hbs | tr -d '\r' > "{{output}}"
-    if [ ! -d "{{app_fonts}}" ]; then exit 0; fi
-    # The folders holding fonts, in a stable order.
-    find "{{app_fonts}}" -type f \( -name '*.ttf' -o -name '*.otf' -o -name '*.ttc' \) -exec dirname {} \; | LC_ALL=C sort -u | while read -r folder; do
-        # The SIL Open Font License names itself in its first heading.
-        if [ -f "$folder/OFL.txt" ] && grep -q '^SIL OPEN FONT LICENSE Version 1.1' "$folder/OFL.txt"; then
-            licence="$folder/OFL.txt"
-            name="SIL Open Font License 1.1"
-        else
-            echo "$folder has fonts but no licence the notices know: add an OFL.txt, or teach _notices its licence" >&2
-            exit 1
-        fi
+    pinned=""
+    if [ -f "{{app_resolved}}" ]; then
+        count="$(plutil -extract pins raw -o - "{{app_resolved}}")"
+        for ((i = 0; i < count; i++)); do
+            identity="$(plutil -extract "pins.$i.identity" raw -o - "{{app_resolved}}")"
+            version="$(plutil -extract "pins.$i.state.version" raw -o - "{{app_resolved}}")"
+            licence="{{app_licenses}}/$identity.txt"
+            if [ ! -f "$licence" ]; then
+                echo "{{app_resolved}} pins $identity $version, which has no licence file: add $licence" >&2
+                exit 1
+            fi
+            # The first line names the package and the version its licence was taken from.
+            first="$(head -n 1 "$licence")"
+            if [ "${first##* }" != "$version" ]; then
+                echo "$licence is for \"$first\", but {{app_resolved}} pins $identity $version: take the licence from that version" >&2
+                exit 1
+            fi
+            pinned="$pinned $identity.txt"
+        done
+    fi
+    for licence in "{{app_licenses}}"/*.txt; do
+        if [ ! -e "$licence" ]; then continue; fi
+        case " $pinned " in
+            *" ${licence##*/} "*) ;;
+            *) echo "$licence is for a package {{app_resolved}} does not pin: remove it" >&2; exit 1 ;;
+        esac
         {
-            printf '\n-------------------------------------------------------------------------------\n%s\n\nUsed by:\n' "$name"
-            find "$folder" -maxdepth 1 -type f \( -name '*.ttf' -o -name '*.otf' -o -name '*.ttc' \) -exec basename {} \; | LC_ALL=C sort | sed 's/^/  /'
-            printf '\n'
+            printf '\n-------------------------------------------------------------------------------\n'
             tr -d '\r' < "$licence"
             printf '\n'
         } >> "{{output}}"
     done
+    if [ -d "{{app_fonts}}" ]; then
+        # The folders holding fonts, in a stable order.
+        find "{{app_fonts}}" -type f \( -name '*.ttf' -o -name '*.otf' -o -name '*.ttc' \) -exec dirname {} \; | LC_ALL=C sort -u | while read -r folder; do
+            # The SIL Open Font License names itself in its first heading.
+            if [ -f "$folder/OFL.txt" ] && grep -q '^SIL OPEN FONT LICENSE Version 1.1' "$folder/OFL.txt"; then
+                licence="$folder/OFL.txt"
+                name="SIL Open Font License 1.1"
+            else
+                echo "$folder has fonts but no licence the notices know: add an OFL.txt, or teach _notices its licence" >&2
+                exit 1
+            fi
+            {
+                printf '\n-------------------------------------------------------------------------------\n%s\n\nUsed by:\n' "$name"
+                find "$folder" -maxdepth 1 -type f \( -name '*.ttf' -o -name '*.otf' -o -name '*.ttc' \) -exec basename {} \; | LC_ALL=C sort | sed 's/^/  /'
+                printf '\n'
+                tr -d '\r' < "$licence"
+                printf '\n'
+            } >> "{{output}}"
+        done
+    fi
 
 # Mutation-tests the Rust code: changes it in small ways and reports each
 # change no test notices. Arguments go to cargo-mutants, such as
