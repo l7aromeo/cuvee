@@ -1247,3 +1247,155 @@ fn a_build_swift_hands_back_is_the_one_the_engine_listed() {
     .into();
     assert_eq!(commit, core::DxmtBuild::Commit(listed.commits[0].clone()));
 }
+
+// MARK: - DXMT install
+
+#[test]
+fn a_dxmt_job_report_crosses_whole() {
+    let report = core::DxmtJobReport {
+        runners: vec![core::DxmtRunnerResult {
+            path: "/made/up/Yaagl OS".into(),
+            name: "Yaagl OS".into(),
+            kind: core::RunnerKind::Yaagl,
+            outcome: core::TargetOutcome::Done,
+            notes: vec!["Direct3D 12 was not put in.".into()],
+            view: core::DxmtView {
+                dir: "/made/up/Yaagl OS/dxmt".into(),
+                source: core::DxmtSource::Cuvee {
+                    build: "f0f9000".into(),
+                },
+                nvapi: core::NvapiIdentity::AsShipped {
+                    why: "its card name is not there".into(),
+                },
+                d3d12: true,
+                original_kept: true,
+                dlls: vec![core::DllSignature {
+                    label: "dxgi.dll".into(),
+                    path: "/made/up/Yaagl OS/dxmt/dxgi.dll".into(),
+                    state: core::SignatureState::Ours,
+                }],
+            },
+        }],
+    };
+    assert_eq!(
+        DxmtJobReport::from(report),
+        DxmtJobReport {
+            runners: vec![DxmtRunnerResult {
+                path: "/made/up/Yaagl OS".into(),
+                name: "Yaagl OS".into(),
+                kind: RunnerKind::Yaagl,
+                outcome: TargetOutcome::Done,
+                notes: vec!["Direct3D 12 was not put in.".into()],
+                view: DxmtView {
+                    dir: "/made/up/Yaagl OS/dxmt".into(),
+                    source: DxmtSource::Cuvee {
+                        build: "f0f9000".into()
+                    },
+                    nvapi: NvapiIdentity::AsShipped {
+                        why: "its card name is not there".into()
+                    },
+                    d3d12: true,
+                    original_kept: true,
+                    dlls: vec![DllSignature {
+                        label: "dxgi.dll".into(),
+                        path: "/made/up/Yaagl OS/dxmt/dxgi.dll".into(),
+                        state: SignatureState::Ours,
+                    }],
+                },
+            }],
+        }
+    );
+}
+
+#[test]
+fn every_dxmt_source_and_nvapi_answer_crosses_unchanged() {
+    let sources = [
+        (core::DxmtSource::Vendor, DxmtSource::Vendor),
+        (
+            core::DxmtSource::Cuvee {
+                build: "v0.80".into(),
+            },
+            DxmtSource::Cuvee {
+                build: "v0.80".into(),
+            },
+        ),
+        (core::DxmtSource::EarlierTool, DxmtSource::EarlierTool),
+        (
+            core::DxmtSource::Unrecognised { why: "odd".into() },
+            DxmtSource::Unrecognised { why: "odd".into() },
+        ),
+        (core::DxmtSource::Missing, DxmtSource::Missing),
+    ];
+    for (core_source, expected) in sources {
+        assert_eq!(DxmtSource::from(core_source), expected);
+    }
+    assert_eq!(
+        NvapiIdentity::from(core::NvapiIdentity::Patched),
+        NvapiIdentity::Patched
+    );
+}
+
+/// A release the stand-in for GitHub would list, for jobs that must stop
+/// before asking for it.
+fn made_up_dxmt_release() -> DxmtBuild {
+    DxmtBuild::Release {
+        release: DxmtRelease {
+            tag: "v0.80".into(),
+            published: "2026-04-23T10:52:06Z".into(),
+            prerelease: false,
+            asset: DxmtReleaseAsset {
+                id: 300,
+                name: "dxmt-v0.80-builtin.tar.gz".into(),
+                size: 18_681_669,
+                sha256: Some(RELEASE_SHA.into()),
+            },
+            carries_d3d12: None,
+        },
+    }
+}
+
+#[test]
+fn a_dxmt_install_naming_bottles_is_refused_before_github_is_asked() {
+    let world = World::new();
+    let github = dxmt_github();
+    let error = dxmt_engine(&world, &github)
+        .install_dxmt(
+            made_up_dxmt_release(),
+            vec![text(&world.app())],
+            vec![text(&world.home().join("CrossOverBottles/Steam"))],
+            false,
+            Arc::new(Heard::default()),
+            CancelToken::new(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error,
+        EngineError::Failed {
+            message: core::DxmtError::BottlesNotYet.to_string()
+        }
+    );
+    assert!(github.seen().is_empty());
+}
+
+#[test]
+fn a_dxmt_restore_naming_nothing_is_nothing_named() {
+    let world = World::new();
+    let github = dxmt_github();
+    let error = dxmt_engine(&world, &github)
+        .restore_dxmt(vec![], vec![], Arc::new(Heard::default()))
+        .unwrap_err();
+    assert!(
+        matches!(error, EngineError::NothingNamed { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_dxmt_view_of_a_folder_that_is_no_runner_says_so() {
+    let world = World::new();
+    let github = dxmt_github();
+    let error = dxmt_engine(&world, &github)
+        .dxmt_view(text(&world.home()))
+        .unwrap_err();
+    assert!(matches!(error, EngineError::NotRunner { .. }), "{error:?}");
+}
