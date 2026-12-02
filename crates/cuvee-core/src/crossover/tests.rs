@@ -152,6 +152,9 @@ impl ProcessProbe for Running {
     fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
         self.0.clone().map(|_| Vec::new())
     }
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        Err(format!("no test of this probe quits pid {pid}"))
+    }
 }
 
 struct Fixture {
@@ -523,4 +526,28 @@ fn lsof_failing_for_a_process_that_ended_keeps_the_others_files() {
 fn lsof_that_fails_printing_nothing_is_an_error() {
     let found = listed_wine_processes(|| ran(0, PS_TWO, ""), |_| ran(1, "", "lsof: denied\n"));
     assert_eq!(found, Err("lsof: denied".into()));
+}
+
+#[test]
+fn kill_exiting_zero_delivered_its_signal() {
+    assert_eq!(signalled(ran(0, "", "")), Ok(()));
+}
+
+#[test]
+fn kill_failing_says_what_it_printed() {
+    let why = signalled(ran(1, "", "kill: 2535: No such process\n"));
+    assert_eq!(why, Err("kill: 2535: No such process".into()));
+}
+
+#[test]
+fn kill_failing_silently_says_how_it_exited() {
+    let why = signalled(ran(2, "", "")).unwrap_err();
+    assert!(why.starts_with("kill failed ("), "{why}");
+    assert!(why.contains('2'), "{why}");
+}
+
+#[test]
+fn kill_that_cannot_start_says_so() {
+    let why = signalled(Err("kill could not be started: denied".into()));
+    assert_eq!(why, Err("kill could not be started: denied".into()));
 }

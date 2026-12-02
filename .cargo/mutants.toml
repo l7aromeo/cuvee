@@ -10,4 +10,8 @@ exclude_re = [
     # empty list cannot be told apart. listed_wine_processes carries its
     # logic and is tested.
     ': replace <impl ProcessProbe for Ps>::wine_processes -> std::result::Result<Vec<WineProcess>, String> with Ok\(vec!\[\]\)$',
+    # Ps::force_quit runs the real /bin/kill. No test may signal a real
+    # process, so replacing it with Ok(()) cannot be told apart. signalled
+    # carries its logic and is tested.
+    ': replace <impl ProcessProbe for Ps>::force_quit -> std::result::Result<\(\), String> with Ok\(\(\)\)$',
 ]

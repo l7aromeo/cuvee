@@ -48,7 +48,9 @@ pub use apple::{
 };
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
 pub use certstore::{RootTrust, TRUSTED_ROOT, thumbprint};
-pub use crossover::{CrossOverInstall, GptkDir, ProcessProbe, Ps, WineProcess};
+pub use crossover::{
+    CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, WineProcess,
+};
 pub use dmg::{Attached, DmgError, sweep as sweep_mounts};
 pub use dxmt::{DxmtError, DxmtPayload, DxmtSource, DxmtView, NvapiIdentity};
 pub use engine::Engine;

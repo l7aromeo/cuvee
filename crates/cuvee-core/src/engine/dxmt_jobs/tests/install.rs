@@ -24,6 +24,9 @@ impl ProcessProbe for Running {
     fn wine_processes(&self) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
         Ok(Vec::new())
     }
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        Err(format!("no test of this probe quits pid {pid}"))
+    }
 }
 
 fn write(path: &Path, data: &[u8]) {

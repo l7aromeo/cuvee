@@ -50,6 +50,9 @@ mod identity {
         ) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
             Ok(Vec::new())
         }
+        fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+            Err(format!("no test of this probe quits pid {pid}"))
+        }
     }
 
     fn winemac() -> Vec<u8> {
@@ -354,6 +357,9 @@ mod identity {
                 &self,
             ) -> std::result::Result<Vec<crate::crossover::WineProcess>, String> {
                 WineRunning(Err("ps failed".into())).wine_processes()
+            }
+            fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+                Err(format!("no test of this probe quits pid {pid}"))
             }
         }
         let y = Yaagl::new();
