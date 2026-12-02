@@ -970,3 +970,37 @@ fn a_bottle_s_originals_and_record_are_kept_under_mirror() {
         b"placeholder for nvapi64.dll"
     );
 }
+
+#[test]
+fn a_bottle_s_view_tells_dxmt_s_copies_and_the_switch_cuvee_added() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let engine = setup.job_engine(Vec::new());
+    let seen = |engine: &Engine| {
+        let bottle = engine.bottle_at(&games).unwrap();
+        let copiers: Vec<Option<Copier>> = bottle.mirrored_dlls.iter().map(|d| d.copier).collect();
+        (
+            copiers,
+            bottle.nvidia_extension,
+            bottle.nvidia_extension_added,
+        )
+    };
+    assert_eq!(seen(&engine), (vec![None, None], false, false));
+    setup
+        .install_with(
+            &engine,
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    assert_eq!(
+        seen(&engine),
+        (vec![Some(Copier::Dxmt), Some(Copier::Dxmt)], true, true)
+    );
+    engine
+        .restore_dxmt(&[], std::slice::from_ref(&games), &Recorder::new(None))
+        .unwrap();
+    assert_eq!(seen(&engine), (vec![None, None], false, false));
+}

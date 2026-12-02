@@ -668,11 +668,14 @@ fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
     assert_eq!(view[0].trusts_cuvee_ca, FileState::Patched);
     assert_eq!(
         view[0]
-            .gptk_dlls
+            .mirrored_dlls
             .iter()
-            .map(|d| d.after.clone())
+            .map(|d| (d.file.after.clone(), d.copier))
             .collect::<Vec<_>>(),
-        [FileState::Patched, FileState::Patched]
+        [
+            (FileState::Patched, Some(Copier::Gptk)),
+            (FileState::Patched, Some(Copier::Gptk))
+        ]
     );
 
     let sink = Recorder::default();
@@ -1089,13 +1092,13 @@ fn a_bottle_without_user_reg_reads_as_missing_without_a_root() {
     let view = f.engine_without_key().bottle_at(&games).unwrap();
     assert_eq!(view.trusts_cuvee_ca, FileState::Missing);
     assert_eq!(
-        view.gptk_dlls
+        view.mirrored_dlls
             .iter()
-            .map(|d| (d.label.as_str(), d.after.clone()))
+            .map(|d| (d.file.label.as_str(), d.file.after.clone(), d.copier))
             .collect::<Vec<_>>(),
         [
-            (MIRRORED[0], FileState::Original),
-            (MIRRORED[1], FileState::Original)
+            (MIRRORED[0], FileState::Original, None),
+            (MIRRORED[1], FileState::Original, None)
         ]
     );
 }

@@ -376,18 +376,6 @@ impl Engine {
         (trust, Mirror::new(dir, &keep.join(MIRROR_KEEP)))
     }
 
-    /// The bottle at `dir` as GPTK sees it: whether it trusts Cuvee's
-    /// root, and each mirrored DLL. The root is the one kept, if any.
-    pub(crate) fn gptk_bottle_status(&self, dir: &Path) -> (FileState, Vec<FileReport>) {
-        let (trust, mirror) = self.bottle_mirror(dir);
-        let root = signing::kept_root(&self.paths.signing());
-        let trusted = match &root {
-            Some(root) => trust.state(root),
-            None => trust.status_without_root().after,
-        };
-        (trusted, MIRRORED.map(|dll| mirror.status(dll)).to_vec())
-    }
-
     /// One bottle's part of a job: `act` when `gate` lets it, else its
     /// state with the reason.
     fn gptk_bottle_step(

@@ -247,3 +247,15 @@ fn windows_line_endings_are_kept() {
     b.switch.unset();
     assert_eq!(b.conf(), conf);
 }
+
+#[test]
+fn added_is_only_a_switch_cuvee_turned_on_that_is_still_on() {
+    let b = B::new(CONF);
+    assert!(!b.switch.added());
+    b.switch.set();
+    assert!(b.switch.added());
+    let off = b.conf().replace(ON, "\"DXMT_ENABLE_NVEXT\" = \"0\"\n");
+    fs::write(b.switch.config(), &off).unwrap();
+    assert!(!b.switch.added(), "turned off since");
+    assert!(!B::with(ON).switch.added(), "the bottle's own");
+}

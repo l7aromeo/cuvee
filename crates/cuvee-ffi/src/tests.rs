@@ -1001,16 +1001,20 @@ fn a_bottle_carries_its_trust_in_cuvee_s_root_and_its_gptk_dlls() {
         name: "Games".into(),
         backend: core::Backend::D3DMetal,
         nvidia_extension: false,
+        nvidia_extension_added: false,
         identity: core::BottleIdentity::NotSet,
         family: core::RunnerKind::CrossOver,
         trusts_cuvee_ca: core::FileState::Patched,
-        gptk_dlls: vec![core::FileReport {
-            label: "nvapi64.dll".into(),
-            path: dll.clone(),
-            before: core::FileState::Reverted,
-            after: core::FileState::Patched,
-            outcome: core::Outcome::Patched,
-            note: None,
+        mirrored_dlls: vec![core::MirroredDll {
+            file: core::FileReport {
+                label: "nvapi64.dll".into(),
+                path: dll.clone(),
+                before: core::FileState::Reverted,
+                after: core::FileState::Patched,
+                outcome: core::Outcome::Patched,
+                note: None,
+            },
+            copier: Some(core::Copier::Gptk),
         }],
     });
     assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);

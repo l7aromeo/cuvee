@@ -654,3 +654,22 @@ fn restore_puts_back_what_came_before_either_copy() {
     assert_eq!(bottle.read(NVAPI), Some(placeholder(1)));
     assert_eq!(bottle.record(), None);
 }
+
+#[test]
+fn a_view_says_whose_copy_each_dll_is() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    let copier = |dll| bottle.mirror.view(dll).copier;
+    assert_eq!((copier(NVAPI), copier(NVNGX)), (None, None));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    bottle.mirror_by(NVNGX, &bottle.source(NVNGX, &ours(2)), Copier::Dxmt);
+    assert_eq!(
+        (copier(NVAPI), copier(NVNGX)),
+        (Some(Copier::Gptk), Some(Copier::Dxmt))
+    );
+    let view = bottle.mirror.view(NVAPI);
+    assert_eq!(view.file, bottle.mirror.status(NVAPI));
+    // Replaced since: the record names GPTK, but the file is not its copy.
+    bottle.put(NVAPI, &placeholder(2));
+    assert_eq!(copier(NVAPI), None);
+}

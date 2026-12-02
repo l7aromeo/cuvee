@@ -58,6 +58,7 @@ pub use github::{
     DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset,
     RunArtifact, WithheldBuild,
 };
+pub use gptk::mirror::{Copier, MirroredDll};
 pub use gptk::{
     DllSignature, GptkKind, GptkSource, GptkVersion, Payload, PayloadError, Prerelease, Verifier,
 };

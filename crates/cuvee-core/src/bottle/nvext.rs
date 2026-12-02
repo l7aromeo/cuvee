@@ -47,6 +47,12 @@ impl NvidiaSwitch {
         }
     }
 
+    /// Whether the switch is on because Cuvee added it: its note is there
+    /// and the value is still "1".
+    pub(crate) fn added(&self) -> bool {
+        self.added_record.exists() && self.state() == FileState::Patched
+    }
+
     pub(crate) fn status(&self) -> FileReport {
         let state = self.state();
         self.report(state.clone(), state, Outcome::Unchanged)

@@ -437,7 +437,11 @@ impl From<core::Bottle> for Bottle {
             identity: bottle.identity.into(),
             family: bottle.family.into(),
             trusts_cuvee_ca: bottle.trusts_cuvee_ca.into(),
-            gptk_dlls: bottle.gptk_dlls.into_iter().map(Into::into).collect(),
+            gptk_dlls: bottle
+                .mirrored_dlls
+                .into_iter()
+                .map(|dll| dll.file.into())
+                .collect(),
         }
     }
 }

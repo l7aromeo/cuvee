@@ -36,7 +36,7 @@ use crate::report::{FileReport, FileState, Outcome};
 /// Who put a copy in `system32`. Both write the same names, so a bottle
 /// that changes backend has one replace the other's copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Copier {
+pub enum Copier {
     Gptk,
     Dxmt,
 }
@@ -63,6 +63,15 @@ impl Copier {
             .into_iter()
             .find(|copier| copier.tag() == tag)
     }
+}
+
+/// One mirrored DLL of a bottle as it is now, and whose copy it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirroredDll {
+    pub file: FileReport,
+    /// Whose copy is in `system32`, as the record says; `None` when it is
+    /// not one either mirror wrote: the vendor's, someone else's, or none.
+    pub copier: Option<Copier>,
 }
 
 /// What a restore of one copier's DLL came to.
@@ -150,6 +159,23 @@ impl Mirror {
     pub(crate) fn status(&self, dll: &str) -> FileReport {
         let state = self.state(dll);
         self.report(dll, state.clone(), state, Outcome::Unchanged)
+    }
+
+    /// `dll` as it is now, with whose copy it is.
+    pub(crate) fn view(&self, dll: &str) -> MirroredDll {
+        MirroredDll {
+            file: self.status(dll),
+            copier: self.copier(dll),
+        }
+    }
+
+    /// The mirror whose copy `dll` is, by the record: the one whose digest
+    /// the file in `system32` still has.
+    fn copier(&self, dll: &str) -> Option<Copier> {
+        let record = self.read_record().ok()?;
+        let written = record.get(dll)?;
+        let data = fs::read(self.system32.join(dll)).ok()?;
+        (digest::sha256_hex(&data) == written.hash).then_some(written.copier)
     }
 
     /// Puts the DLL at `source`, from `copier`, in place of `dll`; `root`

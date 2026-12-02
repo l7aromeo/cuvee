@@ -60,7 +60,7 @@ use crate::dxmt::install::{self as dxmt_install, DxmtSource, Place};
 use crate::dxmt::{self, Archive, DxmtError, DxmtPayload, DxmtView};
 use crate::error::{Blocker, Error, Result};
 use crate::github::{DxmtBuild, GithubError};
-use crate::gptk::mirror::{Copier, MIRRORED, Mirror};
+use crate::gptk::mirror::{Copier, MIRRORED, Mirror, MirroredDll};
 use crate::gptk::tree;
 use crate::jobs::{
     self, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, JobSink, TargetOutcome,
@@ -414,6 +414,19 @@ impl Engine {
         let (trust, mirror) = self.bottle_mirror(dir);
         let switch = NvidiaSwitch::new(dir, self.paths.bottle(dir).join(NVEXT_RECORD));
         (trust, switch, mirror)
+    }
+
+    /// The bottle at `dir` as the bottle steps left it: whether it trusts
+    /// Cuvee's root (the one kept, if any), each mirrored DLL with whose
+    /// copy it is, and whether Cuvee added DXMT_ENABLE_NVEXT.
+    pub(crate) fn bottle_status(&self, dir: &Path) -> (FileState, Vec<MirroredDll>, bool) {
+        let (trust, switch, mirror) = self.dxmt_bottle(dir);
+        let trusted = match signing::kept_root(&self.paths.signing()) {
+            Some(root) => trust.state(&root),
+            None => trust.status_without_root().after,
+        };
+        let dlls = MIRRORED.map(|dll| mirror.view(dll)).to_vec();
+        (trusted, dlls, switch.added())
     }
 
     /// One bottle's part of a job: `act` with what `gate` lets it have,
