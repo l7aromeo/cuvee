@@ -109,7 +109,8 @@ a newer release and installs it; there is no way to skip one. An update is
 installed only if it carries a signature from Cuvee's update key, and the
 list of releases must be signed too. When the check cannot finish, for
 example offline, Cuvee opens as usual and says why. The app `just run`
-starts carries no update key and does not check.
+starts carries no update key and does not check, and neither does the one
+`just run-release` opens.
 
 ## What it connects to
 
@@ -160,7 +161,11 @@ just sample
 opens the app on sample data, with no engine behind it, so no runner or
 bottle changes; `just sample allStates` shows one of every state the
 window has. `just run` opens it on the real engine, which changes your
-runners and bottles when you apply.
+runners and bottles when you apply. Its engine is built unoptimised and
+reads runners and bottles many times slower than a release, so
+`just run-release` builds `build/Cuvee.app` as `just bundle` does, without
+the update key, and opens it on the real engine. Use `just run` while
+working on a change, and `just run-release` to judge how fast it is.
 
 `just bundle` builds `build/Cuvee.app`, signed ad hoc, and `just dmg` packs
 it into `build/Cuvee-<version>.dmg` with its SHA-256 beside it;

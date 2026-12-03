@@ -43,9 +43,14 @@ has, `just sample offline --appearance=light` shows another in light mode,
 and `app/Sources/CuveeKit/LaunchArguments.swift` lists the other scenarios
 and options. The app refuses an option or a value it does not know, listing
 what it accepts. Try every change to the window this way. `just run` opens it on the
-real engine, which changes real runners and bottles when you apply. It keeps
-its settings, such as the accepted GPTK terms and the picked cards, in the
-app's own defaults domain, as the bundled app does; sample data keeps none.
+real engine, which changes real runners and bottles when you apply. Its
+engine is built unoptimised, which makes reading runners and bottles many
+times slower than in a release; `just run-release` builds `build/Cuvee.app`
+as `just bundle` does, without the update key, and opens it on the real
+engine. Use `just run` while working on a change, and `just run-release` to
+judge how fast it is. Both keep their settings, such as the accepted GPTK
+terms and the picked cards, in the app's own defaults domain; sample data
+keeps none.
 
 ## Check a change
 
