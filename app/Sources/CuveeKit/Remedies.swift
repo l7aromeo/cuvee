@@ -28,6 +28,19 @@ extension AppModel {
         return eligibility(of: bottle, in: row.section)
     }
 
+    /// Why the remedy's row cannot be ticked, in the words its line shows:
+    /// a runner's blocker briefly, since the page says its whole sentence
+    /// once at the top, and any other reason in full. Nil when it can be.
+    public func hold(of remedy: Remedy, on runner: Runner) -> String? {
+        guard case .unavailable(let reason)? = eligibility(of: remedy, on: runner) else { return nil }
+        if let row = row(of: remedy, on: runner), row.target == runner.path,
+            unavailableReason(row.section) == nil, let blocker = runner.blockers.first
+        {
+            return blocker.kind.need
+        }
+        return reason
+    }
+
     /// Whether the remedy's row is ticked, with its card picked.
     public func isQueued(_ remedy: Remedy, on runner: Runner) -> Bool {
         if case .card(let card) = remedy, card != self.card(for: runner) { return false }

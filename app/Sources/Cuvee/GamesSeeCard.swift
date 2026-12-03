@@ -143,8 +143,9 @@ private struct DisagreementBlock: View {
 
 /// One fix for a disagreement: what it does and its button. A row that can
 /// be ticked is queued from here, a card picked first; one that cannot says
-/// why, as its row does; a setting Cuvee leaves alone opens its file's
-/// folder; another DXMT build is the user's to choose in its row.
+/// why, a runner's blocker in a few words since the page says it once at
+/// the top; a setting Cuvee leaves alone opens its file's folder; another
+/// DXMT build is the user's to choose in its row.
 private struct RemedyLine: View {
     let model: AppModel
     let runner: Runner
@@ -157,8 +158,8 @@ private struct RemedyLine: View {
                 Text(model.title(of: remedy))
                     .foregroundStyle(Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                if case .unavailable(let reason)? = model.eligibility(of: remedy, on: runner) {
-                    Text(reason).foregroundStyle(Palette.secondaryInk).fixedSize(horizontal: false, vertical: true)
+                if let hold = model.hold(of: remedy, on: runner) {
+                    Text(hold).foregroundStyle(Palette.secondaryInk).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 8)

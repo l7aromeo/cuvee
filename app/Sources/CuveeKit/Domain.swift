@@ -104,6 +104,18 @@ public struct Blocker: Sendable, Hashable {
         case notWritable
         /// The disk lacks the room a download or install needs.
         case notEnoughSpace
+
+        /// What a row waits for, in a few words, where the page already
+        /// shows the engine's whole sentence once.
+        public var need: String {
+            switch self {
+            case .running: "Needs the runner quit first."
+            case .cannotCheckRunning: "Needs a check that the runner is not running."
+            case .awaitingFirstLaunch: "Needs the runner opened once first."
+            case .notWritable: "Needs write access first."
+            case .notEnoughSpace: "Needs more disk space first."
+            }
+        }
     }
 
     public var kind: Kind

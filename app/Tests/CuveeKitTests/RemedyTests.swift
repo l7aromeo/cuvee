@@ -207,3 +207,33 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(after.disagreeing.isEmpty)
     #expect(after.readings.contains { $0.layer == .nvapi && $0.leftAsIs == Sample.nvapiLeftAsIs })
 }
+
+@Test @MainActor func aRunnersBlockerIsNamedBrieflyUnderEachFixNotInFull() async throws {
+    let model = await loaded(.typical)
+    var blocked = try preview(model)
+    let sentence = "CrossOver Preview is running. Quit it, including any running bottles, and try again."
+    blocked.blockers = [Blocker(.running, sentence)]
+    let bottle = try dxmtBottle(model).path
+    // The page says the sentence once; each fix on the runner's rows says
+    // what it waits for.
+    for remedy: CuveeKit.Remedy in [.gpuIdentity, .bottleIdentity(bottle), .dxmt, .card(.rtx5090)] {
+        #expect(model.eligibility(of: remedy, on: blocked) == .unavailable(sentence))
+        #expect(model.hold(of: remedy, on: blocked) == CuveeKit.Blocker.Kind.running.need)
+    }
+    // A bottle's own row is not held by the runner's blocker, and any other
+    // reason is said in full.
+    #expect(model.hold(of: .bottleDXMT(bottle), on: blocked) == nil)
+    let gone = URL(filePath: "/Bottles/Gone", directoryHint: .isDirectory)
+    #expect(model.hold(of: .bottleDXMT(gone), on: blocked) == AppModel.remedyBottleGone)
+    #expect(model.hold(of: .gpuIdentity, on: try preview(model)) == nil)
+    #expect(model.hold(of: .otherDXMTBuild, on: blocked) == nil)
+}
+
+@Test func eachBlockerNamesWhatItWaitsForInItsOwnWords() {
+    let kinds: [CuveeKit.Blocker.Kind] = [
+        .running, .cannotCheckRunning, .awaitingFirstLaunch, .notWritable, .notEnoughSpace,
+    ]
+    let needs = kinds.map(\.need)
+    #expect(Set(needs).count == kinds.count)
+    #expect(needs.allSatisfy { $0.hasPrefix("Needs ") && $0.hasSuffix(".") })
+}
