@@ -36,6 +36,19 @@ public struct RunRecord: Sendable, Equatable, Identifiable {
     public let jobs: [JobProgress]
     public let tally: Tally
     public let lines: [LogLine]
+    /// The engine's notes on the rows the run reported, in the order it
+    /// reported them.
+    public let notes: [String]
+
+    /// The line under a clean run's summary when its rows ended with notes:
+    /// the first, and how many more there are. Nil for a run without notes,
+    /// and for one that did not go cleanly, whose log opens by itself.
+    public var noteLine: String? {
+        guard tally.isClean, let first = notes.first else { return nil }
+        let more = notes.count - 1
+        guard more > 0 else { return first }
+        return "\(first) And \(more) more \(more == 1 ? "note" : "notes") on the rows."
+    }
 }
 
 extension AppModel {
@@ -66,6 +79,13 @@ extension AppModel {
             }
         }
         return tally
+    }
+
+    /// The engine's notes on the rows `keys` name, each row once, in the
+    /// order they were reported.
+    func notes(of keys: [ResultKey]) -> [String] {
+        var seen = Set<ResultKey>()
+        return keys.filter { seen.insert($0).inserted }.flatMap { resultNotes[$0] ?? [] }
     }
 
     static func isRestore(_ job: Job) -> Bool {

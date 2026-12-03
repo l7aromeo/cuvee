@@ -23,7 +23,8 @@ private func loaded(
 ) async -> (AppModel, PreviewEngine) {
     let engine = PreviewEngine(scenario: .typical, stepDelay: .zero, deniesAppManagement: deniesAppManagement)
     let model = AppModel(
-        engine: engine, sessionStore: MemorySessionStore(), settings: settings, isSampleData: true)
+        engine: engine, sessionStore: MemorySessionStore(), cardStore: MemoryCardStore(previewOnDXMTsCard),
+        settings: settings, isSampleData: true)
     await model.refresh()
     return (model, engine)
 }

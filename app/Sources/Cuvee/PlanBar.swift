@@ -361,6 +361,14 @@ private struct RunCard: View {
                     .foregroundStyle(Palette.secondaryInk)
                     .monospacedDigit()
             }
+            // What the rows' notes say, when the log stays closed.
+            if let line = record.noteLine {
+                Text(line)
+                    .font(PageType.secondary)
+                    .foregroundStyle(Palette.secondaryInk)
+                    .lineLimit(1)
+                    .help(record.notes.joined(separator: "\n"))
+            }
             RunTimeline(jobs: record.jobs, download: nil)
             DisclosureGroup(
                 isExpanded: Binding(get: { showsLog }, set: { model.setShowsLog($0, of: record) })

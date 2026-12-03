@@ -71,11 +71,11 @@ extension AppModel {
         case .gpuIdentity:
             "Apply the GPU identity."
         case .bottleIdentity(let bottle):
-            "Apply the GPU identity, which sets \(bottleName(bottle))'s DXMT_CONFIG."
+            "Apply the GPU identity, which sets DXMT_CONFIG in \(Self.theBottle(bottleName(bottle)))."
         case .dxmt:
             "Install Cuvee's DXMT, whose NVAPI tells the runner's card."
         case .bottleDXMT(let bottle):
-            "Add DXMT to \(bottleName(bottle)), which turns on its NVIDIA extension and copies Cuvee's DLLs."
+            bottleDXMTTitle(bottle, on: runner)
         case .setting(let setting, let file):
             "\(setting) in \(file.lastPathComponent) sets this. Cuvee leaves it as it is, so change it there."
         case .card(let card):
@@ -87,6 +87,22 @@ extension AppModel {
                 "Install another DXMT build, one whose NVAPI Cuvee can patch, from the DXMT row's Build menu."
             }
         }
+    }
+
+    /// What adding DXMT to `url` does, as far as the bottle needs it: into
+    /// a bottle that has Cuvee's copies, they are copied again for the
+    /// runner's card; into one without, they are added, and DXMT's NVIDIA
+    /// extension is turned on only where it is off.
+    private func bottleDXMTTitle(_ url: URL, on runner: Runner) -> String {
+        let bottle = bottles.first { $0.path == url }
+        let named = Self.theBottle(bottleName(url))
+        if bottle?.dxmtFiles == .patched {
+            return "Copy Cuvee's DXMT into \(named) again so its NVAPI tells the \(card(for: runner).title)."
+        }
+        if bottle?.nvidiaExtension == true {
+            return "Add DXMT to \(named), which copies Cuvee's DLLs."
+        }
+        return "Add DXMT to \(named), which turns on its NVIDIA extension and copies Cuvee's DLLs."
     }
 
     /// The name a bottle shows, or its folder's when it is no longer listed.

@@ -206,6 +206,9 @@ extension Sample {
         }
         switch bottle.backend {
         case .dxmt:
+            if hasDXMTCopies(bottle) {
+                return GamesSee(readings: [wine, dxgi, copiedNVAPI(of: bottle, under: wine, picked: picked)])
+            }
             // The bottle's placeholder nvapi64.dll loads lib/dxmt's.
             return GamesSee(readings: [wine, dxgi, dxmtNVAPI(of: crossOver, under: wine, picked: picked)])
         case .d3dmetal:
@@ -256,6 +259,30 @@ extension Sample {
         return LayerReading(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: card, driver: driver,
             disagreement: disagreement, remedies: remedies, leftAsIs: leftAsIs ? nvapiLeftAsIs : nil)
+    }
+
+    /// Whether the bottle holds DXMT's copies Cuvee put there, its
+    /// nvapi64.dll among them: the sample writes them together.
+    private static func hasDXMTCopies(_ bottle: Bottle) -> Bool {
+        bottle.mirrorParts.contains { $0.copier == .dxmt }
+    }
+
+    /// The NVAPI of DXMT's copy in a bottle's system32, which games load in
+    /// place of lib/dxmt's: the card it tells, or the RTX 4090 DXMT ships
+    /// when it tells none of Cuvee's. Copying it again fixes it.
+    static func copiedNVAPI(of bottle: Bottle, under wine: LayerReading, picked: Card) -> LayerReading {
+        let (card, driver) = bottle.dxmtCard.map { ($0.title, nvapiDriver) } ?? (Card.rtx4090.title, shippedDXMTDriver)
+        let disagreement = nvapiDisagreement(card: card, driver: driver, backend: .dxmt, wine: wine)
+        var remedies: [Remedy] = []
+        if disagreement != nil {
+            if !wineTells(wine, picked) { remedies.append(.gpuIdentity) }
+            // DXMT's own NVAPI and Cuvee's report the same driver number,
+            // so only the card can be wrong.
+            if card != picked.title { remedies.append(.bottleDXMT(bottle.path)) }
+        }
+        return LayerReading(
+            layer: .nvapi, backend: .dxmt, source: "system32", card: card, driver: driver,
+            disagreement: disagreement, remedies: remedies)
     }
 
     /// Whether Wine's reading names `card` with Cuvee's driver.

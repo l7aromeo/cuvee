@@ -161,11 +161,13 @@ extension AppModel {
         var does =
             "Copies \(backend)'s nvapi64.dll and nvngx.dll into its system32 and makes it trust Cuvee's "
             + "certificate."
-        if section == .dxmt, !bottle.nvidiaExtension, !bottle.nvidiaExtensionAdded {
+        if section == .dxmt, case .change(let phrase) = eligibility(of: bottle, in: section) {
+            does = Self.sentence(phrase)
+        } else if section == .dxmt, !bottle.nvidiaExtension, !bottle.nvidiaExtensionAdded {
             does += " Turns on DXMT's NVIDIA extension in its settings."
         }
         return ReviewItem(
-            key: key, title: section.title, target: bottle.name, does: does,
+            key: key, title: section.title, target: "Bottle “\(bottle.name)”", does: does,
             downloads: nil, replaces: "Replaces nvapi64.dll and nvngx.dll in its system32.",
             keeps: "Keeps the files it replaces; Restore puts them back.", cannotKeep: nil)
     }
@@ -179,8 +181,8 @@ extension AppModel {
     nonisolated static func sentence(_ phrase: String) -> String {
         let words = phrase.split(separator: " ", maxSplits: 1).map(String.init)
         guard let verb = words.first else { return phrase }
-        // The phrases start with a plain verb: install, report, add.
-        let third = verb + "s"
+        // The phrases start with a plain verb: install, report, add, copy.
+        let third = verb.hasSuffix("y") ? String(verb.dropLast()) + "ies" : verb + "s"
         let rest = words.count > 1 ? " " + words[1] : ""
         return third.prefix(1).uppercased() + third.dropFirst() + rest + "."
     }
