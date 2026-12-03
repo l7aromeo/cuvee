@@ -6,15 +6,17 @@ extension AppModel {
         picks[runner.path] ?? .default
     }
 
-    /// Picks the card `runner` is to report. It takes effect on the next
-    /// Apply; what games see is read again, since its remedies lead toward
-    /// the picked card.
+    /// Picks the card `runner` is to report. A card other than the one on
+    /// disk queues the GPU identity; what games see is read again, since
+    /// its remedies lead toward the picked card.
     public func pick(_ card: Card, for runner: Runner) async {
         guard !run.isRunning, card != self.card(for: runner) else { return }
+        let before = pickState(of: ResultKey(.wine, runner.path))
         var picks = self.picks
         picks[runner.path] = card == .default ? nil : card
         self.picks = picks
         cardStore.save(picks)
+        queueCardPick(for: runner, from: before)
         await loadGamesSee()
     }
 

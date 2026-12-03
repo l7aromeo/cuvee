@@ -80,8 +80,6 @@ enum BottleIdentityText {
     }
 }
 
-/// The GPTK versions Apple offers, or why there are none, in the engine's
-/// words. Shared by every CrossOver page: one version is chosen for all.
 /// The card a runner is to report: the two most asked for first, then the
 /// rest. Every card offered has its identity cited end to end.
 struct CardPicker: View {
@@ -103,8 +101,12 @@ struct CardPicker: View {
     }
 }
 
+/// The GPTK versions Apple offers, or why there are none, in the engine's
+/// words. Shared by every CrossOver page: one version is chosen for all.
 struct GPTKVersionPicker: View {
     @Bindable var model: AppModel
+    /// The page the picker is on: a pick queues its runner's install.
+    let runner: Runner
 
     var body: some View {
         switch model.gptkVersions {
@@ -140,7 +142,12 @@ struct GPTKVersionPicker: View {
         case .failed(let message):
             failure(message, symbol: "exclamationmark.octagon.fill", tint: .red)
         case .loaded(let versions):
-            Picker("Version", selection: $model.chosenGPTKVersionID) {
+            Picker(
+                "Version",
+                selection: Binding(
+                    get: { model.chosenGPTKVersionID },
+                    set: { model.pickGPTKVersion($0, onPageOf: runner) })
+            ) {
                 if let latest = versions.first {
                     Text("Latest (\(latest.version))").tag(String?.none)
                 }
@@ -225,13 +232,14 @@ struct GPTKTermsSheet: View {
 /// DXMT row: one build is chosen for all.
 struct DXMTControls: View {
     @Bindable var model: AppModel
-    /// The family of the page: Yaagl's launcher has no use for Direct3D 12.
-    let kind: RunnerKind
+    /// The page's runner: a pick queues its install. Yaagl's launcher has
+    /// no use for Direct3D 12.
+    let runner: Runner
 
     var body: some View {
         buildPicker
         if model.dxmtBuilds.value != nil {
-            switch kind {
+            switch runner.kind {
             case .crossover: d3d12
             case .yaagl:
                 Note(text: AppModel.yaaglD3D12, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
@@ -240,29 +248,29 @@ struct DXMTControls: View {
     }
 
     /// The switch: what is on disk until a DXMT change is queued, then
-    /// what that change does. Before, how to queue one; after, when the
-    /// chosen build cannot take it, why and the way to a build that can.
+    /// what that change does. Turning it away from the disk queues DXMT on
+    /// this page's runner. When the chosen build cannot take it, why and
+    /// the way to a build that can.
     @ViewBuilder private var d3d12: some View {
         HStack(spacing: 8) {
             Toggle(
                 "Direct3D 12",
-                isOn: Binding(get: { model.dxmtD3D12Shown }, set: { model.wantsDXMTD3D12 = $0 })
+                isOn: Binding(
+                    get: { model.dxmtD3D12Shown }, set: { model.pickDXMTD3D12($0, onPageOf: runner) })
             )
             .toggleStyle(.switch)
-            .disabled(!model.isDXMTQueued || !model.dxmtD3D12Eligibility.canTick || model.run.isRunning)
+            .disabled(!model.canPickDXMTD3D12(onPageOf: runner))
             InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
         }
         if let split = model.dxmtD3D12Split {
             Note(text: split, symbol: "circle.lefthalf.filled", tint: .secondary).padding(.leading, -22)
         }
-        if let hint = model.dxmtD3D12Hint {
-            Note(text: hint, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
-        } else if case .unavailable(let reason) = model.dxmtD3D12Eligibility {
+        if case .unavailable(let reason) = model.dxmtD3D12Eligibility {
             HStack(alignment: .firstTextBaseline) {
                 Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
                 Spacer()
                 if let build = model.dxmtD3D12Build {
-                    Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build() }
+                    Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build(onPageOf: runner) }
                         .controlSize(.small)
                         .disabled(model.run.isRunning)
                         .help("Choose \(build.shortName), the newest build of main with Direct3D 12, and turn it on.")
@@ -304,7 +312,11 @@ struct DXMTControls: View {
             let stable = model.dxmtStableBuilds
             let recent = model.dxmtRecentBuilds.filter { $0 != fallback }
             let newestIsDefault = fallback != nil && fallback == stable.first
-            Picker("Build", selection: $model.dxmtPickerChoice) {
+            Picker(
+                "Build",
+                selection: Binding(
+                    get: { model.dxmtPickerChoice }, set: { model.pickDXMTBuild($0, onPageOf: runner) })
+            ) {
                 if let fallback, !newestIsDefault {
                     Text("Installed (\(fallback.shortName))").tag(String?.none)
                 } else if fallback == nil {

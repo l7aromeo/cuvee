@@ -176,6 +176,7 @@ private struct ComponentRow: View {
                 canRestore: model.hasRestore(runner: runner, in: section),
                 restoreWaits: model.restoreWaits(runner: runner),
                 isBusy: model.run.isRunning,
+                queued: model.queuedNote(of: runner.path, in: section),
                 result: model.results[ResultKey(section, runner.path)],
                 resultNotes: model.resultNotes[ResultKey(section, runner.path)] ?? [],
                 note: note,
@@ -205,11 +206,11 @@ private struct ComponentRow: View {
             .padding(.leading, 22)
         case .gptk:
             if model.unavailableReason(.gptk) == nil {
-                GPTKVersionPicker(model: model).padding(.leading, 22)
+                GPTKVersionPicker(model: model, runner: runner).padding(.leading, 22)
             }
         case .dxmt:
             if model.unavailableReason(.dxmt) == nil {
-                DXMTControls(model: model, kind: runner.kind).padding(.leading, 22)
+                DXMTControls(model: model, runner: runner).padding(.leading, 22)
             }
         }
     }
@@ -363,6 +364,7 @@ private struct BottleRow: View {
                         set: { model.setSelected($0, bottle.path, in: section) }),
                     canRestore: model.canRestore(bottle: bottle, in: section),
                     isBusy: model.run.isRunning,
+                    queued: model.queuedNote(of: bottle.path, in: section),
                     result: model.results[ResultKey(section, bottle.path)],
                     resultNotes: model.resultNotes[ResultKey(section, bottle.path)] ?? [],
                     note: note(section),

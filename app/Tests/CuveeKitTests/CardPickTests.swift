@@ -130,7 +130,7 @@ import Testing
     #expect(model.status(of: crossOver) == .consistent)
     #expect(model.statusLabel(of: crossOver) == "Patched as RTX 5090")
     #expect(
-        model.eligibility(of: crossOver, in: .wine) == .change("Ticking it makes it report the RTX 4090 instead."))
+        model.eligibility(of: crossOver, in: .wine) == .change("report the RTX 4090 instead of the RTX 5090"))
 }
 
 @Test @MainActor func aRunnerPatchedAsItsPickedCardIsPatchedAgainOnlyFromScratch() async throws {

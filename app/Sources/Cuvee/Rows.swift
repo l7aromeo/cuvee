@@ -113,8 +113,8 @@ struct StateBadge: View {
 
 /// One checkbox row: its title, what the engine found, a way back, and one
 /// secondary line at most, the most pressing of how the last run ended,
-/// why it cannot be ticked, the row's own note and what ticking it again
-/// does. What the line leaves out is in the info popover.
+/// why it cannot be ticked, what its queued change does, the row's own
+/// note and what ticking it again does. What the line leaves out is in the info popover.
 struct PatchRow: View {
     let title: String
     /// What the component is, in a few words; heads the info popover.
@@ -128,6 +128,8 @@ struct PatchRow: View {
     /// Why Restore waits, said as its help while it is disabled.
     var restoreWaits: String? = nil
     let isBusy: Bool
+    /// What the row's queued change does; nil when it is not ticked.
+    var queued: String? = nil
     let result: Outcome?
     /// What the engine said of the row in the last run, beside its outcome.
     var resultNotes: [String] = []
@@ -165,18 +167,19 @@ struct PatchRow: View {
         .padding(.vertical, 2)
     }
 
-    /// Every line the row could show, most pressing first.
+    /// Every line the row could show, most pressing first: a change queued
+    /// now comes before how the last run ended.
     private var lines: [Note] {
         var lines: [Note] = []
+        if let queued { lines.append(Note(text: queued, symbol: "arrow.right.circle.fill", tint: Palette.goldInk)) }
         if let result { lines.append(ResultLine.note(for: result, saying: resultNotes)) }
         if case .unavailable(let reason) = eligibility, !hidesReason {
             lines.append(Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange))
         }
         if let note { lines.append(Note(text: note, symbol: "info.circle", tint: .secondary)) }
-        switch eligibility {
-        case .change(let sentence): lines.append(Note(text: sentence, symbol: "arrow.right.circle", tint: .secondary))
-        case .redo(let sentence): lines.append(Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary))
-        case .available, .unavailable: break
+        // What ticking it again does, until it is ticked.
+        if case .redo(let sentence) = eligibility, queued == nil {
+            lines.append(Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary))
         }
         return lines
     }
@@ -191,8 +194,8 @@ struct PatchRow: View {
 
     private var accessibilityState: String {
         switch eligibility {
-        case .available: badge.text
-        case .change(let why), .redo(let why): "\(badge.text). \(why)"
+        case .available, .change: [badge.text, queued].compactMap { $0 }.joined(separator: ". ")
+        case .redo(let why): "\(badge.text). \(queued ?? why)"
         case .unavailable(let why): "\(badge.text). Unavailable: \(why)"
         }
     }

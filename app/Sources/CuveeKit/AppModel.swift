@@ -67,8 +67,8 @@ public enum GPTKListing: Sendable, Equatable {
 public enum Eligibility: Sendable, Equatable {
     case available
     /// Holds something other than its pickers ask for: a version or card
-    /// other than the one chosen. The sentence says what ticking it does,
-    /// since changing a picker queues nothing by itself.
+    /// other than the one chosen. The phrase says what the change does, as
+    /// the row says it once queued: "Queued to <phrase>."
     case change(String)
     /// Already in the state the patch would produce. It can still be ticked:
     /// Apply then does the work again from scratch, keeping the vendor's
@@ -275,6 +275,10 @@ public final class AppModel {
     public private(set) var bottles: [Bottle] = []
 
     public var selection: [PatchSection: Set<URL>] = [:]
+    /// The rows a pick ticked rather than the user, each with the picks as
+    /// they stood before it: picks that go back there, or to what is on
+    /// disk, untick it. A tick the user makes or takes away is theirs.
+    var pickTicks: [ResultKey: PickState] = [:]
 
     public private(set) var appleSession: AppleSession?
     public private(set) var gptkVersions: GPTKListing = .idle
@@ -321,7 +325,7 @@ public final class AppModel {
     }
     /// The user's own choice, kept while a DXMT change is queued; nil
     /// follows the disk.
-    private var d3d12Choice: Bool?
+    var d3d12Choice: Bool?
 
     public private(set) var run: RunState = .idle
     /// How far the running download has come, and what for; nil when
@@ -335,7 +339,7 @@ public final class AppModel {
     /// after a sign-in adds to that run's outcome instead of replacing it.
     private var lastRunKeys: [ResultKey] = []
     /// True once the user changed what is ticked after the last run ended.
-    private var ticksChangedSinceRun = false
+    var ticksChangedSinceRun = false
     /// The runners and bottles the running jobs write to, in their order;
     /// empty when nothing runs.
     private var runTargets: [URL] = []
@@ -448,6 +452,7 @@ public final class AppModel {
         sayWhatWasDropped(namedAs: before)
         pruneSelection()
         forgetD3D12ChoiceUnlessQueued()
+        settlePickTicks()
         await loadGamesSee()
         await loadLeftovers()
         await loadKeptDownloads()
@@ -738,8 +743,8 @@ public final class AppModel {
             case .original, .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned: return .available
             case .patched:
                 // Patched as another card: Apply moves it to the picked one.
-                if patchedOtherCard(of: runner) != nil {
-                    return .change("Ticking it makes it report the \(card(for: runner).title) instead.")
+                if let held = patchedOtherCard(of: runner) {
+                    return .change("report the \(card(for: runner).title) instead of the \(held.title)")
                 }
                 return .redo(
                     "Already reports the \(card(for: runner).title). Ticking it patches it again from scratch.")
@@ -747,8 +752,22 @@ public final class AppModel {
             case .missing: return .unavailable("Its Wine libraries were not found.")
             }
         case .gptk: return componentEligibility(runner.gptk, wanted: chosenGPTKVersion?.version)
-        case .dxmt: return componentEligibility(runner.dxmt, wanted: chosenDXMTBuild?.shortName)
+        case .dxmt:
+            let build = componentEligibility(runner.dxmt, wanted: chosenDXMTBuild?.shortName)
+            if case .redo = build, let change = d3d12Change(of: runner) { return .change(change) }
+            return build
         }
+    }
+
+    /// What a DXMT install does to `runner`'s Direct3D 12 when the user
+    /// turned the switch away from what the runner holds; nil when the
+    /// switch follows the disk, or the runner keeps what it has.
+    private func d3d12Change(of runner: Runner) -> String? {
+        guard d3d12Choice != nil, runner.kind == .crossover, installsDXMTD3D12 != runner.dxmtHasD3D12,
+            let build = chosenDXMTBuild
+        else { return nil }
+        return installsDXMTD3D12
+            ? "add Direct3D 12 with \(build.shortName)" : "install \(build.shortName) without Direct3D 12"
     }
 
     public func eligibility(of bottle: Bottle, in section: PatchSection) -> Eligibility {
@@ -813,7 +832,7 @@ public final class AppModel {
         case .installed(let version):
             switch wanted {
             case version?: .redo("Already has \(version). Ticking it installs it again from scratch.")
-            case let wanted?: .change("Ticking it installs \(wanted) in place of \(version).")
+            case let wanted?: .change("install \(wanted) in place of \(version)")
             case nil: .available
             }
         case .unknown: .unavailable("The engine does not report this yet.")
@@ -887,6 +906,8 @@ public final class AppModel {
 
     public func setSelected(_ selected: Bool, _ target: URL, in section: PatchSection) {
         ticksChangedSinceRun = true
+        // The user's own tick, or their own untick, outlasts any pick.
+        pickTicks[ResultKey(section, target)] = nil
         if selected {
             selection[section, default: []].insert(target)
         } else {
@@ -918,7 +939,7 @@ public final class AppModel {
 
     /// Drops ticks on rows that can no longer be patched, so Apply never acts
     /// on a row whose checkbox the user cannot see ticked.
-    private func pruneSelection() {
+    func pruneSelection() {
         for section in PatchSection.allCases {
             let allowed = Set(
                 runners(in: section).filter { eligibility(of: $0, in: section).canTick }.map(\.path)
@@ -1211,6 +1232,7 @@ public final class AppModel {
         do {
             gptkVersions = .loaded(try reply.result.get())
             settleChosenGPTKVersion(was: chosen)
+            settlePickTicks()
         } catch EngineError.appleSessionExpired(let message) {
             sessionEnded(message, retry: asksForSignIn ? .listing : nil)
         } catch EngineError.gptkNotEntitled(let message) {
@@ -1408,13 +1430,6 @@ public final class AppModel {
         isDXMTQueued ? installsDXMTD3D12 : dxmtD3D12OnDisk
     }
 
-    /// How to change Direct3D 12 while no DXMT change is queued; nil once
-    /// one is.
-    public var dxmtD3D12Hint: String? {
-        guard !isDXMTQueued else { return nil }
-        return "Tick DXMT to turn Direct3D 12 \(dxmtD3D12OnDisk ? "off" : "on")."
-    }
-
     /// Whether the Direct3D 12 switch can be used with the chosen build,
     /// and if not, the way to a build that can take it.
     public var dxmtD3D12Eligibility: Eligibility {
@@ -1542,6 +1557,7 @@ public final class AppModel {
         for held in listing.heldBack {
             appendLog("\(held.mirrorName) is held back: \(held.why)")
         }
+        defer { settlePickTicks() }
         guard let id = chosenDXMTBuildID else { return }
         if defaultDXMTBuild?.id == id {
             chosenDXMTBuildID = nil
@@ -1586,12 +1602,13 @@ public final class AppModel {
             leftOut[key.section, default: []].insert(key.target)
         }
         selection = leftOut
+        pickTicks = pickTicks.filter { isSelected($0.key.target, in: $0.key.section) }
         forgetD3D12ChoiceUnlessQueued()
     }
 
     /// The Direct3D 12 switch follows the disk again once no DXMT change is
     /// queued: the user's choice belongs to the change it was made for.
-    private func forgetD3D12ChoiceUnlessQueued() {
+    func forgetD3D12ChoiceUnlessQueued() {
         if selection[.dxmt, default: []].isEmpty { d3d12Choice = nil }
     }
 

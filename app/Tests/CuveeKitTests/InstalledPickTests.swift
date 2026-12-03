@@ -5,8 +5,8 @@ import Testing
 
 // The DXMT build picker starts on the build that is installed, the Direct3D
 // 12 switch shows what is on disk until a DXMT change is queued, and a row
-// whose picker asks for something other than what it holds says what
-// ticking it does.
+// whose picker asks for something other than what it holds says what the
+// change does.
 
 @MainActor
 private func loaded(_ engine: any PatchEngine) async -> AppModel {
@@ -72,7 +72,7 @@ private struct PreviewDXMT: PatchEngine {
     let model = await loaded(PreviewDXMT(dxmt: .installed(version: "v0.74")))
     #expect(model.chosenDXMTBuild == (try build("v0.80")))
     #expect(
-        model.eligibility(of: try preview(model), in: .dxmt) == .change("Ticking it installs v0.80 in place of v0.74."))
+        model.eligibility(of: try preview(model), in: .dxmt) == .change("install v0.80 in place of v0.74"))
 }
 
 @Test @MainActor func runnersHoldingDifferentBuildsStartOnTheNewestRelease() async throws {
@@ -96,7 +96,7 @@ private struct PreviewDXMT: PatchEngine {
     #expect(model.dxmtPickerChoice == release.id)
     #expect(
         model.eligibility(of: try preview(model), in: .dxmt)
-            == .change("Ticking it installs v0.80 in place of f0f9000."))
+            == .change("install v0.80 in place of f0f9000"))
 
     await model.loadDXMTBuilds()
 
@@ -115,15 +115,14 @@ private struct PreviewDXMT: PatchEngine {
 
 // MARK: - The Direct3D 12 switch
 
-@Test @MainActor func switchingToABuildWithDirect3D12QueuesNothingAndSaysHow() async throws {
+@Test @MainActor func switchingToABuildWithDirect3D12QueuesItOnThePage() async throws {
     // The report's case: v0.80 chosen, "Use f0f9000 from main" pressed.
     let model = await loaded(PreviewDXMT(dxmt: .installed(version: "v0.80")))
-    model.chooseDXMTD3D12Build()
+    model.chooseDXMTD3D12Build(onPageOf: try preview(model))
 
     #expect(model.chosenDXMTBuild == (try build("f0f9000")))
-    #expect(!model.isDXMTQueued)
-    #expect(!model.dxmtD3D12Shown)
-    #expect(model.dxmtD3D12Hint == "Tick DXMT to turn Direct3D 12 on.")
+    #expect(model.isSelected(Sample.crossOverPreview, in: .dxmt))
+    #expect(model.dxmtD3D12Shown)
 }
 
 @Test @MainActor func onceDXMTIsQueuedTheSwitchShowsTheChange() async throws {
@@ -133,13 +132,11 @@ private struct PreviewDXMT: PatchEngine {
     model.wantsDXMTD3D12 = true
 
     #expect(model.dxmtD3D12Shown)
-    #expect(model.dxmtD3D12Hint == nil)
 }
 
 @Test @MainActor func direct3D12OnDiskShowsOnUntilAChangeTurnsItOff() async throws {
     let model = await loaded(PreviewDXMT(dxmt: .installed(version: "f0f9000"), hasD3D12: true))
     #expect(model.dxmtD3D12Shown)
-    #expect(model.dxmtD3D12Hint == "Tick DXMT to turn Direct3D 12 off.")
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
     model.wantsDXMTD3D12 = false
 
