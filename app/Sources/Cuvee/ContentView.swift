@@ -1,3 +1,4 @@
+import AppKit
 import CuveeKit
 import SwiftUI
 
@@ -31,10 +32,16 @@ struct ContentView: View {
                 .clipped()
             PagePanel(model: model) { detail }
         }
-        .background { WindowGlass().ignoresSafeArea() }
+        .modifier(WindowGlassBackground())
         // The page and the sidebar's glass run up under the traffic lights:
-        // the toolbar has no band or title of its own.
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        // the toolbar has no band or title of its own. Its background is
+        // clear rather than hidden: hidden, the title bar hands its clicks
+        // to the page under it, and a double-click there no longer does
+        // what Desktop & Dock says.
+        .toolbarBackground(Color.clear, for: .windowToolbar)
+        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+        // In full screen too the toolbar stays, on the glass.
+        .windowToolbarFullScreenVisibility(.visible)
         .toolbar(removing: .title)
         .tint(Palette.gold)
         .modifier(WindowSize())
@@ -223,6 +230,67 @@ private struct WithoutSystemEdgeEffect: ViewModifier {
             content.scrollEdgeEffectHidden(true, for: .vertical)
         } else {
             content
+        }
+    }
+}
+
+/// The glass behind the sidebar and the plan bar. In full screen it is the
+/// window's container background, the one background the system lays
+/// under the toolbar there too, so the toolbar sits on the glass rather
+/// than a grey bar. Windowed it is a plain background: as the container
+/// background, the title bar over the page stops answering a double-click.
+private struct WindowGlassBackground: ViewModifier {
+    @State private var isFullScreen = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if !isFullScreen { WindowGlass().ignoresSafeArea() }
+            }
+            .containerBackground(for: .window) {
+                if isFullScreen { WindowGlass() }
+            }
+            .background { FullScreenObserver(isFullScreen: $isFullScreen) }
+    }
+}
+
+/// Says whether the window holding it is in full screen, when it joins the
+/// window and each time the window enters or leaves full screen.
+private struct FullScreenObserver: NSViewRepresentable {
+    @Binding var isFullScreen: Bool
+
+    func makeNSView(context: Context) -> ObserverView { ObserverView() }
+
+    func updateNSView(_ view: ObserverView, context: Context) {
+        view.onChange = { isFullScreen = $0 }
+    }
+
+    final class ObserverView: NSView {
+        var onChange: (Bool) -> Void = { _ in }
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            report(window)
+            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                observers.append(
+                    NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
+                        [weak self, weak window] _ in
+                        MainActor.assumeIsolated {
+                            if let window { self?.report(window) }
+                        }
+                    })
+            }
+        }
+
+        /// Reports after the current update: SwiftUI state does not change
+        /// while a view is being laid out.
+        private func report(_ window: NSWindow) {
+            let isFullScreen = window.styleMask.contains(.fullScreen)
+            Task { @MainActor in self.onChange(isFullScreen) }
         }
     }
 }
