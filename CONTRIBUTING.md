@@ -56,10 +56,11 @@ just check
 It runs `cargo fmt --check`, `swift-format lint --strict`, clippy with
 warnings as errors, rustdoc with warnings as errors (so a broken link in a doc
 comment fails), the Rust tests, the Swift tests and the changelog check. CI
-runs the same recipe on every pull request, then `just check-notices`, then
-packs the DMG on the release job's macOS with `just dmg` and checks it with
-`just check-dmg`. Once all pass, it mutation-tests the Rust lines the pull request changed, in three
-shards.
+runs the same recipe on every pull request on macos-15, the oldest macOS Cuvee
+runs on, then `just check-notices`. Once both pass, it mutation-tests the Rust
+lines the pull request changed, in three shards. Beside them, it packs the DMG
+with `just dmg` and checks it with `just check-dmg` on the release job's image,
+xcode-27 with Xcode 27.2.
 
 `just fmt` formats the Rust with rustfmt and the Swift with the swift-format
 that comes with Xcode. `.swift-format` keeps swift-format's defaults except
@@ -201,7 +202,9 @@ backup of each outside GitHub:
 
 Set the version in `Cargo.toml`, run `just changelog-assemble <version>`,
 and merge that. A tag `v<version>` on it then runs
-`.github/workflows/release.yml`. It refuses a tag that does not name the
+`.github/workflows/release.yml` on GitHub's xcode-27 image with Xcode 27.2;
+on macos-15, the icon compiler of the Xcode 26 versions tried there crashes
+on the app icon. It refuses a tag that does not name the
 version in `Cargo.toml`, and an empty `sparkle_public_key` or
 `signing_certificate_sha1`. It runs `just check` and `just check-notices`,
 then `just release-dmg` and `just appcast`, and attaches the DMG, its

@@ -266,7 +266,9 @@ macos_minimum := "15.0"
 # Compiles the app icon into `folder` as an app bundle's Resources take it:
 # Assets.car for macOS 26 and later, AppIcon.icns for earlier systems, and
 # AppIcon-Info.plist with the two Info.plist keys naming them. Needs Xcode 26
-# or later, whose actool reads Icon Composer documents.
+# or later, whose actool reads Icon Composer documents, on macOS 26 or later:
+# on macOS 15, actool from Xcode 26.3 and 26.0.1 crashed on this icon in 9 of
+# 10 runs (#103), so releases are built on GitHub's xcode-27 image.
 #
 # actool gets absolute paths: it can resolve relative ones against the
 # folder of an earlier run, such as another checkout's, and then reads and
