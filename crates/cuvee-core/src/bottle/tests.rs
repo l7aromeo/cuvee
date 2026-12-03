@@ -298,3 +298,67 @@ fn a_bottle_folder_that_cannot_be_read_is_an_error() {
     fs::write(&file, b"not a folder").unwrap();
     assert!(matches!(find(&file, &ID), Err(Error::Io { .. })));
 }
+
+/// A bottle folder holding a readable D3DMetal bottle, "Games", and one
+/// named "Broken" whose cxbottle.conf `make` puts at the path it is given.
+fn bottles_with_a_broken_one(make: impl FnOnce(&Path)) -> (TempDir, PathBuf) {
+    let root = TempDir::new().unwrap();
+    for name in ["Games", "Broken"] {
+        fs::create_dir_all(root.path().join(name)).unwrap();
+    }
+    fs::write(root.path().join("Games").join(CONFIG_FILE), D3DMETAL_CONF).unwrap();
+    let conf = root.path().join("Broken").join(CONFIG_FILE);
+    make(&conf);
+    (root, conf)
+}
+
+/// The bottles `find` lists, after checking that "Broken" is listed by its
+/// folder name, with only its reason known, and "Games" as usual.
+fn broken_reason(root: &Path) -> String {
+    let bottles = find(root, &ID).unwrap();
+    let names: Vec<_> = bottles.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, vec!["Broken", "Games"]);
+    let (broken, games) = (&bottles[0], &bottles[1]);
+    assert_eq!(games.unreadable, None);
+    assert_eq!(games.backend, Backend::D3DMetal);
+    let reason = broken.unreadable.clone().expect("Broken is unreadable");
+    assert_eq!(broken.dir, root.join("Broken"));
+    assert_eq!(broken.backend, Backend::Unset);
+    assert!(!broken.nvidia_extension);
+    assert_eq!(
+        broken.identity,
+        BottleIdentity::NotApplicable {
+            reason: reason.clone()
+        }
+    );
+    reason
+}
+
+#[test]
+fn a_bottle_whose_settings_are_not_utf8_is_listed_with_the_reason() {
+    let (root, conf) = bottles_with_a_broken_one(|conf| {
+        fs::write(conf, b"\"CX_GRAPHICS_BACKEND\" = \"d3d\xffmetal\"\n").unwrap();
+    });
+    let reason = broken_reason(root.path());
+    assert!(reason.contains(&conf.display().to_string()), "{reason}");
+    assert!(reason.contains("not UTF-8"), "{reason}");
+    assert!(!reason.contains("CX_GRAPHICS_BACKEND"), "{reason}");
+}
+
+#[test]
+fn a_bottle_whose_settings_are_a_folder_is_listed_with_the_reason() {
+    let (root, conf) = bottles_with_a_broken_one(|conf| fs::create_dir(conf).unwrap());
+    let reason = broken_reason(root.path());
+    let error = fs::read(&conf).unwrap_err().to_string();
+    assert!(reason.contains(&conf.display().to_string()), "{reason}");
+    assert!(reason.contains(&error), "{reason}");
+}
+
+#[test]
+fn a_bottle_whose_settings_are_a_folder_is_not_called_one_without_them() {
+    let (root, conf) = bottles_with_a_broken_one(|conf| fs::create_dir(conf).unwrap());
+    match inspect(&root.path().join("Broken"), &ID) {
+        Err(Error::Io { path, .. }) => assert_eq!(path, conf),
+        other => panic!("expected an error reading {}: {other:?}", conf.display()),
+    }
+}

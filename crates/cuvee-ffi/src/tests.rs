@@ -301,10 +301,32 @@ fn bottles_are_listed_and_a_picked_one_is_judged_the_same() {
     assert!(!bottle.nvidia_extension);
     assert_eq!(bottle.identity, BottleIdentity::NotSet);
     assert_eq!(bottle.family, RunnerKind::CrossOver);
+    assert_eq!(bottle.unreadable, None);
     assert_eq!(
         world.engine().inspect_bottle(text(&world.bottle())),
         Ok(bottle.clone())
     );
+}
+
+#[test]
+fn a_bottle_whose_settings_cannot_be_read_is_listed_with_the_reason() {
+    let world = World::new();
+    let broken = world.bottle().with_file_name("Broken");
+    let conf = broken.join("cxbottle.conf");
+    fs::create_dir_all(&conf).unwrap();
+    let bottles = world.engine().bottles().unwrap();
+    let names: Vec<_> = bottles.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, vec!["Broken", "Games"]);
+    let reason = bottles[0].unreadable.clone().expect("Broken is unreadable");
+    assert!(reason.contains(&text(&conf)), "{reason}");
+    assert_eq!(bottles[0].path, text(&broken));
+    assert_eq!(
+        bottles[0].identity,
+        BottleIdentity::NotApplicable {
+            reason: reason.clone()
+        }
+    );
+    assert_eq!(bottles[1].unreadable, None);
 }
 
 #[test]
@@ -1057,7 +1079,9 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
             },
             copier: Some(core::Copier::Dxmt),
         }],
+        unreadable: Some("made-up reason".into()),
     });
+    assert_eq!(bottle.unreadable.as_deref(), Some("made-up reason"));
     assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);
     assert!(bottle.nvidia_extension_added);
     assert_eq!(

@@ -377,6 +377,10 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     /// DXMT_ENABLE_NVEXT is "1" because Cuvee added it, and still is.
     public var nvidiaExtensionAdded: Bool
     public var pickedByHand: Bool
+    /// Why the engine could not read the bottle's settings, naming the file
+    /// and the error. Nothing else about it is known then, and nothing in
+    /// it can be ticked until they can be read.
+    public var unreadable: String?
 
     public init(
         name: String,
@@ -389,7 +393,8 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         dxmt: ComponentState = .absent,
         nvidiaExtension: Bool = false,
         nvidiaExtensionAdded: Bool = false,
-        pickedByHand: Bool = false
+        pickedByHand: Bool = false,
+        unreadable: String? = nil
     ) {
         self.name = name
         self.path = path
@@ -402,7 +407,17 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         self.nvidiaExtension = nvidiaExtension
         self.nvidiaExtensionAdded = nvidiaExtensionAdded
         self.pickedByHand = pickedByHand
+        self.unreadable = unreadable
     }
+
+    /// What the row says when the bottle's settings cannot be read, nil
+    /// when they can.
+    public var unreadableNote: String? {
+        unreadable.map { "Cuvee cannot read this bottle's settings, so it changes nothing in it: \($0)." }
+    }
+
+    /// What the row says the bottle runs games with.
+    public var backendTitle: String { unreadable == nil ? backend.title : "Settings unreadable" }
 
     /// GPTK's files in the bottle in one state.
     public var gptkFiles: PatchState? { files(of: .gptk) }

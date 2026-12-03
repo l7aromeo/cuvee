@@ -79,11 +79,13 @@ extension AppModel {
     }
 
     /// The bottles shown on a page of a runner family: each of its bottles
-    /// that has a row in some section, once, in the engine's order. A Yaagl
+    /// that has a row in some section or whose settings cannot be read, so
+    /// the page says why, once, in the engine's order. A Yaagl
     /// edition has none; its prefix is part of it.
     public func pageBottles(of kind: RunnerKind) -> [Bottle] {
         bottles.filter { bottle in
-            bottle.runner == kind && PatchSection.allCases.contains { bottles(in: $0).contains(bottle) }
+            bottle.runner == kind
+                && (bottle.unreadable != nil || PatchSection.allCases.contains { bottles(in: $0).contains(bottle) })
         }
     }
 }

@@ -143,6 +143,8 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
     #expect(model.run == .finished(Tally(changed: 1, refused: 3)))
 }
 
+/// Every bottle of the family but "Broken", whose settings cannot be read:
+/// the job would fail on it, so it is left as it is.
 @Test @MainActor func applyTakesTheWholeFamily() async {
     let model = await loaded(.allStates)
     model.setSelected(true, Sample.crossOverPreview, in: .wine)

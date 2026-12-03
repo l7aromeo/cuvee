@@ -322,7 +322,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
 @Test func aBottleKeepsItsFamilyBackendAndIdentity() {
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .dxmt, nvidiaExtension: true, nvidiaExtensionAdded: true,
-        identity: .ownValues(keys: ["dxgi.customDeviceId"]), family: .yaagl, trustsCuveeCa: .missing, mirroredDlls: [])
+        identity: .ownValues(keys: ["dxgi.customDeviceId"]), family: .yaagl, trustsCuveeCa: .missing, mirroredDlls: [],
+        unreadable: nil)
 
     #expect(
         BackendEngine.bottle(bottle)
@@ -331,6 +332,16 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
                 identity: .ownValues(keys: ["dxgi.customDeviceId"]), gptk: .unknown,
                 mirrorParts: [WinePart("Trusted root", .missing)], dxmt: .unknown, nvidiaExtension: true,
                 nvidiaExtensionAdded: true))
+}
+
+@Test func aBottleWhoseSettingsCannotBeReadKeepsTheReason() {
+    let reason = "could not read or write /Bottles/Broken/cxbottle.conf: Is a directory (os error 21)"
+    let bottle = CuveeBackend.Bottle(
+        path: "/Bottles/Broken", name: "Broken", backend: .unset, nvidiaExtension: false,
+        nvidiaExtensionAdded: false, identity: .notApplicable(reason: reason), family: .crossOver,
+        trustsCuveeCa: .missing, mirroredDlls: [], unreadable: reason)
+
+    #expect(BackendEngine.bottle(bottle).unreadable == reason)
 }
 
 @Test func aBottlesMirroredDLLsComeAcrossTrustedRootFirstWithWhoseCopyEachIs() {
@@ -345,7 +356,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
         mirroredDlls: [
             MirroredDll(file: dll("nvapi64.dll", before: .patched, after: .reverted), copier: nil),
             MirroredDll(file: dll("nvngx.dll", before: .original, after: .patched), copier: .dxmt),
-        ])
+        ], unreadable: nil)
 
     #expect(
         BackendEngine.bottle(bottle).mirrorParts == [

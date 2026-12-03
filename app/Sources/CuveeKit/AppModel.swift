@@ -612,6 +612,7 @@ public final class AppModel {
 
     public func eligibility(of bottle: Bottle, in section: PatchSection) -> Eligibility {
         if let reason = unavailableReason(section) { return .unavailable(reason) }
+        if let note = bottle.unreadableNote { return .unavailable(note) }
         switch section {
         case .wine:
             switch bottle.identity {
@@ -690,7 +691,7 @@ public final class AppModel {
     }
 
     public func canRestore(bottle: Bottle, in section: PatchSection) -> Bool {
-        guard unavailableReason(section) == nil else { return false }
+        guard unavailableReason(section) == nil, bottle.unreadable == nil else { return false }
         switch section {
         case .wine: return Self.carriesIdentity(bottle)
         case .gptk:
@@ -1332,7 +1333,9 @@ public final class AppModel {
     /// runner has none to give.
     func familyBottles(of runner: Runner) -> [URL] {
         guard runner.kind.hasBottles else { return [] }
-        return bottles.filter { $0.runner == runner.kind }.map(\.path)
+        // A bottle whose settings cannot be read would fail the whole job;
+        // it is left as it is until they can be.
+        return bottles.filter { $0.runner == runner.kind && $0.unreadable == nil }.map(\.path)
     }
 
     private static func section(of job: Job) -> PatchSection {

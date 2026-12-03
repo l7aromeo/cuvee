@@ -97,6 +97,10 @@ pub struct Bottle {
     /// The NVIDIA DLLs in the bottle's `system32` that Cuvee mirrors, each
     /// with whose copy it is. Filled by the engine, as above.
     pub mirrored_dlls: Vec<MirroredDll>,
+    /// Why the bottle's cxbottle.conf could not be read, naming the file and
+    /// the error. Nothing else about the bottle is known then, and nothing
+    /// may change it until the file can be read.
+    pub unreadable: Option<String>,
 }
 
 /// What a bottle's settings tell its backend about the GPU, as written.
@@ -152,21 +156,46 @@ pub(crate) fn find(dir: &Path, identity: &GpuIdentity) -> Result<Vec<Bottle>> {
             });
         }
     };
+    // A folder with a cxbottle.conf of any kind is a bottle; one whose file
+    // cannot be read is listed with the reason rather than left out.
     let mut bottles: Vec<Bottle> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.join(CONFIG_FILE).is_file())
-        .filter_map(|p| inspect(&p, identity).ok())
+        .filter(|p| fs::symlink_metadata(p.join(CONFIG_FILE)).is_ok())
+        .map(|p| inspect(&p, identity).unwrap_or_else(|e| unreadable(&p, &e)))
         .collect();
     bottles.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(bottles)
 }
 
+/// The bottle at `dir` whose settings could not be read, known by its
+/// folder name and `error` only.
+fn unreadable(dir: &Path, error: &Error) -> Bottle {
+    let reason = error.to_string();
+    Bottle {
+        dir: dir.to_path_buf(),
+        name: folder_name(dir),
+        backend: Backend::Unset,
+        nvidia_extension: false,
+        nvidia_extension_added: false,
+        identity: BottleIdentity::NotApplicable {
+            reason: reason.clone(),
+        },
+        family: RunnerKind::CrossOver,
+        trusts_cuvee_ca: FileState::Missing,
+        mirrored_dlls: Vec::new(),
+        unreadable: Some(reason),
+    }
+}
+
+fn folder_name(dir: &Path) -> String {
+    dir.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
     let conf = Conf::read(dir)?;
-    let name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = folder_name(dir);
     let Some(env) = conf.env() else {
         return Ok(Bottle {
             dir: dir.to_path_buf(),
@@ -180,6 +209,7 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
             family: RunnerKind::CrossOver,
             trusts_cuvee_ca: FileState::Missing,
             mirrored_dlls: Vec::new(),
+            unreadable: None,
         });
     };
     let backend = env
@@ -203,6 +233,7 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
         family: RunnerKind::CrossOver,
         trusts_cuvee_ca: FileState::Missing,
         mirrored_dlls: Vec::new(),
+        unreadable: None,
     })
 }
 
@@ -369,7 +400,9 @@ impl Env {
 impl Conf {
     fn read(dir: &Path) -> Result<Conf> {
         let path = dir.join(CONFIG_FILE);
-        if !path.is_file() {
+        // Only a missing file means no bottle; one that is there but cannot
+        // be read, such as a folder, is an error reading it.
+        if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             return Err(Error::NotBottle {
                 path: dir.to_path_buf(),
                 why: format!("it has no {CONFIG_FILE}"),

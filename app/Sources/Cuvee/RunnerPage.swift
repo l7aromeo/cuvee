@@ -310,13 +310,19 @@ private struct BottleRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(bottle.name).font(PageType.body.weight(.medium)).foregroundStyle(Palette.ink)
-                Text("\(bottle.backend.title) · \(bottle.path.path(percentEncoded: false).abbreviatingHome)")
+                Text("\(bottle.backendTitle) · \(bottle.path.path(percentEncoded: false).abbreviatingHome)")
                     .font(PageType.secondary)
                     .foregroundStyle(Palette.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            GamesSeeCard(seen: model.gamesSee[bottle.path], compact: true)
+            // Nothing else about a bottle is known while its settings cannot
+            // be read, so the row says only why.
+            if let note = bottle.unreadableNote {
+                Note(text: note, symbol: "exclamationmark.triangle", tint: .orange)
+            } else {
+                GamesSeeCard(seen: model.gamesSee[bottle.path], compact: true)
+            }
             ForEach(sections, id: \.self) { section in
                 PatchRow(
                     title: section == .gptk ? "Game Porting Toolkit" : "DXMT",

@@ -492,6 +492,18 @@ enum Sample {
     static let yaaglZZZ = home.appending(path: "Library/Application Support/Yaagl ZZZ OS", directoryHint: .isDirectory)
     static let bottleRoot = home.appending(path: "CrossOverBottles", directoryHint: .isDirectory)
 
+    /// A bottle whose cxbottle.conf the engine could not read, as it lists
+    /// one: by its folder name, with the error as the reason.
+    static var unreadableBottle: Bottle {
+        let dir = bottleRoot.appending(path: "Broken", directoryHint: .isDirectory)
+        let reason =
+            "could not read or write \(dir.appending(path: "cxbottle.conf").path(percentEncoded: false)): "
+            + "Permission denied (os error 13)"
+        return Bottle(
+            name: "Broken", path: dir, runner: .crossover, backend: .unset, identity: .notApplicable(reason: reason),
+            unreadable: reason)
+    }
+
     /// A bottle's trusted root and NVIDIA DLLs: `copier`'s copies with the
     /// root trusted, or the vendor's without it.
     static func dxmtBottleParts(copier: DLLCopier?) -> [WinePart] {
@@ -651,6 +663,7 @@ enum Sample {
                         backend: .other("wined3d"),
                         identity: .notApplicable(
                             reason: "The identity applies to D3DMetal and DXMT bottles; this one uses wined3d.")),
+                    Self.unreadableBottle,
                 ],
                 failing: [failingBottle]
             )
