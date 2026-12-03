@@ -110,6 +110,11 @@ public actor PreviewEngine: PatchEngine {
     /// True once a job was refused for it. Like macOS, the sample then
     /// answers checks of the disk with the refusal too, until it is granted.
     private var refusedAppManagement = false
+    /// The downloads the sample keeps for reuse, by kind, the most recent
+    /// last: like the engine, the last ``keptPerKind`` of each.
+    private var kept: [PatchSection: [(name: String, bytes: Int64)]] = [:]
+    /// Downloads kept of each kind, as the engine keeps them.
+    static let keptPerKind = 2
 
     public init(
         scenario: Scenario = .typical,
@@ -313,6 +318,33 @@ public actor PreviewEngine: PatchEngine {
         }
     }
 
+    // MARK: - Downloads kept for reuse
+
+    public func keptDownloadsSize() async throws -> UInt64 {
+        UInt64(kept.values.joined().reduce(0) { $0 + $1.bytes })
+    }
+
+    public func clearKeptDownloads() async throws -> UInt64 {
+        let freed = try await keptDownloadsSize()
+        kept = [:]
+        return freed
+    }
+
+    /// Uses the download kept as `name`, saying so; false when none is.
+    private func reuse(_ name: String, in section: PatchSection, emit: @Sendable (JobEvent) -> Void) -> Bool {
+        guard let index = kept[section]?.firstIndex(where: { $0.name == name }),
+            let entry = kept[section]?.remove(at: index)
+        else { return false }
+        kept[section, default: []].append(entry)
+        emit(.log("Reusing \(name) kept in Downloads"))
+        return true
+    }
+
+    private func keep(_ name: String, bytes: Int64, in section: PatchSection) {
+        kept[section, default: []].append((name, bytes))
+        kept[section] = Array(kept[section, default: []].suffix(Self.keptPerKind))
+    }
+
     // MARK: - Simulation
 
     func pause() async throws {
@@ -340,14 +372,22 @@ public actor PreviewEngine: PatchEngine {
                 throw Sample.signInNeeded
             }
             emit(.step(Sample.keychainStep))
-            downloaded = try await download(
-                "GPTK \(version.version)", size: diskImageSize ?? Self.diskImageSize, total: diskImageSize,
-                cancellation: cancellation, emit: emit)
+            let name = "GPTK \(version.version)"
+            if !reuse(name, in: .gptk, emit: emit) {
+                let size = diskImageSize ?? Self.diskImageSize
+                downloaded = try await download(
+                    name, size: size, total: diskImageSize, cancellation: cancellation, emit: emit)
+                if downloaded { keep(name, bytes: size, in: .gptk) }
+            }
         case .installDXMT(let build?, let d3d12, _, _, _):
             emit(.step(Sample.keychainStep))
-            downloaded = try await download(
-                "DXMT \(build.shortName)" + (d3d12 ? " with Direct3D 12" : ""), size: Self.dxmtArchiveSize,
-                total: Self.dxmtArchiveSize, cancellation: cancellation, emit: emit)
+            let name = "DXMT \(build.shortName)"
+            if !reuse(name, in: .dxmt, emit: emit) {
+                downloaded = try await download(
+                    name + (d3d12 ? " with Direct3D 12" : ""), size: Self.dxmtArchiveSize,
+                    total: Self.dxmtArchiveSize, cancellation: cancellation, emit: emit)
+                if downloaded { keep(name, bytes: Self.dxmtArchiveSize, in: .dxmt) }
+            }
         default:
             break
         }

@@ -12,6 +12,7 @@ mod certstore;
 mod crossover;
 mod digest;
 mod dmg;
+mod downloads;
 mod dxmt;
 mod engine;
 mod error;

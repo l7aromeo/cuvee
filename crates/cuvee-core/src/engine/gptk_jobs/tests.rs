@@ -464,6 +464,8 @@ fn a_cancel_after_one_install_reports_it_and_leaves_the_rest() {
     );
     assert_eq!(report.installs[1].source, GptkSource::CodeWeavers);
     f.nothing_attached_or_downloaded();
+    // The image was whole and checked before the cancel, so it is kept.
+    assert_eq!(fs::read(kept_image(&f)).unwrap(), image());
 }
 
 #[test]
@@ -1340,4 +1342,219 @@ fn a_bundle_refusing_the_write_stops_gptk_before_it_starts() {
         );
     }
     assert_eq!(bundle(), before);
+}
+
+// MARK: Images kept for reuse
+
+/// Where the image of `release()` is kept.
+fn kept_image(f: &Fixture) -> PathBuf {
+    crate::downloads::kept_dir(&f.paths)
+        .join("GPTK/Sample_Kit")
+        .join(IMAGE_NAME)
+}
+
+/// The images the server handed out.
+fn image_downloads(f: &Fixture) -> usize {
+    f.server
+        .seen()
+        .iter()
+        .filter(|seen| seen.target.starts_with("/cdn"))
+        .count()
+}
+
+/// The release at `remote_path`, otherwise `release()`.
+fn release_at(remote_path: &str) -> GptkRelease {
+    GptkRelease {
+        remote_path: remote_path.into(),
+        ..release()
+    }
+}
+
+/// Writes a record for the kept `image` as it is now, so only the checks
+/// after the shelf's can refuse it.
+fn record_as_is(image: &Path) {
+    let data = fs::read(image).unwrap();
+    fs::write(
+        image.with_file_name("record"),
+        format!(
+            "{}  {}  {IMAGE_NAME}\n",
+            crate::digest::sha256_hex(&data),
+            data.len()
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_second_install_reuses_the_kept_image_and_says_so() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let engine = f.engine();
+    f.install(
+        &engine,
+        std::slice::from_ref(&app),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(kept_image(&f)).unwrap(), image());
+
+    let sink = Recorder::default();
+    let report = f
+        .install(&engine, &[app], &sink, &CancelToken::new())
+        .unwrap();
+    assert_eq!(outcomes(&report), [TargetOutcome::Done], "{:?}", sink.lines);
+    assert_eq!(image_downloads(&f), 1);
+    assert_eq!(
+        *sink.steps.borrow(),
+        [
+            signing::KEYCHAIN_STEP,
+            "Checking GPTK",
+            "Installing GPTK into CrossOver"
+        ]
+    );
+    assert!(sink.progress.borrow().is_empty());
+    assert!(
+        sink.lines
+            .borrow()
+            .contains(&"Reusing GPTK 9.0 kept in Downloads".to_owned()),
+        "{:?}",
+        sink.lines
+    );
+    assert!(kept_image(&f).exists());
+    f.nothing_attached_or_downloaded();
+}
+
+#[test]
+fn a_kept_image_changed_since_is_refused_and_downloaded_again() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let engine = f.engine();
+    f.install(
+        &engine,
+        std::slice::from_ref(&app),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let mut changed = image();
+    let middle = changed.len() / 2;
+    changed[middle] ^= 0xff;
+    fs::write(kept_image(&f), &changed).unwrap();
+
+    let sink = Recorder::default();
+    let report = f
+        .install(&engine, &[app], &sink, &CancelToken::new())
+        .unwrap();
+    assert_eq!(outcomes(&report), [TargetOutcome::Done], "{:?}", sink.lines);
+    assert_eq!(image_downloads(&f), 2);
+    assert_eq!(
+        sink.steps.borrow()[..2],
+        [signing::KEYCHAIN_STEP, "Downloading GPTK"]
+    );
+    assert!(
+        sink.lines.borrow().contains(
+            &"GPTK 9.0 kept in Downloads was not reused: GPTK.dmg's checksum is not the one expected. It is downloaded again."
+                .to_owned()
+        ),
+        "{:?}",
+        sink.lines
+    );
+    assert_eq!(fs::read(kept_image(&f)).unwrap(), image());
+}
+
+#[test]
+fn a_kept_image_that_is_not_a_disk_image_or_fails_hdiutil_is_downloaded_again() {
+    let mut damaged = image();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 0xff;
+    // Not a disk image at all; then one whose trailer holds but whose
+    // checksums hdiutil refuses.
+    for (kept, why) in [
+        (b"not a disk image".to_vec(), "GPTK.dmg is not a disk image"),
+        (damaged, ""),
+    ] {
+        let f = fixture();
+        let _hdiutil = hdiutil_lock();
+        let app = f.app("CrossOver");
+        let engine = f.engine();
+        f.install(
+            &engine,
+            std::slice::from_ref(&app),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        fs::write(kept_image(&f), &kept).unwrap();
+        record_as_is(&kept_image(&f));
+
+        let sink = Recorder::default();
+        let report = f
+            .install(&engine, &[app], &sink, &CancelToken::new())
+            .unwrap();
+        assert_eq!(outcomes(&report), [TargetOutcome::Done], "{:?}", sink.lines);
+        assert_eq!(image_downloads(&f), 2);
+        let lines = sink.lines.borrow();
+        let refused = lines
+            .iter()
+            .find(|line| line.starts_with("GPTK 9.0 kept in Downloads was not reused: "))
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        assert!(refused.ends_with(". It is downloaded again."), "{refused}");
+        assert!(refused.contains(why), "{refused}");
+        assert_eq!(fs::read(kept_image(&f)).unwrap(), image());
+        f.nothing_attached_or_downloaded();
+    }
+}
+
+#[test]
+fn an_image_that_is_not_a_disk_image_is_not_kept() {
+    let server = apple(b"not a disk image".to_vec());
+    let mut f = fixture();
+    f.server = server;
+    let app = f.app("CrossOver");
+    let error = f
+        .install(
+            &f.engine(),
+            &[app],
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::Apple(_)), "{error:?}");
+    assert!(!crate::downloads::kept_dir(&f.paths).exists());
+    f.nothing_attached_or_downloaded();
+}
+
+#[test]
+fn only_the_last_two_images_are_kept() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let engine = f.engine();
+    for name in ["First", "Second", "Third"] {
+        engine
+            .install_gptk(
+                &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
+                &[],
+                &release_at(&format!("/Developer_Tools/{name}/{name}.dmg")),
+                &mut Fixture::cookies(),
+                &Recorder::default(),
+                &CancelToken::new(),
+            )
+            .unwrap();
+    }
+    let mut kept: Vec<String> = fs::read_dir(crate::downloads::kept_dir(&f.paths).join("GPTK"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["Second", "Third"]);
+}
+
+#[test]
+fn an_image_is_kept_by_its_file_s_name_unless_that_is_hidden() {
+    assert_eq!(kept_name(&release()).as_deref(), Some("Sample_Kit"));
+    assert_eq!(kept_name(&release_at("/Developer_Tools/Kit/.dmg")), None);
 }

@@ -90,7 +90,9 @@ struct PlanBar: View {
 
 /// What Cuvee did in this launch: the log, selectable and copyable.
 struct ActivityPage: View {
-    let lines: [LogLine]
+    let model: AppModel
+
+    private var lines: [LogLine] { model.log }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -108,6 +110,20 @@ struct ActivityPage: View {
             }
             .padding([.horizontal, .bottom], PanelMetrics.contentInset)
             .padding(.top, PanelMetrics.titleGap)
+            if let kept = model.keptDownloadsLine {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(kept)
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Clear Downloads") { Task { await model.clearKeptDownloads() } }
+                        .controlSize(.small)
+                        .disabled(!model.canClearKeptDownloads)
+                        .help("Delete the kept GPTK and DXMT downloads. The next install downloads again.")
+                }
+                .padding([.horizontal, .bottom], PanelMetrics.contentInset)
+            }
             if lines.isEmpty {
                 Text("Nothing has run yet.")
                     .foregroundStyle(Palette.secondaryInk)

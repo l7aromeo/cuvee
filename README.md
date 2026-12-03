@@ -89,7 +89,10 @@ it.
 Cuvee keeps what it needs in `~/Library/Application Support/Cuvee`: the
 originals under `Originals/<runner>/<version>`, each bottle's under
 `Bottles/`, a record of what it installed under `Installed/`, its public
-certificates under `Signing/`, and downloads while they are prepared.
+certificates under `Signing/`, and its downloads under `Downloads/`. The
+last two GPTK images and DXMT builds stay in `Downloads/Kept`, so installing
+one again downloads nothing; each is checked again as a fresh download is
+before it is used. Activity shows the space they take, with Clear Downloads.
 
 Cuvee ships no part of CrossOver, Yaagl, the Game Porting Toolkit or DXMT.
 The Game Porting Toolkit is downloaded from Apple under Apple's terms, with

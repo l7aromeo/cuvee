@@ -107,3 +107,17 @@ fn a_bundle_taking_the_write_lets_the_job_run() {
             .all(|p| !p.ends_with(".cuvee-write-check"))
     );
 }
+
+#[test]
+fn the_downloads_kept_are_sized_and_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under_home(&dir.path().join("home"));
+    let engine = Engine::new(paths.clone());
+    assert_eq!(engine.kept_downloads_size().unwrap(), 0);
+    let entry = crate::downloads::kept_dir(&paths).join("GPTK/Sample_Kit");
+    std::fs::create_dir_all(&entry).unwrap();
+    std::fs::write(entry.join("GPTK.dmg"), [0; 300]).unwrap();
+    assert_eq!(engine.kept_downloads_size().unwrap(), 300);
+    assert_eq!(engine.clear_kept_downloads().unwrap(), 300);
+    assert_eq!(engine.kept_downloads_size().unwrap(), 0);
+}

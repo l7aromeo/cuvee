@@ -407,6 +407,7 @@ fn a_cancel_during_the_download_changes_no_runner() {
         .unwrap_err();
     assert!(matches!(error, Error::Cancelled), "{error:?}");
     assert_eq!(both(&runners), before);
+    assert!(setup.nothing_kept());
 }
 
 #[test]
@@ -436,6 +437,8 @@ fn a_cancel_after_one_runner_reports_it_and_leaves_the_rest() {
         ]
     );
     assert_eq!(snapshot(&runners.yaagl), yaagl_before);
+    // The build was whole and checked before the cancel, so it is kept.
+    assert_eq!(setup.kept().len(), 1);
 }
 
 #[test]

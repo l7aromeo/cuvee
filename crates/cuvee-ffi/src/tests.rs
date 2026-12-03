@@ -1911,3 +1911,20 @@ fn picked(runners: Vec<String>) -> Vec<RunnerCard> {
         })
         .collect()
 }
+
+#[test]
+fn the_downloads_kept_are_sized_and_cleared_through_the_engine() {
+    let world = World::new();
+    let engine = world.engine();
+    assert_eq!(engine.kept_downloads_size().unwrap(), 0);
+    let entry = world
+        .home()
+        .join("Library/Application Support/Cuvee/Downloads/Kept/DXMT/v0.80-0123456789ab");
+    fs::create_dir_all(&entry).unwrap();
+    fs::write(entry.join("dxmt-v0.80-builtin.tar.gz"), [0; 300]).unwrap();
+    fs::write(entry.join("record"), [0; 20]).unwrap();
+    assert_eq!(engine.kept_downloads_size().unwrap(), 320);
+    assert_eq!(engine.clear_kept_downloads().unwrap(), 320);
+    assert_eq!(engine.kept_downloads_size().unwrap(), 0);
+    assert!(!entry.exists());
+}
