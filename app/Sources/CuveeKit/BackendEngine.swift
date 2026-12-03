@@ -414,7 +414,7 @@ extension BackendEngine {
                     layer: layer(report.layer), backend: report.backend.map(backend), source: report.source,
                     card: report.card, deviceID: report.deviceId, driver: report.driver,
                     whyUnknown: report.whyUnknown, disagreement: report.disagreement,
-                    remedies: report.remedies.map(remedy), leftAsIs: report.leftAsIs)
+                    remedies: report.remedies.map(remedy), leftAsIs: report.leftAsIs, tells: report.tells)
             })
     }
 
@@ -483,8 +483,9 @@ extension BackendEngine {
             card: runner.card.map(card),
             dxmt: dxmt(view),
             dxmtCard: (try? view?.get()).flatMap(nvapiCard),
-            dxmtNotes: (try? view?.get()).map(dxmtNotes) ?? [],
+            dxmtNotes: (try? view?.get()).map { dxmtNotes($0, kind: kind(runner.kind)) } ?? [],
             dxmtHasD3D12: (try? view?.get())?.d3d12 ?? false,
+            dxmtRestorable: (try? view?.get()).map(dxmtRestorable) ?? true,
             blockers: runner.blockers.map(blocker)
         )
     }
@@ -537,9 +538,29 @@ extension BackendEngine {
     /// The note on a DXMT that has Direct3D 12.
     static let d3d12InstalledNote = "Direct3D 12 is installed."
 
+    /// Whether Restore can put back the DXMT a runner shipped with, once
+    /// Cuvee's replaces what is there: not where an earlier tool's build
+    /// was replaced, which kept nothing.
+    static func dxmtRestorable(_ view: DxmtView) -> Bool {
+        switch view.source {
+        case .earlierTool: false
+        case .cuvee: view.originalKept
+        default: true
+        }
+    }
+
+    /// The way back to a runner's own DXMT when Cuvee kept none, as the
+    /// engine's Restore says it.
+    static func dxmtWayBack(_ kind: RunnerKind) -> String {
+        switch kind {
+        case .crossover: "Reinstalling CrossOver brings its own DXMT back."
+        case .yaagl: "Yaagl's launcher downloads its own DXMT again when the version it stored differs."
+        }
+    }
+
     /// What the window says of a runner's DXMT beyond its state, from the
     /// engine's reading of the folder.
-    static func dxmtNotes(_ view: DxmtView) -> [String] {
+    static func dxmtNotes(_ view: DxmtView, kind: RunnerKind) -> [String] {
         var notes: [String] = []
         switch view.nvapi {
         case .patched(let told): notes.append(nvapiPatchedNote(card(told)))
@@ -550,7 +571,9 @@ extension BackendEngine {
         case .earlierTool:
             notes.append("Built and signed by an earlier tool. Installing replaces it and keeps nothing to restore.")
         case .cuvee where !view.originalKept:
-            notes.append("The vendor's DXMT was not kept, so Restore cannot put it back.")
+            notes.append(
+                "The vendor's DXMT was not kept, because another tool had replaced it first, so Restore cannot "
+                    + "put it back. \(dxmtWayBack(kind))")
         default:
             break
         }

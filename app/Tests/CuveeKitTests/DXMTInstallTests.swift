@@ -229,22 +229,34 @@ func aDXMTFolderReadsAsItsSource(_ source: DxmtSource, _ state: ComponentState) 
 }
 
 @Test func theNotesSayWhatTheFolderHolds() {
-    #expect(BackendEngine.dxmtNotes(view(source: .vendor)) == ["Its NVAPI tells the RTX 4090."])
+    #expect(BackendEngine.dxmtNotes(view(source: .vendor), kind: .crossover) == ["Its NVAPI tells the RTX 4090."])
     #expect(
-        BackendEngine.dxmtNotes(view(source: .vendor, nvapi: .patched(card: .rtx4080)))
+        BackendEngine.dxmtNotes(view(source: .vendor, nvapi: .patched(card: .rtx4080)), kind: .crossover)
             == ["Its NVAPI tells the RTX 4080."])
     #expect(
-        BackendEngine.dxmtNotes(view(source: .vendor, nvapi: .asShipped(why: "Yaagl keeps DXMT's own"), d3d12: true))
+        BackendEngine.dxmtNotes(
+            view(source: .vendor, nvapi: .asShipped(why: "Yaagl keeps DXMT's own"), d3d12: true), kind: .crossover)
             == ["Its NVAPI is as DXMT ships it: Yaagl keeps DXMT's own", "Direct3D 12 is installed."])
     #expect(
-        BackendEngine.dxmtNotes(view(source: .earlierTool)).last
+        BackendEngine.dxmtNotes(view(source: .earlierTool), kind: .crossover).last
             == "Built and signed by an earlier tool. Installing replaces it and keeps nothing to restore.")
     #expect(
-        BackendEngine.dxmtNotes(view(source: .cuvee(build: "v0.80"), originalKept: false)).last
-            == "The vendor's DXMT was not kept, so Restore cannot put it back.")
+        BackendEngine.dxmtNotes(view(source: .cuvee(build: "v0.80"), originalKept: false), kind: .crossover).last
+            == "The vendor's DXMT was not kept, because another tool had replaced it first, so Restore cannot "
+            + "put it back. Reinstalling CrossOver brings its own DXMT back.")
+    #expect(
+        BackendEngine.dxmtNotes(view(source: .cuvee(build: "v0.80"), originalKept: false), kind: .yaagl).last?
+            .hasSuffix("Yaagl's launcher downloads its own DXMT again when the version it stored differs.") == true)
     // Kept, or not Cuvee's: nothing to warn of.
-    #expect(BackendEngine.dxmtNotes(view(source: .cuvee(build: "v0.80"))).count == 1)
-    #expect(BackendEngine.dxmtNotes(view(source: .vendor, originalKept: false)).count == 1)
+    #expect(BackendEngine.dxmtNotes(view(source: .cuvee(build: "v0.80")), kind: .crossover).count == 1)
+    #expect(BackendEngine.dxmtNotes(view(source: .vendor, originalKept: false), kind: .crossover).count == 1)
+}
+
+@Test func restoreCanPutBackTheRunnersOwnDXMTUnlessAnEarlierToolsWasReplaced() {
+    #expect(BackendEngine.dxmtRestorable(view(source: .vendor, originalKept: false)))
+    #expect(BackendEngine.dxmtRestorable(view(source: .cuvee(build: "v0.80"))))
+    #expect(!BackendEngine.dxmtRestorable(view(source: .cuvee(build: "v0.80"), originalKept: false)))
+    #expect(!BackendEngine.dxmtRestorable(view(source: .earlierTool)))
 }
 
 // MARK: - The model

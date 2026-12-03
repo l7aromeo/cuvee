@@ -132,9 +132,12 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
     #expect(preview.wine == .patched)
     #expect(model.status(of: preview) == .needsAttention)
     #expect(model.statusLabel(of: preview) == "Needs attention: games may see different cards")
-    // The same bottle under the unpatched CrossOver agrees with its Wine.
+    // The same bottle under the unpatched CrossOver is read with that one's
+    // Wine, so Preview's sentence does not show there.
     let crossOver = try #require(model.runners.first { $0.path == Sample.crossOver })
-    #expect(model.status(of: crossOver) == .consistent)
+    let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
+    let under = try #require(model.gamesSee(of: bottle, on: crossOver)?.value)
+    #expect(!under.disagreements.contains(Sample.dxmtNVAPIDisagrees))
 }
 
 @Test @MainActor func aDisagreementInTheRunnersOwnReadingNeedsAttention() async throws {

@@ -3,9 +3,10 @@ import CuveeKit
 import SwiftUI
 
 /// What games are told about the graphics card: the card Wine names, its
-/// driver, and a pill per layer. A layer that tells games something else is
-/// the most important thing a page can show, so it heads the card in the
-/// engine's words.
+/// driver, and a pill per layer saying what that layer reports. Why a layer
+/// could not be read is said in words under the pills. A layer that tells
+/// games something else is the most important thing a page can show, so it
+/// heads the card in the engine's words.
 struct GamesSeeCard: View {
     let model: AppModel
     /// The runner whose page shows the card, whose rows its remedies tick.
@@ -38,22 +39,30 @@ struct GamesSeeCard: View {
                 if !compact {
                     Text("Games see").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(games.card ?? "No NVIDIA card")
-                        .font(.system(size: headlineSize, weight: .semibold))
-                        .tracking(PageType.titleTracking)
-                        .foregroundStyle(Palette.ink)
-                    if let driver = games.driver {
-                        Text("Driver \(driver)").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                // The pills go under the card's name when one line cannot
+                // hold both.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        headline(games)
+                        Spacer(minLength: 8)
+                        pills(games)
                     }
-                    Spacer(minLength: 8)
-                    pills(games)
+                    VStack(alignment: .leading, spacing: 6) {
+                        headline(games)
+                        pills(games)
+                    }
                 }
                 if games.card == nil, let why = games.readings.first(where: { $0.layer == .wine })?.whyUnknown {
                     Text(why).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                 }
+                ForEach(games.notes, id: \.self) { note in
+                    Text(note)
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             if !games.disagreeing.isEmpty {
                 DisagreementBlock(model: model, runner: runner, disagreements: games.disagreeing, compact: compact)
             }
@@ -64,10 +73,24 @@ struct GamesSeeCard: View {
         }
     }
 
+    /// The card Wine names and its driver, read as one element.
+    private func headline(_ games: GamesSee) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(games.card ?? "No NVIDIA card")
+                .font(.system(size: headlineSize, weight: .semibold))
+                .tracking(PageType.titleTracking)
+                .foregroundStyle(Palette.ink)
+            if let driver = games.driver {
+                Text("Driver \(driver)").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     private func pills(_ games: GamesSee) -> some View {
         HStack(spacing: 6) {
             ForEach(GamesSeeLayer.allCases, id: \.self) { layer in
-                LayerPill(layer: layer, status: games.status(of: layer))
+                LayerPill(layer: layer, tells: games.tells(of: layer), status: games.status(of: layer))
             }
         }
     }
@@ -175,10 +198,13 @@ private struct RemedyLine: View {
     }
 }
 
-/// One layer's pill: a check when it agrees with Wine, a warning when it
-/// tells games something else, a question mark when it could not be read.
+/// One layer's pill: the layer and what it reports, with a check when it
+/// agrees with Wine, a warning when it tells games something else, a
+/// question mark when it could not be read. Each is an element of its own,
+/// read out with what the pill shows.
 private struct LayerPill: View {
     let layer: GamesSeeLayer
+    let tells: String?
     let status: LayerStatus
 
     var body: some View {
@@ -194,8 +220,13 @@ private struct LayerPill: View {
         }
     }
 
+    /// The layer's name and, where it was read, what it reports.
+    private var title: String {
+        tells.map { "\(layer.title) \($0)" } ?? layer.title
+    }
+
     private func pill(symbol: String, tint: Color, help: String) -> some View {
-        Label(layer.title, systemImage: symbol)
+        Label(title, systemImage: symbol)
             .labelStyle(.titleAndIcon)
             .font(PageType.secondary.weight(.medium))
             .lineLimit(1)
@@ -205,7 +236,8 @@ private struct LayerPill: View {
             .padding(.vertical, 3)
             .background(tint.opacity(Self.fill), in: .capsule)
             .help(help)
-            .accessibilityLabel("\(layer.title): \(help)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(title): \(help)")
     }
 
     /// The pill's fill behind its tint.

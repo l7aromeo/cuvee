@@ -1213,6 +1213,9 @@ pub struct LayerReport {
     /// Why Cuvee leaves the file it was read from as it is, when it cannot
     /// patch it but still reads the card it names.
     pub left_as_is: Option<String>,
+    /// What the layer reports, in a few words; none when nothing could be
+    /// read.
+    pub tells: Option<String>,
 }
 
 /// What makes a disagreeing layer agree with Wine.
@@ -1270,6 +1273,7 @@ impl From<core::LayerReport> for LayerReport {
             disagreement: report.disagreement,
             remedies: report.remedies.into_iter().map(Into::into).collect(),
             left_as_is: report.left_as_is,
+            tells: report.tells,
         }
     }
 }

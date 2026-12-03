@@ -220,7 +220,7 @@ private struct ComponentRow: View {
         switch section {
         case .wine: InfoText.wine(runner.kind)
         case .gptk: InfoText.gptkInstall
-        case .dxmt: InfoText.dxmtInstall
+        case .dxmt: InfoText.dxmtInstall(restorable: runner.dxmtRestorable)
         }
     }
 
@@ -234,12 +234,17 @@ private struct ComponentRow: View {
         }
     }
 
-    /// The row's own line: a bottle the last run did not finish, else what
-    /// the Wine state means.
+    /// The row's own line: for the GPU identity, a bottle the last run did
+    /// not finish, else what the Wine state means, then each GPTK folder it
+    /// leaves out, which only Activity would show otherwise.
     private var note: String? {
         switch section {
-        case .wine: BottleIdentityText.problem(model, runner) ?? RunnerText.wineNote(runner.wine)
-        case .gptk, .dxmt: model.usageNote(of: runner, in: section)
+        case .wine:
+            let lines =
+                [BottleIdentityText.problem(model, runner) ?? RunnerText.wineNote(runner.wine)].compactMap { $0 }
+                + model.identityLeftOut(of: runner)
+            return lines.isEmpty ? nil : lines.joined(separator: "\n")
+        case .gptk, .dxmt: return model.usageNote(of: runner, in: section)
         }
     }
 

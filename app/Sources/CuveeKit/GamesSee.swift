@@ -38,6 +38,35 @@ public struct GamesSee: Sendable, Hashable {
         }
     }
 
+    /// What one layer reports, in the engine's few words: each distinct
+    /// answer of its readings, in their order; nil when none could be read.
+    public func tells(of layer: GamesSeeLayer) -> String? {
+        var told: [String] = []
+        for reading in readings where reading.layer == layer {
+            if let tells = reading.tells ?? reading.card, !told.contains(tells) { told.append(tells) }
+        }
+        return told.isEmpty ? nil : told.joined(separator: " / ")
+    }
+
+    /// What the card says in words under its pills, one line per layer:
+    /// why a layer could not be read, and why Cuvee leaves a file it reads
+    /// as it is where that layer agrees, so no reason hides in a tooltip.
+    public var notes: [String] {
+        GamesSeeLayer.allCases.flatMap { layer -> [String] in
+            var lines: [String] = []
+            if case .unknown(let whys) = status(of: layer) {
+                lines.append("\(layer.title): " + Self.distinct(whys).joined(separator: " "))
+            }
+            let leftAsIs = readings.filter { $0.layer == layer && $0.disagreement == nil }.compactMap(\.leftAsIs)
+            lines += Self.distinct(leftAsIs).map { "\(layer.title): \($0)" }
+            return lines
+        }
+    }
+
+    private static func distinct(_ lines: [String]) -> [String] {
+        lines.reduce(into: []) { kept, line in if !kept.contains(line) { kept.append(line) } }
+    }
+
     /// What one layer's pill shows.
     public func status(of layer: GamesSeeLayer) -> LayerStatus {
         let ofLayer = readings.filter { $0.layer == layer }
@@ -142,11 +171,14 @@ public struct LayerReading: Sendable, Hashable {
     /// Why Cuvee leaves the file it was read from as it is, when it cannot
     /// patch it but still reads the card it names.
     public var leftAsIs: String?
+    /// What it reports, in the engine's few words: a card's short name,
+    /// this Mac's GPU, or PCI ids. Nil when nothing could be read.
+    public var tells: String?
 
     public init(
         layer: GamesSeeLayer, backend: GraphicsBackend? = nil, source: String? = nil, card: String? = nil,
         deviceID: UInt16? = nil, driver: String? = nil, whyUnknown: String? = nil, disagreement: String? = nil,
-        remedies: [Remedy] = [], leftAsIs: String? = nil
+        remedies: [Remedy] = [], leftAsIs: String? = nil, tells: String? = nil
     ) {
         self.layer = layer
         self.backend = backend
@@ -158,8 +190,9 @@ public struct LayerReading: Sendable, Hashable {
         self.disagreement = disagreement
         self.remedies = remedies
         self.leftAsIs = leftAsIs
+        self.tells = tells
     }
 
-    /// True when it names neither a card nor a device.
-    var isUnknown: Bool { card == nil && deviceID == nil }
+    /// True when it reports nothing that could be read.
+    var isUnknown: Bool { tells == nil && card == nil && deviceID == nil }
 }

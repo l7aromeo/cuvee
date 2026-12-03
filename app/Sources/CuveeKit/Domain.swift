@@ -298,6 +298,10 @@ public struct Runner: Identifiable, Sendable, Hashable {
     public var dxmtNotes: [String]
     /// True when its DXMT folder holds Direct3D 12's DLL.
     public var dxmtHasD3D12: Bool
+    /// Whether Restore can put back the DXMT it shipped with once Cuvee's
+    /// replaces what is there: false where an earlier tool's build was
+    /// replaced, which kept nothing.
+    public var dxmtRestorable: Bool
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
     /// True when the user picked it by hand rather than it being found.
@@ -320,6 +324,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         dxmtCard: Card? = nil,
         dxmtNotes: [String] = [],
         dxmtHasD3D12: Bool = false,
+        dxmtRestorable: Bool = true,
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
     ) {
@@ -339,6 +344,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.dxmtCard = dxmtCard
         self.dxmtNotes = dxmtNotes
         self.dxmtHasD3D12 = dxmtHasD3D12
+        self.dxmtRestorable = dxmtRestorable
         self.blockers = blockers
         self.pickedByHand = pickedByHand
     }

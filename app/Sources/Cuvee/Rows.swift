@@ -22,7 +22,9 @@ struct InfoButton: View {
         .buttonStyle(.borderless)
         .help(text)
         .accessibilityLabel("About \(subject)")
-        .popover(isPresented: $isShown, arrowEdge: .trailing) {
+        // Below the button, or above where there is no room below: a
+        // popover beside it is centred on it and can run off the screen.
+        .popover(isPresented: $isShown, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(details.enumerated()), id: \.offset) { _, detail in
                     Text(detail).foregroundStyle(Palette.ink)

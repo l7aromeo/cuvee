@@ -108,13 +108,19 @@ enum InfoText {
         Restore puts back what the install replaced.
         """
 
-    static let dxmtInstall = """
-        Replaces the DXMT files inside the runner (lib/dxmt for CrossOver, the dxmt folder and Wine's \
-        library folders for Yaagl) with the chosen build. The build picker starts on the build \
-        installed, unless a newer release is out.
-
-        The previous files are kept in ~/Library/Application Support/Cuvee. Restore puts them back.
-        """
+    /// What installing DXMT does, and what Restore puts back: the runner's
+    /// own DXMT where it can, nothing where an earlier tool's build was
+    /// replaced, which the row's own note explains.
+    static func dxmtInstall(restorable: Bool) -> String {
+        let replaces = """
+            Replaces the DXMT files inside the runner (lib/dxmt for CrossOver, the dxmt folder and Wine's \
+            library folders for Yaagl) with the chosen build. The build picker starts on the build \
+            installed, unless a newer release is out.
+            """
+        guard restorable else { return replaces }
+        return replaces
+            + "\n\nThe runner's own files are kept in ~/Library/Application Support/Cuvee. Restore puts them back."
+    }
 
     static let dxmtBottle = """
         Copies DXMT's nvapi64.dll and nvngx.dll from a CrossOver with Cuvee's DXMT into the bottle's \
