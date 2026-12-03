@@ -190,9 +190,11 @@ private struct JobIcon: View {
     }
 }
 
-/// What Cuvee did in this launch: the log, selectable and copyable.
+/// What Cuvee did in this launch: each run with its jobs and how they
+/// ended, and one click deeper the whole log, selectable and copyable.
 struct ActivityPage: View {
     let model: AppModel
+    @State private var showsLog = false
 
     private var lines: [LogLine] { model.log }
 
@@ -204,11 +206,20 @@ struct ActivityPage: View {
                     .tracking(PageType.titleTracking)
                     .foregroundStyle(Palette.ink)
                 Spacer()
-                Button("Copy Log") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
+                if showsLog {
+                    Button("Copy Log") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                    }
+                    .disabled(lines.isEmpty)
                 }
-                .disabled(lines.isEmpty)
+                Picker("Show", selection: $showsLog) {
+                    Text("Runs").tag(false)
+                    Text("Log").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
             }
             .padding([.horizontal, .bottom], PanelMetrics.contentInset)
             .padding(.top, PanelMetrics.titleGap)
@@ -226,33 +237,86 @@ struct ActivityPage: View {
                 }
                 .padding([.horizontal, .bottom], PanelMetrics.contentInset)
             }
-            if lines.isEmpty {
-                Text("Nothing has run yet.")
-                    .foregroundStyle(Palette.secondaryInk)
-                    .padding(.horizontal, 24)
-                Spacer()
-            } else {
-                ScrollView {
-                    Text(text)
-                        .font(.system(.callout, design: .monospaced))
-                        .foregroundStyle(Palette.ink)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
-                        .trackFreeScroller()
-                }
-                .defaultScrollAnchor(.bottom)
-                .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
-                .padding([.horizontal, .bottom], 24)
-            }
+            if showsLog { log } else { runs }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Palette.page)
     }
 
+    @ViewBuilder private var runs: some View {
+        if model.history.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Nothing has run yet.").foregroundStyle(Palette.ink)
+                Text("Each Apply and Restore shows here with how it ended. The Log has everything else Cuvee did.")
+                    .font(PageType.secondary)
+                    .foregroundStyle(Palette.secondaryInk)
+            }
+            .padding(.horizontal, PanelMetrics.contentInset)
+            Spacer()
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(model.history.reversed()) { record in RunCard(record: record) }
+                }
+                .padding([.horizontal, .bottom], PanelMetrics.contentInset)
+                .frame(maxWidth: 820, alignment: .leading)
+                .trackFreeScroller()
+            }
+        }
+    }
+
+    @ViewBuilder private var log: some View {
+        if lines.isEmpty {
+            Text("Nothing has been logged yet.")
+                .foregroundStyle(Palette.secondaryInk)
+                .padding(.horizontal, PanelMetrics.contentInset)
+            Spacer()
+        } else {
+            ScrollView {
+                Text(text)
+                    .font(.system(.callout, design: .monospaced))
+                    .foregroundStyle(Palette.ink)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .trackFreeScroller()
+            }
+            .defaultScrollAnchor(.bottom)
+            .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
+            .padding([.horizontal, .bottom], 24)
+        }
+    }
+
     private var text: String {
         lines.map { "\($0.time.formatted(date: .omitted, time: .standard))  \($0.text)" }
             .joined(separator: "\n")
+    }
+}
+
+/// One finished run: when, how it ended, and each of its jobs.
+private struct RunCard: View {
+    let record: RunRecord
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Label(
+                    record.tally.summary,
+                    systemImage: record.tally.isClean ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                )
+                .foregroundStyle(record.tally.isClean ? Color.green : Color.orange)
+                .font(PageType.body.weight(.medium))
+                Spacer()
+                Text(record.started.formatted(date: .omitted, time: .shortened))
+                    .font(PageType.secondary)
+                    .foregroundStyle(Palette.secondaryInk)
+                    .monospacedDigit()
+            }
+            RunTimeline(jobs: record.jobs, download: nil)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
     }
 }
 
