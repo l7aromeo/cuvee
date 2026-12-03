@@ -34,17 +34,22 @@ pub(crate) fn bundle_of(path: &Path) -> Option<PathBuf> {
 /// True when the file flags of `path` forbid changing it (`chflags uchg` or
 /// `schg`), which also fails with EPERM but is not App Management.
 fn immutable(path: &Path) -> bool {
-    rustix::fs::stat(path).is_ok_and(|stat| stat.st_flags & libc_flags::IMMUTABLE != 0)
+    rustix::fs::stat(path).is_ok_and(|stat| locked_by(stat.st_flags))
+}
+
+/// True when file flags `flags` hold either immutable flag.
+fn locked_by(flags: u32) -> bool {
+    libc_flags::IMMUTABLE.iter().any(|flag| flags & flag != 0)
 }
 
 /// File flags from `<sys/stat.h>`, which rustix reads but does not name.
 mod libc_flags {
     /// The owner's immutable flag (`chflags uchg`).
-    const UF_IMMUTABLE: u32 = 0x0000_0002;
+    pub(super) const UF_IMMUTABLE: u32 = 0x0000_0002;
     /// The system's immutable flag (`chflags schg`).
-    const SF_IMMUTABLE: u32 = 0x0002_0000;
-    /// Either immutable flag.
-    pub(super) const IMMUTABLE: u32 = UF_IMMUTABLE | SF_IMMUTABLE;
+    pub(super) const SF_IMMUTABLE: u32 = 0x0002_0000;
+    /// The flags that each lock a file, checked one by one.
+    pub(super) const IMMUTABLE: [u32; 2] = [UF_IMMUTABLE, SF_IMMUTABLE];
 }
 
 /// The bundle whose App Management refused `path`, when `refused_with_eperm`

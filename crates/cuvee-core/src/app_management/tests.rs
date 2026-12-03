@@ -94,6 +94,23 @@ fn a_locked_file_in_a_bundle_is_not() {
     assert_eq!(found, None);
 }
 
+/// The owner's hidden flag (`chflags hidden`): a flag that locks nothing.
+const UF_HIDDEN: u32 = 0x0000_8000;
+
+#[test]
+fn either_immutable_flag_alone_locks_a_file() {
+    assert!(locked_by(libc_flags::UF_IMMUTABLE));
+    // Only root can set it, so it is tested on the flags alone.
+    assert!(locked_by(libc_flags::SF_IMMUTABLE));
+    assert!(locked_by(libc_flags::UF_IMMUTABLE | UF_HIDDEN));
+}
+
+#[test]
+fn other_flags_lock_nothing() {
+    assert!(!locked_by(0));
+    assert!(!locked_by(UF_HIDDEN));
+}
+
 #[test]
 fn a_refused_write_blocks_its_bundle_once() {
     let dir = TempDir::new().unwrap();
