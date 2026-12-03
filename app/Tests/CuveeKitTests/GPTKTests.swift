@@ -237,7 +237,9 @@ private func tickGPTK(_ model: AppModel) async {
     #expect(await eventually { engine.jobs.count == 1 })
     engine.latest?.finish(throwing: Sample.signInNeeded)
     #expect(await eventually { engine.jobs.count == 2 })
-    #expect(model.isSignInRequested)
+    // The sheet waits for the run, so it never covers a job still running.
+    #expect(model.waitsForSignIn)
+    #expect(!model.isSignInRequested)
 
     await model.signedIn(with: newCookies)
     #expect(engine.jobs.count == 2, "a second job started while the first Apply still ran")
@@ -399,12 +401,13 @@ private func tickGPTK(_ model: AppModel) async {
     let apply = Task { await model.apply() }
     #expect(await eventually { engine.jobs.count == 1 })
     model.cancelRun()
+    #expect(engine.latestCancellation?.isCancelled == true)
     engine.latest?.yield(.finished(target: preview, .unchanged))
     engine.latest?.finish()
-    #expect(await eventually { engine.jobs.count == 2 })
-    #expect(engine.latestCancellation?.isCancelled == true)
-    engine.latest?.finish()
     await apply.value
+    // The DXMT job was never started; its row is as it was.
+    #expect(engine.jobs.count == 1)
+    #expect(model.results[ResultKey(.dxmt, preview)] == .unchanged)
 }
 
 @Test(arguments: [

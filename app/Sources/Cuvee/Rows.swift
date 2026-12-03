@@ -63,7 +63,7 @@ struct StateBadge: View {
         case .patchedUnsigned:
             StateBadge(text: "Not signed", symbol: "signature", tint: .red)
         case .unsupported:
-            StateBadge(text: "Build not supported", symbol: "exclamationmark.triangle.fill", tint: .yellow)
+            StateBadge(text: "Build not supported", symbol: "exclamationmark.triangle.fill", tint: Palette.cautionInk)
         case .missing: StateBadge(text: "Not found", symbol: "questionmark.circle", tint: .secondary)
         }
     }
@@ -77,7 +77,8 @@ struct StateBadge: View {
             StateBadge(text: version, symbol: "checkmark.circle.fill", tint: .green)
         case .installed(let version):
             StateBadge(text: "Older: \(version)", symbol: "arrow.up.circle", tint: .orange)
-        case .unsupported: StateBadge(text: "Not supported", symbol: "exclamationmark.triangle.fill", tint: .yellow)
+        case .unsupported:
+            StateBadge(text: "Not supported", symbol: "exclamationmark.triangle.fill", tint: Palette.cautionInk)
         case .present(let version):
             StateBadge(text: version.map { "Present: \($0)" } ?? "Present", symbol: "shippingbox", tint: .secondary)
         case .unknown: StateBadge(text: "Not checked", symbol: "questionmark.circle", tint: .secondary)

@@ -348,20 +348,31 @@ private struct AccountFooter: View {
                 .opacity(isCollapsed ? 0 : 1)
                 .allowsHitTesting(!isCollapsed)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(versionLine).lineLimit(1)
-                // Until the next launch: this copy may be out of date.
-                if let problem = model.updateProblem {
-                    Text(problem.title)
-                        .lineLimit(1)
-                        .help(problem.why)
+            ZStack(alignment: .leading) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(versionLine).lineLimit(1)
+                    // Until the next launch: this copy may be out of date.
+                    if let problem = model.updateProblem {
+                        Text(problem.title)
+                            .lineLimit(1)
+                            .help(problem.why)
+                            .accessibilityLabel("\(problem.title): \(problem.why)")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(Palette.secondaryInk)
+                .padding(.leading, SidebarMetrics.highlightInset + 8)
+                .opacity(isCollapsed ? 0 : 1)
+                // The rail hides the line, so the problem keeps a sign there.
+                if isCollapsed, let problem = model.updateProblem {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.cautionInk)
+                        .frame(width: SidebarMetrics.railWidth)
+                        .help("\(problem.title): \(problem.why)")
                         .accessibilityLabel("\(problem.title): \(problem.why)")
                 }
             }
-            .font(.caption)
-            .foregroundStyle(Palette.secondaryInk)
-            .padding(.leading, SidebarMetrics.highlightInset + 8)
-            .opacity(isCollapsed ? 0 : 1)
         }
         .padding(.top, 8)
         .padding(.bottom, 12)

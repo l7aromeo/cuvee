@@ -224,6 +224,18 @@ public final class AppModel {
     private var cancellation: Cancellation?
     /// True once the user cancelled the running Apply, until it ends.
     public private(set) var isCancelling = false
+    /// Every row the last run reported on, so a GPTK install made again
+    /// after a sign-in adds to that run's outcome instead of replacing it.
+    private var lastRunKeys: [ResultKey] = []
+    /// True once the user changed what is ticked after the last run ended.
+    private var ticksChangedSinceRun = false
+    /// The runners and bottles the running jobs write to, in their order;
+    /// empty when nothing runs.
+    private var runTargets: [URL] = []
+    /// True while a GPTK install of the running jobs waits for a sign-in to
+    /// Apple, which ended the session mid-run. The sheet is asked for once
+    /// the run ends, so it never covers a job that is still running.
+    public private(set) var waitsForSignIn = false
     public private(set) var log: [LogLine] = []
     /// Windows processes a removed runner left running, from the last
     /// refresh.
@@ -268,6 +280,8 @@ public final class AppModel {
         guard !run.isRunning else { return }
         detection = .loading
         d3d12Choice = nil
+        let before = Dictionary(
+            (runners.map { ($0.path, $0.name) } + bottles.map { ($0.path, $0.name) }), uniquingKeysWith: { a, _ in a })
         do {
             async let foundRunners = engine.listRunners()
             async let foundBottles = engine.listBottles()
@@ -278,6 +292,7 @@ public final class AppModel {
         } catch {
             detection = .failed(error.localizedDescription)
         }
+        sayWhatWasDropped(namedAs: before)
         pruneSelection()
         await loadGamesSee()
         await loadLeftovers()
@@ -594,6 +609,7 @@ public final class AppModel {
     }
 
     public func setSelected(_ selected: Bool, _ target: URL, in section: PatchSection) {
+        ticksChangedSinceRun = true
         if selected {
             selection[section, default: []].insert(target)
         } else {
@@ -602,6 +618,24 @@ public final class AppModel {
             // CrossOver's, loses its tick with it.
             pruneSelection()
         }
+    }
+
+    /// Says which ticked runners and bottles a check of the disk no longer
+    /// found, since their queued changes go with them. `names` are the
+    /// names they had before the check.
+    private func sayWhatWasDropped(namedAs names: [URL: String]) {
+        let listed = Set(runners.map(\.path) + bottles.map(\.path))
+        var seen = Set<URL>()
+        let dropped = PatchSection.allCases.flatMap { selection[$0, default: []].sorted { $0.path < $1.path } }
+            .filter { !listed.contains($0) }
+        let gone = dropped.filter { seen.insert($0).inserted }
+        guard !gone.isEmpty else { return }
+        let named = gone.map { names[$0] ?? $0.lastPathComponent }.formatted(.list(type: .and))
+        let changes =
+            dropped.count == 1 ? "1 queued change was dropped" : "\(dropped.count) queued changes were dropped"
+        let line = "\(named) \(gone.count == 1 ? "is" : "are") no longer found, so \(changes)."
+        appendLog(line)
+        notice = line
     }
 
     /// Drops ticks on rows that can no longer be patched, so Apply never acts
@@ -651,22 +685,47 @@ public final class AppModel {
         )
     }
 
-    /// Why Apply cannot run right now, or nil when it can.
+    /// Why Apply cannot run right now, or nil when it can: nothing is
+    /// ticked, or every ticked row is one that cannot go now.
     public var applyBlockedReason: String? {
         if run.isRunning { return "Working…" }
-        let gptkTicked = !selection[.gptk, default: []].isEmpty
-        if gptkTicked, appleSession == nil { return "Sign in with Apple to install GPTK." }
-        if gptkTicked, chosenGPTKVersion == nil { return "Waiting for the list of GPTK versions." }
-        if dxmtTickedWithoutBuild, !othersTicked, plannedDXMTJob == nil { return noDXMTBuildReason }
         if selection.values.allSatisfy(\.isEmpty) { return "Tick what you want to patch." }
+        guard plannedJobs().isEmpty else { return nil }
+        if let gptk = gptkBlockedReason { return gptk }
+        if dxmtTickedWithoutBuild { return noDXMTBuildReason }
         return nil
     }
 
     /// Why Apply leaves the ticked DXMT rows out while it goes ahead with
     /// the rest: no DXMT build can be chosen. They stay ticked for later.
     public var dxmtLeftOutReason: String? {
-        guard dxmtRunnersWithoutBuild, othersTicked || plannedDXMTJob != nil, !run.isRunning else { return nil }
+        guard dxmtRunnersWithoutBuild, !run.isRunning, !plannedJobs().isEmpty else { return nil }
         return "DXMT is left out: \(noDXMTBuildReason)"
+    }
+
+    /// Why Apply leaves the ticked GPTK rows out while it goes ahead with
+    /// the rest: no session, or no version Apple offers. They stay ticked
+    /// for later, as DXMT's do.
+    public var gptkLeftOutReason: String? {
+        guard let reason = gptkBlockedReason, !run.isRunning, !plannedJobs().isEmpty else { return nil }
+        return "GPTK is left out: \(reason)"
+    }
+
+    /// Every part of the ticked rows Apply leaves out, and why.
+    public var leftOutReasons: [String] {
+        [gptkLeftOutReason, dxmtLeftOutReason].compactMap { $0 }
+    }
+
+    /// Why the ticked GPTK rows cannot go now; nil when none is ticked or
+    /// they can.
+    private var gptkBlockedReason: String? {
+        guard !selection[.gptk, default: []].isEmpty else { return nil }
+        if appleSession == nil { return "Sign in with Apple to install GPTK." }
+        switch gptkVersions {
+        case .loaded where chosenGPTKVersion != nil: return nil
+        case .idle, .loading, .loaded: return "Waiting for the list of GPTK versions."
+        case .signInNeeded(let why), .notEntitled(let why), .noneListed(let why), .failed(let why): return why
+        }
     }
 
     private var dxmtTickedWithoutBuild: Bool {
@@ -678,8 +737,18 @@ public final class AppModel {
         !ticked(in: .dxmt).runners.isEmpty && chosenDXMTBuild == nil
     }
 
-    private var othersTicked: Bool {
-        selection.contains { section, paths in section != .dxmt && !paths.isEmpty }
+    /// True while the window shows the last run's outcome: from its end
+    /// until the user ticks or unticks a row, and whenever nothing is
+    /// ticked. Rows left out of the run stay ticked under it.
+    public var showsOutcome: Bool {
+        guard case .finished = run else { return false }
+        return tickedCount == 0 || !ticksChangedSinceRun
+    }
+
+    /// True when the disk can be checked again: not while a run or another
+    /// check is on, so two checks never overlap.
+    public var canCheckAgain: Bool {
+        !run.isRunning && !detection.isLoading
     }
 
     /// Number of rows ticked across all sections.
@@ -734,7 +803,7 @@ public final class AppModel {
         retryAfterSignIn = nil
         if case .install(let version, let runners, let bottles) = retry {
             let job = Job.installGPTK(version: version, session: session, runners: runners, bottles: bottles)
-            await perform([job], labels: [.gptk], asksForSignIn: false)
+            await perform([job], labels: [.gptk], asksForSignIn: false, continuing: lastRunKeys)
         }
     }
 
@@ -828,7 +897,12 @@ public final class AppModel {
         gptkVersions = .signInNeeded(message)
         appendLog(message)
         retryAfterSignIn = retry
-        if retry != nil { isSignInRequested = true }
+        guard retry != nil else { return }
+        if run.isRunning {
+            waitsForSignIn = true
+        } else {
+            isSignInRequested = true
+        }
     }
 
     // MARK: - Apple's GPTK terms
@@ -1041,9 +1115,11 @@ public final class AppModel {
             isAskingForGPTKTerms = true
             return
         }
-        let leftOut = dxmtLeftOutReason == nil ? nil : selection[.dxmt]
+        var leftOut: [PatchSection: Set<URL>] = [:]
+        if gptkLeftOutReason != nil { leftOut[.gptk] = selection[.gptk] }
+        if dxmtLeftOutReason != nil { leftOut[.dxmt] = selection[.dxmt] }
         await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true)
-        selection = leftOut.map { [.dxmt: $0] } ?? [:]
+        selection = leftOut
     }
 
     private static func downloadsGPTK(_ job: Job) -> Bool {
@@ -1062,19 +1138,42 @@ public final class AppModel {
 
     /// Puts one row back the way it was.
     public func restore(_ target: URL, in section: PatchSection) async {
+        guard !run.isRunning, let job = restoreJob(target, in: section) else { return }
+        await perform([job], labels: [section], asksForSignIn: true)
+    }
+
+    /// Puts back every component of a runner that Restore can, as one run:
+    /// Cancel ends all of it, and the outcome counts every component.
+    public func restoreAll(of runner: Runner) async {
         guard !run.isRunning else { return }
+        let sections = sections(of: runner).filter { canRestore(runner: runner, in: $0) }
+        let jobs = sections.compactMap { restoreJob(runner.path, in: $0) }
+        guard jobs.count == sections.count else { return }
+        await perform(jobs, labels: sections, asksForSignIn: true)
+    }
+
+    private func restoreJob(_ target: URL, in section: PatchSection) -> Job? {
         let isRunner = runners.contains { $0.path == target }
-        let job: Job
         switch section {
         case .wine:
-            guard let runner = runners.first(where: { $0.path == target }) else { return }
-            job = .restoreWineIdentity(runner: target, bottles: familyBottles(of: runner))
+            guard let runner = runners.first(where: { $0.path == target }) else { return nil }
+            return .restoreWineIdentity(runner: target, bottles: familyBottles(of: runner))
         case .gptk:
-            job = .restoreGPTK(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
+            return .restoreGPTK(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
         case .dxmt:
-            job = .restoreDXMT(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
+            return .restoreDXMT(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
         }
-        await perform([job], labels: [section], asksForSignIn: true)
+    }
+
+    /// What the window says on every page while jobs run: what Cuvee is
+    /// working on, since every control waits for it. Nil when nothing runs.
+    public var busyNote: String? {
+        guard !runTargets.isEmpty else { return nil }
+        let names = runTargets.map { target in
+            runners.first { $0.path == target }?.name ?? bottles.first { $0.path == target }?.name
+                ?? target.lastPathComponent
+        }
+        return "Cuvee is working on \(names.formatted(.list(type: .and))). Changes wait until it is done."
     }
 
     /// Families whose bottles the Wine section lists, because they follow a
@@ -1106,7 +1205,11 @@ public final class AppModel {
     /// Runs the jobs one after another. A GPTK install Apple stops for want
     /// of a sign-in asks for the sheet when `asksForSignIn`, and is made
     /// again after it.
-    private func perform(_ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool) async {
+    /// The outcome counts every row `continuing` names too, the rows of a
+    /// run this one finishes; a row reported again counts once, as it ended.
+    private func perform(
+        _ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool, continuing: [ResultKey] = []
+    ) async {
         guard !jobs.isEmpty else { return }
         for (job, section) in zip(jobs, labels) {
             for target in job.targets {
@@ -1115,11 +1218,23 @@ public final class AppModel {
             }
         }
         run = .running(step: "Starting")
+        var seen = Set<URL>()
+        runTargets = jobs.flatMap(\.targets).filter { seen.insert($0).inserted }
         let cancellation = Cancellation()
         self.cancellation = cancellation
-        var tally = Tally()
+        var reportedRows = continuing
 
         for (job, section) in zip(jobs, labels) {
+            if cancellation.isCancelled {
+                // Cancel ends the whole run: a job not started yet changes
+                // nothing.
+                appendLog("Not started, cancelled: \(job.targets.map(\.lastPathComponent).joined(separator: ", "))")
+                for target in job.targets {
+                    results[ResultKey(section, target)] = .unchanged
+                    reportedRows.append(ResultKey(section, target))
+                }
+                continue
+            }
             var reported = Set<URL>()
             var job = job
             if case .installGPTK(let version, _, let runners, let bottles) = job {
@@ -1130,7 +1245,7 @@ public final class AppModel {
                     sessionEnded(Self.signInExpired, retry: asksForSignIn ? Self.retry(of: job) : nil)
                     for target in job.targets {
                         results[ResultKey(section, target)] = .failed(Self.signInExpired)
-                        tally.count(.failed(Self.signInExpired))
+                        reportedRows.append(ResultKey(section, target))
                     }
                     continue
                 }
@@ -1151,7 +1266,7 @@ public final class AppModel {
                     case .finished(let target, let outcome):
                         reported.insert(target)
                         results[ResultKey(section, target)] = outcome
-                        tally.count(outcome)
+                        reportedRows.append(ResultKey(section, target))
                     case .notes(let target, let notes):
                         resultNotes[ResultKey(section, target)] = notes
                     }
@@ -1163,7 +1278,7 @@ public final class AppModel {
                 for target in job.targets where !reported.contains(target) {
                     results[ResultKey(section, target)] = .unchanged
                     reported.insert(target)
-                    tally.count(.unchanged)
+                    reportedRows.append(ResultKey(section, target))
                 }
             } catch {
                 if case EngineError.appleSessionExpired(let message) = error {
@@ -1173,7 +1288,7 @@ public final class AppModel {
                 for target in job.targets where !reported.contains(target) {
                     results[ResultKey(section, target)] = .failed(error.localizedDescription)
                     reported.insert(target)
-                    tally.count(.failed(error.localizedDescription))
+                    reportedRows.append(ResultKey(section, target))
                 }
             }
             // A download belongs to its job; the next job's row must not
@@ -1183,13 +1298,25 @@ public final class AppModel {
             // nothing would let the row look done.
             for target in job.targets where !reported.contains(target) {
                 results[ResultKey(section, target)] = .failed(Self.noReport)
-                tally.count(.failed(Self.noReport))
+                reportedRows.append(ResultKey(section, target))
             }
         }
         self.cancellation = nil
         isCancelling = false
+        var tally = Tally()
+        var counted = Set<ResultKey>()
+        for key in reportedRows where counted.insert(key).inserted {
+            if let outcome = results[key] { tally.count(outcome) }
+        }
+        lastRunKeys = reportedRows
+        ticksChangedSinceRun = false
+        runTargets = []
         run = .finished(tally)
         appendLog("Finished: \(tally.summary)")
+        if waitsForSignIn {
+            waitsForSignIn = false
+            if retryAfterSignIn != nil { isSignInRequested = true }
+        }
         await refresh()
         await retryIfSignedIn()
     }

@@ -65,11 +65,26 @@ public actor PreviewEngine: PatchEngine {
     /// The sample disk image's size. Apple's is "multi-GB" by the scripts'
     /// account; any size shows the bar.
     public static let diskImageSize: Int64 = 2_400_000_000
+    /// A made-up session the sample starts with when asked to, so GPTK rows
+    /// can be ticked without Apple's page. Only the sample engine sees it.
+    public static let madeUpSession = AppleSession(
+        cookies: [SessionCookie(name: AppleSession.accountCookieName, value: "sample-account", domain: ".apple.com")],
+        signedInAt: .distantPast)
+    /// The pause between two reports of a slow sample download: slow enough
+    /// to press Cancel while it runs, about seven seconds in all.
+    public static let slowDownloadPause: Duration = .milliseconds(800)
+
     /// Size of the sample disk image, nil to download without a known size.
     private let diskImageSize: Int64?
     /// The sample DXMT build's archive size: about what a release of DXMT
     /// weighs, so its bar moves at a believable pace beside GPTK's.
     public static let dxmtArchiveSize: Int64 = 18_700_000
+    /// True until the sample's Apple has ended the session once, at the
+    /// first GPTK download after a listing it took: Apple's own way of
+    /// ending a session in the middle of a run.
+    private var endsSessionAtDownload: Bool
+    /// The pause between two reports of a download; nil for a quarter step.
+    private let downloadPause: Duration?
 
     public init(
         scenario: Scenario = .typical,
@@ -77,7 +92,9 @@ public actor PreviewEngine: PatchEngine {
         failing: Set<URL> = [],
         acceptsSession: Bool = true,
         appleAnswer: AppleAnswer = .versions,
-        diskImageSize: Int64? = PreviewEngine.diskImageSize
+        diskImageSize: Int64? = PreviewEngine.diskImageSize,
+        endsSessionAtDownload: Bool = false,
+        downloadPause: Duration? = nil
     ) {
         let sample = Sample.make(scenario)
         runners = sample.runners
@@ -97,6 +114,8 @@ public actor PreviewEngine: PatchEngine {
         self.acceptsSession = acceptsSession
         self.appleAnswer = appleAnswer
         self.diskImageSize = diskImageSize
+        self.endsSessionAtDownload = endsSessionAtDownload
+        self.downloadPause = downloadPause
     }
 
     public func setAcceptsSession(_ accepts: Bool) {
@@ -240,6 +259,10 @@ public actor PreviewEngine: PatchEngine {
         case .installGPTK(let version, let session, _, _):
             emit(.cookies(Sample.returnedAfterDownload(session)))
             guard acceptsSession else { throw Sample.signInNeeded }
+            if endsSessionAtDownload {
+                endsSessionAtDownload = false
+                throw Sample.signInNeeded
+            }
             downloaded = try await download(
                 "GPTK \(version.version)", size: diskImageSize ?? Self.diskImageSize, total: diskImageSize,
                 cancellation: cancellation, emit: emit)
@@ -299,7 +322,8 @@ public actor PreviewEngine: PatchEngine {
         for part in 0...Sample.downloadParts {
             if cancellation.isCancelled { return false }
             emit(.progress(DownloadProgress(received: size * Int64(part) / Int64(Sample.downloadParts), total: total)))
-            if stepDelay > .zero { try await Task.sleep(for: stepDelay / 4) }
+            let pause = downloadPause ?? stepDelay / 4
+            if pause > .zero { try await Task.sleep(for: pause) }
         }
         return true
     }

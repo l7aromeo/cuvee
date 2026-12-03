@@ -38,25 +38,51 @@ struct PlanBar: View {
                 ProgressView()
                     .controlSize(.small)
                     .accessibilityLabel("Working")
-                Text(step)
-                    .lineLimit(1)
-                    .foregroundStyle(Palette.secondaryInk)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(step)
+                        .lineLimit(1)
+                        .foregroundStyle(Palette.secondaryInk)
+                    if model.waitsForSignIn {
+                        Text("GPTK waits for a sign-in to Apple, asked for when this run ends.")
+                            .font(PageType.secondary)
+                            .foregroundStyle(Palette.goldInk)
+                    }
+                }
             }
-        case .finished(let tally) where model.tickedCount == 0:
-            Label(tally.summary, systemImage: tally.isClean ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+        case .finished(let tally) where model.showsOutcome:
+            // The run's whole outcome first; rows it left out stay ticked
+            // and are named under it.
+            VStack(alignment: .leading, spacing: 1) {
+                Label(
+                    tally.summary,
+                    systemImage: tally.isClean ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                )
                 .foregroundStyle(tally.isClean ? Color.green : Color.orange)
+                if model.tickedCount > 0 {
+                    Text(([queued] + reasons).joined(separator: " · "))
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.secondaryInk)
+                }
+            }
         default:
             VStack(alignment: .leading, spacing: 1) {
                 Text(queued)
                     .font(PageType.body.weight(.medium))
                     .foregroundStyle(model.tickedCount > 0 ? Palette.goldInk : Palette.ink)
-                if let reason = model.applyBlockedReason ?? model.dxmtLeftOutReason, model.tickedCount > 0 {
-                    Text(reason).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                if !reasons.isEmpty, model.tickedCount > 0 {
+                    ForEach(reasons, id: \.self) { reason in
+                        Text(reason).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                    }
                 } else if model.tickedCount == 0 {
                     Text("Tick a component to queue it.").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                 }
             }
         }
+    }
+
+    /// Why Apply cannot run, or what it leaves out.
+    private var reasons: [String] {
+        model.applyBlockedReason.map { [$0] } ?? model.leftOutReasons
     }
 
     private var queued: String {
