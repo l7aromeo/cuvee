@@ -65,6 +65,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///   install instead of opening again, so no copy starts without `--sample`.
 /// - `--sample-sign-in` (with `--sample`) opens Apple's sign-in sheet at
 ///   launch, to check the page loads.
+/// - `--sample-signed-in` (with `--sample`) starts with a made-up Apple
+///   session, so GPTK rows can be ticked without Apple's page.
+/// - `--sample-session-ends` (with `--sample`) starts signed in, and the
+///   sample's Apple ends the session at the first GPTK download.
+/// - `--sample-slow-download` (with `--sample`) makes sample downloads take
+///   seconds, long enough to cancel one.
 /// - `--appearance=light` or `=dark` overrides the system appearance, to
 ///   check the window in both.
 /// - `--glass-tint=<0…1>` sets how much graphite covers the glass of the
@@ -76,6 +82,9 @@ struct Launch {
     var sampleUsesSparkle: Bool
     var autoApply: Bool
     var showSignIn: Bool
+    var startsSignedIn: Bool
+    var endsSessionAtDownload: Bool
+    var slowDownload: Bool
     var appearance: NSAppearance.Name?
     var glassTint: Double?
 
@@ -88,6 +97,9 @@ struct Launch {
         sampleUsesSparkle = false
         autoApply = false
         showSignIn = false
+        startsSignedIn = false
+        endsSessionAtDownload = false
+        slowDownload = false
         appearance = nil
         glassTint = nil
         for argument in arguments.dropFirst() {
@@ -108,6 +120,13 @@ struct Launch {
                 autoApply = true
             } else if argument == "--sample-sign-in" {
                 showSignIn = true
+            } else if argument == "--sample-signed-in" {
+                startsSignedIn = true
+            } else if argument == "--sample-session-ends" {
+                startsSignedIn = true
+                endsSessionAtDownload = true
+            } else if argument == "--sample-slow-download" {
+                slowDownload = true
             } else if argument == "--appearance=light" {
                 appearance = .aqua
             } else if argument == "--appearance=dark" {
@@ -122,6 +141,9 @@ struct Launch {
             sampleUsesSparkle = false
             autoApply = false
             showSignIn = false
+            startsSignedIn = false
+            endsSessionAtDownload = false
+            slowDownload = false
         }
     }
 
@@ -129,8 +151,10 @@ struct Launch {
     func makeModel() -> AppModel {
         if let scenario {
             return AppModel(
-                engine: PreviewEngine(scenario: scenario, appleAnswer: appleAnswer),
-                sessionStore: MemorySessionStore(),
+                engine: PreviewEngine(
+                    scenario: scenario, appleAnswer: appleAnswer, endsSessionAtDownload: endsSessionAtDownload,
+                    downloadPause: slowDownload ? PreviewEngine.slowDownloadPause : nil),
+                sessionStore: MemorySessionStore(startsSignedIn ? PreviewEngine.madeUpSession : nil),
                 isSampleData: true
             )
         }

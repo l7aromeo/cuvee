@@ -229,6 +229,13 @@ public final class AppModel {
     private var lastRunKeys: [ResultKey] = []
     /// True once the user changed what is ticked after the last run ended.
     private var ticksChangedSinceRun = false
+    /// The runners and bottles the running jobs write to, in their order;
+    /// empty when nothing runs.
+    private var runTargets: [URL] = []
+    /// True while a GPTK install of the running jobs waits for a sign-in to
+    /// Apple, which ended the session mid-run. The sheet is asked for once
+    /// the run ends, so it never covers a job that is still running.
+    public private(set) var waitsForSignIn = false
     public private(set) var log: [LogLine] = []
     /// Windows processes a removed runner left running, from the last
     /// refresh.
@@ -863,7 +870,12 @@ public final class AppModel {
         gptkVersions = .signInNeeded(message)
         appendLog(message)
         retryAfterSignIn = retry
-        if retry != nil { isSignInRequested = true }
+        guard retry != nil else { return }
+        if run.isRunning {
+            waitsForSignIn = true
+        } else {
+            isSignInRequested = true
+        }
     }
 
     // MARK: - Apple's GPTK terms
@@ -1099,19 +1111,42 @@ public final class AppModel {
 
     /// Puts one row back the way it was.
     public func restore(_ target: URL, in section: PatchSection) async {
+        guard !run.isRunning, let job = restoreJob(target, in: section) else { return }
+        await perform([job], labels: [section], asksForSignIn: true)
+    }
+
+    /// Puts back every component of a runner that Restore can, as one run:
+    /// Cancel ends all of it, and the outcome counts every component.
+    public func restoreAll(of runner: Runner) async {
         guard !run.isRunning else { return }
+        let sections = sections(of: runner).filter { canRestore(runner: runner, in: $0) }
+        let jobs = sections.compactMap { restoreJob(runner.path, in: $0) }
+        guard jobs.count == sections.count else { return }
+        await perform(jobs, labels: sections, asksForSignIn: true)
+    }
+
+    private func restoreJob(_ target: URL, in section: PatchSection) -> Job? {
         let isRunner = runners.contains { $0.path == target }
-        let job: Job
         switch section {
         case .wine:
-            guard let runner = runners.first(where: { $0.path == target }) else { return }
-            job = .restoreWineIdentity(runner: target, bottles: familyBottles(of: runner))
+            guard let runner = runners.first(where: { $0.path == target }) else { return nil }
+            return .restoreWineIdentity(runner: target, bottles: familyBottles(of: runner))
         case .gptk:
-            job = .restoreGPTK(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
+            return .restoreGPTK(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
         case .dxmt:
-            job = .restoreDXMT(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
+            return .restoreDXMT(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
         }
-        await perform([job], labels: [section], asksForSignIn: true)
+    }
+
+    /// What the window says on every page while jobs run: what Cuvee is
+    /// working on, since every control waits for it. Nil when nothing runs.
+    public var busyNote: String? {
+        guard !runTargets.isEmpty else { return nil }
+        let names = runTargets.map { target in
+            runners.first { $0.path == target }?.name ?? bottles.first { $0.path == target }?.name
+                ?? target.lastPathComponent
+        }
+        return "Cuvee is working on \(names.formatted(.list(type: .and))). Changes wait until it is done."
     }
 
     /// Families whose bottles the Wine section lists, because they follow a
@@ -1156,11 +1191,23 @@ public final class AppModel {
             }
         }
         run = .running(step: "Starting")
+        var seen = Set<URL>()
+        runTargets = jobs.flatMap(\.targets).filter { seen.insert($0).inserted }
         let cancellation = Cancellation()
         self.cancellation = cancellation
         var reportedRows = continuing
 
         for (job, section) in zip(jobs, labels) {
+            if cancellation.isCancelled {
+                // Cancel ends the whole run: a job not started yet changes
+                // nothing.
+                appendLog("Not started, cancelled: \(job.targets.map(\.lastPathComponent).joined(separator: ", "))")
+                for target in job.targets {
+                    results[ResultKey(section, target)] = .unchanged
+                    reportedRows.append(ResultKey(section, target))
+                }
+                continue
+            }
             var reported = Set<URL>()
             var job = job
             if case .installGPTK(let version, _, let runners, let bottles) = job {
@@ -1236,8 +1283,13 @@ public final class AppModel {
         }
         lastRunKeys = reportedRows
         ticksChangedSinceRun = false
+        runTargets = []
         run = .finished(tally)
         appendLog("Finished: \(tally.summary)")
+        if waitsForSignIn {
+            waitsForSignIn = false
+            if retryAfterSignIn != nil { isSignInRequested = true }
+        }
         await refresh()
         await retryIfSignedIn()
     }

@@ -38,9 +38,16 @@ struct PlanBar: View {
                 ProgressView()
                     .controlSize(.small)
                     .accessibilityLabel("Working")
-                Text(step)
-                    .lineLimit(1)
-                    .foregroundStyle(Palette.secondaryInk)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(step)
+                        .lineLimit(1)
+                        .foregroundStyle(Palette.secondaryInk)
+                    if model.waitsForSignIn {
+                        Text("GPTK waits for a sign-in to Apple, asked for when this run ends.")
+                            .font(PageType.secondary)
+                            .foregroundStyle(Palette.goldInk)
+                    }
+                }
             }
         case .finished(let tally) where model.showsOutcome:
             // The run's whole outcome first; rows it left out stay ticked

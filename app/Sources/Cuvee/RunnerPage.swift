@@ -11,6 +11,13 @@ struct RunnerPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                if let busy = model.busyNote {
+                    // Every control below waits for the run; say for what.
+                    Label(busy, systemImage: "clock")
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let blocker = runner.blockers.first {
                     // Said once for the whole runner, not on every row.
                     PageWarning(text: blocker.message)
@@ -61,12 +68,13 @@ struct RunnerPage: View {
                     .textSelection(.enabled)
             }
             Spacer()
-            Button("Restore Originals") { Task { await restoreAll() } }
+            Button("Restore Originals") { Task { await model.restoreAll(of: runner) } }
                 .disabled(restorable.isEmpty || model.run.isRunning)
                 .help(
-                    restorable.isEmpty
-                        ? "Nothing of Cuvee's on this runner can be put back."
-                        : "Put back the vendor's original files of every component Cuvee changed here.")
+                    model.busyNote
+                        ?? (restorable.isEmpty
+                            ? "Nothing of Cuvee's on this runner can be put back."
+                            : "Put back the vendor's original files of every component Cuvee changed here."))
         }
     }
 
@@ -96,12 +104,6 @@ struct RunnerPage: View {
     /// The runner's components that Restore can put back.
     private var restorable: [PatchSection] {
         model.sections(of: runner).filter { model.canRestore(runner: runner, in: $0) }
-    }
-
-    private func restoreAll() async {
-        for section in restorable {
-            await model.restore(runner.path, in: section)
-        }
     }
 }
 
