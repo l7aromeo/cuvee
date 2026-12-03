@@ -2057,6 +2057,35 @@ fn places_are_the_folders_the_engine_reads() {
             application_support: text(&support),
             bottle_dir: text(&support.join("CrossOver/Bottles")),
             keep_root: text(&support.join("Cuvee")),
+            crossover_preferences: text(
+                &world
+                    .home()
+                    .join("Library/Preferences/com.codeweavers.CrossOver.plist")
+            ),
         }
     );
+    // An engine for tests never asks the Mac where CrossOver's bottles are.
+    assert!(!engine.reread_bottle_dir());
+}
+
+#[test]
+fn a_bottle_folder_moved_in_crossover_shows_in_the_places() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    // A stand-in for `defaults` that says CrossOver keeps its bottles in
+    // ~/Games.
+    let defaults = world.home().join("defaults");
+    fs::write(&defaults, "#!/bin/sh\necho '~/Games'\n").unwrap();
+    fs::set_permissions(&defaults, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut paths = core::Paths::under_home(&world.home());
+    paths.defaults = Some(defaults);
+    let engine = CuveeEngine {
+        engine: core::Engine::new(paths),
+    };
+    assert!(engine.reread_bottle_dir());
+    assert_eq!(
+        engine.places().bottle_dir,
+        text(&world.home().join("Games"))
+    );
+    assert!(!engine.reread_bottle_dir(), "unchanged");
 }

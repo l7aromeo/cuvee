@@ -430,20 +430,24 @@ pub struct Places {
     pub applications: Vec<String>,
     /// `~/Library/Application Support`, where Yaagl lives.
     pub application_support: String,
-    /// CrossOver's bottle folder, as CrossOver was set when the engine
-    /// started.
+    /// CrossOver's bottle folder, as last read.
     pub bottle_dir: String,
     /// Where Cuvee keeps originals, records and downloads.
     pub keep_root: String,
+    /// CrossOver's preferences file: when it changes, the bottle folder
+    /// may have moved.
+    pub crossover_preferences: String,
 }
 
-impl From<&core::Paths> for Places {
-    fn from(paths: &core::Paths) -> Self {
+impl From<&core::Engine> for Places {
+    fn from(engine: &core::Engine) -> Self {
+        let paths = engine.paths();
         Places {
             applications: paths.applications.iter().map(|p| text(p)).collect(),
             application_support: text(&paths.application_support),
-            bottle_dir: text(&paths.bottle_dir),
+            bottle_dir: text(&engine.bottle_dir()),
             keep_root: text(&paths.keep_root),
+            crossover_preferences: text(&paths.crossover_preferences()),
         }
     }
 }

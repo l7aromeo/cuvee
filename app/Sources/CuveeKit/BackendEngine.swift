@@ -100,8 +100,14 @@ public struct BackendEngine: PatchEngine {
             let folder = Self.url(of:)
             return Places(
                 applications: places.applications.map(folder), applicationSupport: folder(places.applicationSupport),
-                bottleDir: folder(places.bottleDir), keepRoot: folder(places.keepRoot))
+                bottleDir: folder(places.bottleDir), keepRoot: folder(places.keepRoot),
+                crossOverPreferences: URL(filePath: places.crossoverPreferences, directoryHint: .notDirectory))
         }
+    }
+
+    public func rereadBottleFolder() async -> Bool {
+        // A missing engine reads no folder; the full check reports it.
+        (try? await call { engine in engine.rereadBottleDir() }) ?? false
     }
 
     public func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {

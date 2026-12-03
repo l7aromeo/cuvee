@@ -269,6 +269,11 @@ public protocol PatchEngine: Sendable {
     /// changes; nil for an engine that reads no real folders.
     func places() async -> Places?
 
+    /// Asks CrossOver again where it keeps its bottles, after its
+    /// preferences changed. True when the folder moved: ``places()`` and
+    /// ``bottles()`` read the new one from then on.
+    func rereadBottleFolder() async -> Bool
+
     /// Ends these leftover processes, each only while it still is one.
     func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult]
     /// Bytes the GPTK images and DXMT builds kept for reuse take.
@@ -321,6 +326,9 @@ extension PatchEngine {
     /// By default an engine reads no folders worth watching.
     public func places() async -> Places? { nil }
 
+    /// By default the bottle folder never moves.
+    public func rereadBottleFolder() async -> Bool { false }
+
     public func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {
         pids.map { ForceQuitResult(pid: $0, .failed(cannotForceQuit)) }
     }
@@ -362,12 +370,18 @@ public struct Places: Sendable, Equatable {
     public let bottleDir: URL
     /// Where Cuvee keeps originals, records and downloads.
     public let keepRoot: URL
+    /// CrossOver's preferences file: when it changes, the bottle folder may
+    /// have moved.
+    public let crossOverPreferences: URL
 
-    public init(applications: [URL], applicationSupport: URL, bottleDir: URL, keepRoot: URL) {
+    public init(
+        applications: [URL], applicationSupport: URL, bottleDir: URL, keepRoot: URL, crossOverPreferences: URL
+    ) {
         self.applications = applications
         self.applicationSupport = applicationSupport
         self.bottleDir = bottleDir
         self.keepRoot = keepRoot
+        self.crossOverPreferences = crossOverPreferences
     }
 }
 

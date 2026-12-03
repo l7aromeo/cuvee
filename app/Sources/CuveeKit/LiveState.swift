@@ -65,6 +65,9 @@ public final class TaskScheduler: LiveScheduler {
 /// - A runner or bottle appearing or going, a wake from sleep, and coming
 ///   to the front read the lists again; coming to the front at most once a
 ///   ``Timing/relistOnActive``.
+/// - CrossOver's preferences changing asks it again where its bottles are;
+///   when the folder moved, the bottles are listed from the new one and it
+///   is watched in place of the old.
 /// - The network going and coming tells the GPTK and DXMT lists.
 ///
 /// During a run the run's own targets and Cuvee's folder are not read: the
@@ -77,6 +80,10 @@ public final class LiveState {
         public var files: Duration = .milliseconds(500)
         /// A runner or bottle appearing or going is read after this.
         public var relist: Duration = .seconds(1)
+        /// CrossOver's preferences are read this long after they change:
+        /// macOS writes them a little after CrossOver sets them, at times in
+        /// several steps.
+        public var preferences: Duration = .seconds(1)
         /// Whether runners run is read again this long after an app opened
         /// or quit, once Wine's processes have started or ended.
         public var afterApp: Duration = .milliseconds(1500)
@@ -111,6 +118,7 @@ public final class LiveState {
     private var pendingRelist = false
     private var filesScheduled = false
     private var relistScheduled = false
+    private var bottleFolderScheduled = false
     /// Bottles, and Yaagl folders by their prefix, whose files changed
     /// while their runner ran: read once it stops.
     private var heldBottles: Set<URL> = []
@@ -249,6 +257,8 @@ public final class LiveState {
                 }
             case .relist, .keep:
                 pendingRelist = true
+            case .bottleFolder:
+                scheduleBottleFolder()
             }
         }
         if !pendingRunners.isEmpty || !pendingBottles.isEmpty, !filesScheduled {
@@ -287,6 +297,26 @@ public final class LiveState {
             return
         }
         pendingRelist = false
+        await relistNow()
+    }
+
+    private func scheduleBottleFolder() {
+        guard !bottleFolderScheduled else { return }
+        bottleFolderScheduled = true
+        scheduler.after(timing.preferences) { [weak self] in await self?.readBottleFolder() }
+    }
+
+    /// Asks CrossOver again where its bottles are. When the folder moved,
+    /// lists the bottles from there and watches it in place of the old one.
+    /// During a run or a full check it waits for it to end.
+    private func readBottleFolder() async {
+        bottleFolderScheduled = false
+        guard model.canReadAgain else {
+            scheduleBottleFolder()
+            return
+        }
+        guard await model.engine.rereadBottleFolder() else { return }
+        places = await model.engine.places()
         await relistNow()
     }
 
@@ -352,6 +382,8 @@ struct LiveMap {
         case relist
         /// Something in Cuvee's own folder: kept originals or downloads.
         case keep
+        /// CrossOver's preferences, which say where its bottles are.
+        case bottleFolder
 
         /// True for a target a run writes: one of `runTargets`, or Cuvee's
         /// own folder.
@@ -359,7 +391,7 @@ struct LiveMap {
             switch self {
             case .runner(let url), .bottle(let url), .prefix(let url): runTargets.contains(url.standardizedFileURL)
             case .keep: true
-            case .relist: false
+            case .relist, .bottleFolder: false
             }
         }
     }
@@ -388,6 +420,7 @@ struct LiveMap {
     func target(of changed: URL) -> Target? {
         let path = Self.path(changed)
         if let places {
+            if path == Self.path(places.crossOverPreferences) { return .bottleFolder }
             if Self.relative(path, under: Self.path(places.keepRoot)) != nil { return .keep }
             let shallow = (places.applications + [places.applicationSupport]).map(Self.path)
             if shallow.contains(path) { return .relist }
@@ -425,12 +458,14 @@ struct LiveMap {
     }
 
     /// Folders watched with everything under them: each runner, the bottle
-    /// folder and Cuvee's own.
+    /// folder, Cuvee's own, and the folder of CrossOver's preferences, which
+    /// macOS replaces by renaming a new file onto it.
     var deepRoots: Set<URL> {
         var roots = Set(runners.map(\.path.standardizedFileURL))
         if let places {
             roots.insert(places.bottleDir.standardizedFileURL)
             roots.insert(places.keepRoot.standardizedFileURL)
+            roots.insert(places.crossOverPreferences.deletingLastPathComponent().standardizedFileURL)
         }
         return roots
     }

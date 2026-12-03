@@ -11,9 +11,14 @@ private let yaagl = Sample.yaagl
 private let bottleRoot = Sample.bottleRoot
 private let support = Sample.home.appending(path: "Library/Application Support", directoryHint: .isDirectory)
 private let keepRoot = support.appending(path: "Cuvee", directoryHint: .isDirectory)
-private let samplePlaces = Places(
-    applications: [URL(filePath: "/Applications", directoryHint: .isDirectory)], applicationSupport: support,
-    bottleDir: bottleRoot, keepRoot: keepRoot)
+private let preferences = Sample.home.appending(path: "Library/Preferences/com.codeweavers.CrossOver.plist")
+private let samplePlaces = placesWith(bottleDir: bottleRoot)
+
+private func placesWith(bottleDir: URL) -> Places {
+    Places(
+        applications: [URL(filePath: "/Applications", directoryHint: .isDirectory)], applicationSupport: support,
+        bottleDir: bottleDir, keepRoot: keepRoot, crossOverPreferences: preferences)
+}
 
 /// The sample engine, counting the calls a re-read makes.
 private actor Counting: PatchEngine {
@@ -33,7 +38,16 @@ private actor Counting: PatchEngine {
         note("inspectRunner")
         return try await inner.inspectRunner(at: url)
     }
-    func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
+    func listBottles() async throws -> [Bottle] {
+        note("listBottles")
+        let bottles = try await inner.listBottles()
+        guard bottleDir != bottleRoot else { return bottles }
+        return bottles.map { bottle in
+            var moved = bottle
+            moved.path = bottleDir.appending(path: bottle.name, directoryHint: .isDirectory)
+            return moved
+        }
+    }
     func inspectBottle(at url: URL) async throws -> Bottle {
         note("inspectBottle")
         return try await inner.inspectBottle(at: url)
@@ -54,7 +68,22 @@ private actor Counting: PatchEngine {
         note("running")
         return await inner.running(runners)
     }
-    func places() async -> Places? { samplePlaces }
+    func places() async -> Places? { placesWith(bottleDir: bottleDir) }
+
+    /// CrossOver's bottle folder as the engine last read it, and as
+    /// CrossOver is set now.
+    private var bottleDir = bottleRoot
+    private var setTo = bottleRoot
+
+    /// Sets CrossOver's bottle folder, as its preferences window does.
+    func setBottleFolder(_ folder: URL) { setTo = folder }
+
+    func rereadBottleFolder() async -> Bool {
+        note("rereadBottleFolder")
+        guard setTo != bottleDir else { return false }
+        bottleDir = setTo
+        return true
+    }
     nonisolated func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { inner.run(job) }
     nonisolated func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
         inner.run(job, cancellation: cancellation)
@@ -533,6 +562,73 @@ extension PreviewEngine {
     #expect(await live.calls("listDXMTBuilds") == 2)
 }
 
+// MARK: - CrossOver's bottle folder
+
+private let movedBottles = Sample.home.appending(path: "Games/Bottles", directoryHint: .isDirectory)
+
+@Test @MainActor func aBottleFolderMovedInCrossOverIsListedFromAndWatched() async throws {
+    let live = await Live()
+    await live.counting.setBottleFolder(movedBottles)
+    // macOS writes the preferences in steps: one read for all of them.
+    await live.live.handle(.filesChanged([preferences]))
+    await live.live.handle(.filesChanged([preferences]))
+    #expect(live.scheduler.delays.filter { $0 == LiveState.Timing().preferences }.count == 1)
+    #expect(await live.calls("rereadBottleFolder") == 0)
+    await live.scheduler.runDue()
+    #expect(await live.calls("rereadBottleFolder") == 1)
+    #expect(await live.calls("listBottles") == 2)
+    #expect(!live.model.bottles.isEmpty)
+    #expect(live.model.bottles.allSatisfy { $0.path.deletingLastPathComponent() == movedBottles })
+    #expect(live.source.deep.contains(movedBottles.standardizedFileURL))
+    #expect(!live.source.deep.contains(bottleRoot.standardizedFileURL))
+    // A bottle made in the new folder is listed too.
+    await live.live.handle(.filesChanged([file(movedBottles, "Another")]))
+    #expect(live.scheduler.delays.contains(LiveState.Timing().relist))
+}
+
+@Test @MainActor func preferencesChangedWithTheBottleFolderAsItWasDoNothing() async {
+    let live = await Live()
+    let watched = live.source.deep
+    await live.live.handle(.filesChanged([preferences]))
+    await live.scheduler.runDue()
+    #expect(await live.calls("rereadBottleFolder") == 1)
+    #expect(await live.calls("listBottles") == 1)
+    #expect(await live.calls("listRunners") == 1)
+    #expect(live.source.deep == watched)
+}
+
+@Test @MainActor func otherAppsPreferencesAreNotRead() async {
+    let live = await Live()
+    await live.live.handle(.filesChanged([file(preferences.deletingLastPathComponent(), "com.apple.finder.plist")]))
+    #expect(!live.scheduler.delays.contains(LiveState.Timing().preferences))
+    await live.scheduler.runDue()
+    #expect(await live.calls("rereadBottleFolder") == 0)
+}
+
+@Test @MainActor func aBottleFolderMovedDuringARunIsReadOnceItEnds() async {
+    let engine = PreviewEngine(scenario: .typical, stepDelay: .milliseconds(30))
+    let counting = Counting(engine)
+    let model = AppModel(
+        engine: counting, sessionStore: MemorySessionStore(nil), termsStore: MemoryTermsStore(accepted: true),
+        isSampleData: true)
+    await model.refresh()
+    let scheduler = ManualScheduler()
+    let live = LiveState(model: model, source: FakeSource(), scheduler: scheduler)
+    await live.start()
+    await counting.setBottleFolder(movedBottles)
+    model.setSelected(true, preview, in: .dxmt)
+    let apply = Task { await model.apply() }
+    while !model.run.isRunning { await Task.yield() }
+    await live.handle(.filesChanged([preferences]))
+    await scheduler.runDue()
+    #expect(await counting.count("rereadBottleFolder") == 0)
+    #expect(scheduler.delays.contains(LiveState.Timing().preferences))
+    await apply.value
+    await scheduler.runDue()
+    #expect(await counting.count("rereadBottleFolder") == 1)
+    #expect(model.bottles.allSatisfy { $0.path.deletingLastPathComponent() == movedBottles })
+}
+
 // MARK: - What is watched
 
 @Test @MainActor func theRunnersTheBottlesAndCuveesFolderAreWatched() async {
@@ -542,6 +638,7 @@ extension PreviewEngine {
     #expect(deep.contains(yaagl.standardizedFileURL))
     #expect(deep.contains(bottleRoot.standardizedFileURL))
     #expect(deep.contains(keepRoot.standardizedFileURL))
+    #expect(deep.contains(preferences.deletingLastPathComponent().standardizedFileURL))
     #expect(live.source.shallow.contains(support.standardizedFileURL))
     #expect(live.source.shallow.contains(URL(filePath: "/Applications", directoryHint: .isDirectory)))
 }
@@ -586,6 +683,10 @@ extension PreviewEngine {
     #expect(map.target(of: file(bottleRoot, "Another/drive_c/windows")) == nil)
     #expect(map.target(of: support) == .relist)
     #expect(map.target(of: file(keepRoot, "Originals/x")) == .keep)
+    #expect(map.target(of: preferences) == .bottleFolder)
+    let otherPreferences = preferences.deletingLastPathComponent()
+    #expect(map.target(of: file(otherPreferences, "com.apple.finder.plist")) == nil)
+    #expect(map.target(of: file(otherPreferences, "com.codeweavers.CrossOver.plist.Xa9b2")) == nil)
     #expect(map.target(of: URL(filePath: "/Users/sample/Documents/x")) == nil)
 }
 

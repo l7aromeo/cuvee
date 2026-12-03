@@ -234,7 +234,14 @@ impl CuveeEngine {
 
     /// The folders the engine reads runners and bottles from.
     pub fn places(&self) -> Places {
-        self.engine.paths().into()
+        (&self.engine).into()
+    }
+
+    /// Asks CrossOver again where it keeps its bottles, after its
+    /// preferences changed. True when the folder moved: [`Self::places`]
+    /// and [`Self::bottles`] then read the new one.
+    pub fn reread_bottle_dir(&self) -> bool {
+        self.engine.reread_bottle_dir().is_some()
     }
 
     /// Whether each runner at `paths` runs now, read without its files, so

@@ -286,3 +286,74 @@ fn running_leaves_out_what_a_full_check_finds_besides() {
     );
     assert_eq!(read[0].1, Some(Vec::new()));
 }
+
+/// A stand-in for `defaults` that prints what `<itself>.value` holds, or
+/// fails as the real one does when the key is not set.
+fn settable_defaults(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("defaults");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\n[ -f \"$0.value\" ] || exit 1\ncat \"$0.value\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+/// Sets CrossOver's bottle folder as `defaults` at `program` reads it;
+/// None takes the setting away.
+fn set_bottle_dir(program: &Path, dir: Option<&str>) {
+    let value = program.with_extension("value");
+    match dir {
+        Some(dir) => std::fs::write(value, format!("{dir}\n")).unwrap(),
+        None => std::fs::remove_file(value).unwrap(),
+    }
+}
+
+fn bottle_named(folder: &Path, name: &str) {
+    std::fs::create_dir_all(folder.join(name)).unwrap();
+    std::fs::write(folder.join(name).join("cxbottle.conf"), "[Bottle]\n").unwrap();
+}
+
+#[test]
+fn a_bottle_folder_moved_in_crossover_is_read_from_then() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let mut paths = Paths::under_home(&home);
+    let program = settable_defaults(tmp.path());
+    paths.defaults = Some(program.clone());
+    let first = paths.bottle_dir.clone();
+    bottle_named(&first, "Old");
+    bottle_named(&home.join("Games"), "New");
+    let engine = Engine::new(paths);
+    let names = |engine: &Engine| -> Vec<String> {
+        engine
+            .bottles()
+            .unwrap()
+            .into_iter()
+            .map(|b| b.name)
+            .collect()
+    };
+    assert_eq!(names(&engine), ["Old"]);
+
+    set_bottle_dir(&program, Some("~/Games"));
+    assert_eq!(engine.reread_bottle_dir(), Some(home.join("Games")));
+    assert_eq!(engine.bottle_dir(), home.join("Games"));
+    assert_eq!(names(&engine), ["New"]);
+    assert_eq!(engine.reread_bottle_dir(), None, "unchanged");
+
+    set_bottle_dir(&program, None);
+    assert_eq!(engine.reread_bottle_dir(), Some(first.clone()), "unset");
+    assert_eq!(names(&engine), ["Old"]);
+}
+
+#[test]
+fn an_engine_without_defaults_keeps_its_bottle_folder() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let paths = Paths::under_home(tmp.path());
+    let dir = paths.bottle_dir.clone();
+    let engine = Engine::new(paths);
+    assert_eq!(engine.reread_bottle_dir(), None);
+    assert_eq!(engine.bottle_dir(), dir);
+}
