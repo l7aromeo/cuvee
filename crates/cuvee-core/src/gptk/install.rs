@@ -51,7 +51,7 @@ const SO: &str = "so";
 /// D3DMetal's binary and the file codesign rewrites beside it, relative to
 /// a GPTK folder: what the identity patch changes, so Cuvee's record of
 /// what it installed leaves them out and holds whatever the identity is.
-const IDENTITY_FILES: [&str; 2] = [
+pub(crate) const IDENTITY_FILES: [&str; 2] = [
     "external/D3DMetal.framework/Versions/A/D3DMetal",
     "external/D3DMetal.framework/Versions/A/_CodeSignature/CodeResources",
 ];

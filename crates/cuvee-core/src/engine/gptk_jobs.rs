@@ -3,12 +3,13 @@
 //!
 //! The rules, each tested in `gptk_jobs::tests`:
 //!
-//! 1. A job with nothing named is an error: an install names a CrossOver,
-//!    a restore a CrossOver or a bottle. Everything named is checked before
+//! 1. A job with nothing named is an error: it names a CrossOver or a
+//!    bottle. An install that names bottles alone downloads nothing, asks
+//!    nothing of Apple and needs no key store. Everything named is checked before
 //!    anything is downloaded or touched: each path must be a CrossOver app
 //!    or a bottle, none may be running or awaiting its first launch, every folder written to must
-//!    be writable and every volume must have room. Installing also needs a
-//!    key store. While a bottle is to change, no CrossOver found or named
+//!    be writable and every volume must have room. Installing into a
+//!    CrossOver also needs a key store. While a bottle is to change, no CrossOver found or named
 //!    may be running: ps cannot tell which bottle a Wine serves, and Wine
 //!    writes user.reg back when it stops.
 //! 2. A cancel is seen between steps, never inside one. With nothing
@@ -25,8 +26,11 @@
 //! 4. Each install and each bottle gets one outcome and is read again from
 //!    disk after.
 //! 5. A bottle gets Cuvee's root, then GPTK's NVIDIA DLLs, from the first
-//!    CrossOver that ends the job with Cuvee's GPTK in place; with none,
-//!    it is left alone. Earlier roots of Cuvee's are taken out.
+//!    CrossOver that ends the job with Cuvee's GPTK in place; with no
+//!    CrossOver named, from the first CrossOver found that holds Cuvee's
+//!    GPTK, saying so when others found hold other releases. GPTK is never
+//!    installed into that CrossOver. With no such CrossOver, the bottle is
+//!    left alone, saying why. Earlier roots of Cuvee's are taken out.
 //! 6. A DXMT bottle is left alone whole: the DXMT job puts DXMT's DLLs
 //!    into it.
 //! 7. Restore puts back what GPTK's copies replaced, leaving DXMT's, then
@@ -82,6 +86,17 @@ pub(super) const KEPT_FOR_DLLS: &str =
 /// Why install leaves the DLLs of a bottle that does not trust the root.
 pub(super) const NOT_TRUSTED: &str =
     "left as it was, because the bottle does not trust Cuvee's root";
+/// Why a bottle named with CrossOvers is left alone when none of them
+/// ended the job with Cuvee's GPTK.
+const NONE_NAMED_HAS_GPTK: &str =
+    "No CrossOver named ended with Cuvee's GPTK in place, so it was left as it was.";
+/// Why a bottle named alone is left alone when no CrossOver holds Cuvee's
+/// GPTK to copy from.
+const NONE_FOUND_HAS_GPTK: &str = "No CrossOver holds Cuvee's GPTK, so it was left as it was. \
+     Install GPTK into a CrossOver first.";
+/// Why a bottle named alone is left alone when Cuvee's root, which its
+/// DLLs are signed with, cannot be read.
+const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as it was.";
 
 /// The name `release`'s image is kept under: its file's name on Apple's
 /// host without the extension. `None` for a file named like a hidden one,
@@ -110,8 +125,9 @@ impl Engine {
     /// Downloads Apple's `release` with `cookies` and installs it into each
     /// CrossOver at `apps`, its D3DMetal made to report the card named with
     /// it, then into each bottle at `bottles`. `cookies`
-    /// come back as Apple left them. The rules are in this module's
-    /// documentation.
+    /// come back as Apple left them. With bottles alone, `release` and
+    /// `cookies` go unused: the bottles take Cuvee's GPTK from a CrossOver
+    /// found. The rules are in this module's documentation.
     pub fn install_gptk(
         &self,
         apps: &[(PathBuf, Card)],
@@ -121,9 +137,8 @@ impl Engine {
         sink: &dyn JobSink,
         cancel: &CancelToken,
     ) -> Result<GptkJobReport> {
-        // Bottles alone have no GPTK to come from.
         if apps.is_empty() {
-            return Err(Error::NothingNamed);
+            return self.install_gptk_bottles_alone(bottles, sink, cancel);
         }
         let store = self.key_store.as_deref().ok_or_else(|| {
             Error::Signing(SigningError::KeyStore("no key store was given".into()))
@@ -208,56 +223,129 @@ impl Engine {
             .zip(&installs_done)
             .find(|(_, done)| matches!(done.source, GptkSource::Cuvee { .. }))
             .and_then(|(install, _)| install::current_dir(install));
-        let root = chain.root();
-        let bottles_done: Vec<GptkBottleResult> = bottles
+        let gptk = gptk.ok_or_else(|| NONE_NAMED_HAS_GPTK.to_owned());
+        let bottles_done =
+            self.install_gptk_bottles(&bottles, gptk, Some(chain.root()), sink, cancel);
+        finished(installs_done, bottles_done, changed, cancel)
+    }
+
+    /// Puts Cuvee's GPTK into each bottle at `bottles`, from the first
+    /// CrossOver found that holds it, without a download or a change to
+    /// that CrossOver.
+    fn install_gptk_bottles_alone(
+        &self,
+        bottles: &[PathBuf],
+        sink: &dyn JobSink,
+        cancel: &CancelToken,
+    ) -> Result<GptkJobReport> {
+        if bottles.is_empty() {
+            return Err(Error::NothingNamed);
+        }
+        let (_, bottles) = self.prepare_gptk(&[], bottles, false)?;
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let root = signing::kept_root(&self.paths.signing());
+        let gptk = self.found_gptk(root.as_ref()).map(|(dir, notes)| {
+            for note in notes {
+                sink.log(&note);
+            }
+            dir
+        });
+        let bottles = self.install_gptk_bottles(&bottles, gptk, root.as_ref(), sink, cancel);
+        finished(Vec::new(), bottles, false, cancel)
+    }
+
+    /// The GPTK folder of the first CrossOver found that holds Cuvee's
+    /// GPTK, for bottles named without a CrossOver, with a note when others
+    /// found hold other releases; or why there is none.
+    fn found_gptk(
+        &self,
+        root: Option<&Certificate>,
+    ) -> std::result::Result<(PathBuf, Vec<String>), String> {
+        let found: Vec<(String, PathBuf, String)> = crossover::find(&self.paths)
+            .iter()
+            .filter_map(|found| {
+                let dir = install::current_dir(found)?;
+                let dlls = install::dlls(&dir, root);
+                match install::source(&self.paths, found, &dir, &dlls) {
+                    GptkSource::Cuvee { release } => Some((found.name.clone(), dir, release)),
+                    _ => None,
+                }
+            })
+            .collect();
+        let Some(((name, dir, release), rest)) = found.split_first() else {
+            return Err(NONE_FOUND_HAS_GPTK.to_owned());
+        };
+        let others: Vec<String> = rest
+            .iter()
+            .filter(|(_, _, other)| other != release)
+            .map(|(other, _, other_release)| format!("{other} holds GPTK {other_release}"))
+            .collect();
+        let notes = if others.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!(
+                "Took GPTK {release} from {name}; {}.",
+                others.join("; ")
+            )]
+        };
+        Ok((dir.clone(), notes))
+    }
+
+    /// Puts the GPTK in `gptk`, a CrossOver's GPTK folder, into each of
+    /// `bottles`, or says why not.
+    fn install_gptk_bottles(
+        &self,
+        bottles: &[Bottle],
+        gptk: std::result::Result<PathBuf, String>,
+        root: Option<&Certificate>,
+        sink: &dyn JobSink,
+        cancel: &CancelToken,
+    ) -> Vec<GptkBottleResult> {
+        bottles
             .iter()
             .map(|bottle| {
                 let gate = if cancel.is_cancelled() {
                     Err(TargetOutcome::Cancelled {
-                        reason: "Cancelled before GPTK reached it, so it was left as it was.".into(),
+                        reason: "Cancelled before GPTK reached it, so it was left as it was."
+                            .into(),
                     })
                 } else if let Some(reason) = left_alone(bottle) {
                     Err(TargetOutcome::refused(reason))
-                } else if gptk.is_none() {
-                    Err(TargetOutcome::refused(
-                        "No CrossOver named ended with Cuvee's GPTK in place, so it was left as it was.",
-                    ))
                 } else {
-                    Ok(())
+                    match (&gptk, root) {
+                        (Err(reason), _) => Err(TargetOutcome::refused(reason.clone())),
+                        (Ok(_), None) => Err(TargetOutcome::refused(NO_ROOT)),
+                        (Ok(gptk), Some(root)) => Ok((gptk, root)),
+                    }
                 };
                 let step = format!("Putting GPTK into {}", bottle.name);
-                self.gptk_bottle_step(bottle, &step, gate, Some(root), sink, |trust, mirror| {
-                    let trusted = trust.set(root);
-                    let trusts = matches!(
-                        trusted.after,
-                        FileState::Patched | FileState::OwnValues { .. }
-                    );
-                    let mut files = vec![trusted];
-                    for dll in MIRRORED {
-                        files.push(match &gptk {
-                            Some(gptk) if trusts => {
+                self.gptk_bottle_step(
+                    bottle,
+                    &step,
+                    gate,
+                    root,
+                    sink,
+                    |(gptk, root), trust, mirror| {
+                        let trusted = trust.set(root);
+                        let trusts = matches!(
+                            trusted.after,
+                            FileState::Patched | FileState::OwnValues { .. }
+                        );
+                        let mut files = vec![trusted];
+                        for dll in MIRRORED {
+                            files.push(if trusts {
                                 mirror.mirror(dll, &mirror::source(gptk, dll), root, Copier::Gptk)
-                            }
-                            _ => untouched(mirror.status(dll), NOT_TRUSTED),
-                        });
-                    }
-                    files
-                })
+                            } else {
+                                untouched(mirror.status(dll), NOT_TRUSTED)
+                            });
+                        }
+                        files
+                    },
+                )
             })
-            .collect();
-        changed |= bottles_done.iter().any(|b| {
-            matches!(
-                b.outcome,
-                TargetOutcome::Done | TargetOutcome::PartlyDone { .. }
-            )
-        });
-        if !changed && cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        Ok(GptkJobReport {
-            installs: installs_done,
-            bottles: bottles_done,
-        })
+            .collect()
     }
 
     /// Downloads `release`'s image to `to`.
@@ -374,24 +462,31 @@ impl Engine {
             .map(|bottle| {
                 let gate = left_alone(bottle).map_or(Ok(()), |r| Err(TargetOutcome::refused(r)));
                 let step = format!("Putting back what {} had before GPTK", bottle.name);
-                self.gptk_bottle_step(bottle, &step, gate, root.as_ref(), sink, |trust, mirror| {
-                    // The DLLs go first, the root they need last, and only
-                    // once none is Cuvee's copy; the report still lists the
-                    // root first.
-                    let mut files: Vec<FileReport> = MIRRORED
-                        .iter()
-                        .map(|dll| mirror.restore(dll, Copier::Gptk))
-                        .collect();
-                    let needed = files.iter().any(|f| f.after == FileState::Patched);
-                    let trusted = match (&root, needed) {
-                        (Some(root), false) => trust.unset(root),
-                        (None, false) => trust.unset_without_root(),
-                        (Some(root), true) => untouched(trust.status(root), KEPT_FOR_DLLS),
-                        (None, true) => untouched(trust.status_without_root(), KEPT_FOR_DLLS),
-                    };
-                    files.insert(0, trusted);
-                    files
-                })
+                self.gptk_bottle_step(
+                    bottle,
+                    &step,
+                    gate,
+                    root.as_ref(),
+                    sink,
+                    |(), trust, mirror| {
+                        // The DLLs go first, the root they need last, and only
+                        // once none is Cuvee's copy; the report still lists the
+                        // root first.
+                        let mut files: Vec<FileReport> = MIRRORED
+                            .iter()
+                            .map(|dll| mirror.restore(dll, Copier::Gptk))
+                            .collect();
+                        let needed = files.iter().any(|f| f.after == FileState::Patched);
+                        let trusted = match (&root, needed) {
+                            (Some(root), false) => trust.unset(root),
+                            (None, false) => trust.unset_without_root(),
+                            (Some(root), true) => untouched(trust.status(root), KEPT_FOR_DLLS),
+                            (None, true) => untouched(trust.status_without_root(), KEPT_FOR_DLLS),
+                        };
+                        files.insert(0, trusted);
+                        files
+                    },
+                )
             })
             .collect();
         Ok(GptkJobReport { installs, bottles })
@@ -505,14 +600,14 @@ impl Engine {
 
     /// One bottle's part of a job: `act` when `gate` lets it, else its
     /// state with the outcome the gate gives.
-    fn gptk_bottle_step(
+    fn gptk_bottle_step<T>(
         &self,
         bottle: &Bottle,
         step: &str,
-        gate: std::result::Result<(), TargetOutcome>,
+        gate: std::result::Result<T, TargetOutcome>,
         root: Option<&Certificate>,
         sink: &dyn JobSink,
-        act: impl FnOnce(&RootTrust, &Mirror) -> Vec<FileReport>,
+        act: impl FnOnce(T, &RootTrust, &Mirror) -> Vec<FileReport>,
     ) -> GptkBottleResult {
         let (trust, mirror) = self.bottle_mirror(&bottle.dir);
         let (outcome, files) = match gate {
@@ -529,9 +624,9 @@ impl Engine {
                 files.extend(MIRRORED.map(|dll| mirror.status(dll)));
                 (outcome, files)
             }
-            Ok(()) => {
+            Ok(ready) => {
                 sink.step(step);
-                let files = act(&trust, &mirror);
+                let files = act(ready, &trust, &mirror);
                 log_files(sink, &format!("{}: ", bottle.name), &files);
                 (jobs::fold(&files), files)
             }
@@ -619,6 +714,27 @@ pub(super) fn untouched(report: FileReport, reason: &str) -> FileReport {
         note: None,
         ..report
     }
+}
+
+/// The report of an install job: an error when a cancel came before
+/// anything changed.
+fn finished(
+    installs: Vec<GptkInstallResult>,
+    bottles: Vec<GptkBottleResult>,
+    changed: bool,
+    cancel: &CancelToken,
+) -> Result<GptkJobReport> {
+    let changed = changed
+        || bottles.iter().any(|b| {
+            matches!(
+                b.outcome,
+                TargetOutcome::Done | TargetOutcome::PartlyDone { .. }
+            )
+        });
+    if !changed && cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    Ok(GptkJobReport { installs, bottles })
 }
 
 /// Why a GPTK job leaves `bottle` alone whole, if it does.

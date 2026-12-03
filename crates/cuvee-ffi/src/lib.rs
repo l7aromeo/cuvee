@@ -297,7 +297,9 @@ impl CuveeEngine {
 
     /// Downloads `release` with `jar`'s cookies, installs it into each
     /// CrossOver at `apps` and puts it into each bottle at `bottles`. `jar`
-    /// is left as Apple left it. `cancel` stops the job between steps.
+    /// is left as Apple left it. With bottles alone nothing is downloaded:
+    /// they take GPTK's DLLs from a CrossOver that holds Cuvee's GPTK.
+    /// `cancel` stops the job between steps.
     pub fn install_gptk(
         &self,
         apps: Vec<RunnerCard>,

@@ -12,7 +12,9 @@ public enum Job: Sendable, Equatable {
     case restoreWineIdentity(runner: URL, bottles: [URL])
     /// Download a GPTK version with the Apple session and install it.
     /// Each runner's D3DMetal reports its card in `cards`, or the default
-    /// card when it has none there.
+    /// card when it has none there. Bottles take GPTK's NVIDIA DLLs from a
+    /// CrossOver with Cuvee's GPTK; with bottles alone, nothing is
+    /// downloaded and the version and session go unused.
     case installGPTK(
         version: GPTKVersion, session: AppleSession, runners: [URL], bottles: [URL],
         cards: [URL: Card] = [:])
