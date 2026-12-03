@@ -13,14 +13,15 @@ use std::path::PathBuf;
 use crate::fsx;
 use crate::identity::GpuIdentity;
 use crate::report::{FileReport, FileState, Outcome};
+use crate::runner::RunnerKind;
 use crate::winereg::{Key, RegFile};
 
 /// DXMT reads options from this file in the folder the launcher points
 /// DXMT_CONFIG_FILE at (Yaagl's data folder).
 pub(crate) const DXMT_CONF: &str = "dxmt.conf";
-const VENDOR_OPTION: &str = "dxgi.customVendorId";
-const DEVICE_OPTION: &str = "dxgi.customDeviceId";
-const NAME_OPTION: &str = "dxgi.customDeviceDesc";
+pub(crate) const VENDOR_OPTION: &str = "dxgi.customVendorId";
+pub(crate) const DEVICE_OPTION: &str = "dxgi.customDeviceId";
+pub(crate) const NAME_OPTION: &str = "dxgi.customDeviceDesc";
 /// A line starting with this opens a per-executable section; options
 /// before the first one apply to every executable.
 const SECTION_START: char = '[';
@@ -125,7 +126,7 @@ impl DxmtConf {
     }
 
     /// The keys the engine added, from the record; none without one.
-    fn added(&self) -> Result<Vec<String>, String> {
+    pub(crate) fn added(&self) -> Result<Vec<String>, String> {
         match fs::read_to_string(&self.added_record) {
             Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -155,13 +156,27 @@ impl DxmtConf {
         let existing = self.read()?;
         let created = existing.is_none();
         let mut lines = existing.unwrap_or_default();
+        // What the engine wrote for another card goes, so the option takes
+        // this card's value; a value of the user's own stays.
+        let target = wanted(identity);
+        let others = cards_wanted(|other| other != identity);
+        let replaced = lines.remove_global(|key, value| {
+            self.added()
+                .is_ok_and(|added| added.iter().any(|a| a == key))
+                && others.iter().any(|(k, v)| *k == key && *v == value)
+                && !target.iter().any(|(k, v)| *k == key && *v == value)
+        });
         let present = lines.global_options();
-        let new: Vec<(&str, String)> = wanted(identity)
+        let new: Vec<(&str, String)> = target
             .into_iter()
             .filter(|(key, _)| !present.iter().any(|(k, _)| k == key))
             .collect();
         if new.is_empty() {
-            return Ok(false);
+            if replaced {
+                fsx::write_atomically(&self.path, lines.text().as_bytes(), None)
+                    .map_err(|e| e.to_string())?;
+            }
+            return Ok(replaced);
         }
         // Recorded before the file is written, so no added line is ever
         // unrecorded.
@@ -186,7 +201,7 @@ impl DxmtConf {
 
     pub(crate) fn unset(&self, identity: &GpuIdentity) -> FileReport {
         let before = self.state(identity);
-        let outcome = match self.try_unset(identity) {
+        let outcome = match self.try_unset() {
             Ok(true) => Outcome::Removed,
             Ok(false) => Outcome::Unchanged,
             Err(reason) => Outcome::Failed { reason },
@@ -194,24 +209,19 @@ impl DxmtConf {
         self.report(before, self.state(identity), outcome)
     }
 
-    fn try_unset(&self, identity: &GpuIdentity) -> Result<bool, String> {
+    /// Takes out what the engine wrote, for whichever card.
+    fn try_unset(&self) -> Result<bool, String> {
         let Some(mut lines) = self.read()? else {
             self.forget()?;
             return Ok(false);
         };
         let added = self.added()?;
-        let wanted = wanted(identity);
-        let before = lines.lines.len();
-        // Only options before the first section apply to every executable,
-        // so only those can be the engine's; the sections are set aside.
-        let mut sections = lines.lines.split_off(lines.global_end());
-        lines.lines.retain(|line| {
-            !option(line).is_some_and(|(k, v)| {
-                added.contains(&k) && wanted.iter().any(|(wk, wv)| *wk == k && *wv == v)
-            })
+        let wanted = cards_wanted(|_| true);
+        let removed = lines.remove_global(|key, value| {
+            added.iter().any(|a| a == key)
+                && wanted.iter().any(|(wk, wv)| *wk == key && *wv == value)
         });
-        lines.lines.append(&mut sections);
-        if lines.lines.len() == before {
+        if !removed {
             self.forget()?;
             return Ok(false);
         }
@@ -232,6 +242,16 @@ impl DxmtConf {
         fsx::remove_if_present(&self.added_record)?;
         fsx::remove_if_present(&self.created_marker)
     }
+}
+
+/// The options dxmt.conf gets for each of Yaagl's cards `keep` holds.
+fn cards_wanted(keep: impl Fn(&GpuIdentity) -> bool) -> Vec<(&'static str, String)> {
+    RunnerKind::Yaagl
+        .identities()
+        .iter()
+        .filter(|identity| keep(identity))
+        .flat_map(wanted)
+        .collect()
 }
 
 /// Keys as the record holds them, one per line.
@@ -267,6 +287,19 @@ impl Lines {
     }
 
     /// Options that apply to every executable; a later line wins, as in DXMT.
+    /// Takes out the options before the first section that `drop` picks,
+    /// leaving the sections as they are; whether any went.
+    fn remove_global(&mut self, drop: impl Fn(&str, &str) -> bool) -> bool {
+        let before = self.lines.len();
+        // Only options before the first section apply to every executable,
+        // so only those can be the engine's; the sections are set aside.
+        let mut sections = self.lines.split_off(self.global_end());
+        self.lines
+            .retain(|line| !option(line).is_some_and(|(k, v)| drop(&k, &v)));
+        self.lines.append(&mut sections);
+        self.lines.len() != before
+    }
+
     fn global_options(&self) -> Vec<(String, String)> {
         let mut found: Vec<(String, String)> = Vec::new();
         for (key, value) in self.lines[..self.global_end()]

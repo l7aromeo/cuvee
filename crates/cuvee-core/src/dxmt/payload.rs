@@ -11,11 +11,11 @@
 //!    builtin mark, so CrossOver loads it from its own DLL folder.
 //!    `winemetal.so` is a 64-bit Intel Mach-O.
 //! 4. Only those files are gathered; nothing else in the archive is kept.
-//! 5. `nvapi64.dll` is kept once per runner kind, under `nvapi64/<kind>/`
-//!    and never in `x86_64-windows`, patched to that kind's identity when
-//!    `nvapi::patch` can and as shipped otherwise, with the reason. So an
-//!    install takes its runner's copy, and the folders it copies whole hold
-//!    none.
+//! 5. `nvapi64.dll` is kept once per runner kind and card, under
+//!    `nvapi64/<kind>/<card>/` and never in `x86_64-windows`, patched to
+//!    that kind's identity for the card when `nvapi::patch` can and as
+//!    shipped otherwise, with the reason. So an install takes the copy for
+//!    its runner and card, and the folders it copies whole hold none.
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use super::error::{DxmtError, io_at};
 use super::nvapi::{self, NvapiIdentity};
+use crate::identity::Card;
 use crate::macho::{CPU_TYPE_X86_64, MH_MAGIC_64, read_u32};
 use crate::runner::RunnerKind;
 
@@ -30,9 +31,11 @@ use crate::runner::RunnerKind;
 pub(crate) const X86_64_WINDOWS: &str = "x86_64-windows";
 pub(crate) const I386_WINDOWS: &str = "i386-windows";
 pub(crate) const X86_64_UNIX: &str = "x86_64-unix";
-/// DXMT's NVAPI, which tells a card and so is kept once per runner kind.
+/// DXMT's NVAPI, which tells a card and so is kept once per runner kind
+/// and card.
 const NVAPI: &str = "nvapi64.dll";
-/// The folder holding those copies, one folder per kind.
+/// The folder holding those copies, one folder per kind and in it one per
+/// card.
 const NVAPI_DIR: &str = "nvapi64";
 /// The 64-bit DLLs every build has.
 const DLLS_64: [&str; 6] = [
@@ -71,8 +74,9 @@ pub struct DxmtPayload {
     root: PathBuf,
     build: String,
     d3d12: bool,
-    crossover_nvapi: NvapiIdentity,
-    yaagl_nvapi: NvapiIdentity,
+    /// What became of NVAPI for each kind's cards, in the order of
+    /// [`RunnerKind::ALL`] and [`Card::ALL`].
+    nvapi: [[NvapiIdentity; 4]; 2],
 }
 
 impl DxmtPayload {
@@ -128,23 +132,35 @@ impl DxmtPayload {
         let shipped = fs::read(&shipped_path).map_err(io_at(&shipped_path))?;
         let nvapi_dir = into.join(NVAPI_DIR);
         builder.create(&nvapi_dir).map_err(io_at(&nvapi_dir))?;
-        let variant = |runner: RunnerKind| -> Result<NvapiIdentity, DxmtError> {
-            let (data, outcome) = match nvapi::patch(&shipped, runner.identity()) {
-                Ok(patched) => (patched, NvapiIdentity::Patched),
+        // Each copy's kind and card folders, made as they are needed.
+        builder.recursive(true);
+        let variant = |runner: RunnerKind, card: Card| -> Result<NvapiIdentity, DxmtError> {
+            let identity = runner.identity(card);
+            let (data, outcome) = match nvapi::patch(&shipped, identity) {
+                Ok(patched) => (patched, NvapiIdentity::Patched { card }),
                 Err(why) => (shipped.clone(), NvapiIdentity::AsShipped { why }),
             };
-            let to = nvapi_dll(into, runner);
-            let dir = into.join(NVAPI_DIR).join(runner_folder(runner));
-            builder.create(&dir).map_err(io_at(&dir))?;
+            let to = nvapi_dll(into, runner, card);
+            if let Some(dir) = to.parent() {
+                builder.create(dir).map_err(io_at(dir))?;
+            }
             fs::write(&to, data).map_err(io_at(&to))?;
             Ok(outcome)
+        };
+        let per_card = |runner: RunnerKind| -> Result<[NvapiIdentity; 4], DxmtError> {
+            let [a, b, c, d] = Card::ALL;
+            Ok([
+                variant(runner, a)?,
+                variant(runner, b)?,
+                variant(runner, c)?,
+                variant(runner, d)?,
+            ])
         };
         Ok(DxmtPayload {
             root: into.to_path_buf(),
             build: build.to_owned(),
             d3d12,
-            crossover_nvapi: variant(RunnerKind::CrossOver)?,
-            yaagl_nvapi: variant(RunnerKind::Yaagl)?,
+            nvapi: [per_card(RunnerKind::ALL[0])?, per_card(RunnerKind::ALL[1])?],
         })
     }
 
@@ -164,17 +180,16 @@ impl DxmtPayload {
         self.d3d12
     }
 
-    /// What became of NVAPI for runners of `runner`'s kind.
-    pub fn nvapi(&self, runner: RunnerKind) -> &NvapiIdentity {
-        match runner {
-            RunnerKind::CrossOver => &self.crossover_nvapi,
-            RunnerKind::Yaagl => &self.yaagl_nvapi,
-        }
+    /// What became of NVAPI for runners of `runner`'s kind made to report
+    /// `card`.
+    pub fn nvapi(&self, runner: RunnerKind, card: Card) -> &NvapiIdentity {
+        &self.nvapi[kind_index(runner)][card.index()]
     }
 
-    /// The `nvapi64.dll` to install for runners of `runner`'s kind.
-    pub(crate) fn nvapi_dll(&self, runner: RunnerKind) -> PathBuf {
-        nvapi_dll(&self.root, runner)
+    /// The `nvapi64.dll` to install for runners of `runner`'s kind made to
+    /// report `card`.
+    pub(crate) fn nvapi_dll(&self, runner: RunnerKind, card: Card) -> PathBuf {
+        nvapi_dll(&self.root, runner, card)
     }
 
     /// Every DLL of the build, each runner kind's NVAPI included.
@@ -190,7 +205,9 @@ impl DxmtPayload {
                 .iter()
                 .map(|name| self.root.join(I386_WINDOWS).join(name)),
         );
-        dlls.extend(RunnerKind::ALL.map(|runner| self.nvapi_dll(runner)));
+        for runner in RunnerKind::ALL {
+            dlls.extend(Card::ALL.map(|card| self.nvapi_dll(runner, card)));
+        }
         dlls
     }
 
@@ -200,9 +217,30 @@ impl DxmtPayload {
     }
 }
 
-/// Where a build under `root` keeps the NVAPI for `runner`'s kind.
-fn nvapi_dll(root: &Path, runner: RunnerKind) -> PathBuf {
-    root.join(NVAPI_DIR).join(runner_folder(runner)).join(NVAPI)
+/// Where a build under `root` keeps the NVAPI for `runner`'s kind and
+/// `card`.
+fn nvapi_dll(root: &Path, runner: RunnerKind, card: Card) -> PathBuf {
+    root.join(NVAPI_DIR)
+        .join(runner_folder(runner))
+        .join(card_folder(card))
+        .join(NVAPI)
+}
+
+fn card_folder(card: Card) -> &'static str {
+    match card {
+        Card::Rtx4090 => "rtx4090",
+        Card::Rtx5090 => "rtx5090",
+        Card::Rtx4070 => "rtx4070",
+        Card::Rtx4080 => "rtx4080",
+    }
+}
+
+/// Where `runner`'s kind is in [`RunnerKind::ALL`].
+fn kind_index(runner: RunnerKind) -> usize {
+    match runner {
+        RunnerKind::CrossOver => 0,
+        RunnerKind::Yaagl => 1,
+    }
 }
 
 fn runner_folder(runner: RunnerKind) -> &'static str {

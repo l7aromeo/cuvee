@@ -285,8 +285,8 @@ private final class BottleBridge: CuveeEngine, @unchecked Sendable {
     required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
 
     override func installDxmt(
-        build: CuveeBackend.DxmtBuild?, runners: [String], bottles: [String], d3d12: Bool, listener: JobListener,
-        cancel: CancelToken
+        build: CuveeBackend.DxmtBuild?, runners: [RunnerCard], bottles: [String], d3d12: Bool,
+        listener: JobListener, cancel: CancelToken
     ) throws -> DxmtJobReport {
         builds.withLock { $0.append(build) }
         let switchReport = FileReport(

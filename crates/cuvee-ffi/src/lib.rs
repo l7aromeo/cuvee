@@ -24,12 +24,13 @@ pub use error::{EngineError, KeyStoreError};
 pub use handles::{CancelToken, CookieJar, KeyStore};
 pub use types::{
     AppleCookie, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult,
-    Copier, DllSignature, DxmtBottleResult, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport,
-    DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
-    FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult,
-    GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport, Layer, LayerReport,
-    ListingDate, MirroredDll, NvapiIdentity, PatchReport, PatchSummary, QuitOutcome, QuitResult,
-    Runner, RunnerKind, RunnerResult, SignatureState, TargetOutcome, WineProcess, WithheldBuild,
+    Card, Copier, DllSignature, DxmtBottleResult, DxmtBuild, DxmtBuilds, DxmtCommitBuild,
+    DxmtJobReport, DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource,
+    DxmtView, FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder,
+    GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport,
+    Layer, LayerReport, ListingDate, MirroredDll, NvapiIdentity, PatchReport, PatchSummary,
+    QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, SignatureState,
+    TargetOutcome, WineProcess, WithheldBuild,
 };
 
 use handles::ForeignKeyStore;
@@ -139,19 +140,23 @@ impl CuveeEngine {
         Ok(self.engine.bottle_at(Path::new(&path))?.into())
     }
 
-    /// Makes a runner report its family's NVIDIA card and gives the listed
-    /// bottles the matching settings. A runner without bottles, such as
-    /// Yaagl, takes an empty list: its settings are part of the runner.
+    /// Makes a runner report `card` and gives the listed bottles the
+    /// matching settings. A runner without bottles, such as Yaagl, takes an
+    /// empty list: its settings are part of the runner.
     pub fn apply_identity(
         &self,
         runner: String,
         bottles: Vec<String>,
+        card: Card,
         listener: Arc<dyn JobListener>,
     ) -> Result<JobReport, EngineError> {
         let bottles: Vec<PathBuf> = bottles.into_iter().map(PathBuf::from).collect();
-        let report =
-            self.engine
-                .apply_identity(Path::new(&runner), &bottles, &Listening(listener))?;
+        let report = self.engine.apply_identity(
+            Path::new(&runner),
+            &bottles,
+            card.into(),
+            &Listening(listener),
+        )?;
         Ok(report.into())
     }
 
@@ -193,7 +198,7 @@ impl CuveeEngine {
     pub fn install_dxmt(
         &self,
         build: Option<DxmtBuild>,
-        runners: Vec<String>,
+        runners: Vec<RunnerCard>,
         bottles: Vec<String>,
         d3d12: bool,
         listener: Arc<dyn JobListener>,
@@ -202,7 +207,7 @@ impl CuveeEngine {
         let build: Option<core::DxmtBuild> = build.map(Into::into);
         let report = self.engine.install_dxmt(
             build.as_ref(),
-            &path_bufs(runners),
+            &types::runner_cards(runners),
             &path_bufs(bottles),
             d3d12,
             &Listening(listener),
@@ -255,15 +260,28 @@ impl CuveeEngine {
     }
 
     /// What each layer of the runner at `runner` tells a game about the
-    /// GPU, read from its files as they are now.
-    pub fn games_see(&self, runner: String) -> Result<GamesSee, EngineError> {
-        Ok(self.engine.games_see(Path::new(&runner))?.into())
+    /// GPU, read from its files as they are now, with what makes a
+    /// disagreement agree when the runner reports `card`.
+    pub fn games_see(&self, runner: String, card: Card) -> Result<GamesSee, EngineError> {
+        Ok(self
+            .engine
+            .games_see(Path::new(&runner), card.into())?
+            .into())
     }
 
     /// What each layer of the bottle at `bottle` tells a game about the
-    /// GPU, with the bottle's own settings.
-    pub fn games_see_bottle(&self, bottle: String) -> Result<GamesSee, EngineError> {
-        Ok(self.engine.games_see_bottle(Path::new(&bottle))?.into())
+    /// GPU when the CrossOver at `runner` runs it, with the bottle's own
+    /// settings.
+    pub fn games_see_bottle(
+        &self,
+        bottle: String,
+        runner: String,
+        card: Card,
+    ) -> Result<GamesSee, EngineError> {
+        Ok(self
+            .engine
+            .games_see_bottle(Path::new(&bottle), Path::new(&runner), card.into())?
+            .into())
     }
 
     /// Downloads `release` with `jar`'s cookies, installs it into each
@@ -271,7 +289,7 @@ impl CuveeEngine {
     /// is left as Apple left it. `cancel` stops the job between steps.
     pub fn install_gptk(
         &self,
-        apps: Vec<String>,
+        apps: Vec<RunnerCard>,
         bottles: Vec<String>,
         release: GptkRelease,
         jar: Arc<CookieJar>,
@@ -280,7 +298,7 @@ impl CuveeEngine {
     ) -> Result<GptkJobReport, EngineError> {
         let release = core::GptkRelease::try_from(release)?;
         let report = self.engine.install_gptk(
-            &path_bufs(apps),
+            &types::runner_cards(apps),
             &path_bufs(bottles),
             &release,
             &mut jar.held(),

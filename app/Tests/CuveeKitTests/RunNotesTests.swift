@@ -26,7 +26,9 @@ private final class IdentityBridge: CuveeEngine, @unchecked Sendable {
         super.init(unsafeFromHandle: handle)
     }
 
-    override func applyIdentity(runner: String, bottles: [String], listener: JobListener) throws -> JobReport {
+    override func applyIdentity(
+        runner: String, bottles: [String], card: CuveeBackend.Card, listener: JobListener
+    ) throws -> JobReport {
         answer(runner, listener)
     }
 
@@ -133,7 +135,8 @@ private func drain(_ stream: AsyncThrowingStream<JobEvent, any Error>) async -> 
     #expect(model.installsDXMTD3D12 == d3d12)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
     await model.apply()
-    let notes = [BackendEngine.nvapiPatchedNote] + (d3d12 ? [BackendEngine.d3d12InstalledNote] : [])
+    // Installed with the card picked for the runner: the default one.
+    let notes = [BackendEngine.nvapiPatchedNote(.rtx4090)] + (d3d12 ? [BackendEngine.d3d12InstalledNote] : [])
     #expect(model.resultNotes[ResultKey(.dxmt, Sample.crossOverPreview)] == notes)
     let runner = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(runner.dxmtNotes == notes)

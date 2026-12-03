@@ -292,7 +292,7 @@ fn a_refused_runner_leaves_every_named_bottle_alone_with_one_outcome_each() {
                 .unwrap()
         } else {
             engine
-                .apply_identity(&job.app, &job.bottles, &heard)
+                .apply_identity(&job.app, &job.bottles, crate::Card::Rtx5090, &heard)
                 .unwrap()
         };
         assert!(
@@ -340,7 +340,7 @@ fn a_path_that_is_no_runner_is_an_error_naming_it() {
     let nowhere = job.dir.path().join("Nothing.app");
     let Err(Error::NotRunner { path, .. }) =
         job.engine(vec![])
-            .apply_identity(&nowhere, &job.bottles, &NoSink)
+            .apply_identity(&nowhere, &job.bottles, crate::Card::Rtx5090, &NoSink)
     else {
         panic!("a job ran on no runner");
     };
@@ -356,9 +356,9 @@ fn a_path_that_is_no_bottle_is_an_error_before_anything_is_touched() {
     fs::create_dir_all(&nowhere).unwrap();
     bottles.push(nowhere.clone());
     let heard = Heard::default();
-    let Err(Error::NotBottle { path, .. }) = job
-        .engine(vec![])
-        .apply_identity(&job.app, &bottles, &heard)
+    let Err(Error::NotBottle { path, .. }) =
+        job.engine(vec![])
+            .apply_identity(&job.app, &bottles, crate::Card::Rtx5090, &heard)
     else {
         panic!("a job ran with a folder that is no bottle");
     };
@@ -374,7 +374,7 @@ fn blockers_stop_the_job_before_anything_is_touched() {
     let heard = Heard::default();
     let Err(Error::Blocked { reasons }) =
         job.engine(vec![exe])
-            .apply_identity(&job.app, &job.bottles, &heard)
+            .apply_identity(&job.app, &job.bottles, crate::Card::Rtx5090, &heard)
     else {
         panic!("a job ran while CrossOver runs");
     };
@@ -423,7 +423,10 @@ fn a_bottle_picked_by_hand_is_judged_against_its_family_s_identity() {
     let engine = job.engine(vec![]);
     let before = engine.bottle_at(&job.bottles[0]).unwrap();
     engine
-        .set_bottle_identity(&before, crate::RunnerKind::CrossOver.identity())
+        .set_bottle_identity(
+            &before,
+            crate::RunnerKind::CrossOver.identity(crate::Card::Rtx5090),
+        )
         .unwrap();
     let bottle = engine.bottle_at(&job.bottles[0]).unwrap();
     assert_eq!(bottle.family, crate::RunnerKind::CrossOver);
@@ -471,12 +474,14 @@ fn a_patch_redone_with_no_original_kept_says_so() {
     let job = Job::known();
     let engine = job.engine(vec![]);
     engine
-        .apply_identity(&job.app, &[], &Heard::default())
+        .apply_identity(&job.app, &[], crate::Card::Rtx5090, &Heard::default())
         .unwrap();
     let keep_root = Paths::under_home(&job.dir.path().join("home")).keep_root;
     fs::remove_dir_all(&keep_root).unwrap();
     let heard = Heard::default();
-    let report = engine.apply_identity(&job.app, &[], &heard).unwrap();
+    let report = engine
+        .apply_identity(&job.app, &[], crate::Card::Rtx5090, &heard)
+        .unwrap();
     assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:?}");
     let redone = crate::patch::REDONE_FROM_INSTALLED;
     for file in &report.runner.wine.files {
@@ -497,7 +502,7 @@ fn a_job_logs_every_file_and_bottle_as_sentences() {
     let engine = job.engine(vec![]);
     let heard = Heard::default();
     let report = engine
-        .apply_identity(&job.app, &job.bottles, &heard)
+        .apply_identity(&job.app, &job.bottles, crate::Card::Rtx5090, &heard)
         .unwrap();
     assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:?}");
     assert_eq!(
@@ -511,7 +516,7 @@ fn a_job_logs_every_file_and_bottle_as_sentences() {
     );
     let heard = Heard::default();
     engine
-        .apply_identity(&job.app, &job.bottles, &heard)
+        .apply_identity(&job.app, &job.bottles, crate::Card::Rtx5090, &heard)
         .unwrap();
     assert_eq!(
         *heard.logs.borrow(),
@@ -543,7 +548,7 @@ fn a_bottle_left_alone_is_logged_with_the_reason() {
     let job = Job::new();
     let heard = Heard::default();
     job.engine(vec![])
-        .apply_identity(&job.app, &job.bottles[..1], &heard)
+        .apply_identity(&job.app, &job.bottles[..1], crate::Card::Rtx5090, &heard)
         .unwrap();
     let logs = heard.logs.borrow();
     assert_eq!(
@@ -565,7 +570,9 @@ fn bottles_keep_the_identity_while_the_job_s_own_install_still_reports_it() {
     crossover_bundle(&hand, true);
     let engine = job.engine(vec![]);
     assert_eq!(engine.find_crossover().len(), 1, "the default install");
-    let report = engine.apply_identity(&hand, &job.bottles, &NoSink).unwrap();
+    let report = engine
+        .apply_identity(&hand, &job.bottles, crate::Card::Rtx5090, &NoSink)
+        .unwrap();
     assert!(
         report
             .bottles
@@ -595,11 +602,13 @@ fn bottles_keep_the_identity_while_the_job_s_own_install_still_reports_it() {
 fn the_engine_sets_and_unsets_a_bottle_s_identity() {
     let job = Job::new();
     let engine = job.engine(vec![]);
-    let identity = crate::RunnerKind::CrossOver.identity();
-    let bottle = engine.inspect_bottle(&job.bottles[0], identity).unwrap();
+    let identity = crate::RunnerKind::CrossOver.identity(crate::Card::Rtx5090);
+    let bottle = engine
+        .inspect_bottle(&job.bottles[0], crate::RunnerKind::CrossOver.identities())
+        .unwrap();
     let set = engine.set_bottle_identity(&bottle, identity).unwrap();
     assert_eq!(set.added.len(), 2, "{set:?}");
-    let unset = engine.unset_bottle_identity(&bottle, identity).unwrap();
+    let unset = engine.unset_bottle_identity(&bottle).unwrap();
     assert_eq!(unset.removed, set.added);
     assert_eq!(job.confs()[0], CONF);
 }
@@ -626,7 +635,12 @@ fn a_windows_process_in_a_bottle_blocks_a_job_naming_it() {
     let cwd = job.bottles[1].join("drive_c/windows");
     let engine = job.engine_with(Box::new(WineRunning(Ok(vec![winedevice(2535, &[&cwd])]))));
     let err = engine
-        .apply_identity(&job.app, &job.bottles, &Heard::default())
+        .apply_identity(
+            &job.app,
+            &job.bottles,
+            crate::Card::Rtx5090,
+            &Heard::default(),
+        )
         .unwrap_err();
     let Error::Blocked { reasons } = err else {
         panic!("not blocked: {err:?}");
@@ -643,7 +657,12 @@ fn a_windows_process_in_a_bottle_blocks_a_job_naming_it() {
     assert_eq!(untouched, CONF);
     assert!(
         engine
-            .apply_identity(&job.app, &job.bottles[..1], &Heard::default())
+            .apply_identity(
+                &job.app,
+                &job.bottles[..1],
+                crate::Card::Rtx5090,
+                &Heard::default()
+            )
             .is_ok(),
         "a job leaving that bottle out goes ahead"
     );
@@ -926,4 +945,94 @@ fn a_pid_given_twice_is_quit_once() {
     );
     assert_eq!(quits, vec![2535]);
     assert_eq!(results.len(), 1);
+}
+
+// Cards: a runner reports the card it is made to, and moves between cards.
+
+#[test]
+fn a_runner_reads_as_the_card_it_was_patched_as() {
+    let job = Job::known();
+    let engine = job.engine(vec![]);
+    let before = engine.inspect_runner(&job.app).unwrap();
+    assert_eq!(before.card, None);
+    assert_eq!(before.wine.summary, Summary::Original);
+    for card in crate::Card::ALL {
+        engine
+            .apply_identity(&job.app, &[], card, &Heard::default())
+            .unwrap();
+        let runner = engine.inspect_runner(&job.app).unwrap();
+        assert_eq!(runner.card, Some(card));
+        assert_eq!(runner.wine.summary, Summary::Patched, "{card:?}");
+    }
+}
+
+#[test]
+fn moving_a_runner_to_another_card_keeps_the_vendor_s_original() {
+    let job = Job::known();
+    let engine = job.engine(vec![]);
+    let original = fs::read(
+        job.app
+            .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/winemac.so"),
+    )
+    .unwrap();
+    engine
+        .apply_identity(&job.app, &[], crate::Card::Rtx5090, &Heard::default())
+        .unwrap();
+    let moved = engine
+        .apply_identity(&job.app, &[], crate::Card::Rtx4070, &Heard::default())
+        .unwrap();
+    assert_eq!(moved.runner.outcome, TargetOutcome::Done, "{moved:?}");
+    engine
+        .restore_identity(&job.app, &[], &Heard::default())
+        .unwrap();
+    let runner = engine.inspect_runner(&job.app).unwrap();
+    assert_eq!(runner.card, None);
+    assert_eq!(runner.wine.summary, Summary::Original);
+    assert_eq!(
+        fs::read(
+            job.app
+                .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/winemac.so")
+        )
+        .unwrap(),
+        original
+    );
+}
+
+#[test]
+fn a_bottle_set_to_another_card_holds_that_card_alone() {
+    let job = Job::known();
+    let engine = job.engine(vec![]);
+    let bottles = &job.bottles[..1];
+    engine
+        .apply_identity(&job.app, bottles, crate::Card::Rtx5090, &Heard::default())
+        .unwrap();
+    assert_eq!(
+        engine.bottle_at(&bottles[0]).unwrap().card,
+        Some(crate::Card::Rtx5090)
+    );
+    engine
+        .apply_identity(&job.app, bottles, crate::Card::Rtx4080, &Heard::default())
+        .unwrap();
+    let bottle = engine.bottle_at(&bottles[0]).unwrap();
+    assert_eq!(bottle.card, Some(crate::Card::Rtx4080));
+    assert_eq!(bottle.identity, crate::BottleIdentity::Set);
+    let conf = &job.confs()[0];
+    assert!(conf.contains("\"D3DM_DEVICE_ID\" = \"0x2704\""), "{conf}");
+    assert!(!conf.contains("2B85"), "{conf}");
+    assert_eq!(conf.matches("D3DM_DEVICE_DESCRIPTION").count(), 1, "{conf}");
+}
+
+#[test]
+fn unsetting_a_bottle_takes_out_any_card_cuvee_wrote() {
+    let job = Job::known();
+    let engine = job.engine(vec![]);
+    let bottles = &job.bottles[..1];
+    engine
+        .apply_identity(&job.app, bottles, crate::Card::Rtx4070, &Heard::default())
+        .unwrap();
+    engine
+        .restore_identity(&job.app, bottles, &Heard::default())
+        .unwrap();
+    assert_eq!(job.confs()[0], CONF);
+    assert_eq!(engine.bottle_at(&bottles[0]).unwrap().card, None);
 }

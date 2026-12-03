@@ -65,6 +65,7 @@ use crate::error::{Blocker, Error, Result};
 use crate::github::{DxmtBuild, GithubError};
 use crate::gptk::mirror::{Copier, MIRRORED, Mirror, MirroredDll};
 use crate::gptk::tree;
+use crate::identity::Card;
 use crate::jobs::{
     self, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, JobSink, TargetOutcome,
 };
@@ -189,7 +190,7 @@ impl Engine {
     pub fn install_dxmt(
         &self,
         build: Option<&DxmtBuild>,
-        runners: &[PathBuf],
+        runners: &[(PathBuf, Card)],
         bottles: &[PathBuf],
         d3d12: bool,
         sink: &dyn JobSink,
@@ -198,7 +199,8 @@ impl Engine {
         if runners.is_empty() && bottles.is_empty() {
             return Err(Error::NothingNamed);
         }
-        let named = self.dxmt_runners(runners)?;
+        let named = self.dxmt_runners(runners.iter().map(|(path, _)| path))?;
+        let cards: Vec<Card> = runners.iter().map(|(_, card)| *card).collect();
         let bottles = self.dxmt_bottles(bottles)?;
         let build = match build {
             Some(build) => Some(build),
@@ -222,7 +224,12 @@ impl Engine {
             return finished(Vec::new(), bottles, false, cancel);
         };
         let payload = self.prepare_dxmt(build, sink, cancel)?;
-        let report = self.install_payload(&named, &bottles, &payload, d3d12, sink, cancel);
+        let install = Install {
+            payload: &payload,
+            cards: &cards,
+            d3d12,
+        };
+        let report = self.install_payload(&named, &bottles, &install, sink, cancel);
         // The prepared build has served; a later install downloads again.
         if let Err(error) = remove(payload.root()) {
             sink.log(&error.to_string());
@@ -306,11 +313,15 @@ impl Engine {
         &self,
         named: &[(Runner, Place)],
         bottles: &[Bottle],
-        payload: &DxmtPayload,
-        d3d12: bool,
+        install: &Install,
         sink: &dyn JobSink,
         cancel: &CancelToken,
     ) -> Result<DxmtJobReport> {
+        let Install {
+            payload,
+            cards,
+            d3d12,
+        } = *install;
         if d3d12 && !payload.has_d3d12() {
             return Err(DxmtError::NoD3d12 {
                 build: payload.build().to_owned(),
@@ -320,7 +331,7 @@ impl Engine {
         let root = signing::kept_root(&self.paths.signing());
         let mut changed = false;
         let mut results = Vec::new();
-        for (runner, place) in named {
+        for ((runner, place), card) in named.iter().zip(cards) {
             let mut notes = Vec::new();
             if d3d12 && place.kind == RunnerKind::Yaagl {
                 sink.log(&format!("{}: {YAAGL_NO_D3D12}", place.name));
@@ -338,7 +349,7 @@ impl Engine {
                     place.name
                 ));
                 let log = |line: &str| sink.log(&format!("{}: {line}", place.name));
-                let done = dxmt_install::install(place, payload, d3d12, root.as_ref(), &log);
+                let done = dxmt_install::install(place, payload, *card, d3d12, root.as_ref(), &log);
                 outcome_of(done, &place.name, sink)
             };
             changed |= outcome == TargetOutcome::Done;
@@ -449,16 +460,22 @@ impl Engine {
     }
 
     /// The runners at `runners`, each with its DXMT folder.
-    fn dxmt_runners(&self, runners: &[PathBuf]) -> Result<Vec<(Runner, Place)>> {
-        runners.iter().map(|path| self.dxmt_runner(path)).collect()
+    fn dxmt_runners<'a>(
+        &self,
+        runners: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Result<Vec<(Runner, Place)>> {
+        runners
+            .into_iter()
+            .map(|path| self.dxmt_runner(path))
+            .collect()
     }
 
     /// The CrossOver bottles at `bottles`.
     fn dxmt_bottles(&self, bottles: &[PathBuf]) -> Result<Vec<Bottle>> {
-        let identity = RunnerKind::CrossOver.identity();
+        let family = RunnerKind::CrossOver.identities();
         bottles
             .iter()
-            .map(|dir| bottle::inspect(dir, identity))
+            .map(|dir| bottle::inspect(dir, family))
             .collect()
     }
 
@@ -756,6 +773,16 @@ fn uses_dxmt(bottle: &Bottle) -> std::result::Result<(), String> {
 
 /// Why a bottle is left alone when no CrossOver of the job ended with
 /// Cuvee's DXMT.
+/// What a DXMT install puts into its runners: the prepared build, the card
+/// each runner of the job reports, in the job's order, and whether
+/// Direct3D 12 goes in.
+#[derive(Clone, Copy)]
+struct Install<'a> {
+    payload: &'a DxmtPayload,
+    cards: &'a [Card],
+    d3d12: bool,
+}
+
 fn no_source(named: &[(Runner, Place)]) -> String {
     let crossovers: Vec<&str> = named
         .iter()

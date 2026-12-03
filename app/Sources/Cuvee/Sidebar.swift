@@ -40,9 +40,9 @@ struct Sidebar: View {
                     heading("Runners")
                     ForEach(model.runners) { runner in
                         SidebarButton(
-                            title: runner.name, subtitle: subtitle(runner),
+                            title: runner.name, subtitle: model.subtitle(of: runner),
                             isSelected: selection == .runner(runner.path), isCollapsed: isCollapsed,
-                            status: StatusDot.label(model.status(of: runner))
+                            status: model.statusLabel(of: runner)
                         ) {
                             selection = .runner(runner.path)
                         } icon: {
@@ -104,11 +104,6 @@ struct Sidebar: View {
             .padding(.bottom, 2)
             .opacity(isCollapsed ? 0 : 1)
             .accessibilityAddTraits(.isHeader)
-    }
-
-    private func subtitle(_ runner: Runner) -> String {
-        let queued = model.queuedCount(of: runner)
-        return queued > 0 ? "\(runner.reportedCard) · \(queued) queued" : runner.reportedCard
     }
 
     private func missingRow(_ kind: RunnerKind) -> some View {
@@ -190,7 +185,7 @@ private struct SidebarButton<Icon: View>: View {
                 )
                 .padding(.leading, SidebarMetrics.highlightInset)
         }
-        .help(title)
+        .help([title, status].compactMap { $0 }.joined(separator: ": "))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue([status, subtitle].compactMap { $0 }.joined(separator: ", "))
@@ -238,14 +233,6 @@ struct StatusDot: View {
         }
     }
 
-    static func label(_ status: RunnerStatus) -> String {
-        switch status {
-        case .queued: "Changes queued"
-        case .consistent: "Patched"
-        case .untouched: "Not changed by Cuvee"
-        case .needsAttention: "Needs attention"
-        }
-    }
 }
 
 /// The + row: adds a runner Cuvee did not find, by kind. Cuvee finds

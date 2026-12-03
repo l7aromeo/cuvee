@@ -4,6 +4,8 @@ use super::*;
 use tempfile::TempDir;
 
 const ID: GpuIdentity = GpuIdentity::CROSSOVER;
+/// CrossOver's identity for every card, which bottles are judged against.
+const FAMILY: [GpuIdentity; 4] = crate::identity::CROSSOVER_IDENTITIES;
 
 const D3DMETAL_CONF: &str = r#";; CrossOver Bottle Configuration File
 [Bottle]
@@ -43,15 +45,15 @@ impl B {
     }
 
     fn bottle(&self) -> Bottle {
-        inspect(self.dir.path(), &ID).unwrap()
+        inspect(self.dir.path(), &FAMILY).unwrap()
     }
 
     fn set(&self) -> BottleChange {
-        set(&self.bottle(), &ID).unwrap()
+        set(&self.bottle(), &ID, &FAMILY).unwrap()
     }
 
     fn unset(&self) -> BottleChange {
-        unset(&self.bottle(), &ID).unwrap()
+        unset(&self.bottle(), &FAMILY).unwrap()
     }
 }
 
@@ -124,8 +126,30 @@ fn own_device_id_is_kept_and_survives_unset() {
             keys: vec![D3DMETAL_ID_KEY.into()]
         }
     );
-    b.unset();
+    let change = b.unset();
+    assert_eq!(change.kept_own, vec![D3DMETAL_ID_KEY]);
+    assert_eq!(change.removed, vec![D3DMETAL_NAME_KEY]);
     assert_eq!(b.conf(), own);
+}
+
+#[test]
+fn a_bottle_with_no_card_whole_is_judged_against_the_default_card_on_a_tie() {
+    // The RTX 4090's device id and the RTX 5090's name: two settings
+    // each, so the default card, the 4090, is the one judged against.
+    let mixed = D3DMETAL_CONF.replace(
+        "\"D3DM_ENABLE_METALFX\" = \"1\"\n",
+        "\"D3DM_ENABLE_METALFX\" = \"1\"\n\"D3DM_DEVICE_ID\" = \"0x2684\"\n\
+         \"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 5090\"\n",
+    );
+    let b = B::new(&mixed);
+    let bottle = b.bottle();
+    assert_eq!(bottle.card, None);
+    assert_eq!(
+        bottle.identity,
+        BottleIdentity::OwnValues {
+            keys: vec![D3DMETAL_NAME_KEY.into()]
+        }
+    );
 }
 
 #[test]
@@ -252,7 +276,7 @@ fn missing_section_is_reported_and_untouched() {
 fn folder_without_cxbottle_conf_is_not_a_bottle() {
     let dir = TempDir::new().unwrap();
     assert!(matches!(
-        inspect(dir.path(), &ID),
+        inspect(dir.path(), &FAMILY),
         Err(Error::NotBottle { .. })
     ));
 }
@@ -282,13 +306,17 @@ fn find_lists_bottles_by_name() {
         fs::write(root.path().join(name).join(CONFIG_FILE), D3DMETAL_CONF).unwrap();
     }
     fs::create_dir_all(root.path().join("not a bottle")).unwrap();
-    let names: Vec<_> = find(root.path(), &ID)
+    let names: Vec<_> = find(root.path(), &FAMILY)
         .unwrap()
         .into_iter()
         .map(|b| b.name)
         .collect();
     assert_eq!(names, vec!["D3DMetal", "DXMT"]);
-    assert!(find(&root.path().join("missing"), &ID).unwrap().is_empty());
+    assert!(
+        find(&root.path().join("missing"), &FAMILY)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -296,7 +324,7 @@ fn a_bottle_folder_that_cannot_be_read_is_an_error() {
     let root = TempDir::new().unwrap();
     let file = root.path().join("Bottles");
     fs::write(&file, b"not a folder").unwrap();
-    assert!(matches!(find(&file, &ID), Err(Error::Io { .. })));
+    assert!(matches!(find(&file, &FAMILY), Err(Error::Io { .. })));
 }
 
 /// A bottle folder holding a readable D3DMetal bottle, "Games", and one
@@ -315,7 +343,7 @@ fn bottles_with_a_broken_one(make: impl FnOnce(&Path)) -> (TempDir, PathBuf) {
 /// The bottles `find` lists, after checking that "Broken" is listed by its
 /// folder name, with only its reason known, and "Games" as usual.
 fn broken_reason(root: &Path) -> String {
-    let bottles = find(root, &ID).unwrap();
+    let bottles = find(root, &FAMILY).unwrap();
     let names: Vec<_> = bottles.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, vec!["Broken", "Games"]);
     let (broken, games) = (&bottles[0], &bottles[1]);
@@ -357,7 +385,7 @@ fn a_bottle_whose_settings_are_a_folder_is_listed_with_the_reason() {
 #[test]
 fn a_bottle_whose_settings_are_a_folder_is_not_called_one_without_them() {
     let (root, conf) = bottles_with_a_broken_one(|conf| fs::create_dir(conf).unwrap());
-    match inspect(&root.path().join("Broken"), &ID) {
+    match inspect(&root.path().join("Broken"), &FAMILY) {
         Err(Error::Io { path, .. }) => assert_eq!(path, conf),
         other => panic!("expected an error reading {}: {other:?}", conf.display()),
     }

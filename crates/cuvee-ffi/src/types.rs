@@ -11,6 +11,52 @@ pub(crate) fn text(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// A card a runner can be made to report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum Card {
+    Rtx4090,
+    Rtx5090,
+    Rtx4070,
+    Rtx4080,
+}
+
+impl From<core::Card> for Card {
+    fn from(card: core::Card) -> Self {
+        match card {
+            core::Card::Rtx4090 => Card::Rtx4090,
+            core::Card::Rtx5090 => Card::Rtx5090,
+            core::Card::Rtx4070 => Card::Rtx4070,
+            core::Card::Rtx4080 => Card::Rtx4080,
+        }
+    }
+}
+
+impl From<Card> for core::Card {
+    fn from(card: Card) -> Self {
+        match card {
+            Card::Rtx4090 => core::Card::Rtx4090,
+            Card::Rtx5090 => core::Card::Rtx5090,
+            Card::Rtx4070 => core::Card::Rtx4070,
+            Card::Rtx4080 => core::Card::Rtx4080,
+        }
+    }
+}
+
+/// A runner a job names, with the card it is to report.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RunnerCard {
+    pub runner: String,
+    pub card: Card,
+}
+
+/// Each runner of `picked` as a path, with its card.
+pub(crate) fn runner_cards(picked: Vec<RunnerCard>) -> Vec<(std::path::PathBuf, core::Card)> {
+    picked
+        .into_iter()
+        .map(|p| (std::path::PathBuf::from(p.runner), p.card.into()))
+        .collect()
+}
+
 /// Which family of Wine runner an install belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RunnerKind {
@@ -307,6 +353,8 @@ pub struct GptkFolder {
     pub d3dmetal_version: Option<String>,
     /// State of the GPU identity in its D3DMetal.
     pub identity: PatchReport,
+    /// The card D3DMetal reports, when it holds one of Cuvee's.
+    pub card: Option<Card>,
     pub kind: GptkKind,
     pub source: GptkSource,
     /// Whether CrossOver's own GPTK is kept for this version, so Restore can
@@ -321,6 +369,7 @@ impl From<core::GptkView> for GptkFolder {
             dir: text(&view.dir),
             d3dmetal_version: view.d3dmetal_version,
             identity: view.identity.into(),
+            card: view.card.map(Into::into),
             kind: view.kind.into(),
             source: view.source.into(),
             original_kept: view.original_kept,
@@ -339,6 +388,9 @@ pub struct Runner {
     pub wine_version: Option<String>,
     /// State of the GPU identity in Wine's own files.
     pub wine: PatchReport,
+    /// The card Wine reports, when every file holds one of Cuvee's; `wine`
+    /// is judged against it, or against the default card without one.
+    pub card: Option<Card>,
     pub gptk: Vec<GptkFolder>,
     pub dxmt_present: bool,
     /// The backend the runner runs every game with, where the runner and
@@ -357,6 +409,7 @@ impl From<core::Runner> for Runner {
             version: runner.version,
             wine_version: runner.wine_version,
             wine: runner.wine.into(),
+            card: runner.card.map(Into::into),
             gptk: runner.gptk.into_iter().map(Into::into).collect(),
             dxmt_present: runner.dxmt_present,
             render_backend: runner.render_backend.map(Into::into),
@@ -419,6 +472,8 @@ pub struct Bottle {
     /// Cuvee turned DXMT's NVIDIA mode on, and it is still on.
     pub nvidia_extension_added: bool,
     pub identity: BottleIdentity,
+    /// The card whose every identity setting the bottle holds.
+    pub card: Option<Card>,
     /// The runner family whose jobs take this bottle.
     pub family: RunnerKind,
     /// Whether the bottle trusts the root of Cuvee's signing chain, which
@@ -441,6 +496,7 @@ impl From<core::Bottle> for Bottle {
             nvidia_extension: bottle.nvidia_extension,
             nvidia_extension_added: bottle.nvidia_extension_added,
             identity: bottle.identity.into(),
+            card: bottle.card.map(Into::into),
             family: bottle.family.into(),
             trusts_cuvee_ca: bottle.trusts_cuvee_ca.into(),
             mirrored_dlls: bottle.mirrored_dlls.into_iter().map(Into::into).collect(),
@@ -1004,17 +1060,16 @@ impl From<core::DxmtSource> for DxmtSource {
 /// Whether a DXMT NVAPI tells the runner's card.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum NvapiIdentity {
-    Patched,
+    /// It answers as this card.
+    Patched { card: Card },
     /// Left as DXMT ships it, for this reason.
-    AsShipped {
-        why: String,
-    },
+    AsShipped { why: String },
 }
 
 impl From<core::NvapiIdentity> for NvapiIdentity {
     fn from(identity: core::NvapiIdentity) -> Self {
         match identity {
-            core::NvapiIdentity::Patched => NvapiIdentity::Patched,
+            core::NvapiIdentity::Patched { card } => NvapiIdentity::Patched { card: card.into() },
             core::NvapiIdentity::AsShipped { why } => NvapiIdentity::AsShipped { why },
         }
     }
@@ -1153,6 +1208,42 @@ pub struct LayerReport {
     /// The engine's sentence when this layer tells games another card or
     /// driver than the Wine device list it runs under.
     pub disagreement: Option<String>,
+    /// What makes a disagreeing layer agree, in the order to apply them.
+    pub remedies: Vec<Remedy>,
+}
+
+/// What makes a disagreeing layer agree with Wine.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum Remedy {
+    /// Applying the runner's GPU identity.
+    GpuIdentity,
+    /// Applying the runner's GPU identity with this bottle ticked.
+    BottleIdentity { bottle: String },
+    /// Installing Cuvee's DXMT on the runner.
+    Dxmt,
+    /// This bottle's DXMT step.
+    BottleDxmt { bottle: String },
+    /// Nothing Cuvee changes: `setting` in `file` sets the value.
+    Setting { setting: String, file: String },
+}
+
+impl From<core::Remedy> for Remedy {
+    fn from(remedy: core::Remedy) -> Self {
+        match remedy {
+            core::Remedy::GpuIdentity => Remedy::GpuIdentity,
+            core::Remedy::BottleIdentity { bottle } => Remedy::BottleIdentity {
+                bottle: text(&bottle),
+            },
+            core::Remedy::Dxmt => Remedy::Dxmt,
+            core::Remedy::BottleDxmt { bottle } => Remedy::BottleDxmt {
+                bottle: text(&bottle),
+            },
+            core::Remedy::Setting { setting, file } => Remedy::Setting {
+                setting,
+                file: text(&file),
+            },
+        }
+    }
 }
 
 impl From<core::LayerReport> for LayerReport {
@@ -1167,6 +1258,7 @@ impl From<core::LayerReport> for LayerReport {
             driver: report.driver,
             why_unknown: report.why_unknown,
             disagreement: report.disagreement,
+            remedies: report.remedies.into_iter().map(Into::into).collect(),
         }
     }
 }

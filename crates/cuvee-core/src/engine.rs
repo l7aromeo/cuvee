@@ -14,7 +14,7 @@ use crate::error::{Blocker, Error, Result};
 use crate::games_see::{self, GamesSee};
 use crate::github::{DxmtBuilds, GithubClient, GithubError};
 use crate::gptk::{self, Verifier};
-use crate::identity::GpuIdentity;
+use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{self, BottleResult, GptkResult, JobReport, JobSink, RunnerResult};
 use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
@@ -69,6 +69,10 @@ fn log_files(sink: &dyn JobSink, prefix: &str, files: &[FileReport]) {
         }
     }
 }
+
+/// Why a Yaagl folder cannot be asked what a bottle tells games: its Wine
+/// runs its own prefix, never a CrossOver bottle.
+const YAAGL_RUNS_NO_BOTTLE: &str = "it is a Yaagl folder, and Yaagl runs no CrossOver bottle";
 
 /// The CrossOver app at `path`, for a caller that has found no Yaagl folder
 /// there.
@@ -190,17 +194,18 @@ impl Engine {
         crossover::inspect(app)
     }
 
-    /// Bottles in CrossOver's bottle folder, judged against `identity`.
-    pub fn find_bottles(&self, identity: &GpuIdentity) -> Result<Vec<Bottle>> {
-        Ok(bottle::find(&self.paths.bottle_dir, identity)?
+    /// Bottles in CrossOver's bottle folder, judged against each card of
+    /// `family`.
+    pub fn find_bottles(&self, family: &[GpuIdentity; 4]) -> Result<Vec<Bottle>> {
+        Ok(bottle::find(&self.paths.bottle_dir, family)?
             .into_iter()
             .map(|b| self.with_mirror(b))
             .collect())
     }
 
     /// A bottle folder picked by hand.
-    pub fn inspect_bottle(&self, dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
-        bottle::inspect(dir, identity).map(|b| self.with_mirror(b))
+    pub fn inspect_bottle(&self, dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
+        bottle::inspect(dir, family).map(|b| self.with_mirror(b))
     }
 
     /// `bottle` with what GPTK's and DXMT's steps put there.
@@ -304,22 +309,20 @@ impl Engine {
         })
     }
 
-    /// Gives a bottle the DXGI identity its backend takes from settings.
+    /// Gives a bottle the DXGI identity its backend takes from settings,
+    /// taking out what set wrote for CrossOver's other cards.
     pub fn set_bottle_identity(
         &self,
         bottle: &Bottle,
         identity: &GpuIdentity,
     ) -> Result<BottleChange> {
-        bottle::set(bottle, identity)
+        bottle::set(bottle, identity, RunnerKind::CrossOver.identities())
     }
 
-    /// Removes the settings set would write, leaving the bottle's own.
-    pub fn unset_bottle_identity(
-        &self,
-        bottle: &Bottle,
-        identity: &GpuIdentity,
-    ) -> Result<BottleChange> {
-        bottle::unset(bottle, identity)
+    /// Removes the settings set would write for any of CrossOver's cards,
+    /// leaving the bottle's own.
+    pub fn unset_bottle_identity(&self, bottle: &Bottle) -> Result<BottleChange> {
+        bottle::unset(bottle, RunnerKind::CrossOver.identities())
     }
 
     /// Every runner found: CrossOver installs in the applications folders,
@@ -344,18 +347,21 @@ impl Engine {
 
     /// Bottles of the CrossOver family, judged against its identity.
     pub fn bottles(&self) -> Result<Vec<Bottle>> {
-        self.find_bottles(RunnerKind::CrossOver.identity())
+        self.find_bottles(RunnerKind::CrossOver.identities())
     }
 
     /// A bottle folder picked by hand, judged against the identity of its
     /// family. Only CrossOver has bottles: Yaagl's prefix is part of the
     /// Yaagl runner.
     pub fn bottle_at(&self, dir: &Path) -> Result<Bottle> {
-        self.inspect_bottle(dir, RunnerKind::CrossOver.identity())
+        self.inspect_bottle(dir, RunnerKind::CrossOver.identities())
     }
 
     fn crossover_view(&self, install: &CrossOverInstall) -> Runner {
-        let identity = RunnerKind::CrossOver.identity();
+        let kind = RunnerKind::CrossOver;
+        let (wine, card) = by_card(kind, |identity| {
+            self.wine_identity_status(install, identity)
+        });
         Runner {
             kind: RunnerKind::CrossOver,
             name: install.name.clone(),
@@ -365,9 +371,8 @@ impl Engine {
                 .wine_unix_dir
                 .as_deref()
                 .and_then(runner::wine_version),
-            wine: self
-                .wine_identity_status(install, identity)
-                .unwrap_or_else(unsupported),
+            wine: wine.unwrap_or_else(unsupported),
+            card,
             gptk: install
                 .gptk
                 .iter()
@@ -375,22 +380,23 @@ impl Engine {
                 .collect(),
             dxmt_present: install.dxmt_dir.is_some(),
             render_backend: None,
-            blockers: self.preflight(install, identity),
+            blockers: self.preflight(install, kind.identity(Card::DEFAULT)),
         }
     }
 
     /// One GPTK folder of `install` as the window shows it.
     pub(crate) fn gptk_view(&self, install: &CrossOverInstall, gptk: &GptkDir) -> GptkView {
-        let identity = RunnerKind::CrossOver.identity();
+        let (identity, card) = by_card(RunnerKind::CrossOver, |identity| {
+            self.d3dmetal_identity_status(install, gptk, identity)
+        });
         let root = signing::kept_root(&self.paths.signing());
         let dlls = gptk::install::dlls(&gptk.dir, root.as_ref());
         let kind = gptk::install::kind(&gptk.dir);
         GptkView {
             dir: gptk.dir.clone(),
             d3dmetal_version: gptk.d3dmetal_version.clone(),
-            identity: self
-                .d3dmetal_identity_status(install, gptk, identity)
-                .unwrap_or_else(unsupported),
+            identity: identity.unwrap_or_else(unsupported),
+            card,
             kind,
             source: gptk::install::source(&self.paths, install, &gptk.dir, &dlls),
             original_kept: kind == gptk::GptkKind::Current
@@ -400,7 +406,10 @@ impl Engine {
     }
 
     fn yaagl_view(&self, install: &YaaglInstall) -> Runner {
-        let identity = RunnerKind::Yaagl.identity();
+        let kind = RunnerKind::Yaagl;
+        let (wine, card) = by_card(kind, |identity| {
+            self.yaagl_identity_status(install, identity)
+        });
         Runner {
             kind: RunnerKind::Yaagl,
             name: install.name(),
@@ -410,36 +419,46 @@ impl Engine {
                 .wine_unix_dir
                 .as_deref()
                 .and_then(runner::wine_version),
-            wine: self
-                .yaagl_identity_status(install, identity)
-                .unwrap_or_else(unsupported),
+            wine: wine.unwrap_or_else(unsupported),
+            card,
             gptk: Vec::new(),
             dxmt_present: install.dxmt_dir.is_some(),
             render_backend: install.render_backend(&self.paths),
-            blockers: self.yaagl_preflight(install, identity),
+            blockers: self.yaagl_preflight(install, kind.identity(Card::DEFAULT)),
         }
     }
 
     /// What each layer of the runner at `runner` tells a game about the
-    /// GPU, read from its files as they are now. The rules are in the
-    /// `games_see` module.
-    pub fn games_see(&self, runner: &Path) -> Result<GamesSee> {
+    /// GPU, read from its files as they are now, with what makes a
+    /// disagreement agree when the runner reports `card`. The rules are in
+    /// the `games_see` module.
+    pub fn games_see(&self, runner: &Path, card: Card) -> Result<GamesSee> {
         if let Some(install) = yaagl::inspect(runner) {
-            return Ok(games_see::yaagl(&self.paths, &install));
+            return Ok(games_see::yaagl(&self.paths, &install, card));
         }
         let install = crossover_runner(runner)?;
-        Ok(games_see::crossover(&self.paths, &install))
+        Ok(games_see::crossover(&self.paths, &install, card))
     }
 
-    /// What each layer of the bottle at `bottle` tells a game about the GPU,
-    /// with the bottle's own settings, read from the files as they are now.
-    pub fn games_see_bottle(&self, bottle: &Path) -> Result<GamesSee> {
+    /// What each layer of the bottle at `bottle` tells a game about the GPU
+    /// when the CrossOver at `runner` runs it, with the bottle's own
+    /// settings, read from the files as they are now. A Yaagl folder runs no
+    /// bottle.
+    pub fn games_see_bottle(&self, bottle: &Path, runner: &Path, card: Card) -> Result<GamesSee> {
         let settings = bottle::gpu_settings(bottle)?;
+        if yaagl::inspect(runner).is_some() {
+            return Err(Error::NotRunner {
+                path: runner.to_path_buf(),
+                why: YAAGL_RUNS_NO_BOTTLE.into(),
+            });
+        }
+        let install = crossover_runner(runner)?;
         Ok(games_see::bottle(
             &self.paths,
-            &self.find_crossover(),
+            &install,
             bottle,
             &settings,
+            card,
         ))
     }
 
@@ -450,13 +469,14 @@ impl Engine {
         &self,
         runner: &Path,
         bottles: &[PathBuf],
+        card: Card,
         sink: &dyn JobSink,
     ) -> Result<JobReport> {
         let (install, bottles) = match self.prepare_job(runner, bottles)? {
-            Prepared::Yaagl(install) => return Ok(self.yaagl_job(&install, true, sink)),
+            Prepared::Yaagl(install) => return Ok(self.yaagl_job(&install, Some(card), sink)),
             Prepared::CrossOver(install, bottles) => (install, bottles),
         };
-        let identity = RunnerKind::CrossOver.identity();
+        let identity = RunnerKind::CrossOver.identity(card);
         let runner = self.runner_step(&install, identity, true, sink);
         let gate = jobs::may_set_bottles(&install.name, &runner.wine.summary);
         let bottles = bottles
@@ -475,10 +495,11 @@ impl Engine {
         sink: &dyn JobSink,
     ) -> Result<JobReport> {
         let (install, bottles) = match self.prepare_job(runner, bottles)? {
-            Prepared::Yaagl(install) => return Ok(self.yaagl_job(&install, false, sink)),
+            Prepared::Yaagl(install) => return Ok(self.yaagl_job(&install, None, sink)),
             Prepared::CrossOver(install, bottles) => (install, bottles),
         };
-        let identity = RunnerKind::CrossOver.identity();
+        // Every card is a form the default card's targets recognise.
+        let identity = RunnerKind::CrossOver.identity(Card::DEFAULT);
         let runner = self.runner_step(&install, identity, false, sink);
         let mut family = self.find_crossover();
         if !family.iter().any(|i| i.app == install.app) {
@@ -510,7 +531,7 @@ impl Engine {
                     runner: runner.to_path_buf(),
                 });
             }
-            let reasons = self.yaagl_preflight(&install, RunnerKind::Yaagl.identity());
+            let reasons = self.yaagl_preflight(&install, RunnerKind::Yaagl.identity(Card::DEFAULT));
             if !reasons.is_empty() {
                 return Err(Error::Blocked { reasons });
             }
@@ -520,12 +541,11 @@ impl Engine {
             Error::NotCrossOver { path, why } => Error::NotRunner { path, why },
             e => e,
         })?;
-        let identity = RunnerKind::CrossOver.identity();
         let bottles = bottles
             .iter()
-            .map(|dir| self.inspect_bottle(dir, identity))
+            .map(|dir| self.inspect_bottle(dir, RunnerKind::CrossOver.identities()))
             .collect::<Result<Vec<_>>>()?;
-        let mut reasons = self.preflight(&install, identity);
+        let mut reasons = self.preflight(&install, RunnerKind::CrossOver.identity(Card::DEFAULT));
         reasons.extend(self.bottles_in_use(&bottles));
         if !reasons.is_empty() {
             return Err(Error::Blocked { reasons });
@@ -676,8 +696,15 @@ impl Engine {
 
     /// A whole job on a Yaagl folder: its four parts as one runner target,
     /// and no bottles.
-    fn yaagl_job(&self, install: &YaaglInstall, apply: bool, sink: &dyn JobSink) -> JobReport {
-        let identity = RunnerKind::Yaagl.identity();
+    /// `card` applies it; `None` restores.
+    fn yaagl_job(
+        &self,
+        install: &YaaglInstall,
+        card: Option<Card>,
+        sink: &dyn JobSink,
+    ) -> JobReport {
+        let apply = card.is_some();
+        let identity = RunnerKind::Yaagl.identity(card.unwrap_or(Card::DEFAULT));
         sink.step(if apply {
             "Patching Wine and DXMT's settings"
         } else {
@@ -803,10 +830,11 @@ impl Engine {
                 jobs::left_alone(bottle, reason.clone())
             }
             Ok(()) => {
+                let family = RunnerKind::CrossOver.identities();
                 let change = if apply {
-                    bottle::set(bottle, identity)
+                    bottle::set(bottle, identity, family)
                 } else {
-                    bottle::unset(bottle, identity)
+                    bottle::unset(bottle, family)
                 };
                 for line in jobs::bottle_log(&bottle.name, &change) {
                     sink.log(&line);
@@ -816,7 +844,7 @@ impl Engine {
                     path: bottle.dir.clone(),
                     name: bottle.name.clone(),
                     outcome,
-                    identity: bottle::inspect(&bottle.dir, identity)
+                    identity: bottle::inspect(&bottle.dir, family)
                         .map(|b| b.identity)
                         .unwrap_or_else(|_| bottle.identity.clone()),
                     change: change.ok(),
@@ -891,6 +919,31 @@ impl Engine {
 
 mod dxmt_jobs;
 mod gptk_jobs;
+
+/// The report against the card whose identity every file of `kind` holds,
+/// with that card, by `report` against one identity; the report against the
+/// default card when no card is held. Other cards are forms the default
+/// card's targets know, so only a file patched as another card is read
+/// again.
+fn by_card(
+    kind: RunnerKind,
+    report: impl Fn(&GpuIdentity) -> Result<Report>,
+) -> (Result<Report>, Option<Card>) {
+    let first = report(kind.identity(Card::DEFAULT));
+    match first.as_ref().map(|r| &r.summary) {
+        Ok(Summary::Patched | Summary::PatchedUnsigned) => return (first, Some(Card::DEFAULT)),
+        Ok(Summary::PatchedEarlierIdentity) => {}
+        _ => return (first, None),
+    }
+    for card in Card::ALL.into_iter().filter(|card| *card != Card::DEFAULT) {
+        let other = report(kind.identity(card));
+        if let Ok(Summary::Patched | Summary::PatchedUnsigned) = other.as_ref().map(|r| &r.summary)
+        {
+            return (other, Some(card));
+        }
+    }
+    (first, None)
+}
 
 #[cfg(test)]
 mod tests;

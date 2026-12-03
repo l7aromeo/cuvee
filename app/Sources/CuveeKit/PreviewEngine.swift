@@ -29,6 +29,10 @@ public actor PreviewEngine: PatchEngine {
         case offline
         /// Two CrossOvers with DXMT, only one of them with Direct3D 12.
         case dxmtD3D12
+        /// Two CrossOvers, only one patched: CrossOver with its own Wine and
+        /// Cuvee's GPTK, CrossOver Preview with Cuvee's identity. The shared
+        /// bottles tell games something different under each.
+        case twoCrossOvers
     }
 
     /// How Apple answers the GPTK listing, each with the engine's sentence.
@@ -288,7 +292,7 @@ public actor PreviewEngine: PatchEngine {
         let targets = job.targets
         var downloaded = true
         switch job {
-        case .installGPTK(let version, let session, _, _):
+        case .installGPTK(let version, let session, _, _, _):
             emit(.cookies(Sample.returnedAfterDownload(session)))
             guard acceptsSession else { throw Sample.signInNeeded }
             if endsSessionAtDownload {
@@ -298,7 +302,7 @@ public actor PreviewEngine: PatchEngine {
             downloaded = try await download(
                 "GPTK \(version.version)", size: diskImageSize ?? Self.diskImageSize, total: diskImageSize,
                 cancellation: cancellation, emit: emit)
-        case .installDXMT(let build?, let d3d12, _, _):
+        case .installDXMT(let build?, let d3d12, _, _, _):
             downloaded = try await download(
                 "DXMT \(build.shortName)" + (d3d12 ? " with Direct3D 12" : ""), size: Self.dxmtArchiveSize,
                 total: Self.dxmtArchiveSize, cancellation: cancellation, emit: emit)
@@ -372,15 +376,15 @@ public actor PreviewEngine: PatchEngine {
             // Yaagl's DXMT settings are written afresh and noted nothing.
             return runner.wineParts.filter { $0.state == .patched && $0.label.hasSuffix(".so") }
                 .map { "\($0.label): \(Sample.redone)" }
-        case .installDXMT(_, let d3d12, _, _):
-            return Self.dxmtNotes(d3d12: d3d12)
+        case .installDXMT(_, let d3d12, _, _, _):
+            return Self.dxmtNotes(card: job.card(for: target), d3d12: d3d12)
         default:
             return []
         }
     }
 
-    static func dxmtNotes(d3d12: Bool) -> [String] {
-        [BackendEngine.nvapiPatchedNote] + (d3d12 ? [BackendEngine.d3d12InstalledNote] : [])
+    static func dxmtNotes(card: Card, d3d12: Bool) -> [String] {
+        [BackendEngine.nvapiPatchedNote(card)] + (d3d12 ? [BackendEngine.d3d12InstalledNote] : [])
     }
 
     /// Restore without a kept original is refused, as the engine refuses it.
@@ -395,7 +399,7 @@ public actor PreviewEngine: PatchEngine {
     /// that has none, before touching anything; so does the sample.
     private func refuseBottlesWhereThereAreNone(_ job: Job) throws {
         switch job {
-        case .applyWineIdentity(let target, let named), .restoreWineIdentity(let target, let named):
+        case .applyWineIdentity(let target, let named, _), .restoreWineIdentity(let target, let named):
             guard let runner = runners.first(where: { $0.path == target }), !runner.kind.hasBottles,
                 let bottle = named.first
             else { return }
@@ -413,8 +417,8 @@ public actor PreviewEngine: PatchEngine {
         case .restoreWineIdentity: ["Finding the kept originals"]
         case .installGPTK: ["Opening the disk image", "Signing DLLs"]
         case .restoreGPTK: ["Finding the kept originals"]
-        case .installDXMT(.some, _, _, _): ["Signing DLLs"]
-        case .installDXMT(nil, _, _, _): ["Copying DXMT's NVIDIA DLLs"]
+        case .installDXMT(.some, _, _, _, _): ["Signing DLLs"]
+        case .installDXMT(nil, _, _, _, _): ["Copying DXMT's NVIDIA DLLs"]
         case .restoreDXMT: ["Finding the kept originals"]
         }
     }
@@ -424,8 +428,9 @@ public actor PreviewEngine: PatchEngine {
     private func apply(_ job: Job, to target: URL) {
         if let index = runners.firstIndex(where: { $0.path == target }) {
             switch job {
-            case .applyWineIdentity:
+            case .applyWineIdentity(_, _, let card):
                 runners[index].wine = .patched
+                runners[index].card = card
                 for part in runners[index].wineParts.indices {
                     if case .ownValues = runners[index].wineParts[part].state { continue }
                     runners[index].wineParts[part].state = .patched
@@ -433,27 +438,35 @@ public actor PreviewEngine: PatchEngine {
             case .restoreWineIdentity:
                 runners[index].wine = .original
                 for part in runners[index].wineParts.indices { runners[index].wineParts[part].state = .original }
-            case .installGPTK(let version, _, _, _):
+                runners[index].card = nil
+            case .installGPTK(let version, _, _, _, _):
                 // An install over CrossOver's own copy keeps it first.
                 if case .stock = runners[index].gptk { runners[index].gptkOriginalKept = true }
                 runners[index].gptk = .installed(version: version.version)
             case .restoreGPTK: runners[index].gptk = .stock(version: "3.0")
-            case .installDXMT(let build, let d3d12, _, _):
+            case .installDXMT(let build, let d3d12, _, _, _):
                 guard let build else { break }
+                let card = job.card(for: target)
                 runners[index].dxmt = .installed(version: build.shortName)
-                runners[index].dxmtNotes = Self.dxmtNotes(d3d12: d3d12)
+                runners[index].dxmtCard = card
+                runners[index].dxmtNotes = Self.dxmtNotes(card: card, d3d12: d3d12)
                 runners[index].dxmtHasD3D12 = d3d12
             case .restoreDXMT:
                 runners[index].dxmt = .stock(version: "v0.71")
                 runners[index].dxmtNotes = []
+                runners[index].dxmtCard = nil
                 runners[index].dxmtHasD3D12 = false
             }
         }
         if let index = bottles.firstIndex(where: { $0.path == target }) {
             switch job {
-            case .applyWineIdentity: bottles[index].identity = .set
-            case .restoreWineIdentity: bottles[index].identity = .notSet
-            case .installGPTK(let version, _, _, _): bottles[index].gptk = .installed(version: version.version)
+            case .applyWineIdentity(_, _, let card):
+                bottles[index].identity = .set
+                bottles[index].card = card
+            case .restoreWineIdentity:
+                bottles[index].identity = .notSet
+                bottles[index].card = nil
+            case .installGPTK(let version, _, _, _, _): bottles[index].gptk = .installed(version: version.version)
             case .restoreGPTK: bottles[index].gptk = .absent
             case .installDXMT:
                 // The engine reads the bottle's DLLs by whose copy they are.
@@ -566,13 +579,13 @@ enum Sample {
                         // The earlier scripts replaced CrossOver's own copy
                         // before Cuvee could keep it.
                         gptkOriginalKept: false,
-                        dxmt: .installed(version: "v0.80")),
+                        dxmt: .installed(version: "v0.80"), dxmtCard: .rtx5090),
                     Runner(
                         kind: .yaagl, name: "Yaagl OS", path: yaagl, version: nil, wineVersion: "11.8",
                         wine: .patched,
                         wineParts: yaaglParts(
                             .patched, .patched, .ownValues(keys: ["dxgi.customDeviceDesc"]), .patched),
-                        renderBackend: .dxmt, dxmt: .stock(version: "v0.74")),
+                        renderBackend: .dxmt, card: .rtx4090, dxmt: .stock(version: "v0.74")),
                     Runner(
                         kind: .yaagl, name: "Yaagl ZZZ OS", path: yaaglZZZ, version: nil, wineVersion: "11.8",
                         wine: .original, wineParts: yaaglParts(.original, .original, .original, .original),
@@ -581,12 +594,12 @@ enum Sample {
                 bottles: [
                     Bottle(
                         name: "D3DMetal", path: bottleRoot.appending(path: "D3DMetal"), runner: .crossover,
-                        backend: .d3dmetal, identity: .set, gptk: .installed(version: "4.0 beta 3")),
+                        backend: .d3dmetal, identity: .set, card: .rtx5090, gptk: .installed(version: "4.0 beta 3")),
                     // The developer Mac's DXMT bottle: the vendor's DLLs
                     // in system32, and its own DXMT_ENABLE_NVEXT=1.
                     Bottle(
                         name: "DXMT", path: bottleRoot.appending(path: "DXMT"), runner: .crossover,
-                        backend: .dxmt, identity: .set, mirrorParts: dxmtBottleParts(copier: nil),
+                        backend: .dxmt, identity: .set, card: .rtx5090, mirrorParts: dxmtBottleParts(copier: nil),
                         dxmt: .unknown, nvidiaExtension: true),
                 ]
             )
@@ -699,13 +712,27 @@ enum Sample {
             if let preview = set.runners.firstIndex(where: { $0.path == crossOverPreview }) {
                 set.runners[preview].dxmt = .installed(version: main)
                 set.runners[preview].dxmtHasD3D12 = true
-                set.runners[preview].dxmtNotes = PreviewEngine.dxmtNotes(d3d12: true)
+                set.runners[preview].dxmtNotes = PreviewEngine.dxmtNotes(card: .rtx5090, d3d12: true)
             }
             set.runners.insert(
                 Runner(
                     kind: .crossover, name: "CrossOver", path: crossOver, version: "27.0.0.41303",
-                    wineVersion: "11.21", wine: .patched, gptk: .stock(version: "3.0"),
-                    dxmt: .installed(version: "v0.80"), dxmtNotes: PreviewEngine.dxmtNotes(d3d12: false)),
+                    wineVersion: "11.21", wine: .patched, gptk: .stock(version: "3.0"), card: .rtx5090,
+                    dxmt: .installed(version: "v0.80"), dxmtCard: .rtx5090,
+                    dxmtNotes: PreviewEngine.dxmtNotes(card: .rtx5090, d3d12: false)),
+                at: 0)
+            return set
+        case .twoCrossOvers:
+            var set = make(.typical)
+            if let preview = set.runners.firstIndex(where: { $0.path == crossOverPreview }) {
+                set.runners[preview].wine = .patched
+                set.runners[preview].card = .rtx5090
+            }
+            set.runners.insert(
+                Runner(
+                    kind: .crossover, name: "CrossOver", path: crossOver, version: "27.0.0.41303",
+                    wineVersion: "11.21", wine: .original, gptk: .installed(version: "4.0 beta 3"),
+                    dxmt: .stock(version: "v0.74")),
                 at: 0)
             return set
         }

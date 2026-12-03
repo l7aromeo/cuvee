@@ -33,7 +33,7 @@ struct RunnerPage: View {
                 if let leftover = model.leftoverNote(of: runner) {
                     LeftoverWarning(model: model, processes: model.leftovers(shownOn: runner), text: leftover)
                 }
-                GamesSeeCard(seen: model.gamesSee[runner.path])
+                GamesSeeCard(model: model, runner: runner, seen: model.gamesSee[runner.path])
                 Card(title: "Components") {
                     ForEach(Array(model.sections(of: runner).enumerated()), id: \.element) { index, section in
                         if index > 0 { RowSeparator() }
@@ -41,7 +41,7 @@ struct RunnerPage: View {
                     }
                 }
                 if runner.kind.hasBottles {
-                    BottlesCard(model: model, kind: runner.kind, downloadRow: model.downloadRow(onPageOf: runner))
+                    BottlesCard(model: model, runner: runner, downloadRow: model.downloadRow(onPageOf: runner))
                 }
                 if let scope {
                     Text(scope)
@@ -181,7 +181,14 @@ private struct ComponentRow: View {
     @ViewBuilder private var extras: some View {
         switch section {
         case .wine:
-            EmptyView()
+            VStack(alignment: .leading, spacing: 10) {
+                CardPicker(model: model, runner: runner)
+                if let conflict = model.cardConflictNote(of: runner.kind) {
+                    Note(text: conflict, symbol: "square.stack.3d.up.trianglebadge.exclamationmark", tint: .orange)
+                        .padding(.leading, -22)
+                }
+            }
+            .padding(.leading, 22)
         case .gptk:
             if model.unavailableReason(.gptk) == nil {
                 GPTKVersionPicker(model: model).padding(.leading, 22)
@@ -219,7 +226,7 @@ private struct ComponentRow: View {
 
     private var badge: StateBadge {
         switch section {
-        case .wine: StateBadge.wine(runner.wine)
+        case .wine: StateBadge.wine(runner.wine, as: model.patchedOtherCard(of: runner))
         case .gptk, .dxmt:
             StateBadge.component(section == .gptk ? runner.gptk : runner.dxmt) {
                 model.installedVersion($0, in: section, queued: model.isSelected(runner.path, in: section))
@@ -231,7 +238,7 @@ private struct ComponentRow: View {
     /// the Wine state means.
     private var note: String? {
         switch section {
-        case .wine: BottleIdentityText.problem(model, runner.kind) ?? RunnerText.wineNote(runner.wine)
+        case .wine: BottleIdentityText.problem(model, runner) ?? RunnerText.wineNote(runner.wine)
         case .gptk, .dxmt: model.usageNote(of: runner, in: section)
         }
     }
@@ -254,9 +261,13 @@ private struct ComponentRow: View {
 /// same bottles show on each CrossOver page.
 struct BottlesCard: View {
     @Bindable var model: AppModel
-    let kind: RunnerKind
+    /// The page's runner: its family's bottles are shown, each as it runs
+    /// them.
+    let runner: Runner
     /// The row on this page that shows the running download, if a bottle's.
     let downloadRow: ResultKey?
+
+    private var kind: RunnerKind { runner.kind }
 
     var body: some View {
         Card(
@@ -287,7 +298,7 @@ struct BottlesCard: View {
             } else {
                 ForEach(Array(bottles.enumerated()), id: \.element.id) { index, bottle in
                     if index > 0 { RowSeparator() }
-                    BottleRow(model: model, bottle: bottle, downloadRow: downloadRow)
+                    BottleRow(model: model, runner: runner, bottle: bottle, downloadRow: downloadRow)
                 }
             }
         }
@@ -303,6 +314,9 @@ struct BottlesCard: View {
 /// One bottle: a row per component it can take.
 private struct BottleRow: View {
     @Bindable var model: AppModel
+    /// The runner whose page shows the bottle: what games see is read as it
+    /// runs the bottle.
+    let runner: Runner
     let bottle: Bottle
     let downloadRow: ResultKey?
 
@@ -321,7 +335,8 @@ private struct BottleRow: View {
             if let note = bottle.unreadableNote {
                 Note(text: note, symbol: "exclamationmark.triangle", tint: .orange)
             } else {
-                GamesSeeCard(seen: model.gamesSee[bottle.path], compact: true)
+                GamesSeeCard(
+                    model: model, runner: runner, seen: model.gamesSee(of: bottle, on: runner), compact: true)
             }
             ForEach(sections, id: \.self) { section in
                 PatchRow(
@@ -372,7 +387,7 @@ private struct BottleRow: View {
                 text: "Replaced by \(other.title)'s copy", symbol: "arrow.left.arrow.right", tint: .orange)
         }
         let files = section == .gptk ? bottle.gptkFiles : bottle.dxmtFiles
-        return files.map(StateBadge.wine)
+        return files.map { StateBadge.wine($0) }
             ?? StateBadge.component(section == .gptk ? bottle.gptk : bottle.dxmt) {
                 model.installedVersion($0, in: section, queued: model.isSelected(bottle.path, in: section))
             }

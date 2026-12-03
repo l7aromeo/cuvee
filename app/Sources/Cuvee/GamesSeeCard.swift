@@ -1,3 +1,4 @@
+import AppKit
 import CuveeKit
 import SwiftUI
 
@@ -6,6 +7,9 @@ import SwiftUI
 /// the most important thing a page can show, so it heads the card in the
 /// engine's words.
 struct GamesSeeCard: View {
+    let model: AppModel
+    /// The runner whose page shows the card, whose rows its remedies tick.
+    let runner: Runner
     let seen: Loadable<GamesSee>?
     /// A bottle's row shows a smaller card.
     var compact = false
@@ -30,32 +34,34 @@ struct GamesSeeCard: View {
 
     @ViewBuilder private func content(_ games: GamesSee) -> some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-            if !compact {
-                Text("Games see").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(games.card ?? "No NVIDIA card")
-                    .font(.system(size: headlineSize, weight: .semibold))
-                    .tracking(PageType.titleTracking)
-                    .foregroundStyle(Palette.ink)
-                if let driver = games.driver {
-                    Text("Driver \(driver)").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+            VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+                if !compact {
+                    Text("Games see").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                 }
-                Spacer(minLength: 8)
-                pills(games)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(games.card ?? "No NVIDIA card")
+                        .font(.system(size: headlineSize, weight: .semibold))
+                        .tracking(PageType.titleTracking)
+                        .foregroundStyle(Palette.ink)
+                    if let driver = games.driver {
+                        Text("Driver \(driver)").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                    }
+                    Spacer(minLength: 8)
+                    pills(games)
+                }
+                if games.card == nil, let why = games.readings.first(where: { $0.layer == .wine })?.whyUnknown {
+                    Text(why).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                }
             }
-            if games.card == nil, let why = games.readings.first(where: { $0.layer == .wine })?.whyUnknown {
-                Text(why).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
-            }
-            if !games.disagreements.isEmpty {
-                DisagreementBlock(sentences: games.disagreements, compact: compact)
+            .accessibilityElement(children: .combine)
+            if !games.disagreeing.isEmpty {
+                DisagreementBlock(model: model, runner: runner, disagreements: games.disagreeing, compact: compact)
             }
         }
         .padding(compact ? 0 : 16)
         .background {
             if !compact { Palette.card.clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous)) }
         }
-        .accessibilityElement(children: .combine)
     }
 
     private func pills(_ games: GamesSee) -> some View {
@@ -68,22 +74,31 @@ struct GamesSeeCard: View {
 }
 
 /// The warning that layers disagree: orange, above everything else in the
-/// card's body, with each of the engine's sentences.
+/// card's body, with each of the engine's sentences and what fixes it: a
+/// button that queues the row whose Apply makes it agree, or the setting
+/// and file to change where Cuvee changes nothing.
 private struct DisagreementBlock: View {
-    let sentences: [String]
+    let model: AppModel
+    let runner: Runner
+    let disagreements: [Disagreement]
     let compact: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Label("Games may see different cards", systemImage: "exclamationmark.triangle.fill")
                 .font(PageType.body.weight(.semibold))
                 .foregroundStyle(.orange)
-            ForEach(sentences, id: \.self) { sentence in
-                Text(sentence)
-                    .font(PageType.body)
-                    .foregroundStyle(Palette.ink)
-                    .padding(.leading, 22)
-                    .fixedSize(horizontal: false, vertical: true)
+            ForEach(disagreements, id: \.self) { disagreement in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(disagreement.sentence)
+                        .font(PageType.body)
+                        .foregroundStyle(Palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(disagreement.remedies, id: \.self) { remedy in
+                        RemedyLine(model: model, runner: runner, remedy: remedy)
+                    }
+                }
+                .padding(.leading, 22)
             }
         }
         .padding(compact ? 8 : 10)
@@ -95,6 +110,54 @@ private struct DisagreementBlock: View {
     /// How strongly the warning's background is tinted: enough to stand out
     /// on the card in both modes without a border.
     static let tint = 0.14
+}
+
+/// One fix for a disagreement: what it does and its button. A row that can
+/// be ticked is queued from here; one that cannot says why, as its row does;
+/// a setting Cuvee leaves alone opens its file's folder.
+private struct RemedyLine: View {
+    let model: AppModel
+    let runner: Runner
+    let remedy: Remedy
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(Palette.secondaryInk)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.title(of: remedy))
+                    .foregroundStyle(Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if case .unavailable(let reason)? = model.eligibility(of: remedy, on: runner) {
+                    Text(reason).foregroundStyle(Palette.secondaryInk).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            button
+        }
+        .font(PageType.secondary)
+    }
+
+    private var symbol: String {
+        if case .setting = remedy { return "doc.text" }
+        return "arrow.turn.down.right"
+    }
+
+    @ViewBuilder private var button: some View {
+        if case .setting(_, let file) = remedy {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                .controlSize(.small)
+                .help(file.path(percentEncoded: false).abbreviatingHome)
+        } else if model.isQueued(remedy, on: runner) {
+            Label("Queued", systemImage: "checkmark")
+                .foregroundStyle(Palette.secondaryInk)
+                .help("Apply makes this change.")
+        } else {
+            Button("Queue") { model.queue(remedy, on: runner) }
+                .controlSize(.small)
+                .disabled(model.eligibility(of: remedy, on: runner)?.canTick != true)
+                .help("Ticks the row, so Apply makes this change.")
+        }
+    }
 }
 
 /// One layer's pill: a check when it agrees with Wine, a warning when it

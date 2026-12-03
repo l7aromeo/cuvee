@@ -24,8 +24,9 @@
 //!    finds no NVIDIA GPU unless DXMT_ENABLE_NVEXT=1. On CrossOver every
 //!    one of these is a bottle's setting, so the runner's DXMT DXGI row
 //!    defers to the bottle.
-//! 5. A bottle names no CrossOver, so its Wine is read from every one
-//!    found, as one row while they agree and one each when they do not.
+//! 5. A bottle names no CrossOver, and every CrossOver can run it, so it
+//!    is read as run by one CrossOver, the one asked about: that one's
+//!    Wine, D3DMetal and DXMT. Another CrossOver's files never show in it.
 //!    Its DXGI and NVAPI are those of its own backend, with the bottle's
 //!    settings on top: D3DM_DEVICE_ID and D3DM_DEVICE_DESCRIPTION for
 //!    D3DMetal, read from the current GPTK folder; DXMT_CONFIG and
@@ -39,28 +40,43 @@
 //!    the card it names against the short name of the identity Wine's row
 //!    holds, among the identities Cuvee knows, earlier ones included.
 //!    Drivers are compared as NVIDIA's number, whichever form a row writes
-//!    it in: 621.24 agrees with 32.0.16.2124. A bottle's row read from one
-//!    CrossOver is compared with that CrossOver's Wine; a row read from the
-//!    bottle alone with each one's, saying each distinct disagreement once.
-//!    Nothing is compared where either side is unknown.
+//!    it in: 621.24 agrees with 32.0.16.2124. A bottle's rows are compared
+//!    with the Wine of the CrossOver it is read as run by. Nothing is
+//!    compared where either side is unknown.
+//! 7. A row that disagrees names in `remedies` what makes it agree,
+//!    derived from what the engine read, never guessed. A Wine that tells
+//!    another identity than the runner kind's is fixed by the GPU identity.
+//!    Each value of the row that is not the runner kind's identity is fixed
+//!    by whatever gives the row that value: the GPU identity for Wine's and
+//!    D3DMetal's binaries, Yaagl's dxmt.conf and NVIDIA mode; the runner's
+//!    DXMT for an NVAPI in its DXMT folder; a bottle's DXMT step for the
+//!    nvapi64.dll in its `system32` and for DXMT's NVIDIA switch; the GPU
+//!    identity with the bottle ticked for DXMT_CONFIG's id and name. A
+//!    value a setting holds that Cuvee did not write, and does not
+//!    overwrite, is named with its file instead.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::bottle::{Backend, GpuSettings};
+use crate::bottle::{
+    Backend, D3DMETAL_ID_KEY, D3DMETAL_NAME_KEY, DXMT_CONFIG_KEY, DXMT_NVIDIA_SWITCH, GpuSettings,
+};
 use crate::crossover::{CrossOverInstall, GptkDir};
 use crate::dxmt::install::Place;
 use crate::dxmt::nvapi::{self, NvapiState};
 use crate::gptk::install as gptk_install;
 use crate::gptk::mirror as gptk_mirror;
 use crate::identity::{
-    CROSSOVER_EARLIER, DriverVersion, EarlierIdentity, Field, GpuIdentity, NVIDIA_VENDOR_ID,
+    CROSSOVER_EARLIER, Card, DriverVersion, EarlierIdentity, Field, GpuIdentity, NVIDIA_VENDOR_ID,
 };
 use crate::patch::{Held, Inspection, Site, Target};
 use crate::paths::Paths;
+use crate::runner::RunnerKind;
 use crate::sites::{self, d3dmetal_original};
 use crate::yaagl::YaaglInstall;
-use crate::yaagl::settings::{DxgiOptions, DxmtConf, NvidiaMode};
+use crate::yaagl::settings::{
+    DEVICE_OPTION, DxgiOptions, DxmtConf, NAME_OPTION, NvidiaMode, VENDOR_OPTION,
+};
 
 /// Apple's PCI vendor id, which DXMT's DXGI reports when neither dxmt.conf
 /// nor its NVIDIA switch says otherwise.
@@ -83,7 +99,6 @@ const NVAPI_OFF: &str = "NVAPI finds no NVIDIA GPU, because DXMT's NVIDIA mode i
 const NO_D3DMETAL: &str = "This CrossOver has no D3DMetal.";
 const NO_DXMT: &str = "This runner has no DXMT.";
 const NO_WINE: &str = "This runner's Wine libraries were not found.";
-const NO_CROSSOVER: &str = "No CrossOver was found, so the Wine this bottle runs is unknown.";
 const NO_BACKEND: &str = "This bottle sets no graphics backend.";
 const NO_NVAPI_IN_BOTTLE: &str = "nvapi64.dll is not in the bottle, so games find no NVAPI.";
 const NOT_GPTK_NVAPI: &str =
@@ -136,6 +151,27 @@ pub struct LayerReport {
     /// driver than the Wine device list it runs under (rule 6). `None` when
     /// they agree, on Wine's row itself and where either side is unknown.
     pub disagreement: Option<String>,
+    /// What makes a disagreeing row agree, in the order to apply them
+    /// (rule 7); empty when the row agrees.
+    pub remedies: Vec<Remedy>,
+}
+
+/// What makes a disagreeing row agree with Wine (rule 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Remedy {
+    /// Applying the runner's GPU identity.
+    GpuIdentity,
+    /// Applying the runner's GPU identity with the bottle at `bottle`
+    /// ticked, which writes its DXMT_CONFIG.
+    BottleIdentity { bottle: PathBuf },
+    /// Installing Cuvee's DXMT on the runner, whose NVAPI tells the
+    /// runner's card.
+    Dxmt,
+    /// The DXMT step of the bottle at `bottle`, which turns DXMT's NVIDIA
+    /// switch on and puts Cuvee's DXMT DLLs in its `system32`.
+    BottleDxmt { bottle: PathBuf },
+    /// Nothing Cuvee changes: `setting` in `file` sets the value.
+    Setting { setting: String, file: PathBuf },
 }
 
 /// What each layer of a runner tells a game, in the order of rule 3.
@@ -161,6 +197,7 @@ impl LayerReport {
             driver: None,
             why_unknown: Some(why.into()),
             disagreement: None,
+            remedies: Vec::new(),
         }
     }
 }
@@ -182,7 +219,7 @@ enum Seen {
 type SitesFor = fn(&GpuIdentity, &[EarlierIdentity]) -> crate::error::Result<Vec<Site>>;
 
 /// Every identity a binary built by `sites_for` may hold besides `own`:
-/// the other runner kind's, then each in `earlier`. One that cannot be
+/// each runner kind's for every card, then each in `earlier`. One that cannot be
 /// written into the binary, such as Yaagl's branch into D3DMetal, is none
 /// of its forms.
 fn other_forms(
@@ -190,8 +227,7 @@ fn other_forms(
     own: &GpuIdentity,
     earlier: &[EarlierIdentity],
 ) -> Vec<EarlierIdentity> {
-    [GpuIdentity::CROSSOVER, GpuIdentity::YAAGL]
-        .into_iter()
+    all_identities()
         .filter(|identity| identity != own)
         .map(|identity| EarlierIdentity {
             identity,
@@ -306,6 +342,7 @@ fn wine_devices(
         driver,
         why_unknown: None,
         disagreement: None,
+        remedies: Vec::new(),
     }
 }
 
@@ -406,6 +443,7 @@ fn d3dmetal(paths: &Paths, install: &CrossOverInstall, gptk: &GptkDir) -> [Layer
             driver: Some(nvapi_driver(answers.driver, &answers.branch)),
             why_unknown: None,
             disagreement: None,
+            remedies: Vec::new(),
         },
     ]
 }
@@ -427,17 +465,26 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
         Some(Err(why)) => return unknown(why),
         Some(Ok(true)) | None => {}
     }
-    let crossover = &GpuIdentity::CROSSOVER;
-    let (card, driver) = match nvapi::inspect(&data, crossover) {
-        NvapiState::Original => (
+    let shipped = || {
+        (
             until_nul(nvapi::SHIPPED_NAME),
             nvapi_driver(nvapi::SHIPPED_DRIVER, nvapi::SHIPPED_BRANCH),
+        )
+    };
+    let first = nvapi::inspect(&data, &GpuIdentity::CROSSOVER);
+    let patched =
+        all_identities().find(|identity| nvapi::inspect(&data, identity) == NvapiState::Patched);
+    let (card, driver) = match (first, patched) {
+        (NvapiState::Original, _) => shipped(),
+        (_, Some(identity)) => (
+            identity.nvapi_name.to_owned(),
+            nvapi_driver(identity.driver, identity.branch),
         ),
-        NvapiState::Patched => (
-            crossover.nvapi_name.to_owned(),
-            nvapi_driver(crossover.driver, crossover.branch),
+        (NvapiState::Unrecognised { why }, None) => return unknown(format!("{name}: {why}.")),
+        (NvapiState::Patched, None) => (
+            GpuIdentity::CROSSOVER.nvapi_name.to_owned(),
+            nvapi_driver(GpuIdentity::CROSSOVER.driver, GpuIdentity::CROSSOVER.branch),
         ),
-        NvapiState::Unrecognised { why } => return unknown(format!("{name}: {why}.")),
     };
     LayerReport {
         card: Some(card),
@@ -525,6 +572,7 @@ fn dxmt_dxgi(
         device_id,
         driver: None,
         disagreement: None,
+        remedies: Vec::new(),
     }
 }
 
@@ -544,8 +592,9 @@ fn in_order(mut layers: Vec<LayerReport>) -> GamesSee {
     GamesSee { layers }
 }
 
-pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall) -> GamesSee {
-    let own = &GpuIdentity::CROSSOVER;
+/// What each layer of a CrossOver tells, with remedies toward `card`.
+pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall, card: Card) -> GamesSee {
+    let own = RunnerKind::CrossOver.identity(card);
     let earlier = CROSSOVER_EARLIER;
     let mut layers = vec![wine_devices(
         install.wine_targets(paths, own),
@@ -586,11 +635,12 @@ pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall) -> GamesSee {
         }
         None => layers.extend(no_dxmt()),
     }
-    in_order(judged_by_first(layers))
+    remedied(in_order(judged_by_first(layers)), own, &Scope::CrossOver)
 }
 
-pub(crate) fn yaagl(paths: &Paths, install: &YaaglInstall) -> GamesSee {
-    let own = &GpuIdentity::YAAGL;
+/// What each layer of a Yaagl folder tells, with remedies toward `card`.
+pub(crate) fn yaagl(paths: &Paths, install: &YaaglInstall, card: Card) -> GamesSee {
+    let own = RunnerKind::Yaagl.identity(card);
     let mut layers = vec![wine_devices(
         install.wine_targets(paths, own),
         sites::yaagl_winemac,
@@ -598,22 +648,32 @@ pub(crate) fn yaagl(paths: &Paths, install: &YaaglInstall) -> GamesSee {
         &[],
     )];
     let place = Place::yaagl(paths, install);
+    let conf = install.dxmt_conf(paths);
     if place.dir.is_dir() {
         let nvidia = NvidiaMode::on(&install.nvidia_mode(paths));
-        layers.push(yaagl_dxgi(&install.dxmt_conf(paths), &nvidia));
+        layers.push(yaagl_dxgi(&conf, &nvidia));
         layers.push(dxmt_nvapi(&place.nvapi_in(&place.dir), Some(nvidia)));
     } else {
         layers.extend(no_dxmt());
     }
-    in_order(judged_by_first(layers))
+    remedied(
+        in_order(judged_by_first(layers)),
+        own,
+        &Scope::Yaagl { conf: &conf },
+    )
 }
 
 /// Every identity Cuvee knows a Wine to hold: each runner kind's, then
 /// those earlier tools wrote.
 fn known_identities() -> impl Iterator<Item = GpuIdentity> {
-    [GpuIdentity::CROSSOVER, GpuIdentity::YAAGL]
+    all_identities().chain(CROSSOVER_EARLIER.iter().map(|e| e.identity.clone()))
+}
+
+/// Every runner kind's identity for every card.
+fn all_identities() -> impl Iterator<Item = GpuIdentity> {
+    RunnerKind::ALL
         .into_iter()
-        .chain(CROSSOVER_EARLIER.iter().map(|e| e.identity.clone()))
+        .flat_map(|kind| kind.identities().iter().cloned())
 }
 
 /// A PCI id as `10DE:2B85`, with the card's short name where an identity
@@ -700,19 +760,11 @@ fn disagreement(row: &LayerReport, wine: &LayerReport) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
-/// `row` with what it disagrees with in `wines`, the Wine rows it may run
-/// under, each distinct sentence once.
-fn judged(row: LayerReport, wines: &[&LayerReport]) -> LayerReport {
-    let mut said: Vec<String> = Vec::new();
-    for wine in wines {
-        if let Some(sentence) = disagreement(&row, wine)
-            && !said.contains(&sentence)
-        {
-            said.push(sentence);
-        }
-    }
+/// `row` with what it disagrees with in `wine`, the Wine row it runs
+/// under.
+fn judged(row: LayerReport, wine: &LayerReport) -> LayerReport {
     LayerReport {
-        disagreement: (!said.is_empty()).then(|| said.join(" ")),
+        disagreement: disagreement(&row, wine),
         ..row
     }
 }
@@ -722,30 +774,164 @@ fn judged_by_first(layers: Vec<LayerReport>) -> Vec<LayerReport> {
     let Some(wine) = layers.first().cloned() else {
         return layers;
     };
-    layers
-        .into_iter()
-        .map(|row| judged(row, &[&wine]))
-        .collect()
+    layers.into_iter().map(|row| judged(row, &wine)).collect()
 }
 
-/// Each CrossOver's Wine row, by its app.
-struct Wines<'a>(Vec<(&'a Path, LayerReport)>);
+/// What a runner's or a bottle's rows were read under, which says what
+/// gives each row its values (rule 7).
+enum Scope<'a> {
+    CrossOver,
+    Yaagl {
+        conf: &'a DxmtConf,
+    },
+    Bottle {
+        dir: &'a Path,
+        settings: &'a GpuSettings,
+    },
+}
 
-impl Wines<'_> {
-    /// `row` judged against the Wine of the CrossOver at `app`, or of each
-    /// one for a row read from the bottle alone.
-    fn judge(&self, row: LayerReport, app: Option<&Path>) -> LayerReport {
-        let wines: Vec<&LayerReport> = self
-            .0
-            .iter()
-            .filter(|(own, _)| app.is_none_or(|app| *own == app))
-            .map(|(_, wine)| wine)
-            .collect();
-        judged(row, &wines)
+/// A value a row tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Told {
+    Vendor,
+    Device,
+    Name,
+    Driver,
+}
+
+/// The values `row` tells that are not what `own` makes its layer tell.
+fn not_own(row: &LayerReport, own: &GpuIdentity) -> Vec<Told> {
+    let name = match row.layer {
+        Layer::Nvapi => own.nvapi_name,
+        _ => own.name,
+    };
+    [
+        (
+            Told::Vendor,
+            row.vendor_id.is_some_and(|id| id != own.vendor_id),
+        ),
+        (
+            Told::Device,
+            row.device_id.is_some_and(|id| id != own.device_id),
+        ),
+        (
+            Told::Name,
+            row.card.as_deref().is_some_and(|card| card != name),
+        ),
+        (
+            Told::Driver,
+            row.driver
+                .as_deref()
+                .and_then(driver_number)
+                .is_some_and(|n| n != own.driver.0),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(told, differs)| differs.then_some(told))
+    .collect()
+}
+
+/// `see` with each disagreeing row's remedies (rule 7); its first row is
+/// Wine's, and `own` is the runner kind's identity.
+fn remedied(mut see: GamesSee, own: &GpuIdentity, scope: &Scope) -> GamesSee {
+    let Some(wine) = see.layers.first().cloned() else {
+        return see;
+    };
+    let wine_behind = !not_own(&wine, own).is_empty();
+    for row in see.layers.iter_mut().filter(|r| r.disagreement.is_some()) {
+        let mut remedies = Vec::new();
+        if wine_behind {
+            remedies.push(Remedy::GpuIdentity);
+        }
+        for told in not_own(row, own) {
+            let remedy = remedy(row, told, scope);
+            if !remedies.contains(&remedy) {
+                remedies.push(remedy);
+            }
+        }
+        row.remedies = remedies;
+    }
+    see
+}
+
+/// What gives `row` the value `told`, which is not the runner kind's.
+fn remedy(row: &LayerReport, told: Told, scope: &Scope) -> Remedy {
+    match (row.layer, &row.backend, scope) {
+        (Layer::Nvapi, Some(Backend::Dxmt), Scope::Bottle { dir, .. })
+            if row.source.as_deref() == Some(&gptk_mirror::in_bottle(dir, NVAPI_DLL)) =>
+        {
+            Remedy::BottleDxmt {
+                bottle: dir.to_path_buf(),
+            }
+        }
+        (Layer::Nvapi, Some(Backend::Dxmt), _) => Remedy::Dxmt,
+        (Layer::Dxgi, Some(Backend::Dxmt), Scope::Yaagl { conf }) => {
+            let options = conf.dxgi_options().unwrap_or_default();
+            let added = conf.added().unwrap_or_default();
+            match option_for(told, &options) {
+                Some(key) if !added.iter().any(|a| a == key) => Remedy::Setting {
+                    setting: key.to_owned(),
+                    file: conf.path.clone(),
+                },
+                _ => Remedy::GpuIdentity,
+            }
+        }
+        (Layer::Dxgi, Some(Backend::Dxmt), Scope::Bottle { dir, settings }) => {
+            let options = DxgiOptions::of(
+                settings
+                    .dxmt_config
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split(DXMT_CONFIG_SEPARATOR),
+            );
+            let setting = |name: String| Remedy::Setting {
+                setting: name,
+                file: settings.config.clone(),
+            };
+            let bottle = dir.to_path_buf();
+            match (told, option_for(told, &options)) {
+                (_, Some(key)) => setting(format!("{key} in {DXMT_CONFIG_KEY}")),
+                (Told::Vendor, None) if settings.nvidia_extension_written => {
+                    setting(DXMT_NVIDIA_SWITCH.0.to_owned())
+                }
+                (Told::Vendor, None) => Remedy::BottleDxmt { bottle },
+                _ => Remedy::BottleIdentity { bottle },
+            }
+        }
+        (Layer::Dxgi, Some(Backend::D3DMetal), Scope::Bottle { settings, .. }) => {
+            let key = match told {
+                Told::Device => settings.d3dmetal_id.as_ref().map(|_| D3DMETAL_ID_KEY),
+                Told::Name => settings
+                    .d3dmetal_name
+                    .as_deref()
+                    .filter(|n| !n.is_empty())
+                    .map(|_| D3DMETAL_NAME_KEY),
+                Told::Vendor | Told::Driver => None,
+            };
+            match key {
+                Some(key) => Remedy::Setting {
+                    setting: key.to_owned(),
+                    file: settings.config.clone(),
+                },
+                None => Remedy::GpuIdentity,
+            }
+        }
+        _ => Remedy::GpuIdentity,
     }
 }
 
-/// `rows` read from each CrossOver, as one row when they agree apart from
+/// The DXGI option of DXMT that sets `told`, when `options` set it.
+fn option_for(told: Told, options: &DxgiOptions) -> Option<&'static str> {
+    let (key, value) = match told {
+        Told::Vendor => (VENDOR_OPTION, &options.vendor_id),
+        Told::Device => (DEVICE_OPTION, &options.device_id),
+        Told::Name => (NAME_OPTION, &options.name),
+        Told::Driver => return None,
+    };
+    value.as_ref().map(|_| key)
+}
+
+/// `rows` read from each GPTK folder, as one row when they agree apart from
 /// the file each was read from.
 fn agreed(rows: Vec<LayerReport>) -> Vec<LayerReport> {
     let without_source = |r: &LayerReport| LayerReport {
@@ -785,21 +971,23 @@ fn with_d3dmetal_settings(row: LayerReport, settings: &GpuSettings) -> LayerRepo
     }
 }
 
-/// The DXGI rows of a bottle with `settings`, run by one of `installs`.
+/// The DXGI rows of a bottle with `settings`, run by `install`, whose Wine
+/// row is `wine`.
 fn bottle_dxgi(
     paths: &Paths,
-    installs: &[CrossOverInstall],
+    install: &CrossOverInstall,
     settings: &GpuSettings,
-    wines: &Wines,
+    wine: &LayerReport,
 ) -> Vec<LayerReport> {
     let backend = Some(settings.backend.clone());
     match &settings.backend {
         Backend::D3DMetal => {
-            let rows: Vec<LayerReport> = current_gptk(installs)
-                .map(|(install, gptk)| {
+            let rows: Vec<LayerReport> = current_gptk(install)
+                .map(|gptk| {
                     let [dxgi, _] = d3dmetal(paths, install, gptk);
-                    wines.judge(with_d3dmetal_settings(dxgi, settings), Some(&install.app))
+                    judged(with_d3dmetal_settings(dxgi, settings), wine)
                 })
+                .into_iter()
                 .collect();
             if rows.is_empty() {
                 vec![LayerReport::unknown(
@@ -812,7 +1000,7 @@ fn bottle_dxgi(
                 agreed(rows)
             }
         }
-        Backend::Dxmt if installs.iter().any(|i| i.dxmt_dir.is_some()) => {
+        Backend::Dxmt if install.dxmt_dir.is_some() => {
             let options = DxgiOptions::of(
                 settings
                     .dxmt_config
@@ -825,7 +1013,7 @@ fn bottle_dxgi(
                 &Ok(settings.nvidia_extension),
                 &settings.config,
             );
-            vec![wines.judge(row, None)]
+            vec![judged(row, wine)]
         }
         Backend::Dxmt => vec![LayerReport::unknown(Layer::Dxgi, backend, None, NO_DXMT)],
         Backend::Other(name) => vec![LayerReport::unknown(
@@ -838,21 +1026,14 @@ fn bottle_dxgi(
     }
 }
 
-/// Each install's current GPTK folder, the one a D3DMetal bottle runs.
-fn current_gptk(
-    installs: &[CrossOverInstall],
-) -> impl Iterator<Item = (&CrossOverInstall, &GptkDir)> {
-    installs.iter().filter_map(|install| {
-        let current = gptk_install::current_dir(install)?;
-        install
-            .gptk
-            .iter()
-            .find(|gptk| gptk.dir == current)
-            .map(|gptk| (install, gptk))
-    })
+/// The install's current GPTK folder, the one a D3DMetal bottle runs.
+fn current_gptk(install: &CrossOverInstall) -> Option<&GptkDir> {
+    let current = gptk_install::current_dir(install)?;
+    install.gptk.iter().find(|gptk| gptk.dir == current)
 }
 
-/// The NVAPI rows of the bottle at `bottle`.
+/// The NVAPI rows of the bottle at `bottle`, run by `install`, whose Wine
+/// row is `wine`.
 ///
 /// What a game loads is the bottle's `system32` copy of nvapi64.dll. A Wine
 /// placeholder there makes Wine's loader take the backend's own builtin
@@ -862,10 +1043,10 @@ fn current_gptk(
 /// CrossOver Preview.
 fn bottle_nvapi(
     paths: &Paths,
-    installs: &[CrossOverInstall],
+    install: &CrossOverInstall,
     bottle: &Path,
     settings: &GpuSettings,
-    wines: &Wines,
+    wine: &LayerReport,
 ) -> Vec<LayerReport> {
     let backend = Some(settings.backend.clone());
     let system32 = gptk_mirror::in_bottle(bottle, NVAPI_DLL);
@@ -884,23 +1065,21 @@ fn bottle_nvapi(
     let nvidia = Some(Ok(settings.nvidia_extension));
     match &settings.backend {
         Backend::D3DMetal => {
-            let nvapi = |install: &CrossOverInstall, gptk: &GptkDir| {
+            let nvapi = |gptk: &GptkDir| {
                 let [_, row] = d3dmetal(paths, install, gptk);
-                wines.judge(row, Some(&install.app))
+                judged(row, wine)
             };
             let rows: Vec<LayerReport> = if placeholder {
-                current_gptk(installs)
-                    .map(|(install, gptk)| nvapi(install, gptk))
-                    .collect()
+                current_gptk(install).map(nvapi).into_iter().collect()
             } else {
-                installs
+                install
+                    .gptk
                     .iter()
-                    .flat_map(|install| install.gptk.iter().map(move |gptk| (install, gptk)))
-                    .filter(|(_, gptk)| {
+                    .filter(|gptk| {
                         fs::read(gptk_mirror::source(&gptk.dir, NVAPI_DLL))
                             .is_ok_and(|own| own == data)
                     })
-                    .map(|(install, gptk)| nvapi(install, gptk))
+                    .map(nvapi)
                     .collect()
             };
             match (rows.is_empty(), placeholder) {
@@ -915,22 +1094,19 @@ fn bottle_nvapi(
             }
         }
         Backend::Dxmt if placeholder => {
-            let rows: Vec<LayerReport> = installs
-                .iter()
-                .filter(|install| install.dxmt_dir.is_some())
-                .filter_map(|install| Some((install, Place::crossover(paths, install)?)))
-                .map(|(install, place)| {
-                    let row = dxmt_nvapi(&place.nvapi_in(&place.dir), nvidia.clone());
-                    wines.judge(row, Some(&install.app))
-                })
-                .collect();
-            if rows.is_empty() {
-                vec![LayerReport::unknown(Layer::Nvapi, backend, None, NO_DXMT)]
-            } else {
-                agreed(rows)
+            match install
+                .dxmt_dir
+                .as_ref()
+                .and_then(|_| Place::crossover(paths, install))
+            {
+                Some(place) => vec![judged(
+                    dxmt_nvapi(&place.nvapi_in(&place.dir), nvidia),
+                    wine,
+                )],
+                None => vec![LayerReport::unknown(Layer::Nvapi, backend, None, NO_DXMT)],
             }
         }
-        Backend::Dxmt => vec![wines.judge(dxmt_nvapi(&system32, nvidia), None)],
+        Backend::Dxmt => vec![judged(dxmt_nvapi(&system32, nvidia), wine)],
         Backend::Other(name) => vec![unknown(format!(
             "This bottle runs games with {name}, whose NVAPI Cuvee does not read."
         ))],
@@ -939,43 +1115,32 @@ fn bottle_nvapi(
 }
 
 /// What each layer of the bottle at `bottle`, with `settings`, tells a
-/// game. A bottle names no CrossOver, so Wine is read from every one of
-/// `installs`, as one row while they agree.
+/// game when `install` runs it (rule 5).
 pub(crate) fn bottle(
     paths: &Paths,
-    installs: &[CrossOverInstall],
+    install: &CrossOverInstall,
     bottle: &Path,
     settings: &GpuSettings,
+    card: Card,
 ) -> GamesSee {
-    let own = &GpuIdentity::CROSSOVER;
-    let wines = Wines(
-        installs
-            .iter()
-            .map(|install| {
-                let wine = wine_devices(
-                    install.wine_targets(paths, own),
-                    sites::winemac,
-                    own,
-                    CROSSOVER_EARLIER,
-                );
-                (install.app.as_path(), wine)
-            })
-            .collect(),
+    let own = RunnerKind::CrossOver.identity(card);
+    let wine = wine_devices(
+        install.wine_targets(paths, own),
+        sites::winemac,
+        own,
+        CROSSOVER_EARLIER,
     );
-    let wine: Vec<LayerReport> = wines.0.iter().map(|(_, row)| row.clone()).collect();
-    let mut layers = if wine.is_empty() {
-        vec![LayerReport::unknown(
-            Layer::WineDevices,
-            None,
-            None,
-            NO_CROSSOVER,
-        )]
-    } else {
-        agreed(wine)
-    };
-    layers.extend(bottle_dxgi(paths, installs, settings, &wines));
-    layers.extend(bottle_nvapi(paths, installs, bottle, settings, &wines));
-    in_order(layers)
+    let mut layers = bottle_dxgi(paths, install, settings, &wine);
+    layers.extend(bottle_nvapi(paths, install, bottle, settings, &wine));
+    layers.insert(0, wine);
+    remedied(
+        in_order(layers),
+        own,
+        &Scope::Bottle {
+            dir: bottle,
+            settings,
+        },
+    )
 }
 
 #[cfg(test)]

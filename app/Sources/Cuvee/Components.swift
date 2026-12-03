@@ -53,16 +53,11 @@ enum RunnerText {
 /// of them.
 @MainActor
 enum BottleIdentityText {
-    /// The first bottle the last run failed on or left alone, for the
-    /// row's own line.
-    static func problem(_ model: AppModel, _ kind: RunnerKind) -> String? {
-        bottles(model, kind).lazy.compactMap { bottle in
-            switch model.results[ResultKey(.wine, bottle.path)] {
-            case .failed(let why): "\(bottle.name): failed: \(why)"
-            case .refused(let why): "\(bottle.name): left alone: \(why)"
-            default: nil
-            }
-        }.first
+    /// Every bottle the runner's own last identity run failed on or left
+    /// alone, one per line, for the row's own line.
+    static func problem(_ model: AppModel, _ runner: Runner) -> String? {
+        let problems = model.identityBottleProblems(of: runner)
+        return problems.isEmpty ? nil : problems.joined(separator: "\n")
     }
 
     /// One sentence for the info popover on what each bottle reports.
@@ -87,6 +82,27 @@ enum BottleIdentityText {
 
 /// The GPTK versions Apple offers, or why there are none, in the engine's
 /// words. Shared by every CrossOver page: one version is chosen for all.
+/// The card a runner is to report: the two most asked for first, then the
+/// rest. Every card offered has its identity cited end to end.
+struct CardPicker: View {
+    @Bindable var model: AppModel
+    let runner: Runner
+
+    var body: some View {
+        Picker(
+            "Card",
+            selection: Binding(
+                get: { model.card(for: runner) },
+                set: { card in Task { await model.pick(card, for: runner) } })
+        ) {
+            ForEach(CuveeKit.Card.featured, id: \.self) { Text($0.title).tag($0) }
+            Divider()
+            ForEach(CuveeKit.Card.others, id: \.self) { Text($0.title).tag($0) }
+        }
+        .disabled(model.run.isRunning)
+    }
+}
+
 struct GPTKVersionPicker: View {
     @Bindable var model: AppModel
 

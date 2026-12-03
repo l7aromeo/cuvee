@@ -37,6 +37,7 @@ use crate::fsx;
 use crate::gptk::DllSignature;
 use crate::gptk::install::{Done, Stop};
 use crate::gptk::tree::{self, Manifest};
+use crate::identity::Card;
 use crate::paths::Paths;
 use crate::runner::RunnerKind;
 use crate::yaagl::YaaglInstall;
@@ -277,9 +278,12 @@ pub(crate) fn source(place: &Place, dlls: &[DllSignature]) -> DxmtSource {
     }
     // A vendor's NVAPI answers as DXMT ships it, or is a build whose
     // places are not found at all; one changed at any place is not theirs.
-    if fs::read(place.nvapi_in(&place.dir))
-        .is_ok_and(|data| nvapi::changed(&data, RunnerKind::CrossOver.identity()))
-    {
+    if fs::read(place.nvapi_in(&place.dir)).is_ok_and(|data| {
+        RunnerKind::CrossOver
+            .identities()
+            .iter()
+            .any(|identity| nvapi::changed(&data, identity))
+    }) {
         return DxmtSource::Unrecognised {
             why: "its nvapi64.dll carries a GPU identity, so it is not the vendor's".into(),
         };
@@ -292,7 +296,7 @@ pub(crate) fn source(place: &Place, dlls: &[DllSignature]) -> DxmtSource {
 pub(crate) fn view(place: &Place, root: Option<&Certificate>) -> DxmtView {
     let dlls = dlls_in(place, &place.dir, root);
     let nvapi = match fs::read(place.nvapi_in(&place.dir)) {
-        Ok(data) => nvapi::tells(&data, place.kind.identity()),
+        Ok(data) => nvapi::tells(&data, place.kind.identities()),
         Err(_) => NvapiIdentity::AsShipped {
             why: "there is no nvapi64.dll".into(),
         },
@@ -309,11 +313,13 @@ pub(crate) fn view(place: &Place, root: Option<&Certificate>) -> DxmtView {
     }
 }
 
-/// Puts `payload` into `place`, with `d3d12.dll` when `d3d12` and the place
-/// takes it. `root` is Cuvee's, which signed the payload.
+/// Puts `payload` into `place`, with the NVAPI that tells `card` and with
+/// `d3d12.dll` when `d3d12` and the place takes it. `root` is Cuvee's,
+/// which signed the payload.
 pub(crate) fn install(
     place: &Place,
     payload: &DxmtPayload,
+    card: Card,
     d3d12: bool,
     root: Option<&Certificate>,
     log: &dyn Fn(&str),
@@ -336,7 +342,7 @@ pub(crate) fn install(
         DxmtSource::Vendor | DxmtSource::Cuvee { .. } | DxmtSource::Missing => {}
     }
     let incoming = tree::incoming(&place.dir);
-    let staged = stage(place, payload, d3d12, &incoming)
+    let staged = stage(place, payload, card, d3d12, &incoming)
         .and_then(|()| Manifest::of_tree(&incoming, Some(payload.build().to_owned())));
     let manifest = match staged {
         Ok(manifest) => manifest,
@@ -405,7 +411,13 @@ fn keep(place: &Place, log: &dyn Fn(&str)) -> Result<(), Stop> {
 }
 
 /// Builds the new folder for `place` at `incoming`.
-fn stage(place: &Place, payload: &DxmtPayload, d3d12: bool, incoming: &Path) -> Result<(), String> {
+fn stage(
+    place: &Place,
+    payload: &DxmtPayload,
+    card: Card,
+    d3d12: bool,
+    incoming: &Path,
+) -> Result<(), String> {
     let _ = fs::remove_dir_all(incoming);
     let root = payload.root();
     let skip_d3d12 = |name: &str| !d3d12 && name == D3D12;
@@ -429,7 +441,7 @@ fn stage(place: &Place, payload: &DxmtPayload, d3d12: bool, incoming: &Path) -> 
             copy_files(&root.join(folder), &to, &skip_d3d12)?;
         }
     }
-    let nvapi = payload.nvapi_dll(place.kind);
+    let nvapi = payload.nvapi_dll(place.kind, card);
     let to = place.nvapi_in(incoming);
     fs::copy(&nvapi, &to)
         .map(|_| ())

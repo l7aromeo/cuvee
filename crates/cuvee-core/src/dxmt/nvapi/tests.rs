@@ -363,23 +363,32 @@ fn a_function_starting_past_what_windows_loads_is_not_read() {
 fn an_installed_copy_tells_the_card_it_holds_or_why_not() {
     let shipped = Dll::shipped().bytes();
     let as_shipped = |why: &str| NvapiIdentity::AsShipped { why: why.into() };
+    let crossover = &crate::identity::CROSSOVER_IDENTITIES;
+    let yaagl = &crate::identity::YAAGL_IDENTITIES;
     assert_eq!(
-        tells(&patched(Dll::shipped()).bytes(), &ID),
-        NvapiIdentity::Patched
+        tells(&patched(Dll::shipped()).bytes(), crossover),
+        NvapiIdentity::Patched {
+            card: Card::Rtx5090
+        }
     );
-    assert_eq!(tells(&shipped, &GpuIdentity::YAAGL), NvapiIdentity::Patched);
     assert_eq!(
-        tells(&shipped, &ID),
+        tells(&shipped, yaagl),
+        NvapiIdentity::Patched {
+            card: Card::Rtx4090
+        }
+    );
+    assert_eq!(
+        tells(&shipped, crossover),
         as_shipped("it answers as DXMT ships it")
     );
     let mut partly = Dll::shipped();
     partly.put(TEXT, NAME_AT, b"RTX 5090");
     assert_eq!(
-        tells(&partly.bytes(), &ID),
+        tells(&partly.bytes(), crossover),
         as_shipped("it is partly patched")
     );
     assert_eq!(
-        tells(b"not a DLL", &ID),
+        tells(b"not a DLL", crossover),
         as_shipped("it is not a 64-bit Windows DLL")
     );
 }

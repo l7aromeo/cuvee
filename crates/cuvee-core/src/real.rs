@@ -717,7 +717,7 @@ fn whole_apply_and_restore_jobs_on_a_copy() {
     let bottles = t.bottles();
     let report = t
         .engine
-        .apply_identity(t.app(), &bottles, &crate::NoSink)
+        .apply_identity(t.app(), &bottles, crate::Card::Rtx5090, &crate::NoSink)
         .unwrap();
     assert_eq!(
         report.runner.outcome,
@@ -736,7 +736,7 @@ fn whole_apply_and_restore_jobs_on_a_copy() {
     // A second apply does only what is missing: nothing.
     let again = t
         .engine
-        .apply_identity(t.app(), &bottles, &crate::NoSink)
+        .apply_identity(t.app(), &bottles, crate::Card::Rtx5090, &crate::NoSink)
         .unwrap();
     assert_eq!(again.runner.outcome, crate::TargetOutcome::Unchanged);
     assert!(
@@ -784,10 +784,10 @@ fn restore_keeps_bottles_while_another_install_still_reports_the_identity() {
     ];
     let engine = Engine::new(paths).with_process_probe(Box::new(Idle));
     engine
-        .apply_identity(first.app(), &bottles, &crate::NoSink)
+        .apply_identity(first.app(), &bottles, crate::Card::Rtx5090, &crate::NoSink)
         .unwrap();
     engine
-        .apply_identity(second.app(), &[], &crate::NoSink)
+        .apply_identity(second.app(), &[], crate::Card::Rtx5090, &crate::NoSink)
         .unwrap();
     let report = engine
         .restore_identity(first.app(), &bottles, &crate::NoSink)
@@ -837,7 +837,7 @@ fn runner_view_shows_wine_version_and_an_unsupported_gptk_folder() {
     // A job leaves the unsupported folder out and is still done.
     let report = t
         .engine
-        .apply_identity(t.app(), &[], &crate::NoSink)
+        .apply_identity(t.app(), &[], crate::Card::Rtx5090, &crate::NoSink)
         .unwrap();
     assert_eq!(
         report.runner.outcome,
@@ -1018,7 +1018,10 @@ fn dxmt_v0_80_nvapi_is_patched_at_its_three_places_to_the_probed_file() {
 fn games_see_in_place(test: &str, runner: &Path) -> Vec<crate::LayerReport> {
     let home = TempDir::new().unwrap();
     let engine = Engine::new(Paths::under_home(home.path()));
-    let layers = engine.games_see(runner).unwrap().layers;
+    let layers = engine
+        .games_see(runner, crate::Card::DEFAULT)
+        .unwrap()
+        .layers;
     for row in &layers {
         eprintln!("{test}: {row:?}");
         let why = row.why_unknown.as_deref().unwrap_or_default();
@@ -1059,7 +1062,10 @@ fn games_see_on_a_bottle() {
         let home = TempDir::new().unwrap();
         let mut paths = Paths::under_home(home.path());
         paths.applications = vec![real_app().parent().unwrap().to_path_buf()];
-        let layers = Engine::new(paths).games_see_bottle(&bottle).unwrap().layers;
+        let layers = Engine::new(paths)
+            .games_see_bottle(&bottle, &real_app(), crate::Card::Rtx5090)
+            .unwrap()
+            .layers;
         for row in &layers {
             eprintln!("games_see_on_a_bottle: {row:?}");
             let why = row.why_unknown.as_deref().unwrap_or_default();

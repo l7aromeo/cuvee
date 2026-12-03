@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use crate::error::{Blocker, Error, Result};
-use crate::identity::{CROSSOVER_EARLIER, GpuIdentity};
+use crate::identity::GpuIdentity;
 use crate::patch::{Files, Site, Target};
 use crate::paths::Paths;
+use crate::runner::RunnerKind;
 use crate::sites;
 
 /// Bundle identifier of CrossOver and CrossOver Preview alike.
@@ -210,7 +211,7 @@ impl CrossOverInstall {
             .wine_unix_dir
             .clone()
             .unwrap_or_else(|| self.app.join(SHARED_SUPPORT).join("lib").join(WINE_UNIX));
-        let earlier = CROSSOVER_EARLIER;
+        let earlier = &RunnerKind::CrossOver.earlier(identity);
         let mut targets = Vec::new();
         for (name, sites) in [
             ("winemac.so", sites::winemac(identity, earlier)?),
@@ -244,7 +245,7 @@ impl CrossOverInstall {
             binary: version_a.join("D3DMetal"),
             companions: vec![version_a.join(CODE_RESOURCES)],
         };
-        let sites = sites::d3dmetal(identity, CROSSOVER_EARLIER)?;
+        let sites = sites::d3dmetal(identity, &RunnerKind::CrossOver.earlier(identity))?;
         Ok(self.target(paths, "D3DMetal", installed, framework, sites))
     }
 

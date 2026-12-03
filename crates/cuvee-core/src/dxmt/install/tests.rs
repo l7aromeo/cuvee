@@ -85,8 +85,18 @@ impl Fixture {
         |line: &str| self.lines.borrow_mut().push(line.to_owned())
     }
 
+    /// Installs `payload` with the card each kind reported before cards
+    /// could be picked.
     fn install(&self, place: &Place, payload: &DxmtPayload, d3d12: bool) -> Result<Done, Stop> {
-        install(place, payload, d3d12, Some(identity().root()), &self.log())
+        let card = card_of(place.kind);
+        install(
+            place,
+            payload,
+            card,
+            d3d12,
+            Some(identity().root()),
+            &self.log(),
+        )
     }
 
     fn restore(&self, place: &Place) -> Result<Done, Stop> {
@@ -195,7 +205,7 @@ fn crossover_s_own_dxmt_is_kept_then_replaced_by_the_build_with_its_arm_builds_l
     assert_eq!(names(&place.dir), expected);
     assert_eq!(
         fs::read(place.dir.join(X86_64_WINDOWS).join(NVAPI)).unwrap(),
-        fs::read(payload.nvapi_dll(RunnerKind::CrossOver)).unwrap()
+        fs::read(payload.nvapi_dll(RunnerKind::CrossOver, Card::Rtx5090)).unwrap()
     );
     assert_eq!(
         files(&place.dir.join("aarch64-windows")),
@@ -208,7 +218,12 @@ fn crossover_s_own_dxmt_is_kept_then_replaced_by_the_build_with_its_arm_builds_l
             build: BUILD.into()
         }
     );
-    assert_eq!(view.nvapi, NvapiIdentity::Patched);
+    assert_eq!(
+        view.nvapi,
+        NvapiIdentity::Patched {
+            card: Card::Rtx5090
+        }
+    );
     assert!(!view.d3d12);
     assert!(view.original_kept);
     assert!(
@@ -266,11 +281,16 @@ fn yaagl_gets_the_build_side_by_side_with_its_own_nvapi_and_no_d3d12() {
     );
     assert_eq!(
         fs::read(place.dir.join(NVAPI)).unwrap(),
-        fs::read(payload.nvapi_dll(RunnerKind::Yaagl)).unwrap()
+        fs::read(payload.nvapi_dll(RunnerKind::Yaagl, Card::Rtx4090)).unwrap()
     );
     assert_eq!(fs::read(place.dir.join(UNIX_LIB)).unwrap(), unix_lib());
     let view = fixture.view(&place);
-    assert_eq!(view.nvapi, NvapiIdentity::Patched);
+    assert_eq!(
+        view.nvapi,
+        NvapiIdentity::Patched {
+            card: Card::Rtx4090
+        }
+    );
     assert!(!view.d3d12);
     assert_eq!(
         view.source,
@@ -411,8 +431,7 @@ fn a_folder_cuvee_cannot_tell_is_left_as_it_was() {
                     &builtin_dll(AMD64),
                 );
                 let patched =
-                    nvapi::patch(&Dll::shipped().bytes(), RunnerKind::CrossOver.identity())
-                        .unwrap();
+                    nvapi::patch(&Dll::shipped().bytes(), &crate::GpuIdentity::CROSSOVER).unwrap();
                 write(&dir.join(X86_64_WINDOWS).join(NVAPI), &patched)
             }),
         ),
@@ -481,7 +500,7 @@ fn a_build_that_cannot_be_staged_leaves_the_folder_as_it_was() {
     vendor_crossover(&place.dir);
     let payload = fixture.payload(BUILD, false);
     // The vendor's folder is kept first; that stays.
-    fs::remove_file(payload.nvapi_dll(RunnerKind::CrossOver)).unwrap();
+    fs::remove_file(payload.nvapi_dll(RunnerKind::CrossOver, Card::Rtx5090)).unwrap();
     let before = files(&place.dir);
     assert!(matches!(
         fixture.install(&place, &payload, false),
@@ -563,4 +582,12 @@ fn a_record_of_a_kept_folder_that_is_gone_puts_nothing_back() {
         .unwrap();
     fs::remove_dir_all(&place.kept).unwrap();
     assert!(refused(fixture.restore(&place)).contains("was never kept"));
+}
+
+/// The card each kind reported before a card could be picked.
+fn card_of(kind: RunnerKind) -> Card {
+    match kind {
+        RunnerKind::CrossOver => Card::Rtx5090,
+        RunnerKind::Yaagl => Card::Rtx4090,
+    }
 }

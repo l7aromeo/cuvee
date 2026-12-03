@@ -55,7 +55,7 @@ pub use dmg::{Attached, DmgError, sweep as sweep_mounts};
 pub use dxmt::{DxmtError, DxmtPayload, DxmtSource, DxmtView, NvapiIdentity};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
-pub use games_see::{GamesSee, Layer, LayerReport};
+pub use games_see::{GamesSee, Layer, LayerReport, Remedy};
 pub use github::{
     DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset,
     RunArtifact, WithheldBuild,
@@ -64,7 +64,7 @@ pub use gptk::mirror::{Copier, MirroredDll};
 pub use gptk::{
     DllSignature, GptkKind, GptkSource, GptkVersion, Payload, PayloadError, Prerelease, Verifier,
 };
-pub use identity::{DriverVersion, GpuIdentity, NVIDIA_VENDOR_ID, arch};
+pub use identity::{Card, DriverVersion, GpuIdentity, NVIDIA_VENDOR_ID, arch};
 pub use jobs::{
     BottleResult, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, GptkBottleResult,
     GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink, NoSink, RunnerResult,

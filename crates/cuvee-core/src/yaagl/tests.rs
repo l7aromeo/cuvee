@@ -441,7 +441,10 @@ mod identity {
     fn a_job_on_yaagl_applies_all_four_parts_as_one_target() {
         let y = Yaagl::new();
         let heard = Heard::default();
-        let job = y.engine.apply_identity(&y.data(), &[], &heard).unwrap();
+        let job = y
+            .engine
+            .apply_identity(&y.data(), &[], crate::Card::Rtx4090, &heard)
+            .unwrap();
         assert_eq!(job.runner.outcome, TargetOutcome::Done, "{job:?}");
         assert_eq!(job.runner.path, y.data());
         assert_eq!(job.runner.name, "Yaagl OS");
@@ -455,8 +458,35 @@ mod identity {
         );
         assert_eq!(heard.steps.borrow().len(), 1);
         assert!(y.user_reg().contains("\"DXMT_ENABLE_NVEXT\"=\"1\"\n"));
-        let again = y.engine.apply_identity(&y.data(), &[], &heard).unwrap();
+        let again = y
+            .engine
+            .apply_identity(&y.data(), &[], crate::Card::Rtx4090, &heard)
+            .unwrap();
         assert_eq!(again.runner.outcome, TargetOutcome::Done, "{again:?}");
+    }
+
+    #[test]
+    fn a_yaagl_moves_to_another_card_in_every_part() {
+        let y = Yaagl::new();
+        let heard = Heard::default();
+        y.engine
+            .apply_identity(&y.data(), &[], crate::Card::Rtx4090, &heard)
+            .unwrap();
+        let moved = y
+            .engine
+            .apply_identity(&y.data(), &[], crate::Card::Rtx5090, &heard)
+            .unwrap();
+        assert_eq!(moved.runner.outcome, TargetOutcome::Done, "{moved:?}");
+        assert_eq!(moved.runner.wine.summary, Summary::Patched);
+        let runner = y.engine.inspect_runner(&y.data()).unwrap();
+        assert_eq!(runner.card, Some(crate::Card::Rtx5090));
+        let conf = fs::read_to_string(y.conf()).unwrap();
+        assert!(conf.contains("2B85"), "{conf}");
+        assert!(conf.contains("NVIDIA GeForce RTX 5090"), "{conf}");
+        assert!(!conf.contains("2684"), "{conf}");
+        let job = y.engine.restore_identity(&y.data(), &[], &NoSink).unwrap();
+        assert_eq!(job.runner.wine.summary, Summary::Original);
+        assert!(!y.conf().exists());
     }
 
     #[test]
@@ -476,7 +506,10 @@ mod identity {
         let y = Yaagl::new();
         let other = image(&[0x90; 256], VENDOR);
         fs::write(y.unix("winemac.so"), &other).unwrap();
-        let job = y.engine.apply_identity(&y.data(), &[], &NoSink).unwrap();
+        let job = y
+            .engine
+            .apply_identity(&y.data(), &[], crate::Card::Rtx4090, &NoSink)
+            .unwrap();
         assert!(
             matches!(job.runner.outcome, TargetOutcome::Refused { .. }),
             "{job:?}"
@@ -496,7 +529,9 @@ mod identity {
         let engine = Engine::new(y.engine.paths().clone())
             .with_signer(Box::new(failing))
             .with_process_probe(Box::new(Processes(vec![])));
-        let job = engine.apply_identity(&y.data(), &[], &NoSink).unwrap();
+        let job = engine
+            .apply_identity(&y.data(), &[], crate::Card::Rtx4090, &NoSink)
+            .unwrap();
         assert!(
             matches!(job.runner.outcome, TargetOutcome::Failed { .. }),
             "{job:?}"
@@ -511,8 +546,12 @@ mod identity {
         fs::create_dir_all(&bottle).unwrap();
         let heard = Heard::default();
         for result in [
-            y.engine
-                .apply_identity(&y.data(), std::slice::from_ref(&bottle), &heard),
+            y.engine.apply_identity(
+                &y.data(),
+                std::slice::from_ref(&bottle),
+                crate::Card::Rtx4090,
+                &heard,
+            ),
             y.engine
                 .restore_identity(&y.data(), std::slice::from_ref(&bottle), &heard),
         ] {
@@ -536,7 +575,9 @@ mod identity {
             .with_signer(Box::new(FakeSigner::default()))
             .with_process_probe(Box::new(Processes(vec![wineserver])));
         let heard = Heard::default();
-        let Err(Error::Blocked { reasons }) = engine.apply_identity(&y.data(), &[], &heard) else {
+        let Err(Error::Blocked { reasons }) =
+            engine.apply_identity(&y.data(), &[], crate::Card::Rtx4090, &heard)
+        else {
             panic!("a job ran while Yaagl's wine runs");
         };
         assert_eq!(reasons, vec![Blocker::Running { app: y.data() }]);

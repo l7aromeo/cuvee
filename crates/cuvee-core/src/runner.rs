@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use crate::bottle::Backend;
 use crate::error::Blocker;
 use crate::gptk::{DllSignature, GptkKind, GptkSource};
-use crate::identity::GpuIdentity;
+use crate::identity::{
+    CROSSOVER_EARLIER, CROSSOVER_IDENTITIES, Card, EarlierIdentity, GpuIdentity, YAAGL_IDENTITIES,
+};
 use crate::report::Report;
 
 /// The kinds of runner the engine knows. Bottles belong to a kind's family.
@@ -21,12 +23,40 @@ impl RunnerKind {
     /// Every kind, for what is prepared once per kind.
     pub const ALL: [RunnerKind; 2] = [RunnerKind::CrossOver, RunnerKind::Yaagl];
 
-    /// The identity runners of this kind are made to report.
-    pub fn identity(self) -> &'static GpuIdentity {
+    /// The identity runners of this kind report as `card`.
+    pub fn identity(self, card: Card) -> &'static GpuIdentity {
+        &self.identities()[card.index()]
+    }
+
+    /// This kind's identity for every card, in the order of [`Card::ALL`].
+    pub fn identities(self) -> &'static [GpuIdentity; 4] {
         match self {
-            RunnerKind::CrossOver => &GpuIdentity::CROSSOVER,
-            RunnerKind::Yaagl => &GpuIdentity::YAAGL,
+            RunnerKind::CrossOver => &CROSSOVER_IDENTITIES,
+            RunnerKind::Yaagl => &YAAGL_IDENTITIES,
         }
+    }
+
+    /// The forms a file patched to `identity` may hold instead: what
+    /// earlier tools wrote, and this kind's other cards, so moving a runner
+    /// to another card patches a file the engine knows.
+    pub(crate) fn earlier(self, identity: &GpuIdentity) -> Vec<EarlierIdentity> {
+        let tools: &[EarlierIdentity] = match self {
+            RunnerKind::CrossOver => CROSSOVER_EARLIER,
+            RunnerKind::Yaagl => &[],
+        };
+        tools
+            .iter()
+            .cloned()
+            .chain(
+                self.identities()
+                    .iter()
+                    .filter(|other| *other != identity)
+                    .map(|other| EarlierIdentity {
+                        identity: other.clone(),
+                        untouched: &[],
+                    }),
+            )
+            .collect()
     }
 }
 
@@ -38,6 +68,8 @@ pub struct GptkView {
     /// D3DMetal's NVAPI identity; Unsupported for D3DMetal builds the engine
     /// has no sites for (the reason says so).
     pub identity: Report,
+    /// The card D3DMetal reports, as `card` of [`Runner`].
+    pub card: Option<Card>,
     /// Whether this is the folder Cuvee installs GPTK into.
     pub kind: GptkKind,
     pub source: GptkSource,
@@ -64,6 +96,10 @@ pub struct Runner {
     /// The runner's own identity files: Wine's libraries, and for Yaagl
     /// also dxmt.conf and DXMT's NVIDIA mode.
     pub wine: Report,
+    /// The card Wine reports, judged against that card's identity, when
+    /// every file holds one; `wine` is judged against the default card
+    /// otherwise.
+    pub card: Option<Card>,
     pub gptk: Vec<GptkView>,
     pub dxmt_present: bool,
     /// The backend the runner runs every game with, where the runner
@@ -145,7 +181,10 @@ mod tests {
 
     #[test]
     fn each_kind_has_its_identity() {
-        assert_eq!(RunnerKind::CrossOver.identity().device_id, 0x2B85);
-        assert_eq!(RunnerKind::Yaagl.identity().device_id, 0x2684);
+        assert_eq!(
+            RunnerKind::CrossOver.identity(Card::Rtx5090).device_id,
+            0x2B85
+        );
+        assert_eq!(RunnerKind::Yaagl.identity(Card::Rtx4090).device_id, 0x2684);
     }
 }

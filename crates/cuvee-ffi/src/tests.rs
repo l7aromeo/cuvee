@@ -240,10 +240,12 @@ fn a_bottle_named_for_a_runner_without_bottles_is_an_error_naming_both() {
     let world = World::new().with_yaagl();
     let heard = Arc::new(Heard::default());
     let (yaagl, bottle) = (text(&world.yaagl()), text(&world.bottle()));
-    match world
-        .engine()
-        .apply_identity(yaagl.clone(), vec![bottle.clone()], heard.clone())
-    {
+    match world.engine().apply_identity(
+        yaagl.clone(),
+        vec![bottle.clone()],
+        Card::Rtx5090,
+        heard.clone(),
+    ) {
         Err(EngineError::NoBottles {
             path,
             runner,
@@ -364,6 +366,7 @@ fn a_job_reports_each_target_once_to_the_listener_and_in_its_report() {
         .apply_identity(
             text(&world.app()),
             vec![text(&world.bottle())],
+            Card::Rtx5090,
             heard.clone(),
         )
         .unwrap();
@@ -421,10 +424,12 @@ fn a_job_on_what_is_no_runner_fails_before_the_listener_hears_anything() {
 fn a_job_naming_what_is_no_bottle_fails_before_anything_is_touched() {
     let world = World::new();
     let heard = Arc::new(Heard::default());
-    let result =
-        world
-            .engine()
-            .apply_identity(text(&world.app()), vec![text(&world.home())], heard.clone());
+    let result = world.engine().apply_identity(
+        text(&world.app()),
+        vec![text(&world.home())],
+        Card::Rtx5090,
+        heard.clone(),
+    );
     assert!(
         matches!(result, Err(EngineError::NotBottle { .. })),
         "{result:?}"
@@ -639,8 +644,9 @@ fn a_gptk_folder_carries_its_kind_source_kept_original_and_dll_signatures() {
         d3dmetal_version: Some("3.0".into()),
         identity: core::Report {
             files: Vec::new(),
-            summary: core::Summary::Original,
+            summary: core::Summary::Patched,
         },
+        card: Some(core::Card::Rtx4070),
         kind: core::GptkKind::Current,
         source: core::GptkSource::Cuvee {
             release: "4.0 beta 3".into(),
@@ -656,6 +662,7 @@ fn a_gptk_folder_carries_its_kind_source_kept_original_and_dll_signatures() {
     };
     let folder = GptkFolder::from(view);
     assert_eq!(folder.dir, text(&dir));
+    assert_eq!(folder.card, Some(Card::Rtx4070));
     assert_eq!(folder.kind, GptkKind::Current);
     assert_eq!(
         folder.source,
@@ -873,7 +880,7 @@ fn installing_gptk_into_what_is_no_crossover_fails_before_apple_is_asked() {
     let result = world
         .gptk_engine(Arc::new(Keys::default()), &apple)
         .install_gptk(
-            vec![text(&world.home())],
+            picked(vec![text(&world.home())]),
             Vec::new(),
             made_up_release(),
             jar.clone(),
@@ -900,7 +907,7 @@ fn an_install_cancelled_before_it_starts_is_cancelled_without_asking_apple() {
     let result = world
         .gptk_engine(Arc::new(Keys::default()), &apple)
         .install_gptk(
-            vec![text(&world.app())],
+            picked(vec![text(&world.app())]),
             Vec::new(),
             made_up_release(),
             jar.clone(),
@@ -1021,7 +1028,7 @@ fn an_install_whose_key_store_fails_stops_with_the_app_s_sentence_before_apple_i
     });
     let apple = unreachable_apple();
     let result = world.gptk_engine(keys, &apple).install_gptk(
-        vec![text(&world.app())],
+        picked(vec![text(&world.app())]),
         Vec::new(),
         made_up_release(),
         jar.clone(),
@@ -1065,7 +1072,8 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
         backend: core::Backend::D3DMetal,
         nvidia_extension: true,
         nvidia_extension_added: true,
-        identity: core::BottleIdentity::NotSet,
+        identity: core::BottleIdentity::Set,
+        card: Some(core::Card::Rtx4080),
         family: core::RunnerKind::CrossOver,
         trusts_cuvee_ca: core::FileState::Patched,
         mirrored_dlls: vec![core::MirroredDll {
@@ -1083,6 +1091,7 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
     });
     assert_eq!(bottle.unreadable.as_deref(), Some("made-up reason"));
     assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);
+    assert_eq!(bottle.card, Some(Card::Rtx4080));
     assert!(bottle.nvidia_extension_added);
     assert_eq!(
         bottle.mirrored_dlls,
@@ -1148,7 +1157,7 @@ fn an_install_naming_only_bottles_is_nothing_named_before_apple_is_asked() {
     let result = world
         .gptk_engine(Arc::new(Keys::default()), &apple)
         .install_gptk(
-            Vec::new(),
+            picked(Vec::new()),
             vec![text(&world.bottle())],
             made_up_release(),
             jar.clone(),
@@ -1466,10 +1475,12 @@ fn every_dxmt_source_and_nvapi_answer_crosses_unchanged() {
     for (core_source, expected) in sources {
         assert_eq!(DxmtSource::from(core_source), expected);
     }
-    assert_eq!(
-        NvapiIdentity::from(core::NvapiIdentity::Patched),
-        NvapiIdentity::Patched
-    );
+    for card in core::Card::ALL {
+        assert_eq!(
+            NvapiIdentity::from(core::NvapiIdentity::Patched { card }),
+            NvapiIdentity::Patched { card: card.into() }
+        );
+    }
 }
 
 /// A release the stand-in for GitHub would list, for jobs that must stop
@@ -1498,7 +1509,7 @@ fn a_dxmt_install_naming_a_folder_that_is_no_bottle_asks_github_nothing() {
     let error = dxmt_engine(&world, &github)
         .install_dxmt(
             Some(made_up_dxmt_release()),
-            vec![],
+            picked(vec![]),
             vec![text(&world.home().join("CrossOverBottles/Steam"))],
             false,
             Arc::new(Heard::default()),
@@ -1558,6 +1569,20 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
         driver: Some("999.99 (r999_99)".into()),
         why_unknown: None,
         disagreement: Some("NVAPI says RTX 5090, while Wine says RTX 4090.".into()),
+        remedies: vec![
+            core::Remedy::GpuIdentity,
+            core::Remedy::BottleIdentity {
+                bottle: PathBuf::from("/Bottles/Games"),
+            },
+            core::Remedy::Dxmt,
+            core::Remedy::BottleDxmt {
+                bottle: PathBuf::from("/Bottles/Games"),
+            },
+            core::Remedy::Setting {
+                setting: "D3DM_DEVICE_ID".into(),
+                file: PathBuf::from("/Bottles/Games/cxbottle.conf"),
+            },
+        ],
     });
     assert_eq!(
         report,
@@ -1571,6 +1596,20 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
             driver: Some("999.99 (r999_99)".into()),
             why_unknown: None,
             disagreement: Some("NVAPI says RTX 5090, while Wine says RTX 4090.".into()),
+            remedies: vec![
+                Remedy::GpuIdentity,
+                Remedy::BottleIdentity {
+                    bottle: "/Bottles/Games".into(),
+                },
+                Remedy::Dxmt,
+                Remedy::BottleDxmt {
+                    bottle: "/Bottles/Games".into(),
+                },
+                Remedy::Setting {
+                    setting: "D3DM_DEVICE_ID".into(),
+                    file: "/Bottles/Games/cxbottle.conf".into(),
+                },
+            ],
         }
     );
 }
@@ -1595,6 +1634,7 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
             driver: None,
             why_unknown: Some(why.clone()),
             disagreement: None,
+            remedies: Vec::new(),
         })
         .collect(),
     });
@@ -1610,7 +1650,10 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
 #[test]
 fn what_a_runner_tells_games_is_read_through_the_bridge() {
     let world = World::new();
-    let seen = world.engine().games_see(text(&world.app())).unwrap();
+    let seen = world
+        .engine()
+        .games_see(text(&world.app()), Card::Rtx5090)
+        .unwrap();
     assert_eq!(
         seen.layers.first().map(|report| report.layer),
         Some(Layer::WineDevices),
@@ -1623,7 +1666,7 @@ fn what_a_bottle_tells_games_is_read_through_the_bridge() {
     let world = World::new();
     let seen = world
         .engine()
-        .games_see_bottle(text(&world.bottle()))
+        .games_see_bottle(text(&world.bottle()), text(&world.app()), Card::Rtx5090)
         .unwrap();
     assert!(
         seen.layers
@@ -1640,17 +1683,24 @@ fn games_see_of_what_is_no_runner_or_no_bottle_says_so() {
     let engine = world.engine();
     assert!(
         matches!(
-            engine.games_see(elsewhere.clone()),
+            engine.games_see(elsewhere.clone(), Card::Rtx5090),
             Err(EngineError::NotRunner { .. })
         ),
         "a folder that is no runner"
     );
     assert!(
         matches!(
-            engine.games_see_bottle(elsewhere),
+            engine.games_see_bottle(elsewhere.clone(), text(&world.app()), Card::Rtx5090),
             Err(EngineError::NotBottle { .. })
         ),
         "a folder that is no bottle"
+    );
+    assert!(
+        matches!(
+            engine.games_see_bottle(text(&world.bottle()), elsewhere, Card::Rtx5090),
+            Err(EngineError::NotRunner { .. })
+        ),
+        "a bottle under a folder that is no runner"
     );
 }
 
@@ -1744,7 +1794,7 @@ fn a_dxmt_install_of_a_bottle_alone_needs_no_build_and_reports_the_bottle() {
     let report = dxmt_engine(&world, &github)
         .install_dxmt(
             None,
-            vec![],
+            picked(vec![]),
             vec![text(&world.bottle())],
             false,
             Arc::new(Heard::default()),
@@ -1763,7 +1813,7 @@ fn a_dxmt_build_handed_in_reaches_the_engine() {
     let github = dxmt_github();
     let result = dxmt_engine(&world, &github).install_dxmt(
         Some(made_up_dxmt_release()),
-        vec![text(&world.yaagl())],
+        picked(vec![text(&world.yaagl())]),
         vec![],
         false,
         Arc::new(Heard::default()),
@@ -1821,4 +1871,16 @@ fn every_force_quit_outcome_crosses_unchanged() {
     for (core, bridged) in outcomes {
         assert_eq!(QuitOutcome::from(core), bridged);
     }
+}
+
+/// Each runner named with the card CrossOver reported before a card could
+/// be picked.
+fn picked(runners: Vec<String>) -> Vec<RunnerCard> {
+    runners
+        .into_iter()
+        .map(|runner| RunnerCard {
+            runner,
+            card: Card::Rtx5090,
+        })
+        .collect()
 }

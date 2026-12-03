@@ -237,7 +237,7 @@ impl Fixture {
         cancel: &CancelToken,
     ) -> Result<GptkJobReport> {
         engine.install_gptk(
-            apps,
+            &crate::identity::testing::legacy_cards(apps),
             bottles,
             &release(),
             &mut Fixture::cookies(),
@@ -275,7 +275,7 @@ fn gptk_is_downloaded_once_installed_signed_and_put_back() {
     let mut cookies = Fixture::cookies();
     let report = engine
         .install_gptk(
-            std::slice::from_ref(&app),
+            &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
             &[],
             &release(),
             &mut cookies,
@@ -460,7 +460,7 @@ fn an_expired_session_ends_the_job_and_hands_back_what_apple_set() {
     let mut cookies = Fixture::cookies();
     let error = engine
         .install_gptk(
-            &[app],
+            &crate::identity::testing::legacy_cards(&[app]),
             &[],
             &release(),
             &mut cookies,
@@ -617,7 +617,7 @@ fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
     let games = f.bottle("Games", "d3dmetal");
     let engine = f.engine();
     let fresh = engine
-        .inspect_bottle(&games, RunnerKind::CrossOver.identity())
+        .inspect_bottle(&games, RunnerKind::CrossOver.identities())
         .unwrap();
     assert_eq!(fresh.trusts_cuvee_ca, FileState::Original);
     let sink = Recorder::default();
@@ -1238,7 +1238,7 @@ fn a_crossover_left_with_cuvee_s_gptk_serves_the_bottles() {
         .engine()
         .with_verifier(Box::new(RejectCopies))
         .install_gptk(
-            &[app],
+            &crate::identity::testing::legacy_cards(&[app]),
             std::slice::from_ref(&games),
             &later,
             &mut Fixture::cookies(),

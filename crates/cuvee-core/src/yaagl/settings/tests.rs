@@ -4,6 +4,9 @@ use super::*;
 use tempfile::TempDir;
 
 const ID: GpuIdentity = GpuIdentity::YAAGL;
+/// [`OURS`] moved to the RTX 5090: the values that differ are written
+/// again ahead of the vendor, which every card shares.
+const MOVED_TO_5090: &str = "dxgi.customDeviceId = 2B85\ndxgi.customDeviceDesc = \"NVIDIA GeForce RTX 5090\"\ndxgi.customVendorId = 10DE\n";
 const OURS: &str = "dxgi.customVendorId = 10DE\ndxgi.customDeviceId = 2684\ndxgi.customDeviceDesc = \"NVIDIA GeForce RTX 4090\"\n";
 
 struct Conf {
@@ -135,6 +138,52 @@ fn an_option_the_user_changed_after_apply_is_theirs() {
         Some("dxgi.customDeviceId = 1234\n# mine\n")
     );
     assert!(!c.conf.added_record.exists());
+}
+
+/// Yaagl's identity for the RTX 5090.
+fn rtx5090() -> &'static GpuIdentity {
+    crate::RunnerKind::Yaagl.identity(crate::Card::Rtx5090)
+}
+
+#[test]
+fn moving_to_another_card_replaces_only_the_values_that_differ() {
+    let c = Conf::new(None);
+    c.conf.set(&ID);
+    let report = c.conf.set(rtx5090());
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.after, FileState::Patched);
+    assert_eq!(
+        c.text().as_deref(),
+        Some(MOVED_TO_5090),
+        "the vendor, the same for every card, stays where it was"
+    );
+    c.conf.unset(rtx5090());
+    assert!(!c.conf.path.exists());
+}
+
+#[test]
+fn moving_to_another_card_keeps_a_value_the_user_changed() {
+    let c = Conf::new(Some(b"# mine\n"));
+    c.conf.set(&ID);
+    let changed = c.text().unwrap().replace("= 2684", "= 1234");
+    fs::write(&c.conf.path, &changed).unwrap();
+    c.conf.set(rtx5090());
+    let text = c.text().unwrap();
+    assert!(text.contains("dxgi.customDeviceId = 1234\n"), "{text}");
+    assert!(!text.contains("2B85"), "{text}");
+    assert!(text.contains("RTX 5090"), "{text}");
+}
+
+#[test]
+fn moving_to_another_card_keeps_an_own_option_holding_a_third_card_s_value() {
+    // The user's own device id is the RTX 4070's; the engine never added
+    // it, so no move takes it out.
+    let c = Conf::new(Some(b"dxgi.customDeviceId = 2786\n"));
+    c.conf.set(&ID);
+    c.conf.set(rtx5090());
+    let text = c.text().unwrap();
+    assert!(text.contains("dxgi.customDeviceId = 2786\n"), "{text}");
+    assert!(!text.contains("2B85"), "{text}");
 }
 
 #[test]

@@ -52,10 +52,15 @@ struct StateBadge: View {
             .lineLimit(1)
     }
 
-    static func wine(_ state: PatchState) -> StateBadge {
+    /// `other` is the card a patched Wine holds when it is not the one
+    /// picked: still green, since every layer agrees on it.
+    static func wine(_ state: PatchState, as other: CuveeKit.Card? = nil) -> StateBadge {
         switch state {
         case .original: StateBadge(text: "Not patched", symbol: "circle.dashed", tint: .secondary)
-        case .patched: StateBadge(text: "Patched", symbol: "checkmark.circle.fill", tint: .green)
+        case .patched:
+            StateBadge(
+                text: other.map { "Patched as \($0.title)" } ?? "Patched", symbol: "checkmark.circle.fill",
+                tint: .green)
         case .patchedEarlierIdentity:
             StateBadge(text: "Earlier identity", symbol: "arrow.triangle.2.circlepath", tint: .orange)
         case .partlyPatched:

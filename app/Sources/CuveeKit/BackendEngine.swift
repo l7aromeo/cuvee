@@ -62,14 +62,19 @@ public struct BackendEngine: PatchEngine {
         return try await call { engine in Self.bottle(try engine.inspectBottle(path: path)) }
     }
 
-    public func gamesSee(runner url: URL) async throws -> GamesSee {
+    public func gamesSee(runner url: URL, card: Card) async throws -> GamesSee {
         let path = Self.path(of: url)
-        return try await call { engine in Self.gamesSee(try engine.gamesSee(runner: path)) }
+        let card = Self.card(card)
+        return try await call { engine in Self.gamesSee(try engine.gamesSee(runner: path, card: card)) }
     }
 
-    public func gamesSee(bottle url: URL) async throws -> GamesSee {
+    public func gamesSee(bottle url: URL, runner: URL, card: Card) async throws -> GamesSee {
         let path = Self.path(of: url)
-        return try await call { engine in Self.gamesSee(try engine.gamesSeeBottle(bottle: path)) }
+        let runner = Self.path(of: runner)
+        let card = Self.card(card)
+        return try await call { engine in
+            Self.gamesSee(try engine.gamesSeeBottle(bottle: path, runner: runner, card: card))
+        }
     }
 
     public func leftoverWineProcesses() async -> [WineProcess] {
@@ -139,10 +144,12 @@ public struct BackendEngine: PatchEngine {
             let listener = StreamListener(continuation)
             let work: @Sendable () throws -> Void
             switch job {
-            case .applyWineIdentity(let runner, let bottles):
+            case .applyWineIdentity(let runner, let bottles, let card):
                 let (runner, bottles) = (Self.path(of: runner), bottles.map(Self.path(of:)))
+                let card = Self.card(card)
                 work = {
-                    let report = try engine.applyIdentity(runner: runner, bottles: bottles, listener: listener)
+                    let report = try engine.applyIdentity(
+                        runner: runner, bottles: bottles, card: card, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
             case .restoreWineIdentity(let runner, let bottles):
@@ -151,7 +158,7 @@ public struct BackendEngine: PatchEngine {
                     let report = try engine.restoreIdentity(runner: runner, bottles: bottles, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
-            case .installGPTK(let version, let session, let runners, let bottles):
+            case .installGPTK(let version, let session, let runners, let bottles, _):
                 let release: GptkRelease
                 let jar: CookieJar
                 do {
@@ -163,7 +170,7 @@ public struct BackendEngine: PatchEngine {
                 }
                 let token = CancelToken()
                 cancellation.onCancel { token.cancel() }
-                let (apps, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
+                let (apps, bottles) = (Self.runnerCards(runners, of: job), bottles.map(Self.path(of:)))
                 work = {
                     // Apple may renew the session on a failed call too, so
                     // the jar goes back either way, before the job ends.
@@ -174,7 +181,7 @@ public struct BackendEngine: PatchEngine {
             case .restoreGPTK(let runners, let bottles):
                 let (apps, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
                 work = { _ = try engine.restoreGptk(apps: apps, bottles: bottles, listener: listener) }
-            case .installDXMT(let build, let d3d12, let runners, let bottles):
+            case .installDXMT(let build, let d3d12, let runners, let bottles, _):
                 // No build names bottles alone: the engine takes DXMT's DLLs
                 // from a CrossOver that has Cuvee's DXMT.
                 let record = build?.record
@@ -186,7 +193,7 @@ public struct BackendEngine: PatchEngine {
                 }
                 let token = CancelToken()
                 cancellation.onCancel { token.cancel() }
-                let (paths, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
+                let (paths, bottles) = (Self.runnerCards(runners, of: job), bottles.map(Self.path(of:)))
                 work = {
                     let report = try engine.installDxmt(
                         build: record, runners: paths, bottles: bottles, d3d12: d3d12, listener: listener, cancel: token
@@ -406,8 +413,19 @@ extension BackendEngine {
                 LayerReading(
                     layer: layer(report.layer), backend: report.backend.map(backend), source: report.source,
                     card: report.card, deviceID: report.deviceId, driver: report.driver,
-                    whyUnknown: report.whyUnknown, disagreement: report.disagreement)
+                    whyUnknown: report.whyUnknown, disagreement: report.disagreement,
+                    remedies: report.remedies.map(remedy))
             })
+    }
+
+    static func remedy(_ remedy: CuveeBackend.Remedy) -> Remedy {
+        switch remedy {
+        case .gpuIdentity: .gpuIdentity
+        case .bottleIdentity(let bottle): .bottleIdentity(url(of: bottle))
+        case .dxmt: .dxmt
+        case .bottleDxmt(let bottle): .bottleDXMT(url(of: bottle))
+        case .setting(let setting, let file): .setting(setting, file: URL(filePath: file))
+        }
     }
 
     static func layer(_ layer: CuveeBackend.Layer) -> GamesSeeLayer {
@@ -457,10 +475,12 @@ extension BackendEngine {
             gptkFolders: runner.gptk.map { folder in
                 GPTKFolder(
                     name: URL(filePath: folder.dir).lastPathComponent, version: folder.d3dmetalVersion,
-                    identity: state(folder.identity.summary))
+                    identity: state(folder.identity.summary), card: folder.card.map(card))
             },
             gptkOriginalKept: runner.gptk.first { $0.kind == .current }?.originalKept,
+            card: runner.card.map(card),
             dxmt: dxmt(view),
+            dxmtCard: (try? view?.get()).flatMap(nvapiCard),
             dxmtNotes: (try? view?.get()).map(dxmtNotes) ?? [],
             dxmtHasD3D12: (try? view?.get())?.d3d12 ?? false,
             blockers: runner.blockers.map(blocker)
@@ -498,8 +518,16 @@ extension BackendEngine {
         }
     }
 
+    /// The card a DXMT's NVAPI tells, when it tells one of Cuvee's.
+    static func nvapiCard(_ view: DxmtView) -> Card? {
+        switch view.nvapi {
+        case .patched(let told): card(told)
+        case .asShipped: nil
+        }
+    }
+
     /// The note on a DXMT whose NVAPI Cuvee patched.
-    static let nvapiPatchedNote = "Its NVAPI tells the runner's RTX card."
+    static func nvapiPatchedNote(_ card: Card) -> String { "Its NVAPI tells the \(card.title)." }
     /// The note on a DXMT that has Direct3D 12.
     static let d3d12InstalledNote = "Direct3D 12 is installed."
 
@@ -508,7 +536,7 @@ extension BackendEngine {
     static func dxmtNotes(_ view: DxmtView) -> [String] {
         var notes: [String] = []
         switch view.nvapi {
-        case .patched: notes.append(nvapiPatchedNote)
+        case .patched(let told): notes.append(nvapiPatchedNote(card(told)))
         case .asShipped(let why): notes.append("Its NVAPI is as DXMT ships it: \(why)")
         }
         if view.d3d12 { notes.append(d3d12InstalledNote) }
@@ -530,6 +558,7 @@ extension BackendEngine {
             runner: kind(bottle.family),
             backend: backend(bottle.backend),
             identity: identity(bottle.identity),
+            card: bottle.card.map(card),
             gptk: .unknown,
             mirrorParts: [WinePart(trustedRoot, part(bottle.trustsCuveeCa))]
                 + bottle.mirroredDlls.map { dll in
@@ -540,6 +569,29 @@ extension BackendEngine {
             nvidiaExtensionAdded: bottle.nvidiaExtensionAdded,
             unreadable: bottle.unreadable
         )
+    }
+
+    static func card(_ card: CuveeBackend.Card) -> Card {
+        switch card {
+        case .rtx4090: .rtx4090
+        case .rtx5090: .rtx5090
+        case .rtx4070: .rtx4070
+        case .rtx4080: .rtx4080
+        }
+    }
+
+    static func card(_ card: Card) -> CuveeBackend.Card {
+        switch card {
+        case .rtx4090: .rtx4090
+        case .rtx5090: .rtx5090
+        case .rtx4070: .rtx4070
+        case .rtx4080: .rtx4080
+        }
+    }
+
+    /// Each runner of a job as a path, with the card the job makes it report.
+    static func runnerCards(_ runners: [URL], of job: Job) -> [RunnerCard] {
+        runners.map { RunnerCard(runner: path(of: $0), card: card(job.card(for: $0))) }
     }
 
     static func copier(_ copier: CuveeBackend.Copier) -> DLLCopier {

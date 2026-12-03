@@ -26,11 +26,13 @@ Cuvee makes them agree, and keeps the runner's graphics components current.
 Each runner has its own page; changes are queued and applied together.
 
 - **Patch Wine.** Wine (`winemac.so`, `win32u.so`) reports an NVIDIA card,
-  and each bottle's settings give D3DMetal or DXMT the same one. CrossOver
-  reports an NVIDIA GeForce RTX 5090, Yaagl an RTX 4090, both with driver
-  999.99. On Yaagl, DXMT's settings (`dxmt.conf`) and its NVIDIA mode are
-  set too. Each Yaagl edition, such as Yaagl OS or Yaagl ZZZ OS, has its
-  own Wine and its own page.
+  and each bottle's settings give D3DMetal or DXMT the same one. Each
+  runner reports the card picked on its page, with driver 999.99: the
+  GeForce RTX 4090 unless the RTX 5090, 4070 or 4080 is picked. Bottles are
+  shared by every CrossOver, so they get the card only while every
+  CrossOver picks the same one. On Yaagl, DXMT's settings (`dxmt.conf`)
+  and its NVIDIA mode are set too. Each Yaagl edition, such as Yaagl OS or
+  Yaagl ZZZ OS, has its own Wine and its own page.
 - **Install GPTK.** Apple's Game Porting Toolkit (D3DMetal), downloaded
   from Apple with your own Apple Account and installed into CrossOver. Each
   D3DMetal bottle gets GPTK's `nvapi64.dll` and `nvngx.dll`.
