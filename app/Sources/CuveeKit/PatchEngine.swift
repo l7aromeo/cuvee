@@ -4,21 +4,28 @@ import Synchronization
 /// One change the engine is asked to make. Each job names the installs and
 /// bottles it touches, so the app can report a result for every one of them.
 public enum Job: Sendable, Equatable {
-    /// Make a runner's Wine report the NVIDIA card, and give the listed
-    /// bottles the matching identity.
-    case applyWineIdentity(runner: URL, bottles: [URL])
+    /// Make a runner's Wine report `card`, and give the listed bottles the
+    /// matching identity.
+    case applyWineIdentity(runner: URL, bottles: [URL], card: Card = .default)
     /// Put the runner's original Wine files back and remove the identity from
     /// the listed bottles.
     case restoreWineIdentity(runner: URL, bottles: [URL])
     /// Download a GPTK version with the Apple session and install it.
-    case installGPTK(version: GPTKVersion, session: AppleSession, runners: [URL], bottles: [URL])
+    /// Each runner's D3DMetal reports its card in `cards`, or the default
+    /// card when it has none there.
+    case installGPTK(
+        version: GPTKVersion, session: AppleSession, runners: [URL], bottles: [URL],
+        cards: [URL: Card] = [:])
     /// Put back what an earlier GPTK install replaced.
     case restoreGPTK(runners: [URL], bottles: [URL])
     /// Download a DXMT build and install it; with `d3d12`, its Direct3D 12
     /// DLL too. Only asked for when the build carries one. Bottles take
     /// DXMT's NVIDIA DLLs from a CrossOver with Cuvee's DXMT; with no build,
-    /// only bottles are named and nothing is downloaded.
-    case installDXMT(build: DXMTBuild?, d3d12: Bool, runners: [URL], bottles: [URL])
+    /// only bottles are named and nothing is downloaded. Each CrossOver's
+    /// DXMT NVAPI tells its card in `cards`, or the default card.
+    case installDXMT(
+        build: DXMTBuild?, d3d12: Bool, runners: [URL], bottles: [URL],
+        cards: [URL: Card] = [:])
     /// Put back what an earlier DXMT install replaced.
     case restoreDXMT(runners: [URL], bottles: [URL])
 
@@ -28,9 +35,9 @@ public enum Job: Sendable, Equatable {
     /// The installs the job writes to.
     public var runners: [URL] {
         switch self {
-        case .applyWineIdentity(let runner, _), .restoreWineIdentity(let runner, _): [runner]
-        case .installGPTK(_, _, let runners, _), .restoreGPTK(let runners, _),
-            .installDXMT(_, _, let runners, _), .restoreDXMT(let runners, _):
+        case .applyWineIdentity(let runner, _, _), .restoreWineIdentity(let runner, _): [runner]
+        case .installGPTK(_, _, let runners, _, _), .restoreGPTK(let runners, _),
+            .installDXMT(_, _, let runners, _, _), .restoreDXMT(let runners, _):
             runners
         }
     }
@@ -38,10 +45,20 @@ public enum Job: Sendable, Equatable {
     /// The bottles the job writes to.
     public var bottles: [URL] {
         switch self {
-        case .applyWineIdentity(_, let bottles), .restoreWineIdentity(_, let bottles): bottles
-        case .installGPTK(_, _, _, let bottles), .restoreGPTK(_, let bottles),
-            .installDXMT(_, _, _, let bottles), .restoreDXMT(_, let bottles):
+        case .applyWineIdentity(_, let bottles, _), .restoreWineIdentity(_, let bottles): bottles
+        case .installGPTK(_, _, _, let bottles, _), .restoreGPTK(_, let bottles),
+            .installDXMT(_, _, _, let bottles, _), .restoreDXMT(_, let bottles):
             bottles
+        }
+    }
+
+    /// The card the job makes `runner` report, for the jobs that write one.
+    public func card(for runner: URL) -> Card {
+        switch self {
+        case .applyWineIdentity(_, _, let card): card
+        case .installGPTK(_, _, _, _, let cards), .installDXMT(_, _, _, _, let cards):
+            cards[runner] ?? .default
+        case .restoreWineIdentity, .restoreGPTK, .restoreDXMT: .default
         }
     }
 }
@@ -220,13 +237,15 @@ public protocol PatchEngine: Sendable {
     /// Builds of main it holds back come apart, with the reason.
     func listDXMTBuilds() async throws -> DXMTListing
 
-    /// What each layer of a runner tells games about the graphics card.
-    func gamesSee(runner: URL) async throws -> GamesSee
+    /// What each layer of a runner tells games about the graphics card,
+    /// judged against `card`, the one picked for it.
+    func gamesSee(runner: URL, card: Card) async throws -> GamesSee
 
     /// What each layer of a bottle tells games about the graphics card
-    /// when the CrossOver at `runner` runs it. Every CrossOver can run any
-    /// bottle, and each tells games what its own Wine and backends do.
-    func gamesSee(bottle: URL, runner: URL) async throws -> GamesSee
+    /// when the CrossOver at `runner` runs it, judged against `card`, the
+    /// one picked for that CrossOver. Every CrossOver can run any bottle,
+    /// and each tells games what its own Wine and backends do.
+    func gamesSee(bottle: URL, runner: URL, card: Card) async throws -> GamesSee
 
     /// Windows processes still running from no runner the engine finds.
     /// Empty when there are none or they cannot be listed.
@@ -250,11 +269,11 @@ extension PatchEngine {
     public var unavailableSections: [PatchSection: String] { [:] }
 
     /// By default an engine does not read what games see.
-    public func gamesSee(runner: URL) async throws -> GamesSee {
+    public func gamesSee(runner: URL, card: Card) async throws -> GamesSee {
         throw EngineError.notImplemented("reading what games see")
     }
 
-    public func gamesSee(bottle: URL, runner: URL) async throws -> GamesSee {
+    public func gamesSee(bottle: URL, runner: URL, card: Card) async throws -> GamesSee {
         throw EngineError.notImplemented("reading what games see")
     }
 

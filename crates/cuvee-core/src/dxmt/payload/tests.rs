@@ -121,7 +121,10 @@ fn expected(d3d12: bool) -> Vec<String> {
         .map(|name| format!("{X86_64_WINDOWS}/{name}"))
         .chain(DLLS_32.iter().map(|name| format!("{I386_WINDOWS}/{name}")))
         .chain([format!("{X86_64_UNIX}/{UNIX_LIB}")])
-        .chain(["crossover", "yaagl"].map(|kind| format!("{NVAPI_DIR}/{kind}/{NVAPI}")))
+        .chain(["crossover", "yaagl"].into_iter().flat_map(|kind| {
+            ["rtx4090", "rtx5090", "rtx4070", "rtx4080"]
+                .map(|card| format!("{NVAPI_DIR}/{kind}/{card}/{NVAPI}"))
+        }))
         .collect();
     out.sort();
     out
@@ -138,8 +141,11 @@ fn a_release_s_files_are_gathered_and_nothing_else() {
     assert!(!payload.has_d3d12());
     assert_eq!(listing(payload.root()), expected(false));
     assert_eq!(fs::read(payload.unix_lib()).unwrap(), unix_lib());
-    // NVAPI once per runner kind instead of in x86_64-windows.
-    assert_eq!(payload.dlls().len(), DLLS_64.len() + DLLS_32.len() + 1);
+    // NVAPI once per runner kind and card instead of in x86_64-windows.
+    assert_eq!(
+        payload.dlls().len(),
+        DLLS_64.len() - 1 + DLLS_32.len() + RunnerKind::ALL.len() * Card::ALL.len()
+    );
     assert!(payload.dlls().iter().all(|dll| dll.is_file()));
     let mode = fs::metadata(payload.root()).unwrap().permissions();
     assert_eq!(
@@ -350,24 +356,33 @@ fn release_with_nvapi(build: &Build, nvapi: &[u8]) -> DxmtPayload {
 }
 
 #[test]
-fn dxmt_s_nvapi_is_kept_once_per_runner_kind_at_its_identity() {
+fn dxmt_s_nvapi_is_kept_once_per_runner_kind_and_card_at_its_identity() {
     let build = Build::new();
     let shipped = crate::dxmt::nvapi::tests::pe::Dll::shipped().bytes();
     let payload = release_with_nvapi(&build, &shipped);
     for runner in RunnerKind::ALL {
-        assert_eq!(payload.nvapi(runner), &NvapiIdentity::Patched);
-        assert_eq!(
-            fs::read(payload.nvapi_dll(runner)).unwrap(),
-            nvapi::patch(&shipped, runner.identity()).unwrap()
-        );
+        for card in Card::ALL {
+            assert_eq!(
+                payload.nvapi(runner, card),
+                &NvapiIdentity::Patched { card }
+            );
+            assert_eq!(
+                fs::read(payload.nvapi_dll(runner, card)).unwrap(),
+                nvapi::patch(&shipped, runner.identity(card)).unwrap()
+            );
+        }
     }
     assert_ne!(
-        fs::read(payload.nvapi_dll(RunnerKind::CrossOver)).unwrap(),
+        fs::read(payload.nvapi_dll(RunnerKind::CrossOver, Card::Rtx4090)).unwrap(),
         shipped
     );
-    // DXMT already answers as Yaagl's card.
+    // DXMT already answers as Yaagl's RTX 4090.
     assert_eq!(
-        fs::read(payload.nvapi_dll(RunnerKind::Yaagl)).unwrap(),
+        fs::read(payload.nvapi_dll(RunnerKind::Yaagl, Card::Rtx4090)).unwrap(),
+        shipped
+    );
+    assert_ne!(
+        fs::read(payload.nvapi_dll(RunnerKind::Yaagl, Card::Rtx5090)).unwrap(),
         shipped
     );
     assert!(!payload.root().join(X86_64_WINDOWS).join(NVAPI).exists());
@@ -375,19 +390,45 @@ fn dxmt_s_nvapi_is_kept_once_per_runner_kind_at_its_identity() {
 }
 
 #[test]
+fn an_nvapi_one_runner_kind_cannot_take_is_kept_as_shipped_for_that_kind_only() {
+    use crate::dxmt::nvapi::tests::pe::{Dll, RDATA};
+    // A second string that reads as CrossOver's branch: CrossOver's patch
+    // finds its branch twice, while Yaagl keeps DXMT's own branch.
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, 32, b"r999_99\0");
+    let shipped = dll.bytes();
+    let build = Build::new();
+    let payload = release_with_nvapi(&build, &shipped);
+    for card in Card::ALL {
+        assert_eq!(
+            payload.nvapi(RunnerKind::CrossOver, card),
+            &NvapiIdentity::AsShipped {
+                why: "its branch is found 2 times".into()
+            }
+        );
+        assert_eq!(
+            payload.nvapi(RunnerKind::Yaagl, card),
+            &NvapiIdentity::Patched { card }
+        );
+    }
+}
+
+#[test]
 fn an_nvapi_cuvee_cannot_patch_is_kept_as_shipped_for_every_runner_with_why() {
     let build = Build::new();
     let payload = release_with_nvapi(&build, &builtin_dll(AMD64));
     for runner in RunnerKind::ALL {
-        assert_eq!(
-            payload.nvapi(runner),
-            &NvapiIdentity::AsShipped {
-                why: "its card name is not there".into()
-            }
-        );
-        assert_eq!(
-            fs::read(payload.nvapi_dll(runner)).unwrap(),
-            builtin_dll(AMD64)
-        );
+        for card in Card::ALL {
+            assert_eq!(
+                payload.nvapi(runner, card),
+                &NvapiIdentity::AsShipped {
+                    why: "its card name is not there".into()
+                }
+            );
+            assert_eq!(
+                fs::read(payload.nvapi_dll(runner, card)).unwrap(),
+                builtin_dll(AMD64)
+            );
+        }
     }
 }

@@ -28,7 +28,7 @@ use object::pe::{
 };
 use object::read::pe::{DataDirectories, PeFile64, SectionTable};
 
-use crate::identity::{DriverVersion, GpuIdentity, arch};
+use crate::identity::{Card, DriverVersion, GpuIdentity, arch};
 
 /// What DXMT's NVAPI answers as shipped (nvapi.cpp: GetFullName,
 /// GetArchInfo, GetDriverAndBranchVersion).
@@ -56,8 +56,8 @@ const RELOCATED_LEN: u32 = 8;
 /// What became of a build's NVAPI for one runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NvapiIdentity {
-    /// It answers as the runner's card.
-    Patched,
+    /// It answers as this card, with the runner kind's driver.
+    Patched { card: Card },
     /// It is left as DXMT ships it, since it is not a build Cuvee can
     /// patch, for this reason.
     AsShipped { why: String },
@@ -94,18 +94,34 @@ pub(crate) fn inspect(data: &[u8], identity: &GpuIdentity) -> NvapiState {
     }
 }
 
-/// What an installed `nvapi64.dll` tells a runner of `identity`: its card
-/// when every place holds the identity's bytes, which for an identity DXMT
-/// already answers with is DXMT's file as shipped; otherwise why not.
-pub(crate) fn tells(data: &[u8], identity: &GpuIdentity) -> NvapiIdentity {
-    let why = match located(data, identity) {
-        Ok(found)
-            if found
+/// What an installed `nvapi64.dll` tells a runner whose kind's identities
+/// are `identities`: the card whose bytes every place holds, which for an
+/// identity DXMT already answers with is DXMT's file as shipped; otherwise
+/// why none.
+pub(crate) fn tells(data: &[u8], identities: &[GpuIdentity; 4]) -> NvapiIdentity {
+    let holds_all = |identity: &GpuIdentity| {
+        located(data, identity).is_ok_and(|found| {
+            found
                 .iter()
-                .all(|place| place.holds == Holds::Identity || place.unchanged) =>
-        {
-            return NvapiIdentity::Patched;
-        }
+                .all(|place| place.holds == Holds::Identity || place.unchanged)
+        })
+    };
+    if let Some(card) = Card::ALL
+        .into_iter()
+        .find(|card| holds_all(&identities[card.index()]))
+    {
+        return NvapiIdentity::Patched { card };
+    }
+    // Why none: read against the default card, or against the first card
+    // whose places are all found, since some places of one card hold
+    // bytes another's do not.
+    let found = located(data, &identities[Card::DEFAULT.index()]).or_else(|why| {
+        identities
+            .iter()
+            .find_map(|identity| located(data, identity).ok())
+            .ok_or(why)
+    });
+    let why = match found {
         Ok(found) if found.iter().all(|place| place.holds == Holds::Shipped) => {
             "it answers as DXMT ships it".to_owned()
         }

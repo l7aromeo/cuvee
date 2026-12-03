@@ -53,8 +53,8 @@ fn unsigned_dlls_are_signed_with_cuvee_s_chain_and_the_library_ad_hoc() {
     sign(&build.payload, identity(), &signer).unwrap();
     let dlls = build.payload.dlls();
     // Five 64-bit DLLs and d3d12.dll, four 32-bit ones, and NVAPI for
-    // each runner kind.
-    assert_eq!(dlls.len(), 12);
+    // each runner kind and card.
+    assert_eq!(dlls.len(), 10 + 2 * 4);
     for dll in &dlls {
         assert_eq!(state(dll), SignatureState::Ours, "{}", dll.display());
     }

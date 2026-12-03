@@ -27,7 +27,7 @@ import Testing
     let yaagl = try #require(model.runners.first { $0.path == Sample.yaagl })
     #expect(
         model.eligibility(of: yaagl, in: .wine)
-            == .redo("Already reports the RTX card. Ticking it patches it again from scratch."))
+            == .redo("Already reports the RTX 4090. Ticking it patches it again from scratch."))
 }
 
 @Test @MainActor func aBottleWithItsIdentitySaysTickingItSetsItAgain() async throws {
@@ -70,7 +70,7 @@ import Testing
     model.setSelected(true, bottle.path, in: .gptk)
     await model.refresh()
     #expect(model.isSelected(bottle.path, in: .gptk))
-    guard case .installGPTK(_, _, let runners, let bottles) = model.plannedJobs().first else {
+    guard case .installGPTK(_, _, let runners, let bottles, _) = model.plannedJobs().first else {
         Issue.record("a ticked GPTK bottle must plan a GPTK job")
         return
     }

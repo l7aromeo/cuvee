@@ -14,9 +14,12 @@ enum InfoText {
         case .crossover:
             """
             Changes two of CrossOver's Wine libraries (winemac.so and win32u.so) inside the app, and \
-            D3DMetal in each of its GPTK folders whose build Cuvee knows, so every bottle reports an \
-            NVIDIA GeForce RTX 5090 with driver 999.99. Each CrossOver bottle gets the matching card \
-            name too, once Wine reports it.
+            D3DMetal in each of its GPTK folders whose build Cuvee knows, so every bottle reports the \
+            NVIDIA GeForce card picked below, with driver 999.99. Each CrossOver bottle gets the \
+            matching card name too, once Wine reports it. Every CrossOver shares the bottles, so they \
+            get it only while every CrossOver picks the same card.
+
+            \(cardPick)
 
             The original files are kept in ~/Library/Application Support/Cuvee. Restore puts them back; \
             a bottle keeps the card name while another CrossOver still reports it. Updating CrossOver \
@@ -28,7 +31,7 @@ enum InfoText {
             Yaagl ZZZ OS. Each edition has its own Wine and game prefix, so each is a row of its own and \
             is patched separately.
 
-            The patch makes an edition report an NVIDIA GeForce RTX 4090 everywhere a game looks: in \
+            The patch makes an edition report the NVIDIA GeForce card picked below everywhere a game looks: in \
             Wine itself (Windows' device list, WMI and the registry), in DXGI and in NVAPI. It patches \
             two of the edition's Wine libraries (winemac.so and win32u.so), adds the GPU options to \
             DXMT's dxmt.conf and turns on DXMT's NVIDIA mode in its prefix.
@@ -37,12 +40,22 @@ enum InfoText {
             runs them; these settings override it, so those games see the NVIDIA card too. Under a \
             backend other than DXMT, games see the NVIDIA identity in Wine only.
 
+            \(cardPick)
+
             Quit the edition before Apply or Restore. Restore puts back its Wine's original libraries, \
             kept in ~/Library/Application Support/Cuvee, and removes every setting Cuvee added, leaving \
             your own settings as they were. Use it if a game misbehaves.
             """
         }
     }
+
+    /// What picking a card means, for every runner.
+    static let cardPick = """
+        Each runner reports the card picked for it: the RTX 4090 unless you pick another. Games \
+        sometimes choose their default graphics quality preset from the GPU they detect. NVIDIA offers \
+        DLSS Multi Frame Generation on RTX 50 Series cards. A new pick takes effect when GPU identity \
+        is ticked and applied.
+        """
 
     static let gptkSection = """
         Apple's Game Porting Toolkit (D3DMetal) runs DirectX 11 and 12 games on Metal. CrossOver ships \

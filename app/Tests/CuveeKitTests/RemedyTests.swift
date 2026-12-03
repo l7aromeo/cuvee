@@ -8,10 +8,16 @@ import Testing
 // row each ticks on the runner's page, and a queued fix making the
 // disagreement go after Apply, in the sample.
 
-@MainActor private func loaded(_ scenario: PreviewEngine.Scenario) async -> AppModel {
+/// CrossOver Preview on the RTX 5090, the card every CrossOver reported
+/// before cards could be picked.
+private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx5090]
+
+@MainActor private func loaded(
+    _ scenario: PreviewEngine.Scenario, picks: [URL: CuveeKit.Card] = [:]
+) async -> AppModel {
     let model = AppModel(
         engine: PreviewEngine(scenario: scenario, stepDelay: .zero), sessionStore: MemorySessionStore(),
-        termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
+        termsStore: MemoryTermsStore(accepted: true), cardStore: MemoryCardStore(picks), isSampleData: true)
     await model.refresh()
     return model
 }
@@ -122,14 +128,14 @@ import Testing
 // MARK: - In the sample, end to end
 
 @Test @MainActor func aWineBehindTheIdentityIsFixedByTheGPUIdentity() async throws {
-    let model = await loaded(.typical)
+    let model = await loaded(.typical, picks: previewOn5090)
     let runner = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
     #expect(!runner.disagreeing.isEmpty)
     #expect(runner.disagreeing.allSatisfy { $0.remedies == [.gpuIdentity] })
 }
 
 @Test @MainActor func queueingTheRunnersDXMTFromTheWarningMakesTheBottleAgree() async throws {
-    let model = await loaded(.typical)
+    let model = await loaded(.typical, picks: previewOn5090)
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     await model.apply()
     await model.restore(Sample.crossOverPreview, in: .dxmt)

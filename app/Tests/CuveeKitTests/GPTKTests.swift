@@ -251,7 +251,7 @@ private func tickGPTK(_ model: AppModel) async {
     engine.latest?.yield(.finished(target: preview, .done))
     engine.latest?.finish()
     await apply.value
-    guard case .installGPTK(_, let used, let runners, _) = try #require(engine.jobs.last) else {
+    guard case .installGPTK(_, let used, let runners, _, _) = try #require(engine.jobs.last) else {
         Issue.record("the job made again is not a GPTK install: \(engine.jobs)")
         return
     }

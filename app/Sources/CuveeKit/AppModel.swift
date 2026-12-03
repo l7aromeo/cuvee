@@ -210,6 +210,10 @@ public final class AppModel {
     }
 
     private let termsStore: any TermsStore
+    let cardStore: any CardStore
+    /// The card picked for each runner that has one other than the default,
+    /// by path; kept in ``cardStore``.
+    public internal(set) var picks: [URL: Card]
     /// The time, asked for when a cookie's expiry matters; tests set it.
     private let now: @Sendable () -> Date
     /// True while the window asks the user to accept Apple's GPTK terms,
@@ -288,15 +292,19 @@ public final class AppModel {
     /// once and then cleared by the window.
     public var notice: String?
 
-    /// `termsStore` defaults to one that forgets at quit, as tests and the
-    /// sample-data mode want; the app passes ``DefaultsTermsStore``.
+    /// `termsStore` and `cardStore` default to ones that forget at quit, as
+    /// tests and the sample-data mode want; the app passes
+    /// ``DefaultsTermsStore`` and ``DefaultsCardStore``.
     public init(
         engine: any PatchEngine, sessionStore: any SessionStore, termsStore: any TermsStore = MemoryTermsStore(),
-        isSampleData: Bool, now: @escaping @Sendable () -> Date = { .now }
+        cardStore: any CardStore = MemoryCardStore(), isSampleData: Bool,
+        now: @escaping @Sendable () -> Date = { .now }
     ) {
         self.engine = engine
         self.sessionStore = sessionStore
         self.termsStore = termsStore
+        self.cardStore = cardStore
+        picks = cardStore.picks
         self.now = now
         self.isSampleData = isSampleData
         appleSession = try? sessionStore.load()
@@ -333,6 +341,7 @@ public final class AppModel {
             detection = .loaded(())
             lastCheck = now()
             settleOutcomes()
+            prunePicks()
         } catch {
             detection = .failed(error.localizedDescription)
         }
@@ -348,14 +357,15 @@ public final class AppModel {
     /// Reads what games see for every runner listed, and for each bottle as
     /// each runner of its family runs it, keeping the engine's sentence for
     /// one it could not read.
-    private func loadGamesSee() async {
+    func loadGamesSee() async {
         var read: [URL: Loadable<GamesSee>] = [:]
         var bottleRead: [BottleReading: Loadable<GamesSee>] = [:]
         for runner in runners {
-            read[runner.path] = await Self.loadable { try await self.engine.gamesSee(runner: runner.path) }
+            let card = card(for: runner)
+            read[runner.path] = await Self.loadable { try await self.engine.gamesSee(runner: runner.path, card: card) }
             for bottle in bottles where bottle.runner == runner.kind {
                 bottleRead[BottleReading(runner: runner.path, bottle: bottle.path)] = await Self.loadable {
-                    try await self.engine.gamesSee(bottle: bottle.path, runner: runner.path)
+                    try await self.engine.gamesSee(bottle: bottle.path, runner: runner.path, card: card)
                 }
             }
         }
@@ -521,7 +531,10 @@ public final class AppModel {
     /// Reads what games see on one runner, and in each bottle of its family
     /// as it runs them, as a check of the disk does for every runner.
     private func readGamesSee(runner: Runner) async {
-        gamesSee[runner.path] = await Self.loadable { try await self.engine.gamesSee(runner: runner.path) }
+        let card = card(for: runner)
+        gamesSee[runner.path] = await Self.loadable {
+            try await self.engine.gamesSee(runner: runner.path, card: card)
+        }
         for bottle in bottles where bottle.runner == runner.kind {
             await readGamesSee(bottle: bottle, on: runner)
         }
@@ -536,8 +549,9 @@ public final class AppModel {
     }
 
     private func readGamesSee(bottle: Bottle, on runner: Runner) async {
+        let card = card(for: runner)
         bottleGamesSee[BottleReading(runner: runner.path, bottle: bottle.path)] = await Self.loadable {
-            try await self.engine.gamesSee(bottle: bottle.path, runner: runner.path)
+            try await self.engine.gamesSee(bottle: bottle.path, runner: runner.path, card: card)
         }
     }
 
@@ -645,7 +659,11 @@ public final class AppModel {
         case .wine:
             switch runner.wine {
             case .original, .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned: return .available
-            case .patched: return .redo("Already reports the RTX card. Ticking it patches it again from scratch.")
+            case .patched:
+                // Patched as another card: Apply moves it to the picked one.
+                if patchedOtherCard(of: runner) != nil { return .available }
+                return .redo(
+                    "Already reports the \(card(for: runner).title). Ticking it patches it again from scratch.")
             case .unsupported(let reason): return .unavailable(reason)
             case .missing: return .unavailable("Its Wine libraries were not found.")
             }
@@ -816,11 +834,15 @@ public final class AppModel {
         var jobs: [Job] = []
         let wine = selection[.wine, default: []]
         for runner in runners where wine.contains(runner.path) {
-            jobs.append(.applyWineIdentity(runner: runner.path, bottles: familyBottles(of: runner)))
+            jobs.append(
+                .applyWineIdentity(runner: runner.path, bottles: identityBottles(of: runner), card: card(for: runner)))
         }
         let (gptkRunners, gptkBottles) = ticked(in: .gptk)
         if !(gptkRunners.isEmpty && gptkBottles.isEmpty), let version = chosenGPTKVersion, let session = appleSession {
-            jobs.append(.installGPTK(version: version, session: session, runners: gptkRunners, bottles: gptkBottles))
+            jobs.append(
+                .installGPTK(
+                    version: version, session: session, runners: gptkRunners, bottles: gptkBottles,
+                    cards: cards(of: gptkRunners)))
         }
         if let dxmt = plannedDXMTJob { jobs.append(dxmt) }
         return jobs
@@ -832,7 +854,8 @@ public final class AppModel {
     private var plannedDXMTJob: Job? {
         let (runners, bottles) = ticked(in: .dxmt)
         if !runners.isEmpty, let build = chosenDXMTBuild {
-            return .installDXMT(build: build, d3d12: installsDXMTD3D12, runners: runners, bottles: bottles)
+            return .installDXMT(
+                build: build, d3d12: installsDXMTD3D12, runners: runners, bottles: bottles, cards: cards(of: runners))
         }
         guard !bottles.isEmpty, hasCuveesDXMT else { return nil }
         return .installDXMT(build: nil, d3d12: false, runners: [], bottles: bottles)
@@ -963,7 +986,8 @@ public final class AppModel {
         guard !run.isRunning, let retry = retryAfterSignIn, let session = appleSession else { return }
         retryAfterSignIn = nil
         if case .install(let version, let runners, let bottles) = retry {
-            let job = Job.installGPTK(version: version, session: session, runners: runners, bottles: bottles)
+            let job = Job.installGPTK(
+                version: version, session: session, runners: runners, bottles: bottles, cards: cards(of: runners))
             await perform([job], labels: [.gptk], asksForSignIn: false, continuing: lastRunKeys)
         }
     }
@@ -1429,7 +1453,7 @@ public final class AppModel {
             }
             var reported = Set<URL>()
             var job = job
-            if case .installGPTK(let version, _, let runners, let bottles) = job {
+            if case .installGPTK(let version, _, let runners, let bottles, let cards) = job {
                 // An account cookie past its date ends the session without
                 // asking Apple; the install waits for a sign-in like one
                 // Apple stopped.
@@ -1441,7 +1465,7 @@ public final class AppModel {
                     }
                     continue
                 }
-                job = .installGPTK(version: version, session: live, runners: runners, bottles: bottles)
+                job = .installGPTK(version: version, session: live, runners: runners, bottles: bottles, cards: cards)
             }
             do {
                 for try await event in engine.run(job, cancellation: cancellation) {
@@ -1515,7 +1539,7 @@ public final class AppModel {
 
     /// The install to make again after a sign-in; nil for any other job.
     private static func retry(of job: Job) -> Retry? {
-        guard case .installGPTK(let version, _, let runners, let bottles) = job else { return nil }
+        guard case .installGPTK(let version, _, let runners, let bottles, _) = job else { return nil }
         return .install(version: version, runners: runners, bottles: bottles)
     }
 

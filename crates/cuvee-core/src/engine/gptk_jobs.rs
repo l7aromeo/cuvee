@@ -41,6 +41,7 @@ use crate::error::{Blocker, Error, Result};
 use crate::gptk::install::{self, Done, GptkKind, GptkSource, Stop, Work};
 use crate::gptk::mirror::{self, Copier, MIRRORED, Mirror};
 use crate::gptk::{Payload, tree};
+use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{
     self, CancelToken, GptkBottleResult, GptkInstallResult, GptkJobReport, JobSink, TargetOutcome,
 };
@@ -87,12 +88,13 @@ impl Drop for Image {
 
 impl Engine {
     /// Downloads Apple's `release` with `cookies` and installs it into each
-    /// CrossOver at `apps`, then into each bottle at `bottles`. `cookies`
+    /// CrossOver at `apps`, its D3DMetal made to report the card named with
+    /// it, then into each bottle at `bottles`. `cookies`
     /// come back as Apple left them. The rules are in this module's
     /// documentation.
     pub fn install_gptk(
         &self,
-        apps: &[PathBuf],
+        apps: &[(PathBuf, Card)],
         bottles: &[PathBuf],
         release: &GptkRelease,
         cookies: &mut AppleCookies,
@@ -106,7 +108,8 @@ impl Engine {
         let store = self.key_store.as_deref().ok_or_else(|| {
             Error::Signing(SigningError::KeyStore("no key store was given".into()))
         })?;
-        let (installs, bottles) = self.prepare_gptk(apps, bottles, true)?;
+        let paths: Vec<PathBuf> = apps.iter().map(|(app, _)| app.clone()).collect();
+        let (installs, bottles) = self.prepare_gptk(&paths, bottles, true)?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -138,7 +141,7 @@ impl Engine {
         let payload = Payload::open(attached.mount_point(), self.verifier.as_ref())?;
         let mut installs_done = Vec::new();
         let mut changed = false;
-        for install in &installs {
+        for (install, (_, card)) in installs.iter().zip(apps) {
             let outcome = if cancel.is_cancelled() {
                 let reason = "Cancelled before GPTK went in, so it was left as it was.";
                 sink.log(&format!("{}: {reason}", install.name));
@@ -147,7 +150,8 @@ impl Engine {
                 }
             } else {
                 sink.step(&format!("Installing GPTK into {}", install.name));
-                let done = self.with_work(install, sink, |work| {
+                let identity = RunnerKind::CrossOver.identity(*card);
+                let done = self.with_work(install, identity, sink, |work| {
                     install::install(
                         work,
                         &payload,
@@ -240,7 +244,9 @@ impl Engine {
                     "Putting back CrossOver's own GPTK in {}",
                     install.name
                 ));
-                let done = self.with_work(install, sink, install::restore);
+                // Any card's D3DMetal is a form restore recognises.
+                let identity = RunnerKind::CrossOver.identity(Card::DEFAULT);
+                let done = self.with_work(install, identity, sink, install::restore);
                 let outcome = outcome_of(done, &install.name, sink);
                 self.gptk_result(install, outcome, sink)
             })
@@ -291,10 +297,10 @@ impl Engine {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let identity = RunnerKind::CrossOver.identity();
+        let family = RunnerKind::CrossOver.identities();
         let bottles = bottles
             .iter()
-            .map(|dir| bottle::inspect(dir, identity))
+            .map(|dir| bottle::inspect(dir, family))
             .collect::<Result<Vec<_>>>()?;
         let mut reasons = self.bottles_in_use(&bottles);
         for install in &installs {
@@ -417,10 +423,10 @@ impl Engine {
     fn with_work<T>(
         &self,
         install: &CrossOverInstall,
+        identity: &GpuIdentity,
         sink: &dyn JobSink,
         act: impl FnOnce(&Work) -> T,
     ) -> T {
-        let identity = RunnerKind::CrossOver.identity();
         let d3dmetal = |dir: &Path| install::d3dmetal_of(&self.paths, install, identity, dir);
         let log = |line: &str| sink.log(&format!("{}: {line}", install.name));
         act(&Work {

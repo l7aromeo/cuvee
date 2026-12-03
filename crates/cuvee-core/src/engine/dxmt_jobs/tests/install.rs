@@ -9,6 +9,7 @@ use crate::dxmt::DxmtSource;
 use crate::dxmt::nvapi::tests::pe::Dll;
 use crate::dxmt::payload::tests::builtin_dll;
 use crate::gptk::install::testing::signed_dll;
+use crate::identity::Card;
 use crate::report::Outcome;
 use crate::signing::testing::foreign_identity;
 
@@ -122,7 +123,10 @@ fn a_build_is_downloaded_once_and_goes_into_each_runner_with_its_own_nvapi() {
     let report = engine
         .install_dxmt(
             Some(&DxmtBuild::Release(release(&setup.archive))),
-            &[runners.crossover.clone(), runners.yaagl.clone()],
+            &crate::identity::testing::legacy_cards(&[
+                runners.crossover.clone(),
+                runners.yaagl.clone(),
+            ]),
             &[],
             false,
             &sink,
@@ -140,9 +144,9 @@ fn a_build_is_downloaded_once_and_goes_into_each_runner_with_its_own_nvapi() {
     assert_eq!(crossover.kind, RunnerKind::CrossOver);
     assert_eq!(yaagl.path, runners.yaagl);
     assert_eq!(yaagl.kind, RunnerKind::Yaagl);
-    for result in &report.runners {
+    for (result, card) in report.runners.iter().zip([Card::Rtx5090, Card::Rtx4090]) {
         assert_eq!(result.view.source, DxmtSource::Cuvee { build: TAG.into() });
-        assert_eq!(result.view.nvapi, NvapiIdentity::Patched);
+        assert_eq!(result.view.nvapi, NvapiIdentity::Patched { card });
         assert!(result.view.original_kept);
         assert!(result.notes.is_empty());
     }
@@ -167,13 +171,20 @@ fn a_job_on_nothing_or_on_what_is_not_there_is_refused_before_anything_is_asked(
     let build = DxmtBuild::Release(release(&setup.archive));
     let sink = Recorder::new(None);
     let error = engine
-        .install_dxmt(Some(&build), &[], &[], false, &sink, &sink.cancel)
+        .install_dxmt(
+            Some(&build),
+            &crate::identity::testing::legacy_cards(&[]),
+            &[],
+            false,
+            &sink,
+            &sink.cancel,
+        )
         .unwrap_err();
     assert!(matches!(error, Error::NothingNamed), "{error:?}");
     let error = engine
         .install_dxmt(
             None,
-            std::slice::from_ref(&runners.crossover),
+            &crate::identity::testing::legacy_cards(std::slice::from_ref(&runners.crossover)),
             &[],
             false,
             &sink,
@@ -192,7 +203,7 @@ fn a_job_on_nothing_or_on_what_is_not_there_is_refused_before_anything_is_asked(
         let error = if job {
             engine.install_dxmt(
                 Some(&build),
-                crossover,
+                &crate::identity::testing::legacy_cards(crossover),
                 &not_a_bottle,
                 false,
                 &sink,
@@ -205,13 +216,20 @@ fn a_job_on_nothing_or_on_what_is_not_there_is_refused_before_anything_is_asked(
         assert!(matches!(error, Error::NotBottle { .. }), "{error:?}");
     }
     let error = engine
-        .install_dxmt(Some(&build), &[], &[], false, &sink, &sink.cancel)
+        .install_dxmt(
+            Some(&build),
+            &crate::identity::testing::legacy_cards(&[]),
+            &[],
+            false,
+            &sink,
+            &sink.cancel,
+        )
         .unwrap_err();
     assert!(matches!(error, Error::NothingNamed), "{error:?}");
     let error = engine
         .install_dxmt(
             Some(&build),
-            &[setup.tmp.path().join("nothing here")],
+            &crate::identity::testing::legacy_cards(&[setup.tmp.path().join("nothing here")]),
             &[],
             false,
             &sink,
@@ -235,7 +253,10 @@ fn a_running_runner_blocks_the_job_before_the_download() {
             .job_engine(vec![running.clone()])
             .install_dxmt(
                 Some(&DxmtBuild::Release(release(&setup.archive))),
-                &[runners.crossover.clone(), runners.yaagl.clone()],
+                &crate::identity::testing::legacy_cards(&[
+                    runners.crossover.clone(),
+                    runners.yaagl.clone(),
+                ]),
                 &[],
                 false,
                 &Recorder::new(None),
@@ -263,7 +284,7 @@ fn a_folder_that_cannot_be_written_blocks_the_job_before_the_download() {
         .job_engine(Vec::new())
         .install_dxmt(
             Some(&DxmtBuild::Release(release(&setup.archive))),
-            std::slice::from_ref(&runners.yaagl),
+            &crate::identity::testing::legacy_cards(std::slice::from_ref(&runners.yaagl)),
             &[],
             false,
             &Recorder::new(None),
@@ -291,7 +312,7 @@ fn without_a_key_store_the_job_asks_nothing() {
     let error = engine
         .install_dxmt(
             Some(&DxmtBuild::Release(release(&setup.archive))),
-            &[runners.crossover],
+            &crate::identity::testing::legacy_cards(&[runners.crossover]),
             &[],
             false,
             &Recorder::new(None),
@@ -315,7 +336,7 @@ fn direct3d_12_asked_of_a_build_without_it_changes_no_runner() {
         .job_engine(Vec::new())
         .install_dxmt(
             Some(&DxmtBuild::Release(release(&setup.archive))),
-            std::slice::from_ref(&runners.crossover),
+            &crate::identity::testing::legacy_cards(std::slice::from_ref(&runners.crossover)),
             &[],
             true,
             &sink,
@@ -339,7 +360,10 @@ fn direct3d_12_goes_into_crossover_and_yaagl_says_it_does_not_use_it() {
         .job_engine(Vec::new())
         .install_dxmt(
             Some(&DxmtBuild::Release(release(&setup.archive))),
-            &[runners.crossover.clone(), runners.yaagl.clone()],
+            &crate::identity::testing::legacy_cards(&[
+                runners.crossover.clone(),
+                runners.yaagl.clone(),
+            ]),
             &[],
             true,
             &sink,
@@ -371,7 +395,10 @@ fn a_cancel_during_the_download_changes_no_runner() {
         .job_engine(Vec::new())
         .install_dxmt(
             Some(&DxmtBuild::Release(release(&setup.archive))),
-            &[runners.crossover.clone(), runners.yaagl.clone()],
+            &crate::identity::testing::legacy_cards(&[
+                runners.crossover.clone(),
+                runners.yaagl.clone(),
+            ]),
             &[],
             false,
             &sink,
@@ -392,7 +419,7 @@ fn a_cancel_after_one_runner_reports_it_and_leaves_the_rest() {
         .job_engine(Vec::new())
         .install_dxmt(
             Some(&DxmtBuild::Release(release(&setup.archive))),
-            &[runners.crossover, runners.yaagl.clone()],
+            &crate::identity::testing::legacy_cards(&[runners.crossover, runners.yaagl.clone()]),
             &[],
             false,
             &sink,
@@ -425,7 +452,7 @@ fn a_cancel_that_left_every_runner_as_it_was_is_reported_as_cancelled() {
         .job_engine(Vec::new())
         .install_dxmt(
             Some(&DxmtBuild::Release(release(&setup.archive))),
-            std::slice::from_ref(&runners.yaagl),
+            &crate::identity::testing::legacy_cards(std::slice::from_ref(&runners.yaagl)),
             &[],
             false,
             &sink,
@@ -446,7 +473,7 @@ fn restore_puts_each_runner_s_own_dxmt_back() {
     engine
         .install_dxmt(
             Some(&DxmtBuild::Release(release(&setup.archive))),
-            &named,
+            &crate::identity::testing::legacy_cards(&named),
             &[],
             false,
             &Recorder::new(None),
@@ -552,7 +579,7 @@ impl Setup {
     ) -> Result<DxmtJobReport> {
         engine.install_dxmt(
             Some(&DxmtBuild::Release(release(&self.archive))),
-            runners,
+            &crate::identity::testing::legacy_cards(runners),
             bottles,
             false,
             sink,
@@ -1054,7 +1081,14 @@ impl Setup {
     /// Installs `bottles` alone, with no build.
     fn bottles_alone(&self, engine: &Engine, bottles: &[PathBuf]) -> Result<DxmtJobReport> {
         let sink = Recorder::new(None);
-        engine.install_dxmt(None, &[], bottles, false, &sink, &sink.cancel)
+        engine.install_dxmt(
+            None,
+            &crate::identity::testing::legacy_cards(&[]),
+            bottles,
+            false,
+            &sink,
+            &sink.cancel,
+        )
     }
 }
 
@@ -1213,7 +1247,7 @@ fn bottles_alone_cancelled_before_they_start_change_nothing() {
         .keyless_engine()
         .install_dxmt(
             None,
-            &[],
+            &crate::identity::testing::legacy_cards(&[]),
             std::slice::from_ref(&games),
             false,
             &sink,

@@ -13,6 +13,9 @@ use crate::sites::testing::{win32u_data, yaagl_winemac_text};
 use tempfile::TempDir;
 
 const CROSSOVER: GpuIdentity = GpuIdentity::CROSSOVER;
+/// The card CrossOver's rows are judged toward, whose identity is
+/// `CROSSOVER`.
+const CARD: Card = Card::Rtx5090;
 const YAAGL: GpuIdentity = GpuIdentity::YAAGL;
 const USER_REG: &str = "WINE REGISTRY Version 2\n\n[Environment] 1781836210\n#time=1dcff938ce09c34\n\"TEMP\"=\"C:\\\\Temp\"\n";
 const NVEXT: &str = "\"DXMT_ENABLE_NVEXT\"=\"1\"\n";
@@ -133,7 +136,7 @@ impl CrossOver {
     }
 
     fn see(&self) -> Vec<LayerReport> {
-        self.engine.games_see(&self.app).unwrap().layers
+        self.engine.games_see(&self.app, CARD).unwrap().layers
     }
 
     /// Wine and the first D3DMetal holding `form` at every site.
@@ -471,7 +474,7 @@ fn a_missing_nvapi_is_named() {
 #[test]
 fn a_folder_that_is_no_runner_is_an_error() {
     let c = CrossOver::new(0, false);
-    let err = c.engine.games_see(c.dir.path()).unwrap_err();
+    let err = c.engine.games_see(c.dir.path(), CARD).unwrap_err();
     assert!(matches!(err, Error::NotRunner { .. }), "{err:?}");
 }
 
@@ -528,7 +531,10 @@ impl Yaagl {
     }
 
     fn see(&self) -> Vec<LayerReport> {
-        self.engine.games_see(&self.data).unwrap().layers
+        self.engine
+            .games_see(&self.data, Card::Rtx4090)
+            .unwrap()
+            .layers
     }
 }
 
@@ -741,7 +747,7 @@ impl Bottle {
     /// What the bottle shows run by the CrossOver at `app`.
     fn see_under(&self, app: &Path) -> Vec<LayerReport> {
         self.engine()
-            .games_see_bottle(&self.dir, app)
+            .games_see_bottle(&self.dir, app, crate::Card::Rtx5090)
             .unwrap()
             .layers
     }
@@ -991,7 +997,10 @@ fn a_bottle_under_what_is_no_crossover_is_an_error() {
     let b = Bottle::new(D3DMETAL_ENV, false);
     let gone = b.c.app.clone();
     fs::remove_dir_all(&gone).unwrap();
-    let err = b.engine().games_see_bottle(&b.dir, &gone).unwrap_err();
+    let err = b
+        .engine()
+        .games_see_bottle(&b.dir, &gone, crate::Card::Rtx5090)
+        .unwrap_err();
     assert!(matches!(err, Error::NotRunner { .. }), "{err:?}");
 }
 
@@ -999,7 +1008,10 @@ fn a_bottle_under_what_is_no_crossover_is_an_error() {
 fn a_bottle_under_a_yaagl_folder_is_an_error_saying_yaagl_runs_none() {
     let b = Bottle::new(D3DMETAL_ENV, false);
     let y = Yaagl::new();
-    let err = b.engine().games_see_bottle(&b.dir, &y.data).unwrap_err();
+    let err = b
+        .engine()
+        .games_see_bottle(&b.dir, &y.data, crate::Card::Rtx5090)
+        .unwrap_err();
     assert!(
         matches!(&err, Error::NotRunner { why, .. } if why.contains("Yaagl runs no CrossOver bottle")),
         "{err:?}"
@@ -1010,7 +1022,7 @@ fn a_bottle_under_a_yaagl_folder_is_an_error_saying_yaagl_runs_none() {
 fn a_folder_that_is_no_bottle_is_an_error() {
     let b = Bottle::new(D3DMETAL_ENV, false);
     let err = Engine::new(Paths::under_home(b.c.dir.path()))
-        .games_see_bottle(b.c.dir.path(), &b.c.app)
+        .games_see_bottle(b.c.dir.path(), &b.c.app, crate::Card::Rtx5090)
         .unwrap_err();
     assert!(matches!(err, Error::NotBottle { .. }), "{err:?}");
 }
@@ -1460,4 +1472,86 @@ fn a_yaagl_without_its_nvidia_switch_is_fixed_by_the_gpu_identity() {
     let y = patched_yaagl("");
     y.user_reg(false);
     assert_eq!(remedies(&y.see(), Layer::Dxgi, DXMT), [Remedy::GpuIdentity]);
+}
+
+// Cards: every layer tells the card a runner was patched as, and remedies
+// lead toward the card picked for it.
+
+/// A CrossOver binary's sites for `identity`, with every other form.
+fn sites_as(sites_for: SitesFor, identity: &GpuIdentity) -> Vec<Site> {
+    sites_for(
+        identity,
+        &other_forms(sites_for, identity, CROSSOVER_EARLIER),
+    )
+    .unwrap()
+}
+
+/// `c` with Wine, D3DMetal and DXMT's NVAPI all patched as `card`.
+fn patched_as(c: &CrossOver, card: Card) {
+    let identity = RunnerKind::CrossOver.identity(card);
+    put(
+        &c.unix(WINEMAC),
+        &sites_as(sites::winemac, identity),
+        current,
+    );
+    put(&c.unix(WIN32U), &sites_as(sites::win32u, identity), current);
+    put(
+        &c.d3dmetal("apple_gptk"),
+        &sites_as(sites::d3dmetal, identity),
+        current,
+    );
+    let patched = nvapi::patch(&fs::read(c.nvapi()).unwrap(), identity).unwrap();
+    fs::write(c.nvapi(), patched).unwrap();
+}
+
+#[test]
+fn a_crossover_patched_as_any_card_tells_it_in_every_layer() {
+    for card in Card::ALL {
+        let c = CrossOver::new(1, true);
+        patched_as(&c, card);
+        let layers = c.engine.games_see(&c.app, card).unwrap().layers;
+        let identity = RunnerKind::CrossOver.identity(card);
+        assert_eq!(layers[0].card.as_deref(), Some(identity.name), "{card:?}");
+        assert_eq!(layers[0].device_id, Some(identity.device_id), "{card:?}");
+        for nvapi in layers.iter().filter(|r| r.layer == Layer::Nvapi) {
+            assert_eq!(nvapi.card.as_deref(), Some(identity.nvapi_name), "{card:?}");
+        }
+        assert!(
+            layers.iter().all(|r| r.disagreement.is_none()),
+            "{layers:?}"
+        );
+    }
+}
+
+#[test]
+fn layers_agreeing_on_a_card_other_than_the_pick_need_nothing() {
+    let c = CrossOver::new(1, true);
+    patched_as(&c, Card::Rtx5090);
+    let layers = c.engine.games_see(&c.app, Card::Rtx4090).unwrap().layers;
+    assert!(
+        layers
+            .iter()
+            .all(|r| r.disagreement.is_none() && r.remedies.is_empty()),
+        "{layers:?}"
+    );
+}
+
+#[test]
+fn remedies_lead_toward_the_picked_card() {
+    // Wine as the RTX 5090, DXMT's NVAPI as shipped, the RTX 4090.
+    let c = CrossOver::new(0, true);
+    current_wine(&c);
+    let picked = |card| {
+        remedies(
+            &c.engine.games_see(&c.app, card).unwrap().layers,
+            Layer::Nvapi,
+            DXMT,
+        )
+    };
+    // Toward the RTX 4090, only Wine is behind.
+    assert_eq!(picked(Card::Rtx4090), [Remedy::GpuIdentity]);
+    // Toward the RTX 5090, only DXMT is.
+    assert_eq!(picked(Card::Rtx5090), [Remedy::Dxmt]);
+    // Toward the RTX 4070, both are.
+    assert_eq!(picked(Card::Rtx4070), [Remedy::GpuIdentity, Remedy::Dxmt]);
 }

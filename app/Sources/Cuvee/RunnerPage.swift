@@ -181,7 +181,14 @@ private struct ComponentRow: View {
     @ViewBuilder private var extras: some View {
         switch section {
         case .wine:
-            EmptyView()
+            VStack(alignment: .leading, spacing: 10) {
+                CardPicker(model: model, runner: runner)
+                if let conflict = model.cardConflictNote(of: runner.kind) {
+                    Note(text: conflict, symbol: "square.stack.3d.up.trianglebadge.exclamationmark", tint: .orange)
+                        .padding(.leading, -22)
+                }
+            }
+            .padding(.leading, 22)
         case .gptk:
             if model.unavailableReason(.gptk) == nil {
                 GPTKVersionPicker(model: model).padding(.leading, 22)
@@ -219,7 +226,7 @@ private struct ComponentRow: View {
 
     private var badge: StateBadge {
         switch section {
-        case .wine: StateBadge.wine(runner.wine)
+        case .wine: StateBadge.wine(runner.wine, as: model.patchedOtherCard(of: runner))
         case .gptk, .dxmt:
             StateBadge.component(section == .gptk ? runner.gptk : runner.dxmt) {
                 model.installedVersion($0, in: section, queued: model.isSelected(runner.path, in: section))
@@ -380,7 +387,7 @@ private struct BottleRow: View {
                 text: "Replaced by \(other.title)'s copy", symbol: "arrow.left.arrow.right", tint: .orange)
         }
         let files = section == .gptk ? bottle.gptkFiles : bottle.dxmtFiles
-        return files.map(StateBadge.wine)
+        return files.map { StateBadge.wine($0) }
             ?? StateBadge.component(section == .gptk ? bottle.gptk : bottle.dxmt) {
                 model.installedVersion($0, in: section, queued: model.isSelected(bottle.path, in: section))
             }

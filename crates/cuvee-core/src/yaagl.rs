@@ -20,6 +20,7 @@ use crate::identity::GpuIdentity;
 use crate::patch::{self, Files, Signer, Target};
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState, Outcome, Report};
+use crate::runner::RunnerKind;
 use crate::sites;
 use settings::{DXMT_CONF, DxmtConf, NvidiaMode};
 
@@ -120,8 +121,14 @@ impl YaaglInstall {
         let originals = paths.originals(&self.name(), self.wine_tag.as_deref().unwrap_or_default());
         let mut targets = Vec::new();
         for (name, sites) in [
-            ("winemac.so", sites::yaagl_winemac(identity, &[])?),
-            ("win32u.so", sites::win32u(identity, &[])?),
+            (
+                "winemac.so",
+                sites::yaagl_winemac(identity, &RunnerKind::Yaagl.earlier(identity))?,
+            ),
+            (
+                "win32u.so",
+                sites::win32u(identity, &RunnerKind::Yaagl.earlier(identity))?,
+            ),
         ] {
             let binary = self.wine_unix().join(name);
             let relative = binary

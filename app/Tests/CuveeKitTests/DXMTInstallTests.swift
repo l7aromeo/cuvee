@@ -13,6 +13,8 @@ import Testing
 private struct InstallCall: Sendable {
     var build: CuveeBackend.DxmtBuild?
     var runners: [String]
+    /// The card asked of each runner, in the same order.
+    var cards: [CuveeBackend.Card]
     var bottles: [String]
     var d3d12: Bool
     var cancelledAtStart: Bool
@@ -42,16 +44,16 @@ private final class InstallBridge: CuveeEngine, @unchecked Sendable {
     }
 
     override func installDxmt(
-        build: CuveeBackend.DxmtBuild?, runners: [String], bottles: [String], d3d12: Bool, listener: JobListener,
-        cancel: CancelToken
+        build: CuveeBackend.DxmtBuild?, runners: [RunnerCard], bottles: [String], d3d12: Bool,
+        listener: JobListener, cancel: CancelToken
     ) throws -> DxmtJobReport {
         installs.withLock {
             $0.append(
                 InstallCall(
-                    build: build, runners: runners, bottles: bottles, d3d12: d3d12,
-                    cancelledAtStart: cancel.isCancelled()))
+                    build: build, runners: runners.map(\.runner), cards: runners.map(\.card), bottles: bottles,
+                    d3d12: d3d12, cancelledAtStart: cancel.isCancelled()))
         }
-        return try answer(runners, listener)
+        return try answer(runners.map(\.runner), listener)
     }
 
     override func restoreDxmt(runners: [String], bottles: [String], listener: JobListener) throws -> DxmtJobReport {
@@ -72,7 +74,7 @@ private final class InstallBridge: CuveeEngine, @unchecked Sendable {
 }
 
 private func view(
-    source: DxmtSource, nvapi: NvapiIdentity = .patched, d3d12: Bool = false, originalKept: Bool = true
+    source: DxmtSource, nvapi: NvapiIdentity = .patched(card: .rtx4090), d3d12: Bool = false, originalKept: Bool = true
 ) -> DxmtView {
     DxmtView(
         dir: "/Apps/CrossOver.app/lib/dxmt", source: source, nvapi: nvapi, d3d12: d3d12, originalKept: originalKept,
@@ -114,6 +116,7 @@ private func drain(
     let call = try #require(bridge.installs.withLock { $0.first })
     #expect(call.build == build.record)
     #expect(call.runners == ["/Apps/CrossOver.app"])
+    #expect(call.cards == [.rtx4090])
     #expect(call.bottles.isEmpty)
     #expect(call.d3d12)
     #expect(!call.cancelledAtStart)
@@ -121,6 +124,19 @@ private func drain(
         events == [
             .finished(target: crossOver, .done), .notes(target: crossOver, ["Its NVAPI now tells the RTX 5090."]),
         ])
+}
+
+@Test func anInstallAsksEachRunnerForItsPickedCard() async throws {
+    let bridge = InstallBridge()
+    let other = URL(filePath: "/Apps/CrossOver Preview.app", directoryHint: .isDirectory)
+    _ = await drain(
+        BackendEngine(engine: bridge).run(
+            .installDXMT(
+                build: try listed(), d3d12: false, runners: [crossOver, other], bottles: [],
+                cards: [other: .rtx5090])))
+    let call = try #require(bridge.installs.withLock { $0.first })
+    #expect(call.runners == ["/Apps/CrossOver.app", "/Apps/CrossOver Preview.app"])
+    #expect(call.cards == [.rtx4090, .rtx5090])
 }
 
 @Test func anInstallWithoutDirect3D12SaysSo() async throws {
@@ -213,7 +229,10 @@ func aDXMTFolderReadsAsItsSource(_ source: DxmtSource, _ state: ComponentState) 
 }
 
 @Test func theNotesSayWhatTheFolderHolds() {
-    #expect(BackendEngine.dxmtNotes(view(source: .vendor)) == ["Its NVAPI tells the runner's RTX card."])
+    #expect(BackendEngine.dxmtNotes(view(source: .vendor)) == ["Its NVAPI tells the RTX 4090."])
+    #expect(
+        BackendEngine.dxmtNotes(view(source: .vendor, nvapi: .patched(card: .rtx4080)))
+            == ["Its NVAPI tells the RTX 4080."])
     #expect(
         BackendEngine.dxmtNotes(view(source: .vendor, nvapi: .asShipped(why: "Yaagl keeps DXMT's own"), d3d12: true))
             == ["Its NVAPI is as DXMT ships it: Yaagl keeps DXMT's own", "Direct3D 12 is installed."])
@@ -293,7 +312,7 @@ private final class NotingEngine: PatchEngine {
     let bottle = try #require(model.bottles.first { $0.name == "DXMT" })
     model.setSelected(true, bottle.path, in: .dxmt)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
-    guard case .installDXMT(let build, _, let runners, let bottles) = model.plannedJobs().first else {
+    guard case .installDXMT(let build, _, let runners, let bottles, _) = model.plannedJobs().first else {
         Issue.record("a ticked DXMT runner must plan a DXMT job")
         return
     }

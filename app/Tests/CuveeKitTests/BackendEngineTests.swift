@@ -259,7 +259,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let reason = "Wine 11.8 from Yaagl OS is a build Cuvee does not know."
     let runner = CuveeBackend.Runner(
         kind: .yaagl, name: "Yaagl OS", path: "/Library/Yaagl OS", version: nil, wineVersion: "11.8",
-        wine: report(.unsupported(reason: reason)), gptk: [], dxmtPresent: false, renderBackend: nil, blockers: [])
+        wine: report(.unsupported(reason: reason)), card: nil, gptk: [], dxmtPresent: false, renderBackend: nil,
+        blockers: [])
 
     #expect(
         BackendEngine.runner(runner)
@@ -280,12 +281,14 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let runner = CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
         wine: report(.patched),
+        card: nil,
         gptk: [
             GptkFolder(
                 dir: "/Apps/CrossOver.app/lib/apple_gptk", d3dmetalVersion: "4.0", identity: report(.original),
+                card: nil,
                 kind: .current, source: .codeWeavers, originalKept: false, dlls: []),
             GptkFolder(
-                dir: "/Apps/CrossOver.app/lib/apple_gptk3", d3dmetalVersion: nil, identity: report(.missing),
+                dir: "/Apps/CrossOver.app/lib/apple_gptk3", d3dmetalVersion: nil, identity: report(.missing), card: nil,
                 kind: .fallback, source: .unrecognised(reason: "no D3DMetal"), originalKept: false, dlls: []),
         ],
         dxmtPresent: true, renderBackend: nil, blockers: blockers)
@@ -322,8 +325,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
 @Test func aBottleKeepsItsFamilyBackendAndIdentity() {
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .dxmt, nvidiaExtension: true, nvidiaExtensionAdded: true,
-        identity: .ownValues(keys: ["dxgi.customDeviceId"]), family: .yaagl, trustsCuveeCa: .missing, mirroredDlls: [],
-        unreadable: nil)
+        identity: .ownValues(keys: ["dxgi.customDeviceId"]), card: nil, family: .yaagl, trustsCuveeCa: .missing,
+        mirroredDlls: [], unreadable: nil)
 
     #expect(
         BackendEngine.bottle(bottle)
@@ -338,7 +341,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let reason = "could not read or write /Bottles/Broken/cxbottle.conf: Is a directory (os error 21)"
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Broken", name: "Broken", backend: .unset, nvidiaExtension: false,
-        nvidiaExtensionAdded: false, identity: .notApplicable(reason: reason), family: .crossOver,
+        nvidiaExtensionAdded: false, identity: .notApplicable(reason: reason), card: nil, family: .crossOver,
         trustsCuveeCa: .missing, mirroredDlls: [], unreadable: reason)
 
     #expect(BackendEngine.bottle(bottle).unreadable == reason)
@@ -352,7 +355,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     }
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .d3dMetal, nvidiaExtension: false, nvidiaExtensionAdded: false,
-        identity: .set, family: .crossOver, trustsCuveeCa: .patched,
+        identity: .set, card: nil, family: .crossOver, trustsCuveeCa: .patched,
         mirroredDlls: [
             MirroredDll(file: dll("nvapi64.dll", before: .patched, after: .reverted), copier: nil),
             MirroredDll(file: dll("nvngx.dll", before: .original, after: .patched), copier: .dxmt),
@@ -488,7 +491,7 @@ func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
                 file("winemac.so", before: .original, after: .patched),
                 file("dxmt.conf", before: .missing, after: .ownValues(keys: ["dxgi.customDeviceDesc"])),
             ]),
-        gptk: [], dxmtPresent: true, renderBackend: .other(name: "wined3d"), blockers: [])
+        card: nil, gptk: [], dxmtPresent: true, renderBackend: .other(name: "wined3d"), blockers: [])
 
     let mapped = BackendEngine.runner(runner)
 
@@ -706,7 +709,7 @@ private func finished(_ events: [JobEvent]) -> [URL] {
 private func folder(_ kind: GptkKind, _ source: GptkSource, kept: Bool = false) -> GptkFolder {
     GptkFolder(
         dir: "/Apps/CrossOver.app/lib/\(kind == .current ? "apple_gptk" : "apple_gptk3")", d3dmetalVersion: "4.0",
-        identity: report(.original), kind: kind, source: source, originalKept: kept, dlls: [])
+        identity: report(.original), card: nil, kind: kind, source: source, originalKept: kept, dlls: [])
 }
 
 @Test(arguments: [
@@ -736,7 +739,7 @@ func gptkReadsAsTheFolderCrossOverUsesHoldsIt(_ folders: [GptkFolder], _ state: 
 func anOriginalCountsAsKeptForTheFolderCrossOverUses(_ folders: [GptkFolder], _ kept: Bool?) {
     let runner = CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
-        wine: report(.original), gptk: folders, dxmtPresent: false, renderBackend: nil, blockers: [])
+        wine: report(.original), card: nil, gptk: folders, dxmtPresent: false, renderBackend: nil, blockers: [])
     #expect(BackendEngine.runner(runner).gptkOriginalKept == kept)
 }
 
@@ -796,7 +799,7 @@ private struct StampedEngine: PatchEngine {
 @Test @MainActor func aRunnerStampedWithTheListedVersionAlreadyHasIt() async throws {
     let stamped = CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
-        wine: report(.original), gptk: [folder(.current, .cuvee(release: "4.0 beta 3"), kept: true)],
+        wine: report(.original), card: nil, gptk: [folder(.current, .cuvee(release: "4.0 beta 3"), kept: true)],
         dxmtPresent: false, renderBackend: nil, blockers: [])
     let model = AppModel(
         engine: StampedEngine(runner: BackendEngine.runner(stamped)), sessionStore: MemorySessionStore(madeUpSession),

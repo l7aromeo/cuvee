@@ -85,7 +85,7 @@ extension LaunchArguments {
         }
         return AppModel(
             engine: BackendEngine(), sessionStore: KeychainSessionStore(), termsStore: DefaultsTermsStore(),
-            isSampleData: false)
+            cardStore: DefaultsCardStore(), isSampleData: false)
     }
 
     /// Sample data's updater with sample data, unless asked for Sparkle.

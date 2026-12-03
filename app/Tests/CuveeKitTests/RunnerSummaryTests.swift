@@ -25,9 +25,15 @@ private func runner(
 
 // MARK: - The card it reports
 
-@Test func eachFamilyReportsItsOwnCardOncePatched() {
-    #expect(runner(.crossover, wine: .patched).reportedCard == "RTX 5090")
-    #expect(runner(.yaagl, wine: .patched).reportedCard == "RTX 4090")
+@Test(arguments: [RunnerKind.crossover, .yaagl], CuveeKit.Card.allCases)
+func aPatchedRunnerReportsTheCardItsWineHolds(_ kind: RunnerKind, _ card: CuveeKit.Card) {
+    var patched = runner(kind, wine: .patched)
+    patched.card = card
+    #expect(patched.reportedCard == card.title)
+}
+
+@Test func aPatchedRunnerWhoseCardWasNotReadNamesNone() {
+    #expect(runner(.crossover, wine: .patched).reportedCard == "NVIDIA card")
 }
 
 @Test(arguments: [
@@ -105,9 +111,10 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
 
 @Test @MainActor func onlyAPatchedWineReadsPatched() async {
     let model = await loaded(.empty)
-    let patched = runner(wine: .patched, gptk: .installed(version: "3.0"))
+    var patched = runner(wine: .patched, gptk: .installed(version: "3.0"))
+    patched.card = .rtx4090
     #expect(model.statusLabel(of: patched) == "Patched")
-    #expect(model.subtitle(of: patched) == "RTX 5090")
+    #expect(model.subtitle(of: patched) == "RTX 4090")
     #expect(model.statusLabel(of: runner()) == "Not changed by Cuvee")
     #expect(model.statusLabel(of: runner(wine: .partlyPatched)) == "Needs attention")
 }
@@ -194,17 +201,17 @@ private final class Forwarding: PatchEngine, @unchecked Sendable {
         await inner.listGPTKVersions(session: session)
     }
     func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
-    func gamesSee(runner: URL) async throws -> GamesSee {
+    func gamesSee(runner: URL, card: Card) async throws -> GamesSee {
         if let runnerReading { return runnerReading }
-        return try await inner.gamesSee(runner: runner)
+        return try await inner.gamesSee(runner: runner, card: card)
     }
-    func gamesSee(bottle: URL, runner: URL) async throws -> GamesSee {
+    func gamesSee(bottle: URL, runner: URL, card: Card) async throws -> GamesSee {
         if let reading = bottleReadings[runner] { return reading }
-        return try await inner.gamesSee(bottle: bottle, runner: runner)
+        return try await inner.gamesSee(bottle: bottle, runner: runner, card: card)
     }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { run(job, cancellation: Cancellation()) }
     func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
-        guard case .applyWineIdentity(let runner, let bottles) = job, !identityOutcomes.isEmpty else {
+        guard case .applyWineIdentity(let runner, let bottles, _) = job, !identityOutcomes.isEmpty else {
             return inner.run(job, cancellation: cancellation)
         }
         let events =

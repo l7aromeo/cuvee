@@ -5,7 +5,9 @@
 //! its options from DXMT_CONFIG, `key=value` pieces joined by `;`; it
 //! reports NVIDIA by itself once its NVIDIA extension is on, so only the
 //! device id and name are set. Values a bottle sets itself always win, and
-//! unset removes only values that are exactly what set would write.
+//! unset removes only values that are exactly what set would write. A
+//! bottle holds one card: set first takes out what it wrote for any other
+//! card, and a bottle reads as the card whose every setting it holds.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 use crate::fsx;
 use crate::gptk::mirror::MirroredDll;
-use crate::identity::GpuIdentity;
+use crate::identity::{Card, GpuIdentity};
 use crate::report::FileState;
 use crate::runner::RunnerKind;
 
@@ -86,7 +88,11 @@ pub struct Bottle {
     /// bottle's keep folder says, rather than by the bottle's own setting.
     /// Filled by the engine, which knows where the note is kept.
     pub nvidia_extension_added: bool,
+    /// Judged against `card`, or, holding none whole, against the card
+    /// most of its settings hold (the default card when none does).
     pub identity: BottleIdentity,
+    /// The card whose every identity setting the bottle holds.
+    pub card: Option<Card>,
     /// The runner family the bottle belongs to: jobs on a runner take the
     /// bottles of its family.
     pub family: RunnerKind,
@@ -149,7 +155,7 @@ pub struct BottleChange {
     pub skipped: Option<String>,
 }
 
-pub(crate) fn find(dir: &Path, identity: &GpuIdentity) -> Result<Vec<Bottle>> {
+pub(crate) fn find(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Vec<Bottle>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -165,7 +171,7 @@ pub(crate) fn find(dir: &Path, identity: &GpuIdentity) -> Result<Vec<Bottle>> {
     let mut bottles: Vec<Bottle> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| fs::symlink_metadata(p.join(CONFIG_FILE)).is_ok())
-        .map(|p| inspect(&p, identity).unwrap_or_else(|e| unreadable(&p, &e)))
+        .map(|p| inspect(&p, family).unwrap_or_else(|e| unreadable(&p, &e)))
         .collect();
     bottles.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(bottles)
@@ -184,6 +190,7 @@ fn unreadable(dir: &Path, error: &Error) -> Bottle {
         identity: BottleIdentity::NotApplicable {
             reason: reason.clone(),
         },
+        card: None,
         family: RunnerKind::CrossOver,
         trusts_cuvee_ca: FileState::Missing,
         mirrored_dlls: Vec::new(),
@@ -197,7 +204,9 @@ fn folder_name(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
+/// The bottle at `dir`, judged against each card of its `family`: the card
+/// whose every setting it holds, else against the default card.
+pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
     let conf = Conf::read(dir)?;
     let name = folder_name(dir);
     let Some(env) = conf.env() else {
@@ -210,6 +219,7 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
             identity: BottleIdentity::NotApplicable {
                 reason: format!("{CONFIG_FILE} has no {ENV_SECTION} section"),
             },
+            card: None,
             family: RunnerKind::CrossOver,
             trusts_cuvee_ca: FileState::Missing,
             mirrored_dlls: Vec::new(),
@@ -220,13 +230,38 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
         .value(BACKEND_KEY)
         .map_or(Backend::Unset, Backend::from_name);
     let nvidia_extension = env.value(DXMT_NVIDIA_SWITCH.0) == Some(DXMT_NVIDIA_SWITCH.1);
-    let wanted = wanted_for(&backend, nvidia_extension, identity);
-    let identity = match &wanted {
-        Err(reason) => BottleIdentity::NotApplicable {
-            reason: reason.clone(),
-        },
-        Ok(wanted) => compare(wanted, &env.present(wanted)),
+    let judged = |identity: &GpuIdentity| match wanted_for(&backend, nvidia_extension, identity) {
+        Err(reason) => BottleIdentity::NotApplicable { reason },
+        Ok(wanted) => compare(&wanted, &env.present(&wanted)),
     };
+    let card = Card::ALL
+        .into_iter()
+        .zip(family)
+        .find_map(|(card, identity)| (judged(identity) == BottleIdentity::Set).then_some(card));
+    // Without a card held whole, the bottle is judged against the card
+    // most of its settings hold, the default card when none does.
+    let held = |identity: &GpuIdentity| {
+        wanted_for(&backend, nvidia_extension, identity).map_or(0, |wanted| {
+            let present = env.present(&wanted);
+            wanted
+                .iter()
+                .filter(|(k, v)| present.iter().any(|(pk, pv)| pk == k && pv == v))
+                .count()
+        })
+    };
+    let closest = card.unwrap_or_else(|| {
+        Card::ALL
+            .into_iter()
+            .filter(|c| *c != Card::DEFAULT)
+            .fold(Card::DEFAULT, |best, c| {
+                if held(&family[c.index()]) > held(&family[best.index()]) {
+                    c
+                } else {
+                    best
+                }
+            })
+    });
+    let identity = judged(&family[closest.index()]);
     Ok(Bottle {
         dir: dir.to_path_buf(),
         name,
@@ -234,6 +269,7 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
         nvidia_extension,
         nvidia_extension_added: false,
         identity,
+        card,
         family: RunnerKind::CrossOver,
         trusts_cuvee_ca: FileState::Missing,
         mirrored_dlls: Vec::new(),
@@ -241,15 +277,28 @@ pub(crate) fn inspect(dir: &Path, identity: &GpuIdentity) -> Result<Bottle> {
     })
 }
 
-pub(crate) fn set(bottle: &Bottle, identity: &GpuIdentity) -> Result<BottleChange> {
-    edit(bottle, identity, true)
+/// Gives the bottle `identity`, first taking out what set wrote for any
+/// other identity of its `family`.
+pub(crate) fn set(
+    bottle: &Bottle,
+    identity: &GpuIdentity,
+    family: &[GpuIdentity],
+) -> Result<BottleChange> {
+    edit(bottle, Some(identity), family)
 }
 
-pub(crate) fn unset(bottle: &Bottle, identity: &GpuIdentity) -> Result<BottleChange> {
-    edit(bottle, identity, false)
+/// Takes out what set wrote for any identity of the bottle's `family`.
+pub(crate) fn unset(bottle: &Bottle, family: &[GpuIdentity]) -> Result<BottleChange> {
+    edit(bottle, None, family)
 }
 
-fn edit(bottle: &Bottle, identity: &GpuIdentity, add: bool) -> Result<BottleChange> {
+/// Takes out the settings set writes for every identity of `family` but
+/// `target`, then writes `target`'s.
+fn edit(
+    bottle: &Bottle,
+    target: Option<&GpuIdentity>,
+    family: &[GpuIdentity],
+) -> Result<BottleChange> {
     let mut conf = Conf::read(&bottle.dir)?;
     let Some(env) = conf.env() else {
         return Ok(skipped(format!(
@@ -258,34 +307,62 @@ fn edit(bottle: &Bottle, identity: &GpuIdentity, add: bool) -> Result<BottleChan
     };
     let backend = env.value(BACKEND_KEY).map(str::to_owned);
     let nvidia_extension = env.value(DXMT_NVIDIA_SWITCH.0) == Some(DXMT_NVIDIA_SWITCH.1);
-    let change = match backend.as_deref() {
-        Some("d3dmetal") => {
-            let wanted = d3dmetal_wanted(identity);
-            if add {
-                conf.add_env_entries(&env, &wanted)
-            } else {
-                conf.remove_env_entries(&env, &wanted)
-            }
-        }
+    let others: Vec<&GpuIdentity> = family.iter().filter(|i| Some(*i) != target).collect();
+    let (wanted, remove, add): (fn(&GpuIdentity) -> Wanted, Edit, Edit) = match backend.as_deref() {
+        Some("d3dmetal") => (d3dmetal_wanted, Conf::remove_env_entries, Conf::add_env_entries),
         // Unset also cleans a DXMT bottle whose extension was switched off.
-        Some("dxmt") if nvidia_extension || !add => {
-            let wanted = dxmt_wanted(identity);
-            if add {
-                conf.add_dxmt_options(&env, &wanted)
-            } else {
-                conf.remove_dxmt_options(&env, &wanted)
-            }
+        Some("dxmt") if nvidia_extension || target.is_none() => {
+            (dxmt_wanted, Conf::remove_dxmt_options, Conf::add_dxmt_options)
         }
-        Some("dxmt") => skipped("DXMT without its NVIDIA extension (DXMT_ENABLE_NVEXT=1) presents no NVIDIA card, so it was left as is".into()),
-        other => skipped(format!(
-            "backend {} has no GPU identity setting",
-            other.unwrap_or("not set")
-        )),
+        Some("dxmt") => return Ok(skipped("DXMT without its NVIDIA extension (DXMT_ENABLE_NVEXT=1) presents no NVIDIA card, so it was left as is".into())),
+        other => {
+            return Ok(skipped(format!(
+                "backend {} has no GPU identity setting",
+                other.unwrap_or("not set")
+            )));
+        }
     };
+    let removals: Vec<BottleChange> = others
+        .iter()
+        .filter_map(|other| {
+            conf.env()
+                .map(|env| remove(&mut conf, &env, &wanted(other)))
+        })
+        .collect();
+    let mut change = BottleChange {
+        changed: removals.iter().any(|r| r.changed),
+        removed: removals.iter().flat_map(|r| r.removed.clone()).collect(),
+        ..BottleChange::default()
+    };
+    match (target, conf.env()) {
+        (Some(target), Some(env)) => {
+            let added = add(&mut conf, &env, &wanted(target));
+            change.changed |= added.changed;
+            change.added = added.added;
+            change.kept_own = added.kept_own;
+        }
+        // A setting is the bottle's own only when it is no card's value;
+        // what one card's removal keeps may be another's.
+        (None, _) => change.kept_own = kept_by_all(&removals),
+        (Some(_), None) => {}
+    }
     if change.changed {
         conf.write()?;
     }
     Ok(change)
+}
+
+/// The settings every one of `removals` kept as the bottle's own.
+fn kept_by_all(removals: &[BottleChange]) -> Vec<String> {
+    let Some((first, rest)) = removals.split_first() else {
+        return Vec::new();
+    };
+    first
+        .kept_own
+        .iter()
+        .filter(|key| rest.iter().all(|r| r.kept_own.contains(key)))
+        .cloned()
+        .collect()
 }
 
 fn skipped(reason: String) -> BottleChange {
@@ -297,6 +374,9 @@ fn skipped(reason: String) -> BottleChange {
 
 /// Settings and the values set would write, in the order it writes them.
 type Wanted = Vec<(&'static str, String)>;
+
+/// Adds or removes one identity's settings in a bottle's file.
+type Edit = fn(&mut Conf, &Env, &Wanted) -> BottleChange;
 
 fn d3dmetal_wanted(identity: &GpuIdentity) -> Wanted {
     vec![

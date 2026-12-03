@@ -1,23 +1,12 @@
 import Foundation
 
-extension RunnerKind {
-    /// The card Cuvee's identity patch makes a runner of this family report:
-    /// the RTX 5090 for CrossOver, the RTX 4090 for every Yaagl edition.
-    public var patchedCard: String {
-        switch self {
-        case .crossover: "RTX 5090"
-        case .yaagl: "RTX 4090"
-        }
-    }
-}
-
 extension Runner {
     /// What games on this runner see as their graphics card, as far as the
     /// engine's reading of its Wine tells: one short line for the sidebar.
     public var reportedCard: String {
         switch wine {
         case .original: "Apple GPU"
-        case .patched: kind.patchedCard
+        case .patched: card?.title ?? "NVIDIA card"
         case .patchedEarlierIdentity: "Earlier RTX identity"
         case .partlyPatched: "Partly patched"
         case .patchedUnsigned: "Patch not signed"
@@ -87,7 +76,7 @@ extension AppModel {
         case .untouched: "Not changed by Cuvee"
         case .consistent:
             if case .patched = runner.wine {
-                "Patched"
+                patchedOtherCard(of: runner).map { "Patched as \($0.title)" } ?? "Patched"
             } else {
                 "\(Self.cuveeParts(of: runner)) installed, Wine not patched"
             }

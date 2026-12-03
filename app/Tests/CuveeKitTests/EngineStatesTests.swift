@@ -148,7 +148,7 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
 @Test @MainActor func applyTakesTheWholeFamily() async {
     let model = await loaded(.allStates)
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
-    guard case .applyWineIdentity(_, let bottles) = model.plannedJobs().first else {
+    guard case .applyWineIdentity(_, let bottles, _) = model.plannedJobs().first else {
         Issue.record("ticking a runner must plan a Wine job")
         return
     }
@@ -385,13 +385,13 @@ func signInSheetStaysOnApple(url: String, allowed: Bool) {
     let model = await loaded(.fresh)
     model.wantsDXMTD3D12 = true
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
-    guard case .installDXMT(_, let withoutIt, _, _) = model.plannedJobs().first else {
+    guard case .installDXMT(_, let withoutIt, _, _, _) = model.plannedJobs().first else {
         Issue.record("ticking a DXMT row must plan a DXMT job")
         return
     }
     #expect(!withoutIt)
     model.chosenDXMTBuildID = Sample.dxmtBuilds.first { $0.carriesD3D12 == true }?.id
-    guard case .installDXMT(_, let withIt, _, _) = model.plannedJobs().first else { return }
+    guard case .installDXMT(_, let withIt, _, _, _) = model.plannedJobs().first else { return }
     #expect(withIt)
 }
 

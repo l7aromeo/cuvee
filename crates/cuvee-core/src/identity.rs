@@ -8,18 +8,147 @@ pub const NVIDIA_VENDOR_ID: u16 = 0x10DE;
 
 /// NV_GPU_ARCHITECTURE_* and NV_GPU_ARCH_IMPLEMENTATION_* from NVIDIA's
 /// nvapi.h, as NvAPI_GPU_GetArchInfo returns them.
+///
+/// Values from nvapi.h at github.com/NVIDIA/nvapi commit 51e5aae
+/// (2026-11-10): the architectures at lines 2770-2771, the implementations
+/// at lines 2870-2874. NVIDIA publishes implementations for no other Ada or
+/// Blackwell chip, which is why no other card can be offered.
 pub mod arch {
     /// AD100: the RTX 40 series.
     pub const AD100: u32 = 0x190;
     /// AD102: the RTX 4090 chip.
     pub const AD102: u32 = 0x2;
-    /// AD104: what D3DMetal 4.0b3 reports out of the box.
+    /// AD103: the RTX 4080 chip.
+    pub const AD103: u32 = 0x3;
+    /// AD104: the RTX 4070 chip, and what D3DMetal 4.0b3 reports out of the
+    /// box.
     pub const AD104: u32 = 0x4;
     /// GB200: the RTX 50 series.
     pub const GB200: u32 = 0x1B0;
     /// GB202: the RTX 5090 chip.
     pub const GB202: u32 = 0x2;
 }
+
+/// A card a runner can be made to report: a desktop GeForce whose every
+/// value has a source, and whose names fit every patch site. A card that
+/// does not fit is not offered, never shortened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Card {
+    Rtx4090,
+    Rtx5090,
+    Rtx4070,
+    Rtx4080,
+}
+
+impl Card {
+    /// Every card, in the order the window offers them: the RTX 4090 and
+    /// RTX 5090 first.
+    pub const ALL: [Card; 4] = [Card::Rtx4090, Card::Rtx5090, Card::Rtx4070, Card::Rtx4080];
+
+    /// The card every runner reports until another is picked.
+    pub const DEFAULT: Card = Card::Rtx4090;
+
+    /// The values that make this card, each from its source.
+    ///
+    /// PCI device ids and chips from pci.ids (pci-ids.ucw.cz, Last-Modified
+    /// 2026-12-02), desktop GeForce entries: 2684 AD102 RTX 4090, 2704 AD103
+    /// RTX 4080, 2786 AD104 RTX 4070, 2B85 GB202 RTX 5090. Where pci.ids
+    /// lists a model on two chips (the RTX 4080 also on AD102, the RTX 4070
+    /// also on AD103), the id is the one on the chip nvapi.h gives an
+    /// implementation for. The names are NVIDIA's Windows device names.
+    const fn values(self) -> CardValues {
+        match self {
+            Card::Rtx4090 => CardValues {
+                name: "NVIDIA GeForce RTX 4090",
+                device_id: 0x2684,
+                nvapi_name: "RTX 4090",
+                architecture: arch::AD100,
+                implementation: arch::AD102,
+            },
+            Card::Rtx5090 => CardValues {
+                name: "NVIDIA GeForce RTX 5090",
+                device_id: 0x2B85,
+                nvapi_name: "RTX 5090",
+                architecture: arch::GB200,
+                implementation: arch::GB202,
+            },
+            Card::Rtx4070 => CardValues {
+                name: "NVIDIA GeForce RTX 4070",
+                device_id: 0x2786,
+                nvapi_name: "RTX 4070",
+                architecture: arch::AD100,
+                implementation: arch::AD104,
+            },
+            Card::Rtx4080 => CardValues {
+                name: "NVIDIA GeForce RTX 4080",
+                device_id: 0x2704,
+                nvapi_name: "RTX 4080",
+                architecture: arch::AD100,
+                implementation: arch::AD103,
+            },
+        }
+    }
+
+    /// Where the card is in [`Card::ALL`] and in each kind's identities,
+    /// which list the cards in the order they are declared.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The card's short name, as NVAPI gives it: `RTX 4090`.
+    pub fn short_name(self) -> &'static str {
+        self.values().nvapi_name
+    }
+}
+
+/// What a card is, apart from the driver a runner kind reports with it.
+struct CardValues {
+    name: &'static str,
+    device_id: u16,
+    nvapi_name: &'static str,
+    architecture: u32,
+    implementation: u32,
+}
+
+/// `card` with `driver` and `branch`.
+const fn with_driver(card: Card, driver: DriverVersion, branch: &'static str) -> GpuIdentity {
+    let v = card.values();
+    GpuIdentity {
+        name: v.name,
+        vendor_id: NVIDIA_VENDOR_ID,
+        device_id: v.device_id,
+        nvapi_name: v.nvapi_name,
+        driver,
+        branch,
+        architecture: v.architecture,
+        implementation: v.implementation,
+    }
+}
+
+/// The driver Cuvee's identities report: 999.99, the highest number a
+/// driver's five digits hold, so no driver a game asks for is newer.
+const CUVEE_DRIVER: DriverVersion = DriverVersion(99_999);
+/// CrossOver's branch for that driver.
+const CROSSOVER_BRANCH: &str = "r999_99";
+/// Yaagl's branch: DXMT answers r<NVAPI_SDK_VERSION>_000, and its NVAPI
+/// headers are 57218, so DXMT's NVAPI as shipped agrees with Yaagl's Wine.
+const YAAGL_BRANCH: &str = "r57218_000";
+
+/// CrossOver's identity for each card, in the order of [`Card::ALL`].
+pub const CROSSOVER_IDENTITIES: [GpuIdentity; 4] = [
+    with_driver(Card::ALL[0], CUVEE_DRIVER, CROSSOVER_BRANCH),
+    with_driver(Card::ALL[1], CUVEE_DRIVER, CROSSOVER_BRANCH),
+    with_driver(Card::ALL[2], CUVEE_DRIVER, CROSSOVER_BRANCH),
+    with_driver(Card::ALL[3], CUVEE_DRIVER, CROSSOVER_BRANCH),
+];
+
+/// Yaagl's identity for each card, in the order of [`Card::ALL`].
+pub const YAAGL_IDENTITIES: [GpuIdentity; 4] = [
+    with_driver(Card::ALL[0], CUVEE_DRIVER, YAAGL_BRANCH),
+    with_driver(Card::ALL[1], CUVEE_DRIVER, YAAGL_BRANCH),
+    with_driver(Card::ALL[2], CUVEE_DRIVER, YAAGL_BRANCH),
+    with_driver(Card::ALL[3], CUVEE_DRIVER, YAAGL_BRANCH),
+];
 
 /// Room for the card name in winemac.so: three 8-byte immediates, one byte
 /// of which is the terminator.
@@ -98,34 +227,16 @@ pub struct GpuIdentity {
 }
 
 impl GpuIdentity {
-    /// What CrossOver is made to report.
-    pub const CROSSOVER: GpuIdentity = GpuIdentity {
-        name: "NVIDIA GeForce RTX 5090",
-        vendor_id: NVIDIA_VENDOR_ID,
-        device_id: 0x2B85,
-        nvapi_name: "RTX 5090",
-        driver: DriverVersion(99_999),
-        branch: "r999_99",
-        architecture: arch::GB200,
-        implementation: arch::GB202,
-    };
+    /// CrossOver's identity for the RTX 5090, the card it reported before
+    /// a card could be picked.
+    pub const CROSSOVER: GpuIdentity = with_driver(Card::Rtx5090, CUVEE_DRIVER, CROSSOVER_BRANCH);
 
-    /// What Yaagl is made to report: the card DXMT's own NVAPI describes
-    /// once its NVIDIA extension is on (nvapi.cpp: GetFullName, GetArchInfo,
-    /// GetDriverAndBranchVersion), with the RTX 4090's real PCI id, which
-    /// DXMT itself does not report. DXGI's CheckInterfaceSupport keeps
-    /// answering 65535.65535.65535.65535, which is DXMT's own answer.
-    pub const YAAGL: GpuIdentity = GpuIdentity {
-        name: "NVIDIA GeForce RTX 4090",
-        vendor_id: NVIDIA_VENDOR_ID,
-        device_id: 0x2684,
-        nvapi_name: "RTX 4090",
-        driver: DriverVersion(99_999),
-        // DXMT answers r<NVAPI_SDK_VERSION>_000; its NVAPI headers are 57218.
-        branch: "r57218_000",
-        architecture: arch::AD100,
-        implementation: arch::AD102,
-    };
+    /// Yaagl's identity for the RTX 4090: the card DXMT's own NVAPI
+    /// describes once its NVIDIA extension is on (nvapi.cpp: GetFullName,
+    /// GetArchInfo, GetDriverAndBranchVersion), with the RTX 4090's real PCI
+    /// id, which DXMT itself does not report. DXGI's CheckInterfaceSupport
+    /// keeps answering 65535.65535.65535.65535, which is DXMT's own answer.
+    pub const YAAGL: GpuIdentity = with_driver(Card::Rtx4090, CUVEE_DRIVER, YAAGL_BRANCH);
 
     /// The card name, padded with zeros to the three immediates winemac.so
     /// stores it in.
@@ -220,6 +331,31 @@ fn fixed_ascii<const N: usize>(text: &str, what: &str) -> Result<[u8; N]> {
     Ok(out)
 }
 
+/// What tests written before cards could be picked need.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::path::PathBuf;
+
+    use super::Card;
+
+    /// Each runner at `paths` with the card its kind reported before a
+    /// card could be picked: the RTX 4090 for a Yaagl folder, the RTX 5090
+    /// for anything else.
+    pub(crate) fn legacy_cards(paths: &[PathBuf]) -> Vec<(PathBuf, Card)> {
+        paths
+            .iter()
+            .map(|path| {
+                let card = if crate::yaagl::inspect(path).is_some() {
+                    Card::Rtx4090
+                } else {
+                    Card::Rtx5090
+                };
+                (path.clone(), card)
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +429,82 @@ mod tests {
             b"NVIDIA GeForce RTX 4090"
         );
         assert_eq!(id.driver_string_bytes().unwrap(), b"32.0.19.9999\0");
+    }
+
+    #[test]
+    fn every_card_fits_every_site_for_every_kind() {
+        for identities in [&CROSSOVER_IDENTITIES, &YAAGL_IDENTITIES] {
+            for id in identities {
+                assert!(id.winemac_name().is_ok(), "{}", id.name);
+                assert!(id.nvapi_name_bytes().is_ok(), "{}", id.nvapi_name);
+                assert!(id.driver_string_bytes().is_ok(), "{}", id.name);
+            }
+        }
+        // Only D3DMetal, which only CrossOver has, holds the branch in
+        // seven characters; DXMT keeps its own branch's length.
+        for id in &CROSSOVER_IDENTITIES {
+            assert!(id.branch_bytes().is_ok(), "{}", id.branch);
+        }
+    }
+
+    #[test]
+    fn each_card_carries_its_cited_values() {
+        let values = |card: Card| {
+            let id = &CROSSOVER_IDENTITIES[card.index()];
+            (
+                id.device_id,
+                id.nvapi_name,
+                id.architecture,
+                id.implementation,
+            )
+        };
+        assert_eq!(
+            values(Card::Rtx4090),
+            (0x2684, "RTX 4090", arch::AD100, arch::AD102)
+        );
+        assert_eq!(
+            values(Card::Rtx5090),
+            (0x2B85, "RTX 5090", arch::GB200, arch::GB202)
+        );
+        assert_eq!(
+            values(Card::Rtx4070),
+            (0x2786, "RTX 4070", arch::AD100, arch::AD104)
+        );
+        assert_eq!(
+            values(Card::Rtx4080),
+            (0x2704, "RTX 4080", arch::AD100, arch::AD103)
+        );
+        for card in Card::ALL {
+            let id = &CROSSOVER_IDENTITIES[card.index()];
+            assert_eq!(id.name, format!("NVIDIA GeForce {}", id.nvapi_name));
+            assert_eq!(card.short_name(), id.nvapi_name);
+        }
+    }
+
+    #[test]
+    fn the_kinds_differ_only_in_the_branch() {
+        for card in Card::ALL {
+            let crossover = &CROSSOVER_IDENTITIES[card.index()];
+            let yaagl = &YAAGL_IDENTITIES[card.index()];
+            assert_eq!(crossover.branch, "r999_99");
+            assert_eq!(yaagl.branch, "r57218_000");
+            assert_eq!(
+                GpuIdentity {
+                    branch: crossover.branch,
+                    ..yaagl.clone()
+                },
+                *crossover
+            );
+        }
+    }
+
+    #[test]
+    fn the_picker_s_order_puts_the_rtx_4090_and_5090_first_and_4090_by_default() {
+        assert_eq!(Card::ALL[..2], [Card::Rtx4090, Card::Rtx5090]);
+        assert_eq!(Card::DEFAULT, Card::Rtx4090);
+        for (index, card) in Card::ALL.into_iter().enumerate() {
+            assert_eq!(card.index(), index);
+        }
     }
 
     #[test]

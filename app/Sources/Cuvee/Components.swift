@@ -82,6 +82,27 @@ enum BottleIdentityText {
 
 /// The GPTK versions Apple offers, or why there are none, in the engine's
 /// words. Shared by every CrossOver page: one version is chosen for all.
+/// The card a runner is to report: the two most asked for first, then the
+/// rest. Every card offered has its identity cited end to end.
+struct CardPicker: View {
+    @Bindable var model: AppModel
+    let runner: Runner
+
+    var body: some View {
+        Picker(
+            "Card",
+            selection: Binding(
+                get: { model.card(for: runner) },
+                set: { card in Task { await model.pick(card, for: runner) } })
+        ) {
+            ForEach(CuveeKit.Card.featured, id: \.self) { Text($0.title).tag($0) }
+            Divider()
+            ForEach(CuveeKit.Card.others, id: \.self) { Text($0.title).tag($0) }
+        }
+        .disabled(model.run.isRunning)
+    }
+}
+
 struct GPTKVersionPicker: View {
     @Bindable var model: AppModel
 

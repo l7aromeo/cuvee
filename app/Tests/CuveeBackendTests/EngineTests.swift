@@ -191,7 +191,7 @@ private let madeUpRelease = GptkRelease(
     #expect(runner.renderBackend == .dxmt)
 
     do {
-        _ = try world.engine.applyIdentity(runner: yaagl, bottles: [bottle], listener: Heard())
+        _ = try world.engine.applyIdentity(runner: yaagl, bottles: [bottle], card: .rtx4090, listener: Heard())
         Issue.record("a bottle was accepted for a runner that has none")
     } catch let EngineError.NoBottles(path, runner, message) {
         #expect(path == bottle)
@@ -220,7 +220,7 @@ private let madeUpRelease = GptkRelease(
     let heard = Heard()
 
     let report = try world.engine.applyIdentity(
-        runner: World.path(world.app), bottles: [World.path(world.bottle)], listener: heard)
+        runner: World.path(world.app), bottles: [World.path(world.bottle)], card: .rtx4090, listener: heard)
 
     let bottle = try #require(report.bottles.first)
     // The bundle has no Wine, so nothing reports the identity and the engine
@@ -266,7 +266,8 @@ private let madeUpRelease = GptkRelease(
 
     #expect {
         try world.engine.installGptk(
-            apps: [World.path(world.app)], bottles: [], release: madeUpRelease, jar: jar, listener: heard,
+            apps: [RunnerCard(runner: World.path(world.app), card: .rtx4090)], bottles: [], release: madeUpRelease,
+            jar: jar, listener: heard,
             cancel: cancel)
     } throws: { error in
         guard case EngineError.Cancelled = error else { return false }
@@ -284,7 +285,8 @@ private let madeUpRelease = GptkRelease(
 
     #expect {
         try world.engine(keys: Keys(failure: "The Keychain is locked.")).installGptk(
-            apps: [World.path(world.app)], bottles: [], release: madeUpRelease, jar: jar, listener: heard,
+            apps: [RunnerCard(runner: World.path(world.app), card: .rtx4090)], bottles: [], release: madeUpRelease,
+            jar: jar, listener: heard,
             cancel: CancelToken())
     } throws: { error in
         guard case EngineError.Failed(let message) = error else { return false }

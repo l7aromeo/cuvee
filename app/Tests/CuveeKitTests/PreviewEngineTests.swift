@@ -48,7 +48,7 @@ private let signedIn = AppleSession(
     #expect(
         events.suffix(2) == [
             .finished(target: Sample.crossOverPreview, .done),
-            .notes(target: Sample.crossOverPreview, [BackendEngine.nvapiPatchedNote]),
+            .notes(target: Sample.crossOverPreview, [BackendEngine.nvapiPatchedNote(.rtx4090)]),
         ])
 }
 

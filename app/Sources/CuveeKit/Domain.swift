@@ -204,6 +204,37 @@ public enum ComponentState: Sendable, Hashable {
 
 /// A GPTK folder inside a runner, as the engine found it: CrossOver 27 has
 /// apple_gptk and the older apple_gptk3.
+/// A card a runner can be made to report, as the engine offers them: each
+/// value cited, each name fitting every place it is written.
+public enum Card: String, Sendable, Hashable, CaseIterable, Codable {
+    case rtx4090
+    case rtx5090
+    case rtx4070
+    case rtx4080
+
+    /// The card every runner reports until another is picked.
+    public static let `default`: Card = .rtx4090
+
+    /// The cards the picker shows above its divider.
+    public static let featured: [Card] = [.rtx4090, .rtx5090]
+
+    /// The rest, below the divider, in ascending order.
+    public static let others: [Card] = [.rtx4070, .rtx4080]
+
+    /// NVIDIA's short name, as NVAPI gives it.
+    public var title: String {
+        switch self {
+        case .rtx4090: "RTX 4090"
+        case .rtx5090: "RTX 5090"
+        case .rtx4070: "RTX 4070"
+        case .rtx4080: "RTX 4080"
+        }
+    }
+
+    /// The name Wine's device list and DXGI give it.
+    public var fullName: String { "NVIDIA GeForce \(title)" }
+}
+
 public struct GPTKFolder: Sendable, Hashable {
     /// Folder name, for example "apple_gptk3".
     public var name: String
@@ -211,11 +242,14 @@ public struct GPTKFolder: Sendable, Hashable {
     public var version: String?
     /// State of the GPU identity patch on its D3DMetal, when reported.
     public var identity: PatchState?
+    /// The card its D3DMetal reports, when it holds one of Cuvee's.
+    public var card: Card?
 
-    public init(name: String, version: String?, identity: PatchState? = nil) {
+    public init(name: String, version: String?, identity: PatchState? = nil, card: Card? = nil) {
         self.name = name
         self.version = version
         self.identity = identity
+        self.card = card
     }
 }
 
@@ -252,7 +286,12 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// The engine's GPTK view reports this (`original_kept`); the bridge
     /// (GPTK pull request 7) may bring it with the install's source.
     public var gptkOriginalKept: Bool?
+    /// The card Wine reports when every file holds one of Cuvee's; `wine`
+    /// is judged against it, or against the default card without one.
+    public var card: Card?
     public var dxmt: ComponentState
+    /// The card DXMT's NVAPI tells, when it tells one of Cuvee's.
+    public var dxmtCard: Card?
     /// What the engine read of its DXMT folder beyond the state, one
     /// sentence each: its NVAPI, Direct3D 12, and whether the vendor's
     /// folder is kept for Restore.
@@ -276,7 +315,9 @@ public struct Runner: Identifiable, Sendable, Hashable {
         gptk: ComponentState = .notApplicable,
         gptkFolders: [GPTKFolder] = [],
         gptkOriginalKept: Bool? = nil,
+        card: Card? = nil,
         dxmt: ComponentState = .notApplicable,
+        dxmtCard: Card? = nil,
         dxmtNotes: [String] = [],
         dxmtHasD3D12: Bool = false,
         blockers: [Blocker] = [],
@@ -293,7 +334,9 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.gptk = gptk
         self.gptkFolders = gptkFolders
         self.gptkOriginalKept = gptkOriginalKept
+        self.card = card
         self.dxmt = dxmt
+        self.dxmtCard = dxmtCard
         self.dxmtNotes = dxmtNotes
         self.dxmtHasD3D12 = dxmtHasD3D12
         self.blockers = blockers
@@ -365,6 +408,8 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     public var runner: RunnerKind
     public var backend: GraphicsBackend
     public var identity: BottleIdentity
+    /// The card whose every identity setting the bottle holds.
+    public var card: Card?
     public var gptk: ComponentState
     /// What GPTK and DXMT put in the bottle, file by file, as the engine
     /// read it: whether the bottle trusts Cuvee's signing root first, then
@@ -388,6 +433,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         runner: RunnerKind,
         backend: GraphicsBackend,
         identity: BottleIdentity,
+        card: Card? = nil,
         gptk: ComponentState = .absent,
         mirrorParts: [WinePart] = [],
         dxmt: ComponentState = .absent,
@@ -401,6 +447,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         self.runner = runner
         self.backend = backend
         self.identity = identity
+        self.card = card
         self.gptk = gptk
         self.mirrorParts = mirrorParts
         self.dxmt = dxmt

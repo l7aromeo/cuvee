@@ -55,7 +55,7 @@ private func modelWithABrokenBottle(_ world: MadeUpWorld) async throws -> (AppMo
     let (model, _) = try await modelWithABrokenBottle(world)
     model.setSelected(true, world.crossOver, in: .wine)
 
-    guard case .applyWineIdentity(_, let bottles) = model.plannedJobs().first else {
+    guard case .applyWineIdentity(_, let bottles, _) = model.plannedJobs().first else {
         Issue.record("ticking CrossOver must plan a Wine job")
         return
     }

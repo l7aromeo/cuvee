@@ -67,10 +67,11 @@ use crate::dxmt::nvapi::{self, NvapiState};
 use crate::gptk::install as gptk_install;
 use crate::gptk::mirror as gptk_mirror;
 use crate::identity::{
-    CROSSOVER_EARLIER, DriverVersion, EarlierIdentity, Field, GpuIdentity, NVIDIA_VENDOR_ID,
+    CROSSOVER_EARLIER, Card, DriverVersion, EarlierIdentity, Field, GpuIdentity, NVIDIA_VENDOR_ID,
 };
 use crate::patch::{Held, Inspection, Site, Target};
 use crate::paths::Paths;
+use crate::runner::RunnerKind;
 use crate::sites::{self, d3dmetal_original};
 use crate::yaagl::YaaglInstall;
 use crate::yaagl::settings::{
@@ -218,7 +219,7 @@ enum Seen {
 type SitesFor = fn(&GpuIdentity, &[EarlierIdentity]) -> crate::error::Result<Vec<Site>>;
 
 /// Every identity a binary built by `sites_for` may hold besides `own`:
-/// the other runner kind's, then each in `earlier`. One that cannot be
+/// each runner kind's for every card, then each in `earlier`. One that cannot be
 /// written into the binary, such as Yaagl's branch into D3DMetal, is none
 /// of its forms.
 fn other_forms(
@@ -226,8 +227,7 @@ fn other_forms(
     own: &GpuIdentity,
     earlier: &[EarlierIdentity],
 ) -> Vec<EarlierIdentity> {
-    [GpuIdentity::CROSSOVER, GpuIdentity::YAAGL]
-        .into_iter()
+    all_identities()
         .filter(|identity| identity != own)
         .map(|identity| EarlierIdentity {
             identity,
@@ -465,17 +465,26 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
         Some(Err(why)) => return unknown(why),
         Some(Ok(true)) | None => {}
     }
-    let crossover = &GpuIdentity::CROSSOVER;
-    let (card, driver) = match nvapi::inspect(&data, crossover) {
-        NvapiState::Original => (
+    let shipped = || {
+        (
             until_nul(nvapi::SHIPPED_NAME),
             nvapi_driver(nvapi::SHIPPED_DRIVER, nvapi::SHIPPED_BRANCH),
+        )
+    };
+    let first = nvapi::inspect(&data, &GpuIdentity::CROSSOVER);
+    let patched =
+        all_identities().find(|identity| nvapi::inspect(&data, identity) == NvapiState::Patched);
+    let (card, driver) = match (first, patched) {
+        (NvapiState::Original, _) => shipped(),
+        (_, Some(identity)) => (
+            identity.nvapi_name.to_owned(),
+            nvapi_driver(identity.driver, identity.branch),
         ),
-        NvapiState::Patched => (
-            crossover.nvapi_name.to_owned(),
-            nvapi_driver(crossover.driver, crossover.branch),
+        (NvapiState::Unrecognised { why }, None) => return unknown(format!("{name}: {why}.")),
+        (NvapiState::Patched, None) => (
+            GpuIdentity::CROSSOVER.nvapi_name.to_owned(),
+            nvapi_driver(GpuIdentity::CROSSOVER.driver, GpuIdentity::CROSSOVER.branch),
         ),
-        NvapiState::Unrecognised { why } => return unknown(format!("{name}: {why}.")),
     };
     LayerReport {
         card: Some(card),
@@ -583,8 +592,9 @@ fn in_order(mut layers: Vec<LayerReport>) -> GamesSee {
     GamesSee { layers }
 }
 
-pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall) -> GamesSee {
-    let own = &GpuIdentity::CROSSOVER;
+/// What each layer of a CrossOver tells, with remedies toward `card`.
+pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall, card: Card) -> GamesSee {
+    let own = RunnerKind::CrossOver.identity(card);
     let earlier = CROSSOVER_EARLIER;
     let mut layers = vec![wine_devices(
         install.wine_targets(paths, own),
@@ -628,8 +638,9 @@ pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall) -> GamesSee {
     remedied(in_order(judged_by_first(layers)), own, &Scope::CrossOver)
 }
 
-pub(crate) fn yaagl(paths: &Paths, install: &YaaglInstall) -> GamesSee {
-    let own = &GpuIdentity::YAAGL;
+/// What each layer of a Yaagl folder tells, with remedies toward `card`.
+pub(crate) fn yaagl(paths: &Paths, install: &YaaglInstall, card: Card) -> GamesSee {
+    let own = RunnerKind::Yaagl.identity(card);
     let mut layers = vec![wine_devices(
         install.wine_targets(paths, own),
         sites::yaagl_winemac,
@@ -655,9 +666,14 @@ pub(crate) fn yaagl(paths: &Paths, install: &YaaglInstall) -> GamesSee {
 /// Every identity Cuvee knows a Wine to hold: each runner kind's, then
 /// those earlier tools wrote.
 fn known_identities() -> impl Iterator<Item = GpuIdentity> {
-    [GpuIdentity::CROSSOVER, GpuIdentity::YAAGL]
+    all_identities().chain(CROSSOVER_EARLIER.iter().map(|e| e.identity.clone()))
+}
+
+/// Every runner kind's identity for every card.
+fn all_identities() -> impl Iterator<Item = GpuIdentity> {
+    RunnerKind::ALL
         .into_iter()
-        .chain(CROSSOVER_EARLIER.iter().map(|e| e.identity.clone()))
+        .flat_map(|kind| kind.identities().iter().cloned())
 }
 
 /// A PCI id as `10DE:2B85`, with the card's short name where an identity
@@ -1105,8 +1121,9 @@ pub(crate) fn bottle(
     install: &CrossOverInstall,
     bottle: &Path,
     settings: &GpuSettings,
+    card: Card,
 ) -> GamesSee {
-    let own = &GpuIdentity::CROSSOVER;
+    let own = RunnerKind::CrossOver.identity(card);
     let wine = wine_devices(
         install.wine_targets(paths, own),
         sites::winemac,
