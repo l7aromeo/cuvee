@@ -359,38 +359,41 @@ func signInSheetStaysOnApple(url: String, allowed: Bool) {
 
 // MARK: - Direct3D 12
 
-@Test @MainActor func direct3D12IsOffByDefaultAndNeedsABuildWithIt() async {
+@Test @MainActor func direct3D12IsOffByDefaultAndNeedsABuildWithIt() async throws {
     let model = await loaded(.fresh)
-    #expect(!model.wantsDXMTD3D12)
-    // Whether the latest release has it is not known before it is downloaded.
+    let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    #expect(!model.wantsDXMTD3D12(for: preview))
+    // With nothing picked the switch is judged by the build the runner
+    // holds, and whether that release has it is not known before it is
+    // downloaded.
     #expect(
-        model.dxmtD3D12Eligibility
+        model.dxmtD3D12Eligibility(for: preview)
             == .unavailable(
-                "Whether v0.80 has Direct3D 12 is known once it is downloaded. Recent builds of main have it."))
-    model.wantsDXMTD3D12 = true
-    #expect(!model.installsDXMTD3D12)
+                "Whether v0.71 has Direct3D 12 is known once it is downloaded. Recent builds of main have it."))
+    model.d3d12Choices[preview.path] = true
+    #expect(!model.installsDXMTD3D12(for: preview))
 
-    model.chosenDXMTBuildID = Sample.dxmtBuilds.first { $0.carriesD3D12 == false }?.id
+    model.dxmtPicks[preview.path] = Sample.dxmtBuilds.first { $0.carriesD3D12 == false }?.id
     #expect(
-        model.dxmtD3D12Eligibility
+        model.dxmtD3D12Eligibility(for: preview)
             == .unavailable("c47d8e2 is built without Direct3D 12. Recent builds of main have it."))
-    #expect(!model.installsDXMTD3D12)
+    #expect(!model.installsDXMTD3D12(for: preview))
 
-    model.chosenDXMTBuildID = Sample.dxmtBuilds.first { $0.carriesD3D12 == true }?.id
-    #expect(model.dxmtD3D12Eligibility == .available)
-    #expect(model.installsDXMTD3D12)
+    model.dxmtPicks[preview.path] = Sample.dxmtBuilds.first { $0.carriesD3D12 == true }?.id
+    #expect(model.dxmtD3D12Eligibility(for: preview) == .available)
+    #expect(model.installsDXMTD3D12(for: preview))
 }
 
 @Test @MainActor func direct3D12ReachesTheJobOnlyForABuildWithIt() async {
     let model = await loaded(.fresh)
-    model.wantsDXMTD3D12 = true
+    model.d3d12Choices[Sample.crossOverPreview] = true
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
     guard case .installDXMT(_, let withoutIt, _, _, _) = model.plannedJobs().first else {
         Issue.record("ticking a DXMT row must plan a DXMT job")
         return
     }
     #expect(!withoutIt)
-    model.chosenDXMTBuildID = Sample.dxmtBuilds.first { $0.carriesD3D12 == true }?.id
+    model.dxmtPicks[Sample.crossOverPreview] = Sample.dxmtBuilds.first { $0.carriesD3D12 == true }?.id
     guard case .installDXMT(_, let withIt, _, _, _) = model.plannedJobs().first else { return }
     #expect(withIt)
 }

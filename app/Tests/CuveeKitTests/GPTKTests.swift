@@ -178,6 +178,29 @@ private func tickGPTK(_ model: AppModel) async {
     model.setSelected(true, preview, in: .gptk)
 }
 
+@Test @MainActor func everyInstallASignInStoppedIsMadeAgainAfterIt() async throws {
+    // Two versions, two jobs: Apple ends the session at the first, and the
+    // second finds no session. The sign-in makes both again.
+    let crossOver = Sample.crossOver
+    let engine = PreviewEngine(scenario: .twoCrossOvers, stepDelay: .zero)
+    let (model, _) = signedInModel(engine)
+    await model.refresh()
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: try #require(model.runners.first { $0.path == preview }))
+    model.setSelected(true, crossOver, in: .gptk)
+    #expect(model.plannedJobs().count == 2)
+    await engine.setAcceptsSession(false)
+    await model.apply()
+    #expect(model.results[ResultKey(.gptk, crossOver)] == .failed(Sample.signInNeededSentence))
+    #expect(model.results[ResultKey(.gptk, preview)] == .failed(AppModel.signInExpired))
+
+    await engine.setAcceptsSession(true)
+    await model.signedIn(with: newCookies)
+    #expect(model.results[ResultKey(.gptk, crossOver)] == .done)
+    #expect(model.results[ResultKey(.gptk, preview)] == .done)
+    #expect(model.runners.first { $0.path == crossOver }?.gptk == .installed(version: "4.0 beta 3"))
+    #expect(model.runners.first { $0.path == preview }?.gptk == .installed(version: "4.0 beta 2"))
+}
+
 @Test @MainActor func anInstallThatNeedsSignInIsMadeAgainAfterIt() async {
     let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero)
     let (model, _) = signedInModel(engine)
@@ -277,7 +300,7 @@ private func tickGPTK(_ model: AppModel) async {
     #expect(terms.acceptedGPTKTerms)
     #expect(model.runners.first { $0.path == preview }?.gptk == .installed(version: "4.0 beta 3"))
 
-    model.chosenGPTKVersionID = Sample.gptkVersions[1].id
+    model.gptkPicks[preview] = Sample.gptkVersions[1].id
     model.setSelected(true, preview, in: .gptk)
     await model.apply()
     #expect(!model.isAskingForGPTKTerms)

@@ -117,8 +117,8 @@ enum InfoText {
     static func dxmtInstall(restorable: Bool) -> String {
         let replaces = """
             Replaces the DXMT files inside the runner (lib/dxmt for CrossOver, the dxmt folder and Wine's \
-            library folders for Yaagl) with the chosen build. The build picker starts on the build \
-            installed, unless a newer release is out.
+            library folders for Yaagl) with the chosen build. Each runner has its own pick, which starts \
+            on the latest release; the badge shows the build the runner has.
             """
         guard restorable else { return replaces }
         return replaces

@@ -102,7 +102,7 @@ struct CardPicker: View {
 }
 
 /// The GPTK versions Apple offers, or why there are none, in the engine's
-/// words. Shared by every CrossOver page: one version is chosen for all.
+/// words. Each runner has its own pick.
 struct GPTKVersionPicker: View {
     @Bindable var model: AppModel
     /// The page the picker is on: a pick queues its runner's install.
@@ -141,18 +141,21 @@ struct GPTKVersionPicker: View {
             failure(message, symbol: "tray", tint: .secondary)
         case .failed(let message):
             failure(message, symbol: "exclamationmark.octagon.fill", tint: .red)
-        case .loaded(let versions):
+        case .loaded:
+            // The default, Apple's newest, is listed once at the top; then
+            // the rest of the versions offered.
+            let offered = model.gptkPickerVersions
             Picker(
                 "Version",
                 selection: Binding(
-                    get: { model.chosenGPTKVersionID },
-                    set: { model.pickGPTKVersion($0, onPageOf: runner) })
+                    get: { model.gptkPickerChoice(of: runner) },
+                    set: { model.pickGPTKVersion($0, for: runner) })
             ) {
-                if let latest = versions.first {
+                if let latest = offered.first {
                     Text("Latest (\(latest.version))").tag(String?.none)
                 }
                 Divider()
-                ForEach(versions.dropFirst()) { version in
+                ForEach(offered.dropFirst()) { version in
                     Text(label(version)).tag(Optional(version.id))
                 }
             }
@@ -231,8 +234,8 @@ struct GPTKTermsSheet: View {
     }
 }
 
-/// DXMT's build picker and Direct3D 12 switch, shared by every page with a
-/// DXMT row: one build is chosen for all.
+/// A runner's DXMT build picker and Direct3D 12 switch: each runner has
+/// its own pick.
 struct DXMTControls: View {
     @Bindable var model: AppModel
     /// The page's runner: a pick queues its install. Yaagl's launcher has
@@ -259,21 +262,18 @@ struct DXMTControls: View {
             Toggle(
                 "Direct3D 12",
                 isOn: Binding(
-                    get: { model.dxmtD3D12Shown }, set: { model.pickDXMTD3D12($0, onPageOf: runner) })
+                    get: { model.dxmtD3D12Shown(for: runner) }, set: { model.pickDXMTD3D12($0, for: runner) })
             )
             .toggleStyle(.switch)
-            .disabled(!model.canPickDXMTD3D12(onPageOf: runner))
+            .disabled(!model.canPickDXMTD3D12(for: runner))
             InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
         }
-        if let split = model.dxmtD3D12Split {
-            Note(text: split, symbol: "circle.lefthalf.filled", tint: .secondary).padding(.leading, -22)
-        }
-        if case .unavailable(let reason) = model.dxmtD3D12Eligibility {
+        if case .unavailable(let reason) = model.dxmtD3D12Eligibility(for: runner) {
             HStack(alignment: .firstTextBaseline) {
                 Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
                 Spacer()
-                if let build = model.dxmtD3D12Build {
-                    Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build(onPageOf: runner) }
+                if let build = model.dxmtD3D12Build(for: runner) {
+                    Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build(for: runner) }
                         .controlSize(.small)
                         .disabled(model.run.isRunning)
                         .help("Choose \(build.shortName), the newest build of main with Direct3D 12, and turn it on.")
@@ -307,27 +307,23 @@ struct DXMTControls: View {
                     .disabled(model.run.isRunning)
             }
         case .loaded:
-            // The default build carries nil and is listed once: first among
-            // the releases when it is the newest, else on top as the one
-            // installed. A newest release that is the default stays chosen
-            // when a newer one replaces it.
+            // The default, the newest release, carries nil and is listed
+            // first among the releases. With no release, a build must be
+            // picked.
             let fallback = model.defaultDXMTBuild
             let stable = model.dxmtStableBuilds
-            let recent = model.dxmtRecentBuilds.filter { $0 != fallback }
-            let newestIsDefault = fallback != nil && fallback == stable.first
+            let recent = model.dxmtRecentBuilds
             Picker(
                 "Build",
                 selection: Binding(
-                    get: { model.dxmtPickerChoice }, set: { model.pickDXMTBuild($0, onPageOf: runner) })
+                    get: { model.dxmtPickerChoice(of: runner) }, set: { model.pickDXMTBuild($0, for: runner) })
             ) {
-                if let fallback, !newestIsDefault {
-                    Text("Installed (\(fallback.shortName))").tag(String?.none)
-                } else if fallback == nil {
+                if fallback == nil {
                     Text("Choose a build").tag(String?.none)
                 }
                 if !stable.isEmpty {
                     Section("Stable") {
-                        ForEach(stable.filter { $0 != fallback || newestIsDefault }) { build in
+                        ForEach(stable) { build in
                             Text(label(of: build, newest: stable.first))
                                 .tag(build == fallback ? String?.none : Optional(build.id))
                         }

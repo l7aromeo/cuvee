@@ -129,21 +129,21 @@ private func commit(x64: UInt64, x86: UInt64) -> DxmtCommitBuild {
 
 @Test @MainActor func aDXMTInstallNamesItsDownloadAndItsSize() async throws {
     let model = await loaded(.dxmtFromMain)
-    model.pickDXMTBuild(try build("v0.80").id, onPageOf: try runner(model, preview))
+    model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, preview))
     #expect(model.consequences == "1 download, \(archive) · CrossOver Preview must be closed")
 }
 
 @Test @MainActor func aGPTKInstallSaysItsSizeIsNotKnownYet() async throws {
     let model = await loaded()
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: try runner(model, preview))
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: try runner(model, preview))
     #expect(model.downloadsSummary == "1 download, size not known until it starts")
 }
 
 @Test @MainActor func knownAndUnknownSizesAreSaidApart() async throws {
     let model = await loaded(.dxmtFromMain)
     let page = try runner(model, preview)
-    model.pickDXMTBuild(try build("v0.80").id, onPageOf: page)
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: page)
+    model.pickDXMTBuild(try build("v0.74").id, for: page)
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: page)
     #expect(
         model.downloadsSummary
             == "2 downloads: \(archive) and GPTK 4.0 beta 2, its size is not known until it starts")
@@ -152,14 +152,14 @@ private func commit(x64: UInt64, x86: UInt64) -> DxmtCommitBuild {
 @Test @MainActor func noSizeKnownForAnyDownloadSaysSo() async throws {
     let model = await loaded(.dxmtFromMain, sizes: .some(nil))
     let page = try runner(model, preview)
-    model.pickDXMTBuild(try build("v0.80").id, onPageOf: page)
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: page)
+    model.pickDXMTBuild(try build("v0.74").id, for: page)
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: page)
     #expect(model.downloadsSummary == "2 downloads, sizes not known until they start")
 }
 
 @Test @MainActor func sizesAddUp() async throws {
     let model = await loaded(.dxmtFromMain, sizes: .some(1_500_000_000))
-    model.pickDXMTBuild(try build("v0.80").id, onPageOf: try runner(model, preview))
+    model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, preview))
     #expect(model.downloadsSummary == "1 download, \(AppModel.size(1_500_000_000))")
 }
 
@@ -236,7 +236,7 @@ private func commit(x64: UInt64, x86: UInt64) -> DxmtCommitBuild {
 @Test @MainActor func aGPTKWhoseOriginalWasNotKeptSaysSo() async throws {
     // CrossOver Preview in the sample: Cuvee's 4.0 beta 3, original not kept.
     let model = await loaded()
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: try runner(model, preview))
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: try runner(model, preview))
     let item = try #require(model.reviewItems.first)
     #expect(item.does == "Installs 4.0 beta 2 in place of 4.0 beta 3.")
     #expect(item.replaces == "Replaces Cuvee's GPTK 4.0 beta 3 in lib/apple_gptk.")
@@ -303,7 +303,7 @@ private func commit(x64: UInt64, x86: UInt64) -> DxmtCommitBuild {
 
 @Test @MainActor func aDXMTBuildOfMainComesFromCuveesCopy() async throws {
     let model = await loaded()
-    model.pickDXMTBuild(try build("f0f9000").id, onPageOf: try runner(model, preview))
+    model.pickDXMTBuild(try build("f0f9000").id, for: try runner(model, preview))
     let item = try #require(model.reviewItems.first)
     #expect(item.downloads?.hasPrefix("Downloads DXMT f0f9000 from Cuvee's copy of DXMT's builds of main") == true)
 }

@@ -39,9 +39,9 @@ import Testing
 @Test @MainActor func dxmtAtTheChosenBuildSaysTickingItInstallsItAgain() async throws {
     let model = await loaded(.typical)
     await model.loadDXMTBuilds()
-    #expect(model.chosenDXMTBuild?.shortName == "v0.80")
-    let sentence = "Already has v0.80. Ticking it installs it again from scratch."
     let runner = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    #expect(model.chosenDXMTBuild(for: runner)?.shortName == "v0.80")
+    let sentence = "Already has v0.80. Ticking it installs it again from scratch."
     #expect(model.eligibility(of: runner, in: .dxmt) == .redo(sentence))
 }
 

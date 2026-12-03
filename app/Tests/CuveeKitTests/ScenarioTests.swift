@@ -49,54 +49,48 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
 
 // MARK: - Direct3D 12 as the disk has it
 
-@Test @MainActor func theSwitchIsOffWhenOnlySomeCrossOversHaveDirect3D12AndSaysWhich() async {
+@Test @MainActor func eachCrossOversSwitchShowsWhatItsOwnDiskHas() async throws {
     let model = await loaded(.dxmtD3D12)
-    // CrossOver Preview holds the newest build of main with Direct3D 12.
-    #expect(model.runners.first { $0.path == Sample.crossOverPreview }?.dxmt == .installed(version: "f0f9000"))
-    #expect(!model.wantsDXMTD3D12)
-    #expect(model.dxmtD3D12Split == "Only CrossOver Preview has Direct3D 12 in place.")
+    // CrossOver Preview holds the newest build of main with Direct3D 12,
+    // CrossOver v0.80 without it.
+    let preview = try runner(model, Sample.crossOverPreview)
+    #expect(preview.dxmt == .installed(version: "f0f9000"))
+    #expect(model.wantsDXMTD3D12(for: preview))
+    #expect(model.dxmtD3D12Shown(for: preview))
+    #expect(!model.wantsDXMTD3D12(for: try runner(model, Sample.crossOver)))
+    #expect(!model.dxmtD3D12Shown(for: try runner(model, Sample.crossOver)))
 }
 
-@Test @MainActor func theSwitchFollowsTheDiskOnceEveryCrossOverHasDirect3D12() async {
+@Test @MainActor func theSwitchFollowsTheDiskOnceDirect3D12IsInstalled() async throws {
     let model = await loaded(.typical)
-    #expect(!model.wantsDXMTD3D12)
-    model.chooseDXMTD3D12Build()
-    model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
+    #expect(!model.wantsDXMTD3D12(for: try runner(model, Sample.crossOverPreview)))
+    model.chooseDXMTD3D12Build(for: try runner(model, Sample.crossOverPreview))
     await model.apply()
-    #expect(model.wantsDXMTD3D12)
-    #expect(model.dxmtD3D12Split == nil)
+    #expect(model.d3d12Choices.isEmpty)
+    #expect(model.wantsDXMTD3D12(for: try runner(model, Sample.crossOverPreview)))
 }
 
-@Test @MainActor func theUsersChoiceHoldsUntilTheNextCheck() async {
+@Test @MainActor func theUsersChoiceHoldsUntilTheNextCheck() async throws {
     let model = await loaded(.typical)
-    model.chooseDXMTD3D12Build()
-    model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
+    model.chooseDXMTD3D12Build(for: try runner(model, Sample.crossOverPreview))
     await model.apply()
-    model.wantsDXMTD3D12 = false
-    #expect(!model.wantsDXMTD3D12)
+    model.d3d12Choices[Sample.crossOverPreview] = false
+    #expect(!model.wantsDXMTD3D12(for: try runner(model, Sample.crossOverPreview)))
     await model.refresh()
-    #expect(model.wantsDXMTD3D12)
+    #expect(model.wantsDXMTD3D12(for: try runner(model, Sample.crossOverPreview)))
 }
 
-@Test @MainActor func aCrossOverWithoutDXMTHasNoSayInTheSwitch() async {
-    var withoutDXMT = crossOver
-    withoutDXMT.dxmt = .absent
-    var withD3D12 = crossOver
-    withD3D12.path = URL(filePath: "/Applications/CrossOver Preview.app", directoryHint: .isDirectory)
-    withD3D12.dxmt = .installed(version: "f0f9000")
-    withD3D12.dxmtHasD3D12 = true
+@Test @MainActor func onlyCrossOverTakesDirect3D12() async throws {
+    var yaagl = crossOver
+    yaagl.kind = .yaagl
+    yaagl.path = Sample.yaagl
+    yaagl.dxmt = .installed(version: "f0f9000")
+    yaagl.dxmtHasD3D12 = true
     let model = AppModel(
-        engine: FixedEngine(runners: [withoutDXMT, withD3D12], bottles: []), sessionStore: MemorySessionStore(),
-        isSampleData: true)
+        engine: FixedEngine(runners: [yaagl], bottles: []), sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
-    #expect(model.wantsDXMTD3D12)
-    #expect(model.dxmtD3D12Split == nil)
-}
-
-@Test @MainActor func withNoCrossOverDXMTTheSwitchIsOff() async {
-    let model = await loaded(.empty)
-    #expect(!model.wantsDXMTD3D12)
-    #expect(model.dxmtD3D12Split == nil)
+    model.d3d12Choices[Sample.yaagl] = true
+    #expect(!model.wantsDXMTD3D12(for: try runner(model, Sample.yaagl)))
 }
 
 // MARK: - No bottle uses a component

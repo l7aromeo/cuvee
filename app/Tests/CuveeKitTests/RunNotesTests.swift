@@ -209,9 +209,10 @@ private func drain(_ stream: AsyncThrowingStream<JobEvent, any Error>) async -> 
     await model.loadDXMTBuilds()
     // A recent build of main that carries Direct3D 12, so the switch counts.
     let build = try #require(model.dxmtRecentBuilds.first { $0.carriesD3D12 == true })
-    model.chosenDXMTBuildID = build.id
-    model.wantsDXMTD3D12 = d3d12
-    #expect(model.installsDXMTD3D12 == d3d12)
+    model.dxmtPicks[Sample.crossOverPreview] = build.id
+    model.d3d12Choices[Sample.crossOverPreview] = d3d12
+    #expect(
+        model.installsDXMTD3D12(for: try #require(model.runners.first { $0.path == Sample.crossOverPreview })) == d3d12)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
     await model.apply()
     // Installed with the card picked for the runner: the default one.
@@ -224,8 +225,8 @@ private func drain(_ stream: AsyncThrowingStream<JobEvent, any Error>) async -> 
 @Test @MainActor func aDXMTRestoredInTheSampleHasNoNotesLeft() async throws {
     let model = await loaded(.typical)
     await model.loadDXMTBuilds()
-    model.chooseDXMTD3D12Build()
-    model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
+    model.chooseDXMTD3D12Build(for: try #require(model.runners.first { $0.path == Sample.crossOverPreview }))
+    #expect(model.isSelected(Sample.crossOverPreview, in: .dxmt))
     await model.apply()
     #expect(try #require(model.runners.first { $0.path == Sample.crossOverPreview }).dxmtHasD3D12)
     await model.restore(Sample.crossOverPreview, in: .dxmt)

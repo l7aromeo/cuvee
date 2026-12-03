@@ -292,7 +292,16 @@ public final class AppModel {
 
     private enum Retry {
         case listing
-        case install(version: GPTKVersion, runners: [URL], bottles: [URL])
+        /// Every GPTK install a sign-in stopped, in the order they ran: one
+        /// Apply makes one per version.
+        case installs([GPTKInstall])
+    }
+
+    /// A GPTK install to make again after a sign-in.
+    private struct GPTKInstall {
+        let version: GPTKVersion
+        let runners: [URL]
+        let bottles: [URL]
     }
 
     private let termsStore: any TermsStore
@@ -307,25 +316,19 @@ public final class AppModel {
     public private(set) var isAskingForGPTKTerms = false
     /// True after the user declined Apple's terms, until Apply asks again.
     private var declinedGPTKTerms = false
-    /// The chosen GPTK download; nil means the latest.
-    public var chosenGPTKVersionID: String?
+    /// The GPTK version picked for each runner whose pick is not its
+    /// default, by path. Kept for this launch only: each launch starts
+    /// every runner from what it has.
+    public internal(set) var gptkPicks: [URL: String] = [:]
 
     public private(set) var dxmtBuilds: Loadable<[DXMTBuild]> = .idle
-    /// The chosen DXMT build; nil means ``defaultDXMTBuild``.
-    public var chosenDXMTBuildID: String?
-    /// The user's wish to install DXMT's Direct3D 12 DLL too. Until the
-    /// user changes it, it follows the disk: on when every CrossOver with
-    /// DXMT already has the DLL. The choice lasts while a DXMT change is
-    /// queued; unticking the last DXMT row, a check of the disk or an Apply
-    /// that leaves none queued starts it over. It only takes effect for a
-    /// build that carries the DLL.
-    public var wantsDXMTD3D12: Bool {
-        get { d3d12Choice ?? dxmtD3D12OnDisk }
-        set { d3d12Choice = newValue }
-    }
-    /// The user's own choice, kept while a DXMT change is queued; nil
-    /// follows the disk.
-    var d3d12Choice: Bool?
+    /// The DXMT build picked for each runner whose pick is not its default,
+    /// by path, for this launch only.
+    public internal(set) var dxmtPicks: [URL: String] = [:]
+    /// Where the user turned a runner's Direct3D 12 switch, by path. Kept
+    /// while a DXMT change is queued for it; without one, the switch
+    /// follows the runner's disk.
+    var d3d12Choices: [URL: Bool] = [:]
 
     public private(set) var run: RunState = .idle
     /// The jobs of the running or last run, with the steps each reported.
@@ -450,6 +453,7 @@ public final class AppModel {
             lastCheck = now()
             settleOutcomes()
             prunePicks()
+            pruneVersionPicks()
         } catch {
             detection = .failed(error.localizedDescription)
         }
@@ -755,9 +759,9 @@ public final class AppModel {
             case .unsupported(let reason): return .unavailable(reason)
             case .missing: return .unavailable("Its Wine libraries were not found.")
             }
-        case .gptk: return componentEligibility(runner.gptk, wanted: chosenGPTKVersion?.version)
+        case .gptk: return componentEligibility(runner.gptk, wanted: chosenGPTKVersion(for: runner)?.version)
         case .dxmt:
-            let build = componentEligibility(runner.dxmt, wanted: chosenDXMTBuild?.shortName)
+            let build = componentEligibility(runner.dxmt, wanted: chosenDXMTBuild(for: runner)?.shortName)
             if case .redo = build, let change = d3d12Change(of: runner) { return .change(change) }
             return build
         }
@@ -767,10 +771,10 @@ public final class AppModel {
     /// turned the switch away from what the runner holds; nil when the
     /// switch follows the disk, or the runner keeps what it has.
     private func d3d12Change(of runner: Runner) -> String? {
-        guard d3d12Choice != nil, runner.kind == .crossover, installsDXMTD3D12 != runner.dxmtHasD3D12,
-            let build = chosenDXMTBuild
+        guard d3d12Choices[runner.path] != nil, runner.kind == .crossover,
+            installsDXMTD3D12(for: runner) != runner.dxmtHasD3D12, let build = chosenDXMTBuild(for: runner)
         else { return nil }
-        return installsDXMTD3D12
+        return installsDXMTD3D12(for: runner)
             ? "add Direct3D 12 with \(build.shortName)" : "install \(build.shortName) without Direct3D 12"
     }
 
@@ -789,7 +793,7 @@ public final class AppModel {
             // with Cuvee's GPTK, so the row says so before a run.
             if !hasOrGetsCuveesGPTK { return .unavailable(Self.gptkOnACrossOverFirst) }
             switch bottle.gptkFiles {
-            case nil: return componentEligibility(bottle.gptk, wanted: chosenGPTKVersion?.version)
+            case nil: return componentEligibility(bottle.gptk, wanted: bottleGPTKVersion?.version)
             case .patched: return .redo("Already has GPTK's files. Ticking it copies them again.")
             default: return .available
             }
@@ -803,7 +807,7 @@ public final class AppModel {
             }
             if !hasOrGetsCuveesDXMT { return .unavailable(Self.dxmtOnACrossOverFirst) }
             switch bottle.dxmtFiles {
-            case nil: return componentEligibility(bottle.dxmt, wanted: chosenDXMTBuild?.shortName)
+            case nil: return componentEligibility(bottle.dxmt, wanted: bottleDXMTBuildName)
             case .patched: return .redo("Already has DXMT's NVIDIA DLLs. Ticking it copies them again.")
             default: return .available
             }
@@ -961,28 +965,73 @@ public final class AppModel {
             jobs.append(
                 .applyWineIdentity(runner: runner.path, bottles: identityBottles(of: runner), card: card(for: runner)))
         }
-        let (gptkRunners, gptkBottles) = ticked(in: .gptk)
-        if !(gptkRunners.isEmpty && gptkBottles.isEmpty), let version = chosenGPTKVersion, let session = appleSession {
-            jobs.append(
-                .installGPTK(
-                    version: version, session: session, runners: gptkRunners, bottles: gptkBottles,
-                    cards: cards(of: gptkRunners)))
-        }
-        if let dxmt = plannedDXMTJob { jobs.append(dxmt) }
+        jobs += plannedGPTKJobs + plannedDXMTJobs
         return jobs
     }
 
-    /// The DXMT install for the ticked rows: runners with the chosen build
-    /// and the bottles with them; bottles alone, without a build, when no
-    /// runner can go and a CrossOver already has Cuvee's DXMT.
-    private var plannedDXMTJob: Job? {
-        let (runners, bottles) = ticked(in: .dxmt)
-        if !runners.isEmpty, let build = chosenDXMTBuild {
-            return .installDXMT(
-                build: build, d3d12: installsDXMTD3D12, runners: runners, bottles: bottles, cards: cards(of: runners))
+    /// One GPTK install per version the ticked runners get, in the order
+    /// they are listed. The bottles go with the first CrossOver's, see
+    /// ``bottleGroup(of:in:)``.
+    private var plannedGPTKJobs: [Job] {
+        guard let session = appleSession else { return [] }
+        let (paths, bottles) = ticked(in: .gptk)
+        let picked = runners.filter { paths.contains($0.path) }.compactMap { runner in
+            chosenGPTKVersion(for: runner).map { (runner: runner.path, version: $0) }
         }
-        guard !bottles.isEmpty, hasCuveesDXMT else { return nil }
-        return .installDXMT(build: nil, d3d12: false, runners: [], bottles: bottles)
+        let groups = Self.grouped(picked) { $0.version }
+        guard !groups.isEmpty else {
+            guard !bottles.isEmpty, let version = bottleGPTKVersion else { return [] }
+            return [.installGPTK(version: version, session: session, runners: [], bottles: bottles, cards: [:])]
+        }
+        // Only CrossOver takes GPTK, so a ticked runner's group is there.
+        let withBottles = bottleGroup(of: groups.map { $0.1.map(\.runner) }, in: .gptk) ?? 0
+        return groups.enumerated().map { index, group in
+            let paths = group.1.map(\.runner)
+            return .installGPTK(
+                version: group.0, session: session, runners: paths, bottles: index == withBottles ? bottles : [],
+                cards: cards(of: paths))
+        }
+    }
+
+    /// One DXMT install per build and Direct3D 12 the ticked runners get,
+    /// the bottles with the first CrossOver's; with no CrossOver ticked,
+    /// the bottles alone, without a build, when a CrossOver already has
+    /// Cuvee's DXMT.
+    private var plannedDXMTJobs: [Job] {
+        let (paths, bottles) = ticked(in: .dxmt)
+        let picked = runners.filter { paths.contains($0.path) }.compactMap { runner in
+            chosenDXMTBuild(for: runner).map { (runner: runner.path, build: $0, d3d12: installsDXMTD3D12(for: runner)) }
+        }
+        let groups = Self.grouped(picked) { DXMTInstall(build: $0.build, d3d12: $0.d3d12) }
+        let withBottles = bottleGroup(of: groups.map { $0.1.map(\.runner) }, in: .dxmt)
+        var jobs: [Job] = groups.enumerated().map { index, group in
+            let paths = group.1.map(\.runner)
+            return .installDXMT(
+                build: group.0.build, d3d12: group.0.d3d12, runners: paths,
+                bottles: index == withBottles ? bottles : [], cards: cards(of: paths))
+        }
+        // With no CrossOver ticked the bottles take their copies from one
+        // that has Cuvee's DXMT, in a job of their own: the engine takes a
+        // bottle's copies only from a CrossOver named in its job.
+        if withBottles == nil, !bottles.isEmpty, hasCuveesDXMT {
+            jobs.append(.installDXMT(build: nil, d3d12: false, runners: [], bottles: bottles))
+        }
+        return jobs
+    }
+
+    /// Which of the jobs' runner groups the ticked bottles go with: the one
+    /// holding the first CrossOver ticked in `section`, since the engine
+    /// copies a bottle's files from the first CrossOver of its job. Nil
+    /// when no CrossOver is ticked.
+    private func bottleGroup(of groups: [[URL]], in section: PatchSection) -> Int? {
+        guard let crossOver = firstTickedCrossOver(in: section) else { return nil }
+        return groups.firstIndex { $0.contains(crossOver.path) }
+    }
+
+    /// What one DXMT install puts in: a build, with or without Direct3D 12.
+    private struct DXMTInstall: Hashable {
+        let build: DXMTBuild
+        let d3d12: Bool
     }
 
     func ticked(in section: PatchSection) -> (runners: [URL], bottles: [URL]) {
@@ -1001,6 +1050,7 @@ public final class AppModel {
         guard plannedJobs().isEmpty else { return nil }
         if let gptk = gptkBlockedReason { return gptk }
         if dxmtTickedWithoutBuild { return noDXMTBuildReason }
+        if dxmtBottlesWithoutSource { return Self.dxmtOnACrossOverFirst }
         return nil
     }
 
@@ -1054,19 +1104,26 @@ public final class AppModel {
         guard !selection[.gptk, default: []].isEmpty else { return nil }
         if appleSession == nil { return "Sign in with Apple to install GPTK." }
         switch gptkVersions {
-        case .loaded where chosenGPTKVersion != nil: return nil
+        case .loaded(let versions) where !versions.isEmpty:
+            return gptkPickerVersions.isEmpty ? "Apple lists no GPTK \(Self.gptkPickerFloor).0 or newer." : nil
         case .idle, .loading, .loaded: return "Waiting for the list of GPTK versions."
         case .signInNeeded(let why), .notEntitled(let why), .noneListed(let why), .failed(let why): return why
         }
     }
 
     private var dxmtTickedWithoutBuild: Bool {
-        !selection[.dxmt, default: []].isEmpty && chosenDXMTBuild == nil
+        !selection[.dxmt, default: []].isEmpty && (dxmtRunnersWithoutBuild || dxmtBuilds.value == nil)
+    }
+
+    /// Bottles ticked for DXMT while no CrossOver has Cuvee's DXMT or is
+    /// ticked to get it, so their copies have nowhere to come from.
+    private var dxmtBottlesWithoutSource: Bool {
+        !ticked(in: .dxmt).bottles.isEmpty && !hasOrGetsCuveesDXMT
     }
 
     /// Runners ticked for DXMT with no build to install.
     private var dxmtRunnersWithoutBuild: Bool {
-        !ticked(in: .dxmt).runners.isEmpty && chosenDXMTBuild == nil
+        runners.contains { isSelected($0.path, in: .dxmt) && chosenDXMTBuild(for: $0) == nil }
     }
 
     /// True while the window shows the last run's outcome: from its end
@@ -1151,11 +1208,6 @@ public final class AppModel {
 
     // MARK: - GPTK and Apple sign-in
 
-    public var chosenGPTKVersion: GPTKVersion? {
-        guard let versions = gptkVersions.value else { return nil }
-        return versions.first { $0.id == chosenGPTKVersionID } ?? versions.first
-    }
-
     /// Asks the window for Apple's sign-in sheet.
     public func requestSignIn() {
         isSignInRequested = true
@@ -1194,10 +1246,13 @@ public final class AppModel {
     private func retryIfSignedIn() async {
         guard !run.isRunning, let retry = retryAfterSignIn, let session = appleSession else { return }
         retryAfterSignIn = nil
-        if case .install(let version, let runners, let bottles) = retry {
-            let job = Job.installGPTK(
-                version: version, session: session, runners: runners, bottles: bottles, cards: cards(of: runners))
-            await perform([job], labels: [.gptk], asksForSignIn: false, continuing: lastRunKeys)
+        if case .installs(let installs) = retry {
+            let jobs = installs.map {
+                Job.installGPTK(
+                    version: $0.version, session: session, runners: $0.runners, bottles: $0.bottles,
+                    cards: cards(of: $0.runners))
+            }
+            await perform(jobs, labels: jobs.map { _ in .gptk }, asksForSignIn: false, continuing: lastRunKeys)
         }
     }
 
@@ -1206,7 +1261,7 @@ public final class AppModel {
         forgetSession()
         retryAfterSignIn = nil
         gptkVersions = .idle
-        chosenGPTKVersionID = nil
+        gptkPicks = [:]
         selection[.gptk] = []
         appendLog("Signed out of Apple Developer")
     }
@@ -1229,13 +1284,13 @@ public final class AppModel {
             return
         }
         appendLog(Self.askingForDownloads(session))
-        let chosen = chosenGPTKVersion
+        let before = gptkVersions.value
         gptkVersions = .loading
         let reply = await engine.listGPTKVersions(session: session)
         keepReturned(reply.cookies)
         do {
             gptkVersions = .loaded(try reply.result.get())
-            settleChosenGPTKVersion(was: chosen)
+            settleGPTKPicks(listedBefore: before)
             settlePickTicks()
         } catch EngineError.appleSessionExpired(let message) {
             sessionEnded(message, retry: asksForSignIn ? .listing : nil)
@@ -1245,22 +1300,6 @@ public final class AppModel {
             gptkVersions = .noneListed(message)
         } catch {
             gptkVersions = .failed(error.localizedDescription)
-        }
-    }
-
-    /// Keeps the chosen GPTK version where the new listing still holds it.
-    /// One it no longer holds gives way to the newest, and the log says so,
-    /// as for DXMT's builds; so does one that has become the newest, since
-    /// the picker shows that one as the default.
-    private func settleChosenGPTKVersion(was chosen: GPTKVersion?) {
-        guard let id = chosenGPTKVersionID, let versions = gptkVersions.value else { return }
-        if versions.first?.id == id {
-            chosenGPTKVersionID = nil
-        } else if !versions.contains(where: { $0.id == id }) {
-            chosenGPTKVersionID = nil
-            let name = chosen.map { "GPTK \($0.version)" } ?? "The chosen GPTK version"
-            let instead = versions.first.map { "\($0.version) is chosen instead" } ?? "choose another version"
-            appendLog("\(name) is no longer listed; \(instead)")
         }
     }
 
@@ -1309,7 +1348,13 @@ public final class AppModel {
         forgetSession()
         gptkVersions = .signInNeeded(message)
         appendLog(message)
-        retryAfterSignIn = retry
+        // A later install of the same Apply joins the earlier ones, so the
+        // sign-in makes every one of them again.
+        if case .installs(let earlier)? = retryAfterSignIn, case .installs(let more)? = retry {
+            retryAfterSignIn = .installs(earlier + more)
+        } else {
+            retryAfterSignIn = retry
+        }
         guard retry != nil else { return }
         if run.isRunning {
             waitsForSignIn = true
@@ -1369,51 +1414,8 @@ public final class AppModel {
         dxmtBuilds.value?.filter { !$0.isRelease } ?? []
     }
 
-    /// The build an install uses: the one chosen, or else
-    /// ``defaultDXMTBuild``. Never a build of main that the user neither
-    /// chose nor has installed.
-    public var chosenDXMTBuild: DXMTBuild? {
-        guard let builds = dxmtBuilds.value else { return nil }
-        return builds.first { $0.id == chosenDXMTBuildID } ?? defaultDXMTBuild
-    }
-
-    /// The build the picker starts on: the one installed, unless a release
-    /// came out after it, so the picker never starts on an older build than
-    /// the one in place; else the newest release.
-    public var defaultDXMTBuild: DXMTBuild? {
-        let newest = dxmtStableBuilds.first
-        guard let installed = installedDXMTBuild else { return newest }
-        guard let newest, newest.date > installed.date else { return installed }
-        return newest
-    }
-
-    /// The listed build every runner and bottle with a DXMT of Cuvee's
-    /// holds, when they all hold the same one; nil otherwise, since one
-    /// build is chosen for all of them.
-    public var installedDXMTBuild: DXMTBuild? {
-        let held = Set((runners.map(\.dxmt) + bottles.map(\.dxmt)).compactMap(Self.cuveeVersion))
-        guard held.count == 1, let version = held.first else { return nil }
-        return dxmtBuilds.value?.first { $0.shortName == version }
-    }
-
-    /// The version of a GPTK or DXMT that Cuvee installed; nil for any other.
-    private static func cuveeVersion(_ state: ComponentState) -> String? {
-        if case .installed(let version) = state { return version }
-        return nil
-    }
-
-    /// The picker's selection: nil while the chosen build is the default
-    /// one, which the picker lists once, at its top.
-    public var dxmtPickerChoice: String? {
-        get {
-            guard let chosen = chosenDXMTBuild, chosen != defaultDXMTBuild else { return nil }
-            return chosen.id
-        }
-        set { chosenDXMTBuildID = newValue }
-    }
-
     /// Why no DXMT build is chosen.
-    private var noDXMTBuildReason: String {
+    var noDXMTBuildReason: String {
         switch dxmtBuilds {
         case .failed: return "DXMT's builds could not be listed."
         case .loaded(let builds):
@@ -1422,79 +1424,9 @@ public final class AppModel {
         }
     }
 
-    /// True while a DXMT change is queued. Direct3D 12 is part of a DXMT
-    /// install, so its switch can be changed only then.
-    public var isDXMTQueued: Bool {
-        !selection[.dxmt, default: []].isEmpty
-    }
-
-    /// What the Direct3D 12 switch shows: what is on disk until a DXMT
-    /// change is queued, then what that change will do.
-    public var dxmtD3D12Shown: Bool {
-        isDXMTQueued ? installsDXMTD3D12 : dxmtD3D12OnDisk
-    }
-
-    /// Whether the Direct3D 12 switch can be used with the chosen build,
-    /// and if not, the way to a build that can take it.
-    public var dxmtD3D12Eligibility: Eligibility {
-        guard let build = chosenDXMTBuild else { return .unavailable(noDXMTBuildReason) }
-        let elsewhere =
-            newestDXMTD3D12Build == nil
-            ? "None of DXMT's listed builds of main has it." : "Recent builds of main have it."
-        switch build.carriesD3D12 {
-        case true?: return .available
-        case false?: return .unavailable("\(build.shortName) is built without Direct3D 12. \(elsewhere)")
-        case nil:
-            return .unavailable(
-                "Whether \(build.shortName) has Direct3D 12 is known once it is downloaded. \(elsewhere)")
-        }
-    }
-
-    /// The build to switch to for Direct3D 12 when the chosen one cannot
-    /// take it: the newest recent build of main that carries it.
-    public var dxmtD3D12Build: DXMTBuild? {
-        dxmtD3D12Eligibility.canTick ? nil : newestDXMTD3D12Build
-    }
-
-    private var newestDXMTD3D12Build: DXMTBuild? {
-        dxmtRecentBuilds.first { $0.carriesD3D12 == true }
-    }
-
-    /// Chooses ``dxmtD3D12Build`` and turns Direct3D 12 on.
-    public func chooseDXMTD3D12Build() {
-        guard let build = dxmtD3D12Build else { return }
-        chosenDXMTBuildID = build.id
-        wantsDXMTD3D12 = true
-    }
-
     /// What Yaagl's DXMT row says in place of the Direct3D 12 switch, in
     /// the engine's words: the engine puts the DLL into CrossOver only.
     public static let yaaglD3D12 = "Yaagl's launcher does not use Direct3D 12."
-
-    /// True when every CrossOver with a DXMT folder has Direct3D 12 in it.
-    var dxmtD3D12OnDisk: Bool {
-        let withDXMT = crossOversWithDXMT
-        return !withDXMT.isEmpty && withDXMT.allSatisfy(\.dxmtHasD3D12)
-    }
-
-    /// Names the CrossOvers that have Direct3D 12 when others with DXMT do
-    /// not, since the switch then shows neither.
-    public var dxmtD3D12Split: String? {
-        let withDXMT = crossOversWithDXMT
-        let holders = withDXMT.filter(\.dxmtHasD3D12)
-        guard !holders.isEmpty, holders.count < withDXMT.count else { return nil }
-        return "Only \(holders.map(\.name).formatted(.list(type: .and))) has Direct3D 12 in place."
-    }
-
-    private var crossOversWithDXMT: [Runner] {
-        runners.filter { runner in
-            guard runner.kind == .crossover else { return false }
-            switch runner.dxmt {
-            case .absent, .notApplicable, .unknown: return false
-            case .stock, .installed, .present, .unsupported: return true
-            }
-        }
-    }
 
     /// Why a runner's GPTK or DXMT would not be used yet and how to change
     /// that, or nil. It never blocks the install: it is valid ahead of time.
@@ -1537,17 +1469,11 @@ public final class AppModel {
         bottles.contains { $0.runner == kind && $0.backend == backend }
     }
 
-    /// What an install will do: the wish, held only for a build that has it.
-    public var installsDXMTD3D12: Bool {
-        wantsDXMTD3D12 && dxmtD3D12Eligibility.canTick
-    }
-
-    /// Lists DXMT's builds again. A chosen build the new list no longer
-    /// holds gives way to the default build, and so does a chosen build
-    /// that has become the default, since the picker shows that one at its
-    /// top.
+    /// Lists DXMT's builds again. A runner's pick the new list no longer
+    /// holds gives way to its default build, and so does one that has
+    /// become its default, since the picker shows that one at its top.
     public func loadDXMTBuilds() async {
-        let chosen = dxmtBuilds.value?.first { $0.id == chosenDXMTBuildID }
+        let before = dxmtBuilds.value
         dxmtBuilds = .loading
         let listing: DXMTListing
         do {
@@ -1556,21 +1482,12 @@ public final class AppModel {
             dxmtBuilds = .failed(error.localizedDescription)
             return
         }
-        let builds = listing.builds
-        dxmtBuilds = .loaded(builds)
+        dxmtBuilds = .loaded(listing.builds)
         for held in listing.heldBack {
             appendLog("\(held.mirrorName) is held back: \(held.why)")
         }
-        defer { settlePickTicks() }
-        guard let id = chosenDXMTBuildID else { return }
-        if defaultDXMTBuild?.id == id {
-            chosenDXMTBuildID = nil
-        } else if !builds.contains(where: { $0.id == id }) {
-            chosenDXMTBuildID = nil
-            let name = chosen?.shortName ?? "The chosen DXMT build"
-            let instead = defaultDXMTBuild.map { "\($0.shortName) is chosen instead" } ?? "choose another build"
-            appendLog("\(name) is no longer listed; \(instead)")
-        }
+        settleDXMTPicks(listedBefore: before)
+        settlePickTicks()
     }
 
     // MARK: - Running jobs
@@ -1613,12 +1530,6 @@ public final class AppModel {
             pickTicks = pickTicks.filter { isSelected($0.key.target, in: $0.key.section) }
             forgetD3D12ChoiceUnlessQueued()
         }
-    }
-
-    /// The Direct3D 12 switch follows the disk again once no DXMT change is
-    /// queued: the user's choice belongs to the change it was made for.
-    func forgetD3D12ChoiceUnlessQueued() {
-        if selection[.dxmt, default: []].isEmpty { d3d12Choice = nil }
     }
 
     private static func downloadsGPTK(_ job: Job) -> Bool {
@@ -1855,7 +1766,7 @@ public final class AppModel {
     /// The install to make again after a sign-in; nil for any other job.
     private static func retry(of job: Job) -> Retry? {
         guard case .installGPTK(let version, _, let runners, let bottles, _) = job else { return nil }
-        return .install(version: version, runners: runners, bottles: bottles)
+        return .installs([GPTKInstall(version: version, runners: runners, bottles: bottles)])
     }
 
     /// Why a bottle's DXMT row cannot be ticked while no CrossOver has
@@ -1873,10 +1784,10 @@ public final class AppModel {
     /// True when a CrossOver has Cuvee's DXMT, or is ticked to get it with a
     /// build chosen.
     private var hasOrGetsCuveesDXMT: Bool {
-        let ticked = selection[.dxmt, default: []]
-        return hasCuveesDXMT
-            || chosenDXMTBuild != nil
-                && runners.contains { $0.kind == .crossover && ticked.contains($0.path) }
+        hasCuveesDXMT
+            || runners.contains {
+                $0.kind == .crossover && isSelected($0.path, in: .dxmt) && chosenDXMTBuild(for: $0) != nil
+            }
     }
 
     /// True when a CrossOver has Cuvee's DXMT installed.

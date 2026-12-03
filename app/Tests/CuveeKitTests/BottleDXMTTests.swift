@@ -105,7 +105,8 @@ private func model(
 @Test @MainActor func aCrossOverTickedForDXMTWithABuildLetsTheBottleGo() async {
     let (model, _) = await model(crossOverDXMT: .stock(version: "v0.71"))
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
-    #expect(model.chosenDXMTBuild != nil)
+    #expect(
+        model.runners.first { $0.path == Sample.crossOverPreview }.flatMap { model.chosenDXMTBuild(for: $0) } != nil)
     #expect(model.eligibility(of: bottle(parts: parts((.original, nil), (.original, nil))), in: .dxmt) == .available)
 }
 
@@ -116,7 +117,7 @@ private func model(
         isSampleData: true)
     await model.refresh()
     model.setSelected(true, Sample.crossOver, in: .dxmt)
-    #expect(model.chosenDXMTBuild == nil)
+    #expect(model.runners.first { $0.path == Sample.crossOver }.flatMap { model.chosenDXMTBuild(for: $0) } == nil)
     #expect(model.eligibility(of: games, in: .dxmt) == .unavailable(AppModel.dxmtOnACrossOverFirst))
 }
 
@@ -124,7 +125,7 @@ private func model(
     let (model, _) = await model(crossOverDXMT: .stock(version: "v0.71"))
     let yaagl = try #require(model.runners.first { $0.kind == .yaagl })
     model.setSelected(true, yaagl.path, in: .dxmt)
-    #expect(model.chosenDXMTBuild != nil)
+    #expect(model.chosenDXMTBuild(for: yaagl) != nil)
     #expect(
         model.eligibility(of: bottle(parts: parts((.original, nil), (.original, nil))), in: .dxmt)
             == .unavailable(AppModel.dxmtOnACrossOverFirst))
@@ -243,7 +244,7 @@ private final class FixedDXMTEngine: PatchEngine {
     let model = AppModel(engine: FixedDXMTEngine([games]), sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     model.setSelected(true, games.path, in: .dxmt)
-    #expect(model.chosenDXMTBuild == nil)
+    #expect(model.dxmtStableBuilds.isEmpty)
     #expect(model.plannedJobs() == [.installDXMT(build: nil, d3d12: false, runners: [], bottles: [games.path])])
     #expect(model.dxmtLeftOutReason == nil)
     #expect(model.applyBlockedReason == nil)
@@ -257,7 +258,7 @@ private final class FixedDXMTEngine: PatchEngine {
     await model.refresh()
     model.setSelected(true, games.path, in: .dxmt)
     #expect(model.plannedJobs().isEmpty)
-    #expect(model.applyBlockedReason != nil)
+    #expect(model.applyBlockedReason == AppModel.dxmtOnACrossOverFirst)
 }
 
 @Test @MainActor func aRunnerWithoutABuildIsLeftOutWhileTheBottleGoesAlone() async throws {
@@ -266,7 +267,7 @@ private final class FixedDXMTEngine: PatchEngine {
     await model.refresh()
     model.setSelected(true, games.path, in: .dxmt)
     model.setSelected(true, Sample.crossOver, in: .dxmt)
-    #expect(model.chosenDXMTBuild == nil)
+    #expect(model.runners.first { $0.path == Sample.crossOver }.flatMap { model.chosenDXMTBuild(for: $0) } == nil)
     #expect(model.plannedJobs() == [.installDXMT(build: nil, d3d12: false, runners: [], bottles: [games.path])])
     #expect(model.applyBlockedReason == nil)
     #expect(model.dxmtLeftOutReason?.hasPrefix("DXMT is left out: ") == true)

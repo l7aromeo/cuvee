@@ -5,8 +5,8 @@ import Testing
 
 // The pickers keep the user's choice and name it truthfully: Direct3D 12
 // stays as chosen while DXMT is queued, a badge says what is installed and
-// what is queued or chosen, and a chosen GPTK version that is no longer
-// listed gives way with a line in the log.
+// what is queued or chosen, and a GPTK version picked for a runner that is
+// no longer listed gives way with a line in the log.
 
 private let signedIn = AppleSession(
     cookies: [SessionCookie(name: "myacinfo", value: "x", domain: ".apple.com")], signedInAt: .distantPast)
@@ -21,8 +21,13 @@ private func model(failing: Set<URL> = [], engine: (any PatchEngine)? = nil) -> 
 @MainActor
 private func chooseD3D12Build(_ model: AppModel) throws {
     let build = try #require(model.dxmtRecentBuilds.first { $0.carriesD3D12 == true })
-    model.chosenDXMTBuildID = build.id
-    model.wantsDXMTD3D12 = true
+    model.dxmtPicks[Sample.crossOverPreview] = build.id
+    model.d3d12Choices[Sample.crossOverPreview] = true
+}
+
+@MainActor
+private func preview(_ model: AppModel) throws -> Runner {
+    try #require(model.runners.first { $0.path == Sample.crossOverPreview })
 }
 
 // MARK: - Direct3D 12
@@ -36,7 +41,7 @@ private func chooseD3D12Build(_ model: AppModel) throws {
     await model.refresh()
 
     #expect(model.isSelected(Sample.crossOverPreview, in: .dxmt))
-    #expect(model.installsDXMTD3D12)
+    #expect(model.installsDXMTD3D12(for: try preview(model)))
 }
 
 @Test @MainActor func direct3D12FollowsTheDiskAgainWithNothingQueued() async throws {
@@ -47,7 +52,7 @@ private func chooseD3D12Build(_ model: AppModel) throws {
     await model.refresh()
 
     // CrossOver Preview's DXMT has no Direct3D 12 on the disk.
-    #expect(!model.wantsDXMTD3D12)
+    #expect(!model.wantsDXMTD3D12(for: try preview(model)))
 }
 
 @Test @MainActor func direct3D12FollowsTheDiskAgainOnceApplyLeavesNothingQueued() async throws {
@@ -60,7 +65,7 @@ private func chooseD3D12Build(_ model: AppModel) throws {
 
     #expect(model.selection[.dxmt, default: []].isEmpty)
     // The install failed, so the disk still has none.
-    #expect(!model.wantsDXMTD3D12)
+    #expect(!model.wantsDXMTD3D12(for: try preview(model)))
 }
 
 // MARK: - What a badge says
@@ -68,44 +73,49 @@ private func chooseD3D12Build(_ model: AppModel) throws {
 @Test @MainActor func theChosenVersionInstalledIsNamedAlone() async {
     let model = model()
     await model.refresh()
-    #expect(model.installedVersion("v0.80", in: .dxmt, queued: false) == .chosen("v0.80"))
-    #expect(model.installedVersion("v0.80", in: .dxmt, queued: false).text == "v0.80")
+    #expect(model.installedVersion("v0.80", in: .dxmt, of: Sample.crossOverPreview, queued: false) == .chosen("v0.80"))
+    #expect(model.installedVersion("v0.80", in: .dxmt, of: Sample.crossOverPreview, queued: false).text == "v0.80")
 }
 
 @Test @MainActor func anOlderInstalledVersionSaysTheChosenOneIsNewer() async {
     let model = model()
     await model.refresh()
-    let version = model.installedVersion("v0.74", in: .dxmt, queued: false)
+    let version = model.installedVersion("v0.74", in: .dxmt, of: Sample.crossOverPreview, queued: false)
     #expect(version == .other(installed: "v0.74", chosen: "v0.80", order: .older, queued: false))
     #expect(version.text == "v0.74 · v0.80 is newer")
-    #expect(model.installedVersion("v0.74", in: .dxmt, queued: true).text == "v0.74 → newer v0.80")
+    #expect(
+        model.installedVersion("v0.74", in: .dxmt, of: Sample.crossOverPreview, queued: true).text
+            == "v0.74 → newer v0.80")
 }
 
 @Test @MainActor func aNewerInstalledVersionIsNeverCalledOlder() async throws {
     let model = model()
     await model.refresh()
-    model.chosenDXMTBuildID = try #require(model.dxmtStableBuilds.first { $0.shortName == "v0.74" }).id
-    let version = model.installedVersion("v0.80", in: .dxmt, queued: false)
+    model.dxmtPicks[Sample.crossOverPreview] = try #require(model.dxmtStableBuilds.first { $0.shortName == "v0.74" }).id
+    let version = model.installedVersion("v0.80", in: .dxmt, of: Sample.crossOverPreview, queued: false)
     #expect(version == .other(installed: "v0.80", chosen: "v0.74", order: .newer, queued: false))
     #expect(version.text == "v0.80 · v0.74 is older")
-    #expect(model.installedVersion("v0.80", in: .dxmt, queued: true).text == "v0.80 → older v0.74")
+    #expect(
+        model.installedVersion("v0.80", in: .dxmt, of: Sample.crossOverPreview, queued: true).text
+            == "v0.80 → older v0.74")
 }
 
 @Test @MainActor func aVersionTheListingDoesNotDateClaimsNoOrder() async {
     let model = model()
     await model.refresh()
-    let version = model.installedVersion("v0.60", in: .dxmt, queued: false)
+    let version = model.installedVersion("v0.60", in: .dxmt, of: Sample.crossOverPreview, queued: false)
     #expect(version == .other(installed: "v0.60", chosen: "v0.80", order: nil, queued: false))
     #expect(version.text == "v0.60 · v0.80 chosen")
-    #expect(model.installedVersion("v0.60", in: .dxmt, queued: true).text == "v0.60 → v0.80")
+    #expect(
+        model.installedVersion("v0.60", in: .dxmt, of: Sample.crossOverPreview, queued: true).text == "v0.60 → v0.80")
 }
 
 @Test @MainActor func gptkVersionsAreOrderedByAppleDates() async throws {
     let model = model()
     await model.refresh()
-    model.chosenGPTKVersionID = try #require(model.gptkVersions.value?.first { $0.version == "3.0" }).id
+    model.gptkPicks[Sample.crossOverPreview] = try #require(model.gptkVersions.value?.first { $0.version == "3.0" }).id
     #expect(
-        model.installedVersion("4.0 beta 3", in: .gptk, queued: false)
+        model.installedVersion("4.0 beta 3", in: .gptk, of: Sample.crossOverPreview, queued: false)
             == .other(installed: "4.0 beta 3", chosen: "3.0", order: .newer, queued: false))
 }
 
@@ -116,7 +126,7 @@ private func chooseD3D12Build(_ model: AppModel) throws {
     #expect(AppModel.order(of: day, beside: nil) == nil)
 }
 
-// MARK: - A chosen GPTK version no longer listed
+// MARK: - A GPTK version picked and no longer listed
 
 /// The sample engine with Apple's listing scripted, one answer per call.
 private actor ScriptedListing: PatchEngine {
@@ -142,24 +152,44 @@ private actor ScriptedListing: PatchEngine {
     let all = Sample.gptkVersions
     let model = model(engine: ScriptedListing([all, all.filter { $0.version != "3.0" }]))
     await model.refresh()
-    model.chosenGPTKVersionID = try #require(all.first { $0.version == "3.0" }).id
+    model.gptkPicks[Sample.crossOverPreview] = try #require(all.first { $0.version == "3.0" }).id
 
     await model.loadGPTKVersions()
 
-    #expect(model.chosenGPTKVersionID == nil)
-    #expect(model.log.last?.text == "GPTK 3.0 is no longer listed; 4.0 beta 3 is chosen instead")
+    #expect(model.gptkPicks[Sample.crossOverPreview] == nil)
+    #expect(
+        model.log.last?.text
+            == "GPTK 3.0, picked for CrossOver Preview, is no longer listed; 4.0 beta 3 is chosen instead")
+}
+
+@Test @MainActor func aGPTKVersionPushedOutOfTheFiveOfferedGivesWayAndSaysSo() async throws {
+    let all = Sample.gptkVersions
+    let newer = ["4.3", "4.2", "4.1"].map {
+        GPTKVersion(
+            id: "/Developer_Tools/made-up/\($0).dmg", version: $0, name: "Made-up toolkit \($0)", published: nil)
+    }
+    let model = model(engine: ScriptedListing([all, newer + all]))
+    await model.refresh()
+    model.gptkPicks[Sample.crossOverPreview] = try #require(all.first { $0.version == "3.0" }).id
+
+    await model.loadGPTKVersions()
+
+    #expect(model.gptkPicks[Sample.crossOverPreview] == nil)
+    #expect(
+        model.log.last?.text
+            == "GPTK 3.0, picked for CrossOver Preview, is no longer among the 5 newest offered; 4.3 is chosen instead")
 }
 
 @Test @MainActor func aChosenGPTKVersionThatBecameTheNewestIsTheDefault() async throws {
     let all = Sample.gptkVersions
     let model = model(engine: ScriptedListing([all, Array(all.dropFirst())]))
     await model.refresh()
-    model.chosenGPTKVersionID = all[1].id
+    model.gptkPicks[Sample.crossOverPreview] = all[1].id
 
     await model.loadGPTKVersions()
 
-    #expect(model.chosenGPTKVersionID == nil)
-    #expect(model.chosenGPTKVersion == all[1])
+    #expect(model.gptkPicks[Sample.crossOverPreview] == nil)
+    #expect(model.chosenGPTKVersion(for: try preview(model)) == all[1])
     #expect(!model.log.contains { $0.text.contains("no longer listed") })
 }
 
@@ -167,9 +197,9 @@ private actor ScriptedListing: PatchEngine {
     let all = Sample.gptkVersions
     let model = model(engine: ScriptedListing([all]))
     await model.refresh()
-    model.chosenGPTKVersionID = all[1].id
+    model.gptkPicks[Sample.crossOverPreview] = all[1].id
 
     await model.loadGPTKVersions()
 
-    #expect(model.chosenGPTKVersionID == all[1].id)
+    #expect(model.gptkPicks[Sample.crossOverPreview] == all[1].id)
 }

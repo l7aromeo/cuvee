@@ -77,18 +77,26 @@ struct StateBadge: View {
 
     /// `version` says how an installed version stands beside the chosen
     /// one.
-    static func component(_ state: ComponentState, version: (String) -> InstalledVersion) -> StateBadge {
+    /// A GPTK or DXMT badge: `text` is the model's words for `state`, and
+    /// `version` how an installed one stands to the chosen, for its tint.
+    static func component(_ state: ComponentState, text: String, version: (String) -> InstalledVersion) -> StateBadge {
         switch state {
-        case .notApplicable, .absent: StateBadge(text: "Not installed", symbol: "circle.dashed", tint: .secondary)
-        case .stock(let version):
-            StateBadge(text: version.map { "Shipped \($0)" } ?? "As shipped", symbol: "shippingbox", tint: .secondary)
-        case .installed(let installed):
-            installedBadge(version(installed))
-        case .unsupported:
-            StateBadge(text: "Not supported", symbol: "exclamationmark.triangle.fill", tint: Palette.cautionInk)
-        case .present(let version):
-            StateBadge(text: version.map { "Present: \($0)" } ?? "Present", symbol: "shippingbox", tint: .secondary)
-        case .unknown: StateBadge(text: "Not checked", symbol: "questionmark.circle", tint: .secondary)
+        case .notApplicable, .absent: StateBadge(text: text, symbol: "circle.dashed", tint: .secondary)
+        case .stock, .present: StateBadge(text: text, symbol: "shippingbox", tint: .secondary)
+        case .installed(let installed): installedBadge(version(installed), text: text)
+        case .unsupported: StateBadge(text: text, symbol: "exclamationmark.triangle.fill", tint: Palette.cautionInk)
+        case .unknown: StateBadge(text: text, symbol: "questionmark.circle", tint: .secondary)
+        }
+    }
+
+    /// The GPTK or DXMT badge of the row of `target`, in the model's words.
+    @MainActor
+    static func component(_ state: ComponentState, in section: PatchSection, of target: URL, model: AppModel)
+        -> StateBadge
+    {
+        let queued = model.isSelected(target, in: section)
+        return component(state, text: model.badgeText(of: state, in: section, of: target, queued: queued)) {
+            model.installedVersion($0, in: section, of: target, queued: queued)
         }
     }
 
@@ -97,16 +105,16 @@ struct StateBadge: View {
     /// Green when the chosen version is there; gold when another is queued
     /// to replace it; orange when the installed one is older than the
     /// chosen; grey otherwise.
-    private static func installedBadge(_ version: InstalledVersion) -> StateBadge {
+    private static func installedBadge(_ version: InstalledVersion, text: String) -> StateBadge {
         switch version {
         case .chosen:
-            StateBadge(text: version.text, symbol: "checkmark.circle.fill", tint: .green)
+            StateBadge(text: text, symbol: "checkmark.circle.fill", tint: .green)
         case .other(_, _, _, queued: true):
-            StateBadge(text: version.text, symbol: "arrow.right.circle", tint: Palette.goldInk)
+            StateBadge(text: text, symbol: "arrow.right.circle", tint: Palette.goldInk)
         case .other(_, _, .older?, queued: false):
-            StateBadge(text: version.text, symbol: "arrow.up.circle", tint: .orange)
+            StateBadge(text: text, symbol: "arrow.up.circle", tint: .orange)
         case .other:
-            StateBadge(text: version.text, symbol: "circle", tint: .secondary)
+            StateBadge(text: text, symbol: "circle", tint: .secondary)
         }
     }
 }

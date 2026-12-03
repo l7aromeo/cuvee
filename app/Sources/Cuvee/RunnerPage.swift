@@ -89,24 +89,8 @@ struct RunnerPage: View {
     /// What on this page is shared beyond this runner, said once here
     /// rather than under each control.
     private var scope: String? {
-        let sections = model.sections(of: runner).filter { model.unavailableReason($0) == nil }
-        var shared: [String] = []
-        if runner.kind.hasBottles, !model.pageBottles(of: runner.kind).isEmpty { shared.append("Bottles") }
-        if sections.contains(.gptk) { shared.append(shared.isEmpty ? "The GPTK version" : "the GPTK version") }
-        var sentences: [String] = []
-        if !shared.isEmpty {
-            // Bottles, alone or with the version, are plural.
-            let verb = shared.first == "Bottles" ? "are" : "is"
-            sentences.append(
-                "\(shared.joined(separator: " and ")) \(verb) shared by every \(runner.kind.title) install.")
-        }
-        if sections.contains(.dxmt) {
-            switch runner.kind {
-            case .crossover: sentences.append("The DXMT build and Direct3D 12 apply to every runner with DXMT.")
-            case .yaagl: sentences.append("The DXMT build applies to every runner with DXMT.")
-            }
-        }
-        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
+        guard runner.kind.hasBottles, !model.pageBottles(of: runner.kind).isEmpty else { return nil }
+        return "Bottles are shared by every \(runner.kind.title) install."
     }
 
     /// The runner's components that Restore can put back.
@@ -237,9 +221,8 @@ private struct ComponentRow: View {
         switch section {
         case .wine: StateBadge.wine(runner.wine, as: model.patchedOtherCard(of: runner))
         case .gptk, .dxmt:
-            StateBadge.component(section == .gptk ? runner.gptk : runner.dxmt) {
-                model.installedVersion($0, in: section, queued: model.isSelected(runner.path, in: section))
-            }
+            StateBadge.component(
+                section == .gptk ? runner.gptk : runner.dxmt, in: section, of: runner.path, model: model)
         }
     }
 
@@ -403,9 +386,8 @@ private struct BottleRow: View {
         }
         let files = section == .gptk ? bottle.gptkFiles : bottle.dxmtFiles
         return files.map { StateBadge.wine($0) }
-            ?? StateBadge.component(section == .gptk ? bottle.gptk : bottle.dxmt) {
-                model.installedVersion($0, in: section, queued: model.isSelected(bottle.path, in: section))
-            }
+            ?? StateBadge.component(
+                section == .gptk ? bottle.gptk : bottle.dxmt, in: section, of: bottle.path, model: model)
     }
 }
 

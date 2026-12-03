@@ -30,12 +30,12 @@ extension AppModel {
         case .gptk:
             return ReviewItem(
                 key: key, title: section.title, target: runner.name, does: componentDoes(runner, in: section),
-                downloads: downloadLine(for: .gptk), replaces: Self.gptkReplaces(runner.gptk),
+                downloads: downloadLine(for: key), replaces: Self.gptkReplaces(runner.gptk),
                 keeps: Self.gptkKeeps(runner), cannotKeep: Self.gptkCannotKeep(runner))
         case .dxmt:
             return ReviewItem(
                 key: key, title: section.title, target: runner.name, does: componentDoes(runner, in: section),
-                downloads: downloadLine(for: .dxmt), replaces: Self.dxmtReplaces(runner),
+                downloads: downloadLine(for: key), replaces: Self.dxmtReplaces(runner),
                 keeps: Self.dxmtKeeps(runner), cannotKeep: Self.dxmtCannotKeep(runner))
         }
     }
@@ -74,14 +74,15 @@ extension AppModel {
         case .change(let phrase): return Self.sentence(phrase)
         case .redo: return "Installs it again from scratch."
         case .available, .unavailable:
-            let wanted = section == .gptk ? chosenGPTKVersion?.version : chosenDXMTBuild?.shortName
+            let wanted =
+                section == .gptk ? chosenGPTKVersion(for: runner)?.version : chosenDXMTBuild(for: runner)?.shortName
             return wanted.map { "Installs \($0)." } ?? "Installs it."
         }
     }
 
-    /// What the job of `section` downloads, and from where.
-    private func downloadLine(for section: PatchSection) -> String? {
-        let job = plannedJobs().first { Self.section(of: $0) == section }
+    /// What the job that changes the row at `key` downloads, and from where.
+    private func downloadLine(for key: ResultKey) -> String? {
+        let job = plannedJobs().first { Self.section(of: $0) == key.section && $0.targets.contains(key.target) }
         guard let download = job.flatMap(Self.download(of:)) else { return nil }
         let size = download.bytes.map(Self.size) ?? "size not known until it starts"
         return "Downloads \(download.name) from \(download.source), \(size)."

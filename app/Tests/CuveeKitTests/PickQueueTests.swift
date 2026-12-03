@@ -78,7 +78,7 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
 @Test @MainActor func pickingAnotherGPTKVersionQueuesItsInstall() async throws {
     let model = await loaded()
     #expect(model.queuedSummary == "No changes queued")
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: try runner(model, preview))
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: try runner(model, preview))
     #expect(model.isSelected(preview, in: .gptk))
     #expect(model.queuedSummary == "1 change queued for CrossOver Preview")
     #expect(model.queuedNote(of: preview, in: .gptk) == "Queued to install 4.0 beta 2 in place of 4.0 beta 3.")
@@ -87,9 +87,32 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
 
 @Test @MainActor func pickingAnotherDXMTBuildQueuesItsInstall() async throws {
     let model = await loaded(.dxmtFromMain)
-    model.pickDXMTBuild(try build("v0.80").id, onPageOf: try runner(model, preview))
+    model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, preview))
     #expect(model.isSelected(preview, in: .dxmt))
-    #expect(model.queuedNote(of: preview, in: .dxmt) == "Queued to install v0.80 in place of f0f9000.")
+    #expect(model.queuedNote(of: preview, in: .dxmt) == "Queued to install v0.74 in place of f0f9000.")
+}
+
+@Test @MainActor func aPickerOnItsDefaultQueuesNothingWhateverTheRunnerHas() async throws {
+    // CrossOver Preview holds f0f9000; the picker rests on v0.80.
+    let model = await loaded(.dxmtFromMain)
+    let page = try runner(model, preview)
+    #expect(model.eligibility(of: page, in: .dxmt).changesDisk)
+    #expect(model.tickedCount == 0)
+    // Picked, unticked by hand, then back on the default: still nothing.
+    model.pickDXMTBuild(try build("v0.74").id, for: page)
+    model.setSelected(false, preview, in: .dxmt)
+    model.pickDXMTBuild(nil, for: page)
+    #expect(model.tickedCount == 0)
+}
+
+@Test @MainActor func aPickBackToTheDefaultUnticksWhatThePickTicked() async throws {
+    let model = await loaded(.dxmtFromMain)
+    let page = try runner(model, preview)
+    model.pickDXMTBuild(try build("v0.74").id, for: page)
+    model.pickDXMTBuild(try build("v0.71").id, for: page)
+    #expect(model.isSelected(preview, in: .dxmt))
+    model.pickDXMTBuild(nil, for: page)
+    #expect(!model.isSelected(preview, in: .dxmt))
 }
 
 @Test @MainActor func pickingAnotherCardQueuesTheGPUIdentity() async throws {
@@ -106,9 +129,9 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
 }
 
 @Test @MainActor func aPickTicksOnlyThePagesRunner() async throws {
-    // Both CrossOvers have DXMT; the build is one choice for both.
+    // Both CrossOvers have DXMT; a pick on one page is for that runner.
     let model = await loaded(.dxmtD3D12)
-    model.pickDXMTBuild(try build("v0.74").id, onPageOf: try runner(model, preview))
+    model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, preview))
     #expect(model.isSelected(preview, in: .dxmt))
     #expect(!model.isSelected(crossOver, in: .dxmt))
 }
@@ -118,8 +141,8 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
         guard runner.path == Sample.crossOverPreview else { return }
         runner.blockers = [Blocker(.running, "CrossOver Preview is running.")]
     }
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: try runner(model, preview))
-    #expect(model.chosenGPTKVersion == Sample.gptkVersions[1])
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: try runner(model, preview))
+    #expect(model.chosenGPTKVersion(for: try runner(model, preview)) == Sample.gptkVersions[1])
     #expect(model.tickedCount == 0)
 }
 
@@ -133,8 +156,8 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     model.setSelected(true, Sample.yaaglZZZ, in: .wine)
     let apply = Task { await model.apply() }
     while !model.run.isRunning { await Task.yield() }
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: page)
-    #expect(model.chosenGPTKVersionID == nil)
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: page)
+    #expect(model.gptkPicks.isEmpty)
     #expect(!model.isSelected(preview, in: .gptk))
     model.cancelRun()
     await apply.value
@@ -145,8 +168,8 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
 @Test @MainActor func aPickBackToTheDiskUnticksWhatAPickTicked() async throws {
     let model = await loaded()
     let page = try runner(model, preview)
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: page)
-    model.pickGPTKVersion(nil, onPageOf: page)
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: page)
+    model.pickGPTKVersion(nil, for: page)
     #expect(!model.isSelected(preview, in: .gptk))
     #expect(model.queuedSummary == "No changes queued")
 }
@@ -156,8 +179,8 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     let model = await loaded()
     let page = try runner(model, preview)
     model.setSelected(true, preview, in: .gptk)
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: page)
-    model.pickGPTKVersion(nil, onPageOf: page)
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: page)
+    model.pickGPTKVersion(nil, for: page)
     #expect(model.isSelected(preview, in: .gptk))
     #expect(model.queuedNote(of: preview, in: .gptk) == "Queued to do again from scratch.")
 }
@@ -165,11 +188,11 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
 @Test @MainActor func aTickTheUserTookAwayIsNotGivenBackByAPickBack() async throws {
     let model = await loaded()
     let page = try runner(model, preview)
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: page)
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: page)
     model.setSelected(false, preview, in: .gptk)
-    model.pickGPTKVersion(Sample.gptkVersions[2].id, onPageOf: page)
+    model.pickGPTKVersion(Sample.gptkVersions[2].id, for: page)
     model.setSelected(false, preview, in: .gptk)
-    model.pickGPTKVersion(nil, onPageOf: page)
+    model.pickGPTKVersion(nil, for: page)
     #expect(!model.isSelected(preview, in: .gptk))
 }
 
@@ -177,20 +200,20 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     // Unticked and ticked again by hand: the pick back leaves it.
     let model = await loaded()
     let page = try runner(model, preview)
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: page)
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: page)
     model.setSelected(false, preview, in: .gptk)
     model.setSelected(true, preview, in: .gptk)
-    model.pickGPTKVersion(nil, onPageOf: page)
+    model.pickGPTKVersion(nil, for: page)
     #expect(model.isSelected(preview, in: .gptk))
 }
 
 @Test @MainActor func aSecondPickAwayKeepsTheRowUntilThePicksGoBack() async throws {
     let model = await loaded()
     let page = try runner(model, preview)
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: page)
-    model.pickGPTKVersion(Sample.gptkVersions[2].id, onPageOf: page)
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: page)
+    model.pickGPTKVersion(Sample.gptkVersions[2].id, for: page)
     #expect(model.isSelected(preview, in: .gptk))
-    model.pickGPTKVersion(nil, onPageOf: page)
+    model.pickGPTKVersion(nil, for: page)
     #expect(!model.isSelected(preview, in: .gptk))
 }
 
@@ -199,19 +222,38 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     // that ticked it is undone all the same.
     let model = await loaded(change: previewDXMT(.absent))
     let page = try runner(model, preview)
-    let start = model.dxmtPickerChoice
-    model.pickDXMTBuild(try build("v0.74").id, onPageOf: page)
+    let start = model.dxmtPickerChoice(of: page)
+    model.pickDXMTBuild(try build("v0.74").id, for: page)
     #expect(model.isSelected(preview, in: .dxmt))
-    model.pickDXMTBuild(start, onPageOf: page)
+    model.pickDXMTBuild(start, for: page)
     #expect(!model.isSelected(preview, in: .dxmt))
 }
 
-@Test @MainActor func aPickBackOnAnotherPageUnticksWhatTheFirstPickTicked() async throws {
-    // The version is one choice for every CrossOver.
+@Test @MainActor func aPickOnOnePageLeavesAnotherRunnersPickerAndRow() async throws {
+    // Each runner has its own version: what a page shows is what that
+    // runner gets.
     let model = await loaded(.twoCrossOvers)
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: try runner(model, preview))
-    model.pickGPTKVersion(nil, onPageOf: try runner(model, crossOver))
-    #expect(!model.isSelected(preview, in: .gptk))
+    let other = try runner(model, crossOver)
+    let start = model.chosenGPTKVersion(for: other)
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: try runner(model, preview))
+    #expect(model.isSelected(preview, in: .gptk))
+    #expect(model.gptkPickerChoice(of: other) == nil)
+    #expect(model.chosenGPTKVersion(for: other) == start)
+    #expect(!model.isSelected(crossOver, in: .gptk))
+
+    model.pickGPTKVersion(Sample.gptkVersions[2].id, for: other)
+    #expect(model.chosenGPTKVersion(for: try runner(model, preview)) == Sample.gptkVersions[1])
+    model.pickGPTKVersion(nil, for: other)
+    #expect(model.isSelected(preview, in: .gptk))
+}
+
+@Test @MainActor func aDXMTPickOnOnePageLeavesAnotherRunnersBuild() async throws {
+    let model = await loaded(.dxmtD3D12)
+    let other = try runner(model, crossOver)
+    model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, preview))
+    #expect(model.chosenDXMTBuild(for: other) == (try build("v0.80")))
+    #expect(model.dxmtPickerChoice(of: other) == nil)
+    #expect(!model.isSelected(crossOver, in: .dxmt))
 }
 
 @Test @MainActor func aCardPickBackUnticksWhatTheCardPickTicked() async throws {
@@ -225,12 +267,14 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
 // MARK: - Direct3D 12
 
 @Test @MainActor func turningDirect3D12OnWithNothingQueuedQueuesDXMTOnThePage() async throws {
+    // CrossOver Preview holds f0f9000 without Direct3D 12; the picker
+    // rests on v0.80, but the switch is judged by the build it holds.
     let model = await loaded(.dxmtFromMain)
     let page = try runner(model, preview)
-    #expect(model.canPickDXMTD3D12(onPageOf: page))
-    model.pickDXMTD3D12(true, onPageOf: page)
+    #expect(model.canPickDXMTD3D12(for: page))
+    model.pickDXMTD3D12(true, for: page)
     #expect(model.isSelected(preview, in: .dxmt))
-    #expect(model.dxmtD3D12Shown)
+    #expect(model.dxmtD3D12Shown(for: page))
     #expect(model.queuedNote(of: preview, in: .dxmt) == "Queued to add Direct3D 12 with f0f9000.")
     guard case .installDXMT(_, let d3d12, _, _, _) = try #require(model.plannedJobs().first) else {
         Issue.record("expected a DXMT install")
@@ -242,36 +286,51 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
 @Test @MainActor func turningDirect3D12BackUnticksWhatTheSwitchTicked() async throws {
     let model = await loaded(.dxmtFromMain)
     let page = try runner(model, preview)
-    model.pickDXMTD3D12(true, onPageOf: page)
-    model.pickDXMTD3D12(false, onPageOf: page)
+    model.pickDXMTD3D12(true, for: page)
+    #expect(model.isSelected(preview, in: .dxmt))
+    model.pickDXMTD3D12(false, for: page)
     #expect(!model.isSelected(preview, in: .dxmt))
-    #expect(!model.dxmtD3D12Shown)
+    #expect(!model.dxmtD3D12Shown(for: page))
 }
 
 @Test @MainActor func turningDirect3D12BackKeepsADXMTTickTheUserMade() async throws {
     let model = await loaded(.dxmtFromMain)
     let page = try runner(model, preview)
+    model.pickDXMTBuild(try build("f0f9000").id, for: page)
     model.setSelected(true, preview, in: .dxmt)
-    model.pickDXMTD3D12(true, onPageOf: page)
-    model.pickDXMTD3D12(false, onPageOf: page)
+    model.pickDXMTD3D12(true, for: page)
+    model.pickDXMTD3D12(false, for: page)
     #expect(model.isSelected(preview, in: .dxmt))
 }
 
 @Test @MainActor func turningDirect3D12OffQueuesTheBuildWithoutIt() async throws {
     let model = await loaded(change: previewDXMT(.installed(version: "f0f9000"), d3d12: true))
     let page = try runner(model, preview)
-    #expect(model.dxmtD3D12Shown)
-    model.pickDXMTD3D12(false, onPageOf: page)
+    #expect(model.dxmtD3D12Shown(for: page))
+    model.pickDXMTD3D12(false, for: page)
     #expect(model.isSelected(preview, in: .dxmt))
     #expect(model.queuedNote(of: preview, in: .dxmt) == "Queued to install f0f9000 without Direct3D 12.")
+    // The build stays the one the runner has, not the picker's default.
+    #expect(model.chosenDXMTBuild(for: page) == (try build("f0f9000")))
+    guard case .installDXMT(let queued?, let d3d12, _, _, _) = try #require(model.plannedJobs().first) else {
+        Issue.record("expected a DXMT install of a build")
+        return
+    }
+    #expect(queued == (try build("f0f9000")))
+    #expect(!d3d12)
+
+    // Back: nothing queued, and the picker on its default again.
+    model.pickDXMTD3D12(true, for: page)
+    #expect(!model.isSelected(preview, in: .dxmt))
+    #expect(model.dxmtPickerChoice(of: page) == nil)
 }
 
 @Test @MainActor func theSwitchWaitsForABuildThatCanTakeIt() async throws {
     // v0.80 is chosen, and whether it has Direct3D 12 is not known.
     let model = await loaded(change: previewDXMT(.installed(version: "v0.80")))
     let page = try runner(model, preview)
-    #expect(!model.canPickDXMTD3D12(onPageOf: page))
-    model.pickDXMTD3D12(true, onPageOf: page)
+    #expect(!model.canPickDXMTD3D12(for: page))
+    model.pickDXMTD3D12(true, for: page)
     #expect(model.tickedCount == 0)
 }
 
@@ -280,15 +339,15 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
         guard runner.path == Sample.crossOverPreview else { return }
         runner.blockers = [Blocker(.running, "CrossOver Preview is running.")]
     }
-    #expect(!model.canPickDXMTD3D12(onPageOf: try runner(model, preview)))
+    #expect(!model.canPickDXMTD3D12(for: try runner(model, preview)))
 }
 
 @Test @MainActor func aSwitchLeftAloneMakesNoRowAChange() async throws {
-    // CrossOver has Direct3D 12 and CrossOver Preview not: the switch
-    // follows neither until the user turns it.
+    // The switch follows the disk until the user turns it, so picking the
+    // build the runner has changes nothing.
     let model = await loaded(change: previewDXMT(.installed(version: "f0f9000"), d3d12: true))
     let page = try runner(model, preview)
-    model.pickDXMTBuild(nil, onPageOf: page)
+    model.pickDXMTBuild(try build("f0f9000").id, for: page)
     #expect(
         model.eligibility(of: page, in: .dxmt)
             == .redo("Already has f0f9000. Ticking it installs it again from scratch."))
@@ -303,7 +362,7 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
         guard runner.path == Sample.crossOverPreview, let gptk = installed.withLock({ $0 }) else { return }
         runner.gptk = gptk
     }
-    model.pickGPTKVersion(Sample.gptkVersions[1].id, onPageOf: try runner(model, preview))
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: try runner(model, preview))
     installed.withLock { $0 = .installed(version: Sample.gptkVersions[1].version) }
     await model.refresh()
     #expect(!model.isSelected(preview, in: .gptk))
@@ -322,8 +381,8 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     model.setSelected(true, preview, in: .dxmt)
     #expect(model.queuedNote(of: preview, in: .dxmt) == "Queued to install v0.80.")
     let page = try runner(model, preview)
-    model.pickDXMTBuild(try build("f0f9000").id, onPageOf: page)
-    model.pickDXMTD3D12(true, onPageOf: page)
+    model.pickDXMTBuild(try build("f0f9000").id, for: page)
+    model.pickDXMTD3D12(true, for: page)
     #expect(model.queuedNote(of: preview, in: .dxmt) == "Queued to install f0f9000 with Direct3D 12.")
 }
 
@@ -383,10 +442,10 @@ private final class ShrinkingListing: PatchEngine {
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(session), isSampleData: true)
     await model.refresh()
     let picked = Sample.gptkVersions[1].id
-    model.pickGPTKVersion(picked, onPageOf: try runner(model, preview))
+    model.pickGPTKVersion(picked, for: try runner(model, preview))
     #expect(model.isSelected(preview, in: .gptk))
     engine.dropped.withLock { $0 = picked }
     await model.loadGPTKVersions()
-    #expect(model.chosenGPTKVersionID == nil)
+    #expect(model.gptkPicks.isEmpty)
     #expect(!model.isSelected(preview, in: .gptk))
 }
