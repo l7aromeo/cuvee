@@ -1153,6 +1153,42 @@ pub struct LayerReport {
     /// The engine's sentence when this layer tells games another card or
     /// driver than the Wine device list it runs under.
     pub disagreement: Option<String>,
+    /// What makes a disagreeing layer agree, in the order to apply them.
+    pub remedies: Vec<Remedy>,
+}
+
+/// What makes a disagreeing layer agree with Wine.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum Remedy {
+    /// Applying the runner's GPU identity.
+    GpuIdentity,
+    /// Applying the runner's GPU identity with this bottle ticked.
+    BottleIdentity { bottle: String },
+    /// Installing Cuvee's DXMT on the runner.
+    Dxmt,
+    /// This bottle's DXMT step.
+    BottleDxmt { bottle: String },
+    /// Nothing Cuvee changes: `setting` in `file` sets the value.
+    Setting { setting: String, file: String },
+}
+
+impl From<core::Remedy> for Remedy {
+    fn from(remedy: core::Remedy) -> Self {
+        match remedy {
+            core::Remedy::GpuIdentity => Remedy::GpuIdentity,
+            core::Remedy::BottleIdentity { bottle } => Remedy::BottleIdentity {
+                bottle: text(&bottle),
+            },
+            core::Remedy::Dxmt => Remedy::Dxmt,
+            core::Remedy::BottleDxmt { bottle } => Remedy::BottleDxmt {
+                bottle: text(&bottle),
+            },
+            core::Remedy::Setting { setting, file } => Remedy::Setting {
+                setting,
+                file: text(&file),
+            },
+        }
+    }
 }
 
 impl From<core::LayerReport> for LayerReport {
@@ -1167,6 +1203,7 @@ impl From<core::LayerReport> for LayerReport {
             driver: report.driver,
             why_unknown: report.why_unknown,
             disagreement: report.disagreement,
+            remedies: report.remedies.into_iter().map(Into::into).collect(),
         }
     }
 }

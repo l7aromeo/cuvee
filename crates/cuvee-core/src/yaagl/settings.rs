@@ -18,9 +18,9 @@ use crate::winereg::{Key, RegFile};
 /// DXMT reads options from this file in the folder the launcher points
 /// DXMT_CONFIG_FILE at (Yaagl's data folder).
 pub(crate) const DXMT_CONF: &str = "dxmt.conf";
-const VENDOR_OPTION: &str = "dxgi.customVendorId";
-const DEVICE_OPTION: &str = "dxgi.customDeviceId";
-const NAME_OPTION: &str = "dxgi.customDeviceDesc";
+pub(crate) const VENDOR_OPTION: &str = "dxgi.customVendorId";
+pub(crate) const DEVICE_OPTION: &str = "dxgi.customDeviceId";
+pub(crate) const NAME_OPTION: &str = "dxgi.customDeviceDesc";
 /// A line starting with this opens a per-executable section; options
 /// before the first one apply to every executable.
 const SECTION_START: char = '[';
@@ -125,7 +125,7 @@ impl DxmtConf {
     }
 
     /// The keys the engine added, from the record; none without one.
-    fn added(&self) -> Result<Vec<String>, String> {
+    pub(crate) fn added(&self) -> Result<Vec<String>, String> {
         match fs::read_to_string(&self.added_record) {
             Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),

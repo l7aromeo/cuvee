@@ -221,6 +221,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             driver: Some("576.02 (r616_41)".into()),
             why_unknown: None,
             disagreement: None,
+            remedies: Vec::new(),
         }
     );
     assert_eq!(
@@ -235,6 +236,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             driver: Some("999.99 (r57218_000)".into()),
             why_unknown: None,
             disagreement: None,
+            remedies: Vec::new(),
         }
     );
 }
@@ -588,6 +590,7 @@ fn a_patched_yaagl_tells_its_rtx_4090_in_every_layer() {
             driver: None,
             why_unknown: None,
             disagreement: None,
+            remedies: Vec::new(),
         }
     );
     assert_eq!(layers[2].card.as_deref(), Some("RTX 4090"));
@@ -793,6 +796,7 @@ fn a_d3dmetal_bottle_s_settings_override_d3dmetal_s_dxgi() {
             driver: Some("32.0.16.1656".into()),
             why_unknown: None,
             disagreement: None,
+            remedies: Vec::new(),
         }
     );
 }
@@ -902,6 +906,7 @@ fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
             driver: None,
             why_unknown: None,
             disagreement: None,
+            remedies: Vec::new(),
         }
     );
 }
@@ -1230,4 +1235,229 @@ fn identities_that_share_a_card_name_share_their_nvapi_name() {
             assert_eq!(a.nvapi_name, b.nvapi_name, "{}", a.name);
         }
     }
+}
+
+// Rule 7: what makes a disagreeing row agree.
+
+fn remedies(layers: &[LayerReport], layer: Layer, backend: Option<Backend>) -> Vec<Remedy> {
+    row(layers, layer, backend).remedies
+}
+
+/// Wine and win32u patched with CrossOver's identity.
+fn current_wine(c: &CrossOver) {
+    put(&c.unix(WINEMAC), &crossover_sites(sites::winemac), current);
+    put(&c.unix(WIN32U), &crossover_sites(sites::win32u), current);
+}
+
+#[test]
+fn a_row_that_agrees_has_no_remedy() {
+    let c = CrossOver::new(1, true);
+    c.put_all(current);
+    let patched = nvapi::patch(&fs::read(c.nvapi()).unwrap(), &CROSSOVER).unwrap();
+    fs::write(c.nvapi(), patched).unwrap();
+    assert!(c.see().iter().all(|r| r.remedies.is_empty()));
+}
+
+#[test]
+fn dxmt_s_nvapi_as_shipped_is_fixed_by_the_runner_s_dxmt() {
+    let c = CrossOver::new(0, true);
+    current_wine(&c);
+    assert_eq!(remedies(&c.see(), Layer::Nvapi, DXMT), [Remedy::Dxmt]);
+}
+
+#[test]
+fn a_wine_behind_the_identity_is_fixed_by_the_gpu_identity_first() {
+    // Wine on the earlier identity: Cuvee's NVAPI differs by its driver
+    // only, and DXMT's as shipped by its card as well.
+    let c = CrossOver::new(0, true);
+    put(
+        &c.unix(WINEMAC),
+        &crossover_sites(sites::winemac),
+        last_other,
+    );
+    put(&c.unix(WIN32U), &crossover_sites(sites::win32u), last_other);
+    assert_eq!(
+        remedies(&c.see(), Layer::Nvapi, DXMT),
+        [Remedy::GpuIdentity, Remedy::Dxmt]
+    );
+    let patched = nvapi::patch(&fs::read(c.nvapi()).unwrap(), &CROSSOVER).unwrap();
+    fs::write(c.nvapi(), patched).unwrap();
+    assert_eq!(
+        remedies(&c.see(), Layer::Nvapi, DXMT),
+        [Remedy::GpuIdentity]
+    );
+}
+
+#[test]
+fn d3dmetal_on_another_identity_is_fixed_by_the_gpu_identity() {
+    let c = CrossOver::new(1, false);
+    current_wine(&c);
+    put(
+        &c.d3dmetal("apple_gptk"),
+        &crossover_sites(sites::d3dmetal),
+        last_other,
+    );
+    let layers = c.see();
+    assert!(row(&layers, Layer::Dxgi, D3DMETAL).disagreement.is_some());
+    assert_eq!(
+        remedies(&layers, Layer::Dxgi, D3DMETAL),
+        [Remedy::GpuIdentity]
+    );
+}
+
+#[test]
+fn a_dxmt_bottle_s_placeholder_is_fixed_by_the_runner_s_dxmt() {
+    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    current_wine(&b.c);
+    assert_eq!(remedies(&b.see(), Layer::Nvapi, DXMT), [Remedy::Dxmt]);
+}
+
+#[test]
+fn a_dxmt_bottle_s_own_nvapi_is_fixed_by_its_dxmt_step() {
+    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    current_wine(&b.c);
+    b.nvapi(Some(&Dll::shipped().bytes()));
+    assert_eq!(
+        remedies(&b.see(), Layer::Nvapi, DXMT),
+        [Remedy::BottleDxmt {
+            bottle: b.dir.clone()
+        }]
+    );
+}
+
+#[test]
+fn a_dxmt_bottle_without_an_id_is_fixed_by_its_identity() {
+    // DXMT's NVIDIA switch on and no DXMT_CONFIG: NVIDIA's vendor, device 0.
+    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    current_wine(&b.c);
+    assert_eq!(
+        remedies(&b.see(), Layer::Dxgi, DXMT),
+        [Remedy::BottleIdentity {
+            bottle: b.dir.clone()
+        }]
+    );
+}
+
+#[test]
+fn a_dxmt_bottle_without_its_switch_is_fixed_by_its_dxmt_step_then_identity() {
+    let b = Bottle::new(DXMT_ENV, true);
+    current_wine(&b.c);
+    let bottle = b.dir.clone();
+    assert_eq!(
+        remedies(&b.see(), Layer::Dxgi, DXMT),
+        [
+            Remedy::BottleDxmt {
+                bottle: bottle.clone()
+            },
+            Remedy::BottleIdentity { bottle }
+        ]
+    );
+}
+
+#[test]
+fn a_dxmt_bottle_s_own_switch_off_is_named_where_it_is_set() {
+    // The DXMT step keeps a bottle's own DXMT_ENABLE_NVEXT, "0" included.
+    let b = Bottle::new(&format!("{DXMT_ENV}\"DXMT_ENABLE_NVEXT\" = \"0\"\n"), true);
+    current_wine(&b.c);
+    assert_eq!(
+        remedies(&b.see(), Layer::Dxgi, DXMT),
+        [
+            Remedy::Setting {
+                setting: "DXMT_ENABLE_NVEXT".into(),
+                file: b.conf()
+            },
+            Remedy::BottleIdentity {
+                bottle: b.dir.clone()
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_dxmt_config_id_of_the_bottle_s_own_is_named_where_it_is_set() {
+    let b = Bottle::new(
+        &format!(
+            "{DXMT_ENV}{NVEXT_ENV}\"DXMT_CONFIG\" = \"dxgi.customDeviceId=2684;dxgi.customDeviceDesc=\\\"NVIDIA GeForce RTX 5090\\\"\"\n"
+        ),
+        true,
+    );
+    current_wine(&b.c);
+    assert_eq!(
+        remedies(&b.see(), Layer::Dxgi, DXMT),
+        [Remedy::Setting {
+            setting: "dxgi.customDeviceId in DXMT_CONFIG".into(),
+            file: b.conf()
+        }]
+    );
+}
+
+#[test]
+fn a_d3dmetal_bottle_s_own_settings_are_named_where_they_are_set() {
+    let b = Bottle::new(
+        &format!(
+            "{D3DMETAL_ENV}\"D3DM_DEVICE_ID\" = \"0x2684\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n"
+        ),
+        false,
+    );
+    b.c.put_all(current);
+    let setting = |name: &str| Remedy::Setting {
+        setting: name.into(),
+        file: b.conf(),
+    };
+    assert_eq!(
+        remedies(&b.see(), Layer::Dxgi, D3DMETAL),
+        [
+            setting("D3DM_DEVICE_ID"),
+            setting("D3DM_DEVICE_DESCRIPTION")
+        ]
+    );
+}
+
+/// A Yaagl whose Wine and NVIDIA switch tell Yaagl's identity, with
+/// `conf` as its dxmt.conf.
+fn patched_yaagl(conf: &str) -> Yaagl {
+    let y = Yaagl::new();
+    put(
+        &y.unix(WINEMAC),
+        &sites::yaagl_winemac(&YAAGL, &[]).unwrap(),
+        current,
+    );
+    put(
+        &y.unix(WIN32U),
+        &sites::win32u(&YAAGL, &[]).unwrap(),
+        current,
+    );
+    fs::write(y.conf(), conf).unwrap();
+    y.user_reg(true);
+    y
+}
+
+#[test]
+fn a_yaagl_dxmt_conf_value_of_its_own_is_named_where_it_is_set() {
+    let y = patched_yaagl("dxgi.customDeviceId = 2B85\n");
+    assert_eq!(
+        remedies(&y.see(), Layer::Dxgi, DXMT),
+        [Remedy::Setting {
+            setting: "dxgi.customDeviceId".into(),
+            file: y.conf()
+        }]
+    );
+}
+
+#[test]
+fn a_yaagl_dxmt_conf_value_cuvee_added_is_fixed_by_the_gpu_identity() {
+    let y = patched_yaagl("dxgi.customDeviceId = 2B85\n");
+    let notes = Paths::under_home(&y._dir.path().join("home"))
+        .keep_root
+        .join("Settings/Yaagl OS");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("dxmt.conf.added"), "dxgi.customDeviceId\n").unwrap();
+    assert_eq!(remedies(&y.see(), Layer::Dxgi, DXMT), [Remedy::GpuIdentity]);
+}
+
+#[test]
+fn a_yaagl_without_its_nvidia_switch_is_fixed_by_the_gpu_identity() {
+    let y = patched_yaagl("");
+    y.user_reg(false);
+    assert_eq!(remedies(&y.see(), Layer::Dxgi, DXMT), [Remedy::GpuIdentity]);
 }

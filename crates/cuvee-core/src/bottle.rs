@@ -20,11 +20,11 @@ use crate::runner::RunnerKind;
 const CONFIG_FILE: &str = "cxbottle.conf";
 const ENV_SECTION: &str = "[EnvironmentVariables]";
 const BACKEND_KEY: &str = "CX_GRAPHICS_BACKEND";
-const D3DMETAL_ID_KEY: &str = "D3DM_DEVICE_ID";
-const D3DMETAL_NAME_KEY: &str = "D3DM_DEVICE_DESCRIPTION";
-const DXMT_CONFIG_KEY: &str = "DXMT_CONFIG";
+pub(crate) const D3DMETAL_ID_KEY: &str = "D3DM_DEVICE_ID";
+pub(crate) const D3DMETAL_NAME_KEY: &str = "D3DM_DEVICE_DESCRIPTION";
+pub(crate) const DXMT_CONFIG_KEY: &str = "DXMT_CONFIG";
 /// DXMT presents the GPU as NVIDIA only with this set to "1".
-const DXMT_NVIDIA_SWITCH: (&str, &str) = ("DXMT_ENABLE_NVEXT", "1");
+pub(crate) const DXMT_NVIDIA_SWITCH: (&str, &str) = ("DXMT_ENABLE_NVEXT", "1");
 const DXMT_ID_OPTION: &str = "dxgi.customDeviceId";
 const DXMT_NAME_OPTION: &str = "dxgi.customDeviceDesc";
 const DXMT_OPTION_SEPARATOR: char = ';';
@@ -111,6 +111,9 @@ pub(crate) struct GpuSettings {
     pub backend: Backend,
     /// DXMT_ENABLE_NVEXT is "1".
     pub nvidia_extension: bool,
+    /// DXMT_ENABLE_NVEXT is written, whatever its value: the bottle DXMT
+    /// step keeps a bottle's own value, "0" included.
+    pub nvidia_extension_written: bool,
     pub d3dmetal_id: Option<String>,
     pub d3dmetal_name: Option<String>,
     /// DXMT_CONFIG, its `;`-separated options as written.
@@ -126,6 +129,7 @@ pub(crate) fn gpu_settings(dir: &Path) -> Result<GpuSettings> {
     Ok(GpuSettings {
         backend: value(BACKEND_KEY).map_or(Backend::Unset, |name| Backend::from_name(&name)),
         nvidia_extension: value(DXMT_NVIDIA_SWITCH.0).as_deref() == Some(DXMT_NVIDIA_SWITCH.1),
+        nvidia_extension_written: value(DXMT_NVIDIA_SWITCH.0).is_some(),
         d3dmetal_id: value(D3DMETAL_ID_KEY),
         d3dmetal_name: value(D3DMETAL_NAME_KEY),
         dxmt_config: value(DXMT_CONFIG_KEY),

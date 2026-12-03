@@ -29,7 +29,8 @@ pub use types::{
     FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult,
     GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport, Layer, LayerReport,
     ListingDate, MirroredDll, NvapiIdentity, PatchReport, PatchSummary, QuitOutcome, QuitResult,
-    Runner, RunnerKind, RunnerResult, SignatureState, TargetOutcome, WineProcess, WithheldBuild,
+    Remedy, Runner, RunnerKind, RunnerResult, SignatureState, TargetOutcome, WineProcess,
+    WithheldBuild,
 };
 
 use handles::ForeignKeyStore;

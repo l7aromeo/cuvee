@@ -33,7 +33,7 @@ struct RunnerPage: View {
                 if let leftover = model.leftoverNote(of: runner) {
                     LeftoverWarning(model: model, processes: model.leftovers(shownOn: runner), text: leftover)
                 }
-                GamesSeeCard(seen: model.gamesSee[runner.path])
+                GamesSeeCard(model: model, runner: runner, seen: model.gamesSee[runner.path])
                 Card(title: "Components") {
                     ForEach(Array(model.sections(of: runner).enumerated()), id: \.element) { index, section in
                         if index > 0 { RowSeparator() }
@@ -328,7 +328,8 @@ private struct BottleRow: View {
             if let note = bottle.unreadableNote {
                 Note(text: note, symbol: "exclamationmark.triangle", tint: .orange)
             } else {
-                GamesSeeCard(seen: model.gamesSee(of: bottle, on: runner), compact: true)
+                GamesSeeCard(
+                    model: model, runner: runner, seen: model.gamesSee(of: bottle, on: runner), compact: true)
             }
             ForEach(sections, id: \.self) { section in
                 PatchRow(

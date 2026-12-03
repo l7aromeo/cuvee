@@ -1,0 +1,144 @@
+import CuveeBackend
+import Foundation
+import Testing
+
+@testable import CuveeKit
+
+// What fixes a disagreement: the engine's remedies reaching the model, the
+// row each ticks on the runner's page, and a queued fix making the
+// disagreement go after Apply, in the sample.
+
+@MainActor private func loaded(_ scenario: PreviewEngine.Scenario) async -> AppModel {
+    let model = AppModel(
+        engine: PreviewEngine(scenario: scenario, stepDelay: .zero), sessionStore: MemorySessionStore(),
+        termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
+    await model.refresh()
+    return model
+}
+
+@MainActor private func preview(_ model: AppModel) throws -> CuveeKit.Runner {
+    try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+}
+
+@MainActor private func dxmtBottle(_ model: AppModel) throws -> CuveeKit.Bottle {
+    try #require(model.bottles.first { $0.backend == .dxmt })
+}
+
+/// The section and target a remedy ticks, comparable.
+@MainActor private func ticks(_ model: AppModel, _ remedy: CuveeKit.Remedy, on runner: CuveeKit.Runner) -> [String] {
+    model.row(of: remedy, on: runner).map { ["\($0.section)", $0.target.path] } ?? []
+}
+
+// MARK: - From the bridge
+
+@Test func everyRemedyComesAcrossFromTheBridge() {
+    let seen = CuveeBackend.GamesSee(layers: [
+        LayerReport(
+            layer: .nvapi, backend: .dxmt, source: nil, card: "RTX 4090", vendorId: nil, deviceId: nil,
+            driver: nil, whyUnknown: nil, disagreement: "differs",
+            remedies: [
+                .gpuIdentity, .bottleIdentity(bottle: "/Bottles/Games"), .dxmt,
+                .bottleDxmt(bottle: "/Bottles/Games"),
+                .setting(setting: "D3DM_DEVICE_ID", file: "/Bottles/Games/cxbottle.conf"),
+            ])
+    ])
+    let games = URL(filePath: "/Bottles/Games", directoryHint: .isDirectory)
+    #expect(
+        BackendEngine.gamesSee(seen).readings.first?.remedies == [
+            .gpuIdentity, .bottleIdentity(games), .dxmt, .bottleDXMT(games),
+            .setting("D3DM_DEVICE_ID", file: URL(filePath: "/Bottles/Games/cxbottle.conf")),
+        ])
+}
+
+@Test func eachSentenceKeepsItsOwnRemedies() {
+    let games = CuveeKit.GamesSee(readings: [
+        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090"),
+        LayerReading(layer: .dxgi, disagreement: "first", remedies: [.gpuIdentity]),
+        LayerReading(layer: .nvapi, card: "RTX 5090"),
+        LayerReading(layer: .nvapi, disagreement: "second", remedies: [.gpuIdentity, .dxmt]),
+    ])
+    #expect(
+        games.disagreeing == [
+            Disagreement(sentence: "first", remedies: [.gpuIdentity]),
+            Disagreement(sentence: "second", remedies: [.gpuIdentity, .dxmt]),
+        ])
+}
+
+// MARK: - The row each ticks
+
+@Test @MainActor func eachRemedyTicksTheRowWhoseApplyMakesIt() async throws {
+    let model = await loaded(.typical)
+    let runner = try preview(model)
+    let bottle = try dxmtBottle(model).path
+    #expect(ticks(model, .gpuIdentity, on: runner) == ["wine", runner.path.path])
+    // A bottle's identity follows its runner's GPU identity.
+    #expect(ticks(model, .bottleIdentity(bottle), on: runner) == ["wine", runner.path.path])
+    #expect(ticks(model, .dxmt, on: runner) == ["dxmt", runner.path.path])
+    #expect(ticks(model, .bottleDXMT(bottle), on: runner) == ["dxmt", bottle.path])
+    #expect(ticks(model, .setting("D3DM_DEVICE_ID", file: bottle), on: runner) == [])
+}
+
+@Test @MainActor func queueingARemedyTicksItsRow() async throws {
+    let model = await loaded(.typical)
+    let runner = try preview(model)
+    let bottle = try dxmtBottle(model).path
+    #expect(!model.isQueued(.bottleDXMT(bottle), on: runner))
+    model.queue(.bottleDXMT(bottle), on: runner)
+    #expect(model.isSelected(bottle, in: .dxmt))
+    #expect(model.isQueued(.bottleDXMT(bottle), on: runner))
+    model.queue(.gpuIdentity, on: runner)
+    #expect(model.isSelected(runner.path, in: .wine))
+}
+
+@Test @MainActor func aRemedyWhoseRowCannotBeTickedSaysWhyAndStaysUnqueued() async throws {
+    let model = await loaded(.typical)
+    var blocked = try preview(model)
+    blocked.blockers = [Blocker(.running, "CrossOver is running.")]
+    #expect(model.eligibility(of: .gpuIdentity, on: blocked) == .unavailable("CrossOver is running."))
+    model.queue(.gpuIdentity, on: blocked)
+    #expect(!model.isSelected(blocked.path, in: .wine))
+    let gone = URL(filePath: "/Bottles/Gone", directoryHint: .isDirectory)
+    #expect(model.eligibility(of: .bottleDXMT(gone), on: blocked) == .unavailable(AppModel.remedyBottleGone))
+}
+
+@Test @MainActor func aSettingCuveeLeavesIsNamedWithItsFileAndQueuesNothing() async throws {
+    let model = await loaded(.typical)
+    let runner = try preview(model)
+    let file = URL(filePath: "/Bottles/Games/cxbottle.conf")
+    let setting = CuveeKit.Remedy.setting("D3DM_DEVICE_ID", file: file)
+    #expect(model.eligibility(of: setting, on: runner) == nil)
+    model.queue(setting, on: runner)
+    #expect(PatchSection.allCases.allSatisfy { model.selection[$0, default: []].isEmpty })
+    #expect(model.title(of: setting).hasPrefix("D3DM_DEVICE_ID in cxbottle.conf sets this."))
+}
+
+@Test @MainActor func aBottleRemedyNamesTheBottle() async throws {
+    let model = await loaded(.typical)
+    let bottle = try dxmtBottle(model)
+    #expect(model.title(of: .bottleDXMT(bottle.path)).hasPrefix("Add DXMT to \(bottle.name),"))
+    #expect(model.title(of: .bottleIdentity(bottle.path)).contains("sets \(bottle.name)'s DXMT_CONFIG"))
+}
+
+// MARK: - In the sample, end to end
+
+@Test @MainActor func aWineBehindTheIdentityIsFixedByTheGPUIdentity() async throws {
+    let model = await loaded(.typical)
+    let runner = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
+    #expect(!runner.disagreeing.isEmpty)
+    #expect(runner.disagreeing.allSatisfy { $0.remedies == [.gpuIdentity] })
+}
+
+@Test @MainActor func queueingTheRunnersDXMTFromTheWarningMakesTheBottleAgree() async throws {
+    let model = await loaded(.typical)
+    model.setSelected(true, Sample.crossOverPreview, in: .wine)
+    await model.apply()
+    await model.restore(Sample.crossOverPreview, in: .dxmt)
+    let runner = try preview(model)
+    let bottle = try dxmtBottle(model)
+    let before = try #require(model.gamesSee(of: bottle, on: runner)?.value)
+    #expect(before.disagreeing == [Disagreement(sentence: Sample.dxmtNVAPIDisagrees, remedies: [.dxmt])])
+    model.queue(.dxmt, on: runner)
+    await model.apply()
+    let after = try #require(model.gamesSee(of: bottle, on: try preview(model))?.value)
+    #expect(after.disagreeing.isEmpty)
+}

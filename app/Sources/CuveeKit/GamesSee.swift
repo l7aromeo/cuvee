@@ -29,6 +29,13 @@ public struct GamesSee: Sendable, Hashable {
         readings.compactMap(\.disagreement)
     }
 
+    /// Each disagreeing reading's sentence with what makes it agree.
+    public var disagreeing: [Disagreement] {
+        readings.compactMap { reading in
+            reading.disagreement.map { Disagreement(sentence: $0, remedies: reading.remedies) }
+        }
+    }
+
     /// What one layer's pill shows.
     public func status(of layer: GamesSeeLayer) -> LayerStatus {
         let ofLayer = readings.filter { $0.layer == layer }
@@ -38,6 +45,38 @@ public struct GamesSee: Sendable, Hashable {
         if ofLayer.allSatisfy(\.isUnknown) { return .unknown(ofLayer.compactMap(\.whyUnknown)) }
         return .agrees
     }
+}
+
+/// A reading that tells games another card or driver than Wine, and what
+/// makes it agree.
+public struct Disagreement: Sendable, Hashable {
+    /// The engine's sentence.
+    public var sentence: String
+    /// What makes it agree, in the order to apply them, as the engine
+    /// derived it from the files it read.
+    public var remedies: [Remedy]
+
+    public init(sentence: String, remedies: [Remedy]) {
+        self.sentence = sentence
+        self.remedies = remedies
+    }
+}
+
+/// What makes a disagreeing reading agree with Wine.
+public enum Remedy: Sendable, Hashable {
+    /// Applying the runner's GPU identity.
+    case gpuIdentity
+    /// Applying the GPU identity with this bottle ticked, which writes its
+    /// DXMT_CONFIG.
+    case bottleIdentity(URL)
+    /// Installing Cuvee's DXMT on the runner, whose NVAPI tells the
+    /// runner's card.
+    case dxmt
+    /// This bottle's DXMT step, which turns DXMT's NVIDIA extension on and
+    /// puts Cuvee's DXMT DLLs in the bottle.
+    case bottleDXMT(URL)
+    /// A setting Cuvee does not change, in this file.
+    case setting(String, file: URL)
 }
 
 /// One of the places a game asks which card it runs on.
@@ -87,10 +126,13 @@ public struct LayerReading: Sendable, Hashable {
     /// driver than the Wine it runs under; nil when it agrees or either
     /// side is unknown.
     public var disagreement: String?
+    /// What makes a disagreeing reading agree; empty when it agrees.
+    public var remedies: [Remedy]
 
     public init(
         layer: GamesSeeLayer, backend: GraphicsBackend? = nil, source: String? = nil, card: String? = nil,
-        deviceID: UInt16? = nil, driver: String? = nil, whyUnknown: String? = nil, disagreement: String? = nil
+        deviceID: UInt16? = nil, driver: String? = nil, whyUnknown: String? = nil, disagreement: String? = nil,
+        remedies: [Remedy] = []
     ) {
         self.layer = layer
         self.backend = backend
@@ -100,6 +142,7 @@ public struct LayerReading: Sendable, Hashable {
         self.driver = driver
         self.whyUnknown = whyUnknown
         self.disagreement = disagreement
+        self.remedies = remedies
     }
 
     /// True when it names neither a card nor a device.

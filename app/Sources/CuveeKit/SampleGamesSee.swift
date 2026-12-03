@@ -58,7 +58,8 @@ extension Sample {
                 wine,
                 LayerReading(
                     layer: .dxgi, backend: .d3dmetal, source: "apple_gptk", deviceID: rtx4090.id,
-                    driver: earlierWindowsDriver, whyUnknown: nameFromBottle, disagreement: gptkDXGIDisagrees),
+                    driver: earlierWindowsDriver, whyUnknown: nameFromBottle, disagreement: gptkDXGIDisagrees,
+                    remedies: [.gpuIdentity]),
                 LayerReading(
                     layer: .nvapi, backend: .d3dmetal, source: "apple_gptk", card: rtx5090.short,
                     driver: "621.24 (r616_41)"),
@@ -134,11 +135,17 @@ extension Sample {
         guard dxmtIsThere(crossOver.dxmt) else {
             return LayerReading(layer: .nvapi, backend: .dxmt, whyUnknown: noDXMT)
         }
-        let (card, driver) =
-            AppModel.isCuveeInstall(crossOver.dxmt) ? (rtx5090.short, nvapiDriver) : (rtx4090.short, shippedDXMTDriver)
+        let cuvees = AppModel.isCuveeInstall(crossOver.dxmt)
+        let (card, driver) = cuvees ? (rtx5090.short, nvapiDriver) : (rtx4090.short, shippedDXMTDriver)
+        let disagreement = nvapiDisagreement(card: card, driver: driver, wine: wine)
+        // As the engine's rule 7: a Wine behind the identity first, then
+        // the runner's DXMT for an NVAPI as shipped.
+        let remedies: [Remedy] =
+            disagreement == nil
+            ? [] : (crossOver.wine == .patchedEarlierIdentity ? [.gpuIdentity] : []) + (cuvees ? [] : [.dxmt])
         return LayerReading(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: card, driver: driver,
-            disagreement: nvapiDisagreement(card: card, driver: driver, wine: wine))
+            disagreement: disagreement, remedies: remedies)
     }
 
     /// Whether a runner has a DXMT folder for its NVAPI to be read from.

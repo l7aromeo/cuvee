@@ -1558,6 +1558,20 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
         driver: Some("999.99 (r999_99)".into()),
         why_unknown: None,
         disagreement: Some("NVAPI says RTX 5090, while Wine says RTX 4090.".into()),
+        remedies: vec![
+            core::Remedy::GpuIdentity,
+            core::Remedy::BottleIdentity {
+                bottle: PathBuf::from("/Bottles/Games"),
+            },
+            core::Remedy::Dxmt,
+            core::Remedy::BottleDxmt {
+                bottle: PathBuf::from("/Bottles/Games"),
+            },
+            core::Remedy::Setting {
+                setting: "D3DM_DEVICE_ID".into(),
+                file: PathBuf::from("/Bottles/Games/cxbottle.conf"),
+            },
+        ],
     });
     assert_eq!(
         report,
@@ -1571,6 +1585,20 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
             driver: Some("999.99 (r999_99)".into()),
             why_unknown: None,
             disagreement: Some("NVAPI says RTX 5090, while Wine says RTX 4090.".into()),
+            remedies: vec![
+                Remedy::GpuIdentity,
+                Remedy::BottleIdentity {
+                    bottle: "/Bottles/Games".into(),
+                },
+                Remedy::Dxmt,
+                Remedy::BottleDxmt {
+                    bottle: "/Bottles/Games".into(),
+                },
+                Remedy::Setting {
+                    setting: "D3DM_DEVICE_ID".into(),
+                    file: "/Bottles/Games/cxbottle.conf".into(),
+                },
+            ],
         }
     );
 }
@@ -1595,6 +1623,7 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
             driver: None,
             why_unknown: Some(why.clone()),
             disagreement: None,
+            remedies: Vec::new(),
         })
         .collect(),
     });

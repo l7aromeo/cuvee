@@ -77,23 +77,24 @@ private let dxgiDisagreeing =
     let seen = CuveeBackend.GamesSee(layers: [
         LayerReport(
             layer: .wineDevices, backend: nil, source: "winemac.so", card: "NVIDIA GeForce RTX 5090", vendorId: 0x10DE,
-            deviceId: 0x2B85, driver: "32.0.19.9999", whyUnknown: nil, disagreement: nil),
+            deviceId: 0x2B85, driver: "32.0.19.9999", whyUnknown: nil, disagreement: nil, remedies: []),
         LayerReport(
             layer: .dxgi, backend: .d3dMetal, source: "apple_gptk", card: nil, vendorId: 0x10DE, deviceId: 0x2684,
-            driver: "32.0.16.2124", whyUnknown: "from the bottle", disagreement: dxgiDisagreeing),
+            driver: "32.0.16.2124", whyUnknown: "from the bottle", disagreement: dxgiDisagreeing,
+            remedies: [.gpuIdentity]),
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: "RTX 4090", vendorId: nil, deviceId: nil,
-            driver: "999.99 (r57218_000)", whyUnknown: nil, disagreement: disagreeing),
+            driver: "999.99 (r57218_000)", whyUnknown: nil, disagreement: disagreeing, remedies: [.dxmt]),
     ])
     #expect(
         BackendEngine.gamesSee(seen).readings == [
             wine5090,
             LayerReading(
                 layer: .dxgi, backend: .d3dmetal, source: "apple_gptk", deviceID: 0x2684, driver: "32.0.16.2124",
-                whyUnknown: "from the bottle", disagreement: dxgiDisagreeing),
+                whyUnknown: "from the bottle", disagreement: dxgiDisagreeing, remedies: [.gpuIdentity]),
             LayerReading(
                 layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: "RTX 4090", driver: "999.99 (r57218_000)",
-                disagreement: disagreeing),
+                disagreement: disagreeing, remedies: [.dxmt]),
         ])
 }
 

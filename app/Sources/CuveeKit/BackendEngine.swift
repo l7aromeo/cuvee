@@ -407,8 +407,19 @@ extension BackendEngine {
                 LayerReading(
                     layer: layer(report.layer), backend: report.backend.map(backend), source: report.source,
                     card: report.card, deviceID: report.deviceId, driver: report.driver,
-                    whyUnknown: report.whyUnknown, disagreement: report.disagreement)
+                    whyUnknown: report.whyUnknown, disagreement: report.disagreement,
+                    remedies: report.remedies.map(remedy))
             })
+    }
+
+    static func remedy(_ remedy: CuveeBackend.Remedy) -> Remedy {
+        switch remedy {
+        case .gpuIdentity: .gpuIdentity
+        case .bottleIdentity(let bottle): .bottleIdentity(url(of: bottle))
+        case .dxmt: .dxmt
+        case .bottleDxmt(let bottle): .bottleDXMT(url(of: bottle))
+        case .setting(let setting, let file): .setting(setting, file: URL(filePath: file))
+        }
     }
 
     static func layer(_ layer: CuveeBackend.Layer) -> GamesSeeLayer {
