@@ -283,7 +283,10 @@ impl Engine {
         let bottles = bottles
             .iter()
             .map(|bottle| {
-                let step = format!("Putting back what {} had before DXMT", bottle.name);
+                let step = format!(
+                    "Putting back what {} had before DXMT",
+                    jobs::the_bottle(&bottle.name)
+                );
                 self.dxmt_bottle_step(
                     bottle,
                     &step,
@@ -449,7 +452,7 @@ impl Engine {
                     Ok(((_, notes), _)) => notes.clone(),
                     Err(_) => Vec::new(),
                 };
-                let step = format!("Putting DXMT into {}", bottle.name);
+                let step = format!("Putting DXMT into {}", jobs::the_bottle(&bottle.name));
                 let result = self.dxmt_bottle_step(
                     bottle,
                     &step,
@@ -534,8 +537,8 @@ impl Engine {
         let (outcome, files) = match gate {
             Err(outcome) => {
                 sink.log(&format!(
-                    "{}: {}",
-                    bottle.name,
+                    "{}{}",
+                    jobs::bottle_prefix(&bottle.name),
                     outcome.reason().unwrap_or_default()
                 ));
                 let mut files = vec![
@@ -551,7 +554,7 @@ impl Engine {
             Ok(given) => {
                 sink.step(step);
                 let files = act(given, &trust, &switch, &mirror);
-                super::log_files(sink, &format!("{}: ", bottle.name), &files);
+                super::log_files(sink, &jobs::bottle_prefix(&bottle.name), &files);
                 (jobs::fold(&files), files)
             }
         };

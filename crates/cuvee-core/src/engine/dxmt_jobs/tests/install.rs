@@ -608,14 +608,26 @@ fn a_dxmt_bottle_gets_the_root_the_switch_and_dxmt_s_nvidia_dlls() {
     let setup = Setup::release();
     let runners = setup.runners();
     let games = setup.bottle("Games", DXMT_ENV);
+    let sink = Recorder::new(None);
     let report = setup
         .install_with(
             &setup.job_engine(Vec::new()),
             std::slice::from_ref(&runners.crossover),
             std::slice::from_ref(&games),
-            &Recorder::new(None),
+            &sink,
         )
         .unwrap();
+    // Named as a bottle, so one named like a component reads as one.
+    assert!(
+        sink.steps
+            .borrow()
+            .contains(&"Putting DXMT into the bottle “Games”".to_owned())
+    );
+    assert!(
+        sink.lines
+            .borrow()
+            .contains(&"Bottle Games: nvapi64.dll: patched".to_owned())
+    );
     let [bottle] = &report.bottles[..] else {
         panic!("{report:?}");
     };
@@ -693,14 +705,22 @@ fn a_bottle_of_another_backend_is_left_alone_saying_why() {
     ];
     let before: Vec<_> = named.iter().map(|(dir, _)| snapshot(dir)).collect();
     let bottles: Vec<PathBuf> = named.iter().map(|(dir, _)| dir.clone()).collect();
+    let sink = Recorder::new(None);
     let report = setup
         .install_with(
             &setup.job_engine(Vec::new()),
             std::slice::from_ref(&runners.crossover),
             &bottles,
-            &Recorder::new(None),
+            &sink,
         )
         .unwrap();
+    assert!(
+        sink.lines
+            .borrow()
+            .contains(&format!("Bottle D3DMetal: {}", named[0].1)),
+        "{:?}",
+        sink.lines.borrow()
+    );
     for (((dir, why), result), before) in named.iter().zip(&report.bottles).zip(&before) {
         assert_eq!(
             result.outcome,

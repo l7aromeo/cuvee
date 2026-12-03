@@ -329,7 +329,7 @@ impl Engine {
                         (Ok(gptk), Some(root)) => Ok((gptk, root)),
                     }
                 };
-                let step = format!("Putting GPTK into {}", bottle.name);
+                let step = format!("Putting GPTK into {}", jobs::the_bottle(&bottle.name));
                 self.gptk_bottle_step(
                     bottle,
                     &step,
@@ -470,7 +470,10 @@ impl Engine {
             .iter()
             .map(|bottle| {
                 let gate = left_alone(bottle).map_or(Ok(()), |r| Err(TargetOutcome::refused(r)));
-                let step = format!("Putting back what {} had before GPTK", bottle.name);
+                let step = format!(
+                    "Putting back what {} had before GPTK",
+                    jobs::the_bottle(&bottle.name)
+                );
                 self.gptk_bottle_step(
                     bottle,
                     &step,
@@ -622,8 +625,8 @@ impl Engine {
         let (outcome, files) = match gate {
             Err(outcome) => {
                 sink.log(&format!(
-                    "{}: {}",
-                    bottle.name,
+                    "{}{}",
+                    jobs::bottle_prefix(&bottle.name),
                     outcome.reason().unwrap_or_default()
                 ));
                 let mut files = vec![match root {
@@ -636,7 +639,7 @@ impl Engine {
             Ok(ready) => {
                 sink.step(step);
                 let files = act(ready, &trust, &mirror);
-                log_files(sink, &format!("{}: ", bottle.name), &files);
+                log_files(sink, &jobs::bottle_prefix(&bottle.name), &files);
                 (jobs::fold(&files), files)
             }
         };
@@ -750,7 +753,8 @@ fn finished(
 pub(super) fn left_alone(bottle: &Bottle) -> Option<String> {
     (bottle.backend == Backend::Dxmt).then(|| {
         format!(
-            "{} runs games with DXMT, which brings its own nvapi64 and nvngx, so GPTK leaves it alone.",
+            "The bottle “{}” runs games with DXMT, which brings its own nvapi64 and nvngx, so GPTK \
+             leaves it alone.",
             bottle.name
         )
     })

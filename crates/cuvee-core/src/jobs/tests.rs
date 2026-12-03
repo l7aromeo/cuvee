@@ -446,9 +446,9 @@ fn bottle_log_lines_say_what_changed() {
     assert_eq!(
         bottle_log("Games", &Ok(change)),
         vec![
-            "Games: set A, B",
-            "Games: removed C",
-            "Games: kept its own D",
+            "Bottle Games: set A, B",
+            "Bottle Games: removed C",
+            "Bottle Games: kept its own D",
         ]
     );
     let skipped = BottleChange {
@@ -457,15 +457,15 @@ fn bottle_log_lines_say_what_changed() {
     };
     assert_eq!(
         bottle_log("Games", &Ok(skipped)),
-        vec!["Games: left alone: backend dxvk has no GPU identity setting"]
+        vec!["Bottle Games: left alone: backend dxvk has no GPU identity setting"]
     );
     assert_eq!(
         bottle_log("Games", &Ok(BottleChange::default())),
-        vec!["Games: unchanged"]
+        vec!["Bottle Games: unchanged"]
     );
     assert_eq!(
         bottle_log("Games", &Err(Error::NoHome)),
-        vec!["Games: failed: the home folder is unknown because HOME is not set"]
+        vec!["Bottle Games: failed: the home folder is unknown because HOME is not set"]
     );
 }
 
@@ -514,8 +514,8 @@ fn a_job_logs_every_file_and_bottle_as_sentences() {
         vec![
             "winemac.so: patched",
             "win32u.so: patched",
-            "One: set D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
-            "Two: set D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
+            "Bottle One: set D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
+            "Bottle Two: set D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
         ]
     );
     let heard = Heard::default();
@@ -528,8 +528,8 @@ fn a_job_logs_every_file_and_bottle_as_sentences() {
         vec![
             format!("winemac.so: unchanged. {same}"),
             format!("win32u.so: unchanged. {same}"),
-            "One: unchanged".to_owned(),
-            "Two: unchanged".to_owned(),
+            "Bottle One: unchanged".to_owned(),
+            "Bottle Two: unchanged".to_owned(),
         ]
     );
     let heard = Heard::default();
@@ -541,8 +541,8 @@ fn a_job_logs_every_file_and_bottle_as_sentences() {
         vec![
             "winemac.so: restored",
             "win32u.so: restored",
-            "One: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
-            "Two: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
+            "Bottle One: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
+            "Bottle Two: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
         ]
     );
     assert_eq!(job.confs(), vec![CONF.to_owned(), CONF.to_owned()]);
@@ -559,7 +559,7 @@ fn a_bottle_left_alone_is_logged_with_the_reason() {
     assert_eq!(
         logs.last().map(String::as_str),
         Some(
-            "One: Left alone, because CrossOver's Wine does not report the identity (unsupported: winemac.so: GPU identity: the code around it was not found)."
+            "Bottle One: Left alone, because CrossOver's Wine does not report the identity (unsupported: winemac.so: GPU identity: the code around it was not found)."
         ),
         "{logs:?}"
     );

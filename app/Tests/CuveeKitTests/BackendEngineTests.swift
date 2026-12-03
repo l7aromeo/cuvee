@@ -154,8 +154,9 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     // No Wine reports the identity, so restoring takes it out of the bottle.
     await model.restore(world.crossOver, in: .wine)
 
-    let bottleLines = model.log.map(\.text).filter { $0.contains("Games") }
-    #expect(bottleLines == ["Games: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION"], "\(model.log.map(\.text))")
+    let bottleLines = model.log.map(\.text).filter { $0.hasPrefix("Bottle Games") }
+    #expect(
+        bottleLines == ["Bottle Games: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION"], "\(model.log.map(\.text))")
 }
 
 @Test func aRestoreJobRunsTheEnginesRestore() async throws {

@@ -935,7 +935,7 @@ impl Engine {
     ) -> BottleResult {
         let result = match gate {
             Err(reason) => {
-                sink.log(&format!("{}: {reason}", bottle.name));
+                sink.log(&format!("{}{reason}", jobs::bottle_prefix(&bottle.name)));
                 jobs::left_alone(bottle, reason.clone())
             }
             Ok(()) => {
