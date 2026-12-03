@@ -334,6 +334,23 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     #expect(model.tickedCount == 0)
 }
 
+@Test @MainActor func theSwitchWaitsForAPickWhenTheBuildHeldIsNoLongerListed() async throws {
+    // A build of main that left the listing: judging the switch by the
+    // default release would move the runner off its build.
+    let model = await loaded(change: previewDXMT(.installed(version: "0123abc"), d3d12: true))
+    let page = try runner(model, preview)
+    #expect(
+        model.dxmtD3D12Eligibility(for: page)
+            == .unavailable("0123abc is not among DXMT's listed builds. Pick a build to change Direct3D 12."))
+    #expect(!model.canPickDXMTD3D12(for: page))
+    model.pickDXMTD3D12(false, for: page)
+    #expect(model.tickedCount == 0)
+    #expect(model.dxmtD3D12Shown(for: page))
+    // A build picked is what the switch is judged by again.
+    model.pickDXMTBuild(try build("f0f9000").id, for: page)
+    #expect(model.canPickDXMTD3D12(for: page))
+}
+
 @Test @MainActor func theSwitchWaitsForARunnerThatCanBeChanged() async throws {
     let model = await loaded(.dxmtFromMain) { runner in
         guard runner.path == Sample.crossOverPreview else { return }

@@ -180,6 +180,16 @@ extension AppModel {
         return dxmtBuilds.value?.first { $0.shortName == version }
     }
 
+    /// The version `runner` holds when its switch would be judged by it
+    /// but DXMT no longer lists it: turning the switch could then only move
+    /// the runner to another build, so it waits for a pick.
+    private func unlistedHeldDXMT(of runner: Runner) -> String? {
+        guard dxmtPicks[runner.path] == nil, !isSelected(runner.path, in: .dxmt), dxmtBuilds.value != nil,
+            let held = Self.heldVersion(runner.dxmt), heldDXMTBuild(of: runner) == nil
+        else { return nil }
+        return held
+    }
+
     /// The build `runner`'s switch is judged by: the one an install would
     /// use once a build is picked or a DXMT change queued; before that the
     /// listed build the runner holds, so turning the switch changes Direct3D
@@ -194,6 +204,9 @@ extension AppModel {
     /// Whether `runner`'s switch can be used with the build it is judged
     /// by, and if not, the way to a build that can take it.
     public func dxmtD3D12Eligibility(for runner: Runner) -> Eligibility {
+        if let held = unlistedHeldDXMT(of: runner) {
+            return .unavailable("\(held) is not among DXMT's listed builds. Pick a build to change Direct3D 12.")
+        }
         guard let build = dxmtSwitchBuild(for: runner) else { return .unavailable(noDXMTBuildReason) }
         let elsewhere =
             newestDXMTD3D12Build == nil
