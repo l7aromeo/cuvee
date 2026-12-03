@@ -16,8 +16,8 @@
 //!   has saved;
 //! - `CUVEE_BOTTLE`: a bottle of the CrossOver `CUVEE_CROSSOVER_APP` names,
 //!   which what games see is read from in place;
-//! - `CUVEE_DXMT_NVAPI`: DXMT v0.80's x86_64 `nvapi64.dll`, read and
-//!   patched in memory only.
+//! - `CUVEE_DXMT_NVAPI`: the x86_64 `nvapi64.dll` of DXMT v0.80 or of the
+//!   f0f9000 build, read and patched in memory only.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes.
@@ -1012,14 +1012,13 @@ fn dxmt_v0_80_nvapi_is_patched_at_its_three_places_to_the_probed_file() {
     assert_eq!(nvapi::patch(&data, &GpuIdentity::YAAGL).unwrap(), data);
 }
 
-/// DXMT f0f9000's `nvapi64.dll` as Cuvee's DXMT step installed and signed
-/// it on the owner's Mac, left as it ships since its name was found twice;
-/// the same file without that signature; and that one at Cuvee's identity.
-const NVAPI_F0F9000_SIGNED: &str =
-    "1ccfff974111d53dcd8012f8bcdd7f8263c9e221638b9c255b5b82a1a1e23a4d";
-const NVAPI_F0F9000: &str = "9d6e0c3c920cd6d16a505cc512c6813224cc11acf7675355b75df2e05d4686a8";
+/// The f0f9000 build's `x86_64-windows/nvapi64.dll` as DXMT's CI builds
+/// it, unsigned, and that file at Cuvee's identity. A copy Cuvee installed
+/// is signed, and stripping a signature leaves the PE checksum signing
+/// wrote, so only the build's own file has this hash.
+const NVAPI_F0F9000: &str = "6f72fd07adc66d4d09c59b44687ac2ce63299b5c6b2687fda5a9b36240bb0efd";
 const NVAPI_F0F9000_PATCHED: &str =
-    "f965fe31e03c32f86a44cee0b6cf91f1edf28b604af64b8a0e6b9f9b1aa2b344";
+    "a4d3081929cfa839ac4c31691df27df6837faaf7217302614ce1c73bcbfa403c";
 
 #[test]
 fn dxmt_f0f9000_nvapi_is_patched_at_both_name_places() {
@@ -1031,10 +1030,7 @@ fn dxmt_f0f9000_nvapi_is_patched_at_both_name_places() {
     if !have("dxmt_nvapi_f0f9000", std::slice::from_ref(&path)) {
         return;
     }
-    let mut data = fs::read(&path).unwrap();
-    if crate::digest::sha256_hex(&data) == NVAPI_F0F9000_SIGNED {
-        data = crate::authenticode::without_signature(&data).unwrap();
-    }
+    let data = fs::read(&path).unwrap();
     if crate::digest::sha256_hex(&data) != NVAPI_F0F9000 {
         eprintln!(
             "SKIPPED dxmt_nvapi_f0f9000: {} is not DXMT f0f9000's nvapi64.dll",
