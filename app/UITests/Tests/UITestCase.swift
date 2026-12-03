@@ -30,8 +30,15 @@ class UITestCase: XCTestCase {
 }
 
 extension XCUIElementQuery {
-    /// The first element whose label is exactly `label`.
+    /// The first element whose label is exactly `label`: a button's or a
+    /// checkbox's name.
     func labeled(_ label: String) -> XCUIElement {
         matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    /// The first element that shows exactly `text`. On macOS a static
+    /// text's words are its value, not its label.
+    func showing(_ text: String) -> XCUIElement {
+        matching(NSPredicate(format: "value == %@", text)).firstMatch
     }
 }

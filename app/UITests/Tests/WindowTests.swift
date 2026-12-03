@@ -11,18 +11,16 @@ final class WindowTests: UITestCase {
     static let unpatched = "Yaagl ZZZ OS"
 
     func testEachSidebarRowOpensItsRunnersPage() throws {
-        let app = try launch()
+        let app = try launchListed()
         for name in Self.runners {
-            let row = app.buttons.labeled(name)
-            XCTAssertTrue(row.waitForExistence(timeout: Self.timeout), "no sidebar row \(name)")
-            row.click()
-            let title = app.staticTexts.matching(identifier: AccessibilityID.runnerPageTitle).labeled(name)
+            app.buttons.labeled(name).click()
+            let title = app.staticTexts.matching(identifier: AccessibilityID.runnerPageTitle).showing(name)
             XCTAssertTrue(title.waitForExistence(timeout: Self.timeout), "\(name)'s row did not open its page")
         }
     }
 
     func testActivityOpensWithTheLog() throws {
-        let app = try launch()
+        let app = try launchListed()
         let row = app.buttons.labeled("Activity")
         XCTAssertTrue(row.waitForExistence(timeout: Self.timeout))
         row.click()
@@ -30,18 +28,18 @@ final class WindowTests: UITestCase {
     }
 
     func testTickingARowCountsItInTheFooter() throws {
-        let app = try launch()
+        let app = try launchListed()
         try tickGPUIdentity(of: Self.unpatched, in: app)
         XCTAssertTrue(
-            app.staticTexts.labeled("1 change queued for \(Self.unpatched)").waitForExistence(timeout: Self.timeout))
+            app.staticTexts.showing("1 change queued for \(Self.unpatched)").waitForExistence(timeout: Self.timeout))
     }
 
     func testApplyMakesTheQueuedChangeAndSaysSo() throws {
-        let app = try launch()
+        let app = try launchListed()
         try tickGPUIdentity(of: Self.unpatched, in: app)
         app.buttons.labeled("Apply").click()
         // The footer's outcome: the one runner change made.
-        XCTAssertTrue(app.staticTexts.labeled("1 changed").waitForExistence(timeout: Self.timeout))
+        XCTAssertTrue(app.staticTexts.showing("1 changed").waitForExistence(timeout: Self.timeout))
     }
 
     func testTheSignInSheetOpensAndCancels() throws {
@@ -55,11 +53,20 @@ final class WindowTests: UITestCase {
         XCTAssertTrue(sheet.waitForNonExistence(timeout: Self.timeout))
     }
 
+    /// Launches the app and waits until the sidebar lists every runner of
+    /// the sample. Rows below them, Activity among them, move down as the
+    /// runners come in, and a click aimed before then lands on another row.
+    private func launchListed() throws -> XCUIApplication {
+        let app = try launch()
+        for name in Self.runners {
+            XCTAssertTrue(app.buttons.labeled(name).waitForExistence(timeout: Self.timeout), "no sidebar row \(name)")
+        }
+        return app
+    }
+
     /// Opens `runner`'s page and ticks its GPU identity row.
     private func tickGPUIdentity(of runner: String, in app: XCUIApplication) throws {
-        let row = app.buttons.labeled(runner)
-        XCTAssertTrue(row.waitForExistence(timeout: Self.timeout))
-        row.click()
+        app.buttons.labeled(runner).click()
         let box = app.checkBoxes.labeled("GPU identity")
         XCTAssertTrue(box.waitForExistence(timeout: Self.timeout))
         box.click()
