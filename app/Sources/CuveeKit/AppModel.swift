@@ -193,6 +193,8 @@ public enum RunState: Sendable, Equatable {
 public final class AppModel {
     public let engine: any PatchEngine
     private let sessionStore: any SessionStore
+    /// Opens System Settings for a permission Cuvee cannot ask for itself.
+    private let settings: any SettingsOpener
     /// True when the engine answers with sample data, which the window must
     /// say plainly.
     public let isSampleData: Bool
@@ -304,17 +306,26 @@ public final class AppModel {
     /// A message about the session or a hand-picked item that failed, shown
     /// once and then cleared by the window.
     public var notice: String?
+    /// True after a job macOS stopped for want of App Management, until the
+    /// user checks again. macOS answers a check of the disk as if the
+    /// permission were there until it has refused a write, so the refusal
+    /// is kept here rather than read again.
+    private var refusedForAppManagement = false
+    /// True after the user opened App Management's pane, until Cuvee checks
+    /// again: coming back to Cuvee then checks by itself.
+    public private(set) var openedAppManagementSettings = false
 
     /// `termsStore` and `cardStore` default to ones that forget at quit, as
     /// tests and the sample-data mode want; the app passes
     /// ``DefaultsTermsStore`` and ``DefaultsCardStore``.
     public init(
         engine: any PatchEngine, sessionStore: any SessionStore, termsStore: any TermsStore = MemoryTermsStore(),
-        cardStore: any CardStore = MemoryCardStore(), isSampleData: Bool,
+        cardStore: any CardStore = MemoryCardStore(), settings: any SettingsOpener = NoSettings(), isSampleData: Bool,
         now: @escaping @Sendable () -> Date = { .now }
     ) {
         self.engine = engine
         self.sessionStore = sessionStore
+        self.settings = settings
         self.termsStore = termsStore
         self.cardStore = cardStore
         picks = cardStore.picks
@@ -972,6 +983,48 @@ public final class AppModel {
         !run.isRunning && !detection.isLoading
     }
 
+    /// Checks the disk again because the user asked: what a refused job
+    /// kept from earlier is let go, and the check says what is there now.
+    public func checkAgain() async {
+        guard canCheckAgain else { return }
+        refusedForAppManagement = false
+        openedAppManagementSettings = false
+        await refresh()
+    }
+
+    // MARK: - App Management
+
+    /// True when macOS will not let Cuvee change a runner's bundle until the
+    /// user turns on App Management for Cuvee: a job was refused for it, or
+    /// a check of the disk found it.
+    public var needsAppManagement: Bool {
+        refusedForAppManagement
+            || runners.contains { runner in runner.blockers.contains { $0.kind == .needsAppManagement } }
+    }
+
+    /// What the user does in the pane, said in one line beside the button
+    /// that opens it.
+    public static let appManagementGuide =
+        "In App Management, turn on Cuvee, or add it with + if it is not listed. macOS asks for your password."
+
+    /// Why a row was left alone when its job was stopped for want of App
+    /// Management; the row puts "Left alone:" before it.
+    public static let waitsForAppManagement = "Cuvee needs App Management first."
+
+    /// Opens Privacy & Security › App Management in System Settings.
+    public func openAppManagementSettings() {
+        settings.open(.appManagement)
+        openedAppManagementSettings = true
+        appendLog("Opened System Settings › Privacy & Security › App Management.")
+    }
+
+    /// Cuvee is in front again. After the user went to App Management's
+    /// pane, that is when the permission may have changed, so Cuvee checks.
+    public func becameActive() async {
+        guard openedAppManagementSettings else { return }
+        await checkAgain()
+    }
+
     /// Number of rows ticked across all sections.
     public var tickedCount: Int {
         selection.values.reduce(0) { $0 + $1.count }
@@ -1578,6 +1631,16 @@ public final class AppModel {
                     case .notes(let target, let notes):
                         resultNotes[ResultKey(section, target)] = notes
                     }
+                }
+            } catch EngineError.needsAppManagement(let message) {
+                // Stopped before anything changed: every row of the job waits
+                // for the permission, which the page asks for once.
+                refusedForAppManagement = true
+                appendLog(message)
+                for target in job.targets where !reported.contains(target) {
+                    results[ResultKey(section, target)] = .refused(Self.waitsForAppManagement)
+                    reported.insert(target)
+                    reportedRows.append(ResultKey(section, target))
                 }
             } catch EngineError.cancelled(let message) {
                 // Cancelled before anything changed: every target the engine

@@ -4,6 +4,7 @@
 //! Everything here is plain Rust with no knowledge of the app; `cuvee-ffi`
 //! exposes it to Swift.
 
+mod app_management;
 mod apple;
 mod authenticode;
 mod bottle;

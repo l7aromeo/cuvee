@@ -102,6 +102,9 @@ public struct Blocker: Sendable, Hashable {
         case awaitingFirstLaunch
         /// The user cannot write to a folder the patch needs.
         case notWritable
+        /// macOS refused a change inside another app's bundle because Cuvee
+        /// does not have App Management (Privacy & Security).
+        case needsAppManagement
         /// The disk lacks the room a download or install needs.
         case notEnoughSpace
 
@@ -113,6 +116,7 @@ public struct Blocker: Sendable, Hashable {
             case .cannotCheckRunning: "Needs a check that the runner is not running."
             case .awaitingFirstLaunch: "Needs the runner opened once first."
             case .notWritable: "Needs write access first."
+            case .needsAppManagement: "Needs App Management first."
             case .notEnoughSpace: "Needs more disk space first."
             }
         }

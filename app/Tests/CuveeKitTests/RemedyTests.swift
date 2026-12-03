@@ -229,9 +229,24 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(model.hold(of: .otherDXMTBuild, on: blocked) == nil)
 }
 
+@Test @MainActor func aRunnerHeldByAppManagementSaysSoBrieflyUnderEachFix() async throws {
+    let engine = PreviewEngine(scenario: .typical, stepDelay: .zero, deniesAppManagement: true)
+    let model = AppModel(
+        engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
+        isSampleData: true)
+    await model.refresh()
+    model.setSelected(true, Sample.crossOverPreview, in: .wine)
+    await model.apply()
+    let held = try preview(model)
+    #expect(held.blockers.map(\.kind) == [.needsAppManagement])
+    for remedy: CuveeKit.Remedy in [.gpuIdentity, .dxmt, .card(.rtx5090)] {
+        #expect(model.hold(of: remedy, on: held) == "Needs App Management first.")
+    }
+}
+
 @Test func eachBlockerNamesWhatItWaitsForInItsOwnWords() {
     let kinds: [CuveeKit.Blocker.Kind] = [
-        .running, .cannotCheckRunning, .awaitingFirstLaunch, .notWritable, .notEnoughSpace,
+        .running, .cannotCheckRunning, .awaitingFirstLaunch, .notWritable, .needsAppManagement, .notEnoughSpace,
     ]
     let needs = kinds.map(\.need)
     #expect(Set(needs).count == kinds.count)

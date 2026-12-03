@@ -617,6 +617,10 @@ impl Engine {
             free_space,
         ));
         if reasons.is_empty() {
+            let dirs: Vec<PathBuf> = places.iter().map(|place| place.dir.clone()).collect();
+            reasons = self.app_management(&dirs);
+        }
+        if reasons.is_empty() {
             Ok(())
         } else {
             Err(Error::Blocked { reasons })

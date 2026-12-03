@@ -27,6 +27,10 @@ pub enum Blocker {
     AwaitingFirstLaunch { app: PathBuf },
     /// A file or folder that patching replaces is not writable.
     NotWritable { path: PathBuf },
+    /// macOS refused a write inside the bundle `app` because Cuvee does not
+    /// have App Management (Privacy & Security), which every change to
+    /// another app's bundle needs.
+    NeedsAppManagement { app: PathBuf },
     /// The volume holding `path` has `available` bytes free, fewer than the
     /// `needed` an install writes there.
     NotEnoughSpace {
@@ -66,6 +70,11 @@ impl fmt::Display for Blocker {
                 f,
                 "{} is not writable. Check its permissions, then try again.",
                 path.display()
+            ),
+            Blocker::NeedsAppManagement { app } => write!(
+                f,
+                "Cuvee needs App Management to change {}. Turn Cuvee on in System Settings › Privacy & Security › App Management, then check again.",
+                bundle_name(app)
             ),
             Blocker::NotEnoughSpace {
                 path,
@@ -174,6 +183,10 @@ mod tests {
                     why: "ps failed".into(),
                 },
                 "Whether CrossOver Preview is running could not be checked (ps failed). Make sure it is quit, then try again.",
+            ),
+            (
+                Blocker::NeedsAppManagement { app: app.clone() },
+                "Cuvee needs App Management to change CrossOver Preview. Turn Cuvee on in System Settings › Privacy & Security › App Management, then check again.",
             ),
             (
                 Blocker::AwaitingFirstLaunch { app },

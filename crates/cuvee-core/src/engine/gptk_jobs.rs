@@ -331,6 +331,10 @@ impl Engine {
             free_space,
         ));
         if reasons.is_empty() {
+            let dirs: Vec<PathBuf> = installs.iter().filter_map(install::current_dir).collect();
+            reasons = self.app_management(&dirs);
+        }
+        if reasons.is_empty() {
             Ok((installs, bottles))
         } else {
             Err(Error::Blocked { reasons })

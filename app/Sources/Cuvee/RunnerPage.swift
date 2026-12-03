@@ -14,7 +14,7 @@ struct RunnerPage: View {
                 if let failed = model.checkFailedNote {
                     // Above everything: every state below is an earlier check's.
                     PageWarning(text: failed) {
-                        Button("Try Again") { Task { await model.refresh() } }
+                        Button("Try Again") { Task { await model.checkAgain() } }
                             .controlSize(.small)
                             .disabled(model.run.isRunning || model.detection.isLoading)
                     }
@@ -26,7 +26,9 @@ struct RunnerPage: View {
                         .foregroundStyle(Palette.secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let blocker = runner.blockers.first {
+                if runner.kind == .crossover, model.needsAppManagement {
+                    AppManagementWarning(model: model, runner: runner)
+                } else if let blocker = runner.blockers.first {
                     // Said once for the whole runner, not on every row.
                     PageWarning(text: blocker.message)
                 }
@@ -293,7 +295,7 @@ struct BottlesCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Button("Choose Bottle…") { chooseBottle() }
-                        Button("Check Again") { Task { await model.refresh() } }
+                        Button("Check Again") { Task { await model.checkAgain() } }
                             .disabled(!model.canCheckAgain)
                     }
                     .controlSize(.small)
@@ -423,6 +425,29 @@ struct PageWarning<Accessory: View>: View {
 extension PageWarning where Accessory == EmptyView {
     init(text: String) {
         self.init(text: text) { EmptyView() }
+    }
+}
+
+/// What to do when macOS will not let Cuvee change a CrossOver's bundle: a
+/// plain sentence, the button to the exact pane of System Settings with a
+/// line on what to turn on there, and Check Again for afterwards.
+struct AppManagementWarning: View {
+    let model: AppModel
+    let runner: Runner
+
+    var body: some View {
+        PageWarning(text: "Cuvee needs App Management to change \(runner.name).") {
+            Text(AppModel.appManagementGuide)
+                .font(PageType.secondary)
+                .foregroundStyle(Palette.secondaryInk)
+            HStack {
+                Button("Open Settings") { model.openAppManagementSettings() }
+                    .buttonStyle(.borderedProminent)
+                Button("Check Again") { Task { await model.checkAgain() } }
+                    .disabled(!model.canCheckAgain)
+            }
+            .controlSize(.small)
+        }
     }
 }
 

@@ -466,6 +466,11 @@ fn a_blocker_keeps_its_kind_its_path_and_the_engine_s_sentence() {
             &file,
         ),
         (
+            core::Blocker::NeedsAppManagement { app: app.clone() },
+            BlockerKind::NeedsAppManagement,
+            &app,
+        ),
+        (
             core::Blocker::NotEnoughSpace {
                 path: app.clone(),
                 needed: 3_000_000_000,

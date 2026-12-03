@@ -20,6 +20,12 @@ struct CuveeApp: App {
                         }
                         if LaunchArguments.current.autoApply { await LaunchArguments.tickEverything(in: model) }
                     }
+                    // Back from System Settings, Cuvee checks whether the
+                    // permission it sent the user for is there now.
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) {
+                        _ in
+                        Task { await model.becameActive() }
+                    }
             }
             .task {
                 // Before any page: a newer release is installed first.
@@ -79,18 +85,20 @@ extension LaunchArguments {
     @MainActor
     func makeModel() -> AppModel {
         if let scenario {
+            let engine = PreviewEngine(
+                scenario: scenario, appleAnswer: appleAnswer, endsSessionAtDownload: endsSessionAtDownload,
+                downloadPause: slowDownload ? PreviewEngine.slowDownloadPause : nil,
+                checksBeforeFailing: failsRechecks ? 1 : nil, deniesAppManagement: deniesAppManagement)
             return AppModel(
-                engine: PreviewEngine(
-                    scenario: scenario, appleAnswer: appleAnswer, endsSessionAtDownload: endsSessionAtDownload,
-                    downloadPause: slowDownload ? PreviewEngine.slowDownloadPause : nil,
-                    checksBeforeFailing: failsRechecks ? 1 : nil),
+                engine: engine,
                 sessionStore: MemorySessionStore(startsSignedIn ? PreviewEngine.madeUpSession : nil),
+                settings: SampleSettings(engine: engine),
                 isSampleData: true
             )
         }
         return AppModel(
             engine: BackendEngine(), sessionStore: KeychainSessionStore(), termsStore: DefaultsTermsStore(),
-            cardStore: DefaultsCardStore(), isSampleData: false)
+            cardStore: DefaultsCardStore(), settings: MacSettings(), isSampleData: false)
     }
 
     /// Sample data's updater with sample data, unless asked for Sparkle.

@@ -1282,3 +1282,36 @@ fn a_file_left_untouched_is_refused_and_carries_no_note() {
     );
     assert_eq!(left.note, None, "nothing was redone");
 }
+
+/// Stands in for macOS refusing a write for want of App Management.
+fn refused(_: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(
+        rustix::io::Errno::PERM.raw_os_error(),
+    ))
+}
+
+#[test]
+fn a_bundle_refusing_the_write_stops_gptk_before_it_starts() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let bundle = || crate::gptk::tree::Manifest::of_tree(&app, None).unwrap();
+    let before = bundle();
+    let engine = f.engine().with_bundle_write(refused);
+    let mut cookies = Fixture::cookies();
+    let installed = engine.install_gptk(
+        &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
+        &[],
+        &release(),
+        &mut cookies,
+        &Recorder::default(),
+        &CancelToken::new(),
+    );
+    let restored = engine.restore_gptk(std::slice::from_ref(&app), &[], &Recorder::default());
+    for result in [installed.map(|_| ()), restored.map(|_| ())] {
+        assert!(
+            matches!(&result, Err(Error::Blocked { reasons }) if reasons == &[Blocker::NeedsAppManagement { app: app.clone() }]),
+            "{result:?}"
+        );
+    }
+    assert_eq!(bundle(), before);
+}

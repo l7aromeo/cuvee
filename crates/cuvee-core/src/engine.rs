@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::app_management;
 use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange};
 use crate::crossover::{
@@ -113,6 +114,9 @@ pub struct Engine {
     /// gives one: a key kept nowhere would make a new chain every launch.
     key_store: Option<Box<dyn KeyStore>>,
     verifier: Box<dyn Verifier>,
+    /// The write a job tries inside a bundle before changing it, to learn
+    /// whether macOS's App Management lets it.
+    bundle_write: fn(&Path) -> std::io::Result<()>,
 }
 
 impl Engine {
@@ -126,6 +130,7 @@ impl Engine {
             apple: AppleClient::new(),
             github: GithubClient::new(),
             key_store: None,
+            bundle_write: app_management::try_write,
             verifier: Box::new(Codesign),
         }
     }
@@ -146,6 +151,20 @@ impl Engine {
     pub fn with_signer(mut self, signer: Box<dyn Signer>) -> Engine {
         self.signer = signer;
         self
+    }
+
+    /// An engine whose test write inside a bundle is `write`, so a test can
+    /// stand in for macOS refusing it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_bundle_write(mut self, write: fn(&Path) -> std::io::Result<()>) -> Engine {
+        self.bundle_write = write;
+        self
+    }
+
+    /// Blockers for each bundle among `dirs` that refuses a write for want
+    /// of App Management.
+    pub(crate) fn app_management(&self, dirs: &[PathBuf]) -> Vec<Blocker> {
+        app_management::probe_with(dirs, &self.bundle_write)
     }
 
     pub fn with_process_probe(mut self, processes: Box<dyn ProcessProbe>) -> Engine {
@@ -225,6 +244,15 @@ impl Engine {
     /// Reasons patching `install` must not start now, as sentences a person
     /// can act on. Apply and restore refuse on the same conditions.
     pub fn preflight(&self, install: &CrossOverInstall, identity: &GpuIdentity) -> Vec<Blocker> {
+        install.blockers(
+            self.processes.as_ref(),
+            &self.identity_targets(install, identity),
+        )
+    }
+
+    /// Wine's files and D3DMetal in every GPTK folder that has one: what a
+    /// GPU identity job on `install` writes.
+    fn identity_targets(&self, install: &CrossOverInstall, identity: &GpuIdentity) -> Vec<Target> {
         let mut targets = install
             .wine_targets(&self.paths, identity)
             .unwrap_or_default();
@@ -233,7 +261,7 @@ impl Engine {
                 targets.push(target);
             }
         }
-        install.blockers(self.processes.as_ref(), &targets)
+        targets
     }
 
     /// State of Wine's identity (winemac.so, win32u.so) against `identity`.
@@ -545,8 +573,13 @@ impl Engine {
             .iter()
             .map(|dir| self.inspect_bottle(dir, RunnerKind::CrossOver.identities()))
             .collect::<Result<Vec<_>>>()?;
-        let mut reasons = self.preflight(&install, RunnerKind::CrossOver.identity(Card::DEFAULT));
+        let identity = RunnerKind::CrossOver.identity(Card::DEFAULT);
+        let mut reasons = self.preflight(&install, identity);
         reasons.extend(self.bottles_in_use(&bottles));
+        if reasons.is_empty() {
+            reasons =
+                self.app_management(&written_dirs(&self.identity_targets(&install, identity)));
+        }
         if !reasons.is_empty() {
             return Err(Error::Blocked { reasons });
         }
@@ -909,7 +942,10 @@ impl Engine {
         targets: &[Target],
         act: impl Fn(&Target) -> crate::report::FileReport,
     ) -> Result<Report> {
-        let reasons = install.blockers(self.processes.as_ref(), targets);
+        let mut reasons = install.blockers(self.processes.as_ref(), targets);
+        if reasons.is_empty() {
+            reasons = self.app_management(&written_dirs(targets));
+        }
         if !reasons.is_empty() {
             return Err(Error::Blocked { reasons });
         }
@@ -919,6 +955,19 @@ impl Engine {
 
 mod dxmt_jobs;
 mod gptk_jobs;
+
+/// The folders `targets` write into: where each binary and its companions
+/// are replaced. A folder may come more than once; the probe tries each
+/// bundle once.
+fn written_dirs(targets: &[Target]) -> Vec<PathBuf> {
+    targets
+        .iter()
+        .flat_map(|target| {
+            std::iter::once(&target.installed.binary).chain(&target.installed.companions)
+        })
+        .filter_map(|file| file.parent().map(Path::to_path_buf))
+        .collect()
+}
 
 /// The report against the card whose identity every file of `kind` holds,
 /// with that card, by `report` against one identity; the report against the

@@ -466,6 +466,26 @@ func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
     #expect(BackendEngine.translate(error) == expected)
 }
 
+/// A job macOS stopped for want of App Management keeps its own case, so
+/// the window can send the user to the pane; any other blocker stays a
+/// plain failure.
+@Test func aJobStoppedForAppManagementSaysSo() {
+    let message = "Cuvee needs App Management to change CrossOver."
+    let blocker = CuveeBackend.Blocker(kind: .needsAppManagement, path: "/Applications/CrossOver.app", message: message)
+    #expect(
+        BackendEngine.translate(CuveeBackend.EngineError.Blocked(blockers: [blocker], message: message))
+            == .needsAppManagement(message))
+    let running = CuveeBackend.Blocker(kind: .running, path: "/Applications/CrossOver.app", message: "running")
+    #expect(
+        BackendEngine.translate(CuveeBackend.EngineError.Blocked(blockers: [running], message: "running"))
+            == .failed("running"))
+}
+
+@Test func anAppManagementBlockerKeepsItsKind() {
+    let blocker = CuveeBackend.Blocker(kind: .needsAppManagement, path: "/Applications/CrossOver.app", message: "m")
+    #expect(BackendEngine.blocker(blocker) == Blocker(.needsAppManagement, "m"))
+}
+
 @Test func anAppErrorPassesThroughUnchanged() {
     #expect(BackendEngine.translate(CuveeKit.EngineError.notImplemented("x")) == .notImplemented("x"))
 }
