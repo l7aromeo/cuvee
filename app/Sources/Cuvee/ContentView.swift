@@ -181,6 +181,9 @@ private struct EmptyPage: View {
 private struct PagePanel<Page: View>: View {
     let model: AppModel
     @ViewBuilder let page: Page
+    /// The height of what the page floats over its foot, such as a
+    /// runner's notes; zero when nothing floats there.
+    @State private var footHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { column in
@@ -189,9 +192,18 @@ private struct PagePanel<Page: View>: View {
             VStack(spacing: 0) {
                 page
                     .safeAreaPadding(.top, titleBand)
-                    .mask { EdgeFade(top: titleBand) }
+                    // At the foot, content fades out above what floats
+                    // there and is hidden under it.
+                    .mask { EdgeFade(top: titleBand, foot: footHeight) }
                     // Above the fade, so the foot's fade never dims it.
-                    .overlayPreferenceValue(PageFootKey.self, alignment: .bottom) { foot in foot?.view }
+                    .overlayPreferenceValue(PageFootKey.self, alignment: .bottom) { foot in
+                        VStack(spacing: 0) { foot?.view }
+                            .onGeometryChange(for: CGFloat.self) {
+                                $0.size.height
+                            } action: {
+                                footHeight = $0
+                            }
+                    }
                     .modifier(WithoutSystemEdgeEffect())
                     .background(Palette.page)
                     .clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
@@ -223,13 +235,17 @@ struct PageFootKey: PreferenceKey {
 }
 
 /// An opacity ramp over the page: clear under the title bar, opaque below
-/// it, with ``length`` of fade there and at the panel's foot. Opacity only:
-/// what shows through is the panel's own colour.
+/// it, with ``length`` of fade there and at the panel's foot, and clear
+/// under what floats over the foot. Opacity only: what shows through is
+/// the panel's own colour.
 private struct EdgeFade: View {
     /// How far content takes to fade out as it reaches an edge.
     static let length: CGFloat = 28
 
     let top: CGFloat
+    /// The height of what floats over the panel's foot, under which no
+    /// content shows; zero when nothing floats there.
+    let foot: CGFloat
 
     var body: some View {
         VStack(spacing: 0) {
@@ -239,6 +255,7 @@ private struct EdgeFade: View {
             Color.black
             LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
                 .frame(height: Self.length)
+            Color.clear.frame(height: foot)
         }
     }
 }
