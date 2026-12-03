@@ -94,6 +94,12 @@ private struct DisagreementBlock: View {
                         .font(PageType.body)
                         .foregroundStyle(Palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let leftAsIs = disagreement.leftAsIs {
+                        Text(leftAsIs)
+                            .font(PageType.secondary)
+                            .foregroundStyle(Palette.secondaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     ForEach(disagreement.remedies, id: \.self) { remedy in
                         RemedyLine(model: model, runner: runner, remedy: remedy)
                     }
@@ -113,8 +119,9 @@ private struct DisagreementBlock: View {
 }
 
 /// One fix for a disagreement: what it does and its button. A row that can
-/// be ticked is queued from here; one that cannot says why, as its row does;
-/// a setting Cuvee leaves alone opens its file's folder.
+/// be ticked is queued from here, a card picked first; one that cannot says
+/// why, as its row does; a setting Cuvee leaves alone opens its file's
+/// folder; another DXMT build is the user's to choose in its row.
 private struct RemedyLine: View {
     let model: AppModel
     let runner: Runner
@@ -147,16 +154,24 @@ private struct RemedyLine: View {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
                 .controlSize(.small)
                 .help(file.path(percentEncoded: false).abbreviatingHome)
+        } else if case .otherDXMTBuild = remedy {
+            EmptyView()
         } else if model.isQueued(remedy, on: runner) {
             Label("Queued", systemImage: "checkmark")
                 .foregroundStyle(Palette.secondaryInk)
                 .help("Apply makes this change.")
         } else {
-            Button("Queue") { model.queue(remedy, on: runner) }
+            Button(queueTitle) { Task { await model.queue(remedy, on: runner) } }
                 .controlSize(.small)
                 .disabled(model.eligibility(of: remedy, on: runner)?.canTick != true)
                 .help("Ticks the row, so Apply makes this change.")
         }
+    }
+
+    /// The button's words: a card is picked as well as queued.
+    private var queueTitle: String {
+        if case .card(let card) = remedy { return "Pick \(card.title)" }
+        return "Queue"
     }
 }
 

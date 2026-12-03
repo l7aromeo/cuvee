@@ -225,6 +225,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             why_unknown: None,
             disagreement: None,
             remedies: Vec::new(),
+            left_as_is: None,
         }
     );
     assert_eq!(
@@ -240,6 +241,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             why_unknown: None,
             disagreement: None,
             remedies: Vec::new(),
+            left_as_is: None,
         }
     );
 }
@@ -438,7 +440,7 @@ fn a_crossover_without_d3dmetal_or_dxmt_says_so() {
 }
 
 #[test]
-fn a_partly_patched_nvapi_tells_no_card() {
+fn a_partly_patched_nvapi_tells_the_name_it_holds() {
     let c = CrossOver::new(0, true);
     let shipped = fs::read(c.nvapi()).unwrap();
     let patched = nvapi::patch(&shipped, &CROSSOVER).unwrap();
@@ -453,10 +455,11 @@ fn a_partly_patched_nvapi_tells_no_card() {
     mixed[start..end].copy_from_slice(&patched[start..end]);
     fs::write(c.nvapi(), mixed).unwrap();
     let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
-    assert_eq!(nvapi.card, None);
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 4090"));
+    assert_eq!(nvapi.why_unknown, None);
     assert_eq!(
-        nvapi.why_unknown.as_deref(),
-        Some("nvapi64.dll: it is partly patched.")
+        nvapi.left_as_is.as_deref(),
+        Some("Cuvee leaves this nvapi64.dll as it is, because it is partly patched.")
     );
 }
 
@@ -597,6 +600,7 @@ fn a_patched_yaagl_tells_its_rtx_4090_in_every_layer() {
             why_unknown: None,
             disagreement: None,
             remedies: Vec::new(),
+            left_as_is: None,
         }
     );
     assert_eq!(layers[2].card.as_deref(), Some("RTX 4090"));
@@ -803,6 +807,7 @@ fn a_d3dmetal_bottle_s_settings_override_d3dmetal_s_dxgi() {
             why_unknown: None,
             disagreement: None,
             remedies: Vec::new(),
+            left_as_is: None,
         }
     );
 }
@@ -913,6 +918,7 @@ fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
             why_unknown: None,
             disagreement: None,
             remedies: Vec::new(),
+            left_as_is: None,
         }
     );
 }
@@ -1554,4 +1560,167 @@ fn remedies_lead_toward_the_picked_card() {
     assert_eq!(picked(Card::Rtx5090), [Remedy::Dxmt]);
     // Toward the RTX 4070, both are.
     assert_eq!(picked(Card::Rtx4070), [Remedy::GpuIdentity, Remedy::Dxmt]);
+}
+
+/// DXMT's NVAPI as shipped with its card name in `.rdata` too, as DXMT
+/// f0f9000's build has it, so Cuvee cannot patch it (rule 8).
+fn name_twice() -> Vec<u8> {
+    use crate::dxmt::nvapi::tests::pe::RDATA;
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, 32, b"RTX 4090");
+    dll.bytes()
+}
+
+const LEFT_AS_IS: &str =
+    "Cuvee leaves this nvapi64.dll as it is, because its card name is found 2 times.";
+
+#[test]
+fn an_nvapi_cuvee_cannot_patch_still_tells_dxmt_s_card_and_warns() {
+    // Wine as the RTX 5090, DXMT's NVAPI the RTX 4090 Cuvee cannot patch.
+    let c = CrossOver::new(0, true);
+    fs::write(c.nvapi(), name_twice()).unwrap();
+    current_wine(&c);
+    let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 4090"));
+    assert_eq!(nvapi.driver.as_deref(), Some("999.99 (r57218_000)"));
+    assert_eq!(nvapi.why_unknown, None);
+    assert_eq!(nvapi.left_as_is.as_deref(), Some(LEFT_AS_IS));
+    assert_eq!(
+        nvapi.disagreement.as_deref(),
+        Some("NVAPI says RTX 4090, while Wine says RTX 5090.")
+    );
+    assert_eq!(
+        nvapi.remedies,
+        [
+            Remedy::Card {
+                card: Card::Rtx4090
+            },
+            Remedy::OtherDxmtBuild
+        ]
+    );
+}
+
+#[test]
+fn an_nvapi_cuvee_cannot_patch_agrees_when_wine_tells_its_card() {
+    let c = CrossOver::new(0, true);
+    fs::write(c.nvapi(), name_twice()).unwrap();
+    let identity = RunnerKind::CrossOver.identity(Card::Rtx4090);
+    put(
+        &c.unix(WINEMAC),
+        &sites_as(sites::winemac, identity),
+        current,
+    );
+    put(&c.unix(WIN32U), &sites_as(sites::win32u, identity), current);
+    let layers = c.engine.games_see(&c.app, Card::Rtx4090).unwrap().layers;
+    let nvapi = row(&layers, Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 4090"));
+    assert_eq!(nvapi.left_as_is.as_deref(), Some(LEFT_AS_IS));
+    assert_eq!(nvapi.disagreement, None);
+    assert!(nvapi.remedies.is_empty());
+}
+
+#[test]
+fn an_nvapi_cuvee_cannot_patch_behind_a_wine_behind_needs_the_identity_first() {
+    // Wine on the earlier identity, picked the RTX 5090: the GPU identity
+    // first, then the ways past the NVAPI.
+    let c = CrossOver::new(0, true);
+    fs::write(c.nvapi(), name_twice()).unwrap();
+    put(
+        &c.unix(WINEMAC),
+        &crossover_sites(sites::winemac),
+        last_other,
+    );
+    put(&c.unix(WIN32U), &crossover_sites(sites::win32u), last_other);
+    assert_eq!(
+        remedies(&c.see(), Layer::Nvapi, DXMT),
+        [
+            Remedy::GpuIdentity,
+            Remedy::Card {
+                card: Card::Rtx4090
+            },
+            Remedy::OtherDxmtBuild
+        ]
+    );
+}
+
+#[test]
+fn an_nvapi_cuvee_cannot_patch_and_naming_another_card_too_tells_none() {
+    use crate::dxmt::nvapi::tests::pe::RDATA;
+    let c = CrossOver::new(0, true);
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, 32, b"RTX 5090");
+    fs::write(c.nvapi(), dll.bytes()).unwrap();
+    current_wine(&c);
+    let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.card, None);
+    assert_eq!(nvapi.left_as_is, None);
+    assert_eq!(
+        nvapi.why_unknown.as_deref(),
+        Some("nvapi64.dll: its card name is found 2 times.")
+    );
+}
+
+#[test]
+fn a_dxmt_bottle_s_own_copy_cuvee_cannot_patch_is_not_fixed_by_its_dxmt_step() {
+    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    current_wine(&b.c);
+    b.nvapi(Some(&name_twice()));
+    let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.left_as_is.as_deref(), Some(LEFT_AS_IS));
+    assert_eq!(
+        nvapi.remedies,
+        [
+            Remedy::Card {
+                card: Card::Rtx4090
+            },
+            Remedy::OtherDxmtBuild
+        ]
+    );
+}
+
+#[test]
+fn an_nvapi_whose_architecture_is_refused_still_tells_its_name_and_warns() {
+    use crate::dxmt::nvapi::tests::pe::{ARCH_AT, TEXT};
+    let c = CrossOver::new(0, true);
+    let mut dll = Dll::shipped();
+    dll.put(TEXT, ARCH_AT, &[0xa0, 0x01, 0, 0, 0x02, 0, 0, 0]);
+    fs::write(c.nvapi(), dll.bytes()).unwrap();
+    current_wine(&c);
+    let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 4090"));
+    assert_eq!(nvapi.driver.as_deref(), Some("999.99 (r57218_000)"));
+    assert_eq!(
+        nvapi.left_as_is.as_deref(),
+        Some("Cuvee leaves this nvapi64.dll as it is, because its architecture is not there.")
+    );
+    assert_eq!(
+        nvapi.disagreement.as_deref(),
+        Some("NVAPI says RTX 4090, while Wine says RTX 5090.")
+    );
+}
+
+#[test]
+fn an_nvapi_holding_no_branch_cuvee_knows_tells_its_name_without_a_driver() {
+    use crate::dxmt::nvapi::tests::pe::{BRANCH_AT, RDATA};
+    let c = CrossOver::new(0, true);
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, BRANCH_AT, b"r{}_001\0");
+    fs::write(c.nvapi(), dll.bytes()).unwrap();
+    let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 4090"));
+    assert_eq!(nvapi.driver, None);
+}
+
+#[test]
+fn an_nvapi_cuvee_cannot_patch_offers_no_card_already_picked() {
+    // Wine as the RTX 5090, the RTX 4090 picked: picking the card the
+    // NVAPI tells is no way forward, since it is the pick already.
+    let c = CrossOver::new(0, true);
+    fs::write(c.nvapi(), name_twice()).unwrap();
+    current_wine(&c);
+    let layers = c.engine.games_see(&c.app, Card::Rtx4090).unwrap().layers;
+    assert_eq!(
+        remedies(&layers, Layer::Nvapi, DXMT),
+        [Remedy::GpuIdentity, Remedy::OtherDxmtBuild]
+    );
 }

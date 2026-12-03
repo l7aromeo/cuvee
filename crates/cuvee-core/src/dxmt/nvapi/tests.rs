@@ -404,3 +404,68 @@ fn a_file_patched_at_any_place_is_changed() {
     assert!(!changed(&Dll::shipped().bytes(), &GpuIdentity::YAAGL));
     assert!(!changed(b"not a DLL", &ID));
 }
+
+/// Every identity Cuvee writes, of both runner kinds.
+fn all_identities() -> Vec<GpuIdentity> {
+    crate::identity::CROSSOVER_IDENTITIES
+        .into_iter()
+        .chain(crate::identity::YAAGL_IDENTITIES)
+        .collect()
+}
+
+/// DXMT's file as shipped, with its card name in `.rdata` as well, as a
+/// build that keeps the full name there has it.
+fn name_twice() -> Dll {
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, 32, SHIPPED_NAME);
+    dll
+}
+
+#[test]
+fn a_file_whose_name_is_found_twice_still_names_its_card_and_branch() {
+    let identities = all_identities();
+    assert_eq!(
+        unrecognised(&name_twice()),
+        "its card name is found 2 times"
+    );
+    let names: Vec<&str> = identities.iter().map(|i| i.nvapi_name).collect();
+    assert_eq!(named(&name_twice().bytes(), &names), Some("RTX 4090"));
+    assert_eq!(
+        branch_held(&name_twice().bytes(), &identities),
+        Some((SHIPPED_DRIVER, SHIPPED_BRANCH))
+    );
+}
+
+#[test]
+fn a_file_naming_two_cards_or_none_names_none() {
+    let identities = all_identities();
+    let names: Vec<&str> = identities.iter().map(|i| i.nvapi_name).collect();
+    let mut other = name_twice();
+    other.put(RDATA, 48, b"RTX 5090");
+    assert_eq!(named(&other.bytes(), &names), None);
+    let mut none = Dll::shipped();
+    none.put(TEXT, NAME_AT, b"RTX 3090");
+    assert_eq!(named(&none.bytes(), &names), None);
+    // A card name found twice is still one card.
+    let mut twice = Dll::shipped();
+    twice.put(TEXT, NAME_AT, b"RTX 5090");
+    twice.put(RDATA, 48, b"RTX 5090");
+    assert_eq!(named(&twice.bytes(), &names), Some("RTX 5090"));
+}
+
+#[test]
+fn the_branch_held_names_its_driver_or_none_when_two_or_none_are_held() {
+    let identities = all_identities();
+    let mut patched = Dll::shipped();
+    patched.put(RDATA, BRANCH_AT, b"r999_99\0");
+    assert_eq!(
+        branch_held(&patched.bytes(), &identities),
+        Some((ID.driver, ID.branch))
+    );
+    let mut both = Dll::shipped();
+    both.put(RDATA, 32, b"r999_99\0");
+    assert_eq!(branch_held(&both.bytes(), &identities), None);
+    let mut neither = Dll::shipped();
+    neither.put(RDATA, BRANCH_AT, b"r{}_001\0");
+    assert_eq!(branch_held(&neither.bytes(), &identities), None);
+}

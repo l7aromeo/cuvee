@@ -77,14 +77,16 @@ private let dxgiDisagreeing =
     let seen = CuveeBackend.GamesSee(layers: [
         LayerReport(
             layer: .wineDevices, backend: nil, source: "winemac.so", card: "NVIDIA GeForce RTX 5090", vendorId: 0x10DE,
-            deviceId: 0x2B85, driver: "32.0.19.9999", whyUnknown: nil, disagreement: nil, remedies: []),
+            deviceId: 0x2B85, driver: "32.0.19.9999", whyUnknown: nil, disagreement: nil, remedies: [],
+            leftAsIs: nil),
         LayerReport(
             layer: .dxgi, backend: .d3dMetal, source: "apple_gptk", card: nil, vendorId: 0x10DE, deviceId: 0x2684,
             driver: "32.0.16.2124", whyUnknown: "from the bottle", disagreement: dxgiDisagreeing,
-            remedies: [.gpuIdentity]),
+            remedies: [.gpuIdentity], leftAsIs: nil),
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: "RTX 4090", vendorId: nil, deviceId: nil,
-            driver: "999.99 (r57218_000)", whyUnknown: nil, disagreement: disagreeing, remedies: [.dxmt]),
+            driver: "999.99 (r57218_000)", whyUnknown: nil, disagreement: disagreeing, remedies: [.dxmt],
+            leftAsIs: nil),
     ])
     #expect(
         BackendEngine.gamesSee(seen).readings == [

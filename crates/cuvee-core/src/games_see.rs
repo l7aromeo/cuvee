@@ -8,7 +8,8 @@
 //!    every form the engine knows: the vendor's original, each runner
 //!    kind's identity and each identity earlier tools wrote. Every site
 //!    must hold the same one; a binary whose sites mix forms is partly
-//!    patched and tells no card, whichever form is closest.
+//!    patched and tells no card, whichever form is closest. DXMT's NVAPI,
+//!    whose card is a name in it, is read by rule 8 instead.
 //! 2. Where the file names no card, the card is unknown and `why_unknown`
 //!    says why: original Wine and DXMT name the Mac's own GPU as Metal
 //!    does, at run time; D3DMetal takes its DXGI name from a bottle.
@@ -54,6 +55,15 @@
 //!    identity with the bottle ticked for DXMT_CONFIG's id and name. A
 //!    value a setting holds that Cuvee did not write, and does not
 //!    overwrite, is named with its file instead.
+//! 8. A DXMT `nvapi64.dll` Cuvee cannot patch, whatever place's rule
+//!    refuses it, still tells games the card it names: the one card name
+//!    Cuvee knows that it holds, however many times, with the driver of
+//!    the one branch Cuvee knows that it holds. Its row says in
+//!    `left_as_is` why Cuvee leaves it. When it disagrees, its remedies are
+//!    picking the card it tells and installing a DXMT build whose NVAPI
+//!    Cuvee can patch, since Cuvee's DXMT steps would put the same file
+//!    back. Only a file naming several cards Cuvee knows, or none, tells no
+//!    card.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -154,6 +164,9 @@ pub struct LayerReport {
     /// What makes a disagreeing row agree, in the order to apply them
     /// (rule 7); empty when the row agrees.
     pub remedies: Vec<Remedy>,
+    /// Why Cuvee leaves the file the row was read from as it is, when it
+    /// cannot patch it but still reads the card it names (rule 8).
+    pub left_as_is: Option<String>,
 }
 
 /// What makes a disagreeing row agree with Wine (rule 7).
@@ -172,6 +185,11 @@ pub enum Remedy {
     BottleDxmt { bottle: PathBuf },
     /// Nothing Cuvee changes: `setting` in `file` sets the value.
     Setting { setting: String, file: PathBuf },
+    /// Picking `card` for the runner, the card a layer Cuvee cannot patch
+    /// tells, and applying its GPU identity.
+    Card { card: Card },
+    /// Installing a DXMT build whose NVAPI Cuvee can patch.
+    OtherDxmtBuild,
 }
 
 /// What each layer of a runner tells a game, in the order of rule 3.
@@ -198,6 +216,7 @@ impl LayerReport {
             why_unknown: Some(why.into()),
             disagreement: None,
             remedies: Vec::new(),
+            left_as_is: None,
         }
     }
 }
@@ -343,6 +362,7 @@ fn wine_devices(
         why_unknown: None,
         disagreement: None,
         remedies: Vec::new(),
+        left_as_is: None,
     }
 }
 
@@ -444,6 +464,7 @@ fn d3dmetal(paths: &Paths, install: &CrossOverInstall, gptk: &GptkDir) -> [Layer
             why_unknown: None,
             disagreement: None,
             remedies: Vec::new(),
+            left_as_is: None,
         },
     ]
 }
@@ -480,7 +501,18 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
             identity.nvapi_name.to_owned(),
             nvapi_driver(identity.driver, identity.branch),
         ),
-        (NvapiState::Unrecognised { why }, None) => return unknown(format!("{name}: {why}.")),
+        (NvapiState::Unrecognised { why }, None) => {
+            return match left_as_is(&data) {
+                Some((card, driver)) => LayerReport {
+                    card: Some(card),
+                    driver,
+                    why_unknown: None,
+                    left_as_is: Some(format!("Cuvee leaves this {name} as it is, because {why}.")),
+                    ..unknown(String::new())
+                },
+                None => unknown(format!("{name}: {why}.")),
+            };
+        }
         (NvapiState::Patched, None) => (
             GpuIdentity::CROSSOVER.nvapi_name.to_owned(),
             nvapi_driver(GpuIdentity::CROSSOVER.driver, GpuIdentity::CROSSOVER.branch),
@@ -492,6 +524,20 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
         why_unknown: None,
         ..unknown(String::new())
     }
+}
+
+/// The card and driver of `data`, a DXMT `nvapi64.dll` Cuvee cannot patch,
+/// as far as its bytes tell them (rule 8).
+fn left_as_is(data: &[u8]) -> Option<(String, Option<String>)> {
+    let identities: Vec<GpuIdentity> = all_identities().collect();
+    let names: Vec<&str> = identities
+        .iter()
+        .map(|identity| identity.nvapi_name)
+        .collect();
+    let card = nvapi::named(data, &names)?;
+    let driver =
+        nvapi::branch_held(data, &identities).map(|(driver, branch)| nvapi_driver(driver, branch));
+    Some((card.to_owned(), driver))
 }
 
 /// A PCI id as DXMT reads it from dxmt.conf: exactly four hex digits, in
@@ -573,6 +619,7 @@ fn dxmt_dxgi(
         driver: None,
         disagreement: None,
         remedies: Vec::new(),
+        left_as_is: None,
     }
 }
 
@@ -842,6 +889,20 @@ fn remedied(mut see: GamesSee, own: &GpuIdentity, scope: &Scope) -> GamesSee {
         let mut remedies = Vec::new();
         if wine_behind {
             remedies.push(Remedy::GpuIdentity);
+        }
+        if row.left_as_is.is_some() {
+            remedies.extend(
+                Card::ALL
+                    .into_iter()
+                    .find(|card| {
+                        let name = card.short_name();
+                        name != own.nvapi_name && row.card.as_deref() == Some(name)
+                    })
+                    .map(|card| Remedy::Card { card }),
+            );
+            remedies.push(Remedy::OtherDxmtBuild);
+            row.remedies = remedies;
+            continue;
         }
         for told in not_own(row, own) {
             let remedy = remedy(row, told, scope);

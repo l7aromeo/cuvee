@@ -141,6 +141,42 @@ pub(crate) fn changed(data: &[u8], identity: &GpuIdentity) -> bool {
     })
 }
 
+/// The one name of `names` that `data` holds, however many times, when it
+/// holds no other of them; `None` when it holds none or several. A file
+/// whose places Cuvee cannot find still tells games the name it holds.
+pub(crate) fn named<'a>(data: &[u8], names: &[&'a str]) -> Option<&'a str> {
+    let mut held = names
+        .iter()
+        .copied()
+        .filter(|name| occurrences(data, name.as_bytes()).next().is_some());
+    let first = held.next()?;
+    held.all(|other| other == first).then_some(first)
+}
+
+/// The driver and branch of the one branch `data` holds among DXMT's
+/// format and those `identities` write, however many times; `None` when it
+/// holds none or several.
+pub(crate) fn branch_held(
+    data: &[u8],
+    identities: &[GpuIdentity],
+) -> Option<(DriverVersion, &'static str)> {
+    let shipped = (
+        SHIPPED_BRANCH_FORMAT.to_vec(),
+        SHIPPED_DRIVER,
+        SHIPPED_BRANCH,
+    );
+    let written = identities.iter().filter_map(|identity| {
+        let bytes = identity.branch_bytes().ok()?;
+        Some((bytes.to_vec(), identity.driver, identity.branch))
+    });
+    let mut held = std::iter::once(shipped)
+        .chain(written)
+        .filter(|(bytes, _, _)| occurrences(data, bytes).next().is_some())
+        .map(|(_, driver, branch)| (driver, branch));
+    let first = held.next()?;
+    held.all(|other| other == first).then_some(first)
+}
+
 /// `data` made to answer as `identity`, or why it cannot be.
 pub(crate) fn patch(data: &[u8], identity: &GpuIdentity) -> Result<Vec<u8>, String> {
     if Layout::of(data)?.signed {
@@ -233,38 +269,48 @@ fn sites(identity: &GpuIdentity) -> Result<[Site; 3], String> {
 fn located(data: &[u8], identity: &GpuIdentity) -> Result<Vec<Place>, String> {
     let layout = Layout::of(data)?;
     let arch_info = layout.arch_info(data);
-    let mut found = Vec::new();
-    for site in sites(identity)? {
-        let mut candidates: Vec<(usize, Holds)> = occurrences(data, &site.shipped)
-            .map(|at| (at, Holds::Shipped))
-            .collect();
-        // Bytes DXMT already has are found once, as DXMT's.
-        if site.identity != site.shipped {
-            candidates.extend(occurrences(data, &site.identity).map(|at| (at, Holds::Identity)));
-        }
-        if site.in_arch_info {
-            candidates.retain(|&(at, _)| {
-                arch_info
-                    .iter()
-                    .any(|function| function.start <= at && at + site.shipped.len() <= function.end)
-            });
-        }
-        let (at, holds) = match candidates.as_slice() {
-            [one] => *one,
-            [] => return Err(format!("its {} is not there", site.what)),
-            many => {
-                return Err(format!("its {} is found {} times", site.what, many.len()));
-            }
-        };
-        layout.check(at..at + site.shipped.len(), site.what)?;
-        found.push(Place {
-            at,
-            holds,
-            unchanged: site.identity == site.shipped,
-            bytes: site.identity,
+    sites(identity)?
+        .iter()
+        .map(|site| locate(data, &layout, &arch_info, site))
+        .collect()
+}
+
+/// Where `site` is in `data`, checked by rules 1 and 2; `arch_info` is
+/// GetArchInfo's code.
+fn locate(
+    data: &[u8],
+    layout: &Layout,
+    arch_info: &[&Range<usize>],
+    site: &Site,
+) -> Result<Place, String> {
+    let mut candidates: Vec<(usize, Holds)> = occurrences(data, &site.shipped)
+        .map(|at| (at, Holds::Shipped))
+        .collect();
+    // Bytes DXMT already has are found once, as DXMT's.
+    if site.identity != site.shipped {
+        candidates.extend(occurrences(data, &site.identity).map(|at| (at, Holds::Identity)));
+    }
+    if site.in_arch_info {
+        candidates.retain(|&(at, _)| {
+            arch_info
+                .iter()
+                .any(|function| function.start <= at && at + site.shipped.len() <= function.end)
         });
     }
-    Ok(found)
+    let (at, holds) = match candidates.as_slice() {
+        [one] => *one,
+        [] => return Err(format!("its {} is not there", site.what)),
+        many => {
+            return Err(format!("its {} is found {} times", site.what, many.len()));
+        }
+    };
+    layout.check(at..at + site.shipped.len(), site.what)?;
+    Ok(Place {
+        at,
+        holds,
+        unchanged: site.identity == site.shipped,
+        bytes: site.identity.clone(),
+    })
 }
 
 /// Where `needle` starts in `data`.

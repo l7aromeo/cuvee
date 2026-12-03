@@ -32,7 +32,9 @@ public struct GamesSee: Sendable, Hashable {
     /// Each disagreeing reading's sentence with what makes it agree.
     public var disagreeing: [Disagreement] {
         readings.compactMap { reading in
-            reading.disagreement.map { Disagreement(sentence: $0, remedies: reading.remedies) }
+            reading.disagreement.map {
+                Disagreement(sentence: $0, remedies: reading.remedies, leftAsIs: reading.leftAsIs)
+            }
         }
     }
 
@@ -55,10 +57,14 @@ public struct Disagreement: Sendable, Hashable {
     /// What makes it agree, in the order to apply them, as the engine
     /// derived it from the files it read.
     public var remedies: [Remedy]
+    /// Why Cuvee leaves the reading's file as it is, when it cannot patch
+    /// it.
+    public var leftAsIs: String?
 
-    public init(sentence: String, remedies: [Remedy]) {
+    public init(sentence: String, remedies: [Remedy], leftAsIs: String? = nil) {
         self.sentence = sentence
         self.remedies = remedies
+        self.leftAsIs = leftAsIs
     }
 }
 
@@ -77,6 +83,11 @@ public enum Remedy: Sendable, Hashable {
     case bottleDXMT(URL)
     /// A setting Cuvee does not change, in this file.
     case setting(String, file: URL)
+    /// Picking this card for the runner, the card a layer Cuvee cannot
+    /// patch tells, and applying the GPU identity.
+    case card(Card)
+    /// Installing a DXMT build whose NVAPI Cuvee can patch.
+    case otherDXMTBuild
 }
 
 /// One of the places a game asks which card it runs on.
@@ -128,11 +139,14 @@ public struct LayerReading: Sendable, Hashable {
     public var disagreement: String?
     /// What makes a disagreeing reading agree; empty when it agrees.
     public var remedies: [Remedy]
+    /// Why Cuvee leaves the file it was read from as it is, when it cannot
+    /// patch it but still reads the card it names.
+    public var leftAsIs: String?
 
     public init(
         layer: GamesSeeLayer, backend: GraphicsBackend? = nil, source: String? = nil, card: String? = nil,
         deviceID: UInt16? = nil, driver: String? = nil, whyUnknown: String? = nil, disagreement: String? = nil,
-        remedies: [Remedy] = []
+        remedies: [Remedy] = [], leftAsIs: String? = nil
     ) {
         self.layer = layer
         self.backend = backend
@@ -143,6 +157,7 @@ public struct LayerReading: Sendable, Hashable {
         self.whyUnknown = whyUnknown
         self.disagreement = disagreement
         self.remedies = remedies
+        self.leftAsIs = leftAsIs
     }
 
     /// True when it names neither a card nor a device.

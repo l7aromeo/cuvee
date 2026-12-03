@@ -61,6 +61,9 @@ extension Sample {
     static let noDXMT = "This runner has no DXMT."
 
     static let dxmtNVAPIDisagrees = "NVAPI says RTX 4090, while Wine says RTX 5090."
+    /// Why the engine leaves a DXMT build's NVAPI as it ships.
+    static let nameFoundTwice = "its card name is found 2 times"
+    static let nvapiLeftAsIs = "Cuvee leaves this nvapi64.dll as it is, because \(nameFoundTwice)."
     static let gptkDXGIDisagrees = "DXGI reports device 10DE:2684 (RTX 4090), while Wine reports 10DE:2B85 (RTX 5090)."
     static let nameFromBottle = "D3DMetal takes the card's name from a bottle's D3DM_DEVICE_DESCRIPTION."
     static let dxmtPerBottle = "Each bottle sets what DXMT reports, in DXMT_CONFIG and DXMT_ENABLE_NVEXT."
@@ -147,28 +150,36 @@ extension Sample {
     }
 
     /// The NVAPI in a CrossOver's lib/dxmt: the RTX 4090 DXMT ships, or
-    /// the card Cuvee installed DXMT with once its DXMT is Cuvee's. It reads
-    /// the state the DXMT row shows.
+    /// the card Cuvee installed DXMT with once its DXMT is Cuvee's, unless
+    /// Cuvee left that build's NVAPI as it ships. It reads the state the
+    /// DXMT row shows.
     static func dxmtNVAPI(of crossOver: Runner, under wine: LayerReading, picked: Card) -> LayerReading {
         guard dxmtIsThere(crossOver.dxmt) else {
             return LayerReading(layer: .nvapi, backend: .dxmt, whyUnknown: noDXMT)
         }
-        let cuvees = AppModel.isCuveeInstall(crossOver.dxmt)
+        let leftAsIs = crossOver.dxmtNotes.contains { $0.hasPrefix(BackendEngine.nvapiAsShippedPrefix) }
+        let patched = AppModel.isCuveeInstall(crossOver.dxmt) && !leftAsIs
         let (card, driver) =
-            cuvees
+            patched
             ? ((crossOver.dxmtCard ?? legacyCard(.crossover)).title, nvapiDriver)
             : (Card.rtx4090.title, shippedDXMTDriver)
         let disagreement = nvapiDisagreement(card: card, driver: driver, wine: wine)
         // As the engine's rule 7: Wine first when it is not on the picked
-        // card, then the runner's DXMT when its NVAPI is not.
+        // card, then the runner's DXMT when its NVAPI is not; by its rule 8,
+        // an NVAPI Cuvee left is passed by picking its card or another build.
         var remedies: [Remedy] = []
         if disagreement != nil {
             if !tells(wine, picked) { remedies.append(.gpuIdentity) }
-            if card != picked.title || driverNumber(driver) != driverNumber(nvapiDriver) { remedies.append(.dxmt) }
+            if leftAsIs {
+                if card != picked.title { remedies.append(.card(.rtx4090)) }
+                remedies.append(.otherDXMTBuild)
+            } else if card != picked.title || driverNumber(driver) != driverNumber(nvapiDriver) {
+                remedies.append(.dxmt)
+            }
         }
         return LayerReading(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: card, driver: driver,
-            disagreement: disagreement, remedies: remedies)
+            disagreement: disagreement, remedies: remedies, leftAsIs: leftAsIs ? nvapiLeftAsIs : nil)
     }
 
     /// Whether Wine's reading names `card` with Cuvee's driver.

@@ -5,14 +5,15 @@ import Foundation
 
 extension AppModel {
     /// The row a remedy ticks on `runner`'s page; nil for a setting Cuvee
-    /// does not change. A bottle's identity follows its runner's GPU
-    /// identity, which is the row ticked for it.
+    /// does not change and for another DXMT build, which only the user can
+    /// choose. A bottle's identity follows its runner's GPU identity, which
+    /// is the row ticked for it, as is a card picked.
     public func row(of remedy: Remedy, on runner: Runner) -> (section: PatchSection, target: URL)? {
         switch remedy {
-        case .gpuIdentity, .bottleIdentity: (.wine, runner.path)
+        case .gpuIdentity, .bottleIdentity, .card: (.wine, runner.path)
         case .dxmt: (.dxmt, runner.path)
         case .bottleDXMT(let bottle): (.dxmt, bottle)
-        case .setting: nil
+        case .setting, .otherDXMTBuild: nil
         }
     }
 
@@ -27,16 +28,19 @@ extension AppModel {
         return eligibility(of: bottle, in: row.section)
     }
 
-    /// Whether the remedy's row is ticked.
+    /// Whether the remedy's row is ticked, with its card picked.
     public func isQueued(_ remedy: Remedy, on runner: Runner) -> Bool {
-        row(of: remedy, on: runner).map { isSelected($0.target, in: $0.section) } ?? false
+        if case .card(let card) = remedy, card != self.card(for: runner) { return false }
+        return row(of: remedy, on: runner).map { isSelected($0.target, in: $0.section) } ?? false
     }
 
-    /// Ticks the remedy's row, when it can be ticked.
-    public func queue(_ remedy: Remedy, on runner: Runner) {
+    /// Ticks the remedy's row, when it can be ticked, after picking its
+    /// card.
+    public func queue(_ remedy: Remedy, on runner: Runner) async {
         guard let row = row(of: remedy, on: runner), eligibility(of: remedy, on: runner)?.canTick == true else {
             return
         }
+        if case .card(let card) = remedy { await pick(card, for: runner) }
         setSelected(true, row.target, in: row.section)
     }
 
@@ -54,6 +58,10 @@ extension AppModel {
             "Add DXMT to \(bottleName(bottle)), which turns on its NVIDIA extension and copies Cuvee's DLLs."
         case .setting(let setting, let file):
             "\(setting) in \(file.lastPathComponent) sets this. Cuvee leaves it as it is, so change it there."
+        case .card(let card):
+            "Pick the \(card.title), the card this NVAPI tells, and apply the GPU identity."
+        case .otherDXMTBuild:
+            "Install another DXMT build, one whose NVAPI Cuvee can patch, from the DXMT row's Build menu."
         }
     }
 

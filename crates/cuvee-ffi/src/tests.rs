@@ -1582,7 +1582,12 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
                 setting: "D3DM_DEVICE_ID".into(),
                 file: PathBuf::from("/Bottles/Games/cxbottle.conf"),
             },
+            core::Remedy::Card {
+                card: core::Card::Rtx4080,
+            },
+            core::Remedy::OtherDxmtBuild,
         ],
+        left_as_is: Some("Cuvee leaves this nvapi64.dll as it is.".into()),
     });
     assert_eq!(
         report,
@@ -1609,7 +1614,12 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
                     setting: "D3DM_DEVICE_ID".into(),
                     file: "/Bottles/Games/cxbottle.conf".into(),
                 },
+                Remedy::Card {
+                    card: Card::Rtx4080,
+                },
+                Remedy::OtherDxmtBuild,
             ],
+            left_as_is: Some("Cuvee leaves this nvapi64.dll as it is.".into()),
         }
     );
 }
@@ -1635,6 +1645,7 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
             why_unknown: Some(why.clone()),
             disagreement: None,
             remedies: Vec::new(),
+            left_as_is: None,
         })
         .collect(),
     });
