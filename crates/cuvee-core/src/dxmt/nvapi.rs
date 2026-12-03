@@ -1,30 +1,39 @@
 //! DXMT's NVAPI made to tell a runner's card. As shipped, DXMT's
 //! `nvapi64.dll` answers as an RTX 4090 (AD100, AD102), driver 999.99, on
-//! branch `r57218_000`. Three places in it make NVAPI tell an identity's
-//! card instead, so it agrees with the runner's Wine and DXGI.
+//! branch `r57218_000`. Its name, architecture and branch make NVAPI tell
+//! an identity's card instead, so it agrees with the runner's Wine and DXGI.
 //!
 //! The rules, each tested in `nvapi::tests`:
 //!
 //! 1. Each place is found exactly once, holding DXMT's bytes or the
-//!    identity's: the name and the branch in the whole file, the
-//!    architecture inside the functions that check both versions of
-//!    NVAPI's architecture structure, which is only GetArchInfo.
+//!    identity's: the branch in the whole file, the architecture inside
+//!    the code that checks both versions of NVAPI's architecture
+//!    structure, which is only GetArchInfo: a function `.pdata` lists, or,
+//!    as DXMT f0f9000's build has it as a leaf function, a stretch of code
+//!    `.pdata` lists no function in. The name is found once in the
+//!    whole file, or as exactly two places of known kinds and nothing
+//!    else: once as the immediate of a `mov r64, imm64` inside a function
+//!    in code, which is what GetFullName copies after the full name's
+//!    first 16 bytes, and once as the end of the full name, "NVIDIA
+//!    GeForce " and the name with its terminator, in data. No code reads
+//!    that end, as DXMT f0f9000's build has it, but it is patched too so
+//!    the file never names two cards. Any other occurrence is refused.
 //! 2. A place lies in a section Windows loads and keeps, and no base
 //!    relocation touches it.
 //! 3. DXMT's bytes at every place is a file as shipped; the identity's at
 //!    every place is a patched one. A mix, or a place rule 1 or 2 refuses,
 //!    is not a file Cuvee can tell, and the reason is kept.
-//! 4. Only a file as shipped and unsigned is patched, and only at the
-//!    three places. An identity DXMT already answers with leaves it as it
-//!    is; one whose driver differs from DXMT's is refused, since the driver
-//!    is not one of the places.
+//! 4. Only a file as shipped and unsigned is patched, and only at its
+//!    places. An identity DXMT already answers with leaves it as it is;
+//!    one whose driver differs from DXMT's is refused, since the driver is
+//!    not one of the places.
 
 use std::ops::Range;
 
 use object::LittleEndian as LE;
 use object::pe::{
     IMAGE_DIRECTORY_ENTRY_EXCEPTION, IMAGE_DIRECTORY_ENTRY_SECURITY, IMAGE_REL_BASED_ABSOLUTE,
-    IMAGE_SCN_MEM_DISCARDABLE,
+    IMAGE_SCN_CNT_CODE, IMAGE_SCN_MEM_DISCARDABLE,
 };
 use object::read::pe::{DataDirectories, PeFile64, SectionTable};
 
@@ -52,6 +61,14 @@ const FUNCTION_ENTRY_LEN: usize = 12;
 /// What one base relocation may change, taken for every kind: the 8 bytes
 /// of `IMAGE_REL_BASED_DIR64`, so no relocated byte is missed.
 const RELOCATED_LEN: u32 = 8;
+/// What a full name holds before the short one, in DXMT's GetFullName.
+const FULL_NAME_PREFIX: &[u8] = b"NVIDIA GeForce ";
+/// The REX prefixes of a `mov r64, imm64`: W, and W with B for r8 to r15.
+const MOV_IMM64_REX: [u8; 2] = [0x48, 0x49];
+/// Its opcodes, `B8+r`, one per register.
+const MOV_IMM64_OPCODES: std::ops::RangeInclusive<u8> = 0xB8..=0xBF;
+/// The prefix and opcode before the immediate.
+const MOV_IMM64_LEN: usize = 2;
 
 /// What became of a build's NVAPI for one runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +220,9 @@ struct Site {
     identity: Vec<u8>,
     /// Found only inside GetArchInfo, since the bytes also occur elsewhere.
     in_arch_info: bool,
+    /// The card name, which may be found as GetFullName's immediate and
+    /// the end of the full name in data (rule 1).
+    is_name: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,18 +269,21 @@ fn sites(identity: &GpuIdentity) -> Result<[Site; 3], String> {
             shipped: SHIPPED_NAME.to_vec(),
             identity: name.to_vec(),
             in_arch_info: false,
+            is_name: true,
         },
         Site {
             what: "architecture",
             shipped: arch(SHIPPED_ARCHITECTURE, SHIPPED_IMPLEMENTATION),
             identity: arch(identity.architecture, identity.implementation),
             in_arch_info: true,
+            is_name: false,
         },
         Site {
             what: "branch",
             shipped: SHIPPED_BRANCH_FORMAT.to_vec(),
             identity: branch,
             in_arch_info: false,
+            is_name: false,
         },
     ])
 }
@@ -269,20 +292,21 @@ fn sites(identity: &GpuIdentity) -> Result<[Site; 3], String> {
 fn located(data: &[u8], identity: &GpuIdentity) -> Result<Vec<Place>, String> {
     let layout = Layout::of(data)?;
     let arch_info = layout.arch_info(data);
-    sites(identity)?
-        .iter()
-        .map(|site| locate(data, &layout, &arch_info, site))
-        .collect()
+    let mut found = Vec::new();
+    for site in sites(identity)? {
+        found.extend(locate(data, &layout, &arch_info, &site)?);
+    }
+    Ok(found)
 }
 
-/// Where `site` is in `data`, checked by rules 1 and 2; `arch_info` is
-/// GetArchInfo's code.
+/// Where `site` is in `data`, checked by rules 1 and 2: one place, or two
+/// for a name; `arch_info` is the code GetArchInfo may be.
 fn locate(
     data: &[u8],
     layout: &Layout,
-    arch_info: &[&Range<usize>],
+    arch_info: &[Range<usize>],
     site: &Site,
-) -> Result<Place, String> {
+) -> Result<Vec<Place>, String> {
     let mut candidates: Vec<(usize, Holds)> = occurrences(data, &site.shipped)
         .map(|at| (at, Holds::Shipped))
         .collect();
@@ -297,20 +321,27 @@ fn locate(
                 .any(|function| function.start <= at && at + site.shipped.len() <= function.end)
         });
     }
-    let (at, holds) = match candidates.as_slice() {
-        [one] => *one,
+    let len = site.shipped.len();
+    let places = match candidates.as_slice() {
+        [one] => vec![*one],
         [] => return Err(format!("its {} is not there", site.what)),
+        many if site.is_name && layout.name_kinds(data, many, len) => many.to_vec(),
         many => {
             return Err(format!("its {} is found {} times", site.what, many.len()));
         }
     };
-    layout.check(at..at + site.shipped.len(), site.what)?;
-    Ok(Place {
-        at,
-        holds,
-        unchanged: site.identity == site.shipped,
-        bytes: site.identity.clone(),
-    })
+    places
+        .into_iter()
+        .map(|(at, holds)| {
+            layout.check(at..at + len, site.what)?;
+            Ok(Place {
+                at,
+                holds,
+                unchanged: site.identity == site.shipped,
+                bytes: site.identity.clone(),
+            })
+        })
+        .collect()
 }
 
 /// Where `needle` starts in `data`.
@@ -336,6 +367,7 @@ struct Section {
     file: Range<usize>,
     rva: u32,
     discardable: bool,
+    code: bool,
 }
 
 impl Layout {
@@ -355,6 +387,7 @@ impl Layout {
                     file: start..start + loaded,
                     rva: header.virtual_address.get(LE),
                     discardable: header.characteristics.get(LE) & IMAGE_SCN_MEM_DISCARDABLE != 0,
+                    code: header.characteristics.get(LE) & IMAGE_SCN_CNT_CODE != 0,
                 }
             })
             .collect();
@@ -371,25 +404,102 @@ impl Layout {
         })
     }
 
-    /// The functions holding both versions of the architecture structure.
-    fn arch_info<'a>(&'a self, data: &[u8]) -> Vec<&'a Range<usize>> {
+    /// The code holding both versions of the architecture structure: the
+    /// functions `.pdata` lists, and the stretches of code it lists none in,
+    /// where a leaf function, which needs no unwind entry, lies.
+    fn arch_info(&self, data: &[u8]) -> Vec<Range<usize>> {
         let holds =
             |code: &[u8], value: u32| occurrences(code, &value.to_le_bytes()).next().is_some();
         self.functions
             .iter()
-            .filter(|function| {
-                data.get((*function).clone())
+            .cloned()
+            .chain(self.uncovered())
+            .filter(|code| {
+                data.get(code.clone())
                     .is_some_and(|code| holds(code, ARCH_INFO_V1) && holds(code, ARCH_INFO_V2))
             })
             .collect()
     }
 
+    /// Each stretch of a code section no function `.pdata` lists covers.
+    /// Between functions that touch, a stretch is empty and holds nothing.
+    fn uncovered(&self) -> Vec<Range<usize>> {
+        let mut stretches = Vec::new();
+        for section in self.sections.iter().filter(|section| section.code) {
+            let mut covered: Vec<&Range<usize>> = self
+                .functions
+                .iter()
+                .filter(|function| section.file.contains(&function.start))
+                .collect();
+            covered.sort_by_key(|function| function.start);
+            let mut at = section.file.start;
+            for function in covered {
+                stretches.push(at..function.start);
+                at = at.max(function.end);
+            }
+            stretches.push(at..section.file.end);
+        }
+        stretches
+    }
+
+    /// The loaded section holding all of `place`.
+    fn section(&self, place: &Range<usize>) -> Option<&Section> {
+        self.sections
+            .iter()
+            .find(|section| section.file.start <= place.start && place.end <= section.file.end)
+    }
+
+    /// Whether the name's `found` places, each `len` bytes, are the two
+    /// kinds rule 1 accepts: exactly one immediate in code and one end of
+    /// the full name in data.
+    fn name_kinds(&self, data: &[u8], found: &[(usize, Holds)], len: usize) -> bool {
+        let immediates = found
+            .iter()
+            .filter(|&&(at, _)| self.is_immediate(data, at, len))
+            .count();
+        let ends = found
+            .iter()
+            .filter(|&&(at, _)| self.ends_full_name(data, at, len))
+            .count();
+        found.len() == 2 && immediates == 1 && ends == 1
+    }
+
+    /// Whether the `len` bytes at `at` are the immediate of a `mov r64,
+    /// imm64` inside a function in a code section.
+    fn is_immediate(&self, data: &[u8], at: usize, len: usize) -> bool {
+        let Some(start) = at.checked_sub(MOV_IMM64_LEN) else {
+            return false;
+        };
+        let end = at + len;
+        MOV_IMM64_REX.contains(&data[start])
+            && MOV_IMM64_OPCODES.contains(&data[start + 1])
+            && self
+                .section(&(start..end))
+                .is_some_and(|section| section.code)
+            && self
+                .functions
+                .iter()
+                .any(|function| function.start <= start && end <= function.end)
+    }
+
+    /// Whether the `len` bytes at `at` end a full name in a data section:
+    /// "NVIDIA GeForce " before them and a terminator after.
+    fn ends_full_name(&self, data: &[u8], at: usize, len: usize) -> bool {
+        let Some(start) = at.checked_sub(FULL_NAME_PREFIX.len()) else {
+            return false;
+        };
+        let end = at + len;
+        data.get(start..at) == Some(FULL_NAME_PREFIX)
+            && data.get(end) == Some(&0)
+            && self
+                .section(&(start..end + 1))
+                .is_some_and(|section| !section.code)
+    }
+
     /// Rule 2 for the bytes at `place`.
     fn check(&self, place: Range<usize>, what: &str) -> Result<(), String> {
         let section = self
-            .sections
-            .iter()
-            .find(|section| section.file.start <= place.start && place.end <= section.file.end)
+            .section(&place)
             .ok_or_else(|| format!("its {what} lies outside what Windows loads"))?;
         if section.discardable {
             return Err(format!("its {what} lies in a section Windows discards"));
