@@ -596,6 +596,27 @@ impl Engine {
             .collect()
     }
 
+    /// Whether each runner at `paths` runs now: the blockers a check of the
+    /// disk gives it for its app, launcher or Wine running, and only those.
+    /// It reads none of a runner's patched files, and lists the processes
+    /// once for all of them, so the window can ask often. `None` for a path
+    /// that holds no runner any more.
+    pub fn running(&self, paths: &[PathBuf]) -> Vec<(PathBuf, Option<Vec<Blocker>>)> {
+        let processes = crossover::ReadOnce::new(self.processes.as_ref());
+        paths
+            .iter()
+            .map(|path| {
+                let blockers = match yaagl::inspect(path) {
+                    Some(yaagl) => Some(yaagl.running(&self.paths, &processes)),
+                    None => crossover::inspect(path)
+                        .ok()
+                        .map(|install| install.running(&processes)),
+                };
+                (path.clone(), blockers)
+            })
+            .collect()
+    }
+
     /// Windows processes still running whose open files are under no
     /// CrossOver or Yaagl folder Cuvee finds, such as ones left behind by a
     /// runner since removed. None when the processes cannot be listed; the

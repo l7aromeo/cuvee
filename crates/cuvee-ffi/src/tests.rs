@@ -2013,3 +2013,50 @@ fn whether_a_download_is_kept_is_asked_through_the_engine() {
     assert!(engine.is_gptk_kept(release).unwrap());
     assert!(engine.is_dxmt_kept(build));
 }
+
+#[test]
+fn running_tells_each_runner_in_use_and_none_for_one_gone() {
+    let world = World::new();
+    let game = core::WineProcess {
+        pid: 4242,
+        name: "game.exe".into(),
+        files: vec![world.app().join("Contents/SharedSupport/CrossOver/lib")],
+    };
+    let engine = engine_with_processes(&world, WindowsProcesses::new(vec![game]));
+    let gone = text(&world.app().with_file_name("Gone.app"));
+    let read = engine.running(vec![text(&world.app()), gone.clone()]);
+    let kinds: Vec<_> = read
+        .iter()
+        .map(|r| {
+            (
+                r.path.clone(),
+                r.blockers
+                    .as_ref()
+                    .map(|b| b.iter().map(|b| b.kind).collect::<Vec<_>>()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (text(&world.app()), Some(vec![BlockerKind::Running])),
+            (gone, None),
+        ]
+    );
+}
+
+#[test]
+fn places_are_the_folders_the_engine_reads() {
+    let world = World::new();
+    let engine = engine_with_processes(&world, WindowsProcesses::new(Vec::new()));
+    let support = world.home().join("Library/Application Support");
+    assert_eq!(
+        engine.places(),
+        Places {
+            applications: vec![text(&world.applications())],
+            application_support: text(&support),
+            bottle_dir: text(&support.join("CrossOver/Bottles")),
+            keep_root: text(&support.join("Cuvee")),
+        }
+    );
+}

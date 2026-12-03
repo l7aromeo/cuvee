@@ -83,6 +83,27 @@ public struct BackendEngine: PatchEngine {
         (try? await call { engine in engine.leftoverWineProcesses().map(Self.process) }) ?? []
     }
 
+    public func running(_ runners: [URL]) async -> [RunningRead] {
+        let paths = runners.map(Self.path(of:))
+        // A missing engine reads nothing; the full check reports it.
+        let read = try? await call { engine in engine.running(paths: paths) }
+        return (read ?? []).map { found in
+            RunningRead(
+                runner: Self.url(of: found.path),
+                blockers: found.blockers?.map(Self.blocker))
+        }
+    }
+
+    public func places() async -> Places? {
+        try? await call { engine in
+            let places = engine.places()
+            let folder = Self.url(of:)
+            return Places(
+                applications: places.applications.map(folder), applicationSupport: folder(places.applicationSupport),
+                bottleDir: folder(places.bottleDir), keepRoot: folder(places.keepRoot))
+        }
+    }
+
     public func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {
         // The engine checks each pid again before it ends it, which takes a
         // moment; a missing engine ends nothing.

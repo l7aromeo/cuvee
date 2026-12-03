@@ -551,3 +551,13 @@ fn kill_that_cannot_start_says_so() {
     let why = signalled(Err("kill could not be started: denied".into()));
     assert_eq!(why, Err("kill could not be started: denied".into()));
 }
+
+#[test]
+fn reading_once_still_quits_through_the_probe_it_reads() {
+    let probe = Running(Ok(Vec::new()));
+    let once = ReadOnce::new(&probe);
+    assert_eq!(
+        once.force_quit(7),
+        Err("no test of this probe quits pid 7".to_owned())
+    );
+}

@@ -28,9 +28,9 @@ pub use types::{
     DxmtJobReport, DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource,
     DxmtView, FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder,
     GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport,
-    Layer, LayerReport, ListingDate, MirroredDll, NvapiIdentity, PatchReport, PatchSummary,
-    QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, SignatureState,
-    TargetOutcome, WineProcess, WithheldBuild,
+    Layer, LayerReport, ListingDate, MirroredDll, NvapiIdentity, PatchReport, PatchSummary, Places,
+    QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning,
+    SignatureState, TargetOutcome, WineProcess, WithheldBuild,
 };
 
 use handles::ForeignKeyStore;
@@ -230,6 +230,22 @@ impl CuveeEngine {
             &Listening(listener),
         )?;
         Ok(report.into())
+    }
+
+    /// The folders the engine reads runners and bottles from.
+    pub fn places(&self) -> Places {
+        self.engine.paths().into()
+    }
+
+    /// Whether each runner at `paths` runs now, read without its files, so
+    /// the window can ask often: see [`RunnerRunning`].
+    pub fn running(&self, paths: Vec<String>) -> Vec<RunnerRunning> {
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        self.engine
+            .running(&paths)
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
 
     /// Windows processes still running from no runner Cuvee finds, such

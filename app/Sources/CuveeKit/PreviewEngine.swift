@@ -65,7 +65,7 @@ public actor PreviewEngine: PatchEngine {
     private let builds: [DXMTBuild]
     /// Why DXMT's builds cannot be listed, as the engine says it; nil when
     /// they can.
-    private let dxmtListingFailure: String?
+    private var dxmtListingFailure: String?
     private let versions: [GPTKVersion]
     /// Pause between simulated steps; zero in tests.
     private let stepDelay: Duration
@@ -188,6 +188,12 @@ public actor PreviewEngine: PatchEngine {
     public static let signInUnreachable = URLError(
         .notConnectedToInternet, userInfo: [NSLocalizedDescriptionKey: Sample.offlineCheck])
 
+    /// Makes DXMT's listing fail from now on as without a network, or
+    /// answer again.
+    public func setDXMTListingFails(_ fails: Bool) {
+        dxmtListingFailure = fails ? Sample.offlineListing : nil
+    }
+
     /// Makes every check of the disk from now on fail, or succeed again.
     public func setChecksFail(_ fail: Bool) {
         checksBeforeFailing = fail ? 0 : nil
@@ -249,6 +255,36 @@ public actor PreviewEngine: PatchEngine {
 
     public func leftoverWineProcesses() async -> [WineProcess] {
         leftovers
+    }
+
+    /// Read at once, as the engine's check of running state reads no files.
+    public func running(_ urls: [URL]) async -> [RunningRead] {
+        urls.map { url in
+            RunningRead(
+                runner: url, blockers: runners.first { $0.path == url }?.blockers.filter(\.kind.isAboutRunning))
+        }
+    }
+
+    /// Opens or quits the sample's runner at `url`, as the user does with
+    /// CrossOver or a Yaagl launcher: it then reads as running, in the
+    /// engine's words, or not.
+    public func setRunning(_ running: Bool, _ url: URL) {
+        guard let index = runners.firstIndex(where: { $0.path == url }) else { return }
+        runners[index].blockers.removeAll { $0.kind.isAboutRunning }
+        if running {
+            runners[index].blockers.insert(Blocker(.running, Sample.isRunning(runners[index].name)), at: 0)
+        }
+    }
+
+    /// Takes the sample's runner at `url` away, as deleting it does.
+    public func remove(runner url: URL) {
+        runners.removeAll { $0.path == url }
+    }
+
+    /// Adds a bottle to the sample's bottle folder, as CrossOver does when
+    /// the user creates one.
+    public func addBottle(_ bottle: Bottle) {
+        bottles.append(bottle)
     }
 
     public func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {
@@ -956,6 +992,11 @@ enum Sample {
     static let redone = "Written again from scratch; nothing differs."
     /// The engine's step while it reads the signing key, which macOS may
     /// hold until the user answers its Keychain prompt.
+    /// The engine's sentence for a runner found running.
+    static func isRunning(_ name: String) -> String {
+        "\(name) is running. Quit it, including any running bottles, and try again."
+    }
+
     static let keychainStep = "Waiting for the Keychain to open Cuvee's signing key"
     /// The engine's reason for leaving bottles named alone for GPTK when no
     /// CrossOver holds Cuvee's GPTK.

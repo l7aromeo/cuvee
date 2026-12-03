@@ -2,7 +2,7 @@
 //! `cuvee-core` with paths as text. Nothing here decides anything; each
 //! conversion copies what the engine said.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cuvee_core as core;
 
@@ -418,6 +418,49 @@ impl From<core::Runner> for Runner {
             dxmt_present: runner.dxmt_present,
             render_backend: runner.render_backend.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// The folders the engine reads runners and bottles from, so the app can
+/// watch them for changes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Places {
+    /// Folders searched for CrossOver.app and CrossOver Preview.app.
+    pub applications: Vec<String>,
+    /// `~/Library/Application Support`, where Yaagl lives.
+    pub application_support: String,
+    /// CrossOver's bottle folder, as CrossOver was set when the engine
+    /// started.
+    pub bottle_dir: String,
+    /// Where Cuvee keeps originals, records and downloads.
+    pub keep_root: String,
+}
+
+impl From<&core::Paths> for Places {
+    fn from(paths: &core::Paths) -> Self {
+        Places {
+            applications: paths.applications.iter().map(|p| text(p)).collect(),
+            application_support: text(&paths.application_support),
+            bottle_dir: text(&paths.bottle_dir),
+            keep_root: text(&paths.keep_root),
+        }
+    }
+}
+
+/// Whether one runner runs now, read without its files: its running
+/// blockers, or none at all when no runner is at the path any more.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RunnerRunning {
+    pub path: String,
+    pub blockers: Option<Vec<Blocker>>,
+}
+
+impl From<(PathBuf, Option<Vec<core::Blocker>>)> for RunnerRunning {
+    fn from((path, blockers): (PathBuf, Option<Vec<core::Blocker>>)) -> Self {
+        RunnerRunning {
+            path: text(&path),
+            blockers: blockers.map(|found| found.into_iter().map(Into::into).collect()),
         }
     }
 }

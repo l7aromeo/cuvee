@@ -271,8 +271,8 @@ public final class AppModel {
     /// check that succeeded. After a failed check the pages show what this
     /// one found, and say so.
     public private(set) var lastCheck: Date?
-    public private(set) var runners: [Runner] = []
-    public private(set) var bottles: [Bottle] = []
+    public internal(set) var runners: [Runner] = []
+    public internal(set) var bottles: [Bottle] = []
 
     public var selection: [PatchSection: Set<URL>] = [:]
     /// The rows a pick ticked rather than the user, each with the picks as
@@ -287,7 +287,7 @@ public final class AppModel {
     public private(set) var sessionCheck: SessionCheck = .checking
     /// The read of the kept session, started at launch.
     var sessionLoad: Task<Void, Never>?
-    public private(set) var gptkVersions: GPTKListing = .idle
+    public internal(set) var gptkVersions: GPTKListing = .idle
     /// True while the window should show Apple's sign-in sheet: the user
     /// asked for it, or Apple ended the session in the middle of a call.
     public private(set) var isSignInRequested = false
@@ -327,7 +327,7 @@ public final class AppModel {
     /// every runner from what it has.
     public internal(set) var gptkPicks: [URL: String] = [:]
 
-    public private(set) var dxmtBuilds: Loadable<[DXMTBuild]> = .idle
+    public internal(set) var dxmtBuilds: Loadable<[DXMTBuild]> = .idle
     /// The DXMT build picked for each runner whose pick is not its default,
     /// by path, for this launch only.
     public internal(set) var dxmtPicks: [URL: String] = [:]
@@ -355,7 +355,7 @@ public final class AppModel {
     var ticksChangedSinceRun = false
     /// The runners and bottles the running jobs write to, in their order;
     /// empty when nothing runs.
-    private var runTargets: [URL] = []
+    private(set) var runTargets: [URL] = []
     /// True while a GPTK install of the running jobs waits for a sign-in to
     /// Apple, which ended the session mid-run. The sheet is asked for once
     /// the run ends, so it never covers a job that is still running.
@@ -376,6 +376,9 @@ public final class AppModel {
     /// Windows processes a removed runner left running, from the last
     /// refresh.
     public private(set) var leftoverProcesses: [WineProcess] = []
+    /// True while the Mac has no network: the GPTK and DXMT lists say so
+    /// instead of failing when used. See LiveReads.swift.
+    public internal(set) var isOffline = false
     /// The leftover processes last written to the log, so a refresh that
     /// finds the same ones does not repeat it.
     private var loggedLeftovers: Set<UInt32> = []
@@ -449,9 +452,11 @@ public final class AppModel {
     // MARK: - Detection
 
     /// Asks the engine what is installed, then the lists that depend on it.
-    public func refresh() async {
+    /// `quietly` keeps the window as it is while it reads, for a read the
+    /// user did not ask for: see LiveReads.swift.
+    public func refresh(quietly: Bool = false) async {
         guard !run.isRunning else { return }
-        detection = .loading
+        if !quietly { detection = .loading }
         let before = Dictionary(
             (runners.map { ($0.path, $0.name) } + bottles.map { ($0.path, $0.name) }), uniquingKeysWith: { a, _ in a })
         do {
@@ -489,6 +494,8 @@ public final class AppModel {
         await loadGamesSee()
         await loadLeftovers()
         await loadKeptDownloads()
+        // Offline, the lists say so until the Mac is back online.
+        guard !isOffline else { return }
         if unavailableReason(.dxmt) == nil, dxmtBuilds.value == nil { await loadDXMTBuilds() }
         // Listing GPTK needs the session, so it waits for the Keychain;
         // everything above is shown already.
@@ -525,7 +532,7 @@ public final class AppModel {
 
     /// Reads the Windows processes a removed runner left running. Those no
     /// CrossOver page claims also go to the log, once for each new set.
-    private func loadLeftovers() async {
+    func loadLeftovers() async {
         leftoverProcesses = await engine.leftoverWineProcesses()
         let stray = strayLeftovers
         let pids = Set(stray.map(\.pid))
@@ -978,7 +985,8 @@ public final class AppModel {
     func pruneSelection() {
         for section in PatchSection.allCases {
             let allowed = Set(
-                runners(in: section).filter { eligibility(of: $0, in: section).canTick }.map(\.path)
+                runners(in: section).filter { eligibility(of: $0, in: section).canTick || isHeld($0, in: section) }
+                    .map(\.path)
                     + bottles(in: section).filter { eligibility(of: $0, in: section).canTick }.map(\.path)
             )
             selection[section] = selection[section, default: []].intersection(allowed)
@@ -1077,6 +1085,7 @@ public final class AppModel {
     public var applyBlockedReason: String? {
         if run.isRunning { return "Working…" }
         if selection.values.allSatisfy(\.isEmpty) { return "Tick what you want to patch." }
+        if let held = heldReason { return held }
         guard plannedJobs().isEmpty else { return nil }
         if let gptk = gptkBlockedReason { return gptk }
         if dxmtTickedWithoutBuild { return noDXMTBuildReason }
@@ -1328,7 +1337,7 @@ public final class AppModel {
         await loadGPTKVersions(asksForSignIn: true)
     }
 
-    private func loadGPTKVersions(asksForSignIn: Bool) async {
+    func loadGPTKVersions(asksForSignIn: Bool) async {
         guard appleSession != nil else { return }
         guard let session = liveSession() else {
             sessionEnded(Self.signInExpired, retry: asksForSignIn ? .listing : nil)
