@@ -430,7 +430,7 @@ fn a_cancel_after_one_runner_reports_it_and_leaves_the_rest() {
         outcomes(&report),
         [
             TargetOutcome::Done,
-            TargetOutcome::Refused {
+            TargetOutcome::Cancelled {
                 reason: CANCELLED_BEFORE.into()
             }
         ]
@@ -773,7 +773,7 @@ fn a_cancel_before_a_bottle_leaves_it() {
     assert_eq!(outcomes(&report), [TargetOutcome::Done]);
     assert_eq!(
         report.bottles[0].outcome,
-        TargetOutcome::Refused {
+        TargetOutcome::Cancelled {
             reason: CANCELLED_BEFORE_BOTTLE.into()
         }
     );

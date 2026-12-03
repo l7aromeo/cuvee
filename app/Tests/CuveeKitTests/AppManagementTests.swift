@@ -60,7 +60,7 @@ private func applyToCrossOver(_ model: AppModel) async {
     let runner = try #require(model.runners.first { $0.path == preview })
     let rows = 1 + model.familyBottles(of: runner).count
     await applyToCrossOver(model)
-    #expect(model.run == .finished(Tally(refused: rows)))
+    #expect(model.run == .finished(Tally(runners: Count(refused: 1), bottles: Count(refused: rows - 1))))
 }
 
 @Test @MainActor func aJobOutsideABundleIsNotRefused() async {

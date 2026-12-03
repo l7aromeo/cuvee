@@ -707,6 +707,7 @@ extension BackendEngine {
         case .unchanged: .unchanged
         case .partlyDone(let reason): .partlyDone(reason)
         case .refused(let reason): .refused(reason)
+        case .cancelled: .cancelled
         case .failed(let reason): .failed(reason)
         }
     }

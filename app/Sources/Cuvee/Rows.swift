@@ -123,7 +123,10 @@ struct PatchRow: View {
     let badge: StateBadge
     let eligibility: Eligibility
     @Binding var isOn: Bool
+    /// True when the row has something Restore can put back.
     let canRestore: Bool
+    /// Why Restore waits, said as its help while it is disabled.
+    var restoreWaits: String? = nil
     let isBusy: Bool
     let result: Outcome?
     /// What the engine said of the row in the last run, beside its outcome.
@@ -151,8 +154,8 @@ struct PatchRow: View {
                 if canRestore {
                     Button("Restore", action: restore)
                         .controlSize(.small)
-                        .disabled(isBusy)
-                        .help("Put back the files that were there before.")
+                        .disabled(isBusy || restoreWaits != nil)
+                        .help(restoreWaits ?? "Put back the files that were there before.")
                 }
             }
             if let line = lines.first {
@@ -195,17 +198,35 @@ struct PatchRow: View {
     }
 }
 
-/// A small line under a row.
+/// A small line under a row, with the full text behind Details when the
+/// line says it in short.
 struct Note: View {
     let text: String
     let symbol: String
     let tint: Color
+    var details: String? = nil
+    @State private var showsDetails = false
 
     var body: some View {
-        Label {
-            Text(text).fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: symbol).foregroundStyle(tint)
+        VStack(alignment: .leading, spacing: 4) {
+            Label {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(text).fixedSize(horizontal: false, vertical: true)
+                    if details != nil {
+                        Button(showsDetails ? "Hide Details" : "Details") { showsDetails.toggle() }
+                            .buttonStyle(.link)
+                            .accessibilityHint("Shows what the engine reported")
+                    }
+                }
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(tint)
+            }
+            if let details, showsDetails {
+                Text(details)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 22)
+            }
         }
         .font(PageType.secondary)
         .foregroundStyle(Palette.secondaryInk)
@@ -215,6 +236,7 @@ struct Note: View {
 
 /// How the last run ended for one row. A run that finished says what the
 /// engine noted, where it noted anything; one that did not says why.
+@MainActor
 enum ResultLine {
     static func note(for outcome: Outcome, saying notes: [String] = []) -> Note {
         switch outcome {
@@ -231,7 +253,11 @@ enum ResultLine {
         case .refused(let why):
             Note(text: "Left alone: \(why)", symbol: "hand.raised.fill", tint: .orange)
         case .failed(let why):
-            Note(text: "Failed: \(why)", symbol: "xmark.octagon.fill", tint: .red)
+            Note(
+                text: FailureLine.headline(why), symbol: "xmark.octagon.fill", tint: .red,
+                details: FailureLine.hasDetails(why) ? why : nil)
+        case .cancelled:
+            Note(text: "Cancelled; still queued", symbol: "stop.circle", tint: .orange)
         }
     }
 
@@ -239,7 +265,7 @@ enum ResultLine {
     static func saysNotes(_ outcome: Outcome) -> Bool {
         switch outcome {
         case .done, .unchanged: true
-        case .partlyDone, .refused, .failed: false
+        case .partlyDone, .refused, .failed, .cancelled: false
         }
     }
 }

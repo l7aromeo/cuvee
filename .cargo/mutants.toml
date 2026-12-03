@@ -14,4 +14,7 @@ exclude_re = [
     # process, so replacing it with Ok(()) cannot be told apart. signalled
     # carries its logic and is tested.
     ': replace <impl ProcessProbe for Ps>::force_quit -> std::result::Result<\(\), String> with Ok\(\(\)\)$',
+    # The test key stores that record reads or refuse them are read by
+    # their tests and never saved to; KeyStore needs a save all the same.
+    ': replace testing::<impl super::KeyStore for (SequencedStore|DeniedStore)>::save -> Result<\(\), String> with Ok\(\(\)\)$',
 ]

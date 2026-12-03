@@ -514,9 +514,19 @@ impl From<core::Bottle> for Bottle {
 pub enum TargetOutcome {
     Done,
     Unchanged,
-    PartlyDone { reason: String },
-    Refused { reason: String },
-    Failed { reason: String },
+    PartlyDone {
+        reason: String,
+    },
+    Refused {
+        reason: String,
+    },
+    Failed {
+        reason: String,
+    },
+    /// Not reached because the run was cancelled; still to do.
+    Cancelled {
+        reason: String,
+    },
 }
 
 impl From<core::TargetOutcome> for TargetOutcome {
@@ -527,6 +537,7 @@ impl From<core::TargetOutcome> for TargetOutcome {
             core::TargetOutcome::PartlyDone { reason } => TargetOutcome::PartlyDone { reason },
             core::TargetOutcome::Refused { reason } => TargetOutcome::Refused { reason },
             core::TargetOutcome::Failed { reason } => TargetOutcome::Failed { reason },
+            core::TargetOutcome::Cancelled { reason } => TargetOutcome::Cancelled { reason },
         }
     }
 }

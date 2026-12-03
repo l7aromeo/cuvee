@@ -113,6 +113,7 @@ impl Engine {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        sink.step(signing::KEYCHAIN_STEP);
         let (chain, _) = signing::load_or_create(&self.paths.signing(), store)?;
         let mounts = self.paths.mounts();
         for mount in dmg::sweep(&mounts)? {
@@ -145,7 +146,7 @@ impl Engine {
             let outcome = if cancel.is_cancelled() {
                 let reason = "Cancelled before GPTK went in, so it was left as it was.";
                 sink.log(&format!("{}: {reason}", install.name));
-                TargetOutcome::Refused {
+                TargetOutcome::Cancelled {
                     reason: reason.into(),
                 }
             } else {
@@ -180,11 +181,15 @@ impl Engine {
             .iter()
             .map(|bottle| {
                 let gate = if cancel.is_cancelled() {
-                    Err("Cancelled before GPTK reached it, so it was left as it was.".to_owned())
+                    Err(TargetOutcome::Cancelled {
+                        reason: "Cancelled before GPTK reached it, so it was left as it was.".into(),
+                    })
                 } else if let Some(reason) = left_alone(bottle) {
-                    Err(reason)
+                    Err(TargetOutcome::refused(reason))
                 } else if gptk.is_none() {
-                    Err("No CrossOver named ended with Cuvee's GPTK in place, so it was left as it was.".to_owned())
+                    Err(TargetOutcome::refused(
+                        "No CrossOver named ended with Cuvee's GPTK in place, so it was left as it was.",
+                    ))
                 } else {
                     Ok(())
                 };
@@ -255,7 +260,7 @@ impl Engine {
         let bottles = bottles
             .iter()
             .map(|bottle| {
-                let gate = left_alone(bottle).map_or(Ok(()), Err);
+                let gate = left_alone(bottle).map_or(Ok(()), |r| Err(TargetOutcome::refused(r)));
                 let step = format!("Putting back what {} had before GPTK", bottle.name);
                 self.gptk_bottle_step(bottle, &step, gate, root.as_ref(), sink, |trust, mirror| {
                     // The DLLs go first, the root they need last, and only
@@ -387,26 +392,30 @@ impl Engine {
     }
 
     /// One bottle's part of a job: `act` when `gate` lets it, else its
-    /// state with the reason.
+    /// state with the outcome the gate gives.
     fn gptk_bottle_step(
         &self,
         bottle: &Bottle,
         step: &str,
-        gate: std::result::Result<(), String>,
+        gate: std::result::Result<(), TargetOutcome>,
         root: Option<&Certificate>,
         sink: &dyn JobSink,
         act: impl FnOnce(&RootTrust, &Mirror) -> Vec<FileReport>,
     ) -> GptkBottleResult {
         let (trust, mirror) = self.bottle_mirror(&bottle.dir);
         let (outcome, files) = match gate {
-            Err(reason) => {
-                sink.log(&format!("{}: {reason}", bottle.name));
+            Err(outcome) => {
+                sink.log(&format!(
+                    "{}: {}",
+                    bottle.name,
+                    outcome.reason().unwrap_or_default()
+                ));
                 let mut files = vec![match root {
                     Some(root) => trust.status(root),
                     None => trust.status_without_root(),
                 }];
                 files.extend(MIRRORED.map(|dll| mirror.status(dll)));
-                (TargetOutcome::Refused { reason }, files)
+                (outcome, files)
             }
             Ok(()) => {
                 sink.step(step);

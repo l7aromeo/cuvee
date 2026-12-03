@@ -76,12 +76,15 @@ public enum Outcome: Sendable, Equatable {
     case refused(String)
     /// Tried and put back as it was, with the reason.
     case failed(String)
+    /// Not reached because the run was cancelled: as it was, and still to
+    /// do.
+    case cancelled
 
     /// True when the target is now different from before the job.
     public var changedSomething: Bool {
         switch self {
         case .done, .partlyDone: true
-        case .unchanged, .refused, .failed: false
+        case .unchanged, .refused, .failed, .cancelled: false
         }
     }
 }

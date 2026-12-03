@@ -140,7 +140,7 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
                 bottles: ["Set", "NotSet", "Other"].map { URL(filePath: "/bottles/\($0)") })
         ])
     #expect(model.results[ResultKey(.wine, URL(filePath: "/bottles/Set"))] == .refused(kept))
-    #expect(model.run == .finished(Tally(changed: 1, refused: 3)))
+    #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(refused: 3))))
 }
 
 /// Every bottle of the family but "Broken", whose settings cannot be read:
@@ -291,10 +291,10 @@ func dxmtOrNoKnownBackendSaysNothing(_ backend: GraphicsBackend?) {
     await model.refresh()
     model.setSelected(true, a.path, in: .wine)
     await model.apply()
-    let tally = Tally(changed: 1, unchanged: 1, refused: 1)
+    let tally = Tally(runners: Count(changed: 1), bottles: Count(unchanged: 1, refused: 1))
     #expect(model.run == .finished(tally))
     #expect(!tally.isClean)
-    #expect(tally.summary == "1 changed, 1 already done, 1 left alone")
+    #expect(tally.summary == "1 changed; bottles: 1 already done, 1 left alone")
 }
 
 @Test func doneCountsAsChangedAndAllCleanReadsAsSuch() {

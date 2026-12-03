@@ -80,11 +80,7 @@ struct RunnerPage: View {
             Spacer()
             Button("Restore Originals") { Task { await model.restoreAll(of: runner) } }
                 .disabled(restorable.isEmpty || model.run.isRunning)
-                .help(
-                    model.busyNote
-                        ?? (restorable.isEmpty
-                            ? "Nothing of Cuvee's on this runner can be put back."
-                            : "Put back the vendor's original files of every component Cuvee changed here."))
+                .help(model.busyNote ?? restoreHelp)
         }
     }
 
@@ -114,6 +110,19 @@ struct RunnerPage: View {
     /// The runner's components that Restore can put back.
     private var restorable: [PatchSection] {
         model.sections(of: runner).filter { model.canRestore(runner: runner, in: $0) }
+    }
+
+    /// What Restore Originals does, or why it waits.
+    private var restoreHelp: String {
+        guard restorable.isEmpty else {
+            return "Put back the vendor's original files of every component Cuvee changed here."
+        }
+        if let waits = model.restoreWaits(runner: runner),
+            model.sections(of: runner).contains(where: { model.hasRestore(runner: runner, in: $0) })
+        {
+            return waits
+        }
+        return "Nothing of Cuvee's on this runner can be put back."
     }
 }
 
@@ -162,7 +171,8 @@ private struct ComponentRow: View {
                 isOn: Binding(
                     get: { model.isSelected(runner.path, in: section) },
                     set: { model.setSelected($0, runner.path, in: section) }),
-                canRestore: model.canRestore(runner: runner, in: section),
+                canRestore: model.hasRestore(runner: runner, in: section),
+                restoreWaits: model.restoreWaits(runner: runner),
                 isBusy: model.run.isRunning,
                 result: model.results[ResultKey(section, runner.path)],
                 resultNotes: model.resultNotes[ResultKey(section, runner.path)] ?? [],
@@ -202,13 +212,7 @@ private struct ComponentRow: View {
         }
     }
 
-    private var title: String {
-        switch section {
-        case .wine: "GPU identity"
-        case .gptk: "Game Porting Toolkit"
-        case .dxmt: "DXMT"
-        }
-    }
+    private var title: String { section.title }
 
     private var summary: String {
         switch section {

@@ -387,6 +387,7 @@ func everySummaryHasItsState(_ summary: PatchSummary, _ state: PatchState) {
     (.partlyDone(reason: "win32u.so was left alone"), .partlyDone("win32u.so was left alone")),
     (.refused(reason: "Left alone"), .refused("Left alone")),
     (.failed(reason: "codesign failed"), .failed("codesign failed")),
+    (.cancelled(reason: "Cancelled before DXMT went in"), .cancelled),
 ])
 func everyTargetOutcomeHasItsOutcome(_ outcome: TargetOutcome, _ expected: Outcome) {
     #expect(BackendEngine.outcome(outcome) == expected)
@@ -604,7 +605,8 @@ private let lockedKeychain = "The Keychain is locked."
     let (events, error) = await drain(world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job))
 
     #expect(isFailure(try #require(error), containing: lockedKeychain))
-    #expect(events == [.cookies(madeUpReturned)])
+    // The sample says the same while it would wait on the Keychain.
+    #expect(events == [.step(Sample.keychainStep), .cookies(madeUpReturned)])
 }
 
 /// The engine's sentence for a job that names nothing it can work from.

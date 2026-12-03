@@ -6,6 +6,15 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
     case wine
     case gptk
     case dxmt
+
+    /// The section's name, as its rows and the log say it.
+    public var title: String {
+        switch self {
+        case .wine: "GPU identity"
+        case .gptk: "Game Porting Toolkit"
+        case .dxmt: "DXMT"
+        }
+    }
 }
 
 /// A value fetched from the engine, with the states on the way to it.
@@ -124,8 +133,8 @@ public struct BottleReading: Sendable, Hashable {
     }
 }
 
-/// How many targets of a run ended which way.
-public struct Tally: Sendable, Equatable {
+/// How many rows of a run ended which way.
+public struct Count: Sendable, Equatable {
     /// Patched, installed or restored: different from before.
     public var changed = 0
     /// Already as wanted; nothing written.
@@ -135,13 +144,18 @@ public struct Tally: Sendable, Equatable {
     /// Left alone on purpose by the engine.
     public var refused = 0
     public var failed = 0
+    /// Not reached because the run was cancelled; still to do.
+    public var cancelled = 0
 
-    public init(changed: Int = 0, unchanged: Int = 0, partlyDone: Int = 0, refused: Int = 0, failed: Int = 0) {
+    public init(
+        changed: Int = 0, unchanged: Int = 0, partlyDone: Int = 0, refused: Int = 0, failed: Int = 0, cancelled: Int = 0
+    ) {
         self.changed = changed
         self.unchanged = unchanged
         self.partlyDone = partlyDone
         self.refused = refused
         self.failed = failed
+        self.cancelled = cancelled
     }
 
     mutating func count(_ outcome: Outcome) {
@@ -151,22 +165,75 @@ public struct Tally: Sendable, Equatable {
         case .partlyDone: partlyDone += 1
         case .refused: refused += 1
         case .failed: failed += 1
+        case .cancelled: cancelled += 1
         }
     }
 
-    /// True when every target ended as asked or was already so.
-    public var isClean: Bool { partlyDone == 0 && refused == 0 && failed == 0 }
+    var isClean: Bool { partlyDone == 0 && refused == 0 && failed == 0 && cancelled == 0 }
 
-    /// "2 changed, 1 left alone, 1 failed": only what happened, and nothing
-    /// that did not change counted as changed.
-    public var summary: String {
-        let parts = [
+    /// "2 changed, 1 failed": only what happened.
+    var parts: [String] {
+        [
             (changed, "changed"), (partlyDone, "partly done"), (unchanged, "already done"),
-            (refused, "left alone"), (failed, "failed"),
+            (refused, "left alone"), (failed, "failed"), (cancelled, "cancelled"),
         ]
         .filter { $0.0 > 0 }
         .map { "\($0.0) \($0.1)" }
-        return parts.isEmpty ? "Nothing to do" : parts.joined(separator: ", ")
+    }
+}
+
+/// How a run's rows ended: the runners' components and the bottles apart,
+/// since one queued change to a runner can reach several bottles.
+public struct Tally: Sendable, Equatable {
+    public var runners = Count()
+    public var bottles = Count()
+
+    public init(runners: Count = Count(), bottles: Count = Count()) {
+        self.runners = runners
+        self.bottles = bottles
+    }
+
+    /// A run of runners alone.
+    public init(
+        changed: Int = 0, unchanged: Int = 0, partlyDone: Int = 0, refused: Int = 0, failed: Int = 0, cancelled: Int = 0
+    ) {
+        self.init(
+            runners: Count(
+                changed: changed, unchanged: unchanged, partlyDone: partlyDone, refused: refused, failed: failed,
+                cancelled: cancelled))
+    }
+
+    public var changed: Int { runners.changed + bottles.changed }
+    public var unchanged: Int { runners.unchanged + bottles.unchanged }
+    public var partlyDone: Int { runners.partlyDone + bottles.partlyDone }
+    public var refused: Int { runners.refused + bottles.refused }
+    public var failed: Int { runners.failed + bottles.failed }
+    public var cancelled: Int { runners.cancelled + bottles.cancelled }
+
+    /// Counts one row's outcome; `inBottle` when the row is a bottle's.
+    mutating func count(_ outcome: Outcome, inBottle: Bool = false) {
+        if inBottle {
+            bottles.count(outcome)
+        } else {
+            runners.count(outcome)
+        }
+    }
+
+    /// True when every row ended as asked or was already so.
+    public var isClean: Bool { runners.isClean && bottles.isClean }
+
+    /// "1 changed, 1 failed; bottles: 2 already done": only what happened,
+    /// nothing that did not change counted as changed, and the bottles a
+    /// change reached named as bottles.
+    public var summary: String {
+        let runners = runners.parts.joined(separator: ", ")
+        let bottles = bottles.parts.joined(separator: ", ")
+        switch (runners.isEmpty, bottles.isEmpty) {
+        case (true, true): return "Nothing to do"
+        case (false, true): return runners
+        case (true, false): return "Bottles: \(bottles)"
+        case (false, false): return "\(runners); bottles: \(bottles)"
+        }
     }
 }
 
@@ -234,6 +301,8 @@ public final class AppModel {
     /// True while the window asks the user to accept Apple's GPTK terms,
     /// before the first download.
     public private(set) var isAskingForGPTKTerms = false
+    /// True after the user declined Apple's terms, until Apply asks again.
+    private var declinedGPTKTerms = false
     /// The chosen GPTK download; nil means the latest.
     public var chosenGPTKVersionID: String?
 
@@ -769,8 +838,23 @@ public final class AppModel {
     }
 
     /// True when the row can be put back the way it was.
+    /// True when Restore can run on the row now: it has something to put
+    /// back and nothing holds the runner.
     public func canRestore(runner: Runner, in section: PatchSection) -> Bool {
-        guard runner.blockers.isEmpty, unavailableReason(section) == nil else { return false }
+        runner.blockers.isEmpty && hasRestore(runner: runner, in: section)
+    }
+
+    /// Why Restore waits on the runner, which the row says beside its
+    /// Restore button; nil when nothing holds it.
+    public func restoreWaits(runner: Runner) -> String? {
+        runner.blockers.first?.message
+    }
+
+    /// True when the row has something Restore can put back, whether or not
+    /// something holds the runner now: the row keeps its Restore button and
+    /// says why it waits.
+    public func hasRestore(runner: Runner, in section: PatchSection) -> Bool {
+        guard unavailableReason(section) == nil else { return false }
         switch section {
         case .wine:
             switch runner.wine {
@@ -927,14 +1011,21 @@ public final class AppModel {
     }
 
     /// Every part of the ticked rows Apply leaves out, and why: GPTK or
-    /// DXMT that cannot go now, and the GPTK folders a ticked GPU identity
-    /// leaves out.
+    /// DXMT that cannot go now, GPTK whose terms the user declined, and the
+    /// GPTK folders a ticked GPU identity leaves out.
     public var leftOutReasons: [String] {
         let identity =
             run.isRunning
             ? []
             : runners.filter { isSelected($0.path, in: .wine) }.flatMap(identityLeftOut)
-        return [gptkLeftOutReason, dxmtLeftOutReason].compactMap { $0 } + identity
+        return [gptkLeftOutReason ?? gptkTermsReason, dxmtLeftOutReason].compactMap { $0 } + identity
+    }
+
+    /// Why the ticked GPTK rows were left out when the user declined
+    /// Apple's terms; nil once Apply asks again or none is ticked.
+    private var gptkTermsReason: String? {
+        guard declinedGPTKTerms, !run.isRunning, !selection[.gptk, default: []].isEmpty else { return nil }
+        return Self.gptkTermsDeclined
     }
 
     /// The GPTK folders a GPU identity run on `runner` leaves out, as the
@@ -989,6 +1080,11 @@ public final class AppModel {
         guard canCheckAgain else { return }
         refusedForAppManagement = false
         openedAppManagementSettings = false
+        // What the last run said of each row was true then; the check says
+        // what is there now, and Activity keeps the run.
+        results = [:]
+        resultNotes = [:]
+        if case .finished = run { run = .idle }
         await refresh()
     }
 
@@ -1028,6 +1124,20 @@ public final class AppModel {
     /// Number of rows ticked across all sections.
     public var tickedCount: Int {
         selection.values.reduce(0) { $0 + $1.count }
+    }
+
+    /// How many changes are queued and for which runners, so a page that
+    /// shows none of them still says whose they are: "3 changes queued for
+    /// CrossOver Preview and 1 bottle".
+    public var queuedSummary: String {
+        let count = tickedCount
+        guard count > 0 else { return "No changes queued" }
+        let ticked = Set(selection.values.joined())
+        var owners = runners.filter { ticked.contains($0.path) }.map(\.name)
+        let bottles = ticked.filter { target in !runners.contains { $0.path == target } }.count
+        if bottles > 0 { owners.append(bottles == 1 ? "1 bottle" : "\(bottles) bottles") }
+        let changes = count == 1 ? "1 change queued" : "\(count) changes queued"
+        return "\(changes) for \(owners.formatted(.list(type: .and)))"
     }
 
     // MARK: - GPTK and Apple sign-in
@@ -1200,12 +1310,22 @@ public final class AppModel {
 
     // MARK: - Apple's GPTK terms
 
+    /// Why the ticked GPTK rows were left out of the last Apply, and how
+    /// to go on.
+    static let gptkTermsDeclined =
+        "GPTK is left out: Apple's terms were not accepted. Apply asks for them again."
+
     /// The user's answer to Apple's terms. Accepting is kept and Apply goes
-    /// on; declining downloads nothing.
+    /// on; declining leaves GPTK ticked and runs the other changes. Only the
+    /// first answer to one question counts: the sheet's binding answers
+    /// "no" again as it closes.
     public func answerGPTKTerms(accepted: Bool) async {
+        guard isAskingForGPTKTerms else { return }
         isAskingForGPTKTerms = false
         guard accepted else {
-            appendLog("Apple's GPTK terms were not accepted; nothing was downloaded")
+            declinedGPTKTerms = true
+            appendLog("Apple's GPTK terms were not accepted; GPTK was left out")
+            await applyJobs(plannedJobs().filter { !Self.downloadsGPTK($0) })
             return
         }
         termsStore.acceptGPTKTerms()
@@ -1455,18 +1575,32 @@ public final class AppModel {
     /// so the rows show what is really there now.
     ///
     /// Before the first GPTK download, Apple's terms are asked for instead,
-    /// and nothing runs until the user accepts them.
+    /// and nothing runs until the user answers; declining runs the rest.
     public func apply() async {
         guard applyBlockedReason == nil else { return }
+        declinedGPTKTerms = false
         let jobs = plannedJobs()
         if !termsStore.acceptedGPTKTerms, jobs.contains(where: Self.downloadsGPTK) {
             isAskingForGPTKTerms = true
             return
         }
+        await applyJobs(jobs)
+    }
+
+    /// Runs `jobs` as Apply, keeping ticked the rows it leaves out.
+    private func applyJobs(_ jobs: [Job]) async {
+        guard !jobs.isEmpty else { return }
         var leftOut: [PatchSection: Set<URL>] = [:]
-        if gptkLeftOutReason != nil { leftOut[.gptk] = selection[.gptk] }
+        if gptkLeftOutReason != nil || declinedGPTKTerms { leftOut[.gptk] = selection[.gptk] }
         if dxmtLeftOutReason != nil { leftOut[.dxmt] = selection[.dxmt] }
+        let ticked = selection
         await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true)
+        // A change the cancel kept from running is still to do. Only rows
+        // the user ticked stay ticked: a Wine job's bottles follow its row.
+        for (key, outcome) in results
+        where outcome == .cancelled && ticked[key.section, default: []].contains(key.target) {
+            leftOut[key.section, default: []].insert(key.target)
+        }
         selection = leftOut
         forgetD3D12ChoiceUnlessQueued()
     }
@@ -1524,11 +1658,14 @@ public final class AppModel {
     /// working on, since every control waits for it. Nil when nothing runs.
     public var busyNote: String? {
         guard !runTargets.isEmpty else { return nil }
-        let names = runTargets.map { target in
-            runners.first { $0.path == target }?.name ?? bottles.first { $0.path == target }?.name
-                ?? target.lastPathComponent
-        }
+        let names = runTargets.map(name(of:))
         return "Cuvee is working on \(names.formatted(.list(type: .and))). Changes wait until it is done."
+    }
+
+    /// The name the window gives the runner or bottle at `target`.
+    func name(of target: URL) -> String {
+        runners.first { $0.path == target }?.name ?? bottles.first { $0.path == target }?.name
+            ?? target.lastPathComponent
     }
 
     /// Families whose bottles the Wine section lists, because they follow a
@@ -1588,10 +1725,11 @@ public final class AppModel {
         for (job, section) in zip(jobs, labels) {
             if cancellation.isCancelled {
                 // Cancel ends the whole run: a job not started yet changes
-                // nothing.
-                appendLog("Not started, cancelled: \(job.targets.map(\.lastPathComponent).joined(separator: ", "))")
+                // nothing and stays to do.
+                let names = job.targets.map(name(of:)).formatted(.list(type: .and))
+                appendLog("Not started, cancelled: \(section.title) for \(names)")
                 for target in job.targets {
-                    results[ResultKey(section, target)] = .unchanged
+                    results[ResultKey(section, target)] = .cancelled
                     reportedRows.append(ResultKey(section, target))
                 }
                 continue
@@ -1644,10 +1782,10 @@ public final class AppModel {
                 }
             } catch EngineError.cancelled(let message) {
                 // Cancelled before anything changed: every target the engine
-                // did not report on is as it was.
+                // did not report on is as it was, and still to do.
                 appendLog(message)
                 for target in job.targets where !reported.contains(target) {
-                    results[ResultKey(section, target)] = .unchanged
+                    results[ResultKey(section, target)] = .cancelled
                     reported.insert(target)
                     reportedRows.append(ResultKey(section, target))
                 }
@@ -1677,7 +1815,9 @@ public final class AppModel {
         var tally = Tally()
         var counted = Set<ResultKey>()
         for key in reportedRows where counted.insert(key).inserted {
-            if let outcome = results[key] { tally.count(outcome) }
+            if let outcome = results[key] {
+                tally.count(outcome, inBottle: !runners.contains { $0.path == key.target })
+            }
         }
         lastRunKeys = reportedRows
         ticksChangedSinceRun = false

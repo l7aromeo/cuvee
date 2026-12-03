@@ -339,7 +339,7 @@ impl Engine {
             }
             let outcome = if cancel.is_cancelled() {
                 sink.log(&format!("{}: {CANCELLED_BEFORE}", place.name));
-                TargetOutcome::Refused {
+                TargetOutcome::Cancelled {
                     reason: CANCELLED_BEFORE.into(),
                 }
             } else {
@@ -416,13 +416,15 @@ impl Engine {
             .iter()
             .map(|bottle| {
                 let gate = if cancel.is_cancelled() {
-                    Err(CANCELLED_BEFORE_BOTTLE.to_owned())
+                    Err(TargetOutcome::Cancelled {
+                        reason: CANCELLED_BEFORE_BOTTLE.into(),
+                    })
                 } else if let Err(reason) = uses_dxmt(bottle) {
-                    Err(reason)
+                    Err(TargetOutcome::refused(reason))
                 } else {
                     match (&source, root) {
-                        (Err(reason), _) => Err(reason.clone()),
-                        (Ok(_), None) => Err(NO_ROOT.to_owned()),
+                        (Err(reason), _) => Err(TargetOutcome::refused(reason.clone())),
+                        (Ok(_), None) => Err(TargetOutcome::refused(NO_ROOT)),
                         (Ok(source), Some(root)) => Ok((source, root)),
                     }
                 };
@@ -501,20 +503,24 @@ impl Engine {
     }
 
     /// One bottle's part of a job: `act` with what `gate` lets it have,
-    /// else the bottle's state with the reason.
+    /// else the bottle's state with the outcome the gate gives.
     fn dxmt_bottle_step<T>(
         &self,
         bottle: &Bottle,
         step: &str,
-        gate: std::result::Result<T, String>,
+        gate: std::result::Result<T, TargetOutcome>,
         root: Option<&Certificate>,
         sink: &dyn JobSink,
         act: impl FnOnce(T, &RootTrust, &NvidiaSwitch, &Mirror) -> Vec<FileReport>,
     ) -> DxmtBottleResult {
         let (trust, switch, mirror) = self.dxmt_bottle(&bottle.dir);
         let (outcome, files) = match gate {
-            Err(reason) => {
-                sink.log(&format!("{}: {reason}", bottle.name));
+            Err(outcome) => {
+                sink.log(&format!(
+                    "{}: {}",
+                    bottle.name,
+                    outcome.reason().unwrap_or_default()
+                ));
                 let mut files = vec![
                     match root {
                         Some(root) => trust.status(root),
@@ -523,7 +529,7 @@ impl Engine {
                     switch.status(),
                 ];
                 files.extend(MIRRORED.map(|dll| mirror.status(dll)));
-                (TargetOutcome::Refused { reason }, files)
+                (outcome, files)
             }
             Ok(given) => {
                 sink.step(step);
@@ -687,6 +693,7 @@ impl Engine {
         sink: &dyn JobSink,
         cancel: &CancelToken,
     ) -> Result<DxmtPayload> {
+        sink.step(signing::KEYCHAIN_STEP);
         let (chain, _) = signing::load_or_create(&self.paths.signing(), store)?;
         sink.step(&format!("Downloading DXMT {}", work.label));
         let mut progress = |now: DownloadProgress| {

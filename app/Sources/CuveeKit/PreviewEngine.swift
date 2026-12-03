@@ -339,10 +339,12 @@ public actor PreviewEngine: PatchEngine {
                 endsSessionAtDownload = false
                 throw Sample.signInNeeded
             }
+            emit(.step(Sample.keychainStep))
             downloaded = try await download(
                 "GPTK \(version.version)", size: diskImageSize ?? Self.diskImageSize, total: diskImageSize,
                 cancellation: cancellation, emit: emit)
         case .installDXMT(let build?, let d3d12, _, _, _):
+            emit(.step(Sample.keychainStep))
             downloaded = try await download(
                 "DXMT \(build.shortName)" + (d3d12 ? " with Direct3D 12" : ""), size: Self.dxmtArchiveSize,
                 total: Self.dxmtArchiveSize, cancellation: cancellation, emit: emit)
@@ -351,7 +353,7 @@ public actor PreviewEngine: PatchEngine {
         }
         guard downloaded else {
             emit(.log("Download cancelled; the partial file was removed."))
-            for target in targets { emit(.finished(target: target, .unchanged)) }
+            for target in targets { emit(.finished(target: target, .cancelled)) }
             return
         }
         for step in Self.steps(for: job) {
@@ -365,7 +367,7 @@ public actor PreviewEngine: PatchEngine {
             let name = target.lastPathComponent
             if cancellation.isCancelled {
                 emit(.log("\(name): left as it was, cancelled"))
-                emit(.finished(target: target, .unchanged))
+                emit(.finished(target: target, .cancelled))
                 continue
             }
             emit(.step("Updating \(name)"))
@@ -862,6 +864,9 @@ enum Sample {
     /// The engine's note on a patch redone from the installed file, which
     /// it does when no original of the build is kept.
     static let redone = "Redone from the installed file."
+    /// The engine's step while it reads the signing key, which macOS may
+    /// hold until the user answers its Keychain prompt.
+    static let keychainStep = "Waiting for the Keychain to open Cuvee's signing key"
     static let noOriginalKept =
         "No original of CrossOver's GPTK was kept, because another tool had replaced it first. "
         + "Reinstall CrossOver to get it back."
