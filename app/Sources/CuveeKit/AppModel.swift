@@ -280,6 +280,8 @@ public final class AppModel {
         guard !run.isRunning else { return }
         detection = .loading
         d3d12Choice = nil
+        let before = Dictionary(
+            (runners.map { ($0.path, $0.name) } + bottles.map { ($0.path, $0.name) }), uniquingKeysWith: { a, _ in a })
         do {
             async let foundRunners = engine.listRunners()
             async let foundBottles = engine.listBottles()
@@ -290,6 +292,7 @@ public final class AppModel {
         } catch {
             detection = .failed(error.localizedDescription)
         }
+        sayWhatWasDropped(namedAs: before)
         pruneSelection()
         await loadGamesSee()
         await loadLeftovers()
@@ -617,6 +620,24 @@ public final class AppModel {
         }
     }
 
+    /// Says which ticked runners and bottles a check of the disk no longer
+    /// found, since their queued changes go with them. `names` are the
+    /// names they had before the check.
+    private func sayWhatWasDropped(namedAs names: [URL: String]) {
+        let listed = Set(runners.map(\.path) + bottles.map(\.path))
+        var seen = Set<URL>()
+        let dropped = PatchSection.allCases.flatMap { selection[$0, default: []].sorted { $0.path < $1.path } }
+            .filter { !listed.contains($0) }
+        let gone = dropped.filter { seen.insert($0).inserted }
+        guard !gone.isEmpty else { return }
+        let named = gone.map { names[$0] ?? $0.lastPathComponent }.formatted(.list(type: .and))
+        let changes =
+            dropped.count == 1 ? "1 queued change was dropped" : "\(dropped.count) queued changes were dropped"
+        let line = "\(named) \(gone.count == 1 ? "is" : "are") no longer found, so \(changes)."
+        appendLog(line)
+        notice = line
+    }
+
     /// Drops ticks on rows that can no longer be patched, so Apply never acts
     /// on a row whose checkbox the user cannot see ticked.
     private func pruneSelection() {
@@ -722,6 +743,12 @@ public final class AppModel {
     public var showsOutcome: Bool {
         guard case .finished = run else { return false }
         return tickedCount == 0 || !ticksChangedSinceRun
+    }
+
+    /// True when the disk can be checked again: not while a run or another
+    /// check is on, so two checks never overlap.
+    public var canCheckAgain: Bool {
+        !run.isRunning && !detection.isLoading
     }
 
     /// Number of rows ticked across all sections.

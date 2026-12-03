@@ -22,6 +22,10 @@ enum Palette {
     static let gold = dynamic(dark: 0xF2BE5C, light: 0xF2BE5C)
     /// Gold for text and symbols, dark enough to read on paper.
     static let goldInk = dynamic(dark: 0xF2BE5C, light: 0x8A5F12, contrastLight: 0x6B4706)
+    /// A state Cuvee cannot work with, such as a build it does not support:
+    /// yellow, dark enough on paper to read (4.7:1 on the page, 8:1 under
+    /// Increase Contrast), where the system's yellow is 1.3:1.
+    static let cautionInk = dynamic(dark: 0xFFD60A, light: 0x8A6400, contrastLight: 0x5E4400)
     /// Text on a gold fill.
     static let onGold = Color(nsColor: NSColor(srgbHex: 0x0E1015))
     /// The faint line between rows inside a card: inset from both edges,

@@ -268,6 +268,7 @@ struct BottlesCard: View {
                     HStack {
                         Button("Choose Bottle…") { chooseBottle() }
                         Button("Check Again") { Task { await model.refresh() } }
+                            .disabled(!model.canCheckAgain)
                     }
                     .controlSize(.small)
                     .disabled(model.run.isRunning)

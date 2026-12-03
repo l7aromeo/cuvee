@@ -66,7 +66,7 @@ struct ContentView: View {
                 }
                 .help("Check installs and bottles again")
                 .keyboardShortcut("r")
-                .disabled(model.run.isRunning || model.detection.isLoading)
+                .disabled(!model.canCheckAgain)
             }
         }
         .sheet(
