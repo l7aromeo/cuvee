@@ -106,6 +106,11 @@ pub struct Bottle {
     /// The mirrors whose Restore has something to put back in the bottle,
     /// judged as that Restore judges it. Filled by the engine, as above.
     pub restorable: Vec<Copier>,
+    /// The card the bottle's `nvapi64.dll` tells when it is DXMT's copy
+    /// Cuvee mirrored and holds one of its family's identities; `None` for
+    /// any other copy, or one that tells no card Cuvee writes. Filled by the
+    /// engine, as above.
+    pub dxmt_card: Option<Card>,
     /// Why the bottle's cxbottle.conf could not be read, naming the file and
     /// the error. Nothing else about the bottle is known then, and nothing
     /// may change it until the file can be read.
@@ -198,6 +203,7 @@ fn unreadable(dir: &Path, error: &Error) -> Bottle {
         trusts_cuvee_ca: FileState::Missing,
         mirrored_dlls: Vec::new(),
         restorable: Vec::new(),
+        dxmt_card: None,
         unreadable: Some(reason),
     }
 }
@@ -228,6 +234,7 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
             trusts_cuvee_ca: FileState::Missing,
             mirrored_dlls: Vec::new(),
             restorable: Vec::new(),
+            dxmt_card: None,
             unreadable: None,
         });
     };
@@ -279,6 +286,7 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
         trusts_cuvee_ca: FileState::Missing,
         mirrored_dlls: Vec::new(),
         restorable: Vec::new(),
+        dxmt_card: None,
         unreadable: None,
     })
 }

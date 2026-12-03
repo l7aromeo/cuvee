@@ -13,10 +13,11 @@ use crate::crossover::{
     self, CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, WineProcess,
 };
 use crate::downloads;
+use crate::dxmt::{NvapiIdentity, nvapi};
 use crate::error::{Blocker, Error, Result};
 use crate::games_see::{self, GamesSee};
 use crate::github::{DxmtBuilds, GithubClient, GithubError};
-use crate::gptk::mirror::Copier;
+use crate::gptk::mirror::{self, Copier};
 use crate::gptk::{self, Verifier};
 use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{self, BottleResult, GptkResult, JobReport, JobSink, RunnerResult};
@@ -33,6 +34,25 @@ use crate::yaagl::{self, YaaglInstall};
 const QUIT_CHECKS: u32 = 5;
 /// The wait between those listings, giving a process 0.4 s in all to go.
 const QUIT_CHECK_WAIT: Duration = Duration::from_millis(100);
+
+/// The card `bottle`'s `nvapi64.dll` tells, read only when its mirror record
+/// says it is DXMT's copy and the file is still that copy: one GPTK or
+/// anyone else put there, or that replaced DXMT's since, is not Cuvee's
+/// DXMT, whatever it tells.
+fn dxmt_card(bottle: &Bottle) -> Option<Card> {
+    let nvapi = bottle
+        .mirrored_dlls
+        .iter()
+        .find(|dll| dll.file.label == mirror::NVAPI_DLL)?;
+    if nvapi.copier != Some(Copier::Dxmt) || nvapi.file.after != crate::report::FileState::Patched {
+        return None;
+    }
+    let data = std::fs::read(mirror::in_bottle(&bottle.dir, mirror::NVAPI_DLL)).ok()?;
+    match nvapi::tells(&data, bottle.family.identities()) {
+        NvapiIdentity::Patched { card } => Some(card),
+        NvapiIdentity::AsShipped { .. } => None,
+    }
+}
 
 /// One pid a Force Quit was asked for, before it is known whether it ended.
 struct Asked {
@@ -278,6 +298,7 @@ impl Engine {
             .into_iter()
             .filter_map(|(has, copier)| has.then_some(copier))
             .collect();
+        bottle.dxmt_card = dxmt_card(&bottle);
         bottle
     }
 

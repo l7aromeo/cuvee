@@ -1100,12 +1100,14 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
             crossover_put_back: true,
         }],
         restorable: vec![core::Copier::Dxmt],
+        dxmt_card: Some(core::Card::Rtx4070),
         unreadable: Some("made-up reason".into()),
     });
     assert_eq!(bottle.restorable, vec![Copier::Dxmt]);
     assert_eq!(bottle.unreadable.as_deref(), Some("made-up reason"));
     assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);
     assert_eq!(bottle.card, Some(Card::Rtx4080));
+    assert_eq!(bottle.dxmt_card, Some(Card::Rtx4070));
     assert!(bottle.nvidia_extension_added);
     assert_eq!(
         bottle.mirrored_dlls,

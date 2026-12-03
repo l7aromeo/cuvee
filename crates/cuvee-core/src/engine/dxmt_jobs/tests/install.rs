@@ -1133,6 +1133,41 @@ fn a_bottle_whose_dxmt_copies_were_replaced_still_has_dxmt_s_restore() {
     assert_eq!(report.bottles[0].files[0].after, FileState::Original);
 }
 
+#[test]
+fn a_bottle_s_view_tells_the_card_its_dxmt_nvapi_copy_holds() {
+    // A build whose NVAPI Cuvee patches.
+    let setup = Setup::new(release_archive(false));
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let engine = setup.job_engine(Vec::new());
+    let card = |engine: &Engine| engine.bottle_at(&games).unwrap().dxmt_card;
+    assert_eq!(card(&engine), None);
+    setup
+        .install_with(
+            &engine,
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    // The job gives CrossOver its legacy card, the RTX 5090.
+    assert_eq!(card(&engine), Some(Card::Rtx5090));
+    // A copy someone else put there, even one telling a card, is not read.
+    write(
+        &system32(&games, "nvapi64.dll"),
+        &fs::read(
+            runners
+                .crossover
+                .join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows/nvapi64.dll"),
+        )
+        .unwrap()
+        .into_iter()
+        .chain([0])
+        .collect::<Vec<u8>>(),
+    );
+    assert_eq!(card(&engine), None);
+}
+
 // Bottles alone.
 
 impl Setup {
