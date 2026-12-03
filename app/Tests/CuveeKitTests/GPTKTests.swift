@@ -763,13 +763,12 @@ func aCookieExpiredByNowIsDropped(_ expires: Date?, _ kept: Bool) {
     #expect(kept.map(\.value) == ["narrow", "first"])
 }
 
-/// Writes to a defaults suite of its own and removes it again, to show the
-/// acceptance outlives the store that recorded it, as it does a launch.
+/// Writes to a defaults suite of its own, to show the acceptance outlives
+/// the store that recorded it, as it does a launch.
 @Test func acceptedTermsAreKeptInTheDefaults() throws {
-    let suite = "Cuvee test \(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    #expect(!DefaultsTermsStore(suiteName: suite).acceptedGPTKTerms)
-    DefaultsTermsStore(suiteName: suite).acceptGPTKTerms()
-    #expect(DefaultsTermsStore(suiteName: suite).acceptedGPTKTerms)
+    try withTemporaryDefaults { suite, _ in
+        #expect(!DefaultsTermsStore(suiteName: suite).acceptedGPTKTerms)
+        DefaultsTermsStore(suiteName: suite).acceptGPTKTerms()
+        #expect(DefaultsTermsStore(suiteName: suite).acceptedGPTKTerms)
+    }
 }

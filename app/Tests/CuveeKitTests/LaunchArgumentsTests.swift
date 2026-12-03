@@ -204,3 +204,11 @@ func aSampleOptionWithoutSampleIsRefused(_ argument: String) {
 @Test func aSampleOptionBeforeSampleIsAccepted() throws {
     #expect(try parse("--sample-apply", "--sample").autoApply)
 }
+
+// MARK: - AppKit's reading of the same arguments
+
+@Test func appKitOpensNoArgumentAsADocument() {
+    // A word AppKit leaves unpaired would otherwise be opened as a document,
+    // and no window would show.
+    #expect(LaunchArguments.appKitDefaults == ["NSTreatUnknownArgumentsAsOpen": "NO"])
+}

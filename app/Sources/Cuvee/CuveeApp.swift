@@ -35,8 +35,13 @@ struct CuveeApp: App {
 
 /// Run as a plain executable (`swift run`), the process is not an app bundle,
 /// so macOS gives it no Dock icon and does not bring its window forward
-/// unless asked.
+/// unless asked. Before the launch finishes, AppKit is told to open no
+/// argument as a document.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        UserDefaults.standard.register(defaults: LaunchArguments.appKitDefaults)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         // Outside an app bundle macOS has no icon for the process; Cuvee's

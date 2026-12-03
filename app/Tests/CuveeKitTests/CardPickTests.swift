@@ -24,22 +24,20 @@ import Testing
 // MARK: - Where the pick is kept
 
 @Test func picksKeptInDefaultsComeBackByRunnerPath() throws {
-    let suite = "Cuvee test \(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    #expect(DefaultsCardStore(suiteName: suite).picks.isEmpty)
-    DefaultsCardStore(suiteName: suite).save([Sample.crossOver: .rtx5090, Sample.yaagl: .rtx4070])
-    #expect(DefaultsCardStore(suiteName: suite).picks == [Sample.crossOver: .rtx5090, Sample.yaagl: .rtx4070])
+    try withTemporaryDefaults { suite, _ in
+        #expect(DefaultsCardStore(suiteName: suite).picks.isEmpty)
+        DefaultsCardStore(suiteName: suite).save([Sample.crossOver: .rtx5090, Sample.yaagl: .rtx4070])
+        #expect(DefaultsCardStore(suiteName: suite).picks == [Sample.crossOver: .rtx5090, Sample.yaagl: .rtx4070])
+    }
 }
 
 @Test func aCardThisVersionDoesNotKnowIsLeftOutRatherThanGuessed() throws {
-    let suite = "Cuvee test \(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    defaults.set(
-        ["/Applications/CrossOver.app/": "rtx9090", "/Applications/CrossOver Preview.app/": "rtx5090"],
-        forKey: DefaultsCardStore.key)
-    #expect(DefaultsCardStore(suiteName: suite).picks == [Sample.crossOverPreview: .rtx5090])
+    try withTemporaryDefaults { suite, defaults in
+        defaults.set(
+            ["/Applications/CrossOver.app/": "rtx9090", "/Applications/CrossOver Preview.app/": "rtx5090"],
+            forKey: DefaultsCardStore.key)
+        #expect(DefaultsCardStore(suiteName: suite).picks == [Sample.crossOverPreview: .rtx5090])
+    }
 }
 
 @Test @MainActor func aPickIsKeptAndReadBackOnTheNextLaunch() async throws {

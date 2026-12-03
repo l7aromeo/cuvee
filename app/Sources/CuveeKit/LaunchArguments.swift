@@ -160,6 +160,14 @@ public struct LaunchArguments: Equatable, Sendable {
     }
 
     /// Every option Cuvee reads, as the refusal of an unknown one lists them.
+    /// AppKit's own defaults, registered before the launch finishes. AppKit
+    /// reads the arguments as `-key value` pairs and opens a word left over
+    /// as a document: after a Cuvee option, which it takes for a key with
+    /// the next argument as its value, `-NSDocumentRevisionsDebugMode YES`
+    /// leaves YES over. Cuvee opens no documents, so such a launch showed
+    /// no window.
+    public static let appKitDefaults = ["NSTreatUnknownArgumentsAsOpen": "NO"]
+
     public static var usage: String {
         "Cuvee's own arguments:\n" + Option.allCases.map { "  \($0.name)\($0.form)" }.joined(separator: "\n")
     }
