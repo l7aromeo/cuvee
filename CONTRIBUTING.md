@@ -56,8 +56,9 @@ just check
 It runs `cargo fmt --check`, `swift-format lint --strict`, clippy with
 warnings as errors, rustdoc with warnings as errors (so a broken link in a doc
 comment fails), the Rust tests, the Swift tests and the changelog check. CI
-runs the same recipe on every pull request, then `just check-notices`. Once
-both pass, it mutation-tests the Rust lines the pull request changed, in three
+runs the same recipe on every pull request, then `just check-notices`, then
+packs the DMG on the release job's macOS with `just dmg` and checks it with
+`just check-dmg`. Once all pass, it mutation-tests the Rust lines the pull request changed, in three
 shards.
 
 `just fmt` formats the Rust with rustfmt and the Swift with the swift-format

@@ -555,6 +555,36 @@ dmg identity="" keychain="": (bundle identity keychain)
     rm -rf build/dmg
     (cd build && shasum -a 256 "Cuvee-$version.dmg" > "Cuvee-$version.dmg.sha256")
 
+# Checks build/Cuvee-<version>.dmg as someone who downloads it gets it: its
+# SHA-256 file, the image's own checksum, which Finder verifies before it
+# opens the image (`diskutil image` has no verify), then, mounted read-only,
+# the volume's name, the Applications link, an app identical to
+# build/Cuvee.app with the same permissions, and its signature.
+[doc("Checks build/Cuvee-<version>.dmg against build/Cuvee.app.")]
+check-dmg:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(just _version)"
+    image="build/Cuvee-$version.dmg"
+    (cd build && shasum -a 256 -c "Cuvee-$version.dmg.sha256")
+    if ! hdiutil verify -quiet "$image"; then echo "$image fails its own checksum" >&2; exit 1; fi
+    folder="$(mktemp -d)"
+    # Made by the attach and removed by the eject.
+    mount="$folder/Cuvee"
+    trap 'if [ -d "$mount" ]; then diskutil eject "$mount" > /dev/null; fi; rmdir "$folder"' EXIT
+    diskutil image attach --readOnly --nobrowse --mountPoint "$mount" "$image" > /dev/null
+    name="$(diskutil info -plist "$mount" | plutil -extract VolumeName raw -)"
+    if [ "$name" != Cuvee ]; then echo "$image names its volume $name, not Cuvee" >&2; exit 1; fi
+    entries="$(ls -A "$mount" | tr '\n' ' ')"
+    if [ "$entries" != "Applications Cuvee.app " ]; then echo "$image holds $entries" >&2; exit 1; fi
+    link="$(readlink "$mount/Applications")"
+    if [ "$link" != /Applications ]; then echo "$image links Applications to $link" >&2; exit 1; fi
+    diff -r --no-dereference build/Cuvee.app "$mount/Cuvee.app"
+    modes() { (cd "$1" && find . -exec stat -f '%Sp %N' {} + | sort); }
+    diff <(modes build/Cuvee.app) <(modes "$mount/Cuvee.app")
+    codesign --verify --deep --strict "$mount/Cuvee.app"
+    echo "$image holds build/Cuvee.app, signed and intact"
+
 # Fails when any file in `app` contains the builder's home folder or another
 # path under /Users. Such a path is private (AGENTS.md), and a DMG would
 # carry it to everyone who downloads Cuvee; `just dmg` runs this first.

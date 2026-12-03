@@ -160,7 +160,8 @@ window has. `just run` opens it on the real engine, which changes your
 runners and bottles when you apply.
 
 `just bundle` builds `build/Cuvee.app`, signed ad hoc, and `just dmg` packs
-it into `build/Cuvee-<version>.dmg` with its SHA-256 beside it.
+it into `build/Cuvee-<version>.dmg` with its SHA-256 beside it;
+`just check-dmg` checks the image against the app.
 
 `just` lists every recipe. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks
 a change must pass.

@@ -15,7 +15,8 @@ permissions:
   contents: read
 
 jobs:
-  # The one gate: the same `just check` a contributor runs, then the notices.
+  # The one gate: the same `just check` a contributor runs, then the notices
+  # and the DMG.
   #
   # macos-26 runners went unassigned for 15 minutes even for this job alone,
   # and GitHub cancelled the job, so it runs on macos-15. That image's default
@@ -37,6 +38,10 @@ jobs:
         run: just check
       - name: Third-party notices match Cargo.lock, the Swift packages and the fonts
         run: just check-notices
+      # The DMG as the release job packs it on this image, signed ad hoc, so
+      # a recipe that does not work here fails before a release does.
+      - name: Pack the DMG and check it
+        run: just dmg && just check-dmg
 
   # Mutation-tests only the Rust lines the pull request changes, so a test
   # that would not notice its own subject breaking is caught at review. The
