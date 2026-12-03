@@ -264,7 +264,7 @@ struct ActivityPage: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(model.history.reversed()) { record in RunCard(record: record) }
+                    ForEach(model.history.reversed()) { record in RunCard(model: model, record: record) }
                 }
                 .padding([.horizontal, .bottom], PanelMetrics.contentInset)
                 .pageColumn()
@@ -329,16 +329,13 @@ private struct LogLines: View {
 }
 
 /// One finished run: when, how it ended, each of its jobs, and below them
-/// its own log lines behind a disclosure. A run that did not end clean
-/// opens with them shown, since they say why.
+/// its own log lines behind a disclosure, open or closed as
+/// ``AppModel/showsLog(of:)`` says.
 private struct RunCard: View {
+    let model: AppModel
     let record: RunRecord
-    @State private var showsLog: Bool
 
-    init(record: RunRecord) {
-        self.record = record
-        _showsLog = State(initialValue: !record.tally.isClean)
-    }
+    private var showsLog: Bool { model.showsLog(of: record) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -356,7 +353,9 @@ private struct RunCard: View {
                     .monospacedDigit()
             }
             RunTimeline(jobs: record.jobs, download: nil)
-            DisclosureGroup(isExpanded: $showsLog) {
+            DisclosureGroup(
+                isExpanded: Binding(get: { showsLog }, set: { model.setShowsLog($0, of: record) })
+            ) {
                 VStack(alignment: .trailing, spacing: 8) {
                     LogLines(lines: record.lines)
                         .padding(12)

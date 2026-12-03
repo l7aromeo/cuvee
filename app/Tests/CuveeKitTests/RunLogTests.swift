@@ -101,3 +101,24 @@ private func twoRuns(on model: AppModel) async {
     #expect(second.log.isEmpty)
     #expect(second.history.isEmpty)
 }
+
+@Test @MainActor func aRunLogStaysAsTheUserLeftItAndStartsOpenWhenTheRunDidNotEndClean() async throws {
+    let model = AppModel(
+        engine: PreviewEngine(scenario: .typical, stepDelay: .zero, deniesAppManagement: true),
+        sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
+    await model.refresh()
+    model.setSelected(true, zzz, in: .wine)
+    await model.apply()
+    model.setSelected(true, preview, in: .wine)
+    await model.apply()
+    let clean = try #require(model.history.first)
+    let refused = try #require(model.history.last)
+    #expect(clean.tally.isClean)
+    #expect(!refused.tally.isClean)
+    #expect(!model.showsLog(of: clean))
+    #expect(model.showsLog(of: refused))
+    model.setShowsLog(true, of: clean)
+    model.setShowsLog(false, of: refused)
+    #expect(model.showsLog(of: clean))
+    #expect(!model.showsLog(of: refused))
+}

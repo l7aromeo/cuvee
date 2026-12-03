@@ -363,6 +363,10 @@ public final class AppModel {
     /// The id of the next log line, counted across Clear Log so no two
     /// lines share one.
     private var nextLogID = 0
+    /// Each run whose own log the user opened or closed under Runs, by run
+    /// id; kept here so it holds while Activity switches between Runs and
+    /// Log.
+    private var runLogsShown: [Int: Bool] = [:]
     /// Windows processes a removed runner left running, from the last
     /// refresh.
     public private(set) var leftoverProcesses: [WineProcess] = []
@@ -1847,5 +1851,18 @@ public final class AppModel {
     /// Empties the log. Each run keeps the lines it wrote, under Runs.
     public func clearLog() {
         log = []
+    }
+
+    /// True when `run`'s own log is shown under Runs: as the user last
+    /// left it, or, until they open or close it, when the run did not end
+    /// clean, since its lines say why.
+    public func showsLog(of run: RunRecord) -> Bool {
+        runLogsShown[run.id] ?? !run.tally.isClean
+    }
+
+    /// Shows or hides `run`'s own log under Runs, for as long as the app
+    /// stays open.
+    public func setShowsLog(_ shown: Bool, of run: RunRecord) {
+        runLogsShown[run.id] = shown
     }
 }
