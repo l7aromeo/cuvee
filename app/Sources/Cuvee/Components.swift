@@ -1,3 +1,4 @@
+import CuveeIdentifiers
 import CuveeKit
 import SwiftUI
 
@@ -338,6 +339,7 @@ struct DXMTControls: View {
                     }
                 }
             }
+            .accessibilityIdentifier(AccessibilityID.dxmtBuildPicker)
             .disabled(model.run.isRunning)
         }
     }

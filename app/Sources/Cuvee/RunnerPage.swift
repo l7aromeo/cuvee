@@ -14,6 +14,8 @@ struct RunnerPage: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 GamesSeeCard(model: model, runner: runner, seen: model.gamesSee[runner.path])
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(AccessibilityID.runnerGamesSee)
                 Card(title: "Components") {
                     ForEach(Array(model.sections(of: runner).enumerated()), id: \.element) { index, section in
                         if index > 0 { RowSeparator() }
@@ -37,6 +39,7 @@ struct RunnerPage: View {
             .pageColumn()
             .trackFreeScroller()
         }
+        .accessibilityIdentifier(AccessibilityID.runnerPage)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Keeps room for the notes the panel floats over the foot, so
             // the page's last section scrolls clear of them. Only its
@@ -485,6 +488,8 @@ struct RunnerNotesCard: View {
                 }
                 .clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(AccessibilityID.runnerNotes)
             .padding(.horizontal, PanelMetrics.contentInset)
             .padding(.bottom, PanelMetrics.notesGap)
             .pageColumn()

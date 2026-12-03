@@ -9,4 +9,14 @@ public enum AccessibilityID {
     /// A runner page's title. It reads the runner's name, as the sidebar
     /// row that opens the page does.
     public static let runnerPageTitle = "runner-page.title"
+    /// A runner page's scrolling content, as wide as the page panel.
+    public static let runnerPage = "runner-page"
+    /// The Games see card at the top of a runner page; each bottle has one
+    /// too, without this identifier.
+    public static let runnerGamesSee = "runner-page.games-see"
+    /// The card of notes floating over a runner page's foot.
+    public static let runnerNotes = "runner-page.notes"
+    /// A runner's DXMT build picker. Its label, Build, is the label of
+    /// nothing else on the page, but a picker shows no label to find it by.
+    public static let dxmtBuildPicker = "runner-page.dxmt-build"
 }
