@@ -354,6 +354,9 @@ public final class AppModel {
     private var forceQuitFailures: [UInt32: String] = [:]
     /// True while a Force Quit runs.
     public private(set) var isForceQuitting = false
+    /// Bytes the downloads kept for reuse take, read with every check of
+    /// the disk; nil before the first read or when it failed.
+    public internal(set) var keptDownloads: UInt64?
     /// Why Cuvee may be out of date, from the check at launch.
     public private(set) var updateProblem: UpdateProblem?
     /// How each row's last run ended, until a check finds the row changed.
@@ -443,6 +446,7 @@ public final class AppModel {
         forgetD3D12ChoiceUnlessQueued()
         await loadGamesSee()
         await loadLeftovers()
+        await loadKeptDownloads()
         if unavailableReason(.dxmt) == nil, dxmtBuilds.value == nil { await loadDXMTBuilds() }
         if unavailableReason(.gptk) == nil, appleSession != nil, gptkVersions.value == nil { await loadGPTKVersions() }
     }
@@ -1884,7 +1888,7 @@ public final class AppModel {
         updateProblem = outcome.problem
     }
 
-    private func appendLog(_ text: String) {
+    func appendLog(_ text: String) {
         log.append(LogLine(id: log.count, time: .now, text: text))
     }
 }

@@ -16,7 +16,13 @@
 //! 2. Preparing a build happens under Cuvee's `Downloads/dxmt` folder. What
 //!    an earlier run left of the same build there is removed first; on any
 //!    failure or cancel nothing of it is left, and once the job is done the
-//!    prepared build goes too.
+//!    prepared build goes too. The archives of a build prepared without
+//!    fault, with no cancel by then, are kept for reuse (see
+//!    [`crate::downloads`]); a cancel that comes later, during the
+//!    installs, still keeps them. A kept build is used only once each
+//!    archive is the size and SHA-256 the listing gives; one that is not is
+//!    removed and downloaded again, saying so. A reused build is unpacked,
+//!    checked and signed as a downloaded one is.
 //! 3. Direct3D 12 asked of a build without it refuses the job after the
 //!    download and before any runner changes. Only CrossOver takes
 //!    `d3d12.dll`; a Yaagl named in such a job says it does not use it.
@@ -59,6 +65,7 @@ use super::gptk_jobs::{
 use crate::bottle::{self, Backend, Bottle, NvidiaSwitch};
 use crate::certstore::RootTrust;
 use crate::crossover::{self, CrossOverInstall, not_writable};
+use crate::downloads::{Expected, Found, Kind, Shelf};
 use crate::dxmt::install::{self as dxmt_install, DxmtSource, Place};
 use crate::dxmt::{self, Archive, DxmtError, DxmtPayload, DxmtView};
 use crate::error::{Blocker, Error, Result};
@@ -671,7 +678,29 @@ impl Engine {
         for leftover in work.all() {
             remove(leftover)?;
         }
-        let result = self.prepare(build, &work, store, sink, cancel);
+        sink.step(signing::KEYCHAIN_STEP);
+        let (chain, _) = signing::load_or_create(&self.paths.signing(), store)?;
+        let shelf = Shelf::new(&self.paths, Kind::Dxmt);
+        let entry = kept_entry(build, &work);
+        let reused = entry
+            .as_ref()
+            .is_some_and(|(name, wanted)| reuse(&shelf, name, wanted, &work, sink));
+        let result = self.prepare(build, &work, &chain, reused, sink, cancel);
+        // Archives that made a build are kept for the next install; ones
+        // that came from the shelf are there already.
+        if let (Ok(_), false, Some((name, _))) = (&result, reused, &entry) {
+            let files: Vec<(&Path, &str)> = work
+                .archives
+                .iter()
+                .map(|(archive, _, _)| (archive.as_path(), file_name(archive)))
+                .collect();
+            if let Err(error) = shelf.keep(name, &files) {
+                sink.log(&format!(
+                    "DXMT {} could not be kept for reuse: {error}",
+                    work.label
+                ));
+            }
+        }
         // The archives and the unpacked folders are never needed again; the
         // build only when it is complete.
         for path in work.all() {
@@ -685,16 +714,14 @@ impl Engine {
         result
     }
 
-    fn prepare(
+    /// Downloads `build`'s archives to where `work` unpacks them from.
+    fn download_dxmt(
         &self,
         build: &DxmtBuild,
         work: &Work,
-        store: &dyn signing::KeyStore,
         sink: &dyn JobSink,
         cancel: &CancelToken,
-    ) -> Result<DxmtPayload> {
-        sink.step(signing::KEYCHAIN_STEP);
-        let (chain, _) = signing::load_or_create(&self.paths.signing(), store)?;
+    ) -> Result<()> {
         sink.step(&format!("Downloading DXMT {}", work.label));
         let mut progress = |now: DownloadProgress| {
             sink.progress(now.received, now.total);
@@ -720,6 +747,21 @@ impl Engine {
         if download == Download::Cancelled {
             return Err(Error::Cancelled);
         }
+        Ok(())
+    }
+
+    fn prepare(
+        &self,
+        build: &DxmtBuild,
+        work: &Work,
+        chain: &signing::SigningIdentity,
+        reused: bool,
+        sink: &dyn JobSink,
+        cancel: &CancelToken,
+    ) -> Result<DxmtPayload> {
+        if !reused {
+            self.download_dxmt(build, work, sink, cancel)?;
+        }
         sink.step(&format!("Checking DXMT {}", work.label));
         DirBuilder::new()
             .mode(PRIVATE)
@@ -738,7 +780,7 @@ impl Engine {
             return Err(Error::Cancelled);
         }
         sink.step(&format!("Signing DXMT {}", work.label));
-        dxmt::sign(&payload, &chain, self.signer.as_ref())?;
+        dxmt::sign(&payload, chain, self.signer.as_ref())?;
         Ok(payload)
     }
 }
@@ -825,6 +867,81 @@ fn space_needs(paths: &Paths, places: &[&Place], installing: bool) -> Vec<(PathB
 }
 
 /// Removes a file or folder of Cuvee's own, if it is there.
+/// Characters of a checksum that name a kept build: enough to tell two
+/// uploads of the same build apart, short enough to read.
+const KEPT_CHECKSUM: usize = 12;
+
+/// The name `build` is kept under, its tag or short commit id and the
+/// start of its first archive's checksum, and what each archive must be,
+/// as the listing gives them; `None` for a build listed without checksums,
+/// which is not downloaded either.
+fn kept_entry(build: &DxmtBuild, work: &Work) -> Option<(String, Vec<Expected>)> {
+    let names = work
+        .archives
+        .iter()
+        .map(|(archive, _, _)| file_name(archive));
+    let listed: Vec<(u64, &str)> = match build {
+        DxmtBuild::Release(release) => vec![(release.asset.size, release.asset.sha256.as_deref()?)],
+        DxmtBuild::Commit(commit) => vec![
+            (commit.x86_64.size, commit.x86_64.sha256.as_str()),
+            (commit.x86.size, commit.x86.sha256.as_str()),
+        ],
+    };
+    let wanted: Vec<Expected> = names
+        .zip(&listed)
+        .map(|(name, (size, sha256))| Expected {
+            name: name.to_owned(),
+            size: *size,
+            sha256: (*sha256).to_owned(),
+        })
+        .collect();
+    let checksum: String = listed[0].1.chars().take(KEPT_CHECKSUM).collect();
+    let name = format!("{}-{}", work.label, checksum);
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
+        .then_some((name, wanted))
+}
+
+/// Puts the kept archives of the entry `name` where `work` unpacks them
+/// from, when they pass their check; says whether they did. One that fails
+/// is removed and the build is downloaded again, saying why.
+fn reuse(shelf: &Shelf, name: &str, wanted: &[Expected], work: &Work, sink: &dyn JobSink) -> bool {
+    let entry = match shelf.find(name, Some(wanted)) {
+        Found::Missing => return false,
+        Found::Refused(why) => {
+            sink.log(&format!(
+                "DXMT {} kept in Downloads was not reused: {why}. It is downloaded again.",
+                work.label
+            ));
+            return false;
+        }
+        Found::Ready(entry) => entry,
+    };
+    let placed = work.archives.iter().try_for_each(|(archive, _, _)| {
+        let kept = entry.join(file_name(archive));
+        fs::hard_link(&kept, archive).or_else(|_| fs::copy(&kept, archive).map(|_| ()))
+    });
+    if let Err(error) = placed {
+        for (archive, _, _) in &work.archives {
+            let _ = fs::remove_file(archive);
+        }
+        sink.log(&format!(
+            "DXMT {} kept in Downloads could not be used: {error}. It is downloaded again.",
+            work.label
+        ));
+        return false;
+    }
+    sink.log(&format!("Reusing DXMT {} kept in Downloads", work.label));
+    true
+}
+
+/// The last part of `path`, which `Work` always gives one.
+fn file_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+}
+
 fn remove(path: &Path) -> Result<()> {
     let gone = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),

@@ -11,6 +11,7 @@ use crate::bottle::{self, Bottle, BottleChange};
 use crate::crossover::{
     self, CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, WineProcess,
 };
+use crate::downloads;
 use crate::error::{Blocker, Error, Result};
 use crate::games_see::{self, GamesSee};
 use crate::github::{DxmtBuilds, GithubClient, GithubError};
@@ -601,6 +602,17 @@ impl Engine {
     /// check before a job reports that.
     pub fn leftover_wine_processes(&self) -> Vec<WineProcess> {
         self.leftovers(self.processes.wine_processes().unwrap_or_default())
+    }
+
+    /// Bytes the GPTK images and DXMT builds kept for reuse take.
+    pub fn kept_downloads_size(&self) -> Result<u64> {
+        downloads::size(&self.paths)
+    }
+
+    /// Removes every GPTK image and DXMT build kept for reuse, and returns
+    /// the bytes they took. The next install of each downloads it again.
+    pub fn clear_kept_downloads(&self) -> Result<u64> {
+        downloads::clear(&self.paths)
     }
 
     /// Those of `listed` with no file open under a runner Cuvee finds.

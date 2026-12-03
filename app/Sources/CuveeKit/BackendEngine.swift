@@ -90,6 +90,14 @@ public struct BackendEngine: PatchEngine {
         return ended ?? pids.map { ForceQuitResult(pid: $0, .failed(cannotForceQuit)) }
     }
 
+    public func keptDownloadsSize() async throws -> UInt64 {
+        try await call { engine in try engine.keptDownloadsSize() }
+    }
+
+    public func clearKeptDownloads() async throws -> UInt64 {
+        try await call { engine in try engine.clearKeptDownloads() }
+    }
+
     /// The engine's sentence is kept for every outcome but Quit, which the
     /// window shows by the note going.
     static func quitResult(_ result: QuitResult) -> ForceQuitResult {

@@ -74,7 +74,8 @@ enum InfoText {
     static let gptkInstall = """
         Installs Apple's Game Porting Toolkit into this CrossOver app: downloads the chosen toolkit from \
         Apple, checks that Apple signed it, and replaces the D3DMetal files inside the app \
-        (lib/apple_gptk) with it, signing its Windows DLLs.
+        (lib/apple_gptk) with it, signing its Windows DLLs. The last two toolkits downloaded are kept, \
+        checked again before each use, so installing one again downloads nothing.
 
         Before the first install, CrossOver's own copy is kept in ~/Library/Application Support/Cuvee. \
         Restore puts it back. A copy another tool had already replaced is not CrossOver's own and is \
@@ -97,7 +98,8 @@ enum InfoText {
     static let dxmtSection = """
         DXMT runs DirectX 10 and 11 games on Metal. Cuvee downloads one of DXMT's own builds: a release \
         (the latest, or an older one to go back to) or a recent build of its main branch. No sign-in is \
-        needed. Cuvee signs the DLLs before installing.
+        needed. Cuvee signs the DLLs before installing. The last two builds downloaded are kept, checked \
+        against DXMT's checksums before each use, so installing one again downloads nothing.
         """
 
     static let dxmtD3D12 = """

@@ -259,6 +259,11 @@ public protocol PatchEngine: Sendable {
 
     /// Ends these leftover processes, each only while it still is one.
     func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult]
+    /// Bytes the GPTK images and DXMT builds kept for reuse take.
+    func keptDownloadsSize() async throws -> UInt64
+    /// Removes every GPTK image and DXMT build kept for reuse, and returns
+    /// the bytes they took.
+    func clearKeptDownloads() async throws -> UInt64
     /// Sections this engine cannot serve yet, each with the sentence the
     /// window shows for it. Empty when every section works.
     var unavailableSections: [PatchSection: String] { get }
@@ -288,6 +293,11 @@ extension PatchEngine {
     public func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {
         pids.map { ForceQuitResult(pid: $0, .failed(cannotForceQuit)) }
     }
+
+    /// By default an engine keeps no downloads.
+    public func keptDownloadsSize() async throws -> UInt64 { 0 }
+
+    public func clearKeptDownloads() async throws -> UInt64 { 0 }
 
     /// By default a job cannot be cancelled and runs to its end.
     public func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {

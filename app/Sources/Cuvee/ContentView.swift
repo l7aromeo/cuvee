@@ -99,7 +99,7 @@ struct ContentView: View {
     @ViewBuilder private var detail: some View {
         switch selection {
         case .activity:
-            ActivityPage(lines: model.log)
+            ActivityPage(model: model)
         case .runner(let path):
             if let runner = model.runners.first(where: { $0.path == path }) {
                 RunnerPage(model: model, runner: runner)

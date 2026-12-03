@@ -37,8 +37,9 @@ Fixes go into the next release. Only the latest release is supported.
 - Cuvee's signing chain: anything that makes Cuvee sign a file it did not
   install, gets its signing key out of the Keychain, or has a bottle trust
   a root that is not Cuvee's.
-- Downloads: anything that lets a download be replaced on the way, or
-  installed without the check it should pass, including DXMT's builds from
+- Downloads: anything that lets a download be replaced on the way, a kept
+  download be reused after it changed, or either be installed without the
+  check it should pass, including DXMT's builds from
   [l7aromeo/dxmt-builds](https://github.com/l7aromeo/dxmt-builds).
 - Updates: anything that gets an update installed without a signature from
   Cuvee's update key, or a list of releases the key did not sign.

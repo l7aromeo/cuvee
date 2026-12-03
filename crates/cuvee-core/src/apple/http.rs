@@ -415,7 +415,7 @@ fn now() -> i64 {
 }
 
 /// Whether the file ends in a UDIF trailer.
-fn is_udif(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn is_udif(path: &Path) -> std::io::Result<bool> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
     if length < UDIF_TRAILER {

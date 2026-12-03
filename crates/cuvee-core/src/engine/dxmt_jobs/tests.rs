@@ -150,6 +150,25 @@ impl Setup {
         self.paths.downloads().join(WORK_DIR)
     }
 
+    /// True when no build is kept for reuse.
+    fn nothing_kept(&self) -> bool {
+        !crate::downloads::kept_dir(&self.paths).exists()
+    }
+
+    /// The kept builds, sorted.
+    fn kept(&self) -> Vec<String> {
+        let mut names: Vec<String> =
+            fs::read_dir(crate::downloads::kept_dir(&self.paths).join("DXMT"))
+                .map(|entries| {
+                    entries
+                        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+        names.sort();
+        names
+    }
+
     /// What is left in the work folder, sorted.
     fn left(&self) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(self.work())
@@ -265,6 +284,7 @@ fn without_a_key_store_nothing_is_downloaded() {
     );
     assert!(setup.server.seen().is_empty());
     assert!(setup.left().is_empty());
+    assert!(setup.nothing_kept());
 }
 
 #[test]
@@ -303,6 +323,7 @@ fn a_cancel_on_the_last_chunk_still_stops() {
         .unwrap_err();
     assert!(matches!(error, Error::Cancelled), "{error:?}");
     assert!(setup.left().is_empty());
+    assert!(setup.nothing_kept());
     assert_eq!(
         *sink.steps.borrow(),
         [signing::KEYCHAIN_STEP, "Downloading DXMT v0.80"]
@@ -356,6 +377,7 @@ fn a_damaged_download_leaves_nothing() {
         "{error:?}"
     );
     assert!(setup.left().is_empty());
+    assert!(setup.nothing_kept());
 }
 
 #[test]
@@ -380,6 +402,7 @@ fn an_archive_that_is_not_a_dxmt_build_leaves_nothing() {
         .to_string()
     );
     assert!(setup.left().is_empty());
+    assert!(setup.nothing_kept());
 }
 
 #[test]
@@ -402,6 +425,7 @@ fn a_build_that_cannot_be_signed_leaves_nothing() {
         "{error:?}"
     );
     assert!(setup.left().is_empty());
+    assert!(setup.nothing_kept());
 }
 
 #[test]
@@ -625,6 +649,157 @@ fn a_commit_build_missing_its_32_bit_half_is_refused() {
         .to_string()
     );
     assert!(setup.left().is_empty());
+    assert!(setup.nothing_kept());
 }
 
 mod install;
+
+// MARK: Builds kept for reuse
+
+/// The served release's kept folder name.
+fn kept_release(archive: &[u8]) -> String {
+    format!("{TAG}-{}", &digest::sha256_hex(archive)[..12])
+}
+
+/// The times `page` was asked for.
+fn asked(server: &Server, page: &str) -> usize {
+    server
+        .seen()
+        .iter()
+        .filter(|seen| seen.target == page)
+        .count()
+}
+
+#[test]
+fn a_second_prepare_reuses_the_kept_archive_and_says_so() {
+    let setup = Setup::release();
+    let engine = setup.engine();
+    let build = DxmtBuild::Release(release(&setup.archive));
+    engine
+        .prepare_dxmt(&build, &Recorder::new(None), &CancelToken::new())
+        .unwrap();
+    assert_eq!(setup.kept(), [kept_release(&setup.archive)]);
+
+    let sink = Recorder::new(None);
+    let payload = engine
+        .prepare_dxmt(&build, &sink, &CancelToken::new())
+        .unwrap();
+    assert_eq!(asked(&setup.server, PAGE), 1);
+    assert_eq!(
+        *sink.steps.borrow(),
+        [
+            signing::KEYCHAIN_STEP,
+            "Checking DXMT v0.80",
+            "Signing DXMT v0.80"
+        ]
+    );
+    assert_eq!(
+        *sink.lines.borrow(),
+        ["Reusing DXMT v0.80 kept in Downloads"]
+    );
+    for dll in payload.dlls() {
+        let state =
+            authenticode::pe_signature(&fs::read(&dll).unwrap(), identity().root()).unwrap();
+        assert_eq!(state, SignatureState::Ours, "{}", dll.display());
+    }
+    assert_eq!(setup.left(), vec![TAG.to_owned()]);
+    let kept = crate::downloads::kept_dir(&setup.paths)
+        .join("DXMT")
+        .join(kept_release(&setup.archive))
+        .join(ARCHIVE);
+    assert_eq!(fs::read(kept).unwrap(), setup.archive);
+}
+
+#[test]
+fn a_kept_archive_changed_since_is_refused_and_downloaded_again() {
+    let setup = Setup::release();
+    let engine = setup.engine();
+    let build = DxmtBuild::Release(release(&setup.archive));
+    engine
+        .prepare_dxmt(&build, &Recorder::new(None), &CancelToken::new())
+        .unwrap();
+    let kept = crate::downloads::kept_dir(&setup.paths)
+        .join("DXMT")
+        .join(kept_release(&setup.archive))
+        .join(ARCHIVE);
+    let mut changed = setup.archive.clone();
+    changed[0] ^= 0xff;
+    fs::write(&kept, changed).unwrap();
+
+    let sink = Recorder::new(None);
+    engine
+        .prepare_dxmt(&build, &sink, &CancelToken::new())
+        .unwrap();
+    assert_eq!(asked(&setup.server, PAGE), 2);
+    assert_eq!(
+        *sink.lines.borrow(),
+        [format!(
+            "DXMT v0.80 kept in Downloads was not reused: {ARCHIVE}'s checksum is not the one expected. It is downloaded again."
+        )]
+    );
+    assert_eq!(fs::read(&kept).unwrap(), setup.archive);
+}
+
+#[test]
+fn a_build_listed_with_another_checksum_is_not_the_kept_one() {
+    let setup = Setup::release();
+    let engine = setup.engine();
+    engine
+        .prepare_dxmt(
+            &DxmtBuild::Release(release(&setup.archive)),
+            &Recorder::new(None),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    // DXMT replaced the archive: the kept one is not it.
+    let mut listed = release(&setup.archive);
+    listed.asset.sha256 = Some(digest::sha256_hex(b"another archive"));
+    let error = engine
+        .prepare_dxmt(
+            &DxmtBuild::Release(listed),
+            &Recorder::new(None),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            Error::Dxmt(DxmtError::Download(GithubError::Damaged { .. }))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(asked(&setup.server, PAGE), 2);
+    assert_eq!(setup.kept(), [kept_release(&setup.archive)]);
+}
+
+#[test]
+fn a_commit_build_is_kept_whole_and_reused() {
+    let mirror = Mirror::whole();
+    let setup = mirror.setup();
+    let engine = mirror.engine(&setup);
+    let build = DxmtBuild::Commit(mirror.build());
+    engine
+        .prepare_dxmt(&build, &Recorder::new(None), &CancelToken::new())
+        .unwrap();
+    let name = format!("f0f9000-{}", &digest::sha256_hex(&mirror.x86_64)[..12]);
+    assert_eq!(setup.kept(), std::slice::from_ref(&name));
+    let entry = crate::downloads::kept_dir(&setup.paths)
+        .join("DXMT")
+        .join(&name);
+    assert_eq!(
+        fs::read(entry.join("run-41-x86_64.zip")).unwrap(),
+        mirror.x86_64
+    );
+    assert_eq!(fs::read(entry.join("run-41-x86.zip")).unwrap(), mirror.x86);
+
+    let sink = Recorder::new(None);
+    let payload = engine
+        .prepare_dxmt(&build, &sink, &CancelToken::new())
+        .unwrap();
+    assert!(payload.has_d3d12());
+    assert_eq!(mirror.server.seen().len(), 2);
+    assert_eq!(
+        *sink.lines.borrow(),
+        ["Reusing DXMT f0f9000 kept in Downloads"]
+    );
+}

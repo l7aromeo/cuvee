@@ -14,7 +14,14 @@
 //! 2. A cancel is seen between steps, never inside one. With nothing
 //!    changed yet, the job is [`Error::Cancelled`]; once something changed,
 //!    the report says which changed and which were left.
-//! 3. The image is detached and deleted on every way out.
+//! 3. The image is detached on every way out. One downloaded, attached and
+//!    opened without fault, with no cancel by then, is kept for reuse (see
+//!    [`crate::downloads`]); any other is deleted. A cancel that comes
+//!    later, during the installs, still keeps it. A kept image is used only
+//!    once it is the size and SHA-256 recorded when it was kept, ends in a
+//!    UDIF trailer, attaches with hdiutil's checksums checked and its
+//!    payload passes the signature checks a downloaded one does; one that
+//!    fails is removed and downloaded again, saying so.
 //! 4. Each install and each bottle gets one outcome and is read again from
 //!    disk after.
 //! 5. A bottle gets Cuvee's root, then GPTK's NVIDIA DLLs, from the first
@@ -32,11 +39,12 @@ use std::path::{Path, PathBuf};
 use x509_cert::Certificate;
 
 use super::{Engine, log_files, unsupported};
-use crate::apple::{AppleCookies, GptkRelease};
+use crate::apple::{AppleCookies, GptkRelease, is_udif};
 use crate::bottle::{self, Backend, Bottle};
 use crate::certstore::RootTrust;
 use crate::crossover::{self, CrossOverInstall, GptkDir};
 use crate::dmg::{self, Attached};
+use crate::downloads::{Found, Kind, Shelf};
 use crate::error::{Blocker, Error, Result};
 use crate::gptk::install::{self, Done, GptkKind, GptkSource, Stop, Work};
 use crate::gptk::mirror::{self, Copier, MIRRORED, Mirror};
@@ -75,7 +83,19 @@ pub(super) const KEPT_FOR_DLLS: &str =
 pub(super) const NOT_TRUSTED: &str =
     "left as it was, because the bottle does not trust Cuvee's root";
 
-/// The downloaded image, deleted when the job is done with it.
+/// The name `release`'s image is kept under: its file's name on Apple's
+/// host without the extension. `None` for a file named like a hidden one,
+/// whose folder the shelf would take for an unfinished keep.
+fn kept_name(release: &GptkRelease) -> Option<String> {
+    Path::new(&release.remote_path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.starts_with('.'))
+        .map(str::to_owned)
+}
+
+/// The downloaded image, deleted when the job is done with it unless it
+/// was kept for reuse.
 struct Image(PathBuf);
 
 impl Drop for Image {
@@ -122,24 +142,26 @@ impl Engine {
                 mount.display()
             ));
         }
+        let shelf = Shelf::new(&self.paths, Kind::Gptk);
+        let entry = kept_name(release);
         let image = Image(self.paths.downloads().join(IMAGE_NAME));
-        sink.step("Downloading GPTK");
-        let download = self
-            .apple
-            .download(cookies, release, &image.0, &mut |progress| {
-                sink.progress(progress.received, progress.total);
-                if cancel.is_cancelled() {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                }
-            })?;
-        if download == Download::Cancelled {
-            return Err(Error::Cancelled);
-        }
-        sink.step("Checking GPTK");
-        let attached = Attached::attach(&image.0, &mounts)?;
-        let payload = Payload::open(attached.mount_point(), self.verifier.as_ref())?;
+        let kept = entry
+            .as_deref()
+            .and_then(|name| self.kept_image(&shelf, name, release, &mounts, sink));
+        let fresh = kept.is_none();
+        let (attached, payload) = match kept {
+            Some(opened) => opened,
+            None => {
+                self.download_image(release, cookies, &image.0, sink, cancel)?;
+                sink.step("Checking GPTK");
+                let attached = Attached::attach(&image.0, &mounts)?;
+                let payload = Payload::open(attached.mount_point(), self.verifier.as_ref())?;
+                (attached, payload)
+            }
+        };
+        // Kept only when it came down whole and passed its checks before
+        // any cancel.
+        let keeps = fresh && !cancel.is_cancelled();
         let mut installs_done = Vec::new();
         let mut changed = false;
         for (install, (_, card)) in installs.iter().zip(apps) {
@@ -168,6 +190,16 @@ impl Engine {
         }
         if let Err(e) = attached.detach() {
             sink.log(&e.to_string());
+        }
+        // An image that opened and passed its checks is kept for the next
+        // install; one from the shelf is there already.
+        if let (true, Some(name)) = (keeps, &entry)
+            && let Err(error) = shelf.keep(name, &[(&image.0, IMAGE_NAME)])
+        {
+            sink.log(&format!(
+                "GPTK {} could not be kept for reuse: {error}",
+                release.version
+            ));
         }
         // Read again from disk: a CrossOver left with Cuvee's GPTK of an
         // earlier run serves as well as one that took it now.
@@ -226,6 +258,86 @@ impl Engine {
             installs: installs_done,
             bottles: bottles_done,
         })
+    }
+
+    /// Downloads `release`'s image to `to`.
+    fn download_image(
+        &self,
+        release: &GptkRelease,
+        cookies: &mut AppleCookies,
+        to: &Path,
+        sink: &dyn JobSink,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        sink.step("Downloading GPTK");
+        let download = self.apple.download(cookies, release, to, &mut |progress| {
+            sink.progress(progress.received, progress.total);
+            if cancel.is_cancelled() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })?;
+        if download == Download::Cancelled {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// The image kept as `name`, attached and opened, when it passes every
+    /// check a downloaded one does: the size and SHA-256 recorded when it
+    /// was kept, the UDIF trailer, hdiutil's checksums and the payload's
+    /// signatures. One that fails is removed, saying why.
+    fn kept_image(
+        &self,
+        shelf: &Shelf,
+        name: &str,
+        release: &GptkRelease,
+        mounts: &Path,
+        sink: &dyn JobSink,
+    ) -> Option<(Attached, Payload)> {
+        let refused = |why: &str| {
+            sink.log(&format!(
+                "GPTK {} kept in Downloads was not reused: {}. It is downloaded again.",
+                release.version,
+                why.trim_end_matches('.')
+            ));
+        };
+        let entry = match shelf.find(name, None) {
+            Found::Missing => return None,
+            Found::Refused(why) => {
+                refused(&why);
+                return None;
+            }
+            Found::Ready(entry) => entry,
+        };
+        sink.step("Checking GPTK");
+        let image = entry.join(IMAGE_NAME);
+        let opened = match is_udif(&image) {
+            Ok(true) => Attached::attach(&image, mounts)
+                .map_err(|error| error.to_string())
+                .and_then(|attached| {
+                    let payload = Payload::open(attached.mount_point(), self.verifier.as_ref())
+                        .map_err(|error| error.to_string())?;
+                    Ok((attached, payload))
+                }),
+            Ok(false) => Err(format!("{IMAGE_NAME} is not a disk image")),
+            Err(error) => Err(format!("{IMAGE_NAME} could not be read: {error}")),
+        };
+        match opened {
+            Ok(opened) => {
+                sink.log(&format!(
+                    "Reusing GPTK {} kept in Downloads",
+                    release.version
+                ));
+                Some(opened)
+            }
+            Err(why) => {
+                let _ = fs::remove_dir_all(&entry);
+                refused(&why);
+                None
+            }
+        }
     }
 
     /// Puts CrossOver's own GPTK back into each CrossOver at `apps`, where

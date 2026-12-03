@@ -254,6 +254,17 @@ impl CuveeEngine {
             .collect()
     }
 
+    /// Bytes the GPTK images and DXMT builds kept for reuse take.
+    pub fn kept_downloads_size(&self) -> Result<u64, EngineError> {
+        Ok(self.engine.kept_downloads_size()?)
+    }
+
+    /// Removes every GPTK image and DXMT build kept for reuse, and returns
+    /// the bytes they took.
+    pub fn clear_kept_downloads(&self) -> Result<u64, EngineError> {
+        Ok(self.engine.clear_kept_downloads()?)
+    }
+
     /// What the DXMT folder of the runner at `runner` holds now.
     pub fn dxmt_view(&self, runner: String) -> Result<DxmtView, EngineError> {
         Ok(self.engine.dxmt_view(Path::new(&runner))?.into())
