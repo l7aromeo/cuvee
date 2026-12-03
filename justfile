@@ -551,7 +551,8 @@ dmg identity="" keychain="": (bundle identity keychain)
     mkdir -p build/dmg
     ditto build/Cuvee.app build/dmg/Cuvee.app
     ln -s /Applications build/dmg/Applications
-    hdiutil create -volname Cuvee -srcfolder build/dmg -format UDZO -ov "build/Cuvee-$version.dmg"
+    # diskutil image, which macOS 27 names as hdiutil's replacement.
+    diskutil image create from --format UDZO --volumeName Cuvee build/dmg "build/Cuvee-$version.dmg"
     rm -rf build/dmg
     (cd build && shasum -a 256 "Cuvee-$version.dmg" > "Cuvee-$version.dmg.sha256")
 
