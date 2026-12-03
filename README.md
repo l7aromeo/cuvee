@@ -45,7 +45,10 @@ Each runner has its own page; changes are queued and applied together.
   build.
 - **What games see.** Each runner and bottle shows the card and driver
   that Wine's device list, DXGI and NVAPI each report, and warns when one
-  of them names a different card.
+  of them names a different card, including an NVIDIA card while Wine
+  reports the Mac's own GPU. A DXMT build whose NVAPI Cuvee cannot
+  patch is still read, and the warning says why it was left and offers to
+  pick the card it tells or another DXMT build.
 
 Every change can be put back: Cuvee keeps the original of each file it
 replaces and restores it only onto the build it came from. One exception: a

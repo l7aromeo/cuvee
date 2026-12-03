@@ -1210,6 +1210,12 @@ pub struct LayerReport {
     pub disagreement: Option<String>,
     /// What makes a disagreeing layer agree, in the order to apply them.
     pub remedies: Vec<Remedy>,
+    /// Why Cuvee leaves the file it was read from as it is, when it cannot
+    /// patch it but still reads the card it names.
+    pub left_as_is: Option<String>,
+    /// What the layer reports, in a few words; none when nothing could be
+    /// read.
+    pub tells: Option<String>,
 }
 
 /// What makes a disagreeing layer agree with Wine.
@@ -1225,6 +1231,11 @@ pub enum Remedy {
     BottleDxmt { bottle: String },
     /// Nothing Cuvee changes: `setting` in `file` sets the value.
     Setting { setting: String, file: String },
+    /// Picking `card` for the runner, the card a layer Cuvee cannot patch
+    /// tells, and applying its GPU identity.
+    Card { card: Card },
+    /// Installing a DXMT build whose NVAPI Cuvee can patch.
+    OtherDxmtBuild,
 }
 
 impl From<core::Remedy> for Remedy {
@@ -1242,6 +1253,8 @@ impl From<core::Remedy> for Remedy {
                 setting,
                 file: text(&file),
             },
+            core::Remedy::Card { card } => Remedy::Card { card: card.into() },
+            core::Remedy::OtherDxmtBuild => Remedy::OtherDxmtBuild,
         }
     }
 }
@@ -1259,6 +1272,8 @@ impl From<core::LayerReport> for LayerReport {
             why_unknown: report.why_unknown,
             disagreement: report.disagreement,
             remedies: report.remedies.into_iter().map(Into::into).collect(),
+            left_as_is: report.left_as_is,
+            tells: report.tells,
         }
     }
 }

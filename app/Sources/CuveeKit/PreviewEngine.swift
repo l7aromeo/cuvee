@@ -36,6 +36,10 @@ public actor PreviewEngine: PatchEngine {
         /// Cuvee's GPTK, CrossOver Preview with Cuvee's identity. The shared
         /// bottles tell games something different under each.
         case twoCrossOvers
+        /// Like typical, with CrossOver Preview patched as the RTX 5090 and
+        /// a DXMT build whose NVAPI Cuvee cannot patch, which still tells
+        /// the RTX 4090.
+        case nvapiLeftAsIs
     }
 
     /// How Apple answers the GPTK listing, each with the engine's sentence.
@@ -577,7 +581,12 @@ enum Sample {
                         gptk: .installed(version: "4.0 beta 3"),
                         gptkFolders: [
                             GPTKFolder(name: "apple_gptk", version: "4.0b3", identity: .patchedEarlierIdentity),
-                            GPTKFolder(name: "apple_gptk3", version: "3.0", identity: .original),
+                            // As on the developer Mac: a D3DMetal the engine
+                            // knows no build of, which the GPU identity leaves
+                            // out.
+                            GPTKFolder(
+                                name: "apple_gptk3", version: "3.0",
+                                identity: .unsupported(reason: Sample.gptk3LeftOut)),
                         ],
                         // The earlier scripts replaced CrossOver's own copy
                         // before Cuvee could keep it.
@@ -744,6 +753,16 @@ enum Sample {
                     wineVersion: "11.21", wine: .original, gptk: .installed(version: "4.0 beta 3"),
                     dxmt: .stock(version: "v0.74")),
                 at: 0)
+            return set
+        case .nvapiLeftAsIs:
+            var set = make(.typical)
+            if let preview = set.runners.firstIndex(where: { $0.path == crossOverPreview }) {
+                set.runners[preview].wine = .patched
+                set.runners[preview].card = .rtx5090
+                set.runners[preview].dxmt = .installed(version: "f0f9000")
+                set.runners[preview].dxmtCard = nil
+                set.runners[preview].dxmtNotes = [BackendEngine.nvapiAsShippedNote(Sample.nameFoundTwice)]
+            }
             return set
         }
     }

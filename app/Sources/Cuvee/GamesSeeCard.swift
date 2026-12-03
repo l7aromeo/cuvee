@@ -3,9 +3,10 @@ import CuveeKit
 import SwiftUI
 
 /// What games are told about the graphics card: the card Wine names, its
-/// driver, and a pill per layer. A layer that tells games something else is
-/// the most important thing a page can show, so it heads the card in the
-/// engine's words.
+/// driver, and a pill per layer saying what that layer reports. Why a layer
+/// could not be read is said in words under the pills. A layer that tells
+/// games something else is the most important thing a page can show, so it
+/// heads the card in the engine's words.
 struct GamesSeeCard: View {
     let model: AppModel
     /// The runner whose page shows the card, whose rows its remedies tick.
@@ -38,22 +39,30 @@ struct GamesSeeCard: View {
                 if !compact {
                     Text("Games see").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(games.card ?? "No NVIDIA card")
-                        .font(.system(size: headlineSize, weight: .semibold))
-                        .tracking(PageType.titleTracking)
-                        .foregroundStyle(Palette.ink)
-                    if let driver = games.driver {
-                        Text("Driver \(driver)").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                // The pills go under the card's name when one line cannot
+                // hold both.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        headline(games)
+                        Spacer(minLength: 8)
+                        pills(games)
                     }
-                    Spacer(minLength: 8)
-                    pills(games)
+                    VStack(alignment: .leading, spacing: 6) {
+                        headline(games)
+                        pills(games)
+                    }
                 }
                 if games.card == nil, let why = games.readings.first(where: { $0.layer == .wine })?.whyUnknown {
                     Text(why).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                 }
+                ForEach(games.notes, id: \.self) { note in
+                    Text(note)
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             if !games.disagreeing.isEmpty {
                 DisagreementBlock(model: model, runner: runner, disagreements: games.disagreeing, compact: compact)
             }
@@ -64,10 +73,24 @@ struct GamesSeeCard: View {
         }
     }
 
+    /// The card Wine names and its driver, read as one element.
+    private func headline(_ games: GamesSee) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(games.card ?? "No NVIDIA card")
+                .font(.system(size: headlineSize, weight: .semibold))
+                .tracking(PageType.titleTracking)
+                .foregroundStyle(Palette.ink)
+            if let driver = games.driver {
+                Text("Driver \(driver)").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     private func pills(_ games: GamesSee) -> some View {
         HStack(spacing: 6) {
             ForEach(GamesSeeLayer.allCases, id: \.self) { layer in
-                LayerPill(layer: layer, status: games.status(of: layer))
+                LayerPill(layer: layer, tells: games.tells(of: layer), status: games.status(of: layer))
             }
         }
     }
@@ -94,6 +117,12 @@ private struct DisagreementBlock: View {
                         .font(PageType.body)
                         .foregroundStyle(Palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let leftAsIs = disagreement.leftAsIs {
+                        Text(leftAsIs)
+                            .font(PageType.secondary)
+                            .foregroundStyle(Palette.secondaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     ForEach(disagreement.remedies, id: \.self) { remedy in
                         RemedyLine(model: model, runner: runner, remedy: remedy)
                     }
@@ -113,8 +142,10 @@ private struct DisagreementBlock: View {
 }
 
 /// One fix for a disagreement: what it does and its button. A row that can
-/// be ticked is queued from here; one that cannot says why, as its row does;
-/// a setting Cuvee leaves alone opens its file's folder.
+/// be ticked is queued from here, a card picked first; one that cannot says
+/// why, a runner's blocker in a few words since the page says it once at
+/// the top; a setting Cuvee leaves alone opens its file's folder; another
+/// DXMT build is the user's to choose in its row.
 private struct RemedyLine: View {
     let model: AppModel
     let runner: Runner
@@ -127,8 +158,8 @@ private struct RemedyLine: View {
                 Text(model.title(of: remedy))
                     .foregroundStyle(Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                if case .unavailable(let reason)? = model.eligibility(of: remedy, on: runner) {
-                    Text(reason).foregroundStyle(Palette.secondaryInk).fixedSize(horizontal: false, vertical: true)
+                if let hold = model.hold(of: remedy, on: runner) {
+                    Text(hold).foregroundStyle(Palette.secondaryInk).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 8)
@@ -147,23 +178,34 @@ private struct RemedyLine: View {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
                 .controlSize(.small)
                 .help(file.path(percentEncoded: false).abbreviatingHome)
+        } else if case .otherDXMTBuild = remedy {
+            EmptyView()
         } else if model.isQueued(remedy, on: runner) {
             Label("Queued", systemImage: "checkmark")
                 .foregroundStyle(Palette.secondaryInk)
                 .help("Apply makes this change.")
         } else {
-            Button("Queue") { model.queue(remedy, on: runner) }
+            Button(queueTitle) { Task { await model.queue(remedy, on: runner) } }
                 .controlSize(.small)
                 .disabled(model.eligibility(of: remedy, on: runner)?.canTick != true)
                 .help("Ticks the row, so Apply makes this change.")
         }
     }
+
+    /// The button's words: a card is picked as well as queued.
+    private var queueTitle: String {
+        if case .card(let card) = remedy { return "Pick \(card.title)" }
+        return "Queue"
+    }
 }
 
-/// One layer's pill: a check when it agrees with Wine, a warning when it
-/// tells games something else, a question mark when it could not be read.
+/// One layer's pill: the layer and what it reports, with a check when it
+/// agrees with Wine, a warning when it tells games something else, a
+/// question mark when it could not be read. Each is an element of its own,
+/// read out with what the pill shows.
 private struct LayerPill: View {
     let layer: GamesSeeLayer
+    let tells: String?
     let status: LayerStatus
 
     var body: some View {
@@ -179,8 +221,13 @@ private struct LayerPill: View {
         }
     }
 
+    /// The layer's name and, where it was read, what it reports.
+    private var title: String {
+        tells.map { "\(layer.title) \($0)" } ?? layer.title
+    }
+
     private func pill(symbol: String, tint: Color, help: String) -> some View {
-        Label(layer.title, systemImage: symbol)
+        Label(title, systemImage: symbol)
             .labelStyle(.titleAndIcon)
             .font(PageType.secondary.weight(.medium))
             .lineLimit(1)
@@ -190,7 +237,8 @@ private struct LayerPill: View {
             .padding(.vertical, 3)
             .background(tint.opacity(Self.fill), in: .capsule)
             .help(help)
-            .accessibilityLabel("\(layer.title): \(help)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(title): \(help)")
     }
 
     /// The pill's fill behind its tint.

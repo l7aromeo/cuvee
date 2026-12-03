@@ -915,9 +915,26 @@ public final class AppModel {
         return "GPTK is left out: \(reason)"
     }
 
-    /// Every part of the ticked rows Apply leaves out, and why.
+    /// Every part of the ticked rows Apply leaves out, and why: GPTK or
+    /// DXMT that cannot go now, and the GPTK folders a ticked GPU identity
+    /// leaves out.
     public var leftOutReasons: [String] {
-        [gptkLeftOutReason, dxmtLeftOutReason].compactMap { $0 }
+        let identity =
+            run.isRunning
+            ? []
+            : runners.filter { isSelected($0.path, in: .wine) }.flatMap(identityLeftOut)
+        return [gptkLeftOutReason, dxmtLeftOutReason].compactMap { $0 } + identity
+    }
+
+    /// The GPTK folders a GPU identity run on `runner` leaves out, as the
+    /// engine does: those whose D3DMetal is no build it knows, each with its
+    /// reason.
+    public func identityLeftOut(of runner: Runner) -> [String] {
+        runner.gptkFolders.compactMap { folder in
+            guard case .unsupported(let reason) = folder.identity else { return nil }
+            let sentence = reason.hasSuffix(".") ? reason : reason + "."
+            return "\(folder.name) is left out of the GPU identity: \(sentence)"
+        }
     }
 
     /// Why the ticked GPTK rows cannot go now; nil when none is ticked or

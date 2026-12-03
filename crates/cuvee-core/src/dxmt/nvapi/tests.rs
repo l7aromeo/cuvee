@@ -3,8 +3,8 @@
 pub(crate) mod pe;
 
 use pe::{
-    ABSOLUTE, ARCH_AT, ARCH_INFO, BRANCH_AT, DIR64, DISCARDABLE, Dll, FULL_NAME, NAME_AT, RDATA,
-    READ_ONLY, TEXT,
+    ABSOLUTE, ARCH_AT, ARCH_INFO, BRANCH_AT, CODE, DIR64, DISCARDABLE, Dll, FULL_NAME, NAME_AT,
+    RDATA, READ_ONLY, TEXT,
 };
 
 use super::*;
@@ -180,9 +180,55 @@ fn the_architecture_reaching_out_of_get_arch_info_is_not_there() {
 }
 
 #[test]
-fn a_file_without_a_function_table_has_no_architecture() {
+fn a_file_without_a_function_table_has_its_architecture_in_uncovered_code() {
     let mut dll = Dll::shipped();
     dll.functions.clear();
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+}
+
+/// DXMT's file with GetArchInfo a leaf function, as DXMT f0f9000's build
+/// has it: `.pdata` lists no function there.
+fn leaf_arch_info() -> Dll {
+    let mut dll = Dll::shipped();
+    dll.functions.retain(|(_, range)| *range != ARCH_INFO);
+    dll
+}
+
+#[test]
+fn a_leaf_get_arch_info_is_found_and_patched() {
+    let dll = leaf_arch_info();
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+    let after = patch(&dll.bytes(), &ID).unwrap();
+    assert_eq!(after, patched(leaf_arch_info()).bytes());
+    assert_eq!(inspect(&after, &ID), NvapiState::Patched);
+}
+
+#[test]
+fn an_uncovered_stretch_checking_one_version_only_has_no_architecture() {
+    for version in [0x0001_0010u32, 0x0002_0010] {
+        let mut dll = leaf_arch_info();
+        let at = dll.sections[TEXT].data[ARCH_INFO.start as usize..]
+            .windows(4)
+            .position(|bytes| bytes == version.to_le_bytes())
+            .unwrap();
+        dll.put(TEXT, ARCH_INFO.start + at as u32, &[0; 4]);
+        assert_eq!(unrecognised(&dll), "its architecture is not there");
+    }
+}
+
+#[test]
+fn the_architecture_twice_in_an_uncovered_stretch_is_refused() {
+    let mut dll = leaf_arch_info();
+    dll.put(TEXT, 4, &SHIPPED_ARCH);
+    assert_eq!(unrecognised(&dll), "its architecture is found 2 times");
+}
+
+#[test]
+fn get_arch_info_s_bytes_outside_code_are_not_there() {
+    let mut dll = leaf_arch_info();
+    let code = dll.sections[TEXT].data[ARCH_INFO.start as usize..ARCH_INFO.end as usize].to_vec();
+    dll.put(TEXT, ARCH_INFO.start, &vec![0xcc; code.len()]);
+    dll.section(".data2", &code, READ_ONLY);
     assert_eq!(unrecognised(&dll), "its architecture is not there");
 }
 
@@ -403,4 +449,259 @@ fn a_file_patched_at_any_place_is_changed() {
     // Yaagl's identity is DXMT's own, so nothing is ever changed for it.
     assert!(!changed(&Dll::shipped().bytes(), &GpuIdentity::YAAGL));
     assert!(!changed(b"not a DLL", &ID));
+}
+
+/// Every identity Cuvee writes, of both runner kinds.
+fn all_identities() -> Vec<GpuIdentity> {
+    crate::identity::CROSSOVER_IDENTITIES
+        .into_iter()
+        .chain(crate::identity::YAAGL_IDENTITIES)
+        .collect()
+}
+
+/// DXMT's file as shipped, with its card name in `.rdata` as well, as a
+/// build that keeps the full name there has it.
+fn name_twice() -> Dll {
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, 32, SHIPPED_NAME);
+    dll
+}
+
+#[test]
+fn a_file_whose_name_is_found_twice_still_names_its_card_and_branch() {
+    let identities = all_identities();
+    assert_eq!(
+        unrecognised(&name_twice()),
+        "its card name is found 2 times"
+    );
+    let names: Vec<&str> = identities.iter().map(|i| i.nvapi_name).collect();
+    assert_eq!(named(&name_twice().bytes(), &names), Some("RTX 4090"));
+    assert_eq!(
+        branch_held(&name_twice().bytes(), &identities),
+        Some((SHIPPED_DRIVER, SHIPPED_BRANCH))
+    );
+}
+
+#[test]
+fn a_file_naming_two_cards_or_none_names_none() {
+    let identities = all_identities();
+    let names: Vec<&str> = identities.iter().map(|i| i.nvapi_name).collect();
+    let mut other = name_twice();
+    other.put(RDATA, 48, b"RTX 5090");
+    assert_eq!(named(&other.bytes(), &names), None);
+    let mut none = Dll::shipped();
+    none.put(TEXT, NAME_AT, b"RTX 3090");
+    assert_eq!(named(&none.bytes(), &names), None);
+    // A card name found twice is still one card.
+    let mut twice = Dll::shipped();
+    twice.put(TEXT, NAME_AT, b"RTX 5090");
+    twice.put(RDATA, 48, b"RTX 5090");
+    assert_eq!(named(&twice.bytes(), &names), Some("RTX 5090"));
+}
+
+#[test]
+fn the_branch_held_names_its_driver_or_none_when_two_or_none_are_held() {
+    let identities = all_identities();
+    let mut patched = Dll::shipped();
+    patched.put(RDATA, BRANCH_AT, b"r999_99\0");
+    assert_eq!(
+        branch_held(&patched.bytes(), &identities),
+        Some((ID.driver, ID.branch))
+    );
+    let mut both = Dll::shipped();
+    both.put(RDATA, 32, b"r999_99\0");
+    assert_eq!(branch_held(&both.bytes(), &identities), None);
+    let mut neither = Dll::shipped();
+    neither.put(RDATA, BRANCH_AT, b"r{}_001\0");
+    assert_eq!(branch_held(&neither.bytes(), &identities), None);
+}
+
+/// Where `full_name_kept` puts the full name in `.rdata`, and where its
+/// short name starts.
+const FULL_NAME_KEPT_AT: u32 = 32;
+const NAME_END_AT: u32 = FULL_NAME_KEPT_AT + 15;
+
+/// DXMT's file as a build that keeps the full name in `.rdata` has it, as
+/// DXMT f0f9000's does: GetFullName's immediate, and the full name's end,
+/// which no code reads.
+fn full_name_kept() -> Dll {
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, FULL_NAME_KEPT_AT, b"NVIDIA GeForce RTX 4090\0");
+    dll
+}
+
+#[test]
+fn a_build_keeping_the_full_name_is_patched_at_both_name_places() {
+    let dll = full_name_kept();
+    let before = dll.bytes();
+    assert_eq!(inspect(&before, &ID), NvapiState::Original);
+    let after = patch(&before, &ID).unwrap();
+    let changed: Vec<usize> = (0..before.len())
+        .filter(|&at| before[at] != after[at])
+        .collect();
+    let arch = dll.offset(TEXT, ARCH_AT);
+    let name = dll.offset(TEXT, NAME_AT);
+    let end = dll.offset(RDATA, NAME_END_AT);
+    let branch = dll.offset(RDATA, BRANCH_AT);
+    let expected: Vec<usize> = [arch, name + 4]
+        .into_iter()
+        .chain(branch + 1..branch + 7)
+        .chain([end + 4])
+        .collect();
+    assert_eq!(changed, expected);
+    assert_eq!(inspect(&after, &ID), NvapiState::Patched);
+    assert_eq!(
+        tells(&after, &crate::identity::CROSSOVER_IDENTITIES),
+        NvapiIdentity::Patched {
+            card: Card::Rtx5090
+        }
+    );
+}
+
+#[test]
+fn a_build_keeping_the_full_name_patched_at_one_name_place_is_partly_patched() {
+    for (section, at) in [(TEXT, NAME_AT), (RDATA, NAME_END_AT)] {
+        let mut dll = full_name_kept();
+        dll.put(section, at, b"RTX 5090");
+        assert_eq!(unrecognised(&dll), "it is partly patched", "{section}");
+    }
+}
+
+#[test]
+fn the_immediate_may_load_any_register() {
+    for (rex, opcode) in [(0x48, 0xb8), (0x49, 0xbf), (0x48, 0xbc)] {
+        let mut dll = full_name_kept();
+        dll.put(TEXT, FULL_NAME.start, &[rex, opcode]);
+        assert_eq!(
+            inspect(&dll.bytes(), &ID),
+            NvapiState::Original,
+            "{rex:x} {opcode:x}"
+        );
+    }
+}
+
+/// `full_name_kept` changed by `change`: a name in a shape rule 1 does not
+/// accept, found `times` times.
+fn refused(change: impl Fn(&mut Dll), times: usize) {
+    let mut dll = full_name_kept();
+    change(&mut dll);
+    assert_eq!(
+        unrecognised(&dll),
+        format!("its card name is found {times} times")
+    );
+}
+
+#[test]
+fn a_name_s_end_without_the_full_name_before_it_is_refused() {
+    refused(
+        |dll| dll.put(RDATA, FULL_NAME_KEPT_AT, b"NVIDIA GeForce_"),
+        2,
+    );
+}
+
+#[test]
+fn a_name_s_end_without_its_terminator_is_refused() {
+    refused(|dll| dll.put(RDATA, NAME_END_AT + 8, b"!"), 2);
+}
+
+#[test]
+fn a_name_s_end_in_code_is_refused() {
+    refused(
+        |dll| {
+            dll.put(RDATA, NAME_END_AT, b"RTX 409_");
+            dll.section(".text2", b"NVIDIA GeForce RTX 4090\0", CODE);
+        },
+        2,
+    );
+}
+
+#[test]
+fn two_ends_of_the_full_name_are_refused() {
+    refused(
+        |dll| {
+            dll.section(".rdata2", b"NVIDIA GeForce RTX 4090\0", READ_ONLY);
+        },
+        3,
+    );
+}
+
+#[test]
+fn two_immediates_are_refused() {
+    refused(
+        |dll| {
+            dll.put(TEXT, 80, &[0x48, 0xb9]);
+            dll.put(TEXT, 82, b"RTX 4090");
+            dll.functions.push((TEXT, 80..91));
+        },
+        3,
+    );
+}
+
+#[test]
+fn an_immediate_of_no_mov_r64_imm64_is_refused() {
+    for (rex, opcode) in [(0x40, 0xb8), (0x4a, 0xb8), (0x48, 0xb7), (0x48, 0xc0)] {
+        refused(|dll| dll.put(TEXT, FULL_NAME.start, &[rex, opcode]), 2);
+    }
+}
+
+#[test]
+fn an_immediate_outside_a_function_is_refused() {
+    refused(
+        |dll| dll.functions.retain(|(_, range)| *range != FULL_NAME),
+        2,
+    );
+    // The function must hold the whole instruction, from its prefix to
+    // the immediate's last byte.
+    refused(
+        |dll| {
+            for function in &mut dll.functions {
+                if function.1 == FULL_NAME {
+                    function.1.end = NAME_AT + 7;
+                }
+            }
+        },
+        2,
+    );
+    refused(
+        |dll| {
+            for function in &mut dll.functions {
+                if function.1 == FULL_NAME {
+                    function.1.start += 1;
+                }
+            }
+        },
+        2,
+    );
+}
+
+#[test]
+fn an_immediate_outside_code_is_refused() {
+    refused(|dll| dll.sections[TEXT].flags = READ_ONLY, 2);
+}
+
+#[test]
+fn a_name_s_end_in_a_section_windows_discards_is_refused() {
+    let mut dll = full_name_kept();
+    dll.put(RDATA, NAME_END_AT, b"RTX 409_");
+    dll.section(".debug", b"NVIDIA GeForce RTX 4090\0", DISCARDABLE);
+    assert_eq!(
+        unrecognised(&dll),
+        "its card name lies in a section Windows discards"
+    );
+}
+
+#[test]
+fn a_relocation_over_a_name_s_end_is_refused() {
+    let mut dll = full_name_kept();
+    dll.relocations.push((RDATA, NAME_END_AT, DIR64));
+    assert_eq!(unrecognised(&dll), "a relocation changes its card name");
+}
+
+#[test]
+fn a_name_s_end_whose_terminator_lies_outside_its_section_is_refused() {
+    // The full name ends at `.rdata`'s last byte; the zero after it is the
+    // file's padding, which Windows does not load.
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, 41, b"NVIDIA GeForce RTX 4090");
+    assert_eq!(unrecognised(&dll), "its card name is found 2 times");
 }

@@ -77,14 +77,16 @@ private let dxgiDisagreeing =
     let seen = CuveeBackend.GamesSee(layers: [
         LayerReport(
             layer: .wineDevices, backend: nil, source: "winemac.so", card: "NVIDIA GeForce RTX 5090", vendorId: 0x10DE,
-            deviceId: 0x2B85, driver: "32.0.19.9999", whyUnknown: nil, disagreement: nil, remedies: []),
+            deviceId: 0x2B85, driver: "32.0.19.9999", whyUnknown: nil, disagreement: nil, remedies: [],
+            leftAsIs: nil, tells: nil),
         LayerReport(
             layer: .dxgi, backend: .d3dMetal, source: "apple_gptk", card: nil, vendorId: 0x10DE, deviceId: 0x2684,
             driver: "32.0.16.2124", whyUnknown: "from the bottle", disagreement: dxgiDisagreeing,
-            remedies: [.gpuIdentity]),
+            remedies: [.gpuIdentity], leftAsIs: nil, tells: nil),
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: "RTX 4090", vendorId: nil, deviceId: nil,
-            driver: "999.99 (r57218_000)", whyUnknown: nil, disagreement: disagreeing, remedies: [.dxmt]),
+            driver: "999.99 (r57218_000)", whyUnknown: nil, disagreement: disagreeing, remedies: [.dxmt],
+            leftAsIs: nil, tells: nil),
     ])
     #expect(
         BackendEngine.gamesSee(seen).readings == [
@@ -177,7 +179,9 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
     let unpatched = try seen(model, bottle, under: Sample.crossOver)
     #expect(unpatched.card == nil)
-    #expect(unpatched.disagreements.isEmpty)
+    // Its Wine names the Mac's own GPU, so the bottle's NVIDIA card warns.
+    #expect(!unpatched.disagreements.isEmpty)
+    #expect(unpatched.disagreeing.allSatisfy { $0.remedies.first == .gpuIdentity })
     let patched = try seen(model, bottle, under: Sample.crossOverPreview)
     #expect(patched.card == "NVIDIA GeForce RTX 5090")
     #expect(patched.disagreements.isEmpty)
@@ -297,28 +301,32 @@ private let earlierDriverDisagrees = "NVAPI reports driver 999.99 (r999_99), whi
     #expect(os.card == "NVIDIA GeForce RTX 4090")
 }
 
-@Test @MainActor func aPatchedCrossOversD3DMetalAgreesAndAnUnpatchedOneNamesTheMac() async throws {
+@Test @MainActor func aPatchedCrossOversD3DMetalAgreesAndAnUnpatchedOneWarnsThatItTellsNVIDIA() async throws {
     let patched = try #require(await loaded(.dxmtD3D12).gamesSee[Sample.crossOver]?.value)
     #expect(patched.card == "NVIDIA GeForce RTX 5090")
     #expect(patched.status(of: .nvapi) == .agrees)
     #expect(patched.status(of: .dxgi) == .agrees)
     let fresh = try #require(await loaded(.fresh).gamesSee[Sample.crossOver]?.value)
     #expect(fresh.card == nil)
-    let d3dmetal = fresh.readings.filter { $0.layer == .nvapi && $0.backend == .d3dmetal }
-    #expect(d3dmetal.map(\.whyUnknown) == [Sample.wineNamesMac])
-    // DXMT as shipped answers RTX 4090, which a Wine naming no card is not
-    // judged against.
-    let dxmt = fresh.readings.filter { $0.layer == .nvapi && $0.backend == .dxmt }
-    #expect(dxmt.map(\.card) == ["RTX 4090"])
-    #expect(fresh.disagreements.isEmpty)
+    #expect(fresh.tells(of: .wine) == Sample.macGPU)
+    // D3DMetal and DXMT as shipped answer the RTX 4090, while Wine names the
+    // Mac's own GPU: each warns, the GPU identity first.
+    #expect(fresh.tells(of: .nvapi) == "RTX 4090")
+    #expect(
+        fresh.disagreements == [
+            Sample.gptkDXGIDisagreesWithMac, Sample.nvapiDisagreesWithMac("RTX 4090"),
+            Sample.nvapiDisagreesWithMac("RTX 4090"),
+        ])
+    #expect(fresh.disagreeing.allSatisfy { $0.remedies.first == .gpuIdentity })
 }
 
 @Test @MainActor func aPatchedYaaglEditionsDXGIAgreesAndAnUnpatchedOneNamesTheMac() async throws {
     let model = await loaded(.typical)
     #expect(try #require(model.gamesSee[Sample.yaagl]?.value).status(of: .dxgi) == .agrees)
-    #expect(
-        try #require(model.gamesSee[Sample.yaaglZZZ]?.value).status(of: .dxgi)
-            == .unknown(["DXMT reports this Mac's own GPU, as Metal names it."]))
+    // Both name the Mac's own GPU, so they agree.
+    let zzz = try #require(model.gamesSee[Sample.yaaglZZZ]?.value)
+    #expect(zzz.status(of: .dxgi) == .agrees)
+    #expect(zzz.tells(of: .dxgi) == Sample.macGPU)
 }
 
 @Test @MainActor func aBottleIsReadUnderItsOwnFamilysWine() async throws {
@@ -334,6 +342,79 @@ private let earlierDriverDisagrees = "NVAPI reports driver 999.99 (r999_99), whi
     let steam = try #require(model.bottles.first { $0.name == "Steam" })
     let crossOver = try #require(model.runners.first { $0.kind == .crossover })
     let games = try seen(model, steam, under: crossOver.path)
-    #expect(games.status(of: .dxgi) == .unknown([Sample.wineNamesMac]))
+    #expect(games.status(of: .dxgi) == .differs([Sample.gptkDXGIDisagreesWithMac]))
     #expect(games.status(of: .nvapi) == .unknown(["nvapi64.dll is not in the bottle, so games find no NVAPI."]))
+}
+
+// MARK: - What each layer says, in words
+
+@Test func eachLayerSaysWhatItsReadingsTellOnceEach() {
+    let games = CuveeKit.GamesSee(readings: [
+        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090", tells: "RTX 5090"),
+        LayerReading(layer: .dxgi, backend: .d3dmetal, deviceID: 0x2B85, tells: "RTX 5090"),
+        LayerReading(layer: .dxgi, backend: .dxmt, whyUnknown: "per bottle"),
+        LayerReading(layer: .nvapi, backend: .d3dmetal, card: "RTX 5090", tells: "RTX 5090"),
+        LayerReading(layer: .nvapi, backend: .dxmt, card: "RTX 4090"),
+    ])
+    #expect(games.tells(of: .wine) == "RTX 5090")
+    #expect(games.tells(of: .dxgi) == "RTX 5090")
+    // A reading without the engine's words tells its card.
+    #expect(games.tells(of: .nvapi) == "RTX 5090 / RTX 4090")
+    let unread = CuveeKit.GamesSee(readings: [LayerReading(layer: .nvapi, whyUnknown: "gone")])
+    #expect(unread.tells(of: .nvapi) == nil)
+    #expect(unread.tells(of: .dxgi) == nil)
+}
+
+@Test func whyALayerCouldNotBeReadIsSaidInWordsOncePerReason() {
+    let games = CuveeKit.GamesSee(readings: [
+        LayerReading(layer: .wine, tells: "This Mac's GPU"),
+        LayerReading(layer: .dxgi, backend: .d3dmetal, whyUnknown: "no D3DMetal"),
+        LayerReading(layer: .dxgi, backend: .dxmt, whyUnknown: "no D3DMetal"),
+        LayerReading(layer: .nvapi, backend: .dxmt, card: "RTX 4090", leftAsIs: "left as it is"),
+        LayerReading(layer: .nvapi, backend: .d3dmetal, card: "RTX 4090", leftAsIs: "left as it is"),
+    ])
+    #expect(games.notes == ["DXGI: no D3DMetal", "NVAPI: left as it is"])
+    // A disagreeing reading says why in its warning instead; a layer read
+    // in part is not unknown.
+    let warned = CuveeKit.GamesSee(readings: [
+        LayerReading(layer: .wine, tells: "RTX 5090"),
+        LayerReading(layer: .dxgi, backend: .d3dmetal, tells: "RTX 5090"),
+        LayerReading(layer: .dxgi, backend: .dxmt, whyUnknown: "per bottle"),
+        LayerReading(layer: .nvapi, card: "RTX 4090", disagreement: "differs", leftAsIs: "left as it is"),
+    ])
+    #expect(warned.notes.isEmpty)
+}
+
+@Test func theBridgeCarriesWhatEachLayerTells() {
+    let seen = CuveeBackend.GamesSee(layers: [
+        LayerReport(
+            layer: .wineDevices, backend: nil, source: "winemac.so", card: nil, vendorId: nil, deviceId: nil,
+            driver: nil, whyUnknown: Sample.wineNamesMac, disagreement: nil, remedies: [], leftAsIs: nil,
+            tells: "This Mac's GPU")
+    ])
+    let games = BackendEngine.gamesSee(seen)
+    #expect(games.tells(of: .wine) == "This Mac's GPU")
+    #expect(games.status(of: .wine) == .agrees)
+}
+
+// MARK: - GPTK folders the GPU identity leaves out
+
+@Test @MainActor func aGPTKFolderTheIdentityLeavesOutIsNamedOnItsRowAndWhenTicked() async throws {
+    let model = await loaded(.typical)
+    let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    let leftOut = "apple_gptk3 is left out of the GPU identity: \(Sample.gptk3LeftOut)."
+    #expect(model.identityLeftOut(of: preview) == [leftOut])
+    #expect(!model.leftOutReasons.contains(leftOut))
+    model.setSelected(true, preview.path, in: .wine)
+    #expect(model.leftOutReasons.contains(leftOut))
+    // A runner whose folders the identity all takes names none.
+    let yaagl = try #require(model.runners.first { $0.kind == .yaagl })
+    #expect(model.identityLeftOut(of: yaagl).isEmpty)
+}
+
+@Test @MainActor func aReasonEndingInAFullStopIsNotGivenAnother() async throws {
+    let model = await loaded(.typical)
+    var runner = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    runner.gptkFolders = [GPTKFolder(name: "apple_gptk3", version: nil, identity: .unsupported(reason: "Gone."))]
+    #expect(model.identityLeftOut(of: runner) == ["apple_gptk3 is left out of the GPU identity: Gone."])
 }

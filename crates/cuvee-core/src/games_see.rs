@@ -8,10 +8,13 @@
 //!    every form the engine knows: the vendor's original, each runner
 //!    kind's identity and each identity earlier tools wrote. Every site
 //!    must hold the same one; a binary whose sites mix forms is partly
-//!    patched and tells no card, whichever form is closest.
+//!    patched and tells no card, whichever form is closest. DXMT's NVAPI,
+//!    whose card is a name in it, is read by rule 8 instead.
 //! 2. Where the file names no card, the card is unknown and `why_unknown`
 //!    says why: original Wine and DXMT name the Mac's own GPU as Metal
-//!    does, at run time; D3DMetal takes its DXGI name from a bottle.
+//!    does, at run time, which `mac_gpu` marks; D3DMetal takes its DXGI
+//!    name from a bottle. Every row says in `tells`, in a few words, what
+//!    it reports: the card's short name, this Mac's GPU, or its PCI ids.
 //! 3. The layers come in order: Wine's device list, then DXGI, then NVAPI.
 //!    DXGI and NVAPI have one row per backend that can serve a game: on
 //!    CrossOver, D3DMetal (one row each per GPTK folder) and then DXMT; on
@@ -41,11 +44,15 @@
 //!    holds, among the identities Cuvee knows, earlier ones included.
 //!    Drivers are compared as NVIDIA's number, whichever form a row writes
 //!    it in: 621.24 agrees with 32.0.16.2124. A bottle's rows are compared
-//!    with the Wine of the CrossOver it is read as run by. Nothing is
-//!    compared where either side is unknown.
+//!    with the Wine of the CrossOver it is read as run by. A Wine that
+//!    names this Mac's own GPU reports no NVIDIA card, so a row reporting
+//!    NVIDIA's vendor id or naming a card disagrees with it; one naming
+//!    the Mac's GPU too agrees. Nothing else is compared where either side
+//!    is unknown.
 //! 7. A row that disagrees names in `remedies` what makes it agree,
 //!    derived from what the engine read, never guessed. A Wine that tells
-//!    another identity than the runner kind's is fixed by the GPU identity.
+//!    another identity than the runner kind's, or the Mac's own GPU, is
+//!    fixed by the GPU identity.
 //!    Each value of the row that is not the runner kind's identity is fixed
 //!    by whatever gives the row that value: the GPU identity for Wine's and
 //!    D3DMetal's binaries, Yaagl's dxmt.conf and NVIDIA mode; the runner's
@@ -54,6 +61,15 @@
 //!    identity with the bottle ticked for DXMT_CONFIG's id and name. A
 //!    value a setting holds that Cuvee did not write, and does not
 //!    overwrite, is named with its file instead.
+//! 8. A DXMT `nvapi64.dll` Cuvee cannot patch, whatever place's rule
+//!    refuses it, still tells games the card it names: the one card name
+//!    Cuvee knows that it holds, however many times, with the driver of
+//!    the one branch Cuvee knows that it holds. Its row says in
+//!    `left_as_is` why Cuvee leaves it. When it disagrees, its remedies are
+//!    picking the card it tells and installing a DXMT build whose NVAPI
+//!    Cuvee can patch, since Cuvee's DXMT steps would put the same file
+//!    back. Only a file naming several cards Cuvee knows, or none, tells no
+//!    card.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -90,6 +106,8 @@ const DXMT_CONFIG_SEPARATOR: char = ';';
 const PCI_ID_DIGITS: usize = 4;
 
 const WINE_NAMES_MAC: &str = "Wine reports this Mac's own GPU, as Metal names it.";
+/// What a row naming the Mac's own GPU tells, in a few words.
+const MAC_GPU: &str = "This Mac's GPU";
 const DXMT_NAMES_MAC: &str = "DXMT reports this Mac's own GPU, as Metal names it.";
 const D3DMETAL_NAME_FROM_BOTTLE: &str =
     "D3DMetal takes the card's name from a bottle's D3DM_DEVICE_DESCRIPTION.";
@@ -154,6 +172,15 @@ pub struct LayerReport {
     /// What makes a disagreeing row agree, in the order to apply them
     /// (rule 7); empty when the row agrees.
     pub remedies: Vec<Remedy>,
+    /// Why Cuvee leaves the file the row was read from as it is, when it
+    /// cannot patch it but still reads the card it names (rule 8).
+    pub left_as_is: Option<String>,
+    /// Whether the layer names this Mac's own GPU, as Metal names it
+    /// (rule 2).
+    pub mac_gpu: bool,
+    /// What the layer reports, in a few words (rule 2); `None` when nothing
+    /// could be read.
+    pub tells: Option<String>,
 }
 
 /// What makes a disagreeing row agree with Wine (rule 7).
@@ -172,6 +199,11 @@ pub enum Remedy {
     BottleDxmt { bottle: PathBuf },
     /// Nothing Cuvee changes: `setting` in `file` sets the value.
     Setting { setting: String, file: PathBuf },
+    /// Picking `card` for the runner, the card a layer Cuvee cannot patch
+    /// tells, and applying its GPU identity.
+    Card { card: Card },
+    /// Installing a DXMT build whose NVAPI Cuvee can patch.
+    OtherDxmtBuild,
 }
 
 /// What each layer of a runner tells a game, in the order of rule 3.
@@ -198,6 +230,9 @@ impl LayerReport {
             why_unknown: Some(why.into()),
             disagreement: None,
             remedies: Vec::new(),
+            left_as_is: None,
+            mac_gpu: false,
+            tells: None,
         }
     }
 }
@@ -321,7 +356,10 @@ fn wine_devices(
     let identity = match seen(winemac, winemac_sites, own, earlier) {
         Seen::Identity { identity, .. } => identity,
         Seen::Original => {
-            return LayerReport::unknown(Layer::WineDevices, None, source, WINE_NAMES_MAC);
+            return LayerReport {
+                mac_gpu: true,
+                ..LayerReport::unknown(Layer::WineDevices, None, source, WINE_NAMES_MAC)
+            };
         }
         Seen::Unknown(why) => return LayerReport::unknown(Layer::WineDevices, None, source, why),
     };
@@ -343,6 +381,9 @@ fn wine_devices(
         why_unknown: None,
         disagreement: None,
         remedies: Vec::new(),
+        left_as_is: None,
+        mac_gpu: false,
+        tells: None,
     }
 }
 
@@ -444,6 +485,9 @@ fn d3dmetal(paths: &Paths, install: &CrossOverInstall, gptk: &GptkDir) -> [Layer
             why_unknown: None,
             disagreement: None,
             remedies: Vec::new(),
+            left_as_is: None,
+            mac_gpu: false,
+            tells: None,
         },
     ]
 }
@@ -480,7 +524,18 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
             identity.nvapi_name.to_owned(),
             nvapi_driver(identity.driver, identity.branch),
         ),
-        (NvapiState::Unrecognised { why }, None) => return unknown(format!("{name}: {why}.")),
+        (NvapiState::Unrecognised { why }, None) => {
+            return match left_as_is(&data) {
+                Some((card, driver)) => LayerReport {
+                    card: Some(card),
+                    driver,
+                    why_unknown: None,
+                    left_as_is: Some(format!("Cuvee leaves this {name} as it is, because {why}.")),
+                    ..unknown(String::new())
+                },
+                None => unknown(format!("{name}: {why}.")),
+            };
+        }
         (NvapiState::Patched, None) => (
             GpuIdentity::CROSSOVER.nvapi_name.to_owned(),
             nvapi_driver(GpuIdentity::CROSSOVER.driver, GpuIdentity::CROSSOVER.branch),
@@ -492,6 +547,20 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
         why_unknown: None,
         ..unknown(String::new())
     }
+}
+
+/// The card and driver of `data`, a DXMT `nvapi64.dll` Cuvee cannot patch,
+/// as far as its bytes tell them (rule 8).
+fn left_as_is(data: &[u8]) -> Option<(String, Option<String>)> {
+    let identities: Vec<GpuIdentity> = all_identities().collect();
+    let names: Vec<&str> = identities
+        .iter()
+        .map(|identity| identity.nvapi_name)
+        .collect();
+    let card = nvapi::named(data, &names)?;
+    let driver =
+        nvapi::branch_held(data, &identities).map(|(driver, branch)| nvapi_driver(driver, branch));
+    Some((card.to_owned(), driver))
 }
 
 /// A PCI id as DXMT reads it from dxmt.conf: exactly four hex digits, in
@@ -567,12 +636,15 @@ fn dxmt_dxgi(
         backend,
         source: sets_any.then(|| file.to_path_buf()),
         why_unknown: name.is_none().then(|| DXMT_NAMES_MAC.to_owned()),
+        mac_gpu: name.is_none(),
         card: name,
         vendor_id,
         device_id,
         driver: None,
         disagreement: None,
         remedies: Vec::new(),
+        left_as_is: None,
+        tells: None,
     }
 }
 
@@ -589,7 +661,29 @@ fn no_dxmt() -> [LayerReport; 2] {
 fn in_order(mut layers: Vec<LayerReport>) -> GamesSee {
     let rank = |r: &LayerReport| (r.layer as u8, matches!(r.backend, Some(Backend::Dxmt)));
     layers.sort_by_key(rank);
+    for row in &mut layers {
+        row.tells = tells(row);
+    }
     GamesSee { layers }
+}
+
+/// What `row` reports, in a few words (rule 2): the short name of its
+/// card, this Mac's GPU, or its PCI ids, named where an identity Cuvee
+/// knows has them.
+fn tells(row: &LayerReport) -> Option<String> {
+    if let Some(card) = &row.card {
+        let short = known_identities().find(|identity| identity.name == card.as_str());
+        return Some(short.map_or_else(|| card.clone(), |identity| identity.nvapi_name.to_owned()));
+    }
+    if row.mac_gpu {
+        return Some(MAC_GPU.to_owned());
+    }
+    let (vendor, device) = row.vendor_id.zip(row.device_id)?;
+    let known = known_identities().find(|i| i.vendor_id == vendor && i.device_id == device);
+    Some(known.map_or_else(
+        || format!("{vendor:04X}:{device:04X}"),
+        |identity| identity.nvapi_name.to_owned(),
+    ))
 }
 
 /// What each layer of a CrossOver tells, with remedies toward `card`.
@@ -722,6 +816,9 @@ fn disagreement(row: &LayerReport, wine: &LayerReport) -> Option<String> {
     if row.layer == Layer::WineDevices {
         return None;
     }
+    if wine.mac_gpu {
+        return against_mac_gpu(row);
+    }
     let wine_card = wine.card.as_deref()?;
     // Wine's row names one of the identities Cuvee knows, and those that
     // share a name share their NVAPI name too.
@@ -758,6 +855,25 @@ fn disagreement(row: &LayerReport, wine: &LayerReport) -> Option<String> {
         ));
     }
     (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// How `row` disagrees with a Wine that names this Mac's own GPU, which is
+/// no NVIDIA card (rule 6).
+fn against_mac_gpu(row: &LayerReport) -> Option<String> {
+    let layer = layer_name(row.layer);
+    const WINE: &str = "while Wine reports this Mac's own GPU.";
+    match (row.vendor_id, &row.card) {
+        (Some(NVIDIA_VENDOR_ID), _) => Some(match row.device_id {
+            Some(device) => format!(
+                "{layer} reports an NVIDIA card, {}, {WINE}",
+                pci(NVIDIA_VENDOR_ID, device)
+            ),
+            None => format!("{layer} reports NVIDIA's vendor id, {WINE}"),
+        }),
+        // A row naming the Mac's GPU names no card, so any card is NVIDIA's.
+        (_, Some(card)) => Some(format!("{layer} says {card}, {WINE}")),
+        _ => None,
+    }
 }
 
 /// `row` with what it disagrees with in `wine`, the Wine row it runs
@@ -837,11 +953,25 @@ fn remedied(mut see: GamesSee, own: &GpuIdentity, scope: &Scope) -> GamesSee {
     let Some(wine) = see.layers.first().cloned() else {
         return see;
     };
-    let wine_behind = !not_own(&wine, own).is_empty();
+    let wine_behind = wine.mac_gpu || !not_own(&wine, own).is_empty();
     for row in see.layers.iter_mut().filter(|r| r.disagreement.is_some()) {
         let mut remedies = Vec::new();
         if wine_behind {
             remedies.push(Remedy::GpuIdentity);
+        }
+        if row.left_as_is.is_some() {
+            remedies.extend(
+                Card::ALL
+                    .into_iter()
+                    .find(|card| {
+                        let name = card.short_name();
+                        name != own.nvapi_name && row.card.as_deref() == Some(name)
+                    })
+                    .map(|card| Remedy::Card { card }),
+            );
+            remedies.push(Remedy::OtherDxmtBuild);
+            row.remedies = remedies;
+            continue;
         }
         for told in not_own(row, own) {
             let remedy = remedy(row, told, scope);

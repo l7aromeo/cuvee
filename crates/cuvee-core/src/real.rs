@@ -1012,6 +1012,61 @@ fn dxmt_v0_80_nvapi_is_patched_at_its_three_places_to_the_probed_file() {
     assert_eq!(nvapi::patch(&data, &GpuIdentity::YAAGL).unwrap(), data);
 }
 
+/// DXMT f0f9000's `nvapi64.dll` as Cuvee's DXMT step installed and signed
+/// it on the owner's Mac, left as it ships since its name was found twice;
+/// the same file without that signature; and that one at Cuvee's identity.
+const NVAPI_F0F9000_SIGNED: &str =
+    "1ccfff974111d53dcd8012f8bcdd7f8263c9e221638b9c255b5b82a1a1e23a4d";
+const NVAPI_F0F9000: &str = "9d6e0c3c920cd6d16a505cc512c6813224cc11acf7675355b75df2e05d4686a8";
+const NVAPI_F0F9000_PATCHED: &str =
+    "f965fe31e03c32f86a44cee0b6cf91f1edf28b604af64b8a0e6b9f9b1aa2b344";
+
+#[test]
+fn dxmt_f0f9000_nvapi_is_patched_at_both_name_places() {
+    use crate::dxmt::nvapi::{self, NvapiState};
+    let Some(path) = std::env::var_os("CUVEE_DXMT_NVAPI").map(PathBuf::from) else {
+        eprintln!("SKIPPED dxmt_nvapi_f0f9000: CUVEE_DXMT_NVAPI is not set (see crate::real)");
+        return;
+    };
+    if !have("dxmt_nvapi_f0f9000", std::slice::from_ref(&path)) {
+        return;
+    }
+    let mut data = fs::read(&path).unwrap();
+    if crate::digest::sha256_hex(&data) == NVAPI_F0F9000_SIGNED {
+        data = crate::authenticode::without_signature(&data).unwrap();
+    }
+    if crate::digest::sha256_hex(&data) != NVAPI_F0F9000 {
+        eprintln!(
+            "SKIPPED dxmt_nvapi_f0f9000: {} is not DXMT f0f9000's nvapi64.dll",
+            path.display()
+        );
+        return;
+    }
+    assert_eq!(nvapi::inspect(&data, &ID), NvapiState::Original);
+    let patched = nvapi::patch(&data, &ID).unwrap();
+    let changed: Vec<usize> = (0..data.len())
+        .filter(|&at| data[at] != patched[at])
+        .collect();
+    // GetFullName's immediate, the architecture pair in GetArchInfo, the
+    // branch format and the full name's end in .rdata, where the
+    // disassembly found them.
+    let places = [
+        0x2674..0x267C,
+        0x25A0..0x25A8,
+        0xB1288..0xB1290,
+        0xB1307..0xB130F,
+    ];
+    assert!(
+        changed
+            .iter()
+            .all(|at| places.iter().any(|place| place.contains(at)))
+    );
+    assert!(changed.iter().any(|&at| places[0].contains(&at)));
+    assert!(changed.iter().any(|&at| places[3].contains(&at)));
+    assert_eq!(crate::digest::sha256_hex(&patched), NVAPI_F0F9000_PATCHED);
+    assert_eq!(nvapi::inspect(&patched, &ID), NvapiState::Patched);
+}
+
 /// What games see in a real runner, read in place: no binary is partly
 /// patched, and Wine's device list is told or says why with one of the
 /// engine's sentences. A D3DMetal build without known sites says so.
