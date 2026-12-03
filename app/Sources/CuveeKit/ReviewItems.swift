@@ -1,0 +1,185 @@
+import Foundation
+
+/// The Review sheet: each queued change in full, from what the engine read.
+extension AppModel {
+    /// Every queued change Apply would make now, in section order, runners
+    /// before bottles.
+    public var reviewItems: [ReviewItem] {
+        let planned = Set(plannedJobs().flatMap { job in job.targets.map { ResultKey(Self.section(of: job), $0) } })
+        return PatchSection.allCases.flatMap { section in
+            let (runnerPaths, bottlePaths) = ticked(in: section)
+            let runnerItems = runnerPaths.compactMap { path in
+                runners.first { $0.path == path }.map { reviewItem(of: $0, in: section) }
+            }
+            let bottleItems = bottlePaths.compactMap { path in
+                bottles.first { $0.path == path }.map { reviewItem(of: $0, in: section) }
+            }
+            return (runnerItems + bottleItems).filter { planned.contains($0.key) }
+        }
+    }
+
+    // MARK: - Runners
+
+    private func reviewItem(of runner: Runner, in section: PatchSection) -> ReviewItem {
+        let key = ResultKey(section, runner.path)
+        switch section {
+        case .wine:
+            return ReviewItem(
+                key: key, title: section.title, target: runner.name, does: wineDoes(runner), downloads: nil,
+                replaces: wineReplaces(runner), keeps: wineKeeps(runner), cannotKeep: nil)
+        case .gptk:
+            return ReviewItem(
+                key: key, title: section.title, target: runner.name, does: componentDoes(runner, in: section),
+                downloads: downloadLine(for: .gptk), replaces: Self.gptkReplaces(runner.gptk),
+                keeps: Self.gptkKeeps(runner), cannotKeep: Self.gptkCannotKeep(runner))
+        case .dxmt:
+            return ReviewItem(
+                key: key, title: section.title, target: runner.name, does: componentDoes(runner, in: section),
+                downloads: downloadLine(for: .dxmt), replaces: Self.dxmtReplaces(runner),
+                keeps: Self.dxmtKeeps(runner), cannotKeep: Self.dxmtCannotKeep(runner))
+        }
+    }
+
+    private func wineDoes(_ runner: Runner) -> String {
+        let card = card(for: runner).title
+        return switch eligibility(of: runner, in: .wine) {
+        case .change(let phrase): Self.sentence(phrase)
+        case .redo: "Patches it again from scratch as the \(card)."
+        case .available, .unavailable: "Makes it report the \(card)."
+        }
+    }
+
+    /// The Wine libraries the patch changes, as the engine listed them, and
+    /// the bottles that follow.
+    private func wineReplaces(_ runner: Runner) -> String? {
+        let labels = runner.wineParts.map(\.label)
+        let bottles = identityBottles(of: runner).count
+        let sentences = [
+            labels.isEmpty ? nil : "Replaces \(labels.formatted(.list(type: .and))) with patched copies, signed again.",
+            bottles == 0 ? nil : "\(bottles == 1 ? "1 bottle gets" : "\(bottles) bottles get") the same card.",
+        ].compactMap { $0 }
+        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
+    }
+
+    private func wineKeeps(_ runner: Runner) -> String {
+        runner.wine == .original
+            ? "Keeps the original files in \(Self.keptFolder) for Restore."
+            : "The originals kept earlier stay as they are, for Restore; patched files are never kept as originals."
+    }
+
+    /// What a GPTK or DXMT install does to the runner, from what the row
+    /// says once queued.
+    private func componentDoes(_ runner: Runner, in section: PatchSection) -> String {
+        switch eligibility(of: runner, in: section) {
+        case .change(let phrase): return Self.sentence(phrase)
+        case .redo: return "Installs it again from scratch."
+        case .available, .unavailable:
+            let wanted = section == .gptk ? chosenGPTKVersion?.version : chosenDXMTBuild?.shortName
+            return wanted.map { "Installs \($0)." } ?? "Installs it."
+        }
+    }
+
+    /// What the job of `section` downloads, and from where.
+    private func downloadLine(for section: PatchSection) -> String? {
+        let job = plannedJobs().first { Self.section(of: $0) == section }
+        guard let download = job.flatMap(Self.download(of:)) else { return nil }
+        let size = download.bytes.map(Self.size) ?? "size not known until it starts"
+        return "Downloads \(download.name) from \(download.source), \(size)."
+    }
+
+    private static func gptkReplaces(_ state: ComponentState) -> String? {
+        switch state {
+        case .stock(let version):
+            "Replaces CrossOver's own D3DMetal\(version.map { " \($0)" } ?? "") in lib/apple_gptk."
+        case .installed(let version): "Replaces Cuvee's GPTK \(version) in lib/apple_gptk."
+        case .present: "Replaces the D3DMetal another tool put in lib/apple_gptk."
+        case .absent: "Adds GPTK to lib/apple_gptk."
+        case .notApplicable, .unsupported, .unknown: nil
+        }
+    }
+
+    private static func gptkKeeps(_ runner: Runner) -> String? {
+        switch (runner.gptk, runner.gptkOriginalKept) {
+        case (.stock, _): "Keeps CrossOver's own GPTK in \(keptFolder) for Restore."
+        case (.installed, true?): "CrossOver's own GPTK, kept earlier, stays kept for Restore."
+        default: nil
+        }
+    }
+
+    private static func gptkCannotKeep(_ runner: Runner) -> String? {
+        switch (runner.gptk, runner.gptkOriginalKept) {
+        case (.present, _):
+            "The D3DMetal in place is another tool's, not CrossOver's own: it is not kept, and Restore cannot "
+                + "bring it back."
+        case (.installed, false?):
+            "CrossOver's own GPTK was not kept, because another tool had replaced it first. Reinstall "
+                + "CrossOver to get it back."
+        default: nil
+        }
+    }
+
+    private static func dxmtReplaces(_ runner: Runner) -> String? {
+        let place = runner.kind == .crossover ? "lib/dxmt" : "the dxmt folder and Wine's library folders"
+        return switch runner.dxmt {
+        case .stock(let version): "Replaces the runner's own DXMT\(version.map { " \($0)" } ?? "") in \(place)."
+        case .installed(let version): "Replaces Cuvee's DXMT \(version) in \(place)."
+        case .present: "Replaces the DXMT another tool put in \(place)."
+        case .absent: "Adds DXMT to \(place)."
+        case .notApplicable, .unsupported, .unknown: nil
+        }
+    }
+
+    private static func dxmtKeeps(_ runner: Runner) -> String? {
+        guard runner.dxmtRestorable else { return nil }
+        return isCuveeInstall(runner.dxmt)
+            ? "The runner's own DXMT, kept earlier, stays kept for Restore."
+            : "Keeps the runner's own DXMT in \(keptFolder) for Restore."
+    }
+
+    /// What a DXMT install cannot keep: an earlier tool's build in place,
+    /// or, with Cuvee's in place, the runner's own that was never kept.
+    private static func dxmtCannotKeep(_ runner: Runner) -> String? {
+        guard !runner.dxmtRestorable else { return nil }
+        return switch runner.dxmt {
+        case .present:
+            "The DXMT in place is an earlier tool's build: it is replaced and not kept, so Restore cannot "
+                + "bring it back."
+        case .installed:
+            "The runner's own DXMT was never kept, because another tool had replaced it before Cuvee's install. "
+                + BackendEngine.dxmtWayBack(runner.kind)
+        case .notApplicable, .absent, .stock, .unsupported, .unknown: nil
+        }
+    }
+
+    // MARK: - Bottles
+
+    private func reviewItem(of bottle: Bottle, in section: PatchSection) -> ReviewItem {
+        let key = ResultKey(section, bottle.path)
+        let backend = section == .gptk ? "GPTK" : "DXMT"
+        var does =
+            "Copies \(backend)'s nvapi64.dll and nvngx.dll into its system32 and makes it trust Cuvee's "
+            + "certificate."
+        if section == .dxmt, !bottle.nvidiaExtension, !bottle.nvidiaExtensionAdded {
+            does += " Turns on DXMT's NVIDIA extension in its settings."
+        }
+        return ReviewItem(
+            key: key, title: section.title, target: bottle.name, does: does,
+            downloads: nil, replaces: "Replaces nvapi64.dll and nvngx.dll in its system32.",
+            keeps: "Keeps the files it replaces; Restore puts them back.", cannotKeep: nil)
+    }
+
+    // MARK: - Words
+
+    /// Where Cuvee keeps what it replaces.
+    static let keptFolder = "~/Library/Application Support/Cuvee"
+
+    /// A phrase as a sentence: "install v0.80" reads "Installs v0.80.".
+    nonisolated static func sentence(_ phrase: String) -> String {
+        let words = phrase.split(separator: " ", maxSplits: 1).map(String.init)
+        guard let verb = words.first else { return phrase }
+        // The phrases start with a plain verb: install, report, add.
+        let third = verb + "s"
+        let rest = words.count > 1 ? " " + words[1] : ""
+        return third.prefix(1).uppercased() + third.dropFirst() + rest + "."
+    }
+}

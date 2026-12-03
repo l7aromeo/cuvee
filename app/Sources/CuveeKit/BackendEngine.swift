@@ -373,7 +373,7 @@ extension BackendEngine {
         let releases = try builds.releases.map { release in
             var build = DXMTBuild(
                 source: .release(tag: release.tag), date: try date(release.published, of: release.tag),
-                subject: "DXMT \(release.tag)", carriesD3D12: release.carriesD3d12)
+                subject: "DXMT \(release.tag)", carriesD3D12: release.carriesD3d12, downloadSize: release.asset.size)
             build.record = .release(release: release)
             return build
         }
@@ -381,7 +381,10 @@ extension BackendEngine {
             var build = DXMTBuild(
                 source: .commit(sha: commit.sha),
                 date: try date(commit.date, of: String(commit.sha.prefix(DXMTBuild.shortHashLength))),
-                subject: commit.title, carriesD3D12: commit.carriesD3d12)
+                subject: commit.title, carriesD3D12: commit.carriesD3d12,
+                // The engine downloads both archives, as it counts them.
+                downloadSize: commit.x8664.size.addingReportingOverflow(commit.x86.size).overflow
+                    ? .max : commit.x8664.size + commit.x86.size)
             build.record = .commit(build: commit)
             return build
         }

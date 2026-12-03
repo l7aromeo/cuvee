@@ -981,7 +981,7 @@ public final class AppModel {
         return .installDXMT(build: nil, d3d12: false, runners: [], bottles: bottles)
     }
 
-    private func ticked(in section: PatchSection) -> (runners: [URL], bottles: [URL]) {
+    func ticked(in section: PatchSection) -> (runners: [URL], bottles: [URL]) {
         let chosen = selection[section, default: []]
         return (
             runners(in: section).map(\.path).filter(chosen.contains),
@@ -1689,7 +1689,7 @@ public final class AppModel {
         return bottles.filter { $0.runner == runner.kind && $0.unreadable == nil }.map(\.path)
     }
 
-    private static func section(of job: Job) -> PatchSection {
+    static func section(of job: Job) -> PatchSection {
         switch job {
         case .applyWineIdentity, .restoreWineIdentity: .wine
         case .installGPTK, .restoreGPTK: .gptk

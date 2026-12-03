@@ -941,19 +941,32 @@ enum Sample {
             published: date("2026-06-09")),
     ]
 
+    /// What each sample DXMT build downloads: the size the sample's
+    /// download runs to.
+    private static let archiveSize = UInt64(PreviewEngine.dxmtArchiveSize)
+
     static let dxmtBuilds: [DXMTBuild] = [
-        DXMTBuild(source: .release(tag: "v0.80"), date: date("2026-04-23"), subject: "DXMT v0.80", carriesD3D12: nil),
-        DXMTBuild(source: .release(tag: "v0.74"), date: date("2026-02-10"), subject: "DXMT v0.74", carriesD3D12: nil),
-        DXMTBuild(source: .release(tag: "v0.71"), date: date("2025-12-02"), subject: "DXMT v0.71", carriesD3D12: nil),
+        DXMTBuild(
+            source: .release(tag: "v0.80"), date: date("2026-04-23"), subject: "DXMT v0.80", carriesD3D12: nil,
+            downloadSize: archiveSize),
+        DXMTBuild(
+            source: .release(tag: "v0.74"), date: date("2026-02-10"), subject: "DXMT v0.74", carriesD3D12: nil,
+            downloadSize: archiveSize),
+        DXMTBuild(
+            source: .release(tag: "v0.71"), date: date("2025-12-02"), subject: "DXMT v0.71", carriesD3D12: nil,
+            downloadSize: archiveSize),
         DXMTBuild(
             source: .commit(sha: "f0f9000c3a41d2be97f0e8a6d1c5b4a3e2f10987"), date: date("2026-11-30"),
-            subject: "d3d11: handle typeless depth formats in CopyResource", carriesD3D12: true),
+            subject: "d3d11: handle typeless depth formats in CopyResource", carriesD3D12: true,
+            downloadSize: archiveSize),
         DXMTBuild(
             source: .commit(sha: "9b2e41a7d0c3f5e6b8a9c1d2e3f405162738495a"), date: date("2026-11-27"),
-            subject: "winemetal: fix leak of command buffers on device loss", carriesD3D12: true),
+            subject: "winemetal: fix leak of command buffers on device loss", carriesD3D12: true,
+            downloadSize: archiveSize),
         DXMTBuild(
             source: .commit(sha: "c47d8e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d"), date: date("2026-11-24"),
-            subject: "nvext: report driver version from NVAPI query", carriesD3D12: false),
+            subject: "nvext: report driver version from NVAPI query", carriesD3D12: false,
+            downloadSize: archiveSize),
     ]
 
     private static func date(_ day: String) -> Date {

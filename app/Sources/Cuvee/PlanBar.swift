@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 /// parts them; no border.
 struct PlanBar: View {
     let model: AppModel
+    @State private var isReviewing = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -17,6 +18,9 @@ struct PlanBar: View {
                 Button(model.isCancelling ? "Cancelling…" : "Cancel") { model.cancelRun() }
                     .disabled(model.isCancelling)
             }
+            Button("Review…") { isReviewing = true }
+                .disabled(model.run.isRunning || model.reviewItems.isEmpty)
+                .help("See each queued change in full before applying it")
             Button("Apply") { Task { await model.apply() } }
                 .primaryButton()
                 .keyboardShortcut(.defaultAction)
@@ -27,6 +31,9 @@ struct PlanBar: View {
         .padding(.leading, PanelMetrics.contentInset)
         .padding(.trailing, PanelMetrics.contentInset + PanelMetrics.margin)
         .padding(.vertical, 10)
+        .sheet(isPresented: $isReviewing) {
+            ReviewSheet(model: model) { isReviewing = false }
+        }
     }
 
     @ViewBuilder private var status: some View {
@@ -69,12 +76,20 @@ struct PlanBar: View {
                 Text(queued)
                     .font(PageType.body.weight(.medium))
                     .foregroundStyle(model.tickedCount > 0 ? Palette.goldInk : Palette.ink)
-                if !reasons.isEmpty, model.tickedCount > 0 {
-                    ForEach(reasons, id: \.self) { reason in
-                        Text(reason).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                if model.tickedCount == 0 {
+                    Text("Pick a version or tick a component to queue a change.")
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.secondaryInk)
+                } else {
+                    // What Apply needs, then why it cannot run or what it
+                    // leaves out.
+                    ForEach(
+                        [model.applyBlockedReason == nil ? model.consequences : nil].compactMap { $0 } + reasons,
+                        id: \.self
+                    ) {
+                        line in
+                        Text(line).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                     }
-                } else if model.tickedCount == 0 {
-                    Text("Tick a component to queue it.").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
                 }
             }
         }
