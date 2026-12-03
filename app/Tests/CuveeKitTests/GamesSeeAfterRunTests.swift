@@ -4,9 +4,9 @@ import Testing
 
 @testable import CuveeKit
 
-// After a run, the window never shows what games saw before it beside the
-// rows the run changed: until the check after the run has read what games
-// see again, each reading shows as being read.
+// What games see is never shown from an earlier state than the latest read:
+// after a run, each reading shows as being read until the check after it
+// has read it again, and a read that a later one overtook is dropped.
 
 private let preview = Sample.crossOverPreview
 
@@ -14,12 +14,18 @@ private let preview = Sample.crossOverPreview
 /// the test lets them go: the real engine takes seconds over them.
 private final class HeldReadsEngine: PatchEngine {
     let inner = PreviewEngine(scenario: .typical, stepDelay: .zero)
-    private let state = Mutex<(holding: Bool, waiting: [CheckedContinuation<Void, Never>])>((false, []))
+    /// Whether reads wait, and of which runner only when one is named.
+    private let state = Mutex<(holding: Bool, runner: URL?, waiting: [CheckedContinuation<Void, Never>])>(
+        (false, nil, []))
 
     /// Reads waiting now.
     var held: Int { state.withLock { $0.waiting.count } }
 
-    func hold() { state.withLock { $0.holding = true } }
+    /// Holds every read from now on, or only those for `runner`.
+    func hold(at runner: URL? = nil) { state.withLock { $0 = (true, runner, $0.waiting) } }
+
+    /// Reads from now on go through; those waiting stay held.
+    func letNewReadsThrough() { state.withLock { $0.holding = false } }
 
     func release() {
         let waiting = state.withLock { state in
@@ -30,11 +36,12 @@ private final class HeldReadsEngine: PatchEngine {
         for read in waiting { read.resume() }
     }
 
-    private func gate() async {
+    private func gate(_ runner: URL) async {
         await withCheckedContinuation { read in
             let goes = state.withLock { state in
-                if state.holding { state.waiting.append(read) }
-                return !state.holding
+                let waits = state.holding && (state.runner ?? runner) == runner
+                if waits { state.waiting.append(read) }
+                return !waits
             }
             if goes { read.resume() }
         }
@@ -49,11 +56,11 @@ private final class HeldReadsEngine: PatchEngine {
     }
     func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
     func gamesSee(runner: URL, card: Card) async throws -> GamesSee {
-        await gate()
+        await gate(runner)
         return try await inner.gamesSee(runner: runner, card: card)
     }
     func gamesSee(bottle: URL, runner: URL, card: Card) async throws -> GamesSee {
-        await gate()
+        await gate(runner)
         return try await inner.gamesSee(bottle: bottle, runner: runner, card: card)
     }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { inner.run(job) }
@@ -112,4 +119,73 @@ private func dxmtNVAPICard(_ seen: Loadable<GamesSee>?) -> String? {
     await apply.value
     #expect(dxmtNVAPICard(model.gamesSee[preview]) == "RTX 5090")
     #expect(dxmtNVAPICard(model.gamesSee(of: bottle, on: runner)) == "RTX 5090")
+}
+
+@Test @MainActor func aCardPickedWhileACheckReadsIsWhatGamesSeeIsJudgedAgainst() async throws {
+    let engine = HeldReadsEngine()
+    let model = AppModel(
+        engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
+        isSampleData: true)
+    await model.refresh()
+    let runner = try #require(model.runners.first { $0.path == preview })
+    let onPick = try await engine.inner.gamesSee(runner: preview, card: .rtx5090)
+    #expect(model.gamesSee[preview]?.value != onPick, "the two cards must read differently")
+
+    // A check reads what games see, judged against the RTX 4090, and is
+    // held at its first read while the RTX 5090 is picked and read.
+    engine.hold()
+    let check = Task { await model.refresh() }
+    #expect(await eventually { engine.held > 0 })
+    engine.letNewReadsThrough()
+    await model.pick(.rtx5090, for: runner)
+    #expect(model.gamesSee[preview]?.value == onPick)
+
+    // The check ends last; its reading is older than the pick's.
+    engine.release()
+    await check.value
+    #expect(model.gamesSee[preview]?.value == onPick)
+}
+
+/// A model over `engine` that has read the disk once, with a check started
+/// and held at its read of what games see on the last runner it lists, after
+/// every bottle it read; new reads go through.
+@MainActor
+private func checkHeld(on engine: HeldReadsEngine) async -> (AppModel, Task<Void, Never>) {
+    let model = AppModel(
+        engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
+        isSampleData: true)
+    await model.refresh()
+    // The sample lists its CrossOvers, which run the bottles, first.
+    #expect(model.runners.last?.kind.hasBottles == false)
+    engine.hold(at: model.runners.last?.path)
+    let check = Task { await model.refresh() }
+    #expect(await eventually { engine.held > 0 })
+    engine.letNewReadsThrough()
+    return (model, check)
+}
+
+@Test @MainActor func aRunnerAddedWhileACheckReadsKeepsWhatGamesSee() async {
+    let engine = HeldReadsEngine()
+    let (model, check) = await checkHeld(on: engine)
+    let edition = PreviewEngine.handPickedEdition
+    await model.addRunner(at: edition)
+    #expect(model.gamesSee[edition]?.value != nil)
+
+    engine.release()
+    await check.value
+    #expect(model.gamesSee[edition]?.value != nil)
+}
+
+@Test @MainActor func aBottleAddedWhileACheckReadsKeepsWhatGamesSee() async throws {
+    let engine = HeldReadsEngine()
+    let (model, check) = await checkHeld(on: engine)
+    let path = URL(filePath: "/Users/sample/Elsewhere/Picked", directoryHint: .isDirectory)
+    await model.addBottle(at: path)
+    let bottle = try #require(model.bottles.first { $0.path == path })
+    let runner = try #require(model.runners.first { $0.kind == bottle.runner })
+    #expect(model.gamesSee(of: bottle, on: runner)?.value != nil)
+
+    engine.release()
+    await check.value
+    #expect(model.gamesSee(of: bottle, on: runner)?.value != nil)
 }

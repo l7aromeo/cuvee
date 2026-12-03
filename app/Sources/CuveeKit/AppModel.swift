@@ -366,6 +366,10 @@ public final class AppModel {
     public private(set) var gamesSee: [URL: Loadable<GamesSee>] = [:]
     /// What games see in each bottle as each CrossOver runs it.
     public private(set) var bottleGamesSee: [BottleReading: Loadable<GamesSee>] = [:]
+    /// How many reads of what games see have started. A read that a later
+    /// one overtook, as a check is when a card is picked during it, drops
+    /// its readings: they were made against what the later one replaced.
+    private var gamesSeeLoads = 0
     /// What the engine said of a row beside its outcome in the last run.
     public private(set) var resultNotes: [ResultKey: [String]] = [:]
     /// What each row with an outcome looked like at the first check after
@@ -455,6 +459,8 @@ public final class AppModel {
     /// each runner of its family runs it, keeping the engine's sentence for
     /// one it could not read.
     func loadGamesSee() async {
+        gamesSeeLoads += 1
+        let load = gamesSeeLoads
         var read: [URL: Loadable<GamesSee>] = [:]
         var bottleRead: [BottleReading: Loadable<GamesSee>] = [:]
         for runner in runners {
@@ -466,6 +472,7 @@ public final class AppModel {
                 }
             }
         }
+        guard load == gamesSeeLoads else { return }
         gamesSee = read
         bottleGamesSee = bottleRead
     }
@@ -605,7 +612,7 @@ public final class AppModel {
             runners.removeAll { $0.path == runner.path }
             runners.append(runner)
             appendLog("Added \(runner.name) at \(url.path)")
-            await readGamesSee(runner: runner)
+            await loadGamesSee()
         } catch {
             notice = "Could not use \(url.lastPathComponent): \(error.localizedDescription)"
         }
@@ -619,36 +626,9 @@ public final class AppModel {
             bottles.removeAll { $0.path == bottle.path }
             bottles.append(bottle)
             appendLog("Added bottle \(bottle.name) at \(url.path)")
-            await readGamesSee(bottle: bottle)
+            await loadGamesSee()
         } catch {
             notice = "Could not use \(url.lastPathComponent): \(error.localizedDescription)"
-        }
-    }
-
-    /// Reads what games see on one runner, and in each bottle of its family
-    /// as it runs them, as a check of the disk does for every runner.
-    private func readGamesSee(runner: Runner) async {
-        let card = card(for: runner)
-        gamesSee[runner.path] = await Self.loadable {
-            try await self.engine.gamesSee(runner: runner.path, card: card)
-        }
-        for bottle in bottles where bottle.runner == runner.kind {
-            await readGamesSee(bottle: bottle, on: runner)
-        }
-    }
-
-    /// Reads what games see in one bottle as each runner of its family runs
-    /// it, as a check of the disk does for every bottle.
-    private func readGamesSee(bottle: Bottle) async {
-        for runner in runners where runner.kind == bottle.runner {
-            await readGamesSee(bottle: bottle, on: runner)
-        }
-    }
-
-    private func readGamesSee(bottle: Bottle, on runner: Runner) async {
-        let card = card(for: runner)
-        bottleGamesSee[BottleReading(runner: runner.path, bottle: bottle.path)] = await Self.loadable {
-            try await self.engine.gamesSee(bottle: bottle.path, runner: runner.path, card: card)
         }
     }
 
