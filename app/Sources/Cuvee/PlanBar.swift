@@ -21,11 +21,16 @@ struct PlanBar: View {
             Button("Review…") { isReviewing = true }
                 .disabled(model.run.isRunning || model.reviewItems.isEmpty)
                 .help("See each queued change in full before applying it")
+            // Not the window's default action: Return anywhere else would
+            // start downloads and patching. It applies only here.
             Button("Apply") { Task { await model.apply() } }
                 .primaryButton()
-                .keyboardShortcut(.defaultAction)
                 .disabled(model.applyBlockedReason != nil)
                 .help(model.applyBlockedReason ?? "Make the queued changes")
+        }
+        .onKeyPress(.return) {
+            Task { await model.pressReturn(in: .footer) }
+            return .handled
         }
         // Lined up with the page's text above it.
         .padding(.leading, PanelMetrics.contentInset)
