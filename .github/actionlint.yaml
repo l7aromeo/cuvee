@@ -1,0 +1,8 @@
+# GitHub-hosted labels newer than actionlint's own list, which it would
+# otherwise report as unknown. actionlint names the setting for self-hosted
+# runners, but it only extends the labels it accepts.
+self-hosted-runner:
+  labels:
+    # The Xcode 27 image, generally available since 2026-10-15
+    # (actions/runner-images#15397).
+    - xcode-27

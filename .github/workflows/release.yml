@@ -18,17 +18,19 @@ permissions:
   contents: read
 
 jobs:
-  # The same macOS image and Xcode as CI's Check (ci.yml says why). No Rust
-  # cache: a release is built from its source alone.
+  # The same image and Xcode as CI's DMG job. Not macos-15: there actool from
+  # Xcode 26.3 and 26.0.1 crashed compiling the app icon in 9 of 10 runs,
+  # while xcode-27's Xcode 27.2 compiled it in 5 of 5 (#103). No Rust cache:
+  # a release is built from its source alone.
   release:
     name: Release
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 60
     permissions:
       # To create the draft release and attach its files.
       contents: write
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
