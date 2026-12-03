@@ -195,11 +195,14 @@ struct DownloadRow: View {
                     .controlSize(.small)
                     .disabled(model.isCancelling)
             }
-            Text(amount).font(.caption).foregroundStyle(Palette.secondaryInk).monospacedDigit()
+            Text(DownloadText.amount(progress)).font(.caption).foregroundStyle(Palette.secondaryInk).monospacedDigit()
         }
     }
+}
 
-    private var amount: String {
+/// How much of a download has come, as the rows and the footer say it.
+enum DownloadText {
+    static func amount(_ progress: DownloadProgress) -> String {
         let received = progress.received.formatted(.byteCount(style: .file))
         guard let total = progress.total else { return "\(received) downloaded" }
         return "\(received) of \(total.formatted(.byteCount(style: .file)))"

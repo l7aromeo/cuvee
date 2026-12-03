@@ -43,22 +43,13 @@ struct PlanBar: View {
 
     @ViewBuilder private var status: some View {
         switch model.run {
-        case .running(let step):
-            // The engine reports steps, not a fraction, so the bar does not
-            // pretend to know how far along it is.
-            HStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Working")
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(step)
-                        .lineLimit(1)
-                        .foregroundStyle(Palette.secondaryInk)
-                    if model.waitsForSignIn {
-                        Text("GPTK waits for a sign-in to Apple, asked for when this run ends.")
-                            .font(PageType.secondary)
-                            .foregroundStyle(Palette.goldInk)
-                    }
+        case .running:
+            VStack(alignment: .leading, spacing: 6) {
+                RunTimeline(jobs: model.runJobs, download: model.download)
+                if model.waitsForSignIn {
+                    Text("GPTK waits for a sign-in to Apple, asked for when this run ends.")
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.goldInk)
                 }
             }
         case .finished(let tally) where model.showsOutcome:
@@ -93,7 +84,9 @@ struct PlanBar: View {
                         id: \.self
                     ) {
                         line in
+                        // One line each; Review and the rows say it in full.
                         Text(line).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                            .lineLimit(1).truncationMode(.tail).help(line)
                     }
                 }
             }
@@ -106,6 +99,95 @@ struct PlanBar: View {
     }
 
     private var queued: String { model.queuedSummary }
+}
+
+/// The running jobs, one line each: the one running with the steps the
+/// engine reported and the download's progress, the rest with how they
+/// ended or that they wait. The engine reports steps, not a fraction, so
+/// only a download with a known size shows how far along it is.
+struct RunTimeline: View {
+    let jobs: [JobProgress]
+    let download: RunningDownload?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(jobs) { job in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    JobIcon(state: job.state).frame(width: 14)
+                    VStack(alignment: .leading, spacing: 3) {
+                        // Whole when it fits; else the outcome stays and the
+                        // names move to the tooltip.
+                        ViewThatFits(in: .horizontal) {
+                            heading(of: job, naming: true)
+                            heading(of: job, naming: false).help(job.targets)
+                        }
+                        if job.state == .running {
+                            steps(of: job)
+                        }
+                    }
+                }
+                .font(PageType.secondary)
+            }
+        }
+    }
+
+    private func heading(of job: JobProgress, naming: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(job.title).foregroundStyle(Palette.ink)
+            if naming { Text(job.targets).foregroundStyle(Palette.secondaryInk) }
+            if case .finished(let tally) = job.state {
+                Text("· \(tally.summary)").foregroundStyle(Palette.secondaryInk)
+            }
+        }
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    /// The job's steps: those behind it ticked, the current one with the
+    /// download's progress when it downloads.
+    @ViewBuilder private func steps(of job: JobProgress) -> some View {
+        ForEach(Array(job.steps.enumerated()), id: \.offset) { index, step in
+            let isCurrent = index == job.steps.count - 1
+            Label {
+                Text(step).foregroundStyle(isCurrent ? Palette.ink : Palette.secondaryInk).lineLimit(1)
+            } icon: {
+                Image(systemName: isCurrent ? "circle.dotted" : "checkmark")
+                    .foregroundStyle(isCurrent ? Palette.goldInk : Palette.secondaryInk)
+            }
+            if isCurrent, let download, download.section == job.section {
+                HStack(spacing: 8) {
+                    if let fraction = download.progress.fraction {
+                        ProgressView(value: fraction).frame(maxWidth: 220).accessibilityLabel("Downloading")
+                    } else {
+                        ProgressView().progressViewStyle(.linear).frame(maxWidth: 220)
+                            .accessibilityLabel("Downloading")
+                    }
+                    Text(DownloadText.amount(download.progress))
+                        .foregroundStyle(Palette.secondaryInk)
+                        .monospacedDigit()
+                }
+                .padding(.leading, 22)
+            }
+        }
+    }
+}
+
+/// How a job of the run stands, as one small symbol.
+private struct JobIcon: View {
+    let state: JobProgress.State
+
+    var body: some View {
+        switch state {
+        case .waiting:
+            Image(systemName: "circle.dashed").foregroundStyle(Palette.secondaryInk).accessibilityLabel("Waiting")
+        case .running:
+            ProgressView().controlSize(.mini).accessibilityLabel("Working")
+        case .finished(let tally):
+            Image(systemName: tally.isClean ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(tally.isClean ? Color.green : Color.orange)
+                .accessibilityLabel(tally.summary)
+        }
+    }
 }
 
 /// What Cuvee did in this launch: the log, selectable and copyable.

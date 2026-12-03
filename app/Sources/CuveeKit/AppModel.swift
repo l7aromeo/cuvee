@@ -328,6 +328,10 @@ public final class AppModel {
     var d3d12Choice: Bool?
 
     public private(set) var run: RunState = .idle
+    /// The jobs of the running or last run, with the steps each reported.
+    public private(set) var runJobs: [JobProgress] = []
+    /// Every run of this launch that ended, oldest first.
+    public private(set) var history: [RunRecord] = []
     /// How far the running download has come, and what for; nil when
     /// nothing downloads.
     public private(set) var download: RunningDownload?
@@ -1594,16 +1598,21 @@ public final class AppModel {
         if gptkLeftOutReason != nil || declinedGPTKTerms { leftOut[.gptk] = selection[.gptk] }
         if dxmtLeftOutReason != nil { leftOut[.dxmt] = selection[.dxmt] }
         let ticked = selection
-        await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true)
-        // A change the cancel kept from running is still to do. Only rows
-        // the user ticked stay ticked: a Wine job's bottles follow its row.
-        for (key, outcome) in results
-        where outcome == .cancelled && ticked[key.section, default: []].contains(key.target) {
-            leftOut[key.section, default: []].insert(key.target)
+        // Settled as soon as the jobs end, before the check of the disk that
+        // follows, so the footer never shows a run's outcome beside the
+        // changes it just made as still queued.
+        await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true) { [self] in
+            // A change the cancel kept from running is still to do. Only
+            // rows the user ticked stay ticked: a Wine job's bottles follow
+            // its row.
+            for (key, outcome) in results
+            where outcome == .cancelled && ticked[key.section, default: []].contains(key.target) {
+                leftOut[key.section, default: []].insert(key.target)
+            }
+            selection = leftOut
+            pickTicks = pickTicks.filter { isSelected($0.key.target, in: $0.key.section) }
+            forgetD3D12ChoiceUnlessQueued()
         }
-        selection = leftOut
-        pickTicks = pickTicks.filter { isSelected($0.key.target, in: $0.key.section) }
-        forgetD3D12ChoiceUnlessQueued()
     }
 
     /// The Direct3D 12 switch follows the disk again once no DXMT change is
@@ -1702,8 +1711,11 @@ public final class AppModel {
     /// again after it.
     /// The outcome counts every row `continuing` names too, the rows of a
     /// run this one finishes; a row reported again counts once, as it ended.
+    /// `beforeCheck` runs once the jobs have ended, before the check of the
+    /// disk.
     private func perform(
-        _ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool, continuing: [ResultKey] = []
+        _ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool, continuing: [ResultKey] = [],
+        beforeCheck: () -> Void = {}
     ) async {
         guard !jobs.isEmpty else { return }
         for (job, section) in zip(jobs, labels) {
@@ -1717,13 +1729,18 @@ public final class AppModel {
             }
         }
         run = .running(step: "Starting")
+        runJobs = progress(of: jobs, labels: labels)
+        let started = now()
         var seen = Set<URL>()
         runTargets = jobs.flatMap(\.targets).filter { seen.insert($0).inserted }
         let cancellation = Cancellation()
         self.cancellation = cancellation
         var reportedRows = continuing
 
-        for (job, section) in zip(jobs, labels) {
+        for (index, (job, section)) in zip(jobs, labels).enumerated() {
+            let keys = job.targets.map { ResultKey(section, $0) }
+            // However the job ends, its rows are counted on its line.
+            defer { runJobs[index].state = .finished(tally(of: keys)) }
             if cancellation.isCancelled {
                 // Cancel ends the whole run: a job not started yet changes
                 // nothing and stays to do.
@@ -1735,6 +1752,7 @@ public final class AppModel {
                 }
                 continue
             }
+            runJobs[index].state = .running
             var reported = Set<URL>()
             var job = job
             if case .installGPTK(let version, _, let runners, let bottles, let cards) = job {
@@ -1756,6 +1774,7 @@ public final class AppModel {
                     switch event {
                     case .step(let step):
                         run = .running(step: step)
+                        runJobs[index].steps.append(step)
                         download = nil
                     case .log(let line):
                         appendLog(line)
@@ -1813,13 +1832,8 @@ public final class AppModel {
         }
         self.cancellation = nil
         isCancelling = false
-        var tally = Tally()
-        var counted = Set<ResultKey>()
-        for key in reportedRows where counted.insert(key).inserted {
-            if let outcome = results[key] {
-                tally.count(outcome, inBottle: !runners.contains { $0.path == key.target })
-            }
-        }
+        let tally = tally(of: reportedRows)
+        history.append(RunRecord(id: history.count, started: started, ended: now(), jobs: runJobs, tally: tally))
         lastRunKeys = reportedRows
         ticksChangedSinceRun = false
         runTargets = []
@@ -1833,6 +1847,7 @@ public final class AppModel {
         // shows as being read until the check below has read it again.
         gamesSee = gamesSee.mapValues { _ in .loading }
         bottleGamesSee = bottleGamesSee.mapValues { _ in .loading }
+        beforeCheck()
         await refresh()
         await retryIfSignedIn()
     }
