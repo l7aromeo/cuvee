@@ -233,6 +233,17 @@ sample *args: ffi
     fi
     swift run --package-path app Cuvee "$@"
 
+# Presses sidebar rows of the sample window through the accessibility API, as
+# VoiceOver does, and fails on a row that ignores the press. It launches the
+# app with --sample and quits it after. The process running it, such as the
+# terminal, must be allowed under Privacy & Security > Accessibility, so it
+# runs locally, not in `check`.
+[doc("Presses the sample window's sidebar rows as VoiceOver does; run locally.")]
+ax-probe: app
+    mkdir -p app/.build
+    swiftc -O tools/ax-probe.swift -o app/.build/ax-probe
+    app/.build/ax-probe "$(swift build --package-path app --show-bin-path)/Cuvee" "Yaagl OS" "Activity" "CrossOver Preview"
+
 # Redraws Cuvee's artwork into assets/brand with meo-canvas: the app icon's
 # Icon Composer document, the animated icon and the README banners.
 # tools/brand is its own workspace, so nothing else here builds the Skia it

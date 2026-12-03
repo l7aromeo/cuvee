@@ -81,6 +81,13 @@ attach them, one at a time, under their temporary folder. They detach every
 image they attach; one left behind by an interrupted run shows in
 `hdiutil info` and goes with `hdiutil detach`.
 
+`just ax-probe` presses the sample window's sidebar rows through the
+accessibility API, as VoiceOver does, and fails on one that ignores the
+press. SwiftUI builds no accessibility tree for a view inside a test, so
+this check launches the app with `--sample` and drives it from outside. The
+terminal running it must be allowed under System Settings > Privacy &
+Security > Accessibility; run it locally after changing the sidebar.
+
 ## What a change includes
 
 - **Tests.** New behaviour comes with a test, and a fix with a test that
