@@ -16,7 +16,7 @@ use std::process::Command;
 use crate::fsx;
 use crate::macho::{self, Image};
 use crate::pattern::Pattern;
-use crate::report::{FileReport, FileState, Outcome};
+use crate::report::{FileReport, FileState, Outcome, WRITTEN_AGAIN_UNCHANGED};
 
 /// Signs and checks binaries. The engine signs after every change because
 /// macOS refuses to load a Mach-O whose code no longer matches its
@@ -439,17 +439,26 @@ pub(crate) fn apply(target: &Target, signer: &dyn Signer) -> FileReport {
         }
         // Applied again, the patch is redone from scratch: from this build's
         // kept original when there is one, else from the installed file,
-        // and signed again either way.
-        FileState::Patched => match find_kept(target, &installed) {
-            Ok((_, kept)) => patch(target, &installed, &kept, signer),
-            Err(_) => {
-                let outcome = patch(target, &installed, &installed, signer);
-                if outcome == Outcome::Patched {
+        // and signed again either way. A redo that ends byte for byte as
+        // the file was changed nothing, and says so.
+        FileState::Patched => {
+            let (outcome, from_installed) = match find_kept(target, &installed) {
+                Ok((_, kept)) => (patch(target, &installed, &kept, signer), false),
+                Err(_) => (patch(target, &installed, &installed, signer), true),
+            };
+            let same = || fs::read(&target.installed.binary).is_ok_and(|now| now == installed.data);
+            if outcome != Outcome::Patched {
+                outcome
+            } else if same() {
+                note = Some(WRITTEN_AGAIN_UNCHANGED.to_owned());
+                Outcome::Unchanged
+            } else {
+                if from_installed {
                     note = Some(REDONE_FROM_INSTALLED.to_owned());
                 }
                 outcome
             }
-        },
+        }
         FileState::PatchedUnsigned => install(
             target,
             &installed,

@@ -115,7 +115,7 @@ fn a_signed_dll_goes_in_and_the_file_it_replaces_is_kept() {
 }
 
 #[test]
-fn a_dll_already_mirrored_is_written_again() {
+fn a_dll_mirrored_again_with_the_same_bytes_says_nothing_differs() {
     let bottle = Bottle::new();
     bottle.put(NVAPI, &placeholder(1));
     let source = bottle.source(NVAPI, &ours(1));
@@ -124,7 +124,11 @@ fn a_dll_already_mirrored_is_written_again() {
     let report = bottle.mirror(NVAPI, &source);
     assert_eq!(
         outcome(&report),
-        (FileState::Patched, FileState::Patched, Outcome::Patched)
+        (FileState::Patched, FileState::Patched, Outcome::Unchanged)
+    );
+    assert_eq!(
+        report.note.as_deref(),
+        Some(crate::report::WRITTEN_AGAIN_UNCHANGED)
     );
     assert_eq!(bottle.read(NVAPI), Some(ours(1)));
     assert_eq!(bottle.record(), record);
@@ -543,6 +547,30 @@ fn gptk_replacing_dxmt_s_copy_says_so() {
     bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(1)), Copier::Dxmt);
     let report = bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(2)));
     assert_eq!(report.note.as_deref(), Some("Replaced DXMT's copy."));
+}
+
+#[test]
+fn the_other_mirror_s_copy_with_the_same_bytes_is_still_replaced() {
+    let bottle = Bottle::new();
+    let source = bottle.source(NVAPI, &ours(1));
+    bottle.mirror_by(NVAPI, &source, Copier::Dxmt);
+    let report = bottle.mirror(NVAPI, &source);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.note.as_deref(), Some("Replaced DXMT's copy."));
+}
+
+#[test]
+fn a_dll_that_already_has_the_bytes_but_is_not_mirrored_yet_is_a_change() {
+    // The same bytes, put there by hand: the mirror keeps the file and
+    // records its copy, so the bottle changes.
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &ours(1));
+    let report = bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    assert_eq!(
+        outcome(&report),
+        (FileState::Original, FileState::Patched, Outcome::Patched)
+    );
+    assert_eq!(report.note, None);
 }
 
 #[test]

@@ -462,7 +462,8 @@ mod identity {
             .engine
             .apply_identity(&y.data(), &[], crate::Card::Rtx4090, &heard)
             .unwrap();
-        assert_eq!(again.runner.outcome, TargetOutcome::Done, "{again:?}");
+        // Done again from scratch, and every part ends as it was.
+        assert_eq!(again.runner.outcome, TargetOutcome::Unchanged, "{again:?}");
     }
 
     #[test]

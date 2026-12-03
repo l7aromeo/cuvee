@@ -183,12 +183,16 @@ public struct BackendEngine: PatchEngine {
                     // Apple may renew the session on a failed call too, so
                     // the jar goes back either way, before the job ends.
                     defer { continuation.yield(.cookies(Self.returned(jar))) }
-                    _ = try engine.installGptk(
+                    let report = try engine.installGptk(
                         apps: apps, bottles: bottles, release: release, jar: jar, listener: listener, cancel: token)
+                    Self.yieldNotes(of: report, to: continuation)
                 }
             case .restoreGPTK(let runners, let bottles):
                 let (apps, bottles) = (runners.map(Self.path(of:)), bottles.map(Self.path(of:)))
-                work = { _ = try engine.restoreGptk(apps: apps, bottles: bottles, listener: listener) }
+                work = {
+                    let report = try engine.restoreGptk(apps: apps, bottles: bottles, listener: listener)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             case .installDXMT(let build, let d3d12, let runners, let bottles, _):
                 // No build names bottles alone: the engine takes DXMT's DLLs
                 // from a CrossOver that has Cuvee's DXMT.
@@ -458,6 +462,17 @@ extension BackendEngine {
         let notes = files.compactMap { file in file.note.map { "\(file.label): \($0)" } }
         guard !notes.isEmpty else { return }
         continuation.yield(.notes(target: url(of: report.runner.path), notes))
+    }
+
+    /// Each bottle's notes from a GPTK job's report, after its outcome: a
+    /// DLL written again with nothing different says so.
+    static func yieldNotes(
+        of report: GptkJobReport, to continuation: AsyncThrowingStream<JobEvent, any Error>.Continuation
+    ) {
+        for result in report.bottles {
+            let notes = result.files.compactMap { file in file.note.map { "\(file.label): \($0)" } }
+            if !notes.isEmpty { continuation.yield(.notes(target: url(of: result.path), notes)) }
+        }
     }
 
     /// Each runner's notes from a DXMT job's report, after its outcome.

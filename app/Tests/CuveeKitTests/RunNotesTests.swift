@@ -61,7 +61,44 @@ private final class IdentityBridge: CuveeEngine, @unchecked Sendable {
     }
 }
 
+/// A bridge whose GPTK jobs answer with a bottle whose nvapi64.dll was
+/// written again with nothing different, as the engine notes it; nothing
+/// else is called.
+private final class GPTKBridge: CuveeEngine, @unchecked Sendable {
+    init() { super.init(noHandle: NoHandle()) }
+
+    required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
+
+    override func installGptk(
+        apps: [RunnerCard], bottles: [String], release: GptkRelease, jar: CookieJar, listener: JobListener,
+        cancel: CancelToken
+    ) throws -> GptkJobReport {
+        answer(bottles, listener)
+    }
+
+    override func restoreGptk(apps: [String], bottles: [String], listener: JobListener) throws -> GptkJobReport {
+        answer(bottles, listener)
+    }
+
+    private func answer(_ bottles: [String], _ listener: JobListener) -> GptkJobReport {
+        GptkJobReport(
+            installs: [],
+            bottles: bottles.map { bottle in
+                listener.targetFinished(path: bottle, outcome: .unchanged)
+                return GptkBottleResult(
+                    path: bottle, name: "Games", outcome: .unchanged,
+                    files: [
+                        FileReport(
+                            label: "nvapi64.dll", path: "\(bottle)/drive_c/windows/system32/nvapi64.dll",
+                            before: .patched, after: .patched, outcome: .unchanged, note: writtenAgain)
+                    ])
+            })
+    }
+}
+
 private let crossOver = URL(filePath: "/Apps/CrossOver.app", directoryHint: .isDirectory)
+private let gamesBottle = URL(filePath: "/Bottles/Games", directoryHint: .isDirectory)
+private let writtenAgain = "Written again from scratch; nothing differs."
 private let redone = "Redone from the installed file."
 
 private func drain(_ stream: AsyncThrowingStream<JobEvent, any Error>) async -> [JobEvent] {
@@ -96,6 +133,33 @@ private func drain(_ stream: AsyncThrowingStream<JobEvent, any Error>) async -> 
     #expect(events.last == .notes(target: crossOver, ["winemac.so: \(redone)"]))
 }
 
+// MARK: - GPTK in bottles
+
+@Test func aBottleDLLWrittenAgainIsNotedAfterTheBottlesOutcome() async throws {
+    let version = BackendEngine.version(
+        GptkRelease(
+            name: "Evaluation environment for Windows games 4.0 beta 3", version: "4.0 beta 3",
+            date: ListingDate(year: 2026, month: 10, day: 7, hour: 18, minute: 5),
+            remotePath: "/Developer_Tools/made_up/made_up.dmg"))
+    let session = AppleSession(
+        cookies: [SessionCookie(name: "myacinfo", value: "made-up-session", domain: ".apple.com")],
+        signedInAt: .now)
+    let job = Job.installGPTK(version: version, session: session, runners: [], bottles: [gamesBottle])
+    let events = await drain(BackendEngine(engine: GPTKBridge()).run(job))
+    // The session's cookies go back last, after the report.
+    #expect(
+        events.filter { if case .cookies = $0 { false } else { true } }.suffix(2) == [
+            .finished(target: gamesBottle, .unchanged),
+            .notes(target: gamesBottle, ["nvapi64.dll: \(writtenAgain)"]),
+        ])
+}
+
+@Test func aBottleRestoredSendsItsNotesToo() async {
+    let events = await drain(
+        BackendEngine(engine: GPTKBridge()).run(.restoreGPTK(runners: [], bottles: [gamesBottle])))
+    #expect(events.last == .notes(target: gamesBottle, ["nvapi64.dll: \(writtenAgain)"]))
+}
+
 // MARK: - The sample says the same
 
 @MainActor private func loaded(_ scenario: PreviewEngine.Scenario) async -> AppModel {
@@ -106,13 +170,28 @@ private func drain(_ stream: AsyncThrowingStream<JobEvent, any Error>) async -> 
     return model
 }
 
-@Test @MainActor func aWinePatchedAgainInTheSampleIsNotedAsRedoneFile() async {
+@Test @MainActor func aWinePatchedAgainForItsCardInTheSampleIsUnchangedAndSaysItWasWrittenAgain() async {
+    // Yaagl OS already reports the RTX 4090, the card it is applied with.
     let model = await loaded(.typical)
     model.setSelected(true, Sample.yaagl, in: .wine)
     await model.apply()
+    #expect(model.results[ResultKey(.wine, Sample.yaagl)] == .unchanged)
     #expect(
         model.resultNotes[ResultKey(.wine, Sample.yaagl)]
             == ["winemac.so: \(Sample.redone)", "win32u.so: \(Sample.redone)"])
+    #expect(model.log.contains { $0.text == "Yaagl OS: unchanged" })
+}
+
+@Test @MainActor func aWinePatchedAgainForAnotherCardInTheSampleIsDoneWithoutNotes() async {
+    let model = AppModel(
+        engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(),
+        termsStore: MemoryTermsStore(accepted: true), cardStore: MemoryCardStore([Sample.yaagl: .rtx5090]),
+        isSampleData: true)
+    await model.refresh()
+    model.setSelected(true, Sample.yaagl, in: .wine)
+    await model.apply()
+    #expect(model.results[ResultKey(.wine, Sample.yaagl)] == .done)
+    #expect(model.resultNotes[ResultKey(.wine, Sample.yaagl)] == nil)
 }
 
 @Test @MainActor func aWinePatchedForTheFirstTimeInTheSampleHasNoNotes() async {

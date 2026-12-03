@@ -1187,7 +1187,9 @@ fn bottles_alone_say_which_build_went_in_when_crossovers_hold_others() {
     let report = setup
         .bottles_alone(&setup.keyless_engine(), std::slice::from_ref(&games))
         .unwrap();
-    assert_eq!(report.bottles[0].outcome, TargetOutcome::Done);
+    // The same copies again: nothing differs, but the note still says
+    // where they came from.
+    assert_eq!(report.bottles[0].outcome, TargetOutcome::Unchanged);
     assert_eq!(
         report.bottles[0].notes,
         [format!(
