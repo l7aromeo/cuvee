@@ -3,7 +3,8 @@ import CuveeKit
 import SwiftUI
 
 /// Everything about one runner on one page: its header, its components
-/// (GPU identity, GPTK, DXMT) and its family's bottles.
+/// (GPU identity, GPTK, DXMT) and its family's bottles, with its notes
+/// floating over the page's foot.
 struct RunnerPage: View {
     @Bindable var model: AppModel
     let runner: Runner
@@ -12,30 +13,6 @@ struct RunnerPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                if let failed = model.checkFailedNote {
-                    // Above everything: every state below is an earlier check's.
-                    PageWarning(text: failed) {
-                        Button("Try Again") { Task { await model.checkAgain() } }
-                            .controlSize(.small)
-                            .disabled(model.run.isRunning || model.detection.isLoading)
-                    }
-                }
-                if let busy = model.busyNote {
-                    // Every control below waits for the run; say for what.
-                    Label(busy, systemImage: "clock")
-                        .font(PageType.secondary)
-                        .foregroundStyle(Palette.secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if runner.kind == .crossover, model.needsAppManagement {
-                    AppManagementWarning(model: model, runner: runner)
-                } else if let blocker = runner.blockers.first {
-                    // Said once for the whole runner, not on every row.
-                    PageWarning(text: blocker.message)
-                }
-                if let leftover = model.leftoverNote(of: runner) {
-                    LeftoverWarning(model: model, processes: model.leftovers(shownOn: runner), text: leftover)
-                }
                 GamesSeeCard(model: model, runner: runner, seen: model.gamesSee[runner.path])
                 Card(title: "Components") {
                     ForEach(Array(model.sections(of: runner).enumerated()), id: \.element) { index, section in
@@ -60,7 +37,22 @@ struct RunnerPage: View {
             .pageColumn()
             .trackFreeScroller()
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Keeps room for the notes the panel floats over the foot, so
+            // the page's last section scrolls clear of them. Only its
+            // height counts: the notes shown are the panel's.
+            RunnerNotesCard(model: model, runner: runner)
+                .hidden()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .background(Palette.page)
+        .preference(key: PageFootKey.self, value: PageFoot(RunnerNotesCard(model: model, runner: runner)))
+        .onChange(of: model.notes(of: runner)) { old, new in
+            for note in new where note.isWarning && !old.contains(note) {
+                AccessibilityNotification.Announcement(note.text).post()
+            }
+        }
     }
 
     private var header: some View {
@@ -390,8 +382,8 @@ private struct BottleRow: View {
     }
 }
 
-/// A warning for the whole page, under its title: orange, in full, however
-/// long the engine's sentence is.
+/// A warning for the whole page: orange, in full, however long the
+/// engine's sentence is.
 struct PageWarning<Accessory: View>: View {
     let text: String
     @ViewBuilder var accessory: Accessory
@@ -422,10 +414,10 @@ extension PageWarning where Accessory == EmptyView {
 /// line on what to turn on there, and Check Again for afterwards.
 struct AppManagementWarning: View {
     let model: AppModel
-    let runner: Runner
+    let text: String
 
     var body: some View {
-        PageWarning(text: "Cuvee needs App Management to change \(runner.name).") {
+        PageWarning(text: text) {
             Text(AppModel.appManagementGuide)
                 .font(PageType.secondary)
                 .foregroundStyle(Palette.secondaryInk)
@@ -465,6 +457,66 @@ struct LeftoverWarning: View {
             ForEach(model.forceQuitFailures(of: listed), id: \.self) { failure in
                 Text(failure).font(PageType.secondary).foregroundStyle(.orange)
             }
+        }
+    }
+}
+
+/// A runner's notes, most pressing first, in one card floating over the
+/// page's foot above the footer, on the footer's glass. Nothing at all
+/// when there is no note.
+struct RunnerNotesCard: View {
+    let model: AppModel
+    let runner: Runner
+
+    var body: some View {
+        let notes = model.notes(of: runner)
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(notes, id: \.self) { note in
+                    RunnerNoteView(model: model, runner: runner, note: note)
+                }
+            }
+            .padding(PanelMetrics.notesPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                ZStack {
+                    Rectangle().fill(.regularMaterial)
+                    GlassTint()
+                }
+                .clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
+            }
+            .padding(.horizontal, PanelMetrics.contentInset)
+            .padding(.bottom, PanelMetrics.notesGap)
+            .pageColumn()
+        }
+    }
+}
+
+/// One of a runner's notes, with the buttons that act on it.
+private struct RunnerNoteView: View {
+    let model: AppModel
+    let runner: Runner
+    let note: RunnerNote
+
+    var body: some View {
+        switch note {
+        case .checkFailed(let text):
+            PageWarning(text: text) {
+                Button("Try Again") { Task { await model.checkAgain() } }
+                    .controlSize(.small)
+                    .disabled(model.run.isRunning || model.detection.isLoading)
+            }
+        case .busy(let text):
+            Label(text, systemImage: "clock")
+                .font(PageType.secondary)
+                .foregroundStyle(Palette.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+        case .appManagement(let text):
+            AppManagementWarning(model: model, text: text)
+        case .blocker(let text):
+            PageWarning(text: text)
+        case .leftover(let text):
+            LeftoverWarning(model: model, processes: model.leftovers(shownOn: runner), text: text)
         }
     }
 }

@@ -210,6 +210,11 @@ enum PanelMetrics {
     static let margin: CGFloat = 8
     /// How far the page's content sits in from the panel's edges.
     static let contentInset: CGFloat = 24
+    /// Room between a runner's floating notes and the panel's foot: enough
+    /// that the card reads as floating, not docked to the footer.
+    static let notesGap: CGFloat = 12
+    /// Room inside the notes card, as inside a run's card in Activity.
+    static let notesPadding: CGFloat = 14
     /// Room between the title bar and a page's title: small, so the title
     /// sits close under the toolbar's row.
     static let titleGap: CGFloat = 4

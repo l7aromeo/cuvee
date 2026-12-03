@@ -190,6 +190,8 @@ private struct PagePanel<Page: View>: View {
                 page
                     .safeAreaPadding(.top, titleBand)
                     .mask { EdgeFade(top: titleBand) }
+                    // Above the fade, so the foot's fade never dims it.
+                    .overlayPreferenceValue(PageFootKey.self, alignment: .bottom) { foot in foot?.view }
                     .modifier(WithoutSystemEdgeEffect())
                     .background(Palette.page)
                     .clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
@@ -198,6 +200,25 @@ private struct PagePanel<Page: View>: View {
             }
             .ignoresSafeArea(.container, edges: .top)
         }
+    }
+}
+
+/// What a page floats over its foot, such as a runner's notes. The panel
+/// draws it above its edge fade; the page keeps room for it itself.
+struct PageFoot {
+    let view: AnyView
+
+    init(_ view: some View) {
+        self.view = AnyView(view)
+    }
+}
+
+/// Carries a page's ``PageFoot`` up to the panel.
+struct PageFootKey: PreferenceKey {
+    static var defaultValue: PageFoot? { nil }
+
+    static func reduce(value: inout PageFoot?, nextValue: () -> PageFoot?) {
+        value = nextValue() ?? value
     }
 }
 
