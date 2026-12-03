@@ -67,6 +67,8 @@ struct GamesSeeCard: View {
                 DisagreementBlock(model: model, runner: runner, disagreements: games.disagreeing, compact: compact)
             }
         }
+        // On a page the card spans the column like the cards below it.
+        .frame(maxWidth: compact ? nil : .infinity, alignment: .leading)
         .padding(compact ? 0 : 16)
         .background {
             if !compact { Palette.card.clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous)) }

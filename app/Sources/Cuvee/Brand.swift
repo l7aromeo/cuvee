@@ -213,6 +213,18 @@ enum PanelMetrics {
     /// Room between the title bar and a page's title: small, so the title
     /// sits close under the toolbar's row.
     static let titleGap: CGFloat = 4
+    /// The widest a page's column grows. Wider, a row's badge and Restore
+    /// sit too far from its title to read as one line and a sentence runs
+    /// past a comfortable length, so a wider page centres the column.
+    static let columnWidth: CGFloat = 820
+}
+
+extension View {
+    /// Lays the view in the page's column: as wide as the page up to
+    /// ``PanelMetrics/columnWidth``, and centred in a wider one.
+    func pageColumn() -> some View {
+        frame(maxWidth: PanelMetrics.columnWidth, alignment: .leading).frame(maxWidth: .infinity)
+    }
 }
 
 /// The page's type: the system font, set a step larger and looser than

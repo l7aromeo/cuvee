@@ -57,8 +57,7 @@ struct RunnerPage: View {
             .padding(.horizontal, PanelMetrics.contentInset)
             .padding(.bottom, PanelMetrics.contentInset)
             .padding(.top, PanelMetrics.titleGap)
-            .frame(maxWidth: 820, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .pageColumn()
             .trackFreeScroller()
         }
         .background(Palette.page)

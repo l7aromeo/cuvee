@@ -223,6 +223,7 @@ struct ActivityPage: View {
             }
             .padding([.horizontal, .bottom], PanelMetrics.contentInset)
             .padding(.top, PanelMetrics.titleGap)
+            .pageColumn()
             if let kept = model.keptDownloadsLine {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(kept)
@@ -236,6 +237,7 @@ struct ActivityPage: View {
                         .help("Delete the kept GPTK and DXMT downloads. The next install downloads again.")
                 }
                 .padding([.horizontal, .bottom], PanelMetrics.contentInset)
+                .pageColumn()
             }
             if showsLog { log } else { runs }
         }
@@ -252,6 +254,7 @@ struct ActivityPage: View {
                     .foregroundStyle(Palette.secondaryInk)
             }
             .padding(.horizontal, PanelMetrics.contentInset)
+            .pageColumn()
             Spacer()
         } else {
             ScrollView {
@@ -259,7 +262,7 @@ struct ActivityPage: View {
                     ForEach(model.history.reversed()) { record in RunCard(record: record) }
                 }
                 .padding([.horizontal, .bottom], PanelMetrics.contentInset)
-                .frame(maxWidth: 820, alignment: .leading)
+                .pageColumn()
                 .trackFreeScroller()
             }
         }
@@ -270,6 +273,7 @@ struct ActivityPage: View {
             Text("Nothing has been logged yet.")
                 .foregroundStyle(Palette.secondaryInk)
                 .padding(.horizontal, PanelMetrics.contentInset)
+                .pageColumn()
             Spacer()
         } else {
             ScrollView {
@@ -283,7 +287,8 @@ struct ActivityPage: View {
             }
             .defaultScrollAnchor(.bottom)
             .background(Palette.card, in: .rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
-            .padding([.horizontal, .bottom], 24)
+            .padding([.horizontal, .bottom], PanelMetrics.contentInset)
+            .pageColumn()
         }
     }
 
