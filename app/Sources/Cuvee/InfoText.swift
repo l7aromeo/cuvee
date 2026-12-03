@@ -102,14 +102,16 @@ enum InfoText {
 
     static let dxmtD3D12 = """
         Also installs the build's d3d12.dll, DXMT's Direct3D 12 support, so Direct3D 12 games in DXMT \
-        bottles use it. Only some builds include it; for the others this switch is off.
+        bottles use it. Only some builds include it; for the others this switch is off. Until DXMT is \
+        ticked, the switch shows whether Direct3D 12 is installed now.
 
         Restore puts back what the install replaced.
         """
 
     static let dxmtInstall = """
         Replaces the DXMT files inside the runner (lib/dxmt for CrossOver, the dxmt folder and Wine's \
-        library folders for Yaagl) with the chosen build.
+        library folders for Yaagl) with the chosen build. The build picker starts on the build \
+        installed, unless a newer release is out.
 
         The previous files are kept in ~/Library/Application Support/Cuvee. Restore puts them back.
         """

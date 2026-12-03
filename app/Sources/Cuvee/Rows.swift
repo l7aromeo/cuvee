@@ -168,8 +168,10 @@ struct PatchRow: View {
             lines.append(Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange))
         }
         if let note { lines.append(Note(text: note, symbol: "info.circle", tint: .secondary)) }
-        if case .redo(let sentence) = eligibility {
-            lines.append(Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary))
+        switch eligibility {
+        case .change(let sentence): lines.append(Note(text: sentence, symbol: "arrow.right.circle", tint: .secondary))
+        case .redo(let sentence): lines.append(Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary))
+        case .available, .unavailable: break
         }
         return lines
     }
@@ -185,7 +187,7 @@ struct PatchRow: View {
     private var accessibilityState: String {
         switch eligibility {
         case .available: badge.text
-        case .redo(let why): "\(badge.text). \(why)"
+        case .change(let why), .redo(let why): "\(badge.text). \(why)"
         case .unavailable(let why): "\(badge.text). Unavailable: \(why)"
         }
     }

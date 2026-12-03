@@ -29,6 +29,9 @@ public actor PreviewEngine: PatchEngine {
         case offline
         /// Two CrossOvers with DXMT, only one of them with Direct3D 12.
         case dxmtD3D12
+        /// Like typical, with a recent build of DXMT's main in CrossOver
+        /// Preview, installed without Direct3D 12.
+        case dxmtFromMain
         /// Two CrossOvers, only one patched: CrossOver with its own Wine and
         /// Cuvee's GPTK, CrossOver Preview with Cuvee's identity. The shared
         /// bottles tell games something different under each.
@@ -721,6 +724,13 @@ enum Sample {
                     dxmt: .installed(version: "v0.80"), dxmtCard: .rtx5090,
                     dxmtNotes: PreviewEngine.dxmtNotes(card: .rtx5090, d3d12: false)),
                 at: 0)
+            return set
+        case .dxmtFromMain:
+            var set = make(.typical)
+            let main = dxmtBuilds.first { $0.carriesD3D12 == true }?.shortName ?? "main"
+            if let preview = set.runners.firstIndex(where: { $0.path == crossOverPreview }) {
+                set.runners[preview].dxmt = .installed(version: main)
+            }
             return set
         case .twoCrossOvers:
             var set = make(.typical)

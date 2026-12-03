@@ -57,6 +57,10 @@ public enum GPTKListing: Sendable, Equatable {
 /// Whether a row's checkbox can be ticked, and if not, why.
 public enum Eligibility: Sendable, Equatable {
     case available
+    /// Holds something other than its pickers ask for: a version or card
+    /// other than the one chosen. The sentence says what ticking it does,
+    /// since changing a picker queues nothing by itself.
+    case change(String)
     /// Already in the state the patch would produce. It can still be ticked:
     /// Apply then does the work again from scratch, keeping the vendor's
     /// original as it was. The sentence says both.
@@ -68,6 +72,15 @@ public enum Eligibility: Sendable, Equatable {
     public var canTick: Bool {
         if case .unavailable = self { return false }
         return true
+    }
+
+    /// True when ticking the row changes what is on disk, rather than
+    /// doing again what is already there.
+    public var changesDisk: Bool {
+        switch self {
+        case .available, .change: true
+        case .redo, .unavailable: false
+        }
     }
 }
 
@@ -223,14 +236,14 @@ public final class AppModel {
     public var chosenGPTKVersionID: String?
 
     public private(set) var dxmtBuilds: Loadable<[DXMTBuild]> = .idle
-    /// The chosen DXMT build; nil means the latest stable release.
+    /// The chosen DXMT build; nil means ``defaultDXMTBuild``.
     public var chosenDXMTBuildID: String?
     /// The user's wish to install DXMT's Direct3D 12 DLL too. Until the
     /// user changes it, it follows the disk: on when every CrossOver with
     /// DXMT already has the DLL. The choice lasts while a DXMT change is
-    /// queued; a check of the disk or an Apply that leaves none queued
-    /// starts it over. It only takes effect for a build that carries the
-    /// DLL.
+    /// queued; unticking the last DXMT row, a check of the disk or an Apply
+    /// that leaves none queued starts it over. It only takes effect for a
+    /// build that carries the DLL.
     public var wantsDXMTD3D12: Bool {
         get { d3d12Choice ?? dxmtD3D12OnDisk }
         set { d3d12Choice = newValue }
@@ -661,7 +674,9 @@ public final class AppModel {
             case .original, .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned: return .available
             case .patched:
                 // Patched as another card: Apply moves it to the picked one.
-                if patchedOtherCard(of: runner) != nil { return .available }
+                if patchedOtherCard(of: runner) != nil {
+                    return .change("Ticking it makes it report the \(card(for: runner).title) instead.")
+                }
                 return .redo(
                     "Already reports the \(card(for: runner).title). Ticking it patches it again from scratch.")
             case .unsupported(let reason): return .unavailable(reason)
@@ -731,10 +746,14 @@ public final class AppModel {
         switch state {
         case .notApplicable: .unavailable("Has no place for this component.")
         case .unsupported(let reason): .unavailable(reason)
-        case .installed(let version) where version == wanted:
-            .redo("Already has \(version). Ticking it installs it again from scratch.")
+        case .installed(let version):
+            switch wanted {
+            case version?: .redo("Already has \(version). Ticking it installs it again from scratch.")
+            case let wanted?: .change("Ticking it installs \(wanted) in place of \(version).")
+            case nil: .available
+            }
         case .unknown: .unavailable("The engine does not report this yet.")
-        case .absent, .stock, .installed, .present: .available
+        case .absent, .stock, .present: .available
         }
     }
 
@@ -796,6 +815,7 @@ public final class AppModel {
             // A row that needed this one, as a bottle's GPTK needs a
             // CrossOver's, loses its tick with it.
             pruneSelection()
+            forgetD3D12ChoiceUnlessQueued()
         }
     }
 
@@ -1149,11 +1169,47 @@ public final class AppModel {
         dxmtBuilds.value?.filter { !$0.isRelease } ?? []
     }
 
-    /// The build an install uses: the one chosen, or else the newest
-    /// release. Never a build of main unless the user chose it.
+    /// The build an install uses: the one chosen, or else
+    /// ``defaultDXMTBuild``. Never a build of main that the user neither
+    /// chose nor has installed.
     public var chosenDXMTBuild: DXMTBuild? {
         guard let builds = dxmtBuilds.value else { return nil }
-        return builds.first { $0.id == chosenDXMTBuildID } ?? dxmtStableBuilds.first
+        return builds.first { $0.id == chosenDXMTBuildID } ?? defaultDXMTBuild
+    }
+
+    /// The build the picker starts on: the one installed, unless a release
+    /// came out after it, so the picker never starts on an older build than
+    /// the one in place; else the newest release.
+    public var defaultDXMTBuild: DXMTBuild? {
+        let newest = dxmtStableBuilds.first
+        guard let installed = installedDXMTBuild else { return newest }
+        guard let newest, newest.date > installed.date else { return installed }
+        return newest
+    }
+
+    /// The listed build every runner and bottle with a DXMT of Cuvee's
+    /// holds, when they all hold the same one; nil otherwise, since one
+    /// build is chosen for all of them.
+    public var installedDXMTBuild: DXMTBuild? {
+        let held = Set((runners.map(\.dxmt) + bottles.map(\.dxmt)).compactMap(Self.cuveeVersion))
+        guard held.count == 1, let version = held.first else { return nil }
+        return dxmtBuilds.value?.first { $0.shortName == version }
+    }
+
+    /// The version of a GPTK or DXMT that Cuvee installed; nil for any other.
+    private static func cuveeVersion(_ state: ComponentState) -> String? {
+        if case .installed(let version) = state { return version }
+        return nil
+    }
+
+    /// The picker's selection: nil while the chosen build is the default
+    /// one, which the picker lists once, at its top.
+    public var dxmtPickerChoice: String? {
+        get {
+            guard let chosen = chosenDXMTBuild, chosen != defaultDXMTBuild else { return nil }
+            return chosen.id
+        }
+        set { chosenDXMTBuildID = newValue }
     }
 
     /// Why no DXMT build is chosen.
@@ -1164,6 +1220,25 @@ public final class AppModel {
             return builds.isEmpty ? "No DXMT build is listed." : "No DXMT release is listed. Choose a recent build."
         case .idle, .loading: return "Waiting for the list of DXMT builds."
         }
+    }
+
+    /// True while a DXMT change is queued. Direct3D 12 is part of a DXMT
+    /// install, so its switch can be changed only then.
+    public var isDXMTQueued: Bool {
+        !selection[.dxmt, default: []].isEmpty
+    }
+
+    /// What the Direct3D 12 switch shows: what is on disk until a DXMT
+    /// change is queued, then what that change will do.
+    public var dxmtD3D12Shown: Bool {
+        isDXMTQueued ? installsDXMTD3D12 : dxmtD3D12OnDisk
+    }
+
+    /// How to change Direct3D 12 while no DXMT change is queued; nil once
+    /// one is.
+    public var dxmtD3D12Hint: String? {
+        guard !isDXMTQueued else { return nil }
+        return "Tick DXMT to turn Direct3D 12 \(dxmtD3D12OnDisk ? "off" : "on")."
     }
 
     /// Whether the Direct3D 12 switch can be used with the chosen build,
@@ -1275,9 +1350,9 @@ public final class AppModel {
     }
 
     /// Lists DXMT's builds again. A chosen build the new list no longer
-    /// holds gives way to the newest release, and so does a chosen release
-    /// that has become the newest, since the picker shows that one as the
-    /// default.
+    /// holds gives way to the default build, and so does a chosen build
+    /// that has become the default, since the picker shows that one at its
+    /// top.
     public func loadDXMTBuilds() async {
         let chosen = dxmtBuilds.value?.first { $0.id == chosenDXMTBuildID }
         dxmtBuilds = .loading
@@ -1294,12 +1369,12 @@ public final class AppModel {
             appendLog("\(held.mirrorName) is held back: \(held.why)")
         }
         guard let id = chosenDXMTBuildID else { return }
-        if dxmtStableBuilds.first?.id == id {
+        if defaultDXMTBuild?.id == id {
             chosenDXMTBuildID = nil
         } else if !builds.contains(where: { $0.id == id }) {
             chosenDXMTBuildID = nil
             let name = chosen?.shortName ?? "The chosen DXMT build"
-            let instead = dxmtStableBuilds.first.map { "\($0.shortName) is chosen instead" } ?? "choose another build"
+            let instead = defaultDXMTBuild.map { "\($0.shortName) is chosen instead" } ?? "choose another build"
             appendLog("\(name) is no longer listed; \(instead)")
         }
     }

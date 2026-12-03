@@ -100,10 +100,10 @@ extension LaunchArguments {
     static func tickEverything(in model: AppModel) async {
         for section in PatchSection.allCases where section != .gptk || model.appleSession != nil {
             // Only rows Apply would change; a patched row is not done again.
-            for runner in model.runners(in: section) where model.eligibility(of: runner, in: section) == .available {
+            for runner in model.runners(in: section) where model.eligibility(of: runner, in: section).changesDisk {
                 model.setSelected(true, runner.path, in: section)
             }
-            for bottle in model.bottles(in: section) where model.eligibility(of: bottle, in: section) == .available {
+            for bottle in model.bottles(in: section) where model.eligibility(of: bottle, in: section).changesDisk {
                 model.setSelected(true, bottle.path, in: section)
             }
         }

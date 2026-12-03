@@ -111,7 +111,7 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
     #expect(
         LaunchArguments.usage == """
             Cuvee's own arguments:
-              --sample[=typical|fresh|allStates|empty|noBottles|noDXMTBottle|yaaglOnly|offline|dxmtD3D12|twoCrossOvers]
+              --sample[=typical|fresh|allStates|empty|noBottles|noDXMTBottle|yaaglOnly|offline|dxmtD3D12|dxmtFromMain|twoCrossOvers]
               --sample-apple=versions|signInNeeded|notEntitled|noneListed|unexpected
               --sample-apply
               --sample-update=upToDate|offline|found|noKey|sparkle
@@ -130,7 +130,7 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
     #expect(
         refusal("--sample=allState")
             == "Unknown value in --sample=allState. --sample accepts no value or one of typical, fresh, allStates, "
-            + "empty, noBottles, noDXMTBottle, yaaglOnly, offline, dxmtD3D12, twoCrossOvers.")
+            + "empty, noBottles, noDXMTBottle, yaaglOnly, offline, dxmtD3D12, dxmtFromMain, twoCrossOvers.")
 }
 
 @Test func anEmptyScenarioIsRefused() {
