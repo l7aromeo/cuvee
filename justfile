@@ -213,6 +213,29 @@ app-test: ffi
 run: ffi
     swift run --package-path app Cuvee
 
+# Builds build/Cuvee.app with `just bundle`, the optimised build a user
+# installs, and opens it on the real engine: Apply changes the real runners
+# and bottles. `just run` builds the engine unoptimised, which makes reading
+# runners and bottles many times slower, so judge speed here. Arguments go
+# to the app, such as `--sample` for sample data. The app carries no update
+# key, as `just run`'s does not: Cuvee installs a newer release before its
+# window shows, which would replace the build under test with the published
+# app. It refuses while any Cuvee.app is open: open finds the app by its
+# bundle identifier, so it would bring that one forward instead of the new
+# build.
+[doc("Opens the optimised app on the real engine, for judging speed.")]
+[positional-arguments]
+run-release *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    app="{{justfile_directory()}}/build/Cuvee.app"
+    if open_app="$(pgrep -fl "/Cuvee.app/Contents/MacOS/Cuvee")"; then
+        echo "Cuvee is open: ${open_app#* }. Quit it, then run this again." >&2
+        exit 1
+    fi
+    just --set sparkle_public_key "" bundle
+    open "$app" --args "$@"
+
 # Builds and opens the app on sample data, with no engine behind it, so no
 # runner or bottle changes. A first word names the scenario and the rest go
 # to the app, such as `just sample allStates` for one of every state the
