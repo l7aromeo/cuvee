@@ -61,6 +61,13 @@ struct GamesSeeCard: View {
                         .foregroundStyle(Palette.secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                ForEach(games.leftAsIs, id: \.self) { file in
+                    LeftAsIsLine(file: file)
+                    // Where the layer agrees nothing else offers the way on.
+                    if model.row(of: .otherDXMTBuild, on: runner) != nil {
+                        RemedyLine(model: model, runner: runner, remedy: .otherDXMTBuild)
+                    }
+                }
             }
             .accessibilityElement(children: .contain)
             if !games.disagreeing.isEmpty {
@@ -119,11 +126,8 @@ private struct DisagreementBlock: View {
                         .font(PageType.body)
                         .foregroundStyle(Palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let leftAsIs = disagreement.leftAsIs {
-                        Text(leftAsIs)
-                            .font(PageType.secondary)
-                            .foregroundStyle(Palette.secondaryInk)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if let file = disagreement.leftAsIs {
+                        LeftAsIsLine(file: file)
                     }
                     ForEach(disagreement.remedies, id: \.self) { remedy in
                         RemedyLine(model: model, runner: runner, remedy: remedy)
@@ -143,11 +147,29 @@ private struct DisagreementBlock: View {
     static let tint = 0.14
 }
 
+/// A file Cuvee cannot patch, in plain words: what it tells, what that
+/// means for the card picked and what changes it. The engine's own reason
+/// is behind the info button.
+private struct LeftAsIsLine: View {
+    let file: LeftAsIs
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(file.sentence)
+                .font(PageType.secondary)
+                .foregroundStyle(Palette.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+            InfoButton(subject: "\(file.layer.title) left as it is", text: file.reason)
+        }
+    }
+}
+
 /// One fix for a disagreement: what it does and its button. A row that can
 /// be ticked is queued from here, a card picked first; one that cannot says
 /// why, a runner's blocker in a few words since the page says it once at
 /// the top; a setting Cuvee leaves alone opens its file's folder; another
-/// DXMT build is the user's to choose in its row.
+/// DXMT build is queued once the DXMT row would install one, and is the
+/// user's to choose in that row before.
 private struct RemedyLine: View {
     let model: AppModel
     let runner: Runner
@@ -157,7 +179,7 @@ private struct RemedyLine: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: symbol).foregroundStyle(Palette.secondaryInk)
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.title(of: remedy))
+                Text(model.title(of: remedy, on: runner))
                     .foregroundStyle(Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 if let hold = model.hold(of: remedy, on: runner) {
@@ -180,7 +202,8 @@ private struct RemedyLine: View {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
                 .controlSize(.small)
                 .help(file.path(percentEncoded: false).abbreviatingHome)
-        } else if case .otherDXMTBuild = remedy {
+        } else if model.row(of: remedy, on: runner) == nil {
+            // Another DXMT build before the row would install one.
             EmptyView()
         } else if model.isQueued(remedy, on: runner) {
             Label("Queued", systemImage: "checkmark")

@@ -33,7 +33,7 @@ public struct GamesSee: Sendable, Hashable {
     public var disagreeing: [Disagreement] {
         readings.compactMap { reading in
             reading.disagreement.map {
-                Disagreement(sentence: $0, remedies: reading.remedies, leftAsIs: reading.leftAsIs)
+                Disagreement(sentence: $0, remedies: reading.remedies, leftAsIs: LeftAsIs(reading))
             }
         }
     }
@@ -48,22 +48,29 @@ public struct GamesSee: Sendable, Hashable {
         return told.isEmpty ? nil : told.joined(separator: " / ")
     }
 
-    /// What the card says in words under its pills, one line per layer:
-    /// why a layer could not be read, and why Cuvee leaves a file it reads
-    /// as it is where that layer agrees, so no reason hides in a tooltip.
+    /// What the card says in words under its pills, one line per layer
+    /// that could not be read, with the engine's reasons, so no reason
+    /// hides in a tooltip. A file left as it is whose card was not read
+    /// cannot be put in plain words, so the engine's reason is said here.
     public var notes: [String] {
         GamesSeeLayer.allCases.flatMap { layer -> [String] in
             var lines: [String] = []
             if case .unknown(let whys) = status(of: layer) {
                 lines.append("\(layer.title): " + Self.distinct(whys).joined(separator: " "))
             }
-            let leftAsIs = readings.filter { $0.layer == layer && $0.disagreement == nil }.compactMap(\.leftAsIs)
-            lines += Self.distinct(leftAsIs).map { "\(layer.title): \($0)" }
+            let unnamed = readings.filter { $0.layer == layer && $0.disagreement == nil && $0.card == nil }
+            lines += Self.distinct(unnamed.compactMap(\.leftAsIs)).map { "\(layer.title): \($0)" }
             return lines
         }
     }
 
-    private static func distinct(_ lines: [String]) -> [String] {
+    /// The files Cuvee reads but leaves as they are where their layer
+    /// agrees, once each; a disagreeing reading says it in its warning.
+    public var leftAsIs: [LeftAsIs] {
+        Self.distinct(readings.filter { $0.disagreement == nil }.compactMap(LeftAsIs.init))
+    }
+
+    private static func distinct<Line: Equatable>(_ lines: [Line]) -> [Line] {
         lines.reduce(into: []) { kept, line in if !kept.contains(line) { kept.append(line) } }
     }
 
@@ -86,15 +93,54 @@ public struct Disagreement: Sendable, Hashable {
     /// What makes it agree, in the order to apply them, as the engine
     /// derived it from the files it read.
     public var remedies: [Remedy]
-    /// Why Cuvee leaves the reading's file as it is, when it cannot patch
-    /// it.
-    public var leftAsIs: String?
+    /// The reading's file, when Cuvee cannot patch it.
+    public var leftAsIs: LeftAsIs?
 
-    public init(sentence: String, remedies: [Remedy], leftAsIs: String? = nil) {
+    public init(sentence: String, remedies: [Remedy], leftAsIs: LeftAsIs? = nil) {
         self.sentence = sentence
         self.remedies = remedies
         self.leftAsIs = leftAsIs
     }
+}
+
+/// A file Cuvee cannot patch that still names a card, such as a DXMT
+/// nvapi64.dll whose places Cuvee does not find: what it tells and what
+/// that means, in plain words, with the engine's own reason kept apart.
+public struct LeftAsIs: Sendable, Hashable {
+    public var layer: GamesSeeLayer
+    /// The card the file names by itself, as the engine read it.
+    public var card: String
+    /// The engine's sentence on why Cuvee leaves the file as it is.
+    public var reason: String
+
+    public init(layer: GamesSeeLayer, card: String, reason: String) {
+        self.layer = layer
+        self.card = card
+        self.reason = reason
+    }
+
+    /// The reading's file, when the engine leaves it as it is and read the
+    /// card it names; it reads one whenever it leaves a file.
+    public init?(_ reading: LayerReading) {
+        guard let reason = reading.leftAsIs, let card = reading.card else { return nil }
+        self.init(layer: reading.layer, card: card, reason: reason)
+    }
+
+    /// What the file tells and that Cuvee cannot change it.
+    public var tells: String {
+        "This DXMT's \(layer.title) names the \(card) by itself, and Cuvee can't change it."
+    }
+
+    /// What that means for the card picked for the runner.
+    public var consequence: String {
+        "Picking another card won't reach \(layer.title): it keeps saying \(card)."
+    }
+
+    /// What changes it.
+    public var wayForward: String { "Installing a DXMT build whose \(layer.title) Cuvee can patch changes it." }
+
+    /// The three, as the card says them.
+    public var sentence: String { "\(tells) \(consequence) \(wayForward)" }
 }
 
 /// What makes a disagreeing reading agree with Wine.

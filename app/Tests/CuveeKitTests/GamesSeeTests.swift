@@ -373,7 +373,8 @@ private let earlierDriverDisagrees = "NVAPI reports driver 999.99 (r999_99), whi
         LayerReading(layer: .nvapi, backend: .dxmt, card: "RTX 4090", leftAsIs: "left as it is"),
         LayerReading(layer: .nvapi, backend: .d3dmetal, card: "RTX 4090", leftAsIs: "left as it is"),
     ])
-    #expect(games.notes == ["DXGI: no D3DMetal", "NVAPI: left as it is"])
+    #expect(games.notes == ["DXGI: no D3DMetal"])
+    #expect(games.leftAsIs == [LeftAsIs(layer: .nvapi, card: "RTX 4090", reason: "left as it is")])
     // A disagreeing reading says why in its warning instead; a layer read
     // in part is not unknown.
     let warned = CuveeKit.GamesSee(readings: [
@@ -383,6 +384,33 @@ private let earlierDriverDisagrees = "NVAPI reports driver 999.99 (r999_99), whi
         LayerReading(layer: .nvapi, card: "RTX 4090", disagreement: "differs", leftAsIs: "left as it is"),
     ])
     #expect(warned.notes.isEmpty)
+    #expect(warned.leftAsIs.isEmpty)
+}
+
+@Test func aFileCuveeLeavesIsSaidInPlainWordsWithTheEngineReasonKeptApart() throws {
+    let reason = "Cuvee leaves this nvapi64.dll as it is, because its architecture is not there."
+    let games = CuveeKit.GamesSee(readings: [
+        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 4090"),
+        LayerReading(layer: .nvapi, backend: .dxmt, card: "RTX 4090", leftAsIs: reason),
+    ])
+    let file = try #require(games.leftAsIs.first)
+    #expect(file.tells == "This DXMT's NVAPI names the RTX 4090 by itself, and Cuvee can't change it.")
+    #expect(file.consequence == "Picking another card won't reach NVAPI: it keeps saying RTX 4090.")
+    #expect(file.wayForward == "Installing a DXMT build whose NVAPI Cuvee can patch changes it.")
+    #expect(file.sentence == "\(file.tells) \(file.consequence) \(file.wayForward)")
+    // The engine's words stay out of the card's text, behind its info button.
+    #expect(file.reason == reason)
+    #expect(!file.sentence.contains("architecture"))
+    #expect(games.notes.isEmpty)
+}
+
+@Test func aFileLeftAsItIsWithNoCardReadKeepsTheEngineReasonInTheNotes() {
+    let games = CuveeKit.GamesSee(readings: [
+        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 4090"),
+        LayerReading(layer: .nvapi, backend: .dxmt, leftAsIs: "left as it is", tells: "PCI ids"),
+    ])
+    #expect(games.leftAsIs.isEmpty)
+    #expect(games.notes == ["NVAPI: left as it is"])
 }
 
 @Test func theBridgeCarriesWhatEachLayerTells() {

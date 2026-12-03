@@ -5,15 +5,17 @@ import Foundation
 
 extension AppModel {
     /// The row a remedy ticks on `runner`'s page; nil for a setting Cuvee
-    /// does not change and for another DXMT build, which only the user can
-    /// choose. A bottle's identity follows its runner's GPU identity, which
-    /// is the row ticked for it, as is a card picked.
+    /// does not change, and for another DXMT build until the DXMT row would
+    /// install one, which only the user can choose otherwise. A bottle's
+    /// identity follows its runner's GPU identity, which is the row ticked
+    /// for it, as is a card picked.
     public func row(of remedy: Remedy, on runner: Runner) -> (section: PatchSection, target: URL)? {
         switch remedy {
         case .gpuIdentity, .bottleIdentity, .card: (.wine, runner.path)
         case .dxmt: (.dxmt, runner.path)
         case .bottleDXMT(let bottle): (.dxmt, bottle)
-        case .setting, .otherDXMTBuild: nil
+        case .otherDXMTBuild: otherDXMTBuild(for: runner).map { _ in (.dxmt, runner.path) }
+        case .setting: nil
         }
     }
 
@@ -57,9 +59,9 @@ extension AppModel {
         setSelected(true, row.target, in: row.section)
     }
 
-    /// What the remedy does, naming the row it ticks, or the setting and
-    /// file that cause the disagreement.
-    public func title(of remedy: Remedy) -> String {
+    /// What the remedy does on `runner`'s page, naming the row it ticks, or
+    /// the setting and file that cause the disagreement.
+    public func title(of remedy: Remedy, on runner: Runner) -> String {
         switch remedy {
         case .gpuIdentity:
             "Apply the GPU identity."
@@ -74,7 +76,11 @@ extension AppModel {
         case .card(let card):
             "Pick the \(card.title), the card this NVAPI tells, and apply the GPU identity."
         case .otherDXMTBuild:
-            "Install another DXMT build, one whose NVAPI Cuvee can patch, from the DXMT row's Build menu."
+            if let build = otherDXMTBuild(for: runner) {
+                "Install DXMT \(build.shortName), the build the DXMT row picks. Cuvee patches its NVAPI if it can."
+            } else {
+                "Install another DXMT build, one whose NVAPI Cuvee can patch, from the DXMT row's Build menu."
+            }
         }
     }
 

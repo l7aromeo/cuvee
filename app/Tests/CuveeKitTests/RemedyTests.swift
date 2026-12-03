@@ -115,14 +115,16 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(model.eligibility(of: setting, on: runner) == nil)
     await model.queue(setting, on: runner)
     #expect(PatchSection.allCases.allSatisfy { model.selection[$0, default: []].isEmpty })
-    #expect(model.title(of: setting).hasPrefix("D3DM_DEVICE_ID in cxbottle.conf sets this."))
+    #expect(model.title(of: setting, on: runner).hasPrefix("D3DM_DEVICE_ID in cxbottle.conf sets this."))
 }
 
 @Test @MainActor func aBottleRemedyNamesTheBottle() async throws {
     let model = await loaded(.typical)
+    let runner = try preview(model)
     let bottle = try dxmtBottle(model)
-    #expect(model.title(of: .bottleDXMT(bottle.path)).hasPrefix("Add DXMT to \(bottle.name),"))
-    #expect(model.title(of: .bottleIdentity(bottle.path)).contains("sets \(bottle.name)'s DXMT_CONFIG"))
+    #expect(model.title(of: .bottleDXMT(bottle.path), on: runner).hasPrefix("Add DXMT to \(bottle.name),"))
+    #expect(
+        model.title(of: .bottleIdentity(bottle.path), on: runner).contains("sets \(bottle.name)'s DXMT_CONFIG"))
 }
 
 // MARK: - In the sample, end to end
@@ -163,7 +165,9 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(games.readings.first?.leftAsIs == why)
     #expect(
         games.disagreeing == [
-            Disagreement(sentence: "differs", remedies: [.card(.rtx4090), .otherDXMTBuild], leftAsIs: why)
+            Disagreement(
+                sentence: "differs", remedies: [.card(.rtx4090), .otherDXMTBuild],
+                leftAsIs: LeftAsIs(layer: .nvapi, card: "RTX 4090", reason: why))
         ])
 }
 
@@ -181,15 +185,34 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(!model.isQueued(.card(.rtx4090), on: runner))
 }
 
-@Test @MainActor func anotherDXMTBuildIsTheUsersToChooseAndQueuesNothing() async throws {
+@Test @MainActor func anotherDXMTBuildIsTheUsersToChooseWhileTheRowWouldInstallTheBuildHeld() async throws {
     let model = await loaded(.nvapiLeftAsIs, picks: previewOn5090)
+    let held = try #require(model.dxmtBuilds.value?.first { $0.shortName == "f0f9000" })
+    model.pickDXMTBuild(held.id, for: try preview(model))
+    model.selection = [:]
     let runner = try preview(model)
+    #expect(model.otherDXMTBuild(for: runner) == nil)
     #expect(model.row(of: .otherDXMTBuild, on: runner) == nil)
     #expect(model.eligibility(of: .otherDXMTBuild, on: runner) == nil)
     await model.queue(.otherDXMTBuild, on: runner)
     #expect(PatchSection.allCases.allSatisfy { model.selection[$0, default: []].isEmpty })
-    #expect(model.title(of: .otherDXMTBuild).contains("DXMT row's Build menu"))
-    #expect(model.title(of: .card(.rtx4090)).hasPrefix("Pick the RTX 4090"))
+    #expect(model.title(of: .otherDXMTBuild, on: runner).contains("DXMT row's Build menu"))
+    #expect(model.title(of: .card(.rtx4090), on: runner).hasPrefix("Pick the RTX 4090"))
+}
+
+@Test @MainActor func anotherDXMTBuildTheRowWouldInstallIsQueuedFromTheCard() async throws {
+    // The runner holds f0f9000, whose NVAPI Cuvee leaves; the DXMT row
+    // starts on the latest release, another build.
+    let model = await loaded(.nvapiLeftAsIs, picks: previewOn5090)
+    let runner = try preview(model)
+    let other = try #require(model.otherDXMTBuild(for: runner))
+    #expect(other.shortName == "v0.80")
+    #expect(ticks(model, .otherDXMTBuild, on: runner) == ["dxmt", runner.path.path])
+    #expect(model.title(of: .otherDXMTBuild, on: runner).hasPrefix("Install DXMT v0.80, the build the DXMT row picks."))
+    #expect(!model.isQueued(.otherDXMTBuild, on: runner))
+    await model.queue(.otherDXMTBuild, on: runner)
+    #expect(model.isSelected(runner.path, in: .dxmt))
+    #expect(model.isQueued(.otherDXMTBuild, on: runner))
 }
 
 @Test @MainActor func anNVAPICuveeLeftWarnsUntilItsCardIsPickedAndApplied() async throws {
@@ -199,13 +222,15 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
         runner.disagreeing == [
             Disagreement(
                 sentence: Sample.dxmtNVAPIDisagrees, remedies: [.card(.rtx4090), .otherDXMTBuild],
-                leftAsIs: Sample.nvapiLeftAsIs)
+                leftAsIs: LeftAsIs(layer: .nvapi, card: "RTX 4090", reason: Sample.nvapiLeftAsIs))
         ])
     await model.queue(.card(.rtx4090), on: try preview(model))
     await model.apply()
     let after = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
     #expect(after.disagreeing.isEmpty)
-    #expect(after.readings.contains { $0.layer == .nvapi && $0.leftAsIs == Sample.nvapiLeftAsIs })
+    // Agreeing now, the file is still said in plain words under the pills.
+    #expect(after.leftAsIs == [LeftAsIs(layer: .nvapi, card: "RTX 4090", reason: Sample.nvapiLeftAsIs)])
+    #expect(after.notes.isEmpty)
 }
 
 @Test @MainActor func aRunnersBlockerIsNamedBrieflyUnderEachFixNotInFull() async throws {

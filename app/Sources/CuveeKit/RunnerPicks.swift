@@ -180,6 +180,17 @@ extension AppModel {
         return dxmtBuilds.value?.first { $0.shortName == version }
     }
 
+    /// The build `runner`'s DXMT row would install when it is not the listed
+    /// build the runner holds: the way past an NVAPI Cuvee leaves as it is,
+    /// since the same build installed again puts the same file back. Nil
+    /// when the row would install the build held, or no build is listed.
+    public func otherDXMTBuild(for runner: Runner) -> DXMTBuild? {
+        guard runner.dxmt != .notApplicable, let chosen = chosenDXMTBuild(for: runner),
+            chosen.id != heldDXMTBuild(of: runner)?.id
+        else { return nil }
+        return chosen
+    }
+
     /// The version `runner` holds when its switch would be judged by it
     /// but DXMT no longer lists it: turning the switch could then only move
     /// the runner to another build, so it waits for a pick.
