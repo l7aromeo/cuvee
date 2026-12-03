@@ -244,6 +244,37 @@ ax-probe: app
     swiftc -O tools/ax-probe.swift -o app/.build/ax-probe
     app/.build/ax-probe "$(swift build --package-path app --show-bin-path)/Cuvee" "Yaagl OS" "Activity" "CrossOver Preview"
 
+# The UI tests' Xcode project and build products. The project is generated
+# from app/UITests/project.yml and not committed.
+ui_test_project := "app/UITests/CuveeUITests.xcodeproj"
+ui_test_build := "build/ui-tests"
+# Apple silicon, the only Macs Cuvee runs on; a Mac lists itself for both
+# architectures, and xcodebuild would otherwise pick one and warn.
+ui_test_destination := "platform=macOS,arch=arm64"
+
+# Builds the UI tests without running them, so a change that breaks them
+# shows without driving the window. Writes the Xcode project first with
+# XcodeGen, which SwiftPM builds from tools/generate-xcodeproj.
+[doc("Builds the UI tests without running them.")]
+ui-test-build: (ffi "release")
+    #!/usr/bin/env bash
+    set -euo pipefail
+    swift build --package-path tools/generate-xcodeproj -c release --product generate-xcodeproj
+    "$(swift build --package-path tools/generate-xcodeproj -c release --show-bin-path)/generate-xcodeproj" app/UITests/project.yml
+    xcodebuild build-for-testing -project {{ui_test_project}} -scheme CuveeUITests -destination '{{ui_test_destination}}' -derivedDataPath {{ui_test_build}} -quiet
+
+# Drives build/Cuvee.app on sample data through its window, as a user does,
+# with the UI tests in app/UITests. They take over the mouse and keyboard
+# while they run, and macOS asks once for the password that allows UI
+# automation, unless it was turned on without one (CONTRIBUTING.md).
+[doc("Drives the app's window on sample data; takes over the screen.")]
+ui-test: bundle ui-test-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rm -rf {{ui_test_build}}/results.xcresult
+    # xcodebuild passes TEST_RUNNER_ variables to the tests, without the prefix.
+    TEST_RUNNER_CUVEE_APP="$PWD/build/Cuvee.app" xcodebuild test-without-building -project {{ui_test_project}} -scheme CuveeUITests -destination '{{ui_test_destination}}' -derivedDataPath {{ui_test_build}} -resultBundlePath {{ui_test_build}}/results.xcresult
+
 # Redraws Cuvee's artwork into assets/brand with meo-canvas: the app icon's
 # Icon Composer document, the animated icon and the README banners.
 # tools/brand is its own workspace, so nothing else here builds the Skia it
