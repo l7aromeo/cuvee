@@ -42,10 +42,14 @@ jobs:
   # and Xcode as release.yml, so a recipe that does not work there fails here
   # before a release does. Not on macos-15: actool crashes compiling the app
   # icon there (#103).
+  #
+  # It also runs the UI tests on the app it built, on sample data, so they
+  # take no runner or release build of their own. The image allows UI
+  # automation without a password.
   dmg:
     name: DMG
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -56,6 +60,16 @@ jobs:
           tool: just
       - name: Pack the DMG and check it
         run: just dmg && just check-dmg
+      - name: Drive the window on sample data (UI tests)
+        run: just ui-test
+      # What each failed test saw: its log and a screenshot at the failure.
+      - name: Keep the UI test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-test-results
+          path: build/ui-tests/results.xcresult
+          if-no-files-found: ignore
 
   # Mutation-tests only the Rust lines the pull request changes, so a test
   # that would not notice its own subject breaking is caught at review. The

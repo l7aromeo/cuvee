@@ -1,3 +1,4 @@
+import CuveeIdentifiers
 import CuveeKit
 import SwiftUI
 
@@ -70,6 +71,7 @@ struct RunnerPage: View {
                     .font(PageType.title)
                     .tracking(PageType.titleTracking)
                     .foregroundStyle(Palette.ink)
+                    .accessibilityIdentifier(AccessibilityID.runnerPageTitle)
                 Text(RunnerText.detail(of: runner))
                     .font(PageType.secondary)
                     .foregroundStyle(Palette.secondaryInk)

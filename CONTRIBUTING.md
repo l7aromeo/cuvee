@@ -65,7 +65,8 @@ runs the same recipe on every pull request on macos-15, the oldest macOS Cuvee
 runs on, then `just check-notices`. Once both pass, it mutation-tests the Rust
 lines the pull request changed, in three shards. Beside them, it packs the DMG
 with `just dmg` and checks it with `just check-dmg` on the release job's image,
-xcode-27 with Xcode 27.2.
+xcode-27 with Xcode 27.2, then runs the UI tests on that app with
+`just ui-test`.
 
 `just fmt` formats the Rust with rustfmt and the Swift with the swift-format
 that comes with Xcode. `.swift-format` keeps swift-format's defaults except
@@ -101,6 +102,25 @@ press. SwiftUI builds no accessibility tree for a view inside a test, so
 this check launches the app with `--sample` and drives it from outside. The
 terminal running it must be allowed under System Settings > Privacy &
 Security > Accessibility; run it locally after changing the sidebar.
+
+The UI tests in `app/UITests` drive the window as a user does: they launch
+`build/Cuvee.app` with `--sample`, click, type and read what it shows,
+through the labels it reads out and, where a label is not enough, the
+identifiers in `app/Sources/CuveeIdentifiers`, which views and tests share.
+SwiftPM cannot build UI tests, so `just ui-test-build` writes an Xcode
+project around them from `app/UITests/project.yml`, with XcodeGen built by
+SwiftPM from `tools/generate-xcodeproj`, and builds them without running
+them. The project is not committed.
+
+`just ui-test` builds the app and runs them. They take over the mouse and
+keyboard until they end, so leave the Mac alone meanwhile. macOS asks for
+your password the first time, to turn on Automation Mode for UI testing.
+Whether it asks again is your choice:
+`sudo automationmodetool enable-automationmode-without-authentication` lets
+UI tests turn it on without asking, as CI's image does, and
+`sudo automationmodetool disable-automationmode-without-authentication` goes
+back. A pull request that changes the window adds UI tests for what it
+changes, and CI runs them all.
 
 ## What a change includes
 

@@ -16,6 +16,17 @@ updates:
       rust:
         update-types: [minor, patch]
 
+  # XcodeGen, which writes the UI tests' Xcode project. Pinned exactly; a bump
+  # changes Package.swift and Package.resolved there.
+  - package-ecosystem: swift
+    directory: /tools/generate-xcodeproj
+    schedule:
+      interval: weekly
+      day: monday
+    labels: ['type: dependencies']
+    commit-message:
+      prefix: deps
+
   # Actions are pinned by commit; Dependabot moves the pin and its version
   # comment together.
   - package-ecosystem: github-actions
