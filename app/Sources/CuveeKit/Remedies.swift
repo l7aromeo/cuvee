@@ -20,9 +20,11 @@ extension AppModel {
     }
 
     /// Whether the remedy's row can be ticked, with the row's own reason
-    /// when it cannot; nil for a setting Cuvee does not change.
+    /// when it cannot; nil for a setting Cuvee does not change. Nothing
+    /// can while a run goes, as with every other change in the window.
     public func eligibility(of remedy: Remedy, on runner: Runner) -> Eligibility? {
         guard let row = row(of: remedy, on: runner) else { return nil }
+        if run.isRunning { return .unavailable(busyNote ?? Self.remedyWaitsForRun) }
         if row.target == runner.path { return eligibility(of: runner, in: row.section) }
         guard let bottle = bottles.first(where: { $0.path == row.target }) else {
             return .unavailable(Self.remedyBottleGone)
@@ -32,9 +34,12 @@ extension AppModel {
 
     /// Why the remedy's row cannot be ticked, in the words its line shows:
     /// a runner's blocker briefly, since the page says its whole sentence
-    /// once at the top, and any other reason in full. Nil when it can be.
+    /// once at the top, and any other reason in full. Nil when it can be,
+    /// and while a run goes, which the page also says once at the top.
     public func hold(of remedy: Remedy, on runner: Runner) -> String? {
-        guard case .unavailable(let reason)? = eligibility(of: remedy, on: runner) else { return nil }
+        guard !run.isRunning, case .unavailable(let reason)? = eligibility(of: remedy, on: runner) else {
+            return nil
+        }
         if let row = row(of: remedy, on: runner), row.target == runner.path,
             unavailableReason(row.section) == nil, let blocker = runner.blockers.first
         {
@@ -90,4 +95,6 @@ extension AppModel {
     }
 
     public static let remedyBottleGone = "The bottle is no longer listed. Check again."
+    /// Why a fix waits while a run goes, should the run name no target.
+    public static let remedyWaitsForRun = "Cuvee is working. Changes wait until it is done."
 }

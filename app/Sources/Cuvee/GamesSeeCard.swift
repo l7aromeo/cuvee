@@ -213,8 +213,14 @@ private struct RemedyLine: View {
             Button(queueTitle) { Task { await model.queue(remedy, on: runner) } }
                 .controlSize(.small)
                 .disabled(model.eligibility(of: remedy, on: runner)?.canTick != true)
-                .help("Ticks the row, so Apply makes this change.")
+                .help(queueHelp)
         }
+    }
+
+    /// What the button does, or why it waits.
+    private var queueHelp: String {
+        if case .unavailable(let why)? = model.eligibility(of: remedy, on: runner) { return why }
+        return "Ticks the row, so Apply makes this change."
     }
 
     /// The button's words: a card is picked as well as queued.

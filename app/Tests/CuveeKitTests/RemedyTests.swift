@@ -277,3 +277,30 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(Set(needs).count == kinds.count)
     #expect(needs.allSatisfy { $0.hasPrefix("Needs ") && $0.hasSuffix(".") })
 }
+
+// MARK: - While a run goes
+
+@Test @MainActor func aFixWaitsWhileARunGoesAndThePageSaysWhyOnce() async throws {
+    let model = AppModel(
+        engine: PreviewEngine(scenario: .nvapiLeftAsIs, stepDelay: .milliseconds(60)),
+        sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
+        cardStore: MemoryCardStore(previewOn5090), isSampleData: true)
+    await model.refresh()
+    let runner = try preview(model)
+    let card = model.card(for: runner)
+    model.setSelected(true, Sample.yaaglZZZ, in: .wine)
+    let apply = Task { await model.apply() }
+    while !model.run.isRunning { await Task.yield() }
+    let busy = try #require(model.busyNote)
+    for remedy: CuveeKit.Remedy in [.gpuIdentity, .dxmt, .card(.rtx4090), .otherDXMTBuild] {
+        #expect(model.eligibility(of: remedy, on: runner) == .unavailable(busy))
+        // The page says it at the top; each fix's line does not repeat it.
+        #expect(model.hold(of: remedy, on: runner) == nil)
+        await model.queue(remedy, on: runner)
+    }
+    #expect(!model.isSelected(runner.path, in: .wine))
+    #expect(!model.isSelected(runner.path, in: .dxmt))
+    #expect(model.card(for: runner) == card)
+    model.cancelRun()
+    await apply.value
+}
