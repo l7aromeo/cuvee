@@ -99,6 +99,29 @@ pub enum TargetOutcome {
     Refused { reason: String },
     /// A part failed (and was put back as it was); the reason names it.
     Failed { reason: String },
+    /// Not reached because the run was cancelled: left as it was, and still
+    /// to do.
+    Cancelled { reason: String },
+}
+
+impl TargetOutcome {
+    /// Left alone on purpose for `reason`.
+    pub(crate) fn refused(reason: impl Into<String>) -> TargetOutcome {
+        TargetOutcome::Refused {
+            reason: reason.into(),
+        }
+    }
+
+    /// The sentence that says why, for every outcome that has one.
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            TargetOutcome::Done | TargetOutcome::Unchanged => None,
+            TargetOutcome::PartlyDone { reason }
+            | TargetOutcome::Refused { reason }
+            | TargetOutcome::Failed { reason }
+            | TargetOutcome::Cancelled { reason } => Some(reason),
+        }
+    }
 }
 
 /// How file outcomes fold into one: any failure makes the target Failed;

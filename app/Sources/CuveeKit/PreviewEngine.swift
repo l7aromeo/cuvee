@@ -104,6 +104,12 @@ public actor PreviewEngine: PatchEngine {
     /// How many checks of the disk succeed before every later one fails, to
     /// show a page after a failed check; nil when none fails.
     private var checksBeforeFailing: Int?
+    /// True while the sample's macOS refuses every change inside a
+    /// CrossOver's bundle, as it does for an app without App Management.
+    private var deniesAppManagement: Bool
+    /// True once a job was refused for it. Like macOS, the sample then
+    /// answers checks of the disk with the refusal too, until it is granted.
+    private var refusedAppManagement = false
 
     public init(
         scenario: Scenario = .typical,
@@ -114,7 +120,8 @@ public actor PreviewEngine: PatchEngine {
         diskImageSize: Int64? = PreviewEngine.diskImageSize,
         endsSessionAtDownload: Bool = false,
         downloadPause: Duration? = nil,
-        checksBeforeFailing: Int? = nil
+        checksBeforeFailing: Int? = nil,
+        deniesAppManagement: Bool = false
     ) {
         let sample = Sample.make(scenario)
         runners = sample.runners
@@ -138,6 +145,19 @@ public actor PreviewEngine: PatchEngine {
         self.endsSessionAtDownload = endsSessionAtDownload
         self.downloadPause = downloadPause
         self.checksBeforeFailing = checksBeforeFailing
+        self.deniesAppManagement = deniesAppManagement
+    }
+
+    /// The user turned on App Management for Cuvee: the sample's macOS lets
+    /// it change bundles from now on.
+    public func grantAppManagement() {
+        deniesAppManagement = false
+        refusedAppManagement = false
+    }
+
+    /// The engine's sentence for a bundle macOS would not let Cuvee change.
+    static func needsAppManagement(_ runner: Runner) -> String {
+        "Cuvee needs App Management to change \(runner.name). Turn Cuvee on in System Settings › Privacy & Security › App Management, then check again."
     }
 
     public func setAcceptsSession(_ accepts: Bool) {
@@ -165,7 +185,14 @@ public actor PreviewEngine: PatchEngine {
             guard left > 0 else { throw EngineError.failed(Sample.checkFailure) }
             checksBeforeFailing = left - 1
         }
-        return runners.filter { !pickedByHand.contains($0.path) }
+        let listed = runners.filter { !pickedByHand.contains($0.path) }
+        guard refusedAppManagement else { return listed }
+        return listed.map { runner in
+            guard runner.kind == .crossover else { return runner }
+            var refused = runner
+            refused.blockers.append(Blocker(.needsAppManagement, Self.needsAppManagement(runner)))
+            return refused
+        }
     }
 
     public func inspectRunner(at url: URL) async throws -> Runner {
@@ -296,6 +323,12 @@ public actor PreviewEngine: PatchEngine {
         _ job: Job, cancellation: Cancellation, emit: @Sendable (JobEvent) -> Void
     ) async throws {
         try refuseBottlesWhereThereAreNone(job)
+        if deniesAppManagement,
+            let crossover = runners.first(where: { $0.kind == .crossover && job.targets.contains($0.path) })
+        {
+            refusedAppManagement = true
+            throw EngineError.needsAppManagement(Self.needsAppManagement(crossover))
+        }
         let targets = job.targets
         var downloaded = true
         switch job {
@@ -306,10 +339,12 @@ public actor PreviewEngine: PatchEngine {
                 endsSessionAtDownload = false
                 throw Sample.signInNeeded
             }
+            emit(.step(Sample.keychainStep))
             downloaded = try await download(
                 "GPTK \(version.version)", size: diskImageSize ?? Self.diskImageSize, total: diskImageSize,
                 cancellation: cancellation, emit: emit)
         case .installDXMT(let build?, let d3d12, _, _, _):
+            emit(.step(Sample.keychainStep))
             downloaded = try await download(
                 "DXMT \(build.shortName)" + (d3d12 ? " with Direct3D 12" : ""), size: Self.dxmtArchiveSize,
                 total: Self.dxmtArchiveSize, cancellation: cancellation, emit: emit)
@@ -318,7 +353,7 @@ public actor PreviewEngine: PatchEngine {
         }
         guard downloaded else {
             emit(.log("Download cancelled; the partial file was removed."))
-            for target in targets { emit(.finished(target: target, .unchanged)) }
+            for target in targets { emit(.finished(target: target, .cancelled)) }
             return
         }
         for step in Self.steps(for: job) {
@@ -332,7 +367,7 @@ public actor PreviewEngine: PatchEngine {
             let name = target.lastPathComponent
             if cancellation.isCancelled {
                 emit(.log("\(name): left as it was, cancelled"))
-                emit(.finished(target: target, .unchanged))
+                emit(.finished(target: target, .cancelled))
                 continue
             }
             emit(.step("Updating \(name)"))
@@ -829,6 +864,9 @@ enum Sample {
     /// The engine's note on a patch redone from the installed file, which
     /// it does when no original of the build is kept.
     static let redone = "Redone from the installed file."
+    /// The engine's step while it reads the signing key, which macOS may
+    /// hold until the user answers its Keychain prompt.
+    static let keychainStep = "Waiting for the Keychain to open Cuvee's signing key"
     static let noOriginalKept =
         "No original of CrossOver's GPTK was kept, because another tool had replaced it first. "
         + "Reinstall CrossOver to get it back."

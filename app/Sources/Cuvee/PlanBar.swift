@@ -85,13 +85,7 @@ struct PlanBar: View {
         model.applyBlockedReason.map { [$0] } ?? model.leftOutReasons
     }
 
-    private var queued: String {
-        switch model.tickedCount {
-        case 0: "No changes queued"
-        case 1: "1 change queued"
-        case let count: "\(count) changes queued"
-        }
-    }
+    private var queued: String { model.queuedSummary }
 }
 
 /// What Cuvee did in this launch: the log, selectable and copyable.

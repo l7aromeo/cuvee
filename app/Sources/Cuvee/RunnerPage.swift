@@ -14,7 +14,7 @@ struct RunnerPage: View {
                 if let failed = model.checkFailedNote {
                     // Above everything: every state below is an earlier check's.
                     PageWarning(text: failed) {
-                        Button("Try Again") { Task { await model.refresh() } }
+                        Button("Try Again") { Task { await model.checkAgain() } }
                             .controlSize(.small)
                             .disabled(model.run.isRunning || model.detection.isLoading)
                     }
@@ -26,7 +26,9 @@ struct RunnerPage: View {
                         .foregroundStyle(Palette.secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let blocker = runner.blockers.first {
+                if runner.kind == .crossover, model.needsAppManagement {
+                    AppManagementWarning(model: model, runner: runner)
+                } else if let blocker = runner.blockers.first {
                     // Said once for the whole runner, not on every row.
                     PageWarning(text: blocker.message)
                 }
@@ -78,11 +80,7 @@ struct RunnerPage: View {
             Spacer()
             Button("Restore Originals") { Task { await model.restoreAll(of: runner) } }
                 .disabled(restorable.isEmpty || model.run.isRunning)
-                .help(
-                    model.busyNote
-                        ?? (restorable.isEmpty
-                            ? "Nothing of Cuvee's on this runner can be put back."
-                            : "Put back the vendor's original files of every component Cuvee changed here."))
+                .help(model.busyNote ?? restoreHelp)
         }
     }
 
@@ -112,6 +110,19 @@ struct RunnerPage: View {
     /// The runner's components that Restore can put back.
     private var restorable: [PatchSection] {
         model.sections(of: runner).filter { model.canRestore(runner: runner, in: $0) }
+    }
+
+    /// What Restore Originals does, or why it waits.
+    private var restoreHelp: String {
+        guard restorable.isEmpty else {
+            return "Put back the vendor's original files of every component Cuvee changed here."
+        }
+        if let waits = model.restoreWaits(runner: runner),
+            model.sections(of: runner).contains(where: { model.hasRestore(runner: runner, in: $0) })
+        {
+            return waits
+        }
+        return "Nothing of Cuvee's on this runner can be put back."
     }
 }
 
@@ -160,7 +171,8 @@ private struct ComponentRow: View {
                 isOn: Binding(
                     get: { model.isSelected(runner.path, in: section) },
                     set: { model.setSelected($0, runner.path, in: section) }),
-                canRestore: model.canRestore(runner: runner, in: section),
+                canRestore: model.hasRestore(runner: runner, in: section),
+                restoreWaits: model.restoreWaits(runner: runner),
                 isBusy: model.run.isRunning,
                 result: model.results[ResultKey(section, runner.path)],
                 resultNotes: model.resultNotes[ResultKey(section, runner.path)] ?? [],
@@ -200,13 +212,7 @@ private struct ComponentRow: View {
         }
     }
 
-    private var title: String {
-        switch section {
-        case .wine: "GPU identity"
-        case .gptk: "Game Porting Toolkit"
-        case .dxmt: "DXMT"
-        }
-    }
+    private var title: String { section.title }
 
     private var summary: String {
         switch section {
@@ -293,7 +299,7 @@ struct BottlesCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Button("Choose Bottle…") { chooseBottle() }
-                        Button("Check Again") { Task { await model.refresh() } }
+                        Button("Check Again") { Task { await model.checkAgain() } }
                             .disabled(!model.canCheckAgain)
                     }
                     .controlSize(.small)
@@ -423,6 +429,29 @@ struct PageWarning<Accessory: View>: View {
 extension PageWarning where Accessory == EmptyView {
     init(text: String) {
         self.init(text: text) { EmptyView() }
+    }
+}
+
+/// What to do when macOS will not let Cuvee change a CrossOver's bundle: a
+/// plain sentence, the button to the exact pane of System Settings with a
+/// line on what to turn on there, and Check Again for afterwards.
+struct AppManagementWarning: View {
+    let model: AppModel
+    let runner: Runner
+
+    var body: some View {
+        PageWarning(text: "Cuvee needs App Management to change \(runner.name).") {
+            Text(AppModel.appManagementGuide)
+                .font(PageType.secondary)
+                .foregroundStyle(Palette.secondaryInk)
+            HStack {
+                Button("Open Settings") { model.openAppManagementSettings() }
+                    .buttonStyle(.borderedProminent)
+                Button("Check Again") { Task { await model.checkAgain() } }
+                    .disabled(!model.canCheckAgain)
+            }
+            .controlSize(.small)
+        }
     }
 }
 

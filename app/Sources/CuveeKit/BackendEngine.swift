@@ -288,6 +288,8 @@ extension BackendEngine {
         case .GptkNotEntitled(let message): return .gptkNotEntitled(message)
         case .NoGptkListed(let message): return .noGPTKListed(message)
         case .Cancelled(let message): return .cancelled(message)
+        case .Blocked(let blockers, let message) where blockers.contains { $0.kind == .needsAppManagement }:
+            return .needsAppManagement(message)
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),
             .NoBottles(_, _, let message), .Blocked(_, let message), .NothingNamed(let message),
             .Failed(let message):
@@ -674,6 +676,7 @@ extension BackendEngine {
             case .cannotCheckRunning: .cannotCheckRunning
             case .awaitingFirstLaunch: .awaitingFirstLaunch
             case .notWritable: .notWritable
+            case .needsAppManagement: .needsAppManagement
             case .notEnoughSpace: .notEnoughSpace
             }
         return Blocker(kind, blocker.message)
@@ -704,6 +707,7 @@ extension BackendEngine {
         case .unchanged: .unchanged
         case .partlyDone(let reason): .partlyDone(reason)
         case .refused(let reason): .refused(reason)
+        case .cancelled: .cancelled
         case .failed(let reason): .failed(reason)
         }
     }

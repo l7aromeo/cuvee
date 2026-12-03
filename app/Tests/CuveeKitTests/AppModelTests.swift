@@ -396,7 +396,7 @@ private struct CommitsFirstEngine: PatchEngine {
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     await model.apply()
     #expect(model.results[ResultKey(.wine, Sample.crossOverPreview)] == .done)
-    #expect(model.run == .finished(Tally(changed: 2)))
+    #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(changed: 1))))
     // The new state comes from asking the engine again, not from the result.
     #expect(model.runners.first { $0.path == Sample.crossOverPreview }?.wine == .patched)
     #expect(model.log.contains { $0.text.hasPrefix("Finished") })
@@ -413,7 +413,7 @@ private struct CommitsFirstEngine: PatchEngine {
         Issue.record("the locked bottle must report its failure")
         return
     }
-    #expect(model.run == .finished(Tally(changed: 1, failed: 1)))
+    #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(failed: 1))))
 }
 
 @Test @MainActor func targetWithoutAResultIsReportedAsFailed() async throws {
@@ -482,7 +482,7 @@ private struct CommitsFirstEngine: PatchEngine {
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     await model.apply()
     #expect(model.results[ResultKey(.wine, steam)] == .failed("the engine stopped"))
-    #expect(model.run == .finished(Tally(changed: 1, failed: 1)))
+    #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(failed: 1))))
 }
 
 @Test @MainActor func targetsTheEngineNeverReportedAreCountedAsFailed() async {
@@ -491,7 +491,7 @@ private struct CommitsFirstEngine: PatchEngine {
     await model.refresh()
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     await model.apply()
-    #expect(model.run == .finished(Tally(failed: 2)))
+    #expect(model.run == .finished(Tally(runners: Count(failed: 1), bottles: Count(failed: 1))))
 }
 
 // MARK: - The log

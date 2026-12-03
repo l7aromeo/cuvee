@@ -387,6 +387,7 @@ func everySummaryHasItsState(_ summary: PatchSummary, _ state: PatchState) {
     (.partlyDone(reason: "win32u.so was left alone"), .partlyDone("win32u.so was left alone")),
     (.refused(reason: "Left alone"), .refused("Left alone")),
     (.failed(reason: "codesign failed"), .failed("codesign failed")),
+    (.cancelled(reason: "Cancelled before DXMT went in"), .cancelled),
 ])
 func everyTargetOutcomeHasItsOutcome(_ outcome: TargetOutcome, _ expected: Outcome) {
     #expect(BackendEngine.outcome(outcome) == expected)
@@ -464,6 +465,26 @@ func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
     _ error: CuveeBackend.EngineError, _ expected: CuveeKit.EngineError
 ) {
     #expect(BackendEngine.translate(error) == expected)
+}
+
+/// A job macOS stopped for want of App Management keeps its own case, so
+/// the window can send the user to the pane; any other blocker stays a
+/// plain failure.
+@Test func aJobStoppedForAppManagementSaysSo() {
+    let message = "Cuvee needs App Management to change CrossOver."
+    let blocker = CuveeBackend.Blocker(kind: .needsAppManagement, path: "/Applications/CrossOver.app", message: message)
+    #expect(
+        BackendEngine.translate(CuveeBackend.EngineError.Blocked(blockers: [blocker], message: message))
+            == .needsAppManagement(message))
+    let running = CuveeBackend.Blocker(kind: .running, path: "/Applications/CrossOver.app", message: "running")
+    #expect(
+        BackendEngine.translate(CuveeBackend.EngineError.Blocked(blockers: [running], message: "running"))
+            == .failed("running"))
+}
+
+@Test func anAppManagementBlockerKeepsItsKind() {
+    let blocker = CuveeBackend.Blocker(kind: .needsAppManagement, path: "/Applications/CrossOver.app", message: "m")
+    #expect(BackendEngine.blocker(blocker) == Blocker(.needsAppManagement, "m"))
 }
 
 @Test func anAppErrorPassesThroughUnchanged() {
@@ -584,7 +605,8 @@ private let lockedKeychain = "The Keychain is locked."
     let (events, error) = await drain(world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job))
 
     #expect(isFailure(try #require(error), containing: lockedKeychain))
-    #expect(events == [.cookies(madeUpReturned)])
+    // The sample says the same while it would wait on the Keychain.
+    #expect(events == [.step(Sample.keychainStep), .cookies(madeUpReturned)])
 }
 
 /// The engine's sentence for a job that names nothing it can work from.

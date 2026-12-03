@@ -60,7 +60,7 @@ struct ContentView: View {
             }
             ToolbarItem {
                 Button {
-                    Task { await model.refresh() }
+                    Task { await model.checkAgain() }
                 } label: {
                     Label("Check Again", systemImage: "arrow.clockwise")
                 }
@@ -137,7 +137,7 @@ private struct EmptyPage: View {
                 ProgressView("Checking this Mac…")
             } else if let failure = model.detection.failure {
                 Note(text: "Could not check this Mac: \(failure)", symbol: "exclamationmark.octagon.fill", tint: .red)
-                Button("Try Again") { Task { await model.refresh() } }
+                Button("Try Again") { Task { await model.checkAgain() } }
             } else {
                 Text("No CrossOver or Yaagl edition found")
                     .font(PageType.title)

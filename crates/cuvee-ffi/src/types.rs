@@ -225,6 +225,9 @@ pub enum BlockerKind {
     CannotCheckRunning,
     AwaitingFirstLaunch,
     NotWritable,
+    /// macOS refused a write inside another app's bundle because Cuvee does
+    /// not have App Management; the path is the bundle.
+    NeedsAppManagement,
     /// A volume lacks the space an install needs; the sentence gives both
     /// sizes.
     NotEnoughSpace,
@@ -250,6 +253,7 @@ impl From<core::Blocker> for Blocker {
             core::Blocker::CannotCheckRunning { app, .. } => (BlockerKind::CannotCheckRunning, app),
             core::Blocker::AwaitingFirstLaunch { app } => (BlockerKind::AwaitingFirstLaunch, app),
             core::Blocker::NotWritable { path } => (BlockerKind::NotWritable, path),
+            core::Blocker::NeedsAppManagement { app } => (BlockerKind::NeedsAppManagement, app),
             core::Blocker::NotEnoughSpace { path, .. } => (BlockerKind::NotEnoughSpace, path),
         };
         Blocker {
@@ -510,9 +514,19 @@ impl From<core::Bottle> for Bottle {
 pub enum TargetOutcome {
     Done,
     Unchanged,
-    PartlyDone { reason: String },
-    Refused { reason: String },
-    Failed { reason: String },
+    PartlyDone {
+        reason: String,
+    },
+    Refused {
+        reason: String,
+    },
+    Failed {
+        reason: String,
+    },
+    /// Not reached because the run was cancelled; still to do.
+    Cancelled {
+        reason: String,
+    },
 }
 
 impl From<core::TargetOutcome> for TargetOutcome {
@@ -523,6 +537,7 @@ impl From<core::TargetOutcome> for TargetOutcome {
             core::TargetOutcome::PartlyDone { reason } => TargetOutcome::PartlyDone { reason },
             core::TargetOutcome::Refused { reason } => TargetOutcome::Refused { reason },
             core::TargetOutcome::Failed { reason } => TargetOutcome::Failed { reason },
+            core::TargetOutcome::Cancelled { reason } => TargetOutcome::Cancelled { reason },
         }
     }
 }

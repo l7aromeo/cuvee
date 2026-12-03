@@ -466,6 +466,11 @@ fn a_blocker_keeps_its_kind_its_path_and_the_engine_s_sentence() {
             &file,
         ),
         (
+            core::Blocker::NeedsAppManagement { app: app.clone() },
+            BlockerKind::NeedsAppManagement,
+            &app,
+        ),
+        (
             core::Blocker::NotEnoughSpace {
                 path: app.clone(),
                 needed: 3_000_000_000,
@@ -1038,6 +1043,12 @@ fn an_install_whose_key_store_fails_stops_with_the_app_s_sentence_before_apple_i
     assert!(
         matches!(&result, Err(EngineError::Failed { message }) if message.contains("The Keychain is locked.")),
         "{result:?}"
+    );
+    // Only the step that says the run waits on the Keychain.
+    let steps = std::mem::take(&mut *heard.steps.lock().unwrap());
+    assert_eq!(
+        steps,
+        ["Waiting for the Keychain to open Cuvee's signing key"]
     );
     assert!(heard.heard_nothing());
     assert_eq!(jar.cookies(), made_up_cookies());

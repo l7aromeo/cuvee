@@ -294,7 +294,7 @@ private func tickGPTK(_ model: AppModel) async {
     #expect(!model.isAskingForGPTKTerms)
     #expect(!terms.acceptedGPTKTerms)
     #expect(engine.jobs.isEmpty)
-    #expect(model.log.last?.text == "Apple's GPTK terms were not accepted; nothing was downloaded")
+    #expect(model.log.last?.text == "Apple's GPTK terms were not accepted; GPTK was left out")
 }
 
 @Test @MainActor func applyingWithoutAGPTKDownloadAsksForNoTerms() async {
@@ -352,7 +352,7 @@ private func tickGPTK(_ model: AppModel) async {
     #expect(model.run == .finished(Tally(unchanged: 1)))
 }
 
-@Test @MainActor func aJobTheEngineEndsAsCancelledLeavesItsTargetsAsTheyWere() async {
+@Test @MainActor func aJobTheEngineEndsAsCancelledLeavesItsTargetsToDo() async {
     let engine = SteppedEngine()
     let (model, _) = signedInModel(engine)
     await tickGPTK(model)
@@ -363,8 +363,8 @@ private func tickGPTK(_ model: AppModel) async {
     let sentence = "The install was cancelled before anything changed."
     engine.latest?.finish(throwing: EngineError.cancelled(sentence))
     await apply.value
-    #expect(model.results[ResultKey(.gptk, preview)] == .unchanged)
-    #expect(model.run == .finished(Tally(unchanged: 1)))
+    #expect(model.results[ResultKey(.gptk, preview)] == .cancelled)
+    #expect(model.run == .finished(Tally(cancelled: 1)))
     #expect(model.log.contains { $0.text == sentence })
     #expect(!model.log.contains { $0.text.hasPrefix("Failed") })
     #expect(model.appleSession?.hasAccountCookie == true)
@@ -405,9 +405,9 @@ private func tickGPTK(_ model: AppModel) async {
     engine.latest?.yield(.finished(target: preview, .unchanged))
     engine.latest?.finish()
     await apply.value
-    // The DXMT job was never started; its row is as it was.
+    // The DXMT job was never started; its row is as it was, still to do.
     #expect(engine.jobs.count == 1)
-    #expect(model.results[ResultKey(.dxmt, preview)] == .unchanged)
+    #expect(model.results[ResultKey(.dxmt, preview)] == .cancelled)
 }
 
 @Test(arguments: [
@@ -475,7 +475,7 @@ private func install(_ runners: [URL] = [preview]) -> Job {
     #expect(totals.allSatisfy { $0 == nil })
 }
 
-@Test func aCancelledSampleInstallLeavesEveryTargetUnchanged() async throws {
+@Test func aCancelledSampleInstallLeavesEveryTargetToDo() async throws {
     let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero)
     let cancellation = Cancellation()
     cancellation.cancel()
@@ -485,18 +485,18 @@ private func install(_ runners: [URL] = [preview]) -> Job {
         events.filter {
             if case .finished = $0 { return true }
             return false
-        } == [.finished(target: preview, .unchanged), .finished(target: Sample.crossOver, .unchanged)])
+        } == [.finished(target: preview, .cancelled), .finished(target: Sample.crossOver, .cancelled)])
     #expect(try await engine.listRunners().first { $0.path == preview }?.gptk == .stock(version: "3.0"))
 }
 
-@Test func aCancelledSampleJobWithoutADownloadLeavesEachTargetUnchanged() async throws {
+@Test func aCancelledSampleJobWithoutADownloadLeavesEachTargetToDo() async throws {
     let engine = PreviewEngine(scenario: .typical, stepDelay: .zero)
     let cancellation = Cancellation()
     cancellation.cancel()
     let events = try await events(
         of: .applyWineIdentity(runner: preview, bottles: []), on: engine, cancellation: cancellation)
     #expect(events.contains(.log("CrossOver Preview.app: left as it was, cancelled")))
-    #expect(events.last == .finished(target: preview, .unchanged))
+    #expect(events.last == .finished(target: preview, .cancelled))
     #expect(try await engine.listRunners().first { $0.path == preview }?.wine == .patchedEarlierIdentity)
 }
 

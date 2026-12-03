@@ -16,7 +16,7 @@ use crate::github::{
 use crate::jobs::TargetOutcome;
 use crate::patch::testing::FakeSigner;
 use crate::paths::Paths;
-use crate::signing::testing::{identity, kept};
+use crate::signing::testing::{KEY_READ, Sequence, identity, kept};
 use crate::testing::{Server, answer};
 use crate::{digest, dxmt};
 
@@ -188,6 +188,7 @@ fn a_release_is_downloaded_checked_gathered_and_signed() {
     assert_eq!(
         *sink.steps.borrow(),
         [
+            signing::KEYCHAIN_STEP,
             "Downloading DXMT v0.80",
             "Checking DXMT v0.80",
             "Signing DXMT v0.80"
@@ -196,6 +197,31 @@ fn a_release_is_downloaded_checked_gathered_and_signed() {
     let size = setup.archive.len() as u64;
     assert_eq!(sink.progress.borrow().last(), Some(&(size, Some(size))));
     assert!(sink.lines.borrow().is_empty());
+}
+
+#[test]
+fn the_run_says_it_waits_on_the_keychain_while_the_key_is_read() {
+    let setup = Setup::release();
+    let sequence = Sequence::default();
+    let store = sequence.store(Box::new(kept(&setup.paths.signing(), identity())));
+    let engine = Engine::new(setup.paths.clone())
+        .with_github(GithubClient::local(
+            setup.server.port,
+            Duration::from_secs(2),
+        ))
+        .with_signer(Box::new(FakeSigner::default()))
+        .with_key_store(Box::new(store));
+    engine
+        .prepare_dxmt(
+            &DxmtBuild::Release(release(&setup.archive)),
+            &sequence,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        sequence.events()[..3],
+        [signing::KEYCHAIN_STEP, KEY_READ, "Downloading DXMT v0.80"]
+    );
 }
 
 #[test]
@@ -277,7 +303,10 @@ fn a_cancel_on_the_last_chunk_still_stops() {
         .unwrap_err();
     assert!(matches!(error, Error::Cancelled), "{error:?}");
     assert!(setup.left().is_empty());
-    assert_eq!(*sink.steps.borrow(), ["Downloading DXMT v0.80"]);
+    assert_eq!(
+        *sink.steps.borrow(),
+        [signing::KEYCHAIN_STEP, "Downloading DXMT v0.80"]
+    );
 }
 
 /// Cancels once the progress reaches `at` bytes: the download's last
@@ -542,6 +571,7 @@ fn a_commit_build_comes_from_the_mirror_in_two_halves_with_d3d12() {
     assert_eq!(
         *sink.steps.borrow(),
         [
+            signing::KEYCHAIN_STEP,
             "Downloading DXMT f0f9000",
             "Checking DXMT f0f9000",
             "Signing DXMT f0f9000"

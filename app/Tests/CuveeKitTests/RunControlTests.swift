@@ -88,7 +88,9 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     }
     // One outcome for every row the run wrote to: each component of the
     // runner, and the bottles its Wine restore takes the identity from.
-    #expect(tally.changed + tally.unchanged + tally.partlyDone + tally.refused + tally.failed == model.results.count)
+    #expect(
+        tally.changed + tally.unchanged + tally.partlyDone + tally.refused + tally.failed + tally.cancelled
+            == model.results.count)
     #expect(Set(model.results.keys.filter { $0.target == preview }.map(\.section)) == Set(restorable))
 }
 
@@ -102,7 +104,7 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     model.cancelRun()
     await all.value
     #expect(finishedLines(model).count == 1)
-    #expect(model.results[ResultKey(last, preview)] == .unchanged)
+    #expect(model.results[ResultKey(last, preview)] == .cancelled)
 }
 
 @Test @MainActor func restoreOriginalsWaitsForTheRunningApply() async throws {
@@ -129,14 +131,16 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     model.cancelRun()
     await apply.value
     #expect(await engine.jobs.count == 1)
-    #expect(model.results[ResultKey(.dxmt, preview)] == .unchanged)
-    // The job not started is in the outcome, as a row left as it was.
+    #expect(model.results[ResultKey(.dxmt, preview)] == .cancelled)
+    // The job not started is in the outcome, as a row still to do.
     guard case .finished(let tally) = model.run else {
         Issue.record("The run is \(model.run)")
         return
     }
-    #expect(tally.changed + tally.unchanged + tally.partlyDone + tally.refused + tally.failed == model.results.count)
-    #expect(model.log.contains { $0.text == "Not started, cancelled: \(preview.lastPathComponent)" })
+    #expect(
+        tally.changed + tally.unchanged + tally.partlyDone + tally.refused + tally.failed + tally.cancelled
+            == model.results.count)
+    #expect(model.log.contains { $0.text == "Not started, cancelled: DXMT for CrossOver Preview" })
 }
 
 // MARK: - A session that ends mid-run

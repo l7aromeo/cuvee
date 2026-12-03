@@ -292,5 +292,7 @@ private let madeUpRelease = GptkRelease(
         guard case EngineError.Failed(let message) = error else { return false }
         return message.contains("The Keychain is locked.")
     }
-    #expect(heard.heardNothing)
+    // Only the step that says the run waits on the Keychain.
+    #expect(heard.steps == ["Waiting for the Keychain to open Cuvee's signing key"])
+    #expect(heard.lines.isEmpty && heard.finished.isEmpty)
 }

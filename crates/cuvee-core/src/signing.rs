@@ -32,6 +32,10 @@ use crate::authenticode::issued_by;
 /// RSA modulus size for both keys: 3072 bits is 128-bit security
 /// (NIST SP 800-57), enough for the certificates' whole lifetime.
 pub const KEY_BITS: usize = 3072;
+/// The step a job shows while it reads the signing key. macOS may hold the
+/// read until the user answers its Keychain prompt, so the window says what
+/// the run waits on rather than an earlier step.
+pub(crate) const KEYCHAIN_STEP: &str = "Waiting for the Keychain to open Cuvee's signing key";
 /// How long both certificates are valid: ten 365-day years, in seconds.
 /// Long, because the root's key is dropped once it has issued the leaf:
 /// a new leaf needs a new root, registered again in every bottle.
@@ -398,6 +402,71 @@ pub(crate) mod testing {
             .save(identity.key.to_pkcs8_der().unwrap().as_bytes())
             .unwrap();
         store
+    }
+
+    /// What [`Sequence`] records when the key is read from its store.
+    pub(crate) const KEY_READ: &str = "the key store is read";
+
+    /// A job's steps and the reads of its key store, in the order they
+    /// came, so a test sees what the window showed while the Keychain
+    /// was asked.
+    #[derive(Clone, Default)]
+    pub(crate) struct Sequence(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl Sequence {
+        pub(crate) fn events(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+
+        fn push(&self, event: &str) {
+            self.0.lock().unwrap().push(event.to_owned());
+        }
+
+        /// A key store that records each read here, then answers as
+        /// `inner` does.
+        pub(crate) fn store(&self, inner: Box<dyn super::KeyStore>) -> SequencedStore {
+            SequencedStore {
+                inner,
+                sequence: self.clone(),
+            }
+        }
+    }
+
+    impl crate::jobs::JobSink for Sequence {
+        fn step(&self, text: &str) {
+            self.push(text);
+        }
+        fn log(&self, _: &str) {}
+        fn target_finished(&self, _: &std::path::Path, _: &crate::jobs::TargetOutcome) {}
+    }
+
+    pub(crate) struct SequencedStore {
+        inner: Box<dyn super::KeyStore>,
+        sequence: Sequence,
+    }
+
+    impl super::KeyStore for SequencedStore {
+        fn load(&self) -> Result<Option<Vec<u8>>, String> {
+            self.sequence.push(KEY_READ);
+            self.inner.load()
+        }
+
+        fn save(&self, key: &[u8]) -> Result<(), String> {
+            self.inner.save(key)
+        }
+    }
+
+    /// A key store the user would not let Cuvee read.
+    pub(crate) struct DeniedStore;
+
+    impl super::KeyStore for DeniedStore {
+        fn load(&self) -> Result<Option<Vec<u8>>, String> {
+            Err("the user denied access".into())
+        }
+
+        fn save(&self, _: &[u8]) -> Result<(), String> {
+            Err("the user denied saving".into())
+        }
     }
 
     /// A second, unrelated throwaway chain with the same names.

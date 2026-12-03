@@ -18,7 +18,7 @@ use crate::gptk::{GptkSource, Verifier};
 use crate::patch::testing::FakeSigner;
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState, Outcome};
-use crate::signing::testing::{identity, kept};
+use crate::signing::testing::{DeniedStore, KEY_READ, Sequence, identity, kept};
 use crate::testing::{Server, answer, redirect};
 
 /// A bottle's user.reg before anything trusts Cuvee's root.
@@ -317,6 +317,7 @@ fn gptk_is_downloaded_once_installed_signed_and_put_back() {
     assert_eq!(
         *sink.steps.borrow(),
         [
+            signing::KEYCHAIN_STEP,
             "Downloading GPTK",
             "Checking GPTK",
             "Installing GPTK into CrossOver"
@@ -345,6 +346,31 @@ fn gptk_is_downloaded_once_installed_signed_and_put_back() {
     let restored = engine.restore_gptk(&[app], &[], &sink).unwrap();
     assert_eq!(outcomes(&restored), [TargetOutcome::Done]);
     assert_eq!(restored.installs[0].source, GptkSource::CodeWeavers);
+}
+
+#[test]
+fn the_run_says_it_waits_on_the_keychain_while_the_key_is_read() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let sequence = Sequence::default();
+    let engine = f
+        .engine_without_key()
+        .with_key_store(Box::new(sequence.store(Box::new(DeniedStore))));
+    let error = engine
+        .install_gptk(
+            &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
+            &[],
+            &release(),
+            &mut Fixture::cookies(),
+            &sequence,
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the signing key could not be read or saved: the user denied access"
+    );
+    assert_eq!(sequence.events(), [signing::KEYCHAIN_STEP, KEY_READ]);
 }
 
 #[test]
@@ -431,7 +457,7 @@ fn a_cancel_after_one_install_reports_it_and_leaves_the_rest() {
         outcomes(&report),
         [
             TargetOutcome::Done,
-            TargetOutcome::Refused {
+            TargetOutcome::Cancelled {
                 reason: "Cancelled before GPTK went in, so it was left as it was.".into()
             }
         ]
@@ -532,7 +558,7 @@ fn a_cancel_when_nothing_changed_is_reported_as_cancelled() {
     };
     let error = f.install(&engine, &apps, &sink, &cancel).unwrap_err();
     assert!(matches!(error, Error::Cancelled), "{error:?}");
-    let refused = TargetOutcome::Refused {
+    let refused = TargetOutcome::Cancelled {
         reason: "Cancelled before GPTK went in, so it was left as it was.".into(),
     };
     assert_eq!(
@@ -841,7 +867,7 @@ fn a_cancel_after_the_installs_leaves_the_bottles() {
     assert_eq!(outcomes(&report), [TargetOutcome::Done]);
     assert_eq!(
         bottle_outcomes(&report),
-        [TargetOutcome::Refused {
+        [TargetOutcome::Cancelled {
             reason: "Cancelled before GPTK reached it, so it was left as it was.".into()
         }]
     );
@@ -881,7 +907,7 @@ fn a_bottle_that_changed_counts_when_the_job_is_cancelled_after_it() {
         bottle_outcomes(&report),
         [
             TargetOutcome::Done,
-            TargetOutcome::Refused {
+            TargetOutcome::Cancelled {
                 reason: "Cancelled before GPTK reached it, so it was left as it was.".into()
             }
         ]
@@ -1281,4 +1307,37 @@ fn a_file_left_untouched_is_refused_and_carries_no_note() {
         }
     );
     assert_eq!(left.note, None, "nothing was redone");
+}
+
+/// Stands in for macOS refusing a write for want of App Management.
+fn refused(_: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(
+        rustix::io::Errno::PERM.raw_os_error(),
+    ))
+}
+
+#[test]
+fn a_bundle_refusing_the_write_stops_gptk_before_it_starts() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let bundle = || crate::gptk::tree::Manifest::of_tree(&app, None).unwrap();
+    let before = bundle();
+    let engine = f.engine().with_bundle_write(refused);
+    let mut cookies = Fixture::cookies();
+    let installed = engine.install_gptk(
+        &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
+        &[],
+        &release(),
+        &mut cookies,
+        &Recorder::default(),
+        &CancelToken::new(),
+    );
+    let restored = engine.restore_gptk(std::slice::from_ref(&app), &[], &Recorder::default());
+    for result in [installed.map(|_| ()), restored.map(|_| ())] {
+        assert!(
+            matches!(&result, Err(Error::Blocked { reasons }) if reasons == &[Blocker::NeedsAppManagement { app: app.clone() }]),
+            "{result:?}"
+        );
+    }
+    assert_eq!(bundle(), before);
 }

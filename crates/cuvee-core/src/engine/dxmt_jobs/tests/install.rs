@@ -430,7 +430,7 @@ fn a_cancel_after_one_runner_reports_it_and_leaves_the_rest() {
         outcomes(&report),
         [
             TargetOutcome::Done,
-            TargetOutcome::Refused {
+            TargetOutcome::Cancelled {
                 reason: CANCELLED_BEFORE.into()
             }
         ]
@@ -773,7 +773,7 @@ fn a_cancel_before_a_bottle_leaves_it() {
     assert_eq!(outcomes(&report), [TargetOutcome::Done]);
     assert_eq!(
         report.bottles[0].outcome,
-        TargetOutcome::Refused {
+        TargetOutcome::Cancelled {
             reason: CANCELLED_BEFORE_BOTTLE.into()
         }
     );
@@ -1255,4 +1255,37 @@ fn bottles_alone_cancelled_before_they_start_change_nothing() {
         )
         .unwrap_err();
     assert!(matches!(error, Error::Cancelled), "{error:?}");
+}
+
+/// Stands in for macOS refusing a write for want of App Management.
+fn refused(_: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(
+        rustix::io::Errno::PERM.raw_os_error(),
+    ))
+}
+
+#[test]
+fn a_bundle_refusing_the_write_stops_dxmt_before_it_starts() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let before = snapshot(&runners.crossover);
+    let engine = setup.job_engine(Vec::new()).with_bundle_write(refused);
+    let installed = setup.install_with(
+        &engine,
+        std::slice::from_ref(&runners.crossover),
+        &[],
+        &Recorder::new(None),
+    );
+    let restored = engine.restore_dxmt(
+        std::slice::from_ref(&runners.crossover),
+        &[],
+        &Recorder::new(None),
+    );
+    for result in [installed.map(|_| ()), restored.map(|_| ())] {
+        assert!(
+            matches!(&result, Err(Error::Blocked { reasons }) if reasons == &[Blocker::NeedsAppManagement { app: runners.crossover.clone() }]),
+            "{result:?}"
+        );
+    }
+    assert_eq!(snapshot(&runners.crossover), before);
 }

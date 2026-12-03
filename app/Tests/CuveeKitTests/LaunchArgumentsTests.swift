@@ -65,6 +65,11 @@ func everyUpdateAnswerIsAccepted(_ answer: SampleUpdater.Answer) throws {
     #expect(ending.startsSignedIn && ending.endsSessionAtDownload && !ending.slowDownload)
 }
 
+@Test func theSamplesMacOSMayRefuseAppManagement() throws {
+    #expect(try parse("--sample", "--sample-no-app-management").deniesAppManagement)
+    #expect(try !parse("--sample").deniesAppManagement)
+}
+
 @Test func theSignInOpensReachableOrNot() throws {
     let reachable = try parse("--sample", "--sample-sign-in")
     #expect(reachable.showSignIn && !reachable.signInUnreachable)
@@ -121,6 +126,7 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
               --sample-slow-download
               --sample-hand-picked
               --sample-recheck=fails
+              --sample-no-app-management
               --appearance=light|dark
               --glass-tint=a number from 0 to 1
             """)
@@ -164,7 +170,7 @@ func anOptionMissingItsValueIsRefused(_ argument: String) {
 
 @Test(arguments: [
     "--sample-apply=yes", "--sample-hand-picked=1", "--sample-signed-in=no", "--sample-session-ends=now",
-    "--sample-slow-download=2",
+    "--sample-slow-download=2", "--sample-no-app-management=yes",
 ])
 func aValueForAnOptionThatTakesNoneIsRefused(_ argument: String) {
     #expect(refusal("--sample", argument)?.contains(" accepts no value.") == true)
@@ -196,7 +202,7 @@ func aGlassTintOutsideZeroToOneIsRefused(_ tint: String) {
 
 @Test(arguments: [
     "--sample-apply", "--sample-sign-in", "--sample-update=found", "--sample-recheck=fails", "--sample-signed-in",
-    "--sample-session-ends", "--sample-slow-download",
+    "--sample-session-ends", "--sample-slow-download", "--sample-no-app-management",
 ])
 func aSampleOptionWithoutSampleIsRefused(_ argument: String) {
     #expect(refusal(argument) == "\(argument) works only with --sample.")

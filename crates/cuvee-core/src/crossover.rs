@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use crate::app_management;
 use crate::error::{Blocker, Error, Result};
 use crate::identity::GpuIdentity;
 use crate::patch::{Files, Site, Target};
@@ -292,17 +293,25 @@ impl CrossOverInstall {
 /// Blockers for files that are replaced (`existing`: the file and its
 /// folder, when the file exists) and files that may be created (`created`:
 /// the nearest folder above that exists, which must take what is created
-/// below it).
+/// below it). A refusal inside an app bundle that macOS's App Management
+/// made is reported once per bundle, as that.
 pub(crate) fn not_writable(existing: &[PathBuf], created: &[PathBuf]) -> Vec<Blocker> {
     let mut checked: Vec<PathBuf> = Vec::new();
     let mut blockers = Vec::new();
     let mut check = |path: &Path| {
         if !checked.iter().any(|c| c == path) {
             checked.push(path.to_path_buf());
-            if !writable(path) {
-                blockers.push(Blocker::NotWritable {
-                    path: path.to_path_buf(),
-                });
+            if let Err(errno) = writable(path) {
+                let blocker =
+                    match app_management::refusing_bundle(path, errno == rustix::io::Errno::PERM) {
+                        Some(app) => Blocker::NeedsAppManagement { app },
+                        None => Blocker::NotWritable {
+                            path: path.to_path_buf(),
+                        },
+                    };
+                if !blockers.contains(&blocker) {
+                    blockers.push(blocker);
+                }
             }
         }
     };
@@ -320,8 +329,8 @@ pub(crate) fn not_writable(existing: &[PathBuf], created: &[PathBuf]) -> Vec<Blo
     blockers
 }
 
-fn writable(path: &Path) -> bool {
-    rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
+fn writable(path: &Path) -> std::result::Result<(), rustix::io::Errno> {
+    rustix::fs::access(path, rustix::fs::Access::WRITE_OK)
 }
 
 /// True while a downloaded bundle has never been opened. A bundle with no

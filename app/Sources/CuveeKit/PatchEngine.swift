@@ -76,12 +76,15 @@ public enum Outcome: Sendable, Equatable {
     case refused(String)
     /// Tried and put back as it was, with the reason.
     case failed(String)
+    /// Not reached because the run was cancelled: as it was, and still to
+    /// do.
+    case cancelled
 
     /// True when the target is now different from before the job.
     public var changedSomething: Bool {
         switch self {
         case .done, .partlyDone: true
-        case .unchanged, .refused, .failed: false
+        case .unchanged, .refused, .failed, .cancelled: false
         }
     }
 }
@@ -196,6 +199,9 @@ public enum EngineError: Error, Sendable, Equatable, LocalizedError {
     case noGPTKListed(String)
     /// The user cancelled the job before anything changed.
     case cancelled(String)
+    /// macOS refused to let Cuvee change a runner's bundle because Cuvee
+    /// does not have App Management; nothing was changed.
+    case needsAppManagement(String)
     /// The engine does not offer this call yet.
     case notImplemented(String)
     /// Anything else, with the engine's own message: an unexpected listing,
@@ -205,7 +211,7 @@ public enum EngineError: Error, Sendable, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .appleSessionExpired(let message), .gptkNotEntitled(let message), .noGPTKListed(let message),
-            .cancelled(let message), .failed(let message):
+            .cancelled(let message), .needsAppManagement(let message), .failed(let message):
             message
         case .notImplemented(let call): "The engine does not support \(call) yet."
         }

@@ -43,7 +43,8 @@ private let signedIn = AppleSession(
     for try await event in engine.run(job) { events.append(event) }
     let steps = events.compactMap { if case .step(let text) = $0 { text } else { nil } }
     let logs = events.compactMap { if case .log(let text) = $0 { text } else { nil } }
-    #expect(steps == ["Downloading DXMT v0.80", "Signing DLLs", "Updating CrossOver Preview.app"])
+    #expect(
+        steps == [Sample.keychainStep, "Downloading DXMT v0.80", "Signing DLLs", "Updating CrossOver Preview.app"])
     #expect(logs.prefix(2) == ["Downloading DXMT v0.80", "Signing DLLs"])
     #expect(
         events.suffix(2) == [
