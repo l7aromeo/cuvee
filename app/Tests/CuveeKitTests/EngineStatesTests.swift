@@ -407,3 +407,19 @@ func signInSheetStaysOnApple(url: String, allowed: Bool) {
     #expect(info["LSMinimumSystemVersion"] as? String == "15.0")
     #expect(AppIdentity.keychainService.hasPrefix(AppIdentity.bundleIdentifier))
 }
+
+/// The identifier names the app alone, with no person's name in it.
+@Test func theBundleIdentifierIsTheApps() {
+    #expect(AppIdentity.bundleIdentifier == "com.cuvee")
+}
+
+/// `just bundle` writes the justfile's `bundle_id` into the built app, so it
+/// must be the same identifier the app uses for its Keychain items.
+@Test func justfileBundlesTheSameIdentifier() throws {
+    let justfile = URL(filePath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appending(path: "justfile")
+    let text = try String(contentsOf: justfile, encoding: .utf8)
+    let line = try #require(text.split(separator: "\n").first { $0.hasPrefix("bundle_id := ") })
+    #expect(line == "bundle_id := \"\(AppIdentity.bundleIdentifier)\"")
+}

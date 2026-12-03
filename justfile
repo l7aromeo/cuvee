@@ -314,7 +314,7 @@ _app-icon-png output:
     sips -s format png -Z {{app_icon_png_size}} "$icon/AppIcon.icns" --out "{{output}}" > /dev/null
 
 # The app's bundle identifier, as Apple and the Keychain know it.
-bundle_id := "com.l7aromeo.cuvee"
+bundle_id := "com.cuvee"
 
 # What the app's signature allows it beyond the hardened runtime's
 # defaults; the file says why.
