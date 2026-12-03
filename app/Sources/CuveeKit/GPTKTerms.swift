@@ -22,11 +22,14 @@ public struct DefaultsTermsStore: TermsStore {
     /// `defaults read`.
     static let key = "AcceptedGPTKTerms"
 
-    /// The defaults suite; nil for the app's own. A test names one of its
-    /// own. Kept by name, since `UserDefaults` itself is not Sendable.
-    private let suiteName: String?
+    /// The defaults suite; nil for the standard defaults. A test names one
+    /// of its own. Kept by name, since `UserDefaults` itself is not
+    /// Sendable.
+    let suiteName: String?
 
-    public init(suiteName: String? = nil) {
+    /// `suiteName` defaults to the app's own domain, whether or not the
+    /// process runs from the app's bundle.
+    public init(suiteName: String? = AppIdentity.settingsSuite(running: Bundle.main.bundleIdentifier)) {
         self.suiteName = suiteName
     }
 

@@ -111,7 +111,7 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
     #expect(
         LaunchArguments.usage == """
             Cuvee's own arguments:
-              --sample[=typical|fresh|allStates|empty|noBottles|noDXMTBottle|yaaglOnly|offline|dxmtD3D12|twoCrossOvers]
+              --sample[=typical|fresh|allStates|empty|noBottles|noDXMTBottle|yaaglOnly|offline|dxmtD3D12|dxmtFromMain|twoCrossOvers]
               --sample-apple=versions|signInNeeded|notEntitled|noneListed|unexpected
               --sample-apply
               --sample-update=upToDate|offline|found|noKey|sparkle
@@ -130,7 +130,7 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
     #expect(
         refusal("--sample=allState")
             == "Unknown value in --sample=allState. --sample accepts no value or one of typical, fresh, allStates, "
-            + "empty, noBottles, noDXMTBottle, yaaglOnly, offline, dxmtD3D12, twoCrossOvers.")
+            + "empty, noBottles, noDXMTBottle, yaaglOnly, offline, dxmtD3D12, dxmtFromMain, twoCrossOvers.")
 }
 
 @Test func anEmptyScenarioIsRefused() {
@@ -203,4 +203,12 @@ func aSampleOptionWithoutSampleIsRefused(_ argument: String) {
 
 @Test func aSampleOptionBeforeSampleIsAccepted() throws {
     #expect(try parse("--sample-apply", "--sample").autoApply)
+}
+
+// MARK: - AppKit's reading of the same arguments
+
+@Test func appKitOpensNoArgumentAsADocument() {
+    // A word AppKit leaves unpaired would otherwise be opened as a document,
+    // and no window would show.
+    #expect(LaunchArguments.appKitDefaults == ["NSTreatUnknownArgumentsAsOpen": "NO"])
 }

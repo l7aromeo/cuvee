@@ -35,8 +35,13 @@ struct CuveeApp: App {
 
 /// Run as a plain executable (`swift run`), the process is not an app bundle,
 /// so macOS gives it no Dock icon and does not bring its window forward
-/// unless asked.
+/// unless asked. Before the launch finishes, AppKit is told to open no
+/// argument as a document.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        UserDefaults.standard.register(defaults: LaunchArguments.appKitDefaults)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         // Outside an app bundle macOS has no icon for the process; Cuvee's
@@ -100,10 +105,10 @@ extension LaunchArguments {
     static func tickEverything(in model: AppModel) async {
         for section in PatchSection.allCases where section != .gptk || model.appleSession != nil {
             // Only rows Apply would change; a patched row is not done again.
-            for runner in model.runners(in: section) where model.eligibility(of: runner, in: section) == .available {
+            for runner in model.runners(in: section) where model.eligibility(of: runner, in: section).changesDisk {
                 model.setSelected(true, runner.path, in: section)
             }
-            for bottle in model.bottles(in: section) where model.eligibility(of: bottle, in: section) == .available {
+            for bottle in model.bottles(in: section) where model.eligibility(of: bottle, in: section).changesDisk {
                 model.setSelected(true, bottle.path, in: section)
             }
         }

@@ -10,4 +10,12 @@ public enum AppIdentity {
 
     /// Keychain service of the private key of Cuvee's signing chain.
     public static let signingKeyService = bundleIdentifier + ".signing-key"
+
+    /// The defaults suite the app's settings are kept in, for a process
+    /// whose bundle is `running`: nil for the app itself, whose standard
+    /// defaults are its own domain; else that domain by name, so a build
+    /// run outside the bundle (`swift run`) keeps the same settings.
+    public static func settingsSuite(running: String?) -> String? {
+        running == bundleIdentifier ? nil : bundleIdentifier
+    }
 }

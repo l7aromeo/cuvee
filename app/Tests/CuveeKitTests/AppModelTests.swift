@@ -298,7 +298,9 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
         model.eligibility(of: preview, in: .gptk)
             == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
     model.chosenGPTKVersionID = Sample.gptkVersions[1].id
-    #expect(model.eligibility(of: preview, in: .gptk) == .available)
+    #expect(
+        model.eligibility(of: preview, in: .gptk)
+            == .change("Ticking it installs \(Sample.gptkVersions[1].version) in place of 4.0 beta 3."))
 }
 
 @Test @MainActor func dxmtCanBeAppliedOnceItsBuildsAreListed() async {

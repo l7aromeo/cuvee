@@ -239,22 +239,25 @@ struct DXMTControls: View {
         }
     }
 
-    /// The switch, and when it cannot be used, why and the way to a build
-    /// that can take it.
+    /// The switch: what is on disk until a DXMT change is queued, then
+    /// what that change does. Before, how to queue one; after, when the
+    /// chosen build cannot take it, why and the way to a build that can.
     @ViewBuilder private var d3d12: some View {
         HStack(spacing: 8) {
             Toggle(
                 "Direct3D 12",
-                isOn: Binding(get: { model.installsDXMTD3D12 }, set: { model.wantsDXMTD3D12 = $0 })
+                isOn: Binding(get: { model.dxmtD3D12Shown }, set: { model.wantsDXMTD3D12 = $0 })
             )
             .toggleStyle(.switch)
-            .disabled(!model.dxmtD3D12Eligibility.canTick || model.run.isRunning)
+            .disabled(!model.isDXMTQueued || !model.dxmtD3D12Eligibility.canTick || model.run.isRunning)
             InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
         }
         if let split = model.dxmtD3D12Split {
             Note(text: split, symbol: "circle.lefthalf.filled", tint: .secondary).padding(.leading, -22)
         }
-        if case .unavailable(let reason) = model.dxmtD3D12Eligibility {
+        if let hint = model.dxmtD3D12Hint {
+            Note(text: hint, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+        } else if case .unavailable(let reason) = model.dxmtD3D12Eligibility {
             HStack(alignment: .firstTextBaseline) {
                 Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
                 Spacer()
@@ -270,6 +273,11 @@ struct DXMTControls: View {
 
     private static func day(_ date: Date) -> String {
         date.formatted(.dateTime.day().month())
+    }
+
+    private func label(of release: DXMTBuild, newest: DXMTBuild?) -> String {
+        release == newest
+            ? "Latest stable (\(release.shortName))" : "\(release.shortName) · \(Self.day(release.date))"
     }
 
     @ViewBuilder private var buildPicker: some View {
@@ -288,20 +296,27 @@ struct DXMTControls: View {
                     .disabled(model.run.isRunning)
             }
         case .loaded:
+            // The default build carries nil and is listed once: first among
+            // the releases when it is the newest, else on top as the one
+            // installed. A newest release that is the default stays chosen
+            // when a newer one replaces it.
+            let fallback = model.defaultDXMTBuild
             let stable = model.dxmtStableBuilds
-            let recent = model.dxmtRecentBuilds
-            Picker("Build", selection: $model.chosenDXMTBuildID) {
-                if let newest = stable.first {
-                    // The newest release is the default, so it carries nil and
-                    // stays chosen when a newer one replaces it.
+            let recent = model.dxmtRecentBuilds.filter { $0 != fallback }
+            let newestIsDefault = fallback != nil && fallback == stable.first
+            Picker("Build", selection: $model.dxmtPickerChoice) {
+                if let fallback, !newestIsDefault {
+                    Text("Installed (\(fallback.shortName))").tag(String?.none)
+                } else if fallback == nil {
+                    Text("Choose a build").tag(String?.none)
+                }
+                if !stable.isEmpty {
                     Section("Stable") {
-                        Text("Latest stable (\(newest.shortName))").tag(String?.none)
-                        ForEach(stable.dropFirst()) { build in
-                            Text("\(build.shortName) · \(Self.day(build.date))").tag(Optional(build.id))
+                        ForEach(stable.filter { $0 != fallback || newestIsDefault }) { build in
+                            Text(label(of: build, newest: stable.first))
+                                .tag(build == fallback ? String?.none : Optional(build.id))
                         }
                     }
-                } else {
-                    Text("Choose a build").tag(String?.none)
                 }
                 if !recent.isEmpty {
                     Section("Recent builds of main") {

@@ -186,7 +186,8 @@ private struct SidebarButton<Icon: View>: View {
                 .padding(.leading, SidebarMetrics.highlightInset)
         }
         .help([title, status].compactMap { $0 }.joined(separator: ": "))
-        .accessibilityElement(children: .ignore)
+        // The button stays the element, so its press action reaches
+        // VoiceOver; only its words are replaced.
         .accessibilityLabel(title)
         .accessibilityValue([status, subtitle].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)

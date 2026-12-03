@@ -43,7 +43,9 @@ has, `just sample offline --appearance=light` shows another in light mode,
 and `app/Sources/CuveeKit/LaunchArguments.swift` lists the other scenarios
 and options. The app refuses an option or a value it does not know, listing
 what it accepts. Try every change to the window this way. `just run` opens it on the
-real engine, which changes real runners and bottles when you apply.
+real engine, which changes real runners and bottles when you apply. It keeps
+its settings, such as the accepted GPTK terms and the picked cards, in the
+app's own defaults domain, as the bundled app does; sample data keeps none.
 
 ## Check a change
 
@@ -76,10 +78,22 @@ The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the
 signatures with its `verify`; without it that check is skipped.
 
+Swift tests that write defaults take a suite from `withTemporaryDefaults`,
+kept in a temporary folder and removed afterwards. A suite named like a
+domain leaves an empty file in `~/Library/Preferences` on every run, since
+removing a domain does not delete its file.
+
 The disk image tests make small images of made-up files with `hdiutil` and
 attach them, one at a time, under their temporary folder. They detach every
 image they attach; one left behind by an interrupted run shows in
 `hdiutil info` and goes with `hdiutil detach`.
+
+`just ax-probe` presses the sample window's sidebar rows through the
+accessibility API, as VoiceOver does, and fails on one that ignores the
+press. SwiftUI builds no accessibility tree for a view inside a test, so
+this check launches the app with `--sample` and drives it from outside. The
+terminal running it must be allowed under System Settings > Privacy &
+Security > Accessibility; run it locally after changing the sidebar.
 
 ## What a change includes
 
