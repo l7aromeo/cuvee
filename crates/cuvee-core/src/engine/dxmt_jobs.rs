@@ -188,6 +188,16 @@ impl Work {
 }
 
 impl Engine {
+    /// Whether `build`'s archives are kept for reuse as the listing gives
+    /// them, so an install of it downloads nothing. A look that changes
+    /// nothing; the checksums are checked when the install reuses them.
+    pub fn is_dxmt_kept(&self, build: &DxmtBuild) -> bool {
+        let work = Work::of(&self.paths.downloads().join(WORK_DIR), build);
+        kept_entry(build, &work).is_some_and(|(name, wanted)| {
+            Shelf::new(&self.paths, Kind::Dxmt).holds(&name, Some(&wanted))
+        })
+    }
+
     /// Downloads `build` and installs it into each runner at `runners`: a
     /// CrossOver app (its `lib/dxmt`) or a Yaagl folder (its `dxmt`), with
     /// Direct3D 12 where `d3d12` and the runner takes it; then into each

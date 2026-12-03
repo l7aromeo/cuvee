@@ -31,20 +31,23 @@ public struct ReviewItem: Sendable, Equatable, Identifiable {
 extension AppModel {
     // MARK: - Downloads
 
-    /// The downloads the queued changes make, one per job that downloads.
+    /// The downloads the queued changes make: one per version or build,
+    /// since a later job of the same one reuses what the first kept, and
+    /// none for one kept from an earlier install.
     public var plannedDownloads: [PlannedDownload] {
-        plannedJobs().compactMap(Self.download(of:))
+        var seen = Set<String>()
+        return plannedJobs().filter { !usesKeptDownload($0) }.compactMap(Self.download(of:))
+            .filter { seen.insert($0.name).inserted }
     }
 
     static func download(of job: Job) -> PlannedDownload? {
         switch job {
         case .installGPTK(let version, _, _, _, _):
             return PlannedDownload(name: "GPTK \(version.version)", source: "Apple", bytes: nil)
-        case .installDXMT(let build?, let d3d12, _, _, _):
+        case .installDXMT(let build?, _, _, _, _):
             let source = build.isRelease ? "DXMT's releases on GitHub" : "Cuvee's copy of DXMT's builds of main"
-            return PlannedDownload(
-                name: "DXMT \(build.shortName)" + (d3d12 ? " with Direct3D 12" : ""), source: source,
-                bytes: build.downloadSize)
+            // One archive serves with or without Direct3D 12.
+            return PlannedDownload(name: "DXMT \(build.shortName)", source: source, bytes: build.downloadSize)
         default:
             return nil
         }

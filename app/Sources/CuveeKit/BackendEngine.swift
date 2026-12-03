@@ -98,6 +98,18 @@ public struct BackendEngine: PatchEngine {
         try await call { engine in try engine.clearKeptDownloads() }
     }
 
+    /// False when the engine cannot answer: the footer then counts the
+    /// download, which the install checks again anyway.
+    public func isKept(_ version: GPTKVersion) async -> Bool {
+        guard let release = try? Self.release(of: version) else { return false }
+        return (try? await call { engine in try engine.isGptkKept(release: release) }) ?? false
+    }
+
+    public func isKept(_ build: DXMTBuild) async -> Bool {
+        guard let record = build.record else { return false }
+        return (try? await call { engine in engine.isDxmtKept(build: record) }) ?? false
+    }
+
     /// The engine's sentence is kept for every outcome but Quit, which the
     /// window shows by the note going.
     static func quitResult(_ result: QuitResult) -> ForceQuitResult {

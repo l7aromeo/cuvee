@@ -265,6 +265,20 @@ impl CuveeEngine {
         Ok(self.engine.clear_kept_downloads()?)
     }
 
+    /// Whether `release`'s image is kept for reuse, so installing it
+    /// downloads nothing. Changes nothing on disk.
+    pub fn is_gptk_kept(&self, release: GptkRelease) -> Result<bool, EngineError> {
+        Ok(self
+            .engine
+            .is_gptk_kept(&core::GptkRelease::try_from(release)?))
+    }
+
+    /// Whether `build`'s archives are kept for reuse as listed, so
+    /// installing it downloads nothing. Changes nothing on disk.
+    pub fn is_dxmt_kept(&self, build: DxmtBuild) -> bool {
+        self.engine.is_dxmt_kept(&build.into())
+    }
+
     /// What the DXMT folder of the runner at `runner` holds now.
     pub fn dxmt_view(&self, runner: String) -> Result<DxmtView, EngineError> {
         Ok(self.engine.dxmt_view(Path::new(&runner))?.into())

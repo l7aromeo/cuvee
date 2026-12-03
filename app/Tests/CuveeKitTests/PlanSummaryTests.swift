@@ -55,6 +55,10 @@ private struct Altered: PatchEngine {
         await inner.listGPTKVersions(session: session)
     }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { inner.run(job) }
+    func keptDownloadsSize() async throws -> UInt64 { try await inner.keptDownloadsSize() }
+    func clearKeptDownloads() async throws -> UInt64 { try await inner.clearKeptDownloads() }
+    func isKept(_ version: GPTKVersion) async -> Bool { await inner.isKept(version) }
+    func isKept(_ build: DXMTBuild) async -> Bool { await inner.isKept(build) }
 }
 
 @MainActor
@@ -161,6 +165,59 @@ private func commit(x64: UInt64, x86: UInt64) -> DxmtCommitBuild {
     let model = await loaded(.dxmtFromMain, sizes: .some(1_500_000_000))
     model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, preview))
     #expect(model.downloadsSummary == "1 download, \(AppModel.size(1_500_000_000))")
+}
+
+// MARK: - Downloads kept for reuse
+
+@Test @MainActor func aDXMTBuildKeptFromAnEarlierInstallIsNotDownloadedAgain() async throws {
+    let model = await loaded()
+    model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, preview))
+    #expect(model.downloadsSummary == "1 download, \(archive)")
+    await model.apply()
+    #expect(model.keptDXMTIDs == [try build("v0.74").id])
+
+    model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, Sample.yaagl))
+    #expect(model.isSelected(Sample.yaagl, in: .dxmt))
+    #expect(model.downloadsSummary == nil)
+    #expect(model.consequences == "Yaagl OS must be closed")
+    let item = try #require(model.reviewItems.first)
+    #expect(item.downloads == "Uses DXMT v0.74 kept in Downloads; nothing is downloaded.")
+}
+
+@Test @MainActor func aGPTKVersionKeptFromAnEarlierInstallIsNotDownloadedAgain() async throws {
+    let model = await loaded(.twoCrossOvers)
+    let version = Sample.gptkVersions[1]
+    model.pickGPTKVersion(version.id, for: try runner(model, preview))
+    await model.apply()
+    #expect(model.keptGPTKIDs == [version.id])
+
+    model.pickGPTKVersion(version.id, for: try runner(model, crossOver))
+    #expect(model.downloadsSummary == nil)
+    #expect(model.reviewItems.first?.downloads == "Uses GPTK 4.0 beta 2 kept in Downloads; nothing is downloaded.")
+}
+
+@Test @MainActor func clearingTheKeptDownloadsCountsThemAgain() async throws {
+    let model = await loaded()
+    model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, preview))
+    await model.apply()
+    model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, Sample.yaagl))
+    #expect(model.downloadsSummary == nil)
+
+    await model.clearKeptDownloads()
+
+    #expect(model.keptDXMTIDs.isEmpty)
+    #expect(model.downloadsSummary == "1 download, \(archive)")
+}
+
+@Test @MainActor func twoJobsOfOneBuildDownloadItOnce() async throws {
+    // CrossOver gets f0f9000 without Direct3D 12, CrossOver Preview with
+    // it: two jobs, one archive.
+    let model = await loaded(.dxmtD3D12)
+    model.pickDXMTBuild(try build("f0f9000").id, for: try runner(model, crossOver))
+    model.pickDXMTBuild(try build("f0f9000").id, for: try runner(model, preview))
+    model.setSelected(true, preview, in: .dxmt)
+    #expect(model.plannedJobs().count == 2)
+    #expect(model.downloadsSummary == "1 download, \(archive)")
 }
 
 @Test @MainActor func aChangeWithoutADownloadSaysOnlyWhatMustBeClosed() async {

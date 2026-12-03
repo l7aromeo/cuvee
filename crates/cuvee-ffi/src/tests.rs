@@ -1933,3 +1933,46 @@ fn the_downloads_kept_are_sized_and_cleared_through_the_engine() {
     assert_eq!(engine.kept_downloads_size().unwrap(), 0);
     assert!(!entry.exists());
 }
+
+/// Writes a kept entry under `kind` named `name` holding `file` with
+/// `data`, and its record, as the engine keeps one.
+fn kept_entry(world: &World, kind: &str, name: &str, file: &str, data: &[u8]) -> PathBuf {
+    let entry = world
+        .home()
+        .join("Library/Application Support/Cuvee/Downloads/Kept")
+        .join(kind)
+        .join(name);
+    fs::create_dir_all(&entry).unwrap();
+    fs::write(entry.join(file), data).unwrap();
+    fs::write(
+        entry.join("record"),
+        format!("{RELEASE_SHA}  {}  {file}\n", data.len()),
+    )
+    .unwrap();
+    entry
+}
+
+#[test]
+fn whether_a_download_is_kept_is_asked_through_the_engine() {
+    let world = World::new();
+    let engine = world.engine();
+    let release = made_up_release();
+    let DxmtBuild::Release { release: mut dxmt } = made_up_dxmt_release() else {
+        unreachable!("made_up_dxmt_release is a release")
+    };
+    dxmt.asset.size = 7;
+    let build = DxmtBuild::Release { release: dxmt };
+    assert!(!engine.is_gptk_kept(release.clone()).unwrap());
+    assert!(!engine.is_dxmt_kept(build.clone()));
+
+    kept_entry(&world, "GPTK", "made_up", "GPTK.dmg", b"image");
+    kept_entry(
+        &world,
+        "DXMT",
+        &format!("v0.80-{}", &RELEASE_SHA[..12]),
+        "dxmt-v0.80-builtin.tar.gz",
+        b"archive",
+    );
+    assert!(engine.is_gptk_kept(release).unwrap());
+    assert!(engine.is_dxmt_kept(build));
+}

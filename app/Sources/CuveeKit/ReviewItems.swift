@@ -83,7 +83,8 @@ extension AppModel {
     /// What the job that changes the row at `key` downloads, and from where.
     private func downloadLine(for key: ResultKey) -> String? {
         let job = plannedJobs().first { Self.section(of: $0) == key.section && $0.targets.contains(key.target) }
-        guard let download = job.flatMap(Self.download(of:)) else { return nil }
+        guard let job, let download = Self.download(of: job) else { return nil }
+        if usesKeptDownload(job) { return "Uses \(download.name) kept in Downloads; nothing is downloaded." }
         let size = download.bytes.map(Self.size) ?? "size not known until it starts"
         return "Downloads \(download.name) from \(download.source), \(size)."
     }

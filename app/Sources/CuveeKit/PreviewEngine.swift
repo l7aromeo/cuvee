@@ -324,6 +324,18 @@ public actor PreviewEngine: PatchEngine {
         UInt64(kept.values.joined().reduce(0) { $0 + $1.bytes })
     }
 
+    public func isKept(_ version: GPTKVersion) async -> Bool {
+        kept[.gptk]?.contains { $0.name == Self.keptName(of: version) } ?? false
+    }
+
+    public func isKept(_ build: DXMTBuild) async -> Bool {
+        kept[.dxmt]?.contains { $0.name == Self.keptName(of: build) } ?? false
+    }
+
+    /// The names downloads are kept and reused under, as the log says them.
+    static func keptName(of version: GPTKVersion) -> String { "GPTK \(version.version)" }
+    static func keptName(of build: DXMTBuild) -> String { "DXMT \(build.shortName)" }
+
     public func clearKeptDownloads() async throws -> UInt64 {
         let freed = try await keptDownloadsSize()
         kept = [:]
@@ -372,7 +384,7 @@ public actor PreviewEngine: PatchEngine {
                 throw Sample.signInNeeded
             }
             emit(.step(Sample.keychainStep))
-            let name = "GPTK \(version.version)"
+            let name = Self.keptName(of: version)
             if !reuse(name, in: .gptk, emit: emit) {
                 let size = diskImageSize ?? Self.diskImageSize
                 downloaded = try await download(
@@ -381,7 +393,7 @@ public actor PreviewEngine: PatchEngine {
             }
         case .installDXMT(let build?, let d3d12, _, _, _):
             emit(.step(Sample.keychainStep))
-            let name = "DXMT \(build.shortName)"
+            let name = Self.keptName(of: build)
             if !reuse(name, in: .dxmt, emit: emit) {
                 downloaded = try await download(
                     name + (d3d12 ? " with Direct3D 12" : ""), size: Self.dxmtArchiveSize,

@@ -368,6 +368,11 @@ public final class AppModel {
     /// Bytes the downloads kept for reuse take, read with every check of
     /// the disk; nil before the first read or when it failed.
     public internal(set) var keptDownloads: UInt64?
+    /// The GPTK versions offered whose disk image is kept for reuse, by id;
+    /// read with the listing and with every read of what is kept.
+    public internal(set) var keptGPTKIDs: Set<String> = []
+    /// The DXMT builds listed whose archives are kept for reuse, by id.
+    public internal(set) var keptDXMTIDs: Set<String> = []
     /// Why Cuvee may be out of date, from the check at launch.
     public private(set) var updateProblem: UpdateProblem?
     /// How each row's last run ended, until a check finds the row changed.
@@ -1292,6 +1297,7 @@ public final class AppModel {
             gptkVersions = .loaded(try reply.result.get())
             settleGPTKPicks(listedBefore: before)
             settlePickTicks()
+            await loadKeptGPTK()
         } catch EngineError.appleSessionExpired(let message) {
             sessionEnded(message, retry: asksForSignIn ? .listing : nil)
         } catch EngineError.gptkNotEntitled(let message) {
@@ -1488,6 +1494,7 @@ public final class AppModel {
         }
         settleDXMTPicks(listedBefore: before)
         settlePickTicks()
+        await loadKeptDXMT()
     }
 
     // MARK: - Running jobs
