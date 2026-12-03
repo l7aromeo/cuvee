@@ -190,8 +190,9 @@ private struct JobIcon: View {
     }
 }
 
-/// What Cuvee did in this launch: each run with its jobs and how they
-/// ended, and one click deeper the whole log, selectable and copyable.
+/// What Cuvee did in this launch: each run with its jobs, how they ended
+/// and its own log lines, and one click deeper the whole log, selectable
+/// and copyable. Logs live in memory only and are gone when Cuvee quits.
 struct ActivityPage: View {
     let model: AppModel
     @State private var showsLog = false
@@ -207,11 +208,12 @@ struct ActivityPage: View {
                     .foregroundStyle(Palette.ink)
                 Spacer()
                 if showsLog {
-                    Button("Copy Log") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(text, forType: .string)
-                    }
-                    .disabled(lines.isEmpty)
+                    Button("Copy Log") { LogText.copy(lines) }
+                        .disabled(lines.isEmpty)
+                        .help("Copy the full Log. \(LogText.inMemoryOnly)")
+                    Button("Clear Log") { model.clearLog() }
+                        .disabled(lines.isEmpty)
+                        .help("Empty the full Log. Each run keeps its own lines under Runs. \(LogText.inMemoryOnly)")
                 }
                 Picker("Show", selection: $showsLog) {
                     Text("Runs").tag(false)
@@ -249,9 +251,12 @@ struct ActivityPage: View {
         if model.history.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Nothing has run yet.").foregroundStyle(Palette.ink)
-                Text("Each Apply and Restore shows here with how it ended. The Log has everything else Cuvee did.")
-                    .font(PageType.secondary)
-                    .foregroundStyle(Palette.secondaryInk)
+                Text(
+                    "Each Apply and Restore shows here with how it ended and its own log. "
+                        + "The Log has everything Cuvee did. \(LogText.inMemoryOnly)"
+                )
+                .font(PageType.secondary)
+                .foregroundStyle(Palette.secondaryInk)
             }
             .padding(.horizontal, PanelMetrics.contentInset)
             .pageColumn()
@@ -270,18 +275,19 @@ struct ActivityPage: View {
 
     @ViewBuilder private var log: some View {
         if lines.isEmpty {
-            Text("Nothing has been logged yet.")
-                .foregroundStyle(Palette.secondaryInk)
-                .padding(.horizontal, PanelMetrics.contentInset)
-                .pageColumn()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Nothing has been logged since Cuvee opened or the Log was cleared.")
+                    .foregroundStyle(Palette.ink)
+                Text("Each run keeps its own lines under Runs. \(LogText.inMemoryOnly)")
+                    .font(PageType.secondary)
+                    .foregroundStyle(Palette.secondaryInk)
+            }
+            .padding(.horizontal, PanelMetrics.contentInset)
+            .pageColumn()
             Spacer()
         } else {
             ScrollView {
-                Text(text)
-                    .font(.system(.callout, design: .monospaced))
-                    .foregroundStyle(Palette.ink)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                LogLines(lines: lines)
                     .padding(16)
                     .trackFreeScroller()
             }
@@ -291,16 +297,48 @@ struct ActivityPage: View {
             .pageColumn()
         }
     }
+}
 
-    private var text: String {
+/// Log lines as Activity shows and copies them: each with its time.
+enum LogText {
+    /// What every place that shows a log says about where it is kept.
+    static let inMemoryOnly = "Cuvee keeps logs in memory only and writes none to disk, so they are gone when it quits."
+
+    static func of(_ lines: [LogLine]) -> String {
         lines.map { "\($0.time.formatted(date: .omitted, time: .standard))  \($0.text)" }
             .joined(separator: "\n")
     }
+
+    static func copy(_ lines: [LogLine]) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(of(lines), forType: .string)
+    }
 }
 
-/// One finished run: when, how it ended, and each of its jobs.
+/// Log lines in the Log's monospaced, selectable text.
+private struct LogLines: View {
+    let lines: [LogLine]
+
+    var body: some View {
+        Text(LogText.of(lines))
+            .font(.system(.callout, design: .monospaced))
+            .foregroundStyle(Palette.ink)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// One finished run: when, how it ended, each of its jobs, and below them
+/// its own log lines behind a disclosure. A run that did not end clean
+/// opens with them shown, since they say why.
 private struct RunCard: View {
     let record: RunRecord
+    @State private var showsLog: Bool
+
+    init(record: RunRecord) {
+        self.record = record
+        _showsLog = State(initialValue: !record.tally.isClean)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -318,6 +356,23 @@ private struct RunCard: View {
                     .monospacedDigit()
             }
             RunTimeline(jobs: record.jobs, download: nil)
+            DisclosureGroup(isExpanded: $showsLog) {
+                VStack(alignment: .trailing, spacing: 8) {
+                    LogLines(lines: record.lines)
+                        .padding(12)
+                        .background(
+                            Palette.page, in: .rect(cornerRadius: PanelMetrics.cornerRadius / 2, style: .continuous))
+                    Button("Copy") { LogText.copy(record.lines) }
+                        .controlSize(.small)
+                        .help("Copy this run's log. \(LogText.inMemoryOnly)")
+                        .accessibilityLabel("Copy this run's log")
+                }
+                .padding(.top, 6)
+            } label: {
+                Text(showsLog ? "Hide log" : "Show log")
+                    .font(PageType.secondary)
+                    .foregroundStyle(Palette.secondaryInk)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

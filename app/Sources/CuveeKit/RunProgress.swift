@@ -27,13 +27,15 @@ public struct JobProgress: Sendable, Equatable, Identifiable {
     public var title: String { isRestore ? "Restore \(section.title)" : section.title }
 }
 
-/// One finished run, as Activity lists it.
+/// One finished run, as Activity lists it, with the log lines written
+/// while it ran and no others.
 public struct RunRecord: Sendable, Equatable, Identifiable {
     public let id: Int
     public let started: Date
     public let ended: Date
     public let jobs: [JobProgress]
     public let tally: Tally
+    public let lines: [LogLine]
 }
 
 extension AppModel {

@@ -354,7 +354,15 @@ public final class AppModel {
     /// Apple, which ended the session mid-run. The sheet is asked for once
     /// the run ends, so it never covers a job that is still running.
     public private(set) var waitsForSignIn = false
+    /// Everything Cuvee did in this launch that the user can read, in
+    /// memory only: nothing of it is written to disk, so it is gone when
+    /// the app quits. Clear Log empties it.
     public private(set) var log: [LogLine] = []
+    /// The lines of the run going on, from its start; nil when none runs.
+    private(set) var runLines: [LogLine]?
+    /// The id of the next log line, counted across Clear Log so no two
+    /// lines share one.
+    private var nextLogID = 0
     /// Windows processes a removed runner left running, from the last
     /// refresh.
     public private(set) var leftoverProcesses: [WineProcess] = []
@@ -1648,6 +1656,7 @@ public final class AppModel {
         }
         run = .running(step: "Starting")
         runJobs = progress(of: jobs, labels: labels)
+        runLines = []
         let started = now()
         var seen = Set<URL>()
         runTargets = jobs.flatMap(\.targets).filter { seen.insert($0).inserted }
@@ -1751,12 +1760,16 @@ public final class AppModel {
         self.cancellation = nil
         isCancelling = false
         let tally = tally(of: reportedRows)
-        history.append(RunRecord(id: history.count, started: started, ended: now(), jobs: runJobs, tally: tally))
+        appendLog("Finished: \(tally.summary)")
+        history.append(
+            RunRecord(
+                id: history.count, started: started, ended: now(), jobs: runJobs, tally: tally,
+                lines: runLines ?? []))
+        runLines = nil
         lastRunKeys = reportedRows
         ticksChangedSinceRun = false
         runTargets = []
         run = .finished(tally)
-        appendLog("Finished: \(tally.summary)")
         if waitsForSignIn {
             waitsForSignIn = false
             if retryAfterSignIn != nil { isSignInRequested = true }
@@ -1822,7 +1835,17 @@ public final class AppModel {
         updateProblem = outcome.problem
     }
 
+    /// Adds a line to the log, and to the running run's own lines while
+    /// one runs.
     func appendLog(_ text: String) {
-        log.append(LogLine(id: log.count, time: .now, text: text))
+        let line = LogLine(id: nextLogID, time: .now, text: text)
+        nextLogID += 1
+        log.append(line)
+        runLines?.append(line)
+    }
+
+    /// Empties the log. Each run keeps the lines it wrote, under Runs.
+    public func clearLog() {
+        log = []
     }
 }
