@@ -1160,12 +1160,12 @@ fn the_listing_comes_from_apple_with_its_renewed_cookie_in_the_jar() {
 }
 
 #[test]
-fn an_install_naming_only_bottles_is_nothing_named_before_apple_is_asked() {
+fn an_install_naming_only_bottles_asks_nothing_of_apple() {
     let world = World::new();
     let heard = Arc::new(Heard::default());
     let jar = CookieJar::new(made_up_cookies()).unwrap();
     let apple = unreachable_apple();
-    let result = world
+    let report = world
         .gptk_engine(Arc::new(Keys::default()), &apple)
         .install_gptk(
             picked(Vec::new()),
@@ -1174,12 +1174,17 @@ fn an_install_naming_only_bottles_is_nothing_named_before_apple_is_asked() {
             jar.clone(),
             heard.clone(),
             CancelToken::new(),
-        );
+        )
+        .unwrap();
+    // With no CrossOver holding Cuvee's GPTK, the bottle says what to do.
+    assert!(report.installs.is_empty());
+    let [bottle] = report.bottles.as_slice() else {
+        panic!("{report:?}");
+    };
     assert!(
-        matches!(result, Err(EngineError::NothingNamed { .. })),
-        "{result:?}"
+        matches!(&bottle.outcome, TargetOutcome::Refused { reason } if reason.contains("Install GPTK into a CrossOver first")),
+        "{report:?}"
     );
-    assert!(heard.heard_nothing());
     assert!(apple.seen().is_empty(), "{:?}", apple.seen());
 }
 

@@ -612,17 +612,25 @@ private let lockedKeychain = "The Keychain is locked."
 /// The engine's sentence for a job that names nothing it can work from.
 private let nothingNamed = "Nothing was named to work on."
 
-@Test func aGPTKInstallOnBottlesAloneHasNothingToCopyFrom() async throws {
+/// The engine's sentence for a bottle named alone while no CrossOver holds
+/// Cuvee's GPTK to copy from.
+private let noCuveesGPTK =
+    "No CrossOver holds Cuvee's GPTK, so it was left as it was. Install GPTK into a CrossOver first."
+
+@Test func aGPTKInstallOnBottlesAloneWithoutCuveesGPTKSaysToInstallItFirst() async throws {
     let world = try MadeUpWorld()
     defer { world.remove() }
+    try world.addCrossOver()
     try world.addBottle("Games")
 
     let job = Job.installGPTK(
         version: madeUpVersion, session: madeUpSession, runners: [], bottles: [world.bottle("Games")])
     let (events, error) = await drain(world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job))
 
-    #expect(isFailure(try #require(error), containing: nothingNamed))
-    #expect(events == [.cookies(madeUpReturned)])
+    // Bottles alone need neither the Keychain nor a download.
+    #expect(error == nil)
+    #expect(!events.contains(.step(Sample.keychainStep)))
+    #expect(events.contains(.finished(target: world.bottle("Games"), .refused(noCuveesGPTK))))
 }
 
 @Test func aGPTKRestoreThatNamesNothingIsRefusedByTheEngine() async throws {

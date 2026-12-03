@@ -448,6 +448,42 @@ private struct CommitsFirstEngine: PatchEngine {
     #expect(model.runners.first { $0.path == Sample.crossOverPreview }?.gptk == .installed(version: "4.0 beta 2"))
 }
 
+@Test @MainActor func aBottlesGPTKTickedAloneGoesToTheEngineAsBottlesAlone() async throws {
+    let (model, _, _) = model(.typical, session: signedIn)
+    await model.refresh()
+    // The engine copies from the CrossOver that holds Cuvee's GPTK.
+    let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    #expect(AppModel.isCuveeInstall(preview.gptk))
+    #expect(model.eligibility(of: try #require(model.bottles.first { $0.path == d3dMetalBottle }), in: .gptk).canTick)
+    model.setSelected(true, d3dMetalBottle, in: .gptk)
+    let jobs = model.plannedJobs()
+    guard jobs.count == 1, case .installGPTK(_, _, let runners, let bottles, _) = jobs[0] else {
+        Issue.record("expected one GPTK install, got \(jobs)")
+        return
+    }
+    #expect(runners.isEmpty)
+    #expect(bottles == [d3dMetalBottle])
+}
+
+@Test @MainActor func aBottlesGPTKTickedWithItsCrossOversIdentityStillGoesAsBottlesAlone() async throws {
+    let (model, _, _) = model(.typical, session: signedIn)
+    await model.refresh()
+    model.setSelected(true, Sample.crossOverPreview, in: .wine)
+    model.setSelected(true, d3dMetalBottle, in: .gptk)
+    let jobs = model.plannedJobs()
+    // The identity first; the GPTK job names no runner, and the engine
+    // finds the CrossOver that holds Cuvee's GPTK.
+    guard jobs.count == 2, case .applyWineIdentity(let runner, _, _) = jobs[0],
+        case .installGPTK(_, _, let runners, let bottles, _) = jobs[1]
+    else {
+        Issue.record("expected the identity, then one GPTK install, got \(jobs)")
+        return
+    }
+    #expect(runner == Sample.crossOverPreview)
+    #expect(runners.isEmpty)
+    #expect(bottles == [d3dMetalBottle])
+}
+
 @Test @MainActor func restoringABottleRowSendsItAsABottle() async {
     let engine = ScriptedRunEngine(.typical, script: finishesEverything)
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)

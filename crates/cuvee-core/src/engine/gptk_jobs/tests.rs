@@ -819,18 +819,16 @@ fn a_job_with_nothing_named_is_an_error_before_anything_else() {
     let games = f.bottle("Games", "d3dmetal");
     let before = f.snapshot();
     let sink = Recorder::default();
-    for bottles in [Vec::new(), vec![games.clone()]] {
-        let error = f
-            .install_into(
-                &f.engine_without_key(),
-                &[],
-                &bottles,
-                &sink,
-                &CancelToken::new(),
-            )
-            .unwrap_err();
-        assert!(matches!(error, Error::NothingNamed), "{error:?}");
-    }
+    let error = f
+        .install_into(
+            &f.engine_without_key(),
+            &[],
+            &[],
+            &sink,
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::NothingNamed), "{error:?}");
     let error = f.engine().restore_gptk(&[], &[], &sink).unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -1557,4 +1555,153 @@ fn only_the_last_two_images_are_kept() {
 fn an_image_is_kept_by_its_file_s_name_unless_that_is_hidden() {
     assert_eq!(kept_name(&release()).as_deref(), Some("Sample_Kit"));
     assert_eq!(kept_name(&release_at("/Developer_Tools/Kit/.dmg")), None);
+}
+
+#[test]
+fn a_bottle_named_alone_takes_gptk_from_a_crossover_that_holds_cuvee_s() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    f.install(
+        &f.engine(),
+        std::slice::from_ref(&app),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let crossover = Manifest::of_tree(&app, None).unwrap();
+    let asked = f.server.seen().len();
+    let sink = Recorder::default();
+    // No key store: bottles alone sign nothing.
+    let report = f
+        .install_into(
+            &f.engine_without_key(),
+            &[],
+            std::slice::from_ref(&games),
+            &sink,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(report.installs.is_empty());
+    assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
+    let after: Vec<FileState> = report.bottles[0]
+        .files
+        .iter()
+        .map(|f| f.after.clone())
+        .collect();
+    assert_eq!(after, vec![FileState::Patched; 3]);
+    assert_eq!(Manifest::of_tree(&app, None).unwrap(), crossover);
+    assert_eq!(f.server.seen().len(), asked, "Apple was asked again");
+    f.nothing_attached_or_downloaded();
+    assert_eq!(*sink.steps.borrow(), ["Putting GPTK into Games"]);
+}
+
+#[test]
+fn a_bottle_named_alone_is_left_alone_when_no_crossover_holds_cuvee_s_gptk() {
+    let f = fixture();
+    f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let before = Manifest::of_tree(&games, None).unwrap();
+    let report = f
+        .install_into(
+            &f.engine_without_key(),
+            &[],
+            std::slice::from_ref(&games),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        bottle_outcomes(&report),
+        [TargetOutcome::Refused {
+            reason: "No CrossOver holds Cuvee's GPTK, so it was left as it was. \
+                 Install GPTK into a CrossOver first."
+                .into()
+        }]
+    );
+    assert_eq!(Manifest::of_tree(&games, None).unwrap(), before);
+    assert!(f.server.seen().is_empty());
+}
+
+#[test]
+fn a_bottle_named_alone_says_which_crossover_its_gptk_came_from() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let first = f.app("CrossOver");
+    let second = f.app("CrossOver Preview");
+    let games = f.bottle("Games", "d3dmetal");
+    let mut later = release();
+    later.name = format!("{GPTK_NAME_PREFIX}9.1");
+    later.version = crate::gptk::GptkVersion::parse("9.1").unwrap();
+    for (app, release) in [(&first, release()), (&second, later)] {
+        f.engine()
+            .install_gptk(
+                &crate::identity::testing::legacy_cards(std::slice::from_ref(app)),
+                &[],
+                &release,
+                &mut Fixture::cookies(),
+                &Recorder::default(),
+                &CancelToken::new(),
+            )
+            .unwrap();
+    }
+    let sink = Recorder::default();
+    let report = f
+        .install_into(
+            &f.engine_without_key(),
+            &[],
+            std::slice::from_ref(&games),
+            &sink,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
+    let took = format!(
+        "Took GPTK {} from CrossOver; CrossOver Preview holds GPTK 9.1.",
+        release().version
+    );
+    assert!(
+        sink.lines.borrow().contains(&took),
+        "{:?}",
+        sink.lines.borrow()
+    );
+}
+
+#[test]
+fn a_bottle_named_alone_takes_gptk_after_its_crossover_s_identity_changed_in_the_same_apply() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    f.install(
+        &f.engine(),
+        std::slice::from_ref(&app),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    // The window's Apply with the CrossOver's GPU identity and the
+    // bottle's GPTK ticked: the identity job first, which patches the
+    // D3DMetal of Cuvee's GPTK and signs its framework again, then the
+    // bottle's GPTK alone. These test bundles' D3DMetal has no sites to
+    // patch, so the test writes the two files that job writes.
+    let install = crossover::inspect(&app).unwrap();
+    let current = install::current_dir(&install).unwrap();
+    for file in install::IDENTITY_FILES {
+        let path = current.join(file);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"another card");
+        fs::write(&path, bytes).unwrap();
+    }
+    let report = f
+        .install_into(
+            &f.engine_without_key(),
+            &[],
+            std::slice::from_ref(&games),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
 }
