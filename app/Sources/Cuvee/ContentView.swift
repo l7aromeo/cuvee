@@ -77,7 +77,7 @@ struct ContentView: View {
                 onSignedIn: { cookies in Task { await model.signedIn(with: cookies) } },
                 onFrameHost: { host in model.noteSignInFrameHost(host) },
                 onCancel: { model.signInCancelled() },
-                failsToLoad: Launch.current.signInUnreachable)
+                failsToLoad: LaunchArguments.current.signInUnreachable)
         }
         .sheet(
             isPresented: Binding(

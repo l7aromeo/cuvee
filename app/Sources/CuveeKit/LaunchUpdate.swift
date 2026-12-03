@@ -150,7 +150,7 @@ public final class LaunchUpdate {
 /// end and then reports that it installed nothing.
 @MainActor
 public final class SampleUpdater: AppUpdater {
-    public enum Answer: String, Sendable {
+    public enum Answer: String, Sendable, CaseIterable {
         case upToDate, offline, found, noKey
     }
 
