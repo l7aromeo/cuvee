@@ -1,4 +1,5 @@
 import AppKit
+import CuveeKit
 import SwiftUI
 
 /// The brand's colours, each for dark and light and for Increase Contrast.
@@ -130,7 +131,7 @@ struct AppIconImage: View {
 /// wallpaper's colour clearly comes through, blurred, only a touch darker
 /// than the bare material. `--glass-tint=<0…1>` overrides it, to tune it
 /// by eye against a bright wallpaper and a dark one.
-@MainActor let glassTintOpacity: Double = Launch.current.glassTint ?? 0.30
+@MainActor let glassTintOpacity: Double = LaunchArguments.current.glassTint ?? 0.30
 
 /// The tint over the system's blur: graphite at ``glassTintOpacity``, solid
 /// under Reduce Transparency or Increase Contrast. The blur is always the

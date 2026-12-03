@@ -14,14 +14,16 @@ public actor PreviewEngine: PatchEngine {
         case fresh
         /// One of every state the window can show, including a running app.
         case allStates
-        /// Nothing installed.
+        /// Nothing installed, and the developer Mac's two leftover drivers
+        /// still running.
         case empty
         /// Like typical, with no CrossOver bottle at all.
         case noBottles
         /// Like typical, with bottles that all use D3DMetal.
         case noDXMTBottle
         /// No CrossOver; three Yaagl editions: one with DXMT, one without a
-        /// DXMT folder, one whose Wine runs D3DMetal.
+        /// DXMT folder, one whose Wine runs D3DMetal; and the developer Mac's
+        /// two leftover drivers still running.
         case yaaglOnly
         /// Like typical, with DXMT's builds failing to list, as offline.
         case offline
@@ -85,6 +87,12 @@ public actor PreviewEngine: PatchEngine {
     private var endsSessionAtDownload: Bool
     /// The pause between two reports of a download; nil for a quarter step.
     private let downloadPause: Duration?
+    /// Places picked by hand. Like the engine's, the sample's listing never
+    /// returns one; only inspecting it again does.
+    private var pickedByHand: Swift.Set<URL> = []
+    /// How many checks of the disk succeed before every later one fails, to
+    /// show a page after a failed check; nil when none fails.
+    private var checksBeforeFailing: Int?
 
     public init(
         scenario: Scenario = .typical,
@@ -94,14 +102,16 @@ public actor PreviewEngine: PatchEngine {
         appleAnswer: AppleAnswer = .versions,
         diskImageSize: Int64? = PreviewEngine.diskImageSize,
         endsSessionAtDownload: Bool = false,
-        downloadPause: Duration? = nil
+        downloadPause: Duration? = nil,
+        checksBeforeFailing: Int? = nil
     ) {
         let sample = Sample.make(scenario)
         runners = sample.runners
         bottles = sample.bottles
-        // The developer Mac's own case, and one that cannot be ended.
+        // The developer Mac's own case, the same with no CrossOver left to
+        // list them, and one that cannot be ended.
         switch scenario {
-        case .typical: leftovers = Sample.leftovers
+        case .typical, .empty, .yaaglOnly: leftovers = Sample.leftovers
         case .allStates: leftovers = Sample.stuckLeftovers
         default: leftovers = []
         }
@@ -116,20 +126,41 @@ public actor PreviewEngine: PatchEngine {
         self.diskImageSize = diskImageSize
         self.endsSessionAtDownload = endsSessionAtDownload
         self.downloadPause = downloadPause
+        self.checksBeforeFailing = checksBeforeFailing
     }
 
     public func setAcceptsSession(_ accepts: Bool) {
         acceptsSession = accepts
     }
 
+    /// A Yaagl edition outside the folder Cuvee looks in, to add by hand:
+    /// the listing never returns it.
+    public static let handPickedEdition = Sample.handPickedEdition
+
+    /// What loading Apple's sign-in page fails with in sample data's
+    /// stand-in for an Apple that cannot be reached: the error, and the
+    /// sentence, of a load made without a network.
+    public static let signInUnreachable = URLError(
+        .notConnectedToInternet, userInfo: [NSLocalizedDescriptionKey: Sample.offlineCheck])
+
+    /// Makes every check of the disk from now on fail, or succeed again.
+    public func setChecksFail(_ fail: Bool) {
+        checksBeforeFailing = fail ? 0 : nil
+    }
+
     public func listRunners() async throws -> [Runner] {
         try await pause()
-        return runners
+        if let left = checksBeforeFailing {
+            guard left > 0 else { throw EngineError.failed(Sample.checkFailure) }
+            checksBeforeFailing = left - 1
+        }
+        return runners.filter { !pickedByHand.contains($0.path) }
     }
 
     public func inspectRunner(at url: URL) async throws -> Runner {
         try await pause()
         if let known = runners.first(where: { $0.path == url }) { return known }
+        pickedByHand.insert(url)
         guard url.pathExtension == "app" else {
             // Like the engine, a folder is taken as a Yaagl edition's when
             // it looks like one.
@@ -161,7 +192,7 @@ public actor PreviewEngine: PatchEngine {
 
     public func listBottles() async throws -> [Bottle] {
         try await pause()
-        return bottles
+        return bottles.filter { !pickedByHand.contains($0.path) }
     }
 
     public func leftoverWineProcesses() async -> [WineProcess] {
@@ -184,6 +215,7 @@ public actor PreviewEngine: PatchEngine {
     public func inspectBottle(at url: URL) async throws -> Bottle {
         try await pause()
         if let known = bottles.first(where: { $0.path == url }) { return known }
+        pickedByHand.insert(url)
         let bottle = Bottle(
             name: url.lastPathComponent,
             path: url,
@@ -460,6 +492,18 @@ enum Sample {
     static let yaaglZZZ = home.appending(path: "Library/Application Support/Yaagl ZZZ OS", directoryHint: .isDirectory)
     static let bottleRoot = home.appending(path: "CrossOverBottles", directoryHint: .isDirectory)
 
+    /// A bottle whose cxbottle.conf the engine could not read, as it lists
+    /// one: by its folder name, with the error as the reason.
+    static var unreadableBottle: Bottle {
+        let dir = bottleRoot.appending(path: "Broken", directoryHint: .isDirectory)
+        let reason =
+            "could not read or write \(dir.appending(path: "cxbottle.conf").path(percentEncoded: false)): "
+            + "Permission denied (os error 13)"
+        return Bottle(
+            name: "Broken", path: dir, runner: .crossover, backend: .unset, identity: .notApplicable(reason: reason),
+            unreadable: reason)
+    }
+
     /// A bottle's trusted root and NVIDIA DLLs: `copier`'s copies with the
     /// root trusted, or the vendor's without it.
     static func dxmtBottleParts(copier: DLLCopier?) -> [WinePart] {
@@ -619,6 +663,7 @@ enum Sample {
                         backend: .other("wined3d"),
                         identity: .notApplicable(
                             reason: "The identity applies to D3DMetal and DXMT bottles; this one uses wined3d.")),
+                    Self.unreadableBottle,
                 ],
                 failing: [failingBottle]
             )
@@ -669,6 +714,13 @@ enum Sample {
     /// What the sample's engine says when DXMT's builds cannot be listed.
     static let offlineListing = "GitHub could not be reached: the Internet connection appears to be offline."
     static let offlineCheck = "The Internet connection appears to be offline."
+
+    /// What the sample's engine says when a check of the disk fails.
+    static let checkFailure = "/Applications could not be read: Operation not permitted."
+
+    /// A Yaagl edition outside the folder Cuvee looks in, for adding by
+    /// hand: the sample's listing never returns it.
+    static let handPickedEdition = home.appending(path: "Games/Yaagl Elsewhere", directoryHint: .isDirectory)
 
     /// How many progress reports a sample download makes.
     static let downloadParts = 8

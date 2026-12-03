@@ -37,10 +37,12 @@ just sample
 ```
 
 opens the app on sample data, with no engine behind it, so no runner or
-bottle on your Mac changes. Arguments go to the app:
-`just sample --sample=allStates` shows one of every state the window has,
-and `app/Sources/Cuvee/CuveeApp.swift` lists the other scenarios and
-options. Try every change to the window this way. `just run` opens it on the
+bottle on your Mac changes. A first word names the scenario and the rest
+go to the app: `just sample allStates` shows one of every state the window
+has, `just sample offline --appearance=light` shows another in light mode,
+and `app/Sources/CuveeKit/LaunchArguments.swift` lists the other scenarios
+and options. The app refuses an option or a value it does not know, listing
+what it accepts. Try every change to the window this way. `just run` opens it on the
 real engine, which changes real runners and bottles when you apply.
 
 ## Check a change

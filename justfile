@@ -214,12 +214,24 @@ run: ffi
     swift run --package-path app Cuvee
 
 # Builds and opens the app on sample data, with no engine behind it, so no
-# runner or bottle changes. Arguments go to the app, such as
-# `just sample --sample=allStates` for one of every state the window shows;
-# CuveeApp.swift lists the scenarios and the other options.
+# runner or bottle changes. A first word names the scenario and the rest go
+# to the app, such as `just sample allStates` for one of every state the
+# window shows, or `just sample offline --appearance=light`. LaunchArguments
+# in CuveeKit lists the scenarios and the other options, and the app refuses
+# one it does not know, listing them.
 [doc("Opens the app on sample data; no runner or bottle changes.")]
+[positional-arguments]
 sample *args: ffi
-    swift run --package-path app Cuvee --sample {{args}}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ $# -gt 0 && $1 != -* ]]; then
+        scenario="$1"
+        shift
+        set -- "--sample=$scenario" "$@"
+    else
+        set -- --sample "$@"
+    fi
+    swift run --package-path app Cuvee "$@"
 
 # Redraws Cuvee's artwork into assets/brand with meo-canvas: the app icon's
 # Icon Composer document, the animated icon and the README banners.

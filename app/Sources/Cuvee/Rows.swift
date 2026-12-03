@@ -68,15 +68,15 @@ struct StateBadge: View {
         }
     }
 
-    static func component(_ state: ComponentState, wanted: String?) -> StateBadge {
+    /// `version` says how an installed version stands beside the chosen
+    /// one.
+    static func component(_ state: ComponentState, version: (String) -> InstalledVersion) -> StateBadge {
         switch state {
         case .notApplicable, .absent: StateBadge(text: "Not installed", symbol: "circle.dashed", tint: .secondary)
         case .stock(let version):
             StateBadge(text: version.map { "Shipped \($0)" } ?? "As shipped", symbol: "shippingbox", tint: .secondary)
-        case .installed(let version) where wanted == nil || version == wanted:
-            StateBadge(text: version, symbol: "checkmark.circle.fill", tint: .green)
-        case .installed(let version):
-            StateBadge(text: "Older: \(version)", symbol: "arrow.up.circle", tint: .orange)
+        case .installed(let installed):
+            installedBadge(version(installed))
         case .unsupported:
             StateBadge(text: "Not supported", symbol: "exclamationmark.triangle.fill", tint: Palette.cautionInk)
         case .present(let version):
@@ -86,6 +86,22 @@ struct StateBadge: View {
     }
 
     static let notFound = StateBadge(text: "Not found", symbol: "questionmark.circle", tint: .secondary)
+
+    /// Green when the chosen version is there; gold when another is queued
+    /// to replace it; orange when the installed one is older than the
+    /// chosen; grey otherwise.
+    private static func installedBadge(_ version: InstalledVersion) -> StateBadge {
+        switch version {
+        case .chosen:
+            StateBadge(text: version.text, symbol: "checkmark.circle.fill", tint: .green)
+        case .other(_, _, _, queued: true):
+            StateBadge(text: version.text, symbol: "arrow.right.circle", tint: Palette.goldInk)
+        case .other(_, _, .older?, queued: false):
+            StateBadge(text: version.text, symbol: "arrow.up.circle", tint: .orange)
+        case .other:
+            StateBadge(text: version.text, symbol: "circle", tint: .secondary)
+        }
+    }
 }
 
 /// One checkbox row: its title, what the engine found, a way back, and one

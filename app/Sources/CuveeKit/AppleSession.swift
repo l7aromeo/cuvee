@@ -124,6 +124,22 @@ public struct AppleSession: Codable, Sendable, Equatable {
         domain.hasPrefix(".") ? domain.count - 1 : domain.count
     }
 
+    /// What the sign-in sheet says when its page could not be loaded, or nil
+    /// for a load stopped on purpose: one a newer load replaced, or one the
+    /// sheet's own rule turned away (``allowsNavigation(to:)``).
+    public static func signInLoadFailure(_ error: any Error) -> String? {
+        let error = error as NSError
+        if error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled { return nil }
+        if error.domain == webKitErrorDomain, error.code == frameLoadInterruptedByPolicyChange { return nil }
+        return "Couldn't reach Apple's sign-in page. \(error.localizedDescription)"
+    }
+
+    /// The domain of WebKit's own errors.
+    static let webKitErrorDomain = "WebKitErrorDomain"
+    /// WebKit's code for a load its navigation policy stopped, as the
+    /// sheet's rule does for a page off Apple's hosts.
+    static let frameLoadInterruptedByPolicyChange = 102
+
     /// True when the sign-in sheet may show this page in its main frame:
     /// https on apple.com or a subdomain. Everything else is refused, so the
     /// sheet's "This is Apple's page" stays true.

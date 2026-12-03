@@ -537,7 +537,8 @@ extension BackendEngine {
                 },
             dxmt: .unknown,
             nvidiaExtension: bottle.nvidiaExtension,
-            nvidiaExtensionAdded: bottle.nvidiaExtensionAdded
+            nvidiaExtensionAdded: bottle.nvidiaExtensionAdded,
+            unreadable: bottle.unreadable
         )
     }
 

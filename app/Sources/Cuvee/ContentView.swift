@@ -73,13 +73,11 @@ struct ContentView: View {
             isPresented: Binding(
                 get: { model.isSignInRequested }, set: { if !$0 { model.signInCancelled() } })
         ) {
-            AppleSignInSheet { cookies in
-                Task { await model.signedIn(with: cookies) }
-            } onFrameHost: { host in
-                model.noteSignInFrameHost(host)
-            } onCancel: {
-                model.signInCancelled()
-            }
+            AppleSignInSheet(
+                onSignedIn: { cookies in Task { await model.signedIn(with: cookies) } },
+                onFrameHost: { host in model.noteSignInFrameHost(host) },
+                onCancel: { model.signInCancelled() },
+                failsToLoad: LaunchArguments.current.signInUnreachable)
         }
         .sheet(
             isPresented: Binding(
@@ -154,6 +152,12 @@ private struct EmptyPage: View {
                     Task { if let url = await OpenPanel.chooseApp() { await model.addRunner(at: url) } }
                 }
                 .disabled(model.run.isRunning)
+            }
+            if let note = model.leftoverNote(for: model.strayLeftovers) {
+                // No runner's page is there to list them.
+                LeftoverWarning(model: model, processes: model.strayLeftovers, text: note)
+                    .frame(maxWidth: 520)
+                    .padding(.top, 10)
             }
         }
         .padding(40)

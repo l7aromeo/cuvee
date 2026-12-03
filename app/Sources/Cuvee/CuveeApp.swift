@@ -5,7 +5,7 @@ import SwiftUI
 @main
 struct CuveeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var model = Launch.current.makeModel()
+    @State private var model = LaunchArguments.current.makeModel()
     @State private var launch = LaunchUpdate()
 
     var body: some Scene {
@@ -13,14 +13,17 @@ struct CuveeApp: App {
             LaunchGate(launch: launch) {
                 ContentView(model: model)
                     .task {
-                        if Launch.current.showSignIn { model.requestSignIn() }
+                        if LaunchArguments.current.showSignIn { model.requestSignIn() }
                         await model.refresh()
-                        if Launch.current.autoApply { await Launch.tickEverything(in: model) }
+                        if LaunchArguments.current.addsHandPicked {
+                            await model.addRunner(at: PreviewEngine.handPickedEdition)
+                        }
+                        if LaunchArguments.current.autoApply { await LaunchArguments.tickEverything(in: model) }
                     }
             }
             .task {
                 // Before any page: a newer release is installed first.
-                model.recordUpdate(await launch.run(Launch.current.makeUpdater()))
+                model.recordUpdate(await launch.run(LaunchArguments.current.makeUpdater()))
             }
         }
         .windowResizability(.contentMinSize)
@@ -41,111 +44,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Bundle.main.bundleURL.pathExtension != "app", let icon = BrandResources.appIcon {
             NSApp.applicationIconImage = icon
         }
-        if let appearance = Launch.current.appearance { NSApp.appearance = NSAppearance(named: appearance) }
+        if let appearance = LaunchArguments.current.appearance {
+            NSApp.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
+        }
         NSApp.activate()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-/// What the command line asked for.
-///
-/// - `--sample[=scenario]` runs on sample data instead of the engine, with
-///   the session and the acceptance of Apple's terms kept in memory only.
-///   Scenarios: typical, fresh, allStates, empty, noBottles, noDXMTBottle,
-///   yaaglOnly, offline, dxmtD3D12.
-/// - `--sample-apple=answer` (with `--sample`) makes Apple's GPTK listing
-///   answer so: versions, signInNeeded, notEntitled, noneListed, unexpected.
-/// - `--sample-apply` (with `--sample`) ticks every row it can and applies,
-///   to show the window while it works.
-/// - `--sample-update=answer` (with `--sample`) makes the update check at
-///   launch answer so: upToDate (the default), offline, found, noKey; or
-///   `sparkle` runs the real check from Info.plist's feed and key, to prove
-///   a bundle's updates without the real engine; Cuvee quits after the
-///   install instead of opening again, so no copy starts without `--sample`.
-/// - `--sample-sign-in` (with `--sample`) opens Apple's sign-in sheet at
-///   launch, to check the page loads.
-/// - `--sample-signed-in` (with `--sample`) starts with a made-up Apple
-///   session, so GPTK rows can be ticked without Apple's page.
-/// - `--sample-session-ends` (with `--sample`) starts signed in, and the
-///   sample's Apple ends the session at the first GPTK download.
-/// - `--sample-slow-download` (with `--sample`) makes sample downloads take
-///   seconds, long enough to cancel one.
-/// - `--appearance=light` or `=dark` overrides the system appearance, to
-///   check the window in both.
-/// - `--glass-tint=<0…1>` sets how much graphite covers the glass of the
-///   sidebar and the plan bar, to tune it against different wallpapers.
-struct Launch {
-    var scenario: PreviewEngine.Scenario?
-    var appleAnswer: PreviewEngine.AppleAnswer
-    var updateAnswer: SampleUpdater.Answer
-    var sampleUsesSparkle: Bool
-    var autoApply: Bool
-    var showSignIn: Bool
-    var startsSignedIn: Bool
-    var endsSessionAtDownload: Bool
-    var slowDownload: Bool
-    var appearance: NSAppearance.Name?
-    var glassTint: Double?
-
-    static let current = Launch(arguments: CommandLine.arguments)
-
-    init(arguments: [String]) {
-        scenario = nil
-        appleAnswer = .versions
-        updateAnswer = .upToDate
-        sampleUsesSparkle = false
-        autoApply = false
-        showSignIn = false
-        startsSignedIn = false
-        endsSessionAtDownload = false
-        slowDownload = false
-        appearance = nil
-        glassTint = nil
-        for argument in arguments.dropFirst() {
-            if argument == "--sample" {
-                scenario = .typical
-            } else if argument.hasPrefix("--sample=") {
-                scenario = PreviewEngine.Scenario(rawValue: String(argument.dropFirst("--sample=".count))) ?? .typical
-            } else if argument.hasPrefix("--sample-apple=") {
-                appleAnswer =
-                    PreviewEngine.AppleAnswer(rawValue: String(argument.dropFirst("--sample-apple=".count)))
-                    ?? .versions
-            } else if argument == "--sample-update=sparkle" {
-                sampleUsesSparkle = true
-            } else if argument.hasPrefix("--sample-update=") {
-                updateAnswer =
-                    SampleUpdater.Answer(rawValue: String(argument.dropFirst("--sample-update=".count))) ?? .upToDate
-            } else if argument == "--sample-apply" {
-                autoApply = true
-            } else if argument == "--sample-sign-in" {
-                showSignIn = true
-            } else if argument == "--sample-signed-in" {
-                startsSignedIn = true
-            } else if argument == "--sample-session-ends" {
-                startsSignedIn = true
-                endsSessionAtDownload = true
-            } else if argument == "--sample-slow-download" {
-                slowDownload = true
-            } else if argument == "--appearance=light" {
-                appearance = .aqua
-            } else if argument == "--appearance=dark" {
-                appearance = .darkAqua
-            } else if argument.hasPrefix("--glass-tint="),
-                let value = Double(argument.dropFirst("--glass-tint=".count)), (0...1).contains(value)
-            {
-                glassTint = value
-            }
+/// The launch as the app acts on it: the model, the updater and the sample's
+/// own steps.
+extension LaunchArguments {
+    /// The process's own arguments. One of Cuvee's own that it does not know
+    /// stops the launch with a message saying which and what it accepts,
+    /// before any window or engine.
+    static let current: LaunchArguments = {
+        do throws(LaunchArgumentError) {
+            return try LaunchArguments.parse(CommandLine.arguments)
+        } catch {
+            FileHandle.standardError.write(Data("cuvee: \(error.message)\n".utf8))
+            exit(usageExitCode)
         }
-        if scenario == nil {
-            sampleUsesSparkle = false
-            autoApply = false
-            showSignIn = false
-            startsSignedIn = false
-            endsSessionAtDownload = false
-            slowDownload = false
-        }
-    }
+    }()
+
+    /// sysexits.h's EX_USAGE: the command was used wrongly.
+    static let usageExitCode: Int32 = 64
 
     @MainActor
     func makeModel() -> AppModel {
@@ -153,7 +77,8 @@ struct Launch {
             return AppModel(
                 engine: PreviewEngine(
                     scenario: scenario, appleAnswer: appleAnswer, endsSessionAtDownload: endsSessionAtDownload,
-                    downloadPause: slowDownload ? PreviewEngine.slowDownloadPause : nil),
+                    downloadPause: slowDownload ? PreviewEngine.slowDownloadPause : nil,
+                    checksBeforeFailing: failsRechecks ? 1 : nil),
                 sessionStore: MemorySessionStore(startsSignedIn ? PreviewEngine.madeUpSession : nil),
                 isSampleData: true
             )

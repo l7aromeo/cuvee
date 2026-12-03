@@ -11,6 +11,14 @@ struct RunnerPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                if let failed = model.checkFailedNote {
+                    // Above everything: every state below is an earlier check's.
+                    PageWarning(text: failed) {
+                        Button("Try Again") { Task { await model.refresh() } }
+                            .controlSize(.small)
+                            .disabled(model.run.isRunning || model.detection.isLoading)
+                    }
+                }
                 if let busy = model.busyNote {
                     // Every control below waits for the run; say for what.
                     Label(busy, systemImage: "clock")
@@ -23,7 +31,7 @@ struct RunnerPage: View {
                     PageWarning(text: blocker.message)
                 }
                 if let leftover = model.leftoverNote(of: runner) {
-                    LeftoverWarning(model: model, runner: runner, text: leftover)
+                    LeftoverWarning(model: model, processes: model.leftovers(shownOn: runner), text: leftover)
                 }
                 GamesSeeCard(seen: model.gamesSee[runner.path])
                 Card(title: "Components") {
@@ -212,8 +220,10 @@ private struct ComponentRow: View {
     private var badge: StateBadge {
         switch section {
         case .wine: StateBadge.wine(runner.wine)
-        case .gptk: StateBadge.component(runner.gptk, wanted: model.chosenGPTKVersion?.version)
-        case .dxmt: StateBadge.component(runner.dxmt, wanted: model.chosenDXMTBuild?.shortName)
+        case .gptk, .dxmt:
+            StateBadge.component(section == .gptk ? runner.gptk : runner.dxmt) {
+                model.installedVersion($0, in: section, queued: model.isSelected(runner.path, in: section))
+            }
         }
     }
 
@@ -300,13 +310,19 @@ private struct BottleRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(bottle.name).font(PageType.body.weight(.medium)).foregroundStyle(Palette.ink)
-                Text("\(bottle.backend.title) · \(bottle.path.path(percentEncoded: false).abbreviatingHome)")
+                Text("\(bottle.backendTitle) · \(bottle.path.path(percentEncoded: false).abbreviatingHome)")
                     .font(PageType.secondary)
                     .foregroundStyle(Palette.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            GamesSeeCard(seen: model.gamesSee[bottle.path], compact: true)
+            // Nothing else about a bottle is known while its settings cannot
+            // be read, so the row says only why.
+            if let note = bottle.unreadableNote {
+                Note(text: note, symbol: "exclamationmark.triangle", tint: .orange)
+            } else {
+                GamesSeeCard(seen: model.gamesSee[bottle.path], compact: true)
+            }
             ForEach(sections, id: \.self) { section in
                 PatchRow(
                     title: section == .gptk ? "Game Porting Toolkit" : "DXMT",
@@ -355,20 +371,17 @@ private struct BottleRow: View {
             return StateBadge(
                 text: "Replaced by \(other.title)'s copy", symbol: "arrow.left.arrow.right", tint: .orange)
         }
-        switch section {
-        case .gptk:
-            return bottle.gptkFiles.map(StateBadge.wine)
-                ?? StateBadge.component(bottle.gptk, wanted: model.chosenGPTKVersion?.version)
-        default:
-            return bottle.dxmtFiles.map(StateBadge.wine)
-                ?? StateBadge.component(bottle.dxmt, wanted: model.chosenDXMTBuild?.shortName)
-        }
+        let files = section == .gptk ? bottle.gptkFiles : bottle.dxmtFiles
+        return files.map(StateBadge.wine)
+            ?? StateBadge.component(section == .gptk ? bottle.gptk : bottle.dxmt) {
+                model.installedVersion($0, in: section, queued: model.isSelected(bottle.path, in: section))
+            }
     }
 }
 
 /// A warning for the whole page, under its title: orange, in full, however
 /// long the engine's sentence is.
-private struct PageWarning<Accessory: View>: View {
+struct PageWarning<Accessory: View>: View {
     let text: String
     @ViewBuilder var accessory: Accessory
 
@@ -395,13 +408,14 @@ extension PageWarning where Accessory == EmptyView {
 
 /// The note on Wine processes a removed CrossOver left running, with the
 /// button that ends exactly those, and why any could not be ended.
-private struct LeftoverWarning: View {
+struct LeftoverWarning: View {
     let model: AppModel
-    let runner: Runner
+    /// The processes the note lists and Force Quit ends.
+    let processes: [WineProcess]
     let text: String
 
     var body: some View {
-        let listed = model.leftovers(shownOn: runner)
+        let listed = processes
         PageWarning(text: text) {
             HStack(spacing: 8) {
                 Button(listed.count == 1 ? "Force Quit It" : "Force Quit Them") {
@@ -414,7 +428,7 @@ private struct LeftoverWarning: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Force quitting")
                 }
             }
-            ForEach(model.forceQuitFailures(of: runner), id: \.self) { failure in
+            ForEach(model.forceQuitFailures(of: listed), id: \.self) { failure in
                 Text(failure).font(PageType.secondary).foregroundStyle(.orange)
             }
         }

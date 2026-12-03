@@ -150,8 +150,8 @@ just sample
 ```
 
 opens the app on sample data, with no engine behind it, so no runner or
-bottle changes; `just sample --sample=allStates` shows one of every state
-the window has. `just run` opens it on the real engine, which changes your
+bottle changes; `just sample allStates` shows one of every state the
+window has. `just run` opens it on the real engine, which changes your
 runners and bottles when you apply.
 
 `just bundle` builds `build/Cuvee.app`, signed ad hoc, and `just dmg` packs

@@ -12,10 +12,13 @@ private let picked = URL(filePath: "/Volumes/Games/Bottles/Picked", directoryHin
 private let signedIn = AppleSession(
     cookies: [SessionCookie(name: "myacinfo", value: "x", domain: ".apple.com")], signedInAt: .distantPast)
 
-@Test func theSampleEngineKeepsABottlePickedByHand() async throws {
+/// Like the engine's, the sample's listing never returns a bottle picked by
+/// hand; inspecting it again finds it as it is now.
+@Test func theSampleEngineKeepsABottlePickedByHandOutOfItsListing() async throws {
     let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero)
     _ = try await engine.inspectBottle(at: picked)
-    #expect(try await engine.listBottles().contains { $0.path == picked })
+    #expect(try await !engine.listBottles().contains { $0.path == picked })
+    #expect(try await engine.inspectBottle(at: picked).path == picked)
 }
 
 @Test @MainActor func theSampleEngineInstallsOnlyIntoTheTargetBottle() async throws {
@@ -29,7 +32,7 @@ private let signedIn = AppleSession(
     await model.apply()
     let bottles = try await engine.listBottles()
     #expect(bottles.first { $0.path == steam }?.gptk == .installed(version: "4.0 beta 3"))
-    #expect(bottles.first { $0.path == picked }?.gptk == .absent)
+    #expect(try await engine.inspectBottle(at: picked).gptk == .absent)
 }
 
 @Test func theSampleEngineReportsItsStepsInTheLog() async throws {

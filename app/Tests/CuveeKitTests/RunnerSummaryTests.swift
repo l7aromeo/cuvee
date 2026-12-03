@@ -103,8 +103,9 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
 
 @Test @MainActor func aFamilysPageListsEachOfItsBottlesOnce() async {
     let model = await loaded(.allStates)
-    // "Old Games" uses wined3d: no section has a row for it.
-    #expect(model.pageBottles(of: .crossover).map(\.name) == ["D3DMetal", "Locked", "DXMT"])
+    // "Old Games" uses wined3d: no section has a row for it. "Broken" has
+    // none either, but its page says why it cannot be read.
+    #expect(model.pageBottles(of: .crossover).map(\.name) == ["D3DMetal", "Locked", "DXMT", "Broken"])
     #expect(model.pageBottles(of: .yaagl).isEmpty)
 }
 

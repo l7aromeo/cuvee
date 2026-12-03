@@ -172,6 +172,10 @@ public final class AppModel {
     public let isSampleData: Bool
 
     public private(set) var detection: Loadable<Void> = .idle
+    /// When the engine last listed what is installed; nil before the first
+    /// check that succeeded. After a failed check the pages show what this
+    /// one found, and say so.
+    public private(set) var lastCheck: Date?
     public private(set) var runners: [Runner] = []
     public private(set) var bottles: [Bottle] = []
 
@@ -206,14 +210,16 @@ public final class AppModel {
     public var chosenDXMTBuildID: String?
     /// The user's wish to install DXMT's Direct3D 12 DLL too. Until the
     /// user changes it, it follows the disk: on when every CrossOver with
-    /// DXMT already has the DLL. Every check of the disk starts it over. It
-    /// only takes effect for a build that carries the DLL.
+    /// DXMT already has the DLL. The choice lasts while a DXMT change is
+    /// queued; a check of the disk or an Apply that leaves none queued
+    /// starts it over. It only takes effect for a build that carries the
+    /// DLL.
     public var wantsDXMTD3D12: Bool {
         get { d3d12Choice ?? dxmtD3D12OnDisk }
         set { d3d12Choice = newValue }
     }
-    /// The user's own choice since the last check of the disk; nil follows
-    /// the disk.
+    /// The user's own choice, kept while a DXMT change is queued; nil
+    /// follows the disk.
     private var d3d12Choice: Bool?
 
     public private(set) var run: RunState = .idle
@@ -249,12 +255,17 @@ public final class AppModel {
     public private(set) var isForceQuitting = false
     /// Why Cuvee may be out of date, from the check at launch.
     public private(set) var updateProblem: UpdateProblem?
+    /// How each row's last run ended, until a check finds the row changed.
     public private(set) var results: [ResultKey: Outcome] = [:]
     /// What each runner and bottle tells games about the graphics card, read
     /// again with every check of the disk.
     public private(set) var gamesSee: [URL: Loadable<GamesSee>] = [:]
     /// What the engine said of a row beside its outcome in the last run.
     public private(set) var resultNotes: [ResultKey: [String]] = [:]
+    /// What each row with an outcome looked like at the first check after
+    /// its run. A later check that finds the row otherwise drops the outcome,
+    /// which no longer describes what is there.
+    private var outcomeStates: [ResultKey: [AnyHashable]] = [:]
     /// A message about the session or a hand-picked item that failed, shown
     /// once and then cleared by the window.
     public var notice: String?
@@ -279,21 +290,37 @@ public final class AppModel {
     public func refresh() async {
         guard !run.isRunning else { return }
         detection = .loading
-        d3d12Choice = nil
         let before = Dictionary(
             (runners.map { ($0.path, $0.name) } + bottles.map { ($0.path, $0.name) }), uniquingKeysWith: { a, _ in a })
         do {
             async let foundRunners = engine.listRunners()
             async let foundBottles = engine.listBottles()
             let (newRunners, newBottles) = try await (foundRunners, foundBottles)
-            runners = keepHandPicked(from: runners, adding: newRunners)
-            bottles = keepHandPicked(from: bottles, adding: newBottles)
+            let pickedRunners = runners.filter(\.pickedByHand)
+            let pickedBottles = bottles.filter(\.pickedByHand)
+            runners =
+                newRunners
+                + (await inspectAgain(pickedRunners, missingFrom: newRunners) { [engine] in
+                    var runner = try await engine.inspectRunner(at: $0)
+                    runner.pickedByHand = true
+                    return runner
+                })
+            bottles =
+                newBottles
+                + (await inspectAgain(pickedBottles, missingFrom: newBottles) { [engine] in
+                    var bottle = try await engine.inspectBottle(at: $0)
+                    bottle.pickedByHand = true
+                    return bottle
+                })
             detection = .loaded(())
+            lastCheck = now()
+            settleOutcomes()
         } catch {
             detection = .failed(error.localizedDescription)
         }
         sayWhatWasDropped(namedAs: before)
         pruneSelection()
+        forgetD3D12ChoiceUnlessQueued()
         await loadGamesSee()
         await loadLeftovers()
         if unavailableReason(.dxmt) == nil, dxmtBuilds.value == nil { await loadDXMTBuilds() }
@@ -314,35 +341,49 @@ public final class AppModel {
     }
 
     /// Reads the Windows processes a removed runner left running. Those no
-    /// CrossOver page shows go to the log, once for each new set.
+    /// CrossOver page claims also go to the log, once for each new set.
     private func loadLeftovers() async {
         leftoverProcesses = await engine.leftoverWineProcesses()
-        let unshown = leftoverProcesses.filter { !isShownOnAPage($0) }
-        let pids = Set(unshown.map(\.pid))
-        if !unshown.isEmpty, pids != loggedLeftovers {
-            appendLog(Self.leftoverNote(unshown) + " " + Self.forceQuitInActivityMonitor(unshown))
-        }
+        let stray = strayLeftovers
+        let pids = Set(stray.map(\.pid))
+        if !stray.isEmpty, pids != loggedLeftovers { appendLog(Self.leftoverNote(stray)) }
         loggedLeftovers = pids
     }
 
-    /// The leftover processes a CrossOver's page lists: those keeping files
-    /// open in its bottles. Every CrossOver shares the same bottles, so each
-    /// page lists them; a Yaagl page lists none.
+    /// The leftover processes a page lists, each with Force Quit in reach.
+    /// A CrossOver's page lists those keeping files open in its bottles;
+    /// every CrossOver shares the same bottles, so each page lists them.
+    /// Those no CrossOver page claims are listed on every page.
     public func leftovers(shownOn runner: Runner) -> [WineProcess] {
-        guard runner.kind == .crossover else { return [] }
-        return leftoverProcesses.filter(isInACrossOverBottle)
+        runner.kind == .crossover ? leftoverProcesses : strayLeftovers
     }
 
-    /// The note a CrossOver's page shows for its leftover processes, beside
-    /// a Force Quit button; nil when there are none.
+    /// The leftover processes no CrossOver page claims: no CrossOver is
+    /// listed, or they hold no CrossOver bottle open. Every page lists them,
+    /// the page shown when no runner is found included.
+    public var strayLeftovers: [WineProcess] {
+        leftoverProcesses.filter { !isClaimed($0) }
+    }
+
+    /// The note a runner's page shows for its leftover processes, beside a
+    /// Force Quit button; nil when there are none.
     public func leftoverNote(of runner: Runner) -> String? {
-        let here = leftovers(shownOn: runner)
-        return here.isEmpty ? nil : Self.leftoverNote(here)
+        leftoverNote(for: leftovers(shownOn: runner))
+    }
+
+    /// The note for these leftover processes; nil when there are none.
+    public func leftoverNote(for processes: [WineProcess]) -> String? {
+        processes.isEmpty ? nil : Self.leftoverNote(processes)
     }
 
     /// Why the last Force Quit could not end the processes a page lists.
     public func forceQuitFailures(of runner: Runner) -> [String] {
-        leftovers(shownOn: runner).compactMap { forceQuitFailures[$0.pid] }
+        forceQuitFailures(of: leftovers(shownOn: runner))
+    }
+
+    /// Why the last Force Quit could not end these processes.
+    public func forceQuitFailures(of processes: [WineProcess]) -> [String] {
+        processes.compactMap { forceQuitFailures[$0.pid] }
     }
 
     /// Ends these leftover processes off the main thread, then reads the
@@ -366,7 +407,9 @@ public final class AppModel {
         await refresh()
     }
 
-    private func isShownOnAPage(_ process: WineProcess) -> Bool {
+    /// True when a CrossOver's page lists the process: a CrossOver is
+    /// listed and the process holds one of its bottles open.
+    private func isClaimed(_ process: WineProcess) -> Bool {
         runners.contains { $0.kind == .crossover } && isInACrossOverBottle(process)
     }
 
@@ -390,12 +433,6 @@ public final class AppModel {
         return "Wine processes from a CrossOver that is no longer installed are still running: \(listed)."
     }
 
-    /// The way out where no button is shown. Force Quit, because these
-    /// ignore a plain quit.
-    static func forceQuitInActivityMonitor(_ processes: [WineProcess]) -> String {
-        processes.count == 1 ? "Force Quit it in Activity Monitor." : "Force Quit them in Activity Monitor."
-    }
-
     private static func loadable<Value: Sendable>(
         _ load: () async throws -> Value
     ) async -> Loadable<Value> {
@@ -406,22 +443,23 @@ public final class AppModel {
         }
     }
 
-    /// Items the user picked by hand are not in the engine's listing; the
-    /// engine is asked about each again so their state stays current.
-    private func keepHandPicked<Item: Identifiable & Sendable>(
-        from old: [Item], adding found: [Item]
-    ) -> [Item] where Item.ID == URL {
+    /// Items the user picked by hand that the listing did not return, as the
+    /// engine finds them now: it is asked about each again, since its
+    /// listing never covers a place picked by hand. One it can no longer
+    /// inspect is dropped, with the engine's reason in the log.
+    private func inspectAgain<Item: Identifiable & Sendable>(
+        _ picked: [Item], missingFrom found: [Item], inspect: (URL) async throws -> Item
+    ) async -> [Item] where Item.ID == URL {
         let foundIDs = Set(found.map(\.id))
-        let handPicked = old.filter { item in
-            !foundIDs.contains(item.id) && Self.isHandPicked(item)
+        var current: [Item] = []
+        for item in picked where !foundIDs.contains(item.id) {
+            do {
+                current.append(try await inspect(item.id))
+            } catch {
+                appendLog("Left out \(item.id.path(percentEncoded: false)): \(error.localizedDescription)")
+            }
         }
-        return found + handPicked
-    }
-
-    private static func isHandPicked(_ item: some Identifiable) -> Bool {
-        if let runner = item as? Runner { return runner.pickedByHand }
-        if let bottle = item as? Bottle { return bottle.pickedByHand }
-        return false
+        return current
     }
 
     /// Adds a runner the user picked with the open panel.
@@ -432,6 +470,7 @@ public final class AppModel {
             runners.removeAll { $0.path == runner.path }
             runners.append(runner)
             appendLog("Added \(runner.name) at \(url.path)")
+            await readGamesSee(runner: runner)
         } catch {
             notice = "Could not use \(url.lastPathComponent): \(error.localizedDescription)"
         }
@@ -445,9 +484,86 @@ public final class AppModel {
             bottles.removeAll { $0.path == bottle.path }
             bottles.append(bottle)
             appendLog("Added bottle \(bottle.name) at \(url.path)")
+            await readGamesSee(bottle: bottle)
         } catch {
             notice = "Could not use \(url.lastPathComponent): \(error.localizedDescription)"
         }
+    }
+
+    /// Reads what games see on one runner, as a check of the disk does for
+    /// every runner.
+    private func readGamesSee(runner: Runner) async {
+        gamesSee[runner.path] = await Self.loadable { try await self.engine.gamesSee(runner: runner.path) }
+    }
+
+    /// Reads what games see in one bottle, as a check of the disk does for
+    /// every bottle.
+    private func readGamesSee(bottle: Bottle) async {
+        gamesSee[bottle.path] = await Self.loadable { try await self.engine.gamesSee(bottle: bottle.path) }
+    }
+
+    /// The sentence a runner's page shows when the last check of the disk
+    /// failed: why, and that its runners and bottles are an earlier check's
+    /// findings. What games see is read again even so. Nil while the last
+    /// check succeeded.
+    public var checkFailedNote: String? {
+        guard let failure = detection.failure else { return nil }
+        let shown =
+            lastCheck.map {
+                "The runners and bottles below are as Cuvee found them at "
+                    + "\($0.formatted(date: .omitted, time: .shortened))."
+            } ?? "The runners and bottles below are as Cuvee found them earlier."
+        return "Could not check this Mac again: \(failure) \(shown)"
+    }
+
+    // MARK: - Outcomes
+
+    /// Drops each outcome whose row a check finds otherwise than the first
+    /// check after its run did, or no longer finds. Outcomes that are new
+    /// since the last check have their row's state noted. The log keeps
+    /// every run's outcome.
+    private func settleOutcomes() {
+        for key in Array(results.keys) {
+            let state = rowState(key)
+            if let seen = outcomeStates[key] {
+                guard state != seen else { continue }
+                results[key] = nil
+                resultNotes[key] = nil
+                outcomeStates[key] = nil
+            } else if let state {
+                outcomeStates[key] = state
+            } else {
+                results[key] = nil
+                resultNotes[key] = nil
+            }
+        }
+    }
+
+    /// What a row's outcome speaks of, as the engine last read it: the
+    /// parts of its runner or bottle that the row's job changes. Nil when
+    /// neither is listed any more.
+    private func rowState(_ key: ResultKey) -> [AnyHashable]? {
+        if let runner = runners.first(where: { $0.path == key.target }) {
+            return switch key.section {
+            case .wine: [runner.wine, runner.wineParts]
+            case .gptk: [runner.gptk, runner.gptkOriginalKept]
+            case .dxmt: [runner.dxmt, runner.dxmtHasD3D12]
+            }
+        }
+        if let bottle = bottles.first(where: { $0.path == key.target }) {
+            let copier: DLLCopier? =
+                switch key.section {
+                case .wine: nil
+                case .gptk: .gptk
+                case .dxmt: .dxmt
+                }
+            guard let copier else { return [bottle.identity] }
+            // The trusted root has no copier: either copy changes it.
+            let parts = bottle.mirrorParts.filter { $0.copier == copier || $0.copier == nil }
+            return copier == .gptk
+                ? [bottle.gptk, parts] : [bottle.dxmt, parts, bottle.nvidiaExtension, bottle.nvidiaExtensionAdded]
+        }
+        return nil
     }
 
     // MARK: - Rows per section
@@ -496,6 +612,7 @@ public final class AppModel {
 
     public func eligibility(of bottle: Bottle, in section: PatchSection) -> Eligibility {
         if let reason = unavailableReason(section) { return .unavailable(reason) }
+        if let note = bottle.unreadableNote { return .unavailable(note) }
         switch section {
         case .wine:
             switch bottle.identity {
@@ -574,7 +691,7 @@ public final class AppModel {
     }
 
     public func canRestore(bottle: Bottle, in section: PatchSection) -> Bool {
-        guard unavailableReason(section) == nil else { return false }
+        guard unavailableReason(section) == nil, bottle.unreadable == nil else { return false }
         switch section {
         case .wine: return Self.carriesIdentity(bottle)
         case .gptk:
@@ -835,11 +952,13 @@ public final class AppModel {
             return
         }
         appendLog(Self.askingForDownloads(session))
+        let chosen = chosenGPTKVersion
         gptkVersions = .loading
         let reply = await engine.listGPTKVersions(session: session)
         keepReturned(reply.cookies)
         do {
             gptkVersions = .loaded(try reply.result.get())
+            settleChosenGPTKVersion(was: chosen)
         } catch EngineError.appleSessionExpired(let message) {
             sessionEnded(message, retry: asksForSignIn ? .listing : nil)
         } catch EngineError.gptkNotEntitled(let message) {
@@ -848,6 +967,22 @@ public final class AppModel {
             gptkVersions = .noneListed(message)
         } catch {
             gptkVersions = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Keeps the chosen GPTK version where the new listing still holds it.
+    /// One it no longer holds gives way to the newest, and the log says so,
+    /// as for DXMT's builds; so does one that has become the newest, since
+    /// the picker shows that one as the default.
+    private func settleChosenGPTKVersion(was chosen: GPTKVersion?) {
+        guard let id = chosenGPTKVersionID, let versions = gptkVersions.value else { return }
+        if versions.first?.id == id {
+            chosenGPTKVersionID = nil
+        } else if !versions.contains(where: { $0.id == id }) {
+            chosenGPTKVersionID = nil
+            let name = chosen.map { "GPTK \($0.version)" } ?? "The chosen GPTK version"
+            let instead = versions.first.map { "\($0.version) is chosen instead" } ?? "choose another version"
+            appendLog("\(name) is no longer listed; \(instead)")
         }
     }
 
@@ -1120,6 +1255,13 @@ public final class AppModel {
         if dxmtLeftOutReason != nil { leftOut[.dxmt] = selection[.dxmt] }
         await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true)
         selection = leftOut
+        forgetD3D12ChoiceUnlessQueued()
+    }
+
+    /// The Direct3D 12 switch follows the disk again once no DXMT change is
+    /// queued: the user's choice belongs to the change it was made for.
+    private func forgetD3D12ChoiceUnlessQueued() {
+        if selection[.dxmt, default: []].isEmpty { d3d12Choice = nil }
     }
 
     private static func downloadsGPTK(_ job: Job) -> Bool {
@@ -1191,7 +1333,9 @@ public final class AppModel {
     /// runner has none to give.
     func familyBottles(of runner: Runner) -> [URL] {
         guard runner.kind.hasBottles else { return [] }
-        return bottles.filter { $0.runner == runner.kind }.map(\.path)
+        // A bottle whose settings cannot be read would fail the whole job;
+        // it is left as it is until they can be.
+        return bottles.filter { $0.runner == runner.kind && $0.unreadable == nil }.map(\.path)
     }
 
     private static func section(of job: Job) -> PatchSection {
@@ -1215,6 +1359,7 @@ public final class AppModel {
             for target in job.targets {
                 results[ResultKey(section, target)] = nil
                 resultNotes[ResultKey(section, target)] = nil
+                outcomeStates[ResultKey(section, target)] = nil
             }
         }
         run = .running(step: "Starting")
@@ -1365,12 +1510,6 @@ public final class AppModel {
     /// Result of a target the engine never reported on: it was not checked,
     /// and saying nothing would let the row look done.
     static let noReport = "The engine did not report a result."
-
-    public func clearResults() {
-        results = [:]
-        resultNotes = [:]
-        if !run.isRunning { run = .idle }
-    }
 
     /// Records how the update check at launch ended: a line in the log,
     /// and a problem the window shows until the next launch.

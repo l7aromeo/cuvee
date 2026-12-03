@@ -1,0 +1,235 @@
+import Foundation
+
+/// What Cuvee's own command-line arguments asked for.
+///
+/// - `--sample[=scenario]` runs on sample data instead of the engine, with
+///   the session and the acceptance of Apple's terms kept in memory only.
+///   The scenarios are ``PreviewEngine/Scenario``'s cases.
+/// - `--sample-apple=answer` makes Apple's GPTK listing answer so: one of
+///   ``PreviewEngine/AppleAnswer``'s cases.
+/// - `--sample-apply` ticks every row it can and applies, to show the window
+///   while it works.
+/// - `--sample-update=answer` makes the update check at launch answer so:
+///   upToDate (the default), offline, found, noKey; or `sparkle` runs the
+///   real check from Info.plist's feed and key, to prove a bundle's updates
+///   without the real engine; Cuvee quits after the install instead of
+///   opening again, so no copy starts without `--sample`.
+/// - `--sample-sign-in` opens Apple's sign-in sheet at launch, to check the
+///   page loads; `--sample-sign-in=unreachable` opens it as without a
+///   network, loading nothing.
+/// - `--sample-signed-in` starts with a made-up Apple session, so GPTK rows
+///   can be ticked without Apple's page.
+/// - `--sample-session-ends` starts signed in, and the sample's Apple ends
+///   the session at the first GPTK download.
+/// - `--sample-slow-download` makes sample downloads take seconds, long
+///   enough to cancel one.
+/// - `--sample-hand-picked` adds a Yaagl edition by hand at launch, one the
+///   listing never returns, as Add Runner would.
+/// - `--sample-recheck=fails` lets the first check of the disk succeed and
+///   every later one fail, to show the pages after a failed check.
+/// - `--appearance=light` or `=dark` overrides the system appearance, to
+///   check the window in both.
+/// - `--glass-tint=<0…1>` sets how much graphite covers the glass of the
+///   sidebar and the plan bar, to tune it against different wallpapers.
+///
+/// Every `--sample-…` option works only with `--sample`, so none reaches
+/// the real engine. Arguments that are not Cuvee's own, such as the ones
+/// macOS or Xcode add (`-NSDocumentRevisionsDebugMode YES`), are left alone.
+public struct LaunchArguments: Equatable, Sendable {
+    public enum Appearance: String, Equatable, Sendable, CaseIterable {
+        case light, dark
+    }
+
+    public var scenario: PreviewEngine.Scenario?
+    public var appleAnswer: PreviewEngine.AppleAnswer = .versions
+    public var updateAnswer: SampleUpdater.Answer = .upToDate
+    public var sampleUsesSparkle = false
+    public var autoApply = false
+    public var showSignIn = false
+    public var signInUnreachable = false
+    public var startsSignedIn = false
+    public var endsSessionAtDownload = false
+    public var slowDownload = false
+    public var addsHandPicked = false
+    public var failsRechecks = false
+    public var appearance: Appearance?
+    public var glassTint: Double?
+
+    public init() {}
+
+    /// The update check's answer that runs the real Sparkle check instead.
+    static let sparkle = "sparkle"
+    /// The only value `--sample-sign-in` takes.
+    static let unreachable = "unreachable"
+    /// The only value `--sample-recheck` takes.
+    static let fails = "fails"
+    /// The glass tint is an opacity.
+    static let glassTintRange: ClosedRange<Double> = 0...1
+
+    /// Reads `arguments`, the process's own name first as in
+    /// `CommandLine.arguments`.
+    public static func parse(_ arguments: [String]) throws(LaunchArgumentError) -> LaunchArguments {
+        var parsed = LaunchArguments()
+        var sampleOnly: [String] = []
+        for argument in arguments.dropFirst() where Option.isOwn(argument) {
+            let parts = argument.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let option = Option(rawValue: String(parts[0])) else {
+                throw LaunchArgumentError(message: "Unknown argument \(argument).\n\(usage)")
+            }
+            let value = parts.count > 1 ? String(parts[1]) : nil
+            if option != .sample, option.isSampleOnly { sampleOnly.append(argument) }
+            try parsed.read(option, value: value, in: argument)
+        }
+        if parsed.scenario == nil, let first = sampleOnly.first {
+            throw LaunchArgumentError(message: "\(first) works only with --sample.")
+        }
+        return parsed
+    }
+
+    private mutating func read(_ option: Option, value: String?, in argument: String) throws(LaunchArgumentError) {
+        switch option {
+        case .sample:
+            scenario = try Self.choice(value ?? PreviewEngine.Scenario.typical.rawValue, of: option, in: argument)
+        case .sampleApple:
+            appleAnswer = try Self.choice(Self.required(value, of: option, in: argument), of: option, in: argument)
+        case .sampleUpdate:
+            let value = try Self.required(value, of: option, in: argument)
+            if value == Self.sparkle {
+                sampleUsesSparkle = true
+            } else {
+                updateAnswer = try Self.choice(value, of: option, in: argument)
+                sampleUsesSparkle = false
+            }
+        case .sampleApply:
+            try Self.none(value, of: option, in: argument)
+            autoApply = true
+        case .sampleSignIn:
+            if let value {
+                guard value == Self.unreachable else { throw Self.unknownValue(of: option, in: argument) }
+                signInUnreachable = true
+            }
+            showSignIn = true
+        case .sampleSignedIn:
+            try Self.none(value, of: option, in: argument)
+            startsSignedIn = true
+        case .sampleSessionEnds:
+            try Self.none(value, of: option, in: argument)
+            startsSignedIn = true
+            endsSessionAtDownload = true
+        case .sampleSlowDownload:
+            try Self.none(value, of: option, in: argument)
+            slowDownload = true
+        case .sampleHandPicked:
+            try Self.none(value, of: option, in: argument)
+            addsHandPicked = true
+        case .sampleRecheck:
+            guard try Self.required(value, of: option, in: argument) == Self.fails else {
+                throw Self.unknownValue(of: option, in: argument)
+            }
+            failsRechecks = true
+        case .appearance:
+            appearance = try Self.choice(Self.required(value, of: option, in: argument), of: option, in: argument)
+        case .glassTint:
+            guard let tint = Double(try Self.required(value, of: option, in: argument)),
+                Self.glassTintRange.contains(tint)
+            else { throw Self.unknownValue(of: option, in: argument) }
+            glassTint = tint
+        }
+    }
+
+    private static func choice<Choice: RawRepresentable<String>>(
+        _ value: String, of option: Option, in argument: String
+    ) throws(LaunchArgumentError) -> Choice {
+        guard let choice = Choice(rawValue: value) else { throw unknownValue(of: option, in: argument) }
+        return choice
+    }
+
+    private static func required(_ value: String?, of option: Option, in argument: String)
+        throws(LaunchArgumentError) -> String
+    {
+        guard let value else { throw unknownValue(of: option, in: argument) }
+        return value
+    }
+
+    private static func none(_ value: String?, of option: Option, in argument: String) throws(LaunchArgumentError) {
+        if value != nil { throw unknownValue(of: option, in: argument) }
+    }
+
+    private static func unknownValue(of option: Option, in argument: String) -> LaunchArgumentError {
+        LaunchArgumentError(message: "Unknown value in \(argument). \(option.name) accepts \(option.accepted).")
+    }
+
+    /// Every option Cuvee reads, as the refusal of an unknown one lists them.
+    public static var usage: String {
+        "Cuvee's own arguments:\n" + Option.allCases.map { "  \($0.name)\($0.form)" }.joined(separator: "\n")
+    }
+
+    /// One of Cuvee's own options, named before any `=`.
+    enum Option: String, CaseIterable {
+        case sample = "--sample"
+        case sampleApple = "--sample-apple"
+        case sampleApply = "--sample-apply"
+        case sampleUpdate = "--sample-update"
+        case sampleSignIn = "--sample-sign-in"
+        case sampleSignedIn = "--sample-signed-in"
+        case sampleSessionEnds = "--sample-session-ends"
+        case sampleSlowDownload = "--sample-slow-download"
+        case sampleHandPicked = "--sample-hand-picked"
+        case sampleRecheck = "--sample-recheck"
+        case appearance = "--appearance"
+        case glassTint = "--glass-tint"
+
+        /// An argument that begins with an option's name is Cuvee's own,
+        /// misspelt or not; anything else belongs to macOS, Xcode or the
+        /// shell and is left alone.
+        static func isOwn(_ argument: String) -> Bool {
+            allCases.contains { argument.hasPrefix($0.rawValue) }
+        }
+
+        var name: String { rawValue }
+        var isSampleOnly: Bool { rawValue.hasPrefix(Option.sample.rawValue) }
+
+        /// What follows the name in the usage.
+        var form: String {
+            switch self {
+            case .sample: "[=" + choices(PreviewEngine.Scenario.self).joined(separator: "|") + "]"
+            case .sampleSignIn: "[=\(LaunchArguments.unreachable)]"
+            case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload, .sampleHandPicked: ""
+            default: "=" + acceptedValues.joined(separator: "|")
+            }
+        }
+
+        /// The values it accepts, as the refusal of an unknown one says.
+        var accepted: String {
+            switch self {
+            case .sample: "no value or one of " + choices(PreviewEngine.Scenario.self).joined(separator: ", ")
+            case .sampleSignIn: "no value or \(LaunchArguments.unreachable)"
+            case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload, .sampleHandPicked: "no value"
+            default: acceptedValues.joined(separator: ", ")
+            }
+        }
+
+        private var acceptedValues: [String] {
+            switch self {
+            case .sampleApple: choices(PreviewEngine.AppleAnswer.self)
+            case .sampleUpdate: choices(SampleUpdater.Answer.self) + [LaunchArguments.sparkle]
+            case .sampleRecheck: [LaunchArguments.fails]
+            case .appearance: choices(LaunchArguments.Appearance.self)
+            case .glassTint: ["a number from 0 to 1"]
+            case .sample, .sampleSignIn, .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload,
+                .sampleHandPicked:
+                []
+            }
+        }
+
+        private func choices<Choice: CaseIterable & RawRepresentable<String>>(_: Choice.Type) -> [String] {
+            Choice.allCases.map(\.rawValue)
+        }
+    }
+}
+
+/// An argument of Cuvee's own that it does not know, or one with a value
+/// it does not accept: the launch stops rather than guess.
+public struct LaunchArgumentError: Error, Equatable, Sendable {
+    public let message: String
+}

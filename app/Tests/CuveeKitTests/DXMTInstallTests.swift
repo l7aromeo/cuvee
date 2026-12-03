@@ -273,8 +273,6 @@ private final class NotingEngine: PatchEngine {
     #expect(model.resultNotes[ResultKey(.dxmt, crossOver)] == [note])
     // The other sections' rows hear nothing of it.
     #expect(model.resultNotes[ResultKey(.wine, crossOver)] == nil)
-    model.clearResults()
-    #expect(model.resultNotes.isEmpty)
 }
 
 @Test @MainActor func aNewRunOfTheRowForgetsItsLastNotes() async {
