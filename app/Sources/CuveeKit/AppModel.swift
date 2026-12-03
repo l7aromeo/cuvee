@@ -1832,6 +1832,10 @@ public final class AppModel {
             waitsForSignIn = false
             if retryAfterSignIn != nil { isSignInRequested = true }
         }
+        // What games saw before the run may no longer be so: each reading
+        // shows as being read until the check below has read it again.
+        gamesSee = gamesSee.mapValues { _ in .loading }
+        bottleGamesSee = bottleGamesSee.mapValues { _ in .loading }
         await refresh()
         await retryIfSignedIn()
     }
