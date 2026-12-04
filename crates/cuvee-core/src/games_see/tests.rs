@@ -256,6 +256,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             remedies: vec![Remedy::GpuIdentity],
             left_as_is: None,
             mac_gpu: false,
+            no_card: false,
             old_driver: false,
             tells: Some("RTX 4090".into()),
             unsupported: None,
@@ -280,6 +281,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             remedies: vec![Remedy::Dxmt],
             left_as_is: None,
             mac_gpu: false,
+            no_card: false,
             old_driver: false,
             tells: Some("RTX 4090".into()),
             unsupported: None,
@@ -727,6 +729,7 @@ fn a_patched_yaagl_tells_its_rtx_4090_in_every_layer() {
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: false,
+            no_card: false,
             old_driver: false,
             tells: Some("RTX 4090".into()),
             unsupported: None,
@@ -1317,6 +1320,7 @@ fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: false,
+            no_card: false,
             old_driver: false,
             tells: Some("RTX 5090".into()),
             unsupported: None,
@@ -2518,10 +2522,10 @@ fn a_yaagl_wine_of_a_build_cuvee_does_not_know_is_unsupported() {
     assert_eq!(unsupported(&wine).file, WINEMAC);
 }
 
-#[test]
-fn an_nvapi_that_names_no_card_tells_its_driver_and_nothing_to_queue() {
+/// DXMT's shipped NVAPI as DXMT's builds before GetFullName have it: no
+/// code names a card or checks the architecture.
+fn no_card_nvapi() -> Vec<u8> {
     use crate::dxmt::nvapi::tests::pe::{ARCH_INFO, FULL_NAME, TEXT};
-    let c = CrossOver::new(0, true);
     let mut dll = Dll::shipped();
     dll.put(
         TEXT,
@@ -2533,7 +2537,13 @@ fn an_nvapi_that_names_no_card_tells_its_driver_and_nothing_to_queue() {
         FULL_NAME.start,
         &[0xcc; (FULL_NAME.end - FULL_NAME.start) as usize],
     );
-    fs::write(c.nvapi(), dll.bytes()).unwrap();
+    dll.bytes()
+}
+
+#[test]
+fn an_nvapi_that_names_no_card_is_short_of_the_pick_and_fixed_by_cuvee_s_dxmt() {
+    let c = CrossOver::new(0, true);
+    fs::write(c.nvapi(), no_card_nvapi()).unwrap();
     let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
     assert_eq!(nvapi.card, None);
     assert_eq!(nvapi.driver.as_deref(), Some("999.99 (r57218_000)"));
@@ -2541,11 +2551,35 @@ fn an_nvapi_that_names_no_card_tells_its_driver_and_nothing_to_queue() {
         nvapi.why_unknown.as_deref(),
         Some("This NVAPI names no card, so games take the card from DXGI.")
     );
+    // Its driver is Cuvee's, yet it names no card: games are not told the
+    // pick, and the driver is not why.
+    assert!(nvapi.no_card);
+    assert_eq!(nvapi.tells.as_deref(), Some("no card"));
+    assert_eq!(nvapi.verdict, Verdict::Other);
+    assert!(!nvapi.old_driver);
+    assert_eq!(
+        nvapi.short_of_card.as_deref(),
+        Some("DXMT's NVAPI names no card, not the RTX 5090.")
+    );
+    assert_eq!(nvapi.remedies, [Remedy::Dxmt]);
     assert_eq!(nvapi.left_as_is, None);
-    // Not an unsupported build: there is nothing to change in it.
+    // Not an unsupported build: Cuvee's DXMT replaces it whole.
     assert_eq!(nvapi.unsupported, None);
-    assert_eq!(nvapi.short_of_card, None);
-    assert!(nvapi.remedies.is_empty(), "{:?}", nvapi.remedies);
+}
+
+#[test]
+fn a_dxmt_bottle_s_own_nvapi_naming_no_card_is_fixed_by_its_dxmt_step() {
+    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    current_wine(&b.c);
+    b.nvapi(Some(&no_card_nvapi()));
+    let layers = b.see();
+    assert_eq!(row(&layers, Layer::Nvapi, DXMT).verdict, Verdict::Other);
+    assert_eq!(
+        remedies(&layers, Layer::Nvapi, DXMT),
+        [Remedy::BottleDxmt {
+            bottle: b.dir.clone()
+        }]
+    );
 }
 
 #[test]

@@ -1450,6 +1450,16 @@ fn games_see_on_crossover_26() {
         nvapi.why_unknown.as_deref(),
         Some("This NVAPI names no card, so games take the card from DXGI.")
     );
+    // Judged against the default card: short of it, and Cuvee's DXMT is
+    // the fix.
+    assert_eq!(nvapi.verdict, crate::Verdict::Other);
+    assert_eq!(nvapi.tells.as_deref(), Some("no card"));
+    assert!(!nvapi.old_driver);
+    assert_eq!(
+        nvapi.short_of_card.as_deref(),
+        Some("DXMT's NVAPI names no card, not the RTX 4090.")
+    );
+    assert_eq!(nvapi.remedies, [crate::Remedy::Dxmt]);
 }
 
 #[test]

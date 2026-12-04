@@ -1657,6 +1657,7 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
         ],
         left_as_is: Some("Cuvee leaves this nvapi64.dll as it is.".into()),
         mac_gpu: false,
+        no_card: false,
         old_driver: true,
         tells: Some("RTX 5090".into()),
         unsupported: Some(core::Unsupported {
@@ -1759,6 +1760,7 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: true,
+            no_card: false,
             old_driver: false,
             tells: None,
             unsupported: None,

@@ -13,8 +13,10 @@
 //! 2. Where the file names no card, the card is unknown and `why_unknown`
 //!    says why: original Wine and DXMT name the Apple GPU as Metal
 //!    does, at run time, which `mac_gpu` marks; D3DMetal's DXGI depends on
-//!    each bottle (rule 10). Every row says in `tells`, in a few words, what
-//!    it reports: the card's short name, the Apple GPU, or its PCI ids.
+//!    each bottle (rule 10). A DXMT NVAPI built before GetFullName names no
+//!    card at all, which `no_card` marks. Every row says in `tells`, in a
+//!    few words, what it reports: the card's short name, the Apple GPU, no
+//!    card, or its PCI ids.
 //! 3. The layers come in order: Wine's device list, then DXGI, then NVAPI.
 //!    DXGI and NVAPI have one row per backend that can serve a game: on
 //!    CrossOver, D3DMetal and then DXMT; on Yaagl, DXMT. D3DMetal's GPTK
@@ -40,9 +42,9 @@
 //! 6. Every row, Wine's included, is judged in `verdict` against the
 //!    identity of the card picked for the runner, in the runner kind's
 //!    form; a bottle against the card picked for the CrossOver it is read
-//!    as run by. A row naming the Apple GPU, or reporting a vendor,
-//!    device, name or driver other than the identity's, is `Other`, and
-//!    `short_of_card` says what it reports instead, naming the backend
+//!    as run by. A row naming the Apple GPU or no card, or reporting a
+//!    vendor, device, name or driver other than the identity's, is `Other`,
+//!    and `short_of_card` says what it reports instead, naming the backend
 //!    that serves it; one off by its driver alone is also `old_driver`.
 //!    NVAPI rows carry no ids: DXMT's NVAPI takes its PCI
 //!    id from DXGI at run time (its `parsePciId`), and where D3DMetal's
@@ -140,6 +142,8 @@ const PCI_ID_DIGITS: usize = 4;
 const WINE_NAMES_MAC: &str = "Wine reports the Apple GPU, as Metal names it.";
 /// What a row naming the Apple GPU tells, in a few words.
 const MAC_GPU: &str = "Apple GPU";
+/// What a row naming no card tells, in a few words.
+const NO_CARD: &str = "no card";
 const DXMT_NAMES_MAC: &str = "DXMT reports the Apple GPU, as Metal names it.";
 /// Why a runner's D3DMetal DXGI row tells no card: each bottle's DLSS
 /// switch picks the vendor (rule 10).
@@ -236,6 +240,9 @@ pub struct LayerReport {
     /// Whether the layer names the Apple GPU, as Metal names it
     /// (rule 2).
     pub mac_gpu: bool,
+    /// Whether the layer names no card at all, as an NVAPI without
+    /// GetFullName does: games then take the card from DXGI (rule 2).
+    pub no_card: bool,
     /// Whether the row is off the picked card by its driver alone: no other
     /// value it reports differs from the card's. Cuvee's driver is the
     /// highest a driver's digits hold, so the row's is older.
@@ -327,6 +334,7 @@ impl LayerReport {
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: false,
+            no_card: false,
             old_driver: false,
             tells: None,
             unsupported: None,
@@ -571,6 +579,7 @@ fn wine_devices(
         remedies: Vec::new(),
         left_as_is: None,
         mac_gpu: false,
+        no_card: false,
         old_driver: false,
         tells: None,
         unsupported: win32u_unsupported,
@@ -831,6 +840,7 @@ fn bottle_d3dmetal_dxgi(read: &D3dmetalRead, bottle: &Path, settings: &GpuSettin
         remedies: Vec::new(),
         left_as_is: None,
         mac_gpu: false,
+        no_card: false,
         old_driver: false,
         tells: None,
         unsupported: None,
@@ -905,6 +915,7 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
         (NvapiState::TellsNoCard, None) => {
             return LayerReport {
                 driver: Some(nvapi_driver(nvapi::SHIPPED_DRIVER, nvapi::SHIPPED_BRANCH)),
+                no_card: true,
                 ..unknown(NVAPI_NAMES_NO_CARD.to_owned())
             };
         }
@@ -1014,6 +1025,7 @@ fn dxmt_dxgi(
         source: sets_any.then(|| file.to_path_buf()),
         why_unknown: name.is_none().then(|| DXMT_NAMES_MAC.to_owned()),
         mac_gpu: name.is_none(),
+        no_card: false,
         old_driver: false,
         card: name,
         vendor_id,
@@ -1051,8 +1063,8 @@ fn in_order(mut layers: Vec<LayerReport>) -> GamesSee {
 }
 
 /// What `row` reports, in a few words (rule 2): the short name of its
-/// card, the Apple GPU, or its PCI ids, named where an identity Cuvee
-/// knows has them.
+/// card, the Apple GPU, no card, or its PCI ids, named where an identity
+/// Cuvee knows has them.
 fn tells(row: &LayerReport) -> Option<String> {
     if let Some(card) = &row.card {
         let short = known_identities().find(|identity| identity.name == card.as_str());
@@ -1060,6 +1072,9 @@ fn tells(row: &LayerReport) -> Option<String> {
     }
     if row.mac_gpu {
         return Some(MAC_GPU.to_owned());
+    }
+    if row.no_card {
+        return Some(NO_CARD.to_owned());
     }
     let (vendor, device) = row.vendor_id.zip(row.device_id)?;
     let known = known_identities().find(|i| i.vendor_id == vendor && i.device_id == device);
@@ -1325,7 +1340,7 @@ fn verdict(row: &LayerReport, told: &[Told]) -> Verdict {
         || row.vendor_id.is_some()
         || row.device_id.is_some()
         || row.driver.is_some();
-    if row.mac_gpu || !told.is_empty() {
+    if row.mac_gpu || row.no_card || !told.is_empty() {
         Verdict::Other
     } else if row.verdict == Verdict::PerBottle {
         Verdict::PerBottle
@@ -1337,14 +1352,18 @@ fn verdict(row: &LayerReport, told: &[Told]) -> Verdict {
 }
 
 /// What an `Other` row reports instead of `own`'s card, in one sentence
-/// naming who reports it: a card Cuvee knows by its name; else its ids
-/// where they differ, since a name such as D3DMetal's own goes with any
-/// ids; else its name; else its driver, which is all that differs then.
+/// naming who reports it: the Apple GPU, or no card, where it names
+/// either; else a card Cuvee knows by its name; else its ids where they
+/// differ, since a name such as D3DMetal's own goes with any ids; else its
+/// name; else its driver, which is all that differs then.
 fn short_of_card(row: &LayerReport, told: &[Told], own: &GpuIdentity, apart: bool) -> String {
     let subject = subject(row, apart);
     let card = own.nvapi_name;
     if row.mac_gpu {
         return format!("{subject} reports the Apple GPU, not the {card}.");
+    }
+    if row.no_card {
+        return format!("{subject} names no card, not the {card}.");
     }
     let ids = match (row.vendor_id, row.device_id) {
         (Some(vendor), Some(device)) => Some(format!("device {}", pci(vendor, device))),
@@ -1391,8 +1410,8 @@ fn remedies(row: &LayerReport, told: &[Told], own: &GpuIdentity, scope: &Scope) 
             .chain([Remedy::OtherDxmtBuild])
             .collect();
     }
-    // A row naming the Apple GPU holds no value of its own: what
-    // names the card fixes it.
+    // A row naming the Apple GPU, or no card, holds no value of its
+    // own: what names the card fixes it.
     let told = if told.is_empty() {
         &[Told::Name][..]
     } else {

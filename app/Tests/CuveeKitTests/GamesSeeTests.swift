@@ -57,6 +57,23 @@ private let dxgiShortOf5090 = "D3DMetal's DXGI reports device 10DE:2684 (RTX 409
     #expect(games.chip(of: .nvapi) == "NVAPI · RTX 5090")
 }
 
+@Test func anNVAPINamingNoCardIsLeftToDoAndSaysNoCardInItsChip() {
+    // DXMT v0.72's NVAPI, as the engine judges it: Cuvee's driver, no card.
+    let noCard = LayerReading(
+        layer: .nvapi, backend: .dxmt, driver: "999.99 (r57218_000)",
+        whyUnknown: "This NVAPI names no card, so games take the card from DXGI.", verdict: .other,
+        shortOfCard: "DXMT's NVAPI names no card, not the RTX 5090.", remedies: [.dxmt], tells: "no card")
+    let games = GamesSee(readings: [wine5090, noCard])
+    #expect(games.chip(of: .nvapi) == "NVAPI · no card")
+    #expect(games.status(of: .nvapi) == .other)
+    #expect(!games.tellsThePick)
+    #expect(games.tellsAnother)
+    #expect(
+        games.leftToDo == [LeftToDo(sentence: "DXMT's NVAPI names no card, not the RTX 5090.", remedies: [.dxmt])])
+    // Read and judged, it is no note of a layer that could not be read.
+    #expect(games.notes.isEmpty)
+}
+
 @Test func aLayerOffByItsCardAndDriverNamesTheCardOnly() {
     let games = GamesSee(readings: [
         wine5090,
