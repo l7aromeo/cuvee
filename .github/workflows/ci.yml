@@ -30,11 +30,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
-          tool: just,cargo-about
+          tool: just,cargo-nextest,cargo-about
       - name: Lint, Rust tests, Swift tests, changelog
+        env:
+          # Every failing test reported, none retried (.config/nextest.toml).
+          NEXTEST_PROFILE: ci
         run: just check
+      # Which Rust tests failed, and what each printed.
+      - name: Keep the Rust test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-test-results
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
       - name: Third-party notices match Cargo.lock, the Swift packages and the fonts
         run: just check-notices
 
@@ -55,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: just
       - name: Pack the DMG and check it
@@ -107,9 +118,9 @@ jobs:
           # The base branch is needed to tell which lines changed.
           fetch-depth: 0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
-          tool: just,cargo-mutants
+          tool: just,cargo-mutants,cargo-nextest
       - name: Mutate the changed Rust lines
         env:
           BASE_REF: ${{ github.base_ref }}

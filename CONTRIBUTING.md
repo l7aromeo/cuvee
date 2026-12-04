@@ -20,7 +20,9 @@ You need a Mac with:
   `app/Package.swift` declares tools version 6.0;
 - a current stable Rust through [rustup](https://rustup.rs/);
 - [just](https://github.com/casey/just), the task runner. `just` alone lists
-  every recipe, and the `justfile` is the authority on each.
+  every recipe, and the `justfile` is the authority on each;
+- [cargo-nextest](https://nexte.st/), which runs the Rust tests
+  (`cargo install cargo-nextest --locked`).
 
 A few more tools are needed only for the checks named beside them:
 
@@ -60,10 +62,14 @@ just check
 
 It runs `cargo fmt --check`, `swift-format lint --strict`, clippy with
 warnings as errors, rustdoc with warnings as errors (so a broken link in a doc
-comment fails), the Rust tests, the Swift tests and the changelog check. CI
-runs the same recipe on every pull request on macos-15, the oldest macOS Cuvee
-runs on, then `just check-notices`. Once both pass, it mutation-tests the Rust
-lines the pull request changed, in three shards. Beside them, it packs the DMG
+comment fails), the Rust tests, the Swift tests and the changelog check.
+cargo-nextest runs the Rust tests, each in its own process, under the
+profiles in `.config/nextest.toml`: locally it stops at the first failure,
+and CI's `ci` profile reports every failure instead. `cargo test` then runs
+the doc tests, which nextest cannot. CI runs the same recipe on every pull
+request on macos-15, the oldest macOS Cuvee runs on, then
+`just check-notices`. Once both pass, it mutation-tests the Rust lines the
+pull request changed, in three shards. Beside them, it packs the DMG
 with `just dmg` and checks it with `just check-dmg` on the release job's image,
 xcode-27 with Xcode 27.2, then runs the UI tests on that app with
 `just ui-test`.
@@ -80,7 +86,8 @@ not set: `CUVEE_ORIGINALS` and `CUVEE_CROSSOVER_APP` for CrossOver,
 `CUVEE_YAAGL_WINEMAC` and `CUVEE_YAAGL_APP` for Yaagl, `CUVEE_USER_REG` for a
 bottle's `user.reg`, `CUVEE_BOTTLE` for a CrossOver bottle and
 `CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll`. The
-`real` module in `cuvee-core` says what each must hold.
+`real` module in `cuvee-core` says what each must hold. Nextest shows each
+`SKIPPED` line even though the test passes.
 
 The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the
