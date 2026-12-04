@@ -542,9 +542,9 @@ impl Engine {
     }
 
     /// What each layer of the runner at `runner` tells a game about the
-    /// GPU, read from its files as they are now, with what makes a
-    /// disagreement agree when the runner reports `card`. The rules are in
-    /// the `games_see` module.
+    /// GPU, read from its files as they are now, each layer judged against
+    /// `card`, the card picked for the runner, with what makes it tell it.
+    /// The rules are in the `games_see` module.
     pub fn games_see(&self, runner: &Path, card: Card) -> Result<GamesSee> {
         if let Some(install) = yaagl::inspect(runner) {
             return Ok(games_see::yaagl(&self.paths, &install, card));

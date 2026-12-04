@@ -1369,7 +1369,7 @@ impl From<core::NamedGame> for NamedGame {
     }
 }
 
-/// What makes a disagreeing layer agree with Wine.
+/// What makes a layer tell the picked card.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Remedy {
     /// Applying the runner's GPU identity.

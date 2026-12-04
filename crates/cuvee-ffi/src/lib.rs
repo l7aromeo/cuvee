@@ -309,8 +309,8 @@ impl CuveeEngine {
     }
 
     /// What each layer of the runner at `runner` tells a game about the
-    /// GPU, read from its files as they are now, with what makes a
-    /// disagreement agree when the runner reports `card`.
+    /// GPU, read from its files as they are now, each layer judged against
+    /// `card`, the card picked for the runner, with what makes it tell it.
     pub fn games_see(&self, runner: String, card: Card) -> Result<GamesSee, EngineError> {
         Ok(self
             .engine
