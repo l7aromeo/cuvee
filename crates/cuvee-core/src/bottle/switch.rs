@@ -119,6 +119,12 @@ impl Switch {
         self.added_record.exists() && self.state() == FileState::Patched
     }
 
+    /// Whether `step`'s Restore would take the switch out: Cuvee added it,
+    /// it is still on, and no other step relies on it.
+    pub(crate) fn removed_by(&self, step: SwitchStep) -> bool {
+        self.added() && self.steps().is_ok_and(|steps| steps == [step])
+    }
+
     pub(crate) fn status(&self) -> FileReport {
         let state = self.state();
         self.report(state.clone(), state, Outcome::Unchanged, None)
