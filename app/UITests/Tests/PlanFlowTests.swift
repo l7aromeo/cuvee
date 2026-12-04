@@ -120,40 +120,80 @@ final class PlanFlowTests: UITestCase {
     func testGamesSeeSpansTheColumnAndTheColumnCentresOnceTheTitleBarZooms() throws {
         let app = try launchListed()
         app.buttons.labeled("CrossOver Preview").click()
+        let window = app.windows.firstMatch
         let page = app.scrollViews.identified(AccessibilityID.runnerPage)
         let content = app.descendants(matching: .any).identified(AccessibilityID.runnerPageContent)
         let card = app.descendants(matching: .any).identified(AccessibilityID.runnerGamesSee)
-        XCTAssertTrue(card.waitForExistence(timeout: Self.timeout))
-        assertSpansTheColumn(card, of: content, in: page)
+        // While it reads, the card is one line sized to its words; read, it
+        // spans the column. CrossOver Preview's layers disagree.
+        XCTAssertTrue(card.staticTexts.showing("Games may see different cards").waitForExistence(timeout: Self.timeout))
+        assertSpansTheColumn(settled(ColumnFrames(window: window, page: page, content: content, card: card)))
 
         // A narrow sidebar and a zoomed window leave a page wider than the
         // column even on a small screen, such as CI's 1024 by 768. The
         // system's default for a double-click on a title bar zooms the
         // window; here, the bar over the page.
         app.buttons.labeled("Narrow Sidebar").click()
-        let window = app.windows.firstMatch
         let narrow = window.frame.width
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0)).withOffset(CGVector(dx: 0, dy: 14))
             .doubleClick()
         XCTAssertTrue(wait { window.frame.width > narrow }, "a double-click on the title bar did not zoom the window")
-        XCTAssertGreaterThan(content.frame.width, Self.columnWidth, "the zoomed page is too narrow to centre a column")
-        assertSpansTheColumn(card, of: content, in: page)
+        let zoomed = settled(ColumnFrames(window: window, page: page, content: content, card: card))
+        XCTAssertGreaterThan(
+            zoomed.content.width, Self.columnWidth, "the zoomed page is too narrow to centre a column: \(zoomed)")
+        assertSpansTheColumn(zoomed)
     }
 
-    /// Checks that `card` is as wide as the page's column, less its inset,
-    /// and centred in `content`, the page's content as its scroll view lays
-    /// it: from the page's leading edge, and no wider than `page`. Under a
-    /// legacy scroller (a mouse connected, or "Show scroll bars: Always", as
-    /// on CI's runners) AppKit makes it narrower by the scroller's slot,
-    /// which the app reads and the test does not guess at.
-    private func assertSpansTheColumn(
-        _ card: XCUIElement, of content: XCUIElement, in page: XCUIElement, line: UInt = #line
-    ) {
-        XCTAssertEqual(content.frame.minX, page.frame.minX, accuracy: Self.tolerance, line: line)
-        XCTAssertLessThanOrEqual(content.frame.width, page.frame.width, line: line)
-        let column = min(content.frame.width, Self.columnWidth)
-        XCTAssertEqual(card.frame.width, column - 2 * Self.contentInset, accuracy: Self.tolerance, line: line)
-        XCTAssertEqual(card.frame.midX, content.frame.midX, accuracy: Self.tolerance, line: line)
+    /// Where the window, the runner page, the page's content and its Games
+    /// see card are, read together.
+    private struct ColumnFrames: Equatable, CustomStringConvertible {
+        let window, page, content, card: CGRect
+
+        @MainActor init(window: XCUIElement, page: XCUIElement, content: XCUIElement, card: XCUIElement) {
+            self.window = window.frame
+            self.page = page.frame
+            self.content = content.frame
+            self.card = card.frame
+        }
+
+        var description: String {
+            "window \(window.width) wide, page \(page.minX)+\(page.width), "
+                + "content \(content.minX)+\(content.width), card \(card.minX)+\(card.width)"
+        }
+    }
+
+    /// `read` once the window and the page have stopped moving: two reads a
+    /// tenth of a second apart that agree. XCUITest reads each frame on its
+    /// own, so frames read while the window or the page still changes size
+    /// belong to different layouts. Every layout read on the way is written
+    /// to the test's log.
+    private func settled(_ read: @autoclosure () -> ColumnFrames, line: UInt = #line) -> ColumnFrames {
+        var last = read()
+        print("column frames: \(last)")
+        let still = wait {
+            let now = read()
+            defer { last = now }
+            if now == last { return true }
+            print("column frames: \(now)")
+            return false
+        }
+        XCTAssertTrue(still, "the page kept changing: \(last)", line: line)
+        return last
+    }
+
+    /// Checks that the card is as wide as the page's column, less its inset,
+    /// and centred in the page's content as its scroll view lays it: from
+    /// the page's leading edge, and no wider than the page. Under a legacy
+    /// scroller (a mouse connected, or "Show scroll bars: Always", as on
+    /// CI's runners) AppKit makes it narrower by the scroller's slot, which
+    /// the app reads and the test does not guess at.
+    private func assertSpansTheColumn(_ frames: ColumnFrames, line: UInt = #line) {
+        XCTAssertEqual(frames.content.minX, frames.page.minX, accuracy: Self.tolerance, "\(frames)", line: line)
+        XCTAssertLessThanOrEqual(frames.content.width, frames.page.width, "\(frames)", line: line)
+        let column = min(frames.content.width, Self.columnWidth)
+        XCTAssertEqual(
+            frames.card.width, column - 2 * Self.contentInset, accuracy: Self.tolerance, "\(frames)", line: line)
+        XCTAssertEqual(frames.card.midX, frames.content.midX, accuracy: Self.tolerance, "\(frames)", line: line)
     }
 
     // MARK: - Games see
