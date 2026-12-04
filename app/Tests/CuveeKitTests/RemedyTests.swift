@@ -45,7 +45,8 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     let seen = CuveeBackend.GamesSee(layers: [
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: nil, card: "RTX 4090", vendorId: nil, deviceId: nil,
-            driver: nil, whyUnknown: nil, verdict: .other, shortOfCard: "differs", runnerWide: false, folders: [],
+            driver: nil, whyUnknown: nil, verdict: .other, shortOfCard: "differs", runnerWide: false, oldDriver: false,
+            folders: [],
             remedies: [
                 .gpuIdentity, .bottleIdentity(bottle: "/Bottles/Games"), .dxmt,
                 .bottleDxmt(bottle: "/Bottles/Games"),
@@ -176,7 +177,8 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     let seen = CuveeBackend.GamesSee(layers: [
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: nil, card: "RTX 4090", vendorId: nil, deviceId: nil,
-            driver: nil, whyUnknown: nil, verdict: .other, shortOfCard: "differs", runnerWide: false, folders: [],
+            driver: nil, whyUnknown: nil, verdict: .other, shortOfCard: "differs", runnerWide: false, oldDriver: false,
+            folders: [],
             remedies: [.card(card: .rtx4090), .otherDxmtBuild], leftAsIs: why, tells: "RTX 4090", unsupported: nil,
             namedGames: nil)
     ])

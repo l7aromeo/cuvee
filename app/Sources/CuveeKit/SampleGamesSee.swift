@@ -147,6 +147,7 @@ extension Sample {
                 } else if reading.verdict != .perBottle {
                     reading.verdict = read ? .tells : .unread
                 }
+                reading.oldDriver = told == [.driver]
                 guard reading.verdict == .other, !reading.runnerWide else {
                     reading.remedies = []
                     return reading

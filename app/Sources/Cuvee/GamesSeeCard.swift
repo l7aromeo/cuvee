@@ -7,7 +7,8 @@ import SwiftUI
 /// in one quiet line with a check. Otherwise each layer gets its chip and
 /// "Left to do" lists, in the engine's words, each reading that tells
 /// another card, with what fixes it, as work to finish rather than an
-/// alarm.
+/// alarm. A chip off by its driver alone says "old driver". A bottle whose
+/// only shortfall is the runner's points to the runner's card.
 struct GamesSeeCard: View {
     let model: AppModel
     /// The runner whose page shows the card, whose rows its remedies tick
@@ -67,6 +68,14 @@ struct GamesSeeCard: View {
                             chips(games)
                         }
                     }
+                }
+                // A bottle whose only shortfall is the runner's points to
+                // the runner's card, which says it and offers its fix.
+                if compact, let pointer = games.setOnRunner(named: runner.name) {
+                    Text(pointer)
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 // The runner's page says each part Cuvee leaves as shipped
                 // once, for its own files and its bottles'.
@@ -154,7 +163,7 @@ struct GamesSeeCard: View {
         HStack(spacing: 6) {
             ForEach(GamesSeeLayer.allCases, id: \.self) { layer in
                 LayerChip(
-                    layer: layer, tells: games.tells(of: layer), status: games.status(of: layer),
+                    layer: layer, title: games.chip(of: layer), status: games.status(of: layer),
                     help: games.help(of: layer))
             }
         }
@@ -289,7 +298,8 @@ private struct RemedyLine: View {
 /// shows.
 private struct LayerChip: View {
     let layer: GamesSeeLayer
-    let tells: String?
+    /// The layer and what it tells, from ``GamesSee/chip(of:)``.
+    let title: String
     let status: LayerStatus
     let help: String
 
@@ -306,11 +316,6 @@ private struct LayerChip: View {
         case .perBottle:
             chip(title: "\(layer.title) · per bottle", symbol: "square.stack", tint: .secondary)
         }
-    }
-
-    /// The layer's name and, where it was read, what it tells.
-    private var title: String {
-        tells.map { "\(layer.title) · \($0)" } ?? layer.title
     }
 
     private func chip(title: String, symbol: String, tint: Color) -> some View {

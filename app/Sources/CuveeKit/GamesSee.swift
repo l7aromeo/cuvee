@@ -62,6 +62,36 @@ public struct GamesSee: Sendable, Hashable {
         return told.isEmpty ? nil : told.joined(separator: " / ")
     }
 
+    /// What one layer's chip says: the layer and what it tells, and "old
+    /// driver" where every reading telling another is off by its driver
+    /// alone. A reading off by its card as well names the card only.
+    public func chip(of layer: GamesSeeLayer) -> String {
+        let title = tells(of: layer).map { "\(layer.title) · \($0)" } ?? layer.title
+        let other = readings.filter { $0.layer == layer && $0.verdict == .other }
+        return !other.isEmpty && other.allSatisfy(\.oldDriver) ? "\(title) · \(Self.oldDriver)" : title
+    }
+
+    /// What a chip adds for a layer off the picked card by its driver alone.
+    static let oldDriver = "old driver"
+
+    /// The layers a bottle reads as its runner does that tell another card:
+    /// the runner's card says them and offers their fix.
+    public var leftToTheRunner: [GamesSeeLayer] {
+        GamesSeeLayer.allCases.filter { layer in
+            readings.contains { $0.layer == layer && $0.runnerWide && $0.verdict == .other }
+        }
+    }
+
+    /// One quiet line on a bottle whose only shortfall is its runner's,
+    /// pointing to the card of `runner`, which offers the fix; nil while the
+    /// bottle has its own left to do, or nothing of the runner's.
+    public func setOnRunner(named runner: String) -> String? {
+        let layers = leftToTheRunner.map(\.title)
+        guard leftToDo.isEmpty, !layers.isEmpty else { return nil }
+        let verb = layers.count > 1 ? "are" : "is"
+        return "\(AppModel.sentenceList(layers)) \(verb) set on \(runner)'s card above."
+    }
+
     /// What one layer's chip says in its tooltip: a line per reading, named
     /// by its backend and folders where the layer has several.
     public func help(of layer: GamesSeeLayer) -> String {
@@ -338,6 +368,9 @@ public struct LayerReading: Sendable, Hashable {
     /// Whether it is the runner's own reading, shown on a bottle: the
     /// runner's card says it and offers its fix.
     public var runnerWide: Bool
+    /// Whether it is off the picked card by its driver alone, which is
+    /// older than Cuvee's.
+    public var oldDriver: Bool
     /// The GPTK folders it was read in, every one that reads the same.
     public var folders: [String]
     /// What makes it tell the picked card; empty when it does.
@@ -359,7 +392,8 @@ public struct LayerReading: Sendable, Hashable {
         layer: GamesSeeLayer, backend: GraphicsBackend? = nil, source: String? = nil, card: String? = nil,
         vendorID: UInt16? = nil, deviceID: UInt16? = nil, driver: String? = nil, whyUnknown: String? = nil,
         verdict: LayerVerdict = .unread,
-        shortOfCard: String? = nil, runnerWide: Bool = false, folders: [String] = [], remedies: [Remedy] = [],
+        shortOfCard: String? = nil, runnerWide: Bool = false, oldDriver: Bool = false, folders: [String] = [],
+        remedies: [Remedy] = [],
         leftAsIs: String? = nil, tells: String? = nil, unsupported: UnsupportedFile? = nil,
         namedGames: [NamedGame]? = nil
     ) {
@@ -374,6 +408,7 @@ public struct LayerReading: Sendable, Hashable {
         self.verdict = verdict
         self.shortOfCard = shortOfCard
         self.runnerWide = runnerWide
+        self.oldDriver = oldDriver
         self.folders = folders
         self.remedies = remedies
         self.leftAsIs = leftAsIs

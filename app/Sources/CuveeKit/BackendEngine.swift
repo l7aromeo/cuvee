@@ -482,7 +482,8 @@ extension BackendEngine {
                     layer: layer(report.layer), backend: report.backend.map(backend), source: report.source,
                     card: report.card, vendorID: report.vendorId, deviceID: report.deviceId, driver: report.driver,
                     whyUnknown: report.whyUnknown, verdict: verdict(report.verdict),
-                    shortOfCard: report.shortOfCard, runnerWide: report.runnerWide, folders: report.folders,
+                    shortOfCard: report.shortOfCard, runnerWide: report.runnerWide, oldDriver: report.oldDriver,
+                    folders: report.folders,
                     remedies: report.remedies.map(remedy), leftAsIs: report.leftAsIs, tells: report.tells,
                     unsupported: report.unsupported.map { UnsupportedFile(file: $0.file, detail: $0.detail) },
                     namedGames: report.namedGames?.map {

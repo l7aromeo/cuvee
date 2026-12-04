@@ -43,6 +43,48 @@ private let dxgiShortOf5090 = "D3DMetal's DXGI reports device 10DE:2684 (RTX 409
     #expect(games.help(of: .nvapi) == "D3DMetal: Tells RTX 5090.\n\(shortOf5090)")
 }
 
+@Test func aLayerOffByItsDriverAloneSaysOldDriverInItsChip() {
+    let wineOld = LayerReading(
+        layer: .wine, card: "NVIDIA GeForce RTX 5090", driver: "32.0.16.2124", verdict: .other,
+        shortOfCard: "Wine reports driver 32.0.16.2124, not the RTX 5090's.", oldDriver: true, remedies: [.gpuIdentity],
+        tells: "RTX 5090")
+    let games = GamesSee(readings: [wineOld, LayerReading(layer: .nvapi, card: "RTX 5090", verdict: .tells)])
+    #expect(games.chip(of: .wine) == "Wine · RTX 5090 · old driver")
+    #expect(games.status(of: .wine) == .other)
+    // Left to do keeps the engine's sentence.
+    #expect(games.leftToDo.map(\.sentence) == ["Wine reports driver 32.0.16.2124, not the RTX 5090's."])
+    // A layer telling the pick says only what it tells.
+    #expect(games.chip(of: .nvapi) == "NVAPI · RTX 5090")
+}
+
+@Test func aLayerOffByItsCardAndDriverNamesTheCardOnly() {
+    let games = GamesSee(readings: [
+        wine5090,
+        LayerReading(
+            layer: .nvapi, backend: .d3dmetal, card: "RTX 4090", driver: "576.02 (r616_41)", verdict: .other,
+            shortOfCard: "D3DMetal's NVAPI reports RTX 4090, not the RTX 5090.", tells: "RTX 4090"),
+    ])
+    #expect(games.chip(of: .nvapi) == "NVAPI · RTX 4090")
+}
+
+@Test func aLayerWhoseReadingsAreOffByCardAndByDriverNamesTheCardsOnly() {
+    let games = GamesSee(readings: [
+        wine5090,
+        LayerReading(
+            layer: .nvapi, backend: .d3dmetal, card: "RTX 5090", verdict: .other, shortOfCard: "first",
+            oldDriver: true, folders: ["apple_gptk"], tells: "RTX 5090"),
+        LayerReading(
+            layer: .nvapi, backend: .d3dmetal, card: "RTX 4090", verdict: .other, shortOfCard: "second",
+            folders: ["apple_gptk3"], tells: "RTX 4090"),
+    ])
+    #expect(games.chip(of: .nvapi) == "NVAPI · RTX 5090 / RTX 4090")
+}
+
+@Test func aLayerWithNothingReadIsNamedAlone() {
+    let games = GamesSee(readings: [wine5090, LayerReading(layer: .dxgi, whyUnknown: "gone")])
+    #expect(games.chip(of: .dxgi) == "DXGI")
+}
+
 @Test func aLayerNoReadingOfWhichCouldBeReadIsUnknown() {
     let games = GamesSee(readings: [
         wine5090, LayerReading(layer: .dxgi, whyUnknown: "first"), LayerReading(layer: .dxgi, whyUnknown: "second"),
@@ -106,6 +148,45 @@ private let dxgiShortOf5090 = "D3DMetal's DXGI reports device 10DE:2684 (RTX 409
         ])
     // One fix for both, offered once.
     #expect(games.remedies == [.gpuIdentity])
+}
+
+// MARK: - A bottle's runner-wide layers
+
+private let runnerWine = LayerReading(
+    layer: .wine, card: "NVIDIA GeForce RTX 5090", driver: "32.0.16.2124", verdict: .other, runnerWide: true,
+    oldDriver: true, tells: "RTX 5090")
+
+@Test func aBottleWhoseOnlyShortfallIsTheRunnersPointsToTheRunnersCard() {
+    let games = GamesSee(readings: [
+        runnerWine, LayerReading(layer: .dxgi, backend: .dxmt, card: "NVIDIA GeForce RTX 5090", verdict: .tells),
+    ])
+    #expect(games.leftToDo.isEmpty)
+    #expect(games.setOnRunner(named: "CrossOver Preview") == "Wine is set on CrossOver Preview's card above.")
+}
+
+@Test func aBottleWithItsOwnLeftToDoHasNoPointer() {
+    let games = GamesSee(readings: [
+        runnerWine,
+        LayerReading(
+            layer: .dxgi, backend: .d3dmetal, card: "NVIDIA GeForce RTX 5090", verdict: .other,
+            shortOfCard: "D3DMetal's DXGI reports driver 32.0.16.1656, not the RTX 5090's.", oldDriver: true,
+            remedies: [.gpuIdentity]),
+    ])
+    #expect(!games.leftToDo.isEmpty)
+    #expect(games.setOnRunner(named: "CrossOver Preview") == nil)
+}
+
+@Test func aBottleWhoseRunnerWideLayersTellThePickHasNoPointer() {
+    var wine = runnerWine
+    wine.verdict = .tells
+    #expect(GamesSee(readings: [wine]).setOnRunner(named: "CrossOver") == nil)
+}
+
+@Test func aBottleShortOnSeveralOfTheRunnersLayersNamesThemAll() {
+    let nvapi = LayerReading(layer: .nvapi, backend: .dxmt, card: "RTX 4090", verdict: .other, runnerWide: true)
+    #expect(
+        GamesSee(readings: [runnerWine, nvapi]).setOnRunner(named: "CrossOver")
+            == "Wine and NVAPI are set on CrossOver's card above.")
 }
 
 // MARK: - Headline
@@ -179,24 +260,28 @@ private let dxgiShortOf5090 = "D3DMetal's DXGI reports device 10DE:2684 (RTX 409
         LayerReport(
             layer: .wineDevices, backend: nil, source: "winemac.so", card: "NVIDIA GeForce RTX 5090", vendorId: 0x10DE,
             deviceId: 0x2B85, driver: "32.0.19.9999", whyUnknown: nil, verdict: .tells, shortOfCard: nil,
-            runnerWide: false, folders: [], remedies: [], leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil),
+            runnerWide: false, oldDriver: false, folders: [], remedies: [], leftAsIs: nil, tells: nil, unsupported: nil,
+            namedGames: nil),
         LayerReport(
             layer: .dxgi, backend: .d3dMetal, source: "apple_gptk", card: nil, vendorId: 0x10DE, deviceId: 0x2684,
             driver: "32.0.16.2124", whyUnknown: "from the bottle", verdict: .other, shortOfCard: dxgiShortOf5090,
-            runnerWide: false, folders: ["apple_gptk", "apple_gptk3"], remedies: [.gpuIdentity], leftAsIs: nil,
+            runnerWide: false, oldDriver: false, folders: ["apple_gptk", "apple_gptk3"], remedies: [.gpuIdentity],
+            leftAsIs: nil,
             tells: nil, unsupported: nil, namedGames: nil),
         LayerReport(
             layer: .dxgi, backend: .dxmt, source: nil, card: nil, vendorId: nil, deviceId: nil, driver: nil,
-            whyUnknown: "per bottle", verdict: .perBottle, shortOfCard: nil, runnerWide: false, folders: [],
+            whyUnknown: "per bottle", verdict: .perBottle, shortOfCard: nil, runnerWide: false, oldDriver: false,
+            folders: [],
             remedies: [], leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil),
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: "RTX 4090", vendorId: nil, deviceId: nil,
             driver: "999.99 (r57218_000)", whyUnknown: nil, verdict: .other, shortOfCard: shortOf5090,
-            runnerWide: true, folders: [], remedies: [.dxmt], leftAsIs: nil, tells: nil,
+            runnerWide: true, oldDriver: true, folders: [], remedies: [.dxmt], leftAsIs: nil, tells: nil,
             unsupported: Unsupported(file: "nvapi64.dll", detail: "its card name is found 2 times"), namedGames: nil),
         LayerReport(
             layer: .nvapi, backend: .d3dMetal, source: nil, card: nil, vendorId: nil, deviceId: nil, driver: nil,
-            whyUnknown: "gone", verdict: .unread, shortOfCard: nil, runnerWide: false, folders: [], remedies: [],
+            whyUnknown: "gone", verdict: .unread, shortOfCard: nil, runnerWide: false, oldDriver: false, folders: [],
+            remedies: [],
             leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil),
     ])
     #expect(
@@ -212,7 +297,7 @@ private let dxgiShortOf5090 = "D3DMetal's DXGI reports device 10DE:2684 (RTX 409
             LayerReading(layer: .dxgi, backend: .dxmt, whyUnknown: "per bottle", verdict: .perBottle),
             LayerReading(
                 layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: "RTX 4090", driver: "999.99 (r57218_000)",
-                verdict: .other, shortOfCard: shortOf5090, runnerWide: true, remedies: [.dxmt],
+                verdict: .other, shortOfCard: shortOf5090, runnerWide: true, oldDriver: true, remedies: [.dxmt],
                 unsupported: UnsupportedFile(file: "nvapi64.dll", detail: "its card name is found 2 times")),
             LayerReading(layer: .nvapi, backend: .d3dmetal, whyUnknown: "gone", verdict: .unread),
         ])
@@ -431,6 +516,23 @@ private struct FailingGamesSee: PatchEngine {
     let preview = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
     #expect(preview.leftToDo.first?.sentence == "Wine reports driver 32.0.16.2124, not the RTX 5090's.")
     #expect(!preview.tellsThePick)
+}
+
+@Test @MainActor func theSamplesDriverOnlyLayersSayOldDriverAndItsDXMTBottlePointsToThePreview() async throws {
+    // CrossOver Preview, unpicked on its Wine's RTX 5090: Wine and the
+    // D3DMetal bottle's DXGI are off by their drivers alone.
+    let model = await loaded(.typical)
+    let runner = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
+    #expect(runner.chip(of: .wine) == "Wine · RTX 5090 · old driver")
+    let d3dmetal = try seen(
+        model, try #require(model.bottles.first { $0.backend == .d3dmetal }), under: Sample.crossOverPreview)
+    #expect(d3dmetal.chip(of: .dxgi) == "DXGI · RTX 5090 · old driver")
+    #expect(d3dmetal.setOnRunner(named: "CrossOver Preview") == nil)
+    let dxmt = try seen(
+        model, try #require(model.bottles.first { $0.backend == .dxmt }), under: Sample.crossOverPreview)
+    #expect(dxmt.leftToDo.isEmpty)
+    #expect(dxmt.chip(of: .wine) == "Wine · RTX 5090 · old driver")
+    #expect(dxmt.setOnRunner(named: "CrossOver Preview") == "Wine is set on CrossOver Preview's card above.")
 }
 
 @Test @MainActor func aDXMTAsShippedSaysRTX4090InTheBottleUnderAnRTX5090() async throws {
@@ -666,7 +768,8 @@ private struct FailingGamesSee: PatchEngine {
         LayerReport(
             layer: .wineDevices, backend: nil, source: "winemac.so", card: nil, vendorId: nil, deviceId: nil,
             driver: nil, whyUnknown: Sample.wineNamesMac, verdict: .other,
-            shortOfCard: "Wine reports the Apple GPU, not the RTX 4090.", runnerWide: false, folders: [],
+            shortOfCard: "Wine reports the Apple GPU, not the RTX 4090.", runnerWide: false, oldDriver: false,
+            folders: [],
             remedies: [.gpuIdentity], leftAsIs: nil, tells: "Apple GPU", unsupported: nil, namedGames: nil)
     ])
     let games = BackendEngine.gamesSee(seen)
