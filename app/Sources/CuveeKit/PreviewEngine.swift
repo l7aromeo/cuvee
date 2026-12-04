@@ -768,12 +768,8 @@ enum Sample {
                         gptk: .installed(version: "4.0 beta 3"),
                         gptkFolders: [
                             GPTKFolder(name: "apple_gptk", version: "4.0b3", identity: .patchedEarlierIdentity),
-                            // As on the developer Mac: a D3DMetal the engine
-                            // knows no build of, which the GPU identity leaves
-                            // out.
-                            GPTKFolder(
-                                name: "apple_gptk3", version: "3.0",
-                                identity: .unsupported(reason: Sample.gptk3LeftOut)),
+                            // The earlier scripts left D3DMetal 3.0 as shipped.
+                            GPTKFolder(name: "apple_gptk3", version: "3.0", identity: .original),
                         ],
                         // The earlier scripts replaced CrossOver's own copy
                         // before Cuvee could keep it.

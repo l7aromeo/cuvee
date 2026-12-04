@@ -483,7 +483,10 @@ extension BackendEngine {
                     card: report.card, deviceID: report.deviceId, driver: report.driver,
                     whyUnknown: report.whyUnknown, disagreement: report.disagreement,
                     remedies: report.remedies.map(remedy), leftAsIs: report.leftAsIs, tells: report.tells,
-                    unsupported: report.unsupported.map { UnsupportedFile(file: $0.file, detail: $0.detail) })
+                    unsupported: report.unsupported.map { UnsupportedFile(file: $0.file, detail: $0.detail) },
+                    namedGames: report.namedGames?.map {
+                        NamedGame(exe: $0.exe, vendor: $0.vendor, device: $0.device)
+                    })
             })
     }
 
@@ -496,6 +499,7 @@ extension BackendEngine {
         case .setting(let setting, let file): .setting(setting, file: URL(filePath: file))
         case .card(let card): .card(Self.card(card))
         case .otherDxmtBuild: .otherDXMTBuild
+        case .bottleGptk(let bottle): .bottleGPTK(url(of: bottle))
         }
     }
 

@@ -183,7 +183,7 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
 
 /// The sample engine, with a reading of every runner and the outcomes of
 /// an identity job's bottles set by the test.
-private final class Forwarding: PatchEngine, @unchecked Sendable {
+final class Forwarding: PatchEngine, @unchecked Sendable {
     let inner: PreviewEngine
     /// What games see on every runner, when set.
     var runnerReading: GamesSee?

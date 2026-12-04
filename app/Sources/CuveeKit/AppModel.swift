@@ -400,6 +400,8 @@ public final class AppModel {
     /// The Log's lines on builds Cuvee does not support, as the last read
     /// found them, so a read that finds the same ones again adds nothing.
     private var loggedUnsupported: Set<String> = []
+    /// The lists of games D3DMetal names that the Log has said, by line.
+    private var loggedNamedGames: Set<String> = []
     /// Why the last Force Quit could not end a process, by its pid.
     private var forceQuitFailures: [UInt32: String] = [:]
     /// True while a Force Quit runs.
@@ -550,6 +552,20 @@ public final class AppModel {
         gamesSee = read
         bottleGamesSee = bottleRead
         logUnsupported()
+        logNamedGames()
+    }
+
+    /// Says in the Log which games each D3DMetal names itself, and what it
+    /// reports for them, which the card counts only. Runners' reads name
+    /// every D3DMetal their bottles use. A list goes once for as long as
+    /// reads keep finding it, and again if it goes and comes back.
+    private func logNamedGames() {
+        let lines = gamesSee.values.compactMap(\.value).flatMap(\.namedGames).map(\.logLine)
+        var said = Set<String>()
+        for line in lines where !loggedNamedGames.contains(line) && said.insert(line).inserted {
+            appendLog(line)
+        }
+        loggedNamedGames = Set(lines)
     }
 
     /// Says in the Log why each build Cuvee does not support was left as
