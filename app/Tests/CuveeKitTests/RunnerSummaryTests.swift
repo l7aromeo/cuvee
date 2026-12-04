@@ -155,6 +155,43 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
     #expect(model.status(of: yaagl) == .needsAttention)
 }
 
+@Test @MainActor func aRunnerCuveeNeverChangedStaysGreyThoughItsGamesAreToldAnotherCard() async throws {
+    let engine = Forwarding(PreviewEngine(scenario: .typical, stepDelay: .zero))
+    engine.runnerReading = GamesSee(readings: [
+        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090", verdict: .tells),
+        LayerReading(layer: .nvapi, card: "RTX 4090", verdict: .other, shortOfCard: Sample.dxmtNVAPIShortOf5090),
+    ])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    // Yaagl ZZZ OS: Wine and DXMT as shipped.
+    let untouched = try #require(model.runners.first { $0.path == Sample.yaaglZZZ })
+    #expect(model.gamesAreToldAnotherCard(on: untouched))
+    #expect(model.status(of: untouched) == .untouched)
+    #expect(model.statusLabel(of: untouched) == "Not changed by Cuvee")
+    // Yaagl OS: Wine patched by Cuvee, so the same reading needs attention.
+    let changed = try #require(model.runners.first { $0.path == Sample.yaagl })
+    #expect(model.status(of: changed) == .needsAttention)
+    #expect(model.statusLabel(of: changed) == "Needs attention: games are told another card")
+}
+
+@Test(arguments: [
+    (PatchState.patched, ComponentState.notApplicable, ComponentState.notApplicable, true),
+    (.partlyPatched, .notApplicable, .notApplicable, true),
+    (.patchedUnsigned, .notApplicable, .notApplicable, true),
+    (.original, .installed(version: "3.0"), .notApplicable, true),
+    (.original, .notApplicable, .installed(version: "v0.80"), true),
+    (.patchedEarlierIdentity, .notApplicable, .installed(version: "v0.80"), true),
+    (.original, .stock(version: "3.0"), .stock(version: "v0.71"), false),
+    (.patchedEarlierIdentity, .notApplicable, .notApplicable, false),
+    (.unsupported(reason: "unknown build"), .notApplicable, .notApplicable, false),
+    (.missing, .notApplicable, .notApplicable, false),
+])
+func cuveeHasChangedARunnerWhenItsIdentityOrAnInstallOfItsIsThere(
+    _ wine: PatchState, _ gptk: ComponentState, _ dxmt: ComponentState, _ changed: Bool
+) {
+    #expect(AppModel.isChangedByCuvee(runner(wine: wine, gptk: gptk, dxmt: dxmt)) == changed)
+}
+
 @Test @MainActor func anUnpatchedWineWithCuveesComponentsIsConsistent() async {
     let model = await loaded(.empty)
     #expect(model.status(of: runner(gptk: .installed(version: "3.0"))) == .consistent)

@@ -29,17 +29,6 @@ enum RunnerText {
             + "restored. Reinstall CrossOver to get it back."
     }
 
-    /// What a Wine state means for the user, where the badge alone is terse.
-    static func wineNote(_ state: PatchState) -> String? {
-        switch state {
-        case .patchedEarlierIdentity:
-            "Patched by the earlier scripts (driver 621.24). Applying moves it to the RTX 5090 with driver 999.99."
-        case .partlyPatched: "Some of its files are patched and others not. Applying finishes the job."
-        case .patchedUnsigned: "Patched, but not signed: CrossOver cannot load it. Apply signs it."
-        default: nil
-        }
-    }
-
     /// Version · Wine version · location, as one line.
     static func detail(of runner: Runner) -> String {
         var parts = runner.version.map { [$0] } ?? []

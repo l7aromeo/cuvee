@@ -402,8 +402,8 @@ private struct FailingGamesSee: PatchEngine {
 
 // MARK: - The sample's readings, after the developer Mac
 
-@Test @MainActor func theEarlierIdentitysCrossOverIsJudgedAgainstTheDefaultCard() async throws {
-    let model = await loaded(.typical)
+@Test @MainActor func theEarlierIdentitysCrossOverIsJudgedAgainstTheRTX4090Picked() async throws {
+    let model = await loaded(.typical, picks: [Sample.crossOverPreview: .rtx4090])
     let preview = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
     #expect(preview.card == "NVIDIA GeForce RTX 5090")
     #expect(preview.driver == Sample.earlierWindowsDriver)
@@ -426,7 +426,8 @@ private struct FailingGamesSee: PatchEngine {
 }
 
 @Test @MainActor func theEarlierIdentitysCrossOverOnItsOwnCardLeavesItsDriverToDo() async throws {
-    let model = await loaded(.typical, picks: previewOn5090)
+    // Unpicked, it is judged against the RTX 5090 its Wine holds.
+    let model = await loaded(.typical)
     let preview = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
     #expect(preview.leftToDo.first?.sentence == "Wine reports driver 32.0.16.2124, not the RTX 5090's.")
     #expect(!preview.tellsThePick)

@@ -247,7 +247,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let reason = "Wine 11.8 from Yaagl OS is a build Cuvee does not know."
     let runner = CuveeBackend.Runner(
         kind: .yaagl, name: "Yaagl OS", path: "/Library/Yaagl OS", version: nil, wineVersion: "11.8",
-        wine: report(.unsupported(reason: reason)), card: nil, gptk: [], dxmtPresent: false, renderBackend: nil,
+        wine: report(.unsupported(reason: reason)), card: nil, earlierCard: nil, gptk: [], dxmtPresent: false,
+        renderBackend: nil,
         blockers: [])
 
     #expect(
@@ -256,6 +257,17 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
                 kind: .yaagl, name: "Yaagl OS", path: directory("/Library/Yaagl OS"), version: nil,
                 wineVersion: "11.8", wine: .unsupported(reason: reason), gptk: .notApplicable, gptkFolders: [],
                 dxmt: .absent, blockers: []))
+}
+
+@Test func theCardAnEarlierToolsIdentityNamesComesAcross() {
+    let runner = CuveeBackend.Runner(
+        kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
+        wine: report(.patchedEarlierIdentity), card: nil, earlierCard: .rtx5090, gptk: [], dxmtPresent: false,
+        renderBackend: nil, blockers: [])
+    let mapped = BackendEngine.runner(runner)
+    #expect(mapped.wine == .patchedEarlierIdentity)
+    #expect(mapped.earlierCard == .rtx5090)
+    #expect(mapped.card == nil)
 }
 
 @Test func gptkFoldersDXMTAndBlockersComeAcrossAsFound() {
@@ -269,7 +281,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let runner = CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
         wine: report(.patched),
-        card: nil,
+        card: nil, earlierCard: nil,
         gptk: [
             GptkFolder(
                 dir: "/Apps/CrossOver.app/lib/apple_gptk", d3dmetalVersion: "4.0", identity: report(.original),
@@ -506,7 +518,7 @@ func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
                 file("winemac.so", before: .original, after: .patched),
                 file("dxmt.conf", before: .missing, after: .ownValues(keys: ["dxgi.customDeviceDesc"])),
             ]),
-        card: nil, gptk: [], dxmtPresent: true, renderBackend: .other(name: "wined3d"), blockers: [])
+        card: nil, earlierCard: nil, gptk: [], dxmtPresent: true, renderBackend: .other(name: "wined3d"), blockers: [])
 
     let mapped = BackendEngine.runner(runner)
 
@@ -766,7 +778,8 @@ func gptkReadsAsTheFolderCrossOverUsesHoldsIt(_ folders: [GptkFolder], _ state: 
 func anOriginalCountsAsKeptForTheFolderCrossOverUses(_ folders: [GptkFolder], _ kept: Bool?) {
     let runner = CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
-        wine: report(.original), card: nil, gptk: folders, dxmtPresent: false, renderBackend: nil, blockers: [])
+        wine: report(.original), card: nil, earlierCard: nil, gptk: folders, dxmtPresent: false, renderBackend: nil,
+        blockers: [])
     #expect(BackendEngine.runner(runner).gptkOriginalKept == kept)
 }
 
@@ -826,7 +839,8 @@ private struct StampedEngine: PatchEngine {
 @Test @MainActor func aRunnerStampedWithTheListedVersionAlreadyHasIt() async throws {
     let stamped = CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
-        wine: report(.original), card: nil, gptk: [folder(.current, .cuvee(release: "4.0 beta 3"), kept: true)],
+        wine: report(.original), card: nil, earlierCard: nil,
+        gptk: [folder(.current, .cuvee(release: "4.0 beta 3"), kept: true)],
         dxmtPresent: false, renderBackend: nil, blockers: [])
     let model = AppModel(
         engine: StampedEngine(runner: BackendEngine.runner(stamped)), sessionStore: MemorySessionStore(madeUpSession),

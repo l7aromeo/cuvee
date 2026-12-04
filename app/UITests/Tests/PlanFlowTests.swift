@@ -214,11 +214,12 @@ final class PlanFlowTests: UITestCase {
         XCTAssertTrue(card.staticTexts.showing("What games are told").exists)
         XCTAssertFalse(chips.firstMatch.exists, "a layer's chip shows though every layer tells the pick")
 
-        // CrossOver Preview's Wine and D3DMetal tell another card.
+        // CrossOver Preview, unpicked, reports the RTX 5090 its Wine holds
+        // from the earlier scripts; Wine's driver and D3DMetal tell another.
         app.buttons.labeled("CrossOver Preview").click()
         XCTAssertTrue(chips.firstMatch.waitForExistence(timeout: Self.timeout))
         let unfinished = card.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@", "Not every layer tells RTX 4090 yet")).firstMatch
+            .matching(NSPredicate(format: "label == %@", "Not every layer tells RTX 5090 yet")).firstMatch
         XCTAssertTrue(unfinished.exists)
         XCTAssertTrue(card.staticTexts.showing("Left to do").exists)
     }

@@ -237,7 +237,7 @@ private struct ComponentRow: View {
         switch section {
         case .wine:
             let lines =
-                [BottleIdentityText.problem(model, runner) ?? RunnerText.wineNote(runner.wine)].compactMap { $0 }
+                [BottleIdentityText.problem(model, runner) ?? model.wineNote(of: runner)].compactMap { $0 }
                 + model.identityLeftOut(of: runner)
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
         case .gptk, .dxmt: return model.usageNote(of: runner, in: section)

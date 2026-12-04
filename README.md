@@ -33,7 +33,8 @@ waits until it quits.
   and each bottle's settings give D3DMetal or DXMT the same one. Each
   runner reports the card picked on its page, with driver 999.99: the
   GeForce RTX 4090 unless the RTX 5090, 4070 or 4080 is picked. A runner
-  with no pick whose Wine is already patched as one of them keeps it.
+  with no pick whose Wine is already patched as one of them, by Cuvee or
+  by the earlier scripts, keeps it.
   Bottles are shared by every CrossOver, so they get the card only while
   every CrossOver reports the same one. On Yaagl, DXMT's settings (`dxmt.conf`)
   and its NVIDIA mode are set too. Each Yaagl edition, such as Yaagl OS or

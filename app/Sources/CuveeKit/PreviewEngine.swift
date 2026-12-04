@@ -612,6 +612,7 @@ public actor PreviewEngine: PatchEngine {
             case .applyWineIdentity(_, _, let card):
                 runners[index].wine = .patched
                 runners[index].card = card
+                runners[index].earlierCard = nil
                 for part in runners[index].wineParts.indices {
                     if case .ownValues = runners[index].wineParts[part].state { continue }
                     runners[index].wineParts[part].state = .patched
@@ -620,6 +621,7 @@ public actor PreviewEngine: PatchEngine {
                 runners[index].wine = .original
                 for part in runners[index].wineParts.indices { runners[index].wineParts[part].state = .original }
                 runners[index].card = nil
+                runners[index].earlierCard = nil
             case .installGPTK(nil, _, _, _, _):
                 break
             case .installGPTK(let version?, _, _, _, _):
@@ -773,7 +775,7 @@ enum Sample {
                         ],
                         // The earlier scripts replaced CrossOver's own copy
                         // before Cuvee could keep it.
-                        gptkOriginalKept: false,
+                        gptkOriginalKept: false, earlierCard: .rtx5090,
                         dxmt: .installed(version: "v0.80"), dxmtCard: .rtx5090),
                     Runner(
                         kind: .yaagl, name: "Yaagl OS", path: yaagl, version: nil, wineVersion: "11.8",
@@ -834,6 +836,7 @@ enum Sample {
                             GPTKFolder(name: "apple_gptk", version: "4.0b3", identity: .patchedEarlierIdentity),
                             GPTKFolder(name: "apple_gptk3", version: "3.0", identity: .original),
                         ],
+                        earlierCard: .rtx5090,
                         dxmt: .stock(version: "v0.71"),
                         blockers: [
                             Blocker(

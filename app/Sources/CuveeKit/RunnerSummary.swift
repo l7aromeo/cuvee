@@ -51,11 +51,23 @@ extension AppModel {
         return readings.contains { $0?.tellsAnother ?? false }
     }
 
-    /// Whether games on `runner` are told another card than the one picked:
-    /// its Wine is patched as another, which holds before anything is read,
-    /// or a reading says so.
+    /// Whether something Cuvee changed on `runner` leaves games told another
+    /// card than the one picked: its Wine is patched as another, which holds
+    /// before anything is read, or a reading says so. A runner Cuvee never
+    /// changed tells the Apple GPU as shipped, which is no fault.
     func toldAnotherCard(on runner: Runner) -> Bool {
-        patchedOtherCard(of: runner) != nil || gamesAreToldAnotherCard(on: runner)
+        guard Self.isChangedByCuvee(runner) else { return false }
+        return patchedOtherCard(of: runner) != nil || gamesAreToldAnotherCard(on: runner)
+    }
+
+    /// Whether Cuvee has written to the runner: its identity in Wine, or a
+    /// GPTK or DXMT it installed.
+    nonisolated static func isChangedByCuvee(_ runner: Runner) -> Bool {
+        switch runner.wine {
+        case .patched, .partlyPatched, .patchedUnsigned: true
+        case .original, .patchedEarlierIdentity, .unsupported, .missing:
+            isCuveeInstall(runner.gptk) || isCuveeInstall(runner.dxmt)
+        }
     }
 
     /// The runner's dot: queued changes first, then whatever needs the
@@ -68,7 +80,7 @@ extension AppModel {
         case .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned, .unsupported, .missing:
             return .needsAttention
         case .original:
-            return Self.isCuveeInstall(runner.gptk) || Self.isCuveeInstall(runner.dxmt) ? .consistent : .untouched
+            return Self.isChangedByCuvee(runner) ? .consistent : .untouched
         }
     }
 
@@ -102,6 +114,28 @@ extension AppModel {
         if queued > 0 { parts.append("\(queued) queued") }
         return parts.joined(separator: " · ")
     }
+
+    /// What a runner's Wine state means for the user, where the badge
+    /// alone is terse. An earlier tool's identity names the card applying
+    /// moves it to: the one picked, or with none, the one it holds.
+    public func wineNote(of runner: Runner) -> String? {
+        switch runner.wine {
+        case .patchedEarlierIdentity:
+            "Patched by the earlier scripts (driver \(Self.earlierScriptsDriver)). Applying moves it to the "
+                + "\(card(for: runner).title) with driver \(Self.cuveeDriver)."
+        case .partlyPatched: "Some of its files are patched and others not. Applying finishes the job."
+        case .patchedUnsigned: "Patched, but not signed: CrossOver cannot load it. Apply signs it."
+        default: nil
+        }
+    }
+
+    /// The driver the earlier scripts' identity reports, as the engine's
+    /// table of earlier tools holds it.
+    static let earlierScriptsDriver = "621.24"
+
+    /// The driver Cuvee's identities report: 999.99, the highest number a
+    /// driver's five digits hold, so no driver a game asks for is newer.
+    static let cuveeDriver = "999.99"
 
     /// The components Cuvee installed on a runner, as "Cuvee's GPTK",
     /// "Cuvee's DXMT" or "Cuvee's GPTK and DXMT".

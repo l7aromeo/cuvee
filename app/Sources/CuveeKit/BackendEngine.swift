@@ -575,6 +575,7 @@ extension BackendEngine {
             },
             gptkOriginalKept: runner.gptk.first { $0.kind == .current }?.originalKept,
             card: runner.card.map(card),
+            earlierCard: runner.earlierCard.map(card),
             dxmt: dxmt(view),
             dxmtCard: (try? view?.get()).flatMap(nvapiCard),
             dxmtNotes: (try? view?.get()).map { dxmtNotes($0, kind: kind(runner.kind)) } ?? [],
