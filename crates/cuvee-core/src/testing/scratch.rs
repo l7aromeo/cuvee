@@ -1,0 +1,163 @@
+//! Scratch folders for tests, all under `$TMPDIR/cuvee-tests/`.
+//!
+//! Each test process gets one folder there, `<pid>-<random>`, and each
+//! [`tempdir`] is a folder inside it, removed when dropped. A process ended
+//! by a signal (a stopped run, or a timeout in nextest or cargo-mutants)
+//! drops nothing, so the first call in each process sweeps the folders of
+//! processes that have ended, along with any disk image still mounted in
+//! one. The Swift tests name their folders there the same way, so this
+//! sweep clears what a stopped Swift run left too.
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+use rustix::io::Errno;
+use rustix::process::{Pid, test_kill_process};
+use tempfile::TempDir;
+
+use crate::dmg;
+
+/// The folder in the system's temporary folder that holds every test
+/// process's folder, named so that leftovers are easy to find.
+const ROOT: &str = "cuvee-tests";
+/// Marks a folder a sweep has taken for removal, after the sweeping
+/// process's id: no other sweep touches it while that process runs.
+const CLAIMED: &str = "removing";
+/// macOS's tools for file flags and permissions.
+const CHFLAGS: &str = "/usr/bin/chflags";
+const CHMOD: &str = "/bin/chmod";
+
+/// A new empty folder for one test, removed when dropped, in this
+/// process's folder under `$TMPDIR/cuvee-tests/`. Every folder a test makes
+/// at run time comes from here; clippy refuses the other ways.
+pub fn tempdir() -> TempDir {
+    TempDir::new_in(process_folder()).unwrap()
+}
+
+/// This process's folder, made on first use after sweeping the folders of
+/// ended processes. It is kept when the process exits, empty once each
+/// test's folder is dropped; the next process to start sweeps it.
+fn process_folder() -> &'static Path {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let root = std::env::temp_dir().join(ROOT);
+        std::fs::create_dir_all(&root).unwrap();
+        let pid = std::process::id();
+        sweep(&root, pid);
+        tempfile::Builder::new()
+            .prefix(&format!("{pid}-"))
+            .tempdir_in(&root)
+            .unwrap()
+            .keep()
+    })
+}
+
+/// Removes the folders in `root` that ended processes left. A folder is
+/// named `<pid>-…` after the process that made it: it goes once that
+/// process is gone, or when the pid is `own`, this process's, since it can
+/// then only be an earlier process's that had the same id. A process that
+/// reused a dead one's id only delays its removal. Other names are left
+/// alone.
+///
+/// # Panics
+///
+/// When a leftover cannot be removed, naming it, the error, and how to
+/// clear it by hand: a leak is never silent.
+pub(crate) fn sweep(root: &Path, own: u32) {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+        Err(e) => panic!("{}", stuck(root, &e)),
+    };
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| panic!("{}", stuck(root, &e)));
+        let Some(pid) = owner(&entry.file_name()) else {
+            continue;
+        };
+        if pid.as_raw_pid().cast_unsigned() == own || !running(pid) {
+            remove(root, &entry.path(), own);
+        }
+    }
+}
+
+/// The process a folder's name says made it: the digits before its first
+/// `-`. None for any other name, or an id no process can have.
+fn owner(name: &OsStr) -> Option<Pid> {
+    let (digits, _) = name.to_str()?.split_once('-')?;
+    // Digits only: `parse` takes a sign too. None are no number, too many
+    // no pid, and 0 no process.
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Pid::from_raw(digits.parse().ok()?)
+}
+
+/// Whether process `pid` runs. `kill` with no signal answers ESRCH only
+/// for a process that is gone; EPERM is one of another user's, and any
+/// other answer counts as running, so nothing in use is removed.
+fn running(pid: Pid) -> bool {
+    !matches!(test_kill_process(pid), Err(Errno::SRCH))
+}
+
+/// Removes `folder`, an ended process's folder in `root`. Another sweep
+/// may be removing it at the same time: the one that renames it first,
+/// to `<own>-removing-<name>`, removes it, and the other leaves it.
+fn remove(root: &Path, folder: &Path, own: u32) {
+    // What a passing process leaves: its folder, empty.
+    if std::fs::remove_dir(folder).is_ok() {
+        return;
+    }
+    for mount in dmg::testing::mounts_under(folder) {
+        // A failure shows below: removing a folder with a mount in it fails.
+        let _ = dmg::detach(&mount);
+    }
+    let Some(name) = folder.file_name() else {
+        return;
+    };
+    let mut claimed = OsString::from(format!("{own}-{CLAIMED}-"));
+    claimed.push(name);
+    let claimed = root.join(claimed);
+    match std::fs::rename(folder, &claimed) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+        Err(e) => panic!("{}", stuck(folder, &e)),
+    }
+    if std::fs::remove_dir_all(&claimed).is_err() {
+        unlock(&claimed);
+        if let Err(e) = std::fs::remove_dir_all(&claimed) {
+            panic!("{}", stuck(&claimed, &e));
+        }
+    }
+}
+
+/// Makes everything under `folder` removable: clears the immutable flag
+/// a test may set (`chflags uchg`), then gives the owner write and search
+/// permission a read-only test may take away. A failure here shows as the
+/// removal's.
+fn unlock(folder: &Path) {
+    let _ = Command::new(CHFLAGS)
+        .args(["-R", "nouchg"])
+        .arg(folder)
+        .status();
+    let _ = Command::new(CHMOD)
+        .args(["-R", "u+rwx"])
+        .arg(folder)
+        .status();
+}
+
+/// Why leftovers in `path` stay, and how to clear them by hand.
+fn stuck(path: &Path, error: &io::Error) -> String {
+    let path = path.display();
+    format!(
+        "test leftovers in {path} cannot be removed: {error}. Clear them by hand: \
+         detach each image `mount | grep cuvee-tests` lists with \
+         `hdiutil detach -force <mount>`, then run `chflags -R nouchg {path}`, \
+         `chmod -R u+rwx {path}` and `rm -rf {path}`."
+    )
+}
+
+#[cfg(test)]
+mod tests;
