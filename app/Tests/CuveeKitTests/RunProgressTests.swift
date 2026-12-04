@@ -13,7 +13,8 @@ private let zzz = Sample.yaaglZZZ
 private func model(stepDelay: Duration = .zero) async -> AppModel {
     let model = AppModel(
         engine: PreviewEngine(scenario: .typical, stepDelay: stepDelay), sessionStore: MemorySessionStore(),
-        termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
+        termsStore: MemoryTermsStore(accepted: true), cardStore: MemoryCardStore(previewOnDXMTsCard),
+        isSampleData: true)
     await model.refresh()
     return model
 }

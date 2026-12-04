@@ -798,6 +798,7 @@ public final class AppModel {
         case .dxmt:
             let build = componentEligibility(runner.dxmt, wanted: chosenDXMTBuild(for: runner)?.shortName)
             if case .redo = build, let change = d3d12Change(of: runner) { return .change(change) }
+            if case .redo = build, let change = nvapiCardChange(of: runner) { return .change(change) }
             return build
         }
     }
@@ -843,7 +844,9 @@ public final class AppModel {
             if !hasOrGetsCuveesDXMT { return .unavailable(Self.dxmtOnACrossOverFirst) }
             switch bottle.dxmtFiles {
             case nil: return componentEligibility(bottle.dxmt, wanted: bottleDXMTBuildName)
-            case .patched: return .redo("Already has DXMT's NVIDIA DLLs. Ticking it copies them again.")
+            case .patched:
+                if let change = bottleNVAPICardChange(of: bottle) { return .change(change) }
+                return .redo("Already has DXMT's NVIDIA DLLs. Ticking it copies them again.")
             default: return .available
             }
         }
@@ -949,11 +952,16 @@ public final class AppModel {
         pickTicks[ResultKey(section, target)] = nil
         if selected {
             selection[section, default: []].insert(target)
+            if section == .wine, let runner = runners.first(where: { $0.path == target }) {
+                queueDXMTForIdentity(of: runner)
+            }
         } else {
             selection[section, default: []].remove(target)
             // A row that needed this one, as a bottle's GPTK needs a
-            // CrossOver's, loses its tick with it.
+            // CrossOver's, loses its tick with it, and so do the DXMT rows
+            // a GPU identity tick brought along.
             pruneSelection()
+            settlePickTicks()
             forgetD3D12ChoiceUnlessQueued()
         }
     }
@@ -1106,12 +1114,13 @@ public final class AppModel {
 
     /// Every part of the ticked rows Apply leaves out, and why: GPTK or
     /// DXMT that cannot go now, GPTK whose terms the user declined, and the
-    /// GPTK folders a ticked GPU identity leaves out.
+    /// GPTK folders a ticked GPU identity leaves out, and Cuvee's DXMT a
+    /// ticked GPU identity leaves on its earlier card.
     public var leftOutReasons: [String] {
         let identity =
             run.isRunning
             ? []
-            : runners.filter { isSelected($0.path, in: .wine) }.flatMap(identityLeftOut)
+            : runners.filter { isSelected($0.path, in: .wine) }.flatMap(identityLeftOut) + dxmtKeepsEarlierCard
         return [gptkLeftOutReason ?? gptkTermsReason, dxmtLeftOutReason].compactMap { $0 } + identity
     }
 
@@ -1724,6 +1733,9 @@ public final class AppModel {
                 continue
             }
             runJobs[index].state = .running
+            // What the job does and why, while the rows still say it: the
+            // check after the run reads them again.
+            appendLog(jobHeader(job, in: section))
             var reported = Set<URL>()
             var job = job
             if case .installGPTK(let version?, _, let runners, let bottles, let cards) = job {
@@ -1811,7 +1823,7 @@ public final class AppModel {
         history.append(
             RunRecord(
                 id: history.count, started: started, ended: now(), jobs: runJobs, tally: tally,
-                lines: runLines ?? []))
+                lines: runLines ?? [], notes: notes(of: reportedRows)))
         runLines = nil
         lastRunKeys = reportedRows
         ticksChangedSinceRun = false

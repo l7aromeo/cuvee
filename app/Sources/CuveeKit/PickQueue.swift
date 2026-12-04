@@ -1,9 +1,12 @@
 import Foundation
 
-/// The card a runner's GPU identity row depended on when a card pick
-/// ticked it, so a pick back to it unticks the row.
+/// Who a tick that the user did not make by hand belongs to: the card a
+/// runner's GPU identity row depended on when a card pick ticked it, so a
+/// pick back to it unticks the row; or the runner whose GPU identity tick
+/// brought a DXMT row along, so that tick going unticks the row.
 struct PickState: Equatable {
     var card: Card?
+    var identityOf: URL?
 }
 
 /// A pick the user makes queues its change on that runner when it differs
@@ -17,6 +20,7 @@ extension AppModel {
     /// differs from what is on disk. Shared with ``pick(_:for:)``.
     func queueCardPick(for runner: Runner, from before: PickState) {
         queuePick(in: .wine, of: runner, from: before)
+        queueDXMTForIdentity(of: runner)
     }
 
     /// Picks `runner`'s GPTK version, as its picker names it: nil is the
@@ -91,7 +95,7 @@ extension AppModel {
 
     /// What a change to a runner that holds nothing of it yet does: the
     /// card it will report, or the version it will install.
-    private func firstChange(of runner: Runner, in section: PatchSection) -> String? {
+    func firstChange(of runner: Runner, in section: PatchSection) -> String? {
         switch section {
         case .wine: "report the \(card(for: runner).title)"
         case .gptk: chosenGPTKVersion(for: runner).map { "install \($0.version)" }
@@ -141,8 +145,9 @@ extension AppModel {
 
     /// Unticks each row a pick ticked once its picks are back: the card
     /// where it was before the pick, a version or build on the default. A
-    /// row whose change no longer differs from the disk is unticked too, and
-    /// so are rows that needed one of them.
+    /// row whose change no longer differs from the disk is unticked too, as
+    /// is a DXMT row whose GPU identity tick went, and so are rows that
+    /// needed one of them.
     func settlePickTicks() {
         var unticked = false
         for (key, before) in pickTicks {
@@ -150,16 +155,31 @@ extension AppModel {
                 pickTicks[key] = nil
                 continue
             }
-            guard let runner = runners.first(where: { $0.path == key.target }),
-                eligibility(of: runner, in: key.section).changesDisk
-            else {
+            let runner = runners.first { $0.path == key.target }
+            let changesDisk =
+                if let runner {
+                    eligibility(of: runner, in: key.section).changesDisk
+                } else if let bottle = bottles.first(where: { $0.path == key.target }) {
+                    eligibility(of: bottle, in: key.section).changesDisk
+                } else {
+                    false
+                }
+            guard changesDisk else {
                 untick(key)
                 unticked = true
                 continue
             }
+            // A DXMT row a GPU identity tick brought along goes with that
+            // tick, below, once every pick has settled.
+            guard before.identityOf == nil, let runner else { continue }
             let back =
                 key.section == .wine ? pickState(of: key) == before : picksAtDefault(of: runner, in: key.section)
             guard back else { continue }
+            untick(key)
+            unticked = true
+        }
+        for (key, before) in pickTicks {
+            guard let owner = before.identityOf, !isSelected(owner, in: .wine) else { continue }
             untick(key)
             unticked = true
         }
@@ -170,6 +190,14 @@ extension AppModel {
 
     private func untick(_ key: ResultKey) {
         selection[key.section, default: []].remove(key.target)
+        // The build a GPU identity tick picked goes with its tick; one the
+        // user picked stays.
+        if key.section == .dxmt, pickTicks[key]?.identityOf != nil,
+            let runner = runners.first(where: { $0.path == key.target }),
+            dxmtPicks[key.target] == heldDXMTBuild(of: runner)?.id
+        {
+            dxmtPicks[key.target] = nil
+        }
         pickTicks[key] = nil
     }
 }

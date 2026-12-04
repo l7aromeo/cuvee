@@ -585,6 +585,18 @@ public actor PreviewEngine: PatchEngine {
         }
     }
 
+    /// The card a bottle's copy of DXMT's NVAPI tells once copied, as the
+    /// engine copies it: from the job's first CrossOver, else from the only
+    /// one with Cuvee's DXMT. Nil when that copy tells no card. A job
+    /// changes its runners before its bottles, so the card is the new one.
+    private func dxmtCardCopied(from runnersInJob: [URL]) -> Card? {
+        let crossOvers = runners.filter { $0.kind == .crossover }
+        let source =
+            crossOvers.first { runnersInJob.contains($0.path) }
+            ?? crossOvers.first { AppModel.isCuveeInstall($0.dxmt) }
+        return source?.dxmtCard
+    }
+
     /// Changes the sample data the way the real job would change the disk, so
     /// the next listing reports the new state.
     private func apply(_ job: Job, to target: URL) {
@@ -639,9 +651,10 @@ public actor PreviewEngine: PatchEngine {
             case .restoreGPTK:
                 bottles[index].gptk = .absent
                 bottles[index].restorable.remove(.gptk)
-            case .installDXMT:
+            case .installDXMT(_, _, let sources, _, _):
                 // The engine reads the bottle's DLLs by whose copy they are.
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: .dxmt)
+                bottles[index].dxmtCard = dxmtCardCopied(from: sources)
                 bottles[index].restorable.insert(.dxmt)
                 if !bottles[index].nvidiaExtension {
                     bottles[index].nvidiaExtension = true
@@ -650,6 +663,7 @@ public actor PreviewEngine: PatchEngine {
             case .restoreDXMT:
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: nil)
                 bottles[index].restorable.remove(.dxmt)
+                bottles[index].dxmtCard = nil
                 if bottles[index].nvidiaExtensionAdded {
                     bottles[index].nvidiaExtension = false
                     bottles[index].nvidiaExtensionAdded = false

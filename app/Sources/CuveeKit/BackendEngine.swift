@@ -675,6 +675,7 @@ extension BackendEngine {
                         crossOverPutBack: dll.crossoverPutBack)
                 },
             dxmt: .unknown,
+            dxmtCard: bottle.dxmtCard.map(card),
             nvidiaExtension: bottle.nvidiaExtension,
             nvidiaExtensionAdded: bottle.nvidiaExtensionAdded,
             restorable: Set(bottle.restorable.map(copier)),

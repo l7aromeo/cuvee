@@ -9,14 +9,20 @@ import Testing
 private func model(
     _ scenario: PreviewEngine.Scenario = .typical,
     failing: Set<URL> = [],
-    session: AppleSession? = nil
+    session: AppleSession? = nil,
+    cards: [URL: CuveeKit.Card] = [:]
 ) -> (AppModel, PreviewEngine, MemorySessionStore) {
     let engine = PreviewEngine(scenario: scenario, stepDelay: .zero, failing: failing)
     let store = MemorySessionStore(session)
     // Apple's terms are accepted, so a GPTK install runs at once; the terms
     // themselves are tested on their own.
     let terms = MemoryTermsStore(accepted: true)
-    return (AppModel(engine: engine, sessionStore: store, termsStore: terms, isSampleData: true), engine, store)
+    return (
+        AppModel(
+            engine: engine, sessionStore: store, termsStore: terms, cardStore: MemoryCardStore(cards),
+            isSampleData: true),
+        engine, store
+    )
 }
 
 private let signedIn = AppleSession(
@@ -471,7 +477,7 @@ private struct CommitsFirstEngine: PatchEngine {
 }
 
 @Test @MainActor func aBottlesGPTKTickedWithItsCrossOversIdentityStillGoesAsBottlesAlone() async throws {
-    let (model, _, _) = model(.typical, session: signedIn)
+    let (model, _, _) = model(.typical, session: signedIn, cards: previewOnDXMTsCard)
     await model.refresh()
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     model.setSelected(true, d3dMetalBottle, in: .gptk)

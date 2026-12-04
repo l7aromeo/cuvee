@@ -126,8 +126,10 @@ struct Written {
     copier: Copier,
 }
 
+/// NVAPI's library, named the same in a bottle and in each backend.
+pub(crate) const NVAPI_DLL: &str = "nvapi64.dll";
 /// The DLLs mirrored, named the same in a GPTK folder and in `system32`.
-pub(crate) const MIRRORED: [&str; 2] = ["nvapi64.dll", "nvngx.dll"];
+pub(crate) const MIRRORED: [&str; 2] = [NVAPI_DLL, "nvngx.dll"];
 /// A bottle's Windows system folder, relative to the bottle.
 const SYSTEM32: &str = "drive_c/windows/system32";
 /// In a bottle's keep folder: the files a mirror replaced, and the record

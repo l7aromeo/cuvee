@@ -81,7 +81,7 @@ use crate::crossover::{CrossOverInstall, GptkDir};
 use crate::dxmt::install::Place;
 use crate::dxmt::nvapi::{self, NvapiState};
 use crate::gptk::install as gptk_install;
-use crate::gptk::mirror as gptk_mirror;
+use crate::gptk::mirror::{self as gptk_mirror, NVAPI_DLL};
 use crate::identity::{
     CROSSOVER_EARLIER, Card, DriverVersion, EarlierIdentity, Field, GpuIdentity, NVIDIA_VENDOR_ID,
 };
@@ -121,8 +121,6 @@ const NO_BACKEND: &str = "This bottle sets no graphics backend.";
 const NO_NVAPI_IN_BOTTLE: &str = "nvapi64.dll is not in the bottle, so games find no NVAPI.";
 const NOT_GPTK_NVAPI: &str =
     "The bottle's nvapi64.dll is not a GPTK folder's, so what it answers is unknown.";
-/// NVAPI's library, named the same in a bottle and in each backend.
-const NVAPI_DLL: &str = "nvapi64.dll";
 /// Dot-separated groups in Windows' form of a driver, `32.0.19.9999`.
 const WINDOWS_DRIVER_GROUPS: usize = 4;
 /// Digits of NVIDIA's number in the last group of Windows' form; the one

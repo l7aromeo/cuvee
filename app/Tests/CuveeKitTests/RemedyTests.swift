@@ -122,9 +122,10 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     let model = await loaded(.typical)
     let runner = try preview(model)
     let bottle = try dxmtBottle(model)
-    #expect(model.title(of: .bottleDXMT(bottle.path), on: runner).hasPrefix("Add DXMT to \(bottle.name),"))
+    #expect(model.title(of: .bottleDXMT(bottle.path), on: runner).hasPrefix("Add DXMT to the bottle “\(bottle.name)”,"))
     #expect(
-        model.title(of: .bottleIdentity(bottle.path), on: runner).contains("sets \(bottle.name)'s DXMT_CONFIG"))
+        model.title(of: .bottleIdentity(bottle.path), on: runner).contains(
+            "sets DXMT_CONFIG in the bottle “\(bottle.name)”"))
 }
 
 // MARK: - In the sample, end to end

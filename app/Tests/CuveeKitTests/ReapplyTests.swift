@@ -6,10 +6,10 @@ import Testing
 // A patched row stays tickable, and Apply on it does the work again from
 // scratch; and the sample shows each Yaagl edition as a row of its own.
 
-@MainActor private func loaded(_ scenario: PreviewEngine.Scenario) async -> AppModel {
+@MainActor private func loaded(_ scenario: PreviewEngine.Scenario, cards: [URL: Card] = [:]) async -> AppModel {
     let model = AppModel(
         engine: PreviewEngine(scenario: scenario, stepDelay: .zero), sessionStore: MemorySessionStore(),
-        termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
+        termsStore: MemoryTermsStore(accepted: true), cardStore: MemoryCardStore(cards), isSampleData: true)
     await model.refresh()
     return model
 }
@@ -37,7 +37,8 @@ import Testing
 }
 
 @Test @MainActor func dxmtAtTheChosenBuildSaysTickingItInstallsItAgain() async throws {
-    let model = await loaded(.typical)
+    // Picked on the card its DXMT tells, so a new install changes nothing.
+    let model = await loaded(.typical, cards: [Sample.crossOverPreview: .rtx5090])
     await model.loadDXMTBuilds()
     let runner = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(model.chosenDXMTBuild(for: runner)?.shortName == "v0.80")

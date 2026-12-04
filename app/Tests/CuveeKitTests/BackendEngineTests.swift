@@ -154,8 +154,9 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     // No Wine reports the identity, so restoring takes it out of the bottle.
     await model.restore(world.crossOver, in: .wine)
 
-    let bottleLines = model.log.map(\.text).filter { $0.contains("Games") }
-    #expect(bottleLines == ["Games: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION"], "\(model.log.map(\.text))")
+    let bottleLines = model.log.map(\.text).filter { $0.hasPrefix("Bottle Games") }
+    #expect(
+        bottleLines == ["Bottle Games: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION"], "\(model.log.map(\.text))")
 }
 
 @Test func aRestoreJobRunsTheEnginesRestore() async throws {
@@ -326,7 +327,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .dxmt, nvidiaExtension: true, nvidiaExtensionAdded: true,
         identity: .ownValues(keys: ["dxgi.customDeviceId"]), card: nil, family: .yaagl, trustsCuveeCa: .missing,
-        mirroredDlls: [], restorable: [], unreadable: nil)
+        mirroredDlls: [], restorable: [], dxmtCard: nil, unreadable: nil)
 
     #expect(
         BackendEngine.bottle(bottle)
@@ -342,7 +343,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Broken", name: "Broken", backend: .unset, nvidiaExtension: false,
         nvidiaExtensionAdded: false, identity: .notApplicable(reason: reason), card: nil, family: .crossOver,
-        trustsCuveeCa: .missing, mirroredDlls: [], restorable: [], unreadable: reason)
+        trustsCuveeCa: .missing, mirroredDlls: [], restorable: [], dxmtCard: nil, unreadable: reason)
 
     #expect(BackendEngine.bottle(bottle).unreadable == reason)
 }
@@ -361,7 +362,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
                 file: dll("nvapi64.dll", before: .patched, after: .reverted), copier: .gptk, crossoverPutBack: true),
             MirroredDll(
                 file: dll("nvngx.dll", before: .original, after: .patched), copier: .dxmt, crossoverPutBack: false),
-        ], restorable: [.dxmt, .gptk], unreadable: nil)
+        ], restorable: [.dxmt, .gptk], dxmtCard: .rtx4080, unreadable: nil)
 
     let shown = BackendEngine.bottle(bottle)
     #expect(
@@ -371,6 +372,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
             WinePart("nvngx.dll", .patched, copier: .dxmt),
         ])
     #expect(shown.restorable == [.gptk, .dxmt])
+    #expect(BackendEngine.bottle(bottle).dxmtCard == .rtx4080)
 }
 
 @Test(arguments: [

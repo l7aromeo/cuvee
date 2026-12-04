@@ -335,13 +335,25 @@ pub(crate) fn bottle_outcome(change: &crate::error::Result<BottleChange>) -> Tar
     }
 }
 
+/// How a log line starts for the bottle `name`: as a bottle, so one named
+/// like a component, such as "DXMT", is not read as that component.
+pub(crate) fn bottle_prefix(name: &str) -> String {
+    format!("Bottle {name}: ")
+}
+
+/// How a step names the bottle `name`, for the same reason.
+pub(crate) fn the_bottle(name: &str) -> String {
+    format!("the bottle “{name}”")
+}
+
 /// The log lines for a bottle, from what set or unset did: which settings
 /// were set, which removed, which the bottle keeps as its own, and why
 /// nothing was done when something stopped it.
 pub(crate) fn bottle_log(name: &str, change: &crate::error::Result<BottleChange>) -> Vec<String> {
+    let name = bottle_prefix(name);
     let change = match change {
         Ok(change) => change,
-        Err(e) => return vec![format!("{name}: failed: {e}")],
+        Err(e) => return vec![format!("{name}failed: {e}")],
     };
     let mut lines = Vec::new();
     for (keys, what) in [
@@ -350,14 +362,14 @@ pub(crate) fn bottle_log(name: &str, change: &crate::error::Result<BottleChange>
         (&change.kept_own, "kept its own"),
     ] {
         if !keys.is_empty() {
-            lines.push(format!("{name}: {what} {}", keys.join(", ")));
+            lines.push(format!("{name}{what} {}", keys.join(", ")));
         }
     }
     if let Some(reason) = &change.skipped {
-        lines.push(format!("{name}: left alone: {reason}"));
+        lines.push(format!("{name}left alone: {reason}"));
     }
     if lines.is_empty() {
-        lines.push(format!("{name}: unchanged"));
+        lines.push(format!("{name}unchanged"));
     }
     lines
 }

@@ -450,6 +450,9 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     /// copy it is. Empty when the engine does not report them.
     public var mirrorParts: [WinePart]
     public var dxmt: ComponentState
+    /// The card its nvapi64.dll tells when that is DXMT's copy Cuvee put
+    /// there; nil for any other copy, or one that tells no card Cuvee writes.
+    public var dxmtCard: Card?
     /// DXMT_ENABLE_NVEXT is "1", which DXMT needs to present an NVIDIA card.
     public var nvidiaExtension: Bool
     /// DXMT_ENABLE_NVEXT is "1" because Cuvee added it, and still is.
@@ -473,6 +476,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         gptk: ComponentState = .absent,
         mirrorParts: [WinePart] = [],
         dxmt: ComponentState = .absent,
+        dxmtCard: Card? = nil,
         nvidiaExtension: Bool = false,
         nvidiaExtensionAdded: Bool = false,
         restorable: Set<DLLCopier> = [],
@@ -488,6 +492,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         self.gptk = gptk
         self.mirrorParts = mirrorParts
         self.dxmt = dxmt
+        self.dxmtCard = dxmtCard
         self.nvidiaExtension = nvidiaExtension
         self.nvidiaExtensionAdded = nvidiaExtensionAdded
         self.restorable = restorable

@@ -535,6 +535,9 @@ pub struct Bottle {
     pub mirrored_dlls: Vec<MirroredDll>,
     /// The mirrors whose Restore has something to put back in the bottle.
     pub restorable: Vec<Copier>,
+    /// The card the bottle's `nvapi64.dll` tells when it is DXMT's copy
+    /// Cuvee mirrored; `None` for any other copy.
+    pub dxmt_card: Option<Card>,
     /// Why the bottle's settings could not be read, naming the file and the
     /// error; nothing may change the bottle until they can be.
     pub unreadable: Option<String>,
@@ -554,6 +557,7 @@ impl From<core::Bottle> for Bottle {
             trusts_cuvee_ca: bottle.trusts_cuvee_ca.into(),
             mirrored_dlls: bottle.mirrored_dlls.into_iter().map(Into::into).collect(),
             restorable: bottle.restorable.into_iter().map(Into::into).collect(),
+            dxmt_card: bottle.dxmt_card.map(Into::into),
             unreadable: bottle.unreadable,
         }
     }

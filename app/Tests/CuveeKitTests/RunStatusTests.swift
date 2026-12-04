@@ -23,7 +23,8 @@ private func loaded(
         downloadPause: slowDownload ? .milliseconds(20) : nil)
     let model = AppModel(
         engine: engine, sessionStore: MemorySessionStore(session),
-        termsStore: MemoryTermsStore(accepted: termsAccepted), isSampleData: true)
+        termsStore: MemoryTermsStore(accepted: termsAccepted), cardStore: MemoryCardStore(previewOnDXMTsCard),
+        isSampleData: true)
     await model.refresh()
     return (model, engine)
 }
@@ -252,7 +253,7 @@ private let longFailure =
     let engine = PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60))
     let model = AppModel(
         engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
-        isSampleData: true)
+        cardStore: MemoryCardStore(previewOnDXMTsCard), isSampleData: true)
     await model.refresh()
     model.setSelected(true, preview, in: .wine)
     let apply = Task { await model.apply() }

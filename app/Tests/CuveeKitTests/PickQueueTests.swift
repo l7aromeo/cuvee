@@ -46,11 +46,14 @@ private struct Altered: PatchEngine {
 
 @MainActor
 private func loaded(
-    _ scenario: PreviewEngine.Scenario = .typical, change: (@Sendable (inout Runner) -> Void)? = nil
+    _ scenario: PreviewEngine.Scenario = .typical, cards: [URL: Card] = [:],
+    change: (@Sendable (inout Runner) -> Void)? = nil
 ) async -> AppModel {
     let inner = PreviewEngine(scenario: scenario, stepDelay: .zero)
     let engine: any PatchEngine = change.map { Altered(inner: inner, change: $0) } ?? inner
-    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(session), isSampleData: true)
+    let model = AppModel(
+        engine: engine, sessionStore: MemorySessionStore(session), cardStore: MemoryCardStore(cards),
+        isSampleData: true)
     await model.refresh()
     return model
 }
@@ -362,7 +365,9 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
 @Test @MainActor func aSwitchLeftAloneMakesNoRowAChange() async throws {
     // The switch follows the disk until the user turns it, so picking the
     // build the runner has changes nothing.
-    let model = await loaded(change: previewDXMT(.installed(version: "f0f9000"), d3d12: true))
+    // Picked on the card its DXMT tells, so only the switch could change.
+    let model = await loaded(
+        cards: [preview: .rtx5090], change: previewDXMT(.installed(version: "f0f9000"), d3d12: true))
     let page = try runner(model, preview)
     model.pickDXMTBuild(try build("f0f9000").id, for: page)
     #expect(
@@ -465,4 +470,56 @@ private final class ShrinkingListing: PatchEngine {
     await model.loadGPTKVersions()
     #expect(model.gptkPicks.isEmpty)
     #expect(!model.isSelected(preview, in: .gptk))
+}
+
+@Test @MainActor func aGPUIdentityTickLeavesADXMTThatIsNotCuveesAlone() async throws {
+    // CrossOver's own DXMT, of a build DXMT's listing has: installing it
+    // would be a change, but not one the card asks for.
+    let model = await loaded(cards: [preview: .rtx4080]) { runner in
+        guard runner.path == Sample.crossOverPreview else { return }
+        runner.dxmt = .stock(version: "v0.80")
+        runner.dxmtCard = nil
+    }
+    model.setSelected(true, preview, in: .wine)
+    #expect(!model.isSelected(preview, in: .dxmt))
+    #expect(model.dxmtPicks[preview] == nil)
+}
+
+@Test @MainActor func reviewSaysWhenDXMTsBuildsDoNotListTheBuildHeld() async throws {
+    // Cuvee's DXMT of a build DXMT's listing no longer has.
+    let model = await loaded(cards: [preview: .rtx4080]) { runner in
+        guard runner.path == Sample.crossOverPreview else { return }
+        runner.dxmt = .installed(version: "v0.60")
+    }
+    model.setSelected(true, preview, in: .wine)
+    #expect(!model.isSelected(preview, in: .dxmt))
+    #expect(
+        model.dxmtKeepsEarlierCard
+            == [
+                "CrossOver Preview's DXMT NVAPI keeps telling the RTX 5090: DXMT's builds do not list the build it holds."
+            ])
+}
+
+@Test @MainActor func aBottlesCopiesComeOnlyFromACrossOver() async throws {
+    // Yaagl OS has Cuvee's DXMT too, but no bottle copies from a Yaagl
+    // edition: CrossOver Preview, telling the RTX 4090, is the source of
+    // the DXMT bottle's copies, which tell the RTX 5090.
+    let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
+    let engine = Altered(
+        inner: PreviewEngine(scenario: .typical, stepDelay: .zero),
+        change: { runner in
+            if runner.path == Sample.yaagl { runner.dxmt = .installed(version: "v0.80") }
+            if runner.path == Sample.crossOverPreview { runner.dxmtCard = .rtx4090 }
+        },
+        changeBottle: { bottle in
+            guard bottle.path == dxmtBottle else { return }
+            bottle.mirrorParts = Sample.dxmtBottleParts(copier: .dxmt)
+            bottle.dxmtCard = .rtx5090
+        })
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(session), isSampleData: true)
+    await model.refresh()
+    let bottle = try #require(model.bottles.first { $0.path == dxmtBottle })
+    #expect(
+        model.eligibility(of: bottle, in: .dxmt)
+            == .change("copy Cuvee's DXMT into it again so its NVAPI tells the RTX 4090 instead of the RTX 5090"))
 }

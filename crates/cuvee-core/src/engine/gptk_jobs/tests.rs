@@ -683,12 +683,12 @@ fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
     assert!(
         sink.steps
             .borrow()
-            .contains(&"Putting GPTK into Games".to_owned())
+            .contains(&"Putting GPTK into the bottle “Games”".to_owned())
     );
     assert!(
         sink.lines
             .borrow()
-            .contains(&"Games: nvngx.dll: patched".to_owned())
+            .contains(&"Bottle Games: nvngx.dll: patched".to_owned())
     );
     assert_eq!(
         sink.finished.borrow().last(),
@@ -733,7 +733,7 @@ fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
     assert!(
         sink.steps
             .borrow()
-            .contains(&"Putting back what Games had before GPTK".to_owned())
+            .contains(&"Putting back what the bottle “Games” had before GPTK".to_owned())
     );
     assert_eq!(
         fs::read_to_string(games.join(USER_REG)).unwrap(),
@@ -757,7 +757,7 @@ fn a_dxmt_bottle_is_left_alone_whole() {
     let system32 = dxmt.join("drive_c/windows/system32");
     fs::set_permissions(&system32, fs::Permissions::from_mode(0o555)).unwrap();
     let before = Manifest::of_tree(&dxmt, None).unwrap();
-    let reason = "DXMT runs games with DXMT, which brings its own nvapi64 and nvngx, so GPTK leaves it alone.";
+    let reason = "The bottle “DXMT” runs games with DXMT, which brings its own nvapi64 and nvngx, so GPTK leaves it alone.";
     let refused = TargetOutcome::Refused {
         reason: reason.into(),
     };
@@ -777,7 +777,11 @@ fn a_dxmt_bottle_is_left_alone_whole() {
         states(&report.bottles[0].files),
         all(FileState::Original, FileState::Original, Outcome::Unchanged)
     );
-    assert!(sink.lines.borrow().contains(&format!("DXMT: {reason}")));
+    assert!(
+        sink.lines
+            .borrow()
+            .contains(&format!("Bottle DXMT: {reason}"))
+    );
     let restored = engine
         .restore_gptk(&[], std::slice::from_ref(&dxmt), &sink)
         .unwrap();
@@ -1614,7 +1618,10 @@ fn a_bottle_named_alone_takes_gptk_from_a_crossover_that_holds_cuvee_s() {
     assert_eq!(Manifest::of_tree(&app, None).unwrap(), crossover);
     assert_eq!(f.server.seen().len(), asked, "Apple was asked again");
     f.nothing_attached_or_downloaded();
-    assert_eq!(*sink.steps.borrow(), ["Putting GPTK into Games"]);
+    assert_eq!(
+        *sink.steps.borrow(),
+        ["Putting GPTK into the bottle “Games”"]
+    );
 }
 
 #[test]
