@@ -2275,3 +2275,55 @@ fn a_yaagl_wine_of_a_build_cuvee_does_not_know_is_unsupported() {
     let wine = row(&y.see(), Layer::WineDevices, None);
     assert_eq!(unsupported(&wine).file, WINEMAC);
 }
+
+#[test]
+fn an_nvapi_that_names_no_card_tells_its_driver_and_nothing_to_queue() {
+    use crate::dxmt::nvapi::tests::pe::{ARCH_INFO, FULL_NAME, TEXT};
+    let c = CrossOver::new(0, true);
+    let mut dll = Dll::shipped();
+    dll.put(
+        TEXT,
+        ARCH_INFO.start,
+        &[0xcc; (ARCH_INFO.end - ARCH_INFO.start) as usize],
+    );
+    dll.put(
+        TEXT,
+        FULL_NAME.start,
+        &[0xcc; (FULL_NAME.end - FULL_NAME.start) as usize],
+    );
+    fs::write(c.nvapi(), dll.bytes()).unwrap();
+    let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.card, None);
+    assert_eq!(nvapi.driver.as_deref(), Some("999.99 (r57218_000)"));
+    assert_eq!(
+        nvapi.why_unknown.as_deref(),
+        Some("This NVAPI names no card, so games take the card from DXGI.")
+    );
+    assert_eq!(nvapi.left_as_is, None);
+    // Not an unsupported build: there is nothing to change in it.
+    assert_eq!(nvapi.unsupported, None);
+    assert_eq!(nvapi.disagreement, None);
+    assert!(nvapi.remedies.is_empty(), "{:?}", nvapi.remedies);
+}
+
+#[test]
+fn crossover_26_s_wine_is_read_by_its_own_layout() {
+    use crate::macho::testing::image;
+    use crate::patch::testing::VENDOR;
+    use crate::sites::testing::winemac_26_text;
+    let c = CrossOver::new(0, true);
+    fs::write(c.unix(WINEMAC), image(&winemac_26_text(0x5A), VENDOR)).unwrap();
+    assert_eq!(
+        c.see()[0],
+        LayerReport {
+            mac_gpu: true,
+            tells: Some(MAC_GPU.into()),
+            ..LayerReport::unknown(
+                Layer::WineDevices,
+                None,
+                Some(c.unix(WINEMAC)),
+                WINE_NAMES_MAC
+            )
+        }
+    );
+}

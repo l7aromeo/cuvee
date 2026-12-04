@@ -1042,3 +1042,28 @@ fn unsetting_a_bottle_takes_out_any_card_cuvee_wrote() {
     assert_eq!(job.confs()[0], CONF);
     assert_eq!(engine.bottle_at(&bottles[0]).unwrap().card, None);
 }
+
+#[test]
+fn a_crossover_26_wine_takes_the_identity_at_its_own_site() {
+    use crate::macho::testing::image;
+    use crate::patch::testing::VENDOR;
+    use crate::sites::testing::winemac_26_text;
+    let job = Job::known();
+    let winemac = job
+        .app
+        .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/winemac.so");
+    let original = image(&winemac_26_text(0x5A), VENDOR);
+    fs::write(&winemac, &original).unwrap();
+    let engine = job.engine(vec![]);
+    let report = engine
+        .apply_identity(&job.app, &[], crate::Card::Rtx5090, &Heard::default())
+        .unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:?}");
+    assert_eq!(report.runner.wine.summary, Summary::Patched);
+    assert_ne!(fs::read(&winemac).unwrap(), original);
+    let restored = engine
+        .restore_identity(&job.app, &[], &Heard::default())
+        .unwrap();
+    assert_eq!(restored.runner.wine.summary, Summary::Original);
+    assert_eq!(fs::read(&winemac).unwrap(), original);
+}

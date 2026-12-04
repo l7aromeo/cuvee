@@ -18,8 +18,9 @@
 //!   which what games see is read from in place;
 //! - `CUVEE_DXMT_NVAPI`: the x86_64 `nvapi64.dll` of DXMT v0.80 or of the
 //!   f0f9000 build, read and patched in memory only;
-//! - `CUVEE_CROSSOVER_26_APP`: CrossOver 26.3.0.39832, whose
-//!   `lib64/apple_gptk` (D3DMetal 3.0) is copied.
+//! - `CUVEE_CROSSOVER_26_APP`: a CrossOver 26.3.0.39832 install (Wine 11.0,
+//!   DXMT v0.72), whose Wine and DXMT files are read in place and patched in
+//!   memory only, and whose `lib64/apple_gptk` (D3DMetal 3.0) is copied.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes.
@@ -1347,6 +1348,70 @@ fn dxmt_f0f9000_nvapi_is_patched_at_both_name_places() {
     assert_eq!(nvapi::inspect(&patched, &ID), NvapiState::Patched);
 }
 
+/// SHA-256 of CrossOver 26.3.0.39832's winemac.so and win32u.so as
+/// CodeWeavers ships them.
+const CROSSOVER_26_WINEMAC: &str =
+    "a46e1c63a5096210626d64ef6c62ddea7632f95dbcf437b1a3bf006d43dcf532";
+const CROSSOVER_26_WIN32U: &str =
+    "2381102e5ee638ccd3f1d5ba3f22d5c7643a357127227027c876a246f541db08";
+
+#[test]
+fn crossover_26_wine_is_its_own_known_build() {
+    let test = "crossover_26_wine";
+    let dir = crossover_26_app().join(WINE_UNIX);
+    let (winemac, win32u) = (dir.join("winemac.so"), dir.join("win32u.so"));
+    if !have(test, &[winemac.clone(), win32u.clone()]) {
+        return;
+    }
+    let (winemac, win32u) = (fs::read(&winemac).unwrap(), fs::read(&win32u).unwrap());
+    if crate::digest::sha256_hex(&winemac) != CROSSOVER_26_WINEMAC
+        || crate::digest::sha256_hex(&win32u) != CROSSOVER_26_WIN32U
+    {
+        eprintln!("SKIPPED {test}: its Wine is not CrossOver 26.3.0.39832's as shipped");
+        return;
+    }
+    // winemac.so: judged by 26.3's layout, the second, and patched there.
+    let layouts = sites::winemac_layouts(&ID, &[]).unwrap();
+    let seen = Inspection::of_layouts(winemac.clone(), &layouts);
+    assert_eq!(seen.state, FileState::Original);
+    assert_eq!(seen.layout, 1);
+    let mut patched = winemac;
+    for (site, range) in layouts[1].iter().zip(seen.site_ranges()) {
+        patched[range].copy_from_slice(&site.current);
+    }
+    let again = Inspection::of_layouts(patched, &layouts);
+    assert_eq!((again.state, again.layout), (FileState::Patched, 1));
+    // win32u.so: its one site, as in Preview.
+    let sites = sites::win32u(&ID, &[]).unwrap();
+    assert_eq!(Inspection::of(win32u, &sites).state, FileState::Original);
+}
+
+/// SHA-256 of CrossOver 26.3.0.39832's DXMT nvapi64.dll, DXMT v0.72's, as
+/// CodeWeavers ships it.
+const CROSSOVER_26_NVAPI: &str = "ee4cddfa6a06dee0184cee02dd6c9f3d7ab43381e2f2b110905298128c78cf21";
+
+#[test]
+fn crossover_26_dxmt_nvapi_tells_no_card() {
+    use crate::dxmt::nvapi::{self, NvapiIdentity, NvapiState};
+    let test = "crossover_26_dxmt_nvapi";
+    let path = crossover_26_app()
+        .join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows/nvapi64.dll");
+    if !have(test, std::slice::from_ref(&path)) {
+        return;
+    }
+    let data = fs::read(&path).unwrap();
+    if crate::digest::sha256_hex(&data) != CROSSOVER_26_NVAPI {
+        eprintln!("SKIPPED {test}: its nvapi64.dll is not CrossOver 26.3's as shipped");
+        return;
+    }
+    assert_eq!(nvapi::inspect(&data, &ID), NvapiState::TellsNoCard);
+    assert_eq!(
+        nvapi::tells(&data, crate::RunnerKind::CrossOver.identities()),
+        NvapiIdentity::NoCard
+    );
+    assert!(nvapi::patch(&data, &ID).is_err());
+}
+
 /// What games see in a real runner, read in place: no binary is partly
 /// patched, and Wine's device list is told or says why with one of the
 /// engine's sentences. A D3DMetal build without known sites says so.
@@ -1365,6 +1430,26 @@ fn games_see_in_place(test: &str, runner: &Path) -> Vec<crate::LayerReport> {
     let wine = layers[0].why_unknown.as_deref().unwrap_or_default();
     assert!(!wine.contains(": "), "{test}: {wine}");
     layers
+}
+
+#[test]
+fn games_see_on_crossover_26() {
+    let test = "games_see_on_crossover_26";
+    if !have(test, &[crossover_26_app()]) {
+        return;
+    }
+    let layers = games_see_in_place(test, &crossover_26_app());
+    // Its Wine is read by 26.3's layout, as shipped: this Mac's GPU.
+    assert!(layers[0].mac_gpu, "{:?}", layers[0]);
+    let nvapi = layers
+        .iter()
+        .find(|r| r.layer == crate::Layer::Nvapi && r.backend == Some(crate::Backend::Dxmt))
+        .expect("a DXMT NVAPI row");
+    assert_eq!(nvapi.card, None);
+    assert_eq!(
+        nvapi.why_unknown.as_deref(),
+        Some("This NVAPI names no card, so games take the card from DXGI.")
+    );
 }
 
 #[test]

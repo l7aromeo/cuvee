@@ -609,7 +609,7 @@ extension BackendEngine {
     static func nvapiCard(_ view: DxmtView) -> Card? {
         switch view.nvapi {
         case .patched(let told): card(told)
-        case .asShipped: nil
+        case .asShipped, .noCard: nil
         }
     }
 
@@ -619,6 +619,9 @@ extension BackendEngine {
     /// engine's reason.
     static func nvapiAsShippedNote(_ why: String) -> String { "\(nvapiAsShippedPrefix)\(why)" }
     static let nvapiAsShippedPrefix = "Its NVAPI is as DXMT ships it: "
+    /// The note on a DXMT whose NVAPI names no card, as DXMT's builds before
+    /// GetFullName do: there is nothing to tell.
+    static let nvapiNoCardNote = "Its NVAPI names no card, so games take it from DXGI."
     /// The note on a DXMT that has Direct3D 12.
     static let d3d12InstalledNote = "Direct3D 12 is installed."
 
@@ -649,6 +652,7 @@ extension BackendEngine {
         switch view.nvapi {
         case .patched(let told): notes.append(nvapiPatchedNote(card(told)))
         case .asShipped(let why): notes.append(nvapiAsShippedNote(why))
+        case .noCard: notes.append(nvapiNoCardNote)
         }
         if view.d3d12 { notes.append(d3d12InstalledNote) }
         switch view.source {

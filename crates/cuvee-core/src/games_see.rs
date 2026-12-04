@@ -457,11 +457,18 @@ fn nvapi_driver(driver: DriverVersion, branch: &str) -> String {
     format!("{}.{:02} ({branch})", hundredths / 100, hundredths % 100)
 }
 
-/// Wine's device list: the card from winemac.so, the driver from win32u.so,
-/// both where the runner's `targets` place them.
+/// Each build of CrossOver's winemac.so the engine knows, in the order of
+/// [`sites::winemac_layouts`]: Preview 27.0's, then 26.3's.
+fn crossover_winemac(earlier: &[EarlierIdentity]) -> [Build<'_>; 2] {
+    [(sites::winemac, earlier), (sites::winemac_26, earlier)]
+}
+
+/// Wine's device list: the card from winemac.so, judged by the one of
+/// `winemac` it holds, the driver from win32u.so, both where the runner's
+/// `targets` place them.
 fn wine_devices(
     targets: crate::error::Result<Vec<Target>>,
-    winemac_sites: SitesFor,
+    winemac: &[Build],
     own: &GpuIdentity,
     earlier: &[EarlierIdentity],
 ) -> LayerReport {
@@ -475,11 +482,11 @@ fn wine_devices(
             .find(|t| t.label == label)
             .map(|t| t.installed.binary.clone())
     };
-    let (Some(winemac), Some(win32u)) = (binary(WINEMAC), binary(WIN32U)) else {
+    let (Some(winemac_path), Some(win32u)) = (binary(WINEMAC), binary(WIN32U)) else {
         return LayerReport::unknown(Layer::WineDevices, None, None, NO_WINE);
     };
-    let (winemac, win32u) = (winemac.as_path(), win32u.as_path());
-    let source = Some(winemac.to_path_buf());
+    let (winemac_path, win32u) = (winemac_path.as_path(), win32u.as_path());
+    let source = Some(winemac_path.to_path_buf());
     let driver_seen = seen(win32u, &[(sites::win32u, earlier)], own).seen;
     // Wine is one build: a win32u.so Cuvee does not know leaves it all as
     // shipped, whatever winemac.so tells.
@@ -487,7 +494,7 @@ fn wine_devices(
         Seen::Unsupported(unsupported) => Some(unsupported.clone()),
         _ => None,
     };
-    let identity = match seen(winemac, &[(winemac_sites, earlier)], own).seen {
+    let identity = match seen(winemac_path, winemac, own).seen {
         Seen::Identity { identity, .. } => identity,
         Seen::Original => {
             return LayerReport {
@@ -844,6 +851,14 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
                     )
                 });
         }
+        // Nothing names a card: games take it from DXGI, and NVAPI tells
+        // only DXMT's driver.
+        (NvapiState::TellsNoCard, None) => {
+            return LayerReport {
+                driver: Some(nvapi_driver(nvapi::SHIPPED_DRIVER, nvapi::SHIPPED_BRANCH)),
+                ..unknown(NVAPI_NAMES_NO_CARD.to_owned())
+            };
+        }
         (NvapiState::Patched, None) => (
             GpuIdentity::CROSSOVER.nvapi_name.to_owned(),
             nvapi_driver(GpuIdentity::CROSSOVER.driver, GpuIdentity::CROSSOVER.branch),
@@ -856,6 +871,11 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
         ..unknown(String::new())
     }
 }
+
+/// Why an NVAPI row has no card when DXMT's NVAPI names none: such a
+/// build has no GetFullName or GetArchInfo, so games read the card from
+/// DXGI.
+const NVAPI_NAMES_NO_CARD: &str = "This NVAPI names no card, so games take the card from DXGI.";
 
 /// The card and driver of `data`, a DXMT `nvapi64.dll` Cuvee cannot patch,
 /// as far as its bytes tell them (rule 8).
@@ -1002,7 +1022,7 @@ pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall, card: Card) -
     let earlier = CROSSOVER_EARLIER;
     let mut layers = vec![wine_devices(
         install.wine_targets(paths, own),
-        sites::winemac,
+        &crossover_winemac(earlier),
         own,
         earlier,
     )];
@@ -1047,7 +1067,7 @@ pub(crate) fn yaagl(paths: &Paths, install: &YaaglInstall, card: Card) -> GamesS
     let own = RunnerKind::Yaagl.identity(card);
     let mut layers = vec![wine_devices(
         install.wine_targets(paths, own),
-        sites::yaagl_winemac,
+        &[(sites::yaagl_winemac, &[])],
         own,
         &[],
     )];
@@ -1608,7 +1628,7 @@ pub(crate) fn bottle(
     let own = RunnerKind::CrossOver.identity(card);
     let wine = wine_devices(
         install.wine_targets(paths, own),
-        sites::winemac,
+        &crossover_winemac(CROSSOVER_EARLIER),
         own,
         CROSSOVER_EARLIER,
     );

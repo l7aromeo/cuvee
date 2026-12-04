@@ -27,6 +27,11 @@
 //!    places. An identity DXMT already answers with leaves it as it is;
 //!    one whose driver differs from DXMT's is refused, since the driver is
 //!    not one of the places.
+//! 5. A file with no place that names a card tells no card, and is left as
+//!    it is with nothing to do: no code checks the architecture structure,
+//!    no name of DXMT's or of a card Cuvee writes occurs anywhere, and the
+//!    branch is found as DXMT ships it. DXMT's builds before GetFullName and
+//!    GetArchInfo are such files; games take the card from DXGI.
 
 use std::ops::Range;
 
@@ -81,6 +86,9 @@ pub enum NvapiIdentity {
     /// It is left as DXMT ships it, since it is not a build Cuvee can
     /// patch, for this reason.
     AsShipped { why: String },
+    /// It names no card at all, so there is nothing to tell: games take
+    /// the card from DXGI. It answers only DXMT's driver and branch.
+    NoCard,
 }
 
 /// What an `nvapi64.dll` holds at the places an identity changes.
@@ -95,6 +103,8 @@ pub(crate) enum NvapiState {
     PartlyPatched,
     /// Not a build Cuvee can tell, for this reason.
     Unrecognised { why: String },
+    /// A file with no place that names a card; see [`NvapiIdentity::NoCard`].
+    TellsNoCard,
 }
 
 /// What `data` holds at the places that make NVAPI answer as `identity`.
@@ -111,6 +121,7 @@ pub(crate) fn inspect(data: &[u8], identity: &GpuIdentity) -> NvapiState {
             NvapiState::Patched
         }
         Ok(_) => NvapiState::PartlyPatched,
+        Err(_) if names_no_card(data, std::slice::from_ref(identity)) => NvapiState::TellsNoCard,
         Err(why) => NvapiState::Unrecognised { why },
     }
 }
@@ -132,6 +143,9 @@ pub(crate) fn tells(data: &[u8], identities: &[GpuIdentity; 4]) -> NvapiIdentity
         .find(|card| holds_all(&identities[card.index()]))
     {
         return NvapiIdentity::Patched { card };
+    }
+    if names_no_card(data, identities) {
+        return NvapiIdentity::NoCard;
     }
     // Why none: read against the default card, or against the first card
     // whose places are all found, since some places of one card hold
@@ -290,6 +304,38 @@ fn sites(identity: &GpuIdentity) -> Result<[Site; 3], String> {
             is_name: false,
         },
     ])
+}
+
+/// True when `data` is DXMT's NVAPI with no place that names a card (rule
+/// 5): no code checks the architecture structure, so there is no
+/// GetArchInfo; neither DXMT's name nor any of `identities`' occurs
+/// anywhere; and the branch is found as DXMT ships it, by rules 1 and 2.
+/// Any one missing leaves the file unrecognised.
+fn names_no_card(data: &[u8], identities: &[GpuIdentity]) -> bool {
+    let Ok(layout) = Layout::of(data) else {
+        return false;
+    };
+    let arch_info = layout.arch_info(data);
+    if !arch_info.is_empty() {
+        return false;
+    }
+    let named = |name: &[u8]| occurrences(data, name).next().is_some();
+    if named(SHIPPED_NAME)
+        || identities
+            .iter()
+            .any(|identity| identity.nvapi_name_bytes().is_ok_and(|name| named(&name)))
+    {
+        return false;
+    }
+    let branch = Site {
+        what: "branch",
+        shipped: SHIPPED_BRANCH_FORMAT.to_vec(),
+        identity: SHIPPED_BRANCH_FORMAT.to_vec(),
+        in_arch_info: false,
+        is_name: false,
+    };
+    locate(data, &layout, &arch_info, &branch)
+        .is_ok_and(|places| places.iter().all(|place| place.holds == Holds::Shipped))
 }
 
 /// Each site of `identity` in `data`, checked by rules 1 and 2.

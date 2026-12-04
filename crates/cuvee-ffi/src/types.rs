@@ -1133,6 +1133,9 @@ pub enum NvapiIdentity {
     Patched { card: Card },
     /// Left as DXMT ships it, for this reason.
     AsShipped { why: String },
+    /// It names no card, so there is nothing to tell: games take the card
+    /// from DXGI.
+    NoCard,
 }
 
 impl From<core::NvapiIdentity> for NvapiIdentity {
@@ -1140,6 +1143,7 @@ impl From<core::NvapiIdentity> for NvapiIdentity {
         match identity {
             core::NvapiIdentity::Patched { card } => NvapiIdentity::Patched { card: card.into() },
             core::NvapiIdentity::AsShipped { why } => NvapiIdentity::AsShipped { why },
+            core::NvapiIdentity::NoCard => NvapiIdentity::NoCard,
         }
     }
 }
