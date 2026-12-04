@@ -133,21 +133,39 @@ fn a_read_only_leftover_is_made_writable_and_goes() {
     let folder = leftover(root.path(), &format!("{ENDED}-read-only"));
     chmod(&folder.join("bottle/cxbottle.conf"), 0o444);
     chmod(&folder.join("bottle"), 0o555);
+    // macOS 15 refuses to rename a folder its owner cannot write; macOS 27
+    // renames it, so only an older macOS, such as CI's, fails here without
+    // the unlock before the claim.
     chmod(&folder, 0o500);
     sweep(root.path(), own());
     assert_eq!(names(root.path()), Vec::<String>::new());
 }
 
-#[test]
-fn an_immutable_leftover_is_unlocked_and_goes() {
-    let root = tempdir();
-    let folder = leftover(root.path(), &format!("{ENDED}-locked"));
+/// Sets the user immutable flag on `path`, as `chflags uchg` does.
+fn lock(path: &Path) {
     let status = Command::new("/usr/bin/chflags")
         .arg("uchg")
-        .arg(folder.join("bottle/cxbottle.conf"))
+        .arg(path)
         .status()
         .unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn an_immutable_file_in_a_leftover_is_unlocked_and_goes() {
+    let root = tempdir();
+    let folder = leftover(root.path(), &format!("{ENDED}-locked"));
+    lock(&folder.join("bottle/cxbottle.conf"));
+    sweep(root.path(), own());
+    assert_eq!(names(root.path()), Vec::<String>::new());
+}
+
+#[test]
+fn an_immutable_leftover_folder_is_unlocked_before_it_is_claimed() {
+    let root = tempdir();
+    let folder = leftover(root.path(), &format!("{ENDED}-locked"));
+    // An immutable folder cannot be renamed, on any macOS.
+    lock(&folder);
     sweep(root.path(), own());
     assert_eq!(names(root.path()), Vec::<String>::new());
 }

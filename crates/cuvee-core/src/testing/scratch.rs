@@ -29,6 +29,10 @@ const CLAIMED: &str = "removing";
 /// macOS's tools for file flags and permissions.
 const CHFLAGS: &str = "/usr/bin/chflags";
 const CHMOD: &str = "/bin/chmod";
+/// The flags that make `chflags` and `chmod` change a folder alone, or
+/// everything under it as well.
+const ITSELF: &[&str] = &[];
+const EVERYTHING: &[&str] = &["-R"];
 
 /// A new empty folder for one test, removed when dropped, in this
 /// process's folder under `$TMPDIR/cuvee-tests/`. Every folder a test makes
@@ -124,30 +128,38 @@ fn remove(root: &Path, folder: &Path, own: u32) {
     let mut claimed = OsString::from(format!("{own}-{CLAIMED}-"));
     claimed.push(name);
     let claimed = root.join(claimed);
-    match std::fs::rename(folder, &claimed) {
+    // An immutable folder cannot be renamed, nor, on macOS 15, one its
+    // owner cannot write: it is unlocked and tried once more.
+    let claim = std::fs::rename(folder, &claimed).or_else(|_| {
+        unlock(folder, ITSELF);
+        std::fs::rename(folder, &claimed)
+    });
+    match claim {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return,
         Err(e) => panic!("{}", stuck(folder, &e)),
     }
     if std::fs::remove_dir_all(&claimed).is_err() {
-        unlock(&claimed);
+        unlock(&claimed, EVERYTHING);
         if let Err(e) = std::fs::remove_dir_all(&claimed) {
             panic!("{}", stuck(&claimed, &e));
         }
     }
 }
 
-/// Makes everything under `folder` removable: clears the immutable flag
-/// a test may set (`chflags uchg`), then gives the owner write and search
-/// permission a read-only test may take away. A failure here shows as the
-/// removal's.
-fn unlock(folder: &Path) {
+/// Makes `folder` removable, or with [`EVERYTHING`] all it holds too:
+/// clears the immutable flag a test may set (`chflags uchg`), then gives the
+/// owner write and search permission a read-only test may take away. A
+/// failure here shows as the rename's or the removal's.
+fn unlock(folder: &Path, depth: &[&str]) {
     let _ = Command::new(CHFLAGS)
-        .args(["-R", "nouchg"])
+        .args(depth)
+        .arg("nouchg")
         .arg(folder)
         .status();
     let _ = Command::new(CHMOD)
-        .args(["-R", "u+rwx"])
+        .args(depth)
+        .arg("u+rwx")
         .arg(folder)
         .status();
 }
