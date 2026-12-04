@@ -82,24 +82,44 @@ enum BottleIdentityText {
 }
 
 /// The card a runner is to report: the two most asked for first, then the
-/// rest. Every card offered has its identity cited end to end.
+/// rest. Every card offered has its identity cited end to end. Under it, what
+/// a pick does and does not do, so a bigger card is not taken for speed.
 struct CardPicker: View {
     @Bindable var model: AppModel
     let runner: Runner
 
     var body: some View {
-        Picker(
-            "Card",
-            selection: Binding(
-                get: { model.card(for: runner) },
-                set: { card in Task { await model.pick(card, for: runner) } })
-        ) {
-            ForEach(CuveeKit.Card.featured, id: \.self) { Text($0.title).tag($0) }
-            Divider()
-            ForEach(CuveeKit.Card.others, id: \.self) { Text($0.title).tag($0) }
+        VStack(alignment: .leading, spacing: 6) {
+            Picker(
+                "Card",
+                selection: Binding(
+                    get: { model.card(for: runner) },
+                    set: { card in Task { await model.pick(card, for: runner) } })
+            ) {
+                ForEach(CuveeKit.Card.featured, id: \.self) { Text($0.title).tag($0) }
+                Divider()
+                ForEach(CuveeKit.Card.others, id: \.self) { Text($0.title).tag($0) }
+            }
+            .disabled(model.run.isRunning)
+            Group {
+                Text(Self.whatItDoes)
+                if model.card(for: runner) == .rtx5090 {
+                    Text(Self.newestCard)
+                }
+            }
+            .font(PageType.secondary)
+            .foregroundStyle(Palette.secondaryInk)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .disabled(model.run.isRunning)
     }
+
+    /// Said under the picker, so a bigger card is not mistaken for speed.
+    static let whatItDoes =
+        "Changes only what games are told; it doesn't make anything faster. RTX 4090 suits most games."
+
+    /// Said when the newest card is picked: games offer DLSS features by
+    /// the card's generation.
+    static let newestCard = "Some games may then offer DLSS features the Mac can't run."
 }
 
 /// The GPTK versions Apple offers, or why there are none, in the engine's

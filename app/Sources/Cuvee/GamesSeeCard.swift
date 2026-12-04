@@ -2,11 +2,12 @@ import AppKit
 import CuveeKit
 import SwiftUI
 
-/// What games are told about the graphics card: the card Wine names, its
-/// driver, and a pill per layer saying what that layer reports. Why a layer
-/// could not be read is said in words under the pills. A layer that tells
-/// games something else is the most important thing a page can show, so it
-/// heads the card in the engine's words.
+/// What games are told about the graphics card. Games mostly pick their
+/// NVIDIA path by the vendor, so where every layer agrees the card says it
+/// in one quiet line with a check. A layer that tells games something else,
+/// or could not be read, is the most important thing a page can show: then
+/// each layer gets its pill and the warning says what differs, in the
+/// engine's words.
 struct GamesSeeCard: View {
     let model: AppModel
     /// The runner whose page shows the card, whose rows its remedies tick.
@@ -14,9 +15,6 @@ struct GamesSeeCard: View {
     let seen: Loadable<GamesSee>?
     /// A bottle's row shows a smaller card.
     var compact = false
-
-    /// The card name's size: large on a runner's page, smaller in a row.
-    private var headlineSize: CGFloat { compact ? 16 : 22 }
 
     var body: some View {
         switch seen {
@@ -34,22 +32,24 @@ struct GamesSeeCard: View {
     }
 
     @ViewBuilder private func content(_ games: GamesSee) -> some View {
+        let agrees = Self.everyLayerAgrees(games)
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-                if !compact {
-                    Text("Games see").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
-                }
-                // The pills go under the card's name when one line cannot
-                // hold both.
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        headline(games)
-                        Spacer(minLength: 8)
-                        pills(games)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        headline(games)
-                        pills(games)
+                if agrees {
+                    headline(games, agrees: true)
+                } else {
+                    // The pills go under the line when one line cannot hold
+                    // both.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            headline(games, agrees: false)
+                            Spacer(minLength: 8)
+                            pills(games)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            headline(games, agrees: false)
+                            pills(games)
+                        }
                     }
                 }
                 if games.card == nil, let why = games.readings.first(where: { $0.layer == .wine })?.whyUnknown {
@@ -82,19 +82,69 @@ struct GamesSeeCard: View {
         }
     }
 
-    /// The card Wine names and its driver, read as one element.
-    private func headline(_ games: GamesSee) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(games.card ?? "No NVIDIA card")
-                .font(.system(size: headlineSize, weight: .semibold))
-                .tracking(PageType.titleTracking)
+    /// True when Wine names a card and every other layer there tells games
+    /// the same: nothing differs and nothing is unknown.
+    static func everyLayerAgrees(_ games: GamesSee) -> Bool {
+        games.card != nil && games.disagreeing.isEmpty
+            && GamesSeeLayer.allCases.allSatisfy { layer in
+                switch games.status(of: layer) {
+                case .agrees, .absent: true
+                case .differs, .unknown: false
+                }
+            }
+    }
+
+    /// The vendor and model games are told, by Wine's device list, read as
+    /// one element; with a check when every layer agrees.
+    private func headline(_ games: GamesSee, agrees: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(Self.line(games))
+                .font(compact ? PageType.secondary : PageType.body)
                 .foregroundStyle(Palette.ink)
-            if let driver = games.driver {
-                Text("Driver \(driver)").font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+            if agrees {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(compact ? PageType.secondary : PageType.body)
+                    .foregroundStyle(.green)
             }
         }
-        .accessibilityElement(children: .combine)
+        .help(Self.help(games, agrees: agrees))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(String(Self.line(games).characters) + (agrees ? ". " + Self.help(games, agrees: true) : ""))
     }
+
+    /// "Games see an NVIDIA GPU · RTX 4090", or what Wine names instead.
+    static func line(_ games: GamesSee) -> AttributedString {
+        var line = AttributedString(games.card == nil ? "Games see no NVIDIA GPU" : "Games see an NVIDIA GPU")
+        let model = games.card.map(Self.model(of:)) ?? games.tells(of: .wine)
+        if let model {
+            var rest = AttributedString(" · \(model)")
+            rest.foregroundColor = Palette.secondaryInk
+            line.append(rest)
+        }
+        return line
+    }
+
+    /// What the line's tooltip adds: which layers agree, and the driver.
+    private static func help(_ games: GamesSee, agrees: Bool) -> String {
+        let driver = games.driver.map { " Driver \($0)." } ?? ""
+        guard agrees else { return driver.trimmingCharacters(in: .whitespaces) }
+        let layers = GamesSeeLayer.allCases.filter { games.status(of: $0) != .absent }.map(\.title)
+        let named =
+            layers.count > 1
+            ? layers.dropLast().joined(separator: ", ") + " and " + (layers.last ?? "")
+            : layers.joined()
+        return "\(named) tell games the same card.\(driver)"
+    }
+
+    /// Wine names the card in full; the line names the model, as NVAPI
+    /// does.
+    private static func model(of card: String) -> String {
+        CuveeKit.Card.allCases.first { $0.fullName == card }?.title
+            ?? (card.hasPrefix(nvidiaPrefix) ? String(card.dropFirst(nvidiaPrefix.count)) : card)
+    }
+
+    /// What Wine's full name starts with for every NVIDIA card it names.
+    private static let nvidiaPrefix = "NVIDIA GeForce "
 
     private func pills(_ games: GamesSee) -> some View {
         HStack(spacing: 6) {
