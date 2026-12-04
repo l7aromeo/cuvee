@@ -166,8 +166,10 @@ pub struct LayerReport {
     /// Why the card is unknown; set whenever `card` is `None`.
     pub why_unknown: Option<String>,
     /// The engine's sentence when this row tells games another card or
-    /// driver than the Wine device list it runs under (rule 6). `None` when
-    /// they agree, on Wine's row itself and where either side is unknown.
+    /// driver than the Wine device list it runs under (rule 6), naming the
+    /// backend that serves the row, as in "DXMT's NVAPI says …". `None`
+    /// when they agree, on Wine's row itself and where either side is
+    /// unknown.
     pub disagreement: Option<String>,
     /// What makes a disagreeing row agree, in the order to apply them
     /// (rule 7); empty when the row agrees.
@@ -811,6 +813,19 @@ fn layer_name(layer: Layer) -> &'static str {
     }
 }
 
+/// Who tells games what `row` reads: its layer, named after the backend
+/// that serves it when it has one. A runner has a row of a layer per
+/// backend, and two that tell the same card must still read apart.
+fn subject(row: &LayerReport) -> String {
+    let layer = layer_name(row.layer);
+    match &row.backend {
+        Some(Backend::D3DMetal) => format!("D3DMetal's {layer}"),
+        Some(Backend::Dxmt) => format!("DXMT's {layer}"),
+        Some(Backend::Other(name)) => format!("{name}'s {layer}"),
+        Some(Backend::Unset) | None => layer.to_owned(),
+    }
+}
+
 /// How `row` disagrees with `wine`, by rule 6.
 fn disagreement(row: &LayerReport, wine: &LayerReport) -> Option<String> {
     if row.layer == Layer::WineDevices {
@@ -823,7 +838,7 @@ fn disagreement(row: &LayerReport, wine: &LayerReport) -> Option<String> {
     // Wine's row names one of the identities Cuvee knows, and those that
     // share a name share their NVAPI name too.
     let identity = known_identities().find(|i| i.name == wine_card)?;
-    let layer = layer_name(row.layer);
+    let layer = subject(row);
     let mut said = Vec::new();
     match (
         row.vendor_id.zip(row.device_id),
@@ -860,7 +875,7 @@ fn disagreement(row: &LayerReport, wine: &LayerReport) -> Option<String> {
 /// How `row` disagrees with a Wine that names this Mac's own GPU, which is
 /// no NVIDIA card (rule 6).
 fn against_mac_gpu(row: &LayerReport) -> Option<String> {
-    let layer = layer_name(row.layer);
+    let layer = subject(row);
     const WINE: &str = "while Wine reports this Mac's own GPU.";
     match (row.vendor_id, &row.card) {
         (Some(NVIDIA_VENDOR_ID), _) => Some(match row.device_id {

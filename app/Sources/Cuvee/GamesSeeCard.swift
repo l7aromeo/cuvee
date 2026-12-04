@@ -71,7 +71,9 @@ struct GamesSeeCard: View {
             }
             .accessibilityElement(children: .contain)
             if !games.disagreeing.isEmpty {
-                DisagreementBlock(model: model, runner: runner, disagreements: games.disagreeing, compact: compact)
+                DisagreementBlock(
+                    model: model, runner: runner, disagreements: games.disagreeing, remedies: games.remedies,
+                    compact: compact)
             }
         }
         // On a page the card spans the column like the cards below it.
@@ -156,13 +158,16 @@ struct GamesSeeCard: View {
 }
 
 /// The warning that layers disagree: orange, above everything else in the
-/// card's body, with each of the engine's sentences and what fixes it: a
-/// button that queues the row whose Apply makes it agree, or the setting
-/// and file to change where Cuvee changes nothing.
+/// card's body, with each of the engine's sentences, each naming its
+/// backend, then what fixes them, once each: a button that queues the row
+/// whose Apply makes them agree, or the setting and file to change where
+/// Cuvee changes nothing.
 private struct DisagreementBlock: View {
     let model: AppModel
     let runner: Runner
     let disagreements: [Disagreement]
+    /// What makes them all agree, each once.
+    let remedies: [Remedy]
     let compact: Bool
 
     var body: some View {
@@ -179,12 +184,17 @@ private struct DisagreementBlock: View {
                     if let file = disagreement.leftAsIs {
                         LeftAsIsLine(file: file)
                     }
-                    ForEach(disagreement.remedies, id: \.self) { remedy in
-                        RemedyLine(model: model, runner: runner, remedy: remedy)
-                    }
                 }
                 .padding(.leading, 22)
             }
+            // One action under every warning, so readings fixed alike offer
+            // one button.
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(remedies, id: \.self) { remedy in
+                    RemedyLine(model: model, runner: runner, remedy: remedy)
+                }
+            }
+            .padding(.leading, 22)
         }
         .padding(compact ? 8 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)

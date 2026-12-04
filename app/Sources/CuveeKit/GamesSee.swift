@@ -38,14 +38,32 @@ public struct GamesSee: Sendable, Hashable {
         }
     }
 
+    /// What makes every disagreeing reading agree, each once, in the order
+    /// the readings first name it: one action under all of the card's
+    /// warnings, so two readings fixed alike offer one button.
+    public var remedies: [Remedy] {
+        Self.distinct(disagreeing.flatMap(\.remedies))
+    }
+
     /// What one layer reports, in the engine's few words: each distinct
     /// answer of its readings, in their order; nil when none could be read.
+    /// Where the layer's backends answer differently, each answer is named
+    /// after its backend, as in "D3DMetal RTX 4090 / DXMT This Mac's GPU";
+    /// one answer they all give needs no name.
     public func tells(of layer: GamesSeeLayer) -> String? {
-        var told: [String] = []
+        var told: [(backend: GraphicsBackend?, tells: String)] = []
         for reading in readings where reading.layer == layer {
-            if let tells = reading.tells ?? reading.card, !told.contains(tells) { told.append(tells) }
+            if let tells = reading.tells ?? reading.card, !told.contains(where: { $0.tells == tells }) {
+                told.append((reading.backend, tells))
+            }
         }
-        return told.isEmpty ? nil : told.joined(separator: " / ")
+        if told.count < 2 { return told.first?.tells }
+        return told.map { answer in
+            switch answer.backend {
+            case nil, .unset?: answer.tells
+            case let backend?: "\(backend.title) \(answer.tells)"
+            }
+        }.joined(separator: " / ")
     }
 
     /// What the card says in words under its pills, one line per layer

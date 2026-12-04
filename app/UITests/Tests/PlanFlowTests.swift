@@ -216,6 +216,22 @@ final class PlanFlowTests: UITestCase {
         XCTAssertTrue(card.staticTexts.showing("Games may see different cards").exists)
     }
 
+    func testEachWarningNamesItsBackendAndTheCardOffersTheGPUIdentityOnce() throws {
+        let app = try launchListed(["--sample=fresh"], runners: ["CrossOver"])
+        app.buttons.labeled("CrossOver").click()
+        let card = app.descendants(matching: .any).identified(AccessibilityID.runnerGamesSee)
+        // CrossOver as shipped: Wine tells the Mac's own GPU, while D3DMetal's
+        // DXGI and NVAPI and DXMT's NVAPI tell the RTX 4090.
+        let mac = "while Wine reports this Mac's own GPU."
+        XCTAssertTrue(
+            card.staticTexts.showing("D3DMetal's NVAPI says RTX 4090, \(mac)").waitForExistence(timeout: Self.timeout))
+        XCTAssertTrue(card.staticTexts.showing("DXMT's NVAPI says RTX 4090, \(mac)").exists)
+        XCTAssertTrue(
+            card.staticTexts.showing("D3DMetal's DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), \(mac)").exists)
+        let action = card.staticTexts.matching(NSPredicate(format: "value == %@", "Apply the GPU identity."))
+        XCTAssertEqual(action.count, 1, "the GPU identity is offered more than once")
+    }
+
     func testGamesSeeSaysWhichDXMTFileCuveeLeavesAsItIs() throws {
         let app = try launchListed(["--sample=nvapiLeftAsIs"])
         app.buttons.labeled("CrossOver Preview").click()

@@ -218,7 +218,7 @@ private struct FailingGamesSee: PatchEngine {
 
 /// Cuvee's DXMT NVAPI on a runner still on the earlier identity: the card
 /// agrees, the driver does not.
-private let earlierDriverDisagrees = "NVAPI reports driver 999.99 (r999_99), while Wine reports 32.0.16.2124."
+private let earlierDriverDisagrees = "DXMT's NVAPI reports driver 999.99 (r999_99), while Wine reports 32.0.16.2124."
 
 @Test @MainActor func theEarlierIdentitysCrossOverShowsBothDisagreements() async throws {
     let model = await loaded(.typical)
@@ -314,10 +314,15 @@ private let earlierDriverDisagrees = "NVAPI reports driver 999.99 (r999_99), whi
     #expect(fresh.tells(of: .nvapi) == "RTX 4090")
     #expect(
         fresh.disagreements == [
-            Sample.gptkDXGIDisagreesWithMac, Sample.nvapiDisagreesWithMac("RTX 4090"),
-            Sample.nvapiDisagreesWithMac("RTX 4090"),
+            Sample.gptkDXGIDisagreesWithMac, Sample.nvapiDisagreesWithMac("RTX 4090", backend: .d3dmetal),
+            Sample.nvapiDisagreesWithMac("RTX 4090", backend: .dxmt),
         ])
     #expect(fresh.disagreeing.allSatisfy { $0.remedies.first == .gpuIdentity })
+    // Both NVAPIs tell the RTX 4090: one pill, one answer.
+    #expect(fresh.status(of: .nvapi) == .differs(Array(fresh.disagreements.dropFirst())))
+    // One GPU identity fixes all three, so the card offers it once.
+    #expect(fresh.remedies.first == .gpuIdentity)
+    #expect(fresh.remedies.filter { $0 == .gpuIdentity }.count == 1)
 }
 
 @Test @MainActor func aPatchedYaaglEditionsDXGIAgreesAndAnUnpatchedOneNamesTheMac() async throws {
@@ -346,6 +351,46 @@ private let earlierDriverDisagrees = "NVAPI reports driver 999.99 (r999_99), whi
     #expect(games.status(of: .nvapi) == .unknown(["nvapi64.dll is not in the bottle, so games find no NVAPI."]))
 }
 
+// MARK: - One action under every warning
+
+private let macWine = LayerReading(layer: .wine, source: "winemac.so", whyUnknown: Sample.wineNamesMac)
+
+@Test func twoBackendsReadingsFixedAlikeReadApartAndOfferOneAction() {
+    let games = CuveeKit.GamesSee(readings: [
+        macWine,
+        LayerReading(
+            layer: .nvapi, backend: .d3dmetal, card: "RTX 4090",
+            disagreement: Sample.nvapiDisagreesWithMac("RTX 4090", backend: .d3dmetal), remedies: [.gpuIdentity]),
+        LayerReading(
+            layer: .nvapi, backend: .dxmt, card: "RTX 4090",
+            disagreement: Sample.nvapiDisagreesWithMac("RTX 4090", backend: .dxmt), remedies: [.gpuIdentity, .dxmt]),
+    ])
+    #expect(
+        games.disagreements == [
+            "D3DMetal's NVAPI says RTX 4090, while Wine reports this Mac's own GPU.",
+            "DXMT's NVAPI says RTX 4090, while Wine reports this Mac's own GPU.",
+        ])
+    #expect(games.remedies == [.gpuIdentity, .dxmt])
+}
+
+@Test func oneDisagreeingReadingOffersItsOwnActions() {
+    let games = CuveeKit.GamesSee(readings: [
+        macWine,
+        LayerReading(
+            layer: .dxgi, backend: .d3dmetal, deviceID: 0x2684, disagreement: Sample.gptkDXGIDisagreesWithMac,
+            remedies: [.gpuIdentity]),
+    ])
+    #expect(games.disagreements == [Sample.gptkDXGIDisagreesWithMac])
+    #expect(games.remedies == [.gpuIdentity])
+}
+
+@Test func readingsThatAgreeOfferNoAction() {
+    let games = CuveeKit.GamesSee(readings: [
+        wine5090, LayerReading(layer: .nvapi, backend: .dxmt, card: "RTX 5090", remedies: []),
+    ])
+    #expect(games.remedies.isEmpty)
+}
+
 // MARK: - What each layer says, in words
 
 @Test func eachLayerSaysWhatItsReadingsTellOnceEach() {
@@ -358,8 +403,9 @@ private let earlierDriverDisagrees = "NVAPI reports driver 999.99 (r999_99), whi
     ])
     #expect(games.tells(of: .wine) == "RTX 5090")
     #expect(games.tells(of: .dxgi) == "RTX 5090")
-    // A reading without the engine's words tells its card.
-    #expect(games.tells(of: .nvapi) == "RTX 5090 / RTX 4090")
+    // A reading without the engine's words tells its card; backends that
+    // answer differently are each named.
+    #expect(games.tells(of: .nvapi) == "D3DMetal RTX 5090 / DXMT RTX 4090")
     let unread = CuveeKit.GamesSee(readings: [LayerReading(layer: .nvapi, whyUnknown: "gone")])
     #expect(unread.tells(of: .nvapi) == nil)
     #expect(unread.tells(of: .dxgi) == nil)
