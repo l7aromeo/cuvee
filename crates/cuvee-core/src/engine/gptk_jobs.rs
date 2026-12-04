@@ -107,16 +107,17 @@ const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as
 /// DLSS setting checks Python's mac_ver against 16, which is macOS 26
 /// under SYSTEM_VERSION_COMPAT; below it CrossOver keeps D3DMetal's DLSS
 /// off, and so does Cuvee.
-const METALFX_MACOS: u32 = 26;
-/// Why the GPTK step leaves DLSS's switches alone below [`METALFX_MACOS`].
-const DLSS_NEEDS_MACOS: &str = "DLSS needs macOS 26; CrossOver keeps it off here.";
-/// Why the GPTK step leaves them alone when the version cannot be read.
+pub(super) const METALFX_MACOS: u32 = 26;
+/// Why a bottle step leaves D3DMetal's DLSS switches alone below
+/// [`METALFX_MACOS`].
+pub(super) const DLSS_NEEDS_MACOS: &str = "DLSS needs macOS 26; CrossOver keeps it off here.";
+/// Why a bottle step leaves them alone when the version cannot be read.
 const DLSS_MACOS_UNKNOWN: &str =
     "DLSS needs macOS 26, and this Mac's version could not be read, so it was left off.";
 /// In a bottle's keep folder, the notes that its DXMT_ENABLE_NVEXT and its
 /// D3DM_ENABLE_METALFX are Cuvee's, each naming the steps that rely on it.
 pub(super) const NVEXT_RECORD: &str = "nvext.added";
-const METALFX_RECORD: &str = "metalfx.added";
+pub(super) const METALFX_RECORD: &str = "metalfx.added";
 
 /// The name `release`'s image is kept under: its file's name on Apple's
 /// host without the extension. `None` for a file named like a hidden one,
@@ -366,7 +367,7 @@ impl Engine {
                         // Without the DLLs DLSS has no nvngx.dll, so its
                         // switches stay as they are too.
                         files.extend(if trusts {
-                            self.dlss_on(&bottle.dir)
+                            self.dlss_on(&bottle.dir, SwitchStep::Gptk)
                         } else {
                             self.dlss_switches(&bottle.dir).map(|s| s.status()).to_vec()
                         });
@@ -655,8 +656,10 @@ impl Engine {
     }
 
     /// DLSS's two switches in the bottle at `dir`, as CrossOver pairs them:
-    /// D3DM_ENABLE_METALFX, then DXMT_ENABLE_NVEXT.
-    fn dlss_switches(&self, dir: &Path) -> [Switch; 2] {
+    /// D3DM_ENABLE_METALFX, then DXMT_ENABLE_NVEXT. Both bottle steps write
+    /// and restore the pair, since CrossOver turns either on again while
+    /// the other is on.
+    pub(super) fn dlss_switches(&self, dir: &Path) -> [Switch; 2] {
         [
             Switch::new(METALFX, dir, self.paths.bottle(dir).join(METALFX_RECORD)),
             self.nvidia_switch(dir),
@@ -672,15 +675,36 @@ impl Engine {
         }
     }
 
-    /// Turns DLSS on in the bottle at `dir` for the GPTK step, as
-    /// CrossOver's DLSS setting does, where this Mac allows it.
-    fn dlss_on(&self, dir: &Path) -> Vec<FileReport> {
+    /// Turns DLSS on in the bottle at `dir` for `step`, as CrossOver's DLSS
+    /// setting does, where this Mac allows it. The DXMT step needs the
+    /// NVIDIA extension on any macOS, so it turns that on regardless. A
+    /// bottle that turns either key off keeps both as they are: CrossOver
+    /// syncs the pair when it loads the bottle, so adding the other would
+    /// turn the bottle's own choice back on.
+    pub(super) fn dlss_on(&self, dir: &Path, step: SwitchStep) -> Vec<FileReport> {
         let unavailable = self.dlss_unavailable();
-        self.dlss_switches(dir)
+        let switches = self.dlss_switches(dir);
+        let turned_off = switches
             .iter()
-            .map(|switch| match unavailable {
-                Some(why) => switch.left(why),
-                None => switch.set(SwitchStep::Gptk),
+            .find(|switch| matches!(switch.state(), FileState::OwnValues { .. }))
+            .map(|switch| {
+                format!(
+                    "Left alone, since this bottle turns {} off and CrossOver keeps the pair alike",
+                    switch.kind.key
+                )
+            });
+        switches
+            .iter()
+            .map(|switch| match (&turned_off, unavailable) {
+                (Some(_), _) if matches!(switch.state(), FileState::OwnValues { .. }) => {
+                    switch.set(step)
+                }
+                (Some(why), _) => switch.left(why),
+                (None, Some(_)) if step == SwitchStep::Dxmt && switch.kind == NVIDIA_EXTENSION => {
+                    switch.set(step)
+                }
+                (None, Some(why)) => switch.left(why),
+                (None, None) => switch.set(step),
             })
             .collect()
     }

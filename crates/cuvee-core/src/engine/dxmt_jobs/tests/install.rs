@@ -8,7 +8,7 @@ use crate::crossover::ProcessProbe;
 use crate::dxmt::DxmtSource;
 use crate::dxmt::nvapi::tests::pe::Dll;
 use crate::dxmt::payload::tests::builtin_dll;
-use crate::engine::gptk_jobs::NVEXT_RECORD;
+use crate::engine::gptk_jobs::{DLSS_NEEDS_MACOS, METALFX_MACOS, METALFX_RECORD, NVEXT_RECORD};
 use crate::gptk::install::testing::signed_dll;
 use crate::identity::Card;
 use crate::report::Outcome;
@@ -97,6 +97,7 @@ impl Setup {
             .with_signer(Box::new(FakeSigner::default()))
             .with_key_store(Box::new(store))
             .with_process_probe(Box::new(Running(running)))
+            .with_macos_major(Some(METALFX_MACOS))
     }
 }
 
@@ -547,6 +548,7 @@ fn a_job_needs_room_for_the_build_each_new_folder_and_each_first_kept_folder() {
 
 const DXMT_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"dxmt\"\n";
 const NVEXT_LINE: &str = "\"DXMT_ENABLE_NVEXT\" = \"1\"";
+const METALFX_LINE: &str = "\"D3DM_ENABLE_METALFX\" = \"1\"";
 const BOTTLE_USER_REG: &str = "WINE REGISTRY Version 2
 ;; All keys relative to REGISTRY\\\\User\\\\S-1-5-21-0-0-0-1000
 
@@ -639,6 +641,7 @@ fn a_dxmt_bottle_gets_the_root_the_switch_and_dxmt_s_nvidia_dlls() {
         files(bottle),
         [
             (crate::certstore::TRUSTED_ROOT.to_owned(), Outcome::Patched),
+            ("D3DM_ENABLE_METALFX".to_owned(), Outcome::Patched),
             ("DXMT_ENABLE_NVEXT".to_owned(), Outcome::Patched),
             ("nvapi64.dll".to_owned(), Outcome::Patched),
             ("nvngx.dll".to_owned(), Outcome::Patched),
@@ -657,6 +660,7 @@ fn a_dxmt_bottle_gets_the_root_the_switch_and_dxmt_s_nvidia_dlls() {
     }
     let conf = fs::read_to_string(games.join("cxbottle.conf")).unwrap();
     assert!(conf.contains(NVEXT_LINE), "{conf}");
+    assert!(conf.contains(METALFX_LINE), "{conf}");
 }
 
 #[test]
@@ -673,16 +677,168 @@ fn a_bottle_s_own_switch_is_kept_and_its_dlls_still_go_in() {
             &Recorder::new(None),
         )
         .unwrap();
-    let switch = &report.bottles[0].files[1];
-    assert_eq!(switch.outcome, Outcome::Unchanged);
+    let [_, metalfx, nvext, nvapi, ..] = &report.bottles[0].files[..] else {
+        panic!("{report:?}");
+    };
+    assert_eq!(nvext.outcome, Outcome::Unchanged);
     assert_eq!(
-        switch.note.as_deref(),
+        nvext.note.as_deref(),
         Some("NVIDIA extension turned off in this bottle's settings")
     );
-    assert_eq!(report.bottles[0].files[2].outcome, Outcome::Patched);
+    // CrossOver would sync the bottle's "0" back on to match METALFX.
+    assert_eq!(
+        (metalfx.after.clone(), metalfx.outcome.clone()),
+        (FileState::Original, Outcome::Unchanged)
+    );
+    assert_eq!(
+        metalfx.note.as_deref(),
+        Some(
+            "Left alone, since this bottle turns DXMT_ENABLE_NVEXT off and CrossOver keeps the pair alike"
+        )
+    );
+    assert_eq!(nvapi.outcome, Outcome::Patched);
     assert_eq!(
         fs::read_to_string(games.join("cxbottle.conf")).unwrap(),
         format!("[EnvironmentVariables]\n{off}")
+    );
+}
+
+#[test]
+fn below_macos_26_a_bottle_gets_the_nvidia_extension_alone() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let engine = setup
+        .job_engine(Vec::new())
+        .with_macos_major(Some(METALFX_MACOS - 1));
+    let report = setup
+        .install_with(
+            &engine,
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    let [_, metalfx, nvext, ..] = &report.bottles[0].files[..] else {
+        panic!("{report:?}");
+    };
+    assert_eq!(
+        (metalfx.after.clone(), metalfx.outcome.clone()),
+        (FileState::Original, Outcome::Unchanged)
+    );
+    assert_eq!(metalfx.note.as_deref(), Some(DLSS_NEEDS_MACOS));
+    assert_eq!(nvext.outcome, Outcome::Patched);
+    assert_eq!(
+        fs::read_to_string(games.join("cxbottle.conf")).unwrap(),
+        format!("[EnvironmentVariables]\n{NVEXT_LINE}\n{DXMT_ENV}")
+    );
+}
+
+#[test]
+fn restore_after_a_synced_pair_removes_only_the_keys_cuvee_added() {
+    // The pair as CrossOver's DLSS setting leaves it, and METALFX alone,
+    // which CrossOver completes when it next loads the bottle.
+    for own in [
+        format!("{METALFX_LINE}\n{NVEXT_LINE}\n"),
+        format!("{METALFX_LINE}\n"),
+    ] {
+        let setup = Setup::release();
+        let runners = setup.runners();
+        let games = setup.bottle("Games", &format!("{own}{DXMT_ENV}"));
+        let before = fs::read_to_string(games.join("cxbottle.conf")).unwrap();
+        let engine = setup.job_engine(Vec::new());
+        let report = setup
+            .install_with(
+                &engine,
+                std::slice::from_ref(&runners.crossover),
+                std::slice::from_ref(&games),
+                &Recorder::new(None),
+            )
+            .unwrap();
+        let added = own.lines().count() == 1;
+        assert_eq!(
+            report.bottles[0].files[2].outcome,
+            if added {
+                Outcome::Patched
+            } else {
+                Outcome::Unchanged
+            },
+            "{own}"
+        );
+        let report = engine
+            .restore_dxmt(&[], std::slice::from_ref(&games), &Recorder::new(None))
+            .unwrap();
+        let [_, metalfx, nvext, ..] = &report.bottles[0].files[..] else {
+            panic!("{report:?}");
+        };
+        assert_eq!(
+            (metalfx.after.clone(), metalfx.outcome.clone()),
+            (FileState::Patched, Outcome::Unchanged),
+            "{own}"
+        );
+        assert_eq!(
+            nvext.outcome,
+            if added {
+                Outcome::Removed
+            } else {
+                Outcome::Unchanged
+            },
+            "{own}"
+        );
+        assert_eq!(
+            fs::read_to_string(games.join("cxbottle.conf")).unwrap(),
+            before,
+            "{own}"
+        );
+    }
+}
+
+#[test]
+fn restore_keeps_a_key_the_gptk_step_still_relies_on() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let engine = setup.job_engine(Vec::new());
+    // The bottle's GPTK step ran first, while it used D3DMetal.
+    engine.dlss_on(&games, SwitchStep::Gptk);
+    let gptk = fs::read_to_string(games.join("cxbottle.conf")).unwrap();
+    setup
+        .install_with(
+            &engine,
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    let keep = setup.paths.bottle(&games);
+    for record in [METALFX_RECORD, NVEXT_RECORD] {
+        assert_eq!(
+            fs::read_to_string(keep.join(record)).unwrap(),
+            "gptk\ndxmt\n",
+            "{record}"
+        );
+    }
+    let report = engine
+        .restore_dxmt(&[], std::slice::from_ref(&games), &Recorder::new(None))
+        .unwrap();
+    for switch in &report.bottles[0].files[1..3] {
+        assert_eq!(
+            (switch.after.clone(), switch.outcome.clone()),
+            (FileState::Patched, Outcome::Unchanged),
+            "{}",
+            switch.label
+        );
+        assert_eq!(
+            switch.note.as_deref(),
+            Some("Kept, since Cuvee's GPTK step still needs it")
+        );
+    }
+    for record in [METALFX_RECORD, NVEXT_RECORD] {
+        assert_eq!(fs::read_to_string(keep.join(record)).unwrap(), "gptk\n");
+    }
+    assert_eq!(
+        fs::read_to_string(games.join("cxbottle.conf")).unwrap(),
+        gptk
     );
 }
 
@@ -729,7 +885,7 @@ fn a_bottle_of_another_backend_is_left_alone_saying_why() {
                 reason: (*why).to_owned()
             }
         );
-        assert_eq!(result.files.len(), 4);
+        assert_eq!(result.files.len(), 5);
         assert!(result.files.iter().all(|f| f.outcome == Outcome::Unchanged));
         assert_eq!(&snapshot(dir), before);
     }
@@ -915,6 +1071,7 @@ fn restore_puts_back_what_a_bottle_had_before_dxmt() {
         files(bottle),
         [
             (crate::certstore::TRUSTED_ROOT.to_owned(), Outcome::Removed),
+            ("D3DM_ENABLE_METALFX".to_owned(), Outcome::Removed),
             ("DXMT_ENABLE_NVEXT".to_owned(), Outcome::Removed),
             (
                 "nvapi64.dll".to_owned(),
@@ -931,7 +1088,12 @@ fn restore_puts_back_what_a_bottle_had_before_dxmt() {
         ]
     );
     assert_eq!(snapshot(&games), before);
-    assert!(!setup.paths.bottle(&games).join(NVEXT_RECORD).exists());
+    for record in [NVEXT_RECORD, METALFX_RECORD] {
+        assert!(
+            !setup.paths.bottle(&games).join(record).exists(),
+            "{record}"
+        );
+    }
 }
 
 #[test]
@@ -967,7 +1129,7 @@ fn restore_leaves_gptk_s_copy_and_the_root_it_needs() {
             }
         )
     );
-    assert_eq!(files[3], ("nvngx.dll".to_owned(), Outcome::Unchanged));
+    assert_eq!(files[4], ("nvngx.dll".to_owned(), Outcome::Unchanged));
     assert_eq!(
         fs::read(system32(&games, "nvngx.dll")).unwrap(),
         signed_dll(Some(identity()), 3)
@@ -1026,6 +1188,7 @@ fn a_bottle_s_originals_and_record_are_kept_under_mirror() {
         kept,
         [
             "ca.added",
+            "metalfx.added",
             "mirror/mirrored",
             "mirror/system32/nvapi64.dll",
             "mirror/system32/nvngx.dll",

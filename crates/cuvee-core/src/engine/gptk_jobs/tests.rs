@@ -1792,9 +1792,23 @@ fn the_bottle_s_own_dlss_setting_stays_through_install_and_restore() {
     assert_eq!(metalfx.label, METALFX.key);
     assert_eq!(metalfx.outcome, Outcome::Unchanged);
     assert_eq!(metalfx.note.as_deref(), Some(METALFX.turned_off));
-    // The NVIDIA extension, which the bottle does not set, is turned on.
+    // The NVIDIA extension, which the bottle does not set, stays unset too:
+    // CrossOver would sync METALFX back on to match it.
     let nvext = &report.bottles[0].files[2];
-    assert_eq!(nvext.outcome, Outcome::Patched);
+    assert_eq!(
+        (nvext.after.clone(), nvext.outcome.clone()),
+        (FileState::Original, Outcome::Unchanged)
+    );
+    assert_eq!(
+        nvext.note.as_deref(),
+        Some(
+            "Left alone, since this bottle turns D3DM_ENABLE_METALFX off and CrossOver keeps the pair alike"
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(games.join("cxbottle.conf")).unwrap(),
+        own
+    );
     engine
         .restore_gptk(&[app], std::slice::from_ref(&games), &Recorder::default())
         .unwrap();
