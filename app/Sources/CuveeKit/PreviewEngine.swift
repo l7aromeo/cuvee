@@ -44,6 +44,9 @@ public actor PreviewEngine: PatchEngine {
         /// GPTK folder's D3DMetal and DXMT's NVAPI, which still tells the
         /// RTX 4090; with a D3DMetal and a DXMT bottle.
         case unsupportedBuild
+        /// CrossOver 26.3 as it ships: its Wine, D3DMetal 3.0, and DXMT
+        /// v0.72, whose NVAPI names no card; with no bottle.
+        case nvapiNoCard
     }
 
     /// How Apple answers the GPTK listing, each with the engine's sentence.
@@ -981,6 +984,18 @@ enum Sample {
                         nvidiaExtension: true),
                 ]
             )
+        case .nvapiNoCard:
+            // The engine's DXMT view of v0.72 adds this note, as it does on
+            // the real 26.3.
+            return Set(
+                runners: [
+                    Runner(
+                        kind: .crossover, name: "CrossOver", path: crossOver, version: "26.3.0.39832",
+                        wineVersion: "11.0", wine: .original, gptk: .stock(version: "3.0"),
+                        gptkFolders: [GPTKFolder(name: "apple_gptk", version: "3.0")],
+                        dxmt: .stock(version: "v0.72"), dxmtNotes: [BackendEngine.nvapiNoCardNote])
+                ],
+                bottles: [])
         }
     }
 

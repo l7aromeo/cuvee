@@ -82,6 +82,12 @@ extension Sample {
     static let dxmtPerBottle = "Each bottle sets what DXMT reports, in DXMT_CONFIG and DXMT_ENABLE_NVEXT."
     static let wineNamesMac = "Wine reports the Apple GPU, as Metal names it."
     static let dxmtNamesMac = "DXMT reports the Apple GPU, as Metal names it."
+    /// What an NVAPI naming no card tells, as the engine's `NO_CARD` in
+    /// games_see.rs says it.
+    static let noCard = "no card"
+    /// Why such an NVAPI has no card, as the engine's `NVAPI_NAMES_NO_CARD`
+    /// in games_see.rs says it.
+    static let nvapiNamesNoCard = "This NVAPI names no card, so games take the card from DXGI."
     /// What a reading naming the Apple GPU tells, as the engine says it.
     static let macGPU = LayerReading.appleGPU
     /// Why the GPU identity leaves the developer Mac's apple_gptk3 out.
@@ -130,10 +136,11 @@ extension Sample {
     }
 
     /// `seen` judged against `picked` as the engine's rule 6 judges it: a
-    /// reading naming the Apple GPU, or another id, name or driver than the
-    /// identity's, tells another, in a sentence naming its backend, and
-    /// keeps what fixes it; one whose values are all the identity's tells
-    /// it; one that read nothing is unread, unless each bottle decides it.
+    /// reading naming the Apple GPU or no card, or another id, name or
+    /// driver than the identity's, tells another, in a sentence naming its
+    /// backend, and keeps what fixes it; one whose values are all the
+    /// identity's tells it; one that read nothing is unread, unless each
+    /// bottle decides it.
     static func judged(_ seen: GamesSee, picked: Card) -> GamesSee {
         let readings = seen.readings
         return GamesSee(
@@ -142,7 +149,8 @@ extension Sample {
                 let told = notPicked(reading, picked)
                 let read = reading.card != nil || reading.deviceID != nil || reading.driver != nil
                 let mac = reading.tells == macGPU
-                if mac || !told.isEmpty {
+                let namesNone = reading.tells == noCard
+                if mac || namesNone || !told.isEmpty {
                     reading.verdict = .other
                 } else if reading.verdict != .perBottle {
                     reading.verdict = read ? .tells : .unread
@@ -174,13 +182,15 @@ extension Sample {
         return told
     }
 
-    /// The engine's sentence on what `reading` tells instead of `picked`: a
-    /// card Cuvee knows by its name, else differing ids, else its name, else
-    /// its driver.
+    /// The engine's sentence on what `reading` tells instead of `picked`:
+    /// the Apple GPU or no card, else a card Cuvee knows by its name, else
+    /// differing ids, else its name, else its driver.
     private static func shortOf(_ picked: Card, _ reading: LayerReading, told: [Told], apart: Bool) -> String {
         let subject = subject(reading, apart: apart)
         let card = picked.title
         if reading.tells == macGPU { return "\(subject) reports the Apple GPU, not the \(card)." }
+        // As the engine's `short_of_card` in games_see.rs words it.
+        if reading.tells == noCard { return "\(subject) names no card, not the \(card)." }
         let namesACard = Card.allCases.contains { $0.title == reading.tells }
         let other: String? =
             if told.contains(.name) && namesACard {
@@ -428,6 +438,13 @@ extension Sample {
     static func dxmtNVAPI(of crossOver: Runner, picked: Card) -> LayerReading {
         guard dxmtIsThere(crossOver.dxmt) else {
             return LayerReading(layer: .nvapi, backend: .dxmt, whyUnknown: noDXMT)
+        }
+        // A DXMT whose NVAPI names no card, as v0.72 ships: only its own
+        // driver, which Cuvee's DXMT replaces with one naming the card.
+        if crossOver.dxmtNotes.contains(BackendEngine.nvapiNoCardNote) {
+            return LayerReading(
+                layer: .nvapi, backend: .dxmt, source: "lib/dxmt", driver: shippedDXMTDriver,
+                whyUnknown: nvapiNamesNoCard, remedies: [.dxmt], tells: noCard)
         }
         let leftAsIs = crossOver.dxmtNotes.contains { $0.hasPrefix(BackendEngine.nvapiAsShippedPrefix) }
         let patched = AppModel.isCuveeInstall(crossOver.dxmt) && !leftAsIs
