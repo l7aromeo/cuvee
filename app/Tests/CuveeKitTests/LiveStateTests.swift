@@ -528,8 +528,27 @@ extension PreviewEngine {
     let model = AppModel(
         engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(session),
         termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
+    await model.sessionLoaded()
     let live = LiveState(model: model, source: FakeSource(), scheduler: ManualScheduler())
     await live.handle(.network(online: false))
+    #expect(model.gptkVersions == .failed(AppModel.offlineNote))
+    await live.handle(.network(online: true))
+    #expect(model.gptkVersions.value?.isEmpty == false)
+}
+
+@Test @MainActor func aSessionTheKeychainGivesBackWhileOfflineSaysTheGPTKListWaits() async {
+    let session = AppleSession(
+        cookies: [SessionCookie(name: "myacinfo", value: "x", domain: ".apple.com")], signedInAt: .distantPast)
+    let store = HeldSessionStore(session)
+    let model = AppModel(
+        engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: store,
+        termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
+    let live = LiveState(model: model, source: FakeSource(), scheduler: ManualScheduler())
+    // The Mac goes offline while the Keychain still reads the session.
+    await live.handle(.network(online: false))
+    #expect(model.gptkVersions == .idle)
+    store.letThrough()
+    await model.sessionLoaded()
     #expect(model.gptkVersions == .failed(AppModel.offlineNote))
     await live.handle(.network(online: true))
     #expect(model.gptkVersions.value?.isEmpty == false)

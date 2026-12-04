@@ -115,16 +115,24 @@ extension AppModel {
         isOffline = !online
         guard online else {
             if dxmtBuilds.value == nil { dxmtBuilds = .failed(Self.offlineNote) }
-            switch gptkVersions {
-            case .idle, .loading, .failed: if appleSession != nil { gptkVersions = .failed(Self.offlineNote) }
-            case .loaded, .signInNeeded, .notEntitled, .noneListed: break
-            }
+            sayGPTKListOffline()
             return
         }
         guard canReadAgain else { return }
         if unavailableReason(.dxmt) == nil, dxmtBuilds.value == nil { await loadDXMTBuilds() }
         if unavailableReason(.gptk) == nil, appleSession != nil, gptkVersions.value == nil {
             await loadGPTKVersions(asksForSignIn: false)
+        }
+    }
+
+    /// While offline, a GPTK list not in yet for a signed-in account says
+    /// so. Called again once the Keychain gives back a kept session, which
+    /// may come after the Mac went offline.
+    func sayGPTKListOffline() {
+        guard isOffline, appleSession != nil else { return }
+        switch gptkVersions {
+        case .idle, .loading, .failed: gptkVersions = .failed(Self.offlineNote)
+        case .loaded, .signInNeeded, .notEntitled, .noneListed: break
         }
     }
 

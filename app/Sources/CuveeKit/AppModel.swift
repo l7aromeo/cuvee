@@ -1265,6 +1265,7 @@ public final class AppModel {
         }
         if appleSession == nil { appleSession = kept }
         sessionCheck = .done
+        sayGPTKListOffline()
     }
 
     public func requestSignIn() {

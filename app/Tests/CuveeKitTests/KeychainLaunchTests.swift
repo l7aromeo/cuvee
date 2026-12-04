@@ -12,7 +12,7 @@ import Testing
 /// Keychain does while it asks the user, and that notes where it was
 /// called from. It gives up after `limit`, so a model that reads it on the
 /// main thread fails its test rather than hangs it.
-private final class HeldSessionStore: SessionStore, @unchecked Sendable {
+final class HeldSessionStore: SessionStore, @unchecked Sendable {
     private let session: AppleSession?
     private let limit: Duration
     private let gate = DispatchSemaphore(value: 0)
