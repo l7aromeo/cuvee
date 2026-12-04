@@ -283,6 +283,10 @@ private struct AccountFooter: View {
     let model: AppModel
     let isCollapsed: Bool
 
+    /// The account's state for help and VoiceOver, which say something
+    /// even during a quick read.
+    private var status: String { model.accountStatus ?? "Checking" }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 0) {
@@ -306,16 +310,18 @@ private struct AccountFooter: View {
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
-                .disabled(model.run.isRunning)
-                .help(model.appleSession == nil ? "Apple Developer: signed out" : "Apple Developer: signed in")
+                .disabled(model.run.isRunning || model.sessionCheck != .done)
+                .help("Apple Developer: \(status.lowercased())")
                 .accessibilityLabel("Apple Developer account")
-                .accessibilityValue(model.appleSession == nil ? "Signed out" : "Signed in")
+                .accessibilityValue(status)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 4) {
                         Text("Apple Developer").font(.callout).lineLimit(1)
                         InfoButton(subject: "Apple Developer account", text: InfoText.appleAccount)
                     }
-                    Text(model.appleSession == nil ? "Signed out" : "Signed in")
+                    // Blank while a quick read of the Keychain goes, so no
+                    // state shows before it is known.
+                    Text(model.accountStatus ?? " ")
                         .font(.caption)
                         .foregroundStyle(Palette.secondaryInk)
                 }
@@ -323,7 +329,9 @@ private struct AccountFooter: View {
                 .allowsHitTesting(!isCollapsed)
                 Spacer(minLength: 4)
                 Group {
-                    if model.appleSession == nil {
+                    if model.sessionCheck != .done {
+                        EmptyView()
+                    } else if model.appleSession == nil {
                         Button("Sign In…") { model.requestSignIn() }
                             .disabled(model.run.isRunning || model.unavailableReason(.gptk) != nil)
                     } else {

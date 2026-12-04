@@ -280,7 +280,13 @@ public final class AppModel {
     /// disk, untick it. A tick the user makes or takes away is theirs.
     var pickTicks: [ResultKey: PickState] = [:]
 
+    /// The kept session once the Keychain has given it back; nil before
+    /// then, as when signed out. ``sessionCheck`` tells the two apart.
     public private(set) var appleSession: AppleSession?
+    /// Where the read of the kept session stands; see ``SessionCheck``.
+    public private(set) var sessionCheck: SessionCheck = .checking
+    /// The read of the kept session, started at launch.
+    var sessionLoad: Task<Void, Never>?
     public private(set) var gptkVersions: GPTKListing = .idle
     /// True while the window should show Apple's sign-in sheet: the user
     /// asked for it, or Apple ended the session in the middle of a call.
@@ -421,11 +427,13 @@ public final class AppModel {
 
     /// `termsStore` and `cardStore` default to ones that forget at quit, as
     /// tests and the sample-data mode want; the app passes
-    /// ``DefaultsTermsStore`` and ``DefaultsCardStore``.
+    /// ``DefaultsTermsStore`` and ``DefaultsCardStore``. The kept session
+    /// is read after init, off the main thread; `keychainPatience` is how
+    /// long that read may take before the window says it waits.
     public init(
         engine: any PatchEngine, sessionStore: any SessionStore, termsStore: any TermsStore = MemoryTermsStore(),
         cardStore: any CardStore = MemoryCardStore(), settings: any SettingsOpener = NoSettings(), isSampleData: Bool,
-        now: @escaping @Sendable () -> Date = { .now }
+        now: @escaping @Sendable () -> Date = { .now }, keychainPatience: Duration = AppModel.keychainPatience
     ) {
         self.engine = engine
         self.sessionStore = sessionStore
@@ -435,7 +443,7 @@ public final class AppModel {
         picks = cardStore.picks
         self.now = now
         self.isSampleData = isSampleData
-        appleSession = try? sessionStore.load()
+        sessionLoad = Task { await self.loadSession(from: sessionStore, patience: keychainPatience) }
     }
 
     // MARK: - Detection
@@ -482,6 +490,9 @@ public final class AppModel {
         await loadLeftovers()
         await loadKeptDownloads()
         if unavailableReason(.dxmt) == nil, dxmtBuilds.value == nil { await loadDXMTBuilds() }
+        // Listing GPTK needs the session, so it waits for the Keychain;
+        // everything above is shown already.
+        await sessionLoaded()
         if unavailableReason(.gptk) == nil, appleSession != nil, gptkVersions.value == nil { await loadGPTKVersions() }
     }
 
@@ -1119,7 +1130,9 @@ public final class AppModel {
     /// they can.
     private var gptkBlockedReason: String? {
         guard !selection[.gptk, default: []].isEmpty else { return nil }
-        if appleSession == nil { return "Sign in with Apple to install GPTK." }
+        if appleSession == nil {
+            return sessionCheck == .done ? "Sign in with Apple to install GPTK." : Self.waitingForKeychain
+        }
         switch gptkVersions {
         case .loaded(let versions) where !versions.isEmpty:
             return gptkPickerVersions.isEmpty ? "Apple lists no GPTK \(Self.gptkPickerFloor).0 or newer." : nil
@@ -1226,7 +1239,25 @@ public final class AppModel {
     // MARK: - GPTK and Apple sign-in
 
     /// Asks the window for Apple's sign-in sheet.
+    /// Reads the kept session on a background queue, since the Keychain
+    /// call blocks until any prompt is answered. A session signed in while
+    /// it read is newer and stays.
+    private func loadSession(from store: any SessionStore, patience: Duration) async {
+        // Says it waits only if the read has not ended by then.
+        Task {
+            try? await Task.sleep(for: patience)
+            if sessionCheck == .checking { sessionCheck = .waitingForKeychain }
+        }
+        let kept = await withCheckedContinuation { (read: CheckedContinuation<AppleSession?, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async { read.resume(returning: try? store.load()) }
+        }
+        if appleSession == nil { appleSession = kept }
+        sessionCheck = .done
+    }
+
     public func requestSignIn() {
+        // Until the Keychain answers, the user may already be signed in.
+        guard sessionCheck == .done else { return }
         isSignInRequested = true
     }
 

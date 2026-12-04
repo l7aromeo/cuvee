@@ -132,7 +132,10 @@ struct GPTKVersionPicker: View {
     var body: some View {
         switch model.gptkVersions {
         case .idle:
-            if model.appleSession == nil {
+            if model.sessionCheck == .waitingForKeychain, let status = model.accountStatus {
+                Note(text: status, symbol: "key", tint: .secondary)
+                    .padding(.leading, -22)
+            } else if model.sessionCheck == .done, model.appleSession == nil {
                 HStack {
                     Note(
                         text: "Sign in with your Apple Developer account to list Apple's versions.",
