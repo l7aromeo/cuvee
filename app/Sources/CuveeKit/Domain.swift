@@ -317,6 +317,9 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// The card Wine reports when every file holds one of Cuvee's; `wine`
     /// is judged against it, or against the default card without one.
     public var card: Card?
+    /// The card an earlier tool's identity in Wine names, while `wine` is
+    /// ``PatchState/patchedEarlierIdentity`` and the engine knows it.
+    public var earlierCard: Card?
     public var dxmt: ComponentState
     /// The card DXMT's NVAPI tells, when it tells one of Cuvee's.
     public var dxmtCard: Card?
@@ -348,6 +351,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         gptkFolders: [GPTKFolder] = [],
         gptkOriginalKept: Bool? = nil,
         card: Card? = nil,
+        earlierCard: Card? = nil,
         dxmt: ComponentState = .notApplicable,
         dxmtCard: Card? = nil,
         dxmtNotes: [String] = [],
@@ -368,6 +372,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.gptkFolders = gptkFolders
         self.gptkOriginalKept = gptkOriginalKept
         self.card = card
+        self.earlierCard = earlierCard
         self.dxmt = dxmt
         self.dxmtCard = dxmtCard
         self.dxmtNotes = dxmtNotes

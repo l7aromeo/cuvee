@@ -1,8 +1,10 @@
 import Foundation
 
 /// What games are told about the graphics card, layer by layer, as the
-/// engine reads it from a runner's or a bottle's files. Several readings can
-/// share a layer: one per graphics backend and per GPTK folder.
+/// engine reads it from a runner's or a bottle's files, each reading judged
+/// against the card picked for the runner. Several readings can share a
+/// layer: one per graphics backend, and per GPTK folder where the folders
+/// read apart.
 public struct GamesSee: Sendable, Hashable {
     /// The readings in the engine's order: Wine's device list first.
     public var readings: [LayerReading]
@@ -11,8 +13,7 @@ public struct GamesSee: Sendable, Hashable {
         self.readings = readings
     }
 
-    /// Wine's device list, which every game sees and the other layers are
-    /// held to.
+    /// Wine's device list, where it names a card.
     public var wine: LayerReading? {
         readings.first { $0.layer == .wine && $0.card != nil }
     }
@@ -23,47 +24,86 @@ public struct GamesSee: Sendable, Hashable {
     /// The driver version games are told, by Wine's device list.
     public var driver: String? { wine?.driver }
 
-    /// The engine's sentences on readings that tell games another card or
-    /// driver than the Wine they run under.
-    public var disagreements: [String] {
-        readings.compactMap(\.disagreement)
+    /// Whether games are told the picked card: no reading tells another,
+    /// and every layer there tells it or leaves it to each bottle, with at
+    /// least one telling it.
+    public var tellsThePick: Bool {
+        let statuses = GamesSeeLayer.allCases.map(status(of:)).filter { $0 != .absent }
+        return statuses.contains(.tells) && statuses.allSatisfy { $0 == .tells || $0 == .perBottle }
     }
 
-    /// Each disagreeing reading's sentence with what makes it agree.
-    public var disagreeing: [Disagreement] {
+    /// Whether a reading tells games something other than the picked card,
+    /// a runner-wide one on a bottle included.
+    public var tellsAnother: Bool {
+        readings.contains { $0.verdict == .other }
+    }
+
+    /// What is left before every reading tells the picked card: each
+    /// reading that tells another, in the engine's sentence, with what fixes
+    /// it. A runner-wide reading on a bottle is left to the runner's card.
+    public var leftToDo: [LeftToDo] {
         readings.compactMap { reading in
-            reading.disagreement.map {
-                Disagreement(sentence: $0, remedies: reading.remedies, leftAsIs: LeftAsIs(reading))
-            }
+            guard reading.isLeftToDo, let sentence = reading.shortOfCard else { return nil }
+            return LeftToDo(sentence: sentence, remedies: reading.remedies, leftAsIs: LeftAsIs(reading))
         }
     }
 
-    /// What makes every disagreeing reading agree, each once, in the order
-    /// the readings first name it: one action under all of the card's
-    /// warnings, so two readings fixed alike offer one button.
+    /// What fixes everything left to do, each once, in the order the
+    /// readings first name it: two readings fixed alike offer one button.
     public var remedies: [Remedy] {
-        Self.distinct(disagreeing.flatMap(\.remedies))
+        Self.distinct(leftToDo.flatMap(\.remedies))
     }
 
     /// What one layer reports, in the engine's few words: each distinct
-    /// answer of its readings, in their order; nil when none could be read.
-    /// Where the layer's backends answer differently, each answer is named
-    /// after its backend, as in "D3DMetal RTX 4090 / DXMT This Mac's GPU";
-    /// one answer they all give needs no name.
+    /// answer of its readings, in their order, which reading gives which
+    /// being in ``help(of:)``; nil when none could be read.
     public func tells(of layer: GamesSeeLayer) -> String? {
-        var told: [(backend: GraphicsBackend?, tells: String)] = []
-        for reading in readings where reading.layer == layer {
-            if let tells = reading.tells ?? reading.card, !told.contains(where: { $0.tells == tells }) {
-                told.append((reading.backend, tells))
-            }
+        let told = Self.distinct(readings.filter { $0.layer == layer }.compactMap { $0.tells ?? $0.card })
+        return told.isEmpty ? nil : told.joined(separator: " / ")
+    }
+
+    /// What one layer's chip says: the layer and what it tells, and "old
+    /// driver" where every reading telling another is off by its driver
+    /// alone. A reading off by its card as well names the card only.
+    public func chip(of layer: GamesSeeLayer) -> String {
+        let title = tells(of: layer).map { "\(layer.title) · \($0)" } ?? layer.title
+        let other = readings.filter { $0.layer == layer && $0.verdict == .other }
+        return !other.isEmpty && other.allSatisfy(\.oldDriver) ? "\(title) · \(Self.oldDriver)" : title
+    }
+
+    /// What a chip adds for a layer off the picked card by its driver alone.
+    static let oldDriver = "old driver"
+
+    /// The layers a bottle reads as its runner does that tell another card:
+    /// the runner's card says them and offers their fix.
+    public var leftToTheRunner: [GamesSeeLayer] {
+        GamesSeeLayer.allCases.filter { layer in
+            readings.contains { $0.layer == layer && $0.runnerWide && $0.verdict == .other }
         }
-        if told.count < 2 { return told.first?.tells }
-        return told.map { answer in
-            switch answer.backend {
-            case nil, .unset?: answer.tells
-            case let backend?: "\(backend.title) \(answer.tells)"
-            }
-        }.joined(separator: " / ")
+    }
+
+    /// One quiet line on a bottle whose only shortfall is its runner's,
+    /// pointing to the card of `runner`, which offers the fix; nil while the
+    /// bottle has its own left to do, or nothing of the runner's.
+    public func setOnRunner(named runner: String) -> String? {
+        let layers = leftToTheRunner.map(\.title)
+        guard leftToDo.isEmpty, !layers.isEmpty else { return nil }
+        let verb = layers.count > 1 ? "are" : "is"
+        return "\(AppModel.sentenceList(layers)) \(verb) set on \(runner)'s card above."
+    }
+
+    /// What one layer's chip says in its tooltip: a line per reading, named
+    /// by its backend and folders where the layer has several.
+    public func help(of layer: GamesSeeLayer) -> String {
+        let ofLayer = readings.filter { $0.layer == layer }
+        return ofLayer.map { reading in
+            let said = reading.said
+            // The engine's sentence names its backend and folder already.
+            guard reading.shortOfCard == nil, ofLayer.count > 1 || !reading.folders.isEmpty,
+                let place = reading.place
+            else { return said }
+            return "\(place): \(said)"
+        }.joined(separator: "\n")
     }
 
     /// What the card says in words under its pills, one line per reason a
@@ -78,7 +118,7 @@ public struct GamesSee: Sendable, Hashable {
             if case .unknown = status(of: layer) {
                 lines += Self.distinct(ofLayer.compactMap(\.whyUnknown)).map { "\(layer.title): \($0)" }
             }
-            let unnamed = ofLayer.filter { $0.disagreement == nil && $0.card == nil }
+            let unnamed = ofLayer.filter { $0.verdict != .other && $0.card == nil }
             lines += Self.distinct(unnamed.compactMap(\.leftAsIs)).map { "\(layer.title): \($0)" }
             return lines
         }
@@ -96,26 +136,29 @@ public struct GamesSee: Sendable, Hashable {
             })
     }
 
-    /// The files Cuvee reads but leaves as they are where their layer
-    /// agrees, once each; a disagreeing reading says it in its warning, and
-    /// a build Cuvee does not know in its plain line.
+    /// The files Cuvee reads but leaves as they are where they tell the
+    /// picked card, once each; one that tells another says it in what is
+    /// left to do, and a build Cuvee does not know in its plain line.
     public var leftAsIs: [LeftAsIs] {
         Self.distinct(
-            readings.filter { $0.disagreement == nil && $0.unsupported == nil }.compactMap(LeftAsIs.init))
+            readings.filter { $0.verdict != .other && $0.unsupported == nil }.compactMap(LeftAsIs.init))
     }
 
     private static func distinct<Line: Equatable>(_ lines: [Line]) -> [Line] {
         lines.reduce(into: []) { kept, line in if !kept.contains(line) { kept.append(line) } }
     }
 
-    /// What one layer's pill shows.
+    /// What one layer's chip shows, for the layer as a whole: another card
+    /// where any reading tells one; else the pick where any tells it, a
+    /// reading that could not be read, such as a backend that is not
+    /// installed, taking nothing away; else each bottle's.
     public func status(of layer: GamesSeeLayer) -> LayerStatus {
-        let ofLayer = readings.filter { $0.layer == layer }
-        guard !ofLayer.isEmpty else { return .absent }
-        let differing = ofLayer.compactMap(\.disagreement)
-        if !differing.isEmpty { return .differs(differing) }
-        if ofLayer.allSatisfy(\.isUnknown) { return .unknown(ofLayer.compactMap(\.whyUnknown)) }
-        return .agrees
+        let verdicts = readings.filter { $0.layer == layer }.map(\.verdict)
+        if verdicts.isEmpty { return .absent }
+        if verdicts.contains(.other) { return .other }
+        if verdicts.contains(.tells) { return .tells }
+        if verdicts.contains(.perBottle) { return .perBottle }
+        return .unknown
     }
 }
 
@@ -146,13 +189,13 @@ public struct NamedGamesList: Sendable, Hashable {
     }
 }
 
-/// A reading that tells games another card or driver than Wine, and what
-/// makes it agree.
-public struct Disagreement: Sendable, Hashable {
-    /// The engine's sentence.
+/// A reading that tells games another card or driver than the one picked,
+/// and what makes it tell the pick.
+public struct LeftToDo: Sendable, Hashable {
+    /// The engine's sentence, naming the backend that serves the reading.
     public var sentence: String
-    /// What makes it agree, in the order to apply them, as the engine
-    /// derived it from the files it read.
+    /// What makes it tell the pick, in the order to apply them, as the
+    /// engine derived it from the files it read.
     public var remedies: [Remedy]
     /// The reading's file, when Cuvee cannot patch it.
     public var leftAsIs: LeftAsIs?
@@ -204,7 +247,7 @@ public struct LeftAsIs: Sendable, Hashable {
     public var sentence: String { "\(tells) \(consequence) \(wayForward)" }
 }
 
-/// What makes a disagreeing reading agree with Wine.
+/// What makes a reading tell the picked card.
 public enum Remedy: Sendable, Hashable {
     /// Applying the runner's GPU identity.
     case gpuIdentity
@@ -274,18 +317,32 @@ public enum GamesSeeLayer: Sendable, Hashable, CaseIterable {
     }
 }
 
-/// What a layer's pill says.
+/// What a layer's chip says.
 public enum LayerStatus: Sendable, Hashable {
-    /// No reading of the layer disagrees with Wine's, and at least one
-    /// could be read.
-    case agrees
-    /// Some readings tell games another card or driver, each in the
-    /// engine's sentence.
-    case differs([String])
-    /// No reading of the layer could be read, with the engine's reasons.
-    case unknown([String])
+    /// A reading of the layer tells the picked card, and none another.
+    case tells
+    /// A reading tells games another card or driver.
+    case other
+    /// No reading of the layer could be read.
+    case unknown
+    /// Each bottle decides what the layer tells, and no reading tells a
+    /// card.
+    case perBottle
     /// The runner or bottle has nothing at this layer.
     case absent
+}
+
+/// How a reading stands against the card picked for the runner.
+public enum LayerVerdict: Sendable, Hashable {
+    /// It tells the picked card.
+    case tells
+    /// It tells another card, another driver or the Apple GPU.
+    case other
+    /// Nothing could be read.
+    case unread
+    /// Each bottle decides what it tells, and nothing it reads is another
+    /// card's.
+    case perBottle
 }
 
 /// What one layer tells games, from one backend's or one folder's files.
@@ -297,21 +354,32 @@ public struct LayerReading: Sendable, Hashable {
     /// The card's name: NVAPI's short form ("RTX 5090"), the full name
     /// elsewhere. Nil when it could not be read.
     public var card: String?
+    public var vendorID: UInt16?
     public var deviceID: UInt16?
     public var driver: String?
     /// The engine's reason when the card could not be read.
     public var whyUnknown: String?
-    /// The engine's sentence when this reading tells games another card or
-    /// driver than the Wine it runs under; nil when it agrees or either
-    /// side is unknown.
-    public var disagreement: String?
-    /// What makes a disagreeing reading agree; empty when it agrees.
+    /// How it stands against the picked card.
+    public var verdict: LayerVerdict
+    /// The engine's sentence on what it tells instead of the picked card,
+    /// naming its backend; nil unless it tells another, and on a bottle's
+    /// runner-wide reading.
+    public var shortOfCard: String?
+    /// Whether it is the runner's own reading, shown on a bottle: the
+    /// runner's card says it and offers its fix.
+    public var runnerWide: Bool
+    /// Whether it is off the picked card by its driver alone, which is
+    /// older than Cuvee's.
+    public var oldDriver: Bool
+    /// The GPTK folders it was read in, every one that reads the same.
+    public var folders: [String]
+    /// What makes it tell the picked card; empty when it does.
     public var remedies: [Remedy]
     /// Why Cuvee leaves the file it was read from as it is, when it cannot
     /// patch it but still reads the card it names.
     public var leftAsIs: String?
     /// What it reports, in the engine's few words: a card's short name,
-    /// this Mac's GPU, or PCI ids. Nil when nothing could be read.
+    /// the Apple GPU, or PCI ids. Nil when nothing could be read.
     public var tells: String?
     /// The file it was read from, when it is of a build Cuvee does not
     /// know and leaves as shipped.
@@ -322,18 +390,26 @@ public struct LayerReading: Sendable, Hashable {
 
     public init(
         layer: GamesSeeLayer, backend: GraphicsBackend? = nil, source: String? = nil, card: String? = nil,
-        deviceID: UInt16? = nil, driver: String? = nil, whyUnknown: String? = nil, disagreement: String? = nil,
-        remedies: [Remedy] = [], leftAsIs: String? = nil, tells: String? = nil, unsupported: UnsupportedFile? = nil,
+        vendorID: UInt16? = nil, deviceID: UInt16? = nil, driver: String? = nil, whyUnknown: String? = nil,
+        verdict: LayerVerdict = .unread,
+        shortOfCard: String? = nil, runnerWide: Bool = false, oldDriver: Bool = false, folders: [String] = [],
+        remedies: [Remedy] = [],
+        leftAsIs: String? = nil, tells: String? = nil, unsupported: UnsupportedFile? = nil,
         namedGames: [NamedGame]? = nil
     ) {
         self.layer = layer
         self.backend = backend
         self.source = source
         self.card = card
+        self.vendorID = vendorID
         self.deviceID = deviceID
         self.driver = driver
         self.whyUnknown = whyUnknown
-        self.disagreement = disagreement
+        self.verdict = verdict
+        self.shortOfCard = shortOfCard
+        self.runnerWide = runnerWide
+        self.oldDriver = oldDriver
+        self.folders = folders
         self.remedies = remedies
         self.leftAsIs = leftAsIs
         self.tells = tells
@@ -352,6 +428,33 @@ public struct LayerReading: Sendable, Hashable {
         return parts[external - 1]
     }
 
-    /// True when it reports nothing that could be read.
-    var isUnknown: Bool { tells == nil && card == nil && deviceID == nil }
+    /// Who gives the reading, for a chip's tooltip: its backend, with its
+    /// GPTK folders, as in "D3DMetal (apple_gptk, apple_gptk3)"; nil for
+    /// Wine's, which every backend shares.
+    var place: String? {
+        guard let backend, backend != .unset else { return nil }
+        return folders.isEmpty ? backend.title : "\(backend.title) (\(folders.joined(separator: ", ")))"
+    }
+
+    /// Whether the reading is said in what is left to do: it tells another
+    /// card than the pick, in the engine's sentence.
+    var isLeftToDo: Bool { verdict == .other && shortOfCard != nil }
+
+    /// What the reading says, for a chip's tooltip: the engine's sentence
+    /// where it tells another card, what it tells, or why nothing was read.
+    var said: String {
+        if verdict == .other, let shortOfCard { return shortOfCard }
+        if runnerWide, let tells { return "Reports \(Self.inSentence(tells)); the runner's card offers the fix." }
+        if verdict == .unread || verdict == .perBottle, let whyUnknown { return whyUnknown }
+        return (tells ?? card).map { "Tells \(Self.inSentence($0))." } ?? whyUnknown ?? ""
+    }
+
+    /// The engine's few words as they read inside a sentence: the Apple
+    /// GPU takes "the"; a card's name stands alone.
+    static func inSentence(_ tells: String) -> String {
+        tells == appleGPU ? "the \(tells)" : tells
+    }
+
+    /// How the engine names the Apple GPU in its few words.
+    static let appleGPU = "Apple GPU"
 }

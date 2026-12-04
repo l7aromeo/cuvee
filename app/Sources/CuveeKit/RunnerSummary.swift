@@ -26,7 +26,7 @@ public enum RunnerStatus: Sendable, Equatable {
     /// Nothing of Cuvee's is on it.
     case untouched
     /// Something stops it from being patched, it is half done, or games on
-    /// it may see different cards.
+    /// it are told another card than the one picked.
     case needsAttention
 }
 
@@ -43,25 +43,44 @@ extension AppModel {
     }
 
     /// Whether the runner's reading, or a bottle on its page as the runner
-    /// runs it, tells games a card or driver other than Wine's.
-    public func gamesMaySeeDifferentCards(on runner: Runner) -> Bool {
+    /// runs it, tells games a card or driver other than the one picked.
+    public func gamesAreToldAnotherCard(on runner: Runner) -> Bool {
         let readings =
             [gamesSee[runner.path]?.value]
             + pageBottles(of: runner.kind).map { gamesSee(of: $0, on: runner)?.value }
-        return readings.contains { !($0?.disagreements.isEmpty ?? true) }
+        return readings.contains { $0?.tellsAnother ?? false }
+    }
+
+    /// Whether something Cuvee changed on `runner` leaves games told another
+    /// card than the one picked: its Wine is patched as another, which holds
+    /// before anything is read, or a reading says so. A runner Cuvee never
+    /// changed tells the Apple GPU as shipped, which is no fault.
+    func toldAnotherCard(on runner: Runner) -> Bool {
+        guard Self.isChangedByCuvee(runner) else { return false }
+        return patchedOtherCard(of: runner) != nil || gamesAreToldAnotherCard(on: runner)
+    }
+
+    /// Whether Cuvee has written to the runner: its identity in Wine, or a
+    /// GPTK or DXMT it installed.
+    nonisolated static func isChangedByCuvee(_ runner: Runner) -> Bool {
+        switch runner.wine {
+        case .patched, .partlyPatched, .patchedUnsigned: true
+        case .original, .patchedEarlierIdentity, .unsupported, .missing:
+            isCuveeInstall(runner.gptk) || isCuveeInstall(runner.dxmt)
+        }
     }
 
     /// The runner's dot: queued changes first, then whatever needs the
     /// user, then whether Cuvee has changed it at all.
     public func status(of runner: Runner) -> RunnerStatus {
         if queuedCount(of: runner) > 0 { return .queued }
-        if !runner.blockers.isEmpty || gamesMaySeeDifferentCards(on: runner) { return .needsAttention }
+        if !runner.blockers.isEmpty || toldAnotherCard(on: runner) { return .needsAttention }
         switch runner.wine {
         case .patched: return .consistent
         case .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned, .unsupported, .missing:
             return .needsAttention
         case .original:
-            return Self.isCuveeInstall(runner.gptk) || Self.isCuveeInstall(runner.dxmt) ? .consistent : .untouched
+            return Self.isChangedByCuvee(runner) ? .consistent : .untouched
         }
     }
 
@@ -71,12 +90,12 @@ extension AppModel {
         switch status(of: runner) {
         case .queued: "Changes queued"
         case .needsAttention:
-            gamesMaySeeDifferentCards(on: runner)
-                ? "Needs attention: games may see different cards" : "Needs attention"
+            toldAnotherCard(on: runner)
+                ? "Needs attention: games are told another card" : "Needs attention"
         case .untouched: "Not changed by Cuvee"
         case .consistent:
             if case .patched = runner.wine {
-                patchedOtherCard(of: runner).map { "Patched as \($0.title)" } ?? "Patched"
+                "Patched"
             } else {
                 "\(Self.cuveeParts(of: runner)) installed, Wine not patched"
             }
@@ -95,6 +114,28 @@ extension AppModel {
         if queued > 0 { parts.append("\(queued) queued") }
         return parts.joined(separator: " · ")
     }
+
+    /// What a runner's Wine state means for the user, where the badge
+    /// alone is terse. An earlier tool's identity names the card applying
+    /// moves it to: the one picked, or with none, the one it holds.
+    public func wineNote(of runner: Runner) -> String? {
+        switch runner.wine {
+        case .patchedEarlierIdentity:
+            "Patched by the earlier scripts (driver \(Self.earlierScriptsDriver)). Applying moves it to the "
+                + "\(card(for: runner).title) with driver \(Self.cuveeDriver)."
+        case .partlyPatched: "Some of its files are patched and others not. Applying finishes the job."
+        case .patchedUnsigned: "Patched, but not signed: CrossOver cannot load it. Apply signs it."
+        default: nil
+        }
+    }
+
+    /// The driver the earlier scripts' identity reports, as the engine's
+    /// table of earlier tools holds it.
+    static let earlierScriptsDriver = "621.24"
+
+    /// The driver Cuvee's identities report: 999.99, the highest number a
+    /// driver's five digits hold, so no driver a game asks for is newer.
+    static let cuveeDriver = "999.99"
 
     /// The components Cuvee installed on a runner, as "Cuvee's GPTK",
     /// "Cuvee's DXMT" or "Cuvee's GPTK and DXMT".

@@ -187,8 +187,8 @@ private func withBottleCopies() async throws -> AppModel {
     await model.apply()
     let runnerSees = try #require(model.gamesSee[preview]?.value)
     let bottleSees = try #require(model.gamesSee(of: try bottle(model), on: try runner(model))?.value)
-    #expect(runnerSees.status(of: .nvapi) == .agrees)
-    #expect(bottleSees.status(of: .nvapi) == .agrees)
+    #expect(runnerSees.status(of: .nvapi) == .tells)
+    #expect(bottleSees.status(of: .nvapi) == .tells)
     #expect(try bottle(model).dxmtCard == .rtx4090)
 }
 

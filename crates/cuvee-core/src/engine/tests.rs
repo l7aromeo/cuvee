@@ -358,3 +358,31 @@ fn an_engine_without_defaults_keeps_its_bottle_folder() {
     assert_eq!(engine.reread_bottle_dir(), None);
     assert_eq!(engine.bottle_dir(), dir);
 }
+
+#[test]
+fn only_a_wine_holding_an_earlier_tool_s_identity_names_its_card() {
+    let read = |summary| -> Result<Report> {
+        Ok(Report {
+            files: Vec::new(),
+            summary,
+        })
+    };
+    assert_eq!(
+        earlier_card(
+            RunnerKind::CrossOver,
+            &read(Summary::PatchedEarlierIdentity)
+        ),
+        Some(Card::Rtx5090)
+    );
+    assert_eq!(
+        earlier_card(RunnerKind::Yaagl, &read(Summary::PatchedEarlierIdentity)),
+        None
+    );
+    for summary in [Summary::Patched, Summary::Original, Summary::PartlyPatched] {
+        assert_eq!(
+            earlier_card(RunnerKind::CrossOver, &read(summary.clone())),
+            None,
+            "{summary:?}"
+        );
+    }
+}

@@ -51,6 +51,17 @@ impl RunnerKind {
             .collect()
     }
 
+    /// The card the identities earlier tools wrote into this kind's Wine
+    /// name, when they all name the same card Cuvee offers. A file holding
+    /// one of them does not say which, so with tools naming different
+    /// cards none is known.
+    pub(crate) fn earlier_card(self) -> Option<Card> {
+        match self {
+            RunnerKind::CrossOver => card_named_by(CROSSOVER_EARLIER),
+            RunnerKind::Yaagl => None,
+        }
+    }
+
     /// This kind's other cards, as forms a file patched to `identity` may
     /// hold: for a build no earlier tool is known to have patched.
     pub(crate) fn earlier_own(self, identity: &GpuIdentity) -> Vec<EarlierIdentity> {
@@ -63,6 +74,16 @@ impl RunnerKind {
             })
             .collect()
     }
+}
+
+/// The card every identity of `tools` names, when they name one card
+/// Cuvee offers.
+fn card_named_by(tools: &[EarlierIdentity]) -> Option<Card> {
+    let first = tools.first()?.card()?;
+    tools
+        .iter()
+        .all(|tool| tool.card() == Some(first))
+        .then_some(first)
 }
 
 /// One GPTK folder of a runner.
@@ -105,6 +126,9 @@ pub struct Runner {
     /// every file holds one; `wine` is judged against the default card
     /// otherwise.
     pub card: Option<Card>,
+    /// The card an earlier tool's identity in Wine names, when Wine holds
+    /// one and every earlier tool of the kind names the same card.
+    pub earlier_card: Option<Card>,
     pub gptk: Vec<GptkView>,
     pub dxmt_present: bool,
     /// The backend the runner runs every game with, where the runner
@@ -193,6 +217,38 @@ mod tests {
         );
         assert_eq!(RunnerKind::Yaagl.identity(Card::Rtx4090).device_id, 0x2684);
     }
+
+    #[test]
+    fn the_earlier_scripts_identity_names_the_rtx_5090() {
+        assert_eq!(RunnerKind::CrossOver.earlier_card(), Some(Card::Rtx5090));
+        // No earlier tool is known to have patched Yaagl.
+        assert_eq!(RunnerKind::Yaagl.earlier_card(), None);
+    }
+
+    #[test]
+    fn earlier_tools_name_a_card_only_when_they_all_name_the_same_one() {
+        let named = |card| EarlierIdentity {
+            identity: RunnerKind::CrossOver.identity(card).clone(),
+            untouched: &[],
+        };
+        assert_eq!(card_named_by(&[]), None);
+        assert_eq!(
+            card_named_by(&[named(Card::Rtx4080), named(Card::Rtx4080)]),
+            Some(Card::Rtx4080)
+        );
+        // A file holding one of them does not say which.
+        assert_eq!(
+            card_named_by(&[named(Card::Rtx4080), named(Card::Rtx5090)]),
+            None
+        );
+        let mut unknown = named(Card::Rtx4090);
+        unknown.identity.device_id = UNOFFERED_DEVICE_ID;
+        assert_eq!(card_named_by(&[unknown.clone()]), None);
+        assert_eq!(card_named_by(&[named(Card::Rtx4090), unknown]), None);
+    }
+
+    /// A PCI device id no card Cuvee offers has: the RTX 3090's.
+    const UNOFFERED_DEVICE_ID: u16 = 0x2204;
 
     #[test]
     fn a_runner_s_own_earlier_forms_are_its_other_cards_alone() {

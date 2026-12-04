@@ -293,6 +293,14 @@ pub(crate) struct EarlierIdentity {
 }
 
 impl EarlierIdentity {
+    /// The card this identity names, by its PCI device id, when it is one
+    /// Cuvee offers.
+    pub(crate) fn card(&self) -> Option<Card> {
+        Card::ALL
+            .into_iter()
+            .find(|card| card.values().device_id == self.identity.device_id)
+    }
+
     pub(crate) fn touched(&self, field: Option<Field>) -> bool {
         field.is_none_or(|f| !self.untouched.contains(&f))
     }

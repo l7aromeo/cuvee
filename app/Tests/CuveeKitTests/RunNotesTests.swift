@@ -215,8 +215,9 @@ private func drain(_ stream: AsyncThrowingStream<JobEvent, any Error>) async -> 
         model.installsDXMTD3D12(for: try #require(model.runners.first { $0.path == Sample.crossOverPreview })) == d3d12)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
     await model.apply()
-    // Installed with the card picked for the runner: the default one.
-    let notes = [BackendEngine.nvapiPatchedNote(.rtx4090)] + (d3d12 ? [BackendEngine.d3d12InstalledNote] : [])
+    // Installed with the card the runner reports: unpicked, the RTX 5090
+    // its Wine holds from the earlier scripts.
+    let notes = [BackendEngine.nvapiPatchedNote(.rtx5090)] + (d3d12 ? [BackendEngine.d3d12InstalledNote] : [])
     #expect(model.resultNotes[ResultKey(.dxmt, Sample.crossOverPreview)] == notes)
     let runner = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(runner.dxmtNotes == notes)

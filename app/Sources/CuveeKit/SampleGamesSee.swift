@@ -1,12 +1,13 @@
 import Foundation
 
-// What games see in the sample, modelled on the developer Mac's readings:
-// CrossOver Preview still on the earlier identity, with apple_gptk's DXGI
-// on the RTX 4090's id. DXMT's NVAPI, in lib/dxmt and in a DXMT bottle that
-// loads it, says RTX 4090 as DXMT ships it and the card it was installed
-// with once the runner's DXMT is Cuvee's. A bottle is read as each
-// CrossOver runs it, with that CrossOver's Wine. Remedies lead toward the
-// card picked for the runner, as the engine's do.
+// What games are told in the sample, modelled on the developer Mac's
+// readings: CrossOver Preview still on the earlier identity, with
+// apple_gptk's DXGI on the RTX 4090's id. DXMT's NVAPI, in lib/dxmt and in a
+// DXMT bottle that loads it, says RTX 4090 as DXMT ships it and the card it
+// was installed with once the runner's DXMT is Cuvee's. A bottle is read as
+// each CrossOver runs it, with that CrossOver's Wine. Each reading is then
+// judged against the card picked for the runner, as the engine's rule 6
+// does, and keeps what fixes it only where it tells another.
 
 extension PreviewEngine {
     public func gamesSee(runner url: URL, card: Card) async throws -> GamesSee {
@@ -14,7 +15,7 @@ extension PreviewEngine {
         guard let runner = runners.first(where: { $0.path == url }) else {
             throw EngineError.failed("\(url.lastPathComponent) is not a runner.")
         }
-        return Sample.told(Sample.gamesSee(of: runner, picked: card))
+        return Sample.judged(Sample.told(Sample.gamesSee(of: runner, picked: card)), picked: card)
     }
 
     public func gamesSee(bottle url: URL, runner: URL, card: Card) async throws -> GamesSee {
@@ -25,7 +26,7 @@ extension PreviewEngine {
         guard let crossOver = runners.first(where: { $0.path == runner && $0.kind == bottle.runner }) else {
             throw EngineError.failed("\(runner.lastPathComponent) is not a CrossOver that runs bottles.")
         }
-        return Sample.told(Sample.gamesSee(of: bottle, under: crossOver, picked: card))
+        return Sample.judged(Sample.told(Sample.gamesSee(of: bottle, under: crossOver, picked: card)), picked: card)
     }
 }
 
@@ -60,7 +61,9 @@ extension Sample {
     static let shippedDXMTDriver = "999.99 (r57218_000)"
     static let noDXMT = "This runner has no DXMT."
 
-    static let dxmtNVAPIDisagrees = "DXMT's NVAPI says RTX 4090, while Wine says RTX 5090."
+    /// The engine's sentence on DXMT's NVAPI as it ships with the RTX 5090
+    /// picked.
+    static let dxmtNVAPIShortOf5090 = "DXMT's NVAPI reports RTX 4090, not the RTX 5090."
     /// Why the engine leaves a DXMT build's NVAPI as it ships.
     static let nameFoundTwice = "its card name is found 2 times"
     static let nvapiLeftAsIs = "Cuvee leaves this nvapi64.dll as it is, because \(nameFoundTwice)."
@@ -77,10 +80,10 @@ extension Sample {
     static let shippedD3DMetal3NVAPIDriver = "561.09 (r560_88--11)"
     static let amdD3DMetalDriver = "31.0.14051.5006"
     static let dxmtPerBottle = "Each bottle sets what DXMT reports, in DXMT_CONFIG and DXMT_ENABLE_NVEXT."
-    static let wineNamesMac = "Wine reports this Mac's own GPU, as Metal names it."
-    static let dxmtNamesMac = "DXMT reports this Mac's own GPU, as Metal names it."
-    /// What a reading naming the Mac's own GPU tells, as the engine says it.
-    static let macGPU = "This Mac's GPU"
+    static let wineNamesMac = "Wine reports the Apple GPU, as Metal names it."
+    static let dxmtNamesMac = "DXMT reports the Apple GPU, as Metal names it."
+    /// What a reading naming the Apple GPU tells, as the engine says it.
+    static let macGPU = LayerReading.appleGPU
     /// Why the GPU identity leaves the developer Mac's apple_gptk3 out.
     static let gptk3LeftOut =
         "NVAPI display driver version: the bytes at 0x17c585 are neither the original nor a known patch"
@@ -88,31 +91,111 @@ extension Sample {
     /// and its name and driver in NVAPI.
     static let shippedD3DMetalDriver = "32.0.16.1656"
     static let shippedD3DMetalNVAPIDriver = "576.02 (r616_41)"
-    static let gptkDXGIDisagreesWithMac =
-        "D3DMetal's DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU."
-    static func nvapiDisagreesWithMac(_ card: String, backend: GraphicsBackend) -> String {
-        "\(subject(.nvapi, backend)) says \(card), while Wine reports this Mac's own GPU."
-    }
 
     /// Who tells games what a reading reads, as the engine's sentences name
-    /// it: the layer, after the backend serving it when there is one.
-    static func subject(_ layer: GamesSeeLayer, _ backend: GraphicsBackend?) -> String {
-        switch backend {
-        case nil, .unset?: layer.title
-        case let backend?: "\(backend.title)'s \(layer.title)"
-        }
+    /// it: the layer, after the backend serving it when there is one, and
+    /// its GPTK folder where the backend's folders read apart.
+    static func subject(_ reading: LayerReading, apart: Bool = false) -> String {
+        let named =
+            switch reading.backend {
+            case nil, .unset?: reading.layer.title
+            case let backend?: "\(backend.title)'s \(reading.layer.title)"
+            }
+        guard apart, !reading.folders.isEmpty else { return named }
+        return "\(named) in \(reading.folders.joined(separator: ", "))"
     }
 
     /// `seen` with what each reading tells, in the engine's few words, where
-    /// the sample did not say: a card's short name, this Mac's GPU, or the
-    /// device's ids.
+    /// the sample did not say: a card's short name, the Apple GPU, or the
+    /// device's ids; and with GPTK folders that read the same made one
+    /// reading, as the engine's rule 3 does.
     static func told(_ seen: GamesSee) -> GamesSee {
-        GamesSee(
-            readings: seen.readings.map { reading in
+        var readings: [LayerReading] = []
+        for var reading in seen.readings {
+            reading.tells = reading.tells ?? tells(reading)
+            if let kept = readings.firstIndex(where: { sameReading($0, reading) }) {
+                readings[kept].folders += reading.folders
+            } else {
+                readings.append(reading)
+            }
+        }
+        return GamesSee(readings: readings)
+    }
+
+    /// Whether `a` and `b` read the same, wherever each was read.
+    private static func sameReading(_ a: LayerReading, _ b: LayerReading) -> Bool {
+        var (a, b) = (a, b)
+        (a.source, b.source, a.folders, b.folders) = (nil, nil, [], [])
+        return a == b
+    }
+
+    /// `seen` judged against `picked` as the engine's rule 6 judges it: a
+    /// reading naming the Apple GPU, or another id, name or driver than the
+    /// identity's, tells another, in a sentence naming its backend, and
+    /// keeps what fixes it; one whose values are all the identity's tells
+    /// it; one that read nothing is unread, unless each bottle decides it.
+    static func judged(_ seen: GamesSee, picked: Card) -> GamesSee {
+        let readings = seen.readings
+        return GamesSee(
+            readings: readings.map { reading in
                 var reading = reading
-                reading.tells = reading.tells ?? tells(reading)
+                let told = notPicked(reading, picked)
+                let read = reading.card != nil || reading.deviceID != nil || reading.driver != nil
+                let mac = reading.tells == macGPU
+                if mac || !told.isEmpty {
+                    reading.verdict = .other
+                } else if reading.verdict != .perBottle {
+                    reading.verdict = read ? .tells : .unread
+                }
+                reading.oldDriver = told == [.driver]
+                guard reading.verdict == .other, !reading.runnerWide else {
+                    reading.remedies = []
+                    return reading
+                }
+                let apart = readings.filter { $0.layer == reading.layer && $0.backend == reading.backend }.count > 1
+                reading.shortOfCard = shortOf(picked, reading, told: told, apart: apart)
                 return reading
             })
+    }
+
+    /// The values a reading tells that `picked`'s identity does not: its
+    /// vendor or device, its name, its driver.
+    private enum Told { case device, name, driver }
+
+    private static func notPicked(_ reading: LayerReading, _ picked: Card) -> [Told] {
+        var told: [Told] = []
+        let otherVendor = reading.vendorID.map { $0 != NamedGame.nvidia } ?? false
+        if otherVendor || reading.deviceID.map({ $0 != deviceID(picked) }) == true { told.append(.device) }
+        let name = reading.layer == .nvapi ? picked.title : picked.fullName
+        if let card = reading.card, card != name { told.append(.name) }
+        if let driver = reading.driver, let number = driverNumber(driver), number != driverNumber(windowsDriver) {
+            told.append(.driver)
+        }
+        return told
+    }
+
+    /// The engine's sentence on what `reading` tells instead of `picked`: a
+    /// card Cuvee knows by its name, else differing ids, else its name, else
+    /// its driver.
+    private static func shortOf(_ picked: Card, _ reading: LayerReading, told: [Told], apart: Bool) -> String {
+        let subject = subject(reading, apart: apart)
+        let card = picked.title
+        if reading.tells == macGPU { return "\(subject) reports the Apple GPU, not the \(card)." }
+        let namesACard = Card.allCases.contains { $0.title == reading.tells }
+        let other: String? =
+            if told.contains(.name) && namesACard {
+                reading.tells
+            } else if told.contains(.device), let device = reading.deviceID {
+                reading.vendorID.map { String(format: "device %04X:%04X%@", $0, device, named(device)) }
+                    ?? String(format: "device %04X", device)
+            } else if told.contains(.name) {
+                reading.tells
+            } else {
+                nil
+            }
+        if let other { return "\(subject) reports \(other), not the \(card)." }
+        if let driver = reading.driver { return "\(subject) reports driver \(driver), not the \(card)'s." }
+        return "\(subject) does not report the \(card)."
     }
 
     private static func tells(_ reading: LayerReading) -> String? {
@@ -128,11 +211,13 @@ extension Sample {
         case .crossover:
             let folders =
                 runner.gptkFolders.isEmpty ? [GPTKFolder(name: "apple_gptk", version: "4.0b3")] : runner.gptkFolders
-            let d3dmetal = folders.map { d3dmetalReadings(of: $0, in: runner, under: wine) }
+            let d3dmetal = folders.map { d3dmetalReadings(of: $0, in: runner) }
             return GamesSee(
                 readings: [wine] + d3dmetal.map(\.dxgi) + [
-                    LayerReading(layer: .dxgi, backend: .dxmt, source: "lib/dxmt", whyUnknown: dxmtPerBottle)
-                ] + d3dmetal.map(\.nvapi) + [dxmtNVAPI(of: runner, under: wine, picked: picked)])
+                    LayerReading(
+                        layer: .dxgi, backend: .dxmt, source: "lib/dxmt", whyUnknown: dxmtPerBottle, verdict: .perBottle
+                    )
+                ] + d3dmetal.map(\.nvapi) + [dxmtNVAPI(of: runner, picked: picked)])
         case .yaagl:
             let card = runner.wine == .patched ? wineCard(runner) : nil
             return GamesSee(readings: [
@@ -141,7 +226,7 @@ extension Sample {
                     layer: .dxgi, backend: .dxmt, source: "dxmt.conf", card: card?.fullName,
                     deviceID: card.map(deviceID),
                     driver: card.map { _ in windowsDriver },
-                    whyUnknown: card == nil ? dxmtNamesMac : nil),
+                    whyUnknown: card == nil ? dxmtNamesMac : nil, remedies: [.gpuIdentity]),
                 LayerReading(
                     layer: .nvapi, backend: .dxmt, source: "dxmt", card: card?.title,
                     driver: card.map { _ in nvapiDriver },
@@ -151,24 +236,21 @@ extension Sample {
     }
 
     static func gamesSee(of bottle: Bottle, under crossOver: Runner, picked: Card) -> GamesSee {
-        let wine = wineReading(crossOver)
+        // Wine is the CrossOver's: the bottle counts it, and the runner's
+        // card says it and offers its fix.
+        var wine = wineReading(crossOver)
+        wine.runnerWide = true
         let card = bottle.identity == .set ? bottle.card ?? legacyCard(.crossover) : nil
-        var dxgi = LayerReading(
-            layer: .dxgi, backend: bottle.backend, source: "cxbottle.conf", card: card?.fullName,
-            deviceID: card.map(deviceID),
-            driver: card.map { _ in windowsDriver }, whyUnknown: card == nil ? dxmtNamesMac : nil)
         if bottle.backend == .d3dmetal {
             return gamesSee(ofD3DMetal: bottle, under: crossOver, wine: wine, card: card)
         }
-        // A Wine naming the Mac's own GPU disagrees with a DXGI telling an
-        // NVIDIA card, as the engine's rule 6 judges it.
-        if wine.whyUnknown == wineNamesMac, let id = dxgi.deviceID {
-            let named = Card.allCases.first { deviceID($0) == id }.map { " (\($0.title))" } ?? ""
-            dxgi.disagreement = String(
-                format: "%@ reports an NVIDIA card, 10DE:%04X%@, while Wine reports this Mac's own GPU.",
-                subject(.dxgi, dxgi.backend), id, named)
-            dxgi.remedies = [.gpuIdentity]
-        }
+        // DXMT_CONFIG names the card; DXMT's NVIDIA switch, which its DXMT
+        // step turns on, gives NVIDIA's vendor.
+        let dxgi = LayerReading(
+            layer: .dxgi, backend: bottle.backend, source: "cxbottle.conf", card: card?.fullName,
+            deviceID: card.map(deviceID),
+            driver: card.map { _ in windowsDriver }, whyUnknown: card == nil ? dxmtNamesMac : nil,
+            remedies: (hasDXMTCopies(bottle) ? [] : [.bottleDXMT(bottle.path)]) + [.bottleIdentity(bottle.path)])
         switch bottle.backend {
         case .dxmt:
             // A copy of a build Cuvee does not know in system32 is read as
@@ -185,9 +267,9 @@ extension Sample {
                 ])
             }
             if hasDXMTCopies(bottle) {
-                return GamesSee(readings: [wine, dxgi, copiedNVAPI(of: bottle, under: wine, picked: picked)])
+                return GamesSee(readings: [wine, dxgi, copiedNVAPI(of: bottle)])
             }
-            return GamesSee(readings: [wine, dxgi, dxmtNVAPI(of: crossOver, under: wine, picked: picked)])
+            return GamesSee(readings: [wine, dxgi, dxmtNVAPI(of: crossOver, picked: picked)])
         case .other, .unset, .d3dmetal:
             return GamesSee(readings: [
                 wine,
@@ -235,7 +317,7 @@ extension Sample {
     /// reads them: its DXGI depends on each bottle, so the runner tells
     /// only 3.0's one device and driver and the games D3DMetal names; or a
     /// build the engine does not know, as its status says.
-    private static func d3dmetalReadings(of folder: GPTKFolder, in crossOver: Runner, under wine: LayerReading)
+    private static func d3dmetalReadings(of folder: GPTKFolder, in crossOver: Runner)
         -> (dxgi: LayerReading, nvapi: LayerReading)
     {
         let source = d3dmetalSource(folder, in: crossOver)
@@ -245,15 +327,16 @@ extension Sample {
             let unknown = { (layer: GamesSeeLayer) in
                 LayerReading(
                     layer: layer, backend: .d3dmetal, source: source, whyUnknown: "D3DMetal: \(detail).",
-                    unsupported: file)
+                    folders: [folder.name], unsupported: file)
             }
             return (unknown(.dxgi), unknown(.nvapi))
         }
         let v3 = isD3DMetal3(folder)
         let card = d3dmetalCard(folder, in: crossOver)
+        // The GPU identity patches the one device and driver 3.0 tells.
         var dxgi = LayerReading(
-            layer: .dxgi, backend: .d3dmetal, source: source, whyUnknown: d3dmetalPerBottle,
-            namedGames: namedGames(v3: v3))
+            layer: .dxgi, backend: .d3dmetal, source: source, whyUnknown: d3dmetalPerBottle, verdict: .perBottle,
+            folders: [folder.name], remedies: [.gpuIdentity], namedGames: namedGames(v3: v3))
         if v3 {
             dxgi.deviceID = card.map(deviceID) ?? d3dmetal3Device
             dxgi.driver = card == nil ? shippedD3DMetal3Driver : windowsDriver
@@ -264,10 +347,9 @@ extension Sample {
             case (nil, .patchedEarlierIdentity?): (Card.rtx5090.title, "621.24 (r616_41)")
             case (nil, _): (Card.rtx4090.title, v3 ? shippedD3DMetal3NVAPIDriver : shippedD3DMetalNVAPIDriver)
             }
-        let disagreement = nvapiDisagreement(card: nvapiCard, driver: nvapiDriver, backend: .d3dmetal, wine: wine)
         let nvapi = LayerReading(
             layer: .nvapi, backend: .d3dmetal, source: source, card: nvapiCard, driver: nvapiDriver,
-            disagreement: disagreement, remedies: disagreement == nil ? [] : [.gpuIdentity])
+            folders: [folder.name], remedies: [.gpuIdentity])
         return (dxgi, nvapi)
     }
 
@@ -283,7 +365,6 @@ extension Sample {
         let nvidia: Bool
         if case .installed = bottle.gptk { nvidia = true } else { nvidia = false }
         let v3 = isD3DMetal3(folder)
-        let vendor = nvidia ? NamedGame.nvidia : NamedGame.amd
         let (entryDevice, entryDriver): (UInt16, String) =
             switch (nvidia || v3, runnerCard) {
             case (true, let runnerCard?): (deviceID(runnerCard), windowsDriver)
@@ -294,37 +375,16 @@ extension Sample {
         let name = card?.fullName ?? compatibilityMode
         var dxgi = LayerReading(
             layer: .dxgi, backend: .d3dmetal, source: card == nil ? source : "cxbottle.conf", card: name,
-            deviceID: card.map(deviceID) ?? entryDevice, driver: entryDriver, namedGames: namedGames(v3: v3))
+            vendorID: nvidia ? NamedGame.nvidia : NamedGame.amd, deviceID: card.map(deviceID) ?? entryDevice,
+            driver: entryDriver, namedGames: namedGames(v3: v3))
         dxgi.tells = card?.title ?? compatibilityMode
+        // As the engine's rule 7: D3DMetal's own entry gives the device and
+        // driver until the GPU identity patches it; the bottle's GPTK step
+        // gives NVIDIA's vendor, and its identity the card's name.
         var remedies: [Remedy] = []
-        let ids = String(format: "%04X:%04X", vendor, dxgi.deviceID ?? 0)
-        let dxgiSubject = subject(.dxgi, .d3dmetal)
-        if wine.whyUnknown == wineNamesMac {
-            dxgi.disagreement =
-                nvidia
-                ? "\(dxgiSubject) reports an NVIDIA card, \(ids)\(named(dxgi.deviceID)), while Wine reports this Mac's own GPU."
-                : "\(dxgiSubject) says \(name), while Wine reports this Mac's own GPU."
-            remedies.append(.gpuIdentity)
-        } else if let wineCard = wine.card, let wineID = wine.deviceID {
-            if !nvidia || dxgi.deviceID != wineID {
-                var sentences = [
-                    String(
-                        format: "%@ reports device %@, while Wine reports %04X:%04X%@.", dxgiSubject, ids,
-                        NamedGame.nvidia,
-                        wineID, named(wineID))
-                ]
-                if let wineDriver = wine.driver, wineDriver != entryDriver {
-                    sentences.append("\(dxgiSubject) reports driver \(entryDriver), while Wine reports \(wineDriver).")
-                }
-                dxgi.disagreement = sentences.joined(separator: " ")
-            } else if name != wineCard {
-                dxgi.disagreement = "\(dxgiSubject) says \(name), while Wine says \(wineCard)."
-            }
-        }
-        if dxgi.disagreement != nil {
-            if !nvidia { remedies.append(.bottleGPTK(bottle.path)) }
-            if card == nil { remedies.append(.bottleIdentity(bottle.path)) }
-        }
+        if (nvidia || v3) && runnerCard == nil { remedies.append(.gpuIdentity) }
+        if !nvidia { remedies.append(.bottleGPTK(bottle.path)) }
+        if card == nil { remedies.append(.bottleIdentity(bottle.path)) }
         dxgi.remedies = remedies
         let nvapi = LayerReading(
             layer: .nvapi, backend: .d3dmetal, source: source, card: card?.title,
@@ -365,7 +425,7 @@ extension Sample {
     /// the card Cuvee installed DXMT with once its DXMT is Cuvee's, unless
     /// Cuvee left that build's NVAPI as it ships. It reads the state the
     /// DXMT row shows.
-    static func dxmtNVAPI(of crossOver: Runner, under wine: LayerReading, picked: Card) -> LayerReading {
+    static func dxmtNVAPI(of crossOver: Runner, picked: Card) -> LayerReading {
         guard dxmtIsThere(crossOver.dxmt) else {
             return LayerReading(layer: .nvapi, backend: .dxmt, whyUnknown: noDXMT)
         }
@@ -375,23 +435,13 @@ extension Sample {
             patched
             ? ((crossOver.dxmtCard ?? legacyCard(.crossover)).title, nvapiDriver)
             : (Card.rtx4090.title, shippedDXMTDriver)
-        let disagreement = nvapiDisagreement(card: card, driver: driver, backend: .dxmt, wine: wine)
-        // As the engine's rule 7: Wine first when it is not on the picked
-        // card, then the runner's DXMT when its NVAPI is not; by its rule 8,
-        // an NVAPI Cuvee left is passed by picking its card or another build.
-        var remedies: [Remedy] = []
-        if disagreement != nil {
-            if !wineTells(wine, picked) { remedies.append(.gpuIdentity) }
-            if leftAsIs {
-                if card != picked.title { remedies.append(.card(.rtx4090)) }
-                remedies.append(.otherDXMTBuild)
-            } else if card != picked.title || driverNumber(driver) != driverNumber(nvapiDriver) {
-                remedies.append(.dxmt)
-            }
-        }
+        // As the engine's rule 7, the runner's DXMT; by its rule 8, an NVAPI
+        // Cuvee left is passed by picking its card or another build.
+        let remedies: [Remedy] =
+            leftAsIs ? (card == picked.title ? [] : [.card(.rtx4090)]) + [.otherDXMTBuild] : [.dxmt]
         return LayerReading(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: card, driver: driver,
-            disagreement: disagreement, remedies: remedies, leftAsIs: leftAsIs ? nvapiLeftAsIs : nil,
+            remedies: remedies, leftAsIs: leftAsIs ? nvapiLeftAsIs : nil,
             unsupported: leftAsIs ? UnsupportedFile(file: "nvapi64.dll", detail: nameFoundTwice) : nil)
     }
 
@@ -404,25 +454,11 @@ extension Sample {
     /// The NVAPI of DXMT's copy in a bottle's system32, which games load in
     /// place of lib/dxmt's: the card it tells, or the RTX 4090 DXMT ships
     /// when it tells none of Cuvee's. Copying it again fixes it.
-    static func copiedNVAPI(of bottle: Bottle, under wine: LayerReading, picked: Card) -> LayerReading {
+    static func copiedNVAPI(of bottle: Bottle) -> LayerReading {
         let (card, driver) = bottle.dxmtCard.map { ($0.title, nvapiDriver) } ?? (Card.rtx4090.title, shippedDXMTDriver)
-        let disagreement = nvapiDisagreement(card: card, driver: driver, backend: .dxmt, wine: wine)
-        var remedies: [Remedy] = []
-        if disagreement != nil {
-            if !wineTells(wine, picked) { remedies.append(.gpuIdentity) }
-            // DXMT's own NVAPI and Cuvee's report the same driver number,
-            // so only the card can be wrong.
-            if card != picked.title { remedies.append(.bottleDXMT(bottle.path)) }
-        }
         return LayerReading(
             layer: .nvapi, backend: .dxmt, source: "system32", card: card, driver: driver,
-            disagreement: disagreement, remedies: remedies)
-    }
-
-    /// Whether Wine's reading names `card` with Cuvee's driver.
-    private static func wineTells(_ wine: LayerReading, _ card: Card) -> Bool {
-        wine.card == card.fullName
-            && wine.driver.flatMap(driverNumber) == driverNumber(windowsDriver)
+            remedies: [.bottleDXMT(bottle.path)])
     }
 
     /// Whether a runner has a DXMT folder for its NVAPI to be read from.
@@ -431,26 +467,6 @@ extension Sample {
         case .absent, .notApplicable: return false
         default: return true
         }
-    }
-
-    /// The engine's rule for an NVAPI row against Wine's: its card against
-    /// the short name of Wine's, then its driver number against Wine's. A
-    /// Wine that names no card is not judged against.
-    static func nvapiDisagreement(card: String, driver: String, backend: GraphicsBackend, wine: LayerReading)
-        -> String?
-    {
-        if wine.whyUnknown == wineNamesMac { return nvapiDisagreesWithMac(card, backend: backend) }
-        let nvapi = subject(.nvapi, backend)
-        guard let wineCard = wine.card else { return nil }
-        let expected = Card.allCases.first { $0.fullName == wineCard }?.title ?? wineCard
-        var said: [String] = []
-        if card != expected { said.append("\(nvapi) says \(card), while Wine says \(expected).") }
-        if let wineDriver = wine.driver, let ours = driverNumber(driver), let theirs = driverNumber(wineDriver),
-            ours != theirs
-        {
-            said.append("\(nvapi) reports driver \(driver), while Wine reports \(wineDriver).")
-        }
-        return said.isEmpty ? nil : said.joined(separator: " ")
     }
 
     /// A driver version as one number, as the engine compares them: NVAPI's
@@ -475,12 +491,12 @@ extension Sample {
             let card = wineCard(runner)
             return LayerReading(
                 layer: .wine, source: "winemac.so", card: card.fullName, deviceID: deviceID(card),
-                driver: windowsDriver)
+                driver: windowsDriver, remedies: [.gpuIdentity])
         case .patchedEarlierIdentity:
             // The earlier scripts' identity named the RTX 5090.
             return LayerReading(
                 layer: .wine, source: "winemac.so", card: Card.rtx5090.fullName, deviceID: deviceID(.rtx5090),
-                driver: earlierWindowsDriver)
+                driver: earlierWindowsDriver, remedies: [.gpuIdentity])
         case .unsupported:
             let detail =
                 runner.wineParts.lazy.compactMap { part -> String? in
@@ -490,7 +506,7 @@ extension Sample {
                 layer: .wine, source: "winemac.so", whyUnknown: "winemac.so: \(detail).",
                 unsupported: UnsupportedFile(file: "winemac.so", detail: detail))
         default:
-            return LayerReading(layer: .wine, source: "winemac.so", whyUnknown: wineNamesMac)
+            return LayerReading(layer: .wine, source: "winemac.so", whyUnknown: wineNamesMac, remedies: [.gpuIdentity])
         }
     }
 }

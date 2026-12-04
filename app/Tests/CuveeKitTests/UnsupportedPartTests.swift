@@ -48,7 +48,7 @@ extension PreviewEngine {
 
 private let wineLine = "CrossOver 27.1's Wine: not supported yet, left as shipped."
 private let d3dmetalLine = "D3DMetal 3.0 (apple_gptk3): not supported yet, left as shipped."
-private let nvapiLine = "DXMT's NVAPI: not supported yet, left as shipped. Games see RTX 4090."
+private let nvapiLine = "DXMT's NVAPI: not supported yet, left as shipped. It tells games RTX 4090."
 
 @MainActor private func crossOver(_ model: AppModel) throws -> Runner {
     try #require(model.runners.first { $0.path == Sample.crossOver })
@@ -58,15 +58,15 @@ private let nvapiLine = "DXMT's NVAPI: not supported yet, left as shipped. Games
     model.log.map(\.text).filter { $0.contains("is not supported yet") }
 }
 
-@Test func aLineSaysWhatGamesSeeOnlyWhereTheEngineReadIt() {
+@Test func aLineSaysWhatThePartTellsGamesOnlyWhereTheEngineReadIt() {
     #expect(UnsupportedPart(part: "DXMT's NVAPI").line == "DXMT's NVAPI: not supported yet, left as shipped.")
     #expect(
         UnsupportedPart(part: "DXMT's NVAPI", tells: "RTX 4090").line
-            == "DXMT's NVAPI: not supported yet, left as shipped. Games see RTX 4090.")
-    // The engine's words for the Mac's own GPU read mid-sentence.
+            == "DXMT's NVAPI: not supported yet, left as shipped. It tells games RTX 4090.")
+    // The engine's words for the Apple GPU take "the" mid-sentence.
     #expect(
-        UnsupportedPart(part: "CrossOver 26.3's Wine", tells: "This Mac's GPU").line
-            == "CrossOver 26.3's Wine: not supported yet, left as shipped. Games see this Mac's GPU.")
+        UnsupportedPart(part: "CrossOver 26.3's Wine", tells: "Apple GPU").line
+            == "CrossOver 26.3's Wine: not supported yet, left as shipped. It tells games the Apple GPU.")
 }
 
 @Test func aPartIsNamedByItsRunnersReleaseOrItsGPTKFolder() {
@@ -96,6 +96,67 @@ private let nvapiLine = "DXMT's NVAPI: not supported yet, left as shipped. Games
     #expect(model.unsupportedParts(of: runner).map(\.line) == [wineLine, d3dmetalLine, nvapiLine])
     let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
     #expect(model.gamesSee(of: bottle, on: runner)?.value?.readings.contains { $0.unsupported != nil } == true)
+}
+
+@Test @MainActor func aFixHeldByAPartLeftAsShippedLeavesItToTheCardsPlainLine() async throws {
+    let model = await loaded(.unsupportedBuild)
+    let runner = try crossOver(model)
+    let games = try #require(model.gamesSee[runner.path]?.value)
+    // D3DMetal's NVAPI is left to do, and its fix is the Wine's row, which
+    // waits for a Wine Cuvee knows: the card says that Wine once, in its
+    // plain line, as the runner's row does.
+    #expect(games.remedies == [.gpuIdentity])
+    #expect(model.eligibility(of: .gpuIdentity, on: runner) == .unavailable(wineLine))
+    #expect(model.hold(of: .gpuIdentity, on: runner) == nil)
+    // The card's lines, top to bottom.
+    let fixes = games.remedies.flatMap { remedy in
+        [model.title(of: remedy, on: runner), model.hold(of: remedy, on: runner)].compactMap { $0 }
+    }
+    let lines =
+        model.unsupportedParts(of: runner).map(\.line) + games.notes + games.leftAsIs.map(\.sentence)
+        + games.leftToDo.flatMap { [$0.sentence] + [$0.leftAsIs?.sentence].compactMap { $0 } } + fixes
+    #expect(lines.filter { $0.contains(UnsupportedPart.leftAsShipped) } == [wineLine, d3dmetalLine, nvapiLine])
+    // Any other reason on the same runner is still said in full.
+    let gone = URL(filePath: "/Bottles/Gone", directoryHint: .isDirectory)
+    #expect(model.hold(of: .bottleDXMT(gone), on: runner) == AppModel.remedyBottleGone)
+}
+
+@Test @MainActor func aPartLeftToDoLeavesWhatItTellsToThatSentenceInEveryLineOfIt() async throws {
+    let engine = Forwarding(PreviewEngine(scenario: .unsupportedBuild, stepDelay: .zero))
+    let file = UnsupportedFile(file: "winemac.so", detail: "its device list is found 2 times")
+    let sentence = "Wine reports the Apple GPU, not the RTX 4090."
+    // The runner's Wine says it in what is left to do; each bottle's, being
+    // the runner's, says nothing of its own.
+    engine.runnerReading = GamesSee(readings: [
+        LayerReading(
+            layer: .wine, source: "winemac.so", verdict: .other, shortOfCard: sentence, tells: "Apple GPU",
+            unsupported: file)
+    ])
+    engine.bottleReadings[Sample.crossOver] = GamesSee(readings: [
+        LayerReading(
+            layer: .wine, source: "winemac.so", verdict: .other, runnerWide: true, tells: "Apple GPU", unsupported: file
+        )
+    ])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    let runner = try crossOver(model)
+    #expect(model.gamesSee[runner.path]?.value?.leftToDo.map(\.sentence) == [sentence])
+    #expect(model.unsupportedParts(of: runner).map(\.line) == [wineLine])
+}
+
+@Test @MainActor func aPartTellingThePickKeepsWhatItTellsInItsLine() async throws {
+    let engine = Forwarding(PreviewEngine(scenario: .unsupportedBuild, stepDelay: .zero))
+    let file = UnsupportedFile(file: "winemac.so", detail: "its device list is found 2 times")
+    engine.runnerReading = GamesSee(readings: [
+        LayerReading(layer: .wine, source: "winemac.so", verdict: .tells, tells: "RTX 4090", unsupported: file)
+    ])
+    engine.bottleReadings[Sample.crossOver] = GamesSee(readings: [])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    let runner = try crossOver(model)
+    #expect(
+        model.unsupportedParts(of: runner).map(\.line)
+            == ["CrossOver 27.1's Wine: not supported yet, left as shipped. It tells games RTX 4090."])
 }
 
 @Test @MainActor func aPartOnlyABottlesOwnFileNamesIsSaidOnItsRunnersPage() async throws {

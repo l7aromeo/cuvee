@@ -1,9 +1,28 @@
 import Foundation
 
 extension AppModel {
-    /// The card picked for `runner`, or the default card.
+    /// The card picked for `runner`, or, with none picked, its unpicked
+    /// card.
     public func card(for runner: Runner) -> Card {
-        picks[runner.path] ?? .default
+        picks[runner.path] ?? unpickedCard(of: runner)
+    }
+
+    /// The card a runner with no pick of its own reports: the one its Wine
+    /// is patched as, by Cuvee or by an earlier tool, so a runner patched
+    /// before it had a pick keeps what it holds; the default card while
+    /// Wine is not patched or holds no card Cuvee knows.
+    func unpickedCard(of runner: Runner) -> Card {
+        heldCard(of: runner) ?? .default
+    }
+
+    /// The card `runner`'s Wine is patched as, by Cuvee or by an earlier
+    /// tool, when it is one Cuvee knows.
+    func heldCard(of runner: Runner) -> Card? {
+        switch runner.wine {
+        case .patched: runner.card
+        case .patchedEarlierIdentity: runner.earlierCard
+        default: nil
+        }
     }
 
     /// Picks the card `runner` is to report. A card other than the one on
@@ -13,7 +32,9 @@ extension AppModel {
         guard !run.isRunning, card != self.card(for: runner) else { return }
         let before = pickState(of: ResultKey(.wine, runner.path))
         var picks = self.picks
-        picks[runner.path] = card == .default ? nil : card
+        // A pick of what the runner reports unpicked is no pick, so it
+        // follows the disk again.
+        picks[runner.path] = card == unpickedCard(of: runner) ? nil : card
         self.picks = picks
         cardStore.save(picks)
         queueCardPick(for: runner, from: before)
@@ -21,7 +42,7 @@ extension AppModel {
     }
 
     /// Forgets the picks of runners no longer listed, so a runner removed
-    /// and added again at the same place starts from the default card.
+    /// and added again at the same place starts from what its Wine holds.
     func prunePicks() {
         let listed = Set(runners.map(\.path))
         let kept = picks.filter { listed.contains($0.key) }
@@ -37,14 +58,17 @@ extension AppModel {
         return held
     }
 
-    /// The cards picked for the runners a job names; a runner left out
-    /// reports the default card.
+    /// The card each runner a job names reports, picked or unpicked; a
+    /// runner left out reports the default card.
     func cards(of runners: [URL]) -> [URL: Card] {
-        picks.filter { runners.contains($0.key) }
+        let named = self.runners.filter { runners.contains($0.path) }
+        return Dictionary(
+            named.map { ($0.path, card(for: $0)) }.filter { $0.1 != .default },
+            uniquingKeysWith: { first, _ in first })
     }
 
-    /// The listed runners of `kind` and the card each picks, when they do
-    /// not all pick the same one. A bottle's identity holds one card and
+    /// The listed runners of `kind` and the card each reports, picked or
+    /// unpicked, when they do not all report the same one. A bottle's identity holds one card and
     /// every runner of the family runs every bottle, so Cuvee then leaves
     /// bottles' identity as it is rather than let the last Apply win.
     public func cardConflict(of kind: RunnerKind) -> [(runner: Runner, card: Card)]? {
@@ -61,12 +85,16 @@ extension AppModel {
     }
 
     /// The sentence each page of the family shows while its runners pick
-    /// different cards: who picks which, and what the bottles hold, as read
-    /// from disk. A bottle whose settings cannot be read holds nothing known
-    /// and says so on its own row.
+    /// different cards: who picks which, or with no pick, what its Wine is
+    /// patched as, and what the bottles hold, as read from disk. A bottle
+    /// whose settings cannot be read holds nothing known and says so on its
+    /// own row.
     public func cardConflictNote(of kind: RunnerKind) -> String? {
         guard let conflict = cardConflict(of: kind) else { return nil }
-        let picked = conflict.map { "\($0.runner.name) picks the \($0.card.title)" }
+        let picked = conflict.map { runner, card in
+            picks[runner.path] == nil && heldCard(of: runner) == card
+                ? "\(runner.name) is patched as the \(card.title)" : "\(runner.name) picks the \(card.title)"
+        }
         return "Bottles are shared by every \(kind.title) and hold one card. "
             + Self.sentenceList(picked) + ", so Apply leaves the bottles' identity as it is. "
             + Self.holding(bottles.filter { $0.runner == kind && $0.unreadable == nil }.map(\.card))

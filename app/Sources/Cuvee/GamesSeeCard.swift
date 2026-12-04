@@ -2,18 +2,20 @@ import AppKit
 import CuveeKit
 import SwiftUI
 
-/// What games are told about the graphics card. Games mostly pick their
-/// NVIDIA path by the vendor, so where every layer agrees the card says it
-/// in one quiet line with a check. A layer that tells games something else,
-/// or could not be read, is the most important thing a page can show: then
-/// each layer gets its pill and the warning says what differs, in the
-/// engine's words.
+/// What games are told about the graphics card, judged against the card
+/// picked for the runner. Where every layer tells the pick the card says it
+/// in one quiet line with a check. Otherwise each layer gets its chip and
+/// "Left to do" lists, in the engine's words, each reading that tells
+/// another card, with what fixes it, as work to finish rather than an
+/// alarm. A chip off by its driver alone says "old driver". A bottle whose
+/// only shortfall is the runner's points to the runner's card.
 struct GamesSeeCard: View {
     let model: AppModel
-    /// The runner whose page shows the card, whose rows its remedies tick.
+    /// The runner whose page shows the card, whose rows its remedies tick
+    /// and whose picked card the layers are judged against.
     let runner: Runner
     let seen: Loadable<GamesSee>?
-    /// A bottle's row shows a smaller card.
+    /// A bottle's row shows a smaller card, without the title.
     var compact = false
 
     var body: some View {
@@ -21,7 +23,7 @@ struct GamesSeeCard: View {
         case nil, .idle?, .loading?:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Reading what games see…").foregroundStyle(Palette.secondaryInk)
+                Text("Reading what games are told…").foregroundStyle(Palette.secondaryInk)
             }
             .font(PageType.secondary)
         case .failed(let message)?:
@@ -31,39 +33,49 @@ struct GamesSeeCard: View {
         }
     }
 
-    /// Whether the card's notes already say why Wine names no card.
-    private static func notesSayWine(_ games: GamesSee) -> Bool {
-        if case .unknown = games.status(of: .wine) { true } else { false }
-    }
+    /// The card's title on a runner's page.
+    static let title = "What games are told"
 
     @ViewBuilder private func content(_ games: GamesSee) -> some View {
-        let agrees = Self.everyLayerAgrees(games)
+        let done = games.tellsThePick
+        let card = model.card(for: runner)
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-                if agrees {
-                    headline(games, agrees: true)
+                if !compact {
+                    // The chips sit on the title's line, which has room for
+                    // them.
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(Self.title).font(PageType.body).foregroundStyle(Palette.secondaryInk)
+                        if !done {
+                            Spacer(minLength: 8)
+                            chips(games)
+                        }
+                    }
+                    headline(games, card: card, done: done)
+                } else if done {
+                    headline(games, card: card, done: true)
                 } else {
-                    // The pills go under the line when one line cannot hold
+                    // The chips go under the line when one line cannot hold
                     // both.
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            headline(games, agrees: false)
+                            headline(games, card: card, done: false)
                             Spacer(minLength: 8)
-                            pills(games)
+                            chips(games)
                         }
                         VStack(alignment: .leading, spacing: 6) {
-                            headline(games, agrees: false)
-                            pills(games)
+                            headline(games, card: card, done: false)
+                            chips(games)
                         }
                     }
                 }
-                // A Wine that names no card says why, unless its note or its
-                // plain line already does.
-                if games.card == nil, !Self.notesSayWine(games),
-                    let wine = games.readings.first(where: { $0.layer == .wine }), wine.unsupported == nil,
-                    let why = wine.whyUnknown
-                {
-                    Text(why).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                // A bottle whose only shortfall is the runner's points to
+                // the runner's card, which says it and offers its fix.
+                if compact, let pointer = games.setOnRunner(named: runner.name) {
+                    Text(pointer)
+                        .font(PageType.secondary)
+                        .foregroundStyle(Palette.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 // The runner's page says each part Cuvee leaves as shipped
                 // once, for its own files and its bottles'.
@@ -89,17 +101,16 @@ struct GamesSeeCard: View {
                 }
                 ForEach(games.leftAsIs, id: \.self) { file in
                     LeftAsIsLine(file: file)
-                    // Where the layer agrees nothing else offers the way on.
+                    // Where the layer tells the pick nothing else offers the
+                    // way on.
                     if model.row(of: .otherDXMTBuild, on: runner) != nil {
                         RemedyLine(model: model, runner: runner, remedy: .otherDXMTBuild)
                     }
                 }
             }
             .accessibilityElement(children: .contain)
-            if !games.disagreeing.isEmpty {
-                DisagreementBlock(
-                    model: model, runner: runner, disagreements: games.disagreeing, remedies: games.remedies,
-                    compact: compact)
+            if !games.leftToDo.isEmpty {
+                LeftToDoBlock(model: model, runner: runner, items: games.leftToDo, remedies: games.remedies)
             }
         }
         // On a page the card spans the column like the cards below it.
@@ -110,127 +121,90 @@ struct GamesSeeCard: View {
         }
     }
 
-    /// True when Wine names a card and every other layer there tells games
-    /// the same: nothing differs and nothing is unknown.
-    static func everyLayerAgrees(_ games: GamesSee) -> Bool {
-        games.card != nil && games.disagreeing.isEmpty
-            && GamesSeeLayer.allCases.allSatisfy { layer in
-                switch games.status(of: layer) {
-                case .agrees, .absent: true
-                case .differs, .unknown: false
-                }
-            }
-    }
-
-    /// The vendor and model games are told, by Wine's device list, read as
-    /// one element; with a check when every layer agrees.
-    private func headline(_ games: GamesSee, agrees: Bool) -> some View {
+    /// Whether games are told the picked card, read as one element; with a
+    /// check when they are.
+    private func headline(_ games: GamesSee, card: CuveeKit.Card, done: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(Self.line(games))
+            Text(Self.line(card: card, done: done))
                 .font(compact ? PageType.secondary : PageType.body)
                 .foregroundStyle(Palette.ink)
-            if agrees {
+            if done {
                 Image(systemName: "checkmark.circle.fill")
                     .font(compact ? PageType.secondary : PageType.body)
                     .foregroundStyle(.green)
             }
         }
-        .help(Self.help(games, agrees: agrees))
+        .help(Self.help(games, card: card, done: done))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(String(Self.line(games).characters) + (agrees ? ". " + Self.help(games, agrees: true) : ""))
+        .accessibilityLabel(
+            Self.line(card: card, done: done) + (done ? ". " + Self.help(games, card: card, done: true) : ""))
     }
 
-    /// "Games see an NVIDIA GPU · RTX 4090", or what Wine names instead.
-    static func line(_ games: GamesSee) -> AttributedString {
-        var line = AttributedString(games.card == nil ? "Games see no NVIDIA GPU" : "Games see an NVIDIA GPU")
-        let model = games.card.map(Self.model(of:)) ?? games.tells(of: .wine)
-        if let model {
-            var rest = AttributedString(" · \(model)")
-            rest.foregroundColor = Palette.secondaryInk
-            line.append(rest)
-        }
-        return line
+    /// "Games are told RTX 4090", or that not every layer does yet.
+    static func line(card: CuveeKit.Card, done: Bool) -> String {
+        done ? "Games are told \(card.title)" : "Not every layer tells \(card.title) yet"
     }
 
-    /// What the line's tooltip adds: which layers agree, and the driver.
-    private static func help(_ games: GamesSee, agrees: Bool) -> String {
+    /// What the line's tooltip adds: which layers tell the card, and the
+    /// driver.
+    private static func help(_ games: GamesSee, card: CuveeKit.Card, done: Bool) -> String {
         let driver = games.driver.map { " Driver \($0)." } ?? ""
-        guard agrees else { return driver.trimmingCharacters(in: .whitespaces) }
-        let layers = GamesSeeLayer.allCases.filter { games.status(of: $0) != .absent }.map(\.title)
+        guard done else { return driver.trimmingCharacters(in: .whitespaces) }
+        let layers = GamesSeeLayer.allCases.filter { games.status(of: $0) == .tells }.map(\.title)
         let named =
             layers.count > 1
             ? layers.dropLast().joined(separator: ", ") + " and " + (layers.last ?? "")
             : layers.joined()
-        return "\(named) tell games the same card.\(driver)"
+        let verb = layers.count > 1 ? "tell" : "tells"
+        return "\(named) \(verb) games the \(card.title).\(driver)"
     }
 
-    /// Wine names the card in full; the line names the model, as NVAPI
-    /// does.
-    private static func model(of card: String) -> String {
-        CuveeKit.Card.allCases.first { $0.fullName == card }?.title
-            ?? (card.hasPrefix(nvidiaPrefix) ? String(card.dropFirst(nvidiaPrefix.count)) : card)
-    }
-
-    /// What Wine's full name starts with for every NVIDIA card it names.
-    private static let nvidiaPrefix = "NVIDIA GeForce "
-
-    private func pills(_ games: GamesSee) -> some View {
+    private func chips(_ games: GamesSee) -> some View {
         HStack(spacing: 6) {
             ForEach(GamesSeeLayer.allCases, id: \.self) { layer in
-                LayerPill(layer: layer, tells: games.tells(of: layer), status: games.status(of: layer))
+                LayerChip(
+                    layer: layer, title: games.chip(of: layer), status: games.status(of: layer),
+                    help: games.help(of: layer))
             }
         }
     }
 }
 
-/// The warning that layers disagree: orange, above everything else in the
-/// card's body, with each of the engine's sentences, each naming its
-/// backend, then what fixes them, once each: a button that queues the row
-/// whose Apply makes them agree, or the setting and file to change where
-/// Cuvee changes nothing.
-private struct DisagreementBlock: View {
+/// What is left before every layer tells the picked card: a small heading,
+/// then the engine's sentence on each reading that tells another, each
+/// naming its backend, then what fixes them, once each: a button that queues
+/// the row whose Apply does it, or the setting and file to change where
+/// Cuvee changes nothing. Calm, since it is work to finish.
+private struct LeftToDoBlock: View {
     let model: AppModel
     let runner: Runner
-    let disagreements: [Disagreement]
-    /// What makes them all agree, each once.
+    let items: [LeftToDo]
+    /// What fixes them all, each once.
     let remedies: [Remedy]
-    let compact: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("Games may see different cards", systemImage: "exclamationmark.triangle.fill")
-                .font(PageType.body.weight(.semibold))
-                .foregroundStyle(.orange)
-            ForEach(disagreements, id: \.self) { disagreement in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(disagreement.sentence)
-                        .font(PageType.body)
-                        .foregroundStyle(Palette.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let file = disagreement.leftAsIs {
-                        LeftAsIsLine(file: file)
-                    }
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Left to do")
+                .font(PageType.secondary.weight(.semibold))
+                .foregroundStyle(Palette.secondaryInk)
+            ForEach(items, id: \.self) { item in
+                Text(item.sentence)
+                    .font(PageType.secondary)
+                    .foregroundStyle(Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let file = item.leftAsIs {
+                    LeftAsIsLine(file: file)
                 }
-                .padding(.leading, 22)
             }
-            // One action under every warning, so readings fixed alike offer
+            // One action under every line, so readings fixed alike offer
             // one button.
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(remedies, id: \.self) { remedy in
-                    RemedyLine(model: model, runner: runner, remedy: remedy)
-                }
+            ForEach(remedies, id: \.self) { remedy in
+                RemedyLine(model: model, runner: runner, remedy: remedy)
             }
-            .padding(.leading, 22)
         }
-        .padding(compact ? 8 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Color.orange.opacity(Self.tint), in: .rect(cornerRadius: PanelMetrics.cornerRadius - 4, style: .continuous))
+        .accessibilityElement(children: .contain)
     }
-
-    /// How strongly the warning's background is tinted: enough to stand out
-    /// on the card in both modes without a border.
-    static let tint = 0.14
 }
 
 /// A file Cuvee cannot patch, in plain words: what it tells, what that
@@ -250,10 +224,11 @@ private struct LeftAsIsLine: View {
     }
 }
 
-/// One fix for a disagreement: what it does and its button. A row that can
+/// One fix for what is left to do: what it does and its button. A row that can
 /// be ticked is queued from here, a card picked first; one that cannot says
 /// why, a runner's blocker in a few words since the page says it once at
-/// the top; a setting Cuvee leaves alone opens its file's folder; another
+/// the top, and a part left as shipped only in the button's help, since
+/// the card's plain line says it; a setting Cuvee leaves alone opens its file's folder; another
 /// DXMT build is queued once the DXMT row would install one, and is the
 /// user's to choose in that row before.
 private struct RemedyLine: View {
@@ -316,34 +291,34 @@ private struct RemedyLine: View {
     }
 }
 
-/// One layer's pill: the layer and what it reports, with a check when it
-/// agrees with Wine, a warning when it tells games something else, a
-/// question mark when it could not be read. Each is an element of its own,
-/// read out with what the pill shows.
-private struct LayerPill: View {
+/// One layer's chip: the layer and what it tells, with a check when it
+/// tells the picked card, a warning when it tells another, grey when each
+/// bottle decides it or it could not be read. Each reading's detail is in
+/// the tooltip. Each is an element of its own, read out with what the chip
+/// shows.
+private struct LayerChip: View {
     let layer: GamesSeeLayer
-    let tells: String?
+    /// The layer and what it tells, from ``GamesSee/chip(of:)``.
+    let title: String
     let status: LayerStatus
+    let help: String
 
     var body: some View {
         switch status {
         case .absent:
             EmptyView()
-        case .agrees:
-            pill(symbol: "checkmark.circle.fill", tint: .green, help: "\(layer.title) agrees with Wine.")
-        case .differs(let sentences):
-            pill(symbol: "exclamationmark.triangle.fill", tint: .orange, help: sentences.joined(separator: "\n"))
-        case .unknown(let whys):
-            pill(symbol: "questionmark.circle", tint: .secondary, help: whys.joined(separator: "\n"))
+        case .tells:
+            chip(title: title, symbol: "checkmark.circle.fill", tint: .green)
+        case .other:
+            chip(title: title, symbol: "exclamationmark.triangle.fill", tint: .orange)
+        case .unknown:
+            chip(title: title, symbol: "questionmark.circle", tint: .secondary)
+        case .perBottle:
+            chip(title: "\(layer.title) · per bottle", symbol: "square.stack", tint: .secondary)
         }
     }
 
-    /// The layer's name and, where it was read, what it reports.
-    private var title: String {
-        tells.map { "\(layer.title) \($0)" } ?? layer.title
-    }
-
-    private func pill(symbol: String, tint: Color, help: String) -> some View {
+    private func chip(title: String, symbol: String, tint: Color) -> some View {
         Label(title, systemImage: symbol)
             .labelStyle(.titleAndIcon)
             .font(PageType.secondary.weight(.medium))
@@ -358,6 +333,6 @@ private struct LayerPill: View {
             .accessibilityLabel("\(title): \(help)")
     }
 
-    /// The pill's fill behind its tint.
+    /// The chip's fill behind its tint.
     static let fill = 0.15
 }

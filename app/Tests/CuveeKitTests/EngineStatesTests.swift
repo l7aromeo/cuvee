@@ -145,8 +145,12 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
 
 /// Every bottle of the family but "Broken", whose settings cannot be read:
 /// the job would fail on it, so it is left as it is.
-@Test @MainActor func applyTakesTheWholeFamily() async {
+@Test @MainActor func applyTakesTheWholeFamily() async throws {
     let model = await loaded(.allStates)
+    // CrossOver holds the earlier scripts' RTX 5090; with Preview on it
+    // too, every CrossOver reports one card.
+    let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    await model.pick(.rtx5090, for: preview)
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     guard case .applyWineIdentity(_, let bottles, _) = model.plannedJobs().first else {
         Issue.record("ticking a runner must plan a Wine job")

@@ -128,7 +128,7 @@ private func dxmtNVAPICard(_ seen: Loadable<GamesSee>?) -> String? {
         isSampleData: true)
     await model.refresh()
     let runner = try #require(model.runners.first { $0.path == preview })
-    let onPick = try await engine.inner.gamesSee(runner: preview, card: .rtx5090)
+    let onPick = try await engine.inner.gamesSee(runner: preview, card: .rtx4090)
     #expect(model.gamesSee[preview]?.value != onPick, "the two cards must read differently")
 
     // A check reads what games see, judged against the RTX 4090, and is
@@ -137,7 +137,7 @@ private func dxmtNVAPICard(_ seen: Loadable<GamesSee>?) -> String? {
     let check = Task { await model.refresh() }
     #expect(await eventually { engine.held > 0 })
     engine.letNewReadsThrough()
-    await model.pick(.rtx5090, for: runner)
+    await model.pick(.rtx4090, for: runner)
     #expect(model.gamesSee[preview]?.value == onPick)
 
     // The check ends last; its reading is older than the pick's.

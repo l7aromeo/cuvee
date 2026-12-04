@@ -475,6 +475,7 @@ impl Engine {
         let (wine, card) = by_card(kind, |identity| {
             self.wine_identity_status(install, identity)
         });
+        let earlier_card = earlier_card(kind, &wine);
         Runner {
             kind: RunnerKind::CrossOver,
             name: install.name.clone(),
@@ -486,6 +487,7 @@ impl Engine {
                 .and_then(runner::wine_version),
             wine: wine.unwrap_or_else(unsupported),
             card,
+            earlier_card,
             gptk: install
                 .gptk
                 .iter()
@@ -523,6 +525,7 @@ impl Engine {
         let (wine, card) = by_card(kind, |identity| {
             self.yaagl_identity_status(install, identity)
         });
+        let earlier_card = earlier_card(kind, &wine);
         Runner {
             kind: RunnerKind::Yaagl,
             name: install.name(),
@@ -534,6 +537,7 @@ impl Engine {
                 .and_then(runner::wine_version),
             wine: wine.unwrap_or_else(unsupported),
             card,
+            earlier_card,
             gptk: Vec::new(),
             dxmt_present: install.dxmt_dir.is_some(),
             render_backend: install.render_backend(&self.paths),
@@ -542,9 +546,9 @@ impl Engine {
     }
 
     /// What each layer of the runner at `runner` tells a game about the
-    /// GPU, read from its files as they are now, with what makes a
-    /// disagreement agree when the runner reports `card`. The rules are in
-    /// the `games_see` module.
+    /// GPU, read from its files as they are now, each layer judged against
+    /// `card`, the card picked for the runner, with what makes it tell it.
+    /// The rules are in the `games_see` module.
     pub fn games_see(&self, runner: &Path, card: Card) -> Result<GamesSee> {
         if let Some(install) = yaagl::inspect(runner) {
             return Ok(games_see::yaagl(&self.paths, &install, card));
@@ -1109,6 +1113,18 @@ fn by_card(
         }
     }
     (first, None)
+}
+
+/// The card an earlier tool's identity in Wine names, when `wine` reads as
+/// one: [`by_card`] has already tried every card of Cuvee's, so what is
+/// left is a tool's.
+fn earlier_card(kind: RunnerKind, wine: &Result<Report>) -> Option<Card> {
+    matches!(
+        wine.as_ref().map(|r| &r.summary),
+        Ok(Summary::PatchedEarlierIdentity)
+    )
+    .then(|| kind.earlier_card())
+    .flatten()
 }
 
 #[cfg(test)]

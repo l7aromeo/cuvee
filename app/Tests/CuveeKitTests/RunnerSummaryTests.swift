@@ -119,38 +119,77 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
     #expect(model.statusLabel(of: runner(wine: .partlyPatched)) == "Needs attention")
 }
 
-@Test @MainActor func aDisagreementInABottleOnTheRunnersPageNeedsAttention() async throws {
+@Test @MainActor func anotherCardInABottleOnTheRunnersPageNeedsAttention() async throws {
     let engine = Forwarding(PreviewEngine(scenario: .twoCrossOvers, stepDelay: .zero))
+    let wine = LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090", verdict: .tells)
+    engine.runnerReading = GamesSee(readings: [wine])
     engine.bottleReadings[Sample.crossOverPreview] = GamesSee(readings: [
-        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090"),
-        LayerReading(layer: .nvapi, card: "RTX 4090", disagreement: Sample.dxmtNVAPIDisagrees),
+        wine,
+        LayerReading(layer: .nvapi, card: "RTX 4090", verdict: .other, shortOfCard: Sample.dxmtNVAPIShortOf5090),
     ])
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
-    #expect(model.gamesSee[Sample.crossOverPreview]?.value?.disagreements == [])
+    #expect(model.gamesSee[Sample.crossOverPreview]?.value?.tellsAnother == false)
     let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(preview.wine == .patched)
     #expect(model.status(of: preview) == .needsAttention)
-    #expect(model.statusLabel(of: preview) == "Needs attention: games may see different cards")
-    // The same bottle under the unpatched CrossOver is read with that one's
-    // Wine, so Preview's sentence does not show there.
+    #expect(model.statusLabel(of: preview) == "Needs attention: games are told another card")
+    // The same bottle under the unpatched CrossOver is read as that one
+    // runs it, so Preview's sentence does not show there.
     let crossOver = try #require(model.runners.first { $0.path == Sample.crossOver })
     let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
     let under = try #require(model.gamesSee(of: bottle, on: crossOver)?.value)
-    #expect(!under.disagreements.contains(Sample.dxmtNVAPIDisagrees))
+    #expect(!under.leftToDo.map(\.sentence).contains(Sample.dxmtNVAPIShortOf5090))
 }
 
-@Test @MainActor func aDisagreementInTheRunnersOwnReadingNeedsAttention() async throws {
+@Test @MainActor func anotherCardInTheRunnersOwnReadingNeedsAttention() async throws {
     let engine = Forwarding(PreviewEngine(scenario: .noBottles, stepDelay: .zero))
     engine.runnerReading = GamesSee(readings: [
-        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090"),
-        LayerReading(layer: .nvapi, card: "RTX 4090", disagreement: Sample.dxmtNVAPIDisagrees),
+        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090", verdict: .tells),
+        LayerReading(layer: .nvapi, card: "RTX 4090", verdict: .other, shortOfCard: Sample.dxmtNVAPIShortOf5090),
     ])
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     let yaagl = try #require(model.runners.first { $0.path == Sample.yaagl })
     #expect(yaagl.wine == .patched)
     #expect(model.status(of: yaagl) == .needsAttention)
+}
+
+@Test @MainActor func aRunnerCuveeNeverChangedStaysGreyThoughItsGamesAreToldAnotherCard() async throws {
+    let engine = Forwarding(PreviewEngine(scenario: .typical, stepDelay: .zero))
+    engine.runnerReading = GamesSee(readings: [
+        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090", verdict: .tells),
+        LayerReading(layer: .nvapi, card: "RTX 4090", verdict: .other, shortOfCard: Sample.dxmtNVAPIShortOf5090),
+    ])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    // Yaagl ZZZ OS: Wine and DXMT as shipped.
+    let untouched = try #require(model.runners.first { $0.path == Sample.yaaglZZZ })
+    #expect(model.gamesAreToldAnotherCard(on: untouched))
+    #expect(model.status(of: untouched) == .untouched)
+    #expect(model.statusLabel(of: untouched) == "Not changed by Cuvee")
+    // Yaagl OS: Wine patched by Cuvee, so the same reading needs attention.
+    let changed = try #require(model.runners.first { $0.path == Sample.yaagl })
+    #expect(model.status(of: changed) == .needsAttention)
+    #expect(model.statusLabel(of: changed) == "Needs attention: games are told another card")
+}
+
+@Test(arguments: [
+    (PatchState.patched, ComponentState.notApplicable, ComponentState.notApplicable, true),
+    (.partlyPatched, .notApplicable, .notApplicable, true),
+    (.patchedUnsigned, .notApplicable, .notApplicable, true),
+    (.original, .installed(version: "3.0"), .notApplicable, true),
+    (.original, .notApplicable, .installed(version: "v0.80"), true),
+    (.patchedEarlierIdentity, .notApplicable, .installed(version: "v0.80"), true),
+    (.original, .stock(version: "3.0"), .stock(version: "v0.71"), false),
+    (.patchedEarlierIdentity, .notApplicable, .notApplicable, false),
+    (.unsupported(reason: "unknown build"), .notApplicable, .notApplicable, false),
+    (.missing, .notApplicable, .notApplicable, false),
+])
+func cuveeHasChangedARunnerWhenItsIdentityOrAnInstallOfItsIsThere(
+    _ wine: PatchState, _ gptk: ComponentState, _ dxmt: ComponentState, _ changed: Bool
+) {
+    #expect(AppModel.isChangedByCuvee(runner(wine: wine, gptk: gptk, dxmt: dxmt)) == changed)
 }
 
 @Test @MainActor func anUnpatchedWineWithCuveesComponentsIsConsistent() async {
@@ -164,7 +203,11 @@ func aRunnerNotFullyPatchedSaysWhatItReports(_ wine: PatchState, _ card: String)
 
 @Test @MainActor func theIdentityRowTellsOfEveryBottleItsOwnRunLeftAndNoOthers() async throws {
     let engine = Forwarding(PreviewEngine(scenario: .twoCrossOvers, stepDelay: .zero))
-    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    // CrossOver picks the RTX 5090 CrossOver Preview is patched as, so the
+    // identity job takes every bottle.
+    let model = AppModel(
+        engine: engine, sessionStore: MemorySessionStore(),
+        cardStore: MemoryCardStore([Sample.crossOver: .rtx5090]), isSampleData: true)
     await model.refresh()
     let crossOver = try #require(model.runners.first { $0.path == Sample.crossOver })
     let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
