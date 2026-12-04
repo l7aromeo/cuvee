@@ -9,4 +9,19 @@ public enum AccessibilityID {
     /// A runner page's title. It reads the runner's name, as the sidebar
     /// row that opens the page does.
     public static let runnerPageTitle = "runner-page.title"
+    /// A runner page's scroll view, as wide as the page panel.
+    public static let runnerPage = "runner-page"
+    /// A runner page's content inside its scroll view: as wide as the
+    /// scroll view lays it, less a legacy scroller's slot, with the page's
+    /// column centred in it. An empty element behind the content, since a
+    /// container reports only the union of its children's frames.
+    public static let runnerPageContent = "runner-page.content"
+    /// The Games see card at the top of a runner page; each bottle has one
+    /// too, without this identifier.
+    public static let runnerGamesSee = "runner-page.games-see"
+    /// The card of a runner's notes at the page panel's foot.
+    public static let runnerNotes = "runner-page.notes"
+    /// A runner's DXMT build picker. Its label, Build, is the label of
+    /// nothing else on the page, but a picker shows no label to find it by.
+    public static let dxmtBuildPicker = "runner-page.dxmt-build"
 }

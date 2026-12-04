@@ -297,10 +297,10 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     #expect(
         model.eligibility(of: preview, in: .gptk)
             == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
-    model.chosenGPTKVersionID = Sample.gptkVersions[1].id
+    model.gptkPicks[Sample.crossOverPreview] = Sample.gptkVersions[1].id
     #expect(
         model.eligibility(of: preview, in: .gptk)
-            == .change("Ticking it installs \(Sample.gptkVersions[1].version) in place of 4.0 beta 3."))
+            == .change("install \(Sample.gptkVersions[1].version) in place of 4.0 beta 3"))
 }
 
 @Test @MainActor func dxmtCanBeAppliedOnceItsBuildsAreListed() async {
@@ -334,25 +334,29 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
 @Test @MainActor func gptkDefaultsToTheLatestVersion() async throws {
     let (model, _, _) = model(.fresh, session: signedIn)
     await model.refresh()
-    #expect(model.chosenGPTKVersion?.version == "4.0 beta 3")
-    model.chosenGPTKVersionID = Sample.gptkVersions[2].id
-    #expect(model.chosenGPTKVersion?.version == "3.0")
+    let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    #expect(model.chosenGPTKVersion(for: preview)?.version == "4.0 beta 3")
+    model.gptkPicks[Sample.crossOverPreview] = Sample.gptkVersions[2].id
+    #expect(model.chosenGPTKVersion(for: preview)?.version == "3.0")
 }
 
 @Test @MainActor func dxmtDefaultsToTheLatestRelease() async throws {
     let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero)
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
-    // The sample lists the release first; the default must not depend on that.
+    // CrossOver Preview holds the v0.71 it shipped with; the picker starts
+    // on the newest release all the same.
     let builds = try #require(model.dxmtBuilds.value)
-    #expect(model.chosenDXMTBuild == builds.first(where: \.isRelease))
-    #expect(model.chosenDXMTBuild?.shortName == "v0.80")
+    let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
+    #expect(model.chosenDXMTBuild(for: preview) == builds.first(where: \.isRelease))
+    #expect(model.chosenDXMTBuild(for: preview)?.shortName == "v0.80")
 }
 
 @Test @MainActor func dxmtReleaseIsChosenEvenWhenCommitsComeFirst() async throws {
     let model = AppModel(engine: CommitsFirstEngine(), sessionStore: MemorySessionStore(), isSampleData: true)
     await model.loadDXMTBuilds()
-    #expect(model.chosenDXMTBuild?.shortName == "v0.80")
+    // A runner with no DXMT of its own starts on the newest release.
+    #expect(model.dxmtStableBuilds.first?.shortName == "v0.80")
 }
 
 private struct CommitsFirstEngine: PatchEngine {
@@ -436,7 +440,7 @@ private struct CommitsFirstEngine: PatchEngine {
 @Test @MainActor func gptkInstallUsesTheChosenVersionAndSession() async throws {
     let (model, _, _) = model(.fresh, session: signedIn)
     await model.refresh()
-    model.chosenGPTKVersionID = Sample.gptkVersions[1].id
+    model.gptkPicks[Sample.crossOverPreview] = Sample.gptkVersions[1].id
     model.setSelected(true, Sample.crossOverPreview, in: .gptk)
     // The listing renewed the session; the install takes it as it is now.
     let session = try #require(model.appleSession)

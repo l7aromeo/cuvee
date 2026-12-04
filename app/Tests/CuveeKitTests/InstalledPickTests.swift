@@ -3,10 +3,10 @@ import Testing
 
 @testable import CuveeKit
 
-// The DXMT build picker starts on the build that is installed, the Direct3D
-// 12 switch shows what is on disk until a DXMT change is queued, and a row
-// whose picker asks for something other than what it holds says what
-// ticking it does.
+// Each runner's DXMT build picker starts on the newest release and its badge
+// names the build that runner holds; its Direct3D 12 switch shows what is on
+// disk until a DXMT change is queued, and a row whose picker asks for
+// something other than what it holds says what the change does.
 
 @MainActor
 private func loaded(_ engine: any PatchEngine) async -> AppModel {
@@ -56,105 +56,134 @@ private struct PreviewDXMT: PatchEngine {
 
 // MARK: - Where the build picker starts
 
-@Test @MainActor func theBuildPickerStartsOnTheInstalledBuildOfMain() async throws {
+@Test @MainActor func thePickerStartsOnTheNewestReleaseBesideABuildOfMain() async throws {
     let model = await loaded(.dxmtFromMain)
-    #expect(model.chosenDXMTBuild == (try build("f0f9000")))
-    #expect(model.dxmtPickerChoice == nil)
-    #expect(model.installedVersion("f0f9000", in: .dxmt, queued: false) == .chosen("f0f9000"))
-    #expect(
-        model.eligibility(of: try preview(model), in: .dxmt)
-            == .redo("Already has f0f9000. Ticking it installs it again from scratch."))
-    // The build installed is chosen, so nothing offers to switch to it.
-    #expect(model.dxmtD3D12Build == nil)
+    let preview = try preview(model)
+    #expect(model.chosenDXMTBuild(for: preview) == (try build("v0.80")))
+    #expect(model.dxmtPickerChoice(of: preview) == nil)
+    // The badge names the build the runner has.
+    #expect(model.badgeText(of: preview.dxmt, in: .dxmt, of: preview.path, queued: false) == "f0f9000 · v0.80 is older")
+    // The default is no pick: nothing is queued.
+    #expect(model.eligibility(of: preview, in: .dxmt) == .change("install v0.80 in place of f0f9000"))
+    #expect(model.tickedCount == 0)
 }
 
-@Test @MainActor func aReleaseNewerThanTheInstalledBuildIsWhereThePickerStarts() async throws {
+@Test @MainActor func thePickerStartsOnTheNewestReleaseBesideAnOlderOne() async throws {
     let model = await loaded(PreviewDXMT(dxmt: .installed(version: "v0.74")))
-    #expect(model.chosenDXMTBuild == (try build("v0.80")))
-    #expect(
-        model.eligibility(of: try preview(model), in: .dxmt) == .change("Ticking it installs v0.80 in place of v0.74."))
+    let preview = try preview(model)
+    #expect(model.chosenDXMTBuild(for: preview) == (try build("v0.80")))
+    #expect(model.badgeText(of: preview.dxmt, in: .dxmt, of: preview.path, queued: false) == "v0.74 · v0.80 is newer")
+    #expect(model.tickedCount == 0)
 }
 
-@Test @MainActor func runnersHoldingDifferentBuildsStartOnTheNewestRelease() async throws {
+@Test @MainActor func aRunnerOnTheNewestReleaseHasItChosen() async throws {
+    let model = await loaded(PreviewDXMT(dxmt: .installed(version: "v0.80")))
+    let preview = try preview(model)
+    #expect(model.chosenDXMTBuild(for: preview) == (try build("v0.80")))
+    #expect(model.badgeText(of: preview.dxmt, in: .dxmt, of: preview.path, queued: false) == "v0.80")
+}
+
+@Test @MainActor func runnersHoldingDifferentBuildsBothStartOnTheNewestRelease() async throws {
     // CrossOver holds v0.80, CrossOver Preview a build of main.
     let model = await loaded(.dxmtD3D12)
-    #expect(model.installedDXMTBuild == nil)
-    #expect(model.chosenDXMTBuild == (try build("v0.80")))
+    let crossOver = try #require(model.runners.first { $0.path == Sample.crossOver })
+    #expect(model.chosenDXMTBuild(for: crossOver) == (try build("v0.80")))
+    #expect(model.chosenDXMTBuild(for: try preview(model)) == (try build("v0.80")))
 }
 
-@Test @MainActor func anInstalledBuildTheListingDoesNotHoldIsNoStart() async throws {
+@Test @MainActor func aYaaglEditionsBadgeNamesItsOwnBuildBesideACrossOverOnMain() async throws {
+    // #104: CrossOver Preview holds f0f9000, Yaagl OS the v0.74 it shipped
+    // with. The Yaagl page named CrossOver's build. Each page's picker
+    // starts on the newest release; each badge names its runner's build.
+    let model = await loaded(.dxmtFromMain)
+    let yaagl = try #require(model.runners.first { $0.path == Sample.yaagl })
+    let preview = try preview(model)
+    #expect(model.chosenDXMTBuild(for: yaagl) == (try build("v0.80")))
+    #expect(model.chosenDXMTBuild(for: preview) == (try build("v0.80")))
+    #expect(model.dxmtPickerChoice(of: yaagl) == nil)
+    #expect(model.badgeText(of: yaagl.dxmt, in: .dxmt, of: yaagl.path, queued: false) == "Shipped v0.74")
+    #expect(model.badgeText(of: preview.dxmt, in: .dxmt, of: preview.path, queued: false) == "f0f9000 · v0.80 is older")
+}
+
+@Test @MainActor func anInstalledBuildTheListingDoesNotHoldIsNamedOnItsBadge() async throws {
     let model = await loaded(PreviewDXMT(dxmt: .installed(version: "0123abc")))
-    #expect(model.installedDXMTBuild == nil)
-    #expect(model.chosenDXMTBuild == (try build("v0.80")))
+    let preview = try preview(model)
+    #expect(model.chosenDXMTBuild(for: preview) == (try build("v0.80")))
+    #expect(model.badgeText(of: preview.dxmt, in: .dxmt, of: preview.path, queued: false) == "0123abc · v0.80 chosen")
 }
 
-@Test @MainActor func aReleaseChosenBesideTheInstalledBuildStaysChosen() async throws {
+@Test @MainActor func aReleasePickedBesideTheInstalledBuildStaysPicked() async throws {
     let model = await loaded(.dxmtFromMain)
-    let release = try build("v0.80")
-    model.dxmtPickerChoice = release.id
-    #expect(model.chosenDXMTBuild == release)
-    #expect(model.dxmtPickerChoice == release.id)
-    #expect(
-        model.eligibility(of: try preview(model), in: .dxmt)
-            == .change("Ticking it installs v0.80 in place of f0f9000."))
+    let preview = try preview(model)
+    let release = try build("v0.74")
+    model.setDXMTPick(release.id, for: preview)
+    #expect(model.chosenDXMTBuild(for: preview) == release)
+    #expect(model.dxmtPickerChoice(of: preview) == release.id)
+    #expect(model.eligibility(of: preview, in: .dxmt) == .change("install v0.74 in place of f0f9000"))
 
     await model.loadDXMTBuilds()
 
-    #expect(model.chosenDXMTBuild == release)
+    #expect(model.chosenDXMTBuild(for: preview) == release)
 }
 
-@Test @MainActor func theInstalledBuildChosenByNameIsTheDefaultAgain() async throws {
+@Test @MainActor func theDefaultPickedByNameIsNoPick() async throws {
     let model = await loaded(.dxmtFromMain)
-    model.chosenDXMTBuildID = try build("f0f9000").id
-    #expect(model.dxmtPickerChoice == nil)
+    let preview = try preview(model)
+    model.dxmtPicks[preview.path] = try build("v0.80").id
+    #expect(model.dxmtPickerChoice(of: preview) == nil)
 
     await model.loadDXMTBuilds()
 
-    #expect(model.chosenDXMTBuildID == nil)
+    #expect(model.dxmtPicks[preview.path] == nil)
 }
 
 // MARK: - The Direct3D 12 switch
 
-@Test @MainActor func switchingToABuildWithDirect3D12QueuesNothingAndSaysHow() async throws {
+@Test @MainActor func switchingToABuildWithDirect3D12QueuesItOnThePage() async throws {
     // The report's case: v0.80 chosen, "Use f0f9000 from main" pressed.
     let model = await loaded(PreviewDXMT(dxmt: .installed(version: "v0.80")))
-    model.chooseDXMTD3D12Build()
+    let preview = try preview(model)
+    model.chooseDXMTD3D12Build(for: preview)
 
-    #expect(model.chosenDXMTBuild == (try build("f0f9000")))
-    #expect(!model.isDXMTQueued)
-    #expect(!model.dxmtD3D12Shown)
-    #expect(model.dxmtD3D12Hint == "Tick DXMT to turn Direct3D 12 on.")
+    #expect(model.chosenDXMTBuild(for: preview) == (try build("f0f9000")))
+    #expect(model.isSelected(Sample.crossOverPreview, in: .dxmt))
+    #expect(model.dxmtD3D12Shown(for: preview))
 }
 
 @Test @MainActor func onceDXMTIsQueuedTheSwitchShowsTheChange() async throws {
     let model = await loaded(.dxmtFromMain)
+    let preview = try preview(model)
+    model.setDXMTPick(try build("f0f9000").id, for: preview)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
-    #expect(!model.dxmtD3D12Shown)
-    model.wantsDXMTD3D12 = true
+    #expect(!model.dxmtD3D12Shown(for: preview))
+    model.d3d12Choices[preview.path] = true
 
-    #expect(model.dxmtD3D12Shown)
-    #expect(model.dxmtD3D12Hint == nil)
+    #expect(model.dxmtD3D12Shown(for: preview))
 }
 
 @Test @MainActor func direct3D12OnDiskShowsOnUntilAChangeTurnsItOff() async throws {
     let model = await loaded(PreviewDXMT(dxmt: .installed(version: "f0f9000"), hasD3D12: true))
-    #expect(model.dxmtD3D12Shown)
-    #expect(model.dxmtD3D12Hint == "Tick DXMT to turn Direct3D 12 off.")
+    let preview = try preview(model)
+    #expect(model.dxmtD3D12Shown(for: preview))
+    model.setDXMTPick(try build("f0f9000").id, for: preview)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
-    model.wantsDXMTD3D12 = false
+    model.d3d12Choices[preview.path] = false
 
-    #expect(!model.dxmtD3D12Shown)
+    #expect(!model.dxmtD3D12Shown(for: preview))
 }
 
-@Test @MainActor func untickingTheLastDXMTRowForgetsTheSwitch() async throws {
+@Test @MainActor func untickingTheDXMTRowForgetsItsSwitch() async throws {
     let model = await loaded(.dxmtFromMain)
+    let preview = try preview(model)
+    model.setDXMTPick(try build("f0f9000").id, for: preview)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
-    model.wantsDXMTD3D12 = true
+    model.d3d12Choices[preview.path] = true
+    #expect(model.dxmtD3D12Shown(for: preview))
 
     model.setSelected(false, Sample.crossOverPreview, in: .dxmt)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
 
-    #expect(!model.dxmtD3D12Shown)
+    #expect(!model.dxmtD3D12Shown(for: preview))
 }
 
 // MARK: - What ticking a row does

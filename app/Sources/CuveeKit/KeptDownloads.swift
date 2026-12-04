@@ -1,9 +1,36 @@
 import Foundation
 
 extension AppModel {
-    /// Reads how much space the downloads kept for reuse take.
+    /// Reads how much space the downloads kept for reuse take, and which
+    /// of the versions and builds offered are among them.
     func loadKeptDownloads() async {
         keptDownloads = try? await engine.keptDownloadsSize()
+        await loadKeptGPTK()
+        await loadKeptDXMT()
+    }
+
+    /// Asks the engine which GPTK versions the pickers offer are kept.
+    func loadKeptGPTK() async {
+        var kept = Set<String>()
+        for version in gptkPickerVersions where await engine.isKept(version) { kept.insert(version.id) }
+        keptGPTKIDs = kept
+    }
+
+    /// Asks the engine which DXMT builds listed are kept.
+    func loadKeptDXMT() async {
+        var kept = Set<String>()
+        for build in dxmtBuilds.value ?? [] where await engine.isKept(build) { kept.insert(build.id) }
+        keptDXMTIDs = kept
+    }
+
+    /// True when `job` installs a download kept for reuse, which it then
+    /// downloads no more.
+    func usesKeptDownload(_ job: Job) -> Bool {
+        switch job {
+        case .installGPTK(let version, _, _, _, _): keptGPTKIDs.contains(version.id)
+        case .installDXMT(let build?, _, _, _, _): keptDXMTIDs.contains(build.id)
+        default: false
+        }
     }
 
     /// What the Activity page says about the downloads kept for reuse; nil

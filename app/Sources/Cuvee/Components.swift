@@ -1,3 +1,4 @@
+import CuveeIdentifiers
 import CuveeKit
 import SwiftUI
 
@@ -80,31 +81,53 @@ enum BottleIdentityText {
     }
 }
 
-/// The GPTK versions Apple offers, or why there are none, in the engine's
-/// words. Shared by every CrossOver page: one version is chosen for all.
 /// The card a runner is to report: the two most asked for first, then the
-/// rest. Every card offered has its identity cited end to end.
+/// rest. Every card offered has its identity cited end to end. Under it, what
+/// a pick does and does not do, so a bigger card is not taken for speed.
 struct CardPicker: View {
     @Bindable var model: AppModel
     let runner: Runner
 
     var body: some View {
-        Picker(
-            "Card",
-            selection: Binding(
-                get: { model.card(for: runner) },
-                set: { card in Task { await model.pick(card, for: runner) } })
-        ) {
-            ForEach(CuveeKit.Card.featured, id: \.self) { Text($0.title).tag($0) }
-            Divider()
-            ForEach(CuveeKit.Card.others, id: \.self) { Text($0.title).tag($0) }
+        VStack(alignment: .leading, spacing: 6) {
+            Picker(
+                "Card",
+                selection: Binding(
+                    get: { model.card(for: runner) },
+                    set: { card in Task { await model.pick(card, for: runner) } })
+            ) {
+                ForEach(CuveeKit.Card.featured, id: \.self) { Text($0.title).tag($0) }
+                Divider()
+                ForEach(CuveeKit.Card.others, id: \.self) { Text($0.title).tag($0) }
+            }
+            .disabled(model.run.isRunning)
+            Group {
+                Text(Self.whatItDoes)
+                if model.card(for: runner) == .rtx5090 {
+                    Text(Self.newestCard)
+                }
+            }
+            .font(PageType.secondary)
+            .foregroundStyle(Palette.secondaryInk)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .disabled(model.run.isRunning)
     }
+
+    /// Said under the picker, so a bigger card is not mistaken for speed.
+    static let whatItDoes =
+        "Changes only what games are told; it doesn't make anything faster. RTX 4090 suits most games."
+
+    /// Said when the newest card is picked: games offer DLSS features by
+    /// the card's generation.
+    static let newestCard = "Some games may then offer DLSS features the Mac can't run."
 }
 
+/// The GPTK versions Apple offers, or why there are none, in the engine's
+/// words. Each runner has its own pick.
 struct GPTKVersionPicker: View {
     @Bindable var model: AppModel
+    /// The page the picker is on: a pick queues its runner's install.
+    let runner: Runner
 
     var body: some View {
         switch model.gptkVersions {
@@ -139,13 +162,21 @@ struct GPTKVersionPicker: View {
             failure(message, symbol: "tray", tint: .secondary)
         case .failed(let message):
             failure(message, symbol: "exclamationmark.octagon.fill", tint: .red)
-        case .loaded(let versions):
-            Picker("Version", selection: $model.chosenGPTKVersionID) {
-                if let latest = versions.first {
+        case .loaded:
+            // The default, Apple's newest, is listed once at the top; then
+            // the rest of the versions offered.
+            let offered = model.gptkPickerVersions
+            Picker(
+                "Version",
+                selection: Binding(
+                    get: { model.gptkPickerChoice(of: runner) },
+                    set: { model.pickGPTKVersion($0, for: runner) })
+            ) {
+                if let latest = offered.first {
                     Text("Latest (\(latest.version))").tag(String?.none)
                 }
                 Divider()
-                ForEach(versions.dropFirst()) { version in
+                ForEach(offered.dropFirst()) { version in
                     Text(label(version)).tag(Optional(version.id))
                 }
             }
@@ -188,11 +219,14 @@ struct DownloadRow: View {
                     .controlSize(.small)
                     .disabled(model.isCancelling)
             }
-            Text(amount).font(.caption).foregroundStyle(Palette.secondaryInk).monospacedDigit()
+            Text(DownloadText.amount(progress)).font(.caption).foregroundStyle(Palette.secondaryInk).monospacedDigit()
         }
     }
+}
 
-    private var amount: String {
+/// How much of a download has come, as the rows and the footer say it.
+enum DownloadText {
+    static func amount(_ progress: DownloadProgress) -> String {
         let received = progress.received.formatted(.byteCount(style: .file))
         guard let total = progress.total else { return "\(received) downloaded" }
         return "\(received) of \(total.formatted(.byteCount(style: .file)))"
@@ -221,17 +255,18 @@ struct GPTKTermsSheet: View {
     }
 }
 
-/// DXMT's build picker and Direct3D 12 switch, shared by every page with a
-/// DXMT row: one build is chosen for all.
+/// A runner's DXMT build picker and Direct3D 12 switch: each runner has
+/// its own pick.
 struct DXMTControls: View {
     @Bindable var model: AppModel
-    /// The family of the page: Yaagl's launcher has no use for Direct3D 12.
-    let kind: RunnerKind
+    /// The page's runner: a pick queues its install. Yaagl's launcher has
+    /// no use for Direct3D 12.
+    let runner: Runner
 
     var body: some View {
         buildPicker
         if model.dxmtBuilds.value != nil {
-            switch kind {
+            switch runner.kind {
             case .crossover: d3d12
             case .yaagl:
                 Note(text: AppModel.yaaglD3D12, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
@@ -240,29 +275,26 @@ struct DXMTControls: View {
     }
 
     /// The switch: what is on disk until a DXMT change is queued, then
-    /// what that change does. Before, how to queue one; after, when the
-    /// chosen build cannot take it, why and the way to a build that can.
+    /// what that change does. Turning it away from the disk queues DXMT on
+    /// this page's runner. When the chosen build cannot take it, why and
+    /// the way to a build that can.
     @ViewBuilder private var d3d12: some View {
         HStack(spacing: 8) {
             Toggle(
                 "Direct3D 12",
-                isOn: Binding(get: { model.dxmtD3D12Shown }, set: { model.wantsDXMTD3D12 = $0 })
+                isOn: Binding(
+                    get: { model.dxmtD3D12Shown(for: runner) }, set: { model.pickDXMTD3D12($0, for: runner) })
             )
             .toggleStyle(.switch)
-            .disabled(!model.isDXMTQueued || !model.dxmtD3D12Eligibility.canTick || model.run.isRunning)
+            .disabled(!model.canPickDXMTD3D12(for: runner))
             InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
         }
-        if let split = model.dxmtD3D12Split {
-            Note(text: split, symbol: "circle.lefthalf.filled", tint: .secondary).padding(.leading, -22)
-        }
-        if let hint = model.dxmtD3D12Hint {
-            Note(text: hint, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
-        } else if case .unavailable(let reason) = model.dxmtD3D12Eligibility {
+        if case .unavailable(let reason) = model.dxmtD3D12Eligibility(for: runner) {
             HStack(alignment: .firstTextBaseline) {
                 Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
                 Spacer()
-                if let build = model.dxmtD3D12Build {
-                    Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build() }
+                if let build = model.dxmtD3D12Build(for: runner) {
+                    Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build(for: runner) }
                         .controlSize(.small)
                         .disabled(model.run.isRunning)
                         .help("Choose \(build.shortName), the newest build of main with Direct3D 12, and turn it on.")
@@ -296,23 +328,23 @@ struct DXMTControls: View {
                     .disabled(model.run.isRunning)
             }
         case .loaded:
-            // The default build carries nil and is listed once: first among
-            // the releases when it is the newest, else on top as the one
-            // installed. A newest release that is the default stays chosen
-            // when a newer one replaces it.
+            // The default, the newest release, carries nil and is listed
+            // first among the releases. With no release, a build must be
+            // picked.
             let fallback = model.defaultDXMTBuild
             let stable = model.dxmtStableBuilds
-            let recent = model.dxmtRecentBuilds.filter { $0 != fallback }
-            let newestIsDefault = fallback != nil && fallback == stable.first
-            Picker("Build", selection: $model.dxmtPickerChoice) {
-                if let fallback, !newestIsDefault {
-                    Text("Installed (\(fallback.shortName))").tag(String?.none)
-                } else if fallback == nil {
+            let recent = model.dxmtRecentBuilds
+            Picker(
+                "Build",
+                selection: Binding(
+                    get: { model.dxmtPickerChoice(of: runner) }, set: { model.pickDXMTBuild($0, for: runner) })
+            ) {
+                if fallback == nil {
                     Text("Choose a build").tag(String?.none)
                 }
                 if !stable.isEmpty {
                     Section("Stable") {
-                        ForEach(stable.filter { $0 != fallback || newestIsDefault }) { build in
+                        ForEach(stable) { build in
                             Text(label(of: build, newest: stable.first))
                                 .tag(build == fallback ? String?.none : Optional(build.id))
                         }
@@ -327,6 +359,7 @@ struct DXMTControls: View {
                     }
                 }
             }
+            .accessibilityIdentifier(AccessibilityID.dxmtBuildPicker)
             .disabled(model.run.isRunning)
         }
     }

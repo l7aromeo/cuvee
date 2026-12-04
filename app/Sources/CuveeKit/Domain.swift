@@ -575,6 +575,10 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
     /// once it is downloaded. The DLL is optional at build time and off in
     /// some builds, so the app never assumes it.
     public var carriesD3D12: Bool?
+    /// How many bytes installing it downloads, as the listing gives them:
+    /// a release's archive, or a commit build's two archives together. Nil
+    /// when the listing does not say.
+    public var downloadSize: UInt64?
     /// The engine's own record of the build, handed back unchanged to
     /// install it; nil for a build the engine did not list, such as the
     /// sample's.
@@ -587,11 +591,12 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
         }
     }
 
-    public init(source: Source, date: Date, subject: String, carriesD3D12: Bool?) {
+    public init(source: Source, date: Date, subject: String, carriesD3D12: Bool?, downloadSize: UInt64? = nil) {
         self.source = source
         self.date = date
         self.subject = subject
         self.carriesD3D12 = carriesD3D12
+        self.downloadSize = downloadSize
     }
 
     /// The tag for a release, the seven-character hash for a commit.

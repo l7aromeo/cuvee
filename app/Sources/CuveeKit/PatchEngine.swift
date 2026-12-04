@@ -266,6 +266,12 @@ public protocol PatchEngine: Sendable {
     /// Removes every GPTK image and DXMT build kept for reuse, and returns
     /// the bytes they took.
     func clearKeptDownloads() async throws -> UInt64
+    /// Whether `version`'s disk image is kept for reuse, so installing it
+    /// downloads nothing. A look that changes nothing.
+    func isKept(_ version: GPTKVersion) async -> Bool
+    /// Whether `build`'s archives are kept for reuse as listed, so
+    /// installing it downloads nothing. A look that changes nothing.
+    func isKept(_ build: DXMTBuild) async -> Bool
     /// Sections this engine cannot serve yet, each with the sentence the
     /// window shows for it. Empty when every section works.
     var unavailableSections: [PatchSection: String] { get }
@@ -300,6 +306,10 @@ extension PatchEngine {
     public func keptDownloadsSize() async throws -> UInt64 { 0 }
 
     public func clearKeptDownloads() async throws -> UInt64 { 0 }
+
+    public func isKept(_ version: GPTKVersion) async -> Bool { false }
+
+    public func isKept(_ build: DXMTBuild) async -> Bool { false }
 
     /// By default a job cannot be cancelled and runs to its end.
     public func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {

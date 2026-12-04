@@ -122,6 +122,14 @@ impl Drop for Image {
 }
 
 impl Engine {
+    /// Whether `release`'s image is kept for reuse, so an install of it
+    /// downloads nothing. A look that changes nothing; the checksum is
+    /// checked when the install reuses it.
+    pub fn is_gptk_kept(&self, release: &GptkRelease) -> bool {
+        kept_name(release)
+            .is_some_and(|name| Shelf::new(&self.paths, Kind::Gptk).holds(&name, None))
+    }
+
     /// Downloads Apple's `release` with `cookies` and installs it into each
     /// CrossOver at `apps`, its D3DMetal made to report the card named with
     /// it, then into each bottle at `bottles`. `cookies`

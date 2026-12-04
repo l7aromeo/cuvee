@@ -3,40 +3,20 @@ import CuveeKit
 import SwiftUI
 
 /// Everything about one runner on one page: its header, its components
-/// (GPU identity, GPTK, DXMT) and its family's bottles.
+/// (GPU identity, GPTK, DXMT) and its family's bottles, with its notes at
+/// the panel's foot, below the page's scrolling content.
 struct RunnerPage: View {
     @Bindable var model: AppModel
     let runner: Runner
+    @State private var slot = ScrollerSlot()
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                if let failed = model.checkFailedNote {
-                    // Above everything: every state below is an earlier check's.
-                    PageWarning(text: failed) {
-                        Button("Try Again") { Task { await model.checkAgain() } }
-                            .controlSize(.small)
-                            .disabled(model.run.isRunning || model.detection.isLoading)
-                    }
-                }
-                if let busy = model.busyNote {
-                    // Every control below waits for the run; say for what.
-                    Label(busy, systemImage: "clock")
-                        .font(PageType.secondary)
-                        .foregroundStyle(Palette.secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if runner.kind == .crossover, model.needsAppManagement {
-                    AppManagementWarning(model: model, runner: runner)
-                } else if let blocker = runner.blockers.first {
-                    // Said once for the whole runner, not on every row.
-                    PageWarning(text: blocker.message)
-                }
-                if let leftover = model.leftoverNote(of: runner) {
-                    LeftoverWarning(model: model, processes: model.leftovers(shownOn: runner), text: leftover)
-                }
                 GamesSeeCard(model: model, runner: runner, seen: model.gamesSee[runner.path])
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(AccessibilityID.runnerGamesSee)
                 Card(title: "Components") {
                     ForEach(Array(model.sections(of: runner).enumerated()), id: \.element) { index, section in
                         if index > 0 { RowSeparator() }
@@ -57,11 +37,34 @@ struct RunnerPage: View {
             .padding(.horizontal, PanelMetrics.contentInset)
             .padding(.bottom, PanelMetrics.contentInset)
             .padding(.top, PanelMetrics.titleGap)
-            .frame(maxWidth: 820, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .pageColumn()
+            .background {
+                // The content as laid out, for the column's UI test. A
+                // container element reports the union of its children's
+                // frames, all inside the page's inset; a leaf in the
+                // background reports its own, the content's whole width.
+                Color.clear
+                    .accessibilityElement()
+                    .accessibilityLabel("\(runner.name) page")
+                    .accessibilityIdentifier(AccessibilityID.runnerPageContent)
+            }
+            .measuresScrolledColumn(into: $slot)
             .trackFreeScroller()
         }
+        .measuresScrollView(into: $slot)
+        .accessibilityIdentifier(AccessibilityID.runnerPage)
         .background(Palette.page)
+        // The panel lays the notes below the page across its whole width;
+        // the slot keeps them in the column the page's cards are in.
+        .preference(
+            key: PageFootKey.self,
+            value: PageFoot(RunnerNotesCard(model: model, runner: runner).padding(.trailing, slot.width))
+        )
+        .onChange(of: model.notes(of: runner)) { old, new in
+            for note in new where note.isWarning && !old.contains(note) {
+                AccessibilityNotification.Announcement(note.text).post()
+            }
+        }
     }
 
     private var header: some View {
@@ -89,24 +92,8 @@ struct RunnerPage: View {
     /// What on this page is shared beyond this runner, said once here
     /// rather than under each control.
     private var scope: String? {
-        let sections = model.sections(of: runner).filter { model.unavailableReason($0) == nil }
-        var shared: [String] = []
-        if runner.kind.hasBottles, !model.pageBottles(of: runner.kind).isEmpty { shared.append("Bottles") }
-        if sections.contains(.gptk) { shared.append(shared.isEmpty ? "The GPTK version" : "the GPTK version") }
-        var sentences: [String] = []
-        if !shared.isEmpty {
-            // Bottles, alone or with the version, are plural.
-            let verb = shared.first == "Bottles" ? "are" : "is"
-            sentences.append(
-                "\(shared.joined(separator: " and ")) \(verb) shared by every \(runner.kind.title) install.")
-        }
-        if sections.contains(.dxmt) {
-            switch runner.kind {
-            case .crossover: sentences.append("The DXMT build and Direct3D 12 apply to every runner with DXMT.")
-            case .yaagl: sentences.append("The DXMT build applies to every runner with DXMT.")
-            }
-        }
-        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
+        guard runner.kind.hasBottles, !model.pageBottles(of: runner.kind).isEmpty else { return nil }
+        return "Bottles are shared by every \(runner.kind.title) install."
     }
 
     /// The runner's components that Restore can put back.
@@ -176,6 +163,7 @@ private struct ComponentRow: View {
                 canRestore: model.hasRestore(runner: runner, in: section),
                 restoreWaits: model.restoreWaits(runner: runner),
                 isBusy: model.run.isRunning,
+                queued: model.queuedNote(of: runner.path, in: section),
                 result: model.results[ResultKey(section, runner.path)],
                 resultNotes: model.resultNotes[ResultKey(section, runner.path)] ?? [],
                 note: note,
@@ -205,11 +193,11 @@ private struct ComponentRow: View {
             .padding(.leading, 22)
         case .gptk:
             if model.unavailableReason(.gptk) == nil {
-                GPTKVersionPicker(model: model).padding(.leading, 22)
+                GPTKVersionPicker(model: model, runner: runner).padding(.leading, 22)
             }
         case .dxmt:
             if model.unavailableReason(.dxmt) == nil {
-                DXMTControls(model: model, kind: runner.kind).padding(.leading, 22)
+                DXMTControls(model: model, runner: runner).padding(.leading, 22)
             }
         }
     }
@@ -236,9 +224,8 @@ private struct ComponentRow: View {
         switch section {
         case .wine: StateBadge.wine(runner.wine, as: model.patchedOtherCard(of: runner))
         case .gptk, .dxmt:
-            StateBadge.component(section == .gptk ? runner.gptk : runner.dxmt) {
-                model.installedVersion($0, in: section, queued: model.isSelected(runner.path, in: section))
-            }
+            StateBadge.component(
+                section == .gptk ? runner.gptk : runner.dxmt, in: section, of: runner.path, model: model)
         }
     }
 
@@ -363,6 +350,7 @@ private struct BottleRow: View {
                         set: { model.setSelected($0, bottle.path, in: section) }),
                     canRestore: model.canRestore(bottle: bottle, in: section),
                     isBusy: model.run.isRunning,
+                    queued: model.queuedNote(of: bottle.path, in: section),
                     result: model.results[ResultKey(section, bottle.path)],
                     resultNotes: model.resultNotes[ResultKey(section, bottle.path)] ?? [],
                     note: note(section),
@@ -401,14 +389,13 @@ private struct BottleRow: View {
         }
         let files = section == .gptk ? bottle.gptkFiles : bottle.dxmtFiles
         return files.map { StateBadge.wine($0) }
-            ?? StateBadge.component(section == .gptk ? bottle.gptk : bottle.dxmt) {
-                model.installedVersion($0, in: section, queued: model.isSelected(bottle.path, in: section))
-            }
+            ?? StateBadge.component(
+                section == .gptk ? bottle.gptk : bottle.dxmt, in: section, of: bottle.path, model: model)
     }
 }
 
-/// A warning for the whole page, under its title: orange, in full, however
-/// long the engine's sentence is.
+/// A warning for the whole page: orange, in full, however long the
+/// engine's sentence is.
 struct PageWarning<Accessory: View>: View {
     let text: String
     @ViewBuilder var accessory: Accessory
@@ -439,10 +426,10 @@ extension PageWarning where Accessory == EmptyView {
 /// line on what to turn on there, and Check Again for afterwards.
 struct AppManagementWarning: View {
     let model: AppModel
-    let runner: Runner
+    let text: String
 
     var body: some View {
-        PageWarning(text: "Cuvee needs App Management to change \(runner.name).") {
+        PageWarning(text: text) {
             Text(AppModel.appManagementGuide)
                 .font(PageType.secondary)
                 .foregroundStyle(Palette.secondaryInk)
@@ -482,6 +469,68 @@ struct LeftoverWarning: View {
             ForEach(model.forceQuitFailures(of: listed), id: \.self) { failure in
                 Text(failure).font(PageType.secondary).foregroundStyle(.orange)
             }
+        }
+    }
+}
+
+/// A runner's notes, most pressing first, in one card at the panel's foot
+/// above the footer, on the footer's glass. Nothing at all when there is
+/// no note.
+struct RunnerNotesCard: View {
+    let model: AppModel
+    let runner: Runner
+
+    var body: some View {
+        let notes = model.notes(of: runner)
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(notes, id: \.self) { note in
+                    RunnerNoteView(model: model, runner: runner, note: note)
+                }
+            }
+            .padding(PanelMetrics.notesPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                ZStack {
+                    Rectangle().fill(.regularMaterial)
+                    GlassTint()
+                }
+                .clipShape(.rect(cornerRadius: PanelMetrics.cornerRadius, style: .continuous))
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(AccessibilityID.runnerNotes)
+            .padding(.horizontal, PanelMetrics.contentInset)
+            .padding(.bottom, PanelMetrics.notesGap)
+            .pageColumn()
+        }
+    }
+}
+
+/// One of a runner's notes, with the buttons that act on it.
+private struct RunnerNoteView: View {
+    let model: AppModel
+    let runner: Runner
+    let note: RunnerNote
+
+    var body: some View {
+        switch note {
+        case .checkFailed(let text):
+            PageWarning(text: text) {
+                Button("Try Again") { Task { await model.checkAgain() } }
+                    .controlSize(.small)
+                    .disabled(model.run.isRunning || model.detection.isLoading)
+            }
+        case .busy(let text):
+            Label(text, systemImage: "clock")
+                .font(PageType.secondary)
+                .foregroundStyle(Palette.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+        case .appManagement(let text):
+            AppManagementWarning(model: model, text: text)
+        case .blocker(let text):
+            PageWarning(text: text)
+        case .leftover(let text):
+            LeftoverWarning(model: model, processes: model.leftovers(shownOn: runner), text: text)
         }
     }
 }

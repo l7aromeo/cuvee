@@ -16,6 +16,10 @@
 //!    only the [`KEPT_PER_KIND`] most recent are kept.
 //! 4. Clearing removes every entry of every kind. The space reported is
 //!    every byte under the kept folder.
+//! 5. Asking whether an entry is kept changes nothing: no entry becomes
+//!    the most recent, none is removed. It checks the record and each
+//!    file's size; the checksums wait for reuse, which checks them first,
+//!    since reading a whole disk image to answer would take seconds.
 
 use std::fs::{self, File};
 use std::io;
@@ -118,6 +122,20 @@ impl Shelf {
                 Err(error) => format!("{why}, and it could not be removed: {error}"),
             }),
         }
+    }
+
+    /// Whether the entry `name` is kept whole, as rule 5 asks: its record
+    /// reads and each file of `wanted`, or of the record when `wanted` is
+    /// `None`, is there at the size named.
+    pub(crate) fn holds(&self, name: &str, wanted: Option<&[Expected]>) -> bool {
+        let entry = self.dir.join(name);
+        entry.is_dir()
+            && read_record(&entry).is_ok_and(|record| {
+                wanted
+                    .unwrap_or(&record)
+                    .iter()
+                    .all(|file| check_size(&entry, file).is_ok())
+            })
     }
 
     /// Moves each file of `files` into the entry `name`, under the name
@@ -223,6 +241,18 @@ fn read_record(entry: &Path) -> std::result::Result<Vec<Expected>, String> {
 /// Whether the file `file` names in `entry` is the size and SHA-256 it
 /// names; why not, if it is not.
 fn check(entry: &Path, file: &Expected) -> std::result::Result<(), String> {
+    let path = check_size(entry, file)?;
+    let sha256 = digest::sha256_file_hex(&path)
+        .map_err(|error| format!("{} could not be read: {error}", file.name))?;
+    if sha256 != file.sha256 {
+        return Err(format!("{}'s checksum is not the one expected", file.name));
+    }
+    Ok(())
+}
+
+/// Where the file `file` names in `entry` is, when it is a plain file of
+/// the size it names; why not, if it is not.
+fn check_size(entry: &Path, file: &Expected) -> std::result::Result<PathBuf, String> {
     if !is_plain_name(&file.name) {
         return Err(format!("{} is not a file name", file.name));
     }
@@ -238,12 +268,7 @@ fn check(entry: &Path, file: &Expected) -> std::result::Result<(), String> {
             file.name, file.size
         ));
     }
-    let sha256 = digest::sha256_file_hex(&path)
-        .map_err(|error| format!("{} could not be read: {error}", file.name))?;
-    if sha256 != file.sha256 {
-        return Err(format!("{}'s checksum is not the one expected", file.name));
-    }
-    Ok(())
+    Ok(path)
 }
 
 /// A name that stays inside the entry: no separator, not `.` or `..`, and

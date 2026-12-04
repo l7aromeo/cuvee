@@ -287,6 +287,81 @@ fn another_keep_s_unfinished_folder_is_left_to_it() {
     assert_eq!(s.entries(Kind::Dxmt), [".v0.74", "v0.80"]);
 }
 
+// MARK: rule 5, asking changes nothing
+
+#[test]
+fn a_kept_entry_is_held_by_its_record_or_by_what_is_wanted() {
+    let s = setup();
+    s.keep(Kind::Dxmt, "v0.80", "a.tar.gz", b"archive");
+    let shelf = s.shelf(Kind::Dxmt);
+    assert!(shelf.holds("v0.80", None));
+    assert!(shelf.holds("v0.80", Some(&[expected("a.tar.gz", b"archive")])));
+}
+
+#[test]
+fn nothing_kept_is_not_held() {
+    let s = setup();
+    assert!(!s.shelf(Kind::Gptk).holds("9.0", None));
+}
+
+#[test]
+fn an_entry_not_whole_is_not_held_and_is_left_as_it_is() {
+    let s = setup();
+    for (case, spoil) in [
+        (
+            "another size",
+            (|entry: &Path| fs::write(entry.join("image.dmg"), b"imag").unwrap()) as fn(&Path),
+        ),
+        ("missing file", |entry: &Path| {
+            fs::remove_file(entry.join("image.dmg")).unwrap()
+        }),
+        ("no record", |entry: &Path| {
+            fs::remove_file(entry.join(RECORD)).unwrap()
+        }),
+        ("unreadable record", |entry: &Path| {
+            fs::write(entry.join(RECORD), "only-a-checksum\n").unwrap()
+        }),
+    ] {
+        let entry = s.keep(Kind::Gptk, "9.0", "image.dmg", b"image");
+        spoil(&entry);
+        assert!(!s.shelf(Kind::Gptk).holds("9.0", None), "{case}");
+        assert!(entry.is_dir(), "{case}: the entry was removed");
+    }
+}
+
+#[test]
+fn an_entry_without_a_file_the_listing_wants_is_not_held() {
+    let s = setup();
+    s.keep(Kind::Dxmt, "run-1", "x86_64.zip", b"64");
+    let wanted = [expected("x86_64.zip", b"64"), expected("x86.zip", b"32")];
+    assert!(!s.shelf(Kind::Dxmt).holds("run-1", Some(&wanted)));
+    let other_size = [expected("x86_64.zip", b"sixty-four")];
+    assert!(!s.shelf(Kind::Dxmt).holds("run-1", Some(&other_size)));
+}
+
+#[test]
+fn a_file_of_the_size_kept_is_held_until_reuse_checks_its_checksum() {
+    // Asking reads no file whole; reuse does, and refuses the entry.
+    let s = setup();
+    let entry = s.keep(Kind::Gptk, "9.0", "image.dmg", b"image");
+    fs::write(entry.join("image.dmg"), b"IMAGE").unwrap();
+    assert!(s.shelf(Kind::Gptk).holds("9.0", None));
+    assert!(matches!(
+        s.shelf(Kind::Gptk).find("9.0", None),
+        Found::Refused(_)
+    ));
+}
+
+#[test]
+fn asking_makes_no_entry_the_most_recent() {
+    let s = setup();
+    s.keep(Kind::Dxmt, "v0.71", "a", b"1");
+    s.keep(Kind::Dxmt, "v0.74", "a", b"2");
+    assert!(s.shelf(Kind::Dxmt).holds("v0.71", None));
+    s.keep(Kind::Dxmt, "v0.80", "a", b"3");
+    assert_eq!(s.entries(Kind::Dxmt), ["v0.74", "v0.80"]);
+}
+
 /// Sets `dir`'s permissions to `mode`, and back to the owner's full
 /// access when dropped, so the temporary folder can be removed.
 struct Locked<'a>(&'a Path);

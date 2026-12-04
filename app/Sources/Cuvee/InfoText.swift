@@ -53,8 +53,8 @@ enum InfoText {
     static let cardPick = """
         Each runner reports the card picked for it: the RTX 4090 unless you pick another. Games \
         sometimes choose their default graphics quality preset from the GPU they detect. NVIDIA offers \
-        DLSS Multi Frame Generation on RTX 50 Series cards. A new pick takes effect when GPU identity \
-        is ticked and applied.
+        DLSS Multi Frame Generation on RTX 50 Series cards. Picking a card other than the one in place \
+        queues GPU identity; Apply makes the change.
         """
 
     static let gptkSection = """
@@ -104,8 +104,9 @@ enum InfoText {
 
     static let dxmtD3D12 = """
         Also installs the build's d3d12.dll, DXMT's Direct3D 12 support, so Direct3D 12 games in DXMT \
-        bottles use it. Only some builds include it; for the others this switch is off. Until DXMT is \
-        ticked, the switch shows whether Direct3D 12 is installed now.
+        bottles use it. Only some builds include it; for the others this switch is off. Until a DXMT \
+        change is queued, the switch shows whether Direct3D 12 is installed now; turning it the other \
+        way queues DXMT on this runner.
 
         Restore puts back what the install replaced.
         """
@@ -116,8 +117,8 @@ enum InfoText {
     static func dxmtInstall(restorable: Bool) -> String {
         let replaces = """
             Replaces the DXMT files inside the runner (lib/dxmt for CrossOver, the dxmt folder and Wine's \
-            library folders for Yaagl) with the chosen build. The build picker starts on the build \
-            installed, unless a newer release is out.
+            library folders for Yaagl) with the chosen build. Each runner has its own pick, which starts \
+            on the latest release; the badge shows the build the runner has.
             """
         guard restorable else { return replaces }
         return replaces

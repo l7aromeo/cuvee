@@ -77,18 +77,26 @@ struct StateBadge: View {
 
     /// `version` says how an installed version stands beside the chosen
     /// one.
-    static func component(_ state: ComponentState, version: (String) -> InstalledVersion) -> StateBadge {
+    /// A GPTK or DXMT badge: `text` is the model's words for `state`, and
+    /// `version` how an installed one stands to the chosen, for its tint.
+    static func component(_ state: ComponentState, text: String, version: (String) -> InstalledVersion) -> StateBadge {
         switch state {
-        case .notApplicable, .absent: StateBadge(text: "Not installed", symbol: "circle.dashed", tint: .secondary)
-        case .stock(let version):
-            StateBadge(text: version.map { "Shipped \($0)" } ?? "As shipped", symbol: "shippingbox", tint: .secondary)
-        case .installed(let installed):
-            installedBadge(version(installed))
-        case .unsupported:
-            StateBadge(text: "Not supported", symbol: "exclamationmark.triangle.fill", tint: Palette.cautionInk)
-        case .present(let version):
-            StateBadge(text: version.map { "Present: \($0)" } ?? "Present", symbol: "shippingbox", tint: .secondary)
-        case .unknown: StateBadge(text: "Not checked", symbol: "questionmark.circle", tint: .secondary)
+        case .notApplicable, .absent: StateBadge(text: text, symbol: "circle.dashed", tint: .secondary)
+        case .stock, .present: StateBadge(text: text, symbol: "shippingbox", tint: .secondary)
+        case .installed(let installed): installedBadge(version(installed), text: text)
+        case .unsupported: StateBadge(text: text, symbol: "exclamationmark.triangle.fill", tint: Palette.cautionInk)
+        case .unknown: StateBadge(text: text, symbol: "questionmark.circle", tint: .secondary)
+        }
+    }
+
+    /// The GPTK or DXMT badge of the row of `target`, in the model's words.
+    @MainActor
+    static func component(_ state: ComponentState, in section: PatchSection, of target: URL, model: AppModel)
+        -> StateBadge
+    {
+        let queued = model.isSelected(target, in: section)
+        return component(state, text: model.badgeText(of: state, in: section, of: target, queued: queued)) {
+            model.installedVersion($0, in: section, of: target, queued: queued)
         }
     }
 
@@ -97,24 +105,24 @@ struct StateBadge: View {
     /// Green when the chosen version is there; gold when another is queued
     /// to replace it; orange when the installed one is older than the
     /// chosen; grey otherwise.
-    private static func installedBadge(_ version: InstalledVersion) -> StateBadge {
+    private static func installedBadge(_ version: InstalledVersion, text: String) -> StateBadge {
         switch version {
         case .chosen:
-            StateBadge(text: version.text, symbol: "checkmark.circle.fill", tint: .green)
+            StateBadge(text: text, symbol: "checkmark.circle.fill", tint: .green)
         case .other(_, _, _, queued: true):
-            StateBadge(text: version.text, symbol: "arrow.right.circle", tint: Palette.goldInk)
+            StateBadge(text: text, symbol: "arrow.right.circle", tint: Palette.goldInk)
         case .other(_, _, .older?, queued: false):
-            StateBadge(text: version.text, symbol: "arrow.up.circle", tint: .orange)
+            StateBadge(text: text, symbol: "arrow.up.circle", tint: .orange)
         case .other:
-            StateBadge(text: version.text, symbol: "circle", tint: .secondary)
+            StateBadge(text: text, symbol: "circle", tint: .secondary)
         }
     }
 }
 
 /// One checkbox row: its title, what the engine found, a way back, and one
 /// secondary line at most, the most pressing of how the last run ended,
-/// why it cannot be ticked, the row's own note and what ticking it again
-/// does. What the line leaves out is in the info popover.
+/// why it cannot be ticked, what its queued change does, the row's own
+/// note and what ticking it again does. What the line leaves out is in the info popover.
 struct PatchRow: View {
     let title: String
     /// What the component is, in a few words; heads the info popover.
@@ -128,6 +136,8 @@ struct PatchRow: View {
     /// Why Restore waits, said as its help while it is disabled.
     var restoreWaits: String? = nil
     let isBusy: Bool
+    /// What the row's queued change does; nil when it is not ticked.
+    var queued: String? = nil
     let result: Outcome?
     /// What the engine said of the row in the last run, beside its outcome.
     var resultNotes: [String] = []
@@ -165,18 +175,19 @@ struct PatchRow: View {
         .padding(.vertical, 2)
     }
 
-    /// Every line the row could show, most pressing first.
+    /// Every line the row could show, most pressing first: a change queued
+    /// now comes before how the last run ended.
     private var lines: [Note] {
         var lines: [Note] = []
+        if let queued { lines.append(Note(text: queued, symbol: "arrow.right.circle.fill", tint: Palette.goldInk)) }
         if let result { lines.append(ResultLine.note(for: result, saying: resultNotes)) }
         if case .unavailable(let reason) = eligibility, !hidesReason {
             lines.append(Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange))
         }
         if let note { lines.append(Note(text: note, symbol: "info.circle", tint: .secondary)) }
-        switch eligibility {
-        case .change(let sentence): lines.append(Note(text: sentence, symbol: "arrow.right.circle", tint: .secondary))
-        case .redo(let sentence): lines.append(Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary))
-        case .available, .unavailable: break
+        // What ticking it again does, until it is ticked.
+        if case .redo(let sentence) = eligibility, queued == nil {
+            lines.append(Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary))
         }
         return lines
     }
@@ -191,8 +202,8 @@ struct PatchRow: View {
 
     private var accessibilityState: String {
         switch eligibility {
-        case .available: badge.text
-        case .change(let why), .redo(let why): "\(badge.text). \(why)"
+        case .available, .change: [badge.text, queued].compactMap { $0 }.joined(separator: ". ")
+        case .redo(let why): "\(badge.text). \(queued ?? why)"
         case .unavailable(let why): "\(badge.text). Unavailable: \(why)"
         }
     }

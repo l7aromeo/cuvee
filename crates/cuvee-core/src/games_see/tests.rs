@@ -216,7 +216,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             device_id: Some(0x2684),
             driver: Some("32.0.16.1656".into()),
             disagreement: Some(
-                "DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU."
+                "D3DMetal's DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU."
                     .into()
             ),
             remedies: vec![Remedy::GpuIdentity],
@@ -245,7 +245,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             driver: Some("576.02 (r616_41)".into()),
             why_unknown: None,
             disagreement: Some(
-                "NVAPI says RTX 4090, while Wine reports this Mac's own GPU.".into()
+                "D3DMetal's NVAPI says RTX 4090, while Wine reports this Mac's own GPU.".into()
             ),
             remedies: vec![Remedy::GpuIdentity],
             left_as_is: None,
@@ -265,7 +265,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             driver: Some("999.99 (r57218_000)".into()),
             why_unknown: None,
             disagreement: Some(
-                "NVAPI says RTX 4090, while Wine reports this Mac's own GPU.".into()
+                "DXMT's NVAPI says RTX 4090, while Wine reports this Mac's own GPU.".into()
             ),
             remedies: vec![Remedy::GpuIdentity, Remedy::Dxmt],
             left_as_is: None,
@@ -1108,7 +1108,9 @@ fn an_id_other_than_wine_s_is_a_disagreement() {
     c.put_all(last_other);
     assert_eq!(
         row(&c.see(), Layer::Dxgi, D3DMETAL).disagreement.as_deref(),
-        Some("DXGI reports device 10DE:2684 (RTX 4090), while Wine reports 10DE:2B85 (RTX 5090).")
+        Some(
+            "D3DMetal's DXGI reports device 10DE:2684 (RTX 4090), while Wine reports 10DE:2B85 (RTX 5090)."
+        )
     );
 }
 
@@ -1129,7 +1131,7 @@ fn an_nvapi_card_other_than_wine_s_is_a_disagreement() {
     put(&c.unix(WIN32U), &crossover_sites(sites::win32u), current);
     assert_eq!(
         row(&c.see(), Layer::Nvapi, DXMT).disagreement.as_deref(),
-        Some("NVAPI says RTX 4090, while Wine says RTX 5090.")
+        Some("DXMT's NVAPI says RTX 4090, while Wine says RTX 5090.")
     );
 }
 
@@ -1144,7 +1146,9 @@ fn a_dxgi_name_other_than_wine_s_is_a_disagreement() {
     b.c.put_all(current);
     assert_eq!(
         row(&b.see(), Layer::Dxgi, D3DMETAL).disagreement.as_deref(),
-        Some("DXGI says NVIDIA GeForce RTX 4090, while Wine says NVIDIA GeForce RTX 5090.")
+        Some(
+            "D3DMetal's DXGI says NVIDIA GeForce RTX 4090, while Wine says NVIDIA GeForce RTX 5090."
+        )
     );
 }
 
@@ -1165,7 +1169,7 @@ fn a_driver_other_than_wine_s_is_a_disagreement() {
     );
     assert_eq!(
         row(&layers, Layer::Nvapi, D3DMETAL).disagreement.as_deref(),
-        Some("NVAPI reports driver 999.99 (r999_99), while Wine reports 35.0.15.6094.")
+        Some("D3DMetal's NVAPI reports driver 999.99 (r999_99), while Wine reports 35.0.15.6094.")
     );
 }
 
@@ -1220,7 +1224,7 @@ fn a_bottle_s_row_is_judged_by_the_wine_of_its_own_crossover() {
         nvapi(b.see()),
         vec![(
             b.c.nvapi(),
-            Some("NVAPI says RTX 4090, while Wine says RTX 5090.".to_owned()),
+            Some("DXMT's NVAPI says RTX 4090, while Wine says RTX 5090.".to_owned()),
         )]
     );
     assert_eq!(
@@ -1266,7 +1270,7 @@ fn a_row_of_the_bottle_alone_is_judged_by_the_wine_it_runs_under() {
     assert_eq!(nvapi.source, Some(b.system32_nvapi()));
     assert_eq!(
         nvapi.disagreement.as_deref(),
-        Some("NVAPI says RTX 4090, while Wine says RTX 5090.")
+        Some("DXMT's NVAPI says RTX 4090, while Wine says RTX 5090.")
     );
     // The other's Wine says RTX 4090 too, so there the bottle agrees.
     assert_eq!(
@@ -1634,7 +1638,7 @@ fn an_nvapi_cuvee_cannot_patch_still_tells_dxmt_s_card_and_warns() {
     assert_eq!(nvapi.left_as_is.as_deref(), Some(LEFT_AS_IS));
     assert_eq!(
         nvapi.disagreement.as_deref(),
-        Some("NVAPI says RTX 4090, while Wine says RTX 5090.")
+        Some("DXMT's NVAPI says RTX 4090, while Wine says RTX 5090.")
     );
     assert_eq!(
         nvapi.remedies,
@@ -1742,7 +1746,7 @@ fn an_nvapi_whose_architecture_is_refused_still_tells_its_name_and_warns() {
     );
     assert_eq!(
         nvapi.disagreement.as_deref(),
-        Some("NVAPI says RTX 4090, while Wine says RTX 5090.")
+        Some("DXMT's NVAPI says RTX 4090, while Wine says RTX 5090.")
     );
 }
 
@@ -1782,14 +1786,14 @@ fn a_bottle_after_restore_warns_that_d3dmetal_tells_nvidia_while_wine_tells_the_
     assert_eq!(
         dxgi.disagreement.as_deref(),
         Some(
-            "DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU."
+            "D3DMetal's DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU."
         )
     );
     assert_eq!(dxgi.remedies, [Remedy::GpuIdentity]);
     let nvapi = row(&layers, Layer::Nvapi, D3DMETAL);
     assert_eq!(
         nvapi.disagreement.as_deref(),
-        Some("NVAPI says RTX 4090, while Wine reports this Mac's own GPU.")
+        Some("D3DMetal's NVAPI says RTX 4090, while Wine reports this Mac's own GPU.")
     );
     assert_eq!(nvapi.remedies, [Remedy::GpuIdentity]);
 }
@@ -1804,7 +1808,7 @@ fn nvidia_s_vendor_without_a_device_disagrees_with_the_mac_s_gpu() {
     assert_eq!(dxgi.device_id, None);
     assert_eq!(
         dxgi.disagreement.as_deref(),
-        Some("DXGI reports NVIDIA's vendor id, while Wine reports this Mac's own GPU.")
+        Some("D3DMetal's DXGI reports NVIDIA's vendor id, while Wine reports this Mac's own GPU.")
     );
 }
 
@@ -1816,7 +1820,9 @@ fn dxmt_s_nvidia_switch_alone_disagrees_with_the_mac_s_gpu() {
     assert_eq!(dxgi.tells.as_deref(), Some(MAC_GPU));
     assert_eq!(
         dxgi.disagreement.as_deref(),
-        Some("DXGI reports an NVIDIA card, 10DE:0000, while Wine reports this Mac's own GPU.")
+        Some(
+            "DXMT's DXGI reports an NVIDIA card, 10DE:0000, while Wine reports this Mac's own GPU."
+        )
     );
 }
 
@@ -1848,4 +1854,19 @@ fn each_row_tells_its_card_s_short_name_its_own_name_or_its_ids() {
             .filter(|r| r.layer != Layer::WineDevices)
             .all(|r| r.tells.is_none())
     );
+}
+
+#[test]
+fn a_row_says_which_backend_serves_it_and_one_without_says_its_layer_alone() {
+    let mut row = LayerReport::unknown(Layer::Dxgi, None, None, "not read");
+    row.vendor_id = Some(NVIDIA_VENDOR_ID);
+    row.device_id = Some(0x2684);
+    let said = |row: &LayerReport| against_mac_gpu(row).unwrap();
+    let plain =
+        "DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU.";
+    assert_eq!(said(&row), plain);
+    row.backend = Some(Backend::Unset);
+    assert_eq!(said(&row), plain);
+    row.backend = Some(Backend::Other("dxvk".to_owned()));
+    assert_eq!(said(&row), format!("dxvk's {plain}"));
 }

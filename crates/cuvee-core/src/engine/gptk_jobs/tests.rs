@@ -1425,6 +1425,24 @@ fn a_second_install_reuses_the_kept_image_and_says_so() {
 }
 
 #[test]
+fn a_release_is_kept_once_an_install_keeps_its_image() {
+    let f = fixture();
+    let _hdiutil = hdiutil_lock();
+    let app = f.app("CrossOver");
+    let engine = f.engine();
+    assert!(!engine.is_gptk_kept(&release()));
+    f.install(&engine, &[app], &Recorder::default(), &CancelToken::new())
+        .unwrap();
+    assert!(engine.is_gptk_kept(&release()));
+    // Another release's image is not this one's.
+    assert!(!engine.is_gptk_kept(&release_at("/Developer_Tools/Other_Kit/Other_Kit.dmg")));
+    // A name the shelf would take for an unfinished keep is never kept.
+    assert!(!engine.is_gptk_kept(&release_at("/Developer_Tools/x/.hidden.dmg")));
+    // Asking leaves the kept image as it was.
+    assert!(kept_image(&f).exists());
+}
+
+#[test]
 fn a_kept_image_changed_since_is_refused_and_downloaded_again() {
     let f = fixture();
     let _hdiutil = hdiutil_lock();

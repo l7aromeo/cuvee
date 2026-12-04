@@ -29,6 +29,43 @@ class UITestCase: XCTestCase {
     }
 }
 
+extension UITestCase {
+    /// Every runner of the typical sample, as the sidebar lists it.
+    static let typicalRunners = ["CrossOver Preview", "Yaagl OS", "Yaagl ZZZ OS"]
+
+    /// Launches the app with `arguments` and waits until the sidebar lists
+    /// each of `runners`. Rows below them, Activity among them, move down as
+    /// the runners come in, and a click aimed before then lands on another
+    /// row.
+    func launchListed(_ arguments: [String] = [], runners: [String] = typicalRunners) throws -> XCUIApplication {
+        let app = try launch(arguments)
+        for name in runners {
+            XCTAssertTrue(app.buttons.labeled(name).waitForExistence(timeout: Self.timeout), "no sidebar row \(name)")
+        }
+        return app
+    }
+
+    /// Opens `runner`'s page and ticks its GPU identity row.
+    func tickGPUIdentity(of runner: String, in app: XCUIApplication) throws {
+        app.buttons.labeled(runner).click()
+        let box = app.checkBoxes.labeled("GPU identity")
+        XCTAssertTrue(box.waitForExistence(timeout: Self.timeout))
+        box.click()
+    }
+
+    /// Waits until `condition` holds, checking it again every tenth of a
+    /// second, for what XCUITest has no wait of its own for, such as a
+    /// frame or a value.
+    func wait(until condition: () -> Bool, timeout: TimeInterval = UITestCase.timeout) -> Bool {
+        let end = Date.now.addingTimeInterval(timeout)
+        while Date.now < end {
+            if condition() { return true }
+            RunLoop.current.run(until: Date.now.addingTimeInterval(0.1))
+        }
+        return condition()
+    }
+}
+
 extension XCUIElementQuery {
     /// The first element whose label is exactly `label`: a button's or a
     /// checkbox's name.
@@ -40,5 +77,16 @@ extension XCUIElementQuery {
     /// text's words are its value, not its label.
     func showing(_ text: String) -> XCUIElement {
         matching(NSPredicate(format: "value == %@", text)).firstMatch
+    }
+
+    /// The first element whose shown text holds `text`, for a text longer
+    /// than what a test checks of it, such as a run's log.
+    func containing(_ text: String) -> XCUIElement {
+        matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch
+    }
+
+    /// The first element of any kind with `identifier`.
+    func identified(_ identifier: String) -> XCUIElement {
+        matching(identifier: identifier).firstMatch
     }
 }

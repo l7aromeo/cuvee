@@ -60,11 +60,12 @@ extension Sample {
     static let shippedDXMTDriver = "999.99 (r57218_000)"
     static let noDXMT = "This runner has no DXMT."
 
-    static let dxmtNVAPIDisagrees = "NVAPI says RTX 4090, while Wine says RTX 5090."
+    static let dxmtNVAPIDisagrees = "DXMT's NVAPI says RTX 4090, while Wine says RTX 5090."
     /// Why the engine leaves a DXMT build's NVAPI as it ships.
     static let nameFoundTwice = "its card name is found 2 times"
     static let nvapiLeftAsIs = "Cuvee leaves this nvapi64.dll as it is, because \(nameFoundTwice)."
-    static let gptkDXGIDisagrees = "DXGI reports device 10DE:2684 (RTX 4090), while Wine reports 10DE:2B85 (RTX 5090)."
+    static let gptkDXGIDisagrees =
+        "D3DMetal's DXGI reports device 10DE:2684 (RTX 4090), while Wine reports 10DE:2B85 (RTX 5090)."
     static let nameFromBottle = "D3DMetal takes the card's name from a bottle's D3DM_DEVICE_DESCRIPTION."
     static let dxmtPerBottle = "Each bottle sets what DXMT reports, in DXMT_CONFIG and DXMT_ENABLE_NVEXT."
     static let wineNamesMac = "Wine reports this Mac's own GPU, as Metal names it."
@@ -79,9 +80,18 @@ extension Sample {
     static let shippedD3DMetalDriver = "32.0.16.1656"
     static let shippedD3DMetalNVAPIDriver = "576.02 (r616_41)"
     static let gptkDXGIDisagreesWithMac =
-        "DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU."
-    static func nvapiDisagreesWithMac(_ card: String) -> String {
-        "NVAPI says \(card), while Wine reports this Mac's own GPU."
+        "D3DMetal's DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU."
+    static func nvapiDisagreesWithMac(_ card: String, backend: GraphicsBackend) -> String {
+        "\(subject(.nvapi, backend)) says \(card), while Wine reports this Mac's own GPU."
+    }
+
+    /// Who tells games what a reading reads, as the engine's sentences name
+    /// it: the layer, after the backend serving it when there is one.
+    static func subject(_ layer: GamesSeeLayer, _ backend: GraphicsBackend?) -> String {
+        switch backend {
+        case nil, .unset?: layer.title
+        case let backend?: "\(backend.title)'s \(layer.title)"
+        }
     }
 
     /// `seen` with what each reading tells, in the engine's few words, where
@@ -137,7 +147,8 @@ extension Sample {
                 LayerReading(
                     layer: .nvapi, backend: .d3dmetal, source: "apple_gptk", card: Card.rtx4090.title,
                     driver: shippedD3DMetalNVAPIDriver,
-                    disagreement: nvapiDisagreesWithMac(Card.rtx4090.title), remedies: [.gpuIdentity]),
+                    disagreement: nvapiDisagreesWithMac(Card.rtx4090.title, backend: .d3dmetal),
+                    remedies: [.gpuIdentity]),
                 LayerReading(layer: .dxgi, backend: .dxmt, source: "lib/dxmt", whyUnknown: dxmtPerBottle),
                 dxmtNVAPI(of: runner, under: wine, picked: picked),
             ])
@@ -189,7 +200,8 @@ extension Sample {
         if wine.whyUnknown == wineNamesMac, let id = dxgi.deviceID {
             let named = Card.allCases.first { deviceID($0) == id }.map { " (\($0.title))" } ?? ""
             dxgi.disagreement = String(
-                format: "DXGI reports an NVIDIA card, 10DE:%04X%@, while Wine reports this Mac's own GPU.", id, named)
+                format: "%@ reports an NVIDIA card, 10DE:%04X%@, while Wine reports this Mac's own GPU.",
+                subject(.dxgi, dxgi.backend), id, named)
             dxgi.remedies = [.gpuIdentity]
         }
         switch bottle.backend {
@@ -227,7 +239,7 @@ extension Sample {
             patched
             ? ((crossOver.dxmtCard ?? legacyCard(.crossover)).title, nvapiDriver)
             : (Card.rtx4090.title, shippedDXMTDriver)
-        let disagreement = nvapiDisagreement(card: card, driver: driver, wine: wine)
+        let disagreement = nvapiDisagreement(card: card, driver: driver, backend: .dxmt, wine: wine)
         // As the engine's rule 7: Wine first when it is not on the picked
         // card, then the runner's DXMT when its NVAPI is not; by its rule 8,
         // an NVAPI Cuvee left is passed by picking its card or another build.
@@ -263,16 +275,19 @@ extension Sample {
     /// The engine's rule for an NVAPI row against Wine's: its card against
     /// the short name of Wine's, then its driver number against Wine's. A
     /// Wine that names no card is not judged against.
-    static func nvapiDisagreement(card: String, driver: String, wine: LayerReading) -> String? {
-        if wine.whyUnknown == wineNamesMac { return nvapiDisagreesWithMac(card) }
+    static func nvapiDisagreement(card: String, driver: String, backend: GraphicsBackend, wine: LayerReading)
+        -> String?
+    {
+        if wine.whyUnknown == wineNamesMac { return nvapiDisagreesWithMac(card, backend: backend) }
+        let nvapi = subject(.nvapi, backend)
         guard let wineCard = wine.card else { return nil }
         let expected = Card.allCases.first { $0.fullName == wineCard }?.title ?? wineCard
         var said: [String] = []
-        if card != expected { said.append("NVAPI says \(card), while Wine says \(expected).") }
+        if card != expected { said.append("\(nvapi) says \(card), while Wine says \(expected).") }
         if let wineDriver = wine.driver, let ours = driverNumber(driver), let theirs = driverNumber(wineDriver),
             ours != theirs
         {
-            said.append("NVAPI reports driver \(driver), while Wine reports \(wineDriver).")
+            said.append("\(nvapi) reports driver \(driver), while Wine reports \(wineDriver).")
         }
         return said.isEmpty ? nil : said.joined(separator: " ")
     }

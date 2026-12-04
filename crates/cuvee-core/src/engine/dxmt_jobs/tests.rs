@@ -711,6 +711,49 @@ fn a_second_prepare_reuses_the_kept_archive_and_says_so() {
 }
 
 #[test]
+fn a_build_is_kept_once_a_prepare_keeps_its_archive() {
+    let setup = Setup::release();
+    let engine = setup.engine();
+    let build = DxmtBuild::Release(release(&setup.archive));
+    assert!(!engine.is_dxmt_kept(&build));
+    engine
+        .prepare_dxmt(&build, &Recorder::new(None), &CancelToken::new())
+        .unwrap();
+    assert!(engine.is_dxmt_kept(&build));
+    // Listed with another checksum, it is not the build kept.
+    let mut listed = release(&setup.archive);
+    listed.asset.sha256 = Some(digest::sha256_hex(b"another archive"));
+    assert!(!engine.is_dxmt_kept(&DxmtBuild::Release(listed)));
+    // Listed at another size, the kept archive is not the one wanted.
+    let mut resized = release(&setup.archive);
+    resized.asset.size += 1;
+    assert!(!engine.is_dxmt_kept(&DxmtBuild::Release(resized)));
+    // Listed without a checksum, it is never downloaded, so never kept.
+    let mut unchecked = release(&setup.archive);
+    unchecked.asset.sha256 = None;
+    assert!(!engine.is_dxmt_kept(&DxmtBuild::Release(unchecked)));
+    assert_eq!(setup.kept(), [kept_release(&setup.archive)]);
+}
+
+#[test]
+fn a_commit_build_is_kept_only_with_both_archives() {
+    let mirror = Mirror::whole();
+    let setup = mirror.setup();
+    let engine = mirror.engine(&setup);
+    let build = DxmtBuild::Commit(mirror.build());
+    engine
+        .prepare_dxmt(&build, &Recorder::new(None), &CancelToken::new())
+        .unwrap();
+    assert!(engine.is_dxmt_kept(&build));
+    let name = format!("f0f9000-{}", &digest::sha256_hex(&mirror.x86_64)[..12]);
+    let entry = crate::downloads::kept_dir(&setup.paths)
+        .join("DXMT")
+        .join(&name);
+    fs::remove_file(entry.join("run-41-x86.zip")).unwrap();
+    assert!(!engine.is_dxmt_kept(&build));
+}
+
+#[test]
 fn a_kept_archive_changed_since_is_refused_and_downloaded_again() {
     let setup = Setup::release();
     let engine = setup.engine();
