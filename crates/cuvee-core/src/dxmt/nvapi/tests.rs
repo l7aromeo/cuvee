@@ -67,7 +67,7 @@ fn a_patched_file_is_not_patched_again() {
 fn a_file_patched_at_some_places_only_is_left_alone() {
     let mut dll = Dll::shipped();
     dll.put(TEXT, NAME_AT, b"RTX 5090");
-    assert_eq!(unrecognised(&dll), "it is partly patched");
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::PartlyPatched);
     assert_eq!(
         patch(&dll.bytes(), &ID).unwrap_err(),
         "it is partly patched"
@@ -563,7 +563,11 @@ fn a_build_keeping_the_full_name_patched_at_one_name_place_is_partly_patched() {
     for (section, at) in [(TEXT, NAME_AT), (RDATA, NAME_END_AT)] {
         let mut dll = full_name_kept();
         dll.put(section, at, b"RTX 5090");
-        assert_eq!(unrecognised(&dll), "it is partly patched", "{section}");
+        assert_eq!(
+            inspect(&dll.bytes(), &ID),
+            NvapiState::PartlyPatched,
+            "{section}"
+        );
     }
 }
 

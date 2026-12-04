@@ -265,7 +265,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     let runner = try #require(model.runners.first { $0.path == old })
     #expect(
         model.eligibility(of: runner, in: .wine)
-            == .unavailable("CrossOver 26.1.0 has a winemac.so build the patch was not written for."))
+            == .unavailable("CrossOver 26 26.1's Wine: not supported yet, left as shipped."))
     #expect(!model.canRestore(runner: runner, in: .wine))
 }
 

@@ -31,6 +31,11 @@ struct GamesSeeCard: View {
         }
     }
 
+    /// Whether the card's notes already say why Wine names no card.
+    private static func notesSayWine(_ games: GamesSee) -> Bool {
+        if case .unknown = games.status(of: .wine) { true } else { false }
+    }
+
     @ViewBuilder private func content(_ games: GamesSee) -> some View {
         let agrees = Self.everyLayerAgrees(games)
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
@@ -52,8 +57,29 @@ struct GamesSeeCard: View {
                         }
                     }
                 }
-                if games.card == nil, let why = games.readings.first(where: { $0.layer == .wine })?.whyUnknown {
+                // A Wine that names no card says why, unless its note or its
+                // plain line already does.
+                if games.card == nil, !Self.notesSayWine(games),
+                    let wine = games.readings.first(where: { $0.layer == .wine }), wine.unsupported == nil,
+                    let why = wine.whyUnknown
+                {
                     Text(why).font(PageType.secondary).foregroundStyle(Palette.secondaryInk)
+                }
+                // The runner's page says each part Cuvee leaves as shipped
+                // once, for its own files and its bottles'.
+                if !compact {
+                    ForEach(model.unsupportedParts(of: runner), id: \.line) { part in
+                        Text(part.line)
+                            .font(PageType.secondary)
+                            .foregroundStyle(Palette.secondaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                        // A DXMT whose NVAPI names a card by itself has a way on.
+                        if part.part == UnsupportedPart.dxmtNVAPI, part.tells != nil,
+                            model.row(of: .otherDXMTBuild, on: runner) != nil
+                        {
+                            RemedyLine(model: model, runner: runner, remedy: .otherDXMTBuild)
+                        }
+                    }
                 }
                 ForEach(games.notes, id: \.self) { note in
                     Text(note)

@@ -252,6 +252,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             left_as_is: None,
             mac_gpu: false,
             tells: Some("RTX 4090".into()),
+            unsupported: None,
         }
     );
     assert_eq!(
@@ -272,6 +273,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             left_as_is: None,
             mac_gpu: false,
             tells: Some("RTX 4090".into()),
+            unsupported: None,
         }
     );
 }
@@ -640,6 +642,7 @@ fn a_patched_yaagl_tells_its_rtx_4090_in_every_layer() {
             left_as_is: None,
             mac_gpu: false,
             tells: Some("RTX 4090".into()),
+            unsupported: None,
         }
     );
     assert_eq!(layers[2].card.as_deref(), Some("RTX 4090"));
@@ -849,6 +852,7 @@ fn a_d3dmetal_bottle_s_settings_override_d3dmetal_s_dxgi() {
             left_as_is: None,
             mac_gpu: false,
             tells: Some("RTX 5090".into()),
+            unsupported: None,
         }
     );
 }
@@ -962,6 +966,7 @@ fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
             left_as_is: None,
             mac_gpu: false,
             tells: Some("RTX 5090".into()),
+            unsupported: None,
         }
     );
 }
@@ -1720,6 +1725,10 @@ fn a_dxmt_bottle_s_own_copy_cuvee_cannot_patch_is_not_fixed_by_its_dxmt_step() {
     let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
     assert_eq!(nvapi.left_as_is.as_deref(), Some(LEFT_AS_IS));
     assert_eq!(
+        nvapi.unsupported.map(|u| u.file),
+        Some(NVAPI_DLL.to_owned())
+    );
+    assert_eq!(
         nvapi.remedies,
         [
             Remedy::Card {
@@ -1870,4 +1879,130 @@ fn a_row_says_which_backend_serves_it_and_one_without_says_its_layer_alone() {
     assert_eq!(said(&row), plain);
     row.backend = Some(Backend::Other("dxvk".to_owned()));
     assert_eq!(said(&row), format!("dxvk's {plain}"));
+}
+
+/// What `row` says of a build Cuvee does not know, checking that its
+/// reason keeps the detail in the engine's words.
+fn unsupported(row: &LayerReport) -> Unsupported {
+    let unsupported = row.unsupported.clone().expect("an unsupported build");
+    assert_eq!(
+        row.why_unknown.as_deref(),
+        Some(format!("{}: {}.", unsupported.file, unsupported.detail).as_str())
+    );
+    unsupported
+}
+
+/// A Mach-O image no form of any site explains.
+fn unknown_build() -> Vec<u8> {
+    image(&[0x90; 128], VENDOR)
+}
+
+#[test]
+fn a_winemac_of_a_build_cuvee_does_not_know_is_unsupported() {
+    let c = CrossOver::new(0, false);
+    fs::write(c.unix(WINEMAC), unknown_build()).unwrap();
+    let wine = row(&c.see(), Layer::WineDevices, None);
+    let unsupported = unsupported(&wine);
+    assert_eq!(unsupported.file, WINEMAC);
+    assert!(
+        unsupported.detail.starts_with("GPU identity: "),
+        "{unsupported:?}"
+    );
+    assert_eq!(wine.card, None);
+    assert!(!wine.mac_gpu);
+}
+
+#[test]
+fn a_win32u_of_a_build_cuvee_does_not_know_is_unsupported_beside_a_known_winemac() {
+    for winemac in [None, Some(current as Form)] {
+        let c = CrossOver::new(0, false);
+        if let Some(form) = winemac {
+            put(&c.unix(WINEMAC), &crossover_sites(sites::winemac), form);
+        }
+        fs::write(c.unix(WIN32U), unknown_build()).unwrap();
+        let wine = row(&c.see(), Layer::WineDevices, None);
+        let unsupported = wine.unsupported.expect("an unsupported win32u.so");
+        assert_eq!(unsupported.file, WIN32U);
+        // What winemac.so tells still stands.
+        assert_eq!(wine.mac_gpu, winemac.is_none());
+        assert_eq!(wine.card.is_some(), winemac.is_some());
+        assert_eq!(wine.driver, None);
+    }
+}
+
+#[test]
+fn a_d3dmetal_of_a_build_cuvee_does_not_know_is_unsupported_in_both_rows() {
+    let c = CrossOver::new(2, false);
+    fs::write(c.d3dmetal("apple_gptk3"), unknown_build()).unwrap();
+    let layers = c.see();
+    for layer in [Layer::Dxgi, Layer::Nvapi] {
+        let rows: Vec<&LayerReport> = layers
+            .iter()
+            .filter(|r| r.layer == layer && r.backend == D3DMETAL)
+            .collect();
+        assert_eq!(rows[0].source, Some(c.d3dmetal("apple_gptk")));
+        assert_eq!(rows[0].unsupported, None);
+        assert_eq!(rows[1].source, Some(c.d3dmetal("apple_gptk3")));
+        assert_eq!(unsupported(rows[1]).file, "D3DMetal");
+    }
+}
+
+#[test]
+fn an_nvapi_of_a_build_cuvee_does_not_know_is_unsupported_whether_it_names_a_card_or_not() {
+    use crate::dxmt::nvapi::tests::pe::RDATA;
+    let mut another = Dll::shipped();
+    another.put(RDATA, 32, b"RTX 5090");
+    for (data, card) in [(name_twice(), Some("RTX 4090")), (another.bytes(), None)] {
+        let c = CrossOver::new(0, true);
+        fs::write(c.nvapi(), data).unwrap();
+        let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
+        assert_eq!(
+            nvapi.unsupported,
+            Some(Unsupported {
+                file: NVAPI_DLL.to_owned(),
+                detail: "its card name is found 2 times".to_owned(),
+            })
+        );
+        assert_eq!(nvapi.card.as_deref(), card);
+    }
+}
+
+#[test]
+fn a_missing_or_partly_patched_file_is_no_unsupported_build() {
+    let c = CrossOver::new(1, true);
+    fs::remove_file(c.unix(WINEMAC)).unwrap();
+    fs::remove_file(c.nvapi()).unwrap();
+    put_some(
+        &c.d3dmetal("apple_gptk"),
+        &crossover_sites(sites::d3dmetal),
+        current,
+        1,
+    );
+    for r in c.see() {
+        assert_eq!(r.unsupported, None, "{r:?}");
+    }
+}
+
+#[test]
+fn a_partly_patched_nvapi_is_no_unsupported_build() {
+    let c = CrossOver::new(0, true);
+    let shipped = fs::read(c.nvapi()).unwrap();
+    let patched = nvapi::patch(&shipped, &CROSSOVER).unwrap();
+    let at = (0..shipped.len())
+        .find(|&i| shipped[i] != patched[i])
+        .unwrap();
+    let mut mixed = shipped;
+    mixed[at] = patched[at];
+    fs::write(c.nvapi(), mixed).unwrap();
+    let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
+    assert!(nvapi.left_as_is.is_some());
+    assert_eq!(nvapi.unsupported, None);
+}
+
+#[test]
+fn a_yaagl_wine_of_a_build_cuvee_does_not_know_is_unsupported() {
+    let y = Yaagl::new();
+    fs::write(y.unix(WINEMAC), unknown_build()).unwrap();
+    let wine = row(&y.see(), Layer::WineDevices, None);
+    assert_eq!(unsupported(&wine).file, WINEMAC);
 }

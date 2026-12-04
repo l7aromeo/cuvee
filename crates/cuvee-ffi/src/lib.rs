@@ -30,7 +30,7 @@ pub use types::{
     GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport,
     Layer, LayerReport, ListingDate, MirroredDll, NvapiIdentity, PatchReport, PatchSummary, Places,
     QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning,
-    SignatureState, TargetOutcome, WineProcess, WithheldBuild,
+    SignatureState, TargetOutcome, Unsupported, WineProcess, WithheldBuild,
 };
 
 use handles::ForeignKeyStore;

@@ -66,26 +66,30 @@ public struct GamesSee: Sendable, Hashable {
         }.joined(separator: " / ")
     }
 
-    /// What the card says in words under its pills, one line per layer
-    /// that could not be read, with the engine's reasons, so no reason
-    /// hides in a tooltip. A file left as it is whose card was not read
-    /// cannot be put in plain words, so the engine's reason is said here.
+    /// What the card says in words under its pills, one line per reason a
+    /// layer could not be read, so no reason hides in a tooltip. A file
+    /// left as it is whose card was not read cannot be put in plain words,
+    /// so the engine's reason is said here. A build Cuvee does not know is
+    /// left to its plain line, ``UnsupportedPart``.
     public var notes: [String] {
         GamesSeeLayer.allCases.flatMap { layer -> [String] in
+            let ofLayer = readings.filter { $0.layer == layer && $0.unsupported == nil }
             var lines: [String] = []
-            if case .unknown(let whys) = status(of: layer) {
-                lines.append("\(layer.title): " + Self.distinct(whys).joined(separator: " "))
+            if case .unknown = status(of: layer) {
+                lines += Self.distinct(ofLayer.compactMap(\.whyUnknown)).map { "\(layer.title): \($0)" }
             }
-            let unnamed = readings.filter { $0.layer == layer && $0.disagreement == nil && $0.card == nil }
+            let unnamed = ofLayer.filter { $0.disagreement == nil && $0.card == nil }
             lines += Self.distinct(unnamed.compactMap(\.leftAsIs)).map { "\(layer.title): \($0)" }
             return lines
         }
     }
 
     /// The files Cuvee reads but leaves as they are where their layer
-    /// agrees, once each; a disagreeing reading says it in its warning.
+    /// agrees, once each; a disagreeing reading says it in its warning, and
+    /// a build Cuvee does not know in its plain line.
     public var leftAsIs: [LeftAsIs] {
-        Self.distinct(readings.filter { $0.disagreement == nil }.compactMap(LeftAsIs.init))
+        Self.distinct(
+            readings.filter { $0.disagreement == nil && $0.unsupported == nil }.compactMap(LeftAsIs.init))
     }
 
     private static func distinct<Line: Equatable>(_ lines: [Line]) -> [Line] {
@@ -238,11 +242,14 @@ public struct LayerReading: Sendable, Hashable {
     /// What it reports, in the engine's few words: a card's short name,
     /// this Mac's GPU, or PCI ids. Nil when nothing could be read.
     public var tells: String?
+    /// The file it was read from, when it is of a build Cuvee does not
+    /// know and leaves as shipped.
+    public var unsupported: UnsupportedFile?
 
     public init(
         layer: GamesSeeLayer, backend: GraphicsBackend? = nil, source: String? = nil, card: String? = nil,
         deviceID: UInt16? = nil, driver: String? = nil, whyUnknown: String? = nil, disagreement: String? = nil,
-        remedies: [Remedy] = [], leftAsIs: String? = nil, tells: String? = nil
+        remedies: [Remedy] = [], leftAsIs: String? = nil, tells: String? = nil, unsupported: UnsupportedFile? = nil
     ) {
         self.layer = layer
         self.backend = backend
@@ -255,6 +262,7 @@ public struct LayerReading: Sendable, Hashable {
         self.remedies = remedies
         self.leftAsIs = leftAsIs
         self.tells = tells
+        self.unsupported = unsupported
     }
 
     /// True when it reports nothing that could be read.

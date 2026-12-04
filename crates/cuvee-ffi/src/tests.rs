@@ -1649,6 +1649,10 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
         left_as_is: Some("Cuvee leaves this nvapi64.dll as it is.".into()),
         mac_gpu: false,
         tells: Some("RTX 5090".into()),
+        unsupported: Some(core::Unsupported {
+            file: "nvapi64.dll".into(),
+            detail: "its card name is found 2 times".into(),
+        }),
     });
     assert_eq!(
         report,
@@ -1682,6 +1686,10 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
             ],
             left_as_is: Some("Cuvee leaves this nvapi64.dll as it is.".into()),
             tells: Some("RTX 5090".into()),
+            unsupported: Some(Unsupported {
+                file: "nvapi64.dll".into(),
+                detail: "its card name is found 2 times".into(),
+            }),
         }
     );
 }
@@ -1710,6 +1718,7 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
             left_as_is: None,
             mac_gpu: true,
             tells: None,
+            unsupported: None,
         })
         .collect(),
     });

@@ -116,7 +116,23 @@ extension Sample {
     static func gamesSee(of runner: Runner, picked: Card) -> GamesSee {
         let wine = wineReading(runner)
         switch runner.kind {
+        case .crossover where wine.unsupported != nil:
+            // Nothing is judged against a Wine the engine cannot read.
+            let folders =
+                runner.gptkFolders.isEmpty ? [GPTKFolder(name: "apple_gptk", version: nil)] : runner.gptkFolders
+            let d3dmetal = folders.map { d3dmetalReadings(of: $0, in: runner) }
+            return GamesSee(
+                readings: [wine] + d3dmetal.map(\.dxgi) + d3dmetal.map(\.nvapi) + [
+                    LayerReading(layer: .dxgi, backend: .dxmt, source: "lib/dxmt", whyUnknown: dxmtPerBottle),
+                    dxmtNVAPI(of: runner, under: wine, picked: picked),
+                ])
         case .crossover where runner.wine == .patchedEarlierIdentity:
+            // The developer Mac's apple_gptk3, a D3DMetal the engine knows no
+            // build of.
+            let gptk3 = d3dmetalReadings(
+                of: runner.gptkFolders.first { $0.name == "apple_gptk3" }
+                    ?? GPTKFolder(name: "apple_gptk3", version: "3.0", identity: .unsupported(reason: gptk3LeftOut)),
+                in: runner)
             return GamesSee(readings: [
                 wine,
                 LayerReading(
@@ -126,12 +142,7 @@ extension Sample {
                 LayerReading(
                     layer: .nvapi, backend: .d3dmetal, source: "apple_gptk", card: Card.rtx5090.title,
                     driver: "621.24 (r616_41)"),
-                LayerReading(
-                    layer: .dxgi, backend: .d3dmetal, source: "apple_gptk3",
-                    whyUnknown: "apple_gptk3's D3DMetal is neither the original nor a known patch."),
-                LayerReading(
-                    layer: .nvapi, backend: .d3dmetal, source: "apple_gptk3",
-                    whyUnknown: "apple_gptk3's D3DMetal is neither the original nor a known patch."),
+                gptk3.dxgi, gptk3.nvapi,
                 LayerReading(layer: .dxgi, backend: .dxmt, source: "lib/dxmt", whyUnknown: dxmtPerBottle),
                 dxmtNVAPI(of: runner, under: wine, picked: picked),
             ])
@@ -206,10 +217,22 @@ extension Sample {
         }
         switch bottle.backend {
         case .dxmt:
+            // A copy of a build Cuvee does not know in system32 is read as
+            // it stands, as is DXMT's copy Cuvee put there; the placeholder
+            // CrossOver puts there loads lib/dxmt's.
+            if let reason = ownNVAPI(of: bottle) {
+                return GamesSee(readings: [
+                    wine, dxgi,
+                    LayerReading(
+                        layer: .nvapi, backend: .dxmt, source: "system32/nvapi64.dll", card: Card.rtx4090.title,
+                        driver: shippedDXMTDriver,
+                        leftAsIs: "Cuvee leaves this nvapi64.dll as it is, because \(reason).",
+                        unsupported: UnsupportedFile(file: "nvapi64.dll", detail: reason)),
+                ])
+            }
             if hasDXMTCopies(bottle) {
                 return GamesSee(readings: [wine, dxgi, copiedNVAPI(of: bottle, under: wine, picked: picked)])
             }
-            // The bottle's placeholder nvapi64.dll loads lib/dxmt's.
             return GamesSee(readings: [wine, dxgi, dxmtNVAPI(of: crossOver, under: wine, picked: picked)])
         case .d3dmetal:
             return GamesSee(readings: [
@@ -227,6 +250,44 @@ extension Sample {
             ])
         }
     }
+
+    /// Why the engine does not know the nvapi64.dll in `bottle`'s system32,
+    /// when it does not.
+    private static func ownNVAPI(of bottle: Bottle) -> String? {
+        bottle.mirrorParts.lazy.compactMap { part -> String? in
+            guard part.label == "nvapi64.dll", case .unrecognised(let reason) = part.state else { return nil }
+            return reason
+        }.first
+    }
+
+    /// The D3DMetal of `folder` in `crossOver`, as Apple ships it, or a
+    /// build the engine does not know, as its status says.
+    private static func d3dmetalReadings(of folder: GPTKFolder, in crossOver: Runner)
+        -> (dxgi: LayerReading, nvapi: LayerReading)
+    {
+        let source = crossOver.path.appending(path: "Contents/SharedSupport/CrossOver/lib/\(folder.name)")
+            .appending(path: "external/D3DMetal.framework/Versions/A/D3DMetal").path(percentEncoded: false)
+        guard case .unsupported(let reason)? = folder.identity else {
+            return (
+                LayerReading(
+                    layer: .dxgi, backend: .d3dmetal, source: source, deviceID: deviceID(.rtx4090),
+                    driver: shippedD3DMetalDriver, whyUnknown: nameFromBottle),
+                LayerReading(
+                    layer: .nvapi, backend: .d3dmetal, source: source, card: Card.rtx4090.title,
+                    driver: shippedD3DMetalNVAPIDriver)
+            )
+        }
+        let detail = reason.hasPrefix(d3dmetalLabel) ? String(reason.dropFirst(d3dmetalLabel.count)) : reason
+        let file = UnsupportedFile(file: "D3DMetal", detail: detail)
+        let unknown = { (layer: GamesSeeLayer) in
+            LayerReading(
+                layer: layer, backend: .d3dmetal, source: source, whyUnknown: "D3DMetal: \(detail).", unsupported: file)
+        }
+        return (unknown(.dxgi), unknown(.nvapi))
+    }
+
+    /// How a GPTK folder's status names its D3DMetal before the reason.
+    private static let d3dmetalLabel = "D3DMetal: "
 
     /// The NVAPI in a CrossOver's lib/dxmt: the RTX 4090 DXMT ships, or
     /// the card Cuvee installed DXMT with once its DXMT is Cuvee's, unless
@@ -258,7 +319,8 @@ extension Sample {
         }
         return LayerReading(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: card, driver: driver,
-            disagreement: disagreement, remedies: remedies, leftAsIs: leftAsIs ? nvapiLeftAsIs : nil)
+            disagreement: disagreement, remedies: remedies, leftAsIs: leftAsIs ? nvapiLeftAsIs : nil,
+            unsupported: leftAsIs ? UnsupportedFile(file: "nvapi64.dll", detail: nameFoundTwice) : nil)
     }
 
     /// Whether the bottle holds DXMT's copies Cuvee put there, its
@@ -347,6 +409,14 @@ extension Sample {
             return LayerReading(
                 layer: .wine, source: "winemac.so", card: Card.rtx5090.fullName, deviceID: deviceID(.rtx5090),
                 driver: earlierWindowsDriver)
+        case .unsupported:
+            let detail =
+                runner.wineParts.lazy.compactMap { part -> String? in
+                    if case .unrecognised(let reason) = part.state { reason } else { nil }
+                }.first ?? unknownWine
+            return LayerReading(
+                layer: .wine, source: "winemac.so", whyUnknown: "winemac.so: \(detail).",
+                unsupported: UnsupportedFile(file: "winemac.so", detail: detail))
         default:
             return LayerReading(layer: .wine, source: "winemac.so", whyUnknown: wineNamesMac)
         }

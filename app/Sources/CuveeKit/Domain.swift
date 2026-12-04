@@ -165,7 +165,8 @@ public struct WinePart: Sendable, Hashable {
         case partlyPatched
         /// Patched, but its signature does not verify.
         case patchedUnsigned
-        /// Not a build the engine knows, with its reason.
+        /// Not a build the engine knows, with its reason, which goes to the
+        /// Log; the row says it in a plain line.
         case unrecognised(reason: String)
         /// A setting that holds the user's own value for these keys, kept as
         /// it is. The engine counts it as patched.
@@ -205,7 +206,7 @@ public struct WinePart: Sendable, Hashable {
         case .patchedEarlierIdentity: "\(label): patched with the earlier identity."
         case .partlyPatched: "\(label): partly patched."
         case .patchedUnsigned: "\(label): patched, not signed."
-        case .unrecognised(let reason): "\(label): \(reason)"
+        case .unrecognised: "\(label): \(UnsupportedPart.leftAsShipped)"
         case .reverted: "\(label): replaced since; Apply puts it back."
         }
     }

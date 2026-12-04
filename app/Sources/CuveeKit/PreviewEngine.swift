@@ -40,6 +40,10 @@ public actor PreviewEngine: PatchEngine {
         /// a DXMT build whose NVAPI Cuvee cannot patch, which still tells
         /// the RTX 4090.
         case nvapiLeftAsIs
+        /// A CrossOver of a build Cuvee does not know yet: its Wine, one
+        /// GPTK folder's D3DMetal and DXMT's NVAPI, which still tells the
+        /// RTX 4090; with a D3DMetal and a DXMT bottle.
+        case unsupportedBuild
     }
 
     /// How Apple answers the GPTK listing, each with the engine's sentence.
@@ -239,7 +243,10 @@ public actor PreviewEngine: PatchEngine {
             path: url,
             version: "26.1.0",
             wineVersion: "10.0",
-            wine: .unsupported(reason: "CrossOver 26.1.0 has a winemac.so build the patch was not written for."),
+            wine: .unsupported(reason: "winemac.so: \(Sample.unknownWine)"),
+            wineParts: [
+                WinePart("winemac.so", .unrecognised(reason: Sample.unknownWine)), WinePart("win32u.so", .original),
+            ],
             gptk: .stock(version: "3.0"),
             dxmt: .stock(version: "v0.71"),
             pickedByHand: true
@@ -945,8 +952,42 @@ enum Sample {
                 set.runners[preview].dxmtNotes = [BackendEngine.nvapiAsShippedNote(Sample.nameFoundTwice)]
             }
             return set
+        case .unsupportedBuild:
+            return Set(
+                runners: [
+                    Runner(
+                        kind: .crossover, name: "CrossOver", path: crossOver, version: "27.1.0.41720",
+                        wineVersion: "11.24", wine: .unsupported(reason: "winemac.so: \(unknownWine)"),
+                        wineParts: [
+                            WinePart("winemac.so", .unrecognised(reason: unknownWine)),
+                            WinePart("win32u.so", .original),
+                        ],
+                        gptk: .stock(version: "3.0"),
+                        gptkFolders: [
+                            GPTKFolder(name: "apple_gptk", version: "2.1", identity: .original),
+                            GPTKFolder(
+                                name: "apple_gptk3", version: "3.0",
+                                identity: .unsupported(reason: "D3DMetal: \(gptk3LeftOut)")),
+                        ],
+                        dxmt: .stock(version: "v0.80"),
+                        dxmtNotes: [BackendEngine.nvapiAsShippedNote(nameFoundTwice)])
+                ],
+                bottles: [
+                    Bottle(
+                        name: "D3DMetal", path: bottleRoot.appending(path: "D3DMetal"), runner: .crossover,
+                        backend: .d3dmetal, identity: .notSet),
+                    Bottle(
+                        name: "DXMT", path: bottleRoot.appending(path: "DXMT"), runner: .crossover,
+                        backend: .dxmt, identity: .notSet, mirrorParts: dxmtBottleParts(copier: nil),
+                        nvidiaExtension: true),
+                ]
+            )
         }
     }
+
+    /// Why the engine does not know a Wine build's winemac.so, made up in
+    /// its words.
+    static let unknownWine = "GPU identity: the bytes at 0x2a4f10 are neither the original nor a known patch"
 
     /// What the sample's engine says when DXMT's builds cannot be listed.
     static let offlineListing = "GitHub could not be reached: the Internet connection appears to be offline."

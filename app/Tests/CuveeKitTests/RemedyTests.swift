@@ -46,7 +46,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
                 .gpuIdentity, .bottleIdentity(bottle: "/Bottles/Games"), .dxmt,
                 .bottleDxmt(bottle: "/Bottles/Games"),
                 .setting(setting: "D3DM_DEVICE_ID", file: "/Bottles/Games/cxbottle.conf"),
-            ], leftAsIs: nil, tells: nil)
+            ], leftAsIs: nil, tells: nil, unsupported: nil)
     ])
     let games = URL(filePath: "/Bottles/Games", directoryHint: .isDirectory)
     #expect(
@@ -160,7 +160,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: nil, card: "RTX 4090", vendorId: nil, deviceId: nil,
             driver: nil, whyUnknown: nil, disagreement: "differs",
-            remedies: [.card(card: .rtx4090), .otherDxmtBuild], leftAsIs: why, tells: "RTX 4090")
+            remedies: [.card(card: .rtx4090), .otherDxmtBuild], leftAsIs: why, tells: "RTX 4090", unsupported: nil)
     ])
     let games = BackendEngine.gamesSee(seen)
     #expect(games.readings.first?.leftAsIs == why)
@@ -229,8 +229,11 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     await model.apply()
     let after = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
     #expect(after.disagreeing.isEmpty)
-    // Agreeing now, the file is still said in plain words under the pills.
-    #expect(after.leftAsIs == [LeftAsIs(layer: .nvapi, card: "RTX 4090", reason: Sample.nvapiLeftAsIs)])
+    // Agreeing now, the file is still said in its plain line under the pills.
+    #expect(after.leftAsIs.isEmpty)
+    #expect(
+        model.unsupportedParts(of: try preview(model)).map(\.line)
+            == ["DXMT's NVAPI: not supported yet, left as shipped. Games see RTX 4090."])
     #expect(after.notes.isEmpty)
 }
 

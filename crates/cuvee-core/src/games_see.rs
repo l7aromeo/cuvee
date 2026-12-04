@@ -70,6 +70,12 @@
 //!    Cuvee can patch, since Cuvee's DXMT steps would put the same file
 //!    back. Only a file naming several cards Cuvee knows, or none, tells no
 //!    card.
+//! 9. A row read from a build the engine does not know says so in
+//!    `unsupported`, with the file and the engine's reason: a Wine library
+//!    or D3DMetal whose sites are not each found exactly once, a DXMT
+//!    NVAPI rule 8 refuses, and a win32u.so of that kind beside any
+//!    winemac.so, since Wine is one build. A file that is missing,
+//!    unreadable or partly patched is not one.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -177,6 +183,19 @@ pub struct LayerReport {
     /// What the layer reports, in a few words (rule 2); `None` when nothing
     /// could be read.
     pub tells: Option<String>,
+    /// The file of a build Cuvee does not know, which it leaves as the
+    /// vendor shipped it; `None` for a file that is missing, unreadable or
+    /// partly patched.
+    pub unsupported: Option<Unsupported>,
+}
+
+/// A file of a build Cuvee does not know, so it does not patch it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsupported {
+    /// The file's name, such as `winemac.so`.
+    pub file: String,
+    /// Why the engine does not know it, in its own words, for the log.
+    pub detail: String,
 }
 
 /// What makes a disagreeing row agree with Wine (rule 7).
@@ -229,7 +248,28 @@ impl LayerReport {
             left_as_is: None,
             mac_gpu: false,
             tells: None,
+            unsupported: None,
         }
+    }
+
+    /// The row of a file of a build Cuvee does not know.
+    fn unsupported(
+        layer: Layer,
+        backend: Option<Backend>,
+        source: Option<PathBuf>,
+        unsupported: Unsupported,
+    ) -> LayerReport {
+        LayerReport {
+            unsupported: Some(unsupported.clone()),
+            ..LayerReport::unknown(layer, backend, source, unsupported.why())
+        }
+    }
+}
+
+impl Unsupported {
+    /// The row's reason, in the form of every other unknown row's.
+    fn why(&self) -> String {
+        format!("{}: {}.", self.file, self.detail)
     }
 }
 
@@ -243,6 +283,8 @@ enum Seen {
         identity: GpuIdentity,
         untouched: &'static [Field],
     },
+    /// A build Cuvee does not know.
+    Unsupported(Unsupported),
     Unknown(String),
 }
 
@@ -310,7 +352,10 @@ fn seen(path: &Path, sites_for: SitesFor, own: &GpuIdentity, earlier: &[EarlierI
             None => Seen::Unknown(format!("{name} holds a form the engine did not ask for.")),
         },
         Ok(Held::Mixed) => Seen::Unknown(format!("{name} is partly patched.")),
-        Err(reason) => Seen::Unknown(format!("{name}: {reason}.")),
+        Err(reason) => Seen::Unsupported(Unsupported {
+            file: name,
+            detail: reason.to_owned(),
+        }),
     }
 }
 
@@ -349,22 +394,33 @@ fn wine_devices(
     };
     let (winemac, win32u) = (winemac.as_path(), win32u.as_path());
     let source = Some(winemac.to_path_buf());
+    let driver_seen = seen(win32u, sites::win32u, own, earlier);
+    // Wine is one build: a win32u.so Cuvee does not know leaves it all as
+    // shipped, whatever winemac.so tells.
+    let win32u_unsupported = match &driver_seen {
+        Seen::Unsupported(unsupported) => Some(unsupported.clone()),
+        _ => None,
+    };
     let identity = match seen(winemac, winemac_sites, own, earlier) {
         Seen::Identity { identity, .. } => identity,
         Seen::Original => {
             return LayerReport {
                 mac_gpu: true,
+                unsupported: win32u_unsupported,
                 ..LayerReport::unknown(Layer::WineDevices, None, source, WINE_NAMES_MAC)
             };
+        }
+        Seen::Unsupported(unsupported) => {
+            return LayerReport::unsupported(Layer::WineDevices, None, source, unsupported);
         }
         Seen::Unknown(why) => return LayerReport::unknown(Layer::WineDevices, None, source, why),
     };
     // win32u.so writes its string for NVIDIA cards only, which Wine reports
     // only once winemac.so names one.
-    let driver = match seen(win32u, sites::win32u, own, earlier) {
+    let driver = match driver_seen {
         Seen::Original => Some(until_nul(sites::WIN32U_ORIGINAL_DRIVER)),
         Seen::Identity { identity, .. } => identity.driver.windows_string().ok(),
-        Seen::Unknown(_) => None,
+        Seen::Unsupported(_) | Seen::Unknown(_) => None,
     };
     LayerReport {
         layer: Layer::WineDevices,
@@ -380,6 +436,7 @@ fn wine_devices(
         left_as_is: None,
         mac_gpu: false,
         tells: None,
+        unsupported: win32u_unsupported,
     }
 }
 
@@ -450,6 +507,17 @@ fn d3dmetal(paths: &Paths, install: &CrossOverInstall, gptk: &GptkDir) -> [Layer
             identity,
             untouched,
         } => D3dmetalAnswers::of(&identity, untouched),
+        Seen::Unsupported(unsupported) => {
+            return [
+                LayerReport::unsupported(
+                    Layer::Dxgi,
+                    backend.clone(),
+                    source.clone(),
+                    unsupported.clone(),
+                ),
+                LayerReport::unsupported(Layer::Nvapi, backend, source, unsupported),
+            ];
+        }
         Seen::Unknown(why) => {
             return [
                 LayerReport::unknown(Layer::Dxgi, backend.clone(), source.clone(), why.clone()),
@@ -484,6 +552,7 @@ fn d3dmetal(paths: &Paths, install: &CrossOverInstall, gptk: &GptkDir) -> [Layer
             left_as_is: None,
             mac_gpu: false,
             tells: None,
+            unsupported: None,
         },
     ]
 }
@@ -511,6 +580,17 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
             nvapi_driver(nvapi::SHIPPED_DRIVER, nvapi::SHIPPED_BRANCH),
         )
     };
+    // A file Cuvee cannot patch still tells the card its bytes name (rule 8).
+    let left_alone = |data: &[u8], why: &str, unsupported: Option<Unsupported>| {
+        left_as_is(data).map(|(card, driver)| LayerReport {
+            card: Some(card),
+            driver,
+            why_unknown: None,
+            left_as_is: Some(format!("Cuvee leaves this {name} as it is, because {why}.")),
+            unsupported,
+            ..unknown(String::new())
+        })
+    };
     let first = nvapi::inspect(&data, &GpuIdentity::CROSSOVER);
     let patched =
         all_identities().find(|identity| nvapi::inspect(&data, identity) == NvapiState::Patched);
@@ -520,17 +600,24 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
             identity.nvapi_name.to_owned(),
             nvapi_driver(identity.driver, identity.branch),
         ),
+        (NvapiState::PartlyPatched, None) => {
+            return left_alone(&data, nvapi::PARTLY_PATCHED, None)
+                .unwrap_or_else(|| unknown(format!("{name}: {}.", nvapi::PARTLY_PATCHED)));
+        }
         (NvapiState::Unrecognised { why }, None) => {
-            return match left_as_is(&data) {
-                Some((card, driver)) => LayerReport {
-                    card: Some(card),
-                    driver,
-                    why_unknown: None,
-                    left_as_is: Some(format!("Cuvee leaves this {name} as it is, because {why}.")),
-                    ..unknown(String::new())
-                },
-                None => unknown(format!("{name}: {why}.")),
+            let unsupported = Unsupported {
+                file: name.clone(),
+                detail: why,
             };
+            return left_alone(&data, &unsupported.detail, Some(unsupported.clone()))
+                .unwrap_or_else(|| {
+                    LayerReport::unsupported(
+                        Layer::Nvapi,
+                        backend.clone(),
+                        source.clone(),
+                        unsupported,
+                    )
+                });
         }
         (NvapiState::Patched, None) => (
             GpuIdentity::CROSSOVER.nvapi_name.to_owned(),
@@ -641,6 +728,7 @@ fn dxmt_dxgi(
         remedies: Vec::new(),
         left_as_is: None,
         tells: None,
+        unsupported: None,
     }
 }
 
