@@ -368,9 +368,15 @@ private struct RunCard: View {
                 }
                 .padding(.top, 6)
             } label: {
+                // The words toggle too, as they read like an action; macOS's
+                // disclosure toggles only on its arrow. VoiceOver still
+                // reads one disclosure triangle, named by these words.
                 Text(showsLog ? "Hide log" : "Show log")
                     .font(PageType.secondary)
                     .foregroundStyle(Palette.secondaryInk)
+                    .contentShape(.rect)
+                    .onTapGesture { withAnimation { model.setShowsLog(!showsLog, of: record) } }
+                    .accessibilityRemoveTraits(.isButton)
             }
         }
         .padding(14)
