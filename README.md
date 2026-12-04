@@ -14,9 +14,18 @@ and [Yaagl](https://github.com/yaagl/yet-another-anime-game-launcher).
 > describes; the first release is being prepared. Until then, build it from
 > source.
 
+<!--
+  Screenshots go here, taken from the final build. Wanted:
+  1. A CrossOver runner's page, every part patched, "Games are told RTX 4090".
+  2. The same page with work left: the "Left to do" list and its Queue buttons.
+  3. The card picker open on a runner's page.
+  4. A bottle's row, with its own chips.
+  5. Activity, with a finished run and its log.
+-->
+
 ## What it is for
 
-A graphics backend such as D3DMetal or DXMT presents the Mac's GPU to a game
+A graphics backend such as D3DMetal or DXMT presents the Apple GPU to a game
 as an NVIDIA card, but only through DXGI and NVAPI. Wine itself still tells
 Windows that the GPU is Apple's: in the device list, in `EnumDisplayDevices`
 and in WMI (`Win32_VideoController`). A game that asks there concludes that
@@ -34,30 +43,45 @@ waits until it quits.
   runner reports the card picked on its page, with driver 999.99: the
   GeForce RTX 4090 unless the RTX 5090, 4070 or 4080 is picked. A runner
   with no pick whose Wine is already patched as one of them, by Cuvee or
-  by the earlier scripts, keeps it.
-  Bottles are shared by every CrossOver, so they get the card only while
-  every CrossOver reports the same one. On Yaagl, DXMT's settings (`dxmt.conf`)
-  and its NVIDIA mode are set too. Each Yaagl edition, such as Yaagl OS or
-  Yaagl ZZZ OS, has its own Wine and its own page.
+  by an earlier tool Cuvee recognises, keeps it. Bottles are shared by
+  every CrossOver, so they get the card only while every CrossOver reports
+  the same one. On Yaagl, DXMT's settings (`dxmt.conf`) and its NVIDIA
+  mode are set too. Each Yaagl edition, such as Yaagl OS or Yaagl ZZZ OS,
+  has its own Wine and its own page.
 - **Install GPTK.** Apple's Game Porting Toolkit (D3DMetal), downloaded
-  from Apple with your own Apple Account and installed into CrossOver. Each
-  D3DMetal bottle gets GPTK's `nvapi64.dll` and `nvngx.dll`, and DLSS
-  turned on as CrossOver's own setting does it (`D3DM_ENABLE_METALFX=1`
-  and `DXMT_ENABLE_NVEXT=1`, each where it sets none) on macOS 26 or
-  later. Without that switch D3DMetal reports an AMD card.
+  from Apple with your own Apple Account and installed into CrossOver. The
+  picker offers Apple's five newest versions from 3.0 on, betas included,
+  and starts on the newest. Each D3DMetal bottle gets GPTK's `nvapi64.dll`
+  and `nvngx.dll`, and DLSS turned on as CrossOver's own setting does it
+  (`D3DM_ENABLE_METALFX=1` and `DXMT_ENABLE_NVEXT=1`, each where it sets
+  none) on macOS 26 or later. Without that switch D3DMetal reports an AMD
+  card. D3DMetal keeps its own list of games that get the Apple GPU while
+  DLSS is off; Cuvee leaves that list as it is and names those games in
+  the Log. With DLSS on and the bottle's card applied, they are told the
+  card like every other game.
 - **Install DXMT.** A [DXMT](https://github.com/3Shain/dxmt) release, or a
   recent build of its main branch, installed into CrossOver or Yaagl with
-  an NVAPI that reports the runner's card. Direct3D 12 is optional, and on
-  CrossOver only. Each DXMT bottle gets DXMT's `nvapi64.dll` and
-  `nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none; a bottle can
-  take them from a CrossOver that already has Cuvee's DXMT, with no new
-  build.
-- **What games are told.** Each runner and bottle shows the card and
-  driver that Wine's device list, DXGI and NVAPI each report, judged
-  against the card picked for the runner, and lists what is left to do
-  where one tells another card or the Apple GPU. A DXMT build whose NVAPI
-  Cuvee cannot patch is still read, and the list says why it was left and
-  offers to pick the card it tells or another DXMT build.
+  an NVAPI that reports the runner's card. The picker starts on the newest
+  release. Direct3D 12 is optional, and on CrossOver only. Each DXMT
+  bottle gets DXMT's `nvapi64.dll` and `nvngx.dll`, and
+  `DXMT_ENABLE_NVEXT=1` where it sets none, since games see no NVAPI
+  without it; a bottle can take them from a CrossOver that already has
+  Cuvee's DXMT, with no new build. Older DXMT builds, such as the v0.72
+  that CrossOver 26.3 ships, have an NVAPI that names no card;
+  installing Cuvee's DXMT replaces it.
+- **What games are told.** Each runner and bottle shows, layer by layer,
+  the card and driver that Wine's device list, DXGI and NVAPI tell games.
+  When every layer tells the picked card it says so, as in "Games are
+  told RTX 4090". Otherwise "Left to do" lists each layer that tells
+  something else, such as the Apple GPU, an old driver or no card at all,
+  with one Queue button for each distinct fix. A layer each bottle decides
+  for itself, such as DXGI on CrossOver, is marked "per bottle". A bottle
+  whose only fix is on its runner points up to the runner's section. A
+  DXMT build whose NVAPI Cuvee cannot patch is still read: the page says
+  which card it names and offers to pick that card or install another
+  DXMT build. In the sidebar, a runner as it shipped keeps a grey dot,
+  "Not changed by Cuvee", though its games are told the Apple GPU; its
+  page still lists what is left to do.
 
 Every change can be put back: Cuvee keeps the original of each file it
 replaces and restores it only onto the build it came from. One exception: a
@@ -135,6 +159,23 @@ starts carries no update key and does not check, and neither does the one
 - Cuvee's own releases on `github.com`, to check for and download updates.
 
 Nothing else: no analytics and no account of Cuvee's own.
+
+## Supported runners
+
+Cuvee finds each place it patches by the code around it, not by a version
+number or an address, so it requires no particular version. It has been
+tested with:
+
+- CrossOver 26.3 (26.3.0.39832, Wine 11.0) and CrossOver Preview 27.0.
+- Yaagl's Wine.
+- GPTK 3.0 and 4.0 beta 3.
+- DXMT v0.72, as CrossOver 26.3 ships it, and the builds Cuvee installs.
+
+A part Cuvee does not recognise is left as it is, and the runner's page
+says so in one line, such as "<part>: not supported yet, left as shipped.
+It tells games the Apple GPU." The second sentence names what the part
+tells games, and is left out when Cuvee could not read it or Left to do
+already says it. The Log has the detail.
 
 ## Requirements
 
