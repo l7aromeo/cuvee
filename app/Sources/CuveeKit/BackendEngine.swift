@@ -480,14 +480,24 @@ extension BackendEngine {
             readings: seen.layers.map { report in
                 LayerReading(
                     layer: layer(report.layer), backend: report.backend.map(backend), source: report.source,
-                    card: report.card, deviceID: report.deviceId, driver: report.driver,
-                    whyUnknown: report.whyUnknown, disagreement: report.disagreement,
+                    card: report.card, vendorID: report.vendorId, deviceID: report.deviceId, driver: report.driver,
+                    whyUnknown: report.whyUnknown, verdict: verdict(report.verdict),
+                    shortOfCard: report.shortOfCard, runnerWide: report.runnerWide, folders: report.folders,
                     remedies: report.remedies.map(remedy), leftAsIs: report.leftAsIs, tells: report.tells,
                     unsupported: report.unsupported.map { UnsupportedFile(file: $0.file, detail: $0.detail) },
                     namedGames: report.namedGames?.map {
                         NamedGame(exe: $0.exe, vendor: $0.vendor, device: $0.device)
                     })
             })
+    }
+
+    static func verdict(_ verdict: CuveeBackend.Verdict) -> LayerVerdict {
+        switch verdict {
+        case .tells: .tells
+        case .other: .other
+        case .unread: .unread
+        case .perBottle: .perBottle
+        }
     }
 
     static func remedy(_ remedy: CuveeBackend.Remedy) -> Remedy {

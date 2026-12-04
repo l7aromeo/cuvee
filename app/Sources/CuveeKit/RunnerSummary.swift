@@ -26,7 +26,7 @@ public enum RunnerStatus: Sendable, Equatable {
     /// Nothing of Cuvee's is on it.
     case untouched
     /// Something stops it from being patched, it is half done, or games on
-    /// it may see different cards.
+    /// it are told another card than the one picked.
     case needsAttention
 }
 
@@ -43,19 +43,26 @@ extension AppModel {
     }
 
     /// Whether the runner's reading, or a bottle on its page as the runner
-    /// runs it, tells games a card or driver other than Wine's.
-    public func gamesMaySeeDifferentCards(on runner: Runner) -> Bool {
+    /// runs it, tells games a card or driver other than the one picked.
+    public func gamesAreToldAnotherCard(on runner: Runner) -> Bool {
         let readings =
             [gamesSee[runner.path]?.value]
             + pageBottles(of: runner.kind).map { gamesSee(of: $0, on: runner)?.value }
-        return readings.contains { !($0?.disagreements.isEmpty ?? true) }
+        return readings.contains { $0?.tellsAnother ?? false }
+    }
+
+    /// Whether games on `runner` are told another card than the one picked:
+    /// its Wine is patched as another, which holds before anything is read,
+    /// or a reading says so.
+    func toldAnotherCard(on runner: Runner) -> Bool {
+        patchedOtherCard(of: runner) != nil || gamesAreToldAnotherCard(on: runner)
     }
 
     /// The runner's dot: queued changes first, then whatever needs the
     /// user, then whether Cuvee has changed it at all.
     public func status(of runner: Runner) -> RunnerStatus {
         if queuedCount(of: runner) > 0 { return .queued }
-        if !runner.blockers.isEmpty || gamesMaySeeDifferentCards(on: runner) { return .needsAttention }
+        if !runner.blockers.isEmpty || toldAnotherCard(on: runner) { return .needsAttention }
         switch runner.wine {
         case .patched: return .consistent
         case .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned, .unsupported, .missing:
@@ -71,12 +78,12 @@ extension AppModel {
         switch status(of: runner) {
         case .queued: "Changes queued"
         case .needsAttention:
-            gamesMaySeeDifferentCards(on: runner)
-                ? "Needs attention: games may see different cards" : "Needs attention"
+            toldAnotherCard(on: runner)
+                ? "Needs attention: games are told another card" : "Needs attention"
         case .untouched: "Not changed by Cuvee"
         case .consistent:
             if case .patched = runner.wine {
-                patchedOtherCard(of: runner).map { "Patched as \($0.title)" } ?? "Patched"
+                "Patched"
             } else {
                 "\(Self.cuveeParts(of: runner)) installed, Wine not patched"
             }

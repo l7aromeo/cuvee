@@ -93,7 +93,8 @@ struct RunnerPage: View {
     /// rather than under each control.
     private var scope: String? {
         guard runner.kind.hasBottles, !model.pageBottles(of: runner.kind).isEmpty else { return nil }
-        return "Bottles are shared by every \(runner.kind.title) install."
+        return "Bottles are shared by every \(runner.kind.title) install. "
+            + "Here, each shows what games see when this \(runner.kind.title) runs it."
     }
 
     /// The runner's components that Restore can put back.

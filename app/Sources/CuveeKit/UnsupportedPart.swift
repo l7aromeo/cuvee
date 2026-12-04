@@ -17,12 +17,12 @@ public struct UnsupportedFile: Sendable, Hashable {
 
 /// A part of a runner Cuvee leaves as shipped because it does not support
 /// its build yet, as one plain line says it on the runner's row and in its
-/// Games see card.
+/// What games are told card.
 public struct UnsupportedPart: Sendable, Hashable {
     /// The part, as in "CrossOver 26.3's Wine" or "DXMT's NVAPI".
     public var part: String
     /// What it tells games, in the engine's few words; nil when the engine
-    /// could not read it.
+    /// could not read it, or when what is left to do says it.
     public var tells: String?
     /// The file the engine does not know; nil where only its row's state
     /// says so.
@@ -37,27 +37,18 @@ public struct UnsupportedPart: Sendable, Hashable {
     /// What follows the part's name in every line.
     public static let leftAsShipped = "not supported yet, left as shipped."
 
-    /// The line, with what games see only where the engine read it.
+    /// The line, with what the part tells games only where the engine read
+    /// it and nothing else on the page says it.
     public var line: String {
         let line = "\(part): \(Self.leftAsShipped)"
         guard let tells else { return line }
-        return "\(line) Games see \(Self.midSentence(tells))."
+        return "\(line) It tells games \(LayerReading.inSentence(tells))."
     }
 
     /// The Log's line, with the engine's own reason.
     public var logLine: String? {
         file.map { "\(part) is not supported yet: \($0.file): \($0.detail)" }
     }
-
-    /// The engine's few words as they read after "Games see": "This Mac's
-    /// GPU" becomes "this Mac's GPU"; a card's name keeps its capitals.
-    static func midSentence(_ tells: String) -> String {
-        guard tells.hasPrefix(thisPrefix) else { return tells }
-        return "this" + tells.dropFirst(thisPrefix.count - 1)
-    }
-
-    /// How the engine starts the few words that name this Mac's own GPU.
-    private static let thisPrefix = "This "
 
     /// The Wine of `runner`, named with its version's first two numbers,
     /// as in "CrossOver 26.3's Wine".

@@ -3,7 +3,7 @@ import XCTest
 
 /// Queue, review, then apply, and the pages around it: Review and Return
 /// (#77), each run's own log in Activity, a runner's own pickers (#104), the
-/// page's column (#106), what Games see says Cuvee leaves as it is (#110),
+/// page's column (#106), what the What games are told card says Cuvee leaves as it is (#110),
 /// and the notes at a runner page's foot.
 final class PlanFlowTests: UITestCase {
     /// The runner whose GPU identity is not patched yet, so ticking it
@@ -128,8 +128,8 @@ final class PlanFlowTests: UITestCase {
             content.waitForExistence(timeout: Self.timeout),
             "runner-page.content is missing from the accessibility tree")
         // While it reads, the card is one line sized to its words; read, it
-        // spans the column. CrossOver Preview's layers disagree.
-        XCTAssertTrue(card.staticTexts.showing("Games may see different cards").waitForExistence(timeout: Self.timeout))
+        // spans the column. CrossOver Preview's layers tell another card.
+        XCTAssertTrue(card.staticTexts.showing("Left to do").waitForExistence(timeout: Self.timeout))
         assertSpansTheColumn(settled(ColumnFrames(window: window, page: page, content: content, card: card)))
 
         // A narrow sidebar and a zoomed window leave a page wider than the
@@ -199,41 +199,45 @@ final class PlanFlowTests: UITestCase {
         XCTAssertEqual(frames.card.midX, frames.content.midX, accuracy: Self.tolerance, "\(frames)", line: line)
     }
 
-    // MARK: - Games see
+    // MARK: - What games are told
 
-    func testGamesSeeIsOneQuietLineWhereEveryLayerAgreesAndShowsEachLayerWhereOneDiffers() throws {
+    func testGamesAreToldIsOneQuietLineWhereEveryLayerTellsThePickAndShowsEachLayerWhereOneDoesNot() throws {
         let app = try launchListed()
         let card = app.descendants(matching: .any).identified(AccessibilityID.runnerGamesSee)
-        let pills = card.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "DXGI"))
+        let chips = card.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "DXGI"))
 
-        // Yaagl OS's Wine, DXGI and NVAPI all tell the RTX 4090.
+        // Yaagl OS's Wine, DXGI and NVAPI all tell the RTX 4090, the pick.
         app.buttons.labeled(Self.patched).click()
         let line = card.descendants(matching: .any)
-            .matching(NSPredicate(format: "label BEGINSWITH %@", "Games see an NVIDIA GPU · RTX 4090")).firstMatch
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Games are told RTX 4090")).firstMatch
         XCTAssertTrue(line.waitForExistence(timeout: Self.timeout))
-        XCTAssertFalse(pills.firstMatch.exists, "a layer's pill shows though every layer agrees")
+        XCTAssertTrue(card.staticTexts.showing("What games are told").exists)
+        XCTAssertFalse(chips.firstMatch.exists, "a layer's chip shows though every layer tells the pick")
 
-        // CrossOver Preview's D3DMetal tells a card its Wine does not.
+        // CrossOver Preview's Wine and D3DMetal tell another card.
         app.buttons.labeled("CrossOver Preview").click()
-        XCTAssertTrue(pills.firstMatch.waitForExistence(timeout: Self.timeout))
-        XCTAssertTrue(card.staticTexts.showing("Games may see different cards").exists)
+        XCTAssertTrue(chips.firstMatch.waitForExistence(timeout: Self.timeout))
+        let unfinished = card.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Not every layer tells RTX 4090 yet")).firstMatch
+        XCTAssertTrue(unfinished.exists)
+        XCTAssertTrue(card.staticTexts.showing("Left to do").exists)
     }
 
-    func testEachWarningNamesItsBackendAndTheCardOffersTheGPUIdentityOnce() throws {
+    func testEachLineLeftToDoNamesItsBackendAndTheCardOffersTheGPUIdentityOnce() throws {
         let app = try launchListed(["--sample=fresh"], runners: ["CrossOver"])
         app.buttons.labeled("CrossOver").click()
         let card = app.descendants(matching: .any).identified(AccessibilityID.runnerGamesSee)
-        // CrossOver as shipped: Wine tells the Mac's own GPU, while D3DMetal's
-        // and DXMT's NVAPI tell the RTX 4090. D3DMetal's DXGI reports what
-        // each bottle's DLSS switch picks, so the runner's card notes that
-        // instead of warning.
-        let mac = "while Wine reports this Mac's own GPU."
+        // CrossOver as shipped, the RTX 4090 picked: Wine tells the Apple
+        // GPU, and D3DMetal's NVAPI the 4090 with its own driver. D3DMetal's
+        // DXGI is decided per bottle, so the runner leaves it out.
         XCTAssertTrue(
-            card.staticTexts.showing("D3DMetal's NVAPI says RTX 4090, \(mac)").waitForExistence(timeout: Self.timeout))
-        XCTAssertTrue(card.staticTexts.showing("DXMT's NVAPI says RTX 4090, \(mac)").exists)
+            card.staticTexts.showing("Wine reports the Apple GPU, not the RTX 4090.").waitForExistence(
+                timeout: Self.timeout))
         XCTAssertTrue(
-            card.staticTexts.showing("DXGI: What D3DMetal reports depends on each bottle's DLSS switch.").exists)
+            card.staticTexts.showing("D3DMetal's NVAPI reports driver 576.02 (r616_41), not the RTX 4090's.").exists)
         XCTAssertFalse(card.staticTexts.containing("D3DMetal's DXGI").exists, "the runner warns about a bottle's DXGI")
+        // Wine's reason is said once, in what is left to do.
+        XCTAssertFalse(card.staticTexts.showing("Wine reports the Apple GPU, as Metal names it.").exists)
         let action = card.staticTexts.matching(NSPredicate(format: "value == %@", "Apply the GPU identity."))
         XCTAssertEqual(action.count, 1, "the GPU identity is offered more than once")
     }
@@ -269,7 +273,9 @@ final class PlanFlowTests: UITestCase {
         // Scrolled down as far as it goes, the page's last line sits above
         // the notes, where it can be read and clicked.
         let page = app.scrollViews.identified(AccessibilityID.runnerPage)
-        let last = app.staticTexts.showing("Bottles are shared by every CrossOver install.")
+        let last = app.staticTexts.showing(
+            "Bottles are shared by every CrossOver install. Here, each shows what games see when this CrossOver runs it."
+        )
         XCTAssertTrue(last.waitForExistence(timeout: Self.timeout))
         // Which way a scroll's delta moves the page is the system's to say;
         // a scroll that does not move the last line up turns it round.

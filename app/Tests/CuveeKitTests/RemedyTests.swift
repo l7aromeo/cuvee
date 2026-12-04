@@ -4,9 +4,9 @@ import Testing
 
 @testable import CuveeKit
 
-// What fixes a disagreement: the engine's remedies reaching the model, the
-// row each ticks on the runner's page, and a queued fix making the
-// disagreement go after Apply, in the sample.
+// What fixes a reading that tells another card than the pick: the engine's
+// remedies reaching the model, the row each ticks on the runner's page, and
+// a queued fix leaving nothing to do after Apply, in the sample.
 
 /// CrossOver Preview on the RTX 5090, the card every CrossOver reported
 /// before cards could be picked.
@@ -45,7 +45,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     let seen = CuveeBackend.GamesSee(layers: [
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: nil, card: "RTX 4090", vendorId: nil, deviceId: nil,
-            driver: nil, whyUnknown: nil, disagreement: "differs",
+            driver: nil, whyUnknown: nil, verdict: .other, shortOfCard: "differs", runnerWide: false, folders: [],
             remedies: [
                 .gpuIdentity, .bottleIdentity(bottle: "/Bottles/Games"), .dxmt,
                 .bottleDxmt(bottle: "/Bottles/Games"),
@@ -63,15 +63,15 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
 
 @Test func eachSentenceKeepsItsOwnRemedies() {
     let games = CuveeKit.GamesSee(readings: [
-        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090"),
-        LayerReading(layer: .dxgi, disagreement: "first", remedies: [.gpuIdentity]),
-        LayerReading(layer: .nvapi, card: "RTX 5090"),
-        LayerReading(layer: .nvapi, disagreement: "second", remedies: [.gpuIdentity, .dxmt]),
+        LayerReading(layer: .wine, card: "NVIDIA GeForce RTX 5090", verdict: .tells),
+        LayerReading(layer: .dxgi, verdict: .other, shortOfCard: "first", remedies: [.gpuIdentity]),
+        LayerReading(layer: .nvapi, card: "RTX 5090", verdict: .tells),
+        LayerReading(layer: .nvapi, verdict: .other, shortOfCard: "second", remedies: [.gpuIdentity, .dxmt]),
     ])
     #expect(
-        games.disagreeing == [
-            Disagreement(sentence: "first", remedies: [.gpuIdentity]),
-            Disagreement(sentence: "second", remedies: [.gpuIdentity, .dxmt]),
+        games.leftToDo == [
+            LeftToDo(sentence: "first", remedies: [.gpuIdentity]),
+            LeftToDo(sentence: "second", remedies: [.gpuIdentity, .dxmt]),
         ])
 }
 
@@ -149,11 +149,11 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
 @Test @MainActor func aWineBehindTheIdentityIsFixedByTheGPUIdentity() async throws {
     let model = await loaded(.typical, picks: previewOn5090)
     let runner = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
-    #expect(!runner.disagreeing.isEmpty)
-    #expect(runner.disagreeing.allSatisfy { $0.remedies == [.gpuIdentity] })
+    #expect(!runner.leftToDo.isEmpty)
+    #expect(runner.leftToDo.allSatisfy { $0.remedies == [.gpuIdentity] })
 }
 
-@Test @MainActor func queueingTheRunnersDXMTFromTheWarningMakesTheBottleAgree() async throws {
+@Test @MainActor func queueingTheRunnersDXMTFromTheBottleLeavesItTellingThePick() async throws {
     let model = await loaded(.typical, picks: previewOn5090)
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     await model.apply()
@@ -161,11 +161,12 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     let runner = try preview(model)
     let bottle = try dxmtBottle(model)
     let before = try #require(model.gamesSee(of: bottle, on: runner)?.value)
-    #expect(before.disagreeing == [Disagreement(sentence: Sample.dxmtNVAPIDisagrees, remedies: [.dxmt])])
+    #expect(before.leftToDo == [LeftToDo(sentence: Sample.dxmtNVAPIShortOf5090, remedies: [.dxmt])])
     await model.queue(.dxmt, on: runner)
     await model.apply()
     let after = try #require(model.gamesSee(of: bottle, on: try preview(model))?.value)
-    #expect(after.disagreeing.isEmpty)
+    #expect(after.leftToDo.isEmpty)
+    #expect(after.tellsThePick)
 }
 
 // MARK: - An NVAPI Cuvee leaves as it is
@@ -175,15 +176,15 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     let seen = CuveeBackend.GamesSee(layers: [
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: nil, card: "RTX 4090", vendorId: nil, deviceId: nil,
-            driver: nil, whyUnknown: nil, disagreement: "differs",
+            driver: nil, whyUnknown: nil, verdict: .other, shortOfCard: "differs", runnerWide: false, folders: [],
             remedies: [.card(card: .rtx4090), .otherDxmtBuild], leftAsIs: why, tells: "RTX 4090", unsupported: nil,
             namedGames: nil)
     ])
     let games = BackendEngine.gamesSee(seen)
     #expect(games.readings.first?.leftAsIs == why)
     #expect(
-        games.disagreeing == [
-            Disagreement(
+        games.leftToDo == [
+            LeftToDo(
                 sentence: "differs", remedies: [.card(.rtx4090), .otherDXMTBuild],
                 leftAsIs: LeftAsIs(layer: .nvapi, card: "RTX 4090", reason: why))
         ])
@@ -233,24 +234,28 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(model.isQueued(.otherDXMTBuild, on: runner))
 }
 
-@Test @MainActor func anNVAPICuveeLeftWarnsUntilItsCardIsPickedAndApplied() async throws {
+@Test @MainActor func anNVAPICuveeLeftIsLeftToDoUntilItsCardIsPickedAndApplied() async throws {
     let model = await loaded(.nvapiLeftAsIs, picks: previewOn5090)
     let runner = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
     #expect(
-        runner.disagreeing == [
-            Disagreement(
-                sentence: Sample.dxmtNVAPIDisagrees, remedies: [.card(.rtx4090), .otherDXMTBuild],
+        runner.leftToDo.filter { $0.leftAsIs != nil } == [
+            LeftToDo(
+                sentence: Sample.dxmtNVAPIShortOf5090, remedies: [.card(.rtx4090), .otherDXMTBuild],
                 leftAsIs: LeftAsIs(layer: .nvapi, card: "RTX 4090", reason: Sample.nvapiLeftAsIs))
         ])
+    // Its sentence says what it tells, so the plain line does not again.
+    #expect(
+        model.unsupportedParts(of: try preview(model)).map(\.line)
+            == ["DXMT's NVAPI: not supported yet, left as shipped."])
     await model.queue(.card(.rtx4090), on: try preview(model))
     await model.apply()
     let after = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
-    #expect(after.disagreeing.isEmpty)
-    // Agreeing now, the file is still said in its plain line under the pills.
+    #expect(after.leftToDo.isEmpty)
+    // Telling the pick now, the file is still said in its plain line.
     #expect(after.leftAsIs.isEmpty)
     #expect(
         model.unsupportedParts(of: try preview(model)).map(\.line)
-            == ["DXMT's NVAPI: not supported yet, left as shipped. Games see RTX 4090."])
+            == ["DXMT's NVAPI: not supported yet, left as shipped. It tells games RTX 4090."])
     #expect(after.notes.isEmpty)
 }
 

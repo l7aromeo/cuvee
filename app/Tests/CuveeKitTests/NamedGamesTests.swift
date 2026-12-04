@@ -111,7 +111,8 @@ private let dlssKeepsTheDevice =
     let seen = CuveeBackend.GamesSee(layers: [
         LayerReport(
             layer: .dxgi, backend: .d3dMetal, source: d3dmetal(in: "apple_gptk"), card: nil, vendorId: nil,
-            deviceId: nil, driver: nil, whyUnknown: Sample.d3dmetalPerBottle, disagreement: nil, remedies: [],
+            deviceId: nil, driver: nil, whyUnknown: Sample.d3dmetalPerBottle, verdict: .perBottle,
+            shortOfCard: nil, runnerWide: false, folders: ["apple_gptk"], remedies: [],
             leftAsIs: nil, tells: nil, unsupported: nil,
             namedGames: [
                 CuveeBackend.NamedGame(exe: "One.exe", vendor: 0x10DE, device: nil),

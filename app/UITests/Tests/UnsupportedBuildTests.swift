@@ -7,7 +7,7 @@ import XCTest
 final class UnsupportedBuildTests: UITestCase {
     static let wine = "CrossOver 27.1's Wine: not supported yet, left as shipped."
     static let d3dmetal = "D3DMetal 3.0 (apple_gptk3): not supported yet, left as shipped."
-    static let nvapi = "DXMT's NVAPI: not supported yet, left as shipped. Games see RTX 4090."
+    static let nvapi = "DXMT's NVAPI: not supported yet, left as shipped. It tells games RTX 4090."
 
     func testEachPartLeftAsShippedIsSaidOnceInPlainWords() throws {
         let app = try launchListed(["--sample=unsupportedBuild"], runners: ["CrossOver"])
@@ -23,7 +23,7 @@ final class UnsupportedBuildTests: UITestCase {
         let plain = lines.filter { $0.contains("not supported yet") }
         XCTAssertEqual(plain, [Self.wine, Self.d3dmetal, Self.nvapi])
         // What DXMT's NVAPI tells is on its line only.
-        XCTAssertEqual(lines.filter { $0.contains("Games see RTX 4090") }, [Self.nvapi])
+        XCTAssertEqual(lines.filter { $0.contains("It tells games RTX 4090") }, [Self.nvapi])
         // The engine's reasons, with their offsets, stay out of the card.
         XCTAssertEqual(lines.filter { $0.contains("0x") }, [])
 

@@ -36,7 +36,9 @@ extension AppModel {
     /// Why the remedy's row cannot be ticked, in the words its line shows:
     /// a runner's blocker briefly, since the page says its whole sentence
     /// once at the top, and any other reason in full. Nil when it can be,
-    /// and while a run goes, which the page also says once at the top.
+    /// while a run goes, which the page also says once at the top, and when
+    /// the reason is a part left as shipped, which the card says once in
+    /// its plain line.
     public func hold(of remedy: Remedy, on runner: Runner) -> String? {
         guard !run.isRunning, case .unavailable(let reason)? = eligibility(of: remedy, on: runner) else {
             return nil
@@ -46,6 +48,7 @@ extension AppModel {
         {
             return blocker.kind.need
         }
+        if unsupportedParts(of: runner).contains(where: { $0.line == reason }) { return nil }
         return reason
     }
 

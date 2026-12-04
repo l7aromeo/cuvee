@@ -32,9 +32,10 @@ waits until it quits.
 - **Patch Wine.** Wine (`winemac.so`, `win32u.so`) reports an NVIDIA card,
   and each bottle's settings give D3DMetal or DXMT the same one. Each
   runner reports the card picked on its page, with driver 999.99: the
-  GeForce RTX 4090 unless the RTX 5090, 4070 or 4080 is picked. Bottles are
-  shared by every CrossOver, so they get the card only while every
-  CrossOver picks the same one. On Yaagl, DXMT's settings (`dxmt.conf`)
+  GeForce RTX 4090 unless the RTX 5090, 4070 or 4080 is picked. A runner
+  with no pick whose Wine is already patched as one of them keeps it.
+  Bottles are shared by every CrossOver, so they get the card only while
+  every CrossOver reports the same one. On Yaagl, DXMT's settings (`dxmt.conf`)
   and its NVIDIA mode are set too. Each Yaagl edition, such as Yaagl OS or
   Yaagl ZZZ OS, has its own Wine and its own page.
 - **Install GPTK.** Apple's Game Porting Toolkit (D3DMetal), downloaded
@@ -50,12 +51,12 @@ waits until it quits.
   `nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none; a bottle can
   take them from a CrossOver that already has Cuvee's DXMT, with no new
   build.
-- **What games see.** Each runner and bottle shows the card and driver
-  that Wine's device list, DXGI and NVAPI each report, and warns when one
-  of them names a different card, including an NVIDIA card while Wine
-  reports the Mac's own GPU. A DXMT build whose NVAPI Cuvee cannot
-  patch is still read, and the warning says why it was left and offers to
-  pick the card it tells or another DXMT build.
+- **What games are told.** Each runner and bottle shows the card and
+  driver that Wine's device list, DXGI and NVAPI each report, judged
+  against the card picked for the runner, and lists what is left to do
+  where one tells another card or the Apple GPU. A DXMT build whose NVAPI
+  Cuvee cannot patch is still read, and the list says why it was left and
+  offers to pick the card it tells or another DXMT build.
 
 Every change can be put back: Cuvee keeps the original of each file it
 replaces and restores it only onto the build it came from. One exception: a

@@ -603,18 +603,26 @@ public final class AppModel {
     }
 
     /// Each part of `runner` left as shipped because Cuvee does not support
-    /// its build yet, as the runner's Games see and its bottles' read it,
-    /// each line once.
+    /// its build yet, as what the runner and its bottles tell games reads it,
+    /// each line once. A part one of whose readings is left to do leaves
+    /// what it tells to that sentence, in every line of it.
     public func unsupportedParts(of runner: Runner) -> [UnsupportedPart] {
         let read =
             [gamesSee[runner.path]] + bottles.filter { $0.runner == runner.kind }.map { gamesSee(of: $0, on: runner) }
-        var parts: [UnsupportedPart] = []
+        var named: [(reading: LayerReading, file: UnsupportedFile, part: String)] = []
         for case .loaded(let games)? in read {
             for reading in games.readings {
-                guard let file = reading.unsupported, let name = part(of: reading, on: runner) else { continue }
-                let part = UnsupportedPart(part: name, tells: reading.tells, file: file)
-                if !parts.contains(where: { $0.line == part.line }) { parts.append(part) }
+                guard let file = reading.unsupported, let part = part(of: reading, on: runner) else { continue }
+                named.append((reading, file, part))
             }
+        }
+        // A bottle's runner-wide reading has no sentence, but the runner's
+        // own reading of the same part does.
+        let leftToDo = Set(named.filter(\.reading.isLeftToDo).map(\.part))
+        var parts: [UnsupportedPart] = []
+        for (reading, file, name) in named {
+            let part = UnsupportedPart(part: name, tells: leftToDo.contains(name) ? nil : reading.tells, file: file)
+            if !parts.contains(where: { $0.line == part.line }) { parts.append(part) }
         }
         return parts
     }

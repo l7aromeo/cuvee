@@ -95,7 +95,7 @@ import Testing
     let zzz = try runner(model, Sample.yaaglZZZ)
     #expect(zzz.wine == .patched)
     #expect(zzz.card == .rtx4070)
-    #expect(model.gamesSee[Sample.yaaglZZZ]?.value?.disagreements == [])
+    #expect(model.gamesSee[Sample.yaaglZZZ]?.value?.tellsThePick == true)
 }
 
 @Test @MainActor func gptkAndDXMTInstallsCarryTheRunnersPicks() async throws {
@@ -118,19 +118,71 @@ import Testing
 
 // MARK: - A runner patched as another card
 
-@Test @MainActor func aRunnerPatchedAsAnotherCardSaysSoAndStaysGreen() async throws {
+@Test @MainActor func aRunnerWithNoPickTakesTheCardItsWineIsPatchedAs() async throws {
     // The second CrossOver: patched as the RTX 5090 before cards could be
-    // picked, with every layer agreeing on it.
+    // picked, with every layer telling it.
     let model = await loaded(.dxmtD3D12)
     let crossOver = try runner(model, Sample.crossOver)
+    #expect(model.card(for: crossOver) == .rtx5090)
+    #expect(model.picks[Sample.crossOver] == nil)
+    #expect(model.patchedOtherCard(of: crossOver) == nil)
+    #expect(!model.gamesAreToldAnotherCard(on: crossOver))
+    #expect(model.status(of: crossOver) == .consistent)
+    #expect(model.statusLabel(of: crossOver) == "Patched")
+    #expect(
+        model.eligibility(of: crossOver, in: .wine)
+            == .redo("Already reports the RTX 5090. Ticking it patches it again from scratch."))
+}
+
+@Test @MainActor func aJobOnARunnerWithNoPickCarriesTheCardItsWineIsPatchedAs() async throws {
+    let model = await loaded(.dxmtD3D12)
+    model.setSelected(true, Sample.crossOver, in: .wine)
+    let job = try #require(model.plannedJobs().first)
+    #expect(job.card(for: Sample.crossOver) == .rtx5090)
+    #expect(model.cards(of: [Sample.crossOver]) == [Sample.crossOver: .rtx5090])
+}
+
+@Test @MainActor func pickingTheDefaultCardOnARunnerPatchedAsAnotherKeepsThePickAndNeedsAttention() async throws {
+    let model = await loaded(.dxmtD3D12)
+    let crossOver = try runner(model, Sample.crossOver)
+    await model.pick(.rtx4090, for: crossOver)
+    // Kept, since unpicked the runner reports what its Wine holds.
+    #expect(model.picks[Sample.crossOver] == .rtx4090)
     #expect(model.card(for: crossOver) == .rtx4090)
     #expect(model.patchedOtherCard(of: crossOver) == .rtx5090)
-    #expect(crossOver.reportedCard == "RTX 5090")
-    #expect(!model.gamesMaySeeDifferentCards(on: crossOver))
-    #expect(model.status(of: crossOver) == .consistent)
-    #expect(model.statusLabel(of: crossOver) == "Patched as RTX 5090")
+    #expect(model.isSelected(Sample.crossOver, in: .wine))
+    #expect(model.status(of: crossOver) == .queued)
     #expect(
         model.eligibility(of: crossOver, in: .wine) == .change("report the RTX 4090 instead of the RTX 5090"))
+    // Left unqueued, the runner says games are told another card.
+    model.setSelected(false, Sample.crossOver, in: .wine)
+    #expect(model.status(of: crossOver) == .needsAttention)
+    #expect(model.statusLabel(of: crossOver) == "Needs attention: games are told another card")
+    // Picking what Wine holds again is no pick: the disk leads.
+    await model.pick(.rtx5090, for: crossOver)
+    #expect(model.picks[Sample.crossOver] == nil)
+    #expect(model.status(of: crossOver) == .consistent)
+}
+
+@Test @MainActor func afterRestoreARunnerWithNoPickReportsTheDefaultCardAndQueuesNothing() async throws {
+    let model = await loaded(.dxmtD3D12)
+    await model.restore(Sample.crossOver, in: .wine)
+    let crossOver = try runner(model, Sample.crossOver)
+    #expect(crossOver.wine == .original)
+    #expect(model.card(for: crossOver) == .rtx4090)
+    #expect(model.picks[Sample.crossOver] == nil)
+    #expect(model.queuedCount(of: crossOver) == 0)
+    #expect(!model.isSelected(Sample.crossOver, in: .wine))
+}
+
+@Test @MainActor func crossOversPatchedAsDifferentCardsWithNoPicksLeaveTheBottlesAsTheyAre() async throws {
+    let model = await loaded(.dxmtD3D12)
+    let crossOver = try runner(model, Sample.crossOver)
+    let preview = try runner(model, Sample.crossOverPreview)
+    try #require(model.card(for: crossOver) != model.card(for: preview))
+    #expect(model.cardConflict(of: .crossover)?.map(\.card) == [model.card(for: crossOver), model.card(for: preview)])
+    model.setSelected(true, Sample.crossOver, in: .wine)
+    #expect(model.plannedJobs() == [.applyWineIdentity(runner: Sample.crossOver, bottles: [], card: .rtx5090)])
 }
 
 @Test @MainActor func aRunnerPatchedAsItsPickedCardIsPatchedAgainOnlyFromScratch() async throws {
@@ -145,16 +197,16 @@ import Testing
 
 @Test @MainActor func aNewPickReadsWhatGamesSeeAgainTowardIt() async throws {
     // CrossOver Preview with DXMT as shipped (RTX 4090) under a Wine on the
-    // RTX 5090: with the 4090 picked, Wine is what to change; with the 5090
-    // picked, DXMT is.
+    // RTX 5090: unpicked it reports the 5090 its Wine holds, so DXMT is what
+    // to change; with the 4090 picked, Wine is.
     let model = await loaded(.twoCrossOvers)
     await model.restore(Sample.crossOverPreview, in: .dxmt)
     let preview = try runner(model, Sample.crossOverPreview)
     let before = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
-    #expect(before.disagreeing.flatMap(\.remedies) == [.gpuIdentity])
-    await model.pick(.rtx5090, for: preview)
+    #expect(before.remedies == [.dxmt])
+    await model.pick(.rtx4090, for: preview)
     let after = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
-    #expect(after.disagreeing.flatMap(\.remedies) == [.dxmt])
+    #expect(after.remedies == [.gpuIdentity])
 }
 
 // MARK: - Bottles every CrossOver shares
