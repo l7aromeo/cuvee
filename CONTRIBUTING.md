@@ -12,6 +12,20 @@ for what a fix needs. Then open a pull request that closes it, with
 `Fixes #N` in its description, so the issue and the change stay linked.
 Security issues are the exception: report those privately, as below.
 
+An issue goes through these steps:
+
+1. It is filed with the `status: needs triage` label, which the templates
+   add.
+2. The maintainer triages it, and an accepted issue loses that label.
+3. It is assigned to whoever picks it up for work, not before.
+4. It is closed by the pull request that says `Fixes #N`, when that pull
+   request merges.
+
+If you are not a maintainer, wait until a feature request is accepted
+before you build it, so the work is not wasted on something that will not
+merge. A bug fix or a documentation fix may go to a pull request as soon
+as its issue is filed.
+
 ## Set up
 
 You need a Mac with:
