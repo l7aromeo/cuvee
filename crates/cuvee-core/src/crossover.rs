@@ -215,9 +215,9 @@ impl CrossOverInstall {
             .unwrap_or_else(|| self.app.join(SHARED_SUPPORT).join("lib").join(WINE_UNIX));
         let earlier = &RunnerKind::CrossOver.earlier(identity);
         let mut targets = Vec::new();
-        for (name, sites) in [
-            ("winemac.so", sites::winemac(identity, earlier)?),
-            ("win32u.so", sites::win32u(identity, earlier)?),
+        for (name, layouts) in [
+            ("winemac.so", sites::winemac_layouts(identity, earlier)?),
+            ("win32u.so", vec![sites::win32u(identity, earlier)?]),
         ] {
             let binary = dir.join(name);
             targets.push(self.target(
@@ -228,7 +228,7 @@ impl CrossOverInstall {
                     companions: vec![],
                 },
                 binary,
-                vec![sites],
+                layouts,
             ));
         }
         Ok(targets)

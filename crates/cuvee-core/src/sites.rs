@@ -146,6 +146,68 @@ pub(crate) fn winemac(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Re
     )])
 }
 
+/// CrossOver 26.3 (Wine 11.0) builds the same function in the same place
+/// with one more check: before the family loop it asks the device whether
+/// it responds to the selector, as Yaagl's Wine 11.8 does. The code before
+/// the site is Preview's but for the `jne` that skips the longer block.
+const WINEMAC_26_BEFORE: [u8; 34] = [
+    0x41, 0x89, 0xC7, 0x48, 0x89, 0xDF, 0x89, 0xC6, 0xE8, 0x8D, 0x00, 0x00, 0x00, 0x41, 0x89, 0xC4,
+    0x44, 0x89, 0xFF, 0xE8, 0xBF, 0x04, 0x03, 0x00, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0x45, 0x85, 0xE4,
+    0x75, 0x68,
+];
+
+/// The site in CrossOver 26.3: the device id check, the respondsToSelector
+/// check, then Preview's family loop and store. Four displacements masked:
+/// the selector, the respondsToSelector call, the supportsFamily call and
+/// the selector again.
+const WINEMAC_26_ORIGINAL: [u8; 102] = [
+    0x83, 0xBB, 0x8C, 0x00, 0x00, 0x00, 0x00, 0x75, 0x5D, 0x4C, 0x8B, 0x3D, 0x90, 0xD9, 0x04, 0x00,
+    0x4C, 0x89, 0xF7, 0x4C, 0x89, 0xFE, 0xE8, 0x7A, 0x09, 0x03, 0x00, 0x84, 0xC0, 0x74, 0x47, 0xBA,
+    0xE9, 0x03, 0x00, 0x00, 0x4C, 0x89, 0xF7, 0x4C, 0x89, 0xFE, 0xFF, 0x15, 0xD0, 0x23, 0x04, 0x00,
+    0x84, 0xC0, 0x74, 0x32, 0x41, 0xBC, 0xEA, 0x03, 0x00, 0x00, 0x4C, 0x8B, 0x2D, 0xBF, 0x23, 0x04,
+    0x00, 0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00, 0x4C, 0x89, 0xF7, 0x4C, 0x89, 0xFE, 0x4C, 0x89,
+    0xE2, 0x41, 0xFF, 0xD5, 0x49, 0xFF, 0xC4, 0x84, 0xC0, 0x75, 0xED, 0x41, 0x83, 0xC4, 0xFE, 0x44,
+    0x89, 0xA3, 0x8C, 0x00, 0x00, 0x00,
+];
+const WINEMAC_26_ORIGINAL_MASK: [Range<usize>; 4] = [12..16, 23..27, 44..48, 61..65];
+
+/// Every layout of CrossOver's winemac.so the engine knows, newest Wine
+/// first: Preview 27.0's, then 26.3's. A file is judged by the one it
+/// holds.
+pub(crate) fn winemac_layouts(
+    identity: &GpuIdentity,
+    earlier: &[EarlierIdentity],
+) -> Result<Vec<Vec<Site>>> {
+    Ok(vec![
+        winemac(identity, earlier)?,
+        winemac_26(identity, earlier)?,
+    ])
+}
+
+/// CrossOver 26.3's layout: Preview's store, padded to its longer site.
+fn winemac_26_code(identity: &GpuIdentity) -> Result<Vec<u8>> {
+    let len = WINEMAC_26_ORIGINAL.len();
+    then_jump(store_identity(identity)?, len as isize, len)
+}
+
+/// winemac.so of CrossOver 26.3, as [`winemac`] for Preview: code bytes
+/// from CodeWeavers' build of Wine 11.0 (LGPL), the same run around the
+/// same site.
+fn winemac_26(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Result<Vec<Site>> {
+    Ok(vec![Site::new(
+        "GPU identity",
+        Locator::Context {
+            segment: "__TEXT",
+            section: "__text",
+            before: Pattern::masked(&WINEMAC_26_BEFORE, &WINEMAC_BEFORE_MASK),
+            after: Pattern::exact(&WINEMAC_AFTER),
+        },
+        Pattern::masked(&WINEMAC_26_ORIGINAL, &WINEMAC_26_ORIGINAL_MASK),
+        winemac_26_code(identity)?,
+        earlier_forms(earlier, None, winemac_26_code)?,
+    )])
+}
+
 /// Yaagl's Wine 11.8 builds the same function in another layout: after
 /// macdrv_get_gpu_info_from_entry succeeds, `cmpl $0, 0x8c(%rbx); je
 /// <block>` jumps to the family block placed after the epilogue, and the
@@ -257,6 +319,30 @@ pub(crate) mod testing {
         text.extend(fill(&YAAGL_WINEMAC_BLOCK, &YAAGL_WINEMAC_BLOCK_MASK));
         text.extend(YAAGL_WINEMAC_BLOCK_AFTER);
         text.extend([0xCC; 16]);
+        text
+    }
+
+    /// Code around CrossOver 26.3's winemac site, as winemac_text, with
+    /// `displacement` in every masked byte.
+    pub(crate) fn winemac_26_text(displacement: u8) -> Vec<u8> {
+        let fill = |bytes: &[u8], mask: &[Range<usize>]| -> Vec<u8> {
+            bytes
+                .iter()
+                .enumerate()
+                .map(|(i, &b)| {
+                    if mask.iter().any(|m| m.contains(&i)) {
+                        displacement
+                    } else {
+                        b
+                    }
+                })
+                .collect()
+        };
+        let mut text = vec![NOP; 16];
+        text.extend(fill(&WINEMAC_26_BEFORE, &WINEMAC_BEFORE_MASK));
+        text.extend(fill(&WINEMAC_26_ORIGINAL, &WINEMAC_26_ORIGINAL_MASK));
+        text.extend(WINEMAC_AFTER);
+        text.extend([NOP; 16]);
         text
     }
 
@@ -1272,6 +1358,40 @@ mod tests {
         assert_eq!(&code[62..64], &[JMP_REL8, 0xAF]);
         assert_eq!(64 - 81, -(WINEMAC_AFTER.len() as isize));
         assert!(code[64..].iter().all(|&b| b == NOP));
+    }
+
+    #[test]
+    fn crossover_26_winemac_is_its_own_layout_whatever_the_displacements() {
+        use crate::macho::testing::image;
+        use crate::patch::Inspection;
+        let layouts = winemac_layouts(&ID, CROSSOVER_EARLIER).unwrap();
+        for displacement in [0x00, 0x7F] {
+            let data = image(&testing::winemac_26_text(displacement), b"");
+            let seen = Inspection::of_layouts(data, &layouts);
+            assert_eq!(seen.state, crate::FileState::Original, "{displacement:#x}");
+            assert_eq!(seen.layout, 1);
+        }
+        // Preview's file is still judged by Preview's layout.
+        let seen = Inspection::of_layouts(image(&testing::winemac_text(), b""), &layouts);
+        assert_eq!(seen.state, crate::FileState::Original);
+        assert_eq!(seen.layout, 0);
+    }
+
+    #[test]
+    fn crossover_26_winemac_code_stores_and_returns_within_its_site() {
+        let layouts = winemac_layouts(&ID, CROSSOVER_EARLIER).unwrap();
+        let site = &layouts.get(1).expect("a layout for CrossOver 26.3")[0];
+        let code = &site.current;
+        assert_eq!(code.len(), WINEMAC_26_ORIGINAL.len());
+        // The stores of Preview's code, then a jmp to the "return 0" right
+        // after the site.
+        let preview = winemac_code(&ID).unwrap();
+        let stores = preview.iter().position(|&b| b == JMP_REL8).unwrap();
+        assert_eq!(code[..stores], preview[..stores]);
+        let rel = (WINEMAC_26_ORIGINAL.len() - (stores + 2)) as u8;
+        assert_eq!(&code[stores..stores + 2], &[JMP_REL8, rel]);
+        assert!(code[stores + 2..].iter().all(|&b| b == NOP));
+        assert_eq!(site.earlier.len(), CROSSOVER_EARLIER.len());
     }
 
     #[test]

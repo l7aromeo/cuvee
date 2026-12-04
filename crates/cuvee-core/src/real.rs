@@ -18,8 +18,9 @@
 //!   which what games see is read from in place;
 //! - `CUVEE_DXMT_NVAPI`: the x86_64 `nvapi64.dll` of DXMT v0.80 or of the
 //!   f0f9000 build, read and patched in memory only;
-//! - `CUVEE_CROSSOVER_26_APP`: CrossOver 26.3.0.39832, whose
-//!   `lib64/apple_gptk` (D3DMetal 3.0) is copied.
+//! - `CUVEE_CROSSOVER_26_APP`: a CrossOver 26.3.0.39832 install (Wine 11.0),
+//!   whose Wine files are read in place and patched in memory only, and
+//!   whose `lib64/apple_gptk` (D3DMetal 3.0) is copied.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes.
@@ -1345,6 +1346,44 @@ fn dxmt_f0f9000_nvapi_is_patched_at_both_name_places() {
     assert!(changed.iter().any(|&at| places[3].contains(&at)));
     assert_eq!(crate::digest::sha256_hex(&patched), NVAPI_F0F9000_PATCHED);
     assert_eq!(nvapi::inspect(&patched, &ID), NvapiState::Patched);
+}
+
+/// SHA-256 of CrossOver 26.3.0.39832's winemac.so and win32u.so as
+/// CodeWeavers ships them.
+const CROSSOVER_26_WINEMAC: &str =
+    "a46e1c63a5096210626d64ef6c62ddea7632f95dbcf437b1a3bf006d43dcf532";
+const CROSSOVER_26_WIN32U: &str =
+    "2381102e5ee638ccd3f1d5ba3f22d5c7643a357127227027c876a246f541db08";
+
+#[test]
+fn crossover_26_wine_is_its_own_known_build() {
+    let test = "crossover_26_wine";
+    let dir = crossover_26_app().join(WINE_UNIX);
+    let (winemac, win32u) = (dir.join("winemac.so"), dir.join("win32u.so"));
+    if !have(test, &[winemac.clone(), win32u.clone()]) {
+        return;
+    }
+    let (winemac, win32u) = (fs::read(&winemac).unwrap(), fs::read(&win32u).unwrap());
+    if crate::digest::sha256_hex(&winemac) != CROSSOVER_26_WINEMAC
+        || crate::digest::sha256_hex(&win32u) != CROSSOVER_26_WIN32U
+    {
+        eprintln!("SKIPPED {test}: its Wine is not CrossOver 26.3.0.39832's as shipped");
+        return;
+    }
+    // winemac.so: judged by 26.3's layout, the second, and patched there.
+    let layouts = sites::winemac_layouts(&ID, &[]).unwrap();
+    let seen = Inspection::of_layouts(winemac.clone(), &layouts);
+    assert_eq!(seen.state, FileState::Original);
+    assert_eq!(seen.layout, 1);
+    let mut patched = winemac;
+    for (site, range) in layouts[1].iter().zip(seen.site_ranges()) {
+        patched[range].copy_from_slice(&site.current);
+    }
+    let again = Inspection::of_layouts(patched, &layouts);
+    assert_eq!((again.state, again.layout), (FileState::Patched, 1));
+    // win32u.so: its one site, as in Preview.
+    let sites = sites::win32u(&ID, &[]).unwrap();
+    assert_eq!(Inspection::of(win32u, &sites).state, FileState::Original);
 }
 
 /// What games see in a real runner, read in place: no binary is partly
