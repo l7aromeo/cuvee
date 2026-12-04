@@ -395,6 +395,9 @@ pub struct Runner {
     /// The card Wine reports, when every file holds one of Cuvee's; `wine`
     /// is judged against it, or against the default card without one.
     pub card: Option<Card>,
+    /// The card an earlier tool's identity in Wine names, when Wine holds
+    /// one and the card is known.
+    pub earlier_card: Option<Card>,
     pub gptk: Vec<GptkFolder>,
     pub dxmt_present: bool,
     /// The backend the runner runs every game with, where the runner and
@@ -414,6 +417,7 @@ impl From<core::Runner> for Runner {
             wine_version: runner.wine_version,
             wine: runner.wine.into(),
             card: runner.card.map(Into::into),
+            earlier_card: runner.earlier_card.map(Into::into),
             gptk: runner.gptk.into_iter().map(Into::into).collect(),
             dxmt_present: runner.dxmt_present,
             render_backend: runner.render_backend.map(Into::into),
