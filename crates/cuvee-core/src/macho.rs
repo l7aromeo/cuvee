@@ -604,6 +604,26 @@ mod tests {
     }
 
     #[test]
+    fn an_image_of_sections_lays_them_one_after_another() {
+        let data = testing::image_of(&[
+            ("__TEXT", "__text", &[0x90; 20]),
+            ("__TEXT", "__cstring", &[0x41; 8]),
+            ("__DATA", "__const", &[0xAA; 4]),
+        ]);
+        let img = Image::parse(&data).unwrap();
+        let range = |segment, section| img.section(segment, section).unwrap().file_range();
+        assert_eq!(range("__TEXT", "__text"), 0x400..0x414);
+        assert_eq!(range("__TEXT", "__cstring"), 0x420..0x428);
+        assert_eq!(range("__DATA", "__const"), 0x430..0x434);
+        assert_eq!(&data[0x420..0x428], &[0x41; 8]);
+        // ncmds, at 16 in mach_header_64: each segment, __LINKEDIT and the
+        // code signature command.
+        assert_eq!(read_u32(&data, 16), Some(4));
+        let one = testing::image_of(&[("__TEXT", "__text", &[0x90; 4])]);
+        assert_eq!(read_u32(&one, 16), Some(3));
+    }
+
+    #[test]
     fn refuses_what_is_not_thin_x86_64() {
         assert!(Image::parse(b"not a mach-o file").is_err());
         assert!(Image::parse(&[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2]).is_err());
