@@ -326,7 +326,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .dxmt, nvidiaExtension: true, nvidiaExtensionAdded: true,
         identity: .ownValues(keys: ["dxgi.customDeviceId"]), card: nil, family: .yaagl, trustsCuveeCa: .missing,
-        mirroredDlls: [], unreadable: nil)
+        mirroredDlls: [], restorable: [], unreadable: nil)
 
     #expect(
         BackendEngine.bottle(bottle)
@@ -342,7 +342,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Broken", name: "Broken", backend: .unset, nvidiaExtension: false,
         nvidiaExtensionAdded: false, identity: .notApplicable(reason: reason), card: nil, family: .crossOver,
-        trustsCuveeCa: .missing, mirroredDlls: [], unreadable: reason)
+        trustsCuveeCa: .missing, mirroredDlls: [], restorable: [], unreadable: reason)
 
     #expect(BackendEngine.bottle(bottle).unreadable == reason)
 }
@@ -357,15 +357,17 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
         path: "/Bottles/Games", name: "Games", backend: .d3dMetal, nvidiaExtension: false, nvidiaExtensionAdded: false,
         identity: .set, card: nil, family: .crossOver, trustsCuveeCa: .patched,
         mirroredDlls: [
-            MirroredDll(file: dll("nvapi64.dll", before: .patched, after: .reverted), copier: nil),
+            MirroredDll(file: dll("nvapi64.dll", before: .patched, after: .reverted), copier: .gptk),
             MirroredDll(file: dll("nvngx.dll", before: .original, after: .patched), copier: .dxmt),
-        ], unreadable: nil)
+        ], restorable: [.dxmt, .gptk], unreadable: nil)
 
+    let shown = BackendEngine.bottle(bottle)
     #expect(
-        BackendEngine.bottle(bottle).mirrorParts == [
-            WinePart("Trusted root", .patched), WinePart("nvapi64.dll", .reverted),
+        shown.mirrorParts == [
+            WinePart("Trusted root", .patched), WinePart("nvapi64.dll", .reverted, copier: .gptk),
             WinePart("nvngx.dll", .patched, copier: .dxmt),
         ])
+    #expect(shown.restorable == [.gptk, .dxmt])
 }
 
 @Test(arguments: [

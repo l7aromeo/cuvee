@@ -697,7 +697,113 @@ fn a_view_says_whose_copy_each_dll_is() {
     );
     let view = bottle.mirror.view(NVAPI);
     assert_eq!(view.file, bottle.mirror.status(NVAPI));
-    // Replaced since: the record names GPTK, but the file is not its copy.
+    // Replaced since: still GPTK's to put back.
     bottle.put(NVAPI, &placeholder(2));
-    assert_eq!(copier(NVAPI), None);
+    assert_eq!(copier(NVAPI), Some(Copier::Gptk));
+}
+
+#[test]
+fn a_dll_replaced_since_stays_the_copy_of_the_mirror_that_wrote_it() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.put(NVNGX, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    bottle.mirror_by(NVNGX, &bottle.source(NVNGX, &ours(2)), Copier::Dxmt);
+    bottle.put(NVAPI, &placeholder(2));
+    fs::remove_file(bottle.file(NVNGX)).unwrap();
+    let seen = |dll| {
+        let view = bottle.mirror.view(dll);
+        (view.file.after, view.copier)
+    };
+    assert_eq!(seen(NVAPI), (FileState::Reverted, Some(Copier::Gptk)));
+    assert_eq!(seen(NVNGX), (FileState::Reverted, Some(Copier::Dxmt)));
+}
+
+#[test]
+fn a_record_that_cannot_be_read_names_no_mirror() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.write_record(&format!(
+        "{NVAPI} {} dxmt extra\n",
+        digest::sha256_hex(&placeholder(1))
+    ));
+    let view = bottle.mirror.view(NVAPI);
+    assert!(matches!(view.file.after, FileState::Unrecognised { .. }));
+    assert_eq!(view.copier, None);
+}
+
+/// Whether each mirror's Restore of `bottle` has work, with the root in
+/// state `trusted`: (GPTK's, DXMT's).
+fn has_work(bottle: &Bottle, trusted: FileState) -> (bool, bool) {
+    (
+        bottle.mirror.restore_has_work(Copier::Gptk, &trusted),
+        bottle.mirror.restore_has_work(Copier::Dxmt, &trusted),
+    )
+}
+
+#[test]
+fn restore_has_work_where_its_own_copy_is_there_and_not_the_other_s() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(1)), Copier::Dxmt);
+    assert_eq!(has_work(&bottle, FileState::Original), (false, true));
+}
+
+#[test]
+fn restore_has_work_where_its_copy_was_put_back_by_hand() {
+    // Restore only forgets the record, which turns the row original.
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(1)), Copier::Dxmt);
+    bottle.put(NVAPI, &placeholder(1));
+    assert_eq!(has_work(&bottle, FileState::Original), (false, true));
+}
+
+#[test]
+fn restore_has_no_work_where_its_copy_was_replaced_by_something_else() {
+    // Restore refuses the DLL and leaves it as it is.
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror_by(NVAPI, &bottle.source(NVAPI, &ours(1)), Copier::Dxmt);
+    bottle.put(NVAPI, &placeholder(2));
+    assert_eq!(has_work(&bottle, FileState::Original), (false, false));
+}
+
+#[test]
+fn restore_has_no_work_on_a_bottle_neither_mirror_wrote_to() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    assert_eq!(has_work(&bottle, FileState::Original), (false, false));
+}
+
+#[test]
+fn restore_has_work_where_the_root_is_trusted_and_no_copy_needs_it() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    assert_eq!(has_work(&bottle, FileState::Patched), (true, true));
+}
+
+#[test]
+fn the_root_the_other_mirror_s_copy_needs_gives_restore_no_work() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    assert_eq!(has_work(&bottle, FileState::Patched), (true, false));
+}
+
+#[test]
+fn a_copy_replaced_since_needs_no_root() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    bottle.put(NVAPI, &placeholder(2));
+    assert_eq!(has_work(&bottle, FileState::Patched), (true, true));
+}
+
+#[test]
+fn restore_has_no_work_on_a_record_that_cannot_be_read() {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.write_record("not a record\n");
+    assert_eq!(has_work(&bottle, FileState::Original), (false, false));
 }

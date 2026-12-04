@@ -598,17 +598,22 @@ public actor PreviewEngine: PatchEngine {
                 // Bottles alone take the version of the CrossOver they copy from.
                 if let installed = version?.version ?? cuveesGPTKVersion {
                     bottles[index].gptk = .installed(version: installed)
+                    bottles[index].restorable.insert(.gptk)
                 }
-            case .restoreGPTK: bottles[index].gptk = .absent
+            case .restoreGPTK:
+                bottles[index].gptk = .absent
+                bottles[index].restorable.remove(.gptk)
             case .installDXMT:
                 // The engine reads the bottle's DLLs by whose copy they are.
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: .dxmt)
+                bottles[index].restorable.insert(.dxmt)
                 if !bottles[index].nvidiaExtension {
                     bottles[index].nvidiaExtension = true
                     bottles[index].nvidiaExtensionAdded = true
                 }
             case .restoreDXMT:
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: nil)
+                bottles[index].restorable.remove(.dxmt)
                 if bottles[index].nvidiaExtensionAdded {
                     bottles[index].nvidiaExtension = false
                     bottles[index].nvidiaExtensionAdded = false
@@ -731,7 +736,8 @@ enum Sample {
                 bottles: [
                     Bottle(
                         name: "D3DMetal", path: bottleRoot.appending(path: "D3DMetal"), runner: .crossover,
-                        backend: .d3dmetal, identity: .set, card: .rtx5090, gptk: .installed(version: "4.0 beta 3")),
+                        backend: .d3dmetal, identity: .set, card: .rtx5090, gptk: .installed(version: "4.0 beta 3"),
+                        restorable: [.gptk]),
                     // The developer Mac's DXMT bottle: the vendor's DLLs
                     // in system32, and its own DXMT_ENABLE_NVEXT=1.
                     Bottle(
@@ -801,7 +807,7 @@ enum Sample {
                     Bottle(
                         name: "D3DMetal", path: bottleRoot.appending(path: "D3DMetal"), runner: .crossover,
                         backend: .d3dmetal, identity: .ownValues(keys: ["VideoPciDeviceID"]),
-                        gptk: .installed(version: "4.0 beta 1")),
+                        gptk: .installed(version: "4.0 beta 1"), restorable: [.gptk]),
                     Bottle(
                         name: "Locked", path: failingBottle, runner: .crossover, backend: .d3dmetal,
                         identity: .partial(missing: ["VideoPciVendorID"])),

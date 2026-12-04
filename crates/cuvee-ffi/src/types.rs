@@ -486,6 +486,8 @@ pub struct Bottle {
     /// The NVIDIA DLLs GPTK or DXMT mirror into the bottle's `system32`,
     /// each with whose copy it is.
     pub mirrored_dlls: Vec<MirroredDll>,
+    /// The mirrors whose Restore has something to put back in the bottle.
+    pub restorable: Vec<Copier>,
     /// Why the bottle's settings could not be read, naming the file and the
     /// error; nothing may change the bottle until they can be.
     pub unreadable: Option<String>,
@@ -504,6 +506,7 @@ impl From<core::Bottle> for Bottle {
             family: bottle.family.into(),
             trusts_cuvee_ca: bottle.trusts_cuvee_ca.into(),
             mirrored_dlls: bottle.mirrored_dlls.into_iter().map(Into::into).collect(),
+            restorable: bottle.restorable.into_iter().map(Into::into).collect(),
             unreadable: bottle.unreadable,
         }
     }

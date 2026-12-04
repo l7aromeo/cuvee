@@ -648,6 +648,7 @@ extension BackendEngine {
             dxmt: .unknown,
             nvidiaExtension: bottle.nvidiaExtension,
             nvidiaExtensionAdded: bottle.nvidiaExtensionAdded,
+            restorable: Set(bottle.restorable.map(copier)),
             unreadable: bottle.unreadable
         )
     }
