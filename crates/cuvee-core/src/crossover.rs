@@ -247,8 +247,14 @@ impl CrossOverInstall {
             binary: version_a.join("D3DMetal"),
             companions: vec![version_a.join(CODE_RESOURCES)],
         };
-        let sites = sites::d3dmetal(identity, &RunnerKind::CrossOver.earlier(identity))?;
-        Ok(self.target(paths, "D3DMetal", installed, framework, vec![sites]))
+        let kind = RunnerKind::CrossOver;
+        // 4.0b3, then 3.0. No earlier tool is known to have patched 3.0, so
+        // its layout takes only Cuvee's other cards as earlier forms.
+        let layouts = vec![
+            sites::d3dmetal(identity, &kind.earlier(identity))?,
+            sites::d3dmetal_3(identity, &kind.earlier_own(identity))?,
+        ];
+        Ok(self.target(paths, "D3DMetal", installed, framework, layouts))
     }
 
     /// Blockers for the app or a Windows process of its Wine running, or

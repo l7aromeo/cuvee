@@ -47,15 +47,20 @@ impl RunnerKind {
         tools
             .iter()
             .cloned()
-            .chain(
-                self.identities()
-                    .iter()
-                    .filter(|other| *other != identity)
-                    .map(|other| EarlierIdentity {
-                        identity: other.clone(),
-                        untouched: &[],
-                    }),
-            )
+            .chain(self.earlier_own(identity))
+            .collect()
+    }
+
+    /// This kind's other cards, as forms a file patched to `identity` may
+    /// hold: for a build no earlier tool is known to have patched.
+    pub(crate) fn earlier_own(self, identity: &GpuIdentity) -> Vec<EarlierIdentity> {
+        self.identities()
+            .iter()
+            .filter(|other| *other != identity)
+            .map(|other| EarlierIdentity {
+                identity: other.clone(),
+                untouched: &[],
+            })
             .collect()
     }
 }
@@ -186,5 +191,20 @@ mod tests {
             0x2B85
         );
         assert_eq!(RunnerKind::Yaagl.identity(Card::Rtx4090).device_id, 0x2684);
+    }
+
+    #[test]
+    fn a_runner_s_own_earlier_forms_are_its_other_cards_alone() {
+        let kind = RunnerKind::CrossOver;
+        let identity = kind.identity(Card::Rtx5090);
+        let own = kind.earlier_own(identity);
+        assert_eq!(own.len(), kind.identities().len() - 1);
+        assert!(own.iter().all(|e| e.identity != *identity));
+        assert!(own.iter().all(|e| e.untouched.is_empty()));
+        assert!(own.iter().all(|e| !CROSSOVER_EARLIER.contains(e)));
+        // The other tools' forms come first, then the same cards.
+        let all = kind.earlier(identity);
+        assert_eq!(all[..CROSSOVER_EARLIER.len()], *CROSSOVER_EARLIER);
+        assert_eq!(all[CROSSOVER_EARLIER.len()..], *own);
     }
 }
