@@ -156,9 +156,10 @@ pub(crate) fn wine_version(wine_unix_dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::tempdir;
 
     fn ntdll(content: &[u8]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         fs::write(dir.path().join("ntdll.so"), content).unwrap();
         dir
     }
@@ -181,7 +182,7 @@ mod tests {
     fn two_different_versions_or_none_give_no_answer() {
         assert_eq!(wine_version(ntdll(b"wine-11.8\0wine-10.0\0").path()), None);
         assert_eq!(wine_version(ntdll(b"wine-staging\0").path()), None);
-        assert_eq!(wine_version(tempfile::tempdir().unwrap().path()), None);
+        assert_eq!(wine_version(tempdir().path()), None);
     }
 
     #[test]

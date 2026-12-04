@@ -3,6 +3,7 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 use super::*;
+use crate::testing::tempdir;
 
 /// A small tree under `dir` holding `text`, a nested file and a link.
 fn tree(dir: &Path, text: &str) {
@@ -18,7 +19,7 @@ fn text(dir: &Path) -> String {
 
 #[test]
 fn a_copy_keeps_links_modes_and_contents_and_refuses_an_existing_target() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let from = tmp.path().join("from");
     tree(&from, "one");
     fs::set_permissions(from.join("top.txt"), fs::Permissions::from_mode(0o751)).unwrap();
@@ -42,7 +43,7 @@ fn a_copy_keeps_links_modes_and_contents_and_refuses_an_existing_target() {
 
 #[test]
 fn the_incoming_tree_takes_the_place_of_the_old_one() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("apple_gptk");
     tree(&dir, "old");
     tree(&incoming(&dir), "new");
@@ -54,7 +55,7 @@ fn the_incoming_tree_takes_the_place_of_the_old_one() {
 
 #[test]
 fn the_incoming_tree_goes_in_where_there_was_none() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("apple_gptk");
     tree(&incoming(&dir), "new");
     assert_eq!(swap(&dir).unwrap(), None);
@@ -63,7 +64,7 @@ fn the_incoming_tree_goes_in_where_there_was_none() {
 
 #[test]
 fn when_the_new_tree_cannot_go_in_the_old_one_goes_back() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("apple_gptk");
     tree(&dir, "old");
     let error = swap(&dir).unwrap_err();
@@ -74,7 +75,7 @@ fn when_the_new_tree_cannot_go_in_the_old_one_goes_back() {
 
 #[test]
 fn an_old_tree_that_cannot_be_moved_aside_leaves_everything_as_it_was() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let parent = tmp.path().join("lib");
     let dir = parent.join("apple_gptk");
     tree(&dir, "old");
@@ -90,7 +91,7 @@ fn an_old_tree_that_cannot_be_moved_aside_leaves_everything_as_it_was() {
 
 #[test]
 fn an_old_tree_that_cannot_be_deleted_is_reported_and_repaired_later() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("apple_gptk");
     tree(&dir, "old");
     tree(&incoming(&dir), "new");
@@ -110,7 +111,7 @@ fn an_old_tree_that_cannot_be_deleted_is_reported_and_repaired_later() {
 
 #[test]
 fn a_crash_between_the_renames_is_undone() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("apple_gptk");
     tree(&previous(&dir), "old");
     tree(&incoming(&dir), "new");
@@ -125,7 +126,7 @@ fn a_crash_between_the_renames_is_undone() {
 
 #[test]
 fn a_crash_after_the_renames_is_finished() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("apple_gptk");
     tree(&dir, "new");
     tree(&previous(&dir), "old");
@@ -138,7 +139,7 @@ fn a_crash_after_the_renames_is_finished() {
 
 #[test]
 fn nothing_to_repair_changes_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("apple_gptk");
     tree(&dir, "same");
     assert_eq!(repair(&dir).unwrap(), Vec::<String>::new());
@@ -151,7 +152,7 @@ fn nothing_to_repair_changes_nothing() {
 
 #[test]
 fn what_cannot_be_repaired_is_an_error_naming_it() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let parent = tmp.path().join("lib");
     let dir = parent.join("apple_gptk");
     tree(&previous(&dir), "old");
@@ -178,7 +179,7 @@ fn what_cannot_be_repaired_is_an_error_naming_it() {
 
 #[test]
 fn a_manifest_records_contents_and_links_and_matches_only_the_same_tree() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("tree");
     tree(&dir, "one");
     let manifest = Manifest::of_tree(&dir, Some("Release 1".into())).unwrap();
@@ -206,7 +207,7 @@ fn a_manifest_records_contents_and_links_and_matches_only_the_same_tree() {
 
 #[test]
 fn a_manifest_is_written_and_read_back() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("tree");
     tree(&dir, "one");
     let path = tmp.path().join("Installed/CrossOver/1.json");
@@ -220,7 +221,7 @@ fn a_manifest_is_written_and_read_back() {
 
 #[test]
 fn a_file_that_is_not_a_manifest_is_refused_naming_it() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let path = tmp.path().join("m.json");
     for text in [
         "not json",

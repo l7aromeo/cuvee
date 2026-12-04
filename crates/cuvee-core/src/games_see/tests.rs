@@ -12,6 +12,7 @@ use crate::patch::testing::VENDOR;
 use crate::sites::testing::{
     D3dmetalBuild, NAMED_EXES, NAMED_NVIDIA_DEVICE, d3dmetal_image, win32u_data, yaagl_winemac_text,
 };
+use crate::testing::tempdir;
 use tempfile::TempDir;
 
 const CROSSOVER: GpuIdentity = GpuIdentity::CROSSOVER;
@@ -103,7 +104,7 @@ impl CrossOver {
     /// A bundle whose Wine is original, with `gptk` GPTK folders holding an
     /// original D3DMetal, and DXMT as shipped when `dxmt`.
     fn new(gptk: usize, dxmt: bool) -> CrossOver {
-        let dir = TempDir::new().unwrap();
+        let dir = tempdir();
         let app = dir.path().join("CrossOver.app");
         crossover_bundle(&app, true);
         let setup = CrossOver {
@@ -530,7 +531,7 @@ impl Yaagl {
     /// A Yaagl folder with original Wine, DXMT as shipped, and a prefix
     /// whose NVIDIA switch is off.
     fn new() -> Yaagl {
-        let dir = TempDir::new().unwrap();
+        let dir = tempdir();
         let data = dir.path().join("support/Yaagl OS");
         let setup = Yaagl {
             engine: Engine::new(Paths::under_home(&dir.path().join("home"))),

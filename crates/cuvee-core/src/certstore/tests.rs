@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::signing::testing::{identity, other_identity};
+use crate::testing::tempdir;
 
 const USER_REG: &str = "WINE REGISTRY Version 2
 ;; All keys relative to REGISTRY\\\\User\\\\S-1-5-21-0-0-0-1000
@@ -20,7 +21,7 @@ struct Bottle {
 }
 
 fn bottle(user_reg: Option<&str>) -> Bottle {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let trust = RootTrust {
         user_reg: dir.path().join("bottle").join("user.reg"),
         added_record: dir.path().join("keep").join("trusted-roots"),

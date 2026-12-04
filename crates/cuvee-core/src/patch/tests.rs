@@ -4,6 +4,7 @@ use super::testing::{FakeSigner, VENDOR};
 use super::*;
 use crate::macho::testing::{TEXT_OFFSET, image};
 use crate::report::WRITTEN_AGAIN_UNCHANGED;
+use crate::testing::tempdir;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
@@ -85,7 +86,7 @@ impl Setup {
     }
 
     fn make(installed: &[u8], bundle: bool) -> Setup {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let root = dir.path();
         let files = |folder: &str| Files {
             binary: root.join(folder).join("lib.so"),
@@ -700,7 +701,7 @@ const SYSTEM_BINARY: &str = "/usr/bin/true";
 
 #[test]
 fn codesign_signs_with_the_identifier_and_rejects_a_changed_byte() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let copy = dir.path().join("tool");
     fs::copy(SYSTEM_BINARY, &copy).unwrap();
     Codesign.sign(&copy, Some("cuvee.test.tool")).unwrap();

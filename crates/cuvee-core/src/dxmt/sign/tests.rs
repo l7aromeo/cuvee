@@ -7,6 +7,7 @@ use crate::authenticode::SignatureState;
 use crate::dxmt::payload::tests::{write_32, write_64};
 use crate::patch::testing::FakeSigner;
 use crate::signing::testing::{foreign_identity, identity};
+use crate::testing::tempdir;
 
 struct Build {
     _dir: tempfile::TempDir,
@@ -14,7 +15,7 @@ struct Build {
 }
 
 fn build(d3d12: bool) -> Build {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let source = dir.path().join("source");
     write_64(&source, d3d12);
     write_32(&source);

@@ -169,7 +169,6 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     // The runner lists fine and the bottles do not: the window shows the
     // engine's sentence and no half of the world.
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.breakBottlesFolder()
     let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)

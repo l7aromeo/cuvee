@@ -4,6 +4,7 @@ use super::*;
 use crate::crossover::testing::crossover_bundle;
 use crate::jobs::{NoSink, TargetOutcome};
 use crate::patch::testing::FakeSigner;
+use crate::testing::tempdir;
 
 /// An identity whose card name is too long for winemac.so's site.
 const UNWRITABLE: GpuIdentity = GpuIdentity {
@@ -13,7 +14,7 @@ const UNWRITABLE: GpuIdentity = GpuIdentity {
 
 #[test]
 fn a_runner_whose_wine_cannot_take_the_identity_is_refused_with_the_reason() {
-    let dir = tempfile::TempDir::new().unwrap();
+    let dir = tempdir();
     let app = dir.path().join("CrossOver.app");
     crossover_bundle(&app, true);
     let engine = Engine::new(Paths::under_home(&dir.path().join("home")))
@@ -65,7 +66,7 @@ fn walkdir(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn a_bundle_refusing_the_write_stops_the_job_before_it_starts() {
-    let dir = tempfile::TempDir::new().unwrap();
+    let dir = tempdir();
     let app = dir.path().join("CrossOver.app");
     crossover_bundle(&app, true);
     let before = contents(&app);
@@ -89,7 +90,7 @@ fn a_bundle_refusing_the_write_stops_the_job_before_it_starts() {
 
 #[test]
 fn a_bundle_taking_the_write_lets_the_job_run() {
-    let dir = tempfile::TempDir::new().unwrap();
+    let dir = tempdir();
     let app = dir.path().join("CrossOver.app");
     crossover_bundle(&app, true);
     let engine = Engine::new(Paths::under_home(&dir.path().join("home")))
@@ -110,7 +111,7 @@ fn a_bundle_taking_the_write_lets_the_job_run() {
 
 #[test]
 fn the_downloads_kept_are_sized_and_cleared() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let paths = Paths::under_home(&dir.path().join("home"));
     let engine = Engine::new(paths.clone());
     assert_eq!(engine.kept_downloads_size().unwrap(), 0);
@@ -177,7 +178,7 @@ struct Runners {
 }
 
 fn runners(processes: impl FnOnce(&Path) -> Listed) -> Runners {
-    let dir = tempfile::TempDir::new().unwrap();
+    let dir = tempdir();
     let crossover = dir.path().join("CrossOver.app");
     let preview = dir.path().join("CrossOver Preview.app");
     crossover_bundle(&crossover, true);
@@ -318,7 +319,7 @@ fn bottle_named(folder: &Path, name: &str) {
 
 #[test]
 fn a_bottle_folder_moved_in_crossover_is_read_from_then() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = tempdir();
     let home = tmp.path().join("home");
     let mut paths = Paths::under_home(&home);
     let program = settable_defaults(tmp.path());
@@ -350,7 +351,7 @@ fn a_bottle_folder_moved_in_crossover_is_read_from_then() {
 
 #[test]
 fn an_engine_without_defaults_keeps_its_bottle_folder() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = tempdir();
     let paths = Paths::under_home(tmp.path());
     let dir = paths.bottle_dir.clone();
     let engine = Engine::new(paths);

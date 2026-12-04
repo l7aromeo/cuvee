@@ -3,10 +3,10 @@
 //! test, so it is stood in for by a write that fails with EPERM.
 
 use super::*;
+use crate::testing::tempdir;
 use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
-use tempfile::TempDir;
 
 fn eperm(_: &Path) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(
@@ -60,7 +60,7 @@ fn a_path_outside_any_bundle_has_none() {
 
 #[test]
 fn eperm_in_a_bundle_is_app_management() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let lib = dir.path().join("CrossOver.app/Contents/lib");
     fs::create_dir_all(&lib).unwrap();
     assert_eq!(
@@ -71,7 +71,7 @@ fn eperm_in_a_bundle_is_app_management() {
 
 #[test]
 fn another_refusal_in_a_bundle_is_not() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let lib = dir.path().join("CrossOver.app/Contents/lib");
     fs::create_dir_all(&lib).unwrap();
     assert_eq!(refusing_bundle(&lib, false), None);
@@ -79,13 +79,13 @@ fn another_refusal_in_a_bundle_is_not() {
 
 #[test]
 fn eperm_outside_a_bundle_is_not() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     assert_eq!(refusing_bundle(dir.path(), true), None);
 }
 
 #[test]
 fn a_locked_file_in_a_bundle_is_not() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let lib = dir.path().join("CrossOver.app/Contents/lib");
     fs::create_dir_all(&lib).unwrap();
     lock(&lib, true);
@@ -113,7 +113,7 @@ fn other_flags_lock_nothing() {
 
 #[test]
 fn a_refused_write_blocks_its_bundle_once() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let crossover = dir.path().join("CrossOver.app");
     let other = dir.path().join("Other.app");
     for d in [
@@ -139,7 +139,7 @@ fn a_refused_write_blocks_its_bundle_once() {
 
 #[test]
 fn one_write_answers_for_a_whole_bundle() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let app = dir.path().join("CrossOver.app");
     fs::create_dir_all(app.join("Contents/lib/wine")).unwrap();
     fs::create_dir_all(app.join("Contents/lib/dxmt")).unwrap();
@@ -161,7 +161,7 @@ fn one_write_answers_for_a_whole_bundle() {
 
 #[test]
 fn another_failed_write_is_left_to_the_access_check() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let lib = dir.path().join("CrossOver.app/Contents/lib");
     fs::create_dir_all(&lib).unwrap();
     assert_eq!(probe_with(&[lib], &eacces), vec![]);
@@ -169,7 +169,7 @@ fn another_failed_write_is_left_to_the_access_check() {
 
 #[test]
 fn a_folder_outside_a_bundle_is_not_written() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let tried = RefCell::new(0);
     let write = |_: &Path| {
         *tried.borrow_mut() += 1;
@@ -181,7 +181,7 @@ fn a_folder_outside_a_bundle_is_not_written() {
 
 #[test]
 fn a_folder_still_to_be_made_is_tried_in_the_one_above() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let app = dir.path().join("CrossOver.app");
     fs::create_dir_all(app.join("Contents/lib")).unwrap();
     let tried = RefCell::new(Vec::new());
@@ -198,7 +198,7 @@ fn a_folder_still_to_be_made_is_tried_in_the_one_above() {
 
 #[test]
 fn a_locked_folder_refusing_the_write_is_not_app_management() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let lib = dir.path().join("CrossOver.app/Contents/lib");
     fs::create_dir_all(&lib).unwrap();
     lock(&lib, true);
@@ -209,7 +209,7 @@ fn a_locked_folder_refusing_the_write_is_not_app_management() {
 
 #[test]
 fn the_write_is_a_real_one() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
     let result = try_write(&dir.path().join(PROBE_NAME));
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
@@ -221,7 +221,7 @@ fn the_write_is_a_real_one() {
 
 #[test]
 fn the_write_leaves_nothing_behind() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let lib = dir.path().join("CrossOver.app/Contents/lib");
     fs::create_dir_all(&lib).unwrap();
     assert_eq!(probe_with(std::slice::from_ref(&lib), &try_write), vec![]);

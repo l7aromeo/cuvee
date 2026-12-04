@@ -2,16 +2,18 @@
 //! the tests of crates built on this one: a server on this Mac answering as
 //! Apple, Apple's GPTK image, a CrossOver bundle, and fakes for the checks
 //! that run macOS's tools. A process probe is left to the caller, as the
-//! public `ProcessProbe` trait takes one line to fake. Built only with the
-//! `test-support` feature, so no release carries them.
+//! public `ProcessProbe` trait takes one line to fake. It also gives every
+//! test its folders ([`tempdir`]). Built only with the `test-support`
+//! feature, so no release carries them.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod scratch;
 pub(crate) mod server;
 
 pub use crate::patch::testing::FakeSigner;
+pub use scratch::tempdir;
 pub use server::{Route, Seen, Server, answer, redirect};
 
 use crate::dmg::testing::compressed;
@@ -48,13 +50,11 @@ pub fn gptk_image() -> Vec<u8> {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE
         .get_or_init(|| {
-            let dir = scratch_dir();
-            let image = compressed(&dir, IMAGE_NAME, |source| {
+            let dir = tempdir();
+            let image = compressed(dir.path(), IMAGE_NAME, |source| {
                 Gptk::image(ORIGINAL_SITE, IMAGE_BUILD).write(&source.join(IMAGE_LIB));
             });
-            let data = std::fs::read(image).unwrap();
-            std::fs::remove_dir_all(&dir).unwrap();
-            data
+            std::fs::read(image).unwrap()
         })
         .clone()
 }
@@ -77,17 +77,4 @@ pub fn crossover_bundle(dir: &Path, name: &str, version: &str) -> PathBuf {
     Gptk::crossover(ORIGINAL_SITE, BUNDLE_BUILD).write(&lib.join("apple_gptk"));
     Gptk::crossover(ORIGINAL_SITE, FALLBACK_BUILD).write(&lib.join("apple_gptk3"));
     app
-}
-
-/// A new empty folder in the system's temporary folder, for this process
-/// alone.
-fn scratch_dir() -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "cuvee-test-support-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }

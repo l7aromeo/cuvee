@@ -1,10 +1,11 @@
 //! Yaagl discovery and identity on made-up folders.
 
 use super::*;
+use crate::testing::tempdir;
 
 #[test]
 fn finds_yaagl_folders_with_a_wine_and_reads_their_settings() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempdir();
     let yaagl = root.path().join("Yaagl OS");
     fs::create_dir_all(yaagl.join("wine/lib/wine/x86_64-unix")).unwrap();
     fs::create_dir_all(yaagl.join("wineprefix")).unwrap();
@@ -75,7 +76,7 @@ mod identity {
 
     impl Yaagl {
         fn new() -> Yaagl {
-            let dir = TempDir::new().unwrap();
+            let dir = tempdir();
             let data = dir.path().join("support/Yaagl OS");
             let unix = data.join("wine").join(WINE_UNIX);
             fs::create_dir_all(&unix).unwrap();

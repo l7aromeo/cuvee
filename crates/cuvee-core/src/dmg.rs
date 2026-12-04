@@ -152,7 +152,7 @@ pub fn sweep(mount_root: &Path) -> Result<Vec<PathBuf>, DmgError> {
 
 /// Detaches the image mounted at `mount`, forcing it when a plain detach
 /// fails (a file still open in it).
-fn detach(mount: &Path) -> Result<(), DmgError> {
+pub(crate) fn detach(mount: &Path) -> Result<(), DmgError> {
     let plain = hdiutil(&["detach".as_ref(), mount.as_os_str()]);
     if plain.is_ok() {
         return Ok(());

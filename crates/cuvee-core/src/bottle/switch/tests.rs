@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::testing::tempdir;
 
 const CONF: &str = r#";; CrossOver Bottle Configuration File
 [Bottle]
@@ -28,7 +29,7 @@ struct B {
 
 impl B {
     fn new(conf: &str) -> B {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let bottle = dir.path().join("bottle");
         fs::create_dir_all(&bottle).unwrap();
         fs::write(bottle.join(CONFIG_FILE), conf).unwrap();

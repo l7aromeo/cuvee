@@ -10,6 +10,7 @@ use crate::apple::AppleCookie;
 use crate::apple::GPTK_NAME_PREFIX;
 use crate::apple::cookies::session;
 use crate::testing::server::read_request;
+use crate::testing::tempdir;
 use crate::testing::{Seen, Server, answer, redirect};
 
 /// A made-up cookie value that must never show in a message.
@@ -162,7 +163,7 @@ fn the_listing_asks_for_gzip_and_every_request_of_a_download_for_identity() {
     assert_eq!(server.seen()[0].header("accept-encoding"), Some("gzip"));
 
     let server = apple_download(disk_image(CHUNK));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     server
         .client()
         .download(
@@ -514,7 +515,7 @@ fn a_gzipped_disk_image_is_decoded_with_progress_that_counts_the_decoded_bytes()
             ("Content-Encoding", "gzip"),
         ],
     );
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let to = dir.path().join("gptk.dmg");
     let mut reports = Vec::new();
     let outcome = server
@@ -536,7 +537,7 @@ fn a_gzipped_disk_image_is_decoded_with_progress_that_counts_the_decoded_bytes()
 fn the_disk_image_is_downloaded_through_the_endpoint_and_the_cdn() {
     let image = disk_image(3 * CHUNK + 700);
     let server = apple_download(image.clone());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let to = dir.path().join("Downloads").join("gptk.dmg");
     let mut reports = Vec::new();
     let outcome = server
@@ -580,7 +581,7 @@ fn a_cdn_refusal_or_a_page_instead_of_the_image_asks_to_sign_in_again() {
             redirect(302, "/unauthorized/", None)
         }
     });
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let to = dir.path().join("gptk.dmg");
     let error = server
         .client()
@@ -626,7 +627,7 @@ fn a_file_that_is_not_a_disk_image_is_refused_and_removed() {
     late[CHUNK - UDIF_TRAILER as usize + 1..][..4].copy_from_slice(UDIF_MAGIC);
     for body in [short, unmarked, late] {
         let server = apple_download(body);
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let error = server
             .client()
             .download(
@@ -647,7 +648,7 @@ fn a_file_that_is_not_a_disk_image_is_refused_and_removed() {
 #[test]
 fn a_disk_image_of_exactly_the_trailer_is_accepted() {
     let server = apple_download(disk_image(UDIF_TRAILER as usize));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let to = dir.path().join("gptk.dmg");
     let outcome = server
         .client()
@@ -659,7 +660,7 @@ fn a_disk_image_of_exactly_the_trailer_is_accepted() {
 #[test]
 fn a_cancelled_download_leaves_nothing_behind() {
     let server = apple_download(disk_image(4 * CHUNK));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let mut calls = 0;
     let outcome = server
         .client()
@@ -686,7 +687,7 @@ fn a_download_cut_short_is_a_network_error_and_leaves_nothing_behind() {
         out.extend_from_slice(&[7; 600]);
         out
     });
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let error = server
         .client()
         .download(
@@ -703,7 +704,7 @@ fn a_download_cut_short_is_a_network_error_and_leaves_nothing_behind() {
 #[test]
 fn a_destination_that_cannot_be_written_is_an_io_error() {
     let server = apple_download(disk_image(UDIF_TRAILER as usize));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let file = dir.path().join("file");
     fs::write(&file, b"").unwrap();
     let error = server
@@ -724,7 +725,7 @@ fn a_destination_that_cannot_be_written_is_an_io_error() {
 #[test]
 fn a_release_whose_path_is_not_a_disk_image_path_is_refused_before_any_request() {
     let server = apple_download(disk_image(UDIF_TRAILER as usize));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     for path in ["/Sample/../x.dmg", "/Sample/é.dmg", "/Sample/a\"b.dmg"] {
         let mut odd = release();
         odd.remote_path = path.into();
@@ -774,7 +775,7 @@ fn the_client_talks_to_developer_apple_com_over_https() {
 #[test]
 fn no_message_ever_carries_a_cookie_value() {
     let mut errors = Vec::new();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let to = dir.path().join("gptk.dmg");
     let echo_cookie = |status: u16| {
         move |seen: &Seen, _: u16| {
@@ -827,7 +828,7 @@ fn a_download_that_stalls_fails_after_the_stall_timeout_and_leaves_nothing_behin
             thread::sleep(STALL * 5);
         }
     });
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let started = std::time::Instant::now();
     let error = AppleClient::local(port, STALL)
         .download(
@@ -949,7 +950,7 @@ fn a_failed_call_still_hands_back_what_apple_set_before_it_failed() {
     }
     let server =
         Server::start(|_, _| answer(200, &[("Content-Type", "text/html"), renewal()], b"<html>"));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let mut jar = cookies();
     let error = server
         .client()

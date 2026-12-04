@@ -30,6 +30,8 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+use crate::testing::tempdir;
+
 use crate::crossover::{CrossOverInstall, ProcessProbe};
 use crate::macho;
 use crate::patch::{Inspection, Site};
@@ -138,7 +140,7 @@ impl Tree {
     }
 
     fn with(winemac: &Path, win32u: &Path, d3dmetal: &Path, resources: &Path) -> Tree {
-        let dir = TempDir::new().unwrap();
+        let dir = tempdir();
         let app = dir.path().join(APP_NAME);
         fs::create_dir_all(app.join(WINE_UNIX)).unwrap();
         fs::create_dir_all(app.join(FRAMEWORK).parent().unwrap()).unwrap();
@@ -982,7 +984,7 @@ struct Tree26 {
 
 impl Tree26 {
     fn new() -> Tree26 {
-        let dir = TempDir::new().unwrap();
+        let dir = tempdir();
         let app = dir.path().join("CrossOver.app");
         let gptk = app.join(CROSSOVER_26_GPTK);
         fs::create_dir_all(gptk.parent().unwrap()).unwrap();
@@ -1088,7 +1090,7 @@ fn gptk_3_goes_into_crossover_26_and_restore_puts_crossover_s_own_back() {
     let shipped = Manifest::of_tree(&dir, None).unwrap();
     // An image laid out as Apple's, of 26.3's own files: Apple signed its
     // D3DMetal, and its DLLs are GPTK 3.0's set.
-    let image = TempDir::new().unwrap();
+    let image = tempdir();
     for folder in ["external", "wine"] {
         ditto(
             &real.join(folder),
@@ -1197,7 +1199,7 @@ fn yaagl_s_runner_view_reads_its_launcher_beside_it() {
     if !have("yaagl_view", &[app.clone(), data.join("wine")]) {
         return;
     }
-    let home = TempDir::new().unwrap();
+    let home = tempdir();
     let mut paths = Paths::under_home(home.path());
     paths.applications = app.parent().map(Path::to_path_buf).into_iter().collect();
     let view = Engine::new(paths).inspect_runner(&data).unwrap();
@@ -1229,7 +1231,7 @@ fn a_bottle_s_trusted_roots_read_as_wine_saved_them_and_a_root_comes_and_goes() 
         );
     }
 
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let trust = crate::RootTrust {
         user_reg: dir.path().join("user.reg"),
         added_record: dir.path().join("keep/trusted-roots"),
@@ -1349,7 +1351,7 @@ fn dxmt_f0f9000_nvapi_is_patched_at_both_name_places() {
 /// patched, and Wine's device list is told or says why with one of the
 /// engine's sentences. A D3DMetal build without known sites says so.
 fn games_see_in_place(test: &str, runner: &Path) -> Vec<crate::LayerReport> {
-    let home = TempDir::new().unwrap();
+    let home = tempdir();
     let engine = Engine::new(Paths::under_home(home.path()));
     let layers = engine
         .games_see(runner, crate::Card::DEFAULT)
@@ -1405,7 +1407,7 @@ fn games_see_on_yaagl() {
 fn games_see_on_a_bottle() {
     let bottle = input("CUVEE_BOTTLE");
     if have("games_see_on_a_bottle", &[bottle.clone(), real_app()]) {
-        let home = TempDir::new().unwrap();
+        let home = tempdir();
         let mut paths = Paths::under_home(home.path());
         paths.applications = vec![real_app().parent().unwrap().to_path_buf()];
         let layers = Engine::new(paths)

@@ -6,6 +6,7 @@ use crate::crossover::ProcessProbe;
 use crate::crossover::testing::crossover_bundle;
 use crate::error::{Blocker, Error};
 use crate::report::FileState;
+use crate::testing::tempdir;
 use crate::{Engine, Paths};
 use std::cell::RefCell;
 use std::fs;
@@ -244,7 +245,7 @@ impl Job {
     }
 
     fn with_wine(known: bool) -> Job {
-        let dir = TempDir::new().unwrap();
+        let dir = tempdir();
         let app = dir.path().join("CrossOver.app");
         crossover_bundle(&app, known);
         let bottles: Vec<PathBuf> = ["One", "Two"]

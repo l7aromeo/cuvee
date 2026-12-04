@@ -11,6 +11,7 @@ use std::time::Duration;
 use cuvee_core::testing::{Server, answer};
 
 use super::*;
+use cuvee_core::testing::tempdir;
 
 const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -51,9 +52,7 @@ struct World {
 
 impl World {
     fn new() -> World {
-        let world = World {
-            dir: tempfile::tempdir().unwrap(),
-        };
+        let world = World { dir: tempdir() };
         let app = world.app();
         fs::create_dir_all(app.join("Contents/SharedSupport/CrossOver")).unwrap();
         fs::write(app.join("Contents/Info.plist"), INFO_PLIST).unwrap();

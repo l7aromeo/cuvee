@@ -33,7 +33,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
 @Test func listingShowsTheWorldAsTheEngineReadIt() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
 
@@ -62,7 +61,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
 @Test func aFailedListingCarriesTheEnginesSentence() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.breakBottlesFolder()
 
     await #expect {
@@ -74,7 +72,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
 @Test func aFolderThatIsNoRunnerCarriesTheEnginesSentence() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
 
     await #expect {
         try await world.engine.inspectRunner(at: world.home)
@@ -85,7 +82,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
 @Test func aPickedRunnerOrBottleIsFoundWithOrWithoutATrailingSlash() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
     let plainRunner = URL(filePath: BackendEngine.path(of: world.crossOver), directoryHint: .notDirectory)
@@ -101,7 +97,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
 @Test func anApplyJobStreamsItsStepsAndOneOutcomePerTarget() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
 
@@ -126,7 +121,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
 @Test @MainActor func anApplyLogsEachFileOnce() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
     let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
@@ -144,7 +138,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 /// words; the window shows those lines once and adds none of its own.
 @Test @MainActor func aBottlesChangeIsLoggedOnceInTheEnginesWords() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addBottleWithIdentity("Games")
     let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
@@ -161,7 +154,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
 @Test func aRestoreJobRunsTheEnginesRestore() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
 
@@ -178,7 +170,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
 @Test func aJobOnWhatIsNoRunnerEndsWithTheEnginesSentenceAndNoEvents() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addBottle("Games")
 
     let (events, error) = await drain(
@@ -191,13 +182,11 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
 @Test func theEngineServesEverySection() throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     #expect(world.engine.unavailableSections.isEmpty)
 }
 
 @Test @MainActor func everySectionIsOfferedAndAD3DMetalBottleSaysWhyDXMTSkipsIt() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
     let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
@@ -215,7 +204,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
 @Test func yaaglIsListedAfterCrossOverWithItsBackendAndParts() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addYaagl()
 
@@ -234,7 +222,6 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 /// still reach the engine and end with its outcome for the runner.
 @Test @MainActor func yaaglJobsReachTheEngineWithoutTheBottlesOfCrossOver() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addYaagl()
     try world.addBottle("Games")
     let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
@@ -584,7 +571,6 @@ private let lockedKeychain = "The Keychain is locked."
 
 @Test func aGPTKInstallCancelledBeforeItStartsEndsCancelledAndHandsTheCookiesBack() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     let cancellation = Cancellation()
     cancellation.cancel()
@@ -603,7 +589,6 @@ private let lockedKeychain = "The Keychain is locked."
 
 @Test func aGPTKInstallTheEngineStopsHandsTheCookiesBack() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
 
@@ -625,7 +610,6 @@ private let nothingNamed = "Nothing was named to work on."
 /// leaves them as they were, in the words the sample uses too.
 @Test func aGPTKInstallOnBottlesAloneWithoutCuveesGPTKSaysToInstallItFirst() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
 
@@ -642,7 +626,6 @@ private let nothingNamed = "Nothing was named to work on."
 /// session asks for a sign-in before the engine is called.
 @Test func aGPTKInstallOnACrossOverWithoutASessionAsksForASignIn() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
 
     let job = Job.installGPTK(version: madeUpVersion, session: nil, runners: [world.crossOver], bottles: [])
@@ -654,7 +637,6 @@ private let nothingNamed = "Nothing was named to work on."
 
 @Test func aGPTKRestoreThatNamesNothingIsRefusedByTheEngine() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
 
     let (events, error) = await drain(world.engine.run(.restoreGPTK(runners: [], bottles: [])))
 
@@ -671,7 +653,6 @@ private func finished(_ events: [JobEvent]) -> [URL] {
 
 @Test func aGPTKRestoreRunsTheEnginesRestoreOnEachCrossOverThenEachBottle() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
 
@@ -685,7 +666,6 @@ private func finished(_ events: [JobEvent]) -> [URL] {
 
 @Test func aGPTKRestoreCleansABottleWhoseCrossOverIsGone() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addBottle("Games")
 
     let (events, error) = await drain(world.engine.run(.restoreGPTK(runners: [], bottles: [world.bottle("Games")])))
@@ -696,7 +676,6 @@ private func finished(_ events: [JobEvent]) -> [URL] {
 
 @Test func aSessionTheEngineCannotSendAsksToSignInAgainWithoutCallingIt() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     let twice = AppleSession(
         cookies: madeUpSession.cookies + [SessionCookie(name: "myacinfo", value: "other", domain: "apple.com")],
@@ -723,7 +702,6 @@ private func finished(_ events: [JobEvent]) -> [URL] {
 
 @Test func aVersionTheEngineDidNotListIsRefusedBeforeTheEngine() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     try world.addCrossOver()
     var unlisted = madeUpVersion
     unlisted.published = nil

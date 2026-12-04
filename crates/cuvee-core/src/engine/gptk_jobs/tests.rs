@@ -18,6 +18,7 @@ use crate::patch::testing::FakeSigner;
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState, Outcome};
 use crate::signing::testing::{DeniedStore, KEY_READ, Sequence, identity, kept};
+use crate::testing::tempdir;
 use crate::testing::{Server, answer, redirect};
 
 /// A bottle's user.reg before anything trusts Cuvee's root.
@@ -161,7 +162,7 @@ fn image() -> Vec<u8> {
 
 fn fixture() -> Fixture {
     let server = apple(image());
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let mut paths = Paths::under_home(&tmp.path().join("home"));
     // Where `bundle` puts the made-up bundles, so the real folder is never
     // searched.

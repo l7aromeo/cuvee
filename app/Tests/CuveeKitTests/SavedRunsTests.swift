@@ -16,7 +16,7 @@ private let zzz = Sample.yaaglZZZ
 
 /// A fresh temporary folder, removed when `body` ends.
 private func inTemporaryFolder<T>(_ body: (URL) throws -> T) throws -> T {
-    let folder = FileManager.default.temporaryDirectory.appending(path: "cuvee-saved-runs-\(UUID().uuidString)")
+    let folder = scratchFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     return try body(folder)
 }

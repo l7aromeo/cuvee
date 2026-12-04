@@ -17,6 +17,7 @@ use crate::jobs::TargetOutcome;
 use crate::patch::testing::FakeSigner;
 use crate::paths::Paths;
 use crate::signing::testing::{KEY_READ, Sequence, identity, kept};
+use crate::testing::tempdir;
 use crate::testing::{Server, answer};
 use crate::{digest, dxmt};
 
@@ -26,7 +27,7 @@ const PAGE: &str = "/3Shain/dxmt/releases/download/v0.80/dxmt-v0.80-builtin.tar.
 
 /// A release archive as DXMT packs one, made from a made-up tree.
 fn archive(tree: impl FnOnce(&Path)) -> Vec<u8> {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let root = dir.path().join("root");
     fs::create_dir(&root).unwrap();
     tree(&root);
@@ -109,7 +110,7 @@ struct Setup {
 
 impl Setup {
     fn new(served: Vec<u8>) -> Setup {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir();
         let paths = Paths::under_home(&tmp.path().join("home"));
         let body = served.clone();
         let server = Server::start(move |seen, _| {
@@ -477,7 +478,7 @@ const MIRROR_RUN: &str = "/l7aromeo/dxmt-builds/releases/download/run-41/";
 
 /// A CI artifact as GitHub serves it: a zip of meson's install folder.
 fn artifact_zip(tree: impl FnOnce(&Path)) -> Vec<u8> {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let root = dir.path().join("install");
     fs::create_dir(&root).unwrap();
     tree(&root);
@@ -547,7 +548,7 @@ impl Mirror {
     }
 
     fn setup(&self) -> Setup {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir();
         let paths = Paths::under_home(&tmp.path().join("home"));
         Setup {
             tmp,

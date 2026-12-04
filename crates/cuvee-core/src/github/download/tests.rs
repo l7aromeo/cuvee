@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::github::{DxmtCommitBuild, ReleaseAsset, RunArtifact};
+use crate::testing::tempdir;
 use crate::testing::{Server, answer, redirect};
 
 const TAG: &str = "v0.80";
@@ -75,7 +76,7 @@ struct Place {
 
 impl Place {
     fn new() -> Place {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let to = dir
             .path()
             .join("Downloads")
@@ -335,7 +336,7 @@ fn github_s_refusals_are_named() {
 fn a_destination_that_cannot_be_written_is_named() {
     let body = archive();
     let gh = github(body.clone());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let blocker = dir.path().join("Downloads");
     std::fs::write(&blocker, b"a file where a folder goes").unwrap();
     let to = blocker.join("dxmt-v0.80-builtin.tar.gz");
@@ -446,7 +447,7 @@ struct Halves {
 
 impl Halves {
     fn new() -> Halves {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let big = dir.path().join("dxmt").join("run-41-x86_64.zip");
         let small = dir.path().join("dxmt").join("run-41-x86.zip");
         Halves {

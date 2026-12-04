@@ -1,6 +1,7 @@
 //! dxmt.conf and NVIDIA mode on made-up files.
 
 use super::*;
+use crate::testing::tempdir;
 use tempfile::TempDir;
 
 const ID: GpuIdentity = GpuIdentity::YAAGL;
@@ -16,7 +17,7 @@ struct Conf {
 
 impl Conf {
     fn new(content: Option<&[u8]>) -> Conf {
-        let dir = TempDir::new().unwrap();
+        let dir = tempdir();
         let conf = DxmtConf {
             path: dir.path().join(DXMT_CONF),
             created_marker: dir.path().join("keep/Settings/dxmt.conf.created"),
@@ -261,7 +262,7 @@ fn options_are_read_as_dxmt_reads_them() {
 const USER_REG: &str = "WINE REGISTRY Version 2\n;; All keys relative to \\\\User\\\\S-1-5-21\n\n[Control Panel\\\\Desktop] 1781836210\n\"Wallpaper\"=\"\"\n\n[Environment] 1781836210\n#time=1dcff938ce09c34\n\"TEMP\"=\"C:\\\\users\\\\u\\\\Temp\"\n\n[Software\\\\Wine] 1781836210\n";
 
 fn user_reg(content: &str) -> (TempDir, NvidiaMode) {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let mode = NvidiaMode {
         user_reg: dir.path().join("user.reg"),
         added_marker: dir.path().join("keep/Settings/user.reg.added"),
@@ -334,7 +335,7 @@ fn a_prefix_without_an_environment_key_is_unrecognised() {
 
 #[test]
 fn a_prefix_without_user_reg_is_missing() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let mode = NvidiaMode {
         user_reg: dir.path().join("user.reg"),
         added_marker: dir.path().join("user.reg.added"),

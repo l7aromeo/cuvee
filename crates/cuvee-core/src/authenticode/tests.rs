@@ -10,6 +10,7 @@ use cms::signed_data::SignerInfo;
 use super::testing::{AMD64, FILE_ALIGNMENT, I386, PE_HEADER, dll, pe};
 use super::*;
 use crate::signing::testing::{identity, other_identity};
+use crate::testing::tempdir;
 
 fn offsets(image: &[u8]) -> ::authenticode::PeOffsets {
     with_pe(image, |pe| pe.offsets()).unwrap().unwrap()
@@ -487,7 +488,7 @@ fn osslsigncode_agrees_when_it_is_available() {
         eprintln!("CUVEE_OSSLSIGNCODE is not set; osslsigncode's own check is skipped");
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let root = dir.path().join("root.pem");
     let pem = {
         use x509_cert::der::EncodePem;

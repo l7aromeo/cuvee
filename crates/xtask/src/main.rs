@@ -136,6 +136,7 @@ fn notes(root: &Path, version: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cuvee_core::testing::tempdir;
 
     const HEAD: &str = "# Changelog\n\nWhat changed.\n";
     const ADDED: &str = "### Added\n\n- **One.** ([#1](u))\n";
@@ -143,7 +144,7 @@ mod tests {
 
     /// A made-up repository at version 0.2.0 with the given fragment files.
     fn repo(fragments: &[(&str, &str)]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let root = dir.path();
         fs::write(
             root.join(CARGO_TOML),

@@ -89,11 +89,12 @@ pub(crate) fn temp_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::tempdir;
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn replacement_keeps_the_mode_of_the_replaced_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let path = dir.path().join("lib.so");
         fs::write(&path, b"old").unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o751)).unwrap();
@@ -108,7 +109,7 @@ mod tests {
 
     #[test]
     fn a_note_is_written_whole_into_a_folder_made_for_it() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let path = dir.path().join("keep/notes/record");
         write_note(&path, b"one\n").unwrap();
         write_note(&path, b"two\n").unwrap();
@@ -120,7 +121,7 @@ mod tests {
 
     #[test]
     fn removing_a_file_that_is_gone_is_not_an_error_but_any_other_failure_is() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let path = dir.path().join("marker");
         fs::write(&path, b"").unwrap();
         remove_if_present(&path).unwrap();
@@ -133,7 +134,7 @@ mod tests {
 
     #[test]
     fn copy_creates_folders_and_keeps_the_source_mode() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let from = dir.path().join("a");
         fs::write(&from, b"bytes").unwrap();
         fs::set_permissions(&from, Permissions::from_mode(0o755)).unwrap();

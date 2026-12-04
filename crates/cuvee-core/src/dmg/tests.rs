@@ -5,6 +5,7 @@ use std::mem;
 
 use super::testing::{compressed_image, make_image, mounts_under};
 use super::*;
+use crate::testing::tempdir;
 
 /// An exit status of 1, as hdiutil fails with.
 fn failed() -> ExitStatus {
@@ -46,7 +47,7 @@ fn note(dir: &Path) {
 
 #[test]
 fn an_image_is_attached_read_only_under_the_mount_root_and_detached() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let image = make_image(dir.path(), "Sample", note);
     let root = dir.path().join("mounts");
     let attached = Attached::attach(&image, &root).unwrap();
@@ -66,7 +67,7 @@ fn an_image_is_attached_read_only_under_the_mount_root_and_detached() {
 
 #[test]
 fn dropping_the_guard_detaches_the_image() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let image = make_image(dir.path(), "Dropped", note);
     let attached = Attached::attach(&image, &dir.path().join("mounts")).unwrap();
     let mount = attached.mount_point().to_path_buf();
@@ -77,7 +78,7 @@ fn dropping_the_guard_detaches_the_image() {
 
 #[test]
 fn detaching_an_image_ejected_elsewhere_reports_the_failure() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let image = make_image(dir.path(), "Ejected", note);
     let attached = Attached::attach(&image, &dir.path().join("mounts")).unwrap();
     let mount = attached.mount_point().to_path_buf();
@@ -91,7 +92,7 @@ fn detaching_an_image_ejected_elsewhere_reports_the_failure() {
 
 #[test]
 fn an_image_open_elsewhere_is_refused_as_busy_and_left_open() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let image = make_image(dir.path(), "Open", note);
     // Stands for the image opened in the Finder before Cuvee attaches it.
     let theirs = Attached::attach(&image, &dir.path().join("theirs")).unwrap();
@@ -109,7 +110,7 @@ fn an_image_open_elsewhere_is_refused_as_busy_and_left_open() {
 
 #[test]
 fn a_damaged_image_fails_its_checksum_and_is_not_attached() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let image = compressed_image(dir.path());
     let mut bytes = fs::read(&image).unwrap();
     let middle = bytes.len() / 3;
@@ -127,7 +128,7 @@ fn a_damaged_image_fails_its_checksum_and_is_not_attached() {
 
 #[test]
 fn what_hdiutil_cannot_mount_is_refused_with_its_reason() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let reason = |file: &Path| {
         let error = Attached::attach(file, &dir.path().join("mounts")).unwrap_err();
         assert_eq!(mounts_under(dir.path()), Vec::<PathBuf>::new());
@@ -157,7 +158,7 @@ fn what_hdiutil_cannot_mount_is_refused_with_its_reason() {
 
 #[test]
 fn a_mount_root_that_cannot_be_made_is_an_io_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let file = dir.path().join("file");
     fs::write(&file, b"").unwrap();
     let error = Attached::attach(&file, &file.join("mounts")).unwrap_err();
@@ -169,7 +170,7 @@ fn a_mount_root_that_cannot_be_made_is_an_io_error() {
 
 #[test]
 fn sweep_detaches_what_a_crash_left_and_clears_empty_folders() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let image = make_image(dir.path(), "Left", note);
     let root = dir.path().join("mounts");
     let left = Attached::attach(&image, &root).unwrap();
@@ -202,7 +203,7 @@ fn sweep_detaches_what_a_crash_left_and_clears_empty_folders() {
 
 #[test]
 fn a_mount_root_that_cannot_be_listed_is_an_io_error_in_sweep() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let file = dir.path().join("file");
     fs::write(&file, b"").unwrap();
     assert!(matches!(sweep(&file), Err(DmgError::Io { .. })));
@@ -216,7 +217,7 @@ fn a_mount_root_that_cannot_be_listed_is_an_io_error_in_sweep() {
 
 #[test]
 fn detaching_what_is_not_attached_fails_and_says_so() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let error = detach(&dir.path().join("nothing")).unwrap_err();
     assert!(
         matches!(&error, DmgError::Detach { mount, .. } if mount == &dir.path().join("nothing"))
