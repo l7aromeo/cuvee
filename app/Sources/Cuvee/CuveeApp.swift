@@ -13,7 +13,11 @@ struct CuveeApp: App {
             LaunchGate(launch: launch) {
                 ContentView(model: model)
                     .task {
-                        if LaunchArguments.current.showSignIn { model.requestSignIn() }
+                        if LaunchArguments.current.showSignIn {
+                            // Signing in waits until the kept session is read.
+                            await model.sessionLoaded()
+                            model.requestSignIn()
+                        }
                         await model.refresh()
                         if LaunchArguments.current.addsHandPicked {
                             await model.addRunner(at: PreviewEngine.handPickedEdition)
@@ -111,6 +115,7 @@ extension LaunchArguments {
 
     @MainActor
     static func tickEverything(in model: AppModel) async {
+        await model.sessionLoaded()
         for section in PatchSection.allCases where section != .gptk || model.appleSession != nil {
             // Only rows Apply would change; a patched row is not done again.
             for runner in model.runners(in: section) where model.eligibility(of: runner, in: section).changesDisk {

@@ -555,6 +555,7 @@ private struct CommitsFirstEngine: PatchEngine {
     let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero, acceptsSession: false)
     let store = MemorySessionStore(signedIn)
     let model = AppModel(engine: engine, sessionStore: store, isSampleData: true)
+    await model.sessionLoaded()
     #expect(model.appleSession != nil)
     await model.refresh()
     #expect(model.appleSession == nil)
