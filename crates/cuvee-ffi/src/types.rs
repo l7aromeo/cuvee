@@ -1402,6 +1402,9 @@ pub struct MirroredDll {
     /// Whose copy is in `system32`; none when neither mirror wrote it:
     /// the vendor's, someone else's, one replaced since, or a missing one.
     pub copier: Option<Copier>,
+    /// The copy was replaced by Wine's own placeholder, as CrossOver writes
+    /// when it updates the bottle for another Wine.
+    pub crossover_put_back: bool,
 }
 
 impl From<core::MirroredDll> for MirroredDll {
@@ -1409,6 +1412,7 @@ impl From<core::MirroredDll> for MirroredDll {
         MirroredDll {
             file: dll.file.into(),
             copier: dll.copier.map(Into::into),
+            crossover_put_back: dll.crossover_put_back,
         }
     }
 }

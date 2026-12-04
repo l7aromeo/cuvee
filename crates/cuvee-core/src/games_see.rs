@@ -123,10 +123,6 @@ const NOT_GPTK_NVAPI: &str =
     "The bottle's nvapi64.dll is not a GPTK folder's, so what it answers is unknown.";
 /// NVAPI's library, named the same in a bottle and in each backend.
 const NVAPI_DLL: &str = "nvapi64.dll";
-/// Where a Wine placeholder DLL carries its mark: in the DOS stub, right
-/// after the 64-byte DOS header.
-const PLACEHOLDER_AT: usize = 0x40;
-const PLACEHOLDER_MARK: &[u8] = b"Wine placeholder DLL";
 /// Dot-separated groups in Windows' form of a driver, `32.0.19.9999`.
 const WINDOWS_DRIVER_GROUPS: usize = 4;
 /// Digits of NVIDIA's number in the last group of Windows' form; the one
@@ -1205,8 +1201,7 @@ fn bottle_nvapi(
         }
         Err(e) => return vec![unknown(format!("{NVAPI_DLL} could not be read: {e}."))],
     };
-    let placeholder =
-        data.get(PLACEHOLDER_AT..PLACEHOLDER_AT + PLACEHOLDER_MARK.len()) == Some(PLACEHOLDER_MARK);
+    let placeholder = gptk_mirror::is_wine_placeholder(&data);
     let nvidia = Some(Ok(settings.nvidia_extension));
     match &settings.backend {
         Backend::D3DMetal => {

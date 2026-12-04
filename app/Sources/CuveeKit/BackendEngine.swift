@@ -670,7 +670,9 @@ extension BackendEngine {
             gptk: .unknown,
             mirrorParts: [WinePart(trustedRoot, part(bottle.trustsCuveeCa))]
                 + bottle.mirroredDlls.map { dll in
-                    WinePart(dll.file.label, part(dll.file.after), copier: dll.copier.map(copier))
+                    WinePart(
+                        dll.file.label, part(dll.file.after), copier: dll.copier.map(copier),
+                        crossOverPutBack: dll.crossoverPutBack)
                 },
             dxmt: .unknown,
             nvidiaExtension: bottle.nvidiaExtension,

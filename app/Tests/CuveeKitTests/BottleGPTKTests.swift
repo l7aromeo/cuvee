@@ -108,3 +108,39 @@ func aBottlesGPTKFilesReadAsOneState(_ bottle: Bottle, _ files: PatchState) {
     #expect(model.canRestore(bottle: shown, in: .gptk) == restorable)
     #expect(!model.canRestore(bottle: shown, in: .dxmt))
 }
+
+// MARK: - CrossOver's placeholders back over the copies
+
+/// The GPTK bottle with `putBack` replaced by CrossOver's own placeholders.
+private func putBack(_ dlls: Set<String>, copier: DLLCopier = .gptk) -> Bottle {
+    func dll(_ name: String) -> WinePart {
+        dlls.contains(name)
+            ? WinePart(name, .reverted, copier: copier, crossOverPutBack: true)
+            : WinePart(name, .patched, copier: copier)
+    }
+    return Bottle(
+        name: "Games", path: URL(filePath: "/Bottles/Games", directoryHint: .isDirectory), runner: .crossover,
+        backend: copier == .gptk ? .d3dmetal : .dxmt, identity: .set, gptk: .unknown,
+        mirrorParts: [WinePart("Trusted root", .patched), dll("nvapi64.dll"), dll("nvngx.dll")])
+}
+
+@Test func theRowSaysCrossOverPutItsOwnDLLsBackInOneLine() {
+    #expect(
+        putBack(["nvapi64.dll", "nvngx.dll"]).details(of: .gptk) == [
+            "Trusted root: patched.",
+            "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle. "
+                + "Ticking the row copies GPTK's again.",
+        ])
+    #expect(
+        putBack(["nvngx.dll"]).details(of: .gptk) == [
+            "Trusted root: patched.", "nvapi64.dll: patched.",
+            "CrossOver put its own nvngx.dll back when it updated this bottle. Ticking the row copies GPTK's again.",
+        ])
+}
+
+@Test func theDXMTRowNamesDXMTsCopies() {
+    #expect(
+        putBack(["nvapi64.dll", "nvngx.dll"], copier: .dxmt).details(of: .dxmt).last
+            == "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle. "
+            + "Ticking the row copies DXMT's again.")
+}

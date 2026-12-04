@@ -807,3 +807,51 @@ fn restore_has_no_work_on_a_record_that_cannot_be_read() {
     bottle.write_record("not a record\n");
     assert_eq!(has_work(&bottle, FileState::Original), (false, false));
 }
+
+// MARK: CrossOver's placeholders put back over a copy
+
+/// The placeholder Wine writes into system32 when it updates a prefix,
+/// with its mark where Wine puts it.
+fn wine_placeholder(variant: u8) -> Vec<u8> {
+    let mut data = placeholder(variant);
+    data[PLACEHOLDER_AT..PLACEHOLDER_AT + PLACEHOLDER_MARK.len()].copy_from_slice(PLACEHOLDER_MARK);
+    data
+}
+
+/// A bottle with GPTK's copy of nvapi64.dll over CrossOver's placeholder.
+fn mirrored() -> Bottle {
+    let bottle = Bottle::new();
+    bottle.put(NVAPI, &placeholder(1));
+    bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
+    bottle
+}
+
+#[test]
+fn a_copy_crossover_put_its_placeholder_over_is_named_so() {
+    let bottle = mirrored();
+    bottle.put(NVAPI, &wine_placeholder(2));
+    let view = bottle.mirror.view(NVAPI);
+    assert_eq!(view.file.after, FileState::Reverted);
+    assert_eq!(view.copier, Some(Copier::Gptk));
+    assert!(view.crossover_put_back);
+}
+
+#[test]
+fn a_copy_still_there_or_replaced_by_another_file_is_not_crossover_s_doing() {
+    let bottle = mirrored();
+    assert!(!bottle.mirror.view(NVAPI).crossover_put_back);
+    bottle.put(NVAPI, &placeholder(2));
+    let view = bottle.mirror.view(NVAPI);
+    assert_eq!(view.file.after, FileState::Reverted);
+    assert!(!view.crossover_put_back);
+}
+
+#[test]
+fn restore_forgets_a_copy_crossover_put_its_placeholder_over() {
+    let bottle = mirrored();
+    bottle.put(NVAPI, &wine_placeholder(2));
+    let report = bottle.mirror.restore(NVAPI, Copier::Gptk);
+    assert_eq!(report.outcome, Outcome::Unchanged, "{report:?}");
+    assert_eq!(bottle.read(NVAPI), Some(wine_placeholder(2)));
+    assert_eq!(bottle.record(), None);
+}

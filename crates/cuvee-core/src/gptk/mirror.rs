@@ -65,6 +65,17 @@ impl Copier {
     }
 }
 
+/// Where a Wine placeholder DLL carries its mark: in the DOS stub, right
+/// after the 64-byte DOS header.
+pub(crate) const PLACEHOLDER_AT: usize = 0x40;
+pub(crate) const PLACEHOLDER_MARK: &[u8] = b"Wine placeholder DLL";
+
+/// True when `data` is the placeholder Wine writes into a prefix's
+/// system32 for a builtin DLL, which makes its loader take the builtin.
+pub(crate) fn is_wine_placeholder(data: &[u8]) -> bool {
+    data.get(PLACEHOLDER_AT..PLACEHOLDER_AT + PLACEHOLDER_MARK.len()) == Some(PLACEHOLDER_MARK)
+}
+
 /// One mirrored DLL of a bottle as it is now, and whose copy it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirroredDll {
@@ -73,6 +84,9 @@ pub struct MirroredDll {
     /// `file` reads Patched, replaced since when it reads Reverted. `None`
     /// when neither mirror wrote it, or the record cannot be read.
     pub copier: Option<Copier>,
+    /// The copy was replaced by Wine's own placeholder for the DLL, as
+    /// CrossOver writes when it updates the bottle for another Wine.
+    pub crossover_put_back: bool,
 }
 
 /// What a restore of one copier's DLL does, decided before it writes.
@@ -187,9 +201,15 @@ impl Mirror {
 
     /// `dll` as it is now, with whose copy it is.
     pub(crate) fn view(&self, dll: &str) -> MirroredDll {
+        let file = self.status(dll);
+        let copier = self.copier(dll);
+        let crossover_put_back = file.after == FileState::Reverted
+            && copier.is_some()
+            && fs::read(self.system32.join(dll)).is_ok_and(|data| is_wine_placeholder(&data));
         MirroredDll {
-            file: self.status(dll),
-            copier: self.copier(dll),
+            file,
+            copier,
+            crossover_put_back,
         }
     }
 
@@ -418,6 +438,10 @@ impl Mirror {
                     kept: kept.is_some(),
                 }
             } else if current.is_some() && current == kept {
+                RestorePlan::Forget
+            } else if current.as_deref().is_some_and(is_wine_placeholder) {
+                // CrossOver put its own placeholder back: nothing of Cuvee's
+                // is left to put back, so only the record goes.
                 RestorePlan::Forget
             } else {
                 RestorePlan::Replaced
