@@ -7,10 +7,9 @@ use crate::crossover::testing::crossover_bundle;
 use crate::dxmt::nvapi::tests::pe::Dll;
 use crate::error::Error;
 use crate::gptk::mirror::{PLACEHOLDER_AT, PLACEHOLDER_MARK};
-use crate::macho::testing::{TEXT_OFFSET, image};
-use crate::patch::Locator;
+use crate::macho::testing::image;
 use crate::patch::testing::VENDOR;
-use crate::sites::testing::{win32u_data, yaagl_winemac_text};
+use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, yaagl_winemac_text};
 use tempfile::TempDir;
 
 const CROSSOVER: GpuIdentity = GpuIdentity::CROSSOVER;
@@ -59,23 +58,9 @@ fn put_some(path: &Path, sites: &[Site], form: Form, count: usize) {
     fs::write(path, data).unwrap();
 }
 
-/// D3DMetal's original bytes at the addresses its sites have.
+/// D3DMetal 4.0b3 as Apple ships it.
 fn d3dmetal_original() -> Vec<u8> {
-    let sites = sites::d3dmetal(&CROSSOVER, &[]).unwrap();
-    let at = |site: &Site| match site.locator {
-        Locator::Address(address) => address as usize - TEXT_OFFSET,
-        _ => panic!("D3DMetal's sites are at addresses"),
-    };
-    let end = sites
-        .iter()
-        .map(|s| at(s) + s.original.len())
-        .max()
-        .unwrap();
-    let mut text = vec![0u8; end];
-    for site in &sites {
-        text[at(site)..at(site) + site.original.len()].copy_from_slice(&site.original.filled(0));
-    }
-    image(&text, VENDOR)
+    d3dmetal_image(D3dmetalBuild::V4b3, 0, 0)
 }
 
 /// A CrossOver binary's sites with the other forms games_see accepts:

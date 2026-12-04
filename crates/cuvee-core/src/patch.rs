@@ -66,8 +66,6 @@ pub(crate) fn run_codesign(args: &[&str], path: &Path) -> Result<(), String> {
 /// How a site is found in a binary.
 #[derive(Debug, Clone)]
 pub(crate) enum Locator {
-    /// At this virtual address: for one exact build.
-    Address(u64),
     /// Wherever its bytes (original or any patched form) occur, which must
     /// be exactly once in the file.
     Unique,
@@ -277,9 +275,6 @@ fn judge(located: &[Located], earlier_count: usize) -> FileState {
 fn locate(data: &[u8], image: &Image, site: &Site) -> Result<Located, String> {
     let len = site.len();
     let offset = match &site.locator {
-        Locator::Address(addr) => image
-            .offset_of(*addr, len)
-            .ok_or_else(|| format!("address {addr:#x} is outside the file's sections"))?,
         Locator::Unique => {
             let mut hits: BTreeSet<usize> = site.original.find_all(data).into_iter().collect();
             for form in std::iter::once(&site.current).chain(site.earlier.iter().flatten()) {

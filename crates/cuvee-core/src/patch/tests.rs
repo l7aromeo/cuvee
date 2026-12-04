@@ -8,17 +8,31 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
-const ADDR_SITE: usize = 8;
+/// The site found by the code around it, between [`BEFORE_A`] and
+/// [`AFTER_A`].
+const CONTEXT_SITE: usize = 8;
+const BEFORE_A: &[u8; 4] = b"CTXA";
+const AFTER_A: &[u8; 4] = b"ENDA";
 const UNIQUE_SITE: usize = 32;
 const ORIG_A: [u8; 4] = [1, 2, 3, 4];
 const CURR_A: [u8; 4] = [9, 9, 9, 9];
 const EARL_A: [u8; 4] = [7, 7, 7, 7];
 
+/// A site of `__text` between `before` and `after`.
+fn around(before: &[u8], after: &[u8]) -> Locator {
+    Locator::Context {
+        segment: "__TEXT",
+        section: "__text",
+        before: Pattern::exact(before),
+        after: Pattern::exact(after),
+    }
+}
+
 fn sites() -> Vec<Site> {
     vec![
         Site::new(
-            "addressed",
-            Locator::Address((TEXT_OFFSET + ADDR_SITE) as u64),
+            "in context",
+            around(BEFORE_A, AFTER_A),
             Pattern::exact(&ORIG_A),
             CURR_A.to_vec(),
             vec![Some(EARL_A.to_vec())],
@@ -33,11 +47,13 @@ fn sites() -> Vec<Site> {
     ]
 }
 
-/// An image with `a` at the addressed site and `b` at the searched one;
+/// An image with `a` at the site in context and `b` at the searched one;
 /// `variant` changes a byte outside both, making another build.
 fn build(a: &[u8; 4], b: &[u8; 4], variant: u8, signature: &[u8]) -> Vec<u8> {
     let mut text = vec![0u8; 64];
-    text[ADDR_SITE..ADDR_SITE + 4].copy_from_slice(a);
+    text[CONTEXT_SITE - 4..CONTEXT_SITE].copy_from_slice(BEFORE_A);
+    text[CONTEXT_SITE..CONTEXT_SITE + 4].copy_from_slice(a);
+    text[CONTEXT_SITE + 4..CONTEXT_SITE + 8].copy_from_slice(AFTER_A);
     text[UNIQUE_SITE..UNIQUE_SITE + 4].copy_from_slice(b);
     text[60] = variant;
     image(&text, signature)
@@ -182,7 +198,7 @@ fn earlier_entry_equal_to_the_original_counts_as_earlier_beside_patched_sites() 
     let sites = vec![
         Site::new(
             "changed",
-            Locator::Address((TEXT_OFFSET + ADDR_SITE) as u64),
+            around(BEFORE_A, AFTER_A),
             Pattern::exact(&ORIG_A),
             CURR_A.to_vec(),
             vec![Some(EARL_A.to_vec())],
@@ -715,15 +731,18 @@ fn first_slice_offset(data: &[u8]) -> usize {
     }
 }
 
-/// A second build of the made-up file: its one site sits elsewhere.
-const ADDR_SITE_B: usize = 16;
+/// A second build of the made-up file: its one site sits elsewhere, in
+/// other code.
+const CONTEXT_SITE_B: usize = 40;
+const BEFORE_B: &[u8; 4] = b"CTXB";
+const AFTER_B: &[u8; 4] = b"ENDB";
 const ORIG_B: [u8; 4] = [5, 6, 7, 8];
 const CURR_B: [u8; 4] = [8, 8, 8, 8];
 
 fn sites_b() -> Vec<Site> {
     vec![Site::new(
-        "addressed in b",
-        Locator::Address((TEXT_OFFSET + ADDR_SITE_B) as u64),
+        "in context in b",
+        around(BEFORE_B, AFTER_B),
         Pattern::exact(&ORIG_B),
         CURR_B.to_vec(),
         vec![],
@@ -733,8 +752,17 @@ fn sites_b() -> Vec<Site> {
 /// The second build, holding `at_b` at its site.
 fn build_b(at_b: &[u8; 4]) -> Vec<u8> {
     let mut text = vec![0u8; 64];
-    text[ADDR_SITE_B..ADDR_SITE_B + 4].copy_from_slice(at_b);
+    put_b(&mut text, 0, at_b);
     image(&text, b"vendor signature")
+}
+
+/// The second build's site, holding `at_b`, with its context, in `data`
+/// whose `__text` starts at `text`.
+fn put_b(data: &mut [u8], text: usize, at_b: &[u8; 4]) {
+    let at = text + CONTEXT_SITE_B;
+    data[at - 4..at].copy_from_slice(BEFORE_B);
+    data[at..at + 4].copy_from_slice(at_b);
+    data[at + 4..at + 8].copy_from_slice(AFTER_B);
 }
 
 fn layouts() -> Vec<Vec<Site>> {
@@ -765,8 +793,8 @@ fn a_file_no_layout_knows_is_unrecognised_saying_why_for_each() {
     else {
         panic!("judged a file no layout knows");
     };
-    assert!(reason.contains("addressed: "), "{reason}");
-    assert!(reason.contains("addressed in b"), "{reason}");
+    assert!(reason.contains("in context: "), "{reason}");
+    assert!(reason.contains("in context in b: "), "{reason}");
 }
 
 #[test]
@@ -780,7 +808,7 @@ fn a_file_no_layout_is_given_for_is_unrecognised() {
 #[test]
 fn a_file_two_layouts_know_is_unrecognised_rather_than_guessed() {
     let mut data = original();
-    data[TEXT_OFFSET + ADDR_SITE_B..TEXT_OFFSET + ADDR_SITE_B + 4].copy_from_slice(&ORIG_B);
+    put_b(&mut data, TEXT_OFFSET, &ORIG_B);
     let FileState::Unrecognised { reason } = Inspection::of_layouts(data, &layouts()).state else {
         panic!("picked one of two builds the file fits");
     };
@@ -794,7 +822,7 @@ fn apply_writes_the_sites_of_the_layout_the_file_holds() {
     assert_eq!(report.outcome, Outcome::Patched);
     assert_eq!(report.after, FileState::Patched);
     let installed = s.installed();
-    let at = TEXT_OFFSET + ADDR_SITE_B;
+    let at = TEXT_OFFSET + CONTEXT_SITE_B;
     assert_eq!(installed[at..at + 4], CURR_B);
     assert_eq!(s.kept(), Some(build_b(&ORIG_B)));
 }

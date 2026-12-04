@@ -860,6 +860,49 @@ fn assert_d3dmetal_3_patched(d: &[u8]) {
     assert_eq!(at(d, 0x38B950, 8), 0x1002u64.to_le_bytes());
 }
 
+/// Where the disassembly of D3DMetal 4.0b3 and of 3.0 has each site, in
+/// the order [`sites::d3dmetal`] and [`sites::d3dmetal_3`] list them.
+const D3DMETAL_4_SITES: [usize; 9] = [
+    0x17_C585, 0x17_C58D, 0x17_C5D9, 0x17_CC50, 0x17_C5AC, 0x17_C5B2, 0x4E_F530, 0x48_4F8E,
+    0x4E_F540,
+];
+const D3DMETAL_3_SITES: [usize; 10] = [
+    0x12_CA2F, 0x12_CA37, 0x12_CC5B, 0x12_DE83, 0x12_CAE8, 0x12_CAEE, 0x12_CA45, 0x12_CAFB,
+    0x32_5F7C, 0x38_B958,
+];
+
+#[test]
+fn d3dmetal_s_sites_are_found_by_their_code_where_the_disassembly_has_them() {
+    let builds = [
+        (
+            originals().join("D3DMetal"),
+            sites::d3dmetal(&ID, &[]).unwrap(),
+            &D3DMETAL_4_SITES[..],
+        ),
+        (
+            real_app().join(PREVIEW_GPTK3).join(D3DMETAL_3_BINARY),
+            sites::d3dmetal_3(&ID, &[]).unwrap(),
+            &D3DMETAL_3_SITES[..],
+        ),
+        (
+            crossover_26_app()
+                .join(CROSSOVER_26_GPTK)
+                .join(D3DMETAL_3_BINARY),
+            sites::d3dmetal_3(&ID, &[]).unwrap(),
+            &D3DMETAL_3_SITES[..],
+        ),
+    ];
+    for (path, sites, expected) in builds {
+        if !have("d3dmetal_sites", std::slice::from_ref(&path)) {
+            continue;
+        }
+        let inspection = Inspection::of(fs::read(&path).unwrap(), &sites);
+        assert_eq!(inspection.state, FileState::Original, "{}", path.display());
+        let starts: Vec<usize> = inspection.site_ranges().iter().map(|r| r.start).collect();
+        assert_eq!(starts, expected, "{}", path.display());
+    }
+}
+
 #[test]
 fn runner_view_and_jobs_cover_d3dmetal_3_beside_4_0b3() {
     let gptk3 = real_app().join(PREVIEW_GPTK3);

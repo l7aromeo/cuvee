@@ -5,6 +5,10 @@
 //! through DXGI and NVAPI, while Wine tells Windows on its own (device
 //! list, EnumDisplayDevices, WMI Win32_VideoController) that it is the
 //! Apple GPU. Games that ask Wine hide NVIDIA features such as DLSS.
+//!
+//! Every site is found by its own bytes or by the code and data around it,
+//! exactly once in the file, never at a fixed address: a build whose code
+//! only moved is still patched, and any other is refused with the reason.
 
 use std::ops::Range;
 
@@ -275,6 +279,179 @@ pub(crate) mod testing {
         data.extend([0u8; 16]);
         data
     }
+
+    /// A D3DMetal build whose sites Cuvee knows.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum D3dmetalBuild {
+        V4b3,
+        V3,
+    }
+
+    /// Fills code between functions.
+    const INT3: u8 = 0xCC;
+
+    /// D3DMetal's NVAPI functions as `build` lays them out, after `pad`
+    /// bytes, with `fill` in every byte a context masks.
+    pub(crate) fn d3dmetal_text(build: D3dmetalBuild, pad: usize, fill: u8) -> Vec<u8> {
+        use d3dmetal_shape as s;
+        let (driver, branch, name) = match build {
+            D3dmetalBuild::V4b3 => (
+                d3dmetal_original::DRIVER,
+                d3dmetal_original::BRANCH,
+                d3dmetal_original::NVAPI_NAME,
+            ),
+            D3dmetalBuild::V3 => (
+                d3dmetal_3_original::DRIVER,
+                d3dmetal_3_original::BRANCH_HEAD,
+                d3dmetal_3_original::NVAPI_NAME,
+            ),
+        };
+        let tail = |t: &mut Vec<u8>, displacement: u8| {
+            if build == D3dmetalBuild::V3 {
+                t.extend(MOVL_IMM_TO_RDX_DISP8);
+                t.push(displacement);
+                t.extend(d3dmetal_3_original::BRANCH_TAIL);
+            }
+        };
+        let mut t = vec![INT3; pad];
+        // The end of the function before.
+        t.extend(s::RETURN_OK);
+        // NvAPI_GetDisplayDriverVersion
+        t.extend(s::MOVL_MINUS_ONE_EAX);
+        t.extend(s::CMPL_DISPLAY_VERSION);
+        t.extend([s::JNE_REL8, fill]);
+        t.extend(MOVQ_IMM_TO_RDX_4);
+        t.extend(driver.to_le_bytes());
+        t.extend(MOVABS_RAX);
+        t.extend(branch);
+        t.extend(s::MOVQ_RAX_TO_RDX_C);
+        tail(&mut t, BRANCH_TAIL_DISPLAY);
+        t.extend(MOVABS_RAX);
+        t.extend(s::ADAPTER);
+        t.extend(s::MOVQ_RAX_TO_RDX_4C);
+        t.extend(s::RETURN_OK);
+        // NvAPI_SYS_GetDriverAndBranchVersion
+        t.extend(MOVL_IMM_TO_RCX);
+        t.extend(driver.to_le_bytes());
+        t.extend(MOVABS_RAX);
+        t.extend(branch);
+        t.extend(s::MOVQ_RAX_TO_RDX);
+        tail(&mut t, BRANCH_TAIL_SYS);
+        t.extend(s::RETURN_OK);
+        // NvAPI_GPU_GetArchInfo
+        t.extend(s::MOVL_RDX_TO_ECX);
+        t.extend(s::CMPL_ECX);
+        t.extend(s::ARCH_INFO_V2);
+        t.extend([s::JE_REL8, fill]);
+        t.extend(s::MOVL_MINUS_ONE_EAX);
+        t.extend(s::CMPL_ECX);
+        t.extend(s::ARCH_INFO_V1);
+        t.extend([s::JNE_REL8, fill]);
+        t.extend(MOVABS_RAX);
+        t.extend(d3dmetal_original::ARCHITECTURE.to_le_bytes());
+        t.extend(d3dmetal_original::IMPLEMENTATION.to_le_bytes());
+        t.extend(s::MOVQ_RAX_TO_RDX_4);
+        t.extend(s::MOVL_REVISION);
+        t.extend(s::RETURN_OK);
+        // NvAPI_GPU_GetFullName
+        t.extend(MOVABS_RAX);
+        t.extend(name);
+        t.extend(s::MOVQ_RAX_TO_RDX);
+        t.extend(s::MOVB_NUL_TO_RDX_8);
+        t.extend(s::RETURN_OK);
+        t.extend([INT3; 16]);
+        t
+    }
+
+    /// D3DMetal's strings around its driver string, as `build` has them.
+    fn d3dmetal_cstrings(build: D3dmetalBuild) -> Vec<u8> {
+        use d3dmetal_shape as s;
+        match build {
+            D3dmetalBuild::V4b3 => [
+                &b"Advanced Micro Devices\0"[..],
+                b"31.0.14051.5006\0",
+                b"AMD Compatibility Mode\0",
+                s::NVIDIA_PROVIDER,
+                d3dmetal_original::DRIVER_STRING,
+                s::AFTER_NVIDIA_DRIVER,
+                b"1.1.1.1\0",
+            ]
+            .concat(),
+            D3dmetalBuild::V3 => [
+                &b"DriverDesc\0"[..],
+                s::DRIVER_VERSION_VALUE,
+                d3dmetal_3_original::DRIVER_STRING,
+                s::PROVIDER_NAME_VALUE,
+                b"Advanced Micro Devices\0",
+            ]
+            .concat(),
+        }
+    }
+
+    /// 4.0b3's vendor table, `fill` in every pointer.
+    fn d3dmetal_vendor_table(fill: u8) -> Vec<u8> {
+        use d3dmetal_shape as s;
+        let pointer = [fill; s::POINTER];
+        let none = [0; s::POINTER];
+        // Only NVIDIA's entry has a driver number and a branch.
+        let entry = |vendor: [u8; 8], version: u64, branch: &[u8; 8], device: u64| {
+            [
+                &vendor[..],
+                &pointer,
+                &pointer,
+                &version.to_le_bytes(),
+                branch,
+                &device.to_le_bytes(),
+                &pointer,
+            ]
+            .concat()
+        };
+        [
+            entry(s::AMD_VENDOR, 0, &none, 0x66AF),
+            entry(
+                s::NVIDIA_VENDOR,
+                u64::from(d3dmetal_original::DRIVER),
+                &pointer,
+                d3dmetal_original::TABLE_DEVICE_ID,
+            ),
+            entry(s::APPLE_VENDOR, 0, &none, 0),
+        ]
+        .concat()
+    }
+
+    /// 3.0's _UnknownApp record, `fill` in every pointer.
+    fn d3dmetal_unknown_app(fill: u8) -> Vec<u8> {
+        use d3dmetal_shape as s;
+        [
+            &[fill; s::POINTER][..],
+            &s::UNKNOWN_APP_PROFILE,
+            &s::AMD_VENDOR,
+            &d3dmetal_3_original::DEFAULT_DEVICE_ID.to_le_bytes(),
+            &[fill; s::POINTER],
+            &[0; 8],
+        ]
+        .concat()
+    }
+
+    /// A D3DMetal image of `build`, as Apple ships it, its code after `pad`
+    /// bytes and `fill` in every byte a context masks.
+    pub(crate) fn d3dmetal_image(build: D3dmetalBuild, pad: usize, fill: u8) -> Vec<u8> {
+        d3dmetal_image_with(build, &d3dmetal_text(build, pad, fill), fill)
+    }
+
+    /// A D3DMetal image of `build` whose code is `text`.
+    pub(crate) fn d3dmetal_image_with(build: D3dmetalBuild, text: &[u8], fill: u8) -> Vec<u8> {
+        let cstrings = d3dmetal_cstrings(build);
+        let (data, place) = match build {
+            D3dmetalBuild::V4b3 => (d3dmetal_vendor_table(fill), DATA_CONST),
+            D3dmetalBuild::V3 => (d3dmetal_unknown_app(fill), DATA),
+        };
+        crate::macho::testing::image_of(&[
+            (TEXT.0, TEXT.1, text),
+            (CSTRING.0, CSTRING.1, &cstrings),
+            (place.0, place.1, &data),
+        ])
+    }
 }
 
 /// Driver version win32u.so writes for NVIDIA cards (NVIDIA 560.94).
@@ -304,33 +481,6 @@ pub(crate) mod d3dmetal_original {
     pub const IMPLEMENTATION: u32 = crate::identity::arch::AD104;
 }
 
-/// Addresses in D3DMetal 4.0b3 (x86_64), read from its disassembly.
-mod d3dmetal_address {
-    /// NvAPI_GetDisplayDriverVersion: `movq $version, 0x4(%rdx)`.
-    pub const DISPLAY_DRIVER_VERSION: u64 = 0x17_C585;
-    /// NvAPI_GetDisplayDriverVersion: `movabsq $branch, %rax`, stored in
-    /// szBuildBranchString (offset 0xc of NV_DISPLAY_DRIVER_VERSION).
-    pub const DISPLAY_DRIVER_BRANCH: u64 = 0x17_C58D;
-    /// NvAPI_SYS_GetDriverAndBranchVersion: `movl $version, (%rcx)`.
-    pub const DRIVER_AND_BRANCH_VERSION: u64 = 0x17_C5AC;
-    /// NvAPI_SYS_GetDriverAndBranchVersion: `movabsq $branch, %rax`, stored
-    /// in szBuildBranchString.
-    pub const DRIVER_AND_BRANCH_BRANCH: u64 = 0x17_C5B2;
-    /// NvAPI_GPU_GetArchInfo: `movabsq $(implementation << 32 | architecture), %rax`.
-    pub const ARCH_INFO: u64 = 0x17_C5D9;
-    /// NvAPI_GPU_GetFullName: `movabsq $name, %rax`.
-    pub const FULL_NAME: u64 = 0x17_CC50;
-    /// VendorDrivers table: 0x38-byte entries, NVIDIA is entry 1, its NVAPI
-    /// version the 64-bit field at 0x18.
-    pub const VENDOR_TABLE_NVIDIA_VERSION: u64 = 0x4E_F4E0 + 0x38 + 0x18;
-    /// Device id of the NVIDIA table entry (64-bit field at 0x28), which
-    /// DXGIAdapter reports when D3DM_DEVICE_ID is not set.
-    pub const VENDOR_TABLE_NVIDIA_DEVICE_ID: u64 = 0x4E_F4E0 + 0x38 + 0x28;
-    /// Driver string the NVIDIA table entry points at; DXGIFactory writes
-    /// it to the registry as DriverVersion.
-    pub const DRIVER_STRING: u64 = 0x48_4F8E;
-}
-
 /// `movq $imm32, 0x4(%rdx)`
 const MOVQ_IMM_TO_RDX_4: [u8; 4] = [0x48, 0xC7, 0x42, 0x04];
 /// `movl $imm32, (%rcx)`
@@ -338,24 +488,130 @@ const MOVL_IMM_TO_RCX: [u8; 2] = [0xC7, 0x01];
 /// `movl $imm32, disp8(%rdx)`
 const MOVL_IMM_TO_RDX_DISP8: [u8; 2] = [0xC7, 0x42];
 
+/// The code and data around D3DMetal's sites, read from the disassembly of
+/// 4.0b3 and 3.0. Each run is the shortest found exactly once in both
+/// builds, with jump offsets and pointers masked, and with any other
+/// site's bytes masked too, since a patch changes them. A run named for one
+/// build is code or data the other does not have.
+mod d3dmetal_shape {
+    /// `movl $-1, %eax`: NVAPI's error, set before a check.
+    pub const MOVL_MINUS_ONE_EAX: [u8; 5] = [0xB8, 0xFF, 0xFF, 0xFF, 0xFF];
+    /// `cmpl $0x1008c, (%rdx)`: NV_DISPLAY_DRIVER_VERSION's version.
+    pub const CMPL_DISPLAY_VERSION: [u8; 6] = [0x81, 0x3A, 0x8C, 0x00, 0x01, 0x00];
+    pub const JE_REL8: u8 = 0x74;
+    pub const JNE_REL8: u8 = 0x75;
+    pub const RET: u8 = 0xC3;
+    /// `xorl %eax, %eax; retq`: NVAPI_OK.
+    pub const RETURN_OK: [u8; 3] = [0x31, 0xC0, 0xC3];
+    /// `movq %rax, (%rdx)`
+    pub const MOVQ_RAX_TO_RDX: [u8; 3] = [0x48, 0x89, 0x02];
+    /// `movq %rax, 0x4(%rdx)`
+    pub const MOVQ_RAX_TO_RDX_4: [u8; 4] = [0x48, 0x89, 0x42, 0x04];
+    /// `movq %rax, 0xc(%rdx)`: the branch of NV_DISPLAY_DRIVER_VERSION.
+    pub const MOVQ_RAX_TO_RDX_C: [u8; 4] = [0x48, 0x89, 0x42, 0x0C];
+    /// `movq %rax, 0x4c(%rdx)`: its adapter string.
+    pub const MOVQ_RAX_TO_RDX_4C: [u8; 4] = [0x48, 0x89, 0x42, 0x4C];
+    /// The adapter string NvAPI_GetDisplayDriverVersion writes.
+    pub const ADAPTER: &[u8; 8] = b"Adapter\0";
+    /// `movb $0, 0x8(%rdx)`: the NUL after the NVAPI name.
+    pub const MOVB_NUL_TO_RDX_8: [u8; 4] = [0xC6, 0x42, 0x08, 0x00];
+    /// `movl (%rdx), %ecx`: the version of NV_GPU_ARCH_INFO.
+    pub const MOVL_RDX_TO_ECX: [u8; 2] = [0x8B, 0x0A];
+    /// `cmpl $imm32, %ecx`
+    pub const CMPL_ECX: [u8; 2] = [0x81, 0xF9];
+    /// NV_GPU_ARCH_INFO's versions 2 and 1.
+    pub const ARCH_INFO_V2: [u8; 4] = [0x10, 0x00, 0x02, 0x00];
+    pub const ARCH_INFO_V1: [u8; 4] = [0x10, 0x00, 0x01, 0x00];
+    /// `movl $0xa1, 0xc(%rdx)`: the chip revision, which no site changes.
+    pub const MOVL_REVISION: [u8; 7] = [0xC7, 0x42, 0x0C, 0xA1, 0x00, 0x00, 0x00];
+
+    /// 4.0b3's vendor table: a 64-bit vendor id, pointers to the provider
+    /// name and driver string, the NVAPI driver number, a pointer to the
+    /// branch, the device id and a pointer to the description; AMD's
+    /// entry, then NVIDIA's, then Apple's.
+    pub const AMD_VENDOR: [u8; 8] = 0x1002u64.to_le_bytes();
+    pub const NVIDIA_VENDOR: [u8; 8] = 0x10DEu64.to_le_bytes();
+    pub const APPLE_VENDOR: [u8; 8] = 0x106Bu64.to_le_bytes();
+    /// AMD's entry has no driver number or branch.
+    pub const AMD_NO_NVAPI: [u8; 16] = [0; 16];
+    pub const AMD_DEVICE: [u8; 8] = 0x66AFu64.to_le_bytes();
+    pub const POINTER: usize = 8;
+
+    /// 4.0b3's strings around NVIDIA's driver string: its provider name
+    /// before, the branch's third copy (which no site changes) and Apple's
+    /// provider name after.
+    pub const NVIDIA_PROVIDER: &[u8] = b"NVIDIA\0";
+    pub const AFTER_NVIDIA_DRIVER: &[u8] = b"r616_41\0Apple\0";
+
+    /// 3.0's strings around its one driver string: the registry value
+    /// names it is written under, and the next.
+    pub const DRIVER_VERSION_VALUE: &[u8] = b"DriverVersion\0";
+    pub const PROVIDER_NAME_VALUE: &[u8] = b"ProviderName\0";
+
+    /// 3.0's _UnknownApp record up to its device id: a pointer to the
+    /// name, then the profile Apple sets for games it does not name, then
+    /// AMD's vendor id.
+    pub const UNKNOWN_APP_PROFILE: [u8; 40] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+        1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+}
+
+/// Where D3DMetal keeps each kind of site.
+const TEXT: (&str, &str) = ("__TEXT", "__text");
+const CSTRING: (&str, &str) = ("__TEXT", "__cstring");
+const DATA_CONST: (&str, &str) = ("__DATA", "__const");
+const DATA: (&str, &str) = ("__DATA", "__data");
+
+/// One run of a context: bytes that must be there, or any `n` bytes.
+enum Run<'a> {
+    Is(&'a [u8]),
+    Any(usize),
+}
+
+/// The pattern of `runs`, in order.
+fn shape(runs: &[Run]) -> Pattern {
+    let mut bytes = Vec::new();
+    let mut any = Vec::new();
+    for run in runs {
+        match run {
+            Run::Is(b) => bytes.extend_from_slice(b),
+            Run::Any(n) => {
+                any.push(bytes.len()..bytes.len() + n);
+                bytes.resize(bytes.len() + n, 0);
+            }
+        }
+    }
+    Pattern::masked(&bytes, &any)
+}
+
+/// A site in `place`, between `before` and `after`.
+fn between(place: (&'static str, &'static str), before: &[Run], after: &[Run]) -> Locator {
+    Locator::Context {
+        segment: place.0,
+        section: place.1,
+        before: shape(before),
+        after: shape(after),
+    }
+}
+
 /// A site's form for an identity.
 type Form = fn(&GpuIdentity) -> Result<Vec<u8>>;
-/// Label, field an earlier tool may have left alone, address, original
+/// Label, field an earlier tool may have left alone, where it is, original
 /// bytes, and form.
-type Spec = (&'static str, Option<Field>, u64, Vec<u8>, Form);
+type Spec = (&'static str, Option<Field>, Locator, Vec<u8>, Form);
 
-/// The sites `specs` describe, each found at its address.
-fn addressed(
+fn sites_of(
     identity: &GpuIdentity,
     earlier: &[EarlierIdentity],
     specs: Vec<Spec>,
 ) -> Result<Vec<Site>> {
     specs
         .into_iter()
-        .map(|(label, field, address, original, form)| {
+        .map(|(label, field, locator, original, form)| {
             Ok(Site::new(
                 label,
-                Locator::Address(address),
+                locator,
                 Pattern::exact(&original),
                 form(identity)?,
                 earlier_forms(earlier, field, form)?,
@@ -364,55 +620,76 @@ fn addressed(
         .collect()
 }
 
-/// D3DMetal: NVAPI name, chip family, driver number and branch, and the
-/// vendor table's driver number, driver string and device id.
-///
-/// The NVIDIA entry of the vendor table also points at a third copy of the
-/// branch string. It is left alone: no table-indexed read of that field was
-/// found in the code that reads the table (DXGIFactory reads the provider
-/// name and driver string, DXGIAdapter the device id and the field after it).
-pub(crate) fn d3dmetal(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Result<Vec<Site>> {
-    use d3dmetal_address as at;
-    use d3dmetal_original as og;
+/// What D3DMetal 4.0b3 and 3.0 share: NVAPI's display driver number and
+/// branch head, chip family and name, found by the same code in both.
+/// `driver`, `branch`, `arch` (architecture, implementation) and `name`
+/// are the build's original values.
+fn d3dmetal_nvapi(driver: u32, branch: &[u8; 8], arch: (u32, u32), name: &[u8; 8]) -> Vec<Spec> {
+    use Run::{Any, Is};
+    use d3dmetal_shape as s;
 
-    let branch = Some(Field::D3DMetalBranch);
-    let forms: Vec<Spec> = vec![
+    let branch_field = Some(Field::D3DMetalBranch);
+    vec![
         (
             "NVAPI display driver version",
             None,
-            at::DISPLAY_DRIVER_VERSION,
-            [&MOVQ_IMM_TO_RDX_4[..], &og::DRIVER.to_le_bytes()].concat(),
+            between(
+                TEXT,
+                &[
+                    Is(&s::MOVL_MINUS_ONE_EAX),
+                    Is(&s::CMPL_DISPLAY_VERSION),
+                    Is(&[s::JNE_REL8]),
+                    Any(1),
+                ],
+                &[Is(&MOVABS_RAX), Any(8), Is(&s::MOVQ_RAX_TO_RDX_C)],
+            ),
+            [&MOVQ_IMM_TO_RDX_4[..], &driver.to_le_bytes()].concat(),
             |id| Ok([&MOVQ_IMM_TO_RDX_4[..], &id.driver.nvapi().to_le_bytes()].concat()),
         ),
         (
             "NVAPI display driver branch",
-            branch,
-            at::DISPLAY_DRIVER_BRANCH,
-            [&MOVABS_RAX[..], og::BRANCH].concat(),
-            |id| Ok([&MOVABS_RAX[..], &id.branch_bytes()?].concat()),
-        ),
-        (
-            "NVAPI driver version",
-            None,
-            at::DRIVER_AND_BRANCH_VERSION,
-            [&MOVL_IMM_TO_RCX[..], &og::DRIVER.to_le_bytes()].concat(),
-            |id| Ok([&MOVL_IMM_TO_RCX[..], &id.driver.nvapi().to_le_bytes()].concat()),
-        ),
-        (
-            "NVAPI driver branch",
-            branch,
-            at::DRIVER_AND_BRANCH_BRANCH,
-            [&MOVABS_RAX[..], og::BRANCH].concat(),
+            branch_field,
+            between(
+                TEXT,
+                &[
+                    Is(&s::CMPL_DISPLAY_VERSION),
+                    Is(&[s::JNE_REL8]),
+                    Any(1),
+                    Is(&MOVQ_IMM_TO_RDX_4),
+                    Any(4),
+                ],
+                &[Is(&s::MOVQ_RAX_TO_RDX_C)],
+            ),
+            [&MOVABS_RAX[..], branch].concat(),
             |id| Ok([&MOVABS_RAX[..], &id.branch_bytes()?].concat()),
         ),
         (
             "NVAPI chip family",
             None,
-            at::ARCH_INFO,
+            between(
+                TEXT,
+                &[
+                    Is(&s::MOVL_RDX_TO_ECX),
+                    Is(&s::CMPL_ECX),
+                    Is(&s::ARCH_INFO_V2),
+                    Is(&[s::JE_REL8]),
+                    Any(1),
+                    Is(&s::MOVL_MINUS_ONE_EAX),
+                    Is(&s::CMPL_ECX),
+                    Is(&s::ARCH_INFO_V1),
+                    Is(&[s::JNE_REL8]),
+                    Any(1),
+                ],
+                &[
+                    Is(&s::MOVQ_RAX_TO_RDX_4),
+                    Is(&s::MOVL_REVISION),
+                    Is(&s::RETURN_OK),
+                ],
+            ),
             [
                 &MOVABS_RAX[..],
-                &og::ARCHITECTURE.to_le_bytes(),
-                &og::IMPLEMENTATION.to_le_bytes(),
+                &arch.0.to_le_bytes(),
+                &arch.1.to_le_bytes(),
             ]
             .concat(),
             |id| {
@@ -427,33 +704,124 @@ pub(crate) fn d3dmetal(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> R
         (
             "NVAPI name",
             None,
-            at::FULL_NAME,
-            [&MOVABS_RAX[..], og::NVAPI_NAME].concat(),
+            // NvAPI_GPU_GetFullName follows another function's `retq`.
+            between(
+                TEXT,
+                &[Is(&[s::RET])],
+                &[
+                    Is(&s::MOVQ_RAX_TO_RDX),
+                    Is(&s::MOVB_NUL_TO_RDX_8),
+                    Is(&s::RETURN_OK),
+                ],
+            ),
+            [&MOVABS_RAX[..], name].concat(),
             |id| Ok([&MOVABS_RAX[..], &id.nvapi_name_bytes()?].concat()),
         ),
+    ]
+}
+
+/// NvAPI_SYS_GetDriverAndBranchVersion's driver number and branch head:
+/// `movl $driver, (%rcx); movabsq $branch, %rax; movq %rax, (%rdx)`, right
+/// after another function's `retq`, then `end`, the build's code after
+/// the store.
+fn d3dmetal_sys(driver: u32, branch: &[u8; 8], end: &[u8]) -> Vec<Spec> {
+    use Run::{Any, Is};
+    use d3dmetal_shape as s;
+
+    // Spec's forms are plain functions, so `end` is matched by building the
+    // locators here.
+    let version = between(
+        TEXT,
+        &[Is(&[s::RET])],
+        &[Is(&MOVABS_RAX), Any(8), Is(&s::MOVQ_RAX_TO_RDX), Is(end)],
+    );
+    let head = between(
+        TEXT,
+        &[Is(&[s::RET]), Is(&MOVL_IMM_TO_RCX), Any(4)],
+        &[Is(&s::MOVQ_RAX_TO_RDX), Is(end)],
+    );
+    vec![
+        (
+            "NVAPI driver version",
+            None,
+            version,
+            [&MOVL_IMM_TO_RCX[..], &driver.to_le_bytes()].concat(),
+            |id| Ok([&MOVL_IMM_TO_RCX[..], &id.driver.nvapi().to_le_bytes()].concat()),
+        ),
+        (
+            "NVAPI driver branch",
+            Some(Field::D3DMetalBranch),
+            head,
+            [&MOVABS_RAX[..], branch].concat(),
+            |id| Ok([&MOVABS_RAX[..], &id.branch_bytes()?].concat()),
+        ),
+    ]
+}
+
+/// D3DMetal 4.0b3: NVAPI name, chip family, driver number and branch, and
+/// the vendor table's driver number, driver string and device id.
+///
+/// The NVIDIA entry of the vendor table also points at a third copy of the
+/// branch string. It is left alone: no table-indexed read of that field was
+/// found in the code that reads the table (DXGIFactory reads the provider
+/// name and driver string, DXGIAdapter the device id and the field after it).
+pub(crate) fn d3dmetal(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Result<Vec<Site>> {
+    use Run::{Any, Is};
+    use d3dmetal_original as og;
+    use d3dmetal_shape as s;
+
+    let mut specs = d3dmetal_nvapi(
+        og::DRIVER,
+        og::BRANCH,
+        (og::ARCHITECTURE, og::IMPLEMENTATION),
+        og::NVAPI_NAME,
+    );
+    specs.extend(d3dmetal_sys(og::DRIVER, og::BRANCH, &s::RETURN_OK));
+    // The table entries before NVIDIA's NVAPI driver number: all of AMD's,
+    // then NVIDIA's vendor id and its two string pointers.
+    let to_nvidia_version = [
+        Is(&s::AMD_VENDOR),
+        Any(2 * s::POINTER),
+        Is(&s::AMD_NO_NVAPI),
+        Is(&s::AMD_DEVICE),
+        Any(s::POINTER),
+        Is(&s::NVIDIA_VENDOR),
+        Any(2 * s::POINTER),
+    ];
+    specs.extend::<[Spec; 3]>([
         (
             "vendor table driver version",
             None,
-            at::VENDOR_TABLE_NVIDIA_VERSION,
+            between(DATA_CONST, &to_nvidia_version, &[]),
             u64::from(og::DRIVER).to_le_bytes().to_vec(),
             |id| Ok(u64::from(id.driver.nvapi()).to_le_bytes().to_vec()),
         ),
         (
             "vendor table driver string",
             None,
-            at::DRIVER_STRING,
+            between(
+                CSTRING,
+                &[Is(s::NVIDIA_PROVIDER)],
+                &[Is(s::AFTER_NVIDIA_DRIVER)],
+            ),
             og::DRIVER_STRING.to_vec(),
             |id| id.driver_string_bytes(),
         ),
         (
             "vendor table device id",
             Some(Field::D3DMetalTableDeviceId),
-            at::VENDOR_TABLE_NVIDIA_DEVICE_ID,
+            // NVIDIA's entry up to its device id, its driver number masked
+            // as a site; then its description and Apple's vendor id.
+            between(
+                DATA_CONST,
+                &[Is(&s::NVIDIA_VENDOR), Any(4 * s::POINTER)],
+                &[Any(s::POINTER), Is(&s::APPLE_VENDOR)],
+            ),
             og::TABLE_DEVICE_ID.to_le_bytes().to_vec(),
             |id| Ok(u64::from(id.device_id).to_le_bytes().to_vec()),
         ),
-    ];
-    addressed(identity, earlier, forms)
+    ]);
+    sites_of(identity, earlier, specs)
 }
 
 /// What D3DMetal 3.0 ships with, as CrossOver 26.3 and CrossOver Preview
@@ -472,35 +840,6 @@ pub(crate) mod d3dmetal_3_original {
     pub const DEFAULT_DEVICE_ID: u64 = 0x66AF;
     pub const ARCHITECTURE: u32 = crate::identity::arch::AD100;
     pub const IMPLEMENTATION: u32 = crate::identity::arch::AD104;
-}
-
-/// Addresses in D3DMetal 3.0 (x86_64), read from its disassembly.
-mod d3dmetal_3_address {
-    /// NvAPI_GetDisplayDriverVersion: `movq $version, 0x4(%rdx)`.
-    pub const DISPLAY_DRIVER_VERSION: u64 = 0x12_CA2F;
-    /// NvAPI_GetDisplayDriverVersion: `movabsq $branch, %rax`, stored in
-    /// szBuildBranchString (offset 0xc of NV_DISPLAY_DRIVER_VERSION).
-    pub const DISPLAY_DRIVER_BRANCH: u64 = 0x12_CA37;
-    /// NvAPI_GetDisplayDriverVersion: `movl $tail, 0x13(%rdx)`, the
-    /// branch's bytes from its eighth on.
-    pub const DISPLAY_DRIVER_BRANCH_TAIL: u64 = 0x12_CA45;
-    /// NvAPI_SYS_GetDriverAndBranchVersion: `movl $version, (%rcx)`.
-    pub const DRIVER_AND_BRANCH_VERSION: u64 = 0x12_CAE8;
-    /// NvAPI_SYS_GetDriverAndBranchVersion: `movabsq $branch, %rax`.
-    pub const DRIVER_AND_BRANCH_BRANCH: u64 = 0x12_CAEE;
-    /// NvAPI_SYS_GetDriverAndBranchVersion: `movl $tail, 0x7(%rdx)`.
-    pub const DRIVER_AND_BRANCH_BRANCH_TAIL: u64 = 0x12_CAFB;
-    /// NvAPI_GPU_GetArchInfo: `movabsq $(implementation << 32 | architecture), %rax`.
-    pub const ARCH_INFO: u64 = 0x12_CC5B;
-    /// NvAPI_GPU_GetFullName: `movabsq $name, %rax`.
-    pub const FULL_NAME: u64 = 0x12_DE83;
-    /// The driver string DXGIFactory writes to the registry as
-    /// DriverVersion, whatever the vendor.
-    pub const DRIVER_STRING: u64 = 0x32_5F7C;
-    /// _UnknownApp, the application record of games Apple does not name:
-    /// its device id, the 64-bit field at 0x38, which DXGIAdapter reports
-    /// when D3DM_DEVICE_ID is not set.
-    pub const DEFAULT_DEVICE_ID: u64 = 0x38_B920 + 0x38;
 }
 
 /// Where the second store of the branch begins in each NVAPI structure.
@@ -524,97 +863,78 @@ fn branch_tail(displacement: u8, id: &GpuIdentity) -> Result<Vec<u8>> {
 /// (AMD unless nvngx.dll is found) and is left as Apple ships it; the
 /// records Apple keeps for named games are left alone too.
 pub(crate) fn d3dmetal_3(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Result<Vec<Site>> {
-    use d3dmetal_3_address as at;
+    use Run::{Any, Is};
     use d3dmetal_3_original as og;
+    use d3dmetal_shape as s;
 
     let branch = Some(Field::D3DMetalBranch);
     let tail =
         |displacement: u8| [&MOVL_IMM_TO_RDX_DISP8[..], &[displacement], og::BRANCH_TAIL].concat();
-    let forms: Vec<Spec> = vec![
-        (
-            "NVAPI display driver version",
-            None,
-            at::DISPLAY_DRIVER_VERSION,
-            [&MOVQ_IMM_TO_RDX_4[..], &og::DRIVER.to_le_bytes()].concat(),
-            |id| Ok([&MOVQ_IMM_TO_RDX_4[..], &id.driver.nvapi().to_le_bytes()].concat()),
-        ),
-        (
-            "NVAPI display driver branch",
-            branch,
-            at::DISPLAY_DRIVER_BRANCH,
-            [&MOVABS_RAX[..], og::BRANCH_HEAD].concat(),
-            |id| Ok([&MOVABS_RAX[..], &id.branch_bytes()?].concat()),
-        ),
+    let sys_tail = [&MOVL_IMM_TO_RDX_DISP8[..], &[BRANCH_TAIL_SYS]].concat();
+    let mut specs = d3dmetal_nvapi(
+        og::DRIVER,
+        og::BRANCH_HEAD,
+        (og::ARCHITECTURE, og::IMPLEMENTATION),
+        og::NVAPI_NAME,
+    );
+    specs.extend(d3dmetal_sys(og::DRIVER, og::BRANCH_HEAD, &sys_tail));
+    specs.extend::<[Spec; 4]>([
         (
             "NVAPI display driver branch end",
             branch,
-            at::DISPLAY_DRIVER_BRANCH_TAIL,
+            between(
+                TEXT,
+                &[Is(&MOVABS_RAX), Any(8), Is(&s::MOVQ_RAX_TO_RDX_C)],
+                &[Is(&MOVABS_RAX), Is(s::ADAPTER), Is(&s::MOVQ_RAX_TO_RDX_4C)],
+            ),
             tail(BRANCH_TAIL_DISPLAY),
             |id| branch_tail(BRANCH_TAIL_DISPLAY, id),
         ),
         (
-            "NVAPI driver version",
-            None,
-            at::DRIVER_AND_BRANCH_VERSION,
-            [&MOVL_IMM_TO_RCX[..], &og::DRIVER.to_le_bytes()].concat(),
-            |id| Ok([&MOVL_IMM_TO_RCX[..], &id.driver.nvapi().to_le_bytes()].concat()),
-        ),
-        (
-            "NVAPI driver branch",
-            branch,
-            at::DRIVER_AND_BRANCH_BRANCH,
-            [&MOVABS_RAX[..], og::BRANCH_HEAD].concat(),
-            |id| Ok([&MOVABS_RAX[..], &id.branch_bytes()?].concat()),
-        ),
-        (
             "NVAPI driver branch end",
             branch,
-            at::DRIVER_AND_BRANCH_BRANCH_TAIL,
+            between(
+                TEXT,
+                &[
+                    Is(&MOVL_IMM_TO_RCX),
+                    Any(4),
+                    Is(&MOVABS_RAX),
+                    Any(8),
+                    Is(&s::MOVQ_RAX_TO_RDX),
+                ],
+                &[Is(&s::RETURN_OK)],
+            ),
             tail(BRANCH_TAIL_SYS),
             |id| branch_tail(BRANCH_TAIL_SYS, id),
         ),
         (
-            "NVAPI chip family",
-            None,
-            at::ARCH_INFO,
-            [
-                &MOVABS_RAX[..],
-                &og::ARCHITECTURE.to_le_bytes(),
-                &og::IMPLEMENTATION.to_le_bytes(),
-            ]
-            .concat(),
-            |id| {
-                Ok([
-                    &MOVABS_RAX[..],
-                    &id.architecture.to_le_bytes(),
-                    &id.implementation.to_le_bytes(),
-                ]
-                .concat())
-            },
-        ),
-        (
-            "NVAPI name",
-            None,
-            at::FULL_NAME,
-            [&MOVABS_RAX[..], og::NVAPI_NAME].concat(),
-            |id| Ok([&MOVABS_RAX[..], &id.nvapi_name_bytes()?].concat()),
-        ),
-        (
             "DXGI driver string",
             None,
-            at::DRIVER_STRING,
+            between(
+                CSTRING,
+                &[Is(s::DRIVER_VERSION_VALUE)],
+                &[Is(s::PROVIDER_NAME_VALUE)],
+            ),
             og::DRIVER_STRING.to_vec(),
             |id| id.driver_string_bytes(),
         ),
         (
             "default device id",
             Some(Field::D3DMetalTableDeviceId),
-            at::DEFAULT_DEVICE_ID,
+            between(
+                DATA,
+                &[
+                    Any(s::POINTER),
+                    Is(&s::UNKNOWN_APP_PROFILE),
+                    Is(&s::AMD_VENDOR),
+                ],
+                &[],
+            ),
             og::DEFAULT_DEVICE_ID.to_le_bytes().to_vec(),
             |id| Ok(u64::from(id.device_id).to_le_bytes().to_vec()),
         ),
-    ];
-    addressed(identity, earlier, forms)
+    ]);
+    sites_of(identity, earlier, specs)
 }
 
 #[cfg(test)]
@@ -625,12 +945,93 @@ mod tests {
 
     const ID: GpuIdentity = GpuIdentity::CROSSOVER;
 
+    use crate::patch::Inspection;
+    use crate::report::FileState;
+    use testing::{D3dmetalBuild, d3dmetal_image, d3dmetal_image_with, d3dmetal_text};
+
+    /// Each D3DMetal build with its sites.
+    fn d3dmetal_builds() -> [(D3dmetalBuild, Vec<Site>); 2] {
+        [
+            (D3dmetalBuild::V4b3, d3dmetal(&ID, &[]).unwrap()),
+            (D3dmetalBuild::V3, d3dmetal_3(&ID, &[]).unwrap()),
+        ]
+    }
+
     #[test]
-    fn the_nvidia_entry_of_d3dmetal_s_vendor_table_is_where_the_build_has_it() {
-        // Table at 0x4EF4E0, 0x38-byte entries, NVIDIA second: its NVAPI
-        // version at 0x18 and its device id at 0x28 into the entry.
-        assert_eq!(d3dmetal_address::VENDOR_TABLE_NVIDIA_VERSION, 0x4E_F530);
-        assert_eq!(d3dmetal_address::VENDOR_TABLE_NVIDIA_DEVICE_ID, 0x4E_F540);
+    fn each_d3dmetal_site_is_found_once_whatever_the_masked_bytes_hold() {
+        for (build, sites) in d3dmetal_builds() {
+            for fill in [0x00, 0xAB] {
+                let inspection = Inspection::of(d3dmetal_image(build, 0, fill), &sites);
+                assert_eq!(inspection.state, FileState::Original, "{build:?} {fill:#x}");
+                assert_eq!(inspection.site_ranges().len(), sites.len());
+            }
+        }
+    }
+
+    #[test]
+    fn d3dmetal_s_sites_are_found_again_once_patched() {
+        for (build, sites) in d3dmetal_builds() {
+            let mut data = d3dmetal_image(build, 0, 0xAB);
+            for (site, range) in sites
+                .iter()
+                .zip(Inspection::of(data.clone(), &sites).site_ranges())
+            {
+                data[range].copy_from_slice(&site.current);
+            }
+            assert_eq!(
+                Inspection::of(data, &sites).state,
+                FileState::Patched,
+                "{build:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn d3dmetal_code_that_only_moved_is_found_where_it_moved() {
+        /// Moves the code, and the sections after it, by a whole section
+        /// alignment.
+        const MOVED: usize = 0x40;
+        for (build, sites) in d3dmetal_builds() {
+            let here = Inspection::of(d3dmetal_image(build, 0, 0), &sites).site_ranges();
+            let moved = Inspection::of(d3dmetal_image(build, MOVED, 0), &sites);
+            assert_eq!(moved.state, FileState::Original, "{build:?}");
+            let shifted: Vec<_> = here
+                .iter()
+                .map(|r| r.start + MOVED..r.end + MOVED)
+                .collect();
+            assert_eq!(moved.site_ranges(), shifted, "{build:?}");
+        }
+    }
+
+    #[test]
+    fn d3dmetal_code_found_twice_is_refused() {
+        for (build, sites) in d3dmetal_builds() {
+            let text = d3dmetal_text(build, 0, 0);
+            let twice = d3dmetal_image_with(build, &[text.clone(), text].concat(), 0);
+            let FileState::Unrecognised { reason } = Inspection::of(twice, &sites).state else {
+                panic!("{build:?}: code found twice was accepted");
+            };
+            assert!(reason.contains("found 2 times"), "{build:?}: {reason}");
+        }
+    }
+
+    #[test]
+    fn each_d3dmetal_build_is_told_by_its_own_layout() {
+        let layouts: Vec<Vec<Site>> = d3dmetal_builds().into_iter().map(|(_, s)| s).collect();
+        for (index, (build, sites)) in d3dmetal_builds().into_iter().enumerate() {
+            let image = d3dmetal_image(build, 0, 0);
+            let other = &layouts[1 - index];
+            assert!(
+                matches!(
+                    Inspection::of(image.clone(), other).state,
+                    FileState::Unrecognised { .. }
+                ),
+                "{build:?} fits the other build's sites"
+            );
+            let inspection = Inspection::of_layouts(image, &layouts);
+            assert_eq!(inspection.layout, index, "{build:?}");
+            assert_eq!(inspection.site_ranges().len(), sites.len());
+        }
     }
 
     #[test]
@@ -715,12 +1116,6 @@ mod tests {
     }
 
     #[test]
-    fn d3dmetal_3_s_default_device_id_is_the_unknown_app_record_s() {
-        // _UnknownApp at 0x38B920; its device id is the field at 0x38.
-        assert_eq!(d3dmetal_3_address::DEFAULT_DEVICE_ID, 0x38_B958);
-    }
-
-    #[test]
     fn d3dmetal_3_writes_the_branch_whole_and_pads_its_end_with_nul() {
         let sites = d3dmetal_3(&ID, &[]).unwrap();
         let site = |label: &str| sites.iter().find(|s| s.label == label).unwrap();
@@ -756,11 +1151,11 @@ mod tests {
     }
 
     #[test]
-    fn every_d3dmetal_3_site_is_addressed_and_changed_for_another_card() {
+    fn every_d3dmetal_3_site_is_found_by_context_and_changed_for_another_card() {
         // The RTX 5090 shares no field with the RTX 4090 Apple ships.
         for site in d3dmetal_3(&ID, &[]).unwrap() {
             assert!(
-                matches!(site.locator, Locator::Address(_)),
+                matches!(site.locator, Locator::Context { .. }),
                 "{}",
                 site.label
             );
