@@ -419,10 +419,11 @@ public actor PreviewEngine: PatchEngine {
                 emit(.log("\(name): could not write winemac.so (permission denied)"))
                 emit(.finished(target: target, .failed("Could not write winemac.so: permission denied.")))
             } else {
-                emit(.log("\(name): done"))
+                let unchanged = endsAsItWas(job, target)
+                emit(.log("\(name): \(unchanged ? "unchanged" : "done")"))
                 let notes = notes(job, target)
                 apply(job, to: target)
-                emit(.finished(target: target, .done))
+                emit(.finished(target: target, unchanged ? .unchanged : .done))
                 if !notes.isEmpty { emit(.notes(target: target, notes)) }
             }
         }
@@ -447,15 +448,16 @@ public actor PreviewEngine: PatchEngine {
     }
 
     /// What the engine notes beside a runner's outcome, worked out before
-    /// the job changes it: a Wine patched again is redone from the
-    /// installed files, and an installed DXMT tells of its NVAPI and
-    /// Direct3D 12.
+    /// the job changes it: a Wine patched again for its card is written
+    /// again and ends as it was, and an installed DXMT tells of its NVAPI
+    /// and Direct3D 12.
     private func notes(_ job: Job, _ target: URL) -> [String] {
         guard let runner = runners.first(where: { $0.path == target }) else { return [] }
         switch job {
         case .applyWineIdentity:
-            // A library already patched is redone from the installed file;
-            // Yaagl's DXMT settings are written afresh and noted nothing.
+            // Yaagl's DXMT settings, already there, are not written again
+            // and noted nothing.
+            guard endsAsItWas(job, target) else { return [] }
             return runner.wineParts.filter { $0.state == .patched && $0.label.hasSuffix(".so") }
                 .map { "\($0.label): \(Sample.redone)" }
         case .installDXMT(_, let d3d12, _, _, _):
@@ -463,6 +465,16 @@ public actor PreviewEngine: PatchEngine {
         default:
             return []
         }
+    }
+
+    /// Whether `job` on `target` is a GPU identity done again for the card
+    /// its Wine already reports, which the engine writes again from scratch
+    /// and reports unchanged, since nothing differs.
+    private func endsAsItWas(_ job: Job, _ target: URL) -> Bool {
+        guard case .applyWineIdentity(_, _, let card) = job,
+            let runner = runners.first(where: { $0.path == target })
+        else { return false }
+        return runner.wine == .patched && runner.card == card
     }
 
     static func dxmtNotes(card: Card, d3d12: Bool) -> [String] {
@@ -901,9 +913,9 @@ enum Sample {
     static let unexpectedListing =
         "Apple lists \"Evaluation environment for Windows games 4.1\" with the file \"/Developer_Tools/gptk.zip\", "
         + "which is not a disk image path."
-    /// The engine's note on a patch redone from the installed file, which
-    /// it does when no original of the build is kept.
-    static let redone = "Redone from the installed file."
+    /// The engine's note on a file done again from scratch that ends byte
+    /// for byte as it was, which it reports unchanged.
+    static let redone = "Written again from scratch; nothing differs."
     /// The engine's step while it reads the signing key, which macOS may
     /// hold until the user answers its Keychain prompt.
     static let keychainStep = "Waiting for the Keychain to open Cuvee's signing key"

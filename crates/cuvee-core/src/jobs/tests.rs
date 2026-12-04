@@ -470,7 +470,7 @@ fn bottle_log_lines_say_what_changed() {
 }
 
 #[test]
-fn a_patch_redone_with_no_original_kept_says_so() {
+fn a_patch_redone_with_no_original_kept_and_nothing_different_says_so() {
     let job = Job::known();
     let engine = job.engine(vec![]);
     engine
@@ -482,16 +482,20 @@ fn a_patch_redone_with_no_original_kept_says_so() {
     let report = engine
         .apply_identity(&job.app, &[], crate::Card::Rtx5090, &heard)
         .unwrap();
-    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:?}");
-    let redone = crate::patch::REDONE_FROM_INSTALLED;
+    assert_eq!(
+        report.runner.outcome,
+        TargetOutcome::Unchanged,
+        "{report:?}"
+    );
+    let same = crate::report::WRITTEN_AGAIN_UNCHANGED;
     for file in &report.runner.wine.files {
-        assert_eq!(file.note.as_deref(), Some(redone), "{file:?}");
+        assert_eq!(file.note.as_deref(), Some(same), "{file:?}");
     }
     assert_eq!(
         *heard.logs.borrow(),
         vec![
-            format!("winemac.so: patched. {redone}"),
-            format!("win32u.so: patched. {redone}"),
+            format!("winemac.so: unchanged. {same}"),
+            format!("win32u.so: unchanged. {same}"),
         ]
     );
 }
@@ -518,13 +522,14 @@ fn a_job_logs_every_file_and_bottle_as_sentences() {
     engine
         .apply_identity(&job.app, &job.bottles, crate::Card::Rtx5090, &heard)
         .unwrap();
+    let same = crate::report::WRITTEN_AGAIN_UNCHANGED;
     assert_eq!(
         *heard.logs.borrow(),
         vec![
-            "winemac.so: patched",
-            "win32u.so: patched",
-            "One: unchanged",
-            "Two: unchanged",
+            format!("winemac.so: unchanged. {same}"),
+            format!("win32u.so: unchanged. {same}"),
+            "One: unchanged".to_owned(),
+            "Two: unchanged".to_owned(),
         ]
     );
     let heard = Heard::default();

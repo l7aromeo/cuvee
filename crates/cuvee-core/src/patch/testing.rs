@@ -13,6 +13,10 @@ use super::Signer;
 #[derive(Default)]
 pub struct FakeSigner {
     pub fail: bool,
+    /// Each signature of a plain file differs, as one with a signing time
+    /// does: its last byte changes. Ad hoc signing, Cuvee's, gives the same
+    /// bytes each time.
+    pub restamps: bool,
     pub signed: AtomicUsize,
     pub contents: Mutex<Vec<Vec<u8>>>,
     pub identifiers: Mutex<Vec<Option<String>>>,
@@ -41,6 +45,13 @@ impl Signer for FakeSigner {
         }
         if self.fail {
             return Err("signing refused".into());
+        }
+        if self.restamps && path.is_file() {
+            let mut data = fs::read(path).map_err(|e| e.to_string())?;
+            if let Some(last) = data.last_mut() {
+                *last = last.wrapping_add(1);
+            }
+            fs::write(path, data).map_err(|e| e.to_string())?;
         }
         self.contents.lock().unwrap().extend(signed_content(path));
         Ok(())

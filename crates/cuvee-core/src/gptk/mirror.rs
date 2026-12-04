@@ -31,7 +31,7 @@ use super::payload::{WINDOWS_DIR, WINE};
 use crate::authenticode::{self, SignatureState};
 use crate::digest;
 use crate::fsx;
-use crate::report::{FileReport, FileState, Outcome};
+use crate::report::{FileReport, FileState, Outcome, WRITTEN_AGAIN_UNCHANGED};
 
 /// Who put a copy in `system32`. Both write the same names, so a bottle
 /// that changes backend has one replace the other's copy.
@@ -180,7 +180,8 @@ impl Mirror {
 
     /// Puts the DLL at `source`, from `copier`, in place of `dll`; `root`
     /// tells copies Cuvee signed apart. Replacing the other copier's copy
-    /// says so in the report's note.
+    /// says so in the report's note. Its own copy written again with the
+    /// same bytes changed nothing, and says that instead.
     pub(crate) fn mirror(
         &self,
         dll: &str,
@@ -189,6 +190,11 @@ impl Mirror {
         copier: Copier,
     ) -> FileReport {
         let before = self.state(dll);
+        // Read only for a copy already recorded: any other file gets kept
+        // and recorded, a change whatever its bytes.
+        let was = (before == FileState::Patched)
+            .then(|| fs::read(self.system32.join(dll)).ok())
+            .flatten();
         let mut note = None;
         let outcome = match &before {
             FileState::Missing => Outcome::Refused {
@@ -198,10 +204,15 @@ impl Mirror {
                 reason: reason.clone(),
             },
             _ => match self.try_mirror(dll, source, root, copier) {
-                Ok(replaced) => {
-                    note = replaced.map(|other| format!("Replaced {}'s copy.", other.name()));
+                Ok(Some(other)) => {
+                    note = Some(format!("Replaced {}'s copy.", other.name()));
                     Outcome::Patched
                 }
+                Ok(None) if was.is_some() && was == fs::read(self.system32.join(dll)).ok() => {
+                    note = Some(WRITTEN_AGAIN_UNCHANGED.to_owned());
+                    Outcome::Unchanged
+                }
+                Ok(None) => Outcome::Patched,
                 Err(outcome) => outcome,
             },
         };

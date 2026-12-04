@@ -34,6 +34,11 @@ pub enum FileState {
     },
 }
 
+/// The note on a file done again from scratch, as a ticked row asks, that
+/// ends byte for byte as it was: its outcome is `Unchanged`, so the run
+/// does not count it as changed.
+pub(crate) const WRITTEN_AGAIN_UNCHANGED: &str = "Written again from scratch; nothing differs.";
+
 /// What an operation did to one binary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {

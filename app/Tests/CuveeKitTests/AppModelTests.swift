@@ -385,7 +385,8 @@ private struct CommitsFirstEngine: PatchEngine {
             .applyWineIdentity(runner: Sample.crossOverPreview, bottles: [Sample.bottleRoot.appending(path: "Steam")])
         ])
     await model.apply()
-    #expect(model.results[ResultKey(.wine, Sample.crossOverPreview)] == .done)
+    // Done again for the same card: written again, and nothing differs.
+    #expect(model.results[ResultKey(.wine, Sample.crossOverPreview)] == .unchanged)
 }
 
 // MARK: - Running

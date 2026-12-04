@@ -3,6 +3,7 @@
 use super::testing::{FakeSigner, VENDOR};
 use super::*;
 use crate::macho::testing::{TEXT_OFFSET, image};
+use crate::report::WRITTEN_AGAIN_UNCHANGED;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
@@ -217,19 +218,21 @@ fn apply_patches_keeps_the_original_and_signs() {
 }
 
 #[test]
-fn second_apply_redoes_the_patch() {
-    let s = Setup::new(&original());
-    let signer = FakeSigner::default();
-    apply(&s.target, &signer);
-    let before = s.installed();
-    let report = apply(&s.target, &signer);
-    assert_eq!(report.before, FileState::Patched);
-    assert_eq!(report.outcome, Outcome::Patched);
-    assert_eq!(report.after, FileState::Patched);
-    assert_eq!(report.note, None);
-    assert_eq!(s.installed(), before);
-    assert_eq!(signer.signed.load(Ordering::SeqCst), 2);
-    assert_eq!(s.kept(), Some(original()));
+fn second_apply_redoes_the_patch_and_says_nothing_differs() {
+    for s in [Setup::new(&original()), Setup::plain(&original())] {
+        let signer = FakeSigner::default();
+        apply(&s.target, &signer);
+        let before = s.installed();
+        let report = apply(&s.target, &signer);
+        assert_eq!(report.before, FileState::Patched);
+        assert_eq!(report.outcome, Outcome::Unchanged);
+        assert_eq!(report.after, FileState::Patched);
+        assert_eq!(report.note.as_deref(), Some(WRITTEN_AGAIN_UNCHANGED));
+        assert_eq!(s.installed(), before);
+        // Done again all the same: written and signed a second time.
+        assert_eq!(signer.signed.load(Ordering::SeqCst), 2);
+        assert_eq!(s.kept(), Some(original()));
+    }
 }
 
 /// A signer that already signed `patched()`, so it reads as Patched rather
@@ -272,13 +275,26 @@ fn a_patched_file_without_a_kept_original_is_redone_from_itself() {
         let signer = signed_patched();
         let report = apply(&s.target, &signer);
         assert_eq!(report.before, FileState::Patched);
-        assert_eq!(report.outcome, Outcome::Patched);
+        assert_eq!(report.outcome, Outcome::Unchanged);
         assert_eq!(report.after, FileState::Patched);
-        assert_eq!(report.note.as_deref(), Some(REDONE_FROM_INSTALLED));
+        assert_eq!(report.note.as_deref(), Some(WRITTEN_AGAIN_UNCHANGED));
         assert_eq!(s.installed(), patched());
         assert_eq!(signer.signed.load(Ordering::SeqCst), 1);
         assert_eq!(s.kept(), None);
     }
+}
+
+#[test]
+fn a_redo_from_itself_that_signs_differently_says_where_it_came_from() {
+    let s = Setup::plain(&patched());
+    let signer = FakeSigner {
+        restamps: true,
+        ..signed_patched()
+    };
+    let report = apply(&s.target, &signer);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.note.as_deref(), Some(REDONE_FROM_INSTALLED));
+    assert_ne!(s.installed(), patched());
 }
 
 #[test]
@@ -287,8 +303,8 @@ fn a_kept_original_of_another_build_is_not_used_to_redo_a_patch() {
     let s = Setup::new(&patched());
     s.put_kept(&s.target.keep, &other);
     let report = apply(&s.target, &signed_patched());
-    assert_eq!(report.outcome, Outcome::Patched);
-    assert_eq!(report.note.as_deref(), Some(REDONE_FROM_INSTALLED));
+    // Redone from the installed file, so it ends as it was.
+    assert_eq!(report.outcome, Outcome::Unchanged);
     assert_eq!(s.installed(), patched());
     assert_eq!(s.kept(), Some(other));
 }
