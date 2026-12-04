@@ -9,6 +9,7 @@ use x509_cert::ext::pkix::{BasicConstraints, KeyUsage, KeyUsages};
 use super::testing::{TEST_BITS, identity, other_identity};
 use super::*;
 use crate::authenticode::issued_by;
+use crate::testing::tempdir;
 
 /// Basic constraints, key usage and extended key usage (RFC 5280).
 const BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.19");
@@ -121,7 +122,7 @@ fn production_keys_are_3072_bits() {
 
 #[test]
 fn a_new_chain_is_made_kept_and_then_loaded() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let signing = dir.path().join("Signing");
     let store = MemoryKeyStore::default();
     let (made, origin) = load_or_create_test(&signing, &store).unwrap();
@@ -172,7 +173,7 @@ fn parts_that_do_not_belong_together_give_a_new_chain() {
         }),
     ];
     for (what, damage) in cases {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let store = MemoryKeyStore::default();
         let first = keep(dir.path(), &store);
         damage(dir.path(), &store);
@@ -185,7 +186,7 @@ fn parts_that_do_not_belong_together_give_a_new_chain() {
             "{what}"
         );
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let store = MemoryKeyStore::default();
     keep(dir.path(), &store);
     store.save(b"not a key").unwrap();
@@ -197,7 +198,7 @@ fn parts_that_do_not_belong_together_give_a_new_chain() {
 
 #[test]
 fn a_key_store_that_cannot_be_read_stops_rather_than_replacing_the_chain() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let error = load_or_create_test(dir.path(), &BrokenStore).unwrap_err();
     assert!(
         matches!(&error, SigningError::KeyStore(why) if why == "locked"),
@@ -208,7 +209,7 @@ fn a_key_store_that_cannot_be_read_stops_rather_than_replacing_the_chain() {
 
 #[test]
 fn a_key_that_cannot_be_saved_leaves_no_certificates() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let signing = dir.path().join("Signing");
     let error = load_or_create_test(&signing, &ReadOnlyStore).unwrap_err();
     assert!(
@@ -220,7 +221,7 @@ fn a_key_that_cannot_be_saved_leaves_no_certificates() {
 
 #[test]
 fn a_folder_that_cannot_be_made_is_an_io_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let file = dir.path().join("file");
     fs::write(&file, b"").unwrap();
     let error = load_or_create_test(&file.join("Signing"), &MemoryKeyStore::default()).unwrap_err();
@@ -232,7 +233,7 @@ fn a_folder_that_cannot_be_made_is_an_io_error() {
 
 #[test]
 fn a_certificate_that_cannot_be_written_is_an_io_error_naming_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     fs::create_dir(dir.path().join(LEAF_FILE)).unwrap();
     fs::write(dir.path().join(LEAF_FILE).join("x"), b"").unwrap();
     let error = load_or_create_test(dir.path(), &MemoryKeyStore::default()).unwrap_err();
@@ -287,7 +288,7 @@ fn origin_at(dir: &Path, store: &MemoryKeyStore, now: SystemTime) -> Origin {
 
 #[test]
 fn a_chain_is_made_valid_for_ten_years_from_the_clock_it_is_given() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let store = MemoryKeyStore::default();
     let (made, _) = load_or_create_with(dir.path(), &store, TEST_BITS, t0()).unwrap();
     for certificate in [made.root(), made.leaf()] {
@@ -311,7 +312,7 @@ fn a_chain_is_loaded_only_within_its_validity() {
         ),
     ];
     for (when, now, expected) in cases {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let store = MemoryKeyStore::default();
         load_or_create_with(dir.path(), &store, TEST_BITS, t0()).unwrap();
         assert_eq!(origin_at(dir.path(), &store, now), expected, "{when}");
@@ -324,7 +325,7 @@ fn a_chain_whose_root_or_leaf_alone_has_expired_is_replaced() {
     let current = window(t0(), t0() + VALIDITY);
     for (which, root, leaf) in [("root", past, current), ("leaf", current, past)] {
         let identity = SigningIdentity::create_with(TEST_BITS, root, leaf).unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let store = MemoryKeyStore::default();
         keep(dir.path(), &store, &identity);
         assert_eq!(
@@ -334,7 +335,7 @@ fn a_chain_whose_root_or_leaf_alone_has_expired_is_replaced() {
         );
     }
     let identity = SigningIdentity::create_with(TEST_BITS, current, current).unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let store = MemoryKeyStore::default();
     keep(dir.path(), &store, &identity);
     assert_eq!(origin_at(dir.path(), &store, t0()), Origin::Loaded);
@@ -344,14 +345,14 @@ fn a_chain_whose_root_or_leaf_alone_has_expired_is_replaced() {
 fn a_root_that_did_not_issue_the_leaf_is_replaced() {
     let now = SystemTime::now();
     // Another chain's root, with the same name but another key.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let store = MemoryKeyStore::default();
     keep(dir.path(), &store, identity());
     write_certificate(&dir.path().join(ROOT_FILE), other_identity().root()).unwrap();
     assert_eq!(origin_at(dir.path(), &store, now), Origin::Created);
 
     // The right key under another name.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let store = MemoryKeyStore::default();
     keep(dir.path(), &store, identity());
     let mut renamed = identity().root().clone();
@@ -359,7 +360,7 @@ fn a_root_that_did_not_issue_the_leaf_is_replaced() {
     write_certificate(&dir.path().join(ROOT_FILE), &renamed).unwrap();
     assert_eq!(origin_at(dir.path(), &store, now), Origin::Created);
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let store = MemoryKeyStore::default();
     keep(dir.path(), &store, identity());
     assert_eq!(origin_at(dir.path(), &store, now), Origin::Loaded);

@@ -1,6 +1,7 @@
 //! Reading the render backend from made-up launcher scripts.
 
 use super::*;
+use crate::testing::tempdir;
 use tempfile::TempDir;
 
 const TAG: &str = "11.8-dxmt-signed-experimental";
@@ -22,7 +23,7 @@ struct Launchers {
 
 impl Launchers {
     fn new(scripts: &[Option<&str>]) -> Launchers {
-        let dir = TempDir::new().unwrap();
+        let dir = tempdir();
         let apps = scripts
             .iter()
             .enumerate()

@@ -181,6 +181,7 @@ fn configured_bottle_dir(defaults: &Path, home: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::tempdir;
 
     /// A stand-in for `defaults` that prints `output` and exits with
     /// `status`.
@@ -198,7 +199,7 @@ mod tests {
 
     #[test]
     fn crossover_s_bottle_folder_setting_is_read() {
-        let dir = tempfile::TempDir::new().unwrap();
+        let dir = tempdir();
         let home = Path::new("/h");
         let read = |output: &str, status: u8| {
             configured_bottle_dir(&fake_defaults(dir.path(), output, status), home)

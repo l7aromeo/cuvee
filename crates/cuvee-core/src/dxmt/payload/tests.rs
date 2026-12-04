@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::*;
 use crate::authenticode::testing::{FILE_ALIGNMENT, PE_HEADER, pe};
+use crate::testing::tempdir;
 
 /// Where the made-up DLLs put their PE header, leaving room for Wine's
 /// mark after the DOS header, as Wine's builtin DLLs do.
@@ -75,9 +76,7 @@ struct Build {
 
 impl Build {
     fn new() -> Build {
-        Build {
-            dir: tempfile::tempdir().unwrap(),
-        }
+        Build { dir: tempdir() }
     }
 
     fn source(&self, name: &str) -> PathBuf {

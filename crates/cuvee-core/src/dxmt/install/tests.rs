@@ -11,6 +11,7 @@ use crate::dxmt::payload::tests::{builtin_dll, unix_lib, write_32, write_64};
 use crate::gptk::install::testing::signed_dll;
 use crate::patch::testing::FakeSigner;
 use crate::signing::testing::{earlier_tool_identity, foreign_identity, identity};
+use crate::testing::tempdir;
 
 const BUILD: &str = "v0.80";
 const CROSSOVER: &str = "CrossOver";
@@ -26,7 +27,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Fixture {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir();
         let paths = Paths::under_home(&tmp.path().join("home"));
         Fixture {
             tmp,

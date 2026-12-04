@@ -7,6 +7,7 @@ use super::*;
 use crate::digest;
 use crate::gptk::install::testing::signed_dll;
 use crate::signing::testing::{foreign_identity, identity};
+use crate::testing::tempdir;
 
 const NVAPI: &str = "nvapi64.dll";
 const NVNGX: &str = "nvngx.dll";
@@ -19,7 +20,7 @@ struct Bottle {
 impl Bottle {
     /// A bottle with a `system32`, and GPTK's DLLs beside it.
     fn new() -> Bottle {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let bottle = dir.path().join("bottle");
         fs::create_dir_all(bottle.join(SYSTEM32)).unwrap();
         let mirror = Mirror::new(&bottle, &dir.path().join("keep"));

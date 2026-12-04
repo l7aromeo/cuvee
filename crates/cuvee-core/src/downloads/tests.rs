@@ -1,6 +1,7 @@
 //! The shelf on temporary folders: keeping, checking, pruning and clearing.
 
 use super::*;
+use crate::testing::tempdir;
 
 struct Setup {
     tmp: tempfile::TempDir,
@@ -8,7 +9,7 @@ struct Setup {
 }
 
 fn setup() -> Setup {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let paths = Paths::under_home(&tmp.path().join("home"));
     Setup { tmp, paths }
 }

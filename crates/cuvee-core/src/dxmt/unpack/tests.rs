@@ -4,6 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use super::*;
+use crate::testing::tempdir;
 
 pub(super) mod zips;
 use zips::Zip;
@@ -14,9 +15,7 @@ struct Place {
 
 impl Place {
     fn new() -> Place {
-        Place {
-            dir: tempfile::tempdir().unwrap(),
-        }
+        Place { dir: tempdir() }
     }
 
     fn path(&self, name: &str) -> PathBuf {

@@ -26,9 +26,10 @@ fn major_in(path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::tempdir;
 
     fn version(text: &str) -> Option<u32> {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let path = dir.path().join("SystemVersion.plist");
         let mut info = plist::Dictionary::new();
         info.insert("ProductVersion".into(), text.into());

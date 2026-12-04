@@ -12,6 +12,7 @@ use super::*;
 use crate::patch::{Locator, Site};
 use crate::pattern::Pattern;
 use crate::signing::testing::identity;
+use crate::testing::tempdir;
 
 const VERSION: &str = "27.0.0.1";
 /// Versions of Apple's releases, as the listing writes them.
@@ -29,7 +30,7 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempdir();
     let app = tmp.path().join("Applications/CrossOver.app");
     let wine = app.join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix");
     fs::create_dir_all(&wine).unwrap();

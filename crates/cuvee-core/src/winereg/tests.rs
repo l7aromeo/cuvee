@@ -2,6 +2,7 @@
 //! and value is made up.
 
 use super::*;
+use crate::testing::tempdir;
 
 /// A user.reg as Wine writes it: header, then keys separated by blank lines.
 const USER_REG: &str = "WINE REGISTRY Version 2
@@ -230,7 +231,7 @@ fn a_key_is_removed_with_the_blank_line_before_it() {
 
 #[test]
 fn a_file_is_written_whole_and_read_back() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let path = dir.path().join("user.reg");
     assert_eq!(RegFile::read(&path).unwrap(), None);
     file().write(&path).unwrap();

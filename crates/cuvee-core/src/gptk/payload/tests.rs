@@ -7,6 +7,7 @@ use std::os::unix::fs::symlink;
 use super::*;
 use crate::dmg::Attached;
 use crate::dmg::testing::make_image;
+use crate::testing::tempdir;
 
 /// A verifier that accepts every framework, or refuses every one.
 struct Accept;
@@ -54,7 +55,7 @@ fn payload_of(root: &Path, nested: &str, modules: &[&str], dlss: &str) -> PathBu
 }
 
 fn refused(build: impl FnOnce(&Path)) -> PayloadError {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     build(dir.path());
     Payload::open(dir.path(), &Accept).unwrap_err()
 }
@@ -72,7 +73,7 @@ fn nested(count: usize) -> String {
 fn a_payload_is_found_by_content_however_deep_it_sits() {
     let deepest = nested(MAX_DEPTH - 1);
     for nested in ["", "Evaluation environment/redist", &deepest] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let lib = payload_tree(dir.path(), nested, NVNGX_ON_METALFX);
         let payload = Payload::open(dir.path(), &Accept).unwrap();
         assert_eq!(payload.external(), lib.join(EXTERNAL), "{nested}");
@@ -91,14 +92,14 @@ fn a_payload_below_the_search_depth_is_not_found() {
 
 #[test]
 fn dlss_under_its_own_name_needs_no_rename() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     payload_tree(dir.path(), "x", NVNGX);
     assert!(!Payload::open(dir.path(), &Accept).unwrap().nvngx_on_metalfx);
 }
 
 #[test]
 fn a_framework_apple_did_not_sign_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     payload_tree(dir.path(), "x", NVNGX);
     assert_eq!(
         Payload::open(dir.path(), &Refuse).unwrap_err(),
@@ -143,7 +144,7 @@ fn a_missing_or_doubled_folder_is_refused() {
 
 #[test]
 fn folders_named_alike_outside_a_lib_folder_do_not_count() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     payload_tree(dir.path(), "x", NVNGX);
     fs::create_dir_all(dir.path().join("docs/external")).unwrap();
     fs::create_dir_all(dir.path().join("wine")).unwrap();
@@ -152,7 +153,7 @@ fn folders_named_alike_outside_a_lib_folder_do_not_count() {
 
 #[test]
 fn links_are_not_followed_in_the_search() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     payload_tree(dir.path(), "x", NVNGX);
     symlink(dir.path().join("x"), dir.path().join("loop")).unwrap();
     assert!(Payload::open(dir.path(), &Accept).is_ok());
@@ -217,7 +218,7 @@ fn a_missing_name_is_refused_naming_it() {
 fn each_known_release_s_whole_set_is_accepted() {
     for modules in MODULE_SETS {
         for dlss in [NVNGX, NVNGX_ON_METALFX] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempdir();
             payload_of(dir.path(), "x", modules, dlss);
             let payload = Payload::open(dir.path(), &Accept).unwrap();
             assert_eq!(
@@ -351,7 +352,7 @@ fn dlss_must_be_there_once_and_named_alike_on_both_sides() {
 
 #[test]
 fn finder_notes_are_ignored() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let lib = payload_tree(dir.path(), "x", NVNGX);
     fs::write(lib.join(EXTERNAL).join(FINDER_NOTES), b"").unwrap();
     fs::write(lib.join(WINE).join(WINDOWS_DIR).join(FINDER_NOTES), b"").unwrap();
@@ -360,7 +361,7 @@ fn finder_notes_are_ignored() {
 
 #[test]
 fn a_folder_that_cannot_be_read_is_reported_at_the_top_and_skipped_below() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let error = Payload::open(&dir.path().join("absent"), &Accept).unwrap_err();
     assert!(matches!(error, PayloadError::Read(_)), "{error:?}");
 
@@ -375,7 +376,7 @@ fn a_folder_that_cannot_be_read_is_reported_at_the_top_and_skipped_below() {
 
 #[test]
 fn an_unreadable_payload_folder_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let lib = payload_tree(dir.path(), "x", NVNGX);
     let wine = lib.join(WINE).join(WINDOWS_DIR);
     fs::set_permissions(&wine, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
@@ -386,7 +387,7 @@ fn an_unreadable_payload_folder_is_refused() {
 
 #[test]
 fn a_payload_is_copied_out_with_its_links_and_modes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let lib = payload_tree(dir.path(), "x", NVNGX);
     let dylib = lib.join(EXTERNAL).join(SHARED_LIBRARY);
     fs::set_permissions(&dylib, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -424,7 +425,7 @@ fn a_payload_is_copied_out_with_its_links_and_modes() {
 
 #[test]
 fn a_payload_is_opened_and_copied_from_an_attached_image() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let image = make_image(dir.path(), "GPTK", |source| {
         payload_tree(source, "redist", NVNGX_ON_METALFX);
     });
@@ -444,7 +445,7 @@ fn a_payload_is_opened_and_copied_from_an_attached_image() {
 
 #[test]
 fn codesign_accepts_what_apple_signed_and_nothing_re_signed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     // A copy of a binary Apple signed, and the same one signed ad hoc.
     let apple = dir.path().join("true");
     fs::copy("/usr/bin/true", &apple).unwrap();

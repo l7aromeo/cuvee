@@ -37,6 +37,7 @@ pub(crate) fn sha256_file_hex(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::tempdir;
 
     #[test]
     fn hex_is_two_lower_case_digits_a_byte() {
@@ -53,7 +54,7 @@ mod tests {
 
     #[test]
     fn a_file_s_sha256_is_its_bytes_sha256_across_chunks() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir();
         let path = dir.path().join("data");
         let data: Vec<u8> = (0..=u8::MAX).cycle().take(CHUNK * 2 + 7).collect();
         std::fs::write(&path, &data).unwrap();

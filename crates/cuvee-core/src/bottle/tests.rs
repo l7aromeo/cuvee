@@ -1,6 +1,7 @@
 //! Bottle settings on a made-up cxbottle.conf shaped like CrossOver's.
 
 use super::*;
+use crate::testing::tempdir;
 use tempfile::TempDir;
 
 const ID: GpuIdentity = GpuIdentity::CROSSOVER;
@@ -35,7 +36,7 @@ struct B {
 
 impl B {
     fn new(conf: &str) -> B {
-        let dir = TempDir::new().unwrap();
+        let dir = tempdir();
         fs::write(dir.path().join(CONFIG_FILE), conf).unwrap();
         B { dir }
     }
@@ -274,7 +275,7 @@ fn missing_section_is_reported_and_untouched() {
 
 #[test]
 fn folder_without_cxbottle_conf_is_not_a_bottle() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     assert!(matches!(
         inspect(dir.path(), &FAMILY),
         Err(Error::NotBottle { .. })
@@ -300,7 +301,7 @@ fn commented_lines_are_not_entries() {
 
 #[test]
 fn find_lists_bottles_by_name() {
-    let root = TempDir::new().unwrap();
+    let root = tempdir();
     for name in ["DXMT", "D3DMetal"] {
         fs::create_dir_all(root.path().join(name)).unwrap();
         fs::write(root.path().join(name).join(CONFIG_FILE), D3DMETAL_CONF).unwrap();
@@ -321,7 +322,7 @@ fn find_lists_bottles_by_name() {
 
 #[test]
 fn a_bottle_folder_that_cannot_be_read_is_an_error() {
-    let root = TempDir::new().unwrap();
+    let root = tempdir();
     let file = root.path().join("Bottles");
     fs::write(&file, b"not a folder").unwrap();
     assert!(matches!(find(&file, &FAMILY), Err(Error::Io { .. })));
@@ -330,7 +331,7 @@ fn a_bottle_folder_that_cannot_be_read_is_an_error() {
 /// A bottle folder holding a readable D3DMetal bottle, "Games", and one
 /// named "Broken" whose cxbottle.conf `make` puts at the path it is given.
 fn bottles_with_a_broken_one(make: impl FnOnce(&Path)) -> (TempDir, PathBuf) {
-    let root = TempDir::new().unwrap();
+    let root = tempdir();
     for name in ["Games", "Broken"] {
         fs::create_dir_all(root.path().join(name)).unwrap();
     }

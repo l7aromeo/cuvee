@@ -1,6 +1,7 @@
 //! Discovery and preflight on made-up bundles.
 
 use super::*;
+use crate::testing::tempdir;
 use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
@@ -39,7 +40,7 @@ fn bundle(dir: &Path, name: &str, lib: &str, gptk: &[(&str, &str)]) -> PathBuf {
 
 #[test]
 fn reads_a_crossover_27_bundle() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let app = bundle(
         dir.path(),
         "CrossOver Preview.app",
@@ -68,7 +69,7 @@ fn reads_a_crossover_27_bundle() {
 
 #[test]
 fn reads_the_lib64_layout_of_older_versions() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let app = bundle(
         dir.path(),
         "CrossOver.app",
@@ -83,7 +84,7 @@ fn reads_the_lib64_layout_of_older_versions() {
 
 #[test]
 fn refuses_what_is_not_crossover() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let not_app = dir.path().join("CrossOver");
     fs::create_dir_all(&not_app).unwrap();
     let file_app = dir.path().join("File.app");
@@ -123,7 +124,7 @@ fn refuses_what_is_not_crossover() {
 
 #[test]
 fn finds_both_default_bundles_and_nothing_else() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     bundle(dir.path(), "CrossOver.app", "lib", &[]);
     bundle(dir.path(), "CrossOver Preview.app", "lib", &[]);
     bundle(dir.path(), "CrossOver Copy.app", "lib", &[]);
@@ -164,7 +165,7 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let app = bundle(dir.path(), "CrossOver Preview.app", "lib", &[]);
     let install = inspect(&app).unwrap();
     let wine = install.wine_unix_dir.clone().unwrap();
@@ -318,7 +319,7 @@ fn a_keep_folder_that_cannot_be_written_blocks() {
 
 #[test]
 fn a_wrong_library_folder_guess_ends_in_missing_and_writes_nothing() {
-    let dir = TempDir::new().unwrap();
+    let dir = tempdir();
     let app = bundle(dir.path(), "CrossOver.app", "lib", &[]);
     fs::remove_dir_all(app.join(SHARED_SUPPORT).join("lib")).unwrap();
     fs::create_dir_all(app.join(SHARED_SUPPORT).join("lib32/wine/x86_64-unix")).unwrap();

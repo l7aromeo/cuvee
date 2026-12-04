@@ -43,6 +43,10 @@ pub fn tempdir() -> TempDir {
 fn process_folder() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
     FOLDER.get_or_init(|| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one place tests read the temporary folder"
+        )]
         let root = std::env::temp_dir().join(ROOT);
         std::fs::create_dir_all(&root).unwrap();
         let pid = std::process::id();
