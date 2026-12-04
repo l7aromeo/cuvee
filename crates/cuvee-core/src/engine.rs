@@ -143,6 +143,9 @@ pub struct Engine {
     /// The write a job tries inside a bundle before changing it, to learn
     /// whether macOS's App Management lets it.
     bundle_write: fn(&Path) -> std::io::Result<()>,
+    /// This Mac's macOS major version, which decides whether the GPTK
+    /// bottle step turns DLSS on.
+    macos_major: Option<u32>,
 }
 
 impl Engine {
@@ -159,7 +162,16 @@ impl Engine {
             key_store: None,
             bundle_write: app_management::try_write,
             verifier: Box::new(Codesign),
+            macos_major: crate::macos::major(),
         }
+    }
+
+    /// Runs as if on macOS `major`, or on one whose version cannot be
+    /// read.
+    #[cfg(test)]
+    pub(crate) fn with_macos_major(mut self, major: Option<u32>) -> Engine {
+        self.macos_major = major;
+        self
     }
 
     /// Keeps the key that signs GPTK's DLLs in `store`; installing GPTK

@@ -31,8 +31,8 @@ const DXMT_ID_OPTION: &str = "dxgi.customDeviceId";
 const DXMT_NAME_OPTION: &str = "dxgi.customDeviceDesc";
 const DXMT_OPTION_SEPARATOR: char = ';';
 
-mod nvext;
-pub(crate) use nvext::NvidiaSwitch;
+mod switch;
+pub(crate) use switch::{METALFX, NVIDIA_EXTENSION, Switch, SwitchStep};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Backend {

@@ -39,7 +39,10 @@ waits until it quits.
   Yaagl ZZZ OS, has its own Wine and its own page.
 - **Install GPTK.** Apple's Game Porting Toolkit (D3DMetal), downloaded
   from Apple with your own Apple Account and installed into CrossOver. Each
-  D3DMetal bottle gets GPTK's `nvapi64.dll` and `nvngx.dll`.
+  D3DMetal bottle gets GPTK's `nvapi64.dll` and `nvngx.dll`, and DLSS
+  turned on as CrossOver's own setting does it (`D3DM_ENABLE_METALFX=1`
+  and `DXMT_ENABLE_NVEXT=1`, each where it sets none) on macOS 26 or
+  later. Without that switch D3DMetal reports an AMD card.
 - **Install DXMT.** A [DXMT](https://github.com/3Shain/dxmt) release, or a
   recent build of its main branch, installed into CrossOver or Yaagl with
   an NVAPI that reports the runner's card. Direct3D 12 is optional, and on
@@ -68,7 +71,7 @@ it.
   them ad hoc, and it replaces the runner's D3DMetal and DXMT folders. The
   runner's own code signature no longer covers those files.
 - In a CrossOver bottle it changes `cxbottle.conf` (the card the backend
-  reports, and `DXMT_ENABLE_NVEXT`), adds Cuvee's own root certificate to
+  reports, `D3DM_ENABLE_METALFX` and `DXMT_ENABLE_NVEXT`), adds Cuvee's own root certificate to
   the trusted roots in `user.reg`, and puts DLLs into `system32`. Restore
   takes out only what Cuvee added.
 - The DLLs it puts into bottles are signed by Cuvee's own certificate

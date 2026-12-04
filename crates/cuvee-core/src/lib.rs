@@ -23,6 +23,7 @@ mod gptk;
 mod identity;
 mod jobs;
 mod macho;
+mod macos;
 mod net;
 mod patch;
 mod paths;

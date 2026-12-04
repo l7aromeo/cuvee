@@ -8,6 +8,7 @@ use crate::crossover::ProcessProbe;
 use crate::dxmt::DxmtSource;
 use crate::dxmt::nvapi::tests::pe::Dll;
 use crate::dxmt::payload::tests::builtin_dll;
+use crate::engine::gptk_jobs::NVEXT_RECORD;
 use crate::gptk::install::testing::signed_dll;
 use crate::identity::Card;
 use crate::report::Outcome;

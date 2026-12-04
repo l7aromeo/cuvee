@@ -136,11 +136,11 @@ fn gptk_dirs(lib: &Path) -> Vec<GptkDir> {
     found
 }
 
-fn read_plist(path: &Path) -> Option<plist::Value> {
+pub(crate) fn read_plist(path: &Path) -> Option<plist::Value> {
     plist::Value::from_file(path).ok()
 }
 
-fn plist_string(info: &plist::Value, key: &str) -> Option<String> {
+pub(crate) fn plist_string(info: &plist::Value, key: &str) -> Option<String> {
     info.as_dictionary()?
         .get(key)?
         .as_string()

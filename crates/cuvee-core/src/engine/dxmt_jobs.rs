@@ -62,7 +62,7 @@ use super::Engine;
 use super::gptk_jobs::{
     KEPT_FOR_DLLS, NOT_TRUSTED, free_space, outcome_of, space_blockers, untouched,
 };
-use crate::bottle::{self, Backend, Bottle, NvidiaSwitch};
+use crate::bottle::{self, Backend, Bottle, Switch, SwitchStep};
 use crate::certstore::RootTrust;
 use crate::crossover::{self, CrossOverInstall, not_writable};
 use crate::downloads::{Expected, Found, Kind, Shelf};
@@ -109,9 +109,6 @@ const CANCELLED_BEFORE_BOTTLE: &str = "Cancelled before DXMT reached it, so it w
 const D3DMETAL_BOTTLE: &str = "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK.";
 /// Why a bottle is left alone when no signing root is kept to trust.
 const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as it was.";
-/// In a bottle's keep folder, the note that its DXMT_ENABLE_NVEXT is
-/// Cuvee's.
-const NVEXT_RECORD: &str = "nvext.added";
 
 /// A runner a DXMT job works on.
 enum Runner {
@@ -308,7 +305,7 @@ impl Engine {
                             (Some(root), true) => untouched(trust.status(root), KEPT_FOR_DLLS),
                             (None, true) => untouched(trust.status_without_root(), KEPT_FOR_DLLS),
                         };
-                        files.splice(0..0, [trusted, switch.unset()]);
+                        files.splice(0..0, [trusted, switch.unset(SwitchStep::Dxmt)]);
                         files
                     },
                 )
@@ -465,7 +462,7 @@ impl Engine {
                             trusted.after,
                             FileState::Patched | FileState::OwnValues { .. }
                         );
-                        let mut files = vec![trusted, switch.set()];
+                        let mut files = vec![trusted, switch.set(SwitchStep::Dxmt)];
                         for dll in MIRRORED {
                             files.push(if trusts {
                                 mirror.mirror(dll, &source.dll_64(dll), root, Copier::Dxmt)
@@ -503,10 +500,9 @@ impl Engine {
 
     /// The trusted root, the NVIDIA switch and the mirrored DLLs of the
     /// bottle at `dir`.
-    fn dxmt_bottle(&self, dir: &Path) -> (RootTrust, NvidiaSwitch, Mirror) {
+    fn dxmt_bottle(&self, dir: &Path) -> (RootTrust, Switch, Mirror) {
         let (trust, mirror) = self.bottle_mirror(dir);
-        let switch = NvidiaSwitch::new(dir, self.paths.bottle(dir).join(NVEXT_RECORD));
-        (trust, switch, mirror)
+        (trust, self.nvidia_switch(dir), mirror)
     }
 
     /// The bottle at `dir` as the bottle steps left it: whether it trusts
@@ -531,7 +527,7 @@ impl Engine {
         gate: std::result::Result<T, TargetOutcome>,
         root: Option<&Certificate>,
         sink: &dyn JobSink,
-        act: impl FnOnce(T, &RootTrust, &NvidiaSwitch, &Mirror) -> Vec<FileReport>,
+        act: impl FnOnce(T, &RootTrust, &Switch, &Mirror) -> Vec<FileReport>,
     ) -> DxmtBottleResult {
         let (trust, switch, mirror) = self.dxmt_bottle(&bottle.dir);
         let (outcome, files) = match gate {
