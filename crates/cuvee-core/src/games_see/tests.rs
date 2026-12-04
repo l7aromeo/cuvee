@@ -172,6 +172,7 @@ fn values(r: LayerReport) -> LayerReport {
         verdict: Verdict::Unread,
         short_of_card: None,
         remedies: Vec::new(),
+        old_driver: false,
         ..r
     }
 }
@@ -255,6 +256,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             remedies: vec![Remedy::GpuIdentity],
             left_as_is: None,
             mac_gpu: false,
+            old_driver: false,
             tells: Some("RTX 4090".into()),
             unsupported: None,
             named_games: None,
@@ -278,6 +280,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             remedies: vec![Remedy::Dxmt],
             left_as_is: None,
             mac_gpu: false,
+            old_driver: false,
             tells: Some("RTX 4090".into()),
             unsupported: None,
             named_games: None,
@@ -724,6 +727,7 @@ fn a_patched_yaagl_tells_its_rtx_4090_in_every_layer() {
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: false,
+            old_driver: false,
             tells: Some("RTX 4090".into()),
             unsupported: None,
             named_games: None,
@@ -1313,6 +1317,7 @@ fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: false,
+            old_driver: false,
             tells: Some("RTX 5090".into()),
             unsupported: None,
             named_games: None,
@@ -1531,6 +1536,22 @@ fn a_driver_other_than_the_pick_s_is_said_alone() {
         nvapi.short_of_card.as_deref(),
         Some("D3DMetal's NVAPI reports driver 621.24 (r616_41), not the RTX 5090's.")
     );
+    assert!(nvapi.old_driver);
+}
+
+#[test]
+fn a_row_off_by_its_card_and_driver_is_not_off_by_its_driver_alone() {
+    // The earlier tool's RTX 5090 with driver 621.24, the RTX 4090 picked.
+    let c = CrossOver::new(1, false);
+    c.put_all(last_other);
+    let layers = c.engine.games_see(&c.app, Card::Rtx4090).unwrap().layers;
+    let nvapi = row(&layers, Layer::Nvapi, D3DMETAL);
+    assert_eq!(nvapi.verdict, Verdict::Other);
+    assert_eq!(
+        nvapi.short_of_card.as_deref(),
+        Some("D3DMetal's NVAPI reports RTX 5090, not the RTX 4090.")
+    );
+    assert!(!nvapi.old_driver);
 }
 
 #[test]
@@ -1572,6 +1593,7 @@ fn wine_s_shipped_driver_is_other_than_the_pick_s() {
         wine.short_of_card.as_deref(),
         Some("Wine reports driver 35.0.15.6094, not the RTX 5090's.")
     );
+    assert!(wine.old_driver);
     assert_eq!(wine.remedies, [Remedy::GpuIdentity]);
 }
 

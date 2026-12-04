@@ -1657,6 +1657,7 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
         ],
         left_as_is: Some("Cuvee leaves this nvapi64.dll as it is.".into()),
         mac_gpu: false,
+        old_driver: true,
         tells: Some("RTX 5090".into()),
         unsupported: Some(core::Unsupported {
             file: "nvapi64.dll".into(),
@@ -1682,6 +1683,7 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
             verdict: Verdict::Other,
             short_of_card: Some("DXMT's NVAPI reports RTX 5090, not the RTX 4090.".into()),
             runner_wide: false,
+            old_driver: true,
             folders: Vec::new(),
             remedies: vec![
                 Remedy::GpuIdentity,
@@ -1757,6 +1759,7 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: true,
+            old_driver: false,
             tells: None,
             unsupported: None,
             named_games: None,

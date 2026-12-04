@@ -43,7 +43,8 @@
 //!    as run by. A row naming the Apple GPU, or reporting a vendor,
 //!    device, name or driver other than the identity's, is `Other`, and
 //!    `short_of_card` says what it reports instead, naming the backend
-//!    that serves it. NVAPI rows carry no ids: DXMT's NVAPI takes its PCI
+//!    that serves it; one off by its driver alone is also `old_driver`.
+//!    NVAPI rows carry no ids: DXMT's NVAPI takes its PCI
 //!    id from DXGI at run time (its `parsePciId`), and where D3DMetal's
 //!    takes its id is not known. So NVAPI is judged by the short name it
 //!    gives. Drivers are compared as NVIDIA's number, whichever form a row
@@ -235,6 +236,10 @@ pub struct LayerReport {
     /// Whether the layer names the Apple GPU, as Metal names it
     /// (rule 2).
     pub mac_gpu: bool,
+    /// Whether the row is off the picked card by its driver alone: no other
+    /// value it reports differs from the card's. Cuvee's driver is the
+    /// highest a driver's digits hold, so the row's is older.
+    pub old_driver: bool,
     /// What the layer reports, in a few words (rule 2); `None` when nothing
     /// could be read.
     pub tells: Option<String>,
@@ -322,6 +327,7 @@ impl LayerReport {
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: false,
+            old_driver: false,
             tells: None,
             unsupported: None,
             named_games: None,
@@ -565,6 +571,7 @@ fn wine_devices(
         remedies: Vec::new(),
         left_as_is: None,
         mac_gpu: false,
+        old_driver: false,
         tells: None,
         unsupported: win32u_unsupported,
         named_games: None,
@@ -824,6 +831,7 @@ fn bottle_d3dmetal_dxgi(read: &D3dmetalRead, bottle: &Path, settings: &GpuSettin
         remedies: Vec::new(),
         left_as_is: None,
         mac_gpu: false,
+        old_driver: false,
         tells: None,
         unsupported: None,
         named_games: read.named_games.clone(),
@@ -1006,6 +1014,7 @@ fn dxmt_dxgi(
         source: sets_any.then(|| file.to_path_buf()),
         why_unknown: name.is_none().then(|| DXMT_NAMES_MAC.to_owned()),
         mac_gpu: name.is_none(),
+        old_driver: false,
         card: name,
         vendor_id,
         device_id,
@@ -1301,6 +1310,7 @@ fn judged(mut see: GamesSee, own: &GpuIdentity, scope: &Scope) -> GamesSee {
     for (row, apart) in see.layers.iter_mut().zip(apart) {
         let told = not_own(row, own);
         row.verdict = verdict(row, &told);
+        row.old_driver = told == [Told::Driver];
         if row.verdict == Verdict::Other && !row.runner_wide {
             row.short_of_card = Some(short_of_card(row, &told, own, apart));
             row.remedies = remedies(row, &told, own, scope);

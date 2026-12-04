@@ -1314,6 +1314,9 @@ pub struct LayerReport {
     /// Whether the layer is the runner's own reading shown on a bottle:
     /// the runner's card says what it reports and fixes it.
     pub runner_wide: bool,
+    /// Whether the layer is off the picked card by its driver alone, which
+    /// is older than Cuvee's.
+    pub old_driver: bool,
     /// The folders of the layer's backend it was read in, where a runner
     /// has several; every folder that reads the same. Empty where the
     /// backend has one folder.
@@ -1434,6 +1437,7 @@ impl From<core::LayerReport> for LayerReport {
             verdict: report.verdict.into(),
             short_of_card: report.short_of_card,
             runner_wide: report.runner_wide,
+            old_driver: report.old_driver,
             folders: report.folders,
             remedies: report.remedies.into_iter().map(Into::into).collect(),
             left_as_is: report.left_as_is,
