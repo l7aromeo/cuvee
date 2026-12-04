@@ -8,17 +8,31 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
-const ADDR_SITE: usize = 8;
+/// The site found by the code around it, between [`BEFORE_A`] and
+/// [`AFTER_A`].
+const CONTEXT_SITE: usize = 8;
+const BEFORE_A: &[u8; 4] = b"CTXA";
+const AFTER_A: &[u8; 4] = b"ENDA";
 const UNIQUE_SITE: usize = 32;
 const ORIG_A: [u8; 4] = [1, 2, 3, 4];
 const CURR_A: [u8; 4] = [9, 9, 9, 9];
 const EARL_A: [u8; 4] = [7, 7, 7, 7];
 
+/// A site of `__text` between `before` and `after`.
+fn around(before: &[u8], after: &[u8]) -> Locator {
+    Locator::Context {
+        segment: "__TEXT",
+        section: "__text",
+        before: Pattern::exact(before),
+        after: Pattern::exact(after),
+    }
+}
+
 fn sites() -> Vec<Site> {
     vec![
         Site::new(
-            "addressed",
-            Locator::Address((TEXT_OFFSET + ADDR_SITE) as u64),
+            "in context",
+            around(BEFORE_A, AFTER_A),
             Pattern::exact(&ORIG_A),
             CURR_A.to_vec(),
             vec![Some(EARL_A.to_vec())],
@@ -33,11 +47,13 @@ fn sites() -> Vec<Site> {
     ]
 }
 
-/// An image with `a` at the addressed site and `b` at the searched one;
+/// An image with `a` at the site in context and `b` at the searched one;
 /// `variant` changes a byte outside both, making another build.
 fn build(a: &[u8; 4], b: &[u8; 4], variant: u8, signature: &[u8]) -> Vec<u8> {
     let mut text = vec![0u8; 64];
-    text[ADDR_SITE..ADDR_SITE + 4].copy_from_slice(a);
+    text[CONTEXT_SITE - 4..CONTEXT_SITE].copy_from_slice(BEFORE_A);
+    text[CONTEXT_SITE..CONTEXT_SITE + 4].copy_from_slice(a);
+    text[CONTEXT_SITE + 4..CONTEXT_SITE + 8].copy_from_slice(AFTER_A);
     text[UNIQUE_SITE..UNIQUE_SITE + 4].copy_from_slice(b);
     text[60] = variant;
     image(&text, signature)
@@ -87,7 +103,7 @@ impl Setup {
             } else {
                 root.join("app/lib.so")
             },
-            sites: sites(),
+            layouts: vec![sites()],
             keep: files("keep"),
             legacy: vec![files("legacy")],
         };
@@ -182,7 +198,7 @@ fn earlier_entry_equal_to_the_original_counts_as_earlier_beside_patched_sites() 
     let sites = vec![
         Site::new(
             "changed",
-            Locator::Address((TEXT_OFFSET + ADDR_SITE) as u64),
+            around(BEFORE_A, AFTER_A),
             Pattern::exact(&ORIG_A),
             CURR_A.to_vec(),
             vec![Some(EARL_A.to_vec())],
@@ -713,4 +729,123 @@ fn first_slice_offset(data: &[u8]) -> usize {
     } else {
         0
     }
+}
+
+/// A second build of the made-up file: its one site sits elsewhere, in
+/// other code.
+const CONTEXT_SITE_B: usize = 40;
+const BEFORE_B: &[u8; 4] = b"CTXB";
+const AFTER_B: &[u8; 4] = b"ENDB";
+const ORIG_B: [u8; 4] = [5, 6, 7, 8];
+const CURR_B: [u8; 4] = [8, 8, 8, 8];
+
+fn sites_b() -> Vec<Site> {
+    vec![Site::new(
+        "in context in b",
+        around(BEFORE_B, AFTER_B),
+        Pattern::exact(&ORIG_B),
+        CURR_B.to_vec(),
+        vec![],
+    )]
+}
+
+/// The second build, holding `at_b` at its site.
+fn build_b(at_b: &[u8; 4]) -> Vec<u8> {
+    let mut text = vec![0u8; 64];
+    put_b(&mut text, 0, at_b);
+    image(&text, b"vendor signature")
+}
+
+/// The second build's site, holding `at_b`, with its context, in `data`
+/// whose `__text` starts at `text`.
+fn put_b(data: &mut [u8], text: usize, at_b: &[u8; 4]) {
+    let at = text + CONTEXT_SITE_B;
+    data[at - 4..at].copy_from_slice(BEFORE_B);
+    data[at..at + 4].copy_from_slice(at_b);
+    data[at + 4..at + 8].copy_from_slice(AFTER_B);
+}
+
+fn layouts() -> Vec<Vec<Site>> {
+    vec![sites(), sites_b()]
+}
+
+/// A target that knows both builds.
+fn both_builds(installed: &[u8]) -> Setup {
+    let mut s = Setup::new(installed);
+    s.target.layouts = layouts();
+    s
+}
+
+#[test]
+fn a_file_is_judged_by_the_one_layout_it_holds_forms_of() {
+    let first = Inspection::of_layouts(original(), &layouts());
+    assert_eq!((first.state, first.layout), (FileState::Original, 0));
+    let second = Inspection::of_layouts(build_b(&ORIG_B), &layouts());
+    assert_eq!((second.state, second.layout), (FileState::Original, 1));
+    let patched = Inspection::of_layouts(build_b(&CURR_B), &layouts());
+    assert_eq!((patched.state, patched.layout), (FileState::Patched, 1));
+}
+
+#[test]
+fn layouts_that_miss_for_the_same_reason_say_it_once() {
+    let unknown = build_b(&[0xAA; 4]);
+    assert_eq!(
+        Inspection::of_layouts(unknown.clone(), &[sites(), sites()]).state,
+        Inspection::of(unknown, &sites()).state
+    );
+}
+
+#[test]
+fn a_file_no_layout_knows_is_unrecognised_saying_why_for_each() {
+    let FileState::Unrecognised { reason } =
+        Inspection::of_layouts(build_b(&[0xAA; 4]), &layouts()).state
+    else {
+        panic!("judged a file no layout knows");
+    };
+    assert!(reason.contains("in context: "), "{reason}");
+    assert!(reason.contains("in context in b: "), "{reason}");
+}
+
+#[test]
+fn a_file_no_layout_is_given_for_is_unrecognised() {
+    let FileState::Unrecognised { reason } = Inspection::of_layouts(original(), &[]).state else {
+        panic!("a file no layout is given for is unrecognised");
+    };
+    assert_eq!(reason, "the engine knows no build of this file");
+}
+
+#[test]
+fn a_file_two_layouts_know_is_unrecognised_rather_than_guessed() {
+    let mut data = original();
+    put_b(&mut data, TEXT_OFFSET, &ORIG_B);
+    let FileState::Unrecognised { reason } = Inspection::of_layouts(data, &layouts()).state else {
+        panic!("picked one of two builds the file fits");
+    };
+    assert_eq!(reason, MORE_THAN_ONE_BUILD);
+}
+
+#[test]
+fn apply_writes_the_sites_of_the_layout_the_file_holds() {
+    let s = both_builds(&build_b(&ORIG_B));
+    let report = apply(&s.target, &FakeSigner::default());
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.after, FileState::Patched);
+    let installed = s.installed();
+    let at = TEXT_OFFSET + CONTEXT_SITE_B;
+    assert_eq!(installed[at..at + 4], CURR_B);
+    assert_eq!(s.kept(), Some(build_b(&ORIG_B)));
+}
+
+#[test]
+fn restore_never_puts_a_kept_original_of_another_layout_back() {
+    let installed = build_b(&CURR_B);
+    let s = both_builds(&installed);
+    s.put_kept(&s.target.keep, &original());
+    let report = restore(&s.target, &FakeSigner::default());
+    assert!(
+        matches!(report.outcome, Outcome::Refused { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(s.installed(), installed);
 }

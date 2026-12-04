@@ -84,6 +84,18 @@ public struct GamesSee: Sendable, Hashable {
         }
     }
 
+    /// The games each D3DMetal names itself, once per GPTK folder, for the
+    /// Log; the card and bottle rows leave them out.
+    public var namedGames: [NamedGamesList] {
+        let named = readings.filter { $0.unsupported == nil && !($0.namedGames ?? []).isEmpty }
+        // The folder is named only where several D3DMetals name games.
+        let folders = Set(named.compactMap(\.gptkFolder))
+        return Self.distinct(
+            named.map { reading in
+                NamedGamesList(folder: folders.count > 1 ? reading.gptkFolder : nil, games: reading.namedGames ?? [])
+            })
+    }
+
     /// The files Cuvee reads but leaves as they are where their layer
     /// agrees, once each; a disagreeing reading says it in its warning, and
     /// a build Cuvee does not know in its plain line.
@@ -104,6 +116,33 @@ public struct GamesSee: Sendable, Hashable {
         if !differing.isEmpty { return .differs(differing) }
         if ofLayer.allSatisfy(\.isUnknown) { return .unknown(ofLayer.compactMap(\.whyUnknown)) }
         return .agrees
+    }
+}
+
+/// The games one D3DMetal names itself, with the GPU it gives them while
+/// DLSS is off.
+public struct NamedGamesList: Sendable, Hashable {
+    /// The GPTK folder, where the runner has several.
+    public var folder: String?
+    public var games: [NamedGame]
+
+    /// Whether the games keep their own device once DLSS switches them to
+    /// NVIDIA. 3.0 stores a device in each game's record, which the switch
+    /// leaves; 4.0b3 stores none and takes NVIDIA's from its vendor table.
+    var keepDeviceUnderDLSS: Bool { games.contains { $0.device != nil } }
+
+    /// The Log's line: what DLSS does to the games, then each game and what
+    /// D3DMetal reports for it.
+    public var logLine: String {
+        let which = folder.map { " in \($0)" } ?? ""
+        let count = games.count == 1 ? "1 game" : "\(games.count) games"
+        let withDLSS =
+            keepDeviceUnderDLSS
+            ? "see NVIDIA but keep their own device unless the bottle sets D3DM_DEVICE_ID"
+            : "see the card like every other game"
+        return "D3DMetal\(which) names \(count), which keep their own GPU while DLSS is off; "
+            + "with DLSS on (D3DM_ENABLE_METALFX and nvngx.dll) they \(withDLSS): "
+            + games.map(\.described).joined(separator: "; ")
     }
 }
 
@@ -185,6 +224,38 @@ public enum Remedy: Sendable, Hashable {
     case card(Card)
     /// Installing a DXMT build whose NVAPI Cuvee can patch.
     case otherDXMTBuild
+    /// This bottle's GPTK step, which turns its DLSS switch on and copies
+    /// nvngx.dll, so D3DMetal reports NVIDIA's vendor.
+    case bottleGPTK(URL)
+}
+
+/// A game D3DMetal names in its own list, by its executable, with the
+/// vendor and, where D3DMetal keeps one per game, the device it reports.
+public struct NamedGame: Sendable, Hashable {
+    public var exe: String
+    public var vendor: UInt16
+    public var device: UInt16?
+
+    public init(exe: String, vendor: UInt16, device: UInt16? = nil) {
+        self.exe = exe
+        self.vendor = vendor
+        self.device = device
+    }
+
+    /// The game with what D3DMetal reports for it, as the Log says it:
+    /// "Game.exe: Apple" or "Game.exe: NVIDIA, device 2684".
+    public var described: String {
+        let vendorName = Self.vendorNames[vendor] ?? String(format: "vendor %04X", vendor)
+        guard let device, device != 0 else { return "\(exe): \(vendorName)" }
+        return "\(exe): \(vendorName), device \(String(format: "%04X", device))"
+    }
+
+    /// PCI vendor ids, as D3DMetal gives them to the games it names.
+    static let nvidia: UInt16 = 0x10DE
+    static let amd: UInt16 = 0x1002
+    static let apple: UInt16 = 0x106B
+    static let intel: UInt16 = 0x8086
+    static let vendorNames: [UInt16: String] = [nvidia: "NVIDIA", amd: "AMD", apple: "Apple", intel: "Intel"]
 }
 
 /// One of the places a game asks which card it runs on.
@@ -245,11 +316,15 @@ public struct LayerReading: Sendable, Hashable {
     /// The file it was read from, when it is of a build Cuvee does not
     /// know and leaves as shipped.
     public var unsupported: UnsupportedFile?
+    /// On D3DMetal's DXGI readings, the games D3DMetal names itself, which
+    /// keep what it gives them; nil elsewhere or when the list was not read.
+    public var namedGames: [NamedGame]?
 
     public init(
         layer: GamesSeeLayer, backend: GraphicsBackend? = nil, source: String? = nil, card: String? = nil,
         deviceID: UInt16? = nil, driver: String? = nil, whyUnknown: String? = nil, disagreement: String? = nil,
-        remedies: [Remedy] = [], leftAsIs: String? = nil, tells: String? = nil, unsupported: UnsupportedFile? = nil
+        remedies: [Remedy] = [], leftAsIs: String? = nil, tells: String? = nil, unsupported: UnsupportedFile? = nil,
+        namedGames: [NamedGame]? = nil
     ) {
         self.layer = layer
         self.backend = backend
@@ -263,6 +338,18 @@ public struct LayerReading: Sendable, Hashable {
         self.leftAsIs = leftAsIs
         self.tells = tells
         self.unsupported = unsupported
+        self.namedGames = namedGames
+    }
+
+    /// The GPTK folder whose D3DMetal it was read from, such as
+    /// `apple_gptk3`: the folder holding D3DMetal's `external` folder.
+    var gptkFolder: String? {
+        guard backend == .d3dmetal, let source else { return nil }
+        let parts = URL(filePath: source).pathComponents
+        guard let external = parts.lastIndex(of: "external"), external > 0, parts[external - 1] != "/" else {
+            return nil
+        }
+        return parts[external - 1]
     }
 
     /// True when it reports nothing that could be read.

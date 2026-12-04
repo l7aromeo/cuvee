@@ -1637,6 +1637,9 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
             core::Remedy::BottleDxmt {
                 bottle: PathBuf::from("/Bottles/Games"),
             },
+            core::Remedy::BottleGptk {
+                bottle: PathBuf::from("/Bottles/Games"),
+            },
             core::Remedy::Setting {
                 setting: "D3DM_DEVICE_ID".into(),
                 file: PathBuf::from("/Bottles/Games/cxbottle.conf"),
@@ -1653,6 +1656,11 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
             file: "nvapi64.dll".into(),
             detail: "its card name is found 2 times".into(),
         }),
+        named_games: Some(vec![core::NamedGame {
+            exe: "Game.exe".into(),
+            vendor: 0x106b,
+            device: Some(0),
+        }]),
     });
     assert_eq!(
         report,
@@ -1675,6 +1683,9 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
                 Remedy::BottleDxmt {
                     bottle: "/Bottles/Games".into(),
                 },
+                Remedy::BottleGptk {
+                    bottle: "/Bottles/Games".into(),
+                },
                 Remedy::Setting {
                     setting: "D3DM_DEVICE_ID".into(),
                     file: "/Bottles/Games/cxbottle.conf".into(),
@@ -1690,6 +1701,11 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
                 file: "nvapi64.dll".into(),
                 detail: "its card name is found 2 times".into(),
             }),
+            named_games: Some(vec![NamedGame {
+                exe: "Game.exe".into(),
+                vendor: 0x106b,
+                device: Some(0),
+            }]),
         }
     );
 }
@@ -1719,6 +1735,7 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
             mac_gpu: true,
             tells: None,
             unsupported: None,
+            named_games: None,
         })
         .collect(),
     });

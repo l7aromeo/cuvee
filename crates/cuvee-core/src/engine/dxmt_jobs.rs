@@ -31,17 +31,22 @@
 //!    runner changed, the report says which changed and which were left.
 //! 5. Each runner and each bottle gets one outcome and is read again from
 //!    disk after.
-//! 6. A bottle that runs games with DXMT gets Cuvee's root, then
-//!    DXMT_ENABLE_NVEXT=1 where it sets none, then nvapi64.dll and
+//! 6. A bottle that runs games with DXMT gets Cuvee's root, then DLSS's
+//!    pair as CrossOver's DLSS setting writes it, each where the bottle
+//!    sets none: D3DM_ENABLE_METALFX=1 from macOS 26 on, as CrossOver
+//!    keeps it off below, and DXMT_ENABLE_NVEXT=1 on any macOS. Writing
+//!    one alone would not last, since CrossOver syncs the pair when it
+//!    loads the bottle. Then nvapi64.dll and
 //!    nvngx.dll from the first CrossOver of the job that ends with Cuvee's
 //!    DXMT; with no runner named, from the first CrossOver found that holds
 //!    Cuvee's DXMT, saying so when others found hold other builds. A DLL
 //!    goes in only when its signature holds. A bottle of another backend,
 //!    or with no such CrossOver, is left alone, saying why. A bottle's own
-//!    DXMT_ENABLE_NVEXT is kept, "0" included.
+//!    value of either key is kept, "0" included.
 //! 7. Restore puts back what DXMT's copies replaced and leaves GPTK's,
-//!    takes out DXMT_ENABLE_NVEXT only where Cuvee added it, then Cuvee's
-//!    roots once no DLL in the bottle is Cuvee's copy.
+//!    takes out each of the pair only where Cuvee added it and the GPTK
+//!    step does not rely on it, then Cuvee's roots once no DLL in the
+//!    bottle is Cuvee's copy.
 //!
 //! Why a bottle takes DXMT's DLLs: its `system32` copy is a Wine
 //! placeholder, which makes Wine load DXMT's builtin, so a game's process
@@ -62,7 +67,7 @@ use super::Engine;
 use super::gptk_jobs::{
     KEPT_FOR_DLLS, NOT_TRUSTED, free_space, outcome_of, space_blockers, untouched,
 };
-use crate::bottle::{self, Backend, Bottle, NvidiaSwitch};
+use crate::bottle::{self, Backend, Bottle, Switch, SwitchStep};
 use crate::certstore::RootTrust;
 use crate::crossover::{self, CrossOverInstall, not_writable};
 use crate::downloads::{Expected, Found, Kind, Shelf};
@@ -109,9 +114,6 @@ const CANCELLED_BEFORE_BOTTLE: &str = "Cancelled before DXMT reached it, so it w
 const D3DMETAL_BOTTLE: &str = "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK.";
 /// Why a bottle is left alone when no signing root is kept to trust.
 const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as it was.";
-/// In a bottle's keep folder, the note that its DXMT_ENABLE_NVEXT is
-/// Cuvee's.
-const NVEXT_RECORD: &str = "nvext.added";
 
 /// A runner a DXMT job works on.
 enum Runner {
@@ -293,7 +295,7 @@ impl Engine {
                     Ok(()),
                     root.as_ref(),
                     sink,
-                    |(), trust, switch, mirror| {
+                    |(), trust, switches, mirror| {
                         // The DLLs go first, the root they need last, and
                         // only once none is Cuvee's copy; the report still
                         // lists the root first.
@@ -308,7 +310,8 @@ impl Engine {
                             (Some(root), true) => untouched(trust.status(root), KEPT_FOR_DLLS),
                             (None, true) => untouched(trust.status_without_root(), KEPT_FOR_DLLS),
                         };
-                        files.splice(0..0, [trusted, switch.unset()]);
+                        let switches = switches.iter().map(|s| s.unset(SwitchStep::Dxmt));
+                        files.splice(0..0, std::iter::once(trusted).chain(switches));
                         files
                     },
                 )
@@ -459,13 +462,14 @@ impl Engine {
                     gate,
                     root,
                     sink,
-                    |((source, _), root), trust, switch, mirror| {
+                    |((source, _), root), trust, _, mirror| {
                         let trusted = trust.set(root);
                         let trusts = matches!(
                             trusted.after,
                             FileState::Patched | FileState::OwnValues { .. }
                         );
-                        let mut files = vec![trusted, switch.set()];
+                        let mut files = vec![trusted];
+                        files.extend(self.dlss_on(&bottle.dir, SwitchStep::Dxmt));
                         for dll in MIRRORED {
                             files.push(if trusts {
                                 mirror.mirror(dll, &source.dll_64(dll), root, Copier::Dxmt)
@@ -501,25 +505,24 @@ impl Engine {
             .collect()
     }
 
-    /// The trusted root, the NVIDIA switch and the mirrored DLLs of the
+    /// The trusted root, DLSS's switches and the mirrored DLLs of the
     /// bottle at `dir`.
-    fn dxmt_bottle(&self, dir: &Path) -> (RootTrust, NvidiaSwitch, Mirror) {
+    fn dxmt_bottle(&self, dir: &Path) -> (RootTrust, [Switch; 2], Mirror) {
         let (trust, mirror) = self.bottle_mirror(dir);
-        let switch = NvidiaSwitch::new(dir, self.paths.bottle(dir).join(NVEXT_RECORD));
-        (trust, switch, mirror)
+        (trust, self.dlss_switches(dir), mirror)
     }
 
     /// The bottle at `dir` as the bottle steps left it: whether it trusts
     /// Cuvee's root (the one kept, if any), each mirrored DLL with whose
     /// copy it is, and whether Cuvee added DXMT_ENABLE_NVEXT.
     pub(crate) fn bottle_status(&self, dir: &Path) -> (FileState, Vec<MirroredDll>, bool) {
-        let (trust, switch, mirror) = self.dxmt_bottle(dir);
+        let (trust, _, mirror) = self.dxmt_bottle(dir);
         let trusted = match signing::kept_root(&self.paths.signing()) {
             Some(root) => trust.state(&root),
             None => trust.status_without_root().after,
         };
         let dlls = MIRRORED.map(|dll| mirror.view(dll)).to_vec();
-        (trusted, dlls, switch.added())
+        (trusted, dlls, self.nvidia_switch(dir).added())
     }
 
     /// One bottle's part of a job: `act` with what `gate` lets it have,
@@ -531,9 +534,9 @@ impl Engine {
         gate: std::result::Result<T, TargetOutcome>,
         root: Option<&Certificate>,
         sink: &dyn JobSink,
-        act: impl FnOnce(T, &RootTrust, &NvidiaSwitch, &Mirror) -> Vec<FileReport>,
+        act: impl FnOnce(T, &RootTrust, &[Switch; 2], &Mirror) -> Vec<FileReport>,
     ) -> DxmtBottleResult {
-        let (trust, switch, mirror) = self.dxmt_bottle(&bottle.dir);
+        let (trust, switches, mirror) = self.dxmt_bottle(&bottle.dir);
         let (outcome, files) = match gate {
             Err(outcome) => {
                 sink.log(&format!(
@@ -541,19 +544,17 @@ impl Engine {
                     jobs::bottle_prefix(&bottle.name),
                     outcome.reason().unwrap_or_default()
                 ));
-                let mut files = vec![
-                    match root {
-                        Some(root) => trust.status(root),
-                        None => trust.status_without_root(),
-                    },
-                    switch.status(),
-                ];
+                let mut files = vec![match root {
+                    Some(root) => trust.status(root),
+                    None => trust.status_without_root(),
+                }];
+                files.extend(switches.iter().map(Switch::status));
                 files.extend(MIRRORED.map(|dll| mirror.status(dll)));
                 (outcome, files)
             }
             Ok(given) => {
                 sink.step(step);
-                let files = act(given, &trust, &switch, &mirror);
+                let files = act(given, &trust, &switches, &mirror);
                 super::log_files(sink, &jobs::bottle_prefix(&bottle.name), &files);
                 (jobs::fold(&files), files)
             }
@@ -626,15 +627,14 @@ impl Engine {
             reasons.extend(self.others_running(&crossovers));
         }
         for bottle in changing {
-            let (trust, switch, mirror) = self.dxmt_bottle(&bottle.dir);
+            let (trust, switches, mirror) = self.dxmt_bottle(&bottle.dir);
             let (mut existing, mut created) = mirror.written();
-            existing.extend([
-                trust.user_reg,
-                trust.added_record.clone(),
-                switch.config(),
-                switch.added_record.clone(),
-            ]);
-            created.extend([trust.added_record, switch.added_record]);
+            existing.extend([trust.user_reg, trust.added_record.clone()]);
+            created.push(trust.added_record);
+            for switch in switches {
+                existing.extend([switch.config(), switch.added_record.clone()]);
+                created.push(switch.added_record);
+            }
             reasons.extend(not_writable(&existing, &created));
         }
         let places: Vec<&Place> = named.iter().map(|(_, place)| place).collect();

@@ -204,6 +204,7 @@ impl Fixture {
             .with_verifier(Box::new(crate::testing::AcceptApple))
             .with_process_probe(Box::new(Running(Vec::new())))
             .with_signer(Box::new(FakeSigner::default()))
+            .with_macos_major(Some(METALFX_MACOS))
     }
 
     fn cookies() -> AppleCookies {
@@ -618,16 +619,22 @@ fn all(
     after: FileState,
     outcome: Outcome,
 ) -> Vec<(String, FileState, FileState, Outcome)> {
-    [crate::TRUSTED_ROOT, MIRRORED[0], MIRRORED[1]]
-        .map(|label| {
-            (
-                label.to_owned(),
-                before.clone(),
-                after.clone(),
-                outcome.clone(),
-            )
-        })
-        .to_vec()
+    [
+        crate::TRUSTED_ROOT,
+        METALFX.key,
+        NVIDIA_EXTENSION.key,
+        MIRRORED[0],
+        MIRRORED[1],
+    ]
+    .map(|label| {
+        (
+            label.to_owned(),
+            before.clone(),
+            after.clone(),
+            outcome.clone(),
+        )
+    })
+    .to_vec()
 }
 
 #[test]
@@ -708,19 +715,24 @@ fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
         .unwrap();
     assert_eq!(bottle_outcomes(&restored), [TargetOutcome::Done]);
     let files = states(&restored.bottles[0].files);
+    // The root and both DLSS switches are taken out, the DLLs put back.
     assert_eq!(
-        files[0],
-        all(FileState::Patched, FileState::Original, Outcome::Removed)[0]
+        files[..3],
+        all(FileState::Patched, FileState::Original, Outcome::Removed)[..3]
     );
     assert_eq!(
-        files[1..],
+        files[3..],
         all(
             FileState::Patched,
             FileState::Original,
             Outcome::Restored {
                 signature_verified: true
             }
-        )[1..]
+        )[3..]
+    );
+    assert_eq!(
+        fs::read_to_string(games.join("cxbottle.conf")).unwrap(),
+        "[EnvironmentVariables]\n\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n"
     );
     assert!(
         sink.steps
@@ -906,7 +918,7 @@ fn a_bottle_that_changed_counts_when_the_job_is_cancelled_after_it() {
         ]
     );
     assert_eq!(
-        states(&report.bottles[0].files)[2],
+        states(&report.bottles[0].files)[4],
         (
             MIRRORED[1].to_owned(),
             FileState::Reverted,
@@ -1148,9 +1160,15 @@ fn a_bottle_that_does_not_trust_cuvee_s_root_gets_no_dlls() {
     let refused = Outcome::Refused {
         reason: NOT_TRUSTED.into(),
     };
+    let files = states(&report.bottles[0].files);
+    // Without the DLLs, DLSS's switches stay off too.
     assert_eq!(
-        states(&report.bottles[0].files)[1..],
-        all(FileState::Original, FileState::Original, refused)[1..]
+        files[1..3],
+        all(FileState::Original, FileState::Original, Outcome::Unchanged)[1..3]
+    );
+    assert_eq!(
+        files[3..],
+        all(FileState::Original, FileState::Original, refused)[3..]
     );
     assert_eq!(
         bottle_outcomes(&report),
@@ -1202,7 +1220,7 @@ fn restore_keeps_the_root_while_a_dll_is_still_cuvee_s_copy() {
             }
         )
     );
-    assert!(matches!(files[1].3, Outcome::Failed { .. }), "{files:?}");
+    assert!(matches!(files[3].3, Outcome::Failed { .. }), "{files:?}");
     assert!(matches!(
         report.bottles[0].outcome,
         TargetOutcome::Failed { .. }
@@ -1593,7 +1611,7 @@ fn a_bottle_named_alone_takes_gptk_from_a_crossover_that_holds_cuvee_s() {
         .iter()
         .map(|f| f.after.clone())
         .collect();
-    assert_eq!(after, vec![FileState::Patched; 3]);
+    assert_eq!(after, vec![FileState::Patched; 5]);
     assert_eq!(Manifest::of_tree(&app, None).unwrap(), crossover);
     assert_eq!(f.server.seen().len(), asked, "Apple was asked again");
     f.nothing_attached_or_downloaded();
@@ -1708,4 +1726,134 @@ fn a_bottle_named_alone_takes_gptk_after_its_crossover_s_identity_changed_in_the
         )
         .unwrap();
     assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
+}
+
+/// The bottle's cxbottle.conf as the fixture writes it, with `lines` after
+/// the section header.
+fn conf_with(backend: &str, lines: &str) -> String {
+    format!("[EnvironmentVariables]\n{lines}\"CX_GRAPHICS_BACKEND\" = \"{backend}\"\n")
+}
+
+#[test]
+fn below_macos_26_or_on_an_unknown_one_dlss_stays_off_saying_why() {
+    for (major, why) in [
+        (Some(METALFX_MACOS - 1), DLSS_NEEDS_MACOS),
+        (None, DLSS_MACOS_UNKNOWN),
+    ] {
+        let f = fixture();
+        let app = f.app("CrossOver");
+        let games = f.bottle("Games", "d3dmetal");
+        let engine = f.engine().with_macos_major(major);
+        let report = f
+            .install_into(
+                &engine,
+                &[app],
+                std::slice::from_ref(&games),
+                &Recorder::default(),
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
+        let files = &report.bottles[0].files;
+        for switch in &files[1..3] {
+            assert_eq!(
+                (switch.after.clone(), switch.outcome.clone()),
+                (FileState::Original, Outcome::Unchanged),
+                "{major:?}"
+            );
+            assert_eq!(switch.note.as_deref(), Some(why));
+        }
+        assert_eq!(
+            fs::read_to_string(games.join("cxbottle.conf")).unwrap(),
+            conf_with("d3dmetal", "")
+        );
+    }
+    assert!(DLSS_NEEDS_MACOS.contains(&METALFX_MACOS.to_string()));
+}
+
+#[test]
+fn the_bottle_s_own_dlss_setting_stays_through_install_and_restore() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let own = conf_with("d3dmetal", "\"D3DM_ENABLE_METALFX\" = \"0\"\n");
+    fs::write(games.join("cxbottle.conf"), &own).unwrap();
+    let engine = f.engine();
+    let report = f
+        .install_into(
+            &engine,
+            std::slice::from_ref(&app),
+            std::slice::from_ref(&games),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let metalfx = &report.bottles[0].files[1];
+    assert_eq!(metalfx.label, METALFX.key);
+    assert_eq!(metalfx.outcome, Outcome::Unchanged);
+    assert_eq!(metalfx.note.as_deref(), Some(METALFX.turned_off));
+    // The NVIDIA extension, which the bottle does not set, stays unset too:
+    // CrossOver would sync METALFX back on to match it.
+    let nvext = &report.bottles[0].files[2];
+    assert_eq!(
+        (nvext.after.clone(), nvext.outcome.clone()),
+        (FileState::Original, Outcome::Unchanged)
+    );
+    assert_eq!(
+        nvext.note.as_deref(),
+        Some(
+            "Left alone, since this bottle turns D3DM_ENABLE_METALFX off and CrossOver keeps the pair alike"
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(games.join("cxbottle.conf")).unwrap(),
+        own
+    );
+    engine
+        .restore_gptk(&[app], std::slice::from_ref(&games), &Recorder::default())
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(games.join("cxbottle.conf")).unwrap(),
+        own
+    );
+}
+
+#[test]
+fn the_nvidia_extension_the_dxmt_step_added_stays_after_gptk_s_restore() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let engine = f.engine();
+    // As the DXMT step leaves it: the switch on, noted as its own.
+    let on = conf_with("d3dmetal", "\"DXMT_ENABLE_NVEXT\" = \"1\"\n");
+    fs::write(games.join("cxbottle.conf"), &on).unwrap();
+    let record = f.paths.bottle(&games).join(NVEXT_RECORD);
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "dxmt\n").unwrap();
+    let report = f
+        .install_into(
+            &engine,
+            std::slice::from_ref(&app),
+            std::slice::from_ref(&games),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(report.bottles[0].files[2].outcome, Outcome::Unchanged);
+    assert_eq!(fs::read_to_string(&record).unwrap(), "dxmt\ngptk\n");
+    let restored = engine
+        .restore_gptk(&[app], std::slice::from_ref(&games), &Recorder::default())
+        .unwrap();
+    let nvext = &restored.bottles[0].files[2];
+    assert_eq!(
+        (nvext.after.clone(), nvext.outcome.clone()),
+        (FileState::Patched, Outcome::Unchanged)
+    );
+    assert_eq!(
+        nvext.note.as_deref(),
+        Some("Kept, since Cuvee's DXMT step still needs it")
+    );
+    assert_eq!(fs::read_to_string(&record).unwrap(), "dxmt\n");
+    // METALFX, the GPTK step's alone, is gone again.
+    assert_eq!(fs::read_to_string(games.join("cxbottle.conf")).unwrap(), on);
 }

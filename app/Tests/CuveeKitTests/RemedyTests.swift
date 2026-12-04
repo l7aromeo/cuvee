@@ -30,6 +30,10 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     try #require(model.bottles.first { $0.backend == .dxmt })
 }
 
+@MainActor private func d3dmetalBottle(_ model: AppModel) throws -> CuveeKit.Bottle {
+    try #require(model.bottles.first { $0.backend == .d3dmetal })
+}
+
 /// The section and target a remedy ticks, comparable.
 @MainActor private func ticks(_ model: AppModel, _ remedy: CuveeKit.Remedy, on runner: CuveeKit.Runner) -> [String] {
     model.row(of: remedy, on: runner).map { ["\($0.section)", $0.target.path] } ?? []
@@ -46,13 +50,14 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
                 .gpuIdentity, .bottleIdentity(bottle: "/Bottles/Games"), .dxmt,
                 .bottleDxmt(bottle: "/Bottles/Games"),
                 .setting(setting: "D3DM_DEVICE_ID", file: "/Bottles/Games/cxbottle.conf"),
-            ], leftAsIs: nil, tells: nil, unsupported: nil)
+                .bottleGptk(bottle: "/Bottles/Games"),
+            ], leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil)
     ])
     let games = URL(filePath: "/Bottles/Games", directoryHint: .isDirectory)
     #expect(
         BackendEngine.gamesSee(seen).readings.first?.remedies == [
             .gpuIdentity, .bottleIdentity(games), .dxmt, .bottleDXMT(games),
-            .setting("D3DM_DEVICE_ID", file: URL(filePath: "/Bottles/Games/cxbottle.conf")),
+            .setting("D3DM_DEVICE_ID", file: URL(filePath: "/Bottles/Games/cxbottle.conf")), .bottleGPTK(games),
         ])
 }
 
@@ -81,6 +86,8 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(ticks(model, .bottleIdentity(bottle), on: runner) == ["wine", runner.path.path])
     #expect(ticks(model, .dxmt, on: runner) == ["dxmt", runner.path.path])
     #expect(ticks(model, .bottleDXMT(bottle), on: runner) == ["dxmt", bottle.path])
+    let d3dmetal = try d3dmetalBottle(model).path
+    #expect(ticks(model, .bottleGPTK(d3dmetal), on: runner) == ["gptk", d3dmetal.path])
     #expect(ticks(model, .setting("D3DM_DEVICE_ID", file: bottle), on: runner) == [])
 }
 
@@ -116,6 +123,11 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     await model.queue(setting, on: runner)
     #expect(PatchSection.allCases.allSatisfy { model.selection[$0, default: []].isEmpty })
     #expect(model.title(of: setting, on: runner).hasPrefix("D3DM_DEVICE_ID in cxbottle.conf sets this."))
+    // The DLSS switch says what turning it off does.
+    #expect(
+        model.title(of: .setting("D3DM_ENABLE_METALFX", file: file), on: runner)
+            == "This bottle turns DLSS off itself in cxbottle.conf, so D3DMetal reports AMD. "
+            + "Cuvee leaves it as it is, so change it there.")
 }
 
 @Test @MainActor func aBottleRemedyNamesTheBottle() async throws {
@@ -123,6 +135,10 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     let runner = try preview(model)
     let bottle = try dxmtBottle(model)
     #expect(model.title(of: .bottleDXMT(bottle.path), on: runner).hasPrefix("Add DXMT to the bottle “\(bottle.name)”,"))
+    let d3dmetal = try d3dmetalBottle(model)
+    #expect(
+        model.title(of: .bottleGPTK(d3dmetal.path), on: runner)
+            == "Add GPTK to the bottle “\(d3dmetal.name)”, which turns on its DLSS switch and copies nvngx.dll.")
     #expect(
         model.title(of: .bottleIdentity(bottle.path), on: runner).contains(
             "sets DXMT_CONFIG in the bottle “\(bottle.name)”"))
@@ -160,7 +176,8 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: nil, card: "RTX 4090", vendorId: nil, deviceId: nil,
             driver: nil, whyUnknown: nil, disagreement: "differs",
-            remedies: [.card(card: .rtx4090), .otherDxmtBuild], leftAsIs: why, tells: "RTX 4090", unsupported: nil)
+            remedies: [.card(card: .rtx4090), .otherDxmtBuild], leftAsIs: why, tells: "RTX 4090", unsupported: nil,
+            namedGames: nil)
     ])
     let games = BackendEngine.gamesSee(seen)
     #expect(games.readings.first?.leftAsIs == why)

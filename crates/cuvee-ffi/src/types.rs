@@ -1288,6 +1288,10 @@ pub struct LayerReport {
     /// The file of a build Cuvee does not know, left as the vendor shipped
     /// it; none for a file that is missing, unreadable or partly patched.
     pub unsupported: Option<Unsupported>,
+    /// On D3DMetal's DXGI layers, the games D3DMetal names itself, with
+    /// what it gives them while DLSS is off; none elsewhere or when the list
+    /// could not be read.
+    pub named_games: Option<Vec<NamedGame>>,
 }
 
 /// A file of a build Cuvee does not know, so it does not patch it.
@@ -1304,6 +1308,25 @@ impl From<core::Unsupported> for Unsupported {
         Unsupported {
             file: unsupported.file,
             detail: unsupported.detail,
+        }
+    }
+}
+
+/// A game D3DMetal names in its own list, by its executable, with the
+/// vendor and, where D3DMetal keeps one per game, the device it reports.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NamedGame {
+    pub exe: String,
+    pub vendor: u16,
+    pub device: Option<u16>,
+}
+
+impl From<core::NamedGame> for NamedGame {
+    fn from(game: core::NamedGame) -> Self {
+        NamedGame {
+            exe: game.exe,
+            vendor: game.vendor,
+            device: game.device,
         }
     }
 }
@@ -1326,6 +1349,9 @@ pub enum Remedy {
     Card { card: Card },
     /// Installing a DXMT build whose NVAPI Cuvee can patch.
     OtherDxmtBuild,
+    /// This bottle's GPTK step, which turns DLSS on and puts GPTK's
+    /// nvngx.dll in it, so D3DMetal reports NVIDIA.
+    BottleGptk { bottle: String },
 }
 
 impl From<core::Remedy> for Remedy {
@@ -1345,6 +1371,9 @@ impl From<core::Remedy> for Remedy {
             },
             core::Remedy::Card { card } => Remedy::Card { card: card.into() },
             core::Remedy::OtherDxmtBuild => Remedy::OtherDxmtBuild,
+            core::Remedy::BottleGptk { bottle } => Remedy::BottleGptk {
+                bottle: text(&bottle),
+            },
         }
     }
 }
@@ -1365,6 +1394,9 @@ impl From<core::LayerReport> for LayerReport {
             left_as_is: report.left_as_is,
             tells: report.tells,
             unsupported: report.unsupported.map(Into::into),
+            named_games: report
+                .named_games
+                .map(|games| games.into_iter().map(Into::into).collect()),
         }
     }
 }

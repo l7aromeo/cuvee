@@ -1,8 +1,8 @@
 //! What Apple's GPTK image carries for CrossOver: a `lib` folder with
 //! `external` (D3DMetal.framework and libd3dshared.dylib) and `wine` (the
 //! Windows DLLs and their Unix sides). It is found by content, as the
-//! scripts find it, recognised by its file names, and accepted only while
-//! D3DMetal carries Apple's own signature. Anything else is refused, so a
+//! scripts find it, recognised by its file names as one whole release's
+//! set, and accepted only while D3DMetal carries Apple's own signature. Anything else is refused, so a
 //! new layout is looked at before it is installed.
 
 use std::fs;
@@ -23,8 +23,15 @@ const SHARED_LIBRARY: &str = "libd3dshared.dylib";
 /// The two folders of `wine`: the DLLs and their Unix sides.
 pub(super) const WINDOWS_DIR: &str = "x86_64-windows";
 pub(super) const UNIX_DIR: &str = "x86_64-unix";
-/// Modules each of those holds, as `.dll` and `.so`.
-const MODULES: [&str; 6] = ["d3d10", "d3d11", "d3d12", "d3d12core", "dxgi", "nvapi64"];
+/// The Wine modules of each GPTK release Cuvee knows, besides DLSS, held
+/// as `.dll` and `.so`. An image holds one whole set, never a mix.
+/// GPTK 4.0 (4.0 beta 3):
+pub(super) const GPTK_4_MODULES: &[&str] =
+    &["d3d10", "d3d11", "d3d12", "d3d12core", "dxgi", "nvapi64"];
+/// GPTK 3.0, as CrossOver 26.3 carries it; its D3DMetal answers AMD's
+/// driver queries through atidxx64.
+pub(super) const GPTK_3_MODULES: &[&str] = &["atidxx64", "d3d11", "d3d12", "dxgi", "nvapi64"];
+const MODULE_SETS: [&[&str]; 2] = [GPTK_4_MODULES, GPTK_3_MODULES];
 /// NVIDIA's DLSS module, shipped under its MetalFX name to be renamed on
 /// install, or already under its own.
 pub(super) const NVNGX: &str = "nvngx";
@@ -60,6 +67,8 @@ pub enum PayloadError {
     Unknown { folder: String, name: String },
     #[error("the GPTK image's {folder} lacks {name}")]
     Lacks { folder: String, name: String },
+    #[error("the GPTK image's {folder} holds no one GPTK release's files that Cuvee knows")]
+    NoKnownSet { folder: String },
     #[error("the GPTK image's D3DMetal is not signed by Apple: {0}")]
     NotApple(String),
     #[error("the GPTK image could not be read: {0}")]
@@ -170,6 +179,8 @@ fn read_dir(dir: &Path) -> Result<Vec<fs::DirEntry>, PayloadError> {
 
 /// Checks every name in `lib`'s `external` and `wine` against the known
 /// ones and that none is missing; true when DLSS has its MetalFX name.
+/// The DLLs pick the release whose modules they are; their Unix sides
+/// must be that release's too.
 fn recognise(lib: &Path) -> Result<bool, PayloadError> {
     exactly(
         &lib.join(EXTERNAL),
@@ -178,9 +189,10 @@ fn recognise(lib: &Path) -> Result<bool, PayloadError> {
         "external",
     )?;
     exactly(&lib.join(WINE), &[WINDOWS_DIR, UNIX_DIR], &[], "wine")?;
+    let modules = module_set(&lib.join(WINE).join(WINDOWS_DIR))?;
     let mut metalfx = None;
     for (dir, extension) in [(WINDOWS_DIR, "dll"), (UNIX_DIR, "so")] {
-        let required: Vec<String> = MODULES.iter().map(|m| format!("{m}.{extension}")).collect();
+        let required: Vec<String> = modules.iter().map(|m| format!("{m}.{extension}")).collect();
         let dlss = [NVNGX, NVNGX_ON_METALFX].map(|m| format!("{m}.{extension}"));
         let folder = format!("wine/{dir}");
         let present = exactly(
@@ -210,6 +222,39 @@ fn recognise(lib: &Path) -> Result<bool, PayloadError> {
     Ok(metalfx.unwrap_or_default())
 }
 
+/// The one known module set the DLLs in `dir` belong to: an unknown DLL
+/// is refused naming it, and names that are all of one set only pick it,
+/// so a missing one is then named. Names of several sets, or too few to
+/// tell one set from another, are refused.
+fn module_set(dir: &Path) -> Result<&'static [&'static str], PayloadError> {
+    let folder = format!("wine/{WINDOWS_DIR}");
+    let modules: Vec<String> = read_dir(dir)?
+        .into_iter()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name != FINDER_NOTES)
+        .filter_map(|name| name.strip_suffix(".dll").map(str::to_owned))
+        .filter(|module| module != NVNGX && module != NVNGX_ON_METALFX)
+        .collect();
+    if let Some(unknown) = modules
+        .iter()
+        .find(|m| !MODULE_SETS.iter().any(|set| set.contains(&m.as_str())))
+    {
+        return Err(PayloadError::Unknown {
+            folder,
+            name: format!("{unknown}.dll"),
+        });
+    }
+    let holding: Vec<&[&str]> = MODULE_SETS
+        .into_iter()
+        .filter(|set| modules.iter().all(|m| set.contains(&m.as_str())))
+        .collect();
+    let whole = holding.iter().find(|set| set.len() == modules.len());
+    match (holding.as_slice(), whole) {
+        (_, Some(set)) | ([set], None) => Ok(set),
+        _ => Err(PayloadError::NoKnownSet { folder }),
+    }
+}
+
 /// The names in `dir`, which must hold every one of `required`, may hold
 /// any of `optional`, and nothing else.
 fn exactly(
@@ -218,11 +263,13 @@ fn exactly(
     optional: &[&str],
     folder: &str,
 ) -> Result<Vec<String>, PayloadError> {
-    let names: Vec<String> = read_dir(dir)?
+    let mut names: Vec<String> = read_dir(dir)?
         .into_iter()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| name != FINDER_NOTES)
         .collect();
+    // In name order, so a refusal names the same file on every disk.
+    names.sort();
     if let Some(unknown) = names
         .iter()
         .find(|name| !required.contains(&name.as_str()) && !optional.contains(&name.as_str()))

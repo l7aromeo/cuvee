@@ -136,11 +136,11 @@ fn gptk_dirs(lib: &Path) -> Vec<GptkDir> {
     found
 }
 
-fn read_plist(path: &Path) -> Option<plist::Value> {
+pub(crate) fn read_plist(path: &Path) -> Option<plist::Value> {
     plist::Value::from_file(path).ok()
 }
 
-fn plist_string(info: &plist::Value, key: &str) -> Option<String> {
+pub(crate) fn plist_string(info: &plist::Value, key: &str) -> Option<String> {
     info.as_dictionary()?
         .get(key)?
         .as_string()
@@ -183,7 +183,7 @@ impl CrossOverInstall {
         label: &str,
         installed: Files,
         sign_path: PathBuf,
-        sites: Vec<Site>,
+        layouts: Vec<Vec<Site>>,
     ) -> Target {
         let keep = Files {
             binary: self.kept(paths, &installed.binary),
@@ -198,7 +198,7 @@ impl CrossOverInstall {
             legacy: self.legacy(paths, &installed),
             installed,
             sign_path,
-            sites,
+            layouts,
             keep,
         }
     }
@@ -228,7 +228,7 @@ impl CrossOverInstall {
                     companions: vec![],
                 },
                 binary,
-                sites,
+                vec![sites],
             ));
         }
         Ok(targets)
@@ -247,8 +247,14 @@ impl CrossOverInstall {
             binary: version_a.join("D3DMetal"),
             companions: vec![version_a.join(CODE_RESOURCES)],
         };
-        let sites = sites::d3dmetal(identity, &RunnerKind::CrossOver.earlier(identity))?;
-        Ok(self.target(paths, "D3DMetal", installed, framework, sites))
+        let kind = RunnerKind::CrossOver;
+        // 4.0b3, then 3.0. No earlier tool is known to have patched 3.0, so
+        // its layout takes only Cuvee's other cards as earlier forms.
+        let layouts = vec![
+            sites::d3dmetal(identity, &kind.earlier(identity))?,
+            sites::d3dmetal_3(identity, &kind.earlier_own(identity))?,
+        ];
+        Ok(self.target(paths, "D3DMetal", installed, framework, layouts))
     }
 
     /// Blockers for the app or a Windows process of its Wine running, or

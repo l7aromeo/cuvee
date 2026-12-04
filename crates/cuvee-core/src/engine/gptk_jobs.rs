@@ -30,11 +30,17 @@
 //!    CrossOver named, from the first CrossOver found that holds Cuvee's
 //!    GPTK, saying so when others found hold other releases. GPTK is never
 //!    installed into that CrossOver. With no such CrossOver, the bottle is
-//!    left alone, saying why. Earlier roots of Cuvee's are taken out.
+//!    left alone, saying why. Earlier roots of Cuvee's are taken out. Then
+//!    DLSS is turned on as CrossOver's own setting does it:
+//!    D3DM_ENABLE_METALFX and DXMT_ENABLE_NVEXT, each where the bottle does
+//!    not set it, noted as relied on by this step. Below macOS 26 both are
+//!    left alone, saying why.
 //! 6. A DXMT bottle is left alone whole: the DXMT job puts DXMT's DLLs
 //!    into it.
 //! 7. Restore puts back what GPTK's copies replaced, leaving DXMT's, then
 //!    takes out Cuvee's roots once no DLL in the bottle is Cuvee's copy.
+//!    It takes out each DLSS switch this step added once no other step
+//!    relies on it; a value the bottle sets itself stays.
 
 use std::fs;
 use std::ops::ControlFlow;
@@ -44,7 +50,7 @@ use x509_cert::Certificate;
 
 use super::{Engine, log_files, unsupported};
 use crate::apple::{AppleCookies, GptkRelease, is_udif};
-use crate::bottle::{self, Backend, Bottle};
+use crate::bottle::{self, Backend, Bottle, METALFX, NVIDIA_EXTENSION, Switch, SwitchStep};
 use crate::certstore::RootTrust;
 use crate::crossover::{self, CrossOverInstall, GptkDir};
 use crate::dmg::{self, Attached};
@@ -97,6 +103,21 @@ const NONE_FOUND_HAS_GPTK: &str = "No CrossOver holds Cuvee's GPTK, so it was le
 /// Why a bottle named alone is left alone when Cuvee's root, which its
 /// DLLs are signed with, cannot be read.
 const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as it was.";
+/// The first macOS on which CrossOver turns D3DM_ENABLE_METALFX on. Its
+/// DLSS setting checks Python's mac_ver against 16, which is macOS 26
+/// under SYSTEM_VERSION_COMPAT; below it CrossOver keeps D3DMetal's DLSS
+/// off, and so does Cuvee.
+pub(super) const METALFX_MACOS: u32 = 26;
+/// Why a bottle step leaves D3DMetal's DLSS switches alone below
+/// [`METALFX_MACOS`].
+pub(super) const DLSS_NEEDS_MACOS: &str = "DLSS needs macOS 26; CrossOver keeps it off here.";
+/// Why a bottle step leaves them alone when the version cannot be read.
+const DLSS_MACOS_UNKNOWN: &str =
+    "DLSS needs macOS 26, and this Mac's version could not be read, so it was left off.";
+/// In a bottle's keep folder, the notes that its DXMT_ENABLE_NVEXT and its
+/// D3DM_ENABLE_METALFX are Cuvee's, each naming the steps that rely on it.
+pub(super) const NVEXT_RECORD: &str = "nvext.added";
+pub(super) const METALFX_RECORD: &str = "metalfx.added";
 
 /// The name `release`'s image is kept under: its file's name on Apple's
 /// host without the extension. `None` for a file named like a hidden one,
@@ -343,6 +364,13 @@ impl Engine {
                             FileState::Patched | FileState::OwnValues { .. }
                         );
                         let mut files = vec![trusted];
+                        // Without the DLLs DLSS has no nvngx.dll, so its
+                        // switches stay as they are too.
+                        files.extend(if trusts {
+                            self.dlss_on(&bottle.dir, SwitchStep::Gptk)
+                        } else {
+                            self.dlss_switches(&bottle.dir).map(|s| s.status()).to_vec()
+                        });
                         for dll in MIRRORED {
                             files.push(if trusts {
                                 mirror.mirror(dll, &mirror::source(gptk, dll), root, Copier::Gptk)
@@ -495,7 +523,10 @@ impl Engine {
                             (Some(root), true) => untouched(trust.status(root), KEPT_FOR_DLLS),
                             (None, true) => untouched(trust.status_without_root(), KEPT_FOR_DLLS),
                         };
-                        files.insert(0, trusted);
+                        let switches = self
+                            .dlss_switches(&bottle.dir)
+                            .map(|s| s.unset(SwitchStep::Gptk));
+                        files.splice(0..0, [trusted].into_iter().chain(switches));
                         files
                     },
                 )
@@ -548,6 +579,10 @@ impl Engine {
             let (mut existing, mut created) = mirror.written();
             existing.extend([trust.user_reg, trust.added_record.clone()]);
             created.push(trust.added_record);
+            for switch in self.dlss_switches(&bottle.dir) {
+                existing.extend([switch.config(), switch.added_record.clone()]);
+                created.push(switch.added_record);
+            }
             reasons.extend(crossover::not_writable(&existing, &created));
         }
         reasons.extend(space_blockers(
@@ -610,6 +645,70 @@ impl Engine {
         (trust, Mirror::new(dir, &keep.join(MIRROR_KEEP)))
     }
 
+    /// The bottle at `dir`'s DXMT_ENABLE_NVEXT, which the DXMT and GPTK
+    /// steps share.
+    pub(crate) fn nvidia_switch(&self, dir: &Path) -> Switch {
+        Switch::new(
+            NVIDIA_EXTENSION,
+            dir,
+            self.paths.bottle(dir).join(NVEXT_RECORD),
+        )
+    }
+
+    /// DLSS's two switches in the bottle at `dir`, as CrossOver pairs them:
+    /// D3DM_ENABLE_METALFX, then DXMT_ENABLE_NVEXT. Both bottle steps write
+    /// and restore the pair, since CrossOver turns either on again while
+    /// the other is on.
+    pub(super) fn dlss_switches(&self, dir: &Path) -> [Switch; 2] {
+        [
+            Switch::new(METALFX, dir, self.paths.bottle(dir).join(METALFX_RECORD)),
+            self.nvidia_switch(dir),
+        ]
+    }
+
+    /// Why DLSS stays off on this Mac, if it does.
+    fn dlss_unavailable(&self) -> Option<&'static str> {
+        match self.macos_major {
+            Some(major) if major >= METALFX_MACOS => None,
+            Some(_) => Some(DLSS_NEEDS_MACOS),
+            None => Some(DLSS_MACOS_UNKNOWN),
+        }
+    }
+
+    /// Turns DLSS on in the bottle at `dir` for `step`, as CrossOver's DLSS
+    /// setting does, where this Mac allows it. The DXMT step needs the
+    /// NVIDIA extension on any macOS, so it turns that on regardless. A
+    /// bottle that turns either key off keeps both as they are: CrossOver
+    /// syncs the pair when it loads the bottle, so adding the other would
+    /// turn the bottle's own choice back on.
+    pub(super) fn dlss_on(&self, dir: &Path, step: SwitchStep) -> Vec<FileReport> {
+        let unavailable = self.dlss_unavailable();
+        let switches = self.dlss_switches(dir);
+        let turned_off = switches
+            .iter()
+            .find(|switch| matches!(switch.state(), FileState::OwnValues { .. }))
+            .map(|switch| {
+                format!(
+                    "Left alone, since this bottle turns {} off and CrossOver keeps the pair alike",
+                    switch.kind.key
+                )
+            });
+        switches
+            .iter()
+            .map(|switch| match (&turned_off, unavailable) {
+                (Some(_), _) if matches!(switch.state(), FileState::OwnValues { .. }) => {
+                    switch.set(step)
+                }
+                (Some(why), _) => switch.left(why),
+                (None, Some(_)) if step == SwitchStep::Dxmt && switch.kind == NVIDIA_EXTENSION => {
+                    switch.set(step)
+                }
+                (None, Some(why)) => switch.left(why),
+                (None, None) => switch.set(step),
+            })
+            .collect()
+    }
+
     /// One bottle's part of a job: `act` when `gate` lets it, else its
     /// state with the outcome the gate gives.
     fn gptk_bottle_step<T>(
@@ -633,6 +732,7 @@ impl Engine {
                     Some(root) => trust.status(root),
                     None => trust.status_without_root(),
                 }];
+                files.extend(self.dlss_switches(&bottle.dir).map(|s| s.status()));
                 files.extend(MIRRORED.map(|dll| mirror.status(dll)));
                 (outcome, files)
             }

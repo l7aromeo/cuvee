@@ -17,7 +17,9 @@
 //! - `CUVEE_BOTTLE`: a bottle of the CrossOver `CUVEE_CROSSOVER_APP` names,
 //!   which what games see is read from in place;
 //! - `CUVEE_DXMT_NVAPI`: the x86_64 `nvapi64.dll` of DXMT v0.80 or of the
-//!   f0f9000 build, read and patched in memory only.
+//!   f0f9000 build, read and patched in memory only;
+//! - `CUVEE_CROSSOVER_26_APP`: CrossOver 26.3.0.39832, whose
+//!   `lib64/apple_gptk` (D3DMetal 3.0) is copied.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes.
@@ -802,22 +804,116 @@ fn restore_keeps_bottles_while_another_install_still_reports_the_identity() {
     }
 }
 
+/// D3DMetal 3.0 inside a GPTK folder, relative to it.
+const D3DMETAL_3_BINARY: &str = "external/D3DMetal.framework/Versions/A/D3DMetal";
+/// Where Preview keeps D3DMetal 3.0, and where CrossOver 26.3 does.
+const PREVIEW_GPTK3: &str = "Contents/SharedSupport/CrossOver/lib/apple_gptk3";
+const CROSSOVER_26_GPTK: &str = "Contents/SharedSupport/CrossOver/lib64/apple_gptk";
+/// The build of CrossOver 26.3 the 26.3 tests were written against.
+const CROSSOVER_26_VERSION: &str = "26.3.0.39832";
+
+fn crossover_26_app() -> PathBuf {
+    input("CUVEE_CROSSOVER_26_APP")
+}
+
+/// Copies the folder `from` to `to` with ditto, which keeps the
+/// framework's links and signature.
+fn ditto(from: &Path, to: &Path) {
+    let status = Command::new("/usr/bin/ditto")
+        .arg(from)
+        .arg(to)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+/// D3DMetal 3.0 as Apple ships it: the bytes at every site, and the
+/// default record's vendor, which no site touches.
+fn assert_d3dmetal_3_original(d: &[u8]) {
+    let driver = 56_109u32.to_le_bytes();
+    assert_eq!(at(d, 0x12CA33, 4), driver);
+    assert_eq!(at(d, 0x12CAEA, 4), driver);
+    assert_eq!(at(d, 0x12CA39, 8), b"r560_88-");
+    assert_eq!(at(d, 0x12CAF0, 8), b"r560_88-");
+    assert_eq!(at(d, 0x12CA48, 4), b"-11\0");
+    assert_eq!(at(d, 0x12CAFE, 4), b"-11\0");
+    assert_eq!(at(d, 0x12DE85, 8), b"RTX 4090");
+    assert_eq!(at(d, 0x325F7C, 13), b"30.0.15.1233\0");
+    assert_eq!(at(d, 0x38B958, 8), 0x66AFu64.to_le_bytes());
+    assert_eq!(at(d, 0x38B950, 8), 0x1002u64.to_le_bytes());
+}
+
+/// D3DMetal 3.0 made to report [`ID`]; the vendor stays Apple's.
+fn assert_d3dmetal_3_patched(d: &[u8]) {
+    let driver = 99_999u32.to_le_bytes();
+    assert_eq!(at(d, 0x12CA33, 4), driver);
+    assert_eq!(at(d, 0x12CAEA, 4), driver);
+    // The branch, then its end store, NUL from the terminator on.
+    assert_eq!(at(d, 0x12CA39, 8), b"r999_99\0");
+    assert_eq!(at(d, 0x12CAF0, 8), b"r999_99\0");
+    assert_eq!(at(d, 0x12CA48, 4), [0; 4]);
+    assert_eq!(at(d, 0x12CAFE, 4), [0; 4]);
+    assert_eq!(at(d, 0x12CC5D, 8), [0xB0, 0x01, 0, 0, 0x02, 0, 0, 0]);
+    assert_eq!(at(d, 0x12DE85, 8), b"RTX 5090");
+    assert_eq!(at(d, 0x325F7C, 13), b"32.0.19.9999\0");
+    assert_eq!(at(d, 0x38B958, 8), 0x2B85u64.to_le_bytes());
+    assert_eq!(at(d, 0x38B950, 8), 0x1002u64.to_le_bytes());
+}
+
+/// Where the disassembly of D3DMetal 4.0b3 and of 3.0 has each site, in
+/// the order [`sites::d3dmetal`] and [`sites::d3dmetal_3`] list them.
+const D3DMETAL_4_SITES: [usize; 9] = [
+    0x17_C585, 0x17_C58D, 0x17_C5D9, 0x17_CC50, 0x17_C5AC, 0x17_C5B2, 0x4E_F530, 0x48_4F8E,
+    0x4E_F540,
+];
+const D3DMETAL_3_SITES: [usize; 10] = [
+    0x12_CA2F, 0x12_CA37, 0x12_CC5B, 0x12_DE83, 0x12_CAE8, 0x12_CAEE, 0x12_CA45, 0x12_CAFB,
+    0x32_5F7C, 0x38_B958,
+];
+
 #[test]
-fn runner_view_shows_wine_version_and_an_unsupported_gptk_folder() {
-    let gptk3 = real_app().join("Contents/SharedSupport/CrossOver/lib/apple_gptk3");
+fn d3dmetal_s_sites_are_found_by_their_code_where_the_disassembly_has_them() {
+    let builds = [
+        (
+            originals().join("D3DMetal"),
+            sites::d3dmetal(&ID, &[]).unwrap(),
+            &D3DMETAL_4_SITES[..],
+        ),
+        (
+            real_app().join(PREVIEW_GPTK3).join(D3DMETAL_3_BINARY),
+            sites::d3dmetal_3(&ID, &[]).unwrap(),
+            &D3DMETAL_3_SITES[..],
+        ),
+        (
+            crossover_26_app()
+                .join(CROSSOVER_26_GPTK)
+                .join(D3DMETAL_3_BINARY),
+            sites::d3dmetal_3(&ID, &[]).unwrap(),
+            &D3DMETAL_3_SITES[..],
+        ),
+    ];
+    for (path, sites, expected) in builds {
+        if !have("d3dmetal_sites", std::slice::from_ref(&path)) {
+            continue;
+        }
+        let inspection = Inspection::of(fs::read(&path).unwrap(), &sites);
+        assert_eq!(inspection.state, FileState::Original, "{}", path.display());
+        let starts: Vec<usize> = inspection.site_ranges().iter().map(|r| r.start).collect();
+        assert_eq!(starts, expected, "{}", path.display());
+    }
+}
+
+#[test]
+fn runner_view_and_jobs_cover_d3dmetal_3_beside_4_0b3() {
+    let gptk3 = real_app().join(PREVIEW_GPTK3);
     if !have_originals("runner_view") || !have("runner_view", std::slice::from_ref(&gptk3)) {
         return;
     }
     let t = Tree::original();
-    let ditto = Command::new("/usr/bin/ditto")
-        .arg(&gptk3)
-        .arg(
-            t.app()
-                .join("Contents/SharedSupport/CrossOver/lib/apple_gptk3"),
-        )
-        .status()
-        .unwrap();
-    assert!(ditto.success());
+    let copy = t.app().join(PREVIEW_GPTK3);
+    ditto(&gptk3, &copy);
+    let original_3 = fs::read(copy.join(D3DMETAL_3_BINARY)).unwrap();
+    assert_d3dmetal_3_original(&original_3);
     let runners = t.engine.runners();
     assert_eq!(runners.len(), 1);
     let r = &runners[0];
@@ -830,11 +926,9 @@ fn runner_view_shows_wine_version_and_an_unsupported_gptk_folder() {
         vec![Some("4.0b3".to_owned()), Some("3.0".to_owned())]
     );
     assert_eq!(r.gptk[0].identity.summary, Summary::Original);
-    assert!(matches!(
-        r.gptk[1].identity.summary,
-        Summary::Unsupported { .. }
-    ));
-    // A job leaves the unsupported folder out and is still done.
+    assert_eq!(r.gptk[1].identity.summary, Summary::Original);
+
+    // The job covers both folders and keeps each original apart.
     let report = t
         .engine
         .apply_identity(t.app(), &[], crate::Card::Rtx5090, &crate::NoSink)
@@ -844,7 +938,195 @@ fn runner_view_shows_wine_version_and_an_unsupported_gptk_folder() {
         crate::TargetOutcome::Done,
         "{report:?}"
     );
-    assert_eq!(report.runner.gptk.len(), 1);
+    assert_eq!(report.runner.gptk.len(), 2);
+    assert!(
+        report
+            .runner
+            .gptk
+            .iter()
+            .all(|g| g.report.summary == Summary::Patched),
+        "{report:?}"
+    );
+    assert_d3dmetal_3_patched(&fs::read(copy.join(D3DMETAL_3_BINARY)).unwrap());
+    assert!(verifies(&copy.join("external/D3DMetal.framework")));
+    let kept = t
+        .engine
+        .paths()
+        .originals("CrossOver Preview", &t.install.version)
+        .join(PREVIEW_GPTK3)
+        .join(D3DMETAL_3_BINARY);
+    assert_eq!(fs::read(kept).unwrap(), original_3);
+    assert_eq!(fs::read(t.kept("D3DMetal")).unwrap(), original("D3DMetal"));
+
+    let report = t
+        .engine
+        .restore_identity(t.app(), &[], &crate::NoSink)
+        .unwrap();
+    assert_eq!(
+        report.runner.outcome,
+        crate::TargetOutcome::Done,
+        "{report:?}"
+    );
+    assert_eq!(fs::read(copy.join(D3DMETAL_3_BINARY)).unwrap(), original_3);
+    assert_eq!(t.read("D3DMetal"), original("D3DMetal"));
+    assert!(verifies(&copy.join("external/D3DMetal.framework")));
+}
+
+/// A CrossOver 26.3-shaped bundle holding a copy of its GPTK folder alone,
+/// found by an engine that sees only this bundle.
+struct Tree26 {
+    _dir: TempDir,
+    engine: Engine,
+    install: CrossOverInstall,
+}
+
+impl Tree26 {
+    fn new() -> Tree26 {
+        let dir = TempDir::new().unwrap();
+        let app = dir.path().join("CrossOver.app");
+        let gptk = app.join(CROSSOVER_26_GPTK);
+        fs::create_dir_all(gptk.parent().unwrap()).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert(
+            "CFBundleIdentifier".into(),
+            "com.codeweavers.CrossOver".into(),
+        );
+        info.insert("CFBundleVersion".into(), CROSSOVER_26_VERSION.into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(app.join("Contents/Info.plist"))
+            .unwrap();
+        ditto(&crossover_26_app().join(CROSSOVER_26_GPTK), &gptk);
+        let mut paths = Paths::under_home(&dir.path().join("home"));
+        paths.legacy_keep_roots = vec![dir.path().join("legacy")];
+        paths.applications = vec![dir.path().to_path_buf()];
+        paths.bottle_dir = dir.path().join("Bottles");
+        let engine = Engine::new(paths).with_process_probe(Box::new(Idle));
+        let install = engine.inspect_crossover(&app).unwrap();
+        Tree26 {
+            _dir: dir,
+            engine,
+            install,
+        }
+    }
+
+    fn d3dmetal(&self) -> PathBuf {
+        self.install
+            .app
+            .join(CROSSOVER_26_GPTK)
+            .join(D3DMETAL_3_BINARY)
+    }
+}
+
+#[test]
+fn crossover_26_s_d3dmetal_3_is_patched_kept_and_restored() {
+    let real = crossover_26_app();
+    if !have("crossover_26", &[real.join(CROSSOVER_26_GPTK)]) {
+        return;
+    }
+    let real_version = crate::crossover::inspect(&real).unwrap().version;
+    assert_eq!(
+        real_version, CROSSOVER_26_VERSION,
+        "the 26.3 tests know this build"
+    );
+    let t = Tree26::new();
+    let original_3 = fs::read(t.d3dmetal()).unwrap();
+    assert_d3dmetal_3_original(&original_3);
+    let [gptk] = t.install.gptk.as_slice() else {
+        panic!("{:?}", t.install.gptk);
+    };
+    assert_eq!(gptk.dir, t.install.app.join(CROSSOVER_26_GPTK));
+    assert_eq!(gptk.d3dmetal_version.as_deref(), Some("3.0"));
+
+    let report = t
+        .engine
+        .apply_d3dmetal_identity(&t.install, gptk, &ID)
+        .unwrap();
+    assert_eq!(outcomes(&report), vec![Outcome::Patched], "{report:?}");
+    assert_d3dmetal_3_patched(&fs::read(t.d3dmetal()).unwrap());
+    assert!(verifies(&gptk.dir.join("external/D3DMetal.framework")));
+    let kept = t
+        .engine
+        .paths()
+        .originals("CrossOver", CROSSOVER_26_VERSION)
+        .join(CROSSOVER_26_GPTK)
+        .join(D3DMETAL_3_BINARY);
+    assert_eq!(fs::read(kept).unwrap(), original_3);
+    let again = t
+        .engine
+        .apply_d3dmetal_identity(&t.install, gptk, &ID)
+        .unwrap();
+    assert_eq!(outcomes(&again), vec![Outcome::Unchanged], "{again:?}");
+
+    let report = t
+        .engine
+        .restore_d3dmetal_identity(&t.install, gptk, &ID)
+        .unwrap();
+    assert_eq!(
+        outcomes(&report),
+        vec![Outcome::Restored {
+            signature_verified: true
+        }],
+        "{report:?}"
+    );
+    assert_eq!(fs::read(t.d3dmetal()).unwrap(), original_3);
+    assert!(verifies(&gptk.dir.join("external/D3DMetal.framework")));
+}
+
+#[test]
+fn gptk_3_goes_into_crossover_26_and_restore_puts_crossover_s_own_back() {
+    use crate::gptk::install::{self as gptk_install, Done, Work};
+    use crate::gptk::tree::Manifest;
+    use crate::gptk::{GptkVersion, Payload};
+    use crate::patch::Codesign;
+
+    let real = crossover_26_app().join(CROSSOVER_26_GPTK);
+    if !have("gptk_into_26", std::slice::from_ref(&real)) {
+        return;
+    }
+    let t = Tree26::new();
+    let dir = t.install.app.join(CROSSOVER_26_GPTK);
+    let shipped = Manifest::of_tree(&dir, None).unwrap();
+    // An image laid out as Apple's, of 26.3's own files: Apple signed its
+    // D3DMetal, and its DLLs are GPTK 3.0's set.
+    let image = TempDir::new().unwrap();
+    for folder in ["external", "wine"] {
+        ditto(
+            &real.join(folder),
+            &image.path().join("redist/lib").join(folder),
+        );
+    }
+    let payload = Payload::open(image.path(), &Codesign).unwrap();
+    assert!(!payload.nvngx_on_metalfx);
+
+    let chain = crate::signing::testing::identity();
+    let d3dmetal = |dir: &Path| gptk_install::d3dmetal_of(t.engine.paths(), &t.install, &ID, dir);
+    let work = Work {
+        paths: t.engine.paths(),
+        install: &t.install,
+        d3dmetal: &d3dmetal,
+        signer: &Codesign,
+        log: &|line: &str| eprintln!("gptk_into_26: {line}"),
+    };
+    let version = GptkVersion::parse("3.0").unwrap();
+    let done = gptk_install::install(&work, &payload, &version, &Codesign, chain).unwrap();
+    assert_eq!(done, Done::Changed);
+    // 26.3's DLLs carry a signature already, so they go in as they are.
+    let dlls = gptk_install::dlls(&dir, Some(chain.root()));
+    assert_eq!(dlls.len(), 6, "{dlls:?}");
+    assert!(
+        dlls.iter()
+            .all(|d| d.state == crate::authenticode::SignatureState::Others),
+        "{dlls:?}"
+    );
+    // The new tree's D3DMetal 3.0 has the identity, signed, its vendor
+    // Apple's.
+    assert_d3dmetal_3_patched(&fs::read(t.d3dmetal()).unwrap());
+    assert!(verifies(&dir.join("external/D3DMetal.framework")));
+    assert_ne!(Manifest::of_tree(&dir, None).unwrap(), shipped);
+
+    let done = gptk_install::restore(&work).unwrap();
+    assert_eq!(done, Done::Changed);
+    assert_eq!(Manifest::of_tree(&dir, None).unwrap(), shipped);
 }
 
 fn yaagl_win32u() -> PathBuf {
@@ -1087,12 +1369,25 @@ fn games_see_in_place(test: &str, runner: &Path) -> Vec<crate::LayerReport> {
 fn games_see_on_crossover() {
     if have("games_see_on_crossover", &[real_app()]) {
         let layers = games_see_in_place("games_see_on_crossover", &real_app());
-        assert!(
+        let dxgi = |folder: &str| {
+            let binary = real_app()
+                .join("Contents/SharedSupport/CrossOver/lib")
+                .join(folder)
+                .join(D3DMETAL_3_BINARY);
             layers
                 .iter()
-                .any(|r| r.layer == crate::Layer::Dxgi && r.device_id.is_some()),
-            "a D3DMetal this engine knows tells its device id"
-        );
+                .find(|r| r.layer == crate::Layer::Dxgi && r.source.as_ref() == Some(&binary))
+                .unwrap_or_else(|| panic!("{folder} has a DXGI row"))
+                .clone()
+        };
+        // Counted in the disassembly: the loop over each build's list runs
+        // 0xD80 / 0x40 times in 4.0b3 and 0xCA8 / 0x48 times in 3.0.
+        let v4b3 = dxgi("apple_gptk");
+        assert_eq!(v4b3.named_games.map(|games| games.len()), Some(54));
+        assert_eq!(v4b3.device_id, None, "4.0b3's device depends on the bottle");
+        let v3 = dxgi("apple_gptk3");
+        assert_eq!(v3.named_games.map(|games| games.len()), Some(45));
+        assert_eq!(v3.device_id, Some(0x66AF), "3.0's one device, unpatched");
     }
 }
 

@@ -7,10 +7,11 @@ use crate::crossover::testing::crossover_bundle;
 use crate::dxmt::nvapi::tests::pe::Dll;
 use crate::error::Error;
 use crate::gptk::mirror::{PLACEHOLDER_AT, PLACEHOLDER_MARK};
-use crate::macho::testing::{TEXT_OFFSET, image};
-use crate::patch::Locator;
+use crate::macho::testing::image;
 use crate::patch::testing::VENDOR;
-use crate::sites::testing::{win32u_data, yaagl_winemac_text};
+use crate::sites::testing::{
+    D3dmetalBuild, NAMED_EXES, NAMED_NVIDIA_DEVICE, d3dmetal_image, win32u_data, yaagl_winemac_text,
+};
 use tempfile::TempDir;
 
 const CROSSOVER: GpuIdentity = GpuIdentity::CROSSOVER;
@@ -59,23 +60,27 @@ fn put_some(path: &Path, sites: &[Site], form: Form, count: usize) {
     fs::write(path, data).unwrap();
 }
 
-/// D3DMetal's original bytes at the addresses its sites have.
+/// The games the synthetic D3DMetal of `build` names, as Games see reads
+/// them: 3.0 keeps a device per game, 4.0b3 none.
+fn named(build: D3dmetalBuild) -> Vec<NamedGame> {
+    let v3 = build == D3dmetalBuild::V3;
+    vec![
+        NamedGame {
+            exe: NAMED_EXES[0].into(),
+            vendor: NVIDIA_VENDOR_ID,
+            device: v3.then_some(NAMED_NVIDIA_DEVICE),
+        },
+        NamedGame {
+            exe: NAMED_EXES[1].into(),
+            vendor: APPLE_VENDOR_ID,
+            device: v3.then_some(0),
+        },
+    ]
+}
+
+/// D3DMetal 4.0b3 as Apple ships it.
 fn d3dmetal_original() -> Vec<u8> {
-    let sites = sites::d3dmetal(&CROSSOVER, &[]).unwrap();
-    let at = |site: &Site| match site.locator {
-        Locator::Address(address) => address as usize - TEXT_OFFSET,
-        _ => panic!("D3DMetal's sites are at addresses"),
-    };
-    let end = sites
-        .iter()
-        .map(|s| at(s) + s.original.len())
-        .max()
-        .unwrap();
-    let mut text = vec![0u8; end];
-    for site in &sites {
-        text[at(site)..at(site) + site.original.len()].copy_from_slice(&site.original.filled(0));
-    }
-    image(&text, VENDOR)
+    d3dmetal_image(D3dmetalBuild::V4b3, 0, 0)
 }
 
 /// A CrossOver binary's sites with the other forms games_see accepts:
@@ -210,24 +215,13 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
     // Wine names the Mac's own GPU, so every layer telling an NVIDIA card
     // disagrees, and the GPU identity is the first fix.
     let d3dmetal = Some(c.d3dmetal("apple_gptk"));
+    // 4.0b3's DXGI reports a vendor each bottle picks, so the runner tells
+    // only the games D3DMetal names.
     assert_eq!(
         layers[1],
         LayerReport {
-            vendor_id: Some(NVIDIA_VENDOR_ID),
-            device_id: Some(0x2684),
-            driver: Some("32.0.16.1656".into()),
-            disagreement: Some(
-                "D3DMetal's DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU."
-                    .into()
-            ),
-            remedies: vec![Remedy::GpuIdentity],
-            tells: Some("RTX 4090".into()),
-            ..LayerReport::unknown(
-                Layer::Dxgi,
-                D3DMETAL,
-                d3dmetal.clone(),
-                D3DMETAL_NAME_FROM_BOTTLE
-            )
+            named_games: Some(named(D3dmetalBuild::V4b3)),
+            ..LayerReport::unknown(Layer::Dxgi, D3DMETAL, d3dmetal.clone(), D3DMETAL_PER_BOTTLE)
         }
     );
     assert_eq!(
@@ -253,6 +247,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             mac_gpu: false,
             tells: Some("RTX 4090".into()),
             unsupported: None,
+            named_games: None,
         }
     );
     assert_eq!(
@@ -274,13 +269,17 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             mac_gpu: false,
             tells: Some("RTX 4090".into()),
             unsupported: None,
+            named_games: None,
         }
     );
 }
 
 #[test]
 fn a_patched_crossover_tells_its_rtx_5090_in_every_layer() {
-    let c = CrossOver::new(1, true);
+    let b = Bottle::dlss("");
+    let c = &b.c;
+    fs::create_dir_all(c.nvapi().parent().unwrap()).unwrap();
+    fs::write(c.nvapi(), Dll::shipped().bytes()).unwrap();
     c.put_all(current);
     let patched = nvapi::patch(&fs::read(c.nvapi()).unwrap(), &CROSSOVER).unwrap();
     fs::write(c.nvapi(), patched).unwrap();
@@ -291,7 +290,13 @@ fn a_patched_crossover_tells_its_rtx_5090_in_every_layer() {
     assert_eq!(wine.device_id, Some(0x2B85));
     assert_eq!(wine.driver.as_deref(), Some("32.0.19.9999"));
     assert_eq!(wine.why_unknown, None);
-    let dxgi = row(&layers, Layer::Dxgi, D3DMETAL);
+    // The runner leaves DXGI to each bottle; one with DLSS gets NVIDIA's.
+    let runner_dxgi = row(&layers, Layer::Dxgi, D3DMETAL);
+    assert_eq!(
+        runner_dxgi.why_unknown.as_deref(),
+        Some(D3DMETAL_PER_BOTTLE)
+    );
+    let dxgi = b.d3dmetal_dxgi();
     assert_eq!(dxgi.device_id, Some(0x2B85));
     assert_eq!(dxgi.driver.as_deref(), Some("32.0.19.9999"));
     for backend in [D3DMETAL, DXMT] {
@@ -303,13 +308,14 @@ fn a_patched_crossover_tells_its_rtx_5090_in_every_layer() {
 
 #[test]
 fn an_earlier_identity_is_told_with_the_vendor_s_values_where_it_left_them() {
-    let c = CrossOver::new(1, false);
+    let b = Bottle::dlss("");
+    let c = &b.c;
     c.put_all(last_other);
     let layers = c.see();
     let wine = row(&layers, Layer::WineDevices, None);
     assert_eq!(wine.card.as_deref(), Some("NVIDIA GeForce RTX 5090"));
     assert_eq!(wine.driver.as_deref(), Some("32.0.16.2124"));
-    let dxgi = row(&layers, Layer::Dxgi, D3DMETAL);
+    let dxgi = b.d3dmetal_dxgi();
     assert_eq!(dxgi.device_id, Some(0x2684), "the table's id was left");
     assert_eq!(dxgi.driver.as_deref(), Some("32.0.16.2124"));
     let nvapi = row(&layers, Layer::Nvapi, D3DMETAL);
@@ -444,8 +450,9 @@ fn each_gptk_folder_has_its_own_d3dmetal_rows() {
     assert_eq!(
         d3dmetal,
         vec![
-            (Layer::Dxgi, Some(first.clone()), driver("32.0.16.1656")),
-            (Layer::Dxgi, Some(second.clone()), driver("32.0.19.9999")),
+            // Each bottle picks the vendor, so the runner tells no driver.
+            (Layer::Dxgi, Some(first.clone()), None),
+            (Layer::Dxgi, Some(second.clone()), None),
             (Layer::Nvapi, Some(first), driver("576.02 (r616_41)")),
             (Layer::Nvapi, Some(second), driver("999.99 (r999_99)")),
         ]
@@ -643,6 +650,7 @@ fn a_patched_yaagl_tells_its_rtx_4090_in_every_layer() {
             mac_gpu: false,
             tells: Some("RTX 4090".into()),
             unsupported: None,
+            named_games: None,
         }
     );
     assert_eq!(layers[2].card.as_deref(), Some("RTX 4090"));
@@ -823,51 +831,296 @@ fn a_d3dmetal_bottle_tells_its_crossover_s_wine_and_current_d3dmetal() {
     );
     let runner = b.c.see();
     assert_eq!(layers[0], runner[0], "Wine is the CrossOver's");
-    assert_eq!(layers[1], runner[1], "DXGI is D3DMetal's own");
+    assert_eq!(layers[1].source, runner[1].source, "DXGI is D3DMetal's own");
     assert_eq!(layers[2], runner[3], "the placeholder loads GPTK's NVAPI");
+}
+
+const METALFX_ENV: &str = "\"D3DM_ENABLE_METALFX\" = \"1\"\n";
+/// The name D3DMetal gives every vendor's entry but Apple's.
+const COMPATIBILITY_MODE: &str = "AMD Compatibility Mode";
+
+impl Bottle {
+    /// A D3DMetal bottle with DLSS on and nvngx.dll found, which D3DMetal
+    /// gives NVIDIA's vendor, and `env` too.
+    fn dlss(env: &str) -> Bottle {
+        let b = Bottle::new(&format!("{D3DMETAL_ENV}{METALFX_ENV}{env}"), false);
+        b.nvngx();
+        b
+    }
+
+    /// nvngx.dll in the bottle's system32, where D3DMetal looks for it.
+    fn nvngx(&self) {
+        fs::write(
+            self.dir.join("drive_c/windows/system32/nvngx.dll"),
+            b"nvngx",
+        )
+        .unwrap();
+    }
+
+    /// The runner's D3DMetal made `build`'s original.
+    fn d3dmetal_build(&self, build: D3dmetalBuild) {
+        fs::write(self.c.d3dmetal("apple_gptk"), d3dmetal_image(build, 0, 0)).unwrap();
+    }
+
+    fn d3dmetal_dxgi(&self) -> LayerReport {
+        row(&self.see(), Layer::Dxgi, D3DMETAL)
+    }
+}
+
+/// What 4.0b3's DXGI reports under AMD's vendor, from `source`.
+fn amd_entry(source: PathBuf) -> LayerReport {
+    LayerReport {
+        card: Some(COMPATIBILITY_MODE.into()),
+        vendor_id: Some(d3dmetal::UNKNOWN_APP_VENDOR),
+        device_id: Some(0x66AF),
+        driver: Some("31.0.14051.5006".into()),
+        why_unknown: None,
+        tells: Some(COMPATIBILITY_MODE.into()),
+        named_games: Some(named(D3dmetalBuild::V4b3)),
+        ..LayerReport::unknown(Layer::Dxgi, D3DMETAL, Some(source), "")
+    }
+}
+
+/// What 4.0b3's DXGI reports under NVIDIA's vendor, from `source`.
+fn nvidia_entry(source: PathBuf) -> LayerReport {
+    LayerReport {
+        vendor_id: Some(NVIDIA_VENDOR_ID),
+        device_id: Some(0x2684),
+        driver: Some("32.0.16.1656".into()),
+        ..amd_entry(source)
+    }
+}
+
+#[test]
+fn a_d3dmetal_bottle_without_dlss_gets_amd_s_entry() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    b.nvngx();
+    assert_eq!(
+        values(b.d3dmetal_dxgi()),
+        amd_entry(b.c.d3dmetal("apple_gptk"))
+    );
+}
+
+#[test]
+fn a_d3dmetal_bottle_with_dlss_but_no_nvngx_gets_amd_s_entry() {
+    let b = Bottle::new(&format!("{D3DMETAL_ENV}{METALFX_ENV}"), false);
+    assert_eq!(values(b.d3dmetal_dxgi()), amd_entry(b.conf()));
+}
+
+#[test]
+fn any_one_d3dmetal_key_a_bottle_sets_makes_its_dxgi_read_from_its_config() {
+    for key in [
+        "\"D3DM_VENDOR_ID\" = \"0x1002\"",
+        "\"D3DM_DEVICE_ID\" = \"0x66AF\"",
+        "\"D3DM_DEVICE_DESCRIPTION\" = \"Card\"",
+        "\"D3DM_ENABLE_METALFX\" = \"1\"",
+        "\"D3DM_NVNGX_PATH\" = \"C:\\\\nvngx\"",
+    ] {
+        let b = Bottle::new(&format!("{D3DMETAL_ENV}{key}\n"), false);
+        assert_eq!(b.d3dmetal_dxgi().source, Some(b.conf()), "{key}");
+    }
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    assert_eq!(b.d3dmetal_dxgi().source, Some(b.c.d3dmetal("apple_gptk")));
+}
+
+#[test]
+fn a_d3dmetal_bottle_with_dlss_and_nvngx_in_system32_gets_nvidia_s_entry() {
+    let b = Bottle::new(&format!("{D3DMETAL_ENV}{METALFX_ENV}"), false);
+    b.nvngx();
+    assert_eq!(values(b.d3dmetal_dxgi()), nvidia_entry(b.conf()));
+}
+
+#[test]
+fn a_d3dmetal_bottle_with_dlss_and_an_nvngx_path_gets_nvidia_s_entry() {
+    let b = Bottle::new(
+        &format!("{D3DMETAL_ENV}{METALFX_ENV}\"D3DM_NVNGX_PATH\" = \"C:\\\\nvngx\"\n"),
+        false,
+    );
+    assert_eq!(values(b.d3dmetal_dxgi()), nvidia_entry(b.conf()));
+}
+
+#[test]
+fn a_d3dmetal_bottle_s_dlss_switch_reads_as_atoi_reads_it() {
+    for (text, nvidia) in [
+        ("0", false),
+        ("00", false),
+        ("x1", false),
+        ("2", true),
+        (" +1z", true),
+    ] {
+        let b = Bottle::new(
+            &format!("{D3DMETAL_ENV}\"D3DM_ENABLE_METALFX\" = \"{text}\"\n"),
+            false,
+        );
+        b.nvngx();
+        let vendor = if nvidia {
+            NVIDIA_VENDOR_ID
+        } else {
+            d3dmetal::UNKNOWN_APP_VENDOR
+        };
+        assert_eq!(b.d3dmetal_dxgi().vendor_id, Some(vendor), "{text:?}");
+    }
+}
+
+#[test]
+fn a_d3dmetal_bottle_s_vendor_id_picks_the_entry() {
+    for (text, vendor, device) in [
+        ("0x10DE", NVIDIA_VENDOR_ID, 0x2684),
+        ("0x106B", APPLE_VENDOR_ID, 0),
+        // A vendor D3DMetal has no entry for takes AMD's.
+        ("0x8086", 0x8086, 0x66AF),
+    ] {
+        let b = Bottle::new(
+            &format!("{D3DMETAL_ENV}\"D3DM_VENDOR_ID\" = \"{text}\"\n"),
+            false,
+        );
+        let dxgi = b.d3dmetal_dxgi();
+        assert_eq!(dxgi.vendor_id, Some(vendor), "{text}");
+        assert_eq!(dxgi.device_id, Some(device), "{text}");
+    }
 }
 
 #[test]
 fn a_d3dmetal_bottle_s_settings_override_d3dmetal_s_dxgi() {
     let b = Bottle::new(
         &format!(
-            "{D3DMETAL_ENV}\"D3DM_DEVICE_ID\" = \"0x2B85\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 5090\"\n"
+            "{D3DMETAL_ENV}\"D3DM_VENDOR_ID\" = \"0x10DE\"\n\"D3DM_DEVICE_ID\" = \"0x2B85\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 5090\"\n"
         ),
         false,
     );
-    let dxgi = row(&b.see(), Layer::Dxgi, D3DMETAL);
     assert_eq!(
-        values(dxgi),
+        values(b.d3dmetal_dxgi()),
         LayerReport {
-            layer: Layer::Dxgi,
-            backend: D3DMETAL,
-            source: Some(b.conf()),
             card: Some("NVIDIA GeForce RTX 5090".into()),
-            vendor_id: Some(NVIDIA_VENDOR_ID),
             device_id: Some(0x2B85),
-            driver: Some("32.0.16.1656".into()),
-            why_unknown: None,
-            disagreement: None,
-            remedies: Vec::new(),
-            left_as_is: None,
-            mac_gpu: false,
             tells: Some("RTX 5090".into()),
-            unsupported: None,
+            ..nvidia_entry(b.conf())
         }
     );
 }
 
 #[test]
-fn a_d3dmetal_device_id_alone_leaves_the_name_unknown() {
+fn a_d3dmetal_device_id_alone_keeps_d3dmetal_s_name() {
     let b = Bottle::new(
-        &format!("{D3DMETAL_ENV}\"D3DM_DEVICE_ID\" = \"0x2B85\"\n"),
+        &format!("{D3DMETAL_ENV}{METALFX_ENV}\"D3DM_DEVICE_ID\" = \"0x2B85\"\n"),
         false,
     );
-    let dxgi = row(&b.see(), Layer::Dxgi, D3DMETAL);
-    assert_eq!(dxgi.source, Some(b.conf()));
+    b.nvngx();
+    let dxgi = b.d3dmetal_dxgi();
     assert_eq!(dxgi.device_id, Some(0x2B85));
+    assert_eq!(dxgi.card.as_deref(), Some(COMPATIBILITY_MODE));
+    assert!(
+        dxgi.remedies.contains(&Remedy::BottleIdentity {
+            bottle: b.dir.clone()
+        }),
+        "{dxgi:?}"
+    );
+}
+
+#[test]
+fn a_bottle_on_d3dmetal_3_reads_its_shared_entry_and_its_own_name() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    b.d3dmetal_build(D3dmetalBuild::V3);
+    let dxgi = b.d3dmetal_dxgi();
+    assert_eq!(dxgi.vendor_id, Some(d3dmetal::UNKNOWN_APP_VENDOR));
+    assert_eq!(dxgi.device_id, Some(0x66AF));
+    assert_eq!(dxgi.driver.as_deref(), Some("30.0.15.1233"));
+    assert_eq!(dxgi.card.as_deref(), Some(COMPATIBILITY_MODE));
+    assert_eq!(dxgi.named_games, Some(named(D3dmetalBuild::V3)));
+    // With the keys, 3.0 reports the card the bottle names.
+    let b = Bottle::new(
+        &format!(
+            "{D3DMETAL_ENV}{METALFX_ENV}\"D3DM_DEVICE_ID\" = \"0x2684\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n"
+        ),
+        false,
+    );
+    b.d3dmetal_build(D3dmetalBuild::V3);
+    b.nvngx();
+    let dxgi = b.d3dmetal_dxgi();
+    assert_eq!(dxgi.vendor_id, Some(NVIDIA_VENDOR_ID));
+    assert_eq!(dxgi.device_id, Some(0x2684));
+    assert_eq!(dxgi.card.as_deref(), Some("NVIDIA GeForce RTX 4090"));
+    assert_eq!(dxgi.driver.as_deref(), Some("30.0.15.1233"));
+}
+
+#[test]
+fn a_runner_on_d3dmetal_3_tells_the_device_and_driver_every_bottle_gets() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    b.d3dmetal_build(D3dmetalBuild::V3);
+    let dxgi = row(&b.c.see(), Layer::Dxgi, D3DMETAL);
+    assert_eq!(dxgi.vendor_id, None);
     assert_eq!(dxgi.card, None);
-    assert_eq!(dxgi.why_unknown.as_deref(), Some(D3DMETAL_NAME_FROM_BOTTLE));
+    assert_eq!(dxgi.device_id, Some(0x66AF));
+    assert_eq!(dxgi.driver.as_deref(), Some("30.0.15.1233"));
+    assert_eq!(dxgi.why_unknown.as_deref(), Some(D3DMETAL_PER_BOTTLE));
+    assert_eq!(dxgi.named_games, Some(named(D3dmetalBuild::V3)));
+    // 3.0's NVAPI as shipped answers its own driver and branch, not 4.0b3's.
+    let nvapi = row(&b.c.see(), Layer::Nvapi, D3DMETAL);
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 4090"));
+    assert_eq!(nvapi.driver.as_deref(), Some("561.09 (r560_88--11)"));
+}
+
+#[test]
+fn a_bottle_that_turns_dlss_off_itself_is_pointed_at_its_own_setting() {
+    let b = Bottle::new(
+        &format!("{D3DMETAL_ENV}\"D3DM_ENABLE_METALFX\" = \"0\"\n"),
+        false,
+    );
+    b.nvngx();
+    let dxgi = b.d3dmetal_dxgi();
+    assert_eq!(dxgi.vendor_id, Some(d3dmetal::UNKNOWN_APP_VENDOR));
+    assert!(
+        dxgi.remedies.contains(&Remedy::Setting {
+            setting: METALFX_KEY.into(),
+            file: b.conf(),
+        }),
+        "{dxgi:?}"
+    );
+}
+
+#[test]
+fn a_bottle_without_dlss_is_pointed_at_gptk_for_it() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    let dxgi = b.d3dmetal_dxgi();
+    assert!(
+        dxgi.remedies.contains(&Remedy::BottleGptk {
+            bottle: b.dir.clone()
+        }),
+        "{dxgi:?}"
+    );
+}
+
+#[test]
+fn a_patched_runner_s_bottle_without_dlss_needs_only_gptk_for_its_device() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    b.c.put_all(current);
+    let dxgi = b.d3dmetal_dxgi();
+    assert_eq!(dxgi.device_id, Some(0x66AF));
+    // 4.0b3's device and driver follow the vendor, so the step that gives
+    // the bottle NVIDIA's fixes them; patching the runner again would not.
+    assert!(
+        dxgi.remedies.contains(&Remedy::BottleGptk {
+            bottle: b.dir.clone()
+        }),
+        "{dxgi:?}"
+    );
+    assert!(!dxgi.remedies.contains(&Remedy::GpuIdentity), "{dxgi:?}");
+}
+
+#[test]
+fn a_bottle_s_vendor_id_is_pointed_at_itself() {
+    let b = Bottle::new(
+        &format!("{D3DMETAL_ENV}\"D3DM_VENDOR_ID\" = \"0x1002\"\n"),
+        false,
+    );
+    let dxgi = b.d3dmetal_dxgi();
+    assert!(
+        dxgi.remedies.contains(&Remedy::Setting {
+            setting: D3DMETAL_VENDOR_KEY.into(),
+            file: b.conf(),
+        }),
+        "{dxgi:?}"
+    );
 }
 
 #[test]
@@ -967,6 +1220,7 @@ fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
             mac_gpu: false,
             tells: Some("RTX 5090".into()),
             unsupported: None,
+            named_games: None,
         }
     );
 }
@@ -1110,10 +1364,10 @@ fn second_crossover(b: &Bottle, wine: Form) -> PathBuf {
 
 #[test]
 fn an_id_other_than_wine_s_is_a_disagreement() {
-    let c = CrossOver::new(1, false);
-    c.put_all(last_other);
+    let b = Bottle::dlss("");
+    b.c.put_all(last_other);
     assert_eq!(
-        row(&c.see(), Layer::Dxgi, D3DMETAL).disagreement.as_deref(),
+        b.d3dmetal_dxgi().disagreement.as_deref(),
         Some(
             "D3DMetal's DXGI reports device 10DE:2684 (RTX 4090), while Wine reports 10DE:2B85 (RTX 5090)."
         )
@@ -1143,11 +1397,8 @@ fn an_nvapi_card_other_than_wine_s_is_a_disagreement() {
 
 #[test]
 fn a_dxgi_name_other_than_wine_s_is_a_disagreement() {
-    let b = Bottle::new(
-        &format!(
-            "{D3DMETAL_ENV}\"D3DM_DEVICE_ID\" = \"0x2B85\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n"
-        ),
-        false,
+    let b = Bottle::dlss(
+        "\"D3DM_DEVICE_ID\" = \"0x2B85\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n",
     );
     b.c.put_all(current);
     assert_eq!(
@@ -1365,18 +1616,23 @@ fn a_wine_behind_the_identity_is_fixed_by_the_gpu_identity_first() {
 
 #[test]
 fn d3dmetal_on_another_identity_is_fixed_by_the_gpu_identity() {
-    let c = CrossOver::new(1, false);
-    current_wine(&c);
+    let b = Bottle::dlss("");
+    current_wine(&b.c);
     put(
-        &c.d3dmetal("apple_gptk"),
+        &b.c.d3dmetal("apple_gptk"),
         &crossover_sites(sites::d3dmetal),
         last_other,
     );
-    let layers = c.see();
+    let layers = b.see();
     assert!(row(&layers, Layer::Dxgi, D3DMETAL).disagreement.is_some());
     assert_eq!(
         remedies(&layers, Layer::Dxgi, D3DMETAL),
-        [Remedy::GpuIdentity]
+        [
+            Remedy::GpuIdentity,
+            Remedy::BottleIdentity {
+                bottle: b.dir.clone()
+            }
+        ]
     );
 }
 
@@ -1468,11 +1724,8 @@ fn a_dxmt_config_id_of_the_bottle_s_own_is_named_where_it_is_set() {
 
 #[test]
 fn a_d3dmetal_bottle_s_own_settings_are_named_where_they_are_set() {
-    let b = Bottle::new(
-        &format!(
-            "{D3DMETAL_ENV}\"D3DM_DEVICE_ID\" = \"0x2684\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n"
-        ),
-        false,
+    let b = Bottle::dlss(
+        "\"D3DM_DEVICE_ID\" = \"0x2684\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n",
     );
     b.c.put_all(current);
     let setting = |name: &str| Remedy::Setting {
@@ -1788,8 +2041,8 @@ fn an_nvapi_cuvee_cannot_patch_offers_no_card_already_picked() {
 
 #[test]
 fn a_bottle_after_restore_warns_that_d3dmetal_tells_nvidia_while_wine_tells_the_mac() {
-    // The GPU identity restored: Wine and D3DMetal as shipped, no settings.
-    let b = Bottle::new(D3DMETAL_ENV, false);
+    // The GPU identity restored: Wine and D3DMetal as shipped, DLSS on.
+    let b = Bottle::dlss("");
     let layers = b.see();
     assert!(layers[0].mac_gpu);
     let dxgi = row(&layers, Layer::Dxgi, D3DMETAL);
@@ -1799,7 +2052,16 @@ fn a_bottle_after_restore_warns_that_d3dmetal_tells_nvidia_while_wine_tells_the_
             "D3DMetal's DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU."
         )
     );
-    assert_eq!(dxgi.remedies, [Remedy::GpuIdentity]);
+    // D3DMetal's own name is no card's: the bottle's identity names one.
+    assert_eq!(
+        dxgi.remedies,
+        [
+            Remedy::GpuIdentity,
+            Remedy::BottleIdentity {
+                bottle: b.dir.clone()
+            }
+        ]
+    );
     let nvapi = row(&layers, Layer::Nvapi, D3DMETAL);
     assert_eq!(
         nvapi.disagreement.as_deref(),
@@ -1810,11 +2072,9 @@ fn a_bottle_after_restore_warns_that_d3dmetal_tells_nvidia_while_wine_tells_the_
 
 #[test]
 fn nvidia_s_vendor_without_a_device_disagrees_with_the_mac_s_gpu() {
-    let b = Bottle::new(
-        &format!("{D3DMETAL_ENV}\"D3DM_DEVICE_ID\" = \"zz\"\n"),
-        false,
-    );
+    let b = Bottle::dlss("\"D3DM_DEVICE_ID\" = \"zz\"\n");
     let dxgi = row(&b.see(), Layer::Dxgi, D3DMETAL);
+    assert_eq!(dxgi.vendor_id, Some(NVIDIA_VENDOR_ID));
     assert_eq!(dxgi.device_id, None);
     assert_eq!(
         dxgi.disagreement.as_deref(),
@@ -1850,12 +2110,20 @@ fn each_row_tells_its_card_s_short_name_its_own_name_or_its_ids() {
         tells("\"D3DM_DEVICE_DESCRIPTION\" = \"A Card\"\n").as_deref(),
         Some("A Card")
     );
-    // D3DMetal's own table id, the RTX 4090's.
-    assert_eq!(tells("").as_deref(), Some("RTX 4090"));
+    // D3DMetal's own name, whatever the device.
+    assert_eq!(tells("").as_deref(), Some(COMPATIBILITY_MODE));
     assert_eq!(
         tells("\"D3DM_DEVICE_ID\" = \"0x1234\"\n").as_deref(),
-        Some("10DE:1234")
+        Some(COMPATIBILITY_MODE)
     );
+    // A row without a name tells its ids.
+    let ids = |device: u16| LayerReport {
+        vendor_id: Some(NVIDIA_VENDOR_ID),
+        device_id: Some(device),
+        ..LayerReport::unknown(Layer::Dxgi, D3DMETAL, None, "")
+    };
+    assert_eq!(super::tells(&ids(0x2684)).as_deref(), Some("RTX 4090"));
+    assert_eq!(super::tells(&ids(0x1234)).as_deref(), Some("10DE:1234"));
     // Nothing read tells nothing.
     let c = CrossOver::new(0, false);
     assert!(

@@ -14,6 +14,7 @@ extension AppModel {
         case .gpuIdentity, .bottleIdentity, .card: (.wine, runner.path)
         case .dxmt: (.dxmt, runner.path)
         case .bottleDXMT(let bottle): (.dxmt, bottle)
+        case .bottleGPTK(let bottle): (.gptk, bottle)
         case .otherDXMTBuild: otherDXMTBuild(for: runner).map { _ in (.dxmt, runner.path) }
         case .setting: nil
         }
@@ -76,6 +77,11 @@ extension AppModel {
             "Install Cuvee's DXMT, whose NVAPI tells the runner's card."
         case .bottleDXMT(let bottle):
             bottleDXMTTitle(bottle, on: runner)
+        case .bottleGPTK(let bottle):
+            "Add GPTK to \(Self.theBottle(bottleName(bottle))), which turns on its DLSS switch and copies nvngx.dll."
+        case .setting(Self.dlssSwitch, let file):
+            "This bottle turns DLSS off itself in \(file.lastPathComponent), so D3DMetal reports AMD. "
+                + "Cuvee leaves it as it is, so change it there."
         case .setting(let setting, let file):
             "\(setting) in \(file.lastPathComponent) sets this. Cuvee leaves it as it is, so change it there."
         case .card(let card):
@@ -111,6 +117,11 @@ extension AppModel {
     }
 
     public static let remedyBottleGone = "The bottle is no longer listed. Check again."
+
+    /// The setting a bottle turns DLSS off with, which makes D3DMetal report
+    /// AMD; the engine names it as the remedy only when the bottle sets it
+    /// off itself.
+    static let dlssSwitch = "D3DM_ENABLE_METALFX"
     /// Why a fix waits while a run goes, should the run name no target.
     public static let remedyWaitsForRun = "Cuvee is working. Changes wait until it is done."
 }

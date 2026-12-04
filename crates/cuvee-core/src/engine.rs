@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::app_management;
 use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
-use crate::bottle::{self, Bottle, BottleChange};
+use crate::bottle::{self, Bottle, BottleChange, SwitchStep};
 use crate::crossover::{
     self, CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, WineProcess,
 };
@@ -143,6 +143,9 @@ pub struct Engine {
     /// The write a job tries inside a bundle before changing it, to learn
     /// whether macOS's App Management lets it.
     bundle_write: fn(&Path) -> std::io::Result<()>,
+    /// This Mac's macOS major version, which decides whether the GPTK
+    /// bottle step turns DLSS on.
+    macos_major: Option<u32>,
 }
 
 impl Engine {
@@ -159,7 +162,16 @@ impl Engine {
             key_store: None,
             bundle_write: app_management::try_write,
             verifier: Box::new(Codesign),
+            macos_major: crate::macos::major(),
         }
+    }
+
+    /// Runs as if on macOS `major`, or on one whose version cannot be
+    /// read.
+    #[cfg(test)]
+    pub(crate) fn with_macos_major(mut self, major: Option<u32>) -> Engine {
+        self.macos_major = major;
+        self
     }
 
     /// Keeps the key that signs GPTK's DLLs in `store`; installing GPTK
@@ -289,11 +301,17 @@ impl Engine {
             bottle.nvidia_extension_added,
         ) = self.bottle_status(&bottle.dir);
         let (_, mirror) = self.bottle_mirror(&bottle.dir);
-        let has_work = |copier| mirror.restore_has_work(copier, &bottle.trusts_cuvee_ca);
-        // GPTK's Restore leaves a bottle alone where its step does; DXMT's
-        // also turns off the NVIDIA switch Cuvee added.
-        let gptk = gptk_jobs::left_alone(&bottle).is_none() && has_work(Copier::Gptk);
-        let dxmt = bottle.nvidia_extension_added || has_work(Copier::Dxmt);
+        let switches = self.dlss_switches(&bottle.dir);
+        // Each step's Restore also turns off the DLSS switches it added
+        // that no other step relies on.
+        let has_work = |copier, step| {
+            mirror.restore_has_work(copier, &bottle.trusts_cuvee_ca)
+                || switches.iter().any(|s| s.removed_by(step))
+        };
+        // GPTK's Restore leaves a bottle alone where its step does.
+        let gptk =
+            gptk_jobs::left_alone(&bottle).is_none() && has_work(Copier::Gptk, SwitchStep::Gptk);
+        let dxmt = has_work(Copier::Dxmt, SwitchStep::Dxmt);
         bottle.restorable = [(gptk, Copier::Gptk), (dxmt, Copier::Dxmt)]
             .into_iter()
             .filter_map(|(has, copier)| has.then_some(copier))

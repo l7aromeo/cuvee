@@ -1,4 +1,4 @@
-//! Just enough of the Mach-O format to map addresses to file offsets and to
+//! Just enough of the Mach-O format to find sections in a file and to
 //! tell whether two files are the same build.
 
 use std::ops::Range;
@@ -119,16 +119,6 @@ impl Image {
         })
     }
 
-    /// File offset of `len` bytes at virtual address `addr`, when one
-    /// section holds all of them.
-    pub(crate) fn offset_of(&self, addr: u64, len: usize) -> Option<usize> {
-        self.sections.iter().find_map(|s| {
-            let end = addr.checked_add(len as u64)?;
-            (!s.zerofill && addr >= s.addr && end <= s.addr + s.size)
-                .then(|| s.offset as usize + (addr - s.addr) as usize)
-        })
-    }
-
     pub(crate) fn section(&self, segment: &str, name: &str) -> Option<&Section> {
         self.sections
             .iter()
@@ -202,7 +192,7 @@ pub(crate) fn read_u32(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn read_u64(data: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn read_u64(data: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?))
 }
 
@@ -279,6 +269,82 @@ pub(crate) mod testing {
         out[HEADER_LEN..HEADER_LEN + cmds.len()].copy_from_slice(&cmds);
         out[TEXT_OFFSET..linkedit_offset].copy_from_slice(text);
         out[linkedit_offset..].copy_from_slice(linkedit);
+        out
+    }
+
+    /// Where [`image_of`] puts its first section: room for the load
+    /// commands of a few segments.
+    const SECTIONS_OFFSET: usize = 0x400;
+    /// Alignment of each section [`image_of`] lays out.
+    const SECTION_ALIGN: usize = 0x10;
+
+    /// Where [`image_of`] lays sections of `lens` bytes, file offset and
+    /// address alike, then where the next would go.
+    pub(crate) fn section_offsets(lens: &[usize]) -> Vec<usize> {
+        let mut placed = Vec::with_capacity(lens.len() + 1);
+        let mut at = SECTIONS_OFFSET;
+        for len in lens {
+            placed.push(at);
+            at = (at + len).next_multiple_of(SECTION_ALIGN);
+        }
+        placed.push(at);
+        placed
+    }
+
+    /// An image holding `sections`, each `(segment, section, bytes)`, one
+    /// after another from [`SECTIONS_OFFSET`], each at a virtual address
+    /// equal to its file offset; then __LINKEDIT and a code signature
+    /// command, as [`image`] has them.
+    pub(crate) fn image_of(sections: &[(&str, &str, &[u8])]) -> Vec<u8> {
+        let lens: Vec<usize> = sections.iter().map(|(_, _, bytes)| bytes.len()).collect();
+        let mut placed = section_offsets(&lens);
+        let linkedit_offset = placed.pop().unwrap_or(SECTIONS_OFFSET);
+        let mut segments: Vec<&str> = Vec::new();
+        for (segment, ..) in sections {
+            if !segments.contains(segment) {
+                segments.push(segment);
+            }
+        }
+        let mut cmds = Vec::new();
+        for segname in &segments {
+            let own: Vec<SectionSpec> = sections
+                .iter()
+                .zip(&placed)
+                .filter(|((s, ..), _)| s == segname)
+                .map(|((_, section, bytes), &offset)| {
+                    let (addr, len) = (offset as u64, bytes.len() as u64);
+                    (section.as_bytes(), addr, len, offset as u32, 0)
+                })
+                .collect();
+            let size = SEGMENT_COMMAND_LEN + own.len() * SECTION_LEN;
+            cmds.extend(segment(segname.as_bytes(), &own, own.len() as u32, size));
+        }
+        cmds.extend(u32s(&[LC_SEGMENT_64, SEGMENT_COMMAND_LEN as u32]));
+        cmds.extend(name(b"__LINKEDIT"));
+        let le = linkedit_offset as u64;
+        cmds.extend(u64s(&[le, 0, le, 0]));
+        cmds.extend(u32s(&[1, 1, 0, 0]));
+        cmds.extend(u32s(&[LC_CODE_SIGNATURE, 16, linkedit_offset as u32, 0]));
+        assert!(
+            HEADER_LEN + cmds.len() <= SECTIONS_OFFSET,
+            "too many sections"
+        );
+        let header = u32s(&[
+            MH_MAGIC_64,
+            CPU_TYPE_X86_64,
+            3,
+            6,
+            segments.len() as u32 + 2,
+            cmds.len() as u32,
+            0x85,
+            0,
+        ]);
+        let mut out = vec![0u8; linkedit_offset];
+        out[..HEADER_LEN].copy_from_slice(&header);
+        out[HEADER_LEN..HEADER_LEN + cmds.len()].copy_from_slice(&cmds);
+        for ((_, _, bytes), &offset) in sections.iter().zip(&placed) {
+            out[offset..offset + bytes.len()].copy_from_slice(bytes);
+        }
         out
     }
 
@@ -450,7 +516,6 @@ mod tests {
             ]
         );
         assert!(img.sections.iter().all(|s| s.segment == "__DATA"));
-        assert_eq!(img.offset_of(0x2000, 4), None, "zerofill has no bytes");
         assert_eq!(img.section("__DATA", "__const").unwrap().addr, 0x3000);
         assert_eq!(img.section("__DATA", "__text"), None);
         assert_eq!(img.section("__TEXT", "__data"), None);
@@ -540,16 +605,31 @@ mod tests {
     }
 
     #[test]
-    fn parses_sections_and_maps_addresses() {
+    fn parses_the_text_section() {
         let data = image(&[0x90; 64], &[0xAA; 32]);
         let img = Image::parse(&data).unwrap();
         let text = img.section("__TEXT", "__text").unwrap();
         assert_eq!(text.file_range(), TEXT_OFFSET..TEXT_OFFSET + 64);
-        assert_eq!(
-            img.offset_of(TEXT_OFFSET as u64 + 8, 4),
-            Some(TEXT_OFFSET + 8)
-        );
-        assert_eq!(img.offset_of(TEXT_OFFSET as u64 + 62, 4), None);
+    }
+
+    #[test]
+    fn an_image_of_sections_lays_them_one_after_another() {
+        let data = testing::image_of(&[
+            ("__TEXT", "__text", &[0x90; 20]),
+            ("__TEXT", "__cstring", &[0x41; 8]),
+            ("__DATA", "__const", &[0xAA; 4]),
+        ]);
+        let img = Image::parse(&data).unwrap();
+        let range = |segment, section| img.section(segment, section).unwrap().file_range();
+        assert_eq!(range("__TEXT", "__text"), 0x400..0x414);
+        assert_eq!(range("__TEXT", "__cstring"), 0x420..0x428);
+        assert_eq!(range("__DATA", "__const"), 0x430..0x434);
+        assert_eq!(&data[0x420..0x428], &[0x41; 8]);
+        // ncmds, at 16 in mach_header_64: each segment, __LINKEDIT and the
+        // code signature command.
+        assert_eq!(read_u32(&data, 16), Some(4));
+        let one = testing::image_of(&[("__TEXT", "__text", &[0x90; 4])]);
+        assert_eq!(read_u32(&one, 16), Some(3));
     }
 
     #[test]

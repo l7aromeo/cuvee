@@ -82,7 +82,8 @@ two that match how the code is written: 4-space indentation, and lines up to
 Cuvee patches other vendors' software, so its tests never write to a real
 install: they work on copies in temporary folders. Some Rust tests read real
 binaries, only where a variable names them, and skip, saying so, when it is
-not set: `CUVEE_ORIGINALS` and `CUVEE_CROSSOVER_APP` for CrossOver,
+not set: `CUVEE_ORIGINALS` and `CUVEE_CROSSOVER_APP` for CrossOver
+Preview, `CUVEE_CROSSOVER_26_APP` for CrossOver 26.3,
 `CUVEE_YAAGL_WINEMAC` and `CUVEE_YAAGL_APP` for Yaagl, `CUVEE_USER_REG` for a
 bottle's `user.reg`, `CUVEE_BOTTLE` for a CrossOver bottle and
 `CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll`. The
