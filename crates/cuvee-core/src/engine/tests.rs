@@ -121,3 +121,239 @@ fn the_downloads_kept_are_sized_and_cleared() {
     assert_eq!(engine.clear_kept_downloads().unwrap(), 300);
     assert_eq!(engine.kept_downloads_size().unwrap(), 0);
 }
+
+/// Processes as a test sets them, counting how often each list is asked
+/// for.
+struct Listed {
+    executables: std::result::Result<Vec<PathBuf>, String>,
+    wine: Vec<WineProcess>,
+    asked: std::sync::Arc<[std::sync::atomic::AtomicUsize; 2]>,
+}
+
+impl Listed {
+    fn new(
+        executables: std::result::Result<Vec<PathBuf>, String>,
+        wine: Vec<WineProcess>,
+    ) -> Listed {
+        Listed {
+            executables,
+            wine,
+            asked: std::sync::Arc::default(),
+        }
+    }
+
+    /// How often `ps` and the open files were listed.
+    fn asked(asked: &[std::sync::atomic::AtomicUsize; 2]) -> [usize; 2] {
+        asked
+            .each_ref()
+            .map(|n| n.load(std::sync::atomic::Ordering::SeqCst))
+    }
+}
+
+impl ProcessProbe for Listed {
+    fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+        self.asked[0].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.executables.clone()
+    }
+
+    fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
+        self.asked[1].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.executables.clone().map(|_| self.wine.clone())
+    }
+
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        Err(format!("no test of this probe quits pid {pid}"))
+    }
+}
+
+/// Two CrossOvers and a Yaagl folder on made-up disks, with the engine
+/// listing the processes `processes` gives for the disks' folder.
+struct Runners {
+    _dir: tempfile::TempDir,
+    crossover: PathBuf,
+    preview: PathBuf,
+    yaagl: PathBuf,
+    engine: Engine,
+}
+
+fn runners(processes: impl FnOnce(&Path) -> Listed) -> Runners {
+    let dir = tempfile::TempDir::new().unwrap();
+    let crossover = dir.path().join("CrossOver.app");
+    let preview = dir.path().join("CrossOver Preview.app");
+    crossover_bundle(&crossover, true);
+    crossover_bundle(&preview, true);
+    let yaagl = dir.path().join("Yaagl OS");
+    std::fs::create_dir_all(yaagl.join("wine")).unwrap();
+    let engine = Engine::new(Paths::under_home(&dir.path().join("home")))
+        .with_process_probe(Box::new(processes(dir.path())));
+    Runners {
+        _dir: dir,
+        crossover,
+        preview,
+        yaagl,
+        engine,
+    }
+}
+
+#[test]
+fn running_names_each_runner_in_use_and_why() {
+    let found = runners(|root| {
+        let game = WineProcess {
+            pid: 41,
+            name: "Game.exe".into(),
+            files: vec![root.join("Yaagl OS/wineprefix/drive_c/Game/Game.exe")],
+        };
+        Listed::new(
+            Ok(vec![root.join("CrossOver.app/Contents/MacOS/CrossOver")]),
+            vec![game],
+        )
+    });
+    let (crossover, yaagl) = (found.crossover.clone(), found.yaagl.clone());
+    let gone = found.crossover.with_file_name("Gone.app");
+    let read = found.engine.running(&[
+        found.crossover.clone(),
+        found.preview.clone(),
+        found.yaagl.clone(),
+        gone.clone(),
+    ]);
+    assert_eq!(
+        read,
+        vec![
+            (
+                crossover.clone(),
+                Some(vec![Blocker::Running { app: crossover }])
+            ),
+            (found.preview.clone(), Some(Vec::new())),
+            (
+                yaagl.clone(),
+                Some(vec![Blocker::InUse {
+                    app: yaagl,
+                    pid: 41,
+                    name: "Game.exe".into()
+                }])
+            ),
+            (gone, None),
+        ]
+    );
+}
+
+#[test]
+fn running_lists_the_processes_once_for_every_runner() {
+    let processes = Listed::new(Ok(Vec::new()), Vec::new());
+    let asked = processes.asked.clone();
+    let found = runners(|_| processes);
+    found.engine.running(&[
+        found.crossover.clone(),
+        found.preview.clone(),
+        found.yaagl.clone(),
+    ]);
+    assert_eq!(Listed::asked(&asked), [1, 1]);
+}
+
+#[test]
+fn running_says_when_the_processes_cannot_be_listed() {
+    let found = runners(|_| Listed::new(Err("ps failed".into()), Vec::new()));
+    let read = found.engine.running(std::slice::from_ref(&found.preview));
+    assert_eq!(
+        read[0].1,
+        Some(vec![Blocker::CannotCheckRunning {
+            app: found.preview.clone(),
+            why: "ps failed".into()
+        }])
+    );
+}
+
+#[test]
+fn running_leaves_out_what_a_full_check_finds_besides() {
+    let found = runners(|_| Listed::new(Ok(Vec::new()), Vec::new()));
+    let install = crossover::inspect(&found.preview).unwrap();
+    let wine = install.wine_unix_dir.clone().unwrap();
+    let locked = |mode| {
+        std::fs::set_permissions(&wine, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap()
+    };
+    locked(0o555);
+    let full = found
+        .engine
+        .preflight(&install, RunnerKind::CrossOver.identity(Card::DEFAULT));
+    let read = found.engine.running(std::slice::from_ref(&found.preview));
+    locked(0o755);
+    assert!(
+        full.iter().any(|b| matches!(
+            b,
+            Blocker::NotWritable { .. } | Blocker::NeedsAppManagement { .. }
+        )),
+        "{full:?}"
+    );
+    assert_eq!(read[0].1, Some(Vec::new()));
+}
+
+/// A stand-in for `defaults` that prints what `<itself>.value` holds, or
+/// fails as the real one does when the key is not set.
+fn settable_defaults(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("defaults");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\n[ -f \"$0.value\" ] || exit 1\ncat \"$0.value\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+/// Sets CrossOver's bottle folder as `defaults` at `program` reads it;
+/// None takes the setting away.
+fn set_bottle_dir(program: &Path, dir: Option<&str>) {
+    let value = program.with_extension("value");
+    match dir {
+        Some(dir) => std::fs::write(value, format!("{dir}\n")).unwrap(),
+        None => std::fs::remove_file(value).unwrap(),
+    }
+}
+
+fn bottle_named(folder: &Path, name: &str) {
+    std::fs::create_dir_all(folder.join(name)).unwrap();
+    std::fs::write(folder.join(name).join("cxbottle.conf"), "[Bottle]\n").unwrap();
+}
+
+#[test]
+fn a_bottle_folder_moved_in_crossover_is_read_from_then() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let mut paths = Paths::under_home(&home);
+    let program = settable_defaults(tmp.path());
+    paths.defaults = Some(program.clone());
+    let first = paths.bottle_dir.clone();
+    bottle_named(&first, "Old");
+    bottle_named(&home.join("Games"), "New");
+    let engine = Engine::new(paths);
+    let names = |engine: &Engine| -> Vec<String> {
+        engine
+            .bottles()
+            .unwrap()
+            .into_iter()
+            .map(|b| b.name)
+            .collect()
+    };
+    assert_eq!(names(&engine), ["Old"]);
+
+    set_bottle_dir(&program, Some("~/Games"));
+    assert_eq!(engine.reread_bottle_dir(), Some(home.join("Games")));
+    assert_eq!(engine.bottle_dir(), home.join("Games"));
+    assert_eq!(names(&engine), ["New"]);
+    assert_eq!(engine.reread_bottle_dir(), None, "unchanged");
+
+    set_bottle_dir(&program, None);
+    assert_eq!(engine.reread_bottle_dir(), Some(first.clone()), "unset");
+    assert_eq!(names(&engine), ["Old"]);
+}
+
+#[test]
+fn an_engine_without_defaults_keeps_its_bottle_folder() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let paths = Paths::under_home(tmp.path());
+    let dir = paths.bottle_dir.clone();
+    let engine = Engine::new(paths);
+    assert_eq!(engine.reread_bottle_dir(), None);
+    assert_eq!(engine.bottle_dir(), dir);
+}

@@ -259,6 +259,21 @@ public protocol PatchEngine: Sendable {
     /// Empty when there are none or they cannot be listed.
     func leftoverWineProcesses() async -> [WineProcess]
 
+    /// Whether each runner at `runners` runs now, read without its files so
+    /// it can be asked often: its blockers of the kinds
+    /// ``Blocker/Kind/isAboutRunning``, or nil for a path that holds no
+    /// runner any more.
+    func running(_ runners: [URL]) async -> [RunningRead]
+
+    /// The folders the engine reads runners and bottles from, to watch for
+    /// changes; nil for an engine that reads no real folders.
+    func places() async -> Places?
+
+    /// Asks CrossOver again where it keeps its bottles, after its
+    /// preferences changed. True when the folder moved: ``places()`` and
+    /// ``bottles()`` read the new one from then on.
+    func rereadBottleFolder() async -> Bool
+
     /// Ends these leftover processes, each only while it still is one.
     func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult]
     /// Bytes the GPTK images and DXMT builds kept for reuse take.
@@ -298,6 +313,22 @@ extension PatchEngine {
 
     public func leftoverWineProcesses() async -> [WineProcess] { [] }
 
+    /// By default each runner is read whole and its running blockers kept.
+    public func running(_ runners: [URL]) async -> [RunningRead] {
+        var read: [RunningRead] = []
+        for url in runners {
+            let runner = try? await inspectRunner(at: url)
+            read.append(RunningRead(runner: url, blockers: runner?.blockers.filter(\.kind.isAboutRunning)))
+        }
+        return read
+    }
+
+    /// By default an engine reads no folders worth watching.
+    public func places() async -> Places? { nil }
+
+    /// By default the bottle folder never moves.
+    public func rereadBottleFolder() async -> Bool { false }
+
     public func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult] {
         pids.map { ForceQuitResult(pid: $0, .failed(cannotForceQuit)) }
     }
@@ -314,6 +345,43 @@ extension PatchEngine {
     /// By default a job cannot be cancelled and runs to its end.
     public func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
         run(job)
+    }
+}
+
+/// One runner's running state, read alone: see ``PatchEngine/running(_:)``.
+public struct RunningRead: Sendable, Equatable {
+    public let runner: URL
+    /// Nil when no runner is at ``runner`` any more.
+    public let blockers: [Blocker]?
+
+    public init(runner: URL, blockers: [Blocker]?) {
+        self.runner = runner
+        self.blockers = blockers
+    }
+}
+
+/// The folders the engine reads runners and bottles from.
+public struct Places: Sendable, Equatable {
+    /// Folders searched for CrossOver.
+    public let applications: [URL]
+    /// Where Yaagl's folders are.
+    public let applicationSupport: URL
+    /// CrossOver's bottle folder.
+    public let bottleDir: URL
+    /// Where Cuvee keeps originals, records and downloads.
+    public let keepRoot: URL
+    /// CrossOver's preferences file: when it changes, the bottle folder may
+    /// have moved.
+    public let crossOverPreferences: URL
+
+    public init(
+        applications: [URL], applicationSupport: URL, bottleDir: URL, keepRoot: URL, crossOverPreferences: URL
+    ) {
+        self.applications = applications
+        self.applicationSupport = applicationSupport
+        self.bottleDir = bottleDir
+        self.keepRoot = keepRoot
+        self.crossOverPreferences = crossOverPreferences
     }
 }
 

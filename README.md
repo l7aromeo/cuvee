@@ -24,6 +24,10 @@ no NVIDIA card is present and hides features such as DLSS.
 
 Cuvee makes them agree, and keeps the runner's graphics components current.
 Each runner has its own page; changes are queued and applied together.
+The window follows the Mac while it is open: a runner opened or quit, a
+bottle created or removed, or a runner's files changed by another tool
+show without Check Again, and a change queued for a runner that is running
+waits until it quits.
 
 - **Patch Wine.** Wine (`winemac.so`, `win32u.so`) reports an NVIDIA card,
   and each bottle's settings give D3DMetal or DXMT the same one. Each

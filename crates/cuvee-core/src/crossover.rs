@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 use crate::app_management;
 use crate::error::{Blocker, Error, Result};
@@ -250,12 +251,10 @@ impl CrossOverInstall {
         Ok(self.target(paths, "D3DMetal", installed, framework, sites))
     }
 
-    /// Reasons patching this install must not start now.
-    pub(crate) fn blockers(
-        &self,
-        processes: &dyn ProcessProbe,
-        targets: &[Target],
-    ) -> Vec<Blocker> {
+    /// Blockers for the app or a Windows process of its Wine running, or
+    /// for that not being known: the part of [`Self::blockers`] that
+    /// changes while the window is open.
+    pub(crate) fn running(&self, processes: &dyn ProcessProbe) -> Vec<Blocker> {
         let mut blockers = Vec::new();
         match processes.executables() {
             Ok(running) if running.iter().any(|exe| exe.starts_with(&self.app)) => {
@@ -270,6 +269,16 @@ impl CrossOverInstall {
             }),
         }
         extend_new(&mut blockers, wine_in(processes, &self.app));
+        blockers
+    }
+
+    /// Reasons patching this install must not start now.
+    pub(crate) fn blockers(
+        &self,
+        processes: &dyn ProcessProbe,
+        targets: &[Target],
+    ) -> Vec<Blocker> {
+        let mut blockers = self.running(processes);
         if awaiting_first_launch(&self.app) {
             blockers.push(Blocker::AwaitingFirstLaunch {
                 app: self.app.clone(),
@@ -440,6 +449,42 @@ pub trait ProcessProbe: Send + Sync {
 
     /// Ends process `pid` at once, as Activity Monitor's Force Quit does.
     fn force_quit(&self, pid: u32) -> std::result::Result<(), String>;
+}
+
+/// `inner`, asked at most once for each list: every runner of one check
+/// sees the same processes, and `ps` and `lsof` run once for all of them.
+pub(crate) struct ReadOnce<'a> {
+    inner: &'a dyn ProcessProbe,
+    executables: OnceLock<std::result::Result<Vec<PathBuf>, String>>,
+    wine_processes: OnceLock<std::result::Result<Vec<WineProcess>, String>>,
+}
+
+impl<'a> ReadOnce<'a> {
+    pub(crate) fn new(inner: &'a dyn ProcessProbe) -> ReadOnce<'a> {
+        ReadOnce {
+            inner,
+            executables: OnceLock::new(),
+            wine_processes: OnceLock::new(),
+        }
+    }
+}
+
+impl ProcessProbe for ReadOnce<'_> {
+    fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+        self.executables
+            .get_or_init(|| self.inner.executables())
+            .clone()
+    }
+
+    fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
+        self.wine_processes
+            .get_or_init(|| self.inner.wine_processes())
+            .clone()
+    }
+
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        self.inner.force_quit(pid)
+    }
 }
 
 /// Adds each of `more` not in `blockers` yet: ps failing for both checks of

@@ -10,9 +10,11 @@ import Testing
 
 /// A store whose read waits until the test lets it through, as the
 /// Keychain does while it asks the user, and that notes where it was
-/// called from. It gives up after `limit`, so a model that reads it on the
-/// main thread fails its test rather than hangs it.
-private final class HeldSessionStore: SessionStore, @unchecked Sendable {
+/// called from. A read on the main thread gives up after `limit`, so a
+/// model that reads it there fails its test rather than hangs it; a read
+/// off it waits however long the test takes, so a slow machine never lets
+/// it through early. Every test using it lets the read through.
+final class HeldSessionStore: SessionStore, @unchecked Sendable {
     private let session: AppleSession?
     private let limit: Duration
     private let gate = DispatchSemaphore(value: 0)
@@ -33,9 +35,14 @@ private final class HeldSessionStore: SessionStore, @unchecked Sendable {
     func letThrough() { gate.signal() }
 
     func load() throws -> AppleSession? {
-        lock.withLock { readOnMain = Thread.isMainThread }
-        let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
-        _ = gate.wait(timeout: .now() + seconds)
+        let onMain = Thread.isMainThread
+        lock.withLock { readOnMain = onMain }
+        if onMain {
+            let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
+            _ = gate.wait(timeout: .now() + seconds)
+        } else {
+            gate.wait()
+        }
         lock.withLock { answered = true }
         return session
     }

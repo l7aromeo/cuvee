@@ -156,7 +156,9 @@ struct PatchRow: View {
                     Text(title).font(PageType.body).foregroundStyle(Palette.ink)
                 }
                 .toggleStyle(.checkbox)
-                .disabled(!eligibility.canTick || isBusy)
+                // A ticked row can always be unticked, as one held while
+                // its runner runs.
+                .disabled((!eligibility.canTick && !isOn) || isBusy)
                 .accessibilityValue(accessibilityState)
                 InfoButton(subject: title, text: info, details: [summary] + popoverLines + details)
                 Spacer(minLength: 12)

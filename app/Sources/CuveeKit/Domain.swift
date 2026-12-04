@@ -108,6 +108,13 @@ public struct Blocker: Sendable, Hashable {
         /// The disk lacks the room a download or install needs.
         case notEnoughSpace
 
+        /// True for the kinds that change while the window is open, as the
+        /// runner's app, launcher or Wine starts and stops: what a check of
+        /// running state alone reads again.
+        public var isAboutRunning: Bool {
+            self == .running || self == .cannotCheckRunning
+        }
+
         /// What a row waits for, in a few words, where the page already
         /// shows the engine's whole sentence once.
         public var need: String {

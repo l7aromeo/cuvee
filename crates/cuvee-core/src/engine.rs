@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{PoisonError, RwLock};
 use std::time::Duration;
 
 use crate::app_management;
@@ -108,6 +109,9 @@ fn describe_unsupported(summary: &Summary) -> String {
 
 pub struct Engine {
     paths: Paths,
+    /// CrossOver's bottle folder now: `paths.bottle_dir` until CrossOver is
+    /// set to another while the engine runs.
+    bottle_dir: RwLock<PathBuf>,
     signer: Box<dyn Signer>,
     processes: Box<dyn ProcessProbe>,
     apple: AppleClient,
@@ -126,6 +130,7 @@ impl Engine {
     /// talking to developer.apple.com and api.github.com.
     pub fn new(paths: Paths) -> Engine {
         Engine {
+            bottle_dir: RwLock::new(paths.bottle_dir.clone()),
             paths,
             signer: Box::new(Codesign),
             processes: Box::new(Ps),
@@ -205,6 +210,32 @@ impl Engine {
         &self.paths
     }
 
+    /// CrossOver's bottle folder, as last read.
+    pub fn bottle_dir(&self) -> PathBuf {
+        // A path is whole whether or not a writer panicked.
+        self.bottle_dir
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Asks CrossOver again where it keeps its bottles, for when its
+    /// preferences changed. Returns the new folder when it moved, so the
+    /// bottles are listed from there; None when it did not, or when the
+    /// engine has no `defaults` to ask.
+    pub fn reread_bottle_dir(&self) -> Option<PathBuf> {
+        let now = self.paths.crossover_bottle_dir()?;
+        let mut dir = self
+            .bottle_dir
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *dir == now {
+            return None;
+        }
+        dir.clone_from(&now);
+        Some(now)
+    }
+
     /// CrossOver.app and CrossOver Preview.app in the applications folders.
     pub fn find_crossover(&self) -> Vec<CrossOverInstall> {
         crossover::find(&self.paths)
@@ -218,7 +249,7 @@ impl Engine {
     /// Bottles in CrossOver's bottle folder, judged against each card of
     /// `family`.
     pub fn find_bottles(&self, family: &[GpuIdentity; 4]) -> Result<Vec<Bottle>> {
-        Ok(bottle::find(&self.paths.bottle_dir, family)?
+        Ok(bottle::find(&self.bottle_dir(), family)?
             .into_iter()
             .map(|b| self.with_mirror(b))
             .collect())
@@ -605,6 +636,27 @@ impl Engine {
         bottles
             .iter()
             .flat_map(|bottle| crossover::wine_in(self.processes.as_ref(), &bottle.dir))
+            .collect()
+    }
+
+    /// Whether each runner at `paths` runs now: the blockers a check of the
+    /// disk gives it for its app, launcher or Wine running, and only those.
+    /// It reads none of a runner's patched files, and lists the processes
+    /// once for all of them, so the window can ask often. `None` for a path
+    /// that holds no runner any more.
+    pub fn running(&self, paths: &[PathBuf]) -> Vec<(PathBuf, Option<Vec<Blocker>>)> {
+        let processes = crossover::ReadOnce::new(self.processes.as_ref());
+        paths
+            .iter()
+            .map(|path| {
+                let blockers = match yaagl::inspect(path) {
+                    Some(yaagl) => Some(yaagl.running(&self.paths, &processes)),
+                    None => crossover::inspect(path)
+                        .ok()
+                        .map(|install| install.running(&processes)),
+                };
+                (path.clone(), blockers)
+            })
             .collect()
     }
 

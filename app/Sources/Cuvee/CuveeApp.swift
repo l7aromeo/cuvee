@@ -23,12 +23,10 @@ struct CuveeApp: App {
                             await model.addRunner(at: PreviewEngine.handPickedEdition)
                         }
                         if LaunchArguments.current.autoApply { await LaunchArguments.tickEverything(in: model) }
-                    }
-                    // Back from System Settings, Cuvee checks whether the
-                    // permission it sent the user for is there now.
-                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) {
-                        _ in
-                        Task { await model.becameActive() }
+                        // From here on what changes on the Mac is read again
+                        // as it changes, for as long as the window is open.
+                        await LiveState(model: model, source: LaunchArguments.current.makeLiveSource(for: model))
+                            .run()
                     }
             }
             .task {
@@ -103,6 +101,16 @@ extension LaunchArguments {
         return AppModel(
             engine: BackendEngine(), sessionStore: KeychainSessionStore(), termsStore: DefaultsTermsStore(),
             cardStore: DefaultsCardStore(), settings: MacSettings(), isSampleData: false)
+    }
+
+    /// macOS's events for the live state; on sample data no file is
+    /// watched, and `--sample-live` adds the sample's runner opening and
+    /// quitting.
+    @MainActor
+    func makeLiveSource(for model: AppModel) -> any LiveEventSource {
+        let mac = MacLiveEvents(watchesFiles: scenario == nil)
+        guard opensAndQuitsRunner, let engine = model.engine as? PreviewEngine else { return mac }
+        return SampleLiveEvents(engine: engine, inner: mac)
     }
 
     /// Sample data's updater with sample data, unless asked for Sparkle.

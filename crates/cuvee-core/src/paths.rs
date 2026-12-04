@@ -15,6 +15,9 @@ const DEFAULTS: &str = "/usr/bin/defaults";
 /// CrossOver's preference domain and the key holding its bottle folder.
 const CROSSOVER_DOMAIN: &str = "com.codeweavers.CrossOver";
 const BOTTLE_DIR_KEY: &str = "BottleDir";
+/// The bottle folder CrossOver uses when it is not set to another,
+/// relative to Application Support.
+const DEFAULT_BOTTLE_DIR: &str = "CrossOver/Bottles";
 /// Bytes of a bottle path's SHA-256 that name its keep folder: enough
 /// that two bottle folders never meet, short enough to read.
 const BOTTLE_HASH_BYTES: usize = 8;
@@ -33,8 +36,13 @@ pub struct Paths {
     /// Folders earlier tools kept originals in, one subfolder per bundle
     /// name. Only ever read.
     pub legacy_keep_roots: Vec<PathBuf>,
-    /// CrossOver's bottle folder.
+    /// CrossOver's bottle folder when the engine starts;
+    /// [`crate::Engine::bottle_dir`] follows it when CrossOver is set to
+    /// another.
     pub bottle_dir: PathBuf,
+    /// The `defaults` program asked where CrossOver keeps its bottles.
+    /// None never asks, and `bottle_dir` stays as set.
+    pub defaults: Option<PathBuf>,
 }
 
 impl Paths {
@@ -46,7 +54,8 @@ impl Paths {
             applications: vec![PathBuf::from("/Applications")],
             keep_root: application_support.join("Cuvee"),
             legacy_keep_roots: vec![home.join(".cx-gpu-identity")],
-            bottle_dir: application_support.join("CrossOver/Bottles"),
+            bottle_dir: application_support.join(DEFAULT_BOTTLE_DIR),
+            defaults: None,
             application_support,
         }
     }
@@ -56,10 +65,30 @@ impl Paths {
     pub fn for_current_user() -> Result<Paths> {
         let home = std::env::var_os("HOME").ok_or(Error::NoHome)?;
         let mut paths = Paths::under_home(Path::new(&home));
-        if let Some(dir) = configured_bottle_dir(Path::new(DEFAULTS), &paths.home) {
+        paths.defaults = Some(PathBuf::from(DEFAULTS));
+        if let Some(dir) = paths.crossover_bottle_dir() {
             paths.bottle_dir = dir;
         }
         Ok(paths)
+    }
+
+    /// The bottle folder CrossOver is set to use now, as `defaults` reads
+    /// it: its own when it is set to none. None when there is no
+    /// `defaults` to ask.
+    pub(crate) fn crossover_bottle_dir(&self) -> Option<PathBuf> {
+        let defaults = self.defaults.as_deref()?;
+        Some(
+            configured_bottle_dir(defaults, &self.home)
+                .unwrap_or_else(|| self.application_support.join(DEFAULT_BOTTLE_DIR)),
+        )
+    }
+
+    /// CrossOver's preferences file, which holds its bottle folder. The app
+    /// watches it to learn when that folder changes.
+    pub fn crossover_preferences(&self) -> PathBuf {
+        self.home
+            .join("Library/Preferences")
+            .join(format!("{CROSSOVER_DOMAIN}.plist"))
     }
 
     /// Folder for kept originals of one bundle version. The version keeps
@@ -206,6 +235,11 @@ mod tests {
     #[test]
     fn defaults_live_under_home() {
         let p = Paths::under_home(Path::new("/h"));
+        assert_eq!(p.defaults, None, "never asks the Mac's own");
+        assert_eq!(
+            p.crossover_preferences(),
+            Path::new("/h/Library/Preferences/com.codeweavers.CrossOver.plist")
+        );
         assert_eq!(
             p.keep_root,
             Path::new("/h/Library/Application Support/Cuvee")
