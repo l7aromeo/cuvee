@@ -357,14 +357,17 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
         path: "/Bottles/Games", name: "Games", backend: .d3dMetal, nvidiaExtension: false, nvidiaExtensionAdded: false,
         identity: .set, card: nil, family: .crossOver, trustsCuveeCa: .patched,
         mirroredDlls: [
-            MirroredDll(file: dll("nvapi64.dll", before: .patched, after: .reverted), copier: .gptk),
-            MirroredDll(file: dll("nvngx.dll", before: .original, after: .patched), copier: .dxmt),
+            MirroredDll(
+                file: dll("nvapi64.dll", before: .patched, after: .reverted), copier: .gptk, crossoverPutBack: true),
+            MirroredDll(
+                file: dll("nvngx.dll", before: .original, after: .patched), copier: .dxmt, crossoverPutBack: false),
         ], restorable: [.dxmt, .gptk], unreadable: nil)
 
     let shown = BackendEngine.bottle(bottle)
     #expect(
         shown.mirrorParts == [
-            WinePart("Trusted root", .patched), WinePart("nvapi64.dll", .reverted, copier: .gptk),
+            WinePart("Trusted root", .patched),
+            WinePart("nvapi64.dll", .reverted, copier: .gptk, crossOverPutBack: true),
             WinePart("nvngx.dll", .patched, copier: .dxmt),
         ])
     #expect(shown.restorable == [.gptk, .dxmt])

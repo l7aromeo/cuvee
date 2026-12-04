@@ -1097,6 +1097,7 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
                 note: None,
             },
             copier: Some(core::Copier::Dxmt),
+            crossover_put_back: true,
         }],
         restorable: vec![core::Copier::Dxmt],
         unreadable: Some("made-up reason".into()),
@@ -1118,6 +1119,7 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
                 note: None,
             },
             copier: Some(Copier::Dxmt),
+            crossover_put_back: true,
         }]
     );
 }

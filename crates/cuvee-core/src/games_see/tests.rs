@@ -6,6 +6,7 @@ use crate::Engine;
 use crate::crossover::testing::crossover_bundle;
 use crate::dxmt::nvapi::tests::pe::Dll;
 use crate::error::Error;
+use crate::gptk::mirror::{PLACEHOLDER_AT, PLACEHOLDER_MARK};
 use crate::macho::testing::{TEXT_OFFSET, image};
 use crate::patch::Locator;
 use crate::patch::testing::VENDOR;

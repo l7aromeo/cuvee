@@ -152,6 +152,9 @@ public struct WinePart: Sendable, Hashable {
     /// when it reads patched, replaced since when it reads reverted. Nil
     /// for everything else, and for a DLL neither mirror wrote.
     public var copier: DLLCopier?
+    /// For a mirrored DLL that reads reverted: CrossOver put Wine's own
+    /// placeholder back over the copy when it updated the bottle.
+    public var crossOverPutBack: Bool
 
     public enum State: Sendable, Hashable {
         case missing
@@ -172,10 +175,11 @@ public struct WinePart: Sendable, Hashable {
         case reverted
     }
 
-    public init(_ label: String, _ state: State, copier: DLLCopier? = nil) {
+    public init(_ label: String, _ state: State, copier: DLLCopier? = nil, crossOverPutBack: Bool = false) {
         self.label = label
         self.state = state
         self.copier = copier
+        self.crossOverPutBack = crossOverPutBack
     }
 
     /// True when the part says something its runner's summary does not.
@@ -531,10 +535,23 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     /// since, which its own row tells.
     public func details(of copier: DLLCopier) -> [String] {
         guard let summary = files(of: copier) else { return [] }
-        return mirrorParts.filter { part in
+        let shown = mirrorParts.filter { part in
             let othersReplaced = part.state == .reverted && part.copier.map { $0 != copier } == true
             return !othersReplaced && part.addsTo(summary)
-        }.map(\.sentence)
+        }
+        // The DLLs CrossOver put back go in one line, where the first was.
+        let putBack = shown.filter(\.crossOverPutBack).map(\.label)
+        return shown.compactMap { part in
+            guard part.crossOverPutBack else { return part.sentence }
+            return part.label == putBack.first ? Self.crossOverPutBack(putBack, copier: copier) : nil
+        }
+    }
+
+    /// The line for the DLLs `labels` that CrossOver replaced with its own
+    /// when it updated the bottle for another Wine, on `copier`'s row.
+    static func crossOverPutBack(_ labels: [String], copier: DLLCopier) -> String {
+        "CrossOver put its own \(labels.formatted(.list(type: .and))) back when it updated this bottle. "
+            + "Ticking the row copies \(copier.title)'s again."
     }
 }
 
