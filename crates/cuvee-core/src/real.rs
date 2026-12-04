@@ -1439,7 +1439,7 @@ fn games_see_on_crossover_26() {
         return;
     }
     let layers = games_see_in_place(test, &crossover_26_app());
-    // Its Wine is read by 26.3's layout, as shipped: this Mac's GPU.
+    // Its Wine is read by 26.3's layout, as shipped: the Apple GPU.
     assert!(layers[0].mac_gpu, "{:?}", layers[0]);
     let nvapi = layers
         .iter()
