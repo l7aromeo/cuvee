@@ -11,7 +11,6 @@ use super::*;
 use crate::apple::{AppleClient, AppleCookie, AppleError, GPTK_NAME_PREFIX, gptk_releases};
 use crate::authenticode::SignatureState;
 use crate::crossover::ProcessProbe;
-use crate::dmg::testing::hdiutil_lock;
 use crate::gptk::mirror::{self, MIRRORED};
 use crate::gptk::tree::Manifest;
 use crate::gptk::{GptkSource, Verifier};
@@ -154,8 +153,8 @@ fn bundle(root: &Path, name: &str) -> PathBuf {
     crate::testing::crossover_bundle(root, name, VERSION)
 }
 
-/// Apple's image as these tests serve it, made once per run: converting
-/// takes seconds, and every test would pay them again per mutant.
+/// Apple's image as these tests serve it, made once per test process
+/// (each test's own under nextest), since converting takes about a second.
 fn image() -> Vec<u8> {
     crate::testing::gptk_image()
 }
@@ -267,8 +266,6 @@ fn outcomes(report: &GptkJobReport) -> Vec<TargetOutcome> {
 #[test]
 fn gptk_is_downloaded_once_installed_signed_and_put_back() {
     let f = fixture();
-    // After the fixture, which takes the lock itself to make the image.
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let engine = f.engine();
     let sink = Recorder::default();
@@ -444,8 +441,6 @@ fn a_cancel_during_the_download_changes_nothing() {
 #[test]
 fn a_cancel_after_one_install_reports_it_and_leaves_the_rest() {
     let f = fixture();
-    // After the fixture, which takes the lock itself to make the image.
-    let _hdiutil = hdiutil_lock();
     let apps = [f.app("CrossOver"), f.app("CrossOver Preview")];
     let cancel = CancelToken::new();
     let sink = Recorder {
@@ -548,7 +543,6 @@ fn volumes_without_room_for_what_goes_on_them_block() {
 fn a_cancel_when_nothing_changed_is_reported_as_cancelled() {
     let f = fixture();
     let apps = [f.app("CrossOver"), f.app("CrossOver Preview")];
-    let _hdiutil = hdiutil_lock();
     // Made first: it writes the chain's certificates.
     let engine = f.engine();
     let before = f.snapshot();
@@ -639,8 +633,6 @@ fn all(
 #[test]
 fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
     let f = fixture();
-    // After the fixture, which takes the lock itself to make the image.
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let games = f.bottle("Games", "d3dmetal");
     let engine = f.engine();
@@ -750,7 +742,6 @@ fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
 #[test]
 fn a_dxmt_bottle_is_left_alone_whole() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let dxmt = f.bottle("DXMT", "dxmt");
     // Nothing it holds is checked for writing either.
@@ -793,7 +784,6 @@ fn a_dxmt_bottle_is_left_alone_whole() {
 #[test]
 fn bottles_are_left_alone_when_no_crossover_ends_with_cuvee_s_gptk() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let games = f.bottle("Games", "d3dmetal");
     let before = Manifest::of_tree(&games, None).unwrap();
@@ -851,7 +841,6 @@ fn a_job_with_nothing_named_is_an_error_before_anything_else() {
 #[test]
 fn a_cancel_after_the_installs_leaves_the_bottles() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let games = f.bottle("Games", "d3dmetal");
     let before = Manifest::of_tree(&games, None).unwrap();
@@ -884,7 +873,6 @@ fn a_bottle_that_changed_counts_when_the_job_is_cancelled_after_it() {
     // GPTK goes in again; Wine put its own nvngx.dll back, so the first
     // bottle changes; then the job is cancelled.
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let games = f.bottle("Games", "d3dmetal");
     let engine = f.engine();
@@ -1144,7 +1132,6 @@ fn a_bottle_without_user_reg_reads_as_missing_without_a_root() {
 #[test]
 fn a_bottle_that_does_not_trust_cuvee_s_root_gets_no_dlls() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let games = f.bottle("Games", "d3dmetal");
     fs::remove_file(games.join(USER_REG)).unwrap();
@@ -1180,7 +1167,6 @@ fn a_bottle_that_does_not_trust_cuvee_s_root_gets_no_dlls() {
 #[test]
 fn restore_keeps_the_root_while_a_dll_is_still_cuvee_s_copy() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let games = f.bottle("Games", "d3dmetal");
     let engine = f.engine();
@@ -1253,7 +1239,6 @@ impl Verifier for RejectCopies {
 #[test]
 fn a_crossover_left_with_cuvee_s_gptk_serves_the_bottles() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let games = f.bottle("Games", "d3dmetal");
     f.install(
@@ -1392,7 +1377,6 @@ fn record_as_is(image: &Path) {
 #[test]
 fn a_second_install_reuses_the_kept_image_and_says_so() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let engine = f.engine();
     f.install(
@@ -1433,7 +1417,6 @@ fn a_second_install_reuses_the_kept_image_and_says_so() {
 #[test]
 fn a_release_is_kept_once_an_install_keeps_its_image() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let engine = f.engine();
     assert!(!engine.is_gptk_kept(&release()));
@@ -1451,7 +1434,6 @@ fn a_release_is_kept_once_an_install_keeps_its_image() {
 #[test]
 fn a_kept_image_changed_since_is_refused_and_downloaded_again() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let engine = f.engine();
     f.install(
@@ -1499,7 +1481,6 @@ fn a_kept_image_that_is_not_a_disk_image_or_fails_hdiutil_is_downloaded_again() 
         (damaged, ""),
     ] {
         let f = fixture();
-        let _hdiutil = hdiutil_lock();
         let app = f.app("CrossOver");
         let engine = f.engine();
         f.install(
@@ -1552,7 +1533,6 @@ fn an_image_that_is_not_a_disk_image_is_not_kept() {
 #[test]
 fn only_the_last_two_images_are_kept() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let engine = f.engine();
     for name in ["First", "Second", "Third"] {
@@ -1584,7 +1564,6 @@ fn an_image_is_kept_by_its_file_s_name_unless_that_is_hidden() {
 #[test]
 fn a_bottle_named_alone_takes_gptk_from_a_crossover_that_holds_cuvee_s() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let games = f.bottle("Games", "d3dmetal");
     f.install(
@@ -1654,7 +1633,6 @@ fn a_bottle_named_alone_is_left_alone_when_no_crossover_holds_cuvee_s_gptk() {
 #[test]
 fn a_bottle_named_alone_says_which_crossover_its_gptk_came_from() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let first = f.app("CrossOver");
     let second = f.app("CrossOver Preview");
     let games = f.bottle("Games", "d3dmetal");
@@ -1698,7 +1676,6 @@ fn a_bottle_named_alone_says_which_crossover_its_gptk_came_from() {
 #[test]
 fn a_bottle_named_alone_takes_gptk_after_its_crossover_s_identity_changed_in_the_same_apply() {
     let f = fixture();
-    let _hdiutil = hdiutil_lock();
     let app = f.app("CrossOver");
     let games = f.bottle("Games", "d3dmetal");
     f.install(

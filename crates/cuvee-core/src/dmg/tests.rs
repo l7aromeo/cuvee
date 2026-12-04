@@ -3,7 +3,7 @@
 
 use std::mem;
 
-use super::testing::{compressed_image, hdiutil_lock, make_image, mounts_under};
+use super::testing::{compressed_image, make_image, mounts_under};
 use super::*;
 
 /// An exit status of 1, as hdiutil fails with.
@@ -46,7 +46,6 @@ fn note(dir: &Path) {
 
 #[test]
 fn an_image_is_attached_read_only_under_the_mount_root_and_detached() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "Sample", note);
     let root = dir.path().join("mounts");
@@ -67,7 +66,6 @@ fn an_image_is_attached_read_only_under_the_mount_root_and_detached() {
 
 #[test]
 fn dropping_the_guard_detaches_the_image() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "Dropped", note);
     let attached = Attached::attach(&image, &dir.path().join("mounts")).unwrap();
@@ -79,7 +77,6 @@ fn dropping_the_guard_detaches_the_image() {
 
 #[test]
 fn detaching_an_image_ejected_elsewhere_reports_the_failure() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "Ejected", note);
     let attached = Attached::attach(&image, &dir.path().join("mounts")).unwrap();
@@ -94,7 +91,6 @@ fn detaching_an_image_ejected_elsewhere_reports_the_failure() {
 
 #[test]
 fn an_image_open_elsewhere_is_refused_as_busy_and_left_open() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "Open", note);
     // Stands for the image opened in the Finder before Cuvee attaches it.
@@ -113,7 +109,6 @@ fn an_image_open_elsewhere_is_refused_as_busy_and_left_open() {
 
 #[test]
 fn a_damaged_image_fails_its_checksum_and_is_not_attached() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = compressed_image(dir.path());
     let mut bytes = fs::read(&image).unwrap();
@@ -132,7 +127,6 @@ fn a_damaged_image_fails_its_checksum_and_is_not_attached() {
 
 #[test]
 fn what_hdiutil_cannot_mount_is_refused_with_its_reason() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let reason = |file: &Path| {
         let error = Attached::attach(file, &dir.path().join("mounts")).unwrap_err();
@@ -175,7 +169,6 @@ fn a_mount_root_that_cannot_be_made_is_an_io_error() {
 
 #[test]
 fn sweep_detaches_what_a_crash_left_and_clears_empty_folders() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "Left", note);
     let root = dir.path().join("mounts");
@@ -209,7 +202,6 @@ fn sweep_detaches_what_a_crash_left_and_clears_empty_folders() {
 
 #[test]
 fn a_mount_root_that_cannot_be_listed_is_an_io_error_in_sweep() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("file");
     fs::write(&file, b"").unwrap();
@@ -224,7 +216,6 @@ fn a_mount_root_that_cannot_be_listed_is_an_io_error_in_sweep() {
 
 #[test]
 fn detaching_what_is_not_attached_fails_and_says_so() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let error = detach(&dir.path().join("nothing")).unwrap_err();
     assert!(

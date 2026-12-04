@@ -92,8 +92,8 @@ domain leaves an empty file in `~/Library/Preferences` on every run, since
 removing a domain does not delete its file.
 
 The disk image tests make small images of made-up files with `hdiutil` and
-attach them, one at a time, under their temporary folder. They detach every
-image they attach; one left behind by an interrupted run shows in
+attach them side by side, each under its own temporary folder. They detach
+every image they attach; one left behind by an interrupted run shows in
 `hdiutil info` and goes with `hdiutil detach`.
 
 `just ax-probe` presses the sample window's sidebar rows through the

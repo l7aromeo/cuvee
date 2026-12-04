@@ -250,15 +250,6 @@ pub(crate) mod testing {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    /// Held by every test that attaches an image: hdiutil refuses
-    /// ("Resource temporarily unavailable") attaches made at once from
-    /// parallel test threads.
-    pub fn hdiutil_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// An HFS+ image of the folder `build` fills, in `dir`. `makehybrid`
     /// writes it directly, in a fraction of the seconds `create
     /// -srcfolder` spends mounting a scratch image; mutation testing runs
