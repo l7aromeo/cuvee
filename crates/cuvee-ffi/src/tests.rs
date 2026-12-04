@@ -1098,8 +1098,10 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
             },
             copier: Some(core::Copier::Dxmt),
         }],
+        restorable: vec![core::Copier::Dxmt],
         unreadable: Some("made-up reason".into()),
     });
+    assert_eq!(bottle.restorable, vec![Copier::Dxmt]);
     assert_eq!(bottle.unreadable.as_deref(), Some("made-up reason"));
     assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);
     assert_eq!(bottle.card, Some(Card::Rtx4080));

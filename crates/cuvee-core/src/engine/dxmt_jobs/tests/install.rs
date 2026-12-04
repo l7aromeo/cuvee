@@ -1030,9 +1030,10 @@ fn a_bottle_s_view_tells_dxmt_s_copies_and_the_switch_cuvee_added() {
             copiers,
             bottle.nvidia_extension,
             bottle.nvidia_extension_added,
+            bottle.restorable,
         )
     };
-    assert_eq!(seen(&engine), (vec![None, None], false, false));
+    assert_eq!(seen(&engine), (vec![None, None], false, false, vec![]));
     setup
         .install_with(
             &engine,
@@ -1043,12 +1044,73 @@ fn a_bottle_s_view_tells_dxmt_s_copies_and_the_switch_cuvee_added() {
         .unwrap();
     assert_eq!(
         seen(&engine),
-        (vec![Some(Copier::Dxmt), Some(Copier::Dxmt)], true, true)
+        (
+            vec![Some(Copier::Dxmt), Some(Copier::Dxmt)],
+            true,
+            true,
+            vec![Copier::Dxmt]
+        )
     );
     engine
         .restore_dxmt(&[], std::slice::from_ref(&games), &Recorder::new(None))
         .unwrap();
-    assert_eq!(seen(&engine), (vec![None, None], false, false));
+    assert_eq!(seen(&engine), (vec![None, None], false, false, vec![]));
+}
+
+#[test]
+fn a_bottle_with_only_the_switch_cuvee_added_has_dxmt_s_restore() {
+    let setup = Setup::release();
+    let games = setup.bottle("Games", &format!("{DXMT_ENV}{NVEXT_LINE}\n"));
+    let keep = setup.paths.bottle(&games);
+    fs::create_dir_all(&keep).unwrap();
+    let engine = setup.job_engine(Vec::new());
+    assert!(engine.bottle_at(&games).unwrap().restorable.is_empty());
+    fs::write(keep.join(NVEXT_RECORD), b"").unwrap();
+    let bottle = engine.bottle_at(&games).unwrap();
+    assert_eq!(
+        (bottle.trusts_cuvee_ca, bottle.restorable),
+        (FileState::Original, vec![Copier::Dxmt])
+    );
+}
+
+#[test]
+fn a_bottle_whose_dxmt_copies_were_replaced_still_has_dxmt_s_restore() {
+    // The DLLs are someone else's now, but the root they needed is still
+    // trusted, and DXMT's Restore takes it out.
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let engine = setup.job_engine(Vec::new());
+    setup
+        .install_with(
+            &engine,
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    for dll in MIRRORED {
+        write(
+            &crate::gptk::mirror::in_bottle(&games, dll),
+            b"replaced by hand",
+        );
+    }
+    let mut config = fs::read_to_string(games.join("cxbottle.conf")).unwrap();
+    config = config.replace(&format!("{NVEXT_LINE}\n"), "");
+    fs::write(games.join("cxbottle.conf"), config).unwrap();
+    let bottle = engine.bottle_at(&games).unwrap();
+    assert_eq!(
+        (
+            bottle.nvidia_extension_added,
+            bottle.trusts_cuvee_ca,
+            bottle.restorable
+        ),
+        (false, FileState::Patched, vec![Copier::Dxmt])
+    );
+    let report = engine
+        .restore_dxmt(&[], std::slice::from_ref(&games), &Recorder::new(None))
+        .unwrap();
+    assert_eq!(report.bottles[0].files[0].after, FileState::Original);
 }
 
 // Bottles alone.

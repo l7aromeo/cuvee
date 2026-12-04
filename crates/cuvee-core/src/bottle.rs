@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::fsx;
-use crate::gptk::mirror::MirroredDll;
+use crate::gptk::mirror::{Copier, MirroredDll};
 use crate::identity::{Card, GpuIdentity};
 use crate::report::FileState;
 use crate::runner::RunnerKind;
@@ -103,6 +103,9 @@ pub struct Bottle {
     /// The NVIDIA DLLs in the bottle's `system32` that Cuvee mirrors, each
     /// with whose copy it is. Filled by the engine, as above.
     pub mirrored_dlls: Vec<MirroredDll>,
+    /// The mirrors whose Restore has something to put back in the bottle,
+    /// judged as that Restore judges it. Filled by the engine, as above.
+    pub restorable: Vec<Copier>,
     /// Why the bottle's cxbottle.conf could not be read, naming the file and
     /// the error. Nothing else about the bottle is known then, and nothing
     /// may change it until the file can be read.
@@ -194,6 +197,7 @@ fn unreadable(dir: &Path, error: &Error) -> Bottle {
         family: RunnerKind::CrossOver,
         trusts_cuvee_ca: FileState::Missing,
         mirrored_dlls: Vec::new(),
+        restorable: Vec::new(),
         unreadable: Some(reason),
     }
 }
@@ -223,6 +227,7 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
             family: RunnerKind::CrossOver,
             trusts_cuvee_ca: FileState::Missing,
             mirrored_dlls: Vec::new(),
+            restorable: Vec::new(),
             unreadable: None,
         });
     };
@@ -273,6 +278,7 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
         family: RunnerKind::CrossOver,
         trusts_cuvee_ca: FileState::Missing,
         mirrored_dlls: Vec::new(),
+        restorable: Vec::new(),
         unreadable: None,
     })
 }

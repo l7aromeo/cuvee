@@ -72,7 +72,7 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
     gptkRunner.dxmt = installed
     let bottle = Bottle(
         name: "Games", path: URL(filePath: "/Bottles/Games", directoryHint: .isDirectory), runner: .crossover,
-        backend: .d3dmetal, identity: .notSet, gptk: installed, dxmt: installed)
+        backend: .d3dmetal, identity: .notSet, gptk: installed, dxmt: installed, restorable: [.gptk, .dxmt])
     let reasons: [PatchSection: String] = unavailable ? [.gptk: "not yet", .dxmt: "not yet"] : [:]
     let model = AppModel(
         engine: ScriptedEngine(unavailableSections: reasons), sessionStore: MemorySessionStore(), isSampleData: true)
@@ -80,9 +80,9 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
     for section in [PatchSection.gptk, .dxmt] {
         #expect(model.canRestore(runner: gptkRunner, in: section) == !unavailable)
     }
-    #expect(model.canRestore(bottle: bottle, in: .gptk) == !unavailable)
-    // DXMT goes into runners only, so a bottle has none of Cuvee's to put back.
-    #expect(!model.canRestore(bottle: bottle, in: .dxmt))
+    for section in [PatchSection.gptk, .dxmt] {
+        #expect(model.canRestore(bottle: bottle, in: section) == !unavailable)
+    }
 }
 
 // MARK: - Wine states

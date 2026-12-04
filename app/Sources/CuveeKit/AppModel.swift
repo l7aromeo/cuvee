@@ -909,14 +909,10 @@ public final class AppModel {
         guard unavailableReason(section) == nil, bottle.unreadable == nil else { return false }
         switch section {
         case .wine: return Self.carriesIdentity(bottle)
-        case .gptk:
-            // Restore has something to put back once any of the bottle's
-            // GPTK files is Cuvee's, or was until something replaced it.
-            guard let files = bottle.gptkFiles else { return Self.isCuveeInstall(bottle.gptk) }
-            return files != .original
-        case .dxmt:
-            // Restore takes out DXMT's copies and the switch Cuvee added.
-            return bottle.mirrorParts.contains { $0.copier == .dxmt } || bottle.nvidiaExtensionAdded
+        // The engine judges it by what each mirror's Restore does, so the
+        // window never offers one that would change nothing.
+        case .gptk: return bottle.restorable.contains(.gptk)
+        case .dxmt: return bottle.restorable.contains(.dxmt)
         }
     }
 

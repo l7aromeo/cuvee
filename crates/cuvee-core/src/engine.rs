@@ -15,6 +15,7 @@ use crate::downloads;
 use crate::error::{Blocker, Error, Result};
 use crate::games_see::{self, GamesSee};
 use crate::github::{DxmtBuilds, GithubClient, GithubError};
+use crate::gptk::mirror::Copier;
 use crate::gptk::{self, Verifier};
 use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{self, BottleResult, GptkResult, JobReport, JobSink, RunnerResult};
@@ -228,13 +229,24 @@ impl Engine {
         bottle::inspect(dir, family).map(|b| self.with_mirror(b))
     }
 
-    /// `bottle` with what GPTK's and DXMT's steps put there.
+    /// `bottle` with what GPTK's and DXMT's steps put there, and whose
+    /// Restore has something to put back.
     fn with_mirror(&self, mut bottle: Bottle) -> Bottle {
         (
             bottle.trusts_cuvee_ca,
             bottle.mirrored_dlls,
             bottle.nvidia_extension_added,
         ) = self.bottle_status(&bottle.dir);
+        let (_, mirror) = self.bottle_mirror(&bottle.dir);
+        let has_work = |copier| mirror.restore_has_work(copier, &bottle.trusts_cuvee_ca);
+        // GPTK's Restore leaves a bottle alone where its step does; DXMT's
+        // also turns off the NVIDIA switch Cuvee added.
+        let gptk = gptk_jobs::left_alone(&bottle).is_none() && has_work(Copier::Gptk);
+        let dxmt = bottle.nvidia_extension_added || has_work(Copier::Dxmt);
+        bottle.restorable = [(gptk, Copier::Gptk), (dxmt, Copier::Dxmt)]
+            .into_iter()
+            .filter_map(|(has, copier)| has.then_some(copier))
+            .collect();
         bottle
     }
 

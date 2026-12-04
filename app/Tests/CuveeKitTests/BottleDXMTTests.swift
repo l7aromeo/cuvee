@@ -17,12 +17,13 @@ private func parts(root: WinePart.State = .patched, _ dlls: (WinePart.State, DLL
 }
 
 private func bottle(
-    _ backend: GraphicsBackend = .dxmt, parts: [WinePart] = [], nvidiaExtension: Bool = false, added: Bool = false
+    _ backend: GraphicsBackend = .dxmt, parts: [WinePart] = [], nvidiaExtension: Bool = false, added: Bool = false,
+    restorable: Set<DLLCopier> = []
 ) -> CuveeKit.Bottle {
     CuveeKit.Bottle(
         name: "Games", path: URL(filePath: "/Bottles/Games", directoryHint: .isDirectory), runner: .crossover,
         backend: backend, identity: .notSet, mirrorParts: parts, dxmt: .unknown, nvidiaExtension: nvidiaExtension,
-        nvidiaExtensionAdded: added)
+        nvidiaExtensionAdded: added, restorable: restorable)
 }
 
 extension PreviewEngine {
@@ -77,6 +78,32 @@ private func model(
 
 @Test func dxmtFilesAreUnknownWithoutReportedParts() {
     #expect(bottle().dxmtFiles == nil)
+}
+
+// MARK: - A copy replaced since
+
+@Test func dxmtsCopyReplacedSinceIsDXMTsAloneToPutBack() {
+    let games = bottle(parts: parts(root: .original, (.reverted, .dxmt), (.original, nil)))
+    #expect(games.dxmtFiles == .partlyPatched)
+    #expect(games.gptkFiles == .original)
+    #expect(games.replacement(of: .gptk) == nil)
+    #expect(games.details(of: .gptk).isEmpty)
+    #expect(games.details(of: .dxmt).contains("nvapi64.dll: replaced since; Apply puts it back."))
+}
+
+@Test func gptksCopyReplacedSinceIsGPTKsAloneToPutBack() {
+    let games = bottle(parts: parts(root: .original, (.reverted, .gptk), (.original, nil)))
+    #expect(games.gptkFiles == .partlyPatched)
+    #expect(games.dxmtFiles == .original)
+    #expect(games.replacement(of: .dxmt) == nil)
+    #expect(games.details(of: .dxmt).isEmpty)
+    #expect(games.details(of: .gptk).contains("nvapi64.dll: replaced since; Apply puts it back."))
+}
+
+@Test func theOtherMirrorsCopyThereStillReplacesThisOnesWhileItsOtherWasReplacedSince() {
+    let games = bottle(parts: parts((.patched, .gptk), (.reverted, .gptk)))
+    #expect(games.replacement(of: .dxmt) == .gptk)
+    #expect(!games.details(of: .dxmt).contains("nvngx.dll: replaced since; Apply puts it back."))
 }
 
 // MARK: - Ticking
@@ -221,12 +248,15 @@ private final class FixedDXMTEngine: PatchEngine {
 
 // MARK: - Restore
 
-@Test @MainActor func restoreIsOfferedForDXMTsCopiesOrTheSwitchCuveeAdded() async {
+@Test(arguments: [false, true])
+@MainActor func dxmtsRestoreIsOfferedAsTheEngineJudgedIt(_ restorable: Bool) async {
+    // A root trusted with nothing of DXMT's reads partly patched either
+    // way; whether Restore has work is the engine's to say.
     let (model, _) = await model()
-    #expect(model.canRestore(bottle: bottle(parts: parts((.patched, .dxmt), (.original, nil))), in: .dxmt))
-    #expect(model.canRestore(bottle: bottle(nvidiaExtension: true, added: true), in: .dxmt))
-    #expect(!model.canRestore(bottle: bottle(parts: parts((.patched, .gptk), (.patched, .gptk))), in: .dxmt))
-    #expect(!model.canRestore(bottle: bottle(nvidiaExtension: true), in: .dxmt))
+    let games = bottle(parts: parts((.original, nil), (.original, nil)), restorable: restorable ? [.dxmt] : [])
+    #expect(games.dxmtFiles == .partlyPatched)
+    #expect(model.canRestore(bottle: games, in: .dxmt) == restorable)
+    #expect(!model.canRestore(bottle: games, in: .gptk))
 }
 
 // MARK: - Planning

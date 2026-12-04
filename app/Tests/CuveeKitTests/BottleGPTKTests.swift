@@ -29,11 +29,20 @@ private struct BottlesEngine: PatchEngine {
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { AsyncThrowingStream { $0.finish() } }
 }
 
-private func bottle(_ root: WinePart.State, _ nvapi: WinePart.State, _ nvngx: WinePart.State) -> Bottle {
-    Bottle(
+/// A bottle whose DLLs GPTK wrote where they are patched or replaced
+/// since, as the engine reports them, and whose Restore the engine judged
+/// to have work when `restorable`.
+private func bottle(
+    _ root: WinePart.State, _ nvapi: WinePart.State, _ nvngx: WinePart.State, restorable: Bool = false
+) -> Bottle {
+    func dll(_ name: String, _ state: WinePart.State) -> WinePart {
+        WinePart(name, state, copier: state == .patched || state == .reverted ? .gptk : nil)
+    }
+    return Bottle(
         name: "Games", path: URL(filePath: "/Bottles/Games", directoryHint: .isDirectory), runner: .crossover,
         backend: .d3dmetal, identity: .set, gptk: .unknown,
-        mirrorParts: [WinePart("Trusted root", root), WinePart("nvapi64.dll", nvapi), WinePart("nvngx.dll", nvngx)])
+        mirrorParts: [WinePart("Trusted root", root), dll("nvapi64.dll", nvapi), dll("nvngx.dll", nvngx)],
+        restorable: restorable ? [.gptk] : [])
 }
 
 @MainActor
@@ -75,30 +84,27 @@ func aBottlesGPTKFilesReadAsOneState(_ bottle: Bottle, _ files: PatchState) {
     #expect(bottle(.patched, .patched, .patched).details(of: .gptk).isEmpty)
 }
 
-@Test @MainActor func aBottleWithEveryGPTKFileIsDoneAndCanBeRestored() async throws {
+@Test @MainActor func aBottleWithEveryGPTKFileIsDone() async throws {
     let (model, shown) = try await shown(bottle(.patched, .patched, .patched))
     #expect(model.eligibility(of: shown, in: .gptk) == .redo("Already has GPTK's files. Ticking it copies them again."))
-    #expect(model.canRestore(bottle: shown, in: .gptk))
 }
 
-@Test @MainActor func aBottleWithNoneOfThemCanBeSetUpButHasNothingToRestore() async throws {
+@Test @MainActor func aBottleWithNoneOfThemCanBeSetUp() async throws {
     let (model, shown) = try await shown(bottle(.original, .original, .missing))
     #expect(model.eligibility(of: shown, in: .gptk) == .available)
-    #expect(!model.canRestore(bottle: shown, in: .gptk))
 }
 
 @Test(arguments: [bottle(.patched, .original, .patched), bottle(.original, .reverted, .original)])
-@MainActor func aBottleWithSomeOfThemCanBeFinishedOrRestored(_ bottle: Bottle) async throws {
+@MainActor func aBottleWithSomeOfThemCanBeFinished(_ bottle: Bottle) async throws {
     let (model, shown) = try await shown(bottle)
     #expect(model.eligibility(of: shown, in: .gptk) == .available)
-    #expect(model.canRestore(bottle: shown, in: .gptk))
 }
 
-@Test @MainActor func aBottleWithoutReportedFilesFollowsItsGPTKState() async throws {
-    let installed = Bottle(
-        name: "Games", path: URL(filePath: "/Bottles/Games", directoryHint: .isDirectory), runner: .crossover,
-        backend: .d3dmetal, identity: .set, gptk: .installed(version: "4.0 beta 3"))
-    let (model, shown) = try await shown(installed)
-    #expect(model.eligibility(of: shown, in: .gptk) == .available)
-    #expect(model.canRestore(bottle: shown, in: .gptk))
+@Test(arguments: [false, true])
+@MainActor func gptksRestoreIsOfferedAsTheEngineJudgedIt(_ restorable: Bool) async throws {
+    // The same files either way: the engine, which knows what Restore
+    // does, decides whether it has work.
+    let (model, shown) = try await shown(bottle(.patched, .original, .original, restorable: restorable))
+    #expect(model.canRestore(bottle: shown, in: .gptk) == restorable)
+    #expect(!model.canRestore(bottle: shown, in: .dxmt))
 }

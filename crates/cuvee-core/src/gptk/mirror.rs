@@ -69,9 +69,33 @@ impl Copier {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirroredDll {
     pub file: FileReport,
-    /// Whose copy is in `system32`, as the record says; `None` when it is
-    /// not one either mirror wrote: the vendor's, someone else's, or none.
+    /// The mirror whose copy it is, as the record says: still there when
+    /// `file` reads Patched, replaced since when it reads Reverted. `None`
+    /// when neither mirror wrote it, or the record cannot be read.
     pub copier: Option<Copier>,
+}
+
+/// What a restore of one copier's DLL does, decided before it writes.
+enum RestorePlan {
+    /// No record names the DLL: only a file kept by a run that stopped
+    /// before recording is dropped, and nothing was written over it.
+    Unrecorded,
+    /// The other copier's copy, left for its own Restore.
+    Others(Copier),
+    /// Its copy is there: the kept file goes back, or, with none kept, the
+    /// copy is removed.
+    PutBack { kept: bool },
+    /// Replaced since by the very file it replaced: only the record goes.
+    Forget,
+    /// Replaced since by something else, which is left as it is.
+    Replaced,
+}
+
+impl RestorePlan {
+    /// Whether the plan changes the DLL or what the bottle says of it.
+    fn changes(&self) -> bool {
+        matches!(self, RestorePlan::PutBack { .. } | RestorePlan::Forget)
+    }
 }
 
 /// What a restore of one copier's DLL came to.
@@ -169,13 +193,30 @@ impl Mirror {
         }
     }
 
-    /// The mirror whose copy `dll` is, by the record: the one whose digest
-    /// the file in `system32` still has.
+    /// The mirror whose record names `dll`, whether its copy is still there
+    /// or was replaced since: a replaced copy is still that mirror's to put
+    /// back, and no other's.
     fn copier(&self, dll: &str) -> Option<Copier> {
-        let record = self.read_record().ok()?;
-        let written = record.get(dll)?;
-        let data = fs::read(self.system32.join(dll)).ok()?;
-        (digest::sha256_hex(&data) == written.hash).then_some(written.copier)
+        Some(self.read_record().ok()?.get(dll)?.copier)
+    }
+
+    /// Whether `copier`'s Restore of the bottle changes anything, decided
+    /// as that Restore decides it: it puts back or forgets one of its DLLs,
+    /// or takes out the trusted root, which it does once no DLL holds a copy
+    /// that needs it. `trusted` is the root's state in the bottle.
+    pub(crate) fn restore_has_work(&self, copier: Copier, trusted: &FileState) -> bool {
+        let plans = MIRRORED.map(|dll| {
+            let changes = self
+                .read_record()
+                .and_then(|record| self.plan_restore(dll, copier, &record))
+                .is_ok_and(|plan| plan.changes());
+            (self.state(dll), changes)
+        });
+        let changes = plans.iter().any(|&(_, changes)| changes);
+        let needed = plans
+            .iter()
+            .any(|(state, changes)| *state == FileState::Patched && !changes);
+        changes || (*trusted == FileState::Patched && !needed)
     }
 
     /// Puts the DLL at `source`, from `copier`, in place of `dll`; `root`
@@ -321,40 +362,31 @@ impl Mirror {
     fn try_restore(&self, dll: &str, copier: Copier) -> Result<Restored, String> {
         let mut record = self.read_record()?;
         let kept = self.kept.join(dll);
-        let Some(written) = record.get(dll).cloned() else {
-            // Kept by a run that stopped before recording: nothing was
-            // written over it, so the file in system32 is the same.
-            fsx::remove_if_present(&kept)?;
-            return Ok(Restored::Done(Outcome::Unchanged));
-        };
-        if written.copier != copier {
-            return Ok(Restored::Others(written.copier));
-        }
-        let file = self.system32.join(dll);
-        let current = read_if_present(&file)?;
-        let kept_data = read_if_present(&kept)?;
-        let outcome = if current.as_deref().map(digest::sha256_hex) == Some(written.hash) {
-            match kept_data {
-                Some(_) => {
-                    fsx::copy_atomically(&kept, &file).map_err(|e| e.to_string())?;
-                    // A DLL carries no signature macOS checks.
-                    Outcome::Restored {
-                        signature_verified: true,
-                    }
-                }
-                None => {
-                    fsx::remove_if_present(&file)?;
-                    Outcome::Removed
+        let outcome = match self.plan_restore(dll, copier, &record)? {
+            RestorePlan::Unrecorded => {
+                fsx::remove_if_present(&kept)?;
+                return Ok(Restored::Done(Outcome::Unchanged));
+            }
+            RestorePlan::Others(other) => return Ok(Restored::Others(other)),
+            RestorePlan::PutBack { kept: true } => {
+                fsx::copy_atomically(&kept, &self.system32.join(dll)).map_err(|e| e.to_string())?;
+                // A DLL carries no signature macOS checks.
+                Outcome::Restored {
+                    signature_verified: true,
                 }
             }
-        } else if current.is_some() && current == kept_data {
-            Outcome::Unchanged
-        } else {
-            return Ok(Restored::Done(Outcome::Refused {
-                reason: format!(
-                    "{dll} was replaced after Cuvee put it there, so it was left as it is"
-                ),
-            }));
+            RestorePlan::PutBack { kept: false } => {
+                fsx::remove_if_present(&self.system32.join(dll))?;
+                Outcome::Removed
+            }
+            RestorePlan::Forget => Outcome::Unchanged,
+            RestorePlan::Replaced => {
+                return Ok(Restored::Done(Outcome::Refused {
+                    reason: format!(
+                        "{dll} was replaced after Cuvee put it there, so it was left as it is"
+                    ),
+                }));
+            }
         };
         // The record goes before the kept file, so a run that stops between
         // the two leaves a kept file without a record, which is dropped.
@@ -362,6 +394,35 @@ impl Mirror {
         self.write_record(&record)?;
         fsx::remove_if_present(&kept)?;
         Ok(Restored::Done(outcome))
+    }
+
+    /// What a restore of `copier`'s copy of `dll` does, read from `record`
+    /// and the files before anything is written.
+    fn plan_restore(
+        &self,
+        dll: &str,
+        copier: Copier,
+        record: &BTreeMap<String, Written>,
+    ) -> Result<RestorePlan, String> {
+        let Some(written) = record.get(dll) else {
+            return Ok(RestorePlan::Unrecorded);
+        };
+        if written.copier != copier {
+            return Ok(RestorePlan::Others(written.copier));
+        }
+        let current = read_if_present(&self.system32.join(dll))?;
+        let kept = read_if_present(&self.kept.join(dll))?;
+        Ok(
+            if current.as_deref().map(digest::sha256_hex).as_ref() == Some(&written.hash) {
+                RestorePlan::PutBack {
+                    kept: kept.is_some(),
+                }
+            } else if current.is_some() && current == kept {
+                RestorePlan::Forget
+            } else {
+                RestorePlan::Replaced
+            },
+        )
     }
 
     fn report(

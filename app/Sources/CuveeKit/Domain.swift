@@ -141,9 +141,9 @@ public struct WinePart: Sendable, Hashable {
     /// "nvapi64.dll".
     public var label: String
     public var state: State
-    /// For a DLL Cuvee mirrors into a bottle: whose copy is there now. Nil
-    /// for everything else, and for a DLL that is the vendor's, someone
-    /// else's, replaced since or missing.
+    /// For a DLL Cuvee mirrors into a bottle: whose copy it is, there now
+    /// when it reads patched, replaced since when it reads reverted. Nil
+    /// for everything else, and for a DLL neither mirror wrote.
     public var copier: DLLCopier?
 
     public enum State: Sendable, Hashable {
@@ -443,6 +443,9 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     public var nvidiaExtension: Bool
     /// DXMT_ENABLE_NVEXT is "1" because Cuvee added it, and still is.
     public var nvidiaExtensionAdded: Bool
+    /// The mirrors whose Restore has something to put back in the bottle,
+    /// as the engine judged it by what that Restore does.
+    public var restorable: Set<DLLCopier>
     public var pickedByHand: Bool
     /// Why the engine could not read the bottle's settings, naming the file
     /// and the error. Nothing else about it is known then, and nothing in
@@ -461,6 +464,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         dxmt: ComponentState = .absent,
         nvidiaExtension: Bool = false,
         nvidiaExtensionAdded: Bool = false,
+        restorable: Set<DLLCopier> = [],
         pickedByHand: Bool = false,
         unreadable: String? = nil
     ) {
@@ -475,6 +479,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         self.dxmt = dxmt
         self.nvidiaExtension = nvidiaExtension
         self.nvidiaExtensionAdded = nvidiaExtensionAdded
+        self.restorable = restorable
         self.pickedByHand = pickedByHand
         self.unreadable = unreadable
     }
@@ -495,27 +500,34 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     public var dxmtFiles: PatchState? { files(of: .dxmt) }
 
     /// One mirror's files in one state: patched when the root is trusted
-    /// and every DLL is its copy, original when nothing is and nothing was
-    /// replaced since, partly patched otherwise. The other mirror's copy
-    /// counts as not this one's. Nil when the engine does not report them.
+    /// and every DLL is its copy, original when nothing is and none of its
+    /// copies was replaced since, partly patched otherwise. The other
+    /// mirror's copy counts as not this one's, and its copy replaced since
+    /// is no concern of this one. Nil when the engine does not report them.
     public func files(of copier: DLLCopier) -> PatchState? {
         guard !mirrorParts.isEmpty else { return nil }
         let ours = mirrorParts.filter { $0.state == .patched && ($0.copier == nil || $0.copier == copier) }.count
         if ours == mirrorParts.count { return .patched }
-        if ours == 0, !mirrorParts.contains(where: { $0.state == .reverted }) { return .original }
+        if ours == 0, !mirrorParts.contains(where: { $0.state == .reverted && $0.copier == copier }) {
+            return .original
+        }
         return .partlyPatched
     }
 
-    /// The other mirror, when its copy is where `copier` puts a DLL.
+    /// The other mirror, when its copy is where `copier` puts a DLL now.
     public func replacement(of copier: DLLCopier) -> DLLCopier? {
-        mirrorParts.lazy.compactMap(\.copier).first { $0 != copier }
+        mirrorParts.lazy.filter { $0.state == .patched }.compactMap(\.copier).first { $0 != copier }
     }
 
     /// What a mirror's row says beyond the badge: each part that tells more
-    /// than the summary.
+    /// than the summary, leaving out the other mirror's copies replaced
+    /// since, which its own row tells.
     public func details(of copier: DLLCopier) -> [String] {
         guard let summary = files(of: copier) else { return [] }
-        return mirrorParts.filter { $0.addsTo(summary) }.map(\.sentence)
+        return mirrorParts.filter { part in
+            let othersReplaced = part.state == .reverted && part.copier.map { $0 != copier } == true
+            return !othersReplaced && part.addsTo(summary)
+        }.map(\.sentence)
     }
 }
 

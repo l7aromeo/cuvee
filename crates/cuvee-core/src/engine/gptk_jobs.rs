@@ -747,7 +747,7 @@ fn finished(
 }
 
 /// Why a GPTK job leaves `bottle` alone whole, if it does.
-fn left_alone(bottle: &Bottle) -> Option<String> {
+pub(super) fn left_alone(bottle: &Bottle) -> Option<String> {
     (bottle.backend == Backend::Dxmt).then(|| {
         format!(
             "{} runs games with DXMT, which brings its own nvapi64 and nvngx, so GPTK leaves it alone.",

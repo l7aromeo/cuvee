@@ -708,6 +708,7 @@ fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
             (FileState::Patched, Some(Copier::Gptk))
         ]
     );
+    assert_eq!(view[0].restorable, [Copier::Gptk]);
 
     let sink = Recorder::default();
     let restored = engine
@@ -1133,6 +1134,7 @@ fn a_bottle_without_user_reg_reads_as_missing_without_a_root() {
             (MIRRORED[1], FileState::Original, None)
         ]
     );
+    assert!(view.restorable.is_empty());
 }
 
 #[test]
