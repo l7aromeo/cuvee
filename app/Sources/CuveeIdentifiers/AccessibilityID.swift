@@ -13,7 +13,8 @@ public enum AccessibilityID {
     public static let runnerPage = "runner-page"
     /// A runner page's content inside its scroll view: as wide as the
     /// scroll view lays it, less a legacy scroller's slot, with the page's
-    /// column centred in it.
+    /// column centred in it. An empty element behind the content, since a
+    /// container reports only the union of its children's frames.
     public static let runnerPageContent = "runner-page.content"
     /// The Games see card at the top of a runner page; each bottle has one
     /// too, without this identifier.

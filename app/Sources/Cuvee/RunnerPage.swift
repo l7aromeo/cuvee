@@ -38,8 +38,16 @@ struct RunnerPage: View {
             .padding(.bottom, PanelMetrics.contentInset)
             .padding(.top, PanelMetrics.titleGap)
             .pageColumn()
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier(AccessibilityID.runnerPageContent)
+            .background {
+                // The content as laid out, for the column's UI test. A
+                // container element reports the union of its children's
+                // frames, all inside the page's inset; a leaf in the
+                // background reports its own, the content's whole width.
+                Color.clear
+                    .accessibilityElement()
+                    .accessibilityLabel("\(runner.name) page")
+                    .accessibilityIdentifier(AccessibilityID.runnerPageContent)
+            }
             .measuresScrolledColumn(into: $slot)
             .trackFreeScroller()
         }

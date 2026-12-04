@@ -124,6 +124,9 @@ final class PlanFlowTests: UITestCase {
         let page = app.scrollViews.identified(AccessibilityID.runnerPage)
         let content = app.descendants(matching: .any).identified(AccessibilityID.runnerPageContent)
         let card = app.descendants(matching: .any).identified(AccessibilityID.runnerGamesSee)
+        XCTAssertTrue(
+            content.waitForExistence(timeout: Self.timeout),
+            "runner-page.content is missing from the accessibility tree")
         // While it reads, the card is one line sized to its words; read, it
         // spans the column. CrossOver Preview's layers disagree.
         XCTAssertTrue(card.staticTexts.showing("Games may see different cards").waitForExistence(timeout: Self.timeout))
