@@ -97,8 +97,10 @@ certificates under `Signing/`, and its downloads under `Downloads/`. The
 last two GPTK images and DXMT builds stay in `Downloads/Kept`, so installing
 one again downloads nothing; each is checked again as a fresh download is
 before it is used. Activity shows the space they take, with Clear Downloads.
-Activity's log, and the lines each run keeps of its own, stay in memory
-only: Cuvee writes no log to disk, and they are gone when it quits.
+Activity's Runs, each with the lines of its own log, are kept for the
+next launch in `~/Library/Caches/com.cuvee/Runs.json`: the last 50 runs,
+each log cut to 1,000 lines, keeping its start and end. Clear Runs deletes
+them. The full Log stays in memory only and is gone when Cuvee quits.
 
 Cuvee ships no part of CrossOver, Yaagl, the Game Porting Toolkit or DXMT.
 The Game Porting Toolkit is downloaded from Apple under Apple's terms, with

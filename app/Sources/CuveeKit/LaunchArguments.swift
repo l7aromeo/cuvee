@@ -33,6 +33,9 @@ import Foundation
 /// - `--sample-live` opens and quits the sample's CrossOver Preview every
 ///   few seconds, with the events macOS sends for it, to show the window
 ///   following a runner that starts and stops.
+/// - `--sample-saved-runs-unreadable` starts as if the runs kept from
+///   earlier launches could not be read and were set aside, to show what
+///   Activity says then. Sample mode keeps its runs in memory only.
 /// - `--appearance=light` or `=dark` overrides the system appearance, to
 ///   check the window in both.
 /// - `--glass-tint=<0…1>` sets how much graphite covers the glass of the
@@ -60,6 +63,7 @@ public struct LaunchArguments: Equatable, Sendable {
     public var failsRechecks = false
     public var deniesAppManagement = false
     public var opensAndQuitsRunner = false
+    public var savedRunsUnreadable = false
     public var appearance: Appearance?
     public var glassTint: Double?
 
@@ -136,6 +140,9 @@ public struct LaunchArguments: Equatable, Sendable {
         case .sampleLive:
             try Self.none(value, of: option, in: argument)
             opensAndQuitsRunner = true
+        case .sampleSavedRunsUnreadable:
+            try Self.none(value, of: option, in: argument)
+            savedRunsUnreadable = true
         case .sampleRecheck:
             guard try Self.required(value, of: option, in: argument) == Self.fails else {
                 throw Self.unknownValue(of: option, in: argument)
@@ -200,6 +207,7 @@ public struct LaunchArguments: Equatable, Sendable {
         case sampleRecheck = "--sample-recheck"
         case sampleNoAppManagement = "--sample-no-app-management"
         case sampleLive = "--sample-live"
+        case sampleSavedRunsUnreadable = "--sample-saved-runs-unreadable"
         case appearance = "--appearance"
         case glassTint = "--glass-tint"
 
@@ -219,7 +227,7 @@ public struct LaunchArguments: Equatable, Sendable {
             case .sample: "[=" + choices(PreviewEngine.Scenario.self).joined(separator: "|") + "]"
             case .sampleSignIn: "[=\(LaunchArguments.unreachable)]"
             case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload, .sampleHandPicked,
-                .sampleNoAppManagement, .sampleLive:
+                .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
                 ""
             default: "=" + acceptedValues.joined(separator: "|")
             }
@@ -231,7 +239,7 @@ public struct LaunchArguments: Equatable, Sendable {
             case .sample: "no value or one of " + choices(PreviewEngine.Scenario.self).joined(separator: ", ")
             case .sampleSignIn: "no value or \(LaunchArguments.unreachable)"
             case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload, .sampleHandPicked,
-                .sampleNoAppManagement, .sampleLive:
+                .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
                 "no value"
             default: acceptedValues.joined(separator: ", ")
             }
@@ -245,7 +253,7 @@ public struct LaunchArguments: Equatable, Sendable {
             case .appearance: choices(LaunchArguments.Appearance.self)
             case .glassTint: ["a number from 0 to 1"]
             case .sample, .sampleSignIn, .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload,
-                .sampleHandPicked, .sampleNoAppManagement, .sampleLive:
+                .sampleHandPicked, .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
                 []
             }
         }

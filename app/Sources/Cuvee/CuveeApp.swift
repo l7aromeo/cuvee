@@ -94,13 +94,17 @@ extension LaunchArguments {
             return AppModel(
                 engine: engine,
                 sessionStore: MemorySessionStore(startsSignedIn ? PreviewEngine.madeUpSession : nil),
+                runStore: MemoryRunStore(
+                    savedRunsUnreadable ? .setAside(FileRunStore.setAside(because: FileRunStore.unreadable)) : .runs([])
+                ),
                 settings: SampleSettings(engine: engine),
                 isSampleData: true
             )
         }
         return AppModel(
             engine: BackendEngine(), sessionStore: KeychainSessionStore(), termsStore: DefaultsTermsStore(),
-            cardStore: DefaultsCardStore(), settings: MacSettings(), isSampleData: false)
+            cardStore: DefaultsCardStore(), runStore: FileRunStore.inCaches, settings: MacSettings(),
+            isSampleData: false)
     }
 
     /// macOS's events for the live state; on sample data no file is

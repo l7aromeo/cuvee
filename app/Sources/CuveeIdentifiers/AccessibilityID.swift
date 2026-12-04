@@ -16,6 +16,9 @@ public enum AccessibilityID {
     /// column centred in it. An empty element behind the content, since a
     /// container reports only the union of its children's frames.
     public static let runnerPageContent = "runner-page.content"
+    /// Activity's line saying the runs kept from earlier launches could not
+    /// be read and were set aside.
+    public static let savedRunsProblem = "activity.saved-runs-problem"
     /// The Games see card at the top of a runner page; each bottle has one
     /// too, without this identifier.
     public static let runnerGamesSee = "runner-page.games-see"

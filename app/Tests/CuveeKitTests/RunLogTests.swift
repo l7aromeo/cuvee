@@ -5,7 +5,8 @@ import Testing
 
 // Each run keeps the log lines written from its start to its end, and no
 // others. Lines outside a run stay in the full log alone. Clear Log empties
-// the full log only. Nothing of either is kept on disk.
+// the full log only. The full log is never kept on disk; the runs are
+// (SavedRunsTests).
 
 private let preview = Sample.crossOverPreview
 private let zzz = Sample.yaaglZZZ
