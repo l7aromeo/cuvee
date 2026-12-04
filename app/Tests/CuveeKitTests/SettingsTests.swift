@@ -12,8 +12,7 @@ import Testing
 /// would leave an empty file in ~/Library/Preferences on every run, since
 /// removing a domain empties its file but does not delete it.
 func withTemporaryDefaults(_ body: (_ suite: String, _ defaults: UserDefaults) throws -> Void) throws {
-    let folder = FileManager.default.temporaryDirectory.appending(
-        path: "cuvee-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let folder = scratchFolder()
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let suite = folder.appending(path: "defaults").path(percentEncoded: false)

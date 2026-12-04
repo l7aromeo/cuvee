@@ -95,7 +95,6 @@ extension PreviewEngine {
 /// folder, which its listing never returns.
 @Test @MainActor func aBottlePickedByHandIsReadAgainFromTheDisk() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     let picked = try pickedBottle(in: world)
     let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
     await model.refresh()
@@ -111,7 +110,6 @@ extension PreviewEngine {
 
 @Test @MainActor func aBottlePickedByHandThatIsGoneIsLeftOutAndLogged() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     let picked = try pickedBottle(in: world)
     let model = AppModel(engine: world.offline, sessionStore: MemorySessionStore(), isSampleData: false)
     await model.refresh()

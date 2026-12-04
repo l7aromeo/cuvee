@@ -9,15 +9,19 @@ import Foundation
 ///
 /// It starts empty; each builder adds the least the engine accepts: a
 /// CrossOver bundle with no Wine in it, or a bottle with only its config.
-struct MadeUpWorld {
+/// Its folder goes when the world is released, at the end of the test that
+/// made it.
+final class MadeUpWorld: Sendable {
     let root: URL
 
     init() throws {
-        root = URL(
-            filePath: FileManager.default.temporaryDirectory.appending(path: "cuvee-\(UUID().uuidString)").path(),
-            directoryHint: .isDirectory)
+        root = scratchFolder()
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: root)
     }
 
     var home: URL { root.appending(path: "home", directoryHint: .isDirectory) }
@@ -102,10 +106,6 @@ struct MadeUpWorld {
         try FileManager.default.createDirectory(
             at: bottles.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: URL(filePath: BackendEngine.path(of: bottles), directoryHint: .notDirectory))
-    }
-
-    func remove() {
-        try? FileManager.default.removeItem(at: root)
     }
 
     /// The version is a CrossOver 27 build number; the identifier is what

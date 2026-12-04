@@ -10,12 +10,13 @@ import Testing
 /// A made-up home with its own applications folder, holding a CrossOver
 /// bundle with no Wine in it and one bottle, and a Yaagl folder where a test
 /// adds one. The engine never sees what is installed on the machine running
-/// the tests, and a job on this bundle finds nothing to patch.
-private struct World {
+/// the tests, and a job on this bundle finds nothing to patch. Its folder
+/// goes when the world is released.
+private final class World: Sendable {
     let root: URL
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appending(path: "cuvee-\(UUID().uuidString)")
+        root = scratchFolder()
         let support = app.appending(path: "Contents/SharedSupport/CrossOver")
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         try Self.infoPlist.write(to: app.appending(path: "Contents/Info.plist"), atomically: true, encoding: .utf8)
@@ -53,7 +54,7 @@ private struct World {
         CuveeEngine.inFolders(home: Self.path(home), applications: [Self.path(applications)], keyStore: keys)
     }
 
-    func remove() {
+    deinit {
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -156,7 +157,6 @@ private let madeUpRelease = GptkRelease(
 
 @Test func runnersAndBottlesArriveAsTheEngineReadThem() throws {
     let world = try World()
-    defer { world.remove() }
 
     let runners = world.engine.runners()
     #expect(runners.count == 1)
@@ -179,7 +179,6 @@ private let madeUpRelease = GptkRelease(
 
 @Test func aYaaglFolderArrivesAsARunnerThatTakesNoBottles() throws {
     let world = try World()
-    defer { world.remove() }
     try world.addYaagl()
     let yaagl = World.path(world.yaagl)
     let bottle = World.path(world.bottle)
@@ -202,7 +201,6 @@ private let madeUpRelease = GptkRelease(
 
 @Test func aPathThatIsNoRunnerThrowsTheEnginesSentence() throws {
     let world = try World()
-    defer { world.remove() }
     let elsewhere = World.path(world.home)
 
     do {
@@ -216,7 +214,6 @@ private let madeUpRelease = GptkRelease(
 
 @Test func aJobCallsTheSwiftListenerOncePerTargetAndInOrder() throws {
     let world = try World()
-    defer { world.remove() }
     let heard = Heard()
 
     let report = try world.engine.applyIdentity(
@@ -239,7 +236,6 @@ private let madeUpRelease = GptkRelease(
 
 @Test func aJobOnWhatIsNoRunnerThrowsBeforeTheListenerHearsAnything() throws {
     let world = try World()
-    defer { world.remove() }
     let heard = Heard()
 
     #expect(throws: EngineError.self) {
@@ -258,7 +254,6 @@ private let madeUpRelease = GptkRelease(
 
 @Test func anInstallCancelledBeforeItStartsThrowsCancelledWithoutAskingApple() throws {
     let world = try World()
-    defer { world.remove() }
     let heard = Heard()
     let jar = try CookieJar(cookies: madeUpCookies)
     let cancel = CancelToken()
@@ -279,7 +274,6 @@ private let madeUpRelease = GptkRelease(
 
 @Test func aSwiftKeyStoreFailureStopsAnInstallWithItsSentence() throws {
     let world = try World()
-    defer { world.remove() }
     let heard = Heard()
     let jar = try CookieJar(cookies: madeUpCookies)
 

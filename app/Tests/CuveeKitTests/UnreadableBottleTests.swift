@@ -21,7 +21,6 @@ private func modelWithABrokenBottle(_ world: MadeUpWorld) async throws -> (AppMo
 
 @Test @MainActor func aBottleWhoseSettingsCannotBeReadShowsWhyOnItsPage() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     let (model, conf) = try await modelWithABrokenBottle(world)
 
     let broken = try #require(model.pageBottles(of: .crossover).first { $0.name == "Broken" })
@@ -34,7 +33,6 @@ private func modelWithABrokenBottle(_ world: MadeUpWorld) async throws -> (AppMo
 
 @Test @MainActor func nothingInABottleWhoseSettingsCannotBeReadCanBeTicked() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     let (model, _) = try await modelWithABrokenBottle(world)
     var broken = try #require(model.bottles.first { $0.name == "Broken" })
     let note = try #require(broken.unreadableNote)
@@ -51,7 +49,6 @@ private func modelWithABrokenBottle(_ world: MadeUpWorld) async throws -> (AppMo
 
 @Test @MainActor func aWineJobLeavesOutABottleWhoseSettingsCannotBeRead() async throws {
     let world = try MadeUpWorld()
-    defer { world.remove() }
     let (model, _) = try await modelWithABrokenBottle(world)
     model.setSelected(true, world.crossOver, in: .wine)
 

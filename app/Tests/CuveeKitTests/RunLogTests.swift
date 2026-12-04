@@ -81,8 +81,7 @@ private func twoRuns(on model: AppModel) async {
 }
 
 @Test @MainActor func noLogLineIsKeptOnDiskOrInANewWindow() async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(
-        path: "cuvee-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let folder = scratchFolder()
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let suite = folder.appending(path: "defaults").path(percentEncoded: false)
