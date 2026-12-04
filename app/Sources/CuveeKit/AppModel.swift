@@ -1719,6 +1719,9 @@ public final class AppModel {
                         reportedRows.append(ResultKey(section, target))
                     case .notes(let target, let notes):
                         resultNotes[ResultKey(section, target)] = notes
+                        // The run's log keeps what the engine noted, as the
+                        // row's line shows it.
+                        for note in notes { appendLog("\(name(of: target)): \(note)") }
                     }
                 }
             } catch EngineError.needsAppManagement(let message) {

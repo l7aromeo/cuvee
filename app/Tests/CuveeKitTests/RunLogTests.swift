@@ -122,3 +122,17 @@ private func twoRuns(on model: AppModel) async {
     #expect(model.showsLog(of: clean))
     #expect(!model.showsLog(of: refused))
 }
+
+@Test @MainActor func whatTheEngineNotesIsInTheRunsLogAfterTheTargetsName() async throws {
+    // Yaagl OS already reports the RTX 4090, the card it is applied with, so
+    // its Wine is written again and noted as such.
+    let model = await model()
+    model.setSelected(true, Sample.yaagl, in: .wine)
+    await model.apply()
+    let notes = try #require(model.resultNotes[ResultKey(.wine, Sample.yaagl)])
+    let noted = notes.map { "Yaagl OS: \($0)" }
+    let run = try #require(model.history.last)
+    #expect(!noted.isEmpty)
+    #expect(noted.allSatisfy { line in run.lines.contains { $0.text == line } })
+    #expect(noted.allSatisfy { line in model.log.contains { $0.text == line } })
+}
