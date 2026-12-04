@@ -401,6 +401,35 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
         ])
 }
 
+@Test func theSampleJudgesAnNVAPINamingNoCardShortOfThePickInTheEnginesWords() throws {
+    // DXMT's own driver is the identity's, so only the missing card is told.
+    let seen = GamesSee(readings: [
+        LayerReading(
+            layer: .nvapi, backend: .dxmt, driver: Sample.shippedDXMTDriver, remedies: [.dxmt], tells: Sample.noCard)
+    ])
+    let reading = try #require(Sample.judged(seen, picked: .rtx5090).readings.first)
+    #expect(reading.verdict == .other)
+    #expect(!reading.oldDriver)
+    #expect(reading.shortOfCard == "DXMT's NVAPI names no card, not the RTX 5090.")
+    #expect(reading.remedies == [.dxmt])
+}
+
+@Test @MainActor func theNVAPINoCardSampleReadsCrossOver26_3AsTheEngineDoes() async throws {
+    let model = await loaded(.nvapiNoCard)
+    let runner = try #require(model.runners.first)
+    #expect(runner.dxmtNotes == [BackendEngine.nvapiNoCardNote])
+    let games = try #require(model.gamesSee[runner.path]?.value)
+    let dxmt = try #require(games.readings.first { $0.layer == .nvapi && $0.backend == .dxmt })
+    #expect(dxmt.tells == "no card")
+    #expect(dxmt.whyUnknown == "This NVAPI names no card, so games take the card from DXGI.")
+    // D3DMetal's NVAPI tells the RTX 4090 beside it.
+    #expect(games.chip(of: .nvapi) == "NVAPI · RTX 4090 / no card")
+    #expect(
+        games.leftToDo.filter { $0.remedies.contains(.dxmt) } == [
+            LeftToDo(sentence: "DXMT's NVAPI names no card, not the RTX 4090.", remedies: [.dxmt])
+        ])
+}
+
 /// The DXGI reading of `bottle` as the sample reads and judges it under
 /// the unpatched CrossOver of `model`, the RTX 4090 picked.
 @MainActor private func sampleDXGI(_ model: AppModel, _ bottle: CuveeKit.Bottle) throws -> LayerReading {

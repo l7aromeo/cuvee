@@ -251,6 +251,27 @@ final class PlanFlowTests: UITestCase {
                 timeout: Self.timeout))
     }
 
+    func testGamesAreToldSaysDXMTsNVAPINamesNoCardAndOffersCuveesDXMTOnce() throws {
+        let app = try launchListed(["--sample=nvapiNoCard"], runners: ["CrossOver"])
+        app.buttons.labeled("CrossOver").click()
+        let card = app.descendants(matching: .any).identified(AccessibilityID.runnerGamesSee)
+        // CrossOver 26.3 as it ships, the RTX 4090 picked: D3DMetal's NVAPI
+        // tells the 4090, and DXMT v0.72's names no card.
+        let chip = card.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "NVAPI · RTX 4090 / no card:")).firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: Self.timeout))
+        XCTAssertTrue(card.staticTexts.showing("DXMT's NVAPI names no card, not the RTX 4090.").exists)
+        let fix = card.staticTexts.matching(
+            NSPredicate(format: "value == %@", "Install Cuvee's DXMT, whose NVAPI tells the runner's card."))
+        XCTAssertEqual(fix.count, 1, "Cuvee's DXMT is not offered once")
+
+        // The DXMT row says why in its popover.
+        app.buttons.labeled("About DXMT").click()
+        XCTAssertTrue(
+            app.staticTexts.showing("Its NVAPI names no card, so games take it from DXGI.").waitForExistence(
+                timeout: Self.timeout))
+    }
+
     // MARK: - Notes
 
     func testTheNotesSitBelowThePageInItsColumnAndTakeClicks() throws {
