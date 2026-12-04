@@ -28,9 +28,10 @@ pub use types::{
     DxmtJobReport, DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource,
     DxmtView, FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder,
     GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport,
-    Layer, LayerReport, ListingDate, MirroredDll, NvapiIdentity, PatchReport, PatchSummary, Places,
-    QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning,
-    SignatureState, TargetOutcome, Unsupported, WineProcess, WithheldBuild,
+    Layer, LayerReport, ListingDate, MirroredDll, NamedGame, NvapiIdentity, PatchReport,
+    PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind,
+    RunnerResult, RunnerRunning, SignatureState, TargetOutcome, Unsupported, WineProcess,
+    WithheldBuild,
 };
 
 use handles::ForeignKeyStore;

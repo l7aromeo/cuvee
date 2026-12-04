@@ -192,7 +192,7 @@ pub(crate) fn read_u32(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn read_u64(data: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn read_u64(data: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?))
 }
 
@@ -278,18 +278,27 @@ pub(crate) mod testing {
     /// Alignment of each section [`image_of`] lays out.
     const SECTION_ALIGN: usize = 0x10;
 
+    /// Where [`image_of`] lays sections of `lens` bytes, file offset and
+    /// address alike, then where the next would go.
+    pub(crate) fn section_offsets(lens: &[usize]) -> Vec<usize> {
+        let mut placed = Vec::with_capacity(lens.len() + 1);
+        let mut at = SECTIONS_OFFSET;
+        for len in lens {
+            placed.push(at);
+            at = (at + len).next_multiple_of(SECTION_ALIGN);
+        }
+        placed.push(at);
+        placed
+    }
+
     /// An image holding `sections`, each `(segment, section, bytes)`, one
     /// after another from [`SECTIONS_OFFSET`], each at a virtual address
     /// equal to its file offset; then __LINKEDIT and a code signature
     /// command, as [`image`] has them.
     pub(crate) fn image_of(sections: &[(&str, &str, &[u8])]) -> Vec<u8> {
-        let mut placed = Vec::new();
-        let mut at = SECTIONS_OFFSET;
-        for (_, _, bytes) in sections {
-            placed.push(at);
-            at = (at + bytes.len()).next_multiple_of(SECTION_ALIGN);
-        }
-        let linkedit_offset = at;
+        let lens: Vec<usize> = sections.iter().map(|(_, _, bytes)| bytes.len()).collect();
+        let mut placed = section_offsets(&lens);
+        let linkedit_offset = placed.pop().unwrap_or(SECTIONS_OFFSET);
         let mut segments: Vec<&str> = Vec::new();
         for (segment, ..) in sections {
             if !segments.contains(segment) {

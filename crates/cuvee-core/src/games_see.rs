@@ -12,8 +12,8 @@
 //!    whose card is a name in it, is read by rule 8 instead.
 //! 2. Where the file names no card, the card is unknown and `why_unknown`
 //!    says why: original Wine and DXMT name the Mac's own GPU as Metal
-//!    does, at run time, which `mac_gpu` marks; D3DMetal takes its DXGI
-//!    name from a bottle. Every row says in `tells`, in a few words, what
+//!    does, at run time, which `mac_gpu` marks; D3DMetal's DXGI depends on
+//!    each bottle (rule 10). Every row says in `tells`, in a few words, what
 //!    it reports: the card's short name, this Mac's GPU, or its PCI ids.
 //! 3. The layers come in order: Wine's device list, then DXGI, then NVAPI.
 //!    DXGI and NVAPI have one row per backend that can serve a game: on
@@ -31,8 +31,8 @@
 //!    is read as run by one CrossOver, the one asked about: that one's
 //!    Wine, D3DMetal and DXMT. Another CrossOver's files never show in it.
 //!    Its DXGI and NVAPI are those of its own backend, with the bottle's
-//!    settings on top: D3DM_DEVICE_ID and D3DM_DEVICE_DESCRIPTION for
-//!    D3DMetal, read from the current GPTK folder; DXMT_CONFIG and
+//!    settings on top: those of rule 10 for D3DMetal, read from the current
+//!    GPTK folder; DXMT_CONFIG and
 //!    DXMT_ENABLE_NVEXT for DXMT. Its NVAPI is what its `system32` copy of
 //!    nvapi64.dll makes Wine load (see [`bottle_nvapi`]).
 //! 6. A DXGI or NVAPI row that tells games another card or driver than
@@ -76,12 +76,32 @@
 //!    NVAPI rule 8 refuses, and a win32u.so of that kind beside any
 //!    winemac.so, since Wine is one build. A file that is missing,
 //!    unreadable or partly patched is not one.
+//! 10. D3DMetal's DXGI, read from its disassembly in 4.0b3 and 3.0, reports
+//!     a vendor per bottle: NVIDIA's where D3DM_ENABLE_METALFX is on, as C's
+//!     `atoi` reads it, and nvngx.dll is found, by D3DM_NVNGX_PATH or in the
+//!     bottle's `system32`; else AMD's; D3DM_VENDOR_ID over both. 4.0b3
+//!     keeps a device, driver and name per vendor, AMD's for a vendor it
+//!     has none for; 3.0 one of each for every vendor. D3DM_DEVICE_ID and
+//!     D3DM_DEVICE_DESCRIPTION replace the device and name. So a runner's
+//!     D3DMetal DXGI row tells only what no bottle changes: 3.0's device and
+//!     driver. A bottle's row tells what its settings pick. Where its vendor
+//!     disagrees, the remedy is the setting that picks it: the bottle's
+//!     D3DM_VENDOR_ID, or its own D3DM_ENABLE_METALFX of 0, which Cuvee
+//!     leaves; else the bottle's GPTK step, which turns DLSS on and copies
+//!     nvngx.dll. D3DMetal's own name is fixed by the bottle's identity.
+//!     The games D3DMetal names itself get their own vendor while DLSS is
+//!     off. DLSS's switch to NVIDIA reaches them too: 4.0b3 then gives them
+//!     NVIDIA's device and name like any game, while 3.0 keeps each game's
+//!     own unless the bottle sets D3DM_DEVICE_ID and D3DM_DEVICE_DESCRIPTION.
+//!     The runner's reading lists them for the Log.
 
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::bottle::{
-    Backend, D3DMETAL_ID_KEY, D3DMETAL_NAME_KEY, DXMT_CONFIG_KEY, DXMT_NVIDIA_SWITCH, GpuSettings,
+    Backend, D3DMETAL_ID_KEY, D3DMETAL_NAME_KEY, D3DMETAL_VENDOR_KEY, DXMT_CONFIG_KEY,
+    DXMT_NVIDIA_SWITCH, GpuSettings, METALFX_KEY,
 };
 use crate::crossover::{CrossOverInstall, GptkDir};
 use crate::dxmt::install::Place;
@@ -94,7 +114,7 @@ use crate::identity::{
 use crate::patch::{Held, Inspection, Site, Target};
 use crate::paths::Paths;
 use crate::runner::RunnerKind;
-use crate::sites::{self, d3dmetal_original};
+use crate::sites::{self, D3DMETAL_TABLE_DEVICE, d3dmetal_3_original, d3dmetal_original};
 use crate::yaagl::YaaglInstall;
 use crate::yaagl::settings::{
     DEVICE_OPTION, DxgiOptions, DxmtConf, NAME_OPTION, NvidiaMode, VENDOR_OPTION,
@@ -115,8 +135,12 @@ const WINE_NAMES_MAC: &str = "Wine reports this Mac's own GPU, as Metal names it
 /// What a row naming the Mac's own GPU tells, in a few words.
 const MAC_GPU: &str = "This Mac's GPU";
 const DXMT_NAMES_MAC: &str = "DXMT reports this Mac's own GPU, as Metal names it.";
-const D3DMETAL_NAME_FROM_BOTTLE: &str =
-    "D3DMetal takes the card's name from a bottle's D3DM_DEVICE_DESCRIPTION.";
+/// Why a runner's D3DMetal DXGI row tells no card: each bottle's DLSS
+/// switch picks the vendor (rule 10).
+const D3DMETAL_PER_BOTTLE: &str = "What D3DMetal reports depends on each bottle's DLSS switch.";
+/// Where a bottle with DLSS on looks for nvngx.dll unless
+/// D3DM_NVNGX_PATH says otherwise.
+const NVNGX_DLL: &str = "nvngx.dll";
 const DXMT_PER_BOTTLE: &str =
     "Each bottle sets what DXMT reports, in DXMT_CONFIG and DXMT_ENABLE_NVEXT.";
 const NVAPI_OFF: &str = "NVAPI finds no NVIDIA GPU, because DXMT's NVIDIA mode is off.";
@@ -187,6 +211,10 @@ pub struct LayerReport {
     /// vendor shipped it; `None` for a file that is missing, unreadable or
     /// partly patched.
     pub unsupported: Option<Unsupported>,
+    /// On D3DMetal's DXGI rows, the games D3DMetal names itself, with what
+    /// it gives them while DLSS is off (rule 10); `None` on other rows and
+    /// where the list could not be read.
+    pub named_games: Option<Vec<NamedGame>>,
 }
 
 /// A file of a build Cuvee does not know, so it does not patch it.
@@ -196,6 +224,15 @@ pub struct Unsupported {
     pub file: String,
     /// Why the engine does not know it, in its own words, for the log.
     pub detail: String,
+}
+
+/// A game D3DMetal names in its own list, by its executable, with the
+/// vendor and, in 3.0, the device it reports for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedGame {
+    pub exe: String,
+    pub vendor: u16,
+    pub device: Option<u16>,
 }
 
 /// What makes a disagreeing row agree with Wine (rule 7).
@@ -219,6 +256,10 @@ pub enum Remedy {
     Card { card: Card },
     /// Installing a DXMT build whose NVAPI Cuvee can patch.
     OtherDxmtBuild,
+    /// The GPTK step of the bottle at `bottle`, which turns DLSS's switch
+    /// on and puts GPTK's nvngx.dll in its `system32`, so D3DMetal reports
+    /// NVIDIA.
+    BottleGptk { bottle: PathBuf },
 }
 
 /// What each layer of a runner tells a game, in the order of rule 3.
@@ -249,6 +290,7 @@ impl LayerReport {
             mac_gpu: false,
             tells: None,
             unsupported: None,
+            named_games: None,
         }
     }
 
@@ -327,18 +369,47 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     })
 }
 
-fn seen(path: &Path, sites_for: SitesFor, own: &GpuIdentity, earlier: &[EarlierIdentity]) -> Seen {
+/// One build of a binary: how its sites are built, and the identities
+/// earlier tools wrote into it.
+type Build<'a> = (SitesFor, &'a [EarlierIdentity]);
+
+/// A binary as read by rule 1, with the bytes and the sites of the build
+/// it was judged by, where it could be.
+struct Read {
+    seen: Seen,
+    judged: Option<Judged>,
+}
+
+/// A binary that one build's sites were found in.
+struct Judged {
+    data: Vec<u8>,
+    sites: Vec<Site>,
+    ranges: Vec<Range<usize>>,
+}
+
+fn seen(path: &Path, builds: &[Build], own: &GpuIdentity) -> Read {
+    let unknown = |why: String| Read {
+        seen: Seen::Unknown(why),
+        judged: None,
+    };
     let name = file_name(path);
     let data = match read(path) {
         Ok(data) => data,
-        Err(why) => return Seen::Unknown(why),
+        Err(why) => return unknown(why),
     };
-    let forms = other_forms(sites_for, own, earlier);
-    let sites = match sites_for(own, &forms) {
-        Ok(sites) => sites,
-        Err(e) => return Seen::Unknown(e.to_string()),
-    };
-    match Inspection::of(data, &sites).held() {
+    let mut layouts = Vec::with_capacity(builds.len());
+    let mut forms = Vec::with_capacity(builds.len());
+    for (sites_for, earlier) in builds {
+        let these = other_forms(*sites_for, own, earlier);
+        match sites_for(own, &these) {
+            Ok(sites) => layouts.push(sites),
+            Err(e) => return unknown(e.to_string()),
+        }
+        forms.push(these);
+    }
+    let inspection = Inspection::of_layouts(data, &layouts);
+    let forms = forms.get(inspection.layout).map_or(&[][..], Vec::as_slice);
+    let seen = match inspection.held() {
         Ok(Held::Original) => Seen::Original,
         Ok(Held::Current) => Seen::Identity {
             identity: own.clone(),
@@ -352,9 +423,24 @@ fn seen(path: &Path, sites_for: SitesFor, own: &GpuIdentity, earlier: &[EarlierI
             None => Seen::Unknown(format!("{name} holds a form the engine did not ask for.")),
         },
         Ok(Held::Mixed) => Seen::Unknown(format!("{name} is partly patched.")),
-        Err(reason) => Seen::Unsupported(Unsupported {
-            file: name,
-            detail: reason.to_owned(),
+        Err(reason) => {
+            return Read {
+                seen: Seen::Unsupported(Unsupported {
+                    file: name,
+                    detail: reason.to_owned(),
+                }),
+                judged: None,
+            };
+        }
+    };
+    let ranges = inspection.site_ranges();
+    let sites = layouts.swap_remove(inspection.layout);
+    Read {
+        seen,
+        judged: Some(Judged {
+            data: inspection.data,
+            sites,
+            ranges,
         }),
     }
 }
@@ -394,14 +480,14 @@ fn wine_devices(
     };
     let (winemac, win32u) = (winemac.as_path(), win32u.as_path());
     let source = Some(winemac.to_path_buf());
-    let driver_seen = seen(win32u, sites::win32u, own, earlier);
+    let driver_seen = seen(win32u, &[(sites::win32u, earlier)], own).seen;
     // Wine is one build: a win32u.so Cuvee does not know leaves it all as
     // shipped, whatever winemac.so tells.
     let win32u_unsupported = match &driver_seen {
         Seen::Unsupported(unsupported) => Some(unsupported.clone()),
         _ => None,
     };
-    let identity = match seen(winemac, winemac_sites, own, earlier) {
+    let identity = match seen(winemac, &[(winemac_sites, earlier)], own).seen {
         Seen::Identity { identity, .. } => identity,
         Seen::Original => {
             return LayerReport {
@@ -437,77 +523,138 @@ fn wine_devices(
         mac_gpu: false,
         tells: None,
         unsupported: win32u_unsupported,
+        named_games: None,
     }
 }
 
-/// What a D3DMetal binary answers, by the form its sites hold.
+/// What a D3DMetal binary's NVAPI answers, by the form its sites hold.
 struct D3dmetalAnswers {
-    device_id: Option<u16>,
     nvapi_name: String,
     driver: DriverVersion,
     branch: String,
-    driver_string: String,
 }
 
 impl D3dmetalAnswers {
-    fn original() -> D3dmetalAnswers {
-        use d3dmetal_original as og;
-        D3dmetalAnswers {
-            device_id: u16::try_from(og::TABLE_DEVICE_ID).ok(),
-            nvapi_name: until_nul(og::NVAPI_NAME),
-            driver: DriverVersion(og::DRIVER),
-            branch: until_nul(og::BRANCH),
-            driver_string: until_nul(og::DRIVER_STRING),
+    /// What the build whose sites are `sites` ships with.
+    fn original(sites: &[Site]) -> D3dmetalAnswers {
+        if sites.iter().any(|site| site.label == D3DMETAL_TABLE_DEVICE) {
+            use d3dmetal_original as og;
+            D3dmetalAnswers {
+                nvapi_name: until_nul(og::NVAPI_NAME),
+                driver: DriverVersion(og::DRIVER),
+                branch: until_nul(og::BRANCH),
+            }
+        } else {
+            use d3dmetal_3_original as og;
+            D3dmetalAnswers {
+                nvapi_name: until_nul(og::NVAPI_NAME),
+                driver: DriverVersion(og::DRIVER),
+                branch: until_nul(&[&og::BRANCH_HEAD[..], og::BRANCH_TAIL].concat()),
+            }
         }
     }
 
     /// `identity`'s answers, with the vendor's where its writer left a field.
-    fn of(identity: &GpuIdentity, untouched: &[Field]) -> D3dmetalAnswers {
-        let original = D3dmetalAnswers::original();
+    fn of(identity: &GpuIdentity, untouched: &[Field], sites: &[Site]) -> D3dmetalAnswers {
         D3dmetalAnswers {
-            device_id: if untouched.contains(&Field::D3DMetalTableDeviceId) {
-                original.device_id
-            } else {
-                Some(identity.device_id)
-            },
             nvapi_name: identity.nvapi_name.to_owned(),
             driver: identity.driver,
             branch: if untouched.contains(&Field::D3DMetalBranch) {
-                original.branch
+                D3dmetalAnswers::original(sites).branch
             } else {
                 identity.branch.to_owned()
             },
-            driver_string: identity
-                .driver
-                .windows_string()
-                .unwrap_or(original.driver_string),
         }
     }
 }
 
-/// D3DMetal's DXGI and NVAPI rows for the GPTK folder `gptk`.
-fn d3dmetal(paths: &Paths, install: &CrossOverInstall, gptk: &GptkDir) -> [LayerReport; 2] {
-    let backend = Some(Backend::D3DMetal);
+/// What a GPTK folder's D3DMetal tells, read once for its rows.
+struct D3dmetalRead {
+    source: PathBuf,
+    nvapi: D3dmetalAnswers,
+    /// What its DXGI reports by vendor, or why that could not be read.
+    dxgi: Result<d3dmetal::Dxgi, String>,
+    named_games: Option<Vec<NamedGame>>,
+}
+
+/// Why a GPTK folder's D3DMetal was not read.
+enum D3dmetalMiss {
+    /// It could not be, with the file where one was found.
+    Unknown(Option<PathBuf>, String),
+    /// It is a build the engine does not know (rule 9).
+    Unsupported(PathBuf, Unsupported),
+}
+
+/// Reads the D3DMetal of `gptk`, or says why it was not read.
+fn read_d3dmetal(
+    paths: &Paths,
+    install: &CrossOverInstall,
+    gptk: &GptkDir,
+) -> Result<D3dmetalRead, D3dmetalMiss> {
     let own = &GpuIdentity::CROSSOVER;
-    let target = match install.d3dmetal_target(paths, gptk, own) {
-        Ok(target) => target,
-        Err(e) => {
-            let why = e.to_string();
-            return [
-                LayerReport::unknown(Layer::Dxgi, backend.clone(), None, why.clone()),
-                LayerReport::unknown(Layer::Nvapi, backend, None, why),
-            ];
+    let target = install
+        .d3dmetal_target(paths, gptk, own)
+        .map_err(|e| D3dmetalMiss::Unknown(None, e.to_string()))?;
+    let binary = target.installed.binary;
+    // 4.0b3, which earlier tools patched, then 3.0, which none did.
+    let builds: [Build; 2] = [
+        (sites::d3dmetal, CROSSOVER_EARLIER),
+        (sites::d3dmetal_3, &[]),
+    ];
+    let read = seen(&binary, &builds, own);
+    let (nvapi, judged) = match (read.seen, read.judged) {
+        (Seen::Unknown(why), _) => return Err(D3dmetalMiss::Unknown(Some(binary), why)),
+        (Seen::Unsupported(unsupported), _) => {
+            return Err(D3dmetalMiss::Unsupported(binary, unsupported));
+        }
+        (Seen::Original, Some(judged)) => (D3dmetalAnswers::original(&judged.sites), judged),
+        (
+            Seen::Identity {
+                identity,
+                untouched,
+            },
+            Some(judged),
+        ) => (
+            D3dmetalAnswers::of(&identity, untouched, &judged.sites),
+            judged,
+        ),
+        (_, None) => {
+            let why = format!("{} could not be read.", file_name(&binary));
+            return Err(D3dmetalMiss::Unknown(Some(binary), why));
         }
     };
-    let binary = target.installed.binary;
-    let source = Some(binary.clone());
-    let answers = match seen(&binary, sites::d3dmetal, own, CROSSOVER_EARLIER) {
-        Seen::Original => D3dmetalAnswers::original(),
-        Seen::Identity {
-            identity,
-            untouched,
-        } => D3dmetalAnswers::of(&identity, untouched),
-        Seen::Unsupported(unsupported) => {
+    let dxgi = d3dmetal::dxgi(&judged.data, &judged.sites, &judged.ranges);
+    let named_games = dxgi
+        .as_ref()
+        .ok()
+        .and_then(|dxgi| d3dmetal::named_games(&judged.data, dxgi).ok());
+    Ok(D3dmetalRead {
+        source: binary,
+        nvapi,
+        dxgi,
+        named_games,
+    })
+}
+
+/// D3DMetal's DXGI and NVAPI rows for the GPTK folder `gptk`: `dxgi` makes
+/// the DXGI row from what was read.
+fn d3dmetal(
+    paths: &Paths,
+    install: &CrossOverInstall,
+    gptk: &GptkDir,
+    dxgi: impl FnOnce(&D3dmetalRead) -> LayerReport,
+) -> [LayerReport; 2] {
+    let backend = Some(Backend::D3DMetal);
+    let read = match read_d3dmetal(paths, install, gptk) {
+        Ok(read) => read,
+        Err(D3dmetalMiss::Unknown(source, why)) => {
+            return [
+                LayerReport::unknown(Layer::Dxgi, backend.clone(), source.clone(), why.clone()),
+                LayerReport::unknown(Layer::Nvapi, backend, source, why),
+            ];
+        }
+        Err(D3dmetalMiss::Unsupported(binary, unsupported)) => {
+            let source = Some(binary);
             return [
                 LayerReport::unsupported(
                     Layer::Dxgi,
@@ -518,43 +665,121 @@ fn d3dmetal(paths: &Paths, install: &CrossOverInstall, gptk: &GptkDir) -> [Layer
                 LayerReport::unsupported(Layer::Nvapi, backend, source, unsupported),
             ];
         }
-        Seen::Unknown(why) => {
-            return [
-                LayerReport::unknown(Layer::Dxgi, backend.clone(), source.clone(), why.clone()),
-                LayerReport::unknown(Layer::Nvapi, backend, source, why),
-            ];
-        }
     };
+    let answers = &read.nvapi;
     [
+        dxgi(&read),
         LayerReport {
-            // DXGIAdapter reports the vendor table's NVIDIA entry.
-            vendor_id: Some(NVIDIA_VENDOR_ID),
-            device_id: answers.device_id,
-            driver: Some(answers.driver_string),
-            ..LayerReport::unknown(
-                Layer::Dxgi,
-                backend.clone(),
-                source.clone(),
-                D3DMETAL_NAME_FROM_BOTTLE,
-            )
-        },
-        LayerReport {
-            layer: Layer::Nvapi,
-            backend,
-            source,
-            card: Some(answers.nvapi_name),
-            vendor_id: None,
-            device_id: None,
+            card: Some(answers.nvapi_name.clone()),
             driver: Some(nvapi_driver(answers.driver, &answers.branch)),
             why_unknown: None,
-            disagreement: None,
-            remedies: Vec::new(),
-            left_as_is: None,
-            mac_gpu: false,
-            tells: None,
-            unsupported: None,
+            ..LayerReport::unknown(Layer::Nvapi, backend, Some(read.source.clone()), "")
         },
     ]
+}
+
+/// A runner's D3DMetal DXGI row: what it reports depends on each bottle,
+/// so only what no bottle changes is told (rule 10).
+fn runner_d3dmetal_dxgi(read: &D3dmetalRead) -> LayerReport {
+    let unknown = |why: &str| {
+        LayerReport::unknown(
+            Layer::Dxgi,
+            Some(Backend::D3DMetal),
+            Some(read.source.clone()),
+            why,
+        )
+    };
+    match &read.dxgi {
+        Ok(dxgi) => {
+            let shared = dxgi.shared();
+            LayerReport {
+                device_id: shared.map(|entry| entry.device),
+                driver: shared.map(|entry| entry.driver.clone()),
+                named_games: read.named_games.clone(),
+                ..unknown(D3DMETAL_PER_BOTTLE)
+            }
+        }
+        // Without the DXGI's layout the list it names is not read either.
+        Err(why) => unknown(why),
+    }
+}
+
+/// Whether D3DMetal reads `text` as on: C's `atoi`, not zero.
+fn atoi_on(text: &str) -> bool {
+    let text = text.trim_start();
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    digits
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .any(|c| c != '0')
+}
+
+/// The vendor a bottle with `settings` gets from D3DMetal, before
+/// D3DM_VENDOR_ID: NVIDIA where its DLSS switch is on and it finds
+/// nvngx.dll, by D3DM_NVNGX_PATH or in the bottle's `system32`; else what
+/// D3DMetal gives a game it does not name.
+fn d3dmetal_found_vendor(bottle: &Path, settings: &GpuSettings) -> u16 {
+    let dlss_on = settings.metalfx.as_deref().is_some_and(atoi_on);
+    let nvngx = settings
+        .d3dmetal_nvngx_path
+        .as_deref()
+        .is_some_and(|path| !path.is_empty())
+        || gptk_mirror::in_bottle(bottle, NVNGX_DLL).is_file();
+    if dlss_on && nvngx {
+        NVIDIA_VENDOR_ID
+    } else {
+        d3dmetal::UNKNOWN_APP_VENDOR
+    }
+}
+
+/// A bottle's D3DMetal DXGI row: the vendor D3DMetal picks for it or
+/// D3DM_VENDOR_ID, that vendor's device, driver and name, and the device
+/// and name the bottle sets (rule 10).
+fn bottle_d3dmetal_dxgi(read: &D3dmetalRead, bottle: &Path, settings: &GpuSettings) -> LayerReport {
+    let backend = Some(Backend::D3DMetal);
+    let dxgi = match &read.dxgi {
+        Ok(dxgi) => dxgi,
+        Err(why) => {
+            return LayerReport::unknown(Layer::Dxgi, backend, Some(read.source.clone()), why);
+        }
+    };
+    let vendor = match &settings.d3dmetal_vendor {
+        Some(text) => d3dmetal_device_id(text),
+        None => Some(d3dmetal_found_vendor(bottle, settings)),
+    };
+    // A vendor D3DMetal has no entry for, or none read, takes the first.
+    let entry = dxgi.under(vendor.unwrap_or_default());
+    let name = settings.d3dmetal_name.clone().filter(|n| !n.is_empty());
+    let card = name.or_else(|| entry.map(|e| e.description.clone()));
+    let sets_any = settings.d3dmetal_vendor.is_some()
+        || settings.d3dmetal_id.is_some()
+        || settings.d3dmetal_name.is_some()
+        || settings.metalfx.is_some()
+        || settings.d3dmetal_nvngx_path.is_some();
+    LayerReport {
+        layer: Layer::Dxgi,
+        backend,
+        source: Some(if sets_any {
+            settings.config.clone()
+        } else {
+            read.source.clone()
+        }),
+        why_unknown: card.is_none().then(|| D3DMETAL_PER_BOTTLE.to_owned()),
+        card,
+        vendor_id: vendor,
+        device_id: match &settings.d3dmetal_id {
+            Some(text) => d3dmetal_device_id(text),
+            None => entry.map(|e| e.device),
+        },
+        driver: entry.map(|e| e.driver.clone()),
+        disagreement: None,
+        remedies: Vec::new(),
+        left_as_is: None,
+        mac_gpu: false,
+        tells: None,
+        unsupported: None,
+        named_games: read.named_games.clone(),
+    }
 }
 
 /// The NVAPI row of DXMT's `nvapi64.dll` at `path`; `nvidia` is whether its
@@ -729,6 +954,7 @@ fn dxmt_dxgi(
         left_as_is: None,
         tells: None,
         unsupported: None,
+        named_games: None,
     }
 }
 
@@ -795,7 +1021,7 @@ pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall, card: Card) -
         ));
     }
     for gptk in &install.gptk {
-        layers.extend(d3dmetal(paths, install, gptk));
+        layers.extend(d3dmetal(paths, install, gptk, runner_d3dmetal_dxgi));
     }
     match install
         .dxmt_dir
@@ -1000,6 +1226,9 @@ enum Scope<'a> {
     Bottle {
         dir: &'a Path,
         settings: &'a GpuSettings,
+        /// Whether the bottle's D3DMetal gives each vendor its own device
+        /// and driver.
+        per_vendor: bool,
     },
 }
 
@@ -1103,7 +1332,7 @@ fn remedy(row: &LayerReport, told: Told, scope: &Scope) -> Remedy {
                 _ => Remedy::GpuIdentity,
             }
         }
-        (Layer::Dxgi, Some(Backend::Dxmt), Scope::Bottle { dir, settings }) => {
+        (Layer::Dxgi, Some(Backend::Dxmt), Scope::Bottle { dir, settings, .. }) => {
             let options = DxgiOptions::of(
                 settings
                     .dxmt_config
@@ -1125,25 +1354,67 @@ fn remedy(row: &LayerReport, told: Told, scope: &Scope) -> Remedy {
                 _ => Remedy::BottleIdentity { bottle },
             }
         }
-        (Layer::Dxgi, Some(Backend::D3DMetal), Scope::Bottle { settings, .. }) => {
-            let key = match told {
-                Told::Device => settings.d3dmetal_id.as_ref().map(|_| D3DMETAL_ID_KEY),
-                Told::Name => settings
-                    .d3dmetal_name
-                    .as_deref()
-                    .filter(|n| !n.is_empty())
-                    .map(|_| D3DMETAL_NAME_KEY),
-                Told::Vendor | Told::Driver => None,
-            };
-            match key {
-                Some(key) => Remedy::Setting {
-                    setting: key.to_owned(),
-                    file: settings.config.clone(),
-                },
-                None => Remedy::GpuIdentity,
+        (
+            Layer::Dxgi,
+            Some(Backend::D3DMetal),
+            Scope::Bottle {
+                dir,
+                settings,
+                per_vendor,
+            },
+        ) => d3dmetal_remedy(row, told, dir, settings, *per_vendor),
+        _ => Remedy::GpuIdentity,
+    }
+}
+
+/// What gives a bottle's D3DMetal DXGI `row` the value `told` (rule 10).
+/// Under any vendor but NVIDIA's, the vendor decides the device and driver
+/// where the bottle's D3DMetal has an entry per vendor; its name is AMD's
+/// unless the bottle names the card.
+fn d3dmetal_remedy(
+    row: &LayerReport,
+    told: Told,
+    dir: &Path,
+    settings: &GpuSettings,
+    per_vendor: bool,
+) -> Remedy {
+    let setting = |key: &str| Remedy::Setting {
+        setting: key.to_owned(),
+        file: settings.config.clone(),
+    };
+    let vendor = || {
+        if settings.d3dmetal_vendor.is_some() {
+            setting(D3DMETAL_VENDOR_KEY)
+        } else if settings
+            .metalfx
+            .as_deref()
+            .is_some_and(|value| !atoi_on(value))
+        {
+            // Cuvee only ever writes "1", so an off value is the bottle's.
+            setting(METALFX_KEY)
+        } else {
+            Remedy::BottleGptk {
+                bottle: dir.to_path_buf(),
             }
         }
-        _ => Remedy::GpuIdentity,
+    };
+    let not_nvidia = row.vendor_id != Some(NVIDIA_VENDOR_ID);
+    match told {
+        Told::Vendor => vendor(),
+        Told::Device if settings.d3dmetal_id.is_some() => setting(D3DMETAL_ID_KEY),
+        Told::Name
+            if settings
+                .d3dmetal_name
+                .as_deref()
+                .is_some_and(|n| !n.is_empty()) =>
+        {
+            setting(D3DMETAL_NAME_KEY)
+        }
+        Told::Name => Remedy::BottleIdentity {
+            bottle: dir.to_path_buf(),
+        },
+        Told::Device | Told::Driver if not_nvidia && per_vendor => vendor(),
+        Told::Device | Told::Driver => Remedy::GpuIdentity,
     }
 }
 
@@ -1175,44 +1446,28 @@ fn agreed(rows: Vec<LayerReport>) -> Vec<LayerReport> {
     }
 }
 
-/// D3DMetal's DXGI `row` with the bottle's D3DM_DEVICE_ID and
-/// D3DM_DEVICE_DESCRIPTION, which D3DMetal takes over its own.
-fn with_d3dmetal_settings(row: LayerReport, settings: &GpuSettings) -> LayerReport {
-    let name = settings.d3dmetal_name.clone().filter(|n| !n.is_empty());
-    if settings.d3dmetal_id.is_none() && name.is_none() {
-        return row;
-    }
-    LayerReport {
-        source: Some(settings.config.clone()),
-        device_id: match &settings.d3dmetal_id {
-            Some(text) => d3dmetal_device_id(text),
-            None => row.device_id,
-        },
-        why_unknown: if name.is_some() {
-            None
-        } else {
-            row.why_unknown.clone()
-        },
-        card: name.or_else(|| row.card.clone()),
-        ..row
-    }
-}
-
-/// The DXGI rows of a bottle with `settings`, run by `install`, whose Wine
-/// row is `wine`.
+/// The DXGI rows of the bottle at `bottle` with `settings`, run by
+/// `install`, whose Wine row is `wine`.
+/// Also says whether its D3DMetal gives each vendor its own device and
+/// driver.
 fn bottle_dxgi(
     paths: &Paths,
     install: &CrossOverInstall,
+    bottle: &Path,
     settings: &GpuSettings,
     wine: &LayerReport,
-) -> Vec<LayerReport> {
+) -> (Vec<LayerReport>, bool) {
     let backend = Some(settings.backend.clone());
-    match &settings.backend {
+    let mut per_vendor = false;
+    let rows = match &settings.backend {
         Backend::D3DMetal => {
             let rows: Vec<LayerReport> = current_gptk(install)
                 .map(|gptk| {
-                    let [dxgi, _] = d3dmetal(paths, install, gptk);
-                    judged(with_d3dmetal_settings(dxgi, settings), wine)
+                    let [dxgi, _] = d3dmetal(paths, install, gptk, |read| {
+                        per_vendor = matches!(read.dxgi, Ok(d3dmetal::Dxgi::PerVendor(_)));
+                        bottle_d3dmetal_dxgi(read, bottle, settings)
+                    });
+                    judged(dxgi, wine)
                 })
                 .into_iter()
                 .collect();
@@ -1250,7 +1505,8 @@ fn bottle_dxgi(
             format!("This bottle runs games with {name}, whose DXGI Cuvee does not read."),
         )],
         Backend::Unset => vec![LayerReport::unknown(Layer::Dxgi, backend, None, NO_BACKEND)],
-    }
+    };
+    (rows, per_vendor)
 }
 
 /// The install's current GPTK folder, the one a D3DMetal bottle runs.
@@ -1292,7 +1548,7 @@ fn bottle_nvapi(
     match &settings.backend {
         Backend::D3DMetal => {
             let nvapi = |gptk: &GptkDir| {
-                let [_, row] = d3dmetal(paths, install, gptk);
+                let [_, row] = d3dmetal(paths, install, gptk, runner_d3dmetal_dxgi);
                 judged(row, wine)
             };
             let rows: Vec<LayerReport> = if placeholder {
@@ -1356,7 +1612,7 @@ pub(crate) fn bottle(
         own,
         CROSSOVER_EARLIER,
     );
-    let mut layers = bottle_dxgi(paths, install, settings, &wine);
+    let (mut layers, per_vendor) = bottle_dxgi(paths, install, bottle, settings, &wine);
     layers.extend(bottle_nvapi(paths, install, bottle, settings, &wine));
     layers.insert(0, wine);
     remedied(
@@ -1365,9 +1621,12 @@ pub(crate) fn bottle(
         &Scope::Bottle {
             dir: bottle,
             settings,
+            per_vendor,
         },
     )
 }
+
+mod d3dmetal;
 
 #[cfg(test)]
 mod tests;

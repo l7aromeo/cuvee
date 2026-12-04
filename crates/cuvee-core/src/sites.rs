@@ -363,18 +363,19 @@ pub(crate) mod testing {
         t
     }
 
-    /// D3DMetal's strings around its driver string, as `build` has them.
+    /// D3DMetal's strings around its driver string, as `build` has them,
+    /// then the other strings its tables point to.
     fn d3dmetal_cstrings(build: D3dmetalBuild) -> Vec<u8> {
         use d3dmetal_shape as s;
-        match build {
+        let mut strings = match build {
             D3dmetalBuild::V4b3 => [
-                &b"Advanced Micro Devices\0"[..],
-                b"31.0.14051.5006\0",
-                b"AMD Compatibility Mode\0",
+                AMD_PROVIDER,
+                AMD_DRIVER,
+                COMPATIBILITY_MODE,
                 s::NVIDIA_PROVIDER,
                 d3dmetal_original::DRIVER_STRING,
                 s::AFTER_NVIDIA_DRIVER,
-                b"1.1.1.1\0",
+                APPLE_DRIVER,
             ]
             .concat(),
             D3dmetalBuild::V3 => [
@@ -382,55 +383,217 @@ pub(crate) mod testing {
                 s::DRIVER_VERSION_VALUE,
                 d3dmetal_3_original::DRIVER_STRING,
                 s::PROVIDER_NAME_VALUE,
-                b"Advanced Micro Devices\0",
+                AMD_PROVIDER,
+                UNKNOWN_APP,
+                COMPATIBILITY_MODE,
             ]
             .concat(),
+        };
+        for exe in NAMED_EXES {
+            strings.extend(exe.as_bytes());
+            strings.push(0);
         }
+        strings
     }
 
-    /// 4.0b3's vendor table, `fill` in every pointer.
-    fn d3dmetal_vendor_table(fill: u8) -> Vec<u8> {
+    /// Strings D3DMetal's tables point to.
+    const AMD_PROVIDER: &[u8] = b"Advanced Micro Devices\0";
+    const AMD_DRIVER: &[u8] = b"31.0.14051.5006\0";
+    const COMPATIBILITY_MODE: &[u8] = b"AMD Compatibility Mode\0";
+    const APPLE_DRIVER: &[u8] = b"1.1.1.1\0";
+    const APPLE_PROVIDER: &[u8] = b"Apple\0";
+    const NVIDIA_BRANCH: &[u8] = b"r616_41\0";
+    const UNKNOWN_APP: &[u8] = b"_UnknownApp\0";
+
+    /// The games a synthetic D3DMetal names: the first under NVIDIA's
+    /// vendor, the second of the kind D3DMetal gives Apple's vendor.
+    pub(crate) const NAMED_EXES: [&str; 2] = ["Named.exe", "AppleKind.exe"];
+    /// The device 3.0 gives the first named game: the RTX 4090's.
+    pub(crate) const NAMED_NVIDIA_DEVICE: u16 = 0x2684;
+    /// The device stored for the second, which D3DMetal replaces with 0.
+    const NAMED_APPLE_KIND_DEVICE: u64 = 0x66AF;
+    /// The kind D3DMetal gives Apple's vendor at run time, and where an
+    /// entry keeps its kind.
+    const APPLE_KIND: u32 = 12;
+    const NAMED_KIND_AT: usize = 0x14;
+    /// Where an entry keeps its name's length, after the name's pointer.
+    const NAME_LEN_AT: usize = 8;
+    /// 4.0b3's named entries: 0x40 bytes, the vendor at 0x38.
+    const NAMED_LEN_V4B3: usize = 0x40;
+    const NAMED_VENDOR_V4B3: usize = 0x38;
+    /// 3.0's named entries are laid out as its _UnknownApp record: the
+    /// vendor at 0x30, the device at 0x38, the description pointer at 0x40.
+    const NAMED_LEN_V3: usize = 0x48;
+    const NAMED_VENDOR_V3: usize = 0x30;
+    const NAMED_DEVICE_V3: usize = 0x38;
+    const NAMED_DESCRIPTION_V3: usize = 0x40;
+    /// The size of 4.0b3's vendor table, three entries of 0x38 bytes.
+    const VENDOR_TABLE_LEN: usize = 3 * 0x38;
+    /// The size of 3.0's _UnknownApp record and the word after it.
+    const UNKNOWN_APP_LEN: usize = 0x50;
+    /// A chained-fixup pointer keeps loader data in its top byte, where
+    /// `fill` goes so masked pointers change with it.
+    const FIXUP_META_SHIFT: u32 = 56;
+
+    /// D3DMDetectApplication's loop over the named games:
+    /// `xorl %r13d, %r13d; leaq list(%rip), %r14`, a body, then
+    /// `addq $stride, %r13; cmpq $size, %r13; jne` back to the body.
+    const XORL_R13D: [u8; 3] = [0x45, 0x31, 0xED];
+    const LEAQ_RIP_R14: [u8; 3] = [0x4C, 0x8D, 0x35];
+    /// `movq %r14, %rdi; nop`
+    const LOOP_BODY: [u8; 4] = [0x4C, 0x89, 0xF7, 0x90];
+    const ADDQ_R13: [u8; 3] = [0x49, 0x83, 0xC5];
+    const CMPQ_R13: [u8; 3] = [0x49, 0x81, 0xFD];
+
+    /// Where each part of a [`named_loop`] starts: the `xorl`, the `leaq`'s
+    /// REX prefix and its end, the `addq`, the `cmpq`, the list's size and
+    /// the `jne`.
+    pub(crate) const NAMED_LOOP_XORL: usize = 0;
+    pub(crate) const NAMED_LOOP_LEAQ: usize = 3;
+    pub(crate) const NAMED_LOOP_LEAQ_END: usize = 10;
+    pub(crate) const NAMED_LOOP_ADDQ: usize = 14;
+    pub(crate) const NAMED_LOOP_CMPQ: usize = 18;
+    pub(crate) const NAMED_LOOP_SIZE: usize = 21;
+    pub(crate) const NAMED_LOOP_JNE: usize = 25;
+
+    /// The loop over `count` named entries of `stride` bytes, whose list
+    /// sits `displacement` bytes past the end of its `leaq`.
+    pub(crate) fn named_loop(stride: usize, count: usize, displacement: i32) -> Vec<u8> {
         use d3dmetal_shape as s;
-        let pointer = [fill; s::POINTER];
+        let back = LOOP_BODY.len() + ADDQ_R13.len() + 1 + CMPQ_R13.len() + 4 + 2;
+        [
+            &XORL_R13D[..],
+            &LEAQ_RIP_R14,
+            &displacement.to_le_bytes(),
+            &LOOP_BODY,
+            &ADDQ_R13,
+            &[u8::try_from(stride).expect("a stride fits a byte")],
+            &CMPQ_R13,
+            &u32::try_from(stride * count)
+                .expect("a list fits 32 bits")
+                .to_le_bytes(),
+            &[s::JNE_REL8, (back as i8).wrapping_neg() as u8],
+        ]
+        .concat()
+    }
+
+    /// A pointer to file offset `target`, as image_of maps addresses.
+    fn fixup(target: usize, fill: u8) -> [u8; 8] {
+        (target as u64 | u64::from(fill) << FIXUP_META_SHIFT).to_le_bytes()
+    }
+
+    /// Where `needle` first occurs in `haystack`.
+    fn position(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("the fixture holds the string")
+    }
+
+    /// 4.0b3's vendor table, its pointers made by `ptr`.
+    fn d3dmetal_vendor_table(ptr: &dyn Fn(&[u8]) -> [u8; 8]) -> Vec<u8> {
+        use d3dmetal_shape as s;
         let none = [0; s::POINTER];
-        // Only NVIDIA's entry has a driver number and a branch.
-        let entry = |vendor: [u8; 8], version: u64, branch: &[u8; 8], device: u64| {
+        let entry = |vendor: [u8; 8],
+                     provider: &[u8],
+                     driver: &[u8],
+                     version: u64,
+                     branch: [u8; 8],
+                     device: u64,
+                     description: &[u8]| {
             [
                 &vendor[..],
-                &pointer,
-                &pointer,
+                &ptr(provider),
+                &ptr(driver),
                 &version.to_le_bytes(),
-                branch,
+                &branch,
                 &device.to_le_bytes(),
-                &pointer,
+                &ptr(description),
             ]
             .concat()
         };
+        // Only NVIDIA's entry has a driver number and a branch.
         [
-            entry(s::AMD_VENDOR, 0, &none, 0x66AF),
+            entry(
+                s::AMD_VENDOR,
+                AMD_PROVIDER,
+                AMD_DRIVER,
+                0,
+                none,
+                0x66AF,
+                COMPATIBILITY_MODE,
+            ),
             entry(
                 s::NVIDIA_VENDOR,
+                s::NVIDIA_PROVIDER,
+                d3dmetal_original::DRIVER_STRING,
                 u64::from(d3dmetal_original::DRIVER),
-                &pointer,
+                ptr(NVIDIA_BRANCH),
                 d3dmetal_original::TABLE_DEVICE_ID,
+                COMPATIBILITY_MODE,
             ),
-            entry(s::APPLE_VENDOR, 0, &none, 0),
+            entry(
+                s::APPLE_VENDOR,
+                APPLE_PROVIDER,
+                APPLE_DRIVER,
+                0,
+                none,
+                0,
+                APPLE_PROVIDER,
+            ),
         ]
         .concat()
     }
 
-    /// 3.0's _UnknownApp record, `fill` in every pointer.
-    fn d3dmetal_unknown_app(fill: u8) -> Vec<u8> {
+    /// 3.0's _UnknownApp record, its pointers made by `ptr`.
+    fn d3dmetal_unknown_app(ptr: &dyn Fn(&[u8]) -> [u8; 8]) -> Vec<u8> {
         use d3dmetal_shape as s;
         [
-            &[fill; s::POINTER][..],
+            &ptr(UNKNOWN_APP)[..],
             &s::UNKNOWN_APP_PROFILE,
             &s::AMD_VENDOR,
             &d3dmetal_3_original::DEFAULT_DEVICE_ID.to_le_bytes(),
-            &[fill; s::POINTER],
+            &ptr(COMPATIBILITY_MODE),
             &[0; 8],
         ]
         .concat()
+    }
+
+    /// The games `build` names, its pointers made by `ptr`.
+    fn d3dmetal_named(build: D3dmetalBuild, ptr: &dyn Fn(&[u8]) -> [u8; 8]) -> Vec<u8> {
+        use d3dmetal_shape as s;
+        let mut list = Vec::new();
+        for (i, exe) in NAMED_EXES.iter().enumerate() {
+            let apple_kind = i == 1;
+            let name = [exe.as_bytes(), b"\0"].concat();
+            let mut entry = match build {
+                D3dmetalBuild::V4b3 => vec![0; NAMED_LEN_V4B3],
+                D3dmetalBuild::V3 => vec![0; NAMED_LEN_V3],
+            };
+            entry[..s::POINTER].copy_from_slice(&ptr(&name));
+            entry[NAME_LEN_AT..NAME_LEN_AT + 8].copy_from_slice(&(exe.len() as u64).to_le_bytes());
+            if apple_kind {
+                entry[NAMED_KIND_AT..NAMED_KIND_AT + 4].copy_from_slice(&APPLE_KIND.to_le_bytes());
+            }
+            let (vendor, device) = if apple_kind {
+                (s::AMD_VENDOR, NAMED_APPLE_KIND_DEVICE)
+            } else {
+                (s::NVIDIA_VENDOR, u64::from(NAMED_NVIDIA_DEVICE))
+            };
+            match build {
+                D3dmetalBuild::V4b3 => {
+                    entry[NAMED_VENDOR_V4B3..].copy_from_slice(&vendor);
+                }
+                D3dmetalBuild::V3 => {
+                    entry[NAMED_VENDOR_V3..NAMED_DEVICE_V3].copy_from_slice(&vendor);
+                    entry[NAMED_DEVICE_V3..NAMED_DESCRIPTION_V3]
+                        .copy_from_slice(&device.to_le_bytes());
+                    entry[NAMED_DESCRIPTION_V3..].copy_from_slice(&ptr(COMPATIBILITY_MODE));
+                }
+            }
+            list.extend(entry);
+        }
+        list
     }
 
     /// A D3DMetal image of `build`, as Apple ships it, its code after `pad`
@@ -439,20 +602,55 @@ pub(crate) mod testing {
         d3dmetal_image_with(build, &d3dmetal_text(build, pad, fill), fill)
     }
 
-    /// A D3DMetal image of `build` whose code is `text`.
+    /// A D3DMetal image of `build` whose code is `text`, followed by the
+    /// loop over the games it names and a loop of the same shape over its
+    /// vendor table or record, whose entries name no game.
     pub(crate) fn d3dmetal_image_with(build: D3dmetalBuild, text: &[u8], fill: u8) -> Vec<u8> {
-        let cstrings = d3dmetal_cstrings(build);
-        let (data, place) = match build {
-            D3dmetalBuild::V4b3 => (d3dmetal_vendor_table(fill), DATA_CONST),
-            D3dmetalBuild::V3 => (d3dmetal_unknown_app(fill), DATA),
+        let (stride, record_len, place) = match build {
+            D3dmetalBuild::V4b3 => (NAMED_LEN_V4B3, VENDOR_TABLE_LEN, DATA_CONST),
+            D3dmetalBuild::V3 => (NAMED_LEN_V3, UNKNOWN_APP_LEN, DATA),
         };
+        let mut code = text.to_vec();
+        let leaq_end = code.len() + XORL_R13D.len() + LEAQ_RIP_R14.len() + 4;
+        code.extend(named_loop(stride, NAMED_EXES.len(), 0));
+        let other_leaq_end = code.len() + XORL_R13D.len() + LEAQ_RIP_R14.len() + 4;
+        code.extend(named_loop(record_len, 1, 0));
+        code.extend([INT3; 16]);
+        let strings = d3dmetal_cstrings(build);
+        let data_len = record_len + stride * NAMED_EXES.len();
+        let at = crate::macho::testing::section_offsets(&[code.len(), strings.len(), data_len]);
+        let (code_at, strings_at, data_at) = (at[0], at[1], at[2]);
+        for (end, list) in [(leaq_end, data_at + record_len), (other_leaq_end, data_at)] {
+            let displacement = list as i64 - (code_at + end) as i64;
+            code[end - 4..end].copy_from_slice(
+                &i32::try_from(displacement)
+                    .expect("the list is near the code")
+                    .to_le_bytes(),
+            );
+        }
+        let ptr = |s: &[u8]| fixup(strings_at + position(&strings, s), fill);
+        let mut data = match build {
+            D3dmetalBuild::V4b3 => d3dmetal_vendor_table(&ptr),
+            D3dmetalBuild::V3 => d3dmetal_unknown_app(&ptr),
+        };
+        assert_eq!(data.len(), record_len, "the record has its size");
+        data.extend(d3dmetal_named(build, &ptr));
         crate::macho::testing::image_of(&[
-            (TEXT.0, TEXT.1, text),
-            (CSTRING.0, CSTRING.1, &cstrings),
+            (TEXT.0, TEXT.1, &code),
+            (CSTRING.0, CSTRING.1, &strings),
             (place.0, place.1, &data),
         ])
     }
 }
+
+/// The 4.0b3 site holding NVIDIA's device id in D3DMetal's vendor table.
+/// Games see reads the other entries around it.
+pub(crate) const D3DMETAL_TABLE_DEVICE: &str = "vendor table device id";
+/// The 3.0 site holding the device id of the record games get unless
+/// Apple names them. Games see reads the rest of the record around it.
+pub(crate) const D3DMETAL_DEFAULT_DEVICE: &str = "default device id";
+/// The 3.0 site holding the one driver string DXGI writes for every vendor.
+pub(crate) const D3DMETAL_DXGI_DRIVER: &str = "DXGI driver string";
 
 /// Driver version win32u.so writes for NVIDIA cards (NVIDIA 560.94).
 pub(crate) const WIN32U_ORIGINAL_DRIVER: &[u8] = b"35.0.15.6094\0";
@@ -808,7 +1006,7 @@ pub(crate) fn d3dmetal(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> R
             |id| id.driver_string_bytes(),
         ),
         (
-            "vendor table device id",
+            D3DMETAL_TABLE_DEVICE,
             Some(Field::D3DMetalTableDeviceId),
             // NVIDIA's entry up to its device id, its driver number masked
             // as a site; then its description and Apple's vendor id.
@@ -908,7 +1106,7 @@ pub(crate) fn d3dmetal_3(identity: &GpuIdentity, earlier: &[EarlierIdentity]) ->
             |id| branch_tail(BRANCH_TAIL_SYS, id),
         ),
         (
-            "DXGI driver string",
+            D3DMETAL_DXGI_DRIVER,
             None,
             between(
                 CSTRING,
@@ -919,7 +1117,7 @@ pub(crate) fn d3dmetal_3(identity: &GpuIdentity, earlier: &[EarlierIdentity]) ->
             |id| id.driver_string_bytes(),
         ),
         (
-            "default device id",
+            D3DMETAL_DEFAULT_DEVICE,
             Some(Field::D3DMetalTableDeviceId),
             between(
                 DATA,

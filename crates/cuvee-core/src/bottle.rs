@@ -24,6 +24,10 @@ const ENV_SECTION: &str = "[EnvironmentVariables]";
 const BACKEND_KEY: &str = "CX_GRAPHICS_BACKEND";
 pub(crate) const D3DMETAL_ID_KEY: &str = "D3DM_DEVICE_ID";
 pub(crate) const D3DMETAL_NAME_KEY: &str = "D3DM_DEVICE_DESCRIPTION";
+/// The vendor id D3DMetal reports instead of the one it picks.
+pub(crate) const D3DMETAL_VENDOR_KEY: &str = "D3DM_VENDOR_ID";
+/// Where D3DMetal looks for nvngx.dll instead of the bottle's `system32`.
+pub(crate) const D3DMETAL_NVNGX_PATH_KEY: &str = "D3DM_NVNGX_PATH";
 pub(crate) const DXMT_CONFIG_KEY: &str = "DXMT_CONFIG";
 /// DXMT presents the GPU as NVIDIA only with this set to "1".
 pub(crate) const DXMT_NVIDIA_SWITCH: (&str, &str) = ("DXMT_ENABLE_NVEXT", "1");
@@ -32,7 +36,7 @@ const DXMT_NAME_OPTION: &str = "dxgi.customDeviceDesc";
 const DXMT_OPTION_SEPARATOR: char = ';';
 
 mod switch;
-pub(crate) use switch::{METALFX, NVIDIA_EXTENSION, Switch, SwitchStep};
+pub(crate) use switch::{METALFX, METALFX_KEY, NVIDIA_EXTENSION, Switch, SwitchStep};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Backend {
@@ -130,6 +134,10 @@ pub(crate) struct GpuSettings {
     pub nvidia_extension_written: bool,
     pub d3dmetal_id: Option<String>,
     pub d3dmetal_name: Option<String>,
+    pub d3dmetal_vendor: Option<String>,
+    pub d3dmetal_nvngx_path: Option<String>,
+    /// D3DM_ENABLE_METALFX as written, D3DMetal's half of DLSS's switch.
+    pub metalfx: Option<String>,
     /// DXMT_CONFIG, its `;`-separated options as written.
     pub dxmt_config: Option<String>,
 }
@@ -146,6 +154,9 @@ pub(crate) fn gpu_settings(dir: &Path) -> Result<GpuSettings> {
         nvidia_extension_written: value(DXMT_NVIDIA_SWITCH.0).is_some(),
         d3dmetal_id: value(D3DMETAL_ID_KEY),
         d3dmetal_name: value(D3DMETAL_NAME_KEY),
+        d3dmetal_vendor: value(D3DMETAL_VENDOR_KEY),
+        d3dmetal_nvngx_path: value(D3DMETAL_NVNGX_PATH_KEY),
+        metalfx: value(METALFX_KEY),
         dxmt_config: value(DXMT_CONFIG_KEY),
         config: conf.path,
     })

@@ -1369,12 +1369,25 @@ fn games_see_in_place(test: &str, runner: &Path) -> Vec<crate::LayerReport> {
 fn games_see_on_crossover() {
     if have("games_see_on_crossover", &[real_app()]) {
         let layers = games_see_in_place("games_see_on_crossover", &real_app());
-        assert!(
+        let dxgi = |folder: &str| {
+            let binary = real_app()
+                .join("Contents/SharedSupport/CrossOver/lib")
+                .join(folder)
+                .join(D3DMETAL_3_BINARY);
             layers
                 .iter()
-                .any(|r| r.layer == crate::Layer::Dxgi && r.device_id.is_some()),
-            "a D3DMetal this engine knows tells its device id"
-        );
+                .find(|r| r.layer == crate::Layer::Dxgi && r.source.as_ref() == Some(&binary))
+                .unwrap_or_else(|| panic!("{folder} has a DXGI row"))
+                .clone()
+        };
+        // Counted in the disassembly: the loop over each build's list runs
+        // 0xD80 / 0x40 times in 4.0b3 and 0xCA8 / 0x48 times in 3.0.
+        let v4b3 = dxgi("apple_gptk");
+        assert_eq!(v4b3.named_games.map(|games| games.len()), Some(54));
+        assert_eq!(v4b3.device_id, None, "4.0b3's device depends on the bottle");
+        let v3 = dxgi("apple_gptk3");
+        assert_eq!(v3.named_games.map(|games| games.len()), Some(45));
+        assert_eq!(v3.device_id, Some(0x66AF), "3.0's one device, unpatched");
     }
 }
 
