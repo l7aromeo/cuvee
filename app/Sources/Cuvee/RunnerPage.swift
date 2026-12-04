@@ -38,6 +38,8 @@ struct RunnerPage: View {
             .padding(.bottom, PanelMetrics.contentInset)
             .padding(.top, PanelMetrics.titleGap)
             .pageColumn()
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(AccessibilityID.runnerPageContent)
             .measuresScrolledColumn(into: $slot)
             .trackFreeScroller()
         }

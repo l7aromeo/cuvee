@@ -1,4 +1,3 @@
-import AppKit
 import CuveeIdentifiers
 import XCTest
 
@@ -122,9 +121,10 @@ final class PlanFlowTests: UITestCase {
         let app = try launchListed()
         app.buttons.labeled("CrossOver Preview").click()
         let page = app.scrollViews.identified(AccessibilityID.runnerPage)
+        let content = app.descendants(matching: .any).identified(AccessibilityID.runnerPageContent)
         let card = app.descendants(matching: .any).identified(AccessibilityID.runnerGamesSee)
         XCTAssertTrue(card.waitForExistence(timeout: Self.timeout))
-        assertSpansTheColumn(card, of: page)
+        assertSpansTheColumn(card, of: content, in: page)
 
         // A narrow sidebar and a zoomed window leave a page wider than the
         // column even on a small screen, such as CI's 1024 by 768. The
@@ -136,33 +136,24 @@ final class PlanFlowTests: UITestCase {
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0)).withOffset(CGVector(dx: 0, dy: 14))
             .doubleClick()
         XCTAssertTrue(wait { window.frame.width > narrow }, "a double-click on the title bar did not zoom the window")
-        XCTAssertGreaterThan(
-            contentWidth(of: page, around: card), Self.columnWidth, "the zoomed page is too narrow to centre a column")
-        assertSpansTheColumn(card, of: page)
-    }
-
-    /// How wide `page`'s content lays out, from `card`, centred in it: the
-    /// content starts at the page's leading edge, so its width is twice the
-    /// way to the card's middle.
-    private func contentWidth(of page: XCUIElement, around card: XCUIElement) -> CGFloat {
-        2 * (card.frame.midX - page.frame.minX)
+        XCTAssertGreaterThan(content.frame.width, Self.columnWidth, "the zoomed page is too narrow to centre a column")
+        assertSpansTheColumn(card, of: content, in: page)
     }
 
     /// Checks that `card` is as wide as the page's column, less its inset,
-    /// and centred in the page's content: the whole page, or under a legacy
-    /// scroller (a mouse connected, or "Show scroll bars: Always", as on
-    /// CI's runners) the page less the scroller's slot while it shows.
-    private func assertSpansTheColumn(_ card: XCUIElement, of page: XCUIElement, line: UInt = #line) {
-        let content = contentWidth(of: page, around: card)
-        let slot =
-            NSScroller.preferredScrollerStyle == .legacy
-            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
-        let widths = [page.frame.width, page.frame.width - slot]
-        XCTAssertTrue(
-            widths.contains { abs($0 - content) <= Self.tolerance },
-            "the column centres in \(content) pt of a \(page.frame.width) pt page", line: line)
-        let column = min(content, Self.columnWidth)
+    /// and centred in `content`, the page's content as its scroll view lays
+    /// it: from the page's leading edge, and no wider than `page`. Under a
+    /// legacy scroller (a mouse connected, or "Show scroll bars: Always", as
+    /// on CI's runners) AppKit makes it narrower by the scroller's slot,
+    /// which the app reads and the test does not guess at.
+    private func assertSpansTheColumn(
+        _ card: XCUIElement, of content: XCUIElement, in page: XCUIElement, line: UInt = #line
+    ) {
+        XCTAssertEqual(content.frame.minX, page.frame.minX, accuracy: Self.tolerance, line: line)
+        XCTAssertLessThanOrEqual(content.frame.width, page.frame.width, line: line)
+        let column = min(content.frame.width, Self.columnWidth)
         XCTAssertEqual(card.frame.width, column - 2 * Self.contentInset, accuracy: Self.tolerance, line: line)
+        XCTAssertEqual(card.frame.midX, content.frame.midX, accuracy: Self.tolerance, line: line)
     }
 
     // MARK: - Games see
