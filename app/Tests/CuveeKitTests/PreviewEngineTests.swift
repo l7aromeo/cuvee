@@ -28,11 +28,40 @@ private let signedIn = AppleSession(
         isSampleData: true)
     await model.refresh()
     await model.addBottle(at: picked)
+    model.setSelected(true, Sample.crossOverPreview, in: .gptk)
     model.setSelected(true, steam, in: .gptk)
     await model.apply()
     let bottles = try await engine.listBottles()
     #expect(bottles.first { $0.path == steam }?.gptk == .installed(version: "4.0 beta 3"))
     #expect(try await engine.inspectBottle(at: picked).gptk == .absent)
+}
+
+/// Like the engine, the sample leaves a bottle named alone for GPTK as it
+/// was while no CrossOver holds Cuvee's GPTK to copy from, saying why.
+@Test func theSampleEngineLeavesABottleAloneWithoutCuveesGPTK() async throws {
+    let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero)
+    let job = Job.installGPTK(version: nil, session: nil, runners: [], bottles: [steam])
+    var events: [JobEvent] = []
+    for try await event in engine.run(job) { events.append(event) }
+    #expect(events.contains(.finished(target: steam, .refused(Sample.noCrossOverHasGPTK))))
+    #expect(try await engine.listBottles().first { $0.path == steam }?.gptk == .absent)
+}
+
+/// A bottle named alone takes the version of the CrossOver it copies from,
+/// with no download and no session.
+@Test func theSampleEngineCopiesCuveesGPTKIntoABottleAlone() async throws {
+    let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero)
+    let install = Job.installGPTK(
+        version: Sample.gptkVersions[0], session: signedIn, runners: [Sample.crossOverPreview], bottles: [])
+    for try await _ in engine.run(install) {}
+    var events: [JobEvent] = []
+    for try await event in engine.run(.installGPTK(version: nil, session: nil, runners: [], bottles: [steam])) {
+        events.append(event)
+    }
+    #expect(!events.contains { if case .progress = $0 { true } else { false } })
+    #expect(events.contains(.finished(target: steam, .done)))
+    let installed = Sample.gptkVersions[0].version
+    #expect(try await engine.listBottles().first { $0.path == steam }?.gptk == .installed(version: installed))
 }
 
 @Test func theSampleEngineReportsItsStepsInTheLog() async throws {

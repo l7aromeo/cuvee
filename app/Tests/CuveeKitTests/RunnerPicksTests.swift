@@ -93,7 +93,7 @@ private func installs(_ jobs: [Job]) -> [Install] {
     jobs.compactMap { job in
         switch job {
         case .installGPTK(let version, _, let runners, let bottles, _):
-            Install(version: version.version, runners: runners, bottles: bottles)
+            Install(version: version?.version, runners: runners, bottles: bottles)
         case .installDXMT(let build, let d3d12, let runners, let bottles, _):
             Install(version: build?.shortName, d3d12: d3d12, runners: runners, bottles: bottles)
         default: nil

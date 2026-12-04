@@ -134,8 +134,8 @@ impl Engine {
     /// CrossOver at `apps`, its D3DMetal made to report the card named with
     /// it, then into each bottle at `bottles`. `cookies`
     /// come back as Apple left them. With bottles alone, `release` and
-    /// `cookies` go unused: the bottles take Cuvee's GPTK from a CrossOver
-    /// found. The rules are in this module's documentation.
+    /// `cookies` go unused, as in [`Engine::install_gptk_bottles_alone`]. The
+    /// rules are in this module's documentation.
     pub fn install_gptk(
         &self,
         apps: &[(PathBuf, Card)],
@@ -239,8 +239,9 @@ impl Engine {
 
     /// Puts Cuvee's GPTK into each bottle at `bottles`, from the first
     /// CrossOver found that holds it, without a download or a change to
-    /// that CrossOver.
-    fn install_gptk_bottles_alone(
+    /// that CrossOver. Nothing asks Apple, so no release or sign-in is
+    /// needed.
+    pub fn install_gptk_bottles_alone(
         &self,
         bottles: &[PathBuf],
         sink: &dyn JobSink,

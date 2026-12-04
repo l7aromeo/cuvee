@@ -113,6 +113,15 @@ public actor PreviewEngine: PatchEngine {
     /// The downloads the sample keeps for reuse, by kind, the most recent
     /// last: like the engine, the last ``keptPerKind`` of each.
     private var kept: [PatchSection: [(name: String, bytes: Int64)]] = [:]
+
+    /// The version of Cuvee's GPTK in the first CrossOver that has it, the
+    /// one bottles alone copy from.
+    private var cuveesGPTKVersion: String? {
+        runners.lazy.compactMap { runner -> String? in
+            guard runner.kind == .crossover, case .installed(let version) = runner.gptk else { return nil }
+            return version
+        }.first
+    }
     /// Downloads kept of each kind, as the engine keeps them.
     static let keptPerKind = 2
 
@@ -376,7 +385,8 @@ public actor PreviewEngine: PatchEngine {
         let targets = job.targets
         var downloaded = true
         switch job {
-        case .installGPTK(let version, let session, _, _, _):
+        case .installGPTK(let version?, let session, _, _, _):
+            guard let session else { throw EngineError.appleSessionExpired(AppModel.signInForGPTK) }
             emit(.cookies(Sample.returnedAfterDownload(session)))
             guard acceptsSession else { throw Sample.signInNeeded }
             if endsSessionAtDownload {
@@ -424,7 +434,7 @@ public actor PreviewEngine: PatchEngine {
             }
             emit(.step("Updating \(name)"))
             if stepDelay > .zero { try await Task.sleep(for: stepDelay) }
-            if let refusal = restoreRefusal(job, target) {
+            if let refusal = refusal(job, target) {
                 emit(.log("\(name): left alone: \(refusal)"))
                 emit(.finished(target: target, .refused(refusal)))
             } else if failing.contains(target) {
@@ -494,11 +504,21 @@ public actor PreviewEngine: PatchEngine {
     }
 
     /// Restore without a kept original is refused, as the engine refuses it.
-    private func restoreRefusal(_ job: Job, _ target: URL) -> String? {
-        guard case .restoreGPTK = job, let runner = runners.first(where: { $0.path == target }),
-            runner.gptkOriginalKept == false
-        else { return nil }
-        return Sample.noOriginalKept
+    /// Why the engine would leave `target` alone in `job`, nil when it
+    /// would not: a restore with no original kept, or bottles named alone
+    /// for GPTK while no CrossOver holds Cuvee's GPTK to copy from.
+    private func refusal(_ job: Job, _ target: URL) -> String? {
+        switch job {
+        case .restoreGPTK:
+            guard let runner = runners.first(where: { $0.path == target }), runner.gptkOriginalKept == false
+            else { return nil }
+            return Sample.noOriginalKept
+        case .installGPTK(nil, _, _, let bottles, _):
+            guard bottles.contains(target), cuveesGPTKVersion == nil else { return nil }
+            return Sample.noCrossOverHasGPTK
+        default:
+            return nil
+        }
     }
 
     /// The engine refuses a whole Wine job that names a bottle for a runner
@@ -545,7 +565,9 @@ public actor PreviewEngine: PatchEngine {
                 runners[index].wine = .original
                 for part in runners[index].wineParts.indices { runners[index].wineParts[part].state = .original }
                 runners[index].card = nil
-            case .installGPTK(let version, _, _, _, _):
+            case .installGPTK(nil, _, _, _, _):
+                break
+            case .installGPTK(let version?, _, _, _, _):
                 // An install over CrossOver's own copy keeps it first.
                 if case .stock = runners[index].gptk { runners[index].gptkOriginalKept = true }
                 runners[index].gptk = .installed(version: version.version)
@@ -572,7 +594,11 @@ public actor PreviewEngine: PatchEngine {
             case .restoreWineIdentity:
                 bottles[index].identity = .notSet
                 bottles[index].card = nil
-            case .installGPTK(let version, _, _, _, _): bottles[index].gptk = .installed(version: version.version)
+            case .installGPTK(let version, _, _, _, _):
+                // Bottles alone take the version of the CrossOver they copy from.
+                if let installed = version?.version ?? cuveesGPTKVersion {
+                    bottles[index].gptk = .installed(version: installed)
+                }
             case .restoreGPTK: bottles[index].gptk = .absent
             case .installDXMT:
                 // The engine reads the bottle's DLLs by whose copy they are.
@@ -931,6 +957,10 @@ enum Sample {
     /// The engine's step while it reads the signing key, which macOS may
     /// hold until the user answers its Keychain prompt.
     static let keychainStep = "Waiting for the Keychain to open Cuvee's signing key"
+    /// The engine's reason for leaving bottles named alone for GPTK when no
+    /// CrossOver holds Cuvee's GPTK.
+    static let noCrossOverHasGPTK =
+        "No CrossOver holds Cuvee's GPTK, so it was left as it was. Install GPTK into a CrossOver first."
     static let noOriginalKept =
         "No original of CrossOver's GPTK was kept, because another tool had replaced it first. "
         + "Reinstall CrossOver to get it back."

@@ -13,10 +13,10 @@ public enum Job: Sendable, Equatable {
     /// Download a GPTK version with the Apple session and install it.
     /// Each runner's D3DMetal reports its card in `cards`, or the default
     /// card when it has none there. Bottles take GPTK's NVIDIA DLLs from a
-    /// CrossOver with Cuvee's GPTK; with bottles alone, nothing is
-    /// downloaded and the version and session go unused.
+    /// CrossOver with Cuvee's GPTK; with no version, only bottles are named,
+    /// nothing is downloaded and no session is needed.
     case installGPTK(
-        version: GPTKVersion, session: AppleSession, runners: [URL], bottles: [URL],
+        version: GPTKVersion?, session: AppleSession?, runners: [URL], bottles: [URL],
         cards: [URL: Card] = [:])
     /// Put back what an earlier GPTK install replaced.
     case restoreGPTK(runners: [URL], bottles: [URL])

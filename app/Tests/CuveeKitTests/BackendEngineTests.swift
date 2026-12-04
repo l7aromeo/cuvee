@@ -614,23 +614,35 @@ private let nothingNamed = "Nothing was named to work on."
 
 /// The engine's sentence for a bottle named alone while no CrossOver holds
 /// Cuvee's GPTK to copy from.
-private let noCuveesGPTK =
-    "No CrossOver holds Cuvee's GPTK, so it was left as it was. Install GPTK into a CrossOver first."
-
+/// Bottles alone go to the engine with no version and no session; it
+/// leaves them as they were, in the words the sample uses too.
 @Test func aGPTKInstallOnBottlesAloneWithoutCuveesGPTKSaysToInstallItFirst() async throws {
     let world = try MadeUpWorld()
     defer { world.remove() }
     try world.addCrossOver()
     try world.addBottle("Games")
 
-    let job = Job.installGPTK(
-        version: madeUpVersion, session: madeUpSession, runners: [], bottles: [world.bottle("Games")])
+    let job = Job.installGPTK(version: nil, session: nil, runners: [], bottles: [world.bottle("Games")])
     let (events, error) = await drain(world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job))
 
     // Bottles alone need neither the Keychain nor a download.
     #expect(error == nil)
     #expect(!events.contains(.step(Sample.keychainStep)))
-    #expect(events.contains(.finished(target: world.bottle("Games"), .refused(noCuveesGPTK))))
+    #expect(events.contains(.finished(target: world.bottle("Games"), .refused(Sample.noCrossOverHasGPTK))))
+}
+
+/// A CrossOver's GPTK downloads from Apple, so a job for one without a
+/// session asks for a sign-in before the engine is called.
+@Test func aGPTKInstallOnACrossOverWithoutASessionAsksForASignIn() async throws {
+    let world = try MadeUpWorld()
+    defer { world.remove() }
+    try world.addCrossOver()
+
+    let job = Job.installGPTK(version: madeUpVersion, session: nil, runners: [world.crossOver], bottles: [])
+    let (events, error) = await drain(world.engine.run(job))
+
+    #expect(error as? CuveeKit.EngineError == .appleSessionExpired(AppModel.signInForGPTK))
+    #expect(events.isEmpty)
 }
 
 @Test func aGPTKRestoreThatNamesNothingIsRefusedByTheEngine() async throws {

@@ -16,6 +16,8 @@ private let preview = Sample.crossOverPreview
 /// A Yaagl edition whose Wine is not patched yet, so its GPU identity row
 /// is a change Apply can make.
 private let zzz = Sample.yaaglZZZ
+/// A bottle on D3DMetal, whose GPTK copies from CrossOver Preview's.
+private let d3dMetalBottle = Sample.bottleRoot.appending(path: "D3DMetal")
 
 @MainActor
 private func loaded(
@@ -77,6 +79,38 @@ private let unoffered: [(PreviewEngine.AppleAnswer, String)] = [
     let (model, _) = await loaded(signedIn: false)
     model.setSelected(true, preview, in: .gptk)
     #expect(model.applyBlockedReason == "Sign in with Apple to install GPTK.")
+}
+
+/// A bottle's GPTK copies from a CrossOver that holds Cuvee's GPTK: nothing
+/// asks Apple, so it goes signed out, with no version and no session.
+@Test @MainActor func aBottlesGPTKAloneWhileSignedOutApplies() async {
+    let (model, _) = await loaded(signedIn: false)
+    model.setSelected(true, d3dMetalBottle, in: .gptk)
+    #expect(model.applyBlockedReason == nil)
+    #expect(model.gptkLeftOutReason == nil)
+    #expect(
+        model.plannedJobs() == [.installGPTK(version: nil, session: nil, runners: [], bottles: [d3dMetalBottle])])
+    await model.apply()
+    #expect(model.results[ResultKey(.gptk, d3dMetalBottle)] == .done)
+}
+
+/// Apple's listing has no part in a bottle's GPTK, so one that offers
+/// nothing blocks no bottle.
+@Test(arguments: unoffered)
+@MainActor func aBottlesGPTKAloneGoesWhatEverAppleLists(_ answer: PreviewEngine.AppleAnswer, _: String) async {
+    let (model, _) = await loaded(appleAnswer: answer)
+    model.setSelected(true, d3dMetalBottle, in: .gptk)
+    #expect(model.applyBlockedReason == nil)
+    await model.apply()
+    #expect(model.results[ResultKey(.gptk, d3dMetalBottle)] == .done)
+}
+
+/// A CrossOver ticked beside the bottle still needs Apple's download.
+@Test @MainActor func aCrossOversGPTKBesideABottleWhileSignedOutAsksForASignIn() async {
+    let (model, _) = await loaded(signedIn: false)
+    model.setSelected(true, preview, in: .gptk)
+    model.setSelected(true, d3dMetalBottle, in: .gptk)
+    #expect(model.applyBlockedReason == AppModel.signInForGPTK)
 }
 
 @Test @MainActor func gptkThatCanGoIsNotLeftOut() async {

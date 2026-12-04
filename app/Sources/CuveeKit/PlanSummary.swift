@@ -42,7 +42,7 @@ extension AppModel {
 
     static func download(of job: Job) -> PlannedDownload? {
         switch job {
-        case .installGPTK(let version, _, _, _, _):
+        case .installGPTK(let version?, _, _, _, _):
             return PlannedDownload(name: "GPTK \(version.version)", source: "Apple", bytes: nil)
         case .installDXMT(let build?, _, _, _, _):
             let source = build.isRelease ? "DXMT's releases on GitHub" : "Cuvee's copy of DXMT's builds of main"

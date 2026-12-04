@@ -115,9 +115,14 @@ private func eventually(within limit: Duration = .seconds(5), _ condition: () ->
     let store = HeldSessionStore(nil)
     let model = model(store)
     #expect(model.accountStatus == nil)
+    // The runners load while the Keychain still holds the read, so the
+    // ticked CrossOver is one GPTK's install would ask Apple for.
+    let check = Task { await model.refresh() }
+    #expect(await eventually { !model.runners.isEmpty })
     model.setSelected(true, Sample.crossOverPreview, in: .gptk)
     #expect(model.applyBlockedReason == AppModel.waitingForKeychain)
     store.letThrough()
+    await check.value
     await model.sessionLoaded()
     #expect(model.accountStatus == "Signed out")
     #expect(model.applyBlockedReason == "Sign in with Apple to install GPTK.")

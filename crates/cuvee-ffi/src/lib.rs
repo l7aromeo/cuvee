@@ -311,9 +311,9 @@ impl CuveeEngine {
 
     /// Downloads `release` with `jar`'s cookies, installs it into each
     /// CrossOver at `apps` and puts it into each bottle at `bottles`. `jar`
-    /// is left as Apple left it. With bottles alone nothing is downloaded:
-    /// they take GPTK's DLLs from a CrossOver that holds Cuvee's GPTK.
-    /// `cancel` stops the job between steps.
+    /// is left as Apple left it. With bottles alone nothing is downloaded,
+    /// as in [`Self::install_gptk_bottles_alone`]. `cancel` stops the job
+    /// between steps.
     pub fn install_gptk(
         &self,
         apps: Vec<RunnerCard>,
@@ -329,6 +329,24 @@ impl CuveeEngine {
             &path_bufs(bottles),
             &release,
             &mut jar.held(),
+            &Listening(listener),
+            &cancel.0,
+        )?;
+        Ok(report.into())
+    }
+
+    /// Puts GPTK's DLLs into each bottle at `bottles` from a CrossOver that
+    /// holds Cuvee's GPTK. Nothing is downloaded and Apple is not asked, so
+    /// it takes no release or cookies. `cancel` stops the job between
+    /// steps.
+    pub fn install_gptk_bottles_alone(
+        &self,
+        bottles: Vec<String>,
+        listener: Arc<dyn JobListener>,
+        cancel: Arc<CancelToken>,
+    ) -> Result<GptkJobReport, EngineError> {
+        let report = self.engine.install_gptk_bottles_alone(
+            &path_bufs(bottles),
             &Listening(listener),
             &cancel.0,
         )?;
