@@ -132,6 +132,12 @@ struct Located {
     earlier: Vec<bool>,
 }
 
+/// Why a file whose bytes fit more than one known build is left alone.
+const MORE_THAN_ONE_BUILD: &str = "its bytes fit more than one build the engine knows";
+
+/// Why a kept file judged by another layout is no original of this one.
+const OTHER_LAYOUT: &str = "it is another build of the file";
+
 /// A binary read and judged against its sites.
 #[derive(Debug, Clone)]
 pub(crate) struct Inspection {
@@ -139,6 +145,8 @@ pub(crate) struct Inspection {
     pub state: FileState,
     located: Vec<Located>,
     lengths: Vec<usize>,
+    /// Which of the target's layouts the sites were judged by.
+    pub layout: usize,
 }
 
 impl Inspection {
@@ -163,6 +171,34 @@ impl Inspection {
             state,
             located,
             lengths: sites.iter().map(Site::len).collect(),
+            layout: 0,
+        }
+    }
+
+    /// Judges `data` against each of `layouts`, the site sets of the
+    /// builds of one file the engine knows, and keeps the one layout whose
+    /// sites the file holds forms of. None, or more than one, leaves the
+    /// file unrecognised: which build it is would be a guess.
+    pub(crate) fn of_layouts(data: Vec<u8>, layouts: &[Vec<Site>]) -> Inspection {
+        let mut known = Vec::new();
+        let mut reasons = Vec::new();
+        for (index, sites) in layouts.iter().enumerate() {
+            let inspection = Inspection::of(data.clone(), sites);
+            match &inspection.state {
+                FileState::Unrecognised { reason } => reasons.push(reason.clone()),
+                _ => known.push(Inspection {
+                    layout: index,
+                    ..inspection
+                }),
+            }
+        }
+        match known.len() {
+            1 => known.remove(0),
+            0 if reasons.is_empty() => {
+                Inspection::unrecognised(data, "the engine knows no build of this file".into())
+            }
+            0 => Inspection::unrecognised(data, reasons.join("; ")),
+            _ => Inspection::unrecognised(data, MORE_THAN_ONE_BUILD.into()),
         }
     }
 
@@ -172,6 +208,7 @@ impl Inspection {
             state: FileState::Unrecognised { reason },
             located: Vec::new(),
             lengths: Vec::new(),
+            layout: 0,
         }
     }
 
@@ -317,7 +354,9 @@ pub(crate) struct Target {
     pub installed: Files,
     /// What codesign signs after a change: the file, or the bundle around it.
     pub sign_path: PathBuf,
-    pub sites: Vec<Site>,
+    /// The site set of each build of the file the engine knows; a file is
+    /// judged by the one layout it holds forms of.
+    pub layouts: Vec<Vec<Site>>,
     /// Where the engine keeps the untouched file.
     pub keep: Files,
     /// Folders earlier tools kept originals in. Read only, used by restore
@@ -360,7 +399,7 @@ impl Target {
         }
         let data =
             fs::read(path).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
-        Ok(Some(Inspection::of(data, &self.sites)))
+        Ok(Some(Inspection::of_layouts(data, &self.layouts)))
     }
 
     /// The installed file's state. A patched file whose signature does not
@@ -492,7 +531,11 @@ fn patch(
     signer: &dyn Signer,
 ) -> Outcome {
     let mut patched = from.data.clone();
-    for (site, found) in target.sites.iter().zip(&from.located) {
+    let sites = target
+        .layouts
+        .get(from.layout)
+        .map_or(&[][..], Vec::as_slice);
+    for (site, found) in sites.iter().zip(&from.located) {
         if !found.current {
             patched[found.offset..found.offset + site.len()].copy_from_slice(&site.current);
         }
@@ -598,7 +641,7 @@ fn kept_already(target: &Target, installed: &Inspection) -> Result<bool, Outcome
 /// installed at the target's place, would be refused or fail for want of
 /// a place to keep its original; `None` when it would not.
 pub(crate) fn keep_refusal(target: &Target, data: Vec<u8>) -> Option<String> {
-    let inspection = Inspection::of(data, &target.sites);
+    let inspection = Inspection::of_layouts(data, &target.layouts);
     if inspection.state != FileState::Original {
         return None;
     }
@@ -612,7 +655,7 @@ pub(crate) fn keep_refusal(target: &Target, data: Vec<u8>) -> Option<String> {
 /// itself one (an original, or a build the engine has no sites for), else
 /// the kept files of the same build. `Err` names why none was found.
 pub(crate) fn original_of(target: &Target, data: Vec<u8>) -> Result<Option<Files>, String> {
-    let inspection = Inspection::of(data, &target.sites);
+    let inspection = Inspection::of_layouts(data, &target.layouts);
     match inspection.state {
         FileState::Original | FileState::Unrecognised { .. } => Ok(None),
         _ => find_kept(target, &inspection).map(|(files, _)| Some(files)),
@@ -648,7 +691,12 @@ fn keep_original(target: &Target, installed: &Inspection) -> Result<(), Outcome>
         .map_err(|e| failed(e.to_string()))
 }
 
+/// Whether `a` and `b` are one build: judged by the same layout, and equal
+/// outside the sites of both.
 fn same_build(a: &Inspection, b: &Inspection) -> Result<(), String> {
+    if a.layout != b.layout {
+        return Err(OTHER_LAYOUT.into());
+    }
     let mut masked = a.site_ranges();
     masked.extend(b.site_ranges());
     macho::same_build(&a.data, &b.data, &masked)

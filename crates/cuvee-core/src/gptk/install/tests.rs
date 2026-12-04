@@ -120,13 +120,13 @@ impl Fixture {
                 companions: vec![companion],
             },
             sign_path: dir.join(EXTERNAL).join(FRAMEWORK),
-            sites: vec![Site::new(
+            layouts: vec![vec![Site::new(
                 "identity",
                 Locator::Unique,
                 Pattern::exact(ORIGINAL_SITE),
                 IDENTITY_SITE.to_vec(),
                 vec![],
-            )],
+            )]],
             legacy: vec![],
         }
     }

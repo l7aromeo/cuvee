@@ -142,7 +142,7 @@ impl YaaglInstall {
                     companions: vec![],
                 },
                 sign_path: binary,
-                sites,
+                layouts: vec![sites],
                 keep: Files {
                     binary: originals.join(relative),
                     companions: vec![],

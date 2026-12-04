@@ -87,7 +87,7 @@ impl Setup {
             } else {
                 root.join("app/lib.so")
             },
-            sites: sites(),
+            layouts: vec![sites()],
             keep: files("keep"),
             legacy: vec![files("legacy")],
         };
@@ -713,4 +713,102 @@ fn first_slice_offset(data: &[u8]) -> usize {
     } else {
         0
     }
+}
+
+/// A second build of the made-up file: its one site sits elsewhere.
+const ADDR_SITE_B: usize = 16;
+const ORIG_B: [u8; 4] = [5, 6, 7, 8];
+const CURR_B: [u8; 4] = [8, 8, 8, 8];
+
+fn sites_b() -> Vec<Site> {
+    vec![Site::new(
+        "addressed in b",
+        Locator::Address((TEXT_OFFSET + ADDR_SITE_B) as u64),
+        Pattern::exact(&ORIG_B),
+        CURR_B.to_vec(),
+        vec![],
+    )]
+}
+
+/// The second build, holding `at_b` at its site.
+fn build_b(at_b: &[u8; 4]) -> Vec<u8> {
+    let mut text = vec![0u8; 64];
+    text[ADDR_SITE_B..ADDR_SITE_B + 4].copy_from_slice(at_b);
+    image(&text, b"vendor signature")
+}
+
+fn layouts() -> Vec<Vec<Site>> {
+    vec![sites(), sites_b()]
+}
+
+/// A target that knows both builds.
+fn both_builds(installed: &[u8]) -> Setup {
+    let mut s = Setup::new(installed);
+    s.target.layouts = layouts();
+    s
+}
+
+#[test]
+fn a_file_is_judged_by_the_one_layout_it_holds_forms_of() {
+    let first = Inspection::of_layouts(original(), &layouts());
+    assert_eq!((first.state, first.layout), (FileState::Original, 0));
+    let second = Inspection::of_layouts(build_b(&ORIG_B), &layouts());
+    assert_eq!((second.state, second.layout), (FileState::Original, 1));
+    let patched = Inspection::of_layouts(build_b(&CURR_B), &layouts());
+    assert_eq!((patched.state, patched.layout), (FileState::Patched, 1));
+}
+
+#[test]
+fn a_file_no_layout_knows_is_unrecognised_saying_why_for_each() {
+    let FileState::Unrecognised { reason } =
+        Inspection::of_layouts(build_b(&[0xAA; 4]), &layouts()).state
+    else {
+        panic!("judged a file no layout knows");
+    };
+    assert!(reason.contains("addressed: "), "{reason}");
+    assert!(reason.contains("addressed in b"), "{reason}");
+}
+
+#[test]
+fn a_file_no_layout_is_given_for_is_unrecognised() {
+    let FileState::Unrecognised { reason } = Inspection::of_layouts(original(), &[]).state else {
+        panic!("a file no layout is given for is unrecognised");
+    };
+    assert_eq!(reason, "the engine knows no build of this file");
+}
+
+#[test]
+fn a_file_two_layouts_know_is_unrecognised_rather_than_guessed() {
+    let mut data = original();
+    data[TEXT_OFFSET + ADDR_SITE_B..TEXT_OFFSET + ADDR_SITE_B + 4].copy_from_slice(&ORIG_B);
+    let FileState::Unrecognised { reason } = Inspection::of_layouts(data, &layouts()).state else {
+        panic!("picked one of two builds the file fits");
+    };
+    assert_eq!(reason, MORE_THAN_ONE_BUILD);
+}
+
+#[test]
+fn apply_writes_the_sites_of_the_layout_the_file_holds() {
+    let s = both_builds(&build_b(&ORIG_B));
+    let report = apply(&s.target, &FakeSigner::default());
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.after, FileState::Patched);
+    let installed = s.installed();
+    let at = TEXT_OFFSET + ADDR_SITE_B;
+    assert_eq!(installed[at..at + 4], CURR_B);
+    assert_eq!(s.kept(), Some(build_b(&ORIG_B)));
+}
+
+#[test]
+fn restore_never_puts_a_kept_original_of_another_layout_back() {
+    let installed = build_b(&CURR_B);
+    let s = both_builds(&installed);
+    s.put_kept(&s.target.keep, &original());
+    let report = restore(&s.target, &FakeSigner::default());
+    assert!(
+        matches!(report.outcome, Outcome::Refused { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(s.installed(), installed);
 }

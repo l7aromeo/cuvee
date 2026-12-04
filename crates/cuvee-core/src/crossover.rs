@@ -183,7 +183,7 @@ impl CrossOverInstall {
         label: &str,
         installed: Files,
         sign_path: PathBuf,
-        sites: Vec<Site>,
+        layouts: Vec<Vec<Site>>,
     ) -> Target {
         let keep = Files {
             binary: self.kept(paths, &installed.binary),
@@ -198,7 +198,7 @@ impl CrossOverInstall {
             legacy: self.legacy(paths, &installed),
             installed,
             sign_path,
-            sites,
+            layouts,
             keep,
         }
     }
@@ -228,7 +228,7 @@ impl CrossOverInstall {
                     companions: vec![],
                 },
                 binary,
-                sites,
+                vec![sites],
             ));
         }
         Ok(targets)
@@ -248,7 +248,7 @@ impl CrossOverInstall {
             companions: vec![version_a.join(CODE_RESOURCES)],
         };
         let sites = sites::d3dmetal(identity, &RunnerKind::CrossOver.earlier(identity))?;
-        Ok(self.target(paths, "D3DMetal", installed, framework, sites))
+        Ok(self.target(paths, "D3DMetal", installed, framework, vec![sites]))
     }
 
     /// Blockers for the app or a Windows process of its Wine running, or
