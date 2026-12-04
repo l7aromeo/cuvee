@@ -73,6 +73,13 @@ extension XCUIElementQuery {
         matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
+    /// The first element whose title is exactly `title`: a button macOS
+    /// adds to an alert itself, such as a confirmation's Cancel, has a title
+    /// and no label.
+    func titled(_ title: String) -> XCUIElement {
+        matching(NSPredicate(format: "title == %@", title)).firstMatch
+    }
+
     /// The first element that shows exactly `text`. On macOS a static
     /// text's words are its value, not its label.
     func showing(_ text: String) -> XCUIElement {
