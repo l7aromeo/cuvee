@@ -30,6 +30,20 @@ extension PreviewEngine {
             WinePart("win32u.so", .original),
         ]
     }
+
+    /// Gives the sample's DXMT bottle its own nvapi64.dll of a build the
+    /// engine does not know, and the runner DXMT's as shipped.
+    fileprivate func ownNVAPIInDXMTBottle() {
+        guard let runner = runners.firstIndex(where: { $0.path == Sample.crossOver }),
+            let bottle = bottles.firstIndex(where: { $0.backend == .dxmt })
+        else { return }
+        runners[runner].dxmtNotes = []
+        bottles[bottle].mirrorParts = [
+            WinePart(BackendEngine.trustedRoot, .original),
+            WinePart("nvapi64.dll", .unrecognised(reason: Sample.nameFoundTwice)),
+            WinePart("nvngx.dll", .original),
+        ]
+    }
 }
 
 private let wineLine = "CrossOver 27.1's Wine: not supported yet, left as shipped."
@@ -82,6 +96,18 @@ private let nvapiLine = "DXMT's NVAPI: not supported yet, left as shipped. Games
     #expect(model.unsupportedParts(of: runner).map(\.line) == [wineLine, d3dmetalLine, nvapiLine])
     let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
     #expect(model.gamesSee(of: bottle, on: runner)?.value?.readings.contains { $0.unsupported != nil } == true)
+}
+
+@Test @MainActor func aPartOnlyABottlesOwnFileNamesIsSaidOnItsRunnersPage() async throws {
+    let engine = PreviewEngine(scenario: .unsupportedBuild, stepDelay: .zero)
+    await engine.ownNVAPIInDXMTBottle()
+    let model = await loaded(engine)
+    // The runner's own NVAPI is DXMT's as shipped; the bottle's copy is the
+    // one Cuvee does not know.
+    let runner = try crossOver(model)
+    #expect(
+        model.gamesSee[runner.path]?.value?.readings.contains { $0.backend == .dxmt && $0.unsupported != nil } == false)
+    #expect(model.unsupportedParts(of: runner).map(\.line) == [wineLine, d3dmetalLine, nvapiLine])
 }
 
 @Test @MainActor func theRunnersRowSaysItsWineInTheSameLine() async throws {

@@ -217,10 +217,22 @@ extension Sample {
         }
         switch bottle.backend {
         case .dxmt:
+            // A copy of a build Cuvee does not know in system32 is read as
+            // it stands, as is DXMT's copy Cuvee put there; the placeholder
+            // CrossOver puts there loads lib/dxmt's.
+            if let reason = ownNVAPI(of: bottle) {
+                return GamesSee(readings: [
+                    wine, dxgi,
+                    LayerReading(
+                        layer: .nvapi, backend: .dxmt, source: "system32/nvapi64.dll", card: Card.rtx4090.title,
+                        driver: shippedDXMTDriver,
+                        leftAsIs: "Cuvee leaves this nvapi64.dll as it is, because \(reason).",
+                        unsupported: UnsupportedFile(file: "nvapi64.dll", detail: reason)),
+                ])
+            }
             if hasDXMTCopies(bottle) {
                 return GamesSee(readings: [wine, dxgi, copiedNVAPI(of: bottle, under: wine, picked: picked)])
             }
-            // The bottle's placeholder nvapi64.dll loads lib/dxmt's.
             return GamesSee(readings: [wine, dxgi, dxmtNVAPI(of: crossOver, under: wine, picked: picked)])
         case .d3dmetal:
             return GamesSee(readings: [
@@ -237,6 +249,15 @@ extension Sample {
                     layer: .dxgi, backend: bottle.backend, whyUnknown: "This bottle sets no graphics backend."),
             ])
         }
+    }
+
+    /// Why the engine does not know the nvapi64.dll in `bottle`'s system32,
+    /// when it does not.
+    private static func ownNVAPI(of bottle: Bottle) -> String? {
+        bottle.mirrorParts.lazy.compactMap { part -> String? in
+            guard part.label == "nvapi64.dll", case .unrecognised(let reason) = part.state else { return nil }
+            return reason
+        }.first
     }
 
     /// The D3DMetal of `folder` in `crossOver`, as Apple ships it, or a
