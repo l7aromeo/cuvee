@@ -1539,6 +1539,10 @@ fn every_dxmt_source_and_nvapi_answer_crosses_unchanged() {
             NvapiIdentity::Patched { card: card.into() }
         );
     }
+    assert_eq!(
+        NvapiIdentity::from(core::NvapiIdentity::NoCard),
+        NvapiIdentity::NoCard
+    );
 }
 
 /// A release the stand-in for GitHub would list, for jobs that must stop

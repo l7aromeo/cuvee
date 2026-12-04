@@ -18,9 +18,9 @@
 //!   which what games see is read from in place;
 //! - `CUVEE_DXMT_NVAPI`: the x86_64 `nvapi64.dll` of DXMT v0.80 or of the
 //!   f0f9000 build, read and patched in memory only;
-//! - `CUVEE_CROSSOVER_26_APP`: a CrossOver 26.3.0.39832 install (Wine 11.0),
-//!   whose Wine files are read in place and patched in memory only, and
-//!   whose `lib64/apple_gptk` (D3DMetal 3.0) is copied.
+//! - `CUVEE_CROSSOVER_26_APP`: a CrossOver 26.3.0.39832 install (Wine 11.0,
+//!   DXMT v0.72), whose Wine and DXMT files are read in place and patched in
+//!   memory only, and whose `lib64/apple_gptk` (D3DMetal 3.0) is copied.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes.
@@ -1384,6 +1384,32 @@ fn crossover_26_wine_is_its_own_known_build() {
     // win32u.so: its one site, as in Preview.
     let sites = sites::win32u(&ID, &[]).unwrap();
     assert_eq!(Inspection::of(win32u, &sites).state, FileState::Original);
+}
+
+/// SHA-256 of CrossOver 26.3.0.39832's DXMT nvapi64.dll, DXMT v0.72's, as
+/// CodeWeavers ships it.
+const CROSSOVER_26_NVAPI: &str = "ee4cddfa6a06dee0184cee02dd6c9f3d7ab43381e2f2b110905298128c78cf21";
+
+#[test]
+fn crossover_26_dxmt_nvapi_tells_no_card() {
+    use crate::dxmt::nvapi::{self, NvapiIdentity, NvapiState};
+    let test = "crossover_26_dxmt_nvapi";
+    let path = crossover_26_app()
+        .join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows/nvapi64.dll");
+    if !have(test, std::slice::from_ref(&path)) {
+        return;
+    }
+    let data = fs::read(&path).unwrap();
+    if crate::digest::sha256_hex(&data) != CROSSOVER_26_NVAPI {
+        eprintln!("SKIPPED {test}: its nvapi64.dll is not CrossOver 26.3's as shipped");
+        return;
+    }
+    assert_eq!(nvapi::inspect(&data, &ID), NvapiState::TellsNoCard);
+    assert_eq!(
+        nvapi::tells(&data, crate::RunnerKind::CrossOver.identities()),
+        NvapiIdentity::NoCard
+    );
+    assert!(nvapi::patch(&data, &ID).is_err());
 }
 
 /// What games see in a real runner, read in place: no binary is partly

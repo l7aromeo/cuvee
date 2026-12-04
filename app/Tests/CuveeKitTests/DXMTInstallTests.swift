@@ -228,6 +228,13 @@ func aDXMTFolderReadsAsItsSource(_ source: DxmtSource, _ state: ComponentState) 
             == .unsupported(reason: "could not read lib/dxmt"))
 }
 
+@Test func anNVAPIThatNamesNoCardSaysSoAndTellsNoCard() {
+    let noCard = view(source: .vendor, nvapi: .noCard)
+    #expect(
+        BackendEngine.dxmtNotes(noCard, kind: .crossover) == ["Its NVAPI names no card, so games take it from DXGI."])
+    #expect(BackendEngine.nvapiCard(noCard) == nil)
+}
+
 @Test func theNotesSayWhatTheFolderHolds() {
     #expect(BackendEngine.dxmtNotes(view(source: .vendor), kind: .crossover) == ["Its NVAPI tells the RTX 4090."])
     #expect(

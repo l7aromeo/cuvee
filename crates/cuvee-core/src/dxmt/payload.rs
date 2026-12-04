@@ -138,6 +138,10 @@ impl DxmtPayload {
             let identity = runner.identity(card);
             let (data, outcome) = match nvapi::patch(&shipped, identity) {
                 Ok(patched) => (patched, NvapiIdentity::Patched { card }),
+                // A build that names no card has nothing to tell.
+                Err(_) if nvapi::inspect(&shipped, identity) == nvapi::NvapiState::TellsNoCard => {
+                    (shipped.clone(), NvapiIdentity::NoCard)
+                }
                 Err(why) => (shipped.clone(), NvapiIdentity::AsShipped { why }),
             };
             let to = nvapi_dll(into, runner, card);

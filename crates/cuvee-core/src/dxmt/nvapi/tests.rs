@@ -709,3 +709,66 @@ fn a_name_s_end_whose_terminator_lies_outside_its_section_is_refused() {
     dll.put(RDATA, 41, b"NVIDIA GeForce RTX 4090");
     assert_eq!(unrecognised(&dll), "its card name is found 2 times");
 }
+
+// MARK: An NVAPI that names no card
+
+/// As DXMT's builds before GetFullName and GetArchInfo: no code checking
+/// the architecture structure, no name anywhere, the branch as shipped.
+fn names_no_card() -> Dll {
+    let mut dll = Dll::shipped();
+    dll.put(
+        TEXT,
+        ARCH_INFO.start,
+        &[0xcc; (ARCH_INFO.end - ARCH_INFO.start) as usize],
+    );
+    dll.put(
+        TEXT,
+        FULL_NAME.start,
+        &[0xcc; (FULL_NAME.end - FULL_NAME.start) as usize],
+    );
+    dll
+}
+
+#[test]
+fn a_file_without_name_or_architecture_tells_no_card() {
+    let data = names_no_card().bytes();
+    assert_eq!(inspect(&data, &ID), NvapiState::TellsNoCard);
+    assert_eq!(
+        tells(&data, crate::RunnerKind::CrossOver.identities()),
+        NvapiIdentity::NoCard
+    );
+}
+
+#[test]
+fn naming_no_card_still_needs_dxmt_s_branch() {
+    let mut dll = names_no_card();
+    dll.put(RDATA, BRANCH_AT, b"x{}_000\0");
+    assert!(matches!(
+        inspect(&dll.bytes(), &ID),
+        NvapiState::Unrecognised { .. }
+    ));
+}
+
+#[test]
+fn a_card_name_anywhere_is_not_naming_no_card() {
+    for name in [&b"RTX 4090"[..], b"RTX 5090"] {
+        let mut dll = names_no_card();
+        dll.put(RDATA, 40, name);
+        assert!(
+            matches!(inspect(&dll.bytes(), &ID), NvapiState::Unrecognised { .. }),
+            "{}",
+            String::from_utf8_lossy(name)
+        );
+    }
+}
+
+#[test]
+fn get_arch_info_without_a_name_is_not_naming_no_card() {
+    let mut dll = Dll::shipped();
+    dll.put(
+        TEXT,
+        FULL_NAME.start,
+        &[0xcc; (FULL_NAME.end - FULL_NAME.start) as usize],
+    );
+    assert_eq!(unrecognised(&dll), "its card name is not there");
+}

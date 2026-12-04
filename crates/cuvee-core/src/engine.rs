@@ -50,7 +50,9 @@ fn dxmt_card(bottle: &Bottle) -> Option<Card> {
     let data = std::fs::read(mirror::in_bottle(&bottle.dir, mirror::NVAPI_DLL)).ok()?;
     match nvapi::tells(&data, bottle.family.identities()) {
         NvapiIdentity::Patched { card } => Some(card),
-        NvapiIdentity::AsShipped { .. } => None,
+        // A copy left as shipped, or of a build that names no card, tells
+        // none Cuvee writes.
+        NvapiIdentity::AsShipped { .. } | NvapiIdentity::NoCard => None,
     }
 }
 

@@ -844,6 +844,14 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
                     )
                 });
         }
+        // Nothing names a card: games take it from DXGI, and NVAPI tells
+        // only DXMT's driver.
+        (NvapiState::TellsNoCard, None) => {
+            return LayerReport {
+                driver: Some(nvapi_driver(nvapi::SHIPPED_DRIVER, nvapi::SHIPPED_BRANCH)),
+                ..unknown(NVAPI_NAMES_NO_CARD.to_owned())
+            };
+        }
         (NvapiState::Patched, None) => (
             GpuIdentity::CROSSOVER.nvapi_name.to_owned(),
             nvapi_driver(GpuIdentity::CROSSOVER.driver, GpuIdentity::CROSSOVER.branch),
@@ -856,6 +864,11 @@ fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport 
         ..unknown(String::new())
     }
 }
+
+/// Why an NVAPI row has no card when DXMT's NVAPI names none: such a
+/// build has no GetFullName or GetArchInfo, so games read the card from
+/// DXGI.
+const NVAPI_NAMES_NO_CARD: &str = "This NVAPI names no card, so games take the card from DXGI.";
 
 /// The card and driver of `data`, a DXMT `nvapi64.dll` Cuvee cannot patch,
 /// as far as its bytes tell them (rule 8).

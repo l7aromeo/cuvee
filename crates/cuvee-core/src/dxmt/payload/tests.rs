@@ -431,3 +431,28 @@ fn an_nvapi_cuvee_cannot_patch_is_kept_as_shipped_for_every_runner_with_why() {
         }
     }
 }
+
+#[test]
+fn an_nvapi_that_names_no_card_is_kept_as_shipped_as_telling_no_card() {
+    use crate::dxmt::nvapi::tests::pe::{ARCH_INFO, Dll, FULL_NAME, TEXT};
+    let mut dll = Dll::shipped();
+    dll.put(
+        TEXT,
+        ARCH_INFO.start,
+        &[0xcc; (ARCH_INFO.end - ARCH_INFO.start) as usize],
+    );
+    dll.put(
+        TEXT,
+        FULL_NAME.start,
+        &[0xcc; (FULL_NAME.end - FULL_NAME.start) as usize],
+    );
+    let shipped = dll.bytes();
+    let build = Build::new();
+    let payload = release_with_nvapi(&build, &shipped);
+    for runner in RunnerKind::ALL {
+        for card in Card::ALL {
+            assert_eq!(payload.nvapi(runner, card), &NvapiIdentity::NoCard);
+            assert_eq!(fs::read(payload.nvapi_dll(runner, card)).unwrap(), shipped);
+        }
+    }
+}

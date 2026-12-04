@@ -39,15 +39,16 @@ fn write(path: &Path, data: &[u8]) {
 /// A release archive whose 64-bit half has `d3d12.dll` when `d3d12`, and
 /// DXMT's NVAPI.
 fn release_archive(d3d12: bool) -> Vec<u8> {
+    release_archive_with_nvapi(d3d12, &Dll::shipped().bytes())
+}
+
+/// The release, its x86_64 nvapi64.dll being `nvapi`.
+fn release_archive_with_nvapi(d3d12: bool, nvapi: &[u8]) -> Vec<u8> {
     archive(|root| {
         let top = root.join(TAG);
         write_64(&top, d3d12);
         write_32(&top);
-        fs::write(
-            top.join("x86_64-windows/nvapi64.dll"),
-            Dll::shipped().bytes(),
-        )
-        .unwrap();
+        fs::write(top.join("x86_64-windows/nvapi64.dll"), nvapi).unwrap();
     })
 }
 
@@ -1330,6 +1331,45 @@ fn a_bottle_s_view_tells_the_card_its_dxmt_nvapi_copy_holds() {
         .collect::<Vec<u8>>(),
     );
     assert_eq!(card(&engine), None);
+}
+
+#[test]
+fn a_bottle_s_copy_of_an_nvapi_that_names_no_card_tells_no_card() {
+    use crate::dxmt::nvapi::tests::pe::{ARCH_INFO, FULL_NAME, TEXT};
+    // A build whose NVAPI names no card, as DXMT's before GetFullName.
+    let mut dll = Dll::shipped();
+    dll.put(
+        TEXT,
+        ARCH_INFO.start,
+        &[0xcc; (ARCH_INFO.end - ARCH_INFO.start) as usize],
+    );
+    dll.put(
+        TEXT,
+        FULL_NAME.start,
+        &[0xcc; (FULL_NAME.end - FULL_NAME.start) as usize],
+    );
+    let setup = Setup::new(release_archive_with_nvapi(false, &dll.bytes()));
+    let runners = setup.runners();
+    let games = setup.bottle("Games", DXMT_ENV);
+    let engine = setup.job_engine(Vec::new());
+    setup
+        .install_with(
+            &engine,
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&games),
+            &Recorder::new(None),
+        )
+        .unwrap();
+    let bottle = engine.bottle_at(&games).unwrap();
+    // The copy is DXMT's and still there, so only what it tells decides.
+    let nvapi = bottle
+        .mirrored_dlls
+        .iter()
+        .find(|dll| dll.file.label == "nvapi64.dll")
+        .unwrap();
+    assert_eq!(nvapi.copier, Some(crate::gptk::mirror::Copier::Dxmt));
+    assert_eq!(nvapi.file.after, FileState::Patched);
+    assert_eq!(bottle.dxmt_card, None);
 }
 
 // Bottles alone.
