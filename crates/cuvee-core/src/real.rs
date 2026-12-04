@@ -1029,6 +1029,63 @@ fn crossover_26_s_d3dmetal_3_is_patched_kept_and_restored() {
     assert!(verifies(&gptk.dir.join("external/D3DMetal.framework")));
 }
 
+#[test]
+fn gptk_3_goes_into_crossover_26_and_restore_puts_crossover_s_own_back() {
+    use crate::gptk::install::{self as gptk_install, Done, Work};
+    use crate::gptk::tree::Manifest;
+    use crate::gptk::{GptkVersion, Payload};
+    use crate::patch::Codesign;
+
+    let real = crossover_26_app().join(CROSSOVER_26_GPTK);
+    if !have("gptk_into_26", std::slice::from_ref(&real)) {
+        return;
+    }
+    let t = Tree26::new();
+    let dir = t.install.app.join(CROSSOVER_26_GPTK);
+    let shipped = Manifest::of_tree(&dir, None).unwrap();
+    // An image laid out as Apple's, of 26.3's own files: Apple signed its
+    // D3DMetal, and its DLLs are GPTK 3.0's set.
+    let image = TempDir::new().unwrap();
+    for folder in ["external", "wine"] {
+        ditto(
+            &real.join(folder),
+            &image.path().join("redist/lib").join(folder),
+        );
+    }
+    let payload = Payload::open(image.path(), &Codesign).unwrap();
+    assert!(!payload.nvngx_on_metalfx);
+
+    let chain = crate::signing::testing::identity();
+    let d3dmetal = |dir: &Path| gptk_install::d3dmetal_of(t.engine.paths(), &t.install, &ID, dir);
+    let work = Work {
+        paths: t.engine.paths(),
+        install: &t.install,
+        d3dmetal: &d3dmetal,
+        signer: &Codesign,
+        log: &|line: &str| eprintln!("gptk_into_26: {line}"),
+    };
+    let version = GptkVersion::parse("3.0").unwrap();
+    let done = gptk_install::install(&work, &payload, &version, &Codesign, chain).unwrap();
+    assert_eq!(done, Done::Changed);
+    // 26.3's DLLs carry a signature already, so they go in as they are.
+    let dlls = gptk_install::dlls(&dir, Some(chain.root()));
+    assert_eq!(dlls.len(), 6, "{dlls:?}");
+    assert!(
+        dlls.iter()
+            .all(|d| d.state == crate::authenticode::SignatureState::Others),
+        "{dlls:?}"
+    );
+    // The new tree's D3DMetal 3.0 has the identity, signed, its vendor
+    // Apple's.
+    assert_d3dmetal_3_patched(&fs::read(t.d3dmetal()).unwrap());
+    assert!(verifies(&dir.join("external/D3DMetal.framework")));
+    assert_ne!(Manifest::of_tree(&dir, None).unwrap(), shipped);
+
+    let done = gptk_install::restore(&work).unwrap();
+    assert_eq!(done, Done::Changed);
+    assert_eq!(Manifest::of_tree(&dir, None).unwrap(), shipped);
+}
+
 fn yaagl_win32u() -> PathBuf {
     yaagl_winemac().with_file_name("win32u.so")
 }

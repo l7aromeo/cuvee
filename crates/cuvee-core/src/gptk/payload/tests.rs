@@ -25,8 +25,13 @@ impl Verifier for Refuse {
     }
 }
 
-/// A payload under `root/<nested>/lib`, DLSS under `dlss`.
+/// A GPTK 4.0 payload under `root/<nested>/lib`, DLSS under `dlss`.
 fn payload_tree(root: &Path, nested: &str, dlss: &str) -> PathBuf {
+    payload_of(root, nested, GPTK_4_MODULES, dlss)
+}
+
+/// A payload of `modules` under `root/<nested>/lib`, DLSS under `dlss`.
+fn payload_of(root: &Path, nested: &str, modules: &[&str], dlss: &str) -> PathBuf {
     let lib = root.join(nested).join(LIB);
     let framework = lib.join(EXTERNAL).join(FRAMEWORK);
     fs::create_dir_all(framework.join("Versions/A")).unwrap();
@@ -37,7 +42,7 @@ fn payload_tree(root: &Path, nested: &str, dlss: &str) -> PathBuf {
     for (dir, extension) in [(WINDOWS_DIR, "dll"), (UNIX_DIR, "so")] {
         let folder = lib.join(WINE).join(dir);
         fs::create_dir_all(&folder).unwrap();
-        for module in MODULES.iter().chain([&dlss]) {
+        for module in modules.iter().chain([&dlss]) {
             fs::write(
                 folder.join(format!("{module}.{extension}")),
                 module.as_bytes(),
@@ -206,6 +211,105 @@ fn a_missing_name_is_refused_naming_it() {
             "{folder}/{name}"
         );
     }
+}
+
+#[test]
+fn each_known_release_s_whole_set_is_accepted() {
+    for modules in MODULE_SETS {
+        for dlss in [NVNGX, NVNGX_ON_METALFX] {
+            let dir = tempfile::tempdir().unwrap();
+            payload_of(dir.path(), "x", modules, dlss);
+            let payload = Payload::open(dir.path(), &Accept).unwrap();
+            assert_eq!(
+                payload.nvngx_on_metalfx,
+                dlss == NVNGX_ON_METALFX,
+                "{modules:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_gptk_3_set_lacking_one_of_its_own_modules_names_it() {
+    let error = refused(|root| {
+        payload_of(root, "x", GPTK_3_MODULES, NVNGX);
+        fs::remove_file(root.join("x/lib/wine/x86_64-windows/atidxx64.dll")).unwrap();
+    });
+    // d3d11, d3d12, dxgi and nvapi64 are in both sets: too few to tell.
+    assert_eq!(
+        error,
+        PayloadError::NoKnownSet {
+            folder: "wine/x86_64-windows".into()
+        }
+    );
+    let error = refused(|root| {
+        payload_of(root, "x", GPTK_3_MODULES, NVNGX);
+        fs::remove_file(root.join("x/lib/wine/x86_64-windows/dxgi.dll")).unwrap();
+    });
+    assert_eq!(
+        error,
+        PayloadError::Lacks {
+            folder: "wine/x86_64-windows".into(),
+            name: "dxgi.dll".into()
+        }
+    );
+}
+
+#[test]
+fn dlls_of_two_releases_are_refused_as_no_known_set() {
+    for (modules, other) in [(GPTK_4_MODULES, "atidxx64"), (GPTK_3_MODULES, "d3d12core")] {
+        let error = refused(|root| {
+            payload_of(root, "x", modules, NVNGX);
+            fs::write(
+                root.join("x/lib/wine/x86_64-windows")
+                    .join(format!("{other}.dll")),
+                b"",
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            error,
+            PayloadError::NoKnownSet {
+                folder: "wine/x86_64-windows".into()
+            },
+            "{other}"
+        );
+        assert!(error.to_string().contains("no one GPTK release"));
+    }
+}
+
+#[test]
+fn unix_sides_of_another_release_are_refused_naming_one() {
+    let error = refused(|root| {
+        payload_of(root, "x", GPTK_3_MODULES, NVNGX);
+        let unix = root.join("x/lib/wine/x86_64-unix");
+        fs::remove_file(unix.join("atidxx64.so")).unwrap();
+        fs::write(unix.join("d3d10.so"), b"").unwrap();
+    });
+    assert_eq!(
+        error,
+        PayloadError::Unknown {
+            folder: "wine/x86_64-unix".into(),
+            name: "d3d10.so".into()
+        }
+    );
+}
+
+#[test]
+fn an_unknown_dll_beside_a_gptk_3_set_is_named_itself() {
+    // Named after atidxx64.dll, which a check against GPTK 4.0's set would
+    // name first.
+    let error = refused(|root| {
+        payload_of(root, "x", GPTK_3_MODULES, NVNGX);
+        fs::write(root.join("x/lib/wine/x86_64-windows/dxcore.dll"), b"").unwrap();
+    });
+    assert_eq!(
+        error,
+        PayloadError::Unknown {
+            folder: "wine/x86_64-windows".into(),
+            name: "dxcore.dll".into()
+        }
+    );
 }
 
 #[test]

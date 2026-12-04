@@ -1,5 +1,5 @@
-//! Apple's GPTK put into one CrossOver's `lib/apple_gptk`, and CrossOver's
-//! own put back.
+//! Apple's GPTK put into one CrossOver's `apple_gptk` (in `lib`, or `lib64`
+//! before CrossOver 27), and CrossOver's own put back.
 //!
 //! The rules, each tested in `install::tests`:
 //!
