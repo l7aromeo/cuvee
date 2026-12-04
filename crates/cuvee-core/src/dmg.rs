@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::io::Cursor;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
 
@@ -23,7 +24,6 @@ const DEV_ENTRY: &str = "dev-entry";
 /// A whole disk's device is this and a number; a partition's adds `s` and
 /// another number.
 const DISK_DEVICE: &str = "/dev/disk";
-const IMAGES: &str = "images";
 
 /// Why an image could not be attached, read or detached.
 #[derive(Debug, thiserror::Error)]
@@ -114,36 +114,38 @@ impl Drop for Attached {
     }
 }
 
-/// Detaches every image mounted under `mount_root` and removes the empty
-/// folders left there, returning the mounts detached. Run before an
-/// install, it clears what a crash left.
+/// Detaches every image mounted in a folder of `mount_root`, where
+/// [`Attached::attach`] mounts them, and removes the empty folders left
+/// there, returning the mounts detached. Run before an install, it clears
+/// what a crash left.
+///
+/// A mount is told by its device, which differs from the root's, rather
+/// than by `hdiutil info`: that list leaves out images still attached
+/// while another image is being attached or detached, anywhere on the Mac.
 pub fn sweep(mount_root: &Path) -> Result<Vec<PathBuf>, DmgError> {
-    let output = hdiutil(&["info".as_ref(), "-plist".as_ref()]).map_err(DmgError::Unreadable)?;
-    let root = mount_root
-        .canonicalize()
-        .unwrap_or_else(|_| mount_root.to_path_buf());
+    let io = |source: std::io::Error| DmgError::Io {
+        path: mount_root.to_path_buf(),
+        source,
+    };
+    // hdiutil names mounts by their real path, so the folders are listed
+    // under it too.
+    let root = match mount_root.canonicalize() {
+        Ok(root) => root,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(io(source)),
+    };
+    let entries = fs::read_dir(&root).map_err(io)?;
+    let device = fs::metadata(&root).map_err(io)?.dev();
     let mut detached = Vec::new();
-    for mount in attached_mounts(&output.stdout)? {
-        if mount.starts_with(&root) || mount.starts_with(mount_root) {
-            detach(&mount)?;
-            detached.push(mount);
+    for entry in entries.flatten() {
+        let folder = entry.path();
+        if fs::metadata(&folder).is_ok_and(|m| m.is_dir() && m.dev() != device) {
+            detach(&folder)?;
+            detached.push(folder.clone());
         }
-    }
-    match fs::read_dir(mount_root) {
-        Ok(entries) => {
-            for entry in entries.flatten() {
-                // Only empty folders go: a folder still holding something is
-                // not a stale mount point.
-                let _ = fs::remove_dir(entry.path());
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(DmgError::Io {
-                path: mount_root.to_path_buf(),
-                source,
-            });
-        }
+        // Only empty folders go: a folder still holding something is not
+        // a stale mount point.
+        let _ = fs::remove_dir(&folder);
     }
     Ok(detached)
 }
@@ -217,22 +219,6 @@ fn entities(dictionary: Option<&plist::Dictionary>) -> &[plist::Value] {
         .and_then(plist::Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default()
-}
-
-/// Every mount point of every attached image in an `info -plist` answer.
-fn attached_mounts(plist: &[u8]) -> Result<Vec<PathBuf>, DmgError> {
-    let value = plist::Value::from_reader(Cursor::new(plist))
-        .map_err(|e| DmgError::Unreadable(e.to_string()))?;
-    let images = value
-        .as_dictionary()
-        .and_then(|d| d.get(IMAGES))
-        .and_then(plist::Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    Ok(images
-        .iter()
-        .flat_map(|image| entity_mounts(image.as_dictionary()))
-        .collect())
 }
 
 /// The mount points of the system entities in an image's dictionary.
@@ -332,22 +318,27 @@ pub(crate) mod testing {
         image
     }
 
-    /// Whether hdiutil lists an attached image read from `image`.
-    pub(crate) fn is_attached(image: &Path) -> bool {
-        let output = Command::new(super::HDIUTIL)
-            .args(["info", "-plist"])
-            .output()
-            .unwrap();
-        let value = plist::Value::from_reader(std::io::Cursor::new(output.stdout)).unwrap();
-        let wanted = image.canonicalize().unwrap_or_else(|_| image.to_path_buf());
-        value
-            .as_dictionary()
-            .and_then(|d| d.get(super::IMAGES))
-            .and_then(plist::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|i| i.as_dictionary()?.get("image-path")?.as_string())
-            .any(|path| Path::new(path) == wanted || Path::new(path) == image)
+    /// macOS's tool that prints the kernel's mount table.
+    const MOUNT: &str = "/sbin/mount";
+
+    /// The mount points under `dir` in the kernel's mount table, as `mount`
+    /// prints it: one line per volume, "<device> on <path> (<options>)".
+    /// hdiutil's own list can leave out an attached image while another is
+    /// being attached or detached.
+    pub(crate) fn mounts_under(dir: &Path) -> Vec<PathBuf> {
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let output = Command::new(MOUNT).output().unwrap();
+        assert!(output.status.success(), "mount failed");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let (_, rest) = line.split_once(" on ")?;
+                let (path, _) = rest.rsplit_once(" (")?;
+                Some(PathBuf::from(path))
+            })
+            .filter(|path| path.starts_with(&dir))
+            .collect()
     }
 }
 
