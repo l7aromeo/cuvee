@@ -11,9 +11,12 @@ default:
 build:
     cargo build --workspace
 
-# Runs the Rust tests.
+# Runs the Rust tests with cargo-nextest, each test in its own process, under
+# the profile NEXTEST_PROFILE names (.config/nextest.toml). Nextest does not
+# run doc tests, so cargo runs those after it.
 test:
-    cargo test --workspace
+    cargo nextest run --workspace
+    cargo test --workspace --doc
 
 # Formats the Rust and the Swift code in place.
 fmt:
@@ -151,10 +154,12 @@ _notices output:
 
 # Mutation-tests the Rust code: changes it in small ways and reports each
 # change no test notices. Arguments go to cargo-mutants, such as
-# `just mutants --in-diff changes.diff`. Needs cargo-mutants.
+# `just mutants --in-diff changes.diff`. Each mutant's tests run under
+# nextest's `mutants` profile, which stops at the first failure. Needs
+# cargo-mutants and cargo-nextest.
 [doc("Mutation-tests the Rust code and reports changes no test notices.")]
 mutants *args:
-    cargo mutants {{args}}
+    NEXTEST_PROFILE=mutants cargo mutants {{args}}
 
 # Mutation-tests the Swift model, CuveeKit, with Muter (app/muter.conf.yml).
 # Name files under app/ to limit the run. Coverage is skipped because Muter's

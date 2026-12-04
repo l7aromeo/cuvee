@@ -1,3 +1,8 @@
+# Each mutant's tests run under cargo-nextest, which runs them in parallel
+# processes and stops at the first failure, under the profile
+# NEXTEST_PROFILE names (`just mutants` sets `mutants`).
+test_tool = "nextest"
+
 # uniffi-bindgen is UniFFI's generator behind a two-line main; there is
 # nothing of ours in it to test.
 exclude_globs = ["crates/uniffi-bindgen/**"]

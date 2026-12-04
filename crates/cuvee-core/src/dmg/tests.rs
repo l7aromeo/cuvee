@@ -3,7 +3,7 @@
 
 use std::mem;
 
-use super::testing::{compressed_image, hdiutil_lock, is_attached, make_image};
+use super::testing::{compressed_image, make_image, mounts_under};
 use super::*;
 
 /// An exit status of 1, as hdiutil fails with.
@@ -46,7 +46,6 @@ fn note(dir: &Path) {
 
 #[test]
 fn an_image_is_attached_read_only_under_the_mount_root_and_detached() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "Sample", note);
     let root = dir.path().join("mounts");
@@ -59,27 +58,25 @@ fn an_image_is_attached_read_only_under_the_mount_root_and_detached() {
     );
     assert_eq!(fs::read(mount.join("note.txt")).unwrap(), b"made up");
     assert!(fs::write(mount.join("new.txt"), b"x").is_err());
-    assert!(is_attached(&image));
+    assert_eq!(mounts_under(&root), [mount.as_path()]);
     attached.detach().unwrap();
-    assert!(!is_attached(&image));
+    assert_eq!(mounts_under(&root), Vec::<PathBuf>::new());
     assert!(!mount.exists());
 }
 
 #[test]
 fn dropping_the_guard_detaches_the_image() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "Dropped", note);
     let attached = Attached::attach(&image, &dir.path().join("mounts")).unwrap();
     let mount = attached.mount_point().to_path_buf();
     drop(attached);
-    assert!(!is_attached(&image));
+    assert_eq!(mounts_under(dir.path()), Vec::<PathBuf>::new());
     assert!(!mount.exists());
 }
 
 #[test]
 fn detaching_an_image_ejected_elsewhere_reports_the_failure() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "Ejected", note);
     let attached = Attached::attach(&image, &dir.path().join("mounts")).unwrap();
@@ -94,7 +91,6 @@ fn detaching_an_image_ejected_elsewhere_reports_the_failure() {
 
 #[test]
 fn an_image_open_elsewhere_is_refused_as_busy_and_left_open() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "Open", note);
     // Stands for the image opened in the Finder before Cuvee attaches it.
@@ -113,7 +109,6 @@ fn an_image_open_elsewhere_is_refused_as_busy_and_left_open() {
 
 #[test]
 fn a_damaged_image_fails_its_checksum_and_is_not_attached() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = compressed_image(dir.path());
     let mut bytes = fs::read(&image).unwrap();
@@ -127,16 +122,15 @@ fn a_damaged_image_fails_its_checksum_and_is_not_attached() {
         matches!(&error, DmgError::Attach { image: path, .. } if path == &image),
         "{error:?}"
     );
-    assert!(!is_attached(&image));
+    assert_eq!(mounts_under(dir.path()), Vec::<PathBuf>::new());
 }
 
 #[test]
 fn what_hdiutil_cannot_mount_is_refused_with_its_reason() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let reason = |file: &Path| {
         let error = Attached::attach(file, &dir.path().join("mounts")).unwrap_err();
-        assert!(!is_attached(file));
+        assert_eq!(mounts_under(dir.path()), Vec::<PathBuf>::new());
         match error {
             DmgError::Attach { why, .. } => why,
             other => panic!("{other:?}"),
@@ -175,7 +169,6 @@ fn a_mount_root_that_cannot_be_made_is_an_io_error() {
 
 #[test]
 fn sweep_detaches_what_a_crash_left_and_clears_empty_folders() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "Left", note);
     let root = dir.path().join("mounts");
@@ -191,10 +184,13 @@ fn sweep_detaches_what_a_crash_left_and_clears_empty_folders() {
 
     let detached = sweep(&root).unwrap();
     assert_eq!(detached, [mount]);
-    assert!(!is_attached(&image));
+    assert_eq!(mounts_under(&root), Vec::<PathBuf>::new());
     assert!(!root.join("empty").exists());
     assert!(root.join("kept/file").exists());
-    assert!(is_attached(&elsewhere));
+    assert_eq!(
+        mounts_under(&dir.path().join("other-root")),
+        [other.mount_point()]
+    );
     other.detach().unwrap();
 
     assert_eq!(sweep(&root).unwrap(), Vec::<PathBuf>::new());
@@ -206,16 +202,20 @@ fn sweep_detaches_what_a_crash_left_and_clears_empty_folders() {
 
 #[test]
 fn a_mount_root_that_cannot_be_listed_is_an_io_error_in_sweep() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("file");
     fs::write(&file, b"").unwrap();
     assert!(matches!(sweep(&file), Err(DmgError::Io { .. })));
+    // A root under a file cannot even be resolved, which is no "not made
+    // yet".
+    assert!(matches!(
+        sweep(&file.join("mounts")),
+        Err(DmgError::Io { .. })
+    ));
 }
 
 #[test]
 fn detaching_what_is_not_attached_fails_and_says_so() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let error = detach(&dir.path().join("nothing")).unwrap_err();
     assert!(
@@ -260,10 +260,6 @@ fn answers_are_read_for_their_mount_points_and_whole_disks() {
     );
     assert!(matches!(
         attached_image(b"not a plist"),
-        Err(DmgError::Unreadable(_))
-    ));
-    assert!(matches!(
-        attached_mounts(b"not a plist"),
         Err(DmgError::Unreadable(_))
     ));
 }

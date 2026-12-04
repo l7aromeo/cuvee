@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(crate) mod server;
 
-pub use crate::dmg::testing::hdiutil_lock;
 pub use crate::patch::testing::FakeSigner;
 pub use server::{Route, Seen, Server, answer, redirect};
 
@@ -44,12 +43,11 @@ impl Verifier for AcceptApple {
 
 /// Apple's GPTK image as a test serves it: a compressed disk image of a
 /// made-up GPTK, its DLLs unsigned but DLSS, as Apple ships them. Made once
-/// per process with hdiutil, which takes seconds.
+/// per process with hdiutil, which takes about a second.
 pub fn gptk_image() -> Vec<u8> {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE
         .get_or_init(|| {
-            let _hdiutil = hdiutil_lock();
             let dir = scratch_dir();
             let image = compressed(&dir, IMAGE_NAME, |source| {
                 Gptk::image(ORIGINAL_SITE, IMAGE_BUILD).write(&source.join(IMAGE_LIB));

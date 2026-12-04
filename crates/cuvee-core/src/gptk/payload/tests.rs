@@ -6,7 +6,7 @@ use std::os::unix::fs::symlink;
 
 use super::*;
 use crate::dmg::Attached;
-use crate::dmg::testing::{hdiutil_lock, make_image};
+use crate::dmg::testing::make_image;
 
 /// A verifier that accepts every framework, or refuses every one.
 struct Accept;
@@ -320,7 +320,6 @@ fn a_payload_is_copied_out_with_its_links_and_modes() {
 
 #[test]
 fn a_payload_is_opened_and_copied_from_an_attached_image() {
-    let _hdiutil = hdiutil_lock();
     let dir = tempfile::tempdir().unwrap();
     let image = make_image(dir.path(), "GPTK", |source| {
         payload_tree(source, "redist", NVNGX_ON_METALFX);
