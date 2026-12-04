@@ -30,7 +30,7 @@ pub use types::{
     GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport,
     Layer, LayerReport, ListingDate, MirroredDll, NamedGame, NvapiIdentity, PatchReport,
     PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind,
-    RunnerResult, RunnerRunning, SignatureState, TargetOutcome, Unsupported, WineProcess,
+    RunnerResult, RunnerRunning, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
     WithheldBuild,
 };
 

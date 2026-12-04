@@ -1630,7 +1630,10 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
         device_id: Some(0x2b85),
         driver: Some("999.99 (r999_99)".into()),
         why_unknown: None,
-        disagreement: Some("NVAPI says RTX 5090, while Wine says RTX 4090.".into()),
+        verdict: core::Verdict::Other,
+        short_of_card: Some("DXMT's NVAPI reports RTX 5090, not the RTX 4090.".into()),
+        runner_wide: false,
+        folders: Vec::new(),
         remedies: vec![
             core::Remedy::GpuIdentity,
             core::Remedy::BottleIdentity {
@@ -1676,7 +1679,10 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
             device_id: Some(0x2b85),
             driver: Some("999.99 (r999_99)".into()),
             why_unknown: None,
-            disagreement: Some("NVAPI says RTX 5090, while Wine says RTX 4090.".into()),
+            verdict: Verdict::Other,
+            short_of_card: Some("DXMT's NVAPI reports RTX 5090, not the RTX 4090.".into()),
+            runner_wide: false,
+            folders: Vec::new(),
             remedies: vec![
                 Remedy::GpuIdentity,
                 Remedy::BottleIdentity {
@@ -1714,6 +1720,18 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
 }
 
 #[test]
+fn every_verdict_crosses_as_itself() {
+    for (core, ffi) in [
+        (core::Verdict::Tells, Verdict::Tells),
+        (core::Verdict::Other, Verdict::Other),
+        (core::Verdict::Unread, Verdict::Unread),
+        (core::Verdict::PerBottle, Verdict::PerBottle),
+    ] {
+        assert_eq!(Verdict::from(core), ffi);
+    }
+}
+
+#[test]
 fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
     let why = "nvapi64.dll is not in the bottle, so games find no NVAPI.".to_owned();
     let seen = GamesSee::from(core::GamesSee {
@@ -1732,7 +1750,10 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
             device_id: None,
             driver: None,
             why_unknown: Some(why.clone()),
-            disagreement: None,
+            verdict: core::Verdict::Unread,
+            short_of_card: None,
+            runner_wide: false,
+            folders: Vec::new(),
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: true,

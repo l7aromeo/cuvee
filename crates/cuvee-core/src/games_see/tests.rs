@@ -166,10 +166,11 @@ fn shape(layers: &[LayerReport]) -> Vec<(Layer, Option<Backend>)> {
         .collect()
 }
 
-/// `r`'s values, without how it is judged against Wine.
+/// `r`'s values, without how it is judged against the pick.
 fn values(r: LayerReport) -> LayerReport {
     LayerReport {
-        disagreement: None,
+        verdict: Verdict::Unread,
+        short_of_card: None,
         remedies: Vec::new(),
         ..r
     }
@@ -200,11 +201,15 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             (Layer::Nvapi, DXMT),
         ]
     );
+    // Wine names the Apple GPU, which the GPU identity replaces.
     assert_eq!(
         layers[0],
         LayerReport {
             mac_gpu: true,
             tells: Some(MAC_GPU.into()),
+            verdict: Verdict::Other,
+            short_of_card: Some("Wine reports the Apple GPU, not the RTX 5090.".into()),
+            remedies: vec![Remedy::GpuIdentity],
             ..LayerReport::unknown(
                 Layer::WineDevices,
                 None,
@@ -213,8 +218,6 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             )
         }
     );
-    // Wine names the Mac's own GPU, so every layer telling an NVIDIA card
-    // disagrees, and the GPU identity is the first fix.
     let d3dmetal = Some(c.d3dmetal("apple_gptk"));
     // 4.0b3's DXGI reports a vendor each bottle picks, so the runner tells
     // only the games D3DMetal names.
@@ -222,12 +225,17 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
         layers[1],
         LayerReport {
             named_games: Some(named(D3dmetalBuild::V4b3)),
+            verdict: Verdict::PerBottle,
+            folders: vec!["apple_gptk".into()],
             ..LayerReport::unknown(Layer::Dxgi, D3DMETAL, d3dmetal.clone(), D3DMETAL_PER_BOTTLE)
         }
     );
     assert_eq!(
         layers[2],
-        LayerReport::unknown(Layer::Dxgi, DXMT, None, DXMT_PER_BOTTLE)
+        LayerReport {
+            verdict: Verdict::PerBottle,
+            ..LayerReport::unknown(Layer::Dxgi, DXMT, None, DXMT_PER_BOTTLE)
+        }
     );
     assert_eq!(
         layers[3],
@@ -240,9 +248,10 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             device_id: None,
             driver: Some("576.02 (r616_41)".into()),
             why_unknown: None,
-            disagreement: Some(
-                "D3DMetal's NVAPI says RTX 4090, while Wine reports this Mac's own GPU.".into()
-            ),
+            verdict: Verdict::Other,
+            short_of_card: Some("D3DMetal's NVAPI reports RTX 4090, not the RTX 5090.".into()),
+            runner_wide: false,
+            folders: vec!["apple_gptk".into()],
             remedies: vec![Remedy::GpuIdentity],
             left_as_is: None,
             mac_gpu: false,
@@ -262,10 +271,11 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             device_id: None,
             driver: Some("999.99 (r57218_000)".into()),
             why_unknown: None,
-            disagreement: Some(
-                "DXMT's NVAPI says RTX 4090, while Wine reports this Mac's own GPU.".into()
-            ),
-            remedies: vec![Remedy::GpuIdentity, Remedy::Dxmt],
+            verdict: Verdict::Other,
+            short_of_card: Some("DXMT's NVAPI reports RTX 4090, not the RTX 5090.".into()),
+            runner_wide: false,
+            folders: Vec::new(),
+            remedies: vec![Remedy::Dxmt],
             left_as_is: None,
             mac_gpu: false,
             tells: Some("RTX 4090".into()),
@@ -354,12 +364,15 @@ fn a_partly_patched_binary_tells_no_card() {
     for layer in [Layer::Dxgi, Layer::Nvapi] {
         assert_eq!(
             row(&layers, layer, D3DMETAL),
-            LayerReport::unknown(
-                layer,
-                D3DMETAL,
-                Some(c.d3dmetal("apple_gptk")),
-                "D3DMetal is partly patched."
-            )
+            LayerReport {
+                folders: vec!["apple_gptk".into()],
+                ..LayerReport::unknown(
+                    layer,
+                    D3DMETAL,
+                    Some(c.d3dmetal("apple_gptk")),
+                    "D3DMetal is partly patched."
+                )
+            }
         );
     }
 }
@@ -433,7 +446,7 @@ fn a_binary_that_cannot_be_read_says_so() {
 }
 
 #[test]
-fn each_gptk_folder_has_its_own_d3dmetal_rows() {
+fn gptk_folders_reading_alike_share_a_row_and_apart_each_have_their_own() {
     let c = CrossOver::new(2, true);
     put(
         &c.d3dmetal("apple_gptk3"),
@@ -441,24 +454,77 @@ fn each_gptk_folder_has_its_own_d3dmetal_rows() {
         current,
     );
     let layers = c.see();
-    let d3dmetal: Vec<(Layer, Option<PathBuf>, Option<String>)> = layers
+    let d3dmetal: Vec<_> = layers
         .iter()
         .filter(|r| r.backend == D3DMETAL)
-        .map(|r| (r.layer, r.source.clone(), r.driver.clone()))
+        .map(|r| {
+            (
+                r.layer,
+                r.folders.clone(),
+                r.source.clone(),
+                r.driver.clone(),
+            )
+        })
         .collect();
     let (first, second) = (c.d3dmetal("apple_gptk"), c.d3dmetal("apple_gptk3"));
+    let folders = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
     let driver = |text: &str| Some(text.to_owned());
     assert_eq!(
         d3dmetal,
         vec![
-            // Each bottle picks the vendor, so the runner tells no driver.
-            (Layer::Dxgi, Some(first.clone()), None),
-            (Layer::Dxgi, Some(second.clone()), None),
-            (Layer::Nvapi, Some(first), driver("576.02 (r616_41)")),
-            (Layer::Nvapi, Some(second), driver("999.99 (r999_99)")),
+            // Each bottle picks the vendor, so both read the same.
+            (
+                Layer::Dxgi,
+                folders(&["apple_gptk", "apple_gptk3"]),
+                Some(first.clone()),
+                None
+            ),
+            // GPTK's update reached apple_gptk3 only.
+            (
+                Layer::Nvapi,
+                folders(&["apple_gptk"]),
+                Some(first),
+                driver("576.02 (r616_41)")
+            ),
+            (
+                Layer::Nvapi,
+                folders(&["apple_gptk3"]),
+                Some(second),
+                driver("999.99 (r999_99)")
+            ),
         ]
     );
-    assert_eq!(layers.len(), 7);
+    assert_eq!(layers.len(), 6);
+    // Apart, each row names its folder.
+    assert_eq!(
+        layers
+            .iter()
+            .filter(|r| r.layer == Layer::Nvapi && r.backend == D3DMETAL)
+            .map(|r| r.short_of_card.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Some("D3DMetal's NVAPI in apple_gptk reports RTX 4090, not the RTX 5090.".to_owned()),
+            None
+        ]
+    );
+}
+
+#[test]
+fn gptk_folders_telling_the_same_card_give_one_sentence() {
+    // Neither folder patched: both D3DMetal NVAPIs tell the RTX 4090.
+    let c = CrossOver::new(2, true);
+    let layers = c.see();
+    let nvapi: Vec<&LayerReport> = layers
+        .iter()
+        .filter(|r| r.layer == Layer::Nvapi && r.backend == D3DMETAL)
+        .collect();
+    assert_eq!(nvapi.len(), 1, "{nvapi:?}");
+    assert_eq!(nvapi[0].folders, ["apple_gptk", "apple_gptk3"]);
+    assert_eq!(
+        nvapi[0].short_of_card.as_deref(),
+        Some("D3DMetal's NVAPI reports RTX 4090, not the RTX 5090.")
+    );
+    assert_eq!(nvapi[0].remedies, [Remedy::GpuIdentity]);
 }
 
 #[test]
@@ -590,6 +656,9 @@ fn an_original_yaagl_tells_the_mac_s_own_gpu() {
             LayerReport {
                 mac_gpu: true,
                 tells: Some(MAC_GPU.into()),
+                verdict: Verdict::Other,
+                short_of_card: Some("Wine reports the Apple GPU, not the RTX 4090.".into()),
+                remedies: vec![Remedy::GpuIdentity],
                 ..LayerReport::unknown(
                     Layer::WineDevices,
                     None,
@@ -597,12 +666,15 @@ fn an_original_yaagl_tells_the_mac_s_own_gpu() {
                     WINE_NAMES_MAC
                 )
             },
-            // DXMT names the Mac's GPU too, so it agrees.
+            // Yaagl's GPU identity writes DXMT's config too.
             LayerReport {
                 vendor_id: Some(APPLE_VENDOR_ID),
                 device_id: Some(DXMT_DEFAULT_DEVICE_ID),
                 mac_gpu: true,
                 tells: Some(MAC_GPU.into()),
+                verdict: Verdict::Other,
+                short_of_card: Some("DXMT's DXGI reports the Apple GPU, not the RTX 4090.".into()),
+                remedies: vec![Remedy::GpuIdentity],
                 ..LayerReport::unknown(Layer::Dxgi, DXMT, None, DXMT_NAMES_MAC)
             },
             LayerReport::unknown(Layer::Nvapi, DXMT, Some(y.nvapi()), NVAPI_OFF),
@@ -645,7 +717,10 @@ fn a_patched_yaagl_tells_its_rtx_4090_in_every_layer() {
             device_id: Some(0x2684),
             driver: None,
             why_unknown: None,
-            disagreement: None,
+            verdict: Verdict::Tells,
+            short_of_card: None,
+            runner_wide: false,
+            folders: Vec::new(),
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: false,
@@ -831,9 +906,25 @@ fn a_d3dmetal_bottle_tells_its_crossover_s_wine_and_current_d3dmetal() {
         ]
     );
     let runner = b.c.see();
-    assert_eq!(layers[0], runner[0], "Wine is the CrossOver's");
+    // Wine is the CrossOver's, whose card says it and fixes it.
+    assert_eq!(
+        layers[0],
+        LayerReport {
+            runner_wide: true,
+            short_of_card: None,
+            remedies: Vec::new(),
+            ..runner[0].clone()
+        }
+    );
     assert_eq!(layers[1].source, runner[1].source, "DXGI is D3DMetal's own");
-    assert_eq!(layers[2], runner[3], "the placeholder loads GPTK's NVAPI");
+    // The placeholder loads GPTK's NVAPI, the bottle's one folder.
+    assert_eq!(
+        layers[2],
+        LayerReport {
+            folders: Vec::new(),
+            ..runner[3].clone()
+        }
+    );
 }
 
 const METALFX_ENV: &str = "\"D3DM_ENABLE_METALFX\" = \"1\"\n";
@@ -1215,7 +1306,10 @@ fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
             device_id: Some(0x2B85),
             driver: None,
             why_unknown: None,
-            disagreement: None,
+            verdict: Verdict::Unread,
+            short_of_card: None,
+            runner_wide: false,
+            folders: Vec::new(),
             remedies: Vec::new(),
             left_as_is: None,
             mac_gpu: false,
@@ -1230,7 +1324,7 @@ fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
 fn a_dxmt_bottle_without_settings_tells_the_mac_s_own_gpu() {
     let b = Bottle::new(DXMT_ENV, true);
     assert_eq!(
-        row(&b.see(), Layer::Dxgi, DXMT),
+        values(row(&b.see(), Layer::Dxgi, DXMT)),
         LayerReport {
             vendor_id: Some(APPLE_VENDOR_ID),
             device_id: Some(DXMT_DEFAULT_DEVICE_ID),
@@ -1363,105 +1457,156 @@ fn second_crossover(b: &Bottle, wine: Form) -> PathBuf {
     preview
 }
 
-#[test]
-fn an_id_other_than_wine_s_is_a_disagreement() {
-    let b = Bottle::dlss("");
-    b.c.put_all(last_other);
-    assert_eq!(
-        b.d3dmetal_dxgi().disagreement.as_deref(),
-        Some(
-            "D3DMetal's DXGI reports device 10DE:2684 (RTX 4090), while Wine reports 10DE:2B85 (RTX 5090)."
-        )
-    );
+// Rule 6: each row judged against the picked card.
+
+/// Each row's layer, backend and verdict, in order.
+fn verdicts(layers: &[LayerReport]) -> Vec<(Layer, Option<Backend>, Verdict)> {
+    layers
+        .iter()
+        .map(|r| (r.layer, r.backend.clone(), r.verdict))
+        .collect()
 }
 
 #[test]
-fn a_driver_in_another_form_agrees() {
-    // 621.24 under Wine's 32.0.16.2124.
-    let c = CrossOver::new(1, false);
-    c.put_all(last_other);
-    let nvapi = row(&c.see(), Layer::Nvapi, D3DMETAL);
-    assert_eq!(nvapi.driver.as_deref(), Some("621.24 (r616_41)"));
-    assert_eq!(nvapi.disagreement, None);
-}
-
-#[test]
-fn an_nvapi_card_other_than_wine_s_is_a_disagreement() {
-    let c = CrossOver::new(0, true);
-    put(&c.unix(WINEMAC), &crossover_sites(sites::winemac), current);
-    put(&c.unix(WIN32U), &crossover_sites(sites::win32u), current);
-    assert_eq!(
-        row(&c.see(), Layer::Nvapi, DXMT).disagreement.as_deref(),
-        Some("DXMT's NVAPI says RTX 4090, while Wine says RTX 5090.")
-    );
-}
-
-#[test]
-fn a_dxgi_name_other_than_wine_s_is_a_disagreement() {
-    let b = Bottle::dlss(
-        "\"D3DM_DEVICE_ID\" = \"0x2B85\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n",
-    );
-    b.c.put_all(current);
-    assert_eq!(
-        row(&b.see(), Layer::Dxgi, D3DMETAL).disagreement.as_deref(),
-        Some(
-            "D3DMetal's DXGI says NVIDIA GeForce RTX 4090, while Wine says NVIDIA GeForce RTX 5090."
-        )
-    );
-}
-
-#[test]
-fn a_driver_other_than_wine_s_is_a_disagreement() {
-    // win32u.so as shipped: Wine reports NVIDIA's 560.94.
-    let c = CrossOver::new(1, false);
-    put(&c.unix(WINEMAC), &crossover_sites(sites::winemac), current);
-    put(
-        &c.d3dmetal("apple_gptk"),
-        &crossover_sites(sites::d3dmetal),
-        current,
-    );
-    let layers = c.see();
-    assert_eq!(
-        row(&layers, Layer::WineDevices, None).driver.as_deref(),
-        Some("35.0.15.6094")
-    );
-    assert_eq!(
-        row(&layers, Layer::Nvapi, D3DMETAL).disagreement.as_deref(),
-        Some("D3DMetal's NVAPI reports driver 999.99 (r999_99), while Wine reports 35.0.15.6094.")
-    );
-}
-
-#[test]
-fn rows_that_tell_wine_s_card_agree() {
+fn rows_holding_the_picked_card_tell_it() {
     let c = CrossOver::new(1, true);
     c.put_all(current);
     let patched = nvapi::patch(&fs::read(c.nvapi()).unwrap(), &CROSSOVER).unwrap();
     fs::write(c.nvapi(), patched).unwrap();
-    for r in c.see() {
-        assert_eq!(r.disagreement, None, "{r:?}");
+    let layers = c.see();
+    // Wine's driver in Windows' form and NVAPI's in its own are both the
+    // identity's.
+    assert_eq!(
+        verdicts(&layers),
+        vec![
+            (Layer::WineDevices, None, Verdict::Tells),
+            (Layer::Dxgi, D3DMETAL, Verdict::PerBottle),
+            (Layer::Dxgi, DXMT, Verdict::PerBottle),
+            (Layer::Nvapi, D3DMETAL, Verdict::Tells),
+            (Layer::Nvapi, DXMT, Verdict::Tells),
+        ]
+    );
+    for r in layers {
+        assert_eq!(r.short_of_card, None, "{r:?}");
+        assert!(r.remedies.is_empty(), "{r:?}");
     }
 }
 
 #[test]
-fn nothing_is_compared_with_an_unknown_side() {
-    // Wine unknown: the shipped NVAPIs say RTX 4090 and agree with nothing.
+fn wine_holding_another_card_than_the_pick_is_fixed_by_the_gpu_identity() {
+    // Every layer patched as the RTX 5090 while the RTX 4090 is picked.
     let c = CrossOver::new(1, true);
-    let winemac = fs::read(c.unix(WINEMAC)).unwrap();
-    fs::write(c.unix(WINEMAC), b"no Wine").unwrap();
-    for r in c.see() {
-        assert_eq!(r.disagreement, None, "{r:?}");
-    }
-    fs::write(c.unix(WINEMAC), winemac).unwrap();
-    // NVAPI unknown under a known Wine.
-    put(&c.unix(WINEMAC), &crossover_sites(sites::winemac), current);
-    fs::write(c.nvapi(), b"no NVAPI").unwrap();
-    let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
-    assert_eq!(nvapi.card, None);
-    assert_eq!(nvapi.disagreement, None);
+    patched_as(&c, Card::Rtx5090);
+    let layers = c.engine.games_see(&c.app, Card::Rtx4090).unwrap().layers;
+    let wine = row(&layers, Layer::WineDevices, None);
+    assert_eq!(wine.verdict, Verdict::Other);
+    assert_eq!(
+        wine.short_of_card.as_deref(),
+        Some("Wine reports RTX 5090, not the RTX 4090.")
+    );
+    assert_eq!(wine.remedies, [Remedy::GpuIdentity]);
 }
 
 #[test]
-fn a_bottle_s_row_is_judged_by_the_wine_of_its_own_crossover() {
+fn an_id_other_than_the_pick_s_is_said_with_the_card_it_names() {
+    let b = Bottle::dlss("");
+    b.c.put_all(last_other);
+    let dxgi = b.d3dmetal_dxgi();
+    assert_eq!(dxgi.verdict, Verdict::Other);
+    assert_eq!(
+        dxgi.short_of_card.as_deref(),
+        Some("D3DMetal's DXGI reports device 10DE:2684 (RTX 4090), not the RTX 5090.")
+    );
+}
+
+#[test]
+fn a_driver_other_than_the_pick_s_is_said_alone() {
+    // An earlier tool's identity: the RTX 5090 with driver 621.24.
+    let c = CrossOver::new(1, false);
+    c.put_all(last_other);
+    let nvapi = row(&c.see(), Layer::Nvapi, D3DMETAL);
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 5090"));
+    assert_eq!(nvapi.verdict, Verdict::Other);
+    assert_eq!(
+        nvapi.short_of_card.as_deref(),
+        Some("D3DMetal's NVAPI reports driver 621.24 (r616_41), not the RTX 5090's.")
+    );
+}
+
+#[test]
+fn an_nvapi_naming_another_card_is_other() {
+    let c = CrossOver::new(0, true);
+    put(&c.unix(WINEMAC), &crossover_sites(sites::winemac), current);
+    put(&c.unix(WIN32U), &crossover_sites(sites::win32u), current);
+    let nvapi = row(&c.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.verdict, Verdict::Other);
+    assert_eq!(
+        nvapi.short_of_card.as_deref(),
+        Some("DXMT's NVAPI reports RTX 4090, not the RTX 5090.")
+    );
+}
+
+#[test]
+fn a_dxgi_name_other_than_the_pick_s_is_other() {
+    let b = Bottle::dlss(
+        "\"D3DM_DEVICE_ID\" = \"0x2B85\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n",
+    );
+    b.c.put_all(current);
+    let dxgi = row(&b.see(), Layer::Dxgi, D3DMETAL);
+    assert_eq!(dxgi.verdict, Verdict::Other);
+    assert_eq!(
+        dxgi.short_of_card.as_deref(),
+        Some("D3DMetal's DXGI reports RTX 4090, not the RTX 5090.")
+    );
+}
+
+#[test]
+fn wine_s_shipped_driver_is_other_than_the_pick_s() {
+    // win32u.so as shipped: Wine reports NVIDIA's 560.94.
+    let c = CrossOver::new(1, false);
+    put(&c.unix(WINEMAC), &crossover_sites(sites::winemac), current);
+    let wine = row(&c.see(), Layer::WineDevices, None);
+    assert_eq!(wine.driver.as_deref(), Some("35.0.15.6094"));
+    assert_eq!(wine.verdict, Verdict::Other);
+    assert_eq!(
+        wine.short_of_card.as_deref(),
+        Some("Wine reports driver 35.0.15.6094, not the RTX 5090's.")
+    );
+    assert_eq!(wine.remedies, [Remedy::GpuIdentity]);
+}
+
+#[test]
+fn a_row_that_read_nothing_is_unread_and_needs_nothing() {
+    let c = CrossOver::new(1, true);
+    fs::write(c.unix(WINEMAC), b"no Wine").unwrap();
+    fs::write(c.nvapi(), b"no NVAPI").unwrap();
+    let layers = c.see();
+    for r in [
+        row(&layers, Layer::WineDevices, None),
+        row(&layers, Layer::Nvapi, DXMT),
+    ] {
+        assert_eq!(r.verdict, Verdict::Unread, "{r:?}");
+        assert_eq!(r.short_of_card, None, "{r:?}");
+        assert!(r.remedies.is_empty(), "{r:?}");
+    }
+}
+
+#[test]
+fn a_runner_s_per_bottle_row_holding_another_card_s_values_is_other() {
+    // D3DMetal 3.0 tells the runner its device and driver: as shipped,
+    // they are no card of Cuvee's.
+    let c = CrossOver::new(0, false);
+    let binary = c.d3dmetal("apple_gptk3");
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::write(&binary, d3dmetal_image(D3dmetalBuild::V3, 0, 0)).unwrap();
+    let dxgi = row(&c.see(), Layer::Dxgi, D3DMETAL);
+    assert!(dxgi.device_id.is_some(), "{dxgi:?}");
+    assert_eq!(dxgi.verdict, Verdict::Other);
+    assert_eq!(dxgi.remedies, [Remedy::GpuIdentity]);
+}
+
+#[test]
+fn a_bottle_s_nvapi_is_read_from_the_crossover_that_runs_it() {
     let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
     put(
         &b.c.unix(WINEMAC),
@@ -1469,28 +1614,18 @@ fn a_bottle_s_row_is_judged_by_the_wine_of_its_own_crossover() {
         current,
     );
     put(&b.c.unix(WIN32U), &crossover_sites(sites::win32u), current);
-    // Yaagl's RTX 4090 in the other's Wine, which its shipped NVAPI tells.
     let preview = second_crossover(&b, first_other);
-    let nvapi = |layers: Vec<LayerReport>| -> Vec<(PathBuf, Option<String>)> {
+    let sources = |layers: Vec<LayerReport>| -> Vec<PathBuf> {
         layers
             .into_iter()
             .filter(|r| r.layer == Layer::Nvapi)
-            .map(|r| (r.source.unwrap(), r.disagreement))
+            .map(|r| r.source.unwrap())
             .collect()
     };
+    assert_eq!(sources(b.see()), vec![b.c.nvapi()]);
     assert_eq!(
-        nvapi(b.see()),
-        vec![(
-            b.c.nvapi(),
-            Some("DXMT's NVAPI says RTX 4090, while Wine says RTX 5090.".to_owned()),
-        )]
-    );
-    assert_eq!(
-        nvapi(b.see_under(&preview)),
-        vec![(
-            preview.join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows/nvapi64.dll"),
-            None,
-        )]
+        sources(b.see_under(&preview)),
+        vec![preview.join("Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows/nvapi64.dll")]
     );
 }
 
@@ -1510,11 +1645,11 @@ fn a_dxmt_bottle_s_placeholder_tells_the_card_cuvee_patched_into_lib_dxmt() {
     assert_eq!(nvapi.source, Some(b.c.nvapi()));
     assert_eq!(nvapi.card.as_deref(), Some("RTX 5090"));
     assert_eq!(nvapi.driver.as_deref(), Some("999.99 (r999_99)"));
-    assert_eq!(nvapi.disagreement, None);
+    assert_eq!(nvapi.verdict, Verdict::Tells);
 }
 
 #[test]
-fn a_row_of_the_bottle_alone_is_judged_by_the_wine_it_runs_under() {
+fn a_bottle_s_own_nvapi_is_judged_against_the_pick() {
     let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
     put(
         &b.c.unix(WINEMAC),
@@ -1522,18 +1657,12 @@ fn a_row_of_the_bottle_alone_is_judged_by_the_wine_it_runs_under() {
         current,
     );
     put(&b.c.unix(WIN32U), &crossover_sites(sites::win32u), current);
-    let preview = second_crossover(&b, first_other);
     b.nvapi(Some(&Dll::shipped().bytes()));
     let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
     assert_eq!(nvapi.source, Some(b.system32_nvapi()));
     assert_eq!(
-        nvapi.disagreement.as_deref(),
-        Some("DXMT's NVAPI says RTX 4090, while Wine says RTX 5090.")
-    );
-    // The other's Wine says RTX 4090 too, so there the bottle agrees.
-    assert_eq!(
-        row(&b.see_under(&preview), Layer::Nvapi, DXMT).disagreement,
-        None
+        nvapi.short_of_card.as_deref(),
+        Some("DXMT's NVAPI reports RTX 4090, not the RTX 5090.")
     );
 }
 
@@ -1593,9 +1722,9 @@ fn dxmt_s_nvapi_as_shipped_is_fixed_by_the_runner_s_dxmt() {
 }
 
 #[test]
-fn a_wine_behind_the_identity_is_fixed_by_the_gpu_identity_first() {
-    // Wine on the earlier identity: Cuvee's NVAPI differs by its driver
-    // only, and DXMT's as shipped by its card as well.
+fn a_wine_behind_the_identity_is_fixed_by_the_gpu_identity_and_each_nvapi_by_its_own() {
+    // Wine on the earlier identity, which differs from the pick by its
+    // driver; DXMT's NVAPI as shipped, by its card.
     let c = CrossOver::new(0, true);
     put(
         &c.unix(WINEMAC),
@@ -1603,14 +1732,19 @@ fn a_wine_behind_the_identity_is_fixed_by_the_gpu_identity_first() {
         last_other,
     );
     put(&c.unix(WIN32U), &crossover_sites(sites::win32u), last_other);
+    let layers = c.see();
     assert_eq!(
-        remedies(&c.see(), Layer::Nvapi, DXMT),
-        [Remedy::GpuIdentity, Remedy::Dxmt]
+        remedies(&layers, Layer::WineDevices, None),
+        [Remedy::GpuIdentity]
     );
+    assert_eq!(remedies(&layers, Layer::Nvapi, DXMT), [Remedy::Dxmt]);
+    // Cuvee's NVAPI tells the pick, whatever Wine tells.
     let patched = nvapi::patch(&fs::read(c.nvapi()).unwrap(), &CROSSOVER).unwrap();
     fs::write(c.nvapi(), patched).unwrap();
+    let layers = c.see();
+    assert_eq!(row(&layers, Layer::Nvapi, DXMT).verdict, Verdict::Tells);
     assert_eq!(
-        remedies(&c.see(), Layer::Nvapi, DXMT),
+        remedies(&layers, Layer::WineDevices, None),
         [Remedy::GpuIdentity]
     );
 }
@@ -1625,7 +1759,7 @@ fn d3dmetal_on_another_identity_is_fixed_by_the_gpu_identity() {
         last_other,
     );
     let layers = b.see();
-    assert!(row(&layers, Layer::Dxgi, D3DMETAL).disagreement.is_some());
+    assert_eq!(row(&layers, Layer::Dxgi, D3DMETAL).verdict, Verdict::Other);
     assert_eq!(
         remedies(&layers, Layer::Dxgi, D3DMETAL),
         [
@@ -1834,23 +1968,12 @@ fn a_crossover_patched_as_any_card_tells_it_in_every_layer() {
             assert_eq!(nvapi.card.as_deref(), Some(identity.nvapi_name), "{card:?}");
         }
         assert!(
-            layers.iter().all(|r| r.disagreement.is_none()),
+            layers
+                .iter()
+                .all(|r| matches!(r.verdict, Verdict::Tells | Verdict::PerBottle)),
             "{layers:?}"
         );
     }
-}
-
-#[test]
-fn layers_agreeing_on_a_card_other_than_the_pick_need_nothing() {
-    let c = CrossOver::new(1, true);
-    patched_as(&c, Card::Rtx5090);
-    let layers = c.engine.games_see(&c.app, Card::Rtx4090).unwrap().layers;
-    assert!(
-        layers
-            .iter()
-            .all(|r| r.disagreement.is_none() && r.remedies.is_empty()),
-        "{layers:?}"
-    );
 }
 
 #[test]
@@ -1859,18 +1982,21 @@ fn remedies_lead_toward_the_picked_card() {
     let c = CrossOver::new(0, true);
     current_wine(&c);
     let picked = |card| {
-        remedies(
-            &c.engine.games_see(&c.app, card).unwrap().layers,
-            Layer::Nvapi,
-            DXMT,
+        let layers = c.engine.games_see(&c.app, card).unwrap().layers;
+        (
+            remedies(&layers, Layer::WineDevices, None),
+            remedies(&layers, Layer::Nvapi, DXMT),
         )
     };
     // Toward the RTX 4090, only Wine is behind.
-    assert_eq!(picked(Card::Rtx4090), [Remedy::GpuIdentity]);
+    assert_eq!(picked(Card::Rtx4090), (vec![Remedy::GpuIdentity], vec![]));
     // Toward the RTX 5090, only DXMT is.
-    assert_eq!(picked(Card::Rtx5090), [Remedy::Dxmt]);
+    assert_eq!(picked(Card::Rtx5090), (vec![], vec![Remedy::Dxmt]));
     // Toward the RTX 4070, both are.
-    assert_eq!(picked(Card::Rtx4070), [Remedy::GpuIdentity, Remedy::Dxmt]);
+    assert_eq!(
+        picked(Card::Rtx4070),
+        (vec![Remedy::GpuIdentity], vec![Remedy::Dxmt])
+    );
 }
 
 /// DXMT's NVAPI as shipped with its card name in `.rdata` too, as DXMT
@@ -1896,9 +2022,10 @@ fn an_nvapi_cuvee_cannot_patch_still_tells_dxmt_s_card_and_warns() {
     assert_eq!(nvapi.driver.as_deref(), Some("999.99 (r57218_000)"));
     assert_eq!(nvapi.why_unknown, None);
     assert_eq!(nvapi.left_as_is.as_deref(), Some(LEFT_AS_IS));
+    assert_eq!(nvapi.verdict, Verdict::Other);
     assert_eq!(
-        nvapi.disagreement.as_deref(),
-        Some("DXMT's NVAPI says RTX 4090, while Wine says RTX 5090.")
+        nvapi.short_of_card.as_deref(),
+        Some("DXMT's NVAPI reports RTX 4090, not the RTX 5090.")
     );
     assert_eq!(
         nvapi.remedies,
@@ -1912,7 +2039,7 @@ fn an_nvapi_cuvee_cannot_patch_still_tells_dxmt_s_card_and_warns() {
 }
 
 #[test]
-fn an_nvapi_cuvee_cannot_patch_agrees_when_wine_tells_its_card() {
+fn an_nvapi_cuvee_cannot_patch_tells_the_pick_when_it_is_its_card() {
     let c = CrossOver::new(0, true);
     fs::write(c.nvapi(), name_twice()).unwrap();
     let identity = RunnerKind::CrossOver.identity(Card::Rtx4090);
@@ -1926,14 +2053,15 @@ fn an_nvapi_cuvee_cannot_patch_agrees_when_wine_tells_its_card() {
     let nvapi = row(&layers, Layer::Nvapi, DXMT);
     assert_eq!(nvapi.card.as_deref(), Some("RTX 4090"));
     assert_eq!(nvapi.left_as_is.as_deref(), Some(LEFT_AS_IS));
-    assert_eq!(nvapi.disagreement, None);
+    assert_eq!(nvapi.verdict, Verdict::Tells);
+    assert_eq!(nvapi.short_of_card, None);
     assert!(nvapi.remedies.is_empty());
 }
 
 #[test]
-fn an_nvapi_cuvee_cannot_patch_behind_a_wine_behind_needs_the_identity_first() {
-    // Wine on the earlier identity, picked the RTX 5090: the GPU identity
-    // first, then the ways past the NVAPI.
+fn an_nvapi_cuvee_cannot_patch_beside_a_wine_behind_leaves_the_identity_to_wine() {
+    // Wine on the earlier identity, picked the RTX 5090: Wine's row takes
+    // the GPU identity, the NVAPI's the ways past it.
     let c = CrossOver::new(0, true);
     fs::write(c.nvapi(), name_twice()).unwrap();
     put(
@@ -1942,10 +2070,14 @@ fn an_nvapi_cuvee_cannot_patch_behind_a_wine_behind_needs_the_identity_first() {
         last_other,
     );
     put(&c.unix(WIN32U), &crossover_sites(sites::win32u), last_other);
+    let layers = c.see();
     assert_eq!(
-        remedies(&c.see(), Layer::Nvapi, DXMT),
+        remedies(&layers, Layer::WineDevices, None),
+        [Remedy::GpuIdentity]
+    );
+    assert_eq!(
+        remedies(&layers, Layer::Nvapi, DXMT),
         [
-            Remedy::GpuIdentity,
             Remedy::Card {
                 card: Card::Rtx4090
             },
@@ -1968,6 +2100,59 @@ fn an_nvapi_cuvee_cannot_patch_and_naming_another_card_too_tells_none() {
     assert_eq!(
         nvapi.why_unknown.as_deref(),
         Some("nvapi64.dll: its card name is found 2 times.")
+    );
+}
+
+/// A row of `layer` that read nothing, as `judged` meets it before its
+/// values are filled in.
+fn bare(layer: Layer) -> LayerReport {
+    LayerReport::unknown(layer, DXMT, None, "nothing read")
+}
+
+#[test]
+fn a_row_that_read_any_one_value_of_the_pick_tells_it() {
+    let own = RunnerKind::CrossOver.identity(CARD);
+    let rows = [
+        LayerReport {
+            card: Some(own.nvapi_name.into()),
+            ..bare(Layer::Nvapi)
+        },
+        LayerReport {
+            vendor_id: Some(own.vendor_id),
+            ..bare(Layer::Dxgi)
+        },
+        LayerReport {
+            device_id: Some(own.device_id),
+            ..bare(Layer::Dxgi)
+        },
+        LayerReport {
+            driver: Some(nvapi_driver(own.driver, own.branch)),
+            ..bare(Layer::Nvapi)
+        },
+    ];
+    for row in rows {
+        let told = not_own(&row, own);
+        assert_eq!(told, [], "{row:?}");
+        assert_eq!(verdict(&row, &told), Verdict::Tells, "{row:?}");
+    }
+    assert_eq!(verdict(&bare(Layer::Nvapi), &[]), Verdict::Unread);
+}
+
+#[test]
+fn a_file_left_as_is_naming_the_picked_card_is_not_offered_that_card() {
+    // Its driver alone differs: picking its card again changes nothing.
+    let own = RunnerKind::CrossOver.identity(CARD);
+    let row = LayerReport {
+        card: Some(own.nvapi_name.into()),
+        driver: Some("561.09 (r560_88)".into()),
+        left_as_is: Some(LEFT_AS_IS.into()),
+        ..bare(Layer::Nvapi)
+    };
+    let told = not_own(&row, own);
+    assert_eq!(told, [Told::Driver]);
+    assert_eq!(
+        super::remedies(&row, &told, own, &Scope::CrossOver),
+        [Remedy::OtherDxmtBuild]
     );
 }
 
@@ -2009,8 +2194,8 @@ fn an_nvapi_whose_architecture_is_refused_still_tells_its_name_and_warns() {
         Some("Cuvee leaves this nvapi64.dll as it is, because its architecture is not there.")
     );
     assert_eq!(
-        nvapi.disagreement.as_deref(),
-        Some("DXMT's NVAPI says RTX 4090, while Wine says RTX 5090.")
+        nvapi.short_of_card.as_deref(),
+        Some("DXMT's NVAPI reports RTX 4090, not the RTX 5090.")
     );
 }
 
@@ -2027,31 +2212,38 @@ fn an_nvapi_holding_no_branch_cuvee_knows_tells_its_name_without_a_driver() {
 }
 
 #[test]
-fn an_nvapi_cuvee_cannot_patch_offers_no_card_already_picked() {
-    // Wine as the RTX 5090, the RTX 4090 picked: picking the card the
-    // NVAPI tells is no way forward, since it is the pick already.
+fn an_nvapi_cuvee_cannot_patch_telling_the_pick_needs_nothing_whatever_wine_tells() {
+    // Wine as the RTX 5090, the RTX 4090 picked: the NVAPI tells the pick,
+    // and only Wine's row needs the GPU identity.
     let c = CrossOver::new(0, true);
     fs::write(c.nvapi(), name_twice()).unwrap();
     current_wine(&c);
     let layers = c.engine.games_see(&c.app, Card::Rtx4090).unwrap().layers;
+    assert_eq!(row(&layers, Layer::Nvapi, DXMT).verdict, Verdict::Tells);
+    assert_eq!(remedies(&layers, Layer::Nvapi, DXMT), []);
     assert_eq!(
-        remedies(&layers, Layer::Nvapi, DXMT),
-        [Remedy::GpuIdentity, Remedy::OtherDxmtBuild]
+        remedies(&layers, Layer::WineDevices, None),
+        [Remedy::GpuIdentity]
     );
 }
 
 #[test]
-fn a_bottle_after_restore_warns_that_d3dmetal_tells_nvidia_while_wine_tells_the_mac() {
+fn a_bottle_after_restore_shows_d3dmetal_s_card_and_leaves_wine_to_the_runner() {
     // The GPU identity restored: Wine and D3DMetal as shipped, DLSS on.
     let b = Bottle::dlss("");
     let layers = b.see();
-    assert!(layers[0].mac_gpu);
+    // Wine is the runner's: it counts against the pick, while its
+    // sentence and its fix are the runner's to show.
+    let wine = &layers[0];
+    assert!(wine.mac_gpu);
+    assert!(wine.runner_wide);
+    assert_eq!(wine.verdict, Verdict::Other);
+    assert_eq!(wine.short_of_card, None);
+    assert!(wine.remedies.is_empty());
     let dxgi = row(&layers, Layer::Dxgi, D3DMETAL);
     assert_eq!(
-        dxgi.disagreement.as_deref(),
-        Some(
-            "D3DMetal's DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU."
-        )
+        dxgi.short_of_card.as_deref(),
+        Some("D3DMetal's DXGI reports device 10DE:2684 (RTX 4090), not the RTX 5090.")
     );
     // D3DMetal's own name is no card's: the bottle's identity names one.
     assert_eq!(
@@ -2065,35 +2257,52 @@ fn a_bottle_after_restore_warns_that_d3dmetal_tells_nvidia_while_wine_tells_the_
     );
     let nvapi = row(&layers, Layer::Nvapi, D3DMETAL);
     assert_eq!(
-        nvapi.disagreement.as_deref(),
-        Some("D3DMetal's NVAPI says RTX 4090, while Wine reports this Mac's own GPU.")
+        nvapi.short_of_card.as_deref(),
+        Some("D3DMetal's NVAPI reports RTX 4090, not the RTX 5090.")
     );
     assert_eq!(nvapi.remedies, [Remedy::GpuIdentity]);
 }
 
 #[test]
-fn nvidia_s_vendor_without_a_device_disagrees_with_the_mac_s_gpu() {
+fn a_bottle_s_wine_telling_the_pick_tells_it_there_too() {
+    let b = Bottle::dlss("");
+    current_wine(&b.c);
+    let wine = row(&b.see(), Layer::WineDevices, None);
+    assert!(wine.runner_wide);
+    assert_eq!(wine.verdict, Verdict::Tells);
+}
+
+#[test]
+fn a_runner_s_wine_is_its_own_with_its_sentence_and_fix() {
+    let c = CrossOver::new(1, true);
+    let wine = row(&c.see(), Layer::WineDevices, None);
+    assert!(!wine.runner_wide);
+    assert!(wine.short_of_card.is_some());
+    assert_eq!(wine.remedies, [Remedy::GpuIdentity]);
+}
+
+#[test]
+fn nvidia_s_vendor_without_a_device_is_short_of_the_card() {
     let b = Bottle::dlss("\"D3DM_DEVICE_ID\" = \"zz\"\n");
     let dxgi = row(&b.see(), Layer::Dxgi, D3DMETAL);
     assert_eq!(dxgi.vendor_id, Some(NVIDIA_VENDOR_ID));
     assert_eq!(dxgi.device_id, None);
+    assert_eq!(dxgi.verdict, Verdict::Other);
     assert_eq!(
-        dxgi.disagreement.as_deref(),
-        Some("D3DMetal's DXGI reports NVIDIA's vendor id, while Wine reports this Mac's own GPU.")
+        dxgi.short_of_card.as_deref(),
+        Some("D3DMetal's DXGI reports AMD Compatibility Mode, not the RTX 5090.")
     );
 }
 
 #[test]
-fn dxmt_s_nvidia_switch_alone_disagrees_with_the_mac_s_gpu() {
+fn dxmt_s_nvidia_switch_alone_reports_the_apple_gpu() {
     let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
     let dxgi = row(&b.see(), Layer::Dxgi, DXMT);
     assert!(dxgi.mac_gpu);
     assert_eq!(dxgi.tells.as_deref(), Some(MAC_GPU));
     assert_eq!(
-        dxgi.disagreement.as_deref(),
-        Some(
-            "DXMT's DXGI reports an NVIDIA card, 10DE:0000, while Wine reports this Mac's own GPU."
-        )
+        dxgi.short_of_card.as_deref(),
+        Some("DXMT's DXGI reports the Apple GPU, not the RTX 5090.")
     );
 }
 
@@ -2137,17 +2346,28 @@ fn each_row_tells_its_card_s_short_name_its_own_name_or_its_ids() {
 
 #[test]
 fn a_row_says_which_backend_serves_it_and_one_without_says_its_layer_alone() {
+    let own = RunnerKind::CrossOver.identity(CARD);
     let mut row = LayerReport::unknown(Layer::Dxgi, None, None, "not read");
     row.vendor_id = Some(NVIDIA_VENDOR_ID);
     row.device_id = Some(0x2684);
-    let said = |row: &LayerReport| against_mac_gpu(row).unwrap();
-    let plain =
-        "DXGI reports an NVIDIA card, 10DE:2684 (RTX 4090), while Wine reports this Mac's own GPU.";
-    assert_eq!(said(&row), plain);
+    let said = |row: &LayerReport, apart| short_of_card(row, &[Told::Device], own, apart);
+    let plain = "DXGI reports device 10DE:2684 (RTX 4090), not the RTX 5090.";
+    assert_eq!(said(&row, false), plain);
     row.backend = Some(Backend::Unset);
-    assert_eq!(said(&row), plain);
+    assert_eq!(said(&row, false), plain);
     row.backend = Some(Backend::Other("dxvk".to_owned()));
-    assert_eq!(said(&row), format!("dxvk's {plain}"));
+    assert_eq!(said(&row, false), format!("dxvk's {plain}"));
+    // A folder is named only where the backend's folders read apart.
+    row.backend = D3DMETAL;
+    row.folders = vec!["apple_gptk3".to_owned()];
+    assert_eq!(
+        said(&row, false),
+        "D3DMetal's DXGI reports device 10DE:2684 (RTX 4090), not the RTX 5090."
+    );
+    assert_eq!(
+        said(&row, true),
+        "D3DMetal's DXGI in apple_gptk3 reports device 10DE:2684 (RTX 4090), not the RTX 5090."
+    );
 }
 
 /// What `row` says of a build Cuvee does not know, checking that its
@@ -2302,7 +2522,7 @@ fn an_nvapi_that_names_no_card_tells_its_driver_and_nothing_to_queue() {
     assert_eq!(nvapi.left_as_is, None);
     // Not an unsupported build: there is nothing to change in it.
     assert_eq!(nvapi.unsupported, None);
-    assert_eq!(nvapi.disagreement, None);
+    assert_eq!(nvapi.short_of_card, None);
     assert!(nvapi.remedies.is_empty(), "{:?}", nvapi.remedies);
 }
 
@@ -2318,6 +2538,9 @@ fn crossover_26_s_wine_is_read_by_its_own_layout() {
         LayerReport {
             mac_gpu: true,
             tells: Some(MAC_GPU.into()),
+            verdict: Verdict::Other,
+            short_of_card: Some("Wine reports the Apple GPU, not the RTX 5090.".into()),
+            remedies: vec![Remedy::GpuIdentity],
             ..LayerReport::unknown(
                 Layer::WineDevices,
                 None,

@@ -1262,6 +1262,30 @@ impl From<core::Layer> for Layer {
     }
 }
 
+/// How a layer stands against the card picked for the runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Verdict {
+    /// Every value it reports is the picked card's.
+    Tells,
+    /// A value it reports is not the picked card's.
+    Other,
+    /// Nothing could be read.
+    Unread,
+    /// A runner's layer whose answer each bottle decides.
+    PerBottle,
+}
+
+impl From<core::Verdict> for Verdict {
+    fn from(verdict: core::Verdict) -> Self {
+        match verdict {
+            core::Verdict::Tells => Verdict::Tells,
+            core::Verdict::Other => Verdict::Other,
+            core::Verdict::Unread => Verdict::Unread,
+            core::Verdict::PerBottle => Verdict::PerBottle,
+        }
+    }
+}
+
 /// What one layer tells a game, as the engine read it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LayerReport {
@@ -1278,10 +1302,20 @@ pub struct LayerReport {
     pub driver: Option<String>,
     /// The engine's sentence saying why the card is unknown.
     pub why_unknown: Option<String>,
-    /// The engine's sentence when this layer tells games another card or
-    /// driver than the Wine device list it runs under.
-    pub disagreement: Option<String>,
-    /// What makes a disagreeing layer agree, in the order to apply them.
+    /// How the layer stands against the picked card.
+    pub verdict: Verdict,
+    /// The engine's sentence on what an `Other` layer reports instead of
+    /// the picked card, naming its backend.
+    pub short_of_card: Option<String>,
+    /// Whether the layer is the runner's own reading shown on a bottle:
+    /// the runner's card says what it reports and fixes it.
+    pub runner_wide: bool,
+    /// The folders of the layer's backend it was read in, where a runner
+    /// has several; every folder that reads the same. Empty where the
+    /// backend has one folder.
+    pub folders: Vec<String>,
+    /// What makes an `Other` layer tell the picked card, in the order to
+    /// apply them.
     pub remedies: Vec<Remedy>,
     /// Why Cuvee leaves the file it was read from as it is, when it cannot
     /// patch it but still reads the card it names.
@@ -1393,7 +1427,10 @@ impl From<core::LayerReport> for LayerReport {
             device_id: report.device_id,
             driver: report.driver,
             why_unknown: report.why_unknown,
-            disagreement: report.disagreement,
+            verdict: report.verdict.into(),
+            short_of_card: report.short_of_card,
+            runner_wide: report.runner_wide,
+            folders: report.folders,
             remedies: report.remedies.into_iter().map(Into::into).collect(),
             left_as_is: report.left_as_is,
             tells: report.tells,
