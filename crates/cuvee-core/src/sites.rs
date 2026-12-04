@@ -193,7 +193,7 @@ fn winemac_26_code(identity: &GpuIdentity) -> Result<Vec<u8>> {
 /// winemac.so of CrossOver 26.3, as [`winemac`] for Preview: code bytes
 /// from CodeWeavers' build of Wine 11.0 (LGPL), the same run around the
 /// same site.
-fn winemac_26(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Result<Vec<Site>> {
+pub(crate) fn winemac_26(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Result<Vec<Site>> {
     Ok(vec![Site::new(
         "GPU identity",
         Locator::Context {

@@ -2305,3 +2305,25 @@ fn an_nvapi_that_names_no_card_tells_its_driver_and_nothing_to_queue() {
     assert_eq!(nvapi.disagreement, None);
     assert!(nvapi.remedies.is_empty(), "{:?}", nvapi.remedies);
 }
+
+#[test]
+fn crossover_26_s_wine_is_read_by_its_own_layout() {
+    use crate::macho::testing::image;
+    use crate::patch::testing::VENDOR;
+    use crate::sites::testing::winemac_26_text;
+    let c = CrossOver::new(0, true);
+    fs::write(c.unix(WINEMAC), image(&winemac_26_text(0x5A), VENDOR)).unwrap();
+    assert_eq!(
+        c.see()[0],
+        LayerReport {
+            mac_gpu: true,
+            tells: Some(MAC_GPU.into()),
+            ..LayerReport::unknown(
+                Layer::WineDevices,
+                None,
+                Some(c.unix(WINEMAC)),
+                WINE_NAMES_MAC
+            )
+        }
+    );
+}

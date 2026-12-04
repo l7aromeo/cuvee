@@ -1433,6 +1433,26 @@ fn games_see_in_place(test: &str, runner: &Path) -> Vec<crate::LayerReport> {
 }
 
 #[test]
+fn games_see_on_crossover_26() {
+    let test = "games_see_on_crossover_26";
+    if !have(test, &[crossover_26_app()]) {
+        return;
+    }
+    let layers = games_see_in_place(test, &crossover_26_app());
+    // Its Wine is read by 26.3's layout, as shipped: this Mac's GPU.
+    assert!(layers[0].mac_gpu, "{:?}", layers[0]);
+    let nvapi = layers
+        .iter()
+        .find(|r| r.layer == crate::Layer::Nvapi && r.backend == Some(crate::Backend::Dxmt))
+        .expect("a DXMT NVAPI row");
+    assert_eq!(nvapi.card, None);
+    assert_eq!(
+        nvapi.why_unknown.as_deref(),
+        Some("This NVAPI names no card, so games take the card from DXGI.")
+    );
+}
+
+#[test]
 fn games_see_on_crossover() {
     if have("games_see_on_crossover", &[real_app()]) {
         let layers = games_see_in_place("games_see_on_crossover", &real_app());
