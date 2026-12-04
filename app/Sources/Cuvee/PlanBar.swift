@@ -1,4 +1,5 @@
 import AppKit
+import CuveeIdentifiers
 import CuveeKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -190,12 +191,13 @@ private struct JobIcon: View {
     }
 }
 
-/// What Cuvee did in this launch: each run with its jobs, how they ended
-/// and its own log lines, and one click deeper the whole log, selectable
-/// and copyable. Logs live in memory only and are gone when Cuvee quits.
+/// What Cuvee did: each run with its jobs, how they ended and its own log
+/// lines, kept for later launches, and one click deeper the whole log of
+/// this launch, selectable and copyable.
 struct ActivityPage: View {
     let model: AppModel
     @State private var showsLog = false
+    @State private var asksToClearRuns = false
     @State private var slot = ScrollerSlot()
 
     private var lines: [LogLine] { model.log }
@@ -215,10 +217,23 @@ struct ActivityPage: View {
                 if showsLog {
                     Button("Copy Log") { LogText.copy(lines) }
                         .disabled(lines.isEmpty)
-                        .help("Copy the full Log. \(LogText.inMemoryOnly)")
+                        .help("Copy the full Log. \(LogText.fullLogInMemoryOnly)")
                     Button("Clear Log") { model.clearLog() }
                         .disabled(lines.isEmpty)
-                        .help("Empty the full Log. Each run keeps its own lines under Runs. \(LogText.inMemoryOnly)")
+                        .help(
+                            "Empty the full Log. Each run keeps its own lines under Runs. "
+                                + LogText.fullLogInMemoryOnly)
+                } else {
+                    Button("Clear Runs") { asksToClearRuns = true }
+                        .disabled(model.history.isEmpty)
+                        .help("Delete every run and its log, here and in Cuvee's caches. The full Log keeps its lines.")
+                        .confirmationDialog("Clear all runs?", isPresented: $asksToClearRuns) {
+                            Button("Clear Runs", role: .destructive) { model.clearRuns() }
+                        } message: {
+                            Text(
+                                "Every run and its log is deleted, here and in Cuvee's caches. This can't be undone. "
+                                    + "The full Log keeps its lines.")
+                        }
                 }
                 Picker("Show", selection: $showsLog) {
                     Text("Runs").tag(false)
@@ -248,6 +263,20 @@ struct ActivityPage: View {
                 .pageColumn()
                 .padding(.trailing, headerSlot)
             }
+            if !showsLog, let problem = model.savedRunsProblem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(PageType.secondary)
+                    .foregroundStyle(Palette.cautionInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding([.horizontal, .bottom], PanelMetrics.contentInset)
+                    .pageColumn()
+                    .padding(.trailing, headerSlot)
+                    // One element that says the sentence: a Label's own text
+                    // carries its words as a value, under an empty label.
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(problem)
+                    .accessibilityIdentifier(AccessibilityID.savedRunsProblem)
+            }
             if showsLog { log } else { runs }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -260,7 +289,7 @@ struct ActivityPage: View {
                 Text("Nothing has run yet.").foregroundStyle(Palette.ink)
                 Text(
                     "Each Apply and Restore shows here with how it ended and its own log. "
-                        + "The Log has everything Cuvee did. \(LogText.inMemoryOnly)"
+                        + "\(LogText.runsKept) The Log has everything Cuvee did since it opened."
                 )
                 .font(PageType.secondary)
                 .foregroundStyle(Palette.secondaryInk)
@@ -287,7 +316,7 @@ struct ActivityPage: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Nothing has been logged since Cuvee opened or the Log was cleared.")
                     .foregroundStyle(Palette.ink)
-                Text("Each run keeps its own lines under Runs. \(LogText.inMemoryOnly)")
+                Text("Each run keeps its own lines under Runs. \(LogText.fullLogInMemoryOnly)")
                     .font(PageType.secondary)
                     .foregroundStyle(Palette.secondaryInk)
             }
@@ -310,8 +339,13 @@ struct ActivityPage: View {
 
 /// Log lines as Activity shows and copies them: each with its time.
 enum LogText {
-    /// What every place that shows a log says about where it is kept.
-    static let inMemoryOnly = "Cuvee keeps logs in memory only and writes none to disk, so they are gone when it quits."
+    /// What the full Log's controls say about where it is kept.
+    static let fullLogInMemoryOnly =
+        "Cuvee keeps the full Log in memory only and writes none of it to disk, so it is gone when Cuvee quits."
+    /// What Runs says about where the runs are kept, and how much of them.
+    static let runsKept =
+        "Cuvee keeps the last \(SavedRunLimits.runs) runs, each with up to "
+        + "\(SavedRunLimits.lines.formatted()) lines of its log, in its caches for the next launch."
 
     static func of(_ lines: [LogLine]) -> String {
         lines.map { "\($0.time.formatted(date: .omitted, time: .standard))  \($0.text)" }
@@ -346,6 +380,14 @@ private struct RunCard: View {
 
     private var showsLog: Bool { model.showsLog(of: record) }
 
+    /// When a run started: its time for a run of today, with the day too
+    /// for one kept from an earlier day.
+    static func when(_ started: Date, now: Date = .now) -> String {
+        Calendar.current.isDate(started, inSameDayAs: now)
+            ? started.formatted(date: .omitted, time: .shortened)
+            : started.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
@@ -356,7 +398,7 @@ private struct RunCard: View {
                 .foregroundStyle(record.tally.isClean ? Color.green : Color.orange)
                 .font(PageType.body.weight(.medium))
                 Spacer()
-                Text(record.started.formatted(date: .omitted, time: .shortened))
+                Text(RunCard.when(record.started))
                     .font(PageType.secondary)
                     .foregroundStyle(Palette.secondaryInk)
                     .monospacedDigit()
@@ -380,7 +422,7 @@ private struct RunCard: View {
                             Palette.page, in: .rect(cornerRadius: PanelMetrics.cornerRadius / 2, style: .continuous))
                     Button("Copy") { LogText.copy(record.lines) }
                         .controlSize(.small)
-                        .help("Copy this run's log. \(LogText.inMemoryOnly)")
+                        .help("Copy this run's log.")
                         .accessibilityLabel("Copy this run's log")
                 }
                 .padding(.top, 6)

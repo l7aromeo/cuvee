@@ -339,8 +339,23 @@ public final class AppModel {
     public private(set) var run: RunState = .idle
     /// The jobs of the running or last run, with the steps each reported.
     public private(set) var runJobs: [JobProgress] = []
-    /// Every run of this launch that ended, oldest first.
+    /// The runs that ended, oldest first: this launch's and, once read,
+    /// the ones kept from earlier launches, the last
+    /// ``SavedRunLimits/runs`` of them.
     public private(set) var history: [RunRecord] = []
+    /// Where ``history`` is kept across launches.
+    private let runStore: any RunStore
+    /// How far the read of the kept runs has come.
+    private var savedRuns: SavedRunsLoad = .reading
+    /// Why the runs kept from earlier launches are not shown, when they
+    /// could not be read; nil otherwise.
+    public private(set) var savedRunsProblem: String?
+    /// The read, saves and clears of ``runStore``, each made after the one
+    /// before, so the file ends as the last asked for.
+    private var runStoreWork: Task<Void, Never>?
+    /// The id of the next run, counted across Clear Runs and the runs read
+    /// from earlier launches, so no two runs share one.
+    private var nextRunID = 0
     /// How far the running download has come, and what for; nil when
     /// nothing downloads.
     public private(set) var download: RunningDownload?
@@ -366,8 +381,8 @@ public final class AppModel {
     public private(set) var log: [LogLine] = []
     /// The lines of the run going on, from its start; nil when none runs.
     private(set) var runLines: [LogLine]?
-    /// The id of the next log line, counted across Clear Log so no two
-    /// lines share one.
+    /// The id of the next log line, counted across Clear Log and the runs
+    /// read from earlier launches, so no two lines share one.
     private var nextLogID = 0
     /// Each run whose own log the user opened or closed under Runs, by run
     /// id; kept here so it holds while Activity switches between Runs and
@@ -431,25 +446,33 @@ public final class AppModel {
     /// again: coming back to Cuvee then checks by itself.
     public private(set) var openedAppManagementSettings = false
 
-    /// `termsStore` and `cardStore` default to ones that forget at quit, as
-    /// tests and the sample-data mode want; the app passes
-    /// ``DefaultsTermsStore`` and ``DefaultsCardStore``. The kept session
-    /// is read after init, off the main thread; `keychainPatience` is how
-    /// long that read may take before the window says it waits.
+    /// `termsStore`, `cardStore` and `runStore` default to ones that forget
+    /// at quit, as tests and the sample-data mode want; the app passes
+    /// ``DefaultsTermsStore``, ``DefaultsCardStore`` and ``FileRunStore``.
+    /// The kept session is read after init, off the main thread;
+    /// `keychainPatience` is how long that read may take before the window
+    /// says it waits. The kept runs are read off the main thread too, so a
+    /// slow disk never holds the window; ``savedRunsRead()`` waits for them.
     public init(
         engine: any PatchEngine, sessionStore: any SessionStore, termsStore: any TermsStore = MemoryTermsStore(),
-        cardStore: any CardStore = MemoryCardStore(), settings: any SettingsOpener = NoSettings(), isSampleData: Bool,
-        now: @escaping @Sendable () -> Date = { .now }, keychainPatience: Duration = AppModel.keychainPatience
+        cardStore: any CardStore = MemoryCardStore(), runStore: any RunStore = MemoryRunStore(),
+        settings: any SettingsOpener = NoSettings(), isSampleData: Bool, now: @escaping @Sendable () -> Date = { .now },
+        keychainPatience: Duration = AppModel.keychainPatience
     ) {
         self.engine = engine
         self.sessionStore = sessionStore
         self.settings = settings
         self.termsStore = termsStore
         self.cardStore = cardStore
+        self.runStore = runStore
         picks = cardStore.picks
         self.now = now
         self.isSampleData = isSampleData
         sessionLoad = Task { await self.loadSession(from: sessionStore, patience: keychainPatience) }
+        afterRunStore { model in
+            let read = await Self.offMain { [runStore] in runStore.load() }
+            model.received(read)
+        }
     }
 
     // MARK: - Detection
@@ -1897,9 +1920,13 @@ public final class AppModel {
         appendLog("Finished: \(tally.summary)")
         history.append(
             RunRecord(
-                id: history.count, started: started, ended: now(), jobs: runJobs, tally: tally,
-                lines: runLines ?? [], notes: notes(of: reportedRows)))
+                id: nextRunID, started: started, ended: now(), jobs: runJobs, tally: tally,
+                lines: cutToLimit(runLines ?? [], markerID: nextLogID), notes: notes(of: reportedRows)))
+        nextRunID += 1
+        nextLogID += 1
+        history = Array(history.suffix(SavedRunLimits.runs))
         runLines = nil
+        saveRuns()
         lastRunKeys = reportedRows
         ticksChangedSinceRun = false
         runTargets = []
@@ -1998,5 +2025,105 @@ public final class AppModel {
     /// stays open.
     public func setShowsLog(_ shown: Bool, of run: RunRecord) {
         runLogsShown[run.id] = shown
+    }
+
+    // MARK: - Saved runs
+
+    /// How far the read of the runs kept from earlier launches has come.
+    private enum SavedRunsLoad {
+        case reading
+        /// The user cleared the runs before the read ended, so what it
+        /// finds is dropped.
+        case readingCleared
+        case read
+    }
+
+    /// Empties Runs, the runs kept from earlier launches with them. The
+    /// full log keeps its lines.
+    public func clearRuns() {
+        history = []
+        runLogsShown = [:]
+        if savedRuns == .reading { savedRuns = .readingCleared }
+        let store = runStore
+        afterRunStore { model in
+            if let error = await Self.offMain({ Self.failure { try store.clear() } }) {
+                model.appendLog("Could not clear the runs kept from earlier launches: \(error)")
+            }
+        }
+    }
+
+    /// Waits for the read of the kept runs, and every save or clear asked
+    /// for since, to end; the read itself asks for a save of the runs that
+    /// ended meanwhile, so this waits until no step is added.
+    public func savedRunsRead() async {
+        while let work = runStoreWork {
+            await work.value
+            if runStoreWork == work { return }
+        }
+    }
+
+    /// Takes in the runs kept from earlier launches, before this launch's,
+    /// or says why there are none.
+    private func received(_ read: SavedRunsRead) {
+        let cleared = savedRuns == .readingCleared
+        savedRuns = .read
+        switch read {
+        case .runs(let saved) where !cleared:
+            let earlier = saved.suffix(SavedRunLimits.runs).map { run in
+                defer { nextRunID += 1 }
+                return run.record(id: nextRunID, nextLineID: &nextLogID)
+            }
+            history = Array((earlier + history).suffix(SavedRunLimits.runs))
+        case .runs:
+            // Cleared while being read: the file goes with the clear that
+            // follows.
+            break
+        case .setAside(let why):
+            savedRunsProblem = why
+            appendLog(why)
+        }
+        // Runs that ended while the read went on are kept now.
+        if !history.isEmpty, !cleared { saveRuns() }
+    }
+
+    /// Keeps ``history`` for the next launch, once the kept runs are read:
+    /// saving before would replace them with this launch's alone.
+    private func saveRuns() {
+        guard savedRuns == .read else { return }
+        let runs = history.map(SavedRun.init)
+        let store = runStore
+        afterRunStore { model in
+            if let error = await Self.offMain({ Self.failure { try store.save(runs) } }) {
+                model.appendLog("Could not keep the runs for the next launch: \(error)")
+            }
+        }
+    }
+
+    /// Starts `step` once every earlier read, save or clear has ended.
+    private func afterRunStore(_ step: @escaping @MainActor (AppModel) async -> Void) {
+        let previous = runStoreWork
+        runStoreWork = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            await step(self)
+        }
+    }
+
+    /// What `work` threw, in words; nil when it did not.
+    private nonisolated static func failure(_ work: () throws -> Void) -> String? {
+        do {
+            try work()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Runs `work` on a background thread: the kept runs are read and
+    /// written with blocking file calls.
+    private nonisolated static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: work()) }
+        }
     }
 }
