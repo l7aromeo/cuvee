@@ -71,6 +71,20 @@ fn the_thumbprint_is_the_upper_case_sha1_of_the_certificate() {
     );
 }
 
+/// FIPS 180 SHA-1 examples: one block, and two blocks.
+#[test]
+fn the_thumbprint_is_sha1_as_fips_180_defines_it() {
+    for (input, expected) in [
+        (&b"abc"[..], "A9993E364706816ABA3E25717850C26C9CD0D89D"),
+        (
+            &b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"[..],
+            "84983E441C3BD26EBAAE4AA1F95129E5E54670F1",
+        ),
+    ] {
+        assert_eq!(der_thumbprint(input), expected);
+    }
+}
+
 #[test]
 fn the_blob_holds_the_thumbprint_then_the_certificate_as_windows_stores_them() {
     let der = root().to_der().unwrap();

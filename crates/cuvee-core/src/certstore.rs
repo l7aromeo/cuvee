@@ -41,7 +41,12 @@ pub const TRUSTED_ROOT: &str = "Trusted root";
 /// names the key.
 pub fn thumbprint(certificate: &Certificate) -> Result<String, String> {
     let der = certificate.to_der().map_err(|e| e.to_string())?;
-    Ok(hex_upper(&Sha1::digest(&der)))
+    Ok(der_thumbprint(&der))
+}
+
+/// The SHA-1 thumbprint of a certificate's DER encoding, in upper-case hex.
+fn der_thumbprint(der: &[u8]) -> String {
+    hex_upper(&Sha1::digest(der))
 }
 
 fn hex_upper(bytes: &[u8]) -> String {
@@ -295,7 +300,7 @@ fn remove_held(file: &mut RegFile, thumbprint: &str) -> bool {
         let held = file
             .value(&key, BLOB)
             .and_then(|span| file.hex_value(span))
-            .and_then(|blob| certificate_in(&blob).map(|der| hex_upper(&Sha1::digest(der))));
+            .and_then(|blob| certificate_in(&blob).map(der_thumbprint));
         if held.as_deref() == Some(thumbprint) {
             file.remove_key(&key);
             removed = true;
@@ -325,7 +330,7 @@ pub(crate) fn saved_roots(user_reg: &[u8]) -> Vec<(String, bool)> {
             let holds = file
                 .key(&format!(r"{ROOT_STORE}\{thumbprint}"))
                 .and_then(|key| file.value(&key, BLOB).and_then(|span| file.hex_value(span)))
-                .and_then(|blob| certificate_in(&blob).map(|der| hex_upper(&Sha1::digest(der))))
+                .and_then(|blob| certificate_in(&blob).map(der_thumbprint))
                 .is_some_and(|held| held.eq_ignore_ascii_case(thumbprint));
             (thumbprint.to_owned(), holds)
         })
