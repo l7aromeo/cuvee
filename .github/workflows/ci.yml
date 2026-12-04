@@ -137,7 +137,11 @@ jobs:
             echo "No Rust lines changed."
             exit 0
           fi
-          just mutants --in-diff "${RUNNER_TEMP}/changes.diff" --no-shuffle --shard "${SHARD}/${SHARDS}"
+          # cargo-mutants draws its progress bar only on a terminal and
+          # otherwise prints only missed mutants. --caught and --unviable
+          # print a line for every mutant as it finishes, with its times, so
+          # the log shows a shard's progress and where its time goes.
+          just mutants --in-diff "${RUNNER_TEMP}/changes.diff" --no-shuffle --shard "${SHARD}/${SHARDS}" --caught --unviable
       - name: Keep the mutants report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
