@@ -88,10 +88,10 @@ jobs:
   #
   # On one runner, a change of 121 mutants outran 45 minutes after a 5-minute
   # build, so the mutants are split across parallel runners. cargo-mutants
-  # numbers shards from 0. A shard may take up to two hours: a change of 349
-  # mutants, about 116 a shard, outran 45 minutes on every shard. Those times
-  # were under cargo test; nextest's `mutants` profile, which `just mutants`
-  # selects, took a slice of that change from 808 to 317 seconds locally.
+  # numbers shards from 0. A shard may take up to three hours: on macos-15 a
+  # mutant takes about a minute even under nextest's `mutants` profile (a
+  # baseline of 169 s build and 98 s test, against 11 s and 17 s on a 14-core
+  # Mac), and a change of 353 mutants, 118 a shard, outran two hours.
   #
   # The shards start once Check has passed and run on macos-15 like it, at
   # most two at a time. They need only Rust and the system's hdiutil and
@@ -101,7 +101,7 @@ jobs:
     if: github.event_name == 'pull_request'
     needs: check
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       # Every shard reports, so one failure shows all the missed mutants.
       fail-fast: false
