@@ -3,11 +3,12 @@ import CuveeKit
 import SwiftUI
 
 /// Everything about one runner on one page: its header, its components
-/// (GPU identity, GPTK, DXMT) and its family's bottles, with its notes
-/// floating over the page's foot.
+/// (GPU identity, GPTK, DXMT) and its family's bottles, with its notes at
+/// the panel's foot, below the page's scrolling content.
 struct RunnerPage: View {
     @Bindable var model: AppModel
     let runner: Runner
+    @State private var slot = ScrollerSlot()
 
     var body: some View {
         ScrollView {
@@ -37,20 +38,18 @@ struct RunnerPage: View {
             .padding(.bottom, PanelMetrics.contentInset)
             .padding(.top, PanelMetrics.titleGap)
             .pageColumn()
+            .measuresScrolledColumn(into: $slot)
             .trackFreeScroller()
         }
+        .measuresScrollView(into: $slot)
         .accessibilityIdentifier(AccessibilityID.runnerPage)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Keeps room for the notes the panel floats over the foot, so
-            // the page's last section scrolls clear of them. Only its
-            // height counts: the notes shown are the panel's.
-            RunnerNotesCard(model: model, runner: runner)
-                .hidden()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
         .background(Palette.page)
-        .preference(key: PageFootKey.self, value: PageFoot(RunnerNotesCard(model: model, runner: runner)))
+        // The panel lays the notes below the page across its whole width;
+        // the slot keeps them in the column the page's cards are in.
+        .preference(
+            key: PageFootKey.self,
+            value: PageFoot(RunnerNotesCard(model: model, runner: runner).padding(.trailing, slot.width))
+        )
         .onChange(of: model.notes(of: runner)) { old, new in
             for note in new where note.isWarning && !old.contains(note) {
                 AccessibilityNotification.Announcement(note.text).post()
@@ -464,9 +463,9 @@ struct LeftoverWarning: View {
     }
 }
 
-/// A runner's notes, most pressing first, in one card floating over the
-/// page's foot above the footer, on the footer's glass. Nothing at all
-/// when there is no note.
+/// A runner's notes, most pressing first, in one card at the panel's foot
+/// above the footer, on the footer's glass. Nothing at all when there is
+/// no note.
 struct RunnerNotesCard: View {
     let model: AppModel
     let runner: Runner

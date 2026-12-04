@@ -176,13 +176,13 @@ private struct EmptyPage: View {
 /// The page as a rounded panel laid on the glass, running up under the
 /// title bar in its own colour; tone alone separates it from the sidebar.
 /// The plan bar sits on the glass below it. Content scrolling under the
-/// title bar or to the panel's foot fades out rather than ending at a hard
+/// title bar or to the page's foot fades out rather than ending at a hard
 /// edge.
 private struct PagePanel<Page: View>: View {
     let model: AppModel
     @ViewBuilder let page: Page
-    /// The height of what the page floats over its foot, such as a
-    /// runner's notes; zero when nothing floats there.
+    /// The height of what the page lays at the panel's foot, such as a
+    /// runner's notes; zero when there is nothing.
     @State private var footHeight: CGFloat = 0
 
     var body: some View {
@@ -192,10 +192,13 @@ private struct PagePanel<Page: View>: View {
             VStack(spacing: 0) {
                 page
                     .safeAreaPadding(.top, titleBand)
-                    // At the foot, content fades out above what floats
-                    // there and is hidden under it.
-                    .mask { EdgeFade(top: titleBand, foot: footHeight) }
-                    // Above the fade, so the foot's fade never dims it.
+                    .mask { EdgeFade(top: titleBand) }
+                    // The page ends where its foot begins, so its content
+                    // fades out above the foot and nothing of the page,
+                    // its scroll view included, lies under it: a click or
+                    // VoiceOver's pointer there finds the foot.
+                    .padding(.bottom, footHeight)
+                    // Laid in that room, past the page's fade.
                     .overlayPreferenceValue(PageFootKey.self, alignment: .bottom) { foot in
                         VStack(spacing: 0) { foot?.view }
                             .onGeometryChange(for: CGFloat.self) {
@@ -215,8 +218,8 @@ private struct PagePanel<Page: View>: View {
     }
 }
 
-/// What a page floats over its foot, such as a runner's notes. The panel
-/// draws it above its edge fade; the page keeps room for it itself.
+/// What a page lays at the panel's foot, below its scrolling content, such
+/// as a runner's notes. The panel ends the page above it.
 struct PageFoot {
     let view: AnyView
 
@@ -235,17 +238,13 @@ struct PageFootKey: PreferenceKey {
 }
 
 /// An opacity ramp over the page: clear under the title bar, opaque below
-/// it, with ``length`` of fade there and at the panel's foot, and clear
-/// under what floats over the foot. Opacity only: what shows through is
-/// the panel's own colour.
+/// it, with ``length`` of fade there and at the page's foot. Opacity only:
+/// what shows through is the panel's own colour.
 private struct EdgeFade: View {
     /// How far content takes to fade out as it reaches an edge.
     static let length: CGFloat = 28
 
     let top: CGFloat
-    /// The height of what floats over the panel's foot, under which no
-    /// content shows; zero when nothing floats there.
-    let foot: CGFloat
 
     var body: some View {
         VStack(spacing: 0) {
@@ -255,7 +254,6 @@ private struct EdgeFade: View {
             Color.black
             LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
                 .frame(height: Self.length)
-            Color.clear.frame(height: foot)
         }
     }
 }

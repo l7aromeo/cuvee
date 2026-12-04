@@ -210,7 +210,7 @@ enum PanelMetrics {
     static let margin: CGFloat = 8
     /// How far the page's content sits in from the panel's edges.
     static let contentInset: CGFloat = 24
-    /// Room between a runner's floating notes and the panel's foot: enough
+    /// Room between a runner's notes and the panel's foot: enough
     /// that the card reads as floating, not docked to the footer.
     static let notesGap: CGFloat = 12
     /// Room inside the notes card, as inside a run's card in Activity.
@@ -230,6 +230,40 @@ extension View {
     func pageColumn() -> some View {
         frame(maxWidth: PanelMetrics.columnWidth, alignment: .leading).frame(maxWidth: .infinity)
     }
+
+    /// Measures the width this ScrollView content lays out in into `slot`.
+    /// Apply it to the content after ``pageColumn()``.
+    func measuresScrolledColumn(into slot: Binding<ScrollerSlot>) -> some View {
+        onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            slot.wrappedValue.content = $0
+        }
+    }
+
+    /// Measures this ScrollView's own width into `slot`.
+    func measuresScrollView(into slot: Binding<ScrollerSlot>) -> some View {
+        onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            slot.wrappedValue.scrollView = $0
+        }
+    }
+}
+
+/// How much narrower a page's scrolled column lays out than its scroll
+/// view: the slot a legacy scroller takes beside the content (a mouse
+/// connected, or "Show scroll bars: Always"), zero under overlay scrollers.
+/// ``TrackFreeScroller`` draws no track there, but AppKit still narrows the
+/// content by it, so what a page lays outside its scroll view, such as its
+/// header or the notes over its foot, pads its trailing edge by
+/// ``width`` to centre in the same column.
+struct ScrollerSlot: Equatable {
+    var scrollView: CGFloat = 0
+    var content: CGFloat = 0
+
+    /// The slot's width; zero until both widths are measured.
+    var width: CGFloat { content > 0 && scrollView > content ? scrollView - content : 0 }
 }
 
 /// The page's type: the system font, set a step larger and looser than

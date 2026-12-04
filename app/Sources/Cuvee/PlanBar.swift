@@ -196,8 +196,13 @@ private struct JobIcon: View {
 struct ActivityPage: View {
     let model: AppModel
     @State private var showsLog = false
+    @State private var slot = ScrollerSlot()
 
     private var lines: [LogLine] { model.log }
+
+    /// The slot the runs' scroller takes, which the header leaves beside
+    /// it to stay in the runs' column; zero while no runs scroll.
+    private var headerSlot: CGFloat { showsLog || model.history.isEmpty ? 0 : slot.width }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -226,6 +231,7 @@ struct ActivityPage: View {
             .padding([.horizontal, .bottom], PanelMetrics.contentInset)
             .padding(.top, PanelMetrics.titleGap)
             .pageColumn()
+            .padding(.trailing, headerSlot)
             if let kept = model.keptDownloadsLine {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(kept)
@@ -240,6 +246,7 @@ struct ActivityPage: View {
                 }
                 .padding([.horizontal, .bottom], PanelMetrics.contentInset)
                 .pageColumn()
+                .padding(.trailing, headerSlot)
             }
             if showsLog { log } else { runs }
         }
@@ -268,8 +275,10 @@ struct ActivityPage: View {
                 }
                 .padding([.horizontal, .bottom], PanelMetrics.contentInset)
                 .pageColumn()
+                .measuresScrolledColumn(into: $slot)
                 .trackFreeScroller()
             }
+            .measuresScrollView(into: $slot)
         }
     }
 
