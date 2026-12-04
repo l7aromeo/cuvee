@@ -1189,6 +1189,43 @@ fn an_install_naming_only_bottles_asks_nothing_of_apple() {
 }
 
 #[test]
+fn bottles_alone_take_gptk_without_a_release_or_cookies() {
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let report = world
+        .engine()
+        .install_gptk_bottles_alone(
+            vec![text(&world.bottle())],
+            heard.clone(),
+            CancelToken::new(),
+        )
+        .unwrap();
+    // With no CrossOver holding Cuvee's GPTK, the bottle says what to do.
+    assert!(report.installs.is_empty());
+    let [bottle] = report.bottles.as_slice() else {
+        panic!("{report:?}");
+    };
+    assert_eq!(bottle.path, text(&world.bottle()));
+    assert!(
+        matches!(&bottle.outcome, TargetOutcome::Refused { reason } if reason.contains("Install GPTK into a CrossOver first")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn bottles_alone_naming_no_bottle_is_nothing_named() {
+    let world = World::new();
+    let error = world
+        .engine()
+        .install_gptk_bottles_alone(Vec::new(), Arc::new(Heard::default()), CancelToken::new())
+        .unwrap_err();
+    assert!(
+        matches!(error, EngineError::NothingNamed { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn restoring_a_bottle_alone_reports_it_once_to_the_listener_and_in_the_report() {
     let world = World::new();
     let heard = Arc::new(Heard::default());

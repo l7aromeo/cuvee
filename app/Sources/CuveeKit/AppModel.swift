@@ -999,18 +999,20 @@ public final class AppModel {
 
     /// One GPTK install per version the ticked runners get, in the order
     /// they are listed. The bottles go with the first CrossOver's, see
-    /// ``bottleGroup(of:in:)``.
+    /// ``bottleGroup(of:in:)``. With no CrossOver ticked the bottles go
+    /// alone, without a version or a session: they take GPTK's DLLs from a
+    /// CrossOver that has Cuvee's GPTK, and nothing asks Apple.
     private var plannedGPTKJobs: [Job] {
-        guard let session = appleSession else { return [] }
         let (paths, bottles) = ticked(in: .gptk)
+        guard !paths.isEmpty else {
+            guard !bottles.isEmpty else { return [] }
+            return [.installGPTK(version: nil, session: nil, runners: [], bottles: bottles)]
+        }
+        guard let session = appleSession else { return [] }
         let picked = runners.filter { paths.contains($0.path) }.compactMap { runner in
             chosenGPTKVersion(for: runner).map { (runner: runner.path, version: $0) }
         }
         let groups = Self.grouped(picked) { $0.version }
-        guard !groups.isEmpty else {
-            guard !bottles.isEmpty, let version = bottleGPTKVersion else { return [] }
-            return [.installGPTK(version: version, session: session, runners: [], bottles: bottles, cards: [:])]
-        }
         // Only CrossOver takes GPTK, so a ticked runner's group is there.
         let withBottles = bottleGroup(of: groups.map { $0.1.map(\.runner) }, in: .gptk) ?? 0
         return groups.enumerated().map { index, group in
@@ -1127,11 +1129,12 @@ public final class AppModel {
     }
 
     /// Why the ticked GPTK rows cannot go now; nil when none is ticked or
-    /// they can.
+    /// they can. Only a CrossOver's install asks Apple: bottles alone copy
+    /// from a CrossOver that has Cuvee's GPTK.
     private var gptkBlockedReason: String? {
-        guard !selection[.gptk, default: []].isEmpty else { return nil }
+        guard !ticked(in: .gptk).runners.isEmpty else { return nil }
         if appleSession == nil {
-            return sessionCheck == .done ? "Sign in with Apple to install GPTK." : Self.waitingForKeychain
+            return sessionCheck == .done ? Self.signInForGPTK : Self.waitingForKeychain
         }
         switch gptkVersions {
         case .loaded(let versions) where !versions.isEmpty:
@@ -1583,7 +1586,7 @@ public final class AppModel {
     }
 
     private static func downloadsGPTK(_ job: Job) -> Bool {
-        if case .installGPTK = job { return true }
+        if case .installGPTK(_?, _, _, _, _) = job { return true }
         return false
     }
 
@@ -1717,7 +1720,7 @@ public final class AppModel {
             runJobs[index].state = .running
             var reported = Set<URL>()
             var job = job
-            if case .installGPTK(let version, _, let runners, let bottles, let cards) = job {
+            if case .installGPTK(let version?, _, let runners, let bottles, let cards) = job {
                 // An account cookie past its date ends the session without
                 // asking Apple; the install waits for a sign-in like one
                 // Apple stopped.
@@ -1823,7 +1826,7 @@ public final class AppModel {
 
     /// The install to make again after a sign-in; nil for any other job.
     private static func retry(of job: Job) -> Retry? {
-        guard case .installGPTK(let version, _, let runners, let bottles, _) = job else { return nil }
+        guard case .installGPTK(let version?, _, let runners, let bottles, _) = job else { return nil }
         return .installs([GPTKInstall(version: version, runners: runners, bottles: bottles)])
     }
 
@@ -1834,6 +1837,10 @@ public final class AppModel {
     public static let dxmtNotOnD3DMetal =
         "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK."
     public static let dxmtNotUsed = "This bottle does not use DXMT."
+
+    /// What a CrossOver's GPTK install waits on without an Apple session:
+    /// the download needs one.
+    nonisolated public static let signInForGPTK = "Sign in with Apple to install GPTK."
 
     /// Why a bottle's GPTK row cannot be ticked while no CrossOver has
     /// Cuvee's GPTK or is ticked to get it.

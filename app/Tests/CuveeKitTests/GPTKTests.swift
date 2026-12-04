@@ -280,7 +280,7 @@ private func tickGPTK(_ model: AppModel) async {
     }
     // The session of the new sign-in, as its listing left it.
     #expect(used == model.appleSession)
-    #expect(used.signedInAt != session.signedInAt)
+    #expect(try #require(used).signedInAt != session.signedInAt)
     #expect(runners == [preview])
     #expect(model.results[ResultKey(.gptk, preview)] == .done)
 }
@@ -305,6 +305,19 @@ private func tickGPTK(_ model: AppModel) async {
     await model.apply()
     #expect(!model.isAskingForGPTKTerms)
     #expect(model.runners.first { $0.path == preview }?.gptk == .installed(version: "4.0 beta 2"))
+}
+
+/// A bottle's GPTK downloads nothing from Apple, so it neither asks for
+/// the terms nor lists a download.
+@Test @MainActor func aBottlesGPTKAloneAsksForNoTermsAndDownloadsNothing() async {
+    let bottle = Sample.bottleRoot.appending(path: "D3DMetal")
+    let (model, _) = signedInModel(PreviewEngine(scenario: .typical, stepDelay: .zero), terms: MemoryTermsStore())
+    await model.refresh()
+    model.setSelected(true, bottle, in: .gptk)
+    #expect(model.plannedDownloads.isEmpty)
+    await model.apply()
+    #expect(!model.isAskingForGPTKTerms)
+    #expect(model.results[ResultKey(.gptk, bottle)] == .done)
 }
 
 @Test @MainActor func decliningTheTermsDownloadsNothing() async {

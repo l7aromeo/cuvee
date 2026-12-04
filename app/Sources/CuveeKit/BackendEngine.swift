@@ -178,11 +178,23 @@ public struct BackendEngine: PatchEngine {
                     let report = try engine.restoreIdentity(runner: runner, bottles: bottles, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
-            case .installGPTK(let version, let session, let runners, let bottles, _):
+            case .installGPTK(nil, _, _, let bottles, _):
+                // No version names bottles alone: the engine takes GPTK's
+                // DLLs from a CrossOver that has Cuvee's GPTK, asking Apple
+                // nothing.
+                let bottles = bottles.map(Self.path(of:))
+                let token = CancelToken()
+                cancellation.onCancel { token.cancel() }
+                work = {
+                    let report = try engine.installGptkBottlesAlone(bottles: bottles, listener: listener, cancel: token)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
+            case .installGPTK(let version?, let session, let runners, let bottles, _):
                 let release: GptkRelease
                 let jar: CookieJar
                 do {
                     release = try Self.release(of: version)
+                    guard let session else { throw EngineError.appleSessionExpired(AppModel.signInForGPTK) }
                     jar = try Self.jar(session)
                 } catch {
                     continuation.finish(throwing: error)
