@@ -252,7 +252,7 @@ private func yaagl(
     #expect(
         yaagl(.partlyPatched, parts: parts).wineDetails == [
             "winemac.so: patched.", "dxmt.conf: not found.", "NVIDIA mode: not patched.",
-            "win32u.so: a build Cuvee does not know",
+            "win32u.so: not supported yet, left as shipped.",
         ])
 }
 

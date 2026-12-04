@@ -382,6 +382,9 @@ public final class AppModel {
     /// The leftover processes last written to the log, so a refresh that
     /// finds the same ones does not repeat it.
     private var loggedLeftovers: Set<UInt32> = []
+    /// The Log's lines on builds Cuvee does not support, as the last read
+    /// found them, so a read that finds the same ones again adds nothing.
+    private var loggedUnsupported: Set<String> = []
     /// Why the last Force Quit could not end a process, by its pid.
     private var forceQuitFailures: [UInt32: String] = [:]
     /// True while a Force Quit runs.
@@ -523,6 +526,79 @@ public final class AppModel {
         guard load == gamesSeeLoads else { return }
         gamesSee = read
         bottleGamesSee = bottleRead
+        logUnsupported()
+    }
+
+    /// Says in the Log why each build Cuvee does not support was left as
+    /// shipped, in the engine's words, which the cards leave out. A line
+    /// goes once for as long as reads keep finding it, and again if it
+    /// goes and comes back.
+    private func logUnsupported() {
+        var lines: [String] = []
+        for runner in runners {
+            lines += unsupportedParts(of: runner).compactMap(\.logLine)
+            let wine = UnsupportedPart.wine(of: runner)
+            for part in runner.wineParts {
+                if case .unrecognised(let reason) = part.state {
+                    lines.append("\(wine) is not supported yet: \(part.label): \(reason)")
+                }
+            }
+            for folder in runner.gptkFolders {
+                if case .unsupported(let reason)? = folder.identity {
+                    lines.append("\(UnsupportedPart.d3dmetal(of: folder)) is not supported yet: \(reason)")
+                }
+            }
+        }
+        for bottle in bottles {
+            for part in bottle.mirrorParts {
+                if case .unrecognised(let reason) = part.state {
+                    lines.append("\(bottle.name)'s \(part.label) is not supported yet: \(reason)")
+                }
+            }
+        }
+        var said = Set<String>()
+        for line in lines where !loggedUnsupported.contains(line) && said.insert(line).inserted {
+            appendLog(line)
+        }
+        loggedUnsupported = Set(lines)
+    }
+
+    /// Each part of `runner` left as shipped because Cuvee does not support
+    /// its build yet, as the runner's Games see and its bottles' read it,
+    /// each line once.
+    public func unsupportedParts(of runner: Runner) -> [UnsupportedPart] {
+        let read =
+            [gamesSee[runner.path]] + bottles.filter { $0.runner == runner.kind }.map { gamesSee(of: $0, on: runner) }
+        var parts: [UnsupportedPart] = []
+        for case .loaded(let games)? in read {
+            for reading in games.readings {
+                guard let file = reading.unsupported, let name = part(of: reading, on: runner) else { continue }
+                let part = UnsupportedPart(part: name, tells: reading.tells, file: file)
+                if !parts.contains(where: { $0.line == part.line }) { parts.append(part) }
+            }
+        }
+        return parts
+    }
+
+    /// The Wine of `runner` when Cuvee does not support its build: as Games
+    /// see read it, or, until then, as its status says it.
+    public func wineUnsupported(of runner: Runner) -> UnsupportedPart? {
+        let wine = UnsupportedPart.wine(of: runner)
+        if let read = unsupportedParts(of: runner).first(where: { $0.part == wine }) { return read }
+        let unknown = runner.wineParts.contains { if case .unrecognised = $0.state { true } else { false } }
+        return unknown ? UnsupportedPart(part: wine) : nil
+    }
+
+    /// The part a reading of `runner`'s files names in a plain line.
+    private func part(of reading: LayerReading, on runner: Runner) -> String? {
+        switch (reading.layer, reading.backend) {
+        case (.wine, _): return UnsupportedPart.wine(of: runner)
+        case (_, .d3dmetal?):
+            let folder = runner.gptkFolders.first { reading.source?.contains("/\($0.name)/") == true }
+            return folder.map(UnsupportedPart.d3dmetal) ?? GraphicsBackend.d3dmetal.title
+        case (.nvapi, .dxmt?): return UnsupportedPart.dxmtNVAPI
+        default: return nil
+        }
     }
 
     /// What games see in `bottle` when `runner` runs it.
@@ -791,7 +867,7 @@ public final class AppModel {
                 }
                 return .redo(
                     "Already reports the \(card(for: runner).title). Ticking it patches it again from scratch.")
-            case .unsupported(let reason): return .unavailable(reason)
+            case .unsupported(let reason): return .unavailable(wineUnsupported(of: runner)?.line ?? reason)
             case .missing: return .unavailable("Its Wine libraries were not found.")
             }
         case .gptk: return componentEligibility(runner.gptk, wanted: chosenGPTKVersion(for: runner)?.version)
@@ -1132,13 +1208,12 @@ public final class AppModel {
     }
 
     /// The GPTK folders a GPU identity run on `runner` leaves out, as the
-    /// engine does: those whose D3DMetal is no build it knows, each with its
-    /// reason.
+    /// engine does: those whose D3DMetal is no build it knows, each in its
+    /// plain line; the engine's reason goes to the Log.
     public func identityLeftOut(of runner: Runner) -> [String] {
         runner.gptkFolders.compactMap { folder in
-            guard case .unsupported(let reason) = folder.identity else { return nil }
-            let sentence = reason.hasSuffix(".") ? reason : reason + "."
-            return "\(folder.name) is left out of the GPU identity: \(sentence)"
+            guard case .unsupported = folder.identity else { return nil }
+            return UnsupportedPart(part: UnsupportedPart.d3dmetal(of: folder)).line
         }
     }
 

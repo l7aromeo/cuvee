@@ -57,7 +57,7 @@ pub use dmg::{Attached, DmgError, sweep as sweep_mounts};
 pub use dxmt::{DxmtError, DxmtPayload, DxmtSource, DxmtView, NvapiIdentity};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
-pub use games_see::{GamesSee, Layer, LayerReport, Remedy};
+pub use games_see::{GamesSee, Layer, LayerReport, Remedy, Unsupported};
 pub use github::{
     DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset,
     RunArtifact, WithheldBuild,

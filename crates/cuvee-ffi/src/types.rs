@@ -1285,6 +1285,27 @@ pub struct LayerReport {
     /// What the layer reports, in a few words; none when nothing could be
     /// read.
     pub tells: Option<String>,
+    /// The file of a build Cuvee does not know, left as the vendor shipped
+    /// it; none for a file that is missing, unreadable or partly patched.
+    pub unsupported: Option<Unsupported>,
+}
+
+/// A file of a build Cuvee does not know, so it does not patch it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Unsupported {
+    /// The file's name, such as `winemac.so`.
+    pub file: String,
+    /// Why the engine does not know it, in its own words, for the log.
+    pub detail: String,
+}
+
+impl From<core::Unsupported> for Unsupported {
+    fn from(unsupported: core::Unsupported) -> Self {
+        Unsupported {
+            file: unsupported.file,
+            detail: unsupported.detail,
+        }
+    }
 }
 
 /// What makes a disagreeing layer agree with Wine.
@@ -1343,6 +1364,7 @@ impl From<core::LayerReport> for LayerReport {
             remedies: report.remedies.into_iter().map(Into::into).collect(),
             left_as_is: report.left_as_is,
             tells: report.tells,
+            unsupported: report.unsupported.map(Into::into),
         }
     }
 }

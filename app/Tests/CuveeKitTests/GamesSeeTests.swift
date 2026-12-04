@@ -78,15 +78,16 @@ private let dxgiDisagreeing =
         LayerReport(
             layer: .wineDevices, backend: nil, source: "winemac.so", card: "NVIDIA GeForce RTX 5090", vendorId: 0x10DE,
             deviceId: 0x2B85, driver: "32.0.19.9999", whyUnknown: nil, disagreement: nil, remedies: [],
-            leftAsIs: nil, tells: nil),
+            leftAsIs: nil, tells: nil, unsupported: nil),
         LayerReport(
             layer: .dxgi, backend: .d3dMetal, source: "apple_gptk", card: nil, vendorId: 0x10DE, deviceId: 0x2684,
             driver: "32.0.16.2124", whyUnknown: "from the bottle", disagreement: dxgiDisagreeing,
-            remedies: [.gpuIdentity], leftAsIs: nil, tells: nil),
+            remedies: [.gpuIdentity], leftAsIs: nil, tells: nil, unsupported: nil),
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: "RTX 4090", vendorId: nil, deviceId: nil,
             driver: "999.99 (r57218_000)", whyUnknown: nil, disagreement: disagreeing, remedies: [.dxmt],
-            leftAsIs: nil, tells: nil),
+            leftAsIs: nil, tells: nil,
+            unsupported: Unsupported(file: "nvapi64.dll", detail: "its card name is found 2 times")),
     ])
     #expect(
         BackendEngine.gamesSee(seen).readings == [
@@ -96,7 +97,8 @@ private let dxgiDisagreeing =
                 whyUnknown: "from the bottle", disagreement: dxgiDisagreeing, remedies: [.gpuIdentity]),
             LayerReading(
                 layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: "RTX 4090", driver: "999.99 (r57218_000)",
-                disagreement: disagreeing, remedies: [.dxmt]),
+                disagreement: disagreeing, remedies: [.dxmt],
+                unsupported: UnsupportedFile(file: "nvapi64.dll", detail: "its card name is found 2 times")),
         ])
 }
 
@@ -464,7 +466,7 @@ private let macWine = LayerReading(layer: .wine, source: "winemac.so", whyUnknow
         LayerReport(
             layer: .wineDevices, backend: nil, source: "winemac.so", card: nil, vendorId: nil, deviceId: nil,
             driver: nil, whyUnknown: Sample.wineNamesMac, disagreement: nil, remedies: [], leftAsIs: nil,
-            tells: "This Mac's GPU")
+            tells: "This Mac's GPU", unsupported: nil)
     ])
     let games = BackendEngine.gamesSee(seen)
     #expect(games.tells(of: .wine) == "This Mac's GPU")
@@ -476,7 +478,7 @@ private let macWine = LayerReading(layer: .wine, source: "winemac.so", whyUnknow
 @Test @MainActor func aGPTKFolderTheIdentityLeavesOutIsNamedOnItsRowAndWhenTicked() async throws {
     let model = await loaded(.typical)
     let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
-    let leftOut = "apple_gptk3 is left out of the GPU identity: \(Sample.gptk3LeftOut)."
+    let leftOut = "D3DMetal 3.0 (apple_gptk3): not supported yet, left as shipped."
     #expect(model.identityLeftOut(of: preview) == [leftOut])
     #expect(!model.leftOutReasons.contains(leftOut))
     model.setSelected(true, preview.path, in: .wine)
@@ -486,9 +488,9 @@ private let macWine = LayerReading(layer: .wine, source: "winemac.so", whyUnknow
     #expect(model.identityLeftOut(of: yaagl).isEmpty)
 }
 
-@Test @MainActor func aReasonEndingInAFullStopIsNotGivenAnother() async throws {
+@Test @MainActor func aFolderWhoseVersionIsUnknownIsNamedByItsFolderAlone() async throws {
     let model = await loaded(.typical)
     var runner = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     runner.gptkFolders = [GPTKFolder(name: "apple_gptk3", version: nil, identity: .unsupported(reason: "Gone."))]
-    #expect(model.identityLeftOut(of: runner) == ["apple_gptk3 is left out of the GPU identity: Gone."])
+    #expect(model.identityLeftOut(of: runner) == ["D3DMetal (apple_gptk3): not supported yet, left as shipped."])
 }

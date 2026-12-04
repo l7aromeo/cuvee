@@ -70,6 +70,9 @@ const MOV_IMM64_OPCODES: std::ops::RangeInclusive<u8> = 0xB8..=0xBF;
 /// The prefix and opcode before the immediate.
 const MOV_IMM64_LEN: usize = 2;
 
+/// Why a file whose places hold some of an identity's bytes is left alone.
+pub(crate) const PARTLY_PATCHED: &str = "it is partly patched";
+
 /// What became of a build's NVAPI for one runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NvapiIdentity {
@@ -87,7 +90,10 @@ pub(crate) enum NvapiState {
     Original,
     /// The identity's bytes at every place, where they differ from DXMT's.
     Patched,
-    /// Not a file Cuvee can tell, for this reason.
+    /// Every place found, holding neither DXMT's bytes everywhere nor the
+    /// identity's.
+    PartlyPatched,
+    /// Not a build Cuvee can tell, for this reason.
     Unrecognised { why: String },
 }
 
@@ -104,9 +110,7 @@ pub(crate) fn inspect(data: &[u8], identity: &GpuIdentity) -> NvapiState {
         {
             NvapiState::Patched
         }
-        Ok(_) => NvapiState::Unrecognised {
-            why: "it is partly patched".into(),
-        },
+        Ok(_) => NvapiState::PartlyPatched,
         Err(why) => NvapiState::Unrecognised { why },
     }
 }
@@ -142,7 +146,7 @@ pub(crate) fn tells(data: &[u8], identities: &[GpuIdentity; 4]) -> NvapiIdentity
         Ok(found) if found.iter().all(|place| place.holds == Holds::Shipped) => {
             "it answers as DXMT ships it".to_owned()
         }
-        Ok(_) => "it is partly patched".to_owned(),
+        Ok(_) => PARTLY_PATCHED.to_owned(),
         Err(why) => why,
     };
     NvapiIdentity::AsShipped { why }
@@ -203,7 +207,7 @@ pub(crate) fn patch(data: &[u8], identity: &GpuIdentity) -> Result<Vec<u8>, Stri
     if found.iter().any(|place| place.holds != Holds::Shipped) {
         return Err(match inspect(data, identity) {
             NvapiState::Patched => "it is already patched".into(),
-            _ => "it is partly patched".into(),
+            _ => PARTLY_PATCHED.into(),
         });
     }
     let mut out = data.to_vec();

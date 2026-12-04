@@ -1,0 +1,80 @@
+import Foundation
+
+/// A file of a build Cuvee does not know yet, which it leaves as the vendor
+/// shipped it, as the engine read it.
+public struct UnsupportedFile: Sendable, Hashable {
+    /// The file's name, such as "winemac.so".
+    public var file: String
+    /// Why the engine does not know it, in its own words. It names offsets
+    /// and patterns, so it goes to the Log, never to a card.
+    public var detail: String
+
+    public init(file: String, detail: String) {
+        self.file = file
+        self.detail = detail
+    }
+}
+
+/// A part of a runner Cuvee leaves as shipped because it does not support
+/// its build yet, as one plain line says it on the runner's row and in its
+/// Games see card.
+public struct UnsupportedPart: Sendable, Hashable {
+    /// The part, as in "CrossOver 26.3's Wine" or "DXMT's NVAPI".
+    public var part: String
+    /// What it tells games, in the engine's few words; nil when the engine
+    /// could not read it.
+    public var tells: String?
+    /// The file the engine does not know; nil where only its row's state
+    /// says so.
+    public var file: UnsupportedFile?
+
+    public init(part: String, tells: String? = nil, file: UnsupportedFile? = nil) {
+        self.part = part
+        self.tells = tells
+        self.file = file
+    }
+
+    /// What follows the part's name in every line.
+    public static let leftAsShipped = "not supported yet, left as shipped."
+
+    /// The line, with what games see only where the engine read it.
+    public var line: String {
+        let line = "\(part): \(Self.leftAsShipped)"
+        guard let tells else { return line }
+        return "\(line) Games see \(Self.midSentence(tells))."
+    }
+
+    /// The Log's line, with the engine's own reason.
+    public var logLine: String? {
+        file.map { "\(part) is not supported yet: \($0.file): \($0.detail)" }
+    }
+
+    /// The engine's few words as they read after "Games see": "This Mac's
+    /// GPU" becomes "this Mac's GPU"; a card's name keeps its capitals.
+    static func midSentence(_ tells: String) -> String {
+        guard tells.hasPrefix(thisPrefix) else { return tells }
+        return "this" + tells.dropFirst(thisPrefix.count - 1)
+    }
+
+    /// How the engine starts the few words that name this Mac's own GPU.
+    private static let thisPrefix = "This "
+
+    /// The Wine of `runner`, named with its version's first two numbers,
+    /// as in "CrossOver 26.3's Wine".
+    public static func wine(of runner: Runner) -> String {
+        let version = runner.version.map { $0.split(separator: ".").prefix(shortVersionParts).joined(separator: ".") }
+        return "\([runner.name, version].compactMap { $0 }.joined(separator: " "))'s Wine"
+    }
+
+    /// A release's own number, as people say it: "26.3" of "26.3.0.41303".
+    private static let shortVersionParts = 2
+
+    /// The D3DMetal of the GPTK folder `folder`, as in "D3DMetal 3.0
+    /// (apple_gptk3)".
+    public static func d3dmetal(of folder: GPTKFolder) -> String {
+        "\(["D3DMetal", folder.version].compactMap { $0 }.joined(separator: " ")) (\(folder.name))"
+    }
+
+    /// DXMT's NVAPI, whose part is named by its backend and layer.
+    public static let dxmtNVAPI = "DXMT's NVAPI"
+}
