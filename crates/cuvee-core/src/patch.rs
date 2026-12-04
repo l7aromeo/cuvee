@@ -183,7 +183,12 @@ impl Inspection {
         for (index, sites) in layouts.iter().enumerate() {
             let inspection = Inspection::of(data.clone(), sites);
             match &inspection.state {
-                FileState::Unrecognised { reason } => reasons.push(reason.clone()),
+                // Layouts that miss the same way say so once.
+                FileState::Unrecognised { reason } => {
+                    if !reasons.contains(reason) {
+                        reasons.push(reason.clone());
+                    }
+                }
                 _ => known.push(Inspection {
                     layout: index,
                     ..inspection

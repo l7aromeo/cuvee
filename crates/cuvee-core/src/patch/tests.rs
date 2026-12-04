@@ -787,6 +787,15 @@ fn a_file_is_judged_by_the_one_layout_it_holds_forms_of() {
 }
 
 #[test]
+fn layouts_that_miss_for_the_same_reason_say_it_once() {
+    let unknown = build_b(&[0xAA; 4]);
+    assert_eq!(
+        Inspection::of_layouts(unknown.clone(), &[sites(), sites()]).state,
+        Inspection::of(unknown, &sites()).state
+    );
+}
+
+#[test]
 fn a_file_no_layout_knows_is_unrecognised_saying_why_for_each() {
     let FileState::Unrecognised { reason } =
         Inspection::of_layouts(build_b(&[0xAA; 4]), &layouts()).state
