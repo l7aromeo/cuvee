@@ -279,3 +279,67 @@ fn engine_helpers_report_a_refused_write_as_an_error() {
     assert!(remove_if_present(&file).is_err());
     assert!(!file.exists());
 }
+
+#[test]
+fn only_the_mac_s_own_listers_list_processes() {
+    for program in ["/bin/rm", "ps", "/bin/../bin/ps"] {
+        let why = refused(command_listing_processes(program));
+        assert!(why.contains("not a program that only lists"), "{why}");
+    }
+    for program in [PS, LSOF] {
+        command_listing_processes(program).unwrap();
+    }
+}
+
+#[test]
+fn only_the_mac_s_own_signal_sender_ends_processes() {
+    for program in ["/bin/rm", "kill"] {
+        let why = refused(command_ending_processes(program));
+        assert!(why.contains("not the program that ends"), "{why}");
+    }
+    command_ending_processes(KILL).unwrap();
+}
+
+#[test]
+fn only_a_program_known_to_read_is_started_to_read() {
+    for program in ["/bin/rm", "defaults", "/usr/bin/../../bin/rm"] {
+        let why = refused(command_reading(Path::new(program)));
+        assert!(why.contains("not a program that only reads"), "{why}");
+    }
+    command_reading(Path::new(DEFAULTS)).unwrap();
+}
+
+#[test]
+fn a_test_s_stand_in_reads_only_from_among_the_test_folders() {
+    let dir = tempdir();
+    let stand_in = dir.path().join("defaults");
+    std::fs::write(&stand_in, "#!/bin/sh\n").unwrap();
+    command_reading(&stand_in).unwrap();
+    // Neither a path through the test folders nor a link in them leads out.
+    std::os::unix::fs::symlink("/bin/rm", dir.path().join("rm")).unwrap();
+    for program in [
+        dir.path().join("../../../../../../../../../../bin/rm"),
+        dir.path().join("rm"),
+        dir.path().join("missing"),
+    ] {
+        refused(command_reading(&program));
+    }
+}
+
+#[test]
+fn a_file_s_time_is_set_inside_the_disk_alone() {
+    let (disk, outside) = confined();
+    let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let inside = disk.path().join("record");
+    std::fs::write(&inside, b"").unwrap();
+    fs::set_modified(&inside, then).unwrap();
+    assert_eq!(
+        std::fs::metadata(&inside).unwrap().modified().unwrap(),
+        then
+    );
+    let out = outside.path().join("record");
+    std::fs::write(&out, b"").unwrap();
+    let before = std::fs::metadata(&out).unwrap().modified().unwrap();
+    refused(fs::set_modified(&out, then));
+    assert_eq!(std::fs::metadata(&out).unwrap().modified().unwrap(), before);
+}

@@ -34,13 +34,6 @@ const CODE_RESOURCES: &str = "_CodeSignature/CodeResources";
 /// has opened it and Gatekeeper accepted it.
 const QUARANTINE_ATTR: &str = "com.apple.quarantine";
 const QUARANTINE_USER_APPROVED: u32 = 0x0040;
-/// Process lister that ships with macOS; `comm` is the executable's path.
-const PS: &str = "/bin/ps";
-/// Lister of open files that ships with macOS.
-const LSOF: &str = "/usr/sbin/lsof";
-/// Signal sender that ships with macOS. Force Quit sends `-KILL`, which a
-/// leftover Wine process cannot ignore as the two seen ignored `-TERM`.
-const KILL: &str = "/bin/kill";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrossOverInstall {
@@ -572,7 +565,7 @@ pub(crate) struct Ps;
 
 impl ProcessProbe for Ps {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
-        let output = crate::fsx::command_listing_processes(PS)
+        let output = crate::fsx::command_listing_processes(crate::fsx::PS)
             .and_then(|mut ps| ps.args(["-axww", "-o", "comm="]).output())
             .map_err(|e| format!("ps could not be started: {e}"))?;
         if !output.status.success() {
@@ -587,12 +580,12 @@ impl ProcessProbe for Ps {
     fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
         listed_wine_processes(
             || {
-                crate::fsx::command_listing_processes(PS)
+                crate::fsx::command_listing_processes(crate::fsx::PS)
                     .and_then(|mut ps| ps.args(["-axww", "-o", "pid=,comm="]).output())
                     .map_err(|e| format!("ps could not be started: {e}"))
             },
             |pids| {
-                crate::fsx::command_listing_processes(LSOF)
+                crate::fsx::command_listing_processes(crate::fsx::LSOF)
                     .and_then(|mut lsof| lsof.args(["-n", "-P", "-F", "pn", "-p", pids]).output())
                     .map_err(|e| format!("lsof could not be started: {e}"))
             },
@@ -601,7 +594,7 @@ impl ProcessProbe for Ps {
 
     fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
         signalled(
-            crate::fsx::command_ending_processes(KILL)
+            crate::fsx::command_ending_processes(crate::fsx::KILL)
                 .and_then(|mut kill| kill.args(["-KILL", &pid.to_string()]).output())
                 .map_err(|e| format!("kill could not be started: {e}")),
         )
