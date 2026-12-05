@@ -20,7 +20,7 @@ use crate::report::{FileReport, FileState, Outcome, WRITTEN_AGAIN_UNCHANGED};
 /// Signs and checks binaries. The engine signs after every change because
 /// macOS refuses to load a Mach-O whose code no longer matches its
 /// signature.
-pub trait Signer: Send + Sync {
+pub(crate) trait Signer: Send + Sync {
     /// Signs `path` ad hoc, replacing any signature, under `identifier`
     /// when given.
     fn sign(&self, path: &Path, identifier: Option<&str>) -> Result<(), String>;
