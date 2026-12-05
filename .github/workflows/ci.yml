@@ -60,7 +60,7 @@ jobs:
           name: rust-test-results
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
-      - name: Third-party notices match Cargo.lock, the Swift packages and the fonts
+      - name: Third-party notices match Cargo.lock and the Swift packages
         run: just check-notices
 
   # The DMG as the release job builds it, signed ad hoc, on the same image
