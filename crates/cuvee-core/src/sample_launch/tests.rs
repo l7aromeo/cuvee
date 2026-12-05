@@ -337,3 +337,27 @@ fn a_lock_declaration_that_cannot_be_read_is_refused() {
     let error = apply_locks(built.path()).unwrap_err();
     assert!(matches!(error, Error::NotSampleDisk { .. }), "{error}");
 }
+
+#[test]
+fn a_scenario_s_launch_runs_on_a_copy_named_after_this_process() {
+    let built = built();
+    let scenario = built.path().file_name().unwrap().to_str().unwrap();
+    let launch = sample_launch(scenario).unwrap();
+    assert_eq!(
+        launch,
+        crate::paths::sample_disks().join(format!("{}-{scenario}", std::process::id()))
+    );
+    assert_eq!(read(&launch), BUILT);
+    std::fs::remove_dir_all(launch).unwrap();
+}
+
+#[test]
+fn a_lock_declaration_that_cannot_be_opened_is_an_error_not_no_locks() {
+    let built = built();
+    std::fs::create_dir(built.path().join(SAMPLE_LOCKS)).unwrap();
+    let error = apply_locks(built.path()).unwrap_err();
+    assert!(
+        matches!(&error, Error::Io { path, .. } if *path == built.path().join(SAMPLE_LOCKS)),
+        "{error}"
+    );
+}
