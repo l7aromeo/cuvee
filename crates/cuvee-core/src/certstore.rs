@@ -35,11 +35,11 @@ const PROPERTY_FLAG: u32 = 1;
 const PROPERTY_HEADER: usize = 12;
 
 /// Label of the trusted root in reports.
-pub const TRUSTED_ROOT: &str = "Trusted root";
+pub(crate) const TRUSTED_ROOT: &str = "Trusted root";
 
 /// The SHA-1 thumbprint of `certificate`, in upper-case hex as Windows
 /// names the key.
-pub fn thumbprint(certificate: &Certificate) -> Result<String, String> {
+pub(crate) fn thumbprint(certificate: &Certificate) -> Result<String, String> {
     let der = certificate.to_der().map_err(|e| e.to_string())?;
     Ok(der_thumbprint(&der))
 }
@@ -90,7 +90,7 @@ fn certificate_in(blob: &[u8]) -> Option<&[u8]> {
 }
 
 /// The trusted-root key a prefix has, or would have, for one certificate.
-pub struct RootTrust {
+pub(crate) struct RootTrust {
     pub user_reg: PathBuf,
     /// The thumbprints this engine added, one per line.
     pub added_record: PathBuf,
@@ -131,7 +131,7 @@ impl RootTrust {
     /// Whether `root` is trusted: [`FileState::Patched`] when this engine
     /// added it, [`FileState::OwnValues`] when the key is someone else's or
     /// no longer holds the certificate.
-    pub fn state(&self, root: &Certificate) -> FileState {
+    pub(crate) fn state(&self, root: &Certificate) -> FileState {
         match self.try_state(root) {
             Ok(state) => state,
             Err(_) if !self.user_reg.exists() => FileState::Missing,
@@ -158,7 +158,7 @@ impl RootTrust {
         })
     }
 
-    pub fn status(&self, root: &Certificate) -> FileReport {
+    pub(crate) fn status(&self, root: &Certificate) -> FileReport {
         let state = self.state(root);
         self.report(state.clone(), state, Outcome::Unchanged)
     }
@@ -168,7 +168,7 @@ impl RootTrust {
     /// that its key still holds: a root of a chain Cuvee no longer signs
     /// with. Done on every call, so a run that stopped after making a new
     /// chain leaves no earlier root trusted.
-    pub fn set(&self, root: &Certificate) -> FileReport {
+    pub(crate) fn set(&self, root: &Certificate) -> FileReport {
         let before = self.state(root);
         let outcome = match before {
             FileState::Missing | FileState::Unrecognised { .. } => Outcome::Unchanged,
@@ -259,7 +259,7 @@ impl RootTrust {
 
     /// Takes out every root this engine added that its key still holds,
     /// and forgets the record. `root` is the current one, for the report.
-    pub fn unset(&self, root: &Certificate) -> FileReport {
+    pub(crate) fn unset(&self, root: &Certificate) -> FileReport {
         let before = self.state(root);
         let outcome = match self.try_unset() {
             Ok(true) => Outcome::Removed,

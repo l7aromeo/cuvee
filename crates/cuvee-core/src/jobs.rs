@@ -76,10 +76,12 @@ impl CancelToken {
     }
 }
 
-/// A sink that hears nothing.
+/// A sink that hears nothing, for tests that run a job for its result.
+#[cfg(test)]
 #[derive(Debug, Default, Clone, Copy)]
-pub struct NoSink;
+pub(crate) struct NoSink;
 
+#[cfg(test)]
 impl JobSink for NoSink {
     fn step(&self, _: &str) {}
     fn log(&self, _: &str) {}
@@ -128,7 +130,7 @@ impl TargetOutcome {
 /// otherwise refusals beside changes make it PartlyDone, refusals alone
 /// Refused, changes alone Done, and nothing at all Unchanged. Reasons are
 /// prefixed with the file's label.
-pub fn fold(files: &[FileReport]) -> TargetOutcome {
+pub(crate) fn fold(files: &[FileReport]) -> TargetOutcome {
     let reasons = |pick: fn(&Outcome) -> Option<&String>| -> Vec<String> {
         files
             .iter()

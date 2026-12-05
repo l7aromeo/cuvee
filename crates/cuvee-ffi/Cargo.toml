@@ -21,6 +21,10 @@ uniffi.workspace = true
 cuvee-core = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 
+# Not the workspace's: UniFFI's generated code needs `unsafe`.
+[lints.rust]
+unreachable_pub = "warn"
+
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"

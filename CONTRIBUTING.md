@@ -36,7 +36,9 @@ You need a Mac with:
 - [just](https://github.com/casey/just), the task runner. `just` alone lists
   every recipe, and the `justfile` is the authority on each;
 - [cargo-nextest](https://nexte.st/), which runs the Rust tests
-  (`cargo install cargo-nextest --locked`).
+  (`cargo install cargo-nextest --locked`);
+- [cargo-machete](https://github.com/bnjbvr/cargo-machete), which finds
+  dependencies no code uses (`cargo install cargo-machete --locked`).
 
 A few more tools are needed only for the checks named beside them:
 
@@ -76,7 +78,11 @@ just check
 
 It runs `cargo fmt --check`, `swift-format lint --strict`, clippy with
 warnings as errors, rustdoc with warnings as errors (so a broken link in a doc
-comment fails), the Rust tests, the Swift tests and the changelog check.
+comment fails), cargo-machete, the Rust tests, the Swift tests and the
+changelog check. Clippy also reports unused Rust code: the workspace's
+`unreachable_pub` lint keeps an item no other crate reaches `pub(crate)`,
+where `dead_code` sees it once nothing calls it. The Swift tests build with
+warnings as errors, so an unused value or a deprecated call fails them too.
 cargo-nextest runs the Rust tests, each in its own process, under the
 profiles in `.config/nextest.toml`: locally it stops at the first failure,
 and CI's `ci` profile reports every failure instead. `cargo test` then runs

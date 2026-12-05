@@ -44,7 +44,7 @@ pub enum DmgError {
 
 /// An image attached read-only; detached when dropped.
 #[derive(Debug)]
-pub struct Attached {
+pub(crate) struct Attached {
     mount_point: PathBuf,
     attached: bool,
 }
@@ -55,7 +55,7 @@ impl Attached {
     /// one, is detached again and refused. hdiutil refuses an image already
     /// attached elsewhere, opened in the Finder say, as busy, and leaves
     /// that mount alone.
-    pub fn attach(image: &Path, mount_root: &Path) -> Result<Attached, DmgError> {
+    pub(crate) fn attach(image: &Path, mount_root: &Path) -> Result<Attached, DmgError> {
         fs::create_dir_all(mount_root).map_err(|source| DmgError::Io {
             path: mount_root.to_path_buf(),
             source,
@@ -94,12 +94,12 @@ impl Attached {
         }
     }
 
-    pub fn mount_point(&self) -> &Path {
+    pub(crate) fn mount_point(&self) -> &Path {
         &self.mount_point
     }
 
     /// Detaches the image, reporting a failure the drop would only try.
-    pub fn detach(mut self) -> Result<(), DmgError> {
+    pub(crate) fn detach(mut self) -> Result<(), DmgError> {
         self.attached = false;
         detach(&self.mount_point)
     }
@@ -122,7 +122,7 @@ impl Drop for Attached {
 /// A mount is told by its device, which differs from the root's, rather
 /// than by `hdiutil info`: that list leaves out images still attached
 /// while another image is being attached or detached, anywhere on the Mac.
-pub fn sweep(mount_root: &Path) -> Result<Vec<PathBuf>, DmgError> {
+pub(crate) fn sweep(mount_root: &Path) -> Result<Vec<PathBuf>, DmgError> {
     let io = |source: std::io::Error| DmgError::Io {
         path: mount_root.to_path_buf(),
         source,

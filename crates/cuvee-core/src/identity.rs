@@ -4,7 +4,7 @@
 use crate::error::{Error, Result};
 
 /// NVIDIA's PCI vendor id.
-pub const NVIDIA_VENDOR_ID: u16 = 0x10DE;
+pub(crate) const NVIDIA_VENDOR_ID: u16 = 0x10DE;
 
 /// NV_GPU_ARCHITECTURE_* and NV_GPU_ARCH_IMPLEMENTATION_* from NVIDIA's
 /// nvapi.h, as NvAPI_GPU_GetArchInfo returns them.
@@ -13,20 +13,20 @@ pub const NVIDIA_VENDOR_ID: u16 = 0x10DE;
 /// (2026-11-10): the architectures at lines 2770-2771, the implementations
 /// at lines 2870-2874. NVIDIA publishes implementations for no other Ada or
 /// Blackwell chip, which is why no other card can be offered.
-pub mod arch {
+pub(crate) mod arch {
     /// AD100: the RTX 40 series.
-    pub const AD100: u32 = 0x190;
+    pub(crate) const AD100: u32 = 0x190;
     /// AD102: the RTX 4090 chip.
-    pub const AD102: u32 = 0x2;
+    pub(crate) const AD102: u32 = 0x2;
     /// AD103: the RTX 4080 chip.
-    pub const AD103: u32 = 0x3;
+    pub(crate) const AD103: u32 = 0x3;
     /// AD104: the RTX 4070 chip, and what D3DMetal 4.0b3 reports out of the
     /// box.
-    pub const AD104: u32 = 0x4;
+    pub(crate) const AD104: u32 = 0x4;
     /// GB200: the RTX 50 series.
-    pub const GB200: u32 = 0x1B0;
+    pub(crate) const GB200: u32 = 0x1B0;
     /// GB202: the RTX 5090 chip.
-    pub const GB202: u32 = 0x2;
+    pub(crate) const GB202: u32 = 0x2;
 }
 
 /// A card a runner can be made to report: a desktop GeForce whose every
@@ -135,7 +135,7 @@ const CROSSOVER_BRANCH: &str = "r999_99";
 const YAAGL_BRANCH: &str = "r57218_000";
 
 /// CrossOver's identity for each card, in the order of [`Card::ALL`].
-pub const CROSSOVER_IDENTITIES: [GpuIdentity; 4] = [
+pub(crate) const CROSSOVER_IDENTITIES: [GpuIdentity; 4] = [
     with_driver(Card::ALL[0], CUVEE_DRIVER, CROSSOVER_BRANCH),
     with_driver(Card::ALL[1], CUVEE_DRIVER, CROSSOVER_BRANCH),
     with_driver(Card::ALL[2], CUVEE_DRIVER, CROSSOVER_BRANCH),
@@ -143,7 +143,7 @@ pub const CROSSOVER_IDENTITIES: [GpuIdentity; 4] = [
 ];
 
 /// Yaagl's identity for each card, in the order of [`Card::ALL`].
-pub const YAAGL_IDENTITIES: [GpuIdentity; 4] = [
+pub(crate) const YAAGL_IDENTITIES: [GpuIdentity; 4] = [
     with_driver(Card::ALL[0], CUVEE_DRIVER, YAAGL_BRANCH),
     with_driver(Card::ALL[1], CUVEE_DRIVER, YAAGL_BRANCH),
     with_driver(Card::ALL[2], CUVEE_DRIVER, YAAGL_BRANCH),
@@ -152,14 +152,14 @@ pub const YAAGL_IDENTITIES: [GpuIdentity; 4] = [
 
 /// Room for the card name in winemac.so: three 8-byte immediates, one byte
 /// of which is the terminator.
-pub const MAX_NAME_LEN: usize = 23;
+pub(crate) const MAX_NAME_LEN: usize = 23;
 
 /// NvAPI_GPU_GetFullName's answer in D3DMetal is one 8-byte immediate.
-pub const NVAPI_NAME_LEN: usize = 8;
+pub(crate) const NVAPI_NAME_LEN: usize = 8;
 
 /// A branch string such as `r616_41`, stored with its terminator in one
 /// 8-byte immediate.
-pub const BRANCH_LEN: usize = 7;
+pub(crate) const BRANCH_LEN: usize = 7;
 
 /// Major and minor fields of the Windows-style driver version strings this
 /// engine writes. NVIDIA's own strings for the 5xx and 6xx drivers start

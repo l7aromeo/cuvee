@@ -22,7 +22,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use super::error::{DxmtError, io_at};
-use super::nvapi::{self, NvapiIdentity};
+use super::nvapi;
 use crate::identity::Card;
 use crate::macho::{CPU_TYPE_X86_64, MH_MAGIC_64, read_u32};
 use crate::runner::RunnerKind;
@@ -70,13 +70,10 @@ const PRIVATE: u32 = 0o700;
 /// A recognised DXMT build in Cuvee's layout: `x86_64-windows`,
 /// `i386-windows` and `x86_64-unix` under one folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DxmtPayload {
+pub(crate) struct DxmtPayload {
     root: PathBuf,
     build: String,
     d3d12: bool,
-    /// What became of NVAPI for each kind's cards, in the order of
-    /// [`RunnerKind::ALL`] and [`Card::ALL`].
-    nvapi: [[NvapiIdentity; 4]; 2],
 }
 
 impl DxmtPayload {
@@ -134,60 +131,41 @@ impl DxmtPayload {
         builder.create(&nvapi_dir).map_err(io_at(&nvapi_dir))?;
         // Each copy's kind and card folders, made as they are needed.
         builder.recursive(true);
-        let variant = |runner: RunnerKind, card: Card| -> Result<NvapiIdentity, DxmtError> {
-            let identity = runner.identity(card);
-            let (data, outcome) = match nvapi::patch(&shipped, identity) {
-                Ok(patched) => (patched, NvapiIdentity::Patched { card }),
-                // A build that names no card has nothing to tell.
-                Err(_) if nvapi::inspect(&shipped, identity) == nvapi::NvapiState::TellsNoCard => {
-                    (shipped.clone(), NvapiIdentity::NoCard)
+        // A copy Cuvee cannot patch, or one that names no card, is kept as
+        // DXMT ships it. What each tells is read from the file it installs
+        // (`install::view`), never kept here.
+        for runner in RunnerKind::ALL {
+            for card in Card::ALL {
+                let data = nvapi::patch(&shipped, runner.identity(card))
+                    .unwrap_or_else(|_| shipped.clone());
+                let to = nvapi_dll(into, runner, card);
+                if let Some(dir) = to.parent() {
+                    builder.create(dir).map_err(io_at(dir))?;
                 }
-                Err(why) => (shipped.clone(), NvapiIdentity::AsShipped { why }),
-            };
-            let to = nvapi_dll(into, runner, card);
-            if let Some(dir) = to.parent() {
-                builder.create(dir).map_err(io_at(dir))?;
+                fs::write(&to, data).map_err(io_at(&to))?;
             }
-            fs::write(&to, data).map_err(io_at(&to))?;
-            Ok(outcome)
-        };
-        let per_card = |runner: RunnerKind| -> Result<[NvapiIdentity; 4], DxmtError> {
-            let [a, b, c, d] = Card::ALL;
-            Ok([
-                variant(runner, a)?,
-                variant(runner, b)?,
-                variant(runner, c)?,
-                variant(runner, d)?,
-            ])
-        };
+        }
         Ok(DxmtPayload {
             root: into.to_path_buf(),
             build: build.to_owned(),
             d3d12,
-            nvapi: [per_card(RunnerKind::ALL[0])?, per_card(RunnerKind::ALL[1])?],
         })
     }
 
     /// The folder holding the build's three folders.
-    pub fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
     /// The build as people read it: a release's tag, such as `v0.80`, or a
     /// commit's short id.
-    pub fn build(&self) -> &str {
+    pub(crate) fn build(&self) -> &str {
         &self.build
     }
 
     /// Whether the build has Direct3D 12.
-    pub fn has_d3d12(&self) -> bool {
+    pub(crate) fn has_d3d12(&self) -> bool {
         self.d3d12
-    }
-
-    /// What became of NVAPI for runners of `runner`'s kind made to report
-    /// `card`.
-    pub fn nvapi(&self, runner: RunnerKind, card: Card) -> &NvapiIdentity {
-        &self.nvapi[kind_index(runner)][card.index()]
     }
 
     /// The `nvapi64.dll` to install for runners of `runner`'s kind made to
@@ -236,14 +214,6 @@ fn card_folder(card: Card) -> &'static str {
         Card::Rtx5090 => "rtx5090",
         Card::Rtx4070 => "rtx4070",
         Card::Rtx4080 => "rtx4080",
-    }
-}
-
-/// Where `runner`'s kind is in [`RunnerKind::ALL`].
-fn kind_index(runner: RunnerKind) -> usize {
-    match runner {
-        RunnerKind::CrossOver => 0,
-        RunnerKind::Yaagl => 1,
     }
 }
 

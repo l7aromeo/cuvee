@@ -34,7 +34,7 @@ const CODESIGN: &str = "/usr/bin/codesign";
 
 /// [`Signer`] backed by `/usr/bin/codesign`.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Codesign;
+pub(crate) struct Codesign;
 
 impl Signer for Codesign {
     fn sign(&self, path: &Path, identifier: Option<&str>) -> Result<(), String> {

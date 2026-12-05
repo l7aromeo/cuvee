@@ -129,7 +129,7 @@ type Result<T> = std::result::Result<T, ListingError>;
 /// in any case; such an entry must then be shaped exactly as seen before.
 /// Entries without a file to download are left out; when that leaves none,
 /// the Apple ID is not entitled to GPTK.
-pub fn gptk_releases(body: &[u8]) -> Result<Vec<GptkRelease>> {
+pub(crate) fn gptk_releases(body: &[u8]) -> Result<Vec<GptkRelease>> {
     let root: Value = serde_json::from_slice(body).map_err(|_| ListingError::NotJson)?;
     let root = root.as_object().ok_or(ListingError::NotAnObject)?;
     let code = field(root, "resultCode", "the answer")?;

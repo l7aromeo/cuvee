@@ -10,7 +10,6 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use rsa::pkcs1v15::SigningKey;
@@ -31,7 +30,7 @@ use crate::authenticode::issued_by;
 
 /// RSA modulus size for both keys: 3072 bits is 128-bit security
 /// (NIST SP 800-57), enough for the certificates' whole lifetime.
-pub const KEY_BITS: usize = 3072;
+pub(crate) const KEY_BITS: usize = 3072;
 /// The step a job shows while it reads the signing key. macOS may hold the
 /// read until the user answers its Keychain prompt, so the window says what
 /// the run waits on rather than an earlier step.
@@ -62,12 +61,14 @@ pub trait KeyStore: Send + Sync {
     fn save(&self, key: &[u8]) -> Result<(), String>;
 }
 
-/// A [`KeyStore`] in memory, for tests and previews.
+/// A [`KeyStore`] in memory, for tests.
+#[cfg(test)]
 #[derive(Default)]
-pub struct MemoryKeyStore {
-    key: Mutex<Option<Vec<u8>>>,
+pub(crate) struct MemoryKeyStore {
+    key: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
+#[cfg(test)]
 impl KeyStore for MemoryKeyStore {
     fn load(&self) -> Result<Option<Vec<u8>>, String> {
         let key = self.key.lock().map_err(|_| POISONED.to_owned())?;
@@ -82,6 +83,7 @@ impl KeyStore for MemoryKeyStore {
 }
 
 /// Why a [`MemoryKeyStore`] cannot be used: a thread panicked holding it.
+#[cfg(test)]
 const POISONED: &str = "the key store was left unusable by a crash";
 
 /// Why the signing chain could not be loaded or made.
@@ -105,7 +107,7 @@ fn crypto(error: impl fmt::Display) -> SigningError {
 
 /// How [`load_or_create`] came by the chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Origin {
+pub(crate) enum Origin {
     /// The chain kept before.
     Loaded,
     /// A new chain, because none was kept or what was kept did not belong
@@ -114,7 +116,7 @@ pub enum Origin {
 }
 
 /// The leaf that signs, the root that issued it, and the leaf's key.
-pub struct SigningIdentity {
+pub(crate) struct SigningIdentity {
     root: Certificate,
     leaf: Certificate,
     key: RsaPrivateKey,
@@ -132,12 +134,12 @@ impl fmt::Debug for SigningIdentity {
 
 impl SigningIdentity {
     /// The certificate bottles must trust.
-    pub fn root(&self) -> &Certificate {
+    pub(crate) fn root(&self) -> &Certificate {
         &self.root
     }
 
     /// The certificate signatures are made with.
-    pub fn leaf(&self) -> &Certificate {
+    pub(crate) fn leaf(&self) -> &Certificate {
         &self.leaf
     }
 
@@ -256,7 +258,7 @@ fn serial() -> Result<SerialNumber, SigningError> {
 /// together: a root that did not issue the leaf, a certificate not valid
 /// now, or a key that is not the leaf's. A key store that cannot be read
 /// is an error, never a reason to make a new chain.
-pub fn load_or_create(
+pub(crate) fn load_or_create(
     dir: &Path,
     store: &dyn KeyStore,
 ) -> Result<(SigningIdentity, Origin), SigningError> {
@@ -391,6 +393,7 @@ pub(crate) mod testing {
     /// A key store holding `identity`'s key, with its certificates written
     /// to `dir`, so [`super::load_or_create`] loads it rather than making
     /// a chain of full-size keys.
+    #[cfg(test)]
     pub(crate) fn kept(dir: &std::path::Path, identity: &SigningIdentity) -> super::MemoryKeyStore {
         use super::KeyStore;
         use rsa::pkcs8::EncodePrivateKey;

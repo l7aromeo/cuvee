@@ -9,7 +9,9 @@ mod version;
 
 pub use install::{DllSignature, GptkKind, GptkSource};
 pub use payload::{Payload, PayloadError, Verifier};
-pub use version::{GptkVersion, Prerelease};
+pub use version::GptkVersion;
+#[cfg(test)]
+pub(crate) use version::Prerelease;
 
 #[cfg(test)]
 mod tests;

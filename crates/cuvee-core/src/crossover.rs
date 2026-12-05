@@ -568,7 +568,7 @@ fn open_files(lsof: &str) -> std::collections::BTreeMap<u32, Vec<PathBuf>> {
 /// process shows by its Windows path, so `lsof` lists the files it has
 /// open.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Ps;
+pub(crate) struct Ps;
 
 impl ProcessProbe for Ps {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
