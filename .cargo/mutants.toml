@@ -3,6 +3,9 @@
 # NEXTEST_PROFILE names (`just mutants` sets `mutants`).
 test_tool = "nextest"
 
+# How many mutants run at a time is not read from this file: `just mutants`
+# sets it, and the justfile says how to change it.
+
 # uniffi-bindgen is UniFFI's generator behind a two-line main; there is
 # nothing of ours in it to test.
 exclude_globs = ["crates/uniffi-bindgen/**"]

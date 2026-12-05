@@ -104,10 +104,15 @@ and CI's `ci` profile reports every failure instead. `cargo test` then runs
 the doc tests, which nextest cannot. CI runs the same recipe on every pull
 request on macos-15, the oldest macOS Cuvee runs on, then
 `just check-notices`. Once both pass, it mutation-tests the Rust lines the
-pull request changed, in three shards. Beside them, it packs the DMG
-with `just dmg` and checks it with `just check-dmg` on the release job's image,
-xcode-27 with Xcode 27.2, then runs the UI tests on that app with
-`just ui-test`.
+pull request changed, in three shards of two mutants at a time. Beside
+them, it packs the DMG with `just dmg` and checks it with `just check-dmg`
+on the release job's image, xcode-27 with Xcode 27.2, then runs the UI
+tests on that app with `just ui-test`.
+
+`just mutants` mutation-tests the Rust code, four mutants at a time; set
+`CARGO_MUTANTS_JOBS` or pass `-j <n>` to run another number. Each mutant
+running at once takes its own copy of the tree and its own build, about
+9 GB here.
 
 `just fmt` formats the Rust with rustfmt and the Swift with the swift-format
 that comes with Xcode. `.swift-format` keeps swift-format's defaults except
