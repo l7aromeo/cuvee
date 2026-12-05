@@ -1064,7 +1064,8 @@ fn in_order(mut layers: Vec<LayerReport>) -> GamesSee {
 
 /// What `row` reports, in a few words (rule 2): the short name of its
 /// card, the Apple GPU, no card, or its PCI ids, named where an identity
-/// Cuvee knows has them.
+/// Cuvee knows has them; one id alone says which it is, as the sentence
+/// beside it does.
 fn tells(row: &LayerReport) -> Option<String> {
     if let Some(card) = &row.card {
         let short = known_identities().find(|identity| identity.name == card.as_str());
@@ -1076,12 +1077,24 @@ fn tells(row: &LayerReport) -> Option<String> {
     if row.no_card {
         return Some(NO_CARD.to_owned());
     }
-    let (vendor, device) = row.vendor_id.zip(row.device_id)?;
+    let (Some(vendor), Some(device)) = (row.vendor_id, row.device_id) else {
+        return one_id(row.vendor_id, row.device_id);
+    };
     let known = known_identities().find(|i| i.vendor_id == vendor && i.device_id == device);
     Some(known.map_or_else(
         || format!("{vendor:04X}:{device:04X}"),
         |identity| identity.nvapi_name.to_owned(),
     ))
+}
+
+/// A row's PCI id when it read only one of the two, saying which:
+/// `vendor 106B` or `device 66AF`; `None` for both or neither.
+fn one_id(vendor: Option<u16>, device: Option<u16>) -> Option<String> {
+    match (vendor, device) {
+        (Some(vendor), None) => Some(format!("vendor {vendor:04X}")),
+        (None, Some(device)) => Some(format!("device {device:04X}")),
+        (Some(_), Some(_)) | (None, None) => None,
+    }
 }
 
 /// What each layer of a CrossOver tells, with remedies toward `card`.
@@ -1203,6 +1216,25 @@ fn pci(vendor: u16, device: u16) -> String {
         .map(|i| format!(" ({})", i.nvapi_name))
         .unwrap_or_default();
     format!("{vendor:04X}:{device:04X}{name}")
+}
+
+/// A driver as the window shows it: NVIDIA's own `621.24` for Windows'
+/// `32.0.16.2124`, so one driver never reads two ways on one page;
+/// NVAPI's form, and anything not in either shape, as read.
+pub fn shown_driver(read: &str) -> String {
+    let windows = read.split('.').count() == WINDOWS_DRIVER_GROUPS;
+    match driver_number(read) {
+        Some(number) if windows => {
+            let hundredths = 10u32.pow(NVAPI_DRIVER_DECIMALS as u32);
+            format!(
+                "{}.{:0width$}",
+                number / hundredths,
+                number % hundredths,
+                width = NVAPI_DRIVER_DECIMALS
+            )
+        }
+        _ => read.to_owned(),
+    }
 }
 
 /// A driver as NVIDIA numbers it, in hundredths, from NVAPI's
@@ -1367,9 +1399,7 @@ fn short_of_card(row: &LayerReport, told: &[Told], own: &GpuIdentity, apart: boo
     }
     let ids = match (row.vendor_id, row.device_id) {
         (Some(vendor), Some(device)) => Some(format!("device {}", pci(vendor, device))),
-        (Some(vendor), None) => Some(format!("vendor {vendor:04X}")),
-        (None, Some(device)) => Some(format!("device {device:04X}")),
-        (None, None) => None,
+        (vendor, device) => one_id(vendor, device),
     };
     let names_a_card = row
         .tells
@@ -1389,7 +1419,10 @@ fn short_of_card(row: &LayerReport, told: &[Told], own: &GpuIdentity, apart: boo
     };
     match (other, &row.driver) {
         (Some(other), _) => format!("{subject} reports {other}, not the {card}."),
-        (None, Some(driver)) => format!("{subject} reports driver {driver}, not the {card}'s."),
+        (None, Some(driver)) => format!(
+            "{subject} reports driver {}, not the {card}'s.",
+            shown_driver(driver)
+        ),
         (None, None) => format!("{subject} does not report the {card}."),
     }
 }

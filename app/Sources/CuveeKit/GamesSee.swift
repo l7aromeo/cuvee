@@ -356,6 +356,8 @@ public struct LayerReading: Sendable, Hashable {
     public var card: String?
     public var vendorID: UInt16?
     public var deviceID: UInt16?
+    /// The driver as the window shows it: NVIDIA's `621.24`, not Windows'
+    /// `32.0.16.2124` (the engine's `shown_driver`).
     public var driver: String?
     /// The engine's reason when the card could not be read.
     public var whyUnknown: String?

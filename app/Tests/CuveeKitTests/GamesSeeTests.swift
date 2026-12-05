@@ -305,10 +305,10 @@ private let runnerWine = LayerReading(
         BackendEngine.gamesSee(seen).readings == [
             LayerReading(
                 layer: .wine, source: "winemac.so", card: "NVIDIA GeForce RTX 5090", vendorID: 0x10DE, deviceID: 0x2B85,
-                driver: "32.0.19.9999", verdict: .tells),
+                driver: "999.99", verdict: .tells),
             LayerReading(
                 layer: .dxgi, backend: .d3dmetal, source: "apple_gptk", vendorID: 0x10DE, deviceID: 0x2684,
-                driver: "32.0.16.2124",
+                driver: "621.24",
                 whyUnknown: "from the bottle", verdict: .other, shortOfCard: dxgiShortOf5090,
                 folders: ["apple_gptk", "apple_gptk3"], remedies: [.gpuIdentity]),
             LayerReading(layer: .dxgi, backend: .dxmt, whyUnknown: "per bottle", verdict: .perBottle),

@@ -44,6 +44,12 @@ pub fn core_version() -> String {
     core::version().to_owned()
 }
 
+/// A driver as read from a layer, written the way the window shows it.
+#[uniffi::export]
+pub fn shown_driver(read: String) -> String {
+    core::shown_driver(&read)
+}
+
 /// Hears what a running job does. Implemented in Swift; called on the
 /// thread that started the job, and never after the job has returned.
 #[uniffi::export(with_foreign)]

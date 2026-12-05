@@ -1595,7 +1595,7 @@ fn wine_s_shipped_driver_is_other_than_the_pick_s() {
     assert_eq!(wine.verdict, Verdict::Other);
     assert_eq!(
         wine.short_of_card.as_deref(),
-        Some("Wine reports driver 35.0.15.6094, not the RTX 5090's.")
+        Some("Wine reports driver 560.94, not the RTX 5090's.")
     );
     assert!(wine.old_driver);
     assert_eq!(wine.remedies, [Remedy::GpuIdentity]);
@@ -2605,4 +2605,56 @@ fn crossover_26_s_wine_is_read_by_its_own_layout() {
             )
         }
     );
+}
+
+#[test]
+fn a_row_with_its_device_alone_tells_the_device() {
+    let row = LayerReport {
+        device_id: Some(0x66AF),
+        ..LayerReport::unknown(
+            Layer::Dxgi,
+            Some(Backend::D3DMetal),
+            None,
+            D3DMETAL_PER_BOTTLE,
+        )
+    };
+    assert_eq!(tells(&row).as_deref(), Some("device 66AF"));
+}
+
+#[test]
+fn a_row_with_its_vendor_alone_tells_the_vendor() {
+    let row = LayerReport {
+        vendor_id: Some(0x106B),
+        ..LayerReport::unknown(
+            Layer::Dxgi,
+            Some(Backend::D3DMetal),
+            None,
+            D3DMETAL_PER_BOTTLE,
+        )
+    };
+    assert_eq!(tells(&row).as_deref(), Some("vendor 106B"));
+}
+
+#[test]
+fn a_runner_s_d3dmetal_3_dxgi_tells_its_device() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    b.d3dmetal_build(D3dmetalBuild::V3);
+    let dxgi = row(&b.c.see(), Layer::Dxgi, D3DMETAL);
+    assert_eq!(dxgi.tells.as_deref(), Some("device 66AF"));
+}
+
+#[test]
+fn a_driver_shows_as_nvidia_numbers_it() {
+    for (read, shown) in [
+        ("32.0.16.2124", "621.24"),
+        ("35.0.15.6094", "560.94"),
+        ("30.0.15.1233", "512.33"),
+        ("31.0.15.0599", "505.99"),
+        ("561.09 (r560_88--11)", "561.09 (r560_88--11)"),
+        ("32.0.16.212", "32.0.16.212"),
+        ("1.2.3", "1.2.3"),
+        ("", ""),
+    ] {
+        assert_eq!(shown_driver(read), shown, "{read:?}");
+    }
 }
