@@ -36,7 +36,7 @@ use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_
 use crate::{Card, Engine, RunnerKind, digest, sites};
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 8] = [
+pub const SCENARIOS: [&str; 10] = [
     "typical",
     "fresh",
     "allStates",
@@ -45,6 +45,8 @@ pub const SCENARIOS: [&str; 8] = [
     "unsupportedBuild",
     "bottlesWaiting",
     "dxmtUnlisted",
+    "putBack",
+    "putBackWaiting",
 ];
 
 /// Builds the disk of `scenario` at `root`, a folder in
@@ -61,6 +63,8 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "unsupportedBuild" => unsupported_build,
         "bottlesWaiting" => bottles_waiting::bottles_waiting,
         "dxmtUnlisted" => dxmt_unlisted::dxmt_unlisted,
+        "putBack" => put_back::put_back,
+        "putBackWaiting" => put_back::put_back_waiting,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",
@@ -872,6 +876,7 @@ fn lock(path: &Path, mode: u32) {
 
 mod bottles_waiting;
 mod dxmt_unlisted;
+mod put_back;
 
 #[cfg(test)]
 mod tests;
