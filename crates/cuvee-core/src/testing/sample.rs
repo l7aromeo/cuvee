@@ -10,7 +10,7 @@
 //! installed builds. Last come the marks a run leaves no trace of, such as
 //! a bundle never opened. Nothing is written outside the disk.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -38,7 +38,7 @@ use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_
 use crate::{Card, Engine, RunnerKind, digest, sites};
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 10] = [
+pub const SCENARIOS: [&str; 18] = [
     "typical",
     "fresh",
     "allStates",
@@ -49,6 +49,14 @@ pub const SCENARIOS: [&str; 10] = [
     "dxmtUnlisted",
     "putBack",
     "putBackWaiting",
+    "empty",
+    "noBottles",
+    "noDXMTBottle",
+    "yaaglOnly",
+    "offline",
+    "dxmtD3D12",
+    "dxmtFromMain",
+    "twoCrossOvers",
 ];
 
 /// Builds the disk of `scenario` at `root`, a folder in
@@ -67,6 +75,14 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "dxmtUnlisted" => dxmt_unlisted::dxmt_unlisted,
         "putBack" => put_back::put_back,
         "putBackWaiting" => put_back::put_back_waiting,
+        "empty" => without_crossover::empty,
+        "noBottles" => variants::no_bottles,
+        "noDXMTBottle" => variants::no_dxmt_bottle,
+        "yaaglOnly" => without_crossover::yaagl_only,
+        "offline" => variants::offline,
+        "dxmtD3D12" => variants::dxmt_d3d12,
+        "dxmtFromMain" => variants::dxmt_from_main,
+        "twoCrossOvers" => variants::two_crossovers,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",
@@ -76,7 +92,10 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
     };
     let disk = Disk::new(root)?;
     make(&disk);
-    disk.list_on_github();
+    disk.hand_picked_edition();
+    if !disk.offline.get() {
+        disk.list_on_github();
+    }
     Ok(())
 }
 
@@ -139,6 +158,11 @@ const APPLE_GPTK3: &str = "apple_gptk3";
 /// Yaagl's editions, each a data folder and a launcher app of one name.
 const YAAGL_OS: &str = "Yaagl OS";
 const YAAGL_ZZZ: &str = "Yaagl ZZZ OS";
+const YAAGL_HSR: &str = "Yaagl HSR";
+/// A Yaagl edition's data folder outside the folders Cuvee looks in,
+/// relative to the disk's home: `--sample-hand-picked` adds it as Add
+/// Runner would. SampleWorld.handPickedPath names the same folder.
+const HAND_PICKED_EDITION: &str = "Games/Yaagl Elsewhere";
 /// The Wine build Yaagl's editions run, as the launcher names it.
 const YAAGL_WINE_TAG: &str = "11.8-dxmt-signed-experimental";
 /// A bottle's settings and the lines choosing its graphics backend.
@@ -243,6 +267,11 @@ struct Disk {
     /// Commits of [`DXMT_MAIN_BUILDS`] GitHub no longer lists on this
     /// disk.
     unlisted: RefCell<Vec<&'static str>>,
+    /// The main builds' two CI artifacts, made once so that what a disk
+    /// keeps is what GitHub lists on it.
+    main_artifacts: RefCell<Option<(Vec<u8>, Vec<u8>)>>,
+    /// Whether GitHub answers nothing on this disk, as when offline.
+    offline: Cell<bool>,
 }
 
 impl Disk {
@@ -266,6 +295,8 @@ impl Disk {
             scratch,
             kept_release: RefCell::new(None),
             unlisted: RefCell::new(Vec::new()),
+            main_artifacts: RefCell::new(None),
+            offline: Cell::new(false),
         })
     }
 
@@ -371,7 +402,18 @@ impl Disk {
     /// and D3DMetal otherwise.
     fn yaagl_edition(&self, name: &str, dxmt: bool) -> PathBuf {
         let data = self.yaagl(name);
-        crate::games_see::testing::yaagl(&data);
+        self.yaagl_data(&data);
+        let backend = if dxmt { "dxmt" } else { "d3dmetal" };
+        self.write(
+            &self.app(name).join(crate::yaagl::launcher::RESOURCES),
+            format!("var w=[{{id:\"{YAAGL_WINE_TAG}\",renderBackend:\"{backend}\"}}];").as_bytes(),
+        );
+        data
+    }
+
+    /// A Yaagl edition's data folder at `data`, as its launcher sets it up.
+    fn yaagl_data(&self, data: &Path) {
+        crate::games_see::testing::yaagl(data);
         self.write(
             &data.join("wine/lib/wine/x86_64-unix/ntdll.so"),
             &ntdll(YAAGL_WINE),
@@ -380,12 +422,14 @@ impl Disk {
             &data.join(".storage/wine_tag.neustorage"),
             YAAGL_WINE_TAG.as_bytes(),
         );
-        let backend = if dxmt { "dxmt" } else { "d3dmetal" };
-        self.write(
-            &self.app(name).join(crate::yaagl::launcher::RESOURCES),
-            format!("var w=[{{id:\"{YAAGL_WINE_TAG}\",renderBackend:\"{backend}\"}}];").as_bytes(),
-        );
-        data
+    }
+
+    /// The Yaagl edition at [`HAND_PICKED_EDITION`], as shipped and
+    /// signed: written last, so it is there whatever the scenario made.
+    fn hand_picked_edition(&self) {
+        let data = self.paths.home.join(HAND_PICKED_EDITION);
+        self.yaagl_data(&data);
+        sign_below(&data);
     }
 
     /// A CrossOver bottle with `env` in its environment and CrossOver's
@@ -407,16 +451,7 @@ impl Disk {
     /// framework verifies with its binary signed so; the engine signs the
     /// whole framework when it patches it.
     fn sign_vendor_files(&self) {
-        for file in files(&self.root) {
-            let data = std::fs::read(&file).unwrap();
-            if data.get(..4) != Some(MH_MAGIC_64.to_le_bytes().as_slice()) {
-                continue;
-            }
-            std::fs::write(&file, unsigned(&data)).unwrap();
-            Codesign
-                .sign(&file, None)
-                .unwrap_or_else(|why| panic!("{}: {why}", file.display()));
-        }
+        sign_below(&self.root);
     }
 
     /// The engine sample mode runs, over this disk.
@@ -452,6 +487,19 @@ impl Disk {
         };
         self.write(&release_archive_at(&self.root, &release), &archive);
         (release, archive)
+    }
+
+    /// The build of `commit`, one of [`DXMT_MAIN_BUILDS`], kept in
+    /// Downloads by `engine` as an install that downloaded it keeps it.
+    fn keep_main_build(&self, engine: &Engine, commit: &str) -> DxmtBuild {
+        let (x86_64, x86) = self.commit_archives();
+        let &row = DXMT_MAIN_BUILDS
+            .iter()
+            .find(|(sha, ..)| *sha == commit)
+            .unwrap_or_else(|| panic!("{commit} is no build GitHub lists"));
+        let build = DxmtBuild::Commit(main_build(row, &x86_64, &x86));
+        engine.keep_dxmt(&build, &[x86_64, x86]).unwrap();
+        build
     }
 
     /// Leaves the build of `commit`, one of [`DXMT_MAIN_BUILDS`], out of
@@ -525,8 +573,15 @@ impl Disk {
 
     /// A main build's two CI artifacts, 64-bit and 32-bit, as DXMT's CI
     /// uploads them: its NVAPI as DXMT ships it and a winemetal.so codesign
-    /// signs.
+    /// signs. Every main build on a disk is made of the same two.
     fn commit_archives(&self) -> (Vec<u8>, Vec<u8>) {
+        self.main_artifacts
+            .borrow_mut()
+            .get_or_insert_with(|| self.make_commit_archives())
+            .clone()
+    }
+
+    fn make_commit_archives(&self) -> (Vec<u8>, Vec<u8>) {
         let x86_64 = self.artifact_zip("x86_64", |root| {
             write_64(root, true);
             self.write(
@@ -620,6 +675,21 @@ impl D3dmetal {
             D3dmetal::Known(D3dmetalBuild::V4b3) => D3DMETAL_4B3,
             D3dmetal::Known(D3dmetalBuild::V3) | D3dmetal::Unknown => D3DMETAL_3,
         }
+    }
+}
+
+/// Signs every Mach-O below `dir` ad hoc, once without the made-up
+/// signature codesign refuses.
+fn sign_below(dir: &Path) {
+    for file in files(dir) {
+        let data = std::fs::read(&file).unwrap();
+        if data.get(..4) != Some(MH_MAGIC_64.to_le_bytes().as_slice()) {
+            continue;
+        }
+        std::fs::write(&file, unsigned(&data)).unwrap();
+        Codesign
+            .sign(&file, None)
+            .unwrap_or_else(|why| panic!("{}: {why}", file.display()));
     }
 }
 
@@ -725,15 +795,21 @@ fn set_bottle_identity(engine: &Engine, dir: &Path, card: Card) {
 }
 
 /// Installs `build` into the runner at `runner` for `card` with the
-/// engine.
+/// engine, without Direct3D 12.
 fn install_dxmt(engine: &Engine, build: &DxmtBuild, runner: &Path, card: Card) {
+    install_dxmt_with(engine, build, runner, card, false);
+}
+
+/// Installs `build` into the runner at `runner` for `card` with the
+/// engine, with Direct3D 12 when `d3d12`.
+fn install_dxmt_with(engine: &Engine, build: &DxmtBuild, runner: &Path, card: Card, d3d12: bool) {
     let record = Record::default();
     engine
         .install_dxmt(
             Some(build),
             &[(runner.to_path_buf(), card)],
             &[],
-            false,
+            d3d12,
             &record,
             &CancelToken::new(),
         )
@@ -794,21 +870,70 @@ fn shipped_crossover(disk: &Disk, name: &str) -> PathBuf {
 /// scripts with Cuvee's DXMT, one Yaagl edition patched by Cuvee and one
 /// as shipped, and a D3DMetal and a DXMT bottle.
 fn typical(disk: &Disk) {
-    let preview = with_earlier_identity(disk, CROSSOVER_PREVIEW);
-    let patched = disk.yaagl_edition(YAAGL_OS, true);
-    disk.yaagl_edition(YAAGL_ZZZ, true);
-    let bottles = [
-        disk.crossover_bottle("D3DMetal", D3DMETAL_ENV),
-        disk.crossover_bottle("DXMT", &format!("{DXMT_ENV}{NVEXT_ENV}")),
-    ];
-    disk.sign_vendor_files();
+    let typical = Typical::write(disk, TYPICAL_BOTTLES);
     let engine = disk.engine();
-    apply_identity(&engine, &patched, Card::Rtx4090);
-    for bottle in &bottles {
-        set_bottle_identity(&engine, bottle, Card::Rtx5090);
-    }
+    typical.patch(&engine);
     let build = disk.keep_dxmt(&engine, &Dll::shipped());
-    install_dxmt(&engine, &build, &preview, Card::Rtx5090);
+    install_dxmt(&engine, &build, &typical.preview, Card::Rtx5090);
+    leftover_drivers(disk);
+}
+
+/// A bottle by its name and the lines of its environment.
+type BottleSpec<'a> = (&'a str, &'a [&'a str]);
+
+/// typical's bottles.
+const TYPICAL_BOTTLES: &[BottleSpec] = &[
+    ("D3DMetal", &[D3DMETAL_ENV]),
+    ("DXMT", &[DXMT_ENV, NVEXT_ENV]),
+];
+
+/// typical's vendor files, which scenarios like it share: CrossOver
+/// Preview with the earlier scripts' identity, two Yaagl editions and
+/// `bottles`, all signed.
+struct Typical {
+    preview: PathBuf,
+    /// The Yaagl edition Cuvee patches.
+    patched: PathBuf,
+    bottles: Vec<PathBuf>,
+}
+
+impl Typical {
+    fn write(disk: &Disk, bottles: &[BottleSpec]) -> Typical {
+        let preview = with_earlier_identity(disk, CROSSOVER_PREVIEW);
+        let typical = Typical::beside(disk, preview, bottles);
+        disk.sign_vendor_files();
+        typical
+    }
+
+    /// The Yaagl editions and `bottles` beside the CrossOver Preview at
+    /// `preview`, unsigned.
+    fn beside(disk: &Disk, preview: PathBuf, bottles: &[BottleSpec]) -> Typical {
+        let patched = disk.yaagl_edition(YAAGL_OS, true);
+        disk.yaagl_edition(YAAGL_ZZZ, true);
+        let bottles = bottles
+            .iter()
+            .map(|(name, env)| disk.crossover_bottle(name, &env.concat()))
+            .collect();
+        Typical {
+            preview,
+            patched,
+            bottles,
+        }
+    }
+
+    /// What Cuvee gave typical before its DXMT: the Yaagl edition the RTX
+    /// 4090 and every bottle the RTX 5090.
+    fn patch(&self, engine: &Engine) {
+        apply_identity(engine, &self.patched, Card::Rtx4090);
+        for bottle in &self.bottles {
+            set_bottle_identity(engine, bottle, Card::Rtx5090);
+        }
+    }
+}
+
+/// The two drivers the removed CrossOver left running in the D3DMetal
+/// bottle, as on the developer Mac.
+fn leftover_drivers(disk: &Disk) {
     disk.processes(&Running {
         leftovers: LEFTOVER_DRIVERS
             .map(|pid| disk.leftover(pid, "winedevice.exe", "D3DMetal"))
@@ -926,6 +1051,8 @@ fn lock(path: &Path, mode: u32) {
 mod bottles_waiting;
 mod dxmt_unlisted;
 mod put_back;
+mod variants;
+mod without_crossover;
 
 #[cfg(test)]
 mod tests;

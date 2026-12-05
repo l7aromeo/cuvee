@@ -1,0 +1,100 @@
+//! The scenarios that are typical with one thing changed: no bottles, no
+//! DXMT bottle, no answer from GitHub, a main build of DXMT in CrossOver
+//! Preview with or without Direct3D 12, and a second CrossOver beside it.
+
+use super::put_back::keep_gptk;
+use super::*;
+use crate::apple::AppleCookies;
+use crate::testing::AcceptApple;
+
+/// The main build the scenarios install: the newest GitHub lists.
+const MAIN_BUILD: &str = DXMT_MAIN_BUILDS[0].0;
+
+/// typical with no bottle.
+pub(super) fn no_bottles(disk: &Disk) {
+    typical_with(disk, &[]);
+}
+
+/// typical with its D3DMetal bottle alone.
+pub(super) fn no_dxmt_bottle(disk: &Disk) {
+    typical_with(disk, &TYPICAL_BOTTLES[..1]);
+}
+
+/// typical, where GitHub answers nothing, as when offline.
+pub(super) fn offline(disk: &Disk) {
+    typical(disk);
+    disk.offline.set(true);
+}
+
+/// typical with `bottles` in place of its own.
+fn typical_with(disk: &Disk, bottles: &[BottleSpec]) {
+    let typical = Typical::write(disk, bottles);
+    let engine = disk.engine();
+    typical.patch(&engine);
+    let build = disk.keep_dxmt(&engine, &Dll::shipped());
+    install_dxmt(&engine, &build, &typical.preview, Card::Rtx5090);
+    leftover_drivers(disk);
+}
+
+/// typical with the newest main build of DXMT in CrossOver Preview in
+/// place of a release, installed without Direct3D 12.
+pub(super) fn dxmt_from_main(disk: &Disk) {
+    let typical = Typical::write(disk, TYPICAL_BOTTLES);
+    let engine = disk.engine();
+    typical.patch(&engine);
+    let build = disk.keep_main_build(&engine, MAIN_BUILD);
+    install_dxmt(&engine, &build, &typical.preview, Card::Rtx5090);
+    leftover_drivers(disk);
+}
+
+/// typical with a CrossOver beside its Preview, both given DXMT for the
+/// RTX 5090: CrossOver's Wine Cuvee's identity and DXMT's release
+/// without Direct3D 12, the Preview the newest main build with it.
+pub(super) fn dxmt_d3d12(disk: &Disk) {
+    let crossover = shipped_crossover(disk, CROSSOVER);
+    let preview = with_earlier_identity(disk, CROSSOVER_PREVIEW);
+    let typical = Typical::beside(disk, preview, TYPICAL_BOTTLES);
+    disk.sign_vendor_files();
+    let engine = disk.engine();
+    typical.patch(&engine);
+    apply_identity(&engine, &crossover, Card::Rtx5090);
+    let release = disk.keep_dxmt(&engine, &Dll::shipped());
+    install_dxmt(&engine, &release, &crossover, Card::Rtx5090);
+    let main = disk.keep_main_build(&engine, MAIN_BUILD);
+    install_dxmt_with(&engine, &main, &typical.preview, Card::Rtx5090, true);
+    leftover_drivers(disk);
+}
+
+/// typical with two CrossOvers, only one of them patched: CrossOver with
+/// its own Wine and Cuvee's GPTK, CrossOver Preview with Cuvee's identity
+/// and DXMT. The bottles both share then tell games something different
+/// under each.
+pub(super) fn two_crossovers(disk: &Disk) {
+    let crossover = shipped_crossover(disk, CROSSOVER);
+    let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
+    let typical = Typical::beside(disk, preview, TYPICAL_BOTTLES);
+    disk.sign_vendor_files();
+    // The made-up D3DMetal carries no signature of Apple's to check.
+    let engine = disk.engine().with_verifier(Box::new(AcceptApple));
+    typical.patch(&engine);
+    apply_identity(&engine, &typical.preview, Card::Rtx5090);
+    let build = disk.keep_dxmt(&engine, &Dll::shipped());
+    install_dxmt(&engine, &build, &typical.preview, Card::Rtx5090);
+    let release = keep_gptk(disk, &engine);
+    let record = Record::default();
+    engine
+        .install_gptk(
+            &[(crossover, Card::Rtx4090)],
+            &[],
+            &release,
+            &mut AppleCookies::default(),
+            &record,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    record.done("GPTK into CrossOver");
+    leftover_drivers(disk);
+}
+
+#[cfg(test)]
+mod tests;
