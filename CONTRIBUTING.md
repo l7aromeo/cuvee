@@ -125,17 +125,16 @@ bottle's `user.reg`, `CUVEE_BOTTLE` for a CrossOver bottle and
 `real` module in `cuvee-core` says what each must hold. Nextest shows each
 `SKIPPED` line even though the test passes.
 
-Every folder a test makes goes in `$TMPDIR/cuvee-tests/`, inside a folder
-named after the test's process, `<pid>-…`. Rust tests take theirs from
-`cuvee_core::testing::tempdir`, and clippy refuses `tempfile::tempdir`,
-`TempDir::new` and `std::env::temp_dir` elsewhere; Swift tests take theirs
-from `scratchFolder()`. A run stopped partway (Ctrl-C, or a timeout in
-nextest or cargo-mutants) removes nothing, so each Rust test process first
-removes the folders of processes that have ended, detaching any disk image
-left mounted in one and unlocking read-only or `chflags uchg` files. A
-leftover that still cannot be removed fails the run, saying how to clear
-it. A passing run leaves only the empty folders of its own processes, which
-the next run removes.
+Every folder a test makes goes in `$TMPDIR/cuvee-tests/`, named after the
+test's process, `<pid>-…`, and is removed when the test ends. Rust tests
+take theirs from `cuvee_core::testing::tempdir`, and clippy refuses
+`tempfile::tempdir`, `TempDir::new` and `std::env::temp_dir` elsewhere;
+Swift tests take theirs from `scratchFolder()`. A run stopped partway
+(Ctrl-C, or a timeout in nextest or cargo-mutants) removes nothing, so each
+Rust test process first removes the folders of processes that have ended,
+detaching any disk image left mounted in one and unlocking read-only or
+`chflags uchg` files. A leftover that still cannot be removed fails the run,
+saying how to clear it. A run whose tests all end leaves nothing there.
 
 The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the

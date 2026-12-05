@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{remove, sweep, tempdir};
+use super::{remove, root, sweep, tempdir};
 use crate::dmg::Attached;
 use crate::dmg::testing::{make_image, mounts_under};
 
@@ -37,16 +37,53 @@ fn chmod(path: &Path, mode: u32) {
 }
 
 #[test]
-fn a_test_s_folder_is_in_this_process_s_folder_under_cuvee_tests() {
+fn a_test_s_folder_is_named_after_its_process_in_cuvee_tests() {
     let dir = tempdir();
-    let process = dir.path().parent().unwrap();
-    let name = process.file_name().unwrap().to_str().unwrap();
+    let name = dir.path().file_name().unwrap().to_str().unwrap();
     assert!(name.starts_with(&format!("{}-", own())), "{name}");
-    assert_eq!(
-        process.parent().unwrap().file_name().unwrap(),
-        "cuvee-tests"
-    );
+    assert_eq!(dir.path().parent().unwrap(), root());
+    assert_eq!(root().file_name().unwrap(), "cuvee-tests");
     assert_eq!(names(dir.path()), Vec::<String>::new());
+}
+
+/// What [`MAKES_A_FOLDER`] prints before the folder it made.
+const MADE: &str = "made: ";
+/// The test a process of its own runs to make one folder and end.
+const MAKES_A_FOLDER: &str = "testing::scratch::tests::makes_a_folder_and_ends";
+
+#[test]
+#[ignore = "a_process_whose_tests_end_leaves_nothing runs it in a process of its own"]
+fn makes_a_folder_and_ends() {
+    let dir = tempdir();
+    println!("{MADE}{}", dir.path().display());
+}
+
+#[test]
+fn a_process_whose_tests_end_leaves_nothing() {
+    // This process sweeps now, before the child runs, so whatever the
+    // child leaves is still there to be seen.
+    let root = root();
+    let test = std::env::current_exe().unwrap();
+    let child = Command::new(test)
+        .args(["--exact", MAKES_A_FOLDER, "--ignored", "--nocapture"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let made = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(MADE))
+        .unwrap_or_else(|| panic!("the test made no folder: {stdout}"));
+    // The child's folders are where this one looks for what it left.
+    assert!(Path::new(made).starts_with(root), "{made}");
+    let left: Vec<String> = names(root)
+        .into_iter()
+        .filter(|name| name.starts_with(&format!("{pid}-")))
+        .collect();
+    assert_eq!(left, Vec::<String>::new(), "left by process {pid}");
 }
 
 #[test]
