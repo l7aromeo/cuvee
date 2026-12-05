@@ -6,7 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use x509_cert::der::asn1::ObjectIdentifier;
 use x509_cert::ext::pkix::{BasicConstraints, KeyUsage, KeyUsages};
 
-use super::testing::{TEST_BITS, identity, other_identity};
+use super::testing::{
+    TEST_BITS, earlier_tool_identity, foreign_identity, identity, made_up_validity, other_identity,
+};
 use super::*;
 use crate::authenticode::issued_by;
 use crate::testing::tempdir;
@@ -89,15 +91,32 @@ fn the_leaf_is_issued_by_the_root_for_code_signing_only() {
 }
 
 #[test]
-fn both_certificates_last_ten_years_from_now() {
-    for certificate in [identity().root(), identity().leaf()] {
-        let validity = certificate.tbs_certificate.validity;
-        let from = validity.not_before.to_system_time();
-        let to = validity.not_after.to_system_time();
-        assert_eq!(to.duration_since(from).unwrap(), VALIDITY);
-        assert_eq!(VALIDITY.as_secs(), 3650 * 86_400);
-        assert!(from <= SystemTime::now());
+fn the_made_up_chains_hold_at_any_clock_a_test_reads() {
+    // Dates taken from the clock when a chain is first asked for would
+    // start after a `now` the test read before.
+    let now = SystemTime::now();
+    let made_up = made_up_validity();
+    for chain in [
+        identity(),
+        other_identity(),
+        foreign_identity(),
+        earlier_tool_identity(),
+    ] {
+        for certificate in [chain.root(), chain.leaf()] {
+            // Compared as instants: a certificate holds a date before 2050
+            // as UTCTime, as RFC 5280 asks.
+            let validity = certificate.tbs_certificate.validity;
+            assert_eq!(
+                validity.not_before.to_system_time(),
+                made_up.not_before.to_system_time()
+            );
+            assert_eq!(
+                validity.not_after.to_system_time(),
+                made_up.not_after.to_system_time()
+            );
+        }
     }
+    assert!(made_up.not_before.to_system_time() <= now);
 }
 
 #[test]
@@ -296,6 +315,7 @@ fn a_chain_is_made_valid_for_ten_years_from_the_clock_it_is_given() {
         assert_eq!(validity.not_before.to_system_time(), t0());
         assert_eq!(validity.not_after.to_system_time(), t0() + VALIDITY);
     }
+    assert_eq!(VALIDITY.as_secs(), 3650 * 86_400);
 }
 
 #[test]
