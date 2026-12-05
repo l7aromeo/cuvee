@@ -23,13 +23,16 @@ fmt:
     cargo fmt --all
     just _swift-format format --in-place
 
-# Formatting, lints, and doc comments rustdoc can read (a broken link or
-# stray HTML in one is an error).
+# Formatting, lints, doc comments rustdoc can read (a broken link or stray
+# HTML in one is an error), and dependencies no code uses. Clippy also
+# reports unused code: `unreachable_pub` (Cargo.toml) keeps an item no other
+# crate reaches `pub(crate)`, where `dead_code` sees it.
 lint:
     cargo fmt --all --check
     just _swift-format lint --strict
     cargo clippy --workspace --all-targets -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items
+    cargo machete
 
 # Runs the selected Xcode's swift-format, held to .swift-format, over every
 # Swift file git tracks or would track. The bindings `just ffi` writes are
@@ -208,9 +211,11 @@ _build-ffi profile:
 app: ffi
     swift build --package-path app
 
-# Runs the Swift tests, which call into Rust.
+# Runs the Swift tests, which call into Rust. A compiler warning fails the
+# build, in the app and its tests alike; Sparkle comes built, so the flag
+# reaches only Cuvee's own code.
 app-test: ffi
-    swift test --package-path app
+    swift test --package-path app -Xswiftc -warnings-as-errors
 
 # Builds and opens the app. It drives the real engine: Apply changes the
 # real runners and bottles, so work on the window with `just sample`.
