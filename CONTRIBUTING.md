@@ -245,6 +245,13 @@ build of the engine renames the Cargo and rustup homes and the checkout to
 debug map, and `just dmg` refuses a bundle in which
 `just check-bundle-paths` still finds a home folder.
 
+Nor may it carry the engine's test support. xtask builds the sample disks
+from cuvee-core's `test-support` feature, and Cargo turns a feature on for
+everything one build selects, so the release engine is built with
+`-p cuvee-ffi` alone. Before it signs anything, `just bundle` runs
+`just check-release-lib`, which refuses an engine library holding any of
+that support.
+
 The maintainer creates the certificate and the update key once, in their
 own terminal; the private halves never leave their Mac and its backups:
 

@@ -454,6 +454,7 @@ _version:
 bundle identity="" keychain="": (ffi "release")
     #!/usr/bin/env bash
     set -euo pipefail
+    just check-release-lib
     version="$(just _version)"
     # Assembled in a staging folder and moved into place whole: Launch
     # Services remembers a path it saw as a half-built bundle, without its
@@ -702,6 +703,31 @@ check-bundle-paths app="build/Cuvee.app":
     done < <(find "{{app}}" -type f -print0)
     if [ "$found" != 0 ]; then echo "{{app}} must not ship as it is" >&2; exit 1; fi
     echo "{{app}} names no home folder"
+
+# Fails when the engine library `lib` holds any of cuvee-core's test support:
+# its `testing` modules or the test-only Engine methods that build sample
+# disks. xtask depends on cuvee-core with `test-support` as a normal
+# dependency, and Cargo turns a feature on for everything one build selects,
+# so a release build of more than `-p cuvee-ffi` would ship them. Names are
+# matched as Rust's v0 mangling writes them, length first. `just bundle` runs
+# this before it signs anything.
+[doc("Fails when the release engine library holds cuvee-core's test support.")]
+check-release-lib lib="target/release/libcuvee_ffi.a":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -f "{{lib}}" ]; then echo "{{lib}} does not exist: build it with just ffi release" >&2; exit 1; fi
+    # Xcode's nm cannot read the bitcode of Rust's own standard library
+    # objects and fails on them; the engine's objects it reads, and a list
+    # without cuvee-core's symbols is a read that went wrong.
+    symbols="$(nm -j "{{lib}}" 2> /dev/null || true)"
+    if ! grep -q 10cuvee_core <<< "$symbols"; then echo "nm read none of cuvee-core's symbols in {{lib}}" >&2; exit 1; fi
+    # grep finding nothing is the good case, not a failure.
+    found="$({ grep -E -e 7testing -e 11AcceptApple -e 9keep_dxmt -e 9keep_gptk <<< "$symbols" || true; } | wc -l | tr -d ' ')"
+    if [ "$found" != 0 ]; then
+        echo "{{lib}} holds $found symbols of cuvee-core's test support and must not ship" >&2
+        exit 1
+    fi
+    echo "{{lib}} holds none of cuvee-core's test support"
 
 # Builds build/Cuvee-<version>.dmg as a release is built: signed with the
 # certificate in `p12`, whose password is in CUVEE_SIGNING_P12_PASSWORD, and
