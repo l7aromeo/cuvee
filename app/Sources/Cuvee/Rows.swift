@@ -100,8 +100,6 @@ struct StateBadge: View {
         }
     }
 
-    static let notFound = StateBadge(text: "Not found", symbol: "questionmark.circle", tint: .secondary)
-
     /// Green when the chosen version is there; gold when another is queued
     /// to replace it; orange when the installed one is older than the
     /// chosen; grey otherwise.

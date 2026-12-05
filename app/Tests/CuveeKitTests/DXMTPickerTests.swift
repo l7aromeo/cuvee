@@ -16,10 +16,6 @@ private final class ListingsEngine: PatchEngine {
         self.listings = Mutex(listings.map { $0.map { DXMTListing(builds: $0) } })
     }
 
-    init(listings: [DXMTListing]) {
-        self.listings = Mutex(listings)
-    }
-
     func listRunners() async throws -> [Runner] { [page] }
     func inspectRunner(at url: URL) async throws -> Runner { throw EngineError.notImplemented("") }
     func listBottles() async throws -> [Bottle] { [] }

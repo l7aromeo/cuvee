@@ -3,12 +3,6 @@ import CuveeKit
 /// What each checkbox changes on disk and how to undo it, in plain words.
 /// Shown by the info button beside it.
 enum InfoText {
-    static let wineSection = """
-        Games ask Windows which graphics card the Mac has. Wine answers "Apple GPU", so some games hide \
-        NVIDIA features such as DLSS even when the graphics backend supports them. This patch makes Wine \
-        name an NVIDIA card instead.
-        """
-
     static func wine(_ kind: RunnerKind) -> String {
         switch kind {
         case .crossover:
@@ -57,12 +51,6 @@ enum InfoText {
         queues GPU identity; Apply makes the change.
         """
 
-    static let gptkSection = """
-        Apple's Game Porting Toolkit (D3DMetal) runs DirectX 11 and 12 games on Metal. CrossOver ships \
-        one version; Apple publishes newer ones for developers. Downloading them needs a free Apple \
-        Developer account.
-        """
-
     static let appleAccount = """
         You sign in on Apple's own page, shown inside Cuvee. Your password goes only to Apple: Cuvee \
         never sees or stores it.
@@ -98,13 +86,6 @@ enum InfoText {
 
         The files they replace are kept. Restore puts them back and turns DLSS off only where Cuvee \
         turned it on.
-        """
-
-    static let dxmtSection = """
-        DXMT runs DirectX 10 and 11 games on Metal. Cuvee downloads one of DXMT's own builds: a release \
-        (the latest, or an older one to go back to) or a recent build of its main branch. No sign-in is \
-        needed. Cuvee signs the DLLs before installing. The last two builds downloaded are kept, checked \
-        against DXMT's checksums before each use, so installing one again downloads nothing.
         """
 
     static let dxmtD3D12 = """

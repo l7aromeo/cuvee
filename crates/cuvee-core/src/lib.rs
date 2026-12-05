@@ -71,7 +71,7 @@ pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{GptkView, Runner, RunnerKind};
 pub use signing::{KeyStore, SigningError};
 
-/// Version of the patching engine, shown in the app's About panel.
+/// Version of the patching engine; the app's tests check the bindings reach it.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }

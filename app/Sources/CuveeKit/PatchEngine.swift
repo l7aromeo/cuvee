@@ -191,7 +191,7 @@ public final class Cancellation: Sendable {
 /// The cases carrying a message hold the engine's own sentence. The Apple
 /// cases mirror the engine's `AppleError`; the bridge (GPTK pull request 7)
 /// maps onto them.
-public enum EngineError: Error, Sendable, Equatable, LocalizedError {
+enum EngineError: Error, Sendable, Equatable, LocalizedError {
     /// Apple did not accept the session; the user has to sign in again.
     case appleSessionExpired(String)
     /// Apple lists the toolkit for this Apple ID, but with no file to
@@ -210,7 +210,7 @@ public enum EngineError: Error, Sendable, Equatable, LocalizedError {
     /// a network failure.
     case failed(String)
 
-    public var errorDescription: String? {
+    var errorDescription: String? {
         switch self {
         case .appleSessionExpired(let message), .gptkNotEntitled(let message), .noGPTKListed(let message),
             .cancelled(let message), .needsAppManagement(let message), .failed(let message):
@@ -385,6 +385,9 @@ public struct Places: Sendable, Equatable {
     }
 }
 
+/// What an engine that cannot end processes says for each one.
+let cannotForceQuit = "This engine cannot force quit processes."
+
 /// Runs a blocking call on a background queue and waits for it without
 /// holding the caller's thread, so the window stays responsive while the
 /// engine works.
@@ -393,10 +396,7 @@ public struct Places: Sendable, Equatable {
 /// what keeps the work off the main thread, whatever isolation the caller
 /// has; it also keeps blocking calls off Swift's cooperative threads, which
 /// are few and must never wait.
-/// What an engine that cannot end processes says for each one.
-public let cannotForceQuit = "This engine cannot force quit processes."
-
-public nonisolated(nonsending) func offMainThread<T: Sendable>(
+nonisolated(nonsending) func offMainThread<T: Sendable>(
     _ work: @escaping @Sendable () throws -> T
 ) async throws -> T {
     try await withCheckedThrowingContinuation { continuation in

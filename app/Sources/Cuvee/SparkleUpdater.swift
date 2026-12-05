@@ -14,6 +14,8 @@ final class SparkleUpdater: NSObject, AppUpdater {
     /// own once the update is staged, and Sparkle installs it on the way
     /// out.
     private let relaunches: Bool
+    // periphery:ignore - nothing reads it: holding it is what keeps
+    // Sparkle's updater alive, which Sparkle leaves to its owner.
     private var updater: SPUUpdater?
     private var checking: CheckedContinuation<UpdateCheck, Never>?
     private var installing: CheckedContinuation<String, Never>?

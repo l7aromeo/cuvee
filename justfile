@@ -26,10 +26,12 @@ fmt:
 # Formatting, lints, doc comments rustdoc can read (a broken link or stray
 # HTML in one is an error), and dependencies no code uses. Clippy also
 # reports unused code: `unreachable_pub` (Cargo.toml) keeps an item no other
-# crate reaches `pub(crate)`, where `dead_code` sees it.
+# crate reaches `pub(crate)`, where `dead_code` sees it. Periphery does the
+# same for the Swift.
 lint:
     cargo fmt --all --check
     just _swift-format lint --strict
+    just _periphery
     cargo clippy --workspace --all-targets -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items
     cargo machete
@@ -41,6 +43,14 @@ lint:
 _swift-format +args:
     xcrun swift-format --version
     git ls-files -z --cached --others --exclude-standard '*.swift' | xargs -0 xcrun swift-format {{args}}
+
+# Reports Swift declarations nothing uses, held to app/.periphery.yml, and
+# fails on any. It builds the package and its tests to index them, so the
+# engine's bindings are written first. The version comes first, as with
+# swift-format: CI pins one (ci.yml).
+_periphery: ffi
+    periphery version
+    cd app && periphery scan
 
 # Everything a pull request must pass; CI runs exactly this.
 check: lint test app-test check-changelog
