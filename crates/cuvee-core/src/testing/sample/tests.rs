@@ -122,6 +122,32 @@ fn typical_has_the_earlier_scripts_preview_one_yaagl_patched_and_set_bottles() {
     assert_eq!(leftovers, LEFTOVER_DRIVERS);
 }
 
+/// Checks that the disk of `scenario` has a Yaagl edition to add by
+/// hand, which the listing never returns.
+fn has_a_yaagl_edition_to_add_by_hand(scenario: &str) {
+    let (dir, engine) = built(scenario);
+    let edition = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("home")
+        .join(HAND_PICKED_EDITION);
+    let picked = engine.inspect_runner(&edition).unwrap();
+    assert_eq!(picked.kind, RunnerKind::Yaagl);
+    assert_eq!(picked.wine.summary, Summary::Original);
+    assert!(engine.runners().iter().all(|r| r.path != edition));
+}
+
+#[test]
+fn typical_has_a_yaagl_edition_to_add_by_hand() {
+    has_a_yaagl_edition_to_add_by_hand("typical");
+}
+
+#[test]
+fn even_an_empty_disk_has_a_yaagl_edition_to_add_by_hand() {
+    has_a_yaagl_edition_to_add_by_hand("empty");
+}
+
 #[test]
 fn a_runner_opened_on_the_disk_reads_as_running_until_it_quits() {
     let (_dir, engine) = built("typical");

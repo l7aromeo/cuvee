@@ -17,7 +17,7 @@ const D3DMETAL_BOTTLE: &str = "D3DMetal";
 const DXMT_BOTTLE: &str = "DXMT";
 /// The GPTK release Cuvee installs, as Apple's listing writes its version,
 /// and the D3DMetal it carries.
-const GPTK_RELEASE: &str = "4.0 beta 3";
+pub(super) const GPTK_RELEASE: &str = "4.0 beta 3";
 const GPTK_D3DMETAL: D3dmetalBuild = D3dmetalBuild::V4b3;
 /// When Apple's listing last changed the release's entry; any date does.
 const GPTK_LISTED: ListingDate = ListingDate {
@@ -111,7 +111,7 @@ fn copied_then_put_back(disk: &Disk, restored: bool) {
 
 /// Apple's GPTK image of GPTK_RELEASE, kept in Downloads by `engine` as an
 /// install that downloaded it keeps it.
-fn keep_gptk(disk: &Disk, engine: &Engine) -> GptkRelease {
+pub(super) fn keep_gptk(disk: &Disk, engine: &Engine) -> GptkRelease {
     let release = gptk_release();
     let image = apples_image(disk, |source| {
         apples_gptk(disk, &source.join(GPTK_IMAGE_LIB));

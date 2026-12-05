@@ -21,7 +21,7 @@ pub(super) fn dxmt_unlisted(disk: &Disk) {
     });
     disk.sign_vendor_files();
     let engine = disk.engine();
-    let build = keep_commit_build(disk, &engine);
+    let build = disk.keep_main_build(&engine, COMMIT);
     let record = Record::default();
     engine
         .install_dxmt(
@@ -35,19 +35,6 @@ pub(super) fn dxmt_unlisted(disk: &Disk) {
         .unwrap();
     record.done(&format!("DXMT into {}", crossover.display()));
     disk.unlist(COMMIT);
-}
-
-/// COMMIT's build, its NVAPI as DXMT ships it, kept in Downloads by
-/// `engine` as an install that downloaded it keeps it.
-fn keep_commit_build(disk: &Disk, engine: &Engine) -> DxmtBuild {
-    let (x86_64, x86) = disk.commit_archives();
-    let &row = DXMT_MAIN_BUILDS
-        .iter()
-        .find(|(sha, ..)| *sha == COMMIT)
-        .unwrap();
-    let build = DxmtBuild::Commit(main_build(row, &x86_64, &x86));
-    engine.keep_dxmt(&build, &[x86_64, x86]).unwrap();
-    build
 }
 
 #[cfg(test)]
