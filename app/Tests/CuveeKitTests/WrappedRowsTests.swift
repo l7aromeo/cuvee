@@ -37,3 +37,7 @@ import Testing
     #expect(
         WrappedRows.rows(widths: [60, 60, 20, 20, 60], spacing: 0, within: 100) == [0..<1, 1..<4, 4..<5])
 }
+
+@Test func aRowAfterABreakStartsWithoutSpacing() {
+    #expect(WrappedRows.rows(widths: [60, 45, 50], spacing: 5, within: 100) == [0..<1, 1..<3])
+}
