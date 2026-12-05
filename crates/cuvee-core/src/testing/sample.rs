@@ -36,7 +36,7 @@ use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_
 use crate::{Card, Engine, RunnerKind, digest, sites};
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 7] = [
+pub const SCENARIOS: [&str; 8] = [
     "typical",
     "fresh",
     "allStates",
@@ -44,6 +44,7 @@ pub const SCENARIOS: [&str; 7] = [
     "nvapiNoCard",
     "unsupportedBuild",
     "bottlesWaiting",
+    "dxmtUnlisted",
 ];
 
 /// Builds the disk of `scenario` at `root`, a folder in
@@ -59,6 +60,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "nvapiNoCard" => nvapi_no_card,
         "unsupportedBuild" => unsupported_build,
         "bottlesWaiting" => bottles_waiting::bottles_waiting,
+        "dxmtUnlisted" => dxmt_unlisted::dxmt_unlisted,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",
@@ -446,7 +448,6 @@ impl Disk {
 
     /// Leaves the build of `commit`, one of [`DXMT_MAIN_BUILDS`], out of
     /// what GitHub lists on this disk.
-    #[allow(dead_code)]
     fn unlist(&self, commit: &'static str) {
         assert!(
             DXMT_MAIN_BUILDS.iter().any(|(sha, ..)| *sha == commit),
@@ -870,6 +871,7 @@ fn lock(path: &Path, mode: u32) {
 }
 
 mod bottles_waiting;
+mod dxmt_unlisted;
 
 #[cfg(test)]
 mod tests;
