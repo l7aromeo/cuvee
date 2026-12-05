@@ -5,7 +5,7 @@
 //! folder stores as its Wine tag. The build's `renderBackend` attribute
 //! decides whether DXMT's settings are passed to games at all.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::PathBuf;
 
 use crate::bottle::Backend;

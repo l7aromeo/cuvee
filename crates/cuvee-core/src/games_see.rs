@@ -103,7 +103,7 @@
 //!     own unless the bottle sets D3DM_DEVICE_ID and D3DM_DEVICE_DESCRIPTION.
 //!     The runner's reading lists them for the Log.
 
-use std::fs;
+use crate::fsx::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 

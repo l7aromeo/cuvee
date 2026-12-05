@@ -4,7 +4,7 @@
 //! next line while it ends in `\`. Every byte outside what an edit touches
 //! is kept, so the file reads back as Wine wrote it.
 
-use std::fs;
+use crate::fsx::fs;
 use std::ops::Range;
 use std::path::Path;
 

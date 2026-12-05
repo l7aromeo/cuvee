@@ -1,14 +1,199 @@
-//! File writes that never leave a half-written file behind.
+//! Every write the engine makes to a file or folder, and the one place
+//! that keeps them inside a sample disk.
+//!
+//! Production code writes only through this module: [`fs`] stands in for
+//! `std::fs`, with each function that changes the disk checked first, and
+//! [`command`] starts every program that changes it. Once
+//! [`confine_to`] has named a sample disk, each of them refuses a path
+//! that resolves outside it, with an error the engine reports. Until then
+//! they are `std::fs` and `Command` as they are. `scan::tests` fails on
+//! any write in production code that goes around them.
 
-use std::fs::{self, File, Permissions};
-use std::io::Write;
+use std::ffi::OsStr;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
 
 use crate::error::{Result, io_at};
 
 /// Suffix of the temporary file a write goes through before it is renamed
 /// over the target, so a crash leaves either the old or the new file.
 const TEMP_SUFFIX: &str = ".cuvee-tmp";
+
+/// The sample disk every write of this process stays in, once named.
+static CONFINED_TO: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keeps every write of this process inside `root`, a sample disk's
+/// canonical folder. Set once and never undone; a later call naming
+/// another folder is refused with the one already set.
+pub(crate) fn confine_to(root: &Path) -> std::result::Result<(), PathBuf> {
+    let set = CONFINED_TO.get_or_init(|| root.to_path_buf());
+    if set == root {
+        Ok(())
+    } else {
+        Err(set.clone())
+    }
+}
+
+/// The sample disk writes are kept in, if one is named.
+pub(crate) fn confined_to() -> Option<&'static Path> {
+    CONFINED_TO.get().map(PathBuf::as_path)
+}
+
+/// Whether `path` may be written: always, unless writes are kept in a
+/// sample disk and `path` resolves outside it.
+pub(crate) fn may_write(path: &Path) -> io::Result<()> {
+    let Some(root) = confined_to() else {
+        return Ok(());
+    };
+    if resolved(path).is_some_and(|path| path.starts_with(root)) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is outside the sample disk {}, so Cuvee leaves it alone",
+                path.display(),
+                root.display()
+            ),
+        ))
+    }
+}
+
+/// `path` as a write to it lands: its deepest existing folder resolved
+/// through any link, then the names below it. None when a name below is
+/// `..` or `.`, which no check can place.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let mut existing = path;
+    let mut below: Vec<&OsStr> = Vec::new();
+    loop {
+        if let Ok(mut resolved) = existing.canonicalize() {
+            resolved.extend(below.iter().rev());
+            return Some(resolved);
+        }
+        below.push(existing.file_name()?);
+        existing = existing.parent()?;
+    }
+}
+
+/// `program`, to be run on `target`, which it changes: refused when
+/// [`may_write`] refuses `target`.
+pub(crate) fn command(program: &str, target: &Path) -> io::Result<Command> {
+    may_write(target)?;
+    Ok(Command::new(program))
+}
+
+/// `program`, which ends other processes: refused whenever writes are kept
+/// in a sample disk, where no process is the sample's to end.
+pub(crate) fn command_ending_processes(program: &str) -> io::Result<Command> {
+    match confined_to() {
+        None => Ok(Command::new(program)),
+        Some(root) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "no process is ended while Cuvee runs on the sample disk {}",
+                root.display()
+            ),
+        )),
+    }
+}
+
+/// `std::fs`, with every function that changes the disk checked by
+/// [`may_write`] first. Reading is as `std::fs` reads.
+pub(crate) mod fs {
+    use std::io;
+    use std::path::Path;
+
+    pub(crate) use std::fs::{
+        DirEntry, File, Permissions, metadata, read, read_dir, read_link, read_to_string,
+        symlink_metadata,
+    };
+
+    use super::may_write;
+
+    pub(crate) fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::write(path, data)
+    }
+
+    /// A new file at `path`, as `File::create` makes it.
+    pub(crate) fn create(path: impl AsRef<Path>) -> io::Result<File> {
+        may_write(path.as_ref())?;
+        File::create(path)
+    }
+
+    /// `path` opened with the options `set` gives, which may write to it.
+    pub(crate) fn open_with(
+        path: impl AsRef<Path>,
+        set: impl FnOnce(&mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions,
+    ) -> io::Result<File> {
+        may_write(path.as_ref())?;
+        set(&mut std::fs::OpenOptions::new()).open(path)
+    }
+
+    pub(crate) fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        may_write(from.as_ref())?;
+        may_write(to.as_ref())?;
+        std::fs::rename(from, to)
+    }
+
+    pub(crate) fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
+        may_write(to.as_ref())?;
+        std::fs::copy(from, to)
+    }
+
+    pub(crate) fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
+        may_write(link.as_ref())?;
+        std::fs::hard_link(original, link)
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the engine makes folders with their parents")
+    )]
+    pub(crate) fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::create_dir(path)
+    }
+
+    pub(crate) fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::create_dir_all(path)
+    }
+
+    /// A folder at `path`, made as the options `set` gives say.
+    pub(crate) fn create_dir_with(
+        path: impl AsRef<Path>,
+        set: impl FnOnce(&mut std::fs::DirBuilder) -> &mut std::fs::DirBuilder,
+    ) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        set(&mut std::fs::DirBuilder::new()).create(path)
+    }
+
+    pub(crate) fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::remove_file(path)
+    }
+
+    pub(crate) fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::remove_dir(path)
+    }
+
+    pub(crate) fn remove_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::remove_dir_all(path)
+    }
+
+    pub(crate) fn set_permissions(
+        path: impl AsRef<Path>,
+        permissions: Permissions,
+    ) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::set_permissions(path, permissions)
+    }
+}
 
 pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(io_at(path))
@@ -19,7 +204,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
 pub(crate) fn write_atomically(
     path: &Path,
     data: &[u8],
-    permissions: Option<Permissions>,
+    permissions: Option<fs::Permissions>,
 ) -> Result<()> {
     let tmp = temp_path(path);
     let permissions = match fs::metadata(path) {
@@ -34,8 +219,12 @@ pub(crate) fn write_atomically(
 }
 
 /// Writes `data` to `path`, flushed to disk, replacing any file there.
-pub(crate) fn write_new(path: &Path, data: &[u8], permissions: Option<Permissions>) -> Result<()> {
-    let mut file = File::create(path).map_err(io_at(path))?;
+pub(crate) fn write_new(
+    path: &Path,
+    data: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> Result<()> {
+    let mut file = fs::create(path).map_err(io_at(path))?;
     file.write_all(data).map_err(io_at(path))?;
     file.sync_all().map_err(io_at(path))?;
     if let Some(permissions) = permissions {
@@ -87,63 +276,6 @@ pub(crate) fn temp_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::tempdir;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn replacement_keeps_the_mode_of_the_replaced_file() {
-        let dir = tempdir();
-        let path = dir.path().join("lib.so");
-        fs::write(&path, b"old").unwrap();
-        fs::set_permissions(&path, Permissions::from_mode(0o751)).unwrap();
-        write_atomically(&path, b"new", None).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o751
-        );
-        assert!(!temp_path(&path).exists());
-    }
-
-    #[test]
-    fn a_note_is_written_whole_into_a_folder_made_for_it() {
-        let dir = tempdir();
-        let path = dir.path().join("keep/notes/record");
-        write_note(&path, b"one\n").unwrap();
-        write_note(&path, b"two\n").unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"two\n");
-        fs::write(dir.path().join("file"), b"").unwrap();
-        let error = write_note(&dir.path().join("file/record"), b"").unwrap_err();
-        assert!(error.contains("could not be created"), "{error}");
-    }
-
-    #[test]
-    fn removing_a_file_that_is_gone_is_not_an_error_but_any_other_failure_is() {
-        let dir = tempdir();
-        let path = dir.path().join("marker");
-        fs::write(&path, b"").unwrap();
-        remove_if_present(&path).unwrap();
-        assert!(!path.exists());
-        remove_if_present(&path).unwrap();
-        let error = remove_if_present(dir.path()).unwrap_err();
-        assert!(error.contains("could not be removed"), "{error}");
-        assert!(dir.path().exists());
-    }
-
-    #[test]
-    fn copy_creates_folders_and_keeps_the_source_mode() {
-        let dir = tempdir();
-        let from = dir.path().join("a");
-        fs::write(&from, b"bytes").unwrap();
-        fs::set_permissions(&from, Permissions::from_mode(0o755)).unwrap();
-        let to = dir.path().join("x/y/a");
-        copy_atomically(&from, &to).unwrap();
-        assert_eq!(fs::read(&to).unwrap(), b"bytes");
-        assert_eq!(
-            fs::metadata(&to).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-    }
-}
+mod scan;
+#[cfg(test)]
+mod tests;

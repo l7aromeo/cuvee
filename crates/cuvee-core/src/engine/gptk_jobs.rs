@@ -42,7 +42,7 @@
 //!    It takes out each DLSS switch this step added once no other step
 //!    relies on it; a value the bottle sets itself stays.
 
-use std::fs;
+use crate::fsx::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 

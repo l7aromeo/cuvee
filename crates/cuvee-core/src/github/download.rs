@@ -16,7 +16,7 @@
 //!    SHA-256 are the listed ones; a cancel or any failure leaves nothing
 //!    behind, not even a commit build's first file.
 
-use std::fs::{self, File};
+use crate::fsx::fs::{self};
 use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -145,7 +145,7 @@ impl GithubClient {
             fs::create_dir_all(parent).map_err(io_at(parent))?;
         }
         let part = Part::new(to);
-        let mut file = File::create(&part.path).map_err(io_at(&part.path))?;
+        let mut file = fs::create(&part.path).map_err(io_at(&part.path))?;
         let mut body = response.into_body().into_reader();
         let mut buffer = vec![0; CHUNK];
         let mut sum = Sha256::new();

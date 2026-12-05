@@ -386,3 +386,85 @@ fn only_a_wine_holding_an_earlier_tool_s_identity_names_its_card() {
         );
     }
 }
+
+/// A probe listing one made-up leftover and ending it when asked, as the
+/// app's sample stands in for the Mac's processes.
+struct MadeUpProcesses;
+
+/// The made-up leftover's pid, which no process of the Mac is asked about.
+const MADE_UP_PID: u32 = 4_000_001;
+
+impl ProcessProbe for MadeUpProcesses {
+    fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
+
+    fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
+        Ok(vec![crate::crossover::testing::winedevice(
+            MADE_UP_PID,
+            &[],
+        )])
+    }
+
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        assert_eq!(pid, MADE_UP_PID, "only the made-up leftover is ended");
+        Ok(())
+    }
+}
+
+/// A marked sample disk.
+fn disk() -> tempfile::TempDir {
+    let dir = crate::testing::sample_tempdir();
+    std::fs::write(
+        dir.path().join(crate::paths::SAMPLE_MARKER),
+        crate::paths::SAMPLE_MARK,
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn a_sample_engine_reads_the_disk_and_keeps_every_write_in_it() {
+    let dir = disk();
+    let root = dir.path().canonicalize().unwrap();
+    let engine = Engine::sample(dir.path(), Box::new(MadeUpProcesses)).unwrap();
+    assert_eq!(engine.paths(), &Paths::sample(dir.path()).unwrap());
+    assert_eq!(crate::fsx::confined_to(), Some(root.as_path()));
+}
+
+#[test]
+fn a_sample_engine_lists_and_ends_only_the_processes_it_is_given() {
+    let dir = disk();
+    let engine = Engine::sample(dir.path(), Box::new(MadeUpProcesses)).unwrap();
+    let leftovers = engine.leftover_wine_processes();
+    assert_eq!(
+        leftovers.iter().map(|p| p.pid).collect::<Vec<_>>(),
+        vec![MADE_UP_PID]
+    );
+    let ended = engine.force_quit_leftovers(&[MADE_UP_PID]);
+    assert_eq!(ended.len(), 1);
+}
+
+#[test]
+fn a_second_sample_disk_in_one_process_is_refused() {
+    let first = disk();
+    let second = disk();
+    Engine::sample(first.path(), Box::new(MadeUpProcesses)).unwrap();
+    let error = Engine::sample(second.path(), Box::new(MadeUpProcesses))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&error, Error::NotSampleDisk { why, .. } if why.contains("runs on the sample disk")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_folder_that_is_no_sample_disk_gets_no_sample_engine_and_confines_nothing() {
+    let dir = tempdir();
+    let error = Engine::sample(dir.path(), Box::new(MadeUpProcesses))
+        .err()
+        .unwrap();
+    assert!(matches!(error, Error::NotSampleDisk { .. }), "{error}");
+    assert_eq!(crate::fsx::confined_to(), None);
+}

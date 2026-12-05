@@ -7,10 +7,9 @@
 //! renames through a `.cuvee-previous` folder, and [`repair`] finishes or
 //! undoes a swap a crash interrupted.
 
+use crate::fsx::fs;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Map, Value};
 
@@ -36,7 +35,8 @@ pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     if to.exists() {
         return Err(format!("{} already exists", to.display()));
     }
-    let output = Command::new(DITTO)
+    let output = crate::fsx::command(DITTO, to)
+        .map_err(|e| e.to_string())?
         .arg(from)
         .arg(to)
         .output()

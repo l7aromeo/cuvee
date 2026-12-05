@@ -7,7 +7,7 @@
 //! refused a real write, so only a write shows it reliably: [`probe_with`]
 //! tries one, and a job runs it just before it would change a bundle.
 
-use std::fs::{self, OpenOptions};
+use crate::fsx::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -95,7 +95,7 @@ pub(crate) fn probe_with(
 
 /// Creates `file` empty and removes it again: the write a job tries.
 pub(crate) fn try_write(file: &Path) -> io::Result<()> {
-    OpenOptions::new().write(true).create_new(true).open(file)?;
+    fs::open_with(file, |o| o.write(true).create_new(true))?;
     fs::remove_file(file)
 }
 

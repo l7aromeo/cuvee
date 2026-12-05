@@ -21,7 +21,7 @@
 //!    file's size; the checksums wait for reuse, which checks them first,
 //!    since reading a whole disk image to answer would take seconds.
 
-use std::fs::{self, File};
+use crate::fsx::fs::{self};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -279,10 +279,7 @@ fn is_plain_name(name: &str) -> bool {
 
 /// Makes `entry` the most recent of its kind.
 fn mark_used(entry: &Path) -> io::Result<()> {
-    File::options()
-        .write(true)
-        .open(entry.join(RECORD))?
-        .set_modified(SystemTime::now())
+    fs::open_with(entry.join(RECORD), |o| o.write(true))?.set_modified(SystemTime::now())
 }
 
 /// When `entry` was last kept or reused; `None` without a record.

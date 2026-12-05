@@ -68,7 +68,7 @@ pub use jobs::{
     BottleResult, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, GptkBottleResult,
     GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink, RunnerResult, TargetOutcome,
 };
-pub use paths::Paths;
+pub use paths::{Paths, sample_disk};
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{GptkView, Runner, RunnerKind};
 pub use signing::{KeyStore, SigningError};

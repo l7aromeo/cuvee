@@ -1,14 +1,17 @@
 [package]
 name = "xtask"
-description = "The repository's own chores, such as the changelog; run through `just`."
+description = "The repository's own chores, such as the changelog and the sample disks; run through `just`."
 license.workspace = true
 repository.workspace = true
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[dev-dependencies]
+[dependencies]
+# The sample disks are built from the engine's made-up builders.
 cuvee-core = { workspace = true, features = ["test-support"] }
+
+[dev-dependencies]
 tempfile = "3"
 
 [lints]

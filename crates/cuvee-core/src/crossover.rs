@@ -1,7 +1,7 @@
 //! CrossOver installs: finding and validating the bundle, the binaries the
 //! engine patches in it, and the conditions under which it must not.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
@@ -572,6 +572,7 @@ pub(crate) struct Ps;
 
 impl ProcessProbe for Ps {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+        on_this_mac()?;
         let output = Command::new(PS)
             .args(["-axww", "-o", "comm="])
             .output()
@@ -586,6 +587,7 @@ impl ProcessProbe for Ps {
     }
 
     fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
+        on_this_mac()?;
         listed_wine_processes(
             || {
                 Command::new(PS)
@@ -604,11 +606,22 @@ impl ProcessProbe for Ps {
 
     fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
         signalled(
-            Command::new(KILL)
-                .args(["-KILL", &pid.to_string()])
-                .output()
+            crate::fsx::command_ending_processes(KILL)
+                .and_then(|mut kill| kill.args(["-KILL", &pid.to_string()]).output())
                 .map_err(|e| format!("kill could not be started: {e}")),
         )
+    }
+}
+
+/// Refuses while Cuvee runs on a sample disk, whose runners are not this
+/// Mac's: no process of the Mac is listed, or ended, then.
+fn on_this_mac() -> std::result::Result<(), String> {
+    match crate::fsx::confined_to() {
+        None => Ok(()),
+        Some(root) => Err(format!(
+            "no process of this Mac is listed while Cuvee runs on the sample disk {}",
+            root.display()
+        )),
     }
 }
 
@@ -671,7 +684,7 @@ fn listed_wine_processes(
     allow(dead_code, reason = "some parts serve only core's own tests")
 )]
 pub(crate) mod testing {
-    use std::fs;
+    use crate::fsx::fs;
     use std::path::Path;
 
     use crate::macho::testing::image;

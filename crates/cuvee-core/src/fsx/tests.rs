@@ -1,0 +1,198 @@
+use super::*;
+use crate::testing::tempdir;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
+
+#[test]
+fn replacement_keeps_the_mode_of_the_replaced_file() {
+    let dir = tempdir();
+    let path = dir.path().join("lib.so");
+    fs::write(&path, b"old").unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o751)).unwrap();
+    write_atomically(&path, b"new", None).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o751
+    );
+    assert!(!temp_path(&path).exists());
+}
+
+#[test]
+fn a_note_is_written_whole_into_a_folder_made_for_it() {
+    let dir = tempdir();
+    let path = dir.path().join("keep/notes/record");
+    write_note(&path, b"one\n").unwrap();
+    write_note(&path, b"two\n").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"two\n");
+    fs::write(dir.path().join("file"), b"").unwrap();
+    let error = write_note(&dir.path().join("file/record"), b"").unwrap_err();
+    assert!(error.contains("could not be created"), "{error}");
+}
+
+#[test]
+fn removing_a_file_that_is_gone_is_not_an_error_but_any_other_failure_is() {
+    let dir = tempdir();
+    let path = dir.path().join("marker");
+    fs::write(&path, b"").unwrap();
+    remove_if_present(&path).unwrap();
+    assert!(!path.exists());
+    remove_if_present(&path).unwrap();
+    let error = remove_if_present(dir.path()).unwrap_err();
+    assert!(error.contains("could not be removed"), "{error}");
+    assert!(dir.path().exists());
+}
+
+#[test]
+fn copy_creates_folders_and_keeps_the_source_mode() {
+    let dir = tempdir();
+    let from = dir.path().join("a");
+    fs::write(&from, b"bytes").unwrap();
+    fs::set_permissions(&from, Permissions::from_mode(0o755)).unwrap();
+    let to = dir.path().join("x/y/a");
+    copy_atomically(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"bytes");
+    assert_eq!(
+        fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+}
+
+/// A sample disk this process's writes are kept in, and a folder outside
+/// it. Each test runs in its own process, so the confinement it sets ends
+/// with it.
+fn confined() -> (tempfile::TempDir, tempfile::TempDir) {
+    let disk = crate::testing::sample_tempdir();
+    let outside = tempdir();
+    confine_to(&disk.path().canonicalize().unwrap()).unwrap();
+    (disk, outside)
+}
+
+fn refused<T: std::fmt::Debug>(result: std::io::Result<T>) -> String {
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "{error}"
+    );
+    error.to_string()
+}
+
+#[test]
+fn with_no_sample_disk_every_write_is_let_through() {
+    let dir = tempdir();
+    assert_eq!(confined_to(), None);
+    may_write(Path::new("/")).unwrap();
+    fs::write(dir.path().join("file"), b"x").unwrap();
+    command("/usr/bin/true", Path::new("/")).unwrap();
+    command_ending_processes("/bin/kill").unwrap();
+}
+
+#[test]
+fn a_write_inside_the_disk_goes_ahead() {
+    let (disk, _) = confined();
+    let file = disk.path().join("home/Bottles/a/cxbottle.conf");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"x").unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"x");
+}
+
+#[test]
+fn a_write_outside_the_disk_is_refused_and_nothing_is_written() {
+    let (disk, outside) = confined();
+    let file = outside.path().join("file");
+    let why = refused(fs::write(&file, b"x"));
+    assert!(why.contains("is outside the sample disk"), "{why}");
+    assert!(why.contains(&disk.path().canonicalize().unwrap().display().to_string()));
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_write_through_a_link_in_the_disk_to_a_folder_outside_is_refused() {
+    let (disk, outside) = confined();
+    let windows = disk.path().join("home/Bottles/Games/drive_c/windows");
+    std::fs::create_dir_all(&windows).unwrap();
+    std::os::unix::fs::symlink(outside.path(), windows.join("system32")).unwrap();
+    let nvapi = windows.join("system32/nvapi64.dll");
+    refused(fs::write(&nvapi, b"x"));
+    refused(fs::create_dir_all(windows.join("system32/new/deeper")));
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_path_climbing_out_of_the_disk_is_refused() {
+    let (disk, outside) = confined();
+    let name = outside.path().file_name().unwrap();
+    let climbing = disk
+        .path()
+        .join("home/../../..")
+        .join(outside.path().parent().unwrap().file_name().unwrap())
+        .join(name)
+        .join("file");
+    refused(fs::write(&climbing, b"x"));
+    refused(fs::write(disk.path().join("missing/../../file"), b"x"));
+}
+
+#[test]
+fn the_disk_is_named_once_and_never_changed() {
+    let (disk, outside) = confined();
+    let root = disk.path().canonicalize().unwrap();
+    assert_eq!(confine_to(outside.path()), Err(root.clone()));
+    assert_eq!(confine_to(&root), Ok(()));
+    assert_eq!(confined_to(), Some(root.as_path()));
+}
+
+#[test]
+fn every_way_to_change_a_file_is_refused_outside_the_disk() {
+    let (disk, outside) = confined();
+    let inside = disk.path().join("inside");
+    std::fs::write(&inside, b"in").unwrap();
+    let existing = outside.path().join("existing");
+    std::fs::write(&existing, b"out").unwrap();
+    let dir = outside.path().join("dir");
+    std::fs::create_dir(&dir).unwrap();
+    let new = outside.path().join("new");
+    refused(fs::write(&existing, b"x"));
+    refused(fs::create(&existing));
+    refused(fs::open_with(&existing, |o| o.append(true)));
+    refused(fs::rename(&existing, disk.path().join("taken")));
+    refused(fs::rename(&inside, &new));
+    refused(fs::copy(&inside, &new));
+    refused(fs::hard_link(&inside, &new));
+    refused(fs::create_dir(&new));
+    refused(fs::create_dir_all(new.join("a")));
+    refused(fs::create_dir_with(&new, |b| b.recursive(true)));
+    refused(fs::remove_file(&existing));
+    refused(fs::remove_dir(&dir));
+    refused(fs::remove_dir_all(&dir));
+    refused(fs::set_permissions(
+        &existing,
+        Permissions::from_mode(0o777),
+    ));
+    refused(command("/usr/bin/codesign", &existing));
+    assert_eq!(std::fs::read(&existing).unwrap(), b"out");
+    assert!(dir.exists() && !new.exists());
+    assert_eq!(std::fs::read(&inside).unwrap(), b"in");
+}
+
+#[test]
+fn no_process_is_ended_while_a_sample_disk_is_named() {
+    let _disk = confined();
+    let why = refused(command_ending_processes("/bin/kill"));
+    assert!(why.contains("no process is ended"), "{why}");
+}
+
+#[test]
+fn engine_helpers_report_a_refused_write_as_an_error() {
+    let (_, outside) = confined();
+    let file = outside.path().join("note");
+    let error = write_note(&file, b"x").unwrap_err();
+    assert!(error.contains("is outside the sample disk"), "{error}");
+    let error = write_atomically(&file, b"x", None).unwrap_err();
+    assert!(
+        error.to_string().contains("is outside the sample disk"),
+        "{error}"
+    );
+    assert!(remove_if_present(&file).is_err());
+    assert!(!file.exists());
+}

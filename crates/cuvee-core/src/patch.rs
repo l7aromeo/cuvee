@@ -7,11 +7,10 @@
 //! build it came from; a file with patched sites is never kept as an
 //! original.
 
+use crate::fsx::fs;
 use std::collections::BTreeSet;
-use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::fsx;
 use crate::macho::{self, Image};
@@ -51,7 +50,8 @@ impl Signer for Codesign {
 }
 
 pub(crate) fn run_codesign(args: &[&str], path: &Path) -> Result<(), String> {
-    let output = Command::new(CODESIGN)
+    let output = crate::fsx::command(CODESIGN, path)
+        .map_err(|e| e.to_string())?
         .args(args)
         .arg(path)
         .output()

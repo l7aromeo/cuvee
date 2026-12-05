@@ -55,6 +55,26 @@ pub fn tempdir() -> TempDir {
         .unwrap()
 }
 
+/// A new empty folder among the sample disks,
+/// `$TMPDIR/cuvee-tests/sample/<pid>-…`, removed when dropped, for tests
+/// of what only a sample disk may hold. The first call in each process
+/// sweeps what ended processes left there, as [`tempdir`] does; the disks
+/// `xtask sample-disk` builds there are named by their scenario and left
+/// alone.
+pub fn sample_tempdir() -> TempDir {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    let folder = FOLDER.get_or_init(|| {
+        let folder = crate::paths::sample_disks();
+        std::fs::create_dir_all(&folder).unwrap();
+        sweep(&folder, std::process::id());
+        folder
+    });
+    tempfile::Builder::new()
+        .prefix(&format!("{}-", std::process::id()))
+        .tempdir_in(folder)
+        .unwrap()
+}
+
 /// `$TMPDIR/cuvee-tests/`, with every link on the way resolved: made on
 /// first use in each process, after sweeping what ended processes left
 /// there.

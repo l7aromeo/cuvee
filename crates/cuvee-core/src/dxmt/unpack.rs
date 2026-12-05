@@ -14,10 +14,9 @@
 //!    the whole build and removes the folder.
 //! 4. A tool that fails leaves no folder behind.
 
-use std::fs::{self, DirBuilder};
+use crate::fsx::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
-use std::process::Command;
 
 use super::error::{DxmtError, io_at};
 
@@ -42,10 +41,7 @@ pub(crate) enum Archive {
 /// Unpacks `archive` into `into`, which must not exist yet, and checks
 /// what came out. On any failure `into` is removed.
 pub(crate) fn unpack(archive: &Path, kind: Archive, into: &Path) -> Result<(), DxmtError> {
-    DirBuilder::new()
-        .mode(PRIVATE)
-        .create(into)
-        .map_err(io_at(into))?;
+    fs::create_dir_with(into, |b| b.mode(PRIVATE)).map_err(io_at(into))?;
     let result = run(archive, kind, into).and_then(|()| check(into, into));
     if result.is_err() {
         // The error reported is the one that matters; a folder that cannot
@@ -58,7 +54,7 @@ pub(crate) fn unpack(archive: &Path, kind: Archive, into: &Path) -> Result<(), D
 fn run(archive: &Path, kind: Archive, into: &Path) -> Result<(), DxmtError> {
     let mut command = match kind {
         Archive::TarGz => {
-            let mut command = Command::new(TAR);
+            let mut command = crate::fsx::command(TAR, into).map_err(io_at(into))?;
             command
                 .arg("-x")
                 .arg("-z")
@@ -69,7 +65,7 @@ fn run(archive: &Path, kind: Archive, into: &Path) -> Result<(), DxmtError> {
             command
         }
         Archive::Zip => {
-            let mut command = Command::new(DITTO);
+            let mut command = crate::fsx::command(DITTO, into).map_err(io_at(into))?;
             command.arg("-x").arg("-k").arg(archive).arg(into);
             command
         }

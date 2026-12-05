@@ -11,7 +11,7 @@
 //! is asked for uncompressed, so its Content-Length is its size and progress
 //! has a total; one a server compresses anyway is still decoded.
 
-use std::fs::{self, File};
+use crate::fsx::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -227,7 +227,7 @@ impl AppleClient {
             fs::create_dir_all(parent).map_err(io_at(parent))?;
         }
         let part = Part::new(to);
-        let mut file = File::create(&part.path).map_err(io_at(&part.path))?;
+        let mut file = fs::create(&part.path).map_err(io_at(&part.path))?;
         let mut body = response.into_body().into_reader();
         let mut buffer = vec![0; CHUNK];
         let mut received = 0;
