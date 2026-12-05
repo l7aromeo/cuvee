@@ -2287,3 +2287,128 @@ fn a_sample_engine_shows_its_places_as_a_mac_s_and_takes_picks_on_its_disk_alone
         "{error}"
     );
 }
+
+#[test]
+fn a_sample_engine_checks_a_gptk_install_as_its_engine_does() {
+    let (_dir, name) = sample_disk("typical");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let preview = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.name == "CrossOver Preview")
+        .unwrap()
+        .path;
+    let bottles: Vec<String> = ["D3DMetal", "DXMT"]
+        .iter()
+        .map(|name| {
+            engine
+                .bottles()
+                .unwrap()
+                .into_iter()
+                .find(|b| b.name == *name)
+                .unwrap()
+                .path
+        })
+        .collect();
+    // The disk's made-up Wine leftovers run from the D3DMetal bottle, so
+    // a run would not start on it.
+    let blocked = engine.check_gptk(vec![preview.clone()], bottles.clone());
+    assert!(
+        matches!(&blocked, Err(EngineError::Blocked { blockers, .. })
+            if blockers.iter().all(|b| b.kind == BlockerKind::Running && b.path == bottles[0])),
+        "{blocked:?}"
+    );
+    let checked = engine
+        .check_gptk(vec![preview], vec![bottles[1].clone()])
+        .unwrap();
+    assert_eq!(checked.len(), 1);
+    assert!(
+        checked[0]
+            .as_deref()
+            .is_some_and(|r| r.contains("runs games with DXMT")),
+        "{checked:?}"
+    );
+    assert!(matches!(
+        engine.check_gptk(Vec::new(), Vec::new()),
+        Err(EngineError::NothingNamed { .. })
+    ));
+}
+
+#[test]
+fn gptk_s_words_are_the_engine_s() {
+    use cuvee_core::gptk_words as words;
+    assert_eq!(
+        crate::gptk_words(),
+        crate::GptkWords {
+            keychain_step: words::KEYCHAIN_STEP.into(),
+            downloading: words::DOWNLOADING.into(),
+            checking: words::CHECKING.into(),
+            done: words::DONE.into(),
+            cancelled_before_install: words::CANCELLED_BEFORE_INSTALL.into(),
+            cancelled_before_bottle: words::CANCELLED_BEFORE_BOTTLE.into(),
+            none_named_has_gptk: words::NONE_NAMED_HAS_GPTK.into(),
+            none_found_has_gptk: words::NONE_FOUND_HAS_GPTK.into(),
+            cancelled: "Cancelled. Nothing was changed.".into(),
+        }
+    );
+    let named = |x: &str| x.to_owned();
+    assert_eq!(
+        crate::gptk_installing_into(named("X")),
+        words::installing_into("X")
+    );
+    assert_eq!(
+        crate::gptk_putting_into(named("B")),
+        words::putting_into("B")
+    );
+    assert_eq!(
+        crate::gptk_putting_back_in(named("X")),
+        words::putting_back_in("X")
+    );
+    assert_eq!(
+        crate::gptk_putting_back_into(named("B")),
+        words::putting_back_into("B")
+    );
+    assert_eq!(
+        crate::gptk_reusing_kept(named("4.0")),
+        words::reusing_kept("4.0")
+    );
+    assert_eq!(
+        crate::gptk_crossover_line(named("X"), named("done")),
+        words::crossover_line("X", "done")
+    );
+    assert_eq!(
+        crate::gptk_bottle_line(named("B"), named("done")),
+        words::bottle_line("B", "done")
+    );
+    assert_eq!(
+        crate::gptk_left_alone(named("why")),
+        words::left_alone("why")
+    );
+}
+
+#[test]
+fn the_sample_s_outside_world_speaks_the_engine_s_sentences() {
+    assert_eq!(
+        crate::needs_app_management_sentence("/A/CrossOver Preview.app".into()),
+        "Cuvee needs App Management to change CrossOver Preview. Turn Cuvee on in System Settings › Privacy & Security › App Management, then check again."
+    );
+    assert_eq!(
+        crate::io_failure_sentence("/A".into(), 1),
+        "could not read or write /A: Operation not permitted (os error 1)"
+    );
+    assert_eq!(
+        crate::apple_sentences(),
+        crate::AppleSentences {
+            not_entitled: cuvee_core::AppleError::NotEntitled.to_string(),
+            none_listed: cuvee_core::AppleError::NoGptkListed.to_string(),
+        }
+    );
+    assert_eq!(
+        crate::apple_listing_not_json_sentence(200, Some("text/html".into())),
+        cuvee_core::AppleError::listing_not_json(200, Some("text/html".into())).to_string()
+    );
+    assert_eq!(
+        crate::apple_listing_with_file_sentence("N".into(), "/p.zip".into()),
+        cuvee_core::AppleError::listing_with_file("N".into(), "/p.zip".into()).to_string()
+    );
+}
