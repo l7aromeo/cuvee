@@ -26,6 +26,12 @@ private func refusal(_ arguments: String...) -> String? {
     #expect(try parse().scenario == nil)
 }
 
+@Test func onlyTheMacsOwnRunKeepsTheWindowsState() throws {
+    #expect(try parse().keepsWindowState)
+    #expect(try !parse("--sample").keepsWindowState)
+    #expect(try !parse("--sample=putBack").keepsWindowState)
+}
+
 @Test func aBareSampleIsTheTypicalScenario() throws {
     #expect(try parse("--sample").scenario == "typical")
 }

@@ -71,6 +71,12 @@ public struct LaunchArguments: Equatable, Sendable {
 
     public init() {}
 
+    /// Whether the window keeps its frame and its scene's state from one
+    /// launch to the next. Sample mode keeps neither: it shares the app's
+    /// defaults with the app run on the Mac, whose window would otherwise
+    /// open as a sample run last left it.
+    public var keepsWindowState: Bool { scenario == nil }
+
     /// The scenario `--sample` runs when it names none.
     static let typical = "typical"
     /// The update check's answer that runs the real Sparkle check instead.

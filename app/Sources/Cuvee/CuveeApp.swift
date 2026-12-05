@@ -36,6 +36,9 @@ struct CuveeApp: App {
                 model.recordUpdate(await launch.run(LaunchArguments.current.makeUpdater()))
             }
         }
+        // Sample mode neither restores the window nor saves it, frame
+        // included: the app's defaults are the Mac's own run's too.
+        .restorationBehavior(LaunchArguments.current.keepsWindowState ? .automatic : .disabled)
         .windowResizability(.contentMinSize)
         // One bar with the window: no title (the sidebar carries the
         // wordmark), and the page runs up under the traffic lights.
