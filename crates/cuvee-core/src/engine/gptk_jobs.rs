@@ -944,5 +944,21 @@ pub(super) fn free_space(path: &Path) -> Option<(u64, u64)> {
     Some((stat.f_fsid, stat.f_bavail.saturating_mul(stat.f_frsize)))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Engine {
+    /// Moves the disk image at `image` into Downloads as `release`'s, as an
+    /// install that downloaded it keeps it, so installing `release`
+    /// downloads nothing. For the sample disks, which are built offline.
+    pub(crate) fn keep_gptk(&self, release: &GptkRelease, image: &Path) -> Result<()> {
+        let name = kept_name(release).ok_or_else(|| {
+            crate::error::io_at(Path::new(&release.remote_path))(std::io::Error::other(
+                "the release names no file to keep it under",
+            ))
+        })?;
+        Shelf::new(&self.paths, Kind::Gptk).keep(&name, &[(image, IMAGE_NAME)])?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests;
