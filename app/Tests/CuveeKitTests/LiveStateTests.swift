@@ -16,7 +16,9 @@ private let samplePlaces = placesWith(bottleDir: bottleRoot)
 
 private func placesWith(bottleDir: URL) -> Places {
     Places(
-        applications: [URL(filePath: "/Applications", directoryHint: .isDirectory)], applicationSupport: support,
+        applications: [URL(filePath: "/Applications", directoryHint: .isDirectory)],
+        shownApplications: ["/Applications"],
+        applicationSupport: support, shownApplicationSupport: "~/Library/Application Support",
         bottleDir: bottleDir, keepRoot: keepRoot, crossOverPreferences: preferences)
 }
 

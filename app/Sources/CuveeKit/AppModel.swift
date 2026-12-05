@@ -271,6 +271,9 @@ public final class AppModel {
     /// check that succeeded. After a failed check the pages show what this
     /// one found, and say so.
     public private(set) var lastCheck: Date?
+    /// The folders the engine read at the last check; nil before one, or
+    /// for an engine that reads none.
+    public private(set) var places: Places?
     public internal(set) var runners: [Runner] = []
     public internal(set) var bottles: [Bottle] = []
 
@@ -491,6 +494,7 @@ public final class AppModel {
             async let foundRunners = engine.listRunners()
             async let foundBottles = engine.listBottles()
             let (newRunners, newBottles) = try await (foundRunners, foundBottles)
+            places = await engine.places()
             let pickedRunners = runners.filter(\.pickedByHand)
             let pickedBottles = bottles.filter(\.pickedByHand)
             runners =
@@ -778,6 +782,7 @@ public final class AppModel {
     /// Adds a runner the user picked with the open panel.
     public func addRunner(at url: URL) async {
         do {
+            try await engine.checkPick(url)
             var runner = try await engine.inspectRunner(at: url)
             runner.pickedByHand = true
             runners.removeAll { $0.path == runner.path }
@@ -789,9 +794,50 @@ public final class AppModel {
         }
     }
 
+    /// What can be picked with an open panel.
+    public enum Pick: Sendable {
+        case crossOver, yaaglEdition, bottle
+    }
+
+    /// The folder the open panel for `pick` starts in: where the engine
+    /// looks for one. Nil leaves the panel where macOS puts it.
+    public func panelFolder(_ pick: Pick) -> URL? {
+        switch pick {
+        case .crossOver: places?.applications.first
+        case .yaaglEdition: places?.applicationSupport
+        case .bottle: places?.bottleDir
+        }
+    }
+
+    /// Where the engine looked for runners of `kind`, as a missing kind's
+    /// row says it. Nil before the engine has said.
+    public func searchedPlace(_ kind: RunnerKind) -> String? {
+        folders(kind).map { "Cuvee looked in \($0)" }
+    }
+
+    /// Where the engine looks for every kind of runner, as the page with
+    /// none says it. Nil before the engine has said.
+    public var searchedPlaces: String? {
+        guard let crossOver = folders(.crossover), let yaagl = folders(.yaagl) else { return nil }
+        return "Cuvee looks for CrossOver in \(crossOver) and for Yaagl editions in \(yaagl)."
+    }
+
+    /// The folders the engine reads runners of `kind` from, as it words
+    /// them and joined as a list.
+    private func folders(_ kind: RunnerKind) -> String? {
+        guard let places else { return nil }
+        let folders =
+            switch kind {
+            case .crossover: places.shownApplications
+            case .yaagl: [places.shownApplicationSupport]
+            }
+        return folders.isEmpty ? nil : folders.formatted(.list(type: .and))
+    }
+
     /// Adds a bottle the user picked with the open panel.
     public func addBottle(at url: URL) async {
         do {
+            try await engine.checkPick(url)
             var bottle = try await engine.inspectBottle(at: url)
             bottle.pickedByHand = true
             bottles.removeAll { $0.path == bottle.path }

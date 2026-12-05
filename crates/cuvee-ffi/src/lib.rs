@@ -260,6 +260,13 @@ impl CuveeEngine {
         (&self.engine).into()
     }
 
+    /// Refuses a folder or bundle the user picked that the engine may not
+    /// use: on a sample disk, anything off it. The app asks before it
+    /// hands a pick to the engine.
+    pub fn check_pick(&self, path: String) -> Result<(), EngineError> {
+        Ok(self.engine.paths().admits_pick(Path::new(&path))?)
+    }
+
     /// Asks CrossOver again where it keeps its bottles, after its
     /// preferences changed. True when the folder moved: [`Self::places`]
     /// and [`Self::bottles`] then read the new one.

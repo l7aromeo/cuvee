@@ -269,6 +269,11 @@ public protocol PatchEngine: Sendable {
     /// changes; nil for an engine that reads no real folders.
     func places() async -> Places?
 
+    /// Refuses, with the engine's sentence, a folder or bundle the user
+    /// picked that this engine may not use, such as one off a sample disk.
+    /// Asked before the pick reaches anything else.
+    func checkPick(_ url: URL) async throws
+
     /// Asks CrossOver again where it keeps its bottles, after its
     /// preferences changed. True when the folder moved: ``places()`` and
     /// ``bottles()`` read the new one from then on.
@@ -326,6 +331,9 @@ extension PatchEngine {
     /// By default an engine reads no folders worth watching.
     public func places() async -> Places? { nil }
 
+    /// By default an engine takes any pick.
+    public func checkPick(_ url: URL) async throws {}
+
     /// By default the bottle folder never moves.
     public func rereadBottleFolder() async -> Bool { false }
 
@@ -364,8 +372,14 @@ public struct RunningRead: Sendable, Equatable {
 public struct Places: Sendable, Equatable {
     /// Folders searched for CrossOver.
     public let applications: [URL]
+    /// Each of `applications` as the engine words it, such as
+    /// `/Applications`.
+    public let shownApplications: [String]
     /// Where Yaagl's folders are.
     public let applicationSupport: URL
+    /// `applicationSupport` as the engine words it, such as
+    /// `~/Library/Application Support`.
+    public let shownApplicationSupport: String
     /// CrossOver's bottle folder.
     public let bottleDir: URL
     /// Where Cuvee keeps originals, records and downloads.
@@ -375,10 +389,13 @@ public struct Places: Sendable, Equatable {
     public let crossOverPreferences: URL
 
     public init(
-        applications: [URL], applicationSupport: URL, bottleDir: URL, keepRoot: URL, crossOverPreferences: URL
+        applications: [URL], shownApplications: [String], applicationSupport: URL, shownApplicationSupport: String,
+        bottleDir: URL, keepRoot: URL, crossOverPreferences: URL
     ) {
         self.applications = applications
+        self.shownApplications = shownApplications
         self.applicationSupport = applicationSupport
+        self.shownApplicationSupport = shownApplicationSupport
         self.bottleDir = bottleDir
         self.keepRoot = keepRoot
         self.crossOverPreferences = crossOverPreferences

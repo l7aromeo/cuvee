@@ -15,6 +15,8 @@ const DEFAULTS: &str = "/usr/bin/defaults";
 /// CrossOver's preference domain and the key holding its bottle folder.
 const CROSSOVER_DOMAIN: &str = "com.codeweavers.CrossOver";
 const BOTTLE_DIR_KEY: &str = "BottleDir";
+/// How Finder and the shell write the home folder.
+const HOME_SHOWN: &str = "~";
 /// The bottle folder CrossOver uses when it is not set to another,
 /// relative to Application Support.
 const DEFAULT_BOTTLE_DIR: &str = "CrossOver/Bottles";
@@ -52,6 +54,8 @@ pub struct Paths {
     /// The `defaults` program asked where CrossOver keeps its bottles.
     /// None never asks, and `bottle_dir` stays as set.
     pub defaults: Option<PathBuf>,
+    /// The sample disk's root when the engine reads one; none on the Mac.
+    pub disk: Option<PathBuf>,
 }
 
 impl Paths {
@@ -65,6 +69,7 @@ impl Paths {
             legacy_keep_roots: vec![home.join(".cx-gpu-identity")],
             bottle_dir: application_support.join(DEFAULT_BOTTLE_DIR),
             defaults: None,
+            disk: None,
             application_support,
         }
     }
@@ -101,7 +106,43 @@ impl Paths {
         }
         let mut paths = Paths::under_home(&root.join("home"));
         paths.applications = vec![root.join("Applications")];
+        paths.disk = Some(root);
         Ok(paths)
+    }
+
+    /// `path` as Finder and the shell write it: below home from `~`, and
+    /// on a sample disk below the disk's root from `/`, so its places read
+    /// as the same places on a Mac.
+    pub fn shown(&self, path: &Path) -> String {
+        if let Ok(rest) = path.strip_prefix(&self.home) {
+            return if rest.as_os_str().is_empty() {
+                HOME_SHOWN.to_owned()
+            } else {
+                format!("{HOME_SHOWN}/{}", rest.display())
+            };
+        }
+        if let Some(disk) = &self.disk
+            && let Ok(rest) = path.strip_prefix(disk)
+        {
+            return format!("/{}", rest.display());
+        }
+        path.display().to_string()
+    }
+
+    /// Whether a folder or bundle the user picked may be used: anything on
+    /// the Mac, and on a sample disk only what is on it, links followed.
+    pub fn admits_pick(&self, path: &Path) -> Result<()> {
+        let Some(disk) = &self.disk else {
+            return Ok(());
+        };
+        let resolved = path.canonicalize().map_err(crate::error::io_at(path))?;
+        if resolved.starts_with(disk) {
+            Ok(())
+        } else {
+            Err(Error::OffSampleDisk {
+                path: path.to_path_buf(),
+            })
+        }
     }
 
     /// The current user's folders, with the bottle folder CrossOver is set
@@ -306,6 +347,7 @@ mod tests {
         assert_eq!(p.home, root.join("home"));
         assert_eq!(p.applications, vec![root.join("Applications")]);
         assert_eq!(p.defaults, None, "never asks CrossOver's own settings");
+        assert_eq!(p.disk, Some(root.clone()));
         assert_eq!(
             p.legacy_keep_roots,
             vec![root.join("home/.cx-gpu-identity")]
@@ -443,9 +485,70 @@ mod tests {
     }
 
     #[test]
+    fn a_place_on_the_mac_reads_from_home_as_finder_shows_it() {
+        let p = Paths::under_home(Path::new("/Users/someone"));
+        assert_eq!(
+            p.shown(&p.application_support),
+            "~/Library/Application Support"
+        );
+        assert_eq!(p.shown(&p.applications[0]), "/Applications");
+        assert_eq!(p.shown(Path::new("/Users/someone")), "~");
+        assert_eq!(
+            p.shown(Path::new("/Users/someone-else/Games")),
+            "/Users/someone-else/Games"
+        );
+    }
+
+    #[test]
+    fn a_sample_disk_s_places_read_as_the_same_places_on_a_mac() {
+        let dir = disk();
+        let p = Paths::sample(dir.path()).unwrap();
+        assert_eq!(
+            p.shown(&p.application_support),
+            "~/Library/Application Support"
+        );
+        assert_eq!(p.shown(&p.applications[0]), "/Applications");
+        assert_eq!(p.shown(&p.home.join("Games")), "~/Games");
+    }
+
+    #[test]
+    fn any_pick_is_taken_on_the_mac() {
+        let dir = tempdir();
+        let p = Paths::under_home(Path::new("/h"));
+        assert!(p.admits_pick(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn a_pick_on_the_sample_disk_is_taken() {
+        let dir = disk();
+        let p = Paths::sample(dir.path()).unwrap();
+        let bundle = p.applications[0].join("CrossOver.app");
+        crate::fsx::fs::create_dir_all(&bundle).unwrap();
+        assert!(p.admits_pick(&bundle).is_ok());
+    }
+
+    #[test]
+    fn a_pick_off_the_sample_disk_is_refused_even_through_a_link_on_it() {
+        let dir = disk();
+        let p = Paths::sample(dir.path()).unwrap();
+        let elsewhere = tempdir();
+        let link = dir.path().join("Elsewhere");
+        std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+        for pick in [elsewhere.path(), link.as_path()] {
+            let error = p.admits_pick(pick).unwrap_err();
+            assert!(
+                matches!(&error, Error::OffSampleDisk { path } if path == pick),
+                "{}: {error}",
+                pick.display()
+            );
+        }
+    }
+
+    #[test]
     fn defaults_live_under_home() {
         let p = Paths::under_home(Path::new("/h"));
         assert_eq!(p.defaults, None, "never asks the Mac's own");
+        assert_eq!(p.disk, None);
         assert_eq!(
             p.crossover_preferences(),
             Path::new("/h/Library/Preferences/com.codeweavers.CrossOver.plist")
