@@ -7,6 +7,7 @@ use crate::bottle::BottleIdentity;
 use crate::crossover::QuitOutcome;
 use crate::dxmt::{DxmtSource, NvapiIdentity};
 use crate::error::Blocker;
+use crate::github::testing::{ARTIFACT_X86, commit_archive_at};
 use crate::gptk::GptkSource;
 use crate::macho::same_build;
 use crate::patch::Inspection;
@@ -537,6 +538,99 @@ fn a_release_github_serves_unlike_its_listing_is_not_installed() {
     );
     let read = runner(&engine.runners(), CROSSOVER_PREVIEW).clone();
     assert_eq!(dxmt(&engine, &read).0, DxmtSource::Vendor, "{said}");
+}
+
+#[test]
+fn restoring_a_yaagl_edition_on_a_disk_takes_its_identity_off() {
+    let (_dir, engine) = built("typical");
+    let edition = runner(&engine.runners(), YAAGL_OS).path.clone();
+    let record = Record::default();
+    engine.restore_identity(&edition, &[], &record).unwrap();
+    record.done("restoring Yaagl OS");
+    let read = runner(&engine.runners(), YAAGL_OS).clone();
+    assert_eq!(read.wine.summary, Summary::Original);
+    assert_eq!(read.card, None);
+}
+
+#[test]
+fn unsetting_a_bottle_on_a_disk_leaves_it_without_the_identity() {
+    let (_dir, engine) = built("typical");
+    let bottle = engine
+        .bottles()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.name == "D3DMetal")
+        .unwrap();
+    engine.unset_bottle_identity(&bottle).unwrap();
+    assert_eq!(
+        bottles(&engine),
+        [
+            ("D3DMetal".into(), BottleIdentity::NotSet, None),
+            ("DXMT".into(), BottleIdentity::Set, Some(Card::Rtx5090)),
+        ]
+    );
+}
+
+/// The newest main build GitHub lists on the disk, and how Cuvee names
+/// it: its commit's first seven characters.
+fn listed_main_build(engine: &Engine) -> (DxmtBuild, String) {
+    let builds = engine.list_dxmt_builds().unwrap();
+    let newest = builds.commits.into_iter().next().unwrap();
+    let short = newest.sha[..7].to_owned();
+    (DxmtBuild::Commit(newest), short)
+}
+
+#[test]
+fn a_listed_main_build_installs_from_what_the_mirror_serves_on_the_disk() {
+    let (_dir, engine) = built("fresh");
+    let (build, short) = listed_main_build(&engine);
+    assert!(!engine.is_dxmt_kept(&build));
+    let preview = runner(&engine.runners(), CROSSOVER_PREVIEW).path.clone();
+    install_dxmt(&engine, &build, &preview, Card::Rtx4090);
+    let read = runner(&engine.runners(), CROSSOVER_PREVIEW).clone();
+    assert_eq!(
+        dxmt(&engine, &read),
+        (
+            DxmtSource::Cuvee { build: short },
+            NvapiIdentity::Patched {
+                card: Card::Rtx4090
+            }
+        )
+    );
+}
+
+#[test]
+fn a_main_build_the_mirror_serves_unlike_its_listing_is_not_installed() {
+    let (dir, engine) = built("fresh");
+    let (build, _) = listed_main_build(&engine);
+    let DxmtBuild::Commit(listed) = &build else {
+        unreachable!("a main build was asked for")
+    };
+    let root = dir.path().canonicalize().unwrap();
+    // The listed size, with one byte of another archive.
+    let served = commit_archive_at(&root, listed, ARTIFACT_X86);
+    let mut other = std::fs::read(&served).unwrap();
+    other[0] ^= 1;
+    std::fs::write(&served, other).unwrap();
+    let preview = runner(&engine.runners(), CROSSOVER_PREVIEW).path.clone();
+
+    let record = Record::default();
+    let report = engine.install_dxmt(
+        Some(&build),
+        &[(preview.clone(), Card::Rtx4090)],
+        &[],
+        false,
+        &record,
+        &CancelToken::new(),
+    );
+    let said = format!("{report:?}\n{}", record.lines.lock().unwrap().join("\n"));
+    assert!(
+        said.contains("its checksum is not the one listed"),
+        "{said}"
+    );
+    let read = runner(&engine.runners(), CROSSOVER_PREVIEW).clone();
+    assert_eq!(dxmt(&engine, &read).0, DxmtSource::Vendor, "{said}");
+    assert!(!engine.is_dxmt_kept(&build), "{said}");
 }
 
 #[test]

@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use super::disk::{answer_file, download_file};
 use super::download::download_path;
 use super::http::{DXMT, MIRROR, artifacts_path, releases_path, runs_path};
-pub(crate) use super::listing::archive_name;
+pub(crate) use super::listing::{ARTIFACT_X86, ARTIFACT_X86_64, archive_name};
 use super::listing::{
-    ARTIFACT_X86, ARTIFACT_X86_64, BRANCH, DIGEST_PREFIX, DxmtCommitBuild, DxmtRelease, EVENT,
-    SUCCESS, UPLOADED, mirror_asset_name, mirror_tag,
+    BRANCH, DIGEST_PREFIX, DxmtCommitBuild, DxmtRelease, EVENT, SUCCESS, UPLOADED,
+    mirror_asset_name, mirror_tag,
 };
 
 /// A run's status once it is over, which GitHub sends beside its
@@ -59,6 +59,17 @@ pub(crate) fn answer_at(root: &Path, path: &str) -> PathBuf {
 /// Where a sample disk at `root` keeps `release`'s archive.
 pub(crate) fn release_archive_at(root: &Path, release: &DxmtRelease) -> PathBuf {
     let path = download_path(DXMT, &release.tag, &release.asset.name);
+    download_file(root, &path).unwrap_or_else(|| panic!("{path} is no file GitHub serves"))
+}
+
+/// Where a sample disk at `root` keeps the mirror's copy of `build`'s CI
+/// artifact `artifact`, [`ARTIFACT_X86_64`] or [`ARTIFACT_X86`].
+pub(crate) fn commit_archive_at(root: &Path, build: &DxmtCommitBuild, artifact: &str) -> PathBuf {
+    let path = download_path(
+        MIRROR,
+        &mirror_tag(build.run_id),
+        &mirror_asset_name(artifact),
+    );
     download_file(root, &path).unwrap_or_else(|| panic!("{path} is no file GitHub serves"))
 }
 

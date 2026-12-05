@@ -22,7 +22,9 @@ use crate::dxmt::payload::{X86_64_UNIX, X86_64_WINDOWS};
 use crate::games_see::testing::{
     CrossOverAt, crossover_sites, last_other, placeholder, put, put_some, system32, unknown_build,
 };
-use crate::github::testing::{answer_at, release_archive_at};
+use crate::github::testing::{
+    ARTIFACT_X86, ARTIFACT_X86_64, answer_at, commit_archive_at, release_archive_at,
+};
 use crate::github::{DxmtBuild, DxmtCommitBuild, DxmtRelease, ReleaseAsset, RunArtifact};
 use crate::gptk::install::testing::{DLSS, Gptk};
 use crate::jobs::{CancelToken, JobSink, TargetOutcome};
@@ -220,8 +222,8 @@ pub(crate) const DXMT_MAIN_BUILDS: [(&str, &str, &str, u64); 3] = [
         19_702_377,
     ),
 ];
-/// The size of a main build's CI artifact, about what DXMT's weigh.
-const MAIN_ARTIFACT_SIZE: u64 = 16_177_227;
+/// The folder a main build's CI artifact zips, as meson installs it.
+const ARTIFACT_ROOT: &str = "install";
 /// How long after its run GitHub keeps a CI artifact: 90 days, written
 /// as the date the newest's expires, as GitHub writes it.
 const MAIN_ARTIFACTS_EXPIRE: &str = "2027-02-28T06:58:10Z";
@@ -474,11 +476,19 @@ impl Disk {
             })
             .collect();
         let unlisted = self.unlisted.borrow();
+        let (x86_64, x86) = self.commit_archives();
         let commits: Vec<DxmtCommitBuild> = DXMT_MAIN_BUILDS
             .iter()
             .filter(|(sha, ..)| !unlisted.contains(sha))
-            .map(|&(sha, title, date, run_id)| main_build(sha, title, date, run_id))
+            .map(|&row| main_build(row, &x86_64, &x86))
             .collect();
+        for build in &commits {
+            self.write(
+                &commit_archive_at(&self.root, build, ARTIFACT_X86_64),
+                &x86_64,
+            );
+            self.write(&commit_archive_at(&self.root, build, ARTIFACT_X86), &x86);
+        }
         for (path, answer) in crate::github::testing::answers(&releases, &commits) {
             self.write(&answer_at(&self.root, &path), &answer);
         }
@@ -509,6 +519,42 @@ impl Disk {
         let bytes = std::fs::read(&archive).unwrap();
         std::fs::remove_dir_all(&self.scratch).unwrap();
         bytes
+    }
+
+    /// A main build's two CI artifacts, 64-bit and 32-bit, as DXMT's CI
+    /// uploads them: its NVAPI as DXMT ships it and a winemetal.so codesign
+    /// signs.
+    fn commit_archives(&self) -> (Vec<u8>, Vec<u8>) {
+        let x86_64 = self.artifact_zip("x86_64", |root| {
+            write_64(root, true);
+            self.write(
+                &root.join(X86_64_WINDOWS).join("nvapi64.dll"),
+                &Dll::shipped().bytes(),
+            );
+            self.write(&root.join(X86_64_UNIX).join("winemetal.so"), &winemetal());
+        });
+        let x86 = self.artifact_zip("x86", write_32);
+        std::fs::remove_dir_all(&self.scratch).unwrap();
+        (x86_64, x86)
+    }
+
+    /// One half of a main build as DXMT's CI uploads it: a zip of meson's
+    /// install folder, which `tree` fills.
+    fn artifact_zip(&self, half: &str, tree: impl FnOnce(&Path)) -> Vec<u8> {
+        let dir = self.scratch.join(half);
+        let root = dir.join(ARTIFACT_ROOT);
+        std::fs::create_dir_all(&root).unwrap();
+        tree(&root);
+        let zip = dir.join(format!("{half}.zip"));
+        let status = Command::new("/usr/bin/ditto")
+            .arg("-c")
+            .arg("-k")
+            .arg(&root)
+            .arg(&zip)
+            .status()
+            .unwrap();
+        assert!(status.success(), "ditto packed no zip");
+        std::fs::read(zip).unwrap()
     }
 
     /// Declares what runs on the disk, as macOS would list it.
@@ -602,12 +648,13 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The build of DXMT's commit `sha` as GitHub lists it: its CI artifacts,
-/// which the mirror holds, have checksums made up from the commit.
-fn main_build(sha: &str, title: &str, date: &str, run_id: u64) -> DxmtCommitBuild {
-    let artifact = |arch: &str| RunArtifact {
-        size: MAIN_ARTIFACT_SIZE,
-        sha256: digest::sha256_hex(format!("{sha} {arch}").as_bytes()),
+/// The build of `row`, one of [`DXMT_MAIN_BUILDS`], as GitHub lists it
+/// when its CI artifacts, which the mirror holds, are `x86_64` and `x86`.
+fn main_build(row: (&str, &str, &str, u64), x86_64: &[u8], x86: &[u8]) -> DxmtCommitBuild {
+    let (sha, title, date, run_id) = row;
+    let artifact = |zip: &[u8]| RunArtifact {
+        size: zip.len() as u64,
+        sha256: digest::sha256_hex(zip),
         expired: false,
         expires: MAIN_ARTIFACTS_EXPIRE.into(),
     };
@@ -616,8 +663,8 @@ fn main_build(sha: &str, title: &str, date: &str, run_id: u64) -> DxmtCommitBuil
         title: title.into(),
         date: date.into(),
         run_id,
-        x86_64: artifact("x86_64"),
-        x86: artifact("x86"),
+        x86_64: artifact(x86_64),
+        x86: artifact(x86),
     }
 }
 

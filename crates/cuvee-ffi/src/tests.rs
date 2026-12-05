@@ -2211,6 +2211,41 @@ fn a_sample_engine_opens_and_quits_its_runners() {
 }
 
 #[test]
+fn a_sample_engine_installs_a_main_build_the_disk_serves() {
+    let (_dir, name) = sample_disk("fresh");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let newest = engine.list_dxmt_builds().unwrap().commits.remove(0);
+    let short = newest.sha[..7].to_owned();
+    let preview = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.name == "CrossOver Preview")
+        .unwrap()
+        .path;
+    let report = engine
+        .install_dxmt(
+            Some(DxmtBuild::Commit { build: newest }),
+            vec![RunnerCard {
+                runner: preview.clone(),
+                card: Card::Rtx4090,
+            }],
+            vec![],
+            false,
+            Arc::new(Heard::default()),
+            CancelToken::new(),
+        )
+        .unwrap();
+    assert!(
+        matches!(report.runners.as_slice(), [r] if matches!(r.outcome, TargetOutcome::Done)),
+        "{report:?}"
+    );
+    assert!(
+        matches!(engine.dxmt_view(preview).unwrap().source, DxmtSource::Cuvee { build } if build == short),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn only_a_sample_engine_opens_runners() {
     let world = World::new();
     let error = world
