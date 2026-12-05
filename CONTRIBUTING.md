@@ -112,7 +112,9 @@ tests on that app with `just ui-test`.
 `just mutants` mutation-tests the Rust code, four mutants at a time; set
 `CARGO_MUTANTS_JOBS` or pass `-j <n>` to run another number. Each mutant
 running at once takes its own copy of the tree and its own build, about
-9 GB here.
+9 GB here. `just mutants-app` does the same for CuveeKit with Muter, also
+four at a time, each in its own clone of the package: `mutationTestWorkers`
+in `app/muter.conf.yml` sets the number, and Muter 17 or later reads it.
 
 `just fmt` formats the Rust with rustfmt and the Swift with the swift-format
 that comes with Xcode. `.swift-format` keeps swift-format's defaults except

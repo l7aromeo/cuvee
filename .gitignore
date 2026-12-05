@@ -5,8 +5,10 @@
 
 # cargo-mutants
 /mutants.out*/
-# Muter's working copy and logs, written beside app/
+# Muter's working copy, its workers' clones of it and its logs, written
+# beside app/
 /app_mutated/
+/app_mutated_worker*/
 /app_muter_logs/
 
 # Rust
