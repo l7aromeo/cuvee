@@ -112,18 +112,23 @@ fn copied_then_put_back(disk: &Disk, restored: bool) {
 /// Apple's GPTK image of GPTK_RELEASE, kept in Downloads by `engine` as an
 /// install that downloaded it keeps it.
 fn keep_gptk(disk: &Disk, engine: &Engine) -> GptkRelease {
-    let release = GptkRelease {
-        name: format!("{GPTK_NAME_PREFIX}{GPTK_RELEASE}"),
-        version: GptkVersion::parse(GPTK_RELEASE).unwrap(),
-        date: GPTK_LISTED,
-        remote_path: GPTK_REMOTE_PATH.into(),
-    };
+    let release = gptk_release();
     let image = apples_image(disk, |source| {
         apples_gptk(disk, &source.join(GPTK_IMAGE_LIB));
     });
     engine.keep_gptk(&release, &image).unwrap();
     std::fs::remove_dir_all(&disk.scratch).unwrap();
     release
+}
+
+/// GPTK_RELEASE as Apple's listing gives it.
+fn gptk_release() -> GptkRelease {
+    GptkRelease {
+        name: format!("{GPTK_NAME_PREFIX}{GPTK_RELEASE}"),
+        version: GptkVersion::parse(GPTK_RELEASE).unwrap(),
+        date: GPTK_LISTED,
+        remote_path: GPTK_REMOTE_PATH.into(),
+    }
 }
 
 /// A compressed image of the folder `fill` fills, in the disk's scratch
