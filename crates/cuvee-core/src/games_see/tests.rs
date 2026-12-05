@@ -1,17 +1,18 @@
 //! What games see, on made-up CrossOver bundles and Yaagl folders whose
 //! binaries hold each known form at their sites.
 
+use super::testing::{
+    CrossOverAt, Form, NVEXT, YAAGL_USER_REG as USER_REG, YaaglAt, crossover_sites, current,
+    first_other, last_other, put, put_some, unknown_build,
+};
 use super::*;
 use crate::Engine;
 use crate::crossover::testing::crossover_bundle;
-use crate::dxmt::nvapi::tests::pe::Dll;
+use crate::dxmt::nvapi::testing::Dll;
 use crate::error::Error;
-use crate::gptk::mirror::{PLACEHOLDER_AT, PLACEHOLDER_MARK};
 use crate::macho::testing::image;
 use crate::patch::testing::VENDOR;
-use crate::sites::testing::{
-    D3dmetalBuild, NAMED_EXES, NAMED_NVIDIA_DEVICE, d3dmetal_image, win32u_data, yaagl_winemac_text,
-};
+use crate::sites::testing::{D3dmetalBuild, NAMED_EXES, NAMED_NVIDIA_DEVICE, d3dmetal_image};
 use crate::testing::tempdir;
 use tempfile::TempDir;
 
@@ -20,46 +21,6 @@ const CROSSOVER: GpuIdentity = GpuIdentity::CROSSOVER;
 /// `CROSSOVER`.
 const CARD: Card = Card::Rtx5090;
 const YAAGL: GpuIdentity = GpuIdentity::YAAGL;
-const USER_REG: &str = "WINE REGISTRY Version 2\n\n[Environment] 1781836210\n#time=1dcff938ce09c34\n\"TEMP\"=\"C:\\\\Temp\"\n";
-const NVEXT: &str = "\"DXMT_ENABLE_NVEXT\"=\"1\"\n";
-
-/// What a site is made to hold, given the bytes there now.
-type Form = fn(&Site, &[u8]) -> Vec<u8>;
-
-fn current(site: &Site, _: &[u8]) -> Vec<u8> {
-    site.current.clone()
-}
-
-/// The first other form, or the bytes there where it left the site alone.
-fn first_other(site: &Site, now: &[u8]) -> Vec<u8> {
-    site.earlier[0].clone().unwrap_or_else(|| now.to_vec())
-}
-
-/// The last other form, or the bytes there where it left the site alone.
-fn last_other(site: &Site, now: &[u8]) -> Vec<u8> {
-    site.earlier
-        .last()
-        .cloned()
-        .flatten()
-        .unwrap_or_else(|| now.to_vec())
-}
-
-/// `path` with each site of `sites` holding what `form` gives it.
-fn put(path: &Path, sites: &[Site], form: Form) {
-    put_some(path, sites, form, usize::MAX);
-}
-
-/// As [`put`], for the first `count` sites only.
-fn put_some(path: &Path, sites: &[Site], form: Form, count: usize) {
-    let mut data = fs::read(path).unwrap();
-    let ranges = Inspection::of(data.clone(), sites).site_ranges();
-    assert_eq!(ranges.len(), sites.len(), "every site is found");
-    for (range, site) in ranges.into_iter().zip(sites).take(count) {
-        let bytes = form(site, &data[range.clone()]);
-        data[range].copy_from_slice(&bytes);
-    }
-    fs::write(path, data).unwrap();
-}
 
 /// The games the synthetic D3DMetal of `build` names, as Games see reads
 /// them: 3.0 keeps a device per game, 4.0b3 none.
@@ -84,16 +45,6 @@ fn d3dmetal_original() -> Vec<u8> {
     d3dmetal_image(D3dmetalBuild::V4b3, 0, 0)
 }
 
-/// A CrossOver binary's sites with the other forms games_see accepts:
-/// Yaagl's identity first where it fits, then the earlier ones.
-fn crossover_sites(sites_for: SitesFor) -> Vec<Site> {
-    sites_for(
-        &CROSSOVER,
-        &other_forms(sites_for, &CROSSOVER, CROSSOVER_EARLIER),
-    )
-    .unwrap()
-}
-
 struct CrossOver {
     dir: TempDir,
     app: PathBuf,
@@ -106,40 +57,28 @@ impl CrossOver {
     fn new(gptk: usize, dxmt: bool) -> CrossOver {
         let dir = tempdir();
         let app = dir.path().join("CrossOver.app");
-        crossover_bundle(&app, true);
-        let setup = CrossOver {
+        super::testing::crossover(&app, gptk, dxmt);
+        CrossOver {
             engine: Engine::new(Paths::under_home(&dir.path().join("home"))),
             dir,
             app,
-        };
-        for folder in ["apple_gptk", "apple_gptk3"].into_iter().take(gptk) {
-            let binary = setup.d3dmetal(folder);
-            fs::create_dir_all(binary.parent().unwrap()).unwrap();
-            fs::write(binary, d3dmetal_original()).unwrap();
         }
-        if dxmt {
-            fs::create_dir_all(setup.nvapi().parent().unwrap()).unwrap();
-            fs::write(setup.nvapi(), Dll::shipped().bytes()).unwrap();
-        }
-        setup
     }
 
     fn lib(&self) -> PathBuf {
-        self.app.join("Contents/SharedSupport/CrossOver/lib")
+        CrossOverAt(&self.app).lib()
     }
 
     fn unix(&self, name: &str) -> PathBuf {
-        self.lib().join("wine/x86_64-unix").join(name)
+        CrossOverAt(&self.app).unix(name)
     }
 
     fn d3dmetal(&self, folder: &str) -> PathBuf {
-        self.lib()
-            .join(folder)
-            .join("external/D3DMetal.framework/Versions/A/D3DMetal")
+        CrossOverAt(&self.app).d3dmetal(folder)
     }
 
     fn nvapi(&self) -> PathBuf {
-        self.lib().join("dxmt/x86_64-windows/nvapi64.dll")
+        CrossOverAt(&self.app).nvapi()
     }
 
     fn see(&self) -> Vec<LayerReport> {
@@ -604,35 +543,24 @@ impl Yaagl {
     fn new() -> Yaagl {
         let dir = tempdir();
         let data = dir.path().join("support/Yaagl OS");
-        let setup = Yaagl {
+        super::testing::yaagl(&data);
+        Yaagl {
             engine: Engine::new(Paths::under_home(&dir.path().join("home"))),
             data,
             _dir: dir,
-        };
-        fs::create_dir_all(setup.unix(WINEMAC).parent().unwrap()).unwrap();
-        fs::write(
-            setup.unix(WINEMAC),
-            image(&yaagl_winemac_text(0x5A), VENDOR),
-        )
-        .unwrap();
-        fs::write(setup.unix(WIN32U), image(&win32u_data(), VENDOR)).unwrap();
-        fs::create_dir_all(setup.data.join("wineprefix")).unwrap();
-        setup.user_reg(false);
-        fs::create_dir_all(setup.nvapi().parent().unwrap()).unwrap();
-        fs::write(setup.nvapi(), Dll::shipped().bytes()).unwrap();
-        setup
+        }
     }
 
     fn unix(&self, name: &str) -> PathBuf {
-        self.data.join("wine/lib/wine/x86_64-unix").join(name)
+        YaaglAt(&self.data).unix(name)
     }
 
     fn nvapi(&self) -> PathBuf {
-        self.data.join("dxmt/nvapi64.dll")
+        YaaglAt(&self.data).nvapi()
     }
 
     fn conf(&self) -> PathBuf {
-        self.data.join("dxmt.conf")
+        YaaglAt(&self.data).conf()
     }
 
     fn user_reg(&self, nvext: bool) {
@@ -641,7 +569,7 @@ impl Yaagl {
         } else {
             USER_REG.to_owned()
         };
-        fs::write(self.data.join("wineprefix/user.reg"), text).unwrap();
+        fs::write(YaaglAt(&self.data).user_reg(), text).unwrap();
     }
 
     fn see(&self) -> Vec<LayerReport> {
@@ -826,14 +754,6 @@ fn d3dmetal_s_device_id_is_read_as_strtoull_reads_it() {
 const GPTK_NVAPI: &[u8] = b"GPTK nvapi64 forwarder";
 const OTHER_NVAPI: &[u8] = b"another nvapi64";
 
-/// A Wine placeholder DLL, as CrossOver leaves in system32.
-fn placeholder() -> Vec<u8> {
-    let mut data = vec![0u8; 1032];
-    data[..2].copy_from_slice(b"MZ");
-    data[PLACEHOLDER_AT..PLACEHOLDER_AT + PLACEHOLDER_MARK.len()].copy_from_slice(PLACEHOLDER_MARK);
-    data
-}
-
 struct Bottle {
     c: CrossOver,
     dir: PathBuf,
@@ -849,15 +769,8 @@ impl Bottle {
         fs::create_dir_all(gptk_nvapi.parent().unwrap()).unwrap();
         fs::write(gptk_nvapi, GPTK_NVAPI).unwrap();
         let dir = c.dir.path().join("Bottles/Games");
-        fs::create_dir_all(dir.join("drive_c/windows/system32")).unwrap();
-        fs::write(
-            dir.join("cxbottle.conf"),
-            format!("[Bottle]\n\"WineArch\" = \"win64\"\n\n[EnvironmentVariables]\n{env}"),
-        )
-        .unwrap();
-        let bottle = Bottle { c, dir };
-        bottle.nvapi(Some(&placeholder()));
-        bottle
+        super::testing::bottle(&dir, env);
+        Bottle { c, dir }
     }
 
     fn conf(&self) -> PathBuf {
@@ -865,7 +778,7 @@ impl Bottle {
     }
 
     fn system32_nvapi(&self) -> PathBuf {
-        self.dir.join("drive_c/windows/system32/nvapi64.dll")
+        super::testing::system32(&self.dir).join("nvapi64.dll")
     }
 
     /// system32's nvapi64.dll holding `data`, or none.
@@ -2028,10 +1941,7 @@ fn remedies_lead_toward_the_picked_card() {
 /// DXMT's NVAPI as shipped with its card name in `.rdata` too, as DXMT
 /// f0f9000's build has it, so Cuvee cannot patch it (rule 8).
 fn name_twice() -> Vec<u8> {
-    use crate::dxmt::nvapi::tests::pe::RDATA;
-    let mut dll = Dll::shipped();
-    dll.put(RDATA, 32, b"RTX 4090");
-    dll.bytes()
+    Dll::names_card_twice(b"RTX 4090").bytes()
 }
 
 const LEFT_AS_IS: &str =
@@ -2114,7 +2024,7 @@ fn an_nvapi_cuvee_cannot_patch_beside_a_wine_behind_leaves_the_identity_to_wine(
 
 #[test]
 fn an_nvapi_cuvee_cannot_patch_and_naming_another_card_too_tells_none() {
-    use crate::dxmt::nvapi::tests::pe::RDATA;
+    use crate::dxmt::nvapi::testing::RDATA;
     let c = CrossOver::new(0, true);
     let mut dll = Dll::shipped();
     dll.put(RDATA, 32, b"RTX 5090");
@@ -2206,7 +2116,7 @@ fn a_dxmt_bottle_s_own_copy_cuvee_cannot_patch_is_not_fixed_by_its_dxmt_step() {
 
 #[test]
 fn an_nvapi_whose_architecture_is_refused_still_tells_its_name_and_warns() {
-    use crate::dxmt::nvapi::tests::pe::{ARCH_AT, TEXT};
+    use crate::dxmt::nvapi::testing::{ARCH_AT, TEXT};
     let c = CrossOver::new(0, true);
     let mut dll = Dll::shipped();
     dll.put(TEXT, ARCH_AT, &[0xa0, 0x01, 0, 0, 0x02, 0, 0, 0]);
@@ -2227,7 +2137,7 @@ fn an_nvapi_whose_architecture_is_refused_still_tells_its_name_and_warns() {
 
 #[test]
 fn an_nvapi_holding_no_branch_cuvee_knows_tells_its_name_without_a_driver() {
-    use crate::dxmt::nvapi::tests::pe::{BRANCH_AT, RDATA};
+    use crate::dxmt::nvapi::testing::{BRANCH_AT, RDATA};
     let c = CrossOver::new(0, true);
     let mut dll = Dll::shipped();
     dll.put(RDATA, BRANCH_AT, b"r{}_001\0");
@@ -2407,11 +2317,6 @@ fn unsupported(row: &LayerReport) -> Unsupported {
     unsupported
 }
 
-/// A Mach-O image no form of any site explains.
-fn unknown_build() -> Vec<u8> {
-    image(&[0x90; 128], VENDOR)
-}
-
 #[test]
 fn a_winemac_of_a_build_cuvee_does_not_know_is_unsupported() {
     let c = CrossOver::new(0, false);
@@ -2464,7 +2369,7 @@ fn a_d3dmetal_of_a_build_cuvee_does_not_know_is_unsupported_in_both_rows() {
 
 #[test]
 fn an_nvapi_of_a_build_cuvee_does_not_know_is_unsupported_whether_it_names_a_card_or_not() {
-    use crate::dxmt::nvapi::tests::pe::RDATA;
+    use crate::dxmt::nvapi::testing::RDATA;
     let mut another = Dll::shipped();
     another.put(RDATA, 32, b"RTX 5090");
     for (data, card) in [(name_twice(), Some("RTX 4090")), (another.bytes(), None)] {
@@ -2525,19 +2430,7 @@ fn a_yaagl_wine_of_a_build_cuvee_does_not_know_is_unsupported() {
 /// DXMT's shipped NVAPI as DXMT's builds before GetFullName have it: no
 /// code names a card or checks the architecture.
 fn no_card_nvapi() -> Vec<u8> {
-    use crate::dxmt::nvapi::tests::pe::{ARCH_INFO, FULL_NAME, TEXT};
-    let mut dll = Dll::shipped();
-    dll.put(
-        TEXT,
-        ARCH_INFO.start,
-        &[0xcc; (ARCH_INFO.end - ARCH_INFO.start) as usize],
-    );
-    dll.put(
-        TEXT,
-        FULL_NAME.start,
-        &[0xcc; (FULL_NAME.end - FULL_NAME.start) as usize],
-    );
-    dll.bytes()
+    Dll::names_no_card().bytes()
 }
 
 #[test]

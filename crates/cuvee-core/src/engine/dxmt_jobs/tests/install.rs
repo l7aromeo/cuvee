@@ -6,8 +6,8 @@ use crate::NvapiIdentity;
 use crate::authenticode::testing::AMD64;
 use crate::crossover::ProcessProbe;
 use crate::dxmt::DxmtSource;
-use crate::dxmt::nvapi::tests::pe::Dll;
-use crate::dxmt::payload::tests::builtin_dll;
+use crate::dxmt::nvapi::testing::Dll;
+use crate::dxmt::payload::testing::builtin_dll;
 use crate::engine::gptk_jobs::{DLSS_NEEDS_MACOS, METALFX_MACOS, METALFX_RECORD, NVEXT_RECORD};
 use crate::gptk::install::testing::signed_dll;
 use crate::identity::Card;
@@ -1335,19 +1335,8 @@ fn a_bottle_s_view_tells_the_card_its_dxmt_nvapi_copy_holds() {
 
 #[test]
 fn a_bottle_s_copy_of_an_nvapi_that_names_no_card_tells_no_card() {
-    use crate::dxmt::nvapi::tests::pe::{ARCH_INFO, FULL_NAME, TEXT};
     // A build whose NVAPI names no card, as DXMT's before GetFullName.
-    let mut dll = Dll::shipped();
-    dll.put(
-        TEXT,
-        ARCH_INFO.start,
-        &[0xcc; (ARCH_INFO.end - ARCH_INFO.start) as usize],
-    );
-    dll.put(
-        TEXT,
-        FULL_NAME.start,
-        &[0xcc; (FULL_NAME.end - FULL_NAME.start) as usize],
-    );
+    let dll = Dll::names_no_card();
     let setup = Setup::new(release_archive_with_nvapi(false, &dll.bytes()));
     let runners = setup.runners();
     let games = setup.bottle("Games", DXMT_ENV);
