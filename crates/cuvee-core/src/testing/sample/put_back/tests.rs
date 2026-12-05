@@ -1,6 +1,9 @@
 use super::*;
+use crate::dmg::testing::mounts_under;
 use crate::dxmt::DxmtSource;
+use crate::gptk::GptkSource;
 use crate::gptk::mirror::{Copier, MIRRORED};
+use crate::runner::Runner;
 use crate::testing::sample::tests::{built, cuvee_build, dxmt, names, runner};
 
 /// A bottle's name and each mirrored DLL CrossOver put back, with whose
@@ -25,13 +28,30 @@ fn put_back_dlls(engine: &Engine) -> Vec<PutBack> {
         .collect()
 }
 
-/// What putBack and putBackWaiting share: both NVIDIA DLLs DXMT copied
-/// into the DXMT bottle are CrossOver's placeholders again.
-fn assert_put_back(engine: &Engine) {
+/// Where the GPTK in each of `crossover`'s folders came from.
+fn gptk_sources(crossover: &Runner) -> Vec<GptkSource> {
+    crossover
+        .gptk
+        .iter()
+        .map(|view| view.source.clone())
+        .collect()
+}
+
+/// What putBack and putBackWaiting share: both NVIDIA DLLs GPTK copied
+/// into the D3DMetal bottle, and both DXMT copied into the DXMT bottle,
+/// are CrossOver's placeholders again. GPTK's image, which the engine
+/// attached on the disk to install it, is detached.
+fn assert_put_back(disk: &Path, engine: &Engine) {
+    assert_eq!(mounts_under(disk), Vec::<PathBuf>::new());
     assert_eq!(
         put_back_dlls(engine),
         [
-            (D3DMETAL_BOTTLE.into(), vec![]),
+            (
+                D3DMETAL_BOTTLE.into(),
+                MIRRORED
+                    .map(|dll| (dll.into(), Some(Copier::Gptk)))
+                    .to_vec()
+            ),
             (
                 DXMT_BOTTLE.into(),
                 MIRRORED
@@ -44,20 +64,27 @@ fn assert_put_back(engine: &Engine) {
 
 #[test]
 fn put_back_has_crossover_on_cuvee_s_builds_and_bottles_whose_copies_it_put_back() {
-    let (_dir, engine) = built("putBack");
+    let (dir, engine) = built("putBack");
     let runners = engine.runners();
     assert_eq!(names(&runners), [CROSSOVER]);
     let crossover = runner(&runners, CROSSOVER);
+    assert_eq!(
+        gptk_sources(crossover),
+        [GptkSource::Cuvee {
+            release: GPTK_RELEASE.into()
+        }]
+    );
     assert_eq!(dxmt(&engine, crossover).0, cuvee_build());
-    assert_put_back(&engine);
+    assert_put_back(dir.path(), &engine);
 }
 
 #[test]
 fn put_back_waiting_has_crossover_on_its_own_builds_and_bottles_whose_copies_it_put_back() {
-    let (_dir, engine) = built("putBackWaiting");
+    let (dir, engine) = built("putBackWaiting");
     let runners = engine.runners();
     assert_eq!(names(&runners), [CROSSOVER]);
     let crossover = runner(&runners, CROSSOVER);
+    assert_eq!(gptk_sources(crossover), [GptkSource::CodeWeavers]);
     assert_eq!(dxmt(&engine, crossover).0, DxmtSource::Vendor);
-    assert_put_back(&engine);
+    assert_put_back(dir.path(), &engine);
 }
