@@ -22,6 +22,7 @@ const FORBIDDEN: &[(&str, &str)] = &[
     ("unix::fs::lchown", "no owner changes"),
     ("unix::fs::fchown", "no owner changes"),
     ("unix::fs::chroot", "no root changes"),
+    ("unix::net", "no sockets: binding one makes a file"),
     ("xattr::set", "no attribute is written"),
     ("xattr::remove", "no attribute is removed"),
     ("to_file_", "write the bytes through fsx::fs::write"),
@@ -322,6 +323,9 @@ fn each_way_to_write_around_fsx_is_found() {
         "File::open(p)?.set_times(times)",
         "File::open(p)?.set_modified(now)",
         "extern crate std as s;",
+        "use std::os::unix::net::UnixListener;\nUnixListener::bind(p)",
+        "std::os::unix::net::UnixDatagram::bind(p)",
+        "use std::os::unix::net::{UnixDatagram as D};\nD::bind(p)",
     ]
     .into_iter()
     .map(|code| (code, offences(code)))
