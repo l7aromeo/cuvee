@@ -2209,6 +2209,22 @@ fn a_sample_engine_reads_the_disk_of_its_scenario() {
 }
 
 #[test]
+fn a_sample_engine_reads_what_the_disk_s_build_kept_for_its_bottles() {
+    // The build kept each bottle's copies, which CrossOver then put back;
+    // the launch runs on a copy of the disk elsewhere and still finds them.
+    let (_dir, name) = sample_disk("putBack");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let put_back: Vec<String> = engine
+        .bottles()
+        .unwrap()
+        .into_iter()
+        .filter(|b| b.mirrored_dlls.iter().any(|dll| dll.crossover_put_back))
+        .map(|b| b.name)
+        .collect();
+    assert_eq!(put_back.len(), 2, "{put_back:?}");
+}
+
+#[test]
 fn a_sample_engine_of_a_scenario_with_no_disk_is_refused() {
     let Err(error) = CuveeEngine::sample("noDiskWasBuiltForThis".into()) else {
         panic!("an engine started with no disk");

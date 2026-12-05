@@ -211,9 +211,18 @@ impl Paths {
     /// What Cuvee keeps for the bottle at `dir`: the files it replaced
     /// there and its records. Named by the bottle's folder and a hash of
     /// its path, since bottles of the same name live in different folders.
+    /// On a sample disk the path is hashed as it lies below the disk's
+    /// root, as on a Mac, so each launch's copy of the disk finds what its
+    /// build kept.
     pub(crate) fn bottle(&self, dir: &Path) -> PathBuf {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        let digest = Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let below_disk = self
+            .disk
+            .as_ref()
+            .and_then(|root| dir.strip_prefix(root).ok())
+            .map(|below| Path::new("/").join(below));
+        let hashed = below_disk.as_deref().unwrap_or(dir);
+        let digest = Sha256::digest(hashed.as_os_str().as_encoded_bytes());
         let hash = digest::hex(&digest[..BOTTLE_HASH_BYTES]);
         self.keep_root
             .join("Bottles")
@@ -480,6 +489,29 @@ mod tests {
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(p.bottle(Path::new("/h/Bottles/Games")), games);
         assert_ne!(p.bottle(Path::new("/h/Other/Games")), games);
+        // What a Mac keeps stays where earlier versions kept it.
+        assert_eq!(name, "Games-d98d6f0eb8ead122");
+    }
+
+    #[test]
+    fn a_bottle_keeps_its_keep_folder_wherever_its_sample_disk_lies() {
+        let at = |root: &str| {
+            let mut p = Paths::under_home(&Path::new(root).join("home"));
+            p.disk = Some(PathBuf::from(root));
+            p.bottle(&Path::new(root).join("home/Bottles/Games"))
+        };
+        let built = at("/disks/typical");
+        let copy = at("/disks/123-typical");
+        assert_eq!(built.file_name(), copy.file_name());
+        assert_eq!(
+            built.file_name().unwrap(),
+            Paths::under_home(Path::new("/home"))
+                .bottle(Path::new("/home/Bottles/Games"))
+                .file_name()
+                .unwrap(),
+            "a disk's bottle is not hashed as the same path on a Mac"
+        );
+        assert!(copy.starts_with("/disks/123-typical"));
     }
 
     #[test]
