@@ -10,7 +10,8 @@ use crate::app_management;
 use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange, SwitchStep};
 use crate::crossover::{
-    self, CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, WineProcess,
+    self, CrossOverInstall, GptkDir, NoProcesses, ProcessProbe, Ps, QuitOutcome, QuitResult,
+    WineProcess,
 };
 use crate::downloads;
 use crate::dxmt::{NvapiIdentity, nvapi};
@@ -170,18 +171,21 @@ impl Engine {
 
     /// The engine for the app's sample mode, on the sample disk at `root`:
     /// every folder it reads is in the disk ([`Paths::sample`]), every
-    /// write of this process is kept in it, no network request leaves,
-    /// and `processes` stands in for the Mac's, which are never listed or
-    /// ended. Signing and checking signatures run as on a real Mac. Each
-    /// process runs on one disk at most.
-    pub fn sample(root: &Path, processes: Box<dyn ProcessProbe>) -> Result<Engine> {
+    /// write of this process is kept in it, GitHub is read from the
+    /// answers the disk holds and no network request leaves, and no
+    /// process runs: the Mac's are never listed or ended. Signing and
+    /// checking signatures run as on a real Mac. Each process runs on one
+    /// disk at most.
+    pub fn sample(root: &Path) -> Result<Engine> {
         let paths = Paths::sample(root)?;
         let disk = root.canonicalize().map_err(crate::error::io_at(root))?;
         crate::fsx::confine_to(&disk).map_err(|set| Error::NotSampleDisk {
             path: disk.clone(),
             why: format!("this process runs on the sample disk {}", set.display()),
         })?;
-        Ok(Engine::new(paths).with_process_probe(processes))
+        Ok(Engine::new(paths)
+            .with_process_probe(Box::new(NoProcesses))
+            .with_github(GithubClient::on_sample_disk(&disk)?))
     }
 
     /// Runs as if on macOS `major`, or on one whose version cannot be

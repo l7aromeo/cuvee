@@ -10,18 +10,19 @@
 //! installed builds. Last come the marks a run leaves no trace of, such as
 //! a bundle never opened. Nothing is written outside the disk.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
-use crate::crossover::testing::WineRunning;
 use crate::dxmt::nvapi::testing::Dll;
 use crate::dxmt::payload::testing::{write_32, write_64};
 use crate::dxmt::payload::{X86_64_UNIX, X86_64_WINDOWS};
 use crate::games_see::testing::{
     CrossOverAt, crossover_sites, last_other, placeholder, put, put_some, system32, unknown_build,
 };
-use crate::github::{DxmtBuild, DxmtRelease, ReleaseAsset};
+use crate::github::testing::{answer_at, release_archive_at};
+use crate::github::{DxmtBuild, DxmtCommitBuild, DxmtRelease, ReleaseAsset, RunArtifact};
 use crate::gptk::install::testing::{DLSS, Gptk};
 use crate::jobs::{CancelToken, JobSink, TargetOutcome};
 use crate::macho::MH_MAGIC_64;
@@ -65,6 +66,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
     };
     let disk = Disk::new(root)?;
     make(&disk);
+    disk.list_on_github();
     Ok(())
 }
 
@@ -131,6 +133,18 @@ const YAAGL_ZZZ: &str = "Yaagl ZZZ OS";
 const YAAGL_WINE_TAG: &str = "11.8-dxmt-signed-experimental";
 /// A bottle's settings and the lines choosing its graphics backend.
 const BOTTLE_CONF: &str = "cxbottle.conf";
+/// A bottle's user registry, which Wine writes when it makes the bottle
+/// and Cuvee adds its root to so the bottle trusts Cuvee's signature.
+const USER_REG: &str = "user.reg";
+/// What Wine first writes there.
+const BOTTLE_USER_REG: &str = "WINE REGISTRY Version 2
+;; All keys relative to REGISTRY\\\\User\\\\S-1-5-21-0-0-0-1000
+
+#arch=win64
+
+[Environment] 1794223111
+\"TEMP\"=\"C:\\\\temp\"
+";
 const D3DMETAL_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n";
 const DXMT_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"dxmt\"\n";
 const WINED3D_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"wined3d\"\n";
@@ -160,10 +174,42 @@ const UNREADABLE_FILE: u32 = 0o000;
 /// The DXMT release Cuvee installs on the disks: its tag, archive and the
 /// date GitHub gives it.
 const DXMT_TAG: &str = "v0.80";
-const DXMT_ARCHIVE: &str = "dxmt-v0.80-builtin.tar.gz";
-const DXMT_PUBLISHED: &str = "2026-04-23T10:52:06Z";
-/// GitHub's id of that archive; any number does.
-const DXMT_ASSET_ID: u64 = 300;
+/// The releases GitHub lists for DXMT on every disk, newest first: the
+/// tag, when it was published and GitHub's id of its archive, which any
+/// number does for. The first is [`DXMT_TAG`], the one disks keep.
+const DXMT_RELEASES: [(&str, &str, u64); 3] = [
+    (DXMT_TAG, "2026-04-23T10:52:06Z", 300),
+    ("v0.74", "2026-02-10T09:12:44Z", 301),
+    ("v0.71", "2025-12-02T15:03:27Z", 302),
+];
+/// The last commits on DXMT's `main` whose builds GitHub lists on every
+/// disk, newest first: the commit, its title, when its CI run started and
+/// the run's id.
+pub(crate) const DXMT_MAIN_BUILDS: [(&str, &str, &str, u64); 3] = [
+    (
+        "f0f9000c3a41d2be97f0e8a6d1c5b4a3e2f10987",
+        "d3d11: handle typeless depth formats in CopyResource",
+        "2026-11-30T06:58:10Z",
+        19_820_001,
+    ),
+    (
+        "9b2e41a7d0c3f5e6b8a9c1d2e3f405162738495a",
+        "winemetal: fix leak of command buffers on device loss",
+        "2026-11-27T11:40:02Z",
+        19_760_412,
+    ),
+    (
+        "c47d8e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d",
+        "nvext: report driver version from NVAPI query",
+        "2026-11-24T18:21:55Z",
+        19_702_377,
+    ),
+];
+/// The size of a main build's CI artifact, about what DXMT's weigh.
+const MAIN_ARTIFACT_SIZE: u64 = 16_177_227;
+/// How long after its run GitHub keeps a CI artifact: 90 days, written
+/// as the date the newest's expires, as GitHub writes it.
+const MAIN_ARTIFACTS_EXPIRE: &str = "2027-02-28T06:58:10Z";
 
 /// A sample disk being built.
 struct Disk {
@@ -172,6 +218,12 @@ struct Disk {
     /// Where the build keeps what it makes on the way; taken away at the
     /// end.
     scratch: PathBuf,
+    /// The DXMT release this disk keeps in Downloads, which GitHub lists
+    /// in place of a shipped [`DXMT_TAG`].
+    kept_release: RefCell<Option<DxmtRelease>>,
+    /// Commits of [`DXMT_MAIN_BUILDS`] GitHub no longer lists on this
+    /// disk.
+    unlisted: RefCell<Vec<&'static str>>,
 }
 
 impl Disk {
@@ -193,6 +245,8 @@ impl Disk {
             root,
             paths,
             scratch,
+            kept_release: RefCell::new(None),
+            unlisted: RefCell::new(Vec::new()),
         })
     }
 
@@ -324,6 +378,7 @@ impl Disk {
             format!("[Bottle]\n\"WineArch\" = \"win64\"\n\n[EnvironmentVariables]\n{env}")
                 .as_bytes(),
         );
+        self.write(&dir.join(USER_REG), BOTTLE_USER_REG.as_bytes());
         self.write(&system32(&dir).join("nvapi64.dll"), &placeholder());
         dir
     }
@@ -348,7 +403,7 @@ impl Disk {
     /// The engine sample mode runs, over this disk, with Cuvee's key in
     /// memory and no process running.
     fn engine(&self) -> Engine {
-        Engine::sample(&self.root, nothing_runs())
+        Engine::sample(&self.root)
             .unwrap()
             .with_key_store(Box::new(MemoryKeyStore::default()))
     }
@@ -356,27 +411,73 @@ impl Disk {
     /// A DXMT release made of `nvapi`, kept in Downloads by `engine` as an
     /// install that downloaded it keeps it.
     fn keep_dxmt(&self, engine: &Engine, nvapi: &Dll) -> DxmtBuild {
-        let archive = self.dxmt_archive(nvapi);
-        let build = DxmtBuild::Release(DxmtRelease {
-            tag: DXMT_TAG.into(),
-            published: DXMT_PUBLISHED.into(),
-            prerelease: false,
-            asset: ReleaseAsset {
-                id: DXMT_ASSET_ID,
-                name: DXMT_ARCHIVE.into(),
-                size: archive.len() as u64,
-                sha256: Some(digest::sha256_hex(&archive)),
-            },
-        });
+        let (release, archive) = self.dxmt_release(DXMT_RELEASES[0], nvapi);
+        *self.kept_release.borrow_mut() = Some(release.clone());
+        let build = DxmtBuild::Release(release);
         engine.keep_dxmt(&build, &[archive]).unwrap();
         build
     }
 
+    /// A DXMT release made of `nvapi`, listed as `listed` gives it, and
+    /// its archive, which GitHub serves on this disk.
+    fn dxmt_release(&self, listed: (&str, &str, u64), nvapi: &Dll) -> (DxmtRelease, Vec<u8>) {
+        let (tag, published, id) = listed;
+        let archive = self.dxmt_archive(tag, nvapi);
+        let release = DxmtRelease {
+            tag: tag.into(),
+            published: published.into(),
+            prerelease: false,
+            asset: ReleaseAsset {
+                id,
+                name: crate::github::testing::archive_name(tag),
+                size: archive.len() as u64,
+                sha256: Some(digest::sha256_hex(&archive)),
+            },
+        };
+        self.write(&release_archive_at(&self.root, &release), &archive);
+        (release, archive)
+    }
+
+    /// Leaves the build of `commit`, one of [`DXMT_MAIN_BUILDS`], out of
+    /// what GitHub lists on this disk.
+    #[allow(dead_code)]
+    fn unlist(&self, commit: &'static str) {
+        assert!(
+            DXMT_MAIN_BUILDS.iter().any(|(sha, ..)| *sha == commit),
+            "{commit} is no build GitHub lists"
+        );
+        self.unlisted.borrow_mut().push(commit);
+    }
+
+    /// GitHub's answers about DXMT as this disk holds them: every release
+    /// of [`DXMT_RELEASES`], the one kept as it was kept and the others as
+    /// DXMT ships them, and the builds of [`DXMT_MAIN_BUILDS`] not
+    /// unlisted.
+    fn list_on_github(&self) {
+        let kept = self.kept_release.borrow().clone();
+        let releases: Vec<DxmtRelease> = DXMT_RELEASES
+            .iter()
+            .map(|&listed| match &kept {
+                Some(release) if release.tag == listed.0 => release.clone(),
+                _ => self.dxmt_release(listed, &Dll::shipped()).0,
+            })
+            .collect();
+        let unlisted = self.unlisted.borrow();
+        let commits: Vec<DxmtCommitBuild> = DXMT_MAIN_BUILDS
+            .iter()
+            .filter(|(sha, ..)| !unlisted.contains(sha))
+            .map(|&(sha, title, date, run_id)| main_build(sha, title, date, run_id))
+            .collect();
+        for (path, answer) in crate::github::testing::answers(&releases, &commits) {
+            self.write(&answer_at(&self.root, &path), &answer);
+        }
+    }
+
     /// A DXMT release's archive, packed as DXMT packs one, its NVAPI
     /// `nvapi` and its winemetal.so a Mach-O codesign signs.
-    fn dxmt_archive(&self, nvapi: &Dll) -> Vec<u8> {
+    fn dxmt_archive(&self, tag: &str, nvapi: &Dll) -> Vec<u8> {
         let tree = self.scratch.join("dxmt-release");
-        let top = tree.join(DXMT_TAG);
+        let top = tree.join(tag);
         write_64(&top, false);
         write_32(&top);
         self.write(
@@ -384,13 +485,13 @@ impl Disk {
             &nvapi.bytes(),
         );
         self.write(&top.join(X86_64_UNIX).join("winemetal.so"), &winemetal());
-        let archive = self.scratch.join(DXMT_ARCHIVE);
+        let archive = self.scratch.join(crate::github::testing::archive_name(tag));
         let status = Command::new("/usr/bin/tar")
             .arg("-czf")
             .arg(&archive)
             .arg("-C")
             .arg(&tree)
-            .arg(DXMT_TAG)
+            .arg(tag)
             .status()
             .unwrap();
         assert!(status.success(), "tar packed no archive");
@@ -467,9 +568,23 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// A process probe for while a disk is built: no runner's process runs.
-fn nothing_runs() -> Box<WineRunning> {
-    Box::new(WineRunning(Ok(Vec::new())))
+/// The build of DXMT's commit `sha` as GitHub lists it: its CI artifacts,
+/// which the mirror holds, have checksums made up from the commit.
+fn main_build(sha: &str, title: &str, date: &str, run_id: u64) -> DxmtCommitBuild {
+    let artifact = |arch: &str| RunArtifact {
+        size: MAIN_ARTIFACT_SIZE,
+        sha256: digest::sha256_hex(format!("{sha} {arch}").as_bytes()),
+        expired: false,
+        expires: MAIN_ARTIFACTS_EXPIRE.into(),
+    };
+    DxmtCommitBuild {
+        sha: sha.into(),
+        title: title.into(),
+        date: date.into(),
+        run_id,
+        x86_64: artifact("x86_64"),
+        x86: artifact("x86"),
+    }
 }
 
 /// A job's outcomes and log, for saying why one went wrong.
