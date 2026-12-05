@@ -189,14 +189,13 @@ impl Engine {
             why: format!("this process runs on the sample disk {}", set.display()),
         })?;
         let processes = SampleProcesses::of_sample_disk(&disk)?;
-        let engine = Engine {
+        Ok(Engine {
             sample_processes: Some(Arc::clone(&processes)),
             key_store: Some(Box::new(MemoryKeyStore::default())),
+            processes: Box::new(processes),
+            github: GithubClient::on_sample_disk(&disk)?,
             ..Engine::new(paths)
-        };
-        Ok(engine
-            .with_process_probe(Box::new(processes))
-            .with_github(GithubClient::on_sample_disk(&disk)?))
+        })
     }
 
     /// Opens or quits the sample disk's runner at `runner`, as the user
@@ -227,13 +226,19 @@ impl Engine {
         self
     }
 
-    /// Checks GPTK's D3DMetal for Apple's signature with `verifier`.
+    /// Checks GPTK's D3DMetal for Apple's signature with `verifier`, so a
+    /// test can accept a made-up D3DMetal. Never in a release: it can
+    /// replace that check.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_verifier(mut self, verifier: Box<dyn Verifier>) -> Engine {
         self.verifier = verifier;
         self
     }
 
-    pub fn with_signer(mut self, signer: Box<dyn Signer>) -> Engine {
+    /// Signs changed binaries with `signer`, so a test can make signing
+    /// fail. Never in a release: it can replace the signing.
+    #[cfg(test)]
+    pub(crate) fn with_signer(mut self, signer: Box<dyn Signer>) -> Engine {
         self.signer = signer;
         self
     }
@@ -252,16 +257,24 @@ impl Engine {
         app_management::probe_with(dirs, &self.bundle_write)
     }
 
+    /// Lists and ends runner processes with `processes`, so a test can
+    /// stand in for them. Never in a release: it decides what counts as
+    /// running and what Force Quit may end.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_process_probe(mut self, processes: Box<dyn ProcessProbe>) -> Engine {
         self.processes = processes;
         self
     }
 
+    /// Talks to Apple through `apple`, so a test can answer as Apple.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_apple(mut self, apple: AppleClient) -> Engine {
         self.apple = apple;
         self
     }
 
+    /// Reads GitHub through `github`, so a test can answer as GitHub.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_github(mut self, github: GithubClient) -> Engine {
         self.github = github;
         self

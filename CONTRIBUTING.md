@@ -92,8 +92,10 @@ warnings as errors, rustdoc with warnings as errors (so a broken link in a doc
 comment fails), cargo-machete, Periphery, the Rust tests, the Swift tests
 and the changelog check. Clippy also reports unused Rust code: the workspace's
 `unreachable_pub` lint keeps an item no other crate reaches `pub(crate)`,
-where `dead_code` sees it once nothing calls it. Periphery does the same for
-the Swift, as `app/.periphery.yml` sets it up: the tests are scanned with
+where `dead_code` sees it once nothing calls it. It runs a second time on the
+two libraries the app links, built as a release builds them, so Rust code
+only tests use is reported too. Periphery reports unused Swift, as
+`app/.periphery.yml` sets it up: the tests are scanned with
 the app, so a declaration only tests use counts as used, and the bindings
 `just ffi` writes are left out. A declaration Periphery cannot see used
 takes a `// periphery:ignore - <why>` comment. The Swift tests build with

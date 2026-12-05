@@ -27,12 +27,16 @@ fmt:
 # HTML in one is an error), and dependencies no code uses. Clippy also
 # reports unused code: `unreachable_pub` (Cargo.toml) keeps an item no other
 # crate reaches `pub(crate)`, where `dead_code` sees it. Periphery does the
-# same for the Swift.
+# same for the Swift. The workspace's clippy builds cuvee-core with
+# test-support, which cuvee-ffi's tests turn on, so clippy runs again on the
+# two libraries the app links, as a release builds them: code only a test
+# seam uses is unused there.
 lint:
     cargo fmt --all --check
     just _swift-format lint --strict
     just _periphery
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p cuvee-core -p cuvee-ffi --lib -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items
     cargo machete
 
