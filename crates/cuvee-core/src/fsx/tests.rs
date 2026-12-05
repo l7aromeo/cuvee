@@ -120,6 +120,81 @@ fn a_write_through_a_link_in_the_disk_to_a_folder_outside_is_refused() {
 }
 
 #[test]
+fn a_link_in_the_disk_leading_to_nothing_outside_it_takes_no_write() {
+    let (disk, outside) = confined();
+    let target = outside.path().join("escaped");
+    let link = disk.path().join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let inside = disk.path().join("inside");
+    std::fs::write(&inside, b"in").unwrap();
+    refused(may_write(&link));
+    refused(fs::write(&link, b"x"));
+    refused(fs::create(&link));
+    refused(fs::open_with(&link, |o| o.write(true).create(true)));
+    refused(fs::copy(&inside, &link));
+    assert!(!target.exists());
+}
+
+#[test]
+fn a_temporary_name_leading_out_of_the_disk_takes_no_atomic_write() {
+    let (disk, outside) = confined();
+    let file = disk.path().join("record");
+    let target = outside.path().join("escaped");
+    std::os::unix::fs::symlink(&target, temp_path(&file)).unwrap();
+    assert!(write_atomically(&file, b"x", None).is_err());
+    assert!(!target.exists());
+}
+
+#[test]
+fn a_link_in_the_disk_leading_to_nothing_yet_inside_it_is_checked_where_it_leads() {
+    let (disk, _) = confined();
+    let link = disk.path().join("link");
+    std::os::unix::fs::symlink(disk.path().join("later/file"), &link).unwrap();
+    may_write(&link).unwrap();
+}
+
+#[test]
+fn a_loop_of_links_in_the_disk_takes_no_write() {
+    let (disk, _) = confined();
+    let (a, b) = (disk.path().join("a"), disk.path().join("b"));
+    std::os::unix::fs::symlink(&b, &a).unwrap();
+    std::os::unix::fs::symlink(&a, &b).unwrap();
+    refused(may_write(&a));
+}
+
+/// What a link put in place between the check and the write meets: on a
+/// disk no write follows a link at its last name, even one the check let
+/// through because it leads inside.
+#[test]
+fn on_a_disk_no_write_follows_a_link_at_its_last_name() {
+    let (disk, _) = confined();
+    let real = disk.path().join("real");
+    std::fs::write(&real, b"in").unwrap();
+    let link = disk.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    may_write(&link).unwrap();
+    assert!(fs::write(&link, b"x").is_err());
+    assert!(fs::create(&link).is_err());
+    assert!(fs::open_with(&link, |o| o.write(true)).is_err());
+    assert!(fs::copy(&real, &link).is_err());
+    assert_eq!(std::fs::read(&real).unwrap(), b"in");
+}
+
+#[test]
+fn off_a_disk_a_write_through_a_link_goes_ahead_as_ever() {
+    let dir = tempdir();
+    let (real, source) = (dir.path().join("real"), dir.path().join("source"));
+    std::fs::write(&real, b"in").unwrap();
+    std::fs::write(&source, b"copied").unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    fs::write(&link, b"x").unwrap();
+    assert_eq!(std::fs::read(&real).unwrap(), b"x");
+    fs::copy(&source, &link).unwrap();
+    assert_eq!(std::fs::read(&real).unwrap(), b"copied");
+}
+
+#[test]
 fn a_path_climbing_out_of_the_disk_is_refused() {
     let (disk, outside) = confined();
     let name = outside.path().file_name().unwrap();
