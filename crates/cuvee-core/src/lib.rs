@@ -44,18 +44,14 @@ pub mod testing;
 mod winereg;
 mod yaagl;
 
-pub use crate::authenticode::{AuthenticodeError, SignatureState, pe_signature, sign_pe};
+pub use crate::authenticode::SignatureState;
 pub use apple::{
     AppleClient, AppleCookie, AppleCookies, AppleError, AppleRefusal, GPTK_NAME_PREFIX,
-    GptkRelease, ListingDate, ListingError, gptk_releases,
+    GptkRelease, ListingDate,
 };
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
-pub use certstore::{RootTrust, TRUSTED_ROOT, thumbprint};
-pub use crossover::{
-    CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, WineProcess,
-};
-pub use dmg::{Attached, DmgError, sweep as sweep_mounts};
-pub use dxmt::{DxmtError, DxmtPayload, DxmtSource, DxmtView, NvapiIdentity};
+pub use crossover::{ProcessProbe, QuitOutcome, QuitResult, WineProcess};
+pub use dxmt::{DxmtError, DxmtSource, DxmtView, NvapiIdentity};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
 pub use games_see::{GamesSee, Layer, LayerReport, NamedGame, Remedy, Unsupported, Verdict};
@@ -64,24 +60,16 @@ pub use github::{
     RunArtifact, WithheldBuild,
 };
 pub use gptk::mirror::{Copier, MirroredDll};
-pub use gptk::{
-    DllSignature, GptkKind, GptkSource, GptkVersion, Payload, PayloadError, Prerelease, Verifier,
-};
-pub use identity::{Card, DriverVersion, GpuIdentity, NVIDIA_VENDOR_ID, arch};
+pub use gptk::{DllSignature, GptkKind, GptkSource, GptkVersion, Payload};
+pub use identity::{Card, GpuIdentity};
 pub use jobs::{
     BottleResult, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, GptkBottleResult,
-    GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink, NoSink, RunnerResult,
-    TargetOutcome, fold,
+    GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink, RunnerResult, TargetOutcome,
 };
-pub use net::{Download, DownloadProgress};
-pub use patch::{Codesign, Signer};
 pub use paths::Paths;
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{GptkView, Runner, RunnerKind};
-pub use signing::{
-    KEY_BITS, KeyStore, MemoryKeyStore, Origin, SigningError, SigningIdentity, load_or_create,
-};
-pub use yaagl::YaaglInstall;
+pub use signing::{KeyStore, SigningError};
 
 /// Version of the patching engine, shown in the app's About panel.
 pub fn version() -> &'static str {

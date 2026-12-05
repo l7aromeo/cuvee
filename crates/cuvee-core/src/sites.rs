@@ -755,14 +755,14 @@ pub(crate) fn win32u(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Res
 
 /// What D3DMetal 4.0b3 ships with.
 pub(crate) mod d3dmetal_original {
-    pub const DRIVER: u32 = 57_602;
-    pub const NVAPI_NAME: &[u8; 8] = b"RTX 4090";
-    pub const BRANCH: &[u8; 8] = b"r616_41\0";
-    pub const DRIVER_STRING: &[u8] = b"32.0.16.1656\0";
+    pub(crate) const DRIVER: u32 = 57_602;
+    pub(crate) const NVAPI_NAME: &[u8; 8] = b"RTX 4090";
+    pub(crate) const BRANCH: &[u8; 8] = b"r616_41\0";
+    pub(crate) const DRIVER_STRING: &[u8] = b"32.0.16.1656\0";
     /// The RTX 4090's PCI device id.
-    pub const TABLE_DEVICE_ID: u64 = 0x2684;
-    pub const ARCHITECTURE: u32 = crate::identity::arch::AD100;
-    pub const IMPLEMENTATION: u32 = crate::identity::arch::AD104;
+    pub(crate) const TABLE_DEVICE_ID: u64 = 0x2684;
+    pub(crate) const ARCHITECTURE: u32 = crate::identity::arch::AD100;
+    pub(crate) const IMPLEMENTATION: u32 = crate::identity::arch::AD104;
 }
 
 /// `movq $imm32, 0x4(%rdx)`
@@ -779,63 +779,63 @@ const MOVL_IMM_TO_RDX_DISP8: [u8; 2] = [0xC7, 0x42];
 /// build is code or data the other does not have.
 mod d3dmetal_shape {
     /// `movl $-1, %eax`: NVAPI's error, set before a check.
-    pub const MOVL_MINUS_ONE_EAX: [u8; 5] = [0xB8, 0xFF, 0xFF, 0xFF, 0xFF];
+    pub(super) const MOVL_MINUS_ONE_EAX: [u8; 5] = [0xB8, 0xFF, 0xFF, 0xFF, 0xFF];
     /// `cmpl $0x1008c, (%rdx)`: NV_DISPLAY_DRIVER_VERSION's version.
-    pub const CMPL_DISPLAY_VERSION: [u8; 6] = [0x81, 0x3A, 0x8C, 0x00, 0x01, 0x00];
-    pub const JE_REL8: u8 = 0x74;
-    pub const JNE_REL8: u8 = 0x75;
-    pub const RET: u8 = 0xC3;
+    pub(super) const CMPL_DISPLAY_VERSION: [u8; 6] = [0x81, 0x3A, 0x8C, 0x00, 0x01, 0x00];
+    pub(super) const JE_REL8: u8 = 0x74;
+    pub(super) const JNE_REL8: u8 = 0x75;
+    pub(super) const RET: u8 = 0xC3;
     /// `xorl %eax, %eax; retq`: NVAPI_OK.
-    pub const RETURN_OK: [u8; 3] = [0x31, 0xC0, 0xC3];
+    pub(super) const RETURN_OK: [u8; 3] = [0x31, 0xC0, 0xC3];
     /// `movq %rax, (%rdx)`
-    pub const MOVQ_RAX_TO_RDX: [u8; 3] = [0x48, 0x89, 0x02];
+    pub(super) const MOVQ_RAX_TO_RDX: [u8; 3] = [0x48, 0x89, 0x02];
     /// `movq %rax, 0x4(%rdx)`
-    pub const MOVQ_RAX_TO_RDX_4: [u8; 4] = [0x48, 0x89, 0x42, 0x04];
+    pub(super) const MOVQ_RAX_TO_RDX_4: [u8; 4] = [0x48, 0x89, 0x42, 0x04];
     /// `movq %rax, 0xc(%rdx)`: the branch of NV_DISPLAY_DRIVER_VERSION.
-    pub const MOVQ_RAX_TO_RDX_C: [u8; 4] = [0x48, 0x89, 0x42, 0x0C];
+    pub(super) const MOVQ_RAX_TO_RDX_C: [u8; 4] = [0x48, 0x89, 0x42, 0x0C];
     /// `movq %rax, 0x4c(%rdx)`: its adapter string.
-    pub const MOVQ_RAX_TO_RDX_4C: [u8; 4] = [0x48, 0x89, 0x42, 0x4C];
+    pub(super) const MOVQ_RAX_TO_RDX_4C: [u8; 4] = [0x48, 0x89, 0x42, 0x4C];
     /// The adapter string NvAPI_GetDisplayDriverVersion writes.
-    pub const ADAPTER: &[u8; 8] = b"Adapter\0";
+    pub(super) const ADAPTER: &[u8; 8] = b"Adapter\0";
     /// `movb $0, 0x8(%rdx)`: the NUL after the NVAPI name.
-    pub const MOVB_NUL_TO_RDX_8: [u8; 4] = [0xC6, 0x42, 0x08, 0x00];
+    pub(super) const MOVB_NUL_TO_RDX_8: [u8; 4] = [0xC6, 0x42, 0x08, 0x00];
     /// `movl (%rdx), %ecx`: the version of NV_GPU_ARCH_INFO.
-    pub const MOVL_RDX_TO_ECX: [u8; 2] = [0x8B, 0x0A];
+    pub(super) const MOVL_RDX_TO_ECX: [u8; 2] = [0x8B, 0x0A];
     /// `cmpl $imm32, %ecx`
-    pub const CMPL_ECX: [u8; 2] = [0x81, 0xF9];
+    pub(super) const CMPL_ECX: [u8; 2] = [0x81, 0xF9];
     /// NV_GPU_ARCH_INFO's versions 2 and 1.
-    pub const ARCH_INFO_V2: [u8; 4] = [0x10, 0x00, 0x02, 0x00];
-    pub const ARCH_INFO_V1: [u8; 4] = [0x10, 0x00, 0x01, 0x00];
+    pub(super) const ARCH_INFO_V2: [u8; 4] = [0x10, 0x00, 0x02, 0x00];
+    pub(super) const ARCH_INFO_V1: [u8; 4] = [0x10, 0x00, 0x01, 0x00];
     /// `movl $0xa1, 0xc(%rdx)`: the chip revision, which no site changes.
-    pub const MOVL_REVISION: [u8; 7] = [0xC7, 0x42, 0x0C, 0xA1, 0x00, 0x00, 0x00];
+    pub(super) const MOVL_REVISION: [u8; 7] = [0xC7, 0x42, 0x0C, 0xA1, 0x00, 0x00, 0x00];
 
     /// 4.0b3's vendor table: a 64-bit vendor id, pointers to the provider
     /// name and driver string, the NVAPI driver number, a pointer to the
     /// branch, the device id and a pointer to the description; AMD's
     /// entry, then NVIDIA's, then Apple's.
-    pub const AMD_VENDOR: [u8; 8] = 0x1002u64.to_le_bytes();
-    pub const NVIDIA_VENDOR: [u8; 8] = 0x10DEu64.to_le_bytes();
-    pub const APPLE_VENDOR: [u8; 8] = 0x106Bu64.to_le_bytes();
+    pub(super) const AMD_VENDOR: [u8; 8] = 0x1002u64.to_le_bytes();
+    pub(super) const NVIDIA_VENDOR: [u8; 8] = 0x10DEu64.to_le_bytes();
+    pub(super) const APPLE_VENDOR: [u8; 8] = 0x106Bu64.to_le_bytes();
     /// AMD's entry has no driver number or branch.
-    pub const AMD_NO_NVAPI: [u8; 16] = [0; 16];
-    pub const AMD_DEVICE: [u8; 8] = 0x66AFu64.to_le_bytes();
-    pub const POINTER: usize = 8;
+    pub(super) const AMD_NO_NVAPI: [u8; 16] = [0; 16];
+    pub(super) const AMD_DEVICE: [u8; 8] = 0x66AFu64.to_le_bytes();
+    pub(super) const POINTER: usize = 8;
 
     /// 4.0b3's strings around NVIDIA's driver string: its provider name
     /// before, the branch's third copy (which no site changes) and Apple's
     /// provider name after.
-    pub const NVIDIA_PROVIDER: &[u8] = b"NVIDIA\0";
-    pub const AFTER_NVIDIA_DRIVER: &[u8] = b"r616_41\0Apple\0";
+    pub(super) const NVIDIA_PROVIDER: &[u8] = b"NVIDIA\0";
+    pub(super) const AFTER_NVIDIA_DRIVER: &[u8] = b"r616_41\0Apple\0";
 
     /// 3.0's strings around its one driver string: the registry value
     /// names it is written under, and the next.
-    pub const DRIVER_VERSION_VALUE: &[u8] = b"DriverVersion\0";
-    pub const PROVIDER_NAME_VALUE: &[u8] = b"ProviderName\0";
+    pub(super) const DRIVER_VERSION_VALUE: &[u8] = b"DriverVersion\0";
+    pub(super) const PROVIDER_NAME_VALUE: &[u8] = b"ProviderName\0";
 
     /// 3.0's _UnknownApp record up to its device id: a pointer to the
     /// name, then the profile Apple sets for games it does not name, then
     /// AMD's vendor id.
-    pub const UNKNOWN_APP_PROFILE: [u8; 40] = [
+    pub(super) const UNKNOWN_APP_PROFILE: [u8; 40] = [
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
         1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
@@ -1111,19 +1111,19 @@ pub(crate) fn d3dmetal(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> R
 /// What D3DMetal 3.0 ships with, as CrossOver 26.3 and CrossOver Preview
 /// 27's `apple_gptk3` carry it.
 pub(crate) mod d3dmetal_3_original {
-    pub const DRIVER: u32 = 56_109;
-    pub const NVAPI_NAME: &[u8; 8] = b"RTX 4090";
+    pub(crate) const DRIVER: u32 = 56_109;
+    pub(crate) const NVAPI_NAME: &[u8; 8] = b"RTX 4090";
     /// The branch, "r560_88-11", is stored as eight bytes, then four more
     /// from its eighth on.
-    pub const BRANCH_HEAD: &[u8; 8] = b"r560_88-";
-    pub const BRANCH_TAIL: &[u8; 4] = b"-11\0";
+    pub(crate) const BRANCH_HEAD: &[u8; 8] = b"r560_88-";
+    pub(crate) const BRANCH_TAIL: &[u8; 4] = b"-11\0";
     /// The one driver string DXGIFactory writes for every vendor.
-    pub const DRIVER_STRING: &[u8] = b"30.0.15.1233\0";
+    pub(crate) const DRIVER_STRING: &[u8] = b"30.0.15.1233\0";
     /// The device id of the application record games get unless Apple
     /// names them: AMD's 0x66AF.
-    pub const DEFAULT_DEVICE_ID: u64 = 0x66AF;
-    pub const ARCHITECTURE: u32 = crate::identity::arch::AD100;
-    pub const IMPLEMENTATION: u32 = crate::identity::arch::AD104;
+    pub(crate) const DEFAULT_DEVICE_ID: u64 = 0x66AF;
+    pub(crate) const ARCHITECTURE: u32 = crate::identity::arch::AD100;
+    pub(crate) const IMPLEMENTATION: u32 = crate::identity::arch::AD104;
 }
 
 /// Where the second store of the branch begins in each NVAPI structure.

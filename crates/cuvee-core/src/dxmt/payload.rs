@@ -70,7 +70,7 @@ const PRIVATE: u32 = 0o700;
 /// A recognised DXMT build in Cuvee's layout: `x86_64-windows`,
 /// `i386-windows` and `x86_64-unix` under one folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DxmtPayload {
+pub(crate) struct DxmtPayload {
     root: PathBuf,
     build: String,
     d3d12: bool,
@@ -153,18 +153,18 @@ impl DxmtPayload {
     }
 
     /// The folder holding the build's three folders.
-    pub fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
     /// The build as people read it: a release's tag, such as `v0.80`, or a
     /// commit's short id.
-    pub fn build(&self) -> &str {
+    pub(crate) fn build(&self) -> &str {
         &self.build
     }
 
     /// Whether the build has Direct3D 12.
-    pub fn has_d3d12(&self) -> bool {
+    pub(crate) fn has_d3d12(&self) -> bool {
         self.d3d12
     }
 

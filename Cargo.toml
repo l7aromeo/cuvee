@@ -16,6 +16,9 @@ uniffi = "0.33"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# A `pub` item no other crate can reach is `pub(crate)`, where `dead_code`
+# sees it when nothing calls it.
+unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 # Expected failures are returned as errors; a panic is for broken invariants.

@@ -68,7 +68,7 @@ const ALIGNMENT: usize = 8;
 
 /// Why a file could not be signed or checked.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum AuthenticodeError {
+pub(crate) enum AuthenticodeError {
     #[error("it is not a Windows PE file: {0}")]
     NotPe(String),
     #[error("its certificate table is not at the end of the file")]
@@ -100,7 +100,10 @@ pub enum SignatureState {
 
 /// `image` signed by `identity`. A signature it already carries is
 /// replaced; it must then end the file.
-pub fn sign_pe(image: &[u8], identity: &SigningIdentity) -> Result<Vec<u8>, AuthenticodeError> {
+pub(crate) fn sign_pe(
+    image: &[u8],
+    identity: &SigningIdentity,
+) -> Result<Vec<u8>, AuthenticodeError> {
     let mut out = without_signature(image)?;
     out.resize(out.len().next_multiple_of(ALIGNMENT), 0);
     let digest = with_pe(&out, |pe| file_digest(pe))??;
@@ -132,7 +135,10 @@ fn embed(mut out: Vec<u8>, signature: &[u8]) -> Result<Vec<u8>, AuthenticodeErro
 }
 
 /// Whose signature `image` carries, checked against `root`.
-pub fn pe_signature(image: &[u8], root: &Certificate) -> Result<SignatureState, AuthenticodeError> {
+pub(crate) fn pe_signature(
+    image: &[u8],
+    root: &Certificate,
+) -> Result<SignatureState, AuthenticodeError> {
     signature_state(image, Some(root))
 }
 

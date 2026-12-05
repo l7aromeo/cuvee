@@ -14,7 +14,8 @@ pub use cookies::{AppleCookie, AppleCookies};
 pub use error::{AppleError, AppleRefusal};
 pub use http::AppleClient;
 pub(crate) use http::is_udif;
-pub use listing::{GPTK_NAME_PREFIX, GptkRelease, ListingDate, ListingError, gptk_releases};
+pub use listing::{GPTK_NAME_PREFIX, GptkRelease, ListingDate};
+pub(crate) use listing::{ListingError, gptk_releases};
 
 #[cfg(test)]
 mod tests;

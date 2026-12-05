@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Sections a fragment may hold, in the order a release lists them.
-pub const SECTIONS: [&str; 5] = ["Breaking", "Security", "Fixed", "Added", "Changed"];
+pub(crate) const SECTIONS: [&str; 5] = ["Breaking", "Security", "Fixed", "Added", "Changed"];
 
 /// How a section heading starts in a fragment and in the changelog.
 const SECTION_MARK: &str = "### ";
@@ -23,11 +23,11 @@ const RELEASE_MARK: &str = "## [v";
 
 /// One fragment's entries by section, each entry with its continuation
 /// lines.
-pub type Entries = BTreeMap<&'static str, Vec<String>>;
+pub(crate) type Entries = BTreeMap<&'static str, Vec<String>>;
 
 /// The pull request number a fragment is named after, from a file name
 /// such as `12.md`.
-pub fn fragment_number(file_name: &str) -> Result<u64, String> {
+pub(crate) fn fragment_number(file_name: &str) -> Result<u64, String> {
     file_name
         .strip_suffix(".md")
         // Digits only: a parse alone would also take a sign, as in `+12`.
@@ -40,7 +40,7 @@ pub fn fragment_number(file_name: &str) -> Result<u64, String> {
 
 /// Reads one fragment, refusing anything the changelog could not take as
 /// it is.
-pub fn parse_fragment(name: &str, text: &str) -> Result<Entries, String> {
+pub(crate) fn parse_fragment(name: &str, text: &str) -> Result<Entries, String> {
     let mut entries = Entries::new();
     let mut section: Option<&'static str> = None;
     for (index, line) in text.lines().enumerate() {
@@ -100,7 +100,7 @@ pub fn parse_fragment(name: &str, text: &str) -> Result<Entries, String> {
 /// The changelog with a section for `version` added above the earlier
 /// releases, holding every fragment's entries: sections in the order of
 /// [`SECTIONS`], and within one the newest pull request first.
-pub fn assemble(
+pub(crate) fn assemble(
     changelog: &str,
     version: &str,
     date: &str,
@@ -148,7 +148,7 @@ pub fn assemble(
 
 /// What the changelog says about `version`, without its heading; `None`
 /// when it has no section for it.
-pub fn release_body<'a>(changelog: &'a str, version: &str) -> Option<&'a str> {
+pub(crate) fn release_body<'a>(changelog: &'a str, version: &str) -> Option<&'a str> {
     let heading = format!("{RELEASE_MARK}{version}]");
     let start = changelog
         .match_indices(&heading)
@@ -164,7 +164,7 @@ pub fn release_body<'a>(changelog: &'a str, version: &str) -> Option<&'a str> {
 
 /// The version every crate of the workspace takes, from the root
 /// `Cargo.toml`.
-pub fn workspace_version(cargo_toml: &str) -> Option<&str> {
+pub(crate) fn workspace_version(cargo_toml: &str) -> Option<&str> {
     let table = cargo_toml.split("[workspace.package]").nth(1)?;
     let table = table.split("\n[").next()?;
     table.lines().find_map(|line| {
@@ -178,7 +178,7 @@ pub fn workspace_version(cargo_toml: &str) -> Option<&str> {
 
 /// Whether `version` is three numbers, with an optional pre-release part
 /// after a hyphen, such as `0.2.0` or `1.0.0-rc.1`.
-pub fn is_version(version: &str) -> bool {
+pub(crate) fn is_version(version: &str) -> bool {
     let core = version.split('-').next().unwrap_or_default();
     let numbers: Vec<&str> = core.split('.').collect();
     numbers.len() == 3

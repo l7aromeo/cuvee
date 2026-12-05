@@ -621,7 +621,7 @@ fn all(
     outcome: Outcome,
 ) -> Vec<(String, FileState, FileState, Outcome)> {
     [
-        crate::TRUSTED_ROOT,
+        crate::certstore::TRUSTED_ROOT,
         METALFX.key,
         NVIDIA_EXTENSION.key,
         MIRRORED[0],
@@ -1110,7 +1110,7 @@ fn restore_without_a_kept_root_still_takes_out_cuvee_s_roots() {
     assert_eq!(
         states(&report.bottles[0].files)[0],
         (
-            crate::TRUSTED_ROOT.to_owned(),
+            crate::certstore::TRUSTED_ROOT.to_owned(),
             FileState::Original,
             FileState::Original,
             Outcome::Removed
@@ -1213,7 +1213,7 @@ fn restore_keeps_the_root_while_a_dll_is_still_cuvee_s_copy() {
     assert_eq!(
         files[0],
         (
-            crate::TRUSTED_ROOT.to_owned(),
+            crate::certstore::TRUSTED_ROOT.to_owned(),
             FileState::Patched,
             FileState::Patched,
             Outcome::Refused {

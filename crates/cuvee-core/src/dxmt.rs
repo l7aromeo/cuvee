@@ -18,6 +18,6 @@ pub use error::DxmtError;
 pub(crate) use error::io_error;
 pub use install::{DxmtSource, DxmtView};
 pub use nvapi::NvapiIdentity;
-pub use payload::DxmtPayload;
+pub(crate) use payload::DxmtPayload;
 pub(crate) use sign::sign;
 pub(crate) use unpack::{Archive, unpack};

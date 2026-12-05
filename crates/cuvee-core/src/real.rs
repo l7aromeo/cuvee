@@ -722,7 +722,12 @@ fn whole_apply_and_restore_jobs_on_a_copy() {
     let bottles = t.bottles();
     let report = t
         .engine
-        .apply_identity(t.app(), &bottles, crate::Card::Rtx5090, &crate::NoSink)
+        .apply_identity(
+            t.app(),
+            &bottles,
+            crate::Card::Rtx5090,
+            &crate::jobs::NoSink,
+        )
         .unwrap();
     assert_eq!(
         report.runner.outcome,
@@ -741,7 +746,12 @@ fn whole_apply_and_restore_jobs_on_a_copy() {
     // A second apply does only what is missing: nothing.
     let again = t
         .engine
-        .apply_identity(t.app(), &bottles, crate::Card::Rtx5090, &crate::NoSink)
+        .apply_identity(
+            t.app(),
+            &bottles,
+            crate::Card::Rtx5090,
+            &crate::jobs::NoSink,
+        )
         .unwrap();
     assert_eq!(again.runner.outcome, crate::TargetOutcome::Unchanged);
     assert!(
@@ -753,7 +763,7 @@ fn whole_apply_and_restore_jobs_on_a_copy() {
 
     let report = t
         .engine
-        .restore_identity(t.app(), &bottles, &crate::NoSink)
+        .restore_identity(t.app(), &bottles, &crate::jobs::NoSink)
         .unwrap();
     assert_eq!(
         report.runner.outcome,
@@ -789,13 +799,23 @@ fn restore_keeps_bottles_while_another_install_still_reports_the_identity() {
     ];
     let engine = Engine::new(paths).with_process_probe(Box::new(Idle));
     engine
-        .apply_identity(first.app(), &bottles, crate::Card::Rtx5090, &crate::NoSink)
+        .apply_identity(
+            first.app(),
+            &bottles,
+            crate::Card::Rtx5090,
+            &crate::jobs::NoSink,
+        )
         .unwrap();
     engine
-        .apply_identity(second.app(), &[], crate::Card::Rtx5090, &crate::NoSink)
+        .apply_identity(
+            second.app(),
+            &[],
+            crate::Card::Rtx5090,
+            &crate::jobs::NoSink,
+        )
         .unwrap();
     let report = engine
-        .restore_identity(first.app(), &bottles, &crate::NoSink)
+        .restore_identity(first.app(), &bottles, &crate::jobs::NoSink)
         .unwrap();
     assert_eq!(report.runner.outcome, crate::TargetOutcome::Done);
     for b in &report.bottles {
@@ -934,7 +954,7 @@ fn runner_view_and_jobs_cover_d3dmetal_3_beside_4_0b3() {
     // The job covers both folders and keeps each original apart.
     let report = t
         .engine
-        .apply_identity(t.app(), &[], crate::Card::Rtx5090, &crate::NoSink)
+        .apply_identity(t.app(), &[], crate::Card::Rtx5090, &crate::jobs::NoSink)
         .unwrap();
     assert_eq!(
         report.runner.outcome,
@@ -963,7 +983,7 @@ fn runner_view_and_jobs_cover_d3dmetal_3_beside_4_0b3() {
 
     let report = t
         .engine
-        .restore_identity(t.app(), &[], &crate::NoSink)
+        .restore_identity(t.app(), &[], &crate::jobs::NoSink)
         .unwrap();
     assert_eq!(
         report.runner.outcome,
@@ -1233,7 +1253,7 @@ fn a_bottle_s_trusted_roots_read_as_wine_saved_them_and_a_root_comes_and_goes() 
     }
 
     let dir = tempdir();
-    let trust = crate::RootTrust {
+    let trust = crate::certstore::RootTrust {
         user_reg: dir.path().join("user.reg"),
         added_record: dir.path().join("keep/trusted-roots"),
     };
