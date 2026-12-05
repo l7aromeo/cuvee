@@ -11,14 +11,6 @@ final class SampleStateTests: UITestCase {
     /// sees them: a runner that could not would read nothing before and
     /// after, and pass whatever the app wrote. Removed when the test ends.
     static let probe = "CuveeUITestsProbe" as CFString
-    /// How far up and left the window's lower right corner is dragged.
-    static let resize: CGFloat = 120
-    /// How far in from the window's lower right corner the drag starts, to
-    /// land on its resize edge rather than outside the window.
-    static let cornerInset: CGFloat = 3
-    /// How long the corner is held before the drag, for the window to take
-    /// it as a resize.
-    static let hold: TimeInterval = 0.2
 
     func testAResizedSampleWindowLeavesTheAppsDefaultsAsTheyWere() throws {
         let mark = UUID().uuidString
@@ -32,10 +24,10 @@ final class SampleStateTests: UITestCase {
         app.buttons.labeled("Narrow Sidebar").click()
         let window = app.windows.firstMatch
         let frame = window.frame
-        let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1))
-            .withOffset(CGVector(dx: -Self.cornerInset, dy: -Self.cornerInset))
-        corner.press(
-            forDuration: Self.hold, thenDragTo: corner.withOffset(CGVector(dx: -Self.resize, dy: -Self.resize)))
+        // Window > Zoom resizes it on any screen it is smaller than, and
+        // needs no hit on its resize edge, which a rounded corner moves.
+        app.menuBars.menuBarItems["Window"].click()
+        app.menuItems["Zoom"].click()
         XCTAssertTrue(wait { window.frame != frame }, "the window did not resize")
         // Quitting is when AppKit saves what it keeps of a window.
         app.terminate()
