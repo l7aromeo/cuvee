@@ -2152,3 +2152,73 @@ fn a_bottle_folder_moved_in_crossover_shows_in_the_places() {
 fn a_driver_crosses_in_the_form_the_window_shows() {
     assert_eq!(crate::shown_driver("32.0.16.2124".into()), "621.24");
 }
+
+/// The disk of `scenario`, built among the sample disks under a name of its
+/// own, and that name: what `--sample=` would take.
+fn sample_disk(scenario: &str) -> (tempfile::TempDir, String) {
+    let dir = cuvee_core::testing::sample_tempdir();
+    cuvee_core::testing::sample::build(scenario, dir.path()).unwrap();
+    let name = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
+    (dir, name)
+}
+
+#[test]
+fn a_sample_engine_reads_the_disk_of_its_scenario() {
+    let (_dir, name) = sample_disk("typical");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let names: Vec<String> = engine.runners().into_iter().map(|r| r.name).collect();
+    assert!(names.iter().any(|n| n == "CrossOver Preview"), "{names:?}");
+    let pids: Vec<u32> = engine
+        .leftover_wine_processes()
+        .into_iter()
+        .map(|p| p.pid)
+        .collect();
+    assert!(
+        !pids.is_empty() && pids.iter().all(|pid| *pid > 99_999),
+        "{pids:?}"
+    );
+}
+
+#[test]
+fn a_sample_engine_of_a_scenario_with_no_disk_is_refused() {
+    let Err(error) = CuveeEngine::sample("noDiskWasBuiltForThis".into()) else {
+        panic!("an engine started with no disk");
+    };
+    assert!(
+        matches!(&error, EngineError::Failed { message } if message.contains("is not a sample disk")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_sample_engine_opens_and_quits_its_runners() {
+    let (_dir, name) = sample_disk("typical");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let preview = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.name == "CrossOver Preview")
+        .unwrap()
+        .path;
+    engine.set_sample_running(preview.clone(), true).unwrap();
+    let read = engine.running(vec![preview.clone()]);
+    assert!(
+        matches!(read[0].blockers.as_deref(), Some([b]) if b.kind == BlockerKind::Running),
+        "{read:?}"
+    );
+    engine.set_sample_running(preview.clone(), false).unwrap();
+    assert_eq!(engine.running(vec![preview])[0].blockers, Some(Vec::new()));
+}
+
+#[test]
+fn only_a_sample_engine_opens_runners() {
+    let world = World::new();
+    let error = world
+        .engine()
+        .set_sample_running(text(&world.applications().join("CrossOver.app")), true)
+        .unwrap_err();
+    assert!(
+        matches!(&error, EngineError::Failed { message } if message.contains("only Cuvee running on a sample disk")),
+        "{error:?}"
+    );
+}

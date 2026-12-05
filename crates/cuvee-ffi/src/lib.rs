@@ -126,6 +126,22 @@ impl CuveeEngine {
         CuveeEngine::with(paths, key_store)
     }
 
+    /// The engine for the app's sample mode, on the made-up disk that
+    /// `just sample-disk <scenario>` built for `scenario`. Every folder it
+    /// reads and every write of this process stays on the disk, GitHub is
+    /// read from the answers the disk holds, its processes are made up, and
+    /// its signing key is kept in memory: it takes no key store, so sample
+    /// mode never makes or reads a Keychain item. Refused when the disk is
+    /// missing or is no sample disk, and when this process already runs on
+    /// another.
+    #[uniffi::constructor]
+    pub fn sample(scenario: String) -> Result<Arc<Self>, EngineError> {
+        let root = core::sample_disk(&scenario)?;
+        Ok(Arc::new(CuveeEngine {
+            engine: core::Engine::sample(&root)?,
+        }))
+    }
+
     /// Every runner found in its usual place.
     pub fn runners(&self) -> Vec<Runner> {
         self.engine.runners().into_iter().map(Into::into).collect()
@@ -282,6 +298,15 @@ impl CuveeEngine {
             .into_iter()
             .map(Into::into)
             .collect()
+    }
+
+    /// Opens or quits the sample disk's runner at `runner`, as the user
+    /// would. Refused on an engine that is not on a sample disk, and for a
+    /// runner off the disk.
+    pub fn set_sample_running(&self, runner: String, running: bool) -> Result<(), EngineError> {
+        Ok(self
+            .engine
+            .set_sample_running(Path::new(&runner), running)?)
     }
 
     /// Bytes the GPTK images and DXMT builds kept for reuse take.
