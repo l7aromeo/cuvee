@@ -703,7 +703,9 @@ private func finished(_ events: [JobEvent]) -> [URL] {
         Issue.record("expected a sign-in, got \(refused)")
         return
     }
-    #expect(sentence.contains("myacinfo"))
+    #expect(sentence.contains("two cookies of one name"))
+    // A cookie's name can carry an id of the session; the sentence goes to the Log.
+    #expect(!sentence.contains("myacinfo"))
     #expect(listing.cookies == nil)
 
     let job = Job.installGPTK(version: madeUpVersion, session: twice, runners: [world.crossOver], bottles: [])

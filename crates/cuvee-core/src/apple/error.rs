@@ -1,5 +1,6 @@
-//! Why a call to Apple failed. A message names a host and path, a status, a
-//! cookie's name or a file, never a cookie's value or a query string.
+//! Why a call to Apple failed. A message names a host and path, a status or
+//! a file, never a cookie's name or value or a query string: some of Apple's
+//! cookie names carry an id of the session, and messages reach the Log.
 
 use std::path::PathBuf;
 
@@ -8,12 +9,12 @@ use super::listing::ListingError;
 /// Why talking to Apple failed.
 #[derive(Debug, thiserror::Error)]
 pub enum AppleError {
-    #[error("The Apple sign-in handed over a cookie, {name:?}, that cannot be sent as it is.")]
-    InvalidCookie { name: String },
+    #[error("The Apple sign-in handed over a cookie that cannot be sent as it is.")]
+    InvalidCookie,
     #[error(
-        "The Apple sign-in handed over two cookies named {name:?}, and which one to send cannot be told."
+        "The Apple sign-in handed over two cookies of one name, and which one to send cannot be told."
     )]
-    DuplicateCookie { name: String },
+    DuplicateCookie,
     #[error("Apple asks to sign in again. {0}")]
     SignInNeeded(AppleRefusal),
     #[error(

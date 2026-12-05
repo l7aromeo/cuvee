@@ -72,10 +72,10 @@ impl AppleCookies {
         let mut jar = AppleCookies::default();
         for cookie in cookies {
             if !is_sendable(&cookie.name, &cookie.value) {
-                return Err(AppleError::InvalidCookie { name: cookie.name });
+                return Err(AppleError::InvalidCookie);
             }
             if jar.names().any(|held| held == cookie.name) {
-                return Err(AppleError::DuplicateCookie { name: cookie.name });
+                return Err(AppleError::DuplicateCookie);
             }
             jar.cookies.push(cookie);
         }

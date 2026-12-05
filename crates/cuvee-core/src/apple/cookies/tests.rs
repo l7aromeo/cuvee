@@ -52,7 +52,7 @@ fn a_device_trust_cookie_is_sent_in_double_quotes_once() {
 }
 
 #[test]
-fn a_cookie_that_cannot_be_sent_as_it_is_is_refused_by_name_only() {
+fn a_cookie_that_cannot_be_sent_as_it_is_is_refused_without_its_name_or_value() {
     for (name, value) in [
         ("", "v"),
         ("my acinfo", "v"),
@@ -69,11 +69,14 @@ fn a_cookie_that_cannot_be_sent_as_it_is_is_refused_by_name_only() {
     ] {
         let value = format!("{value}{SECRET}");
         let error = AppleCookies::new(session([(name, value.as_str())])).unwrap_err();
-        let AppleError::InvalidCookie { name: named } = &error else {
-            panic!("{name:?}: {error:?}");
-        };
-        assert_eq!(named, name);
-        assert!(!format!("{error} {error:?}").contains(SECRET), "{error:?}");
+        assert!(
+            matches!(error, AppleError::InvalidCookie),
+            "{name:?}: {error:?}"
+        );
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains(SECRET), "{shown}");
+        // A name can carry an id of the session, and messages reach the Log.
+        assert!(name.is_empty() || !shown.contains(name), "{shown}");
     }
 }
 
@@ -90,8 +93,10 @@ fn bare_quoted_and_empty_values_are_sent() {
 #[test]
 fn a_name_handed_in_twice_is_refused() {
     let error = AppleCookies::new(session([("dslang", "GB-EN"), ("dslang", SECRET)])).unwrap_err();
-    assert!(matches!(&error, AppleError::DuplicateCookie { name } if name == "dslang"));
-    assert!(!format!("{error} {error:?}").contains(SECRET));
+    assert!(matches!(error, AppleError::DuplicateCookie), "{error:?}");
+    let shown = format!("{error} {error:?}");
+    assert!(!shown.contains(SECRET), "{shown}");
+    assert!(!shown.contains("dslang"), "{shown}");
 }
 
 #[test]
