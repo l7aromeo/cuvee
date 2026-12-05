@@ -29,9 +29,6 @@ public struct BackendEngine: PatchEngine {
         self.engine = .success(engine)
     }
 
-    /// Version of the Rust engine the app was built with.
-    public var version: String { Engine.version }
-
     /// Every section is served.
     public var unavailableSections: [PatchSection: String] { [:] }
 

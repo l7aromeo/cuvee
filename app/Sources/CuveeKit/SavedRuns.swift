@@ -174,6 +174,8 @@ public struct FileRunStore: RunStore {
     var file: URL { folder.appending(path: Self.fileName) }
 
     private struct Contents: Codable {
+        // periphery:ignore - written to the file by the encoder; read back
+        // through `Version`.
         let version: Int
         let runs: [SavedRun]
     }
