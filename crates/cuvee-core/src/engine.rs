@@ -180,8 +180,9 @@ impl Engine {
     /// answers the disk holds and no network request leaves, and the only
     /// processes are the ones the disk makes up: the Mac's are never
     /// listed or ended. Cuvee's signing key is kept in memory, never in the
-    /// Keychain. Signing and checking signatures run as on a real Mac. Each
-    /// process runs on one disk at most.
+    /// Keychain. Signing and checking signatures run as on a real Mac. The
+    /// permissions the disk declares its build left to set are set on
+    /// opening it. Each process runs on one disk at most.
     pub fn sample(root: &Path) -> Result<Engine> {
         let paths = Paths::sample(root)?;
         let disk = root.canonicalize().map_err(crate::error::io_at(root))?;
@@ -189,6 +190,7 @@ impl Engine {
             path: disk.clone(),
             why: format!("this process runs on the sample disk {}", set.display()),
         })?;
+        crate::sample_launch::apply_locks(&disk)?;
         let processes = SampleProcesses::of_sample_disk(&disk)?;
         Ok(Engine {
             sample_processes: Some(Arc::clone(&processes)),

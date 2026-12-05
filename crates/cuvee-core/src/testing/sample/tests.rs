@@ -676,7 +676,7 @@ fn taking_a_disk_away_follows_no_link_out_of_it() {
     let locked = disk.path().join("locked");
     std::fs::create_dir(&locked).unwrap();
     std::fs::write(locked.join("file"), b"x").unwrap();
-    lock(&locked, READ_ONLY_DIR);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(READ_ONLY_DIR)).unwrap();
 
     remove(disk.path()).unwrap();
     assert!(!disk.path().exists());
@@ -715,4 +715,26 @@ fn a_job_that_ends_done_or_unchanged_lets_the_build_go_on() {
     record.target_finished(Path::new("a"), &TargetOutcome::Done);
     record.target_finished(Path::new("b"), &TargetOutcome::Unchanged);
     record.done("a job");
+}
+
+#[test]
+fn every_disk_is_built_readable_whole_so_each_launch_can_copy_it() {
+    use std::os::unix::fs::PermissionsExt;
+    // Built alone: opening the disk sets the locks it declares.
+    let dir = sample_tempdir();
+    build("allStates", dir.path()).unwrap();
+    let mut stack = vec![dir.path().to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        if meta.is_symlink() {
+            continue;
+        }
+        let mode = meta.permissions().mode();
+        if meta.is_dir() {
+            assert_eq!(mode & 0o700, 0o700, "{} is locked", path.display());
+            stack.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            assert_eq!(mode & 0o400, 0o400, "{} cannot be read", path.display());
+        }
+    }
 }

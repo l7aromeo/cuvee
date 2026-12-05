@@ -2156,13 +2156,39 @@ fn a_driver_crosses_in_the_form_the_window_shows() {
     assert_eq!(crate::shown_driver("32.0.16.2124".into()), "621.24");
 }
 
+/// Asks a run of this test binary to build a sample disk: the scenario, a
+/// line break, and the folder to build it in.
+const BUILD_DISK: &str = "CUVEE_TEST_BUILD_DISK";
+
 /// The disk of `scenario`, built among the sample disks under a name of its
-/// own, and that name: what `--sample=` would take.
+/// own, and that name: what `--sample=` would take. It is built in a
+/// process of its own, as `xtask sample-disk` builds one: building confines
+/// its process to the disk, and the engine under test copies it beside.
 fn sample_disk(scenario: &str) -> (tempfile::TempDir, String) {
     let dir = cuvee_core::testing::sample_tempdir();
-    cuvee_core::testing::sample::build(scenario, dir.path()).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::builds_a_sample_disk_when_asked",
+            "--nocapture",
+        ])
+        .env(BUILD_DISK, format!("{scenario}\n{}", dir.path().display()))
+        .status()
+        .unwrap();
+    assert!(status.success(), "the {scenario} disk was not built");
     let name = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
     (dir, name)
+}
+
+/// Builds the disk [`BUILD_DISK`] asks for, in the process [`sample_disk`]
+/// runs; any other run has nothing to do.
+#[test]
+fn builds_a_sample_disk_when_asked() {
+    let Ok(asked) = std::env::var(BUILD_DISK) else {
+        return;
+    };
+    let (scenario, dir) = asked.split_once('\n').unwrap();
+    cuvee_core::testing::sample::build(scenario, std::path::Path::new(dir)).unwrap();
 }
 
 #[test]
