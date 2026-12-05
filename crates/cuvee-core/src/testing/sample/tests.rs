@@ -50,7 +50,7 @@ pub(super) fn dxmt(engine: &Engine, runner: &Runner) -> (DxmtSource, NvapiIdenti
 
 /// The tags of the releases and the commits of the main builds GitHub
 /// lists on the disk, as the engine reads them.
-fn listed(engine: &Engine) -> (Vec<String>, Vec<String>) {
+pub(super) fn listed(engine: &Engine) -> (Vec<String>, Vec<String>) {
     let builds = engine.list_dxmt_builds().unwrap();
     assert_eq!(builds.withheld, Vec::new());
     (
@@ -60,7 +60,7 @@ fn listed(engine: &Engine) -> (Vec<String>, Vec<String>) {
 }
 
 /// What GitHub lists on a disk that leaves nothing out.
-fn listed_everywhere() -> (Vec<String>, Vec<String>) {
+pub(super) fn listed_everywhere() -> (Vec<String>, Vec<String>) {
     (
         DXMT_RELEASES.iter().map(|r| r.0.to_owned()).collect(),
         DXMT_MAIN_BUILDS.iter().map(|b| b.0.to_owned()).collect(),
