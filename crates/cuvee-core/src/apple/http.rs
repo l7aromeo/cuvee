@@ -363,6 +363,15 @@ fn resolve(from: &Uri, location: &str) -> Option<Uri> {
     }
 }
 
+/// Where Apple's listing is, as a message names it when Apple answers
+/// there without a redirect.
+pub(super) fn listing_place() -> String {
+    format!(
+        "{}{LISTING_PATH}",
+        ORIGIN.strip_prefix("https://").unwrap_or(ORIGIN)
+    )
+}
+
 /// Host and path, for messages: no port, no query, which holds the path
 /// of the file asked for and could hold anything a redirect puts there.
 fn place(uri: &Uri) -> String {

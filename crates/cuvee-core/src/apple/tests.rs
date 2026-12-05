@@ -477,3 +477,21 @@ fn a_path_with_a_character_the_download_query_would_read_differently_is_refused(
         );
     }
 }
+
+#[test]
+fn a_listing_that_is_not_json_names_apple_s_own_listing() {
+    assert_eq!(
+        AppleError::listing_not_json(200, Some("text/html;charset=UTF-8".into())).to_string(),
+        "Apple asks to sign in again. The downloads listing at \
+         developer.apple.com/services-account/QH65B2/downloadws/listDownloads.action answered \
+         HTTP 200 with Content-Type \"text/html;charset=UTF-8\", not JSON."
+    );
+}
+
+#[test]
+fn a_listing_with_a_file_that_is_no_disk_image_names_both() {
+    assert_eq!(
+        AppleError::listing_with_file("GPTK 9".into(), "/a/gptk.zip".into()).to_string(),
+        "Apple lists \"GPTK 9\" with the file \"/a/gptk.zip\", which is not a disk image path."
+    );
+}
