@@ -354,8 +354,8 @@ private struct BottleRow: View {
                     queued: model.queuedNote(of: bottle.path, in: section),
                     result: model.results[ResultKey(section, bottle.path)],
                     resultNotes: model.resultNotes[ResultKey(section, bottle.path)] ?? [],
-                    note: note(section),
-                    details: bottle.details(of: Self.copier(section)),
+                    note: notes(section).first,
+                    details: notes(section).dropFirst() + bottle.details(of: Self.copier(section)),
                     hidesReason: model.unavailableReason(section) != nil,
                     restore: { Task { await model.restore(bottle.path, in: section) } }
                 )
@@ -376,10 +376,10 @@ private struct BottleRow: View {
         section == .gptk ? .gptk : .dxmt
     }
 
-    /// The NVIDIA extension's line, on a DXMT bottle's DXMT row only.
-    private func note(_ section: PatchSection) -> String? {
-        guard section == .dxmt, bottle.backend == .dxmt else { return nil }
-        return model.nvidiaExtensionNote(of: bottle)
+    /// The row's lines besides its reason: the first under it, the rest in
+    /// its popover.
+    private func notes(_ section: PatchSection) -> [String] {
+        model.bottleNotes(of: bottle, in: section)
     }
 
     private func badge(_ section: PatchSection) -> StateBadge {
