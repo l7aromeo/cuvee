@@ -33,7 +33,7 @@ final class BottleRowTests: UITestCase {
         XCTAssertFalse(bottleRow(Self.dxmt, in: app).isEnabled, "the DXMT bottle's DXMT row takes a tick")
 
         // Ticked to get Cuvee's DXMT, the CrossOver frees the DXMT row.
-        crossOverRow(Self.dxmt, in: app).click()
+        clickInView(crossOverRow(Self.dxmt, in: app), in: app)
         XCTAssertTrue(app.staticTexts.showing(Self.dxmtWaits).waitForNonExistence(timeout: Self.timeout))
         XCTAssertTrue(bottleRow(Self.dxmt, in: app).isEnabled, "the DXMT bottle's DXMT row is still held")
         XCTAssertFalse(bottleRow(Self.gptk, in: app).isEnabled, "the GPTK row followed DXMT's tick")
@@ -59,10 +59,10 @@ final class BottleRowTests: UITestCase {
 
         // Ticked to get Cuvee's GPTK and DXMT, the CrossOver frees both, and
         // each row says its tick copies them again.
-        crossOverRow(Self.gptk, in: app).click()
+        clickInView(crossOverRow(Self.gptk, in: app), in: app)
         XCTAssertTrue(app.staticTexts.showing(Self.gptkCopiesAgain).waitForExistence(timeout: Self.timeout))
         XCTAssertTrue(app.staticTexts.showing(Self.dxmtPutBackWaits).exists, "DXMT's row followed GPTK's tick")
-        crossOverRow(Self.dxmt, in: app).click()
+        clickInView(crossOverRow(Self.dxmt, in: app), in: app)
         XCTAssertTrue(app.staticTexts.showing(Self.dxmtCopiesAgain).waitForExistence(timeout: Self.timeout))
         XCTAssertTrue(bottleRow(Self.gptk, in: app).isEnabled, "the D3DMetal bottle's GPTK row is still held")
         XCTAssertTrue(bottleRow(Self.dxmt, in: app).isEnabled, "the DXMT bottle's DXMT row is still held")
