@@ -224,8 +224,10 @@ pub(crate) const DXMT_MAIN_BUILDS: [(&str, &str, &str, u64); 3] = [
 ];
 /// The folder a main build's CI artifact zips, as meson installs it.
 const ARTIFACT_ROOT: &str = "install";
-/// How long after its run GitHub keeps a CI artifact: 90 days, written
-/// as the date the newest's expires, as GitHub writes it.
+/// When DXMT's own copies of the listed main builds expire, as GitHub
+/// writes it. Builds install from the mirror's copies, which stay, so
+/// nothing decides or shows anything by this date: a disk built after it
+/// shows the same.
 const MAIN_ARTIFACTS_EXPIRE: &str = "2027-02-28T06:58:10Z";
 
 /// A sample disk being built.

@@ -154,6 +154,37 @@ func applesAnswerIsMadeUpAsAsked(_ answer: SampleWorld.AppleAnswer, _ error: Eng
 
 // MARK: - GPTK, made up
 
+/// A day long after any date the sample was written on, as a sample run
+/// years from now sees it.
+private let yearsLater = Date(timeIntervalSince1970: 2_000_000_000)
+
+@Test func applesRenewedSessionOutlivesTheDayTheSampleRunsOn() async throws {
+    let dayBefore = yearsLater.addingTimeInterval(-24 * 60 * 60)
+    let trust = SessionCookie(name: "dslang", value: "trust", domain: ".apple.com", expires: dayBefore)
+    let dated = AppleSession(
+        cookies: [
+            SessionCookie(name: AppleSession.accountCookieName, value: "x", domain: ".apple.com", expires: dayBefore),
+            trust,
+        ],
+        signedInAt: .distantPast)
+    let world = SampleWorld(disk: StandInDisk(), now: { yearsLater })
+    let reply = await world.listGPTKVersions(session: dated)
+    let renewed = dated.merging(try #require(reply.cookies))
+    #expect(renewed.droppingExpired(at: yearsLater).cookies.map(\.name) == [AppleSession.accountCookieName])
+    #expect(renewed.cookies.last == trust)
+}
+
+@Test func theDownloadsOwnCookieOutlivesTheDayTheSampleRunsOn() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh), now: { yearsLater })
+    let job = Job.installGPTK(
+        version: SampleWorld.gptkVersions[0], session: session, runners: [Sample.crossOverPreview], bottles: [])
+    let handed = try await events(world.run(job)).flatMap { event -> [ReturnedCookie] in
+        if case .cookies(let cookies) = event { cookies } else { [] }
+    }
+    let download = try #require(handed.first { $0.name == SampleWorld.downloadAuth })
+    #expect(try #require(download.expires) > yearsLater)
+}
+
 @Test func aGPTKInstallWritesNothingAndReadsAsInstalled() async throws {
     let disk = StandInDisk(.fresh)
     let world = SampleWorld(disk: disk)

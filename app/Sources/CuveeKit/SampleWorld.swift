@@ -52,6 +52,8 @@ public actor SampleWorld: PatchEngine {
     private var gptkInstalled: [URL: String] = [:]
     /// The GPTK images the made-up downloads keep, the most recent last.
     private var keptGPTK: [String] = []
+    /// The sample's clock, which its Apple dates renewed cookies from.
+    private let now: @Sendable () -> Date
 
     /// Starts on the disk of `scenario`, through `CuveeEngine.sample`.
     /// Throws the engine's reason when that disk was not built.
@@ -80,9 +82,11 @@ public actor SampleWorld: PatchEngine {
         downloadPause: Duration = .zero,
         stepDelay: Duration = .zero,
         checksBeforeFailing: Int? = nil,
-        deniesAppManagement: Bool = false
+        deniesAppManagement: Bool = false,
+        now: @escaping @Sendable () -> Date = { .now }
     ) {
         engine = disk
+        self.now = now
         self.appleAnswer = appleAnswer
         self.endsSessionAtDownload = endsSessionAtDownload
         self.downloadPause = downloadPause
@@ -226,7 +230,7 @@ public actor SampleWorld: PatchEngine {
     // MARK: - Apple, made up
 
     public func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
-        AppleReply(Result { try answerListing(session) }, cookies: Self.returned(session))
+        AppleReply(Result { try answerListing(session) }, cookies: returned(session))
     }
 
     private func answerListing(_ session: AppleSession) throws -> [GPTKVersion] {
@@ -303,7 +307,7 @@ public actor SampleWorld: PatchEngine {
     ) async throws {
         if let version {
             guard let session else { throw EngineError.appleSessionExpired(AppModel.signInForGPTK) }
-            emit(.cookies(Self.returnedAfterDownload(session)))
+            emit(.cookies(returnedAfterDownload(session)))
             guard acceptsSession else { throw Self.signInNeeded }
             if endsSessionAtDownload {
                 endsSessionAtDownload = false
@@ -422,17 +426,21 @@ extension SampleWorld {
     }
 
     /// What the sample's Apple sets again on every call: the account
-    /// cookie, with a new value and date. Every other cookie comes back as
-    /// handed in.
+    /// cookie, with a new value and a date counted from the sample's clock.
+    /// Every other cookie comes back as handed in.
     static let renewedAccountValue = "sample-renewed-account"
-    static let renewedUntil = date("2027-01-01")
+    /// How long a renewed account cookie lasts: longer than any sample
+    /// run, so the sample's session never ends by date while it is open,
+    /// whatever day it runs on.
+    static let renewedLifetime: TimeInterval = 30 * 24 * 60 * 60
 
     /// The session's cookies as the engine holds them after a listing.
-    static func returned(_ session: AppleSession) -> [ReturnedCookie] {
-        session.cookies.map { cookie in
+    private func returned(_ session: AppleSession) -> [ReturnedCookie] {
+        let renewedUntil = now().addingTimeInterval(Self.renewedLifetime)
+        return session.cookies.map { cookie in
             cookie.name == AppleSession.accountCookieName
                 ? ReturnedCookie(
-                    name: cookie.name, value: renewedAccountValue, domain: cookie.domain, path: cookie.path,
+                    name: cookie.name, value: Self.renewedAccountValue, domain: cookie.domain, path: cookie.path,
                     expires: renewedUntil)
                 : ReturnedCookie(
                     name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path,
@@ -447,11 +455,11 @@ extension SampleWorld {
 
     /// The jar after a download: the listing's, plus the download's own
     /// session-less cookie with its date.
-    static func returnedAfterDownload(_ session: AppleSession) -> [ReturnedCookie] {
+    private func returnedAfterDownload(_ session: AppleSession) -> [ReturnedCookie] {
         returned(session) + [
             ReturnedCookie(
-                name: downloadAuth, value: "sample-download-auth", domain: "apple.com",
-                expires: renewedUntil.addingTimeInterval(downloadAuthLifetime), httpOnly: false)
+                name: Self.downloadAuth, value: "sample-download-auth", domain: "apple.com",
+                expires: now().addingTimeInterval(Self.downloadAuthLifetime), httpOnly: false)
         ]
     }
 

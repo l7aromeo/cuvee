@@ -1009,7 +1009,9 @@ enum Sample {
     /// What the sample's Apple sets again on every call: the account cookie,
     /// with a new value and date. Every other cookie comes back as handed in.
     static let renewedAccountValue = "sample-renewed-account"
-    static let renewedUntil = date("2027-01-01")
+    /// Counted from when the tests run, so a test on the real clock sees
+    /// the renewed cookie live whatever day it runs on.
+    static let renewedUntil = Date.now.addingTimeInterval(SampleWorld.renewedLifetime)
 
     /// The session's cookies as the sample engine holds them after a listing.
     static func returned(_ session: AppleSession) -> [ReturnedCookie] {
