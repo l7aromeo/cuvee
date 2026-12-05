@@ -1,3 +1,4 @@
+import CuveeIdentifiers
 import XCTest
 
 /// Launches the app under test on sample data, never the real engine: the
@@ -32,6 +33,12 @@ class UITestCase: XCTestCase {
 extension UITestCase {
     /// Every runner of the typical sample, as the sidebar lists it.
     static let typicalRunners = ["CrossOver Preview", "Yaagl OS", "Yaagl ZZZ OS"]
+    /// How far each scroll moves a runner's page to bring an element into
+    /// view: under a row's height, so no row is scrolled past.
+    static let intoViewStep: CGFloat = 40
+    /// How many scrolls it takes at most to bring the lowest element of
+    /// the longest sample page into view, and as many to turn round once.
+    static let intoViewTries = 60
 
     /// Launches the app with `arguments` and waits until the sidebar lists
     /// each of `runners`. Rows below them, Activity among them, move down as
@@ -50,7 +57,26 @@ extension UITestCase {
         app.buttons.labeled(runner).click()
         let box = app.checkBoxes.labeled("GPU identity")
         XCTAssertTrue(box.waitForExistence(timeout: Self.timeout))
-        box.click()
+        clickInView(box, in: app)
+    }
+
+    /// Scrolls the runner's page until `element` lies wholly in it, then
+    /// clicks it. XCUITest on macOS clicks where an element is laid out
+    /// without scrolling to it, so a click on one below the page's visible
+    /// part lands on what covers that point, such as the footer.
+    func clickInView(_ element: XCUIElement, in app: XCUIApplication) {
+        let page = app.scrollViews.identified(AccessibilityID.runnerPage)
+        XCTAssertTrue(page.waitForExistence(timeout: Self.timeout), "no runner page to scroll")
+        // Which way a scroll's delta moves the page is the system's to say;
+        // a scroll that moves the element further off turns it round.
+        var step = element.frame.maxY > page.frame.maxY ? -Self.intoViewStep : Self.intoViewStep
+        for _ in 0..<Self.intoViewTries where !page.frame.contains(element.frame) {
+            let before = abs(element.frame.midY - page.frame.midY)
+            page.scroll(byDeltaX: 0, deltaY: step)
+            if abs(element.frame.midY - page.frame.midY) > before { step = -step }
+        }
+        XCTAssertTrue(page.frame.contains(element.frame), "\(element) stays out of the page's view")
+        element.click()
     }
 
     /// Waits until `condition` holds, checking it again every tenth of a
