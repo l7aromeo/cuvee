@@ -238,7 +238,8 @@ a change must pass.
 - `app`: a Swift package. `Cuvee` is the SwiftUI app, `CuveeKit` its model
   and everything testable without a window, `CuveeBackend` the generated
   bindings.
-- `crates/xtask`: the repository's chores, such as the changelog.
+- `crates/xtask`: the repository's chores, such as the changelog and the
+  sample disks sample mode reads.
 - `tools/brand`: draws the artwork in `assets/brand`.
 - `tools/release`: what a release needs besides the code, such as the
   app's entitlements and the licences of the Swift packages.

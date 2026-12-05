@@ -56,7 +56,7 @@
 //! from how NGX and WinVerifyTrust work; a DLSS game measured before and
 //! after the step is still missing.
 
-use std::fs::{self, DirBuilder};
+use crate::fsx::fs;
 use std::ops::ControlFlow;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -776,9 +776,7 @@ impl Engine {
             self.download_dxmt(build, work, sink, cancel)?;
         }
         sink.step(&format!("Checking DXMT {}", work.label));
-        DirBuilder::new()
-            .mode(PRIVATE)
-            .create(&work.unpacked)
+        fs::create_dir_with(&work.unpacked, |b| b.mode(PRIVATE))
             .map_err(|error| dxmt::io_error(&work.unpacked, error))?;
         for (archive, kind, into) in &work.archives {
             dxmt::unpack(archive, *kind, into)?;
@@ -963,6 +961,33 @@ fn remove(path: &Path) -> Result<()> {
         Err(error) => Err(error),
     };
     gone.map_err(|error| Error::from(crate::dxmt::io_error(path, error)))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Engine {
+    /// Puts `archives`, `build`'s in the order its listing names them, in
+    /// Downloads as an install that downloaded them keeps them, so
+    /// installing `build` downloads nothing. For the sample disks, which
+    /// are built offline.
+    pub(crate) fn keep_dxmt(&self, build: &DxmtBuild, archives: &[Vec<u8>]) -> Result<()> {
+        let work = Work::of(&self.paths.downloads().join(WORK_DIR), build);
+        let (name, _) = kept_entry(build, &work).ok_or_else(|| {
+            Error::from(crate::dxmt::io_error(
+                &work.build,
+                std::io::Error::other("the build names no checksum to keep it under"),
+            ))
+        })?;
+        let mut files = Vec::new();
+        for ((archive, _, _), bytes) in work.archives.iter().zip(archives) {
+            if let Some(dir) = archive.parent() {
+                fs::create_dir_all(dir).map_err(crate::error::io_at(dir))?;
+            }
+            crate::fsx::write_atomically(archive, bytes, None)?;
+            files.push((archive.as_path(), file_name(archive)));
+        }
+        Shelf::new(&self.paths, Kind::Dxmt).keep(&name, &files)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

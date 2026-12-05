@@ -5,7 +5,7 @@
 //! set, and accepted only while D3DMetal carries Apple's own signature. Anything else is refused, so a
 //! new layout is looked at before it is installed.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 
 use crate::patch::{Codesign, run_codesign};

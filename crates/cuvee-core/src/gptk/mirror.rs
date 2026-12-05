@@ -21,8 +21,8 @@
 //!    already is the kept one only loses the record; any other is left as
 //!    it is and reported.
 
+use crate::fsx::fs;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use x509_cert::Certificate;

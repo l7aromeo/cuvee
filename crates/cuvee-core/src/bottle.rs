@@ -9,7 +9,7 @@
 //! bottle holds one card: set first takes out what it wrote for any other
 //! card, and a bottle reads as the card whose every setting it holds.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};

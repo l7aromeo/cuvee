@@ -20,7 +20,7 @@
 //! 5. Restore puts back the kept tree of this CrossOver's version, checked
 //!    against what was recorded when it was kept.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 
 use x509_cert::Certificate;
@@ -671,7 +671,7 @@ pub(crate) fn restore(work: &Work) -> Result<Done, Stop> {
     allow(dead_code, reason = "some parts serve only core's own tests")
 )]
 pub(crate) mod testing {
-    use std::fs;
+    use crate::fsx::fs;
     use std::os::unix::fs::symlink;
     use std::path::Path;
 

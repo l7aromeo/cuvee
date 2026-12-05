@@ -1,7 +1,7 @@
 //! Checksums written the way records, GitHub and paths spell them:
 //! lower-case hex.
 
-use std::fs::File;
+use crate::fsx::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -57,7 +57,7 @@ mod tests {
         let dir = tempdir();
         let path = dir.path().join("data");
         let data: Vec<u8> = (0..=u8::MAX).cycle().take(CHUNK * 2 + 7).collect();
-        std::fs::write(&path, &data).unwrap();
+        crate::fsx::fs::write(&path, &data).unwrap();
         assert_eq!(sha256_file_hex(&path).unwrap(), sha256_hex(&data));
     }
 }

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use changelog::Entries;
+use cuvee_core::testing::sample;
 
 /// Folder of the changelog fragments, from the repository root.
 const FRAGMENTS_DIR: &str = "changelog.d";
@@ -18,7 +19,8 @@ const CARGO_TOML: &str = "Cargo.toml";
 const USAGE: &str = "usage:
   xtask changelog check                      check every fragment in changelog.d
   xtask changelog assemble <version> <date>  move the fragments into CHANGELOG.md
-  xtask changelog notes <version>            print the changelog's section for a version";
+  xtask changelog notes <version>            print the changelog's section for a version
+  xtask sample-disk <scenario>               build a scenario's disk for sample mode";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -41,6 +43,7 @@ fn run(root: &Path, args: &[&str]) -> Result<String, String> {
         ["changelog", "check"] => check(root),
         ["changelog", "assemble", version, date] => assemble(root, version, date),
         ["changelog", "notes", version] => notes(root, version),
+        ["sample-disk", scenario] => sample_disk(scenario),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -131,6 +134,22 @@ fn notes(root: &Path, version: &str) -> Result<String, String> {
         Some(_) => Err(format!("the changelog's section for v{version} is empty")),
         None => Err(format!("the changelog has no section for v{version}")),
     }
+}
+
+/// Builds the disk of `scenario` where sample mode looks for it, in place
+/// of the one built before. A folder there that is no sample disk is left
+/// alone and refuses the build, as does a scenario there is none of. This
+/// process writes nowhere else after.
+fn sample_disk(scenario: &str) -> Result<String, String> {
+    let root = cuvee_core::sample_disk(scenario).map_err(|e| e.to_string())?;
+    if root.exists() {
+        sample::remove(&root)?;
+    }
+    sample::build(scenario, &root)?;
+    Ok(format!(
+        "sample-disk: {scenario} built in {}",
+        root.display()
+    ))
 }
 
 #[cfg(test)]
@@ -303,5 +322,23 @@ mod tests {
         for args in [&[][..], &["changelog"], &["changelog", "assemble", "0.2.0"]] {
             assert_eq!(run(repo.path(), args), Err(USAGE.to_owned()));
         }
+    }
+
+    #[test]
+    fn a_sample_disk_of_no_scenario_is_refused_naming_the_scenarios() {
+        let dir = tempdir();
+        let error = run(dir.path(), &["sample-disk", "noSuchScenario"]).unwrap_err();
+        assert!(
+            error.contains("no sample scenario is called noSuchScenario"),
+            "{error}"
+        );
+        assert!(error.contains("typical"), "{error}");
+    }
+
+    #[test]
+    fn a_sample_disk_named_out_of_the_sample_disks_is_refused() {
+        let dir = tempdir();
+        let error = run(dir.path(), &["sample-disk", "../typical"]).unwrap_err();
+        assert!(error.contains("is not a sample disk"), "{error}");
     }
 }

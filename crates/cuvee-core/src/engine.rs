@@ -47,7 +47,7 @@ fn dxmt_card(bottle: &Bottle) -> Option<Card> {
     if nvapi.copier != Some(Copier::Dxmt) || nvapi.file.after != crate::report::FileState::Patched {
         return None;
     }
-    let data = std::fs::read(mirror::in_bottle(&bottle.dir, mirror::NVAPI_DLL)).ok()?;
+    let data = crate::fsx::fs::read(mirror::in_bottle(&bottle.dir, mirror::NVAPI_DLL)).ok()?;
     match nvapi::tells(&data, bottle.family.identities()) {
         NvapiIdentity::Patched { card } => Some(card),
         // A copy left as shipped, or of a build that names no card, tells
@@ -166,6 +166,22 @@ impl Engine {
             verifier: Box::new(Codesign),
             macos_major: crate::macos::major(),
         }
+    }
+
+    /// The engine for the app's sample mode, on the sample disk at `root`:
+    /// every folder it reads is in the disk ([`Paths::sample`]), every
+    /// write of this process is kept in it, no network request leaves,
+    /// and `processes` stands in for the Mac's, which are never listed or
+    /// ended. Signing and checking signatures run as on a real Mac. Each
+    /// process runs on one disk at most.
+    pub fn sample(root: &Path, processes: Box<dyn ProcessProbe>) -> Result<Engine> {
+        let paths = Paths::sample(root)?;
+        let disk = root.canonicalize().map_err(crate::error::io_at(root))?;
+        crate::fsx::confine_to(&disk).map_err(|set| Error::NotSampleDisk {
+            path: disk.clone(),
+            why: format!("this process runs on the sample disk {}", set.display()),
+        })?;
+        Ok(Engine::new(paths).with_process_probe(processes))
     }
 
     /// Runs as if on macOS `major`, or on one whose version cannot be

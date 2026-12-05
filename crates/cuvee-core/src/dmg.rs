@@ -4,11 +4,11 @@
 //! every way out of an install leaves nothing mounted; [`sweep`] detaches
 //! what a crash left behind.
 
-use std::fs;
+use crate::fsx::fs;
 use std::io::Cursor;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
+use std::process::{ExitStatus, Output};
 
 /// macOS's disk image tool. It needs no privileges to attach an image for
 /// the user.
@@ -60,16 +60,19 @@ impl Attached {
             path: mount_root.to_path_buf(),
             source,
         })?;
-        let output = hdiutil(&[
-            "attach".as_ref(),
-            image.as_os_str(),
-            "-readonly".as_ref(),
-            "-nobrowse".as_ref(),
-            "-noautoopen".as_ref(),
-            "-mountrandom".as_ref(),
-            mount_root.as_os_str(),
-            "-plist".as_ref(),
-        ])
+        let output = hdiutil(
+            mount_root,
+            &[
+                "attach".as_ref(),
+                image.as_os_str(),
+                "-readonly".as_ref(),
+                "-nobrowse".as_ref(),
+                "-noautoopen".as_ref(),
+                "-mountrandom".as_ref(),
+                mount_root.as_os_str(),
+                "-plist".as_ref(),
+            ],
+        )
         .map_err(|why| DmgError::Attach {
             image: image.to_path_buf(),
             why,
@@ -153,21 +156,26 @@ pub(crate) fn sweep(mount_root: &Path) -> Result<Vec<PathBuf>, DmgError> {
 /// Detaches the image mounted at `mount`, forcing it when a plain detach
 /// fails (a file still open in it).
 pub(crate) fn detach(mount: &Path) -> Result<(), DmgError> {
-    let plain = hdiutil(&["detach".as_ref(), mount.as_os_str()]);
+    let plain = hdiutil(mount, &["detach".as_ref(), mount.as_os_str()]);
     if plain.is_ok() {
         return Ok(());
     }
-    hdiutil(&["detach".as_ref(), mount.as_os_str(), "-force".as_ref()])
-        .map(|_| ())
-        .map_err(|why| DmgError::Detach {
-            mount: mount.to_path_buf(),
-            why,
-        })
+    hdiutil(
+        mount,
+        &["detach".as_ref(), mount.as_os_str(), "-force".as_ref()],
+    )
+    .map(|_| ())
+    .map_err(|why| DmgError::Detach {
+        mount: mount.to_path_buf(),
+        why,
+    })
 }
 
-/// Runs hdiutil; a failure is its message, without the deprecation note.
-fn hdiutil(args: &[&std::ffi::OsStr]) -> Result<Output, String> {
-    let output = Command::new(HDIUTIL)
+/// Runs hdiutil on `target`, the folder or disk it changes; a failure is
+/// its message, without the deprecation note.
+fn hdiutil(target: &Path, args: &[&std::ffi::OsStr]) -> Result<Output, String> {
+    let output = crate::fsx::command(HDIUTIL, target)
+        .map_err(|e| e.to_string())?
         .args(args)
         .output()
         .map_err(|e| format!("{HDIUTIL} could not be run: {e}"))?;
@@ -256,7 +264,7 @@ pub(crate) mod testing {
     /// every test once per mutant.
     pub(crate) fn make_image(dir: &Path, name: &str, build: impl FnOnce(&Path)) -> PathBuf {
         let source = dir.join(format!("{name}-source"));
-        std::fs::create_dir_all(&source).unwrap();
+        crate::fsx::fs::create_dir_all(&source).unwrap();
         build(&source);
         let image = dir.join(format!("{name}.dmg"));
         let status = Command::new(super::HDIUTIL)
@@ -290,7 +298,7 @@ pub(crate) mod testing {
                     state.to_le_bytes()[0]
                 })
                 .collect();
-            std::fs::write(source.join("data.bin"), data).unwrap();
+            crate::fsx::fs::write(source.join("data.bin"), data).unwrap();
         })
     }
 

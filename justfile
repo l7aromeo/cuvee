@@ -69,6 +69,13 @@ changelog-assemble version:
 changelog-notes version:
     cargo run -q -p xtask -- changelog notes {{version}}
 
+# Builds a scenario's made-up disk, the runners and bottles sample mode's
+# engine reads, in $TMPDIR/cuvee-tests/sample/<scenario>, replacing the one
+# built before. Nothing outside that folder is written.
+[doc("Builds a scenario's made-up disk for sample mode.")]
+sample-disk scenario:
+    cargo run -q -p xtask -- sample-disk {{scenario}}
+
 # Rewrites THIRD_PARTY_NOTICES.txt from what the app links and the fonts it
 # bundles. Run after any change to Cargo.lock, the app's Swift packages or
 # its fonts. Needs cargo-about.

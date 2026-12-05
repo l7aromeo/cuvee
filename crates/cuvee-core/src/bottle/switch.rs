@@ -251,7 +251,7 @@ impl Switch {
     /// names no step is the DXMT step's, the one writer before the GPTK
     /// step relied on a switch too.
     fn steps(&self) -> Result<Vec<SwitchStep>, String> {
-        let text = match std::fs::read_to_string(&self.added_record) {
+        let text = match crate::fsx::fs::read_to_string(&self.added_record) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => {
