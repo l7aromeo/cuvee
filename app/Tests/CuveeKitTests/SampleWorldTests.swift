@@ -16,6 +16,10 @@ private actor StandInDisk: SampleDisk {
     let inner: PreviewEngine
     private(set) var jobs: [Job] = []
     private(set) var opened: [(Bool, URL)] = []
+    /// Every path it was asked to read as a runner or a bottle.
+    private(set) var inspected: [URL] = []
+    /// A folder off the disk, whose picks it refuses.
+    static let elsewhere = URL(filePath: "/Elsewhere", directoryHint: .isDirectory)
     static let applications = URL(filePath: "/disk/Applications", directoryHint: .isDirectory)
     static let support = URL(filePath: "/disk/home/Library/Application Support", directoryHint: .isDirectory)
 
@@ -28,8 +32,11 @@ private actor StandInDisk: SampleDisk {
     }
 
     func places() async -> Places? {
+        // Worded unlike any real folder, so a sentence holding them came
+        // from here.
         Places(
-            applications: [Self.applications], applicationSupport: Self.support,
+            applications: [Self.applications], shownApplications: ["/Made-up Apps"],
+            applicationSupport: Self.support, shownApplicationSupport: "~/Made-up Support",
             bottleDir: Self.support.appending(path: "CrossOver/Bottles"),
             keepRoot: Self.support.appending(path: "Cuvee"),
             crossOverPreferences: URL(filePath: "/disk/home/Library/Preferences/com.codeweavers.CrossOver.plist"))
@@ -37,9 +44,23 @@ private actor StandInDisk: SampleDisk {
 
     nonisolated var unavailableSections: [PatchSection: String] { [:] }
     func listRunners() async throws -> [Runner] { try await inner.listRunners() }
-    func inspectRunner(at url: URL) async throws -> Runner { try await inner.inspectRunner(at: url) }
+    func inspectRunner(at url: URL) async throws -> Runner {
+        inspected.append(url)
+        return try await inner.inspectRunner(at: url)
+    }
     func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
-    func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
+    func inspectBottle(at url: URL) async throws -> Bottle {
+        inspected.append(url)
+        return try await inner.inspectBottle(at: url)
+    }
+
+    static func offDisk(_ url: URL) -> String { "\(url.path(percentEncoded: false)) is not on the sample disk." }
+
+    func checkPick(_ url: URL) async throws {
+        if url.path(percentEncoded: false).hasPrefix(Self.elsewhere.path(percentEncoded: false)) {
+            throw EngineError.failed(Self.offDisk(url))
+        }
+    }
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
         Issue.record("the sample's Apple listing reached the engine")
         return AppleReply(.success([]), cookies: nil)
@@ -300,4 +321,43 @@ private let yearsLater = Date(timeIntervalSince1970: 2_000_000_000)
     await #expect(throws: EngineError.failed("/disk/Applications/ could not be read: Operation not permitted.")) {
         _ = try await world.listRunners()
     }
+}
+
+// MARK: - Picks and places
+
+@Test @MainActor func aPickOffTheDiskIsRefusedWithTheEnginesSentenceAndReadByNothing() async {
+    let disk = StandInDisk()
+    let model = AppModel(engine: SampleWorld(disk: disk), sessionStore: MemorySessionStore(), isSampleData: true)
+    let app = StandInDisk.elsewhere.appending(path: "CrossOver.app", directoryHint: .isDirectory)
+    await model.addRunner(at: app)
+    #expect(model.notice == "Could not use CrossOver.app: \(StandInDisk.offDisk(app))")
+    let bottle = StandInDisk.elsewhere.appending(path: "Steam", directoryHint: .isDirectory)
+    await model.addBottle(at: bottle)
+    #expect(model.notice == "Could not use Steam: \(StandInDisk.offDisk(bottle))")
+    #expect(await disk.inspected == [])
+    #expect(model.runners.isEmpty && model.bottles.isEmpty)
+}
+
+@Test @MainActor func aPickOnTheDiskIsAdded() async {
+    let disk = StandInDisk()
+    let model = AppModel(engine: SampleWorld(disk: disk), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.addRunner(at: Sample.crossOverPreview)
+    #expect(await disk.inspected == [Sample.crossOverPreview])
+    #expect(model.runners.map(\.path) == [Sample.crossOverPreview])
+}
+
+@Test @MainActor func theEmptyStatesAndTheOpenPanelsGoByWhereTheEngineLooks() async {
+    let model = AppModel(
+        engine: SampleWorld(disk: StandInDisk(.empty)), sessionStore: MemorySessionStore(), isSampleData: true)
+    #expect(model.searchedPlace(.yaagl) == nil)
+    #expect(model.panelFolder(.yaaglEdition) == nil)
+    await model.refresh()
+    #expect(model.searchedPlace(.crossover) == "Cuvee looked in /Made-up Apps")
+    #expect(model.searchedPlace(.yaagl) == "Cuvee looked in ~/Made-up Support")
+    #expect(
+        model.searchedPlaces
+            == "Cuvee looks for CrossOver in /Made-up Apps and for Yaagl editions in ~/Made-up Support.")
+    #expect(model.panelFolder(.crossOver) == StandInDisk.applications)
+    #expect(model.panelFolder(.yaaglEdition) == StandInDisk.support)
+    #expect(model.panelFolder(.bottle) == StandInDisk.support.appending(path: "CrossOver/Bottles"))
 }

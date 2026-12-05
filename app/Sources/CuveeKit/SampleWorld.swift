@@ -168,6 +168,10 @@ public actor SampleWorld: PatchEngine {
         await engine.places()
     }
 
+    public func checkPick(_ url: URL) async throws {
+        try await engine.checkPick(url)
+    }
+
     public func rereadBottleFolder() async -> Bool {
         await engine.rereadBottleFolder()
     }

@@ -308,7 +308,9 @@ struct BottlesCard: View {
     private var bottles: [Bottle] { model.pageBottles(of: kind) }
 
     private func chooseBottle() {
-        Task { if let url = await OpenPanel.chooseBottle() { await model.addBottle(at: url) } }
+        Task {
+            if let url = await OpenPanel.chooseBottle(in: model.panelFolder(.bottle)) { await model.addBottle(at: url) }
+        }
     }
 }
 

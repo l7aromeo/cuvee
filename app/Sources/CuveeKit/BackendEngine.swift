@@ -116,10 +116,17 @@ public struct BackendEngine: PatchEngine {
             let places = engine.places()
             let folder = Self.url(of:)
             return Places(
-                applications: places.applications.map(folder), applicationSupport: folder(places.applicationSupport),
+                applications: places.applications.map(folder), shownApplications: places.applicationsShown,
+                applicationSupport: folder(places.applicationSupport),
+                shownApplicationSupport: places.applicationSupportShown,
                 bottleDir: folder(places.bottleDir), keepRoot: folder(places.keepRoot),
                 crossOverPreferences: URL(filePath: places.crossoverPreferences, directoryHint: .notDirectory))
         }
+    }
+
+    public func checkPick(_ url: URL) async throws {
+        let path = Self.path(of: url)
+        try await call { engine in try engine.checkPick(path: path) }
     }
 
     public func rereadBottleFolder() async -> Bool {

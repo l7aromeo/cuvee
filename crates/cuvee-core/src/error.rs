@@ -129,6 +129,11 @@ pub enum Error {
     NoHome,
     #[error("{} is not a sample disk: {why}", .path.display())]
     NotSampleDisk { path: PathBuf, why: String },
+    #[error(
+        "{} is not on the sample disk, and sample mode uses only what is on it.",
+        .path.display()
+    )]
+    OffSampleDisk { path: PathBuf },
     #[error("{}", join_blockers(.reasons))]
     Blocked { reasons: Vec<Blocker> },
     #[error(transparent)]

@@ -2112,7 +2112,10 @@ fn places_are_the_folders_the_engine_reads() {
         engine.places(),
         Places {
             applications: vec![text(&world.applications())],
+            // Outside home, where an engine for tests looks, it reads as it is.
+            applications_shown: vec![text(&world.applications())],
             application_support: text(&support),
+            application_support_shown: "~/Library/Application Support".into(),
             bottle_dir: text(&support.join("CrossOver/Bottles")),
             keep_root: text(&support.join("Cuvee")),
             crossover_preferences: text(
@@ -2255,5 +2258,32 @@ fn only_a_sample_engine_opens_runners() {
     assert!(
         matches!(&error, EngineError::Failed { message } if message.contains("only Cuvee running on a sample disk")),
         "{error:?}"
+    );
+}
+
+#[test]
+fn a_sample_engine_shows_its_places_as_a_mac_s_and_takes_picks_on_its_disk_alone() {
+    let (_dir, name) = sample_disk("fresh");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let places = engine.places();
+    assert_eq!(places.applications_shown, ["/Applications"]);
+    assert_eq!(
+        places.application_support_shown,
+        "~/Library/Application Support"
+    );
+    let preview = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.name == "CrossOver Preview")
+        .unwrap()
+        .path;
+    assert_eq!(engine.check_pick(preview), Ok(()));
+    let elsewhere = tempdir();
+    let error = engine
+        .check_pick(elsewhere.path().display().to_string())
+        .unwrap_err();
+    assert!(
+        matches!(&error, EngineError::Failed { message } if message.contains("is not on the sample disk")),
+        "{error}"
     );
 }

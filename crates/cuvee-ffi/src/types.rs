@@ -432,8 +432,13 @@ impl From<core::Runner> for Runner {
 pub struct Places {
     /// Folders searched for CrossOver.app and CrossOver Preview.app.
     pub applications: Vec<String>,
+    /// Each of `applications` as a person reads it, such as
+    /// `/Applications`.
+    pub applications_shown: Vec<String>,
     /// `~/Library/Application Support`, where Yaagl lives.
     pub application_support: String,
+    /// `application_support` as a person reads it.
+    pub application_support_shown: String,
     /// CrossOver's bottle folder, as last read.
     pub bottle_dir: String,
     /// Where Cuvee keeps originals, records and downloads.
@@ -448,7 +453,9 @@ impl From<&core::Engine> for Places {
         let paths = engine.paths();
         Places {
             applications: paths.applications.iter().map(|p| text(p)).collect(),
+            applications_shown: paths.applications.iter().map(|p| paths.shown(p)).collect(),
             application_support: text(&paths.application_support),
+            application_support_shown: paths.shown(&paths.application_support),
             bottle_dir: text(&engine.bottle_dir()),
             keep_root: text(&paths.keep_root),
             crossover_preferences: text(&paths.crossover_preferences()),
