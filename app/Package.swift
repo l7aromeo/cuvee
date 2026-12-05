@@ -20,12 +20,10 @@ let package = Package(
         // on this path.
         .binaryTarget(name: "CuveeFFI", path: "Generated/CuveeFFI.xcframework"),
         // Swift face of the engine: the UniFFI bindings in Generated/ plus
-        // hand-written conveniences. The generated code predates strict
-        // concurrency, hence the language mode.
+        // hand-written conveniences.
         .target(
             name: "CuveeBackend",
-            dependencies: ["CuveeFFI"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            dependencies: ["CuveeFFI"]
         ),
         // The app's model: what the engine found, what the user ticked, what
         // is running. No SwiftUI, so it is tested on its own.
