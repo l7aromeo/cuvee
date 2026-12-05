@@ -174,10 +174,7 @@ impl Engine {
         let (chain, _) = signing::load_or_create(&self.paths.signing(), store)?;
         let mounts = self.paths.mounts();
         for mount in dmg::sweep(&mounts)? {
-            sink.log(&format!(
-                "{}: detached, left by an earlier run",
-                mount.display()
-            ));
+            sink.log(&words::detached_left_over(&mount.display().to_string()));
         }
         let shelf = Shelf::new(&self.paths, Kind::Gptk);
         let entry = kept_name(release);
@@ -233,9 +230,9 @@ impl Engine {
         if let (true, Some(name)) = (keeps, &entry)
             && let Err(error) = shelf.keep(name, &[(&image.0, IMAGE_NAME)])
         {
-            sink.log(&format!(
-                "GPTK {} could not be kept for reuse: {error}",
-                release.version
+            sink.log(&words::not_kept(
+                &release.version.to_string(),
+                &error.to_string(),
             ));
         }
         // Read again from disk: a CrossOver left with Cuvee's GPTK of an
@@ -303,15 +300,12 @@ impl Engine {
         let others: Vec<String> = rest
             .iter()
             .filter(|(_, _, other)| other != release)
-            .map(|(other, _, other_release)| format!("{other} holds GPTK {other_release}"))
+            .map(|(other, _, other_release)| words::holds(other, other_release))
             .collect();
         let notes = if others.is_empty() {
             Vec::new()
         } else {
-            vec![format!(
-                "Took GPTK {release} from {name}; {}.",
-                others.join("; ")
-            )]
+            vec![words::took_from(release, name, &others)]
         };
         Ok((dir.clone(), notes))
     }
@@ -414,11 +408,7 @@ impl Engine {
         sink: &dyn JobSink,
     ) -> Option<(Attached, Payload)> {
         let refused = |why: &str| {
-            sink.log(&format!(
-                "GPTK {} kept in Downloads was not reused: {}. It is downloaded again.",
-                release.version,
-                why.trim_end_matches('.')
-            ));
+            sink.log(&words::not_reused(&release.version.to_string(), why));
         };
         let entry = match shelf.find(name, None) {
             Found::Missing => return None,
@@ -797,7 +787,7 @@ impl Engine {
         act: impl FnOnce(&Work) -> T,
     ) -> T {
         let d3dmetal = |dir: &Path| install::d3dmetal_of(&self.paths, install, identity, dir);
-        let log = |line: &str| sink.log(&format!("{}: {line}", install.name));
+        let log = |line: &str| sink.log(&words::crossover_line(&install.name, line));
         act(&Work {
             paths: &self.paths,
             install,
@@ -905,7 +895,7 @@ pub(super) fn outcome_of(
 ) -> TargetOutcome {
     let (outcome, line) = match done {
         Ok(Done::Changed) => (TargetOutcome::Done, words::DONE.to_owned()),
-        Ok(Done::Unchanged(reason)) => (TargetOutcome::Unchanged, format!("unchanged: {reason}")),
+        Ok(Done::Unchanged(reason)) => (TargetOutcome::Unchanged, words::unchanged(&reason)),
         Err(Stop::Refused(reason)) => (
             TargetOutcome::Refused {
                 reason: reason.clone(),
@@ -916,7 +906,7 @@ pub(super) fn outcome_of(
             TargetOutcome::Failed {
                 reason: reason.clone(),
             },
-            format!("failed: {reason}"),
+            words::failed(&reason),
         ),
     };
     sink.log(&words::crossover_line(name, &line));

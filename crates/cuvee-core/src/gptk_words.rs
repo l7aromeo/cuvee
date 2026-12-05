@@ -1,7 +1,9 @@
-//! What a GPTK job says: its steps, its log lines and its reasons. The
-//! engine says them as it runs, and sample mode's made-up GPTK install,
-//! which runs no job, says them through cuvee-ffi; one source, so a
-//! rewording reaches both.
+//! What a GPTK job says of itself: its steps, the lines it logs around each
+//! CrossOver and bottle, and why it stops short when cancelled or when no
+//! CrossOver has GPTK to copy. The engine says them as it runs, and sample
+//! mode's made-up GPTK install, which runs no job, says them through
+//! cuvee-ffi; one source, so a rewording reaches both. What an install
+//! logs of the files it changes is `gptk::install`'s own.
 
 use crate::jobs;
 
@@ -72,3 +74,51 @@ pub fn bottle_line(bottle: &str, line: &str) -> String {
 pub fn left_alone(reason: &str) -> String {
     format!("left alone: {reason}")
 }
+
+/// The log line for `mount`, where an earlier run left an image attached
+/// and this one detached it.
+pub fn detached_left_over(mount: &str) -> String {
+    format!("{mount}: detached, left by an earlier run")
+}
+
+/// The log line when GPTK `version`'s image could not be kept in Downloads
+/// for reuse, for `error`.
+pub fn not_kept(version: &str, error: &str) -> String {
+    format!("GPTK {version} could not be kept for reuse: {error}")
+}
+
+/// The log line when GPTK `version`'s image kept in Downloads is not
+/// reused, for `why`, and is downloaded again.
+pub fn not_reused(version: &str, why: &str) -> String {
+    format!(
+        "GPTK {version} kept in Downloads was not reused: {}. It is downloaded again.",
+        why.trim_end_matches('.')
+    )
+}
+
+/// That the CrossOver named `crossover` holds GPTK `release`.
+pub fn holds(crossover: &str, release: &str) -> String {
+    format!("{crossover} holds GPTK {release}")
+}
+
+/// The note when bottles took GPTK `release` from the CrossOver named
+/// `crossover` while `others`, each said by [`holds`], hold another.
+pub fn took_from(release: &str, crossover: &str, others: &[String]) -> String {
+    format!(
+        "Took GPTK {release} from {crossover}; {}.",
+        others.join("; ")
+    )
+}
+
+/// The log line's words for a target the job left as it was for `reason`.
+pub fn unchanged(reason: &str) -> String {
+    format!("unchanged: {reason}")
+}
+
+/// The log line's words for a target the job failed on for `reason`.
+pub fn failed(reason: &str) -> String {
+    format!("failed: {reason}")
+}
+
+#[cfg(test)]
+mod tests;
