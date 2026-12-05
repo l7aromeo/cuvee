@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::*;
 use crate::authenticode::testing::{FILE_ALIGNMENT, PE_HEADER, pe};
+use crate::dxmt::NvapiIdentity;
 use crate::testing::tempdir;
 
 /// Where the made-up DLLs put their PE header, leaving room for Wine's
@@ -354,6 +355,13 @@ fn release_with_nvapi(build: &Build, nvapi: &[u8]) -> DxmtPayload {
     build.gather(&[&release]).unwrap()
 }
 
+/// What the NVAPI `payload` keeps for `runner` and `card` tells that
+/// runner, read from the file as the engine reads an installed one.
+fn told(payload: &DxmtPayload, runner: RunnerKind, card: Card) -> NvapiIdentity {
+    let written = fs::read(payload.nvapi_dll(runner, card)).unwrap();
+    nvapi::tells(&written, runner.identities())
+}
+
 #[test]
 fn dxmt_s_nvapi_is_kept_once_per_runner_kind_and_card_at_its_identity() {
     let build = Build::new();
@@ -362,8 +370,8 @@ fn dxmt_s_nvapi_is_kept_once_per_runner_kind_and_card_at_its_identity() {
     for runner in RunnerKind::ALL {
         for card in Card::ALL {
             assert_eq!(
-                payload.nvapi(runner, card),
-                &NvapiIdentity::Patched { card }
+                told(&payload, runner, card),
+                NvapiIdentity::Patched { card }
             );
             assert_eq!(
                 fs::read(payload.nvapi_dll(runner, card)).unwrap(),
@@ -400,14 +408,22 @@ fn an_nvapi_one_runner_kind_cannot_take_is_kept_as_shipped_for_that_kind_only() 
     let payload = release_with_nvapi(&build, &shipped);
     for card in Card::ALL {
         assert_eq!(
-            payload.nvapi(RunnerKind::CrossOver, card),
-            &NvapiIdentity::AsShipped {
+            fs::read(payload.nvapi_dll(RunnerKind::CrossOver, card)).unwrap(),
+            shipped
+        );
+        assert_eq!(
+            told(&payload, RunnerKind::CrossOver, card),
+            NvapiIdentity::AsShipped {
                 why: "its branch is found 2 times".into()
             }
         );
         assert_eq!(
-            payload.nvapi(RunnerKind::Yaagl, card),
-            &NvapiIdentity::Patched { card }
+            fs::read(payload.nvapi_dll(RunnerKind::Yaagl, card)).unwrap(),
+            nvapi::patch(&shipped, RunnerKind::Yaagl.identity(card)).unwrap()
+        );
+        assert_eq!(
+            told(&payload, RunnerKind::Yaagl, card),
+            NvapiIdentity::Patched { card }
         );
     }
 }
@@ -419,8 +435,8 @@ fn an_nvapi_cuvee_cannot_patch_is_kept_as_shipped_for_every_runner_with_why() {
     for runner in RunnerKind::ALL {
         for card in Card::ALL {
             assert_eq!(
-                payload.nvapi(runner, card),
-                &NvapiIdentity::AsShipped {
+                told(&payload, runner, card),
+                NvapiIdentity::AsShipped {
                     why: "its card name is not there".into()
                 }
             );
@@ -451,7 +467,7 @@ fn an_nvapi_that_names_no_card_is_kept_as_shipped_as_telling_no_card() {
     let payload = release_with_nvapi(&build, &shipped);
     for runner in RunnerKind::ALL {
         for card in Card::ALL {
-            assert_eq!(payload.nvapi(runner, card), &NvapiIdentity::NoCard);
+            assert_eq!(told(&payload, runner, card), NvapiIdentity::NoCard);
             assert_eq!(fs::read(payload.nvapi_dll(runner, card)).unwrap(), shipped);
         }
     }
