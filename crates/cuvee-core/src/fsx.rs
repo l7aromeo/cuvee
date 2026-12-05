@@ -134,25 +134,17 @@ const LISTING: &[&str] = &[PS, LSOF];
 const READING: &[&str] = &[DEFAULTS];
 
 /// `program`, which only reads: refused unless it is one of [`READING`],
-/// or in a test build a stand-in among the test folders.
+/// or in a test build a stand-in among the test folders, wherever its
+/// path or a link leads.
 pub(crate) fn command_reading(program: &Path) -> io::Result<Command> {
-    if READING.iter().any(|known| Path::new(known) == program) || stand_in(program) {
+    let known = READING.iter().any(|known| Path::new(known) == program);
+    #[cfg(any(test, feature = "test-support"))]
+    let known = known || crate::testing::holds(program);
+    if known {
         Ok(Command::new(program))
     } else {
         Err(not_one(program, "a program that only reads"))
     }
-}
-
-/// Whether `program` is a test's stand-in: a file among the test folders,
-/// wherever its path or a link leads.
-#[cfg(any(test, feature = "test-support"))]
-fn stand_in(program: &Path) -> bool {
-    crate::testing::holds(program)
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-fn stand_in(_: &Path) -> bool {
-    false
 }
 
 /// The refusal to start `program`, which is not `what` it is asked as.
