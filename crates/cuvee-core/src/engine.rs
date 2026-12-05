@@ -174,8 +174,9 @@ impl Engine {
     }
 
     /// The engine for the app's sample mode, on the sample disk at `root`:
-    /// every folder it reads is in the disk ([`Paths::sample`]), every
-    /// write of this process is kept in it, GitHub is read from the
+    /// every folder it reads is in the disk ([`Paths::sample`]), a runner
+    /// or bottle a caller names off it is refused, every write of this
+    /// process is kept in it, GitHub is read from the
     /// answers the disk holds and no network request leaves, and the only
     /// processes are the ones the disk makes up: the Mac's are never
     /// listed or ended. Cuvee's signing key is kept in memory, never in the
@@ -509,6 +510,7 @@ impl Engine {
 
     /// A runner picked by hand: a CrossOver app or a Yaagl folder.
     pub fn inspect_runner(&self, path: &Path) -> Result<Runner> {
+        self.admit([path])?;
         if let Some(yaagl) = yaagl::inspect(path) {
             return Ok(self.yaagl_view(&yaagl));
         }
@@ -524,7 +526,17 @@ impl Engine {
     /// family. Only CrossOver has bottles: Yaagl's prefix is part of the
     /// Yaagl runner.
     pub fn bottle_at(&self, dir: &Path) -> Result<Bottle> {
+        self.admit([dir])?;
         self.inspect_bottle(dir, RunnerKind::CrossOver.identities())
+    }
+
+    /// Refuses the first of `paths`, each named by the caller, that this
+    /// engine may not read: on a sample disk one off it, so a sample reads
+    /// the disk alone whoever calls; on the Mac every path is taken.
+    fn admit<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> Result<()> {
+        paths
+            .into_iter()
+            .try_for_each(|path| self.paths.admits_pick(path))
     }
 
     fn crossover_view(&self, install: &CrossOverInstall) -> Runner {
@@ -607,6 +619,7 @@ impl Engine {
     /// `card`, the card picked for the runner, with what makes it tell it.
     /// The rules are in the `games_see` module.
     pub fn games_see(&self, runner: &Path, card: Card) -> Result<GamesSee> {
+        self.admit([runner])?;
         if let Some(install) = yaagl::inspect(runner) {
             return Ok(games_see::yaagl(&self.paths, &install, card));
         }
@@ -619,6 +632,7 @@ impl Engine {
     /// settings, read from the files as they are now. A Yaagl folder runs no
     /// bottle.
     pub fn games_see_bottle(&self, bottle: &Path, runner: &Path, card: Card) -> Result<GamesSee> {
+        self.admit([bottle, runner])?;
         let settings = bottle::gpu_settings(bottle)?;
         if yaagl::inspect(runner).is_some() {
             return Err(Error::NotRunner {
@@ -698,6 +712,7 @@ impl Engine {
     /// Checks everything a job names, then the blockers, before anything is
     /// touched.
     fn prepare_job(&self, runner: &Path, bottles: &[PathBuf]) -> Result<Prepared> {
+        self.admit(std::iter::once(runner).chain(bottles.iter().map(PathBuf::as_path)))?;
         if let Some(install) = yaagl::inspect(runner) {
             if let Some(bottle) = bottles.first() {
                 return Err(Error::NoBottles {
@@ -751,6 +766,10 @@ impl Engine {
         paths
             .iter()
             .map(|path| {
+                // A path the engine may not read holds no runner it knows.
+                if self.admit([path.as_path()]).is_err() {
+                    return (path.clone(), None);
+                }
                 let blockers = match yaagl::inspect(path) {
                     Some(yaagl) => Some(yaagl.running(&self.paths, &processes)),
                     None => crossover::inspect(path)

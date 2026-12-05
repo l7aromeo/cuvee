@@ -498,6 +498,7 @@ impl Engine {
 
     /// The CrossOver bottles at `bottles`.
     fn dxmt_bottles(&self, bottles: &[PathBuf]) -> Result<Vec<Bottle>> {
+        self.admit(bottles.iter().map(PathBuf::as_path))?;
         let family = RunnerKind::CrossOver.identities();
         bottles
             .iter()
@@ -571,6 +572,7 @@ impl Engine {
 
     /// The runner at `path`: a Yaagl folder or a CrossOver app.
     fn dxmt_runner(&self, path: &Path) -> Result<(Runner, Place)> {
+        self.admit([path])?;
         if let Some(install) = yaagl::inspect(path) {
             let place = Place::yaagl(&self.paths, &install);
             return Ok((Runner::Yaagl(install), place));

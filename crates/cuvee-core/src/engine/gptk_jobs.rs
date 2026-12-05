@@ -584,6 +584,7 @@ impl Engine {
         installing: bool,
         volume: impl Fn(&Path) -> Option<(u64, u64)>,
     ) -> Result<(Vec<CrossOverInstall>, Vec<Bottle>)> {
+        self.admit(apps.iter().chain(bottles).map(PathBuf::as_path))?;
         let installs = apps
             .iter()
             .map(|app| {
