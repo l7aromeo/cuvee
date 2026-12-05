@@ -2,8 +2,10 @@
 //! that keeps them inside a sample disk.
 //!
 //! Production code writes only through this module: [`fs`] stands in for
-//! `std::fs`, with each function that changes the disk checked first, and
-//! [`command`] starts every program that changes it. Once
+//! `std::fs`, with each function that changes the disk checked first;
+//! [`command`] starts every program that changes it, and the other
+//! `command_*` functions the few that list or end processes or only read,
+//! each known by its path. Once
 //! [`confine_to`] has named a sample disk, each of them refuses a path
 //! that resolves outside it, with an error the engine reports. Until then
 //! they are `std::fs` and `Command` as they are. `scan::tests` fails on
@@ -117,9 +119,56 @@ pub(crate) fn command(program: &str, target: &Path) -> io::Result<Command> {
     Ok(Command::new(program))
 }
 
+/// Process lister that ships with macOS; `comm` is the executable's path.
+pub(crate) const PS: &str = "/bin/ps";
+/// Lister of open files that ships with macOS.
+pub(crate) const LSOF: &str = "/usr/sbin/lsof";
+/// Signal sender that ships with macOS. Force Quit sends `-KILL`, which a
+/// leftover Wine process cannot ignore as the two seen ignored `-TERM`.
+pub(crate) const KILL: &str = "/bin/kill";
+/// macOS's settings tool, only ever asked to read.
+pub(crate) const DEFAULTS: &str = "/usr/bin/defaults";
+/// The only programs that list processes or the files they have open.
+const LISTING: &[&str] = &[PS, LSOF];
+/// The only programs started to read, which change no file.
+const READING: &[&str] = &[DEFAULTS];
+
+/// `program`, which only reads: refused unless it is one of [`READING`],
+/// or in a test build a stand-in among the test folders.
+pub(crate) fn command_reading(program: &Path) -> io::Result<Command> {
+    if READING.iter().any(|known| Path::new(known) == program) || stand_in(program) {
+        Ok(Command::new(program))
+    } else {
+        Err(not_one(program, "a program that only reads"))
+    }
+}
+
+/// Whether `program` is a test's stand-in: a file among the test folders,
+/// wherever its path or a link leads.
+#[cfg(any(test, feature = "test-support"))]
+fn stand_in(program: &Path) -> bool {
+    crate::testing::holds(program)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn stand_in(_: &Path) -> bool {
+    false
+}
+
+/// The refusal to start `program`, which is not `what` it is asked as.
+fn not_one(program: impl AsRef<Path>, what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{} is not {what}", program.as_ref().display()),
+    )
+}
+
 /// `program`, which ends other processes: refused whenever writes are kept
 /// in a sample disk, where no process is the sample's to end.
 pub(crate) fn command_ending_processes(program: &str) -> io::Result<Command> {
+    if program != KILL {
+        return Err(not_one(program, "the program that ends processes"));
+    }
     of_the_mac(program, "ended")
 }
 
@@ -127,6 +176,9 @@ pub(crate) fn command_ending_processes(program: &str) -> io::Result<Command> {
 /// refused whenever writes are kept in a sample disk, whose processes are
 /// made up.
 pub(crate) fn command_listing_processes(program: &str) -> io::Result<Command> {
+    if !LISTING.contains(&program) {
+        return Err(not_one(program, "a program that only lists processes"));
+    }
     of_the_mac(program, "listed")
 }
 
@@ -257,6 +309,14 @@ pub(crate) mod fs {
     ) -> io::Result<()> {
         may_write(path.as_ref())?;
         std::fs::set_permissions(path, permissions)
+    }
+
+    /// Sets when the file at `path` was last changed to `time`.
+    pub(crate) fn set_modified(
+        path: impl AsRef<Path>,
+        time: std::time::SystemTime,
+    ) -> io::Result<()> {
+        open_with(path, |o| o.write(true))?.set_modified(time)
     }
 }
 

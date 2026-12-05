@@ -14,6 +14,7 @@ mod scratch;
 pub(crate) mod server;
 
 pub use crate::patch::testing::FakeSigner;
+pub(crate) use scratch::holds;
 pub use scratch::{sample_tempdir, tempdir};
 pub use server::{Route, Seen, Server, answer, redirect};
 

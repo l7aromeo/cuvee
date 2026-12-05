@@ -75,6 +75,13 @@ pub fn sample_tempdir() -> TempDir {
         .unwrap()
 }
 
+/// Whether `path` leads to a file among the test folders, through any
+/// `..` or link on the way.
+pub(crate) fn holds(path: &Path) -> bool {
+    path.canonicalize()
+        .is_ok_and(|path| path.starts_with(root()))
+}
+
 /// `$TMPDIR/cuvee-tests/`, with every link on the way resolved: made on
 /// first use in each process, after sweeping what ended processes left
 /// there.

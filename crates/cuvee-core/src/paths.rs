@@ -3,15 +3,12 @@
 //! ones.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use rsa::sha2::{Digest, Sha256};
 
 use crate::digest;
 use crate::error::{Error, Result};
 
-/// macOS tool that reads app preferences; ships with macOS.
-const DEFAULTS: &str = "/usr/bin/defaults";
 /// CrossOver's preference domain and the key holding its bottle folder.
 const CROSSOVER_DOMAIN: &str = "com.codeweavers.CrossOver";
 const BOTTLE_DIR_KEY: &str = "BottleDir";
@@ -150,7 +147,7 @@ impl Paths {
     pub fn for_current_user() -> Result<Paths> {
         let home = std::env::var_os("HOME").ok_or(Error::NoHome)?;
         let mut paths = Paths::under_home(Path::new(&home));
-        paths.defaults = Some(PathBuf::from(DEFAULTS));
+        paths.defaults = Some(PathBuf::from(crate::fsx::DEFAULTS));
         if let Some(dir) = paths.crossover_bottle_dir() {
             paths.bottle_dir = dir;
         }
@@ -302,7 +299,8 @@ fn version_dir(version: &str) -> &str {
 /// The bottle folder CrossOver is set to use, as `defaults` (the program
 /// at `defaults`) reads it; `~/` is taken from `home`.
 fn configured_bottle_dir(defaults: &Path, home: &Path) -> Option<PathBuf> {
-    let output = Command::new(defaults)
+    let output = crate::fsx::command_reading(defaults)
+        .ok()?
         .args(["read", CROSSOVER_DOMAIN, BOTTLE_DIR_KEY])
         .output()
         .ok()?;

@@ -279,7 +279,7 @@ fn is_plain_name(name: &str) -> bool {
 
 /// Makes `entry` the most recent of its kind.
 fn mark_used(entry: &Path) -> io::Result<()> {
-    fs::open_with(entry.join(RECORD), |o| o.write(true))?.set_modified(SystemTime::now())
+    fs::set_modified(entry.join(RECORD), SystemTime::now())
 }
 
 /// When `entry` was last kept or reused; `None` without a record.
