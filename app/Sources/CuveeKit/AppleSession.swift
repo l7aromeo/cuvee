@@ -212,23 +212,23 @@ public protocol SessionStore: Sendable {
 
 /// Keeps the session for the length of one launch only. Used by tests and
 /// by the sample-data mode, which must never touch the real Keychain.
-public final class MemorySessionStore: SessionStore, @unchecked Sendable {
+final class MemorySessionStore: SessionStore, @unchecked Sendable {
     private let lock = NSLock()
     private var session: AppleSession?
 
-    public init(_ session: AppleSession? = nil) {
+    init(_ session: AppleSession? = nil) {
         self.session = session
     }
 
-    public func load() throws -> AppleSession? {
+    func load() throws -> AppleSession? {
         lock.withLock { session }
     }
 
-    public func save(_ session: AppleSession) throws {
+    func save(_ session: AppleSession) throws {
         lock.withLock { self.session = session }
     }
 
-    public func delete() throws {
+    func delete() throws {
         lock.withLock { session = nil }
     }
 }

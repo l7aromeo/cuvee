@@ -3,18 +3,17 @@
 //! ones.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use rsa::sha2::{Digest, Sha256};
 
 use crate::digest;
 use crate::error::{Error, Result};
 
-/// macOS tool that reads app preferences; ships with macOS.
-const DEFAULTS: &str = "/usr/bin/defaults";
 /// CrossOver's preference domain and the key holding its bottle folder.
 const CROSSOVER_DOMAIN: &str = "com.codeweavers.CrossOver";
 const BOTTLE_DIR_KEY: &str = "BottleDir";
+/// How Finder and the shell write the home folder.
+const HOME_SHOWN: &str = "~";
 /// The bottle folder CrossOver uses when it is not set to another,
 /// relative to Application Support.
 const DEFAULT_BOTTLE_DIR: &str = "CrossOver/Bottles";
@@ -23,6 +22,15 @@ const DEFAULT_BOTTLE_DIR: &str = "CrossOver/Bottles";
 const BOTTLE_HASH_BYTES: usize = 8;
 /// Folder name for kept originals of a bundle that states no version.
 const UNKNOWN_VERSION: &str = "unknown version";
+/// Where the sample disks are, in the system's temporary folder: beside
+/// the tests' own folders, which the same cleanup clears.
+const SAMPLE_DISKS: &str = "cuvee-tests/sample";
+/// The file `xtask sample-disk` writes at a sample disk's root, holding
+/// [`SAMPLE_MARK`]. A folder without it is never taken for a disk.
+pub(crate) const SAMPLE_MARKER: &str = ".cuvee-sample-disk";
+/// What [`SAMPLE_MARKER`] holds.
+pub(crate) const SAMPLE_MARK: &str =
+    "A made-up disk for Cuvee's sample mode. Nothing here is real.\n";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -43,6 +51,8 @@ pub struct Paths {
     /// The `defaults` program asked where CrossOver keeps its bottles.
     /// None never asks, and `bottle_dir` stays as set.
     pub defaults: Option<PathBuf>,
+    /// The sample disk's root when the engine reads one; none on the Mac.
+    pub disk: Option<PathBuf>,
 }
 
 impl Paths {
@@ -56,7 +66,79 @@ impl Paths {
             legacy_keep_roots: vec![home.join(".cx-gpu-identity")],
             bottle_dir: application_support.join(DEFAULT_BOTTLE_DIR),
             defaults: None,
+            disk: None,
             application_support,
+        }
+    }
+
+    /// The folders of the sample disk at `root`. None of them is outside
+    /// `root`. Refused unless `root` is a folder directly in
+    /// `$TMPDIR/cuvee-tests/sample`, holds the mark `xtask sample-disk`
+    /// writes, and holds no symbolic link that leads out of it.
+    pub fn sample(root: &Path) -> Result<Paths> {
+        let refused = |why: String| Error::NotSampleDisk {
+            path: root.to_path_buf(),
+            why,
+        };
+        let disks = sample_disks()
+            .canonicalize()
+            .map_err(|e| refused(format!("the sample disks cannot be found: {e}")))?;
+        let root = root
+            .canonicalize()
+            .map_err(|e| refused(format!("it cannot be found: {e}")))?;
+        if root.parent() != Some(disks.as_path()) {
+            return Err(refused(format!("it is not in {}", disks.display())));
+        }
+        let marker = root.join(SAMPLE_MARKER);
+        if crate::fsx::fs::read(&marker).ok().as_deref() != Some(SAMPLE_MARK.as_bytes()) {
+            return Err(refused(format!(
+                "it holds no {SAMPLE_MARKER} written for a sample disk"
+            )));
+        }
+        if let Some(link) = link_out_of(&root, &root) {
+            return Err(refused(format!(
+                "{} leads out of it",
+                link.strip_prefix(&root).unwrap_or(&link).display()
+            )));
+        }
+        let mut paths = Paths::under_home(&root.join("home"));
+        paths.applications = vec![root.join("Applications")];
+        paths.disk = Some(root);
+        Ok(paths)
+    }
+
+    /// `path` as Finder and the shell write it: below home from `~`, and
+    /// on a sample disk below the disk's root from `/`, so its places read
+    /// as the same places on a Mac.
+    pub fn shown(&self, path: &Path) -> String {
+        if let Ok(rest) = path.strip_prefix(&self.home) {
+            return if rest.as_os_str().is_empty() {
+                HOME_SHOWN.to_owned()
+            } else {
+                format!("{HOME_SHOWN}/{}", rest.display())
+            };
+        }
+        if let Some(disk) = &self.disk
+            && let Ok(rest) = path.strip_prefix(disk)
+        {
+            return format!("/{}", rest.display());
+        }
+        path.display().to_string()
+    }
+
+    /// Whether a folder or bundle the user picked may be used: anything on
+    /// the Mac, and on a sample disk only what is on it, links followed.
+    pub fn admits_pick(&self, path: &Path) -> Result<()> {
+        let Some(disk) = &self.disk else {
+            return Ok(());
+        };
+        let resolved = path.canonicalize().map_err(crate::error::io_at(path))?;
+        if resolved.starts_with(disk) {
+            Ok(())
+        } else {
+            Err(Error::OffSampleDisk {
+                path: path.to_path_buf(),
+            })
         }
     }
 
@@ -65,7 +147,7 @@ impl Paths {
     pub fn for_current_user() -> Result<Paths> {
         let home = std::env::var_os("HOME").ok_or(Error::NoHome)?;
         let mut paths = Paths::under_home(Path::new(&home));
-        paths.defaults = Some(PathBuf::from(DEFAULTS));
+        paths.defaults = Some(PathBuf::from(crate::fsx::DEFAULTS));
         if let Some(dir) = paths.crossover_bottle_dir() {
             paths.bottle_dir = dir;
         }
@@ -129,9 +211,18 @@ impl Paths {
     /// What Cuvee keeps for the bottle at `dir`: the files it replaced
     /// there and its records. Named by the bottle's folder and a hash of
     /// its path, since bottles of the same name live in different folders.
+    /// On a sample disk the path is hashed as it lies below the disk's
+    /// root, as on a Mac, so each launch's copy of the disk finds what its
+    /// build kept.
     pub(crate) fn bottle(&self, dir: &Path) -> PathBuf {
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
-        let digest = Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let below_disk = self
+            .disk
+            .as_ref()
+            .and_then(|root| dir.strip_prefix(root).ok())
+            .map(|below| Path::new("/").join(below));
+        let hashed = below_disk.as_deref().unwrap_or(dir);
+        let digest = Sha256::digest(hashed.as_os_str().as_encoded_bytes());
         let hash = digest::hex(&digest[..BOTTLE_HASH_BYTES]);
         self.keep_root
             .join("Bottles")
@@ -149,6 +240,63 @@ impl Paths {
     }
 }
 
+/// The first symbolic link under `dir` that leads out of `root`, or
+/// nowhere. A folder that cannot be read is taken as one, since what it
+/// holds cannot be checked.
+fn link_out_of(root: &Path, dir: &Path) -> Option<PathBuf> {
+    let Ok(entries) = crate::fsx::fs::read_dir(dir) else {
+        return Some(dir.to_path_buf());
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return Some(dir.to_path_buf());
+        };
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            return Some(path);
+        };
+        if kind.is_symlink() {
+            if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
+                return Some(path);
+            }
+        } else if kind.is_dir()
+            && let Some(link) = link_out_of(root, &path)
+        {
+            return Some(link);
+        }
+    }
+    None
+}
+
+/// Where the sample disk of `scenario` is: a folder of that name in
+/// `$TMPDIR/cuvee-tests/sample`. A name that is no single plain folder name, such as
+/// one holding a `/` or `..`, names none.
+pub fn sample_disk(scenario: &str) -> Result<PathBuf> {
+    let plain = !scenario.is_empty()
+        && !scenario.starts_with('.')
+        && scenario
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !plain {
+        return Err(Error::NotSampleDisk {
+            path: PathBuf::from(scenario),
+            why: "a scenario is named by letters, digits, - and _ alone".into(),
+        });
+    }
+    Ok(sample_disks().join(scenario))
+}
+
+/// The folder that holds the sample disks:
+/// `$TMPDIR/cuvee-tests/sample`.
+pub(crate) fn sample_disks() -> PathBuf {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the sample disks live beside the tests' folders"
+    )]
+    let temp = std::env::temp_dir();
+    temp.join(SAMPLE_DISKS)
+}
+
 fn version_dir(version: &str) -> &str {
     if version.is_empty() {
         UNKNOWN_VERSION
@@ -160,7 +308,8 @@ fn version_dir(version: &str) -> &str {
 /// The bottle folder CrossOver is set to use, as `defaults` (the program
 /// at `defaults`) reads it; `~/` is taken from `home`.
 fn configured_bottle_dir(defaults: &Path, home: &Path) -> Option<PathBuf> {
-    let output = Command::new(defaults)
+    let output = crate::fsx::command_reading(defaults)
+        .ok()?
         .args(["read", CROSSOVER_DOMAIN, BOTTLE_DIR_KEY])
         .output()
         .ok()?;
@@ -181,19 +330,128 @@ fn configured_bottle_dir(defaults: &Path, home: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::tempdir;
+    use crate::testing::{sample_tempdir, tempdir};
+
+    /// A marked sample disk among the sample disks.
+    fn disk() -> tempfile::TempDir {
+        let dir = sample_tempdir();
+        crate::fsx::fs::write(dir.path().join(SAMPLE_MARKER), SAMPLE_MARK).unwrap();
+        dir
+    }
+
+    fn refusal(root: &Path) -> String {
+        match Paths::sample(root) {
+            Err(Error::NotSampleDisk { why, .. }) => why,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_sample_disk_s_folders_are_all_inside_it() {
+        let dir = disk();
+        let root = dir.path().canonicalize().unwrap();
+        let p = Paths::sample(dir.path()).unwrap();
+        assert_eq!(p.home, root.join("home"));
+        assert_eq!(p.applications, vec![root.join("Applications")]);
+        assert_eq!(p.defaults, None, "never asks CrossOver's own settings");
+        assert_eq!(p.disk, Some(root.clone()));
+        assert_eq!(
+            p.legacy_keep_roots,
+            vec![root.join("home/.cx-gpu-identity")]
+        );
+        let every = [&p.home, &p.application_support, &p.keep_root, &p.bottle_dir]
+            .into_iter()
+            .chain(&p.applications)
+            .chain(&p.legacy_keep_roots);
+        for path in every {
+            assert!(path.starts_with(&root), "{} is outside", path.display());
+        }
+    }
+
+    #[test]
+    fn a_folder_outside_the_sample_disks_is_refused() {
+        let dir = tempdir();
+        crate::fsx::fs::write(dir.path().join(SAMPLE_MARKER), SAMPLE_MARK).unwrap();
+        assert!(
+            refusal(dir.path()).contains("not in"),
+            "{}",
+            refusal(dir.path())
+        );
+    }
+
+    #[test]
+    fn a_folder_deeper_in_the_sample_disks_or_the_folder_itself_is_refused() {
+        let dir = disk();
+        let deeper = dir.path().join("home");
+        crate::fsx::fs::create_dir(&deeper).unwrap();
+        crate::fsx::fs::write(deeper.join(SAMPLE_MARKER), SAMPLE_MARK).unwrap();
+        assert!(refusal(&deeper).contains("not in"));
+        assert!(refusal(&sample_disks()).contains("not in"));
+    }
+
+    #[test]
+    fn a_missing_folder_is_refused() {
+        let dir = disk();
+        assert!(!refusal(&dir.path().join("none")).is_empty());
+    }
+
+    #[test]
+    fn a_disk_without_its_marker_or_with_another_is_refused() {
+        let dir = sample_tempdir();
+        assert!(refusal(dir.path()).contains(SAMPLE_MARKER));
+        crate::fsx::fs::write(dir.path().join(SAMPLE_MARKER), "something else").unwrap();
+        assert!(refusal(dir.path()).contains(SAMPLE_MARKER));
+    }
+
+    #[test]
+    fn a_link_among_the_disks_to_a_folder_elsewhere_is_refused() {
+        let elsewhere = tempdir();
+        crate::fsx::fs::write(elsewhere.path().join(SAMPLE_MARKER), SAMPLE_MARK).unwrap();
+        let dir = sample_tempdir();
+        let link = dir.path().join("disk");
+        std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+        assert!(refusal(&link).contains("not in"));
+    }
+
+    #[test]
+    fn a_disk_holding_a_link_that_leads_out_of_it_is_refused() {
+        let elsewhere = tempdir();
+        let dir = disk();
+        let bottle = dir.path().join("home/Bottles/Games/drive_c/windows");
+        crate::fsx::fs::create_dir_all(&bottle).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), bottle.join("system32")).unwrap();
+        let why = refusal(dir.path());
+        assert!(why.contains("system32"), "{why}");
+    }
+
+    #[test]
+    fn a_disk_holding_a_link_that_leads_nowhere_is_refused() {
+        let dir = disk();
+        std::os::unix::fs::symlink("/nowhere/at/all", dir.path().join("dangling")).unwrap();
+        assert!(refusal(dir.path()).contains("dangling"));
+    }
+
+    #[test]
+    fn a_link_that_stays_inside_the_disk_is_taken() {
+        let dir = disk();
+        let framework = dir.path().join("Applications/X.app/Versions");
+        crate::fsx::fs::create_dir_all(framework.join("A")).unwrap();
+        std::os::unix::fs::symlink("A", framework.join("Current")).unwrap();
+        assert!(Paths::sample(dir.path()).is_ok());
+    }
 
     /// A stand-in for `defaults` that prints `output` and exits with
     /// `status`.
     fn fake_defaults(dir: &Path, output: &str, status: u8) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let program = dir.join("defaults");
-        std::fs::write(
+        crate::fsx::fs::write(
             &program,
             format!("#!/bin/sh\nprintf '%s' '{output}'\nexit {status}\n"),
         )
         .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::fsx::fs::set_permissions(&program, crate::fsx::fs::Permissions::from_mode(0o755))
+            .unwrap();
         program
     }
 
@@ -231,12 +489,96 @@ mod tests {
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(p.bottle(Path::new("/h/Bottles/Games")), games);
         assert_ne!(p.bottle(Path::new("/h/Other/Games")), games);
+        // What a Mac keeps stays where earlier versions kept it.
+        assert_eq!(name, "Games-d98d6f0eb8ead122");
+    }
+
+    #[test]
+    fn a_bottle_keeps_its_keep_folder_wherever_its_sample_disk_lies() {
+        let at = |root: &str| {
+            let mut p = Paths::under_home(&Path::new(root).join("home"));
+            p.disk = Some(PathBuf::from(root));
+            p.bottle(&Path::new(root).join("home/Bottles/Games"))
+        };
+        let built = at("/disks/typical");
+        let copy = at("/disks/123-typical");
+        assert_eq!(built.file_name(), copy.file_name());
+        assert_eq!(
+            built.file_name().unwrap(),
+            Paths::under_home(Path::new("/home"))
+                .bottle(Path::new("/home/Bottles/Games"))
+                .file_name()
+                .unwrap(),
+            "a disk's bottle is not hashed as the same path on a Mac"
+        );
+        assert!(copy.starts_with("/disks/123-typical"));
+    }
+
+    #[test]
+    fn a_place_on_the_mac_reads_from_home_as_finder_shows_it() {
+        let p = Paths::under_home(Path::new("/Users/someone"));
+        assert_eq!(
+            p.shown(&p.application_support),
+            "~/Library/Application Support"
+        );
+        assert_eq!(p.shown(&p.applications[0]), "/Applications");
+        assert_eq!(p.shown(Path::new("/Users/someone")), "~");
+        assert_eq!(
+            p.shown(Path::new("/Users/someone-else/Games")),
+            "/Users/someone-else/Games"
+        );
+    }
+
+    #[test]
+    fn a_sample_disk_s_places_read_as_the_same_places_on_a_mac() {
+        let dir = disk();
+        let p = Paths::sample(dir.path()).unwrap();
+        assert_eq!(
+            p.shown(&p.application_support),
+            "~/Library/Application Support"
+        );
+        assert_eq!(p.shown(&p.applications[0]), "/Applications");
+        assert_eq!(p.shown(&p.home.join("Games")), "~/Games");
+    }
+
+    #[test]
+    fn any_pick_is_taken_on_the_mac() {
+        let dir = tempdir();
+        let p = Paths::under_home(Path::new("/h"));
+        assert!(p.admits_pick(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn a_pick_on_the_sample_disk_is_taken() {
+        let dir = disk();
+        let p = Paths::sample(dir.path()).unwrap();
+        let bundle = p.applications[0].join("CrossOver.app");
+        crate::fsx::fs::create_dir_all(&bundle).unwrap();
+        assert!(p.admits_pick(&bundle).is_ok());
+    }
+
+    #[test]
+    fn a_pick_off_the_sample_disk_is_refused_even_through_a_link_on_it() {
+        let dir = disk();
+        let p = Paths::sample(dir.path()).unwrap();
+        let elsewhere = tempdir();
+        let link = dir.path().join("Elsewhere");
+        std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+        for pick in [elsewhere.path(), link.as_path()] {
+            let error = p.admits_pick(pick).unwrap_err();
+            assert!(
+                matches!(&error, Error::OffSampleDisk { path } if path == pick),
+                "{}: {error}",
+                pick.display()
+            );
+        }
     }
 
     #[test]
     fn defaults_live_under_home() {
         let p = Paths::under_home(Path::new("/h"));
         assert_eq!(p.defaults, None, "never asks the Mac's own");
+        assert_eq!(p.disk, None);
         assert_eq!(
             p.crossover_preferences(),
             Path::new("/h/Library/Preferences/com.codeweavers.CrossOver.plist")
@@ -275,5 +617,37 @@ mod tests {
         assert_eq!(p.signing(), keep.join("Signing"));
         assert_eq!(p.downloads(), keep.join("Downloads"));
         assert_eq!(p.mounts(), keep.join("Mounts"));
+    }
+
+    #[test]
+    fn a_scenario_s_disk_is_a_folder_of_its_name_among_the_sample_disks() {
+        assert_eq!(
+            sample_disk("typical").unwrap(),
+            sample_disks().join("typical")
+        );
+        assert_eq!(
+            sample_disk("all_States-2").unwrap(),
+            sample_disks().join("all_States-2")
+        );
+    }
+
+    #[test]
+    fn a_scenario_name_that_leads_elsewhere_names_no_disk() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../typical",
+            "a/b",
+            "/tmp",
+            ".hidden",
+            "a b",
+            "é",
+        ] {
+            assert!(
+                matches!(sample_disk(name), Err(Error::NotSampleDisk { .. })),
+                "{name:?}"
+            );
+        }
     }
 }

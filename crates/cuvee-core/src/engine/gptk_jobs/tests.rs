@@ -1858,3 +1858,151 @@ fn the_nvidia_extension_the_dxmt_step_added_stays_after_gptk_s_restore() {
     // METALFX, the GPTK step's alone, is gone again.
     assert_eq!(fs::read_to_string(games.join("cxbottle.conf")).unwrap(), on);
 }
+
+// MARK: Checking a GPTK install without running it
+
+/// Everything below `root` as it lies on disk: each entry's path, mode,
+/// size, time of last change and, for a file, its bytes. A file made and
+/// removed again changes its folder's time, so this sees that too.
+fn tree_state(root: &Path) -> Vec<(PathBuf, u32, u64, std::time::SystemTime, Vec<u8>)> {
+    let meta = std::fs::symlink_metadata(root).unwrap();
+    let bytes = if meta.is_file() {
+        std::fs::read(root).unwrap()
+    } else {
+        Vec::new()
+    };
+    let mut state = vec![(
+        root.to_path_buf(),
+        meta.permissions().mode(),
+        meta.len(),
+        meta.modified().unwrap(),
+        bytes,
+    )];
+    if meta.is_dir() {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for entry in entries {
+            state.extend(tree_state(&entry));
+        }
+    }
+    state
+}
+
+/// Stands in for a write App Management would be asked about, which a
+/// check must never try.
+fn never_tried(path: &Path) -> std::io::Result<()> {
+    panic!("a write was tried at {}", path.display())
+}
+
+/// The check of installing GPTK into `apps` and `bottles` on `volume`,
+/// seen to write nothing, and what a run's own checks give for the same
+/// disk, each as the bottles' reasons or the refusal.
+fn checked_and_prepared(
+    f: &Fixture,
+    engine: &Engine,
+    apps: &[PathBuf],
+    bottles: &[PathBuf],
+    volume: impl Fn(&Path) -> Option<(u64, u64)> + Copy,
+) -> (String, String) {
+    let before = tree_state(f.tmp.path());
+    let checked = engine.check_gptk_with(apps, bottles, volume);
+    assert_eq!(tree_state(f.tmp.path()), before, "the check wrote");
+    let prepared = engine
+        .prepare_gptk_with(apps, bottles, !apps.is_empty(), volume)
+        .map(|(_, bottles)| bottles.iter().map(left_alone).collect::<Vec<_>>());
+    (format!("{checked:?}"), format!("{prepared:?}"))
+}
+
+#[test]
+fn a_check_writes_nothing_and_names_the_bottles_a_run_leaves_alone() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let dxmt = f.bottle("DXMT", "dxmt");
+    let bottles = [games, dxmt];
+    let engine = f.engine().with_bundle_write(never_tried);
+    let before = tree_state(f.tmp.path());
+    let checked = engine
+        .check_gptk(std::slice::from_ref(&app), &bottles)
+        .unwrap();
+    assert_eq!(tree_state(f.tmp.path()), before);
+    let report = f
+        .install_into(
+            &f.engine(),
+            std::slice::from_ref(&app),
+            &bottles,
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let ran: Vec<Option<String>> = bottle_outcomes(&report)
+        .iter()
+        .map(|outcome| outcome.reason().map(str::to_owned))
+        .collect();
+    assert_eq!(checked, ran);
+    assert!(checked[1].is_some(), "{checked:?}");
+}
+
+#[test]
+fn a_check_refuses_a_running_crossover_as_a_run_does() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let engine = f.engine().with_process_probe(Box::new(Running(vec![
+        app.join("Contents/MacOS/CrossOver"),
+    ])));
+    let (checked, prepared) =
+        checked_and_prepared(&f, &engine, std::slice::from_ref(&app), &[], free_space);
+    assert_eq!(checked, prepared);
+    assert!(checked.contains("Running"), "{checked}");
+}
+
+#[test]
+fn a_check_refuses_a_bottle_that_cannot_be_written_as_a_run_does() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let games = f.bottle("Games", "d3dmetal");
+    let system32 = games.join("drive_c/windows/system32");
+    fs::set_permissions(&system32, fs::Permissions::from_mode(0o555)).unwrap();
+    let (checked, prepared) = checked_and_prepared(
+        &f,
+        &f.engine(),
+        std::slice::from_ref(&app),
+        std::slice::from_ref(&games),
+        free_space,
+    );
+    fs::set_permissions(&system32, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(checked, prepared);
+    assert!(checked.contains("NotWritable"), "{checked}");
+}
+
+#[test]
+fn a_check_refuses_a_volume_without_room_as_a_run_does() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let full = |_: &Path| Some((1, 0));
+    let (checked, prepared) =
+        checked_and_prepared(&f, &f.engine(), std::slice::from_ref(&app), &[], full);
+    assert_eq!(checked, prepared);
+    assert!(checked.contains("NotEnoughSpace"), "{checked}");
+}
+
+#[test]
+fn a_check_leaves_app_management_to_the_run_that_writes() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let engine = f.engine().with_bundle_write(refused);
+    let (checked, prepared) =
+        checked_and_prepared(&f, &engine, std::slice::from_ref(&app), &[], free_space);
+    assert_eq!(checked, "Ok([])");
+    assert!(prepared.contains("NeedsAppManagement"), "{prepared}");
+}
+
+#[test]
+fn a_check_with_nothing_named_is_refused_as_a_run_is() {
+    let f = fixture();
+    let error = f.engine().check_gptk(&[], &[]).unwrap_err();
+    assert!(matches!(error, Error::NothingNamed), "{error:?}");
+}

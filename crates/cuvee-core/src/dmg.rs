@@ -4,15 +4,12 @@
 //! every way out of an install leaves nothing mounted; [`sweep`] detaches
 //! what a crash left behind.
 
-use std::fs;
+use crate::fsx::fs;
 use std::io::Cursor;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
+use std::process::{ExitStatus, Output};
 
-/// macOS's disk image tool. It needs no privileges to attach an image for
-/// the user.
-const HDIUTIL: &str = "/usr/bin/hdiutil";
 /// hdiutil warns on every attach and detach that `diskutil image` is to
 /// replace it; that line says nothing about the call and is left out of
 /// messages. `diskutil image` is not on every macOS Cuvee supports.
@@ -60,19 +57,11 @@ impl Attached {
             path: mount_root.to_path_buf(),
             source,
         })?;
-        let output = hdiutil(&[
-            "attach".as_ref(),
-            image.as_os_str(),
-            "-readonly".as_ref(),
-            "-nobrowse".as_ref(),
-            "-noautoopen".as_ref(),
-            "-mountrandom".as_ref(),
-            mount_root.as_os_str(),
-            "-plist".as_ref(),
-        ])
-        .map_err(|why| DmgError::Attach {
-            image: image.to_path_buf(),
-            why,
+        let output = hdiutil(crate::fsx::hdiutil_attach(image, mount_root)).map_err(|why| {
+            DmgError::Attach {
+                image: image.to_path_buf(),
+                why,
+            }
         })?;
         let (mounts, disks) = attached_image(&output.stdout)?;
         match mounts.as_slice() {
@@ -153,11 +142,11 @@ pub(crate) fn sweep(mount_root: &Path) -> Result<Vec<PathBuf>, DmgError> {
 /// Detaches the image mounted at `mount`, forcing it when a plain detach
 /// fails (a file still open in it).
 pub(crate) fn detach(mount: &Path) -> Result<(), DmgError> {
-    let plain = hdiutil(&["detach".as_ref(), mount.as_os_str()]);
+    let plain = hdiutil(crate::fsx::hdiutil_detach(mount, false));
     if plain.is_ok() {
         return Ok(());
     }
-    hdiutil(&["detach".as_ref(), mount.as_os_str(), "-force".as_ref()])
+    hdiutil(crate::fsx::hdiutil_detach(mount, true))
         .map(|_| ())
         .map_err(|why| DmgError::Detach {
             mount: mount.to_path_buf(),
@@ -165,12 +154,13 @@ pub(crate) fn detach(mount: &Path) -> Result<(), DmgError> {
         })
 }
 
-/// Runs hdiutil; a failure is its message, without the deprecation note.
-fn hdiutil(args: &[&std::ffi::OsStr]) -> Result<Output, String> {
-    let output = Command::new(HDIUTIL)
-        .args(args)
+/// Runs hdiutil as fsx set it up; a failure is its message, without the
+/// deprecation note.
+fn hdiutil(hdiutil: std::io::Result<crate::fsx::Program>) -> Result<Output, String> {
+    let output = hdiutil
+        .map_err(|e| e.to_string())?
         .output()
-        .map_err(|e| format!("{HDIUTIL} could not be run: {e}"))?;
+        .map_err(|e| format!("{} could not be run: {e}", crate::fsx::HDIUTIL))?;
     if output.status.success() {
         Ok(output)
     } else {
@@ -256,10 +246,10 @@ pub(crate) mod testing {
     /// every test once per mutant.
     pub(crate) fn make_image(dir: &Path, name: &str, build: impl FnOnce(&Path)) -> PathBuf {
         let source = dir.join(format!("{name}-source"));
-        std::fs::create_dir_all(&source).unwrap();
+        crate::fsx::fs::create_dir_all(&source).unwrap();
         build(&source);
         let image = dir.join(format!("{name}.dmg"));
-        let status = Command::new(super::HDIUTIL)
+        let status = Command::new(crate::fsx::HDIUTIL)
             .args([
                 "makehybrid",
                 "-quiet",
@@ -290,7 +280,7 @@ pub(crate) mod testing {
                     state.to_le_bytes()[0]
                 })
                 .collect();
-            std::fs::write(source.join("data.bin"), data).unwrap();
+            crate::fsx::fs::write(source.join("data.bin"), data).unwrap();
         })
     }
 
@@ -299,7 +289,7 @@ pub(crate) mod testing {
     pub(crate) fn compressed(dir: &Path, name: &str, build: impl FnOnce(&Path)) -> PathBuf {
         let plain = make_image(dir, name, build);
         let image = dir.join(format!("{name}-udzo.dmg"));
-        let status = Command::new(super::HDIUTIL)
+        let status = Command::new(crate::fsx::HDIUTIL)
             .args(["convert", "-quiet", "-format", "UDZO", "-o"])
             .arg(&image)
             .arg(&plain)
@@ -313,7 +303,7 @@ pub(crate) mod testing {
     const MOUNT: &str = "/sbin/mount";
 
     /// The mount points under `dir` in the kernel's mount table, as `mount`
-    /// prints it: one line per volume, "<device> on <path> (<options>)".
+    /// prints it: one line per volume, `<device> on <path> (<options>)`.
     /// hdiutil's own list can leave out an attached image while another is
     /// being attached or detached.
     pub(crate) fn mounts_under(dir: &Path) -> Vec<PathBuf> {

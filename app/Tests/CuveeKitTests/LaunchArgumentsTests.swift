@@ -26,17 +26,25 @@ private func refusal(_ arguments: String...) -> String? {
     #expect(try parse().scenario == nil)
 }
 
+@Test func onlyTheMacsOwnRunKeepsTheWindowsState() throws {
+    #expect(try parse().keepsWindowState)
+    #expect(try !parse("--sample").keepsWindowState)
+    #expect(try !parse("--sample=putBack").keepsWindowState)
+}
+
 @Test func aBareSampleIsTheTypicalScenario() throws {
-    #expect(try parse("--sample").scenario == .typical)
+    #expect(try parse("--sample").scenario == "typical")
 }
 
-@Test(arguments: PreviewEngine.Scenario.allCases)
-func everyScenarioIsAccepted(_ scenario: PreviewEngine.Scenario) throws {
-    #expect(try parse("--sample=\(scenario.rawValue)").scenario == scenario)
+/// Which disks exist is the engine's to say when it starts, so any name is
+/// taken here.
+@Test(arguments: ["typical", "allStates", "bottlesWaiting", "aDiskNotYetBuilt"])
+func aScenarioIsTakenByItsName(_ scenario: String) throws {
+    #expect(try parse("--sample=\(scenario)").scenario == scenario)
 }
 
-@Test(arguments: PreviewEngine.AppleAnswer.allCases)
-func everyAppleAnswerIsAccepted(_ answer: PreviewEngine.AppleAnswer) throws {
+@Test(arguments: SampleWorld.AppleAnswer.allCases)
+func everyAppleAnswerIsAccepted(_ answer: SampleWorld.AppleAnswer) throws {
     #expect(try parse("--sample", "--sample-apple=\(answer.rawValue)").appleAnswer == answer)
 }
 
@@ -98,7 +106,7 @@ func aGlassTintFromZeroToOneIsAccepted(_ tint: String) throws {
 }
 
 @Test func theLastOfARepeatedOptionCounts() throws {
-    #expect(try parse("--sample=empty", "--sample=offline").scenario == .offline)
+    #expect(try parse("--sample=empty", "--sample=offline").scenario == "offline")
     #expect(!(try parse("--sample", "--sample-update=sparkle", "--sample-update=offline").sampleUsesSparkle))
 }
 
@@ -106,7 +114,7 @@ func aGlassTintFromZeroToOneIsAccepted(_ tint: String) throws {
 
 @Test func argumentsMacOSAndXcodeAddAreLeftAlone() throws {
     let launch = try parse("-NSDocumentRevisionsDebugMode", "YES", "-AppleLanguages", "(en)", "--sample=empty")
-    #expect(launch.scenario == .empty)
+    #expect(launch.scenario == "empty")
 }
 
 @Test func theProcessNameIsNotAnArgument() throws {
@@ -126,7 +134,7 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
     #expect(
         LaunchArguments.usage == """
             Cuvee's own arguments:
-              --sample[=typical|fresh|allStates|empty|noBottles|noDXMTBottle|yaaglOnly|offline|dxmtD3D12|dxmtFromMain|twoCrossOvers|nvapiLeftAsIs|unsupportedBuild|nvapiNoCard]
+              --sample[=scenario]
               --sample-apple=versions|signInNeeded|notEntitled|noneListed|unexpected
               --sample-apply
               --sample-update=upToDate|offline|found|noKey|sparkle
@@ -144,17 +152,11 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
             """)
 }
 
-@Test func anUnknownScenarioIsNamedWithTheScenarios() {
-    #expect(
-        refusal("--sample=allState")
-            == "Unknown value in --sample=allState. --sample accepts no value or one of typical, fresh, allStates, "
-            + "empty, noBottles, noDXMTBottle, yaaglOnly, offline, dxmtD3D12, dxmtFromMain, twoCrossOvers, nvapiLeftAsIs, "
-            + "unsupportedBuild, nvapiNoCard."
-    )
-}
-
 @Test func anEmptyScenarioIsRefused() {
-    #expect(refusal("--sample=")?.hasPrefix("Unknown value in --sample=. ") == true)
+    #expect(
+        refusal("--sample=")
+            == "Unknown value in --sample=. --sample accepts no value or the scenario of a disk `just sample-disk` built."
+    )
 }
 
 @Test func anUnknownAppleAnswerIsNamedWithTheAnswers() {

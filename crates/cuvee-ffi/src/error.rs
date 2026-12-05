@@ -97,6 +97,8 @@ impl From<core::Error> for EngineError {
             | core::Error::BottleConfig { .. }
             | core::Error::Identity { .. }
             | core::Error::NoHome
+            | core::Error::NotSampleDisk { .. }
+            | core::Error::OffSampleDisk { .. }
             | core::Error::Apple(_)
             | core::Error::Dmg(_)
             | core::Error::Payload(_)

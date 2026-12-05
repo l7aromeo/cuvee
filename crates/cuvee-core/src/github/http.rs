@@ -2,12 +2,14 @@
 //! to api.github.com and follows no redirect; a download goes to
 //! github.com and follows its redirect only to GitHub's asset host.
 
+use std::path::Path;
 use std::time::Duration;
 
 use ureq::http::{Response, StatusCode, Uri};
 use ureq::{Agent, Body};
 
 use super::GithubError;
+use super::disk::Answers;
 use super::listing::{self, DxmtBuilds};
 use crate::net;
 
@@ -36,7 +38,7 @@ const RUNS_PAGE: usize = 10;
 const RELEASES_PAGE: usize = 30;
 /// The largest answer read, 4 MiB. A page of runs, the largest, is about
 /// 30 KiB per run.
-const ANSWER_LIMIT: u64 = 4_194_304;
+pub(super) const ANSWER_LIMIT: u64 = 4_194_304;
 /// Longest wait for any one read of an answer.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// The media type and API version GitHub documents for these calls.
@@ -54,6 +56,9 @@ pub struct GithubClient {
     pub(crate) web: String,
     /// Where a release download may go.
     pub(crate) release_hosts: Hosts,
+    /// GitHub's answers and files as a sample disk holds them, read in
+    /// place of the network; None for GitHub itself.
+    pub(crate) answers: Option<Answers>,
 }
 
 impl Default for GithubClient {
@@ -102,7 +107,18 @@ impl GithubClient {
             api,
             web,
             release_hosts,
+            answers: None,
         }
+    }
+
+    /// GitHub as the sample disk at `root` holds it: every answer and
+    /// download is read from the disk, never the network. Refused unless
+    /// this process runs confined to that disk.
+    pub(crate) fn on_sample_disk(root: &Path) -> crate::error::Result<GithubClient> {
+        Ok(GithubClient {
+            answers: Some(Answers::of_sample_disk(root)?),
+            ..GithubClient::new()
+        })
     }
 
     /// DXMT's releases, and the builds of its last commits on `main`
@@ -110,20 +126,9 @@ impl GithubClient {
     /// the mirror's copies must have the SHA-256 DXMT's CI lists for it.
     /// A run on the mirror that DXMT does not list is not looked at.
     pub fn list_dxmt_builds(&self) -> Result<DxmtBuilds, GithubError> {
-        let releases = self.read(
-            &format!("/repos/{DXMT}/releases?per_page={RELEASES_PAGE}"),
-            listing::releases,
-        )?;
-        let runs = self.read(
-            &format!(
-                "/repos/{DXMT}/actions/workflows/{WORKFLOW}/runs?branch=main&event=push&status=success&per_page={RUNS_PAGE}"
-            ),
-            |json| listing::runs(json, RUNS_PAGE),
-        )?;
-        let mirrored = self.read(
-            &format!("/repos/{MIRROR}/releases?per_page={RELEASES_PAGE}"),
-            listing::mirror,
-        )?;
+        let releases = self.read(&releases_path(DXMT), listing::releases)?;
+        let runs = self.read(&runs_path(), |json| listing::runs(json, RUNS_PAGE))?;
+        let mirrored = self.read(&releases_path(MIRROR), listing::mirror)?;
         let mut commits = Vec::new();
         let mut withheld = Vec::new();
         for run in runs {
@@ -133,13 +138,7 @@ impl GithubClient {
             let Some(copy) = mirrored.get(&run.id) else {
                 continue;
             };
-            let artifacts = self.read(
-                &format!(
-                    "/repos/{DXMT}/actions/runs/{}/artifacts?per_page=100",
-                    run.id
-                ),
-                listing::artifacts,
-            )?;
+            let artifacts = self.read(&artifacts_path(run.id), listing::artifacts)?;
             match listing::commit_build(run, artifacts, copy) {
                 Ok(build) => commits.push(build),
                 Err(build) => withheld.push(build),
@@ -158,6 +157,15 @@ impl GithubClient {
         path: &str,
         read: impl FnOnce(&[u8]) -> Result<T, String>,
     ) -> Result<T, GithubError> {
+        if let Some(answers) = &self.answers {
+            let body = answers.answer(path, ANSWER_LIMIT)?;
+            let at = format!(
+                "{}{}",
+                super::disk::API_HOST,
+                path.split('?').next().unwrap_or_default()
+            );
+            return read(&body).map_err(|why| GithubError::UnexpectedAnswer { at, why });
+        }
         let uri: Uri =
             format!("{}{path}", self.api)
                 .parse()
@@ -196,6 +204,23 @@ impl GithubClient {
             })?;
         read(&body).map_err(|why| GithubError::UnexpectedAnswer { at, why })
     }
+}
+
+/// The API's list of `repository`'s releases.
+pub(crate) fn releases_path(repository: &str) -> String {
+    format!("/repos/{repository}/releases?per_page={RELEASES_PAGE}")
+}
+
+/// The API's list of DXMT's CI runs that built a push to `main`.
+pub(crate) fn runs_path() -> String {
+    format!(
+        "/repos/{DXMT}/actions/workflows/{WORKFLOW}/runs?branch=main&event=push&status=success&per_page={RUNS_PAGE}"
+    )
+}
+
+/// The API's list of the artifacts of DXMT's CI run `run_id`.
+pub(crate) fn artifacts_path(run_id: u64) -> String {
+    format!("/repos/{DXMT}/actions/runs/{run_id}/artifacts?per_page=100")
 }
 
 /// The addresses a download may go to: a scheme, a port (any, for a test

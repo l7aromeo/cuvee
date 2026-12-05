@@ -124,23 +124,18 @@ private func putBack(_ dlls: Set<String>, copier: DLLCopier = .gptk) -> Bottle {
         mirrorParts: [WinePart("Trusted root", .patched), dll("nvapi64.dll"), dll("nvngx.dll")])
 }
 
-@Test func theRowSaysCrossOverPutItsOwnDLLsBackInOneLine() {
-    #expect(
-        putBack(["nvapi64.dll", "nvngx.dll"]).details(of: .gptk) == [
-            "Trusted root: patched.",
-            "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle. "
-                + "Ticking the row copies GPTK's again.",
-        ])
-    #expect(
-        putBack(["nvngx.dll"]).details(of: .gptk) == [
-            "Trusted root: patched.", "nvapi64.dll: patched.",
-            "CrossOver put its own nvngx.dll back when it updated this bottle. Ticking the row copies GPTK's again.",
-        ])
+@Test func thePopoverLeavesWhatCrossOverPutBackToTheRowsLine() {
+    #expect(putBack(["nvapi64.dll", "nvngx.dll"]).details(of: .gptk) == ["Trusted root: patched."])
+    #expect(putBack(["nvngx.dll"]).details(of: .gptk) == ["Trusted root: patched.", "nvapi64.dll: patched."])
 }
 
-@Test func theDXMTRowNamesDXMTsCopies() {
-    #expect(
-        putBack(["nvapi64.dll", "nvngx.dll"], copier: .dxmt).details(of: .dxmt).last
-            == "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle. "
-            + "Ticking the row copies DXMT's again.")
+@Test func theDLLsCrossOverPutBackAreNamedInTheEnginesOrder() {
+    #expect(putBack(["nvapi64.dll", "nvngx.dll"]).putBack(of: .gptk) == ["nvapi64.dll", "nvngx.dll"])
+    #expect(putBack(["nvngx.dll"]).putBack(of: .gptk) == ["nvngx.dll"])
+}
+
+@Test func theDXMTRowNamesOnlyDXMTsCopiesPutBack() {
+    let bottle = putBack(["nvapi64.dll", "nvngx.dll"], copier: .dxmt)
+    #expect(bottle.putBack(of: .dxmt) == ["nvapi64.dll", "nvngx.dll"])
+    #expect(bottle.putBack(of: .gptk).isEmpty)
 }

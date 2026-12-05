@@ -386,3 +386,179 @@ fn only_a_wine_holding_an_earlier_tool_s_identity_names_its_card() {
         );
     }
 }
+
+/// A marked sample disk.
+fn disk() -> tempfile::TempDir {
+    let dir = crate::testing::sample_tempdir();
+    std::fs::write(
+        dir.path().join(crate::paths::SAMPLE_MARKER),
+        crate::paths::SAMPLE_MARK,
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn a_sample_engine_reads_the_disk_and_keeps_every_write_in_it() {
+    let dir = disk();
+    let root = dir.path().canonicalize().unwrap();
+    let engine = Engine::sample(dir.path()).unwrap();
+    assert_eq!(engine.paths(), &Paths::sample(dir.path()).unwrap());
+    assert_eq!(crate::fsx::confined_to(), Some(root.as_path()));
+}
+
+#[test]
+fn a_sample_engine_lists_no_process_of_the_mac_and_ends_none() {
+    let dir = disk();
+    let engine = Engine::sample(dir.path()).unwrap();
+    // A real process of this Mac, which a Force Quit that reached it
+    // would end.
+    let mut real = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let leftovers = engine.leftover_wine_processes();
+    let ended = engine.force_quit_leftovers(&[real.id()]);
+    let still_running = real.try_wait().unwrap().is_none();
+    real.kill().unwrap();
+    real.wait().unwrap();
+    assert_eq!(leftovers, Vec::new());
+    assert!(
+        still_running,
+        "the sample engine ended a process of the Mac"
+    );
+    assert_eq!(ended.len(), 1);
+    assert!(
+        !matches!(ended[0].outcome, QuitOutcome::Quit),
+        "{:?}",
+        ended[0]
+    );
+}
+
+#[test]
+fn only_a_sample_engine_reads_github_from_its_disk() {
+    let mac = Engine::new(Paths::under_home(Path::new("/nonexistent-home")));
+    assert!(mac.github.answers.is_none());
+    let dir = disk();
+    let sample = Engine::sample(dir.path()).unwrap();
+    assert!(sample.github.answers.is_some());
+}
+
+#[test]
+fn only_a_sample_engine_opens_and_quits_runners() {
+    let mac = Engine::new(Paths::under_home(Path::new("/nonexistent-home")));
+    let error = mac
+        .set_sample_running(Path::new("/Applications/CrossOver.app"), true)
+        .unwrap_err();
+    assert!(matches!(error, Error::NotSampleDisk { .. }), "{error}");
+}
+
+#[test]
+fn a_second_sample_disk_in_one_process_is_refused() {
+    let first = disk();
+    let second = disk();
+    Engine::sample(first.path()).unwrap();
+    let error = Engine::sample(second.path()).err().unwrap();
+    assert!(
+        matches!(&error, Error::NotSampleDisk { why, .. } if why.contains("runs on the sample disk")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_folder_that_is_no_sample_disk_gets_no_sample_engine_and_confines_nothing() {
+    let dir = tempdir();
+    let error = Engine::sample(dir.path()).err().unwrap();
+    assert!(matches!(error, Error::NotSampleDisk { .. }), "{error}");
+    assert_eq!(crate::fsx::confined_to(), None);
+}
+
+/// A made-up CrossOver and bottle in a test folder off any sample disk,
+/// both of which an engine on the Mac reads.
+fn runner_and_bottle_off_the_disk(folder: &Path) -> (PathBuf, PathBuf) {
+    let app = folder.join("CrossOver.app");
+    crossover_bundle(&app, true);
+    bottle_named(folder, "Steam");
+    let bottle = folder.join("Steam");
+    let mac = Engine::new(Paths::under_home(&folder.join("home")));
+    assert!(
+        mac.inspect_runner(&app).is_ok(),
+        "the made-up CrossOver reads as none"
+    );
+    assert!(
+        mac.bottle_at(&bottle).is_ok(),
+        "the made-up bottle reads as none"
+    );
+    (app, bottle)
+}
+
+fn off_the_disk(result: Result<impl std::fmt::Debug>, path: &Path, call: &str) {
+    match result {
+        Err(Error::OffSampleDisk { path: refused }) => assert_eq!(refused, path, "{call}"),
+        other => panic!("{call} on {}: {other:?}", path.display()),
+    }
+}
+
+#[test]
+fn a_sample_engine_reads_no_runner_or_bottle_off_its_disk_whoever_asks() {
+    let elsewhere = tempdir();
+    let (app, bottle) = runner_and_bottle_off_the_disk(elsewhere.path());
+    let dir = disk();
+    let engine = Engine::sample(dir.path()).unwrap();
+    off_the_disk(engine.inspect_runner(&app), &app, "inspect_runner");
+    off_the_disk(engine.bottle_at(&bottle), &bottle, "bottle_at");
+}
+
+#[test]
+fn a_sample_engine_judges_no_runner_or_bottle_off_its_disk() {
+    let elsewhere = tempdir();
+    let (app, bottle) = runner_and_bottle_off_the_disk(elsewhere.path());
+    let dir = disk();
+    let engine = Engine::sample(dir.path()).unwrap();
+    off_the_disk(engine.games_see(&app, Card::DEFAULT), &app, "games_see");
+    off_the_disk(
+        engine.games_see_bottle(&bottle, &app, Card::DEFAULT),
+        &bottle,
+        "games_see_bottle",
+    );
+    off_the_disk(engine.dxmt_view(&app), &app, "dxmt_view");
+    off_the_disk(
+        engine.check_gptk(&[], std::slice::from_ref(&bottle)),
+        &bottle,
+        "check_gptk",
+    );
+    assert_eq!(
+        engine.running(std::slice::from_ref(&app)),
+        vec![(app, None)]
+    );
+}
+
+#[test]
+fn a_sample_engine_runs_no_job_on_a_runner_or_bottle_off_its_disk() {
+    let elsewhere = tempdir();
+    let (app, bottle) = runner_and_bottle_off_the_disk(elsewhere.path());
+    let dir = disk();
+    let on_disk = dir.path().join("Applications/CrossOver.app");
+    crossover_bundle(&on_disk, true);
+    let engine = Engine::sample(dir.path()).unwrap();
+    off_the_disk(
+        engine.restore_identity(&app, &[], &NoSink),
+        &app,
+        "restore_identity",
+    );
+    off_the_disk(
+        engine.apply_identity(
+            &on_disk,
+            std::slice::from_ref(&bottle),
+            Card::DEFAULT,
+            &NoSink,
+        ),
+        &bottle,
+        "apply_identity with a bottle off the disk",
+    );
+    off_the_disk(
+        engine.restore_dxmt(&[], std::slice::from_ref(&bottle), &NoSink),
+        &bottle,
+        "restore_dxmt",
+    );
+}

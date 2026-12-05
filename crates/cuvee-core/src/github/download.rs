@@ -16,7 +16,7 @@
 //!    SHA-256 are the listed ones; a cancel or any failure leaves nothing
 //!    behind, not even a commit build's first file.
 
-use std::fs::{self, File};
+use crate::fsx::fs::{self};
 use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -133,20 +133,26 @@ impl GithubClient {
         progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
     ) -> Result<Download, GithubError> {
         let address = format!(
-            "{}/{}/releases/download/{}/{}",
-            self.web, wanted.repository, wanted.tag, wanted.name
+            "{}{}",
+            self.web,
+            download_path(wanted.repository, wanted.tag, wanted.name)
         );
-        let uri = address.parse().map_err(|_| GithubError::UnknownRelease {
+        let uri: Uri = address.parse().map_err(|_| GithubError::UnknownRelease {
             tag: wanted.tag.to_owned(),
         })?;
-        let (response, at) = self.follow(uri)?;
+        let (mut body, at): (Box<dyn Read>, String) = match &self.answers {
+            Some(answers) => answers.download(uri.path())?,
+            None => {
+                let (response, at) = self.follow(uri)?;
+                (Box::new(response.into_body().into_reader()), at)
+            }
+        };
 
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).map_err(io_at(parent))?;
         }
         let part = Part::new(to);
-        let mut file = File::create(&part.path).map_err(io_at(&part.path))?;
-        let mut body = response.into_body().into_reader();
+        let mut file = fs::create(&part.path).map_err(io_at(&part.path))?;
         let mut buffer = vec![0; CHUNK];
         let mut sum = Sha256::new();
         let mut received = 0;
@@ -240,6 +246,12 @@ impl GithubClient {
             at: place(&uri),
         })
     }
+}
+
+/// Where github.com serves the file `name` of `repository`'s release
+/// `tag`.
+pub(crate) fn download_path(repository: &str, tag: &str, name: &str) -> String {
+    format!("/{repository}/releases/download/{tag}/{name}")
 }
 
 /// Host and path, for messages: no port, and no query, which on GitHub's

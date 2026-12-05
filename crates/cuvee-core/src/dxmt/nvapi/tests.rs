@@ -1,8 +1,6 @@
 //! NVAPI's places found, checked and patched in DLLs written byte by byte.
 
-pub(crate) mod pe;
-
-use pe::{
+use super::testing::{
     ABSOLUTE, ARCH_AT, ARCH_INFO, BRANCH_AT, CODE, DIR64, DISCARDABLE, Dll, FULL_NAME, NAME_AT,
     RDATA, READ_ONLY, TEXT,
 };

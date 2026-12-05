@@ -1,14 +1,440 @@
-//! File writes that never leave a half-written file behind.
+//! Every write the engine makes to a file or folder, and the one place
+//! that keeps them inside a sample disk.
+//!
+//! Production code writes only through this module: [`fs`] stands in for
+//! `std::fs`, with each function that changes the disk checked first. Every
+//! program that changes it is set up here whole, one function per use
+//! (`codesign_sign`, `ditto_copy`, `hdiutil_attach`, …), and handed out as
+//! a [`Program`] that takes no further argument; the `command_*` functions
+//! give the few that list or end processes or only read, each known by its
+//! path. Once [`confine_to`] has named a sample disk, each of them refuses
+//! a path that resolves outside it, with an error the engine reports.
+//! Until then they are `std::fs` and `Command` as they are. `scan::tests`
+//! fails on any write in production code that goes around them.
 
-use std::fs::{self, File, Permissions};
-use std::io::Write;
+use std::ffi::OsStr;
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 use crate::error::{Result, io_at};
 
 /// Suffix of the temporary file a write goes through before it is renamed
 /// over the target, so a crash leaves either the old or the new file.
 const TEMP_SUFFIX: &str = ".cuvee-tmp";
+/// How many links a path checked for a write may lead through: macOS's
+/// own limit, MAXSYMLINKS in <sys/param.h>, past which it gives up too.
+const MAX_LINKS: usize = 32;
+
+/// The sample disk every write of this process stays in, once named.
+static CONFINED_TO: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keeps every write of this process inside `root`, a sample disk's
+/// canonical folder. Set once and never undone; a later call naming
+/// another folder is refused with the one already set.
+pub(crate) fn confine_to(root: &Path) -> std::result::Result<(), PathBuf> {
+    let set = CONFINED_TO.get_or_init(|| root.to_path_buf());
+    if set == root {
+        Ok(())
+    } else {
+        Err(set.clone())
+    }
+}
+
+/// The sample disk writes are kept in, if one is named.
+pub(crate) fn confined_to() -> Option<&'static Path> {
+    CONFINED_TO.get().map(PathBuf::as_path)
+}
+
+/// Whether `path` may be written: always, unless writes are kept in a
+/// sample disk and `path` resolves outside it.
+pub(crate) fn may_write(path: &Path) -> io::Result<()> {
+    let Some(root) = confined_to() else {
+        return Ok(());
+    };
+    if resolved(path).is_some_and(|path| path.starts_with(root)) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is outside the sample disk {}, so Cuvee leaves it alone",
+                path.display(),
+                root.display()
+            ),
+        ))
+    }
+}
+
+/// `path` as a write to it lands: its deepest existing folder resolved
+/// through any link, then the names below it, a link among them that
+/// leads nowhere yet followed to where it leads. None when a name below
+/// is `..` or `.`, which no check can place, or when links lead to links
+/// more than [`MAX_LINKS`] times, as a loop does.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    resolved_within(path, MAX_LINKS)
+}
+
+fn resolved_within(path: &Path, links_left: usize) -> Option<PathBuf> {
+    let mut existing = path;
+    let mut below: Vec<&OsStr> = Vec::new();
+    loop {
+        if let Ok(mut resolved) = existing.canonicalize() {
+            resolved.extend(below.iter().rev());
+            return Some(resolved);
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(existing) {
+            // It is there, yet does not resolve: a link that leads nowhere
+            // yet, which a write would follow.
+            if !meta.is_symlink() {
+                return None;
+            }
+            let target = existing.parent()?.join(std::fs::read_link(existing).ok()?);
+            let mut resolved = resolved_within(&target, links_left.checked_sub(1)?)?;
+            resolved.extend(below.iter().rev());
+            return Some(resolved);
+        }
+        below.push(existing.file_name()?);
+        existing = existing.parent()?;
+    }
+}
+
+/// Options that open a file for writing without following a link at its
+/// last name, once writes are kept in a sample disk: a link put there
+/// after [`may_write`] looked then fails to open instead of leading out.
+/// On the Mac they open as `std::fs` does.
+fn opening_for_write() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    if confined_to().is_some() {
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed());
+    }
+    options
+}
+
+/// Apple's code signing tool, which ships with macOS.
+pub(crate) const CODESIGN: &str = "/usr/bin/codesign";
+/// The `codesign` requirement a framework signed by Apple itself meets.
+const APPLE_REQUIREMENT: &str = "-R=anchor apple";
+/// macOS's copier, which keeps symbolic links, modes and extended
+/// attributes, so a framework's signature still verifies after a copy. It
+/// unpacks zip files too.
+pub(crate) const DITTO: &str = "/usr/bin/ditto";
+/// macOS's bsdtar, which refuses `..` and absolute names unless told
+/// otherwise.
+pub(crate) const TAR: &str = "/usr/bin/tar";
+/// macOS's disk image tool. It needs no privileges to attach an image for
+/// the user.
+pub(crate) const HDIUTIL: &str = "/usr/bin/hdiutil";
+
+/// A program set up with every argument it takes, ready to run. It offers
+/// nothing but [`Program::output`], so no caller adds an argument, a path
+/// among them, that fsx has not checked.
+#[derive(Debug)]
+pub(crate) struct Program(Command);
+
+impl Program {
+    /// Runs the program and collects what it printed.
+    pub(crate) fn output(mut self) -> io::Result<Output> {
+        self.0.output()
+    }
+}
+
+/// `path`, if it is whole: one that starts at the root, so no name in it
+/// can be read as an option by the program it is handed to.
+fn whole(path: &Path) -> io::Result<&Path> {
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a full path", path.display()),
+        ))
+    }
+}
+
+/// `codesign` signing `path` ad hoc in place, under `identifier` when
+/// given: refused when [`may_write`] refuses `path`.
+pub(crate) fn codesign_sign(path: &Path, identifier: Option<&str>) -> io::Result<Program> {
+    may_write(whole(path)?)?;
+    let mut command = Command::new(CODESIGN);
+    command.args(["--force", "--sign", "-"]);
+    if let Some(identifier) = identifier {
+        command.arg("--identifier").arg(identifier);
+    }
+    command.arg(path);
+    Ok(Program(command))
+}
+
+/// `codesign` checking the signature of `path`, which it only reads.
+pub(crate) fn codesign_verify(path: &Path) -> io::Result<Program> {
+    let mut command = Command::new(CODESIGN);
+    command.arg("--verify").arg(whole(path)?);
+    Ok(Program(command))
+}
+
+/// `codesign` checking strictly that `path` is signed by Apple itself; it
+/// only reads.
+pub(crate) fn codesign_verify_apple(path: &Path) -> io::Result<Program> {
+    let mut command = Command::new(CODESIGN);
+    command
+        .args(["--verify", "--strict", APPLE_REQUIREMENT])
+        .arg(whole(path)?);
+    Ok(Program(command))
+}
+
+/// `ditto` copying the folder `from` to `to`: refused when [`may_write`]
+/// refuses `to`.
+pub(crate) fn ditto_copy(from: &Path, to: &Path) -> io::Result<Program> {
+    may_write(whole(to)?)?;
+    let mut command = Command::new(DITTO);
+    command.arg(whole(from)?).arg(to);
+    Ok(Program(command))
+}
+
+/// `ditto` unpacking the zip file `archive` into the folder `into`:
+/// refused when [`may_write`] refuses `into`.
+pub(crate) fn ditto_unzip(archive: &Path, into: &Path) -> io::Result<Program> {
+    may_write(whole(into)?)?;
+    let mut command = Command::new(DITTO);
+    command.args(["-x", "-k"]).arg(whole(archive)?).arg(into);
+    Ok(Program(command))
+}
+
+/// `tar` unpacking the gzipped `archive` into the folder `into`: refused
+/// when [`may_write`] refuses `into`.
+pub(crate) fn tar_extract(archive: &Path, into: &Path) -> io::Result<Program> {
+    may_write(whole(into)?)?;
+    let mut command = Command::new(TAR);
+    command
+        .args(["-x", "-z", "-f"])
+        .arg(whole(archive)?)
+        .arg("-C")
+        .arg(into);
+    Ok(Program(command))
+}
+
+/// `hdiutil` attaching `image` read-only at a new folder under
+/// `mount_root`, hidden from the Finder and not opened, answering in a
+/// property list: refused when [`may_write`] refuses `mount_root`.
+pub(crate) fn hdiutil_attach(image: &Path, mount_root: &Path) -> io::Result<Program> {
+    may_write(whole(mount_root)?)?;
+    let mut command = Command::new(HDIUTIL);
+    command
+        .arg("attach")
+        .arg(whole(image)?)
+        .args(["-readonly", "-nobrowse", "-noautoopen", "-mountrandom"])
+        .arg(mount_root)
+        .arg("-plist");
+    Ok(Program(command))
+}
+
+/// `hdiutil` detaching the image mounted at `target`, a folder or a disk,
+/// forced when `force` is set: refused when [`may_write`] refuses
+/// `target`.
+pub(crate) fn hdiutil_detach(target: &Path, force: bool) -> io::Result<Program> {
+    may_write(whole(target)?)?;
+    let mut command = Command::new(HDIUTIL);
+    command.arg("detach").arg(target);
+    if force {
+        command.arg("-force");
+    }
+    Ok(Program(command))
+}
+
+/// Process lister that ships with macOS; `comm` is the executable's path.
+pub(crate) const PS: &str = "/bin/ps";
+/// Lister of open files that ships with macOS.
+pub(crate) const LSOF: &str = "/usr/sbin/lsof";
+/// Signal sender that ships with macOS. Force Quit sends `-KILL`, which a
+/// leftover Wine process cannot ignore as the two seen ignored `-TERM`.
+pub(crate) const KILL: &str = "/bin/kill";
+/// macOS's settings tool, only ever asked to read.
+pub(crate) const DEFAULTS: &str = "/usr/bin/defaults";
+/// The only programs that list processes or the files they have open.
+const LISTING: &[&str] = &[PS, LSOF];
+/// The only programs started to read, which change no file.
+const READING: &[&str] = &[DEFAULTS];
+
+/// `program`, which only reads: refused unless it is one of [`READING`],
+/// or in a test build a stand-in among the test folders, wherever its
+/// path or a link leads.
+pub(crate) fn command_reading(program: &Path) -> io::Result<Command> {
+    let known = READING.iter().any(|known| Path::new(known) == program);
+    #[cfg(any(test, feature = "test-support"))]
+    let known = known || crate::testing::holds(program);
+    if known {
+        Ok(Command::new(program))
+    } else {
+        Err(not_one(program, "a program that only reads"))
+    }
+}
+
+/// The refusal to start `program`, which is not `what` it is asked as.
+fn not_one(program: impl AsRef<Path>, what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{} is not {what}", program.as_ref().display()),
+    )
+}
+
+/// `program`, which ends other processes: refused whenever writes are kept
+/// in a sample disk, where no process is the sample's to end.
+pub(crate) fn command_ending_processes(program: &str) -> io::Result<Command> {
+    if program != KILL {
+        return Err(not_one(program, "the program that ends processes"));
+    }
+    of_the_mac(program, "ended")
+}
+
+/// `program`, which lists the Mac's processes or the files they have open:
+/// refused whenever writes are kept in a sample disk, whose processes are
+/// made up.
+pub(crate) fn command_listing_processes(program: &str) -> io::Result<Command> {
+    if !LISTING.contains(&program) {
+        return Err(not_one(program, "a program that only lists processes"));
+    }
+    of_the_mac(program, "listed")
+}
+
+/// How many programs that list or end the Mac's processes this process
+/// has started, for tests to see that none was.
+#[cfg(test)]
+pub(crate) static PROCESS_PROGRAMS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// `program`, which acts on the Mac's processes as `done` says, unless
+/// writes are kept in a sample disk.
+fn of_the_mac(program: &str, done: &str) -> io::Result<Command> {
+    match confined_to() {
+        None => {
+            #[cfg(test)]
+            PROCESS_PROGRAMS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Command::new(program))
+        }
+        Some(root) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "no process of this Mac is {done} while Cuvee runs on the sample disk {}",
+                root.display()
+            ),
+        )),
+    }
+}
+
+/// `std::fs`, with every function that changes the disk checked by
+/// [`may_write`] first. Reading is as `std::fs` reads.
+pub(crate) mod fs {
+    use std::io;
+    use std::path::Path;
+
+    pub(crate) use std::fs::{
+        DirEntry, File, Permissions, metadata, read, read_dir, read_link, read_to_string,
+        symlink_metadata,
+    };
+
+    use super::{may_write, opening_for_write};
+
+    pub(crate) fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
+        use std::io::Write;
+        create(path)?.write_all(data.as_ref())
+    }
+
+    /// A new file at `path`, as `File::create` makes it.
+    pub(crate) fn create(path: impl AsRef<Path>) -> io::Result<File> {
+        open_with(path, |o| o.write(true).create(true).truncate(true))
+    }
+
+    /// `path` opened with the options `set` gives, which may write to it.
+    pub(crate) fn open_with(
+        path: impl AsRef<Path>,
+        set: impl FnOnce(&mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions,
+    ) -> io::Result<File> {
+        may_write(path.as_ref())?;
+        set(&mut opening_for_write()).open(path)
+    }
+
+    pub(crate) fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        may_write(from.as_ref())?;
+        may_write(to.as_ref())?;
+        std::fs::rename(from, to)
+    }
+
+    /// Copies `from` to `to` with its permissions, as `std::fs::copy`
+    /// does; on a sample disk without following a link at `to`.
+    pub(crate) fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
+        may_write(to.as_ref())?;
+        if super::confined_to().is_none() {
+            return std::fs::copy(from, to);
+        }
+        let mut source = File::open(from)?;
+        let permissions = source.metadata()?.permissions();
+        let mut copy = create(to)?;
+        let copied = io::copy(&mut source, &mut copy)?;
+        copy.set_permissions(permissions)?;
+        Ok(copied)
+    }
+
+    pub(crate) fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
+        may_write(link.as_ref())?;
+        std::fs::hard_link(original, link)
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the engine makes folders with their parents")
+    )]
+    pub(crate) fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::create_dir(path)
+    }
+
+    pub(crate) fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::create_dir_all(path)
+    }
+
+    /// A folder at `path`, made as the options `set` gives say.
+    pub(crate) fn create_dir_with(
+        path: impl AsRef<Path>,
+        set: impl FnOnce(&mut std::fs::DirBuilder) -> &mut std::fs::DirBuilder,
+    ) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        set(&mut std::fs::DirBuilder::new()).create(path)
+    }
+
+    pub(crate) fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::remove_file(path)
+    }
+
+    pub(crate) fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::remove_dir(path)
+    }
+
+    pub(crate) fn remove_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::remove_dir_all(path)
+    }
+
+    pub(crate) fn set_permissions(
+        path: impl AsRef<Path>,
+        permissions: Permissions,
+    ) -> io::Result<()> {
+        may_write(path.as_ref())?;
+        std::fs::set_permissions(path, permissions)
+    }
+
+    /// Sets when the file at `path` was last changed to `time`.
+    pub(crate) fn set_modified(
+        path: impl AsRef<Path>,
+        time: std::time::SystemTime,
+    ) -> io::Result<()> {
+        open_with(path, |o| o.write(true))?.set_modified(time)
+    }
+}
 
 pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(io_at(path))
@@ -19,7 +445,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
 pub(crate) fn write_atomically(
     path: &Path,
     data: &[u8],
-    permissions: Option<Permissions>,
+    permissions: Option<fs::Permissions>,
 ) -> Result<()> {
     let tmp = temp_path(path);
     let permissions = match fs::metadata(path) {
@@ -34,8 +460,12 @@ pub(crate) fn write_atomically(
 }
 
 /// Writes `data` to `path`, flushed to disk, replacing any file there.
-pub(crate) fn write_new(path: &Path, data: &[u8], permissions: Option<Permissions>) -> Result<()> {
-    let mut file = File::create(path).map_err(io_at(path))?;
+pub(crate) fn write_new(
+    path: &Path,
+    data: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> Result<()> {
+    let mut file = fs::create(path).map_err(io_at(path))?;
     file.write_all(data).map_err(io_at(path))?;
     file.sync_all().map_err(io_at(path))?;
     if let Some(permissions) = permissions {
@@ -87,63 +517,6 @@ pub(crate) fn temp_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::tempdir;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn replacement_keeps_the_mode_of_the_replaced_file() {
-        let dir = tempdir();
-        let path = dir.path().join("lib.so");
-        fs::write(&path, b"old").unwrap();
-        fs::set_permissions(&path, Permissions::from_mode(0o751)).unwrap();
-        write_atomically(&path, b"new", None).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o751
-        );
-        assert!(!temp_path(&path).exists());
-    }
-
-    #[test]
-    fn a_note_is_written_whole_into_a_folder_made_for_it() {
-        let dir = tempdir();
-        let path = dir.path().join("keep/notes/record");
-        write_note(&path, b"one\n").unwrap();
-        write_note(&path, b"two\n").unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"two\n");
-        fs::write(dir.path().join("file"), b"").unwrap();
-        let error = write_note(&dir.path().join("file/record"), b"").unwrap_err();
-        assert!(error.contains("could not be created"), "{error}");
-    }
-
-    #[test]
-    fn removing_a_file_that_is_gone_is_not_an_error_but_any_other_failure_is() {
-        let dir = tempdir();
-        let path = dir.path().join("marker");
-        fs::write(&path, b"").unwrap();
-        remove_if_present(&path).unwrap();
-        assert!(!path.exists());
-        remove_if_present(&path).unwrap();
-        let error = remove_if_present(dir.path()).unwrap_err();
-        assert!(error.contains("could not be removed"), "{error}");
-        assert!(dir.path().exists());
-    }
-
-    #[test]
-    fn copy_creates_folders_and_keeps_the_source_mode() {
-        let dir = tempdir();
-        let from = dir.path().join("a");
-        fs::write(&from, b"bytes").unwrap();
-        fs::set_permissions(&from, Permissions::from_mode(0o755)).unwrap();
-        let to = dir.path().join("x/y/a");
-        copy_atomically(&from, &to).unwrap();
-        assert_eq!(fs::read(&to).unwrap(), b"bytes");
-        assert_eq!(
-            fs::metadata(&to).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-    }
-}
+mod scan;
+#[cfg(test)]
+mod tests;

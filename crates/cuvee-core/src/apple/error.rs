@@ -97,6 +97,26 @@ pub(crate) struct Answer {
 }
 
 impl AppleError {
+    /// What the engine says when Apple's listing answers HTTP `status`
+    /// with `content_type` and no JSON, as a sign-in page does once
+    /// Apple's session has ended.
+    pub fn listing_not_json(status: u16, content_type: Option<String>) -> AppleError {
+        AppleError::listing(
+            ListingError::NotJson,
+            Answer {
+                at: super::http::listing_place(),
+                status,
+                content_type,
+            },
+        )
+    }
+
+    /// What the engine says when Apple lists `name` with the file `path`,
+    /// which is not a disk image path.
+    pub fn listing_with_file(name: String, path: String) -> AppleError {
+        AppleError::UnexpectedListing(ListingError::UnexpectedPath { name, path })
+    }
+
     /// The error for a listing Apple answered as `answer` that holds no
     /// GPTK to download, or that shows the session has ended: one that is
     /// not JSON (a sign-in page) or has a result code other than success,

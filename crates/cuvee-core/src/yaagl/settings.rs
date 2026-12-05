@@ -7,7 +7,7 @@
 //! every other byte of the file stays as it was. A user who had set DXMT's
 //! NVIDIA mode or the GPU options before keeps them after a restore.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::PathBuf;
 
 use crate::fsx;

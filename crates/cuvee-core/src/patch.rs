@@ -7,11 +7,10 @@
 //! build it came from; a file with patched sites is never kept as an
 //! original.
 
+use crate::fsx::fs;
 use std::collections::BTreeSet;
-use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::fsx;
 use crate::macho::{self, Image};
@@ -21,7 +20,7 @@ use crate::report::{FileReport, FileState, Outcome, WRITTEN_AGAIN_UNCHANGED};
 /// Signs and checks binaries. The engine signs after every change because
 /// macOS refuses to load a Mach-O whose code no longer matches its
 /// signature.
-pub trait Signer: Send + Sync {
+pub(crate) trait Signer: Send + Sync {
     /// Signs `path` ad hoc, replacing any signature, under `identifier`
     /// when given.
     fn sign(&self, path: &Path, identifier: Option<&str>) -> Result<(), String>;
@@ -29,31 +28,24 @@ pub trait Signer: Send + Sync {
     fn verify(&self, path: &Path) -> Result<(), String>;
 }
 
-/// Apple's codesign tool, which ships with macOS.
-const CODESIGN: &str = "/usr/bin/codesign";
-
 /// [`Signer`] backed by `/usr/bin/codesign`.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Codesign;
 
 impl Signer for Codesign {
     fn sign(&self, path: &Path, identifier: Option<&str>) -> Result<(), String> {
-        let mut args = vec!["--force", "--sign", "-"];
-        if let Some(identifier) = identifier {
-            args.extend(["--identifier", identifier]);
-        }
-        run_codesign(&args, path)
+        run_codesign(crate::fsx::codesign_sign(path, identifier))
     }
 
     fn verify(&self, path: &Path) -> Result<(), String> {
-        run_codesign(&["--verify"], path)
+        run_codesign(crate::fsx::codesign_verify(path))
     }
 }
 
-pub(crate) fn run_codesign(args: &[&str], path: &Path) -> Result<(), String> {
-    let output = Command::new(CODESIGN)
-        .args(args)
-        .arg(path)
+/// Runs `codesign` as fsx set it up; a failure is what it printed.
+pub(crate) fn run_codesign(codesign: std::io::Result<crate::fsx::Program>) -> Result<(), String> {
+    let output = codesign
+        .map_err(|e| e.to_string())?
         .output()
         .map_err(|e| format!("codesign could not be started: {e}"))?;
     if output.status.success() {

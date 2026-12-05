@@ -5,7 +5,7 @@
 //! set, and accepted only while D3DMetal carries Apple's own signature. Anything else is refused, so a
 //! new layout is looked at before it is installed.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 
 use crate::patch::{Codesign, run_codesign};
@@ -36,8 +36,6 @@ const MODULE_SETS: [&[&str]; 2] = [GPTK_4_MODULES, GPTK_3_MODULES];
 /// install, or already under its own.
 pub(super) const NVNGX: &str = "nvngx";
 pub(super) const NVNGX_ON_METALFX: &str = "nvngx-on-metalfx";
-/// `codesign` requirement a framework signed by Apple itself meets.
-const APPLE_REQUIREMENT: &str = "-R=anchor apple";
 /// The Finder's folder notes, which an image may carry anywhere and which
 /// are never code.
 const FINDER_NOTES: &str = ".DS_Store";
@@ -50,7 +48,7 @@ pub trait Verifier: Send + Sync {
 /// `codesign --verify --strict` with Apple's anchor as the requirement.
 impl Verifier for Codesign {
     fn verify_apple(&self, framework: &Path) -> Result<(), String> {
-        run_codesign(&["--verify", "--strict", APPLE_REQUIREMENT], framework)
+        run_codesign(crate::fsx::codesign_verify_apple(framework))
     }
 }
 

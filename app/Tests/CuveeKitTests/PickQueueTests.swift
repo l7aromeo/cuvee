@@ -344,7 +344,8 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     let page = try runner(model, preview)
     #expect(
         model.dxmtD3D12Eligibility(for: page)
-            == .unavailable("0123abc is not among DXMT's listed builds. Pick a build to change Direct3D 12."))
+            == .unavailable(
+                "0123abc is not among DXMT's listed builds. Choose a build in Build above to change Direct3D 12."))
     #expect(!model.canPickDXMTD3D12(for: page))
     model.pickDXMTD3D12(false, for: page)
     #expect(model.tickedCount == 0)

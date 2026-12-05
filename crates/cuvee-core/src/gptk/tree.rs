@@ -7,18 +7,14 @@
 //! renames through a `.cuvee-previous` folder, and [`repair`] finishes or
 //! undoes a swap a crash interrupted.
 
+use crate::fsx::fs;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Map, Value};
 
 use crate::digest;
 
-/// macOS's copier, which keeps symbolic links, modes and extended
-/// attributes, so a framework's signature still verifies after a copy.
-const DITTO: &str = "/usr/bin/ditto";
 /// Suffixes of the folders beside the GPTK folder during an install: the
 /// new tree being built, and the old one between the two renames.
 const INCOMING: &str = ".cuvee-incoming";
@@ -36,11 +32,10 @@ pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     if to.exists() {
         return Err(format!("{} already exists", to.display()));
     }
-    let output = Command::new(DITTO)
-        .arg(from)
-        .arg(to)
+    let output = crate::fsx::ditto_copy(from, to)
+        .map_err(|e| e.to_string())?
         .output()
-        .map_err(|e| format!("{DITTO} could not be run: {e}"))?;
+        .map_err(|e| format!("{} could not be run: {e}", crate::fsx::DITTO))?;
     if output.status.success() {
         Ok(())
     } else {

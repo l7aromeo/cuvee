@@ -2,8 +2,10 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::process::Command;
 
 use super::*;
+use crate::fsx::{DITTO, TAR};
 use crate::testing::tempdir;
 
 pub(super) mod zips;

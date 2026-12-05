@@ -10,7 +10,7 @@
 //! 4. `winemetal.so` is signed ad hoc and its signature checked; a signer
 //!    that fails refuses the build.
 
-use std::fs;
+use crate::fsx::fs;
 
 use super::DxmtPayload;
 use super::error::{DxmtError, io_at};

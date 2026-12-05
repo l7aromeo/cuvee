@@ -25,6 +25,8 @@ pub(crate) const FULL_NAME: Range<u32> = 64..75;
 pub(crate) const NAME_AT: u32 = 66;
 /// The branch format in `.rdata`.
 pub(crate) const BRANCH_AT: u32 = 10;
+/// Free room in `.rdata` where a variant puts a second string.
+pub(crate) const NAME_COPY_AT: u32 = 32;
 
 const HEADERS: usize = 0x400;
 const FILE_ALIGNMENT: usize = 0x200;
@@ -95,6 +97,28 @@ impl Dll {
             relocations: vec![(TEXT, 0, DIR64), (RDATA, 24, DIR64), (RDATA, 0, ABSOLUTE)],
             signed: false,
         }
+    }
+
+    /// DXMT's NVAPI as its builds before GetFullName ship it: no code names
+    /// a card or checks the architecture.
+    pub(crate) fn names_no_card() -> Dll {
+        let mut dll = Dll::shipped();
+        for code in [ARCH_INFO, FULL_NAME] {
+            dll.put(
+                TEXT,
+                code.start,
+                &vec![0xcc; (code.end - code.start) as usize],
+            );
+        }
+        dll
+    }
+
+    /// DXMT's NVAPI as shipped with `name` in `.rdata` too, as DXMT
+    /// f0f9000's build has its card name, so Cuvee cannot patch it.
+    pub(crate) fn names_card_twice(name: &[u8]) -> Dll {
+        let mut dll = Dll::shipped();
+        dll.put(RDATA, NAME_COPY_AT, name);
+        dll
     }
 
     /// Adds a section; returns its index.

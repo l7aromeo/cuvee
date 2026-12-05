@@ -1,5 +1,7 @@
 import Foundation
 
+@testable import CuveeKit
+
 // What games are told in the sample, modelled on the developer Mac's
 // readings: CrossOver Preview still on the earlier identity, with
 // apple_gptk's DXGI on the RTX 4090's id. DXMT's NVAPI, in lib/dxmt and in a

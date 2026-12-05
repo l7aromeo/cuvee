@@ -17,7 +17,7 @@
 //!    shipped otherwise, with the reason. So an install takes the copy for
 //!    its runner and card, and the folders it copies whole hold none.
 
-use std::fs::{self, DirBuilder};
+use crate::fsx::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
@@ -111,12 +111,10 @@ impl DxmtPayload {
             kind.check(&data)
                 .map_err(|why| DxmtError::WrongFile { file: label, why })?;
         }
-        let mut builder = DirBuilder::new();
-        builder.mode(PRIVATE);
-        builder.create(into).map_err(io_at(into))?;
+        fs::create_dir_with(into, |b| b.mode(PRIVATE)).map_err(io_at(into))?;
         for folder in [X86_64_WINDOWS, I386_WINDOWS, X86_64_UNIX] {
             let dir = into.join(folder);
-            builder.create(&dir).map_err(io_at(&dir))?;
+            fs::create_dir_with(&dir, |b| b.mode(PRIVATE)).map_err(io_at(&dir))?;
         }
         for (path, folder, name, _) in &picked {
             if (*folder, *name) == (X86_64_WINDOWS, NVAPI) {
@@ -128,9 +126,8 @@ impl DxmtPayload {
         let shipped_path = x86_64.join(NVAPI);
         let shipped = fs::read(&shipped_path).map_err(io_at(&shipped_path))?;
         let nvapi_dir = into.join(NVAPI_DIR);
-        builder.create(&nvapi_dir).map_err(io_at(&nvapi_dir))?;
+        fs::create_dir_with(&nvapi_dir, |b| b.mode(PRIVATE)).map_err(io_at(&nvapi_dir))?;
         // Each copy's kind and card folders, made as they are needed.
-        builder.recursive(true);
         // A copy Cuvee cannot patch, or one that names no card, is kept as
         // DXMT ships it. What each tells is read from the file it installs
         // (`install::view`), never kept here.
@@ -140,7 +137,8 @@ impl DxmtPayload {
                     .unwrap_or_else(|_| shipped.clone());
                 let to = nvapi_dll(into, runner, card);
                 if let Some(dir) = to.parent() {
-                    builder.create(dir).map_err(io_at(dir))?;
+                    fs::create_dir_with(dir, |b| b.mode(PRIVATE).recursive(true))
+                        .map_err(io_at(dir))?;
                 }
                 fs::write(&to, data).map_err(io_at(&to))?;
             }
@@ -311,5 +309,17 @@ fn is_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
 }
 
+/// Made-up DXMT builds, for tests and the sample disks.
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is the test's failure"
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "some parts serve only core's own tests")
+)]
+pub(crate) mod testing;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

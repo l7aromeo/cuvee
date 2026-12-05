@@ -1,9 +1,9 @@
 //! CrossOver installs: finding and validating the bundle, the binaries the
 //! engine patches in it, and the conditions under which it must not.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::OnceLock;
 
 use crate::app_management;
@@ -34,13 +34,6 @@ const CODE_RESOURCES: &str = "_CodeSignature/CodeResources";
 /// has opened it and Gatekeeper accepted it.
 const QUARANTINE_ATTR: &str = "com.apple.quarantine";
 const QUARANTINE_USER_APPROVED: u32 = 0x0040;
-/// Process lister that ships with macOS; `comm` is the executable's path.
-const PS: &str = "/bin/ps";
-/// Lister of open files that ships with macOS.
-const LSOF: &str = "/usr/sbin/lsof";
-/// Signal sender that ships with macOS. Force Quit sends `-KILL`, which a
-/// leftover Wine process cannot ignore as the two seen ignored `-TERM`.
-const KILL: &str = "/bin/kill";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrossOverInstall {
@@ -572,9 +565,8 @@ pub(crate) struct Ps;
 
 impl ProcessProbe for Ps {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
-        let output = Command::new(PS)
-            .args(["-axww", "-o", "comm="])
-            .output()
+        let output = crate::fsx::command_listing_processes(crate::fsx::PS)
+            .and_then(|mut ps| ps.args(["-axww", "-o", "comm="]).output())
             .map_err(|e| format!("ps could not be started: {e}"))?;
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
@@ -588,15 +580,13 @@ impl ProcessProbe for Ps {
     fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
         listed_wine_processes(
             || {
-                Command::new(PS)
-                    .args(["-axww", "-o", "pid=,comm="])
-                    .output()
+                crate::fsx::command_listing_processes(crate::fsx::PS)
+                    .and_then(|mut ps| ps.args(["-axww", "-o", "pid=,comm="]).output())
                     .map_err(|e| format!("ps could not be started: {e}"))
             },
             |pids| {
-                Command::new(LSOF)
-                    .args(["-n", "-P", "-F", "pn", "-p", pids])
-                    .output()
+                crate::fsx::command_listing_processes(crate::fsx::LSOF)
+                    .and_then(|mut lsof| lsof.args(["-n", "-P", "-F", "pn", "-p", pids]).output())
                     .map_err(|e| format!("lsof could not be started: {e}"))
             },
         )
@@ -604,9 +594,8 @@ impl ProcessProbe for Ps {
 
     fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
         signalled(
-            Command::new(KILL)
-                .args(["-KILL", &pid.to_string()])
-                .output()
+            crate::fsx::command_ending_processes(crate::fsx::KILL)
+                .and_then(|mut kill| kill.args(["-KILL", &pid.to_string()]).output())
                 .map_err(|e| format!("kill could not be started: {e}")),
         )
     }
@@ -660,9 +649,18 @@ fn listed_wine_processes(
 }
 
 /// Made-up CrossOver bundles.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is the test's failure"
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "some parts serve only core's own tests")
+)]
 pub(crate) mod testing {
-    use std::fs;
+    use crate::fsx::fs;
     use std::path::Path;
 
     use crate::macho::testing::image;
@@ -720,6 +718,14 @@ pub(crate) mod testing {
         fs::write(unix.join("win32u.so"), image(&win32u, VENDOR)).unwrap();
     }
 }
+
+mod sample;
+
+#[cfg(test)]
+pub(crate) use sample::CANNOT_END;
+pub(crate) use sample::SampleProcesses;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use sample::{PROCESSES_FILE, Running, testing as sample_testing};
 
 #[cfg(test)]
 mod tests;

@@ -229,14 +229,26 @@ final class PlanFlowTests: UITestCase {
         app.buttons.labeled("CrossOver").click()
         let card = app.descendants(matching: .any).identified(AccessibilityID.runnerGamesSee)
         // CrossOver as shipped, the RTX 4090 picked: Wine tells the Apple
-        // GPU, and D3DMetal's NVAPI the 4090 with its own driver. D3DMetal's
-        // DXGI is decided per bottle, so the runner leaves it out.
+        // GPU, and each GPTK folder's NVAPI the 4090 with its own driver,
+        // named by its folder as the two read apart. D3DMetal 4.0b3's DXGI
+        // is decided per bottle, so the runner leaves it out; 3.0's names
+        // the Apple GPU's device for every bottle.
         XCTAssertTrue(
             card.staticTexts.showing("Wine reports the Apple GPU, not the RTX 4090.").waitForExistence(
                 timeout: Self.timeout))
         XCTAssertTrue(
-            card.staticTexts.showing("D3DMetal's NVAPI reports driver 576.02 (r616_41), not the RTX 4090's.").exists)
-        XCTAssertFalse(card.staticTexts.containing("D3DMetal's DXGI").exists, "the runner warns about a bottle's DXGI")
+            card.staticTexts.showing(
+                "D3DMetal's NVAPI in apple_gptk reports driver 576.02 (r616_41), not the RTX 4090's."
+            ).exists)
+        XCTAssertTrue(
+            card.staticTexts.showing(
+                "D3DMetal's NVAPI in apple_gptk3 reports driver 561.09 (r560_88--11), not the RTX 4090's."
+            ).exists)
+        XCTAssertTrue(
+            card.staticTexts.showing("D3DMetal's DXGI in apple_gptk3 reports device 66AF, not the RTX 4090.").exists)
+        XCTAssertFalse(
+            card.staticTexts.containing("D3DMetal's DXGI in apple_gptk ").exists,
+            "the runner warns about a bottle's DXGI")
         // Wine's reason is said once, in what is left to do.
         XCTAssertFalse(card.staticTexts.showing("Wine reports the Apple GPU, as Metal names it.").exists)
         let action = card.staticTexts.matching(NSPredicate(format: "value == %@", "Apply the GPU identity."))
@@ -260,6 +272,10 @@ final class PlanFlowTests: UITestCase {
         let chip = card.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "NVAPI · RTX 4090 / no card:")).firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: Self.timeout))
+        // D3DMetal's DXGI reads only its PCI device id, and tells it.
+        let dxgi = card.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "DXGI · device 66AF:")).firstMatch
+        XCTAssertTrue(dxgi.exists, "the DXGI chip does not tell its device id")
         XCTAssertTrue(card.staticTexts.showing("DXMT's NVAPI names no card, not the RTX 4090.").exists)
         let fix = card.staticTexts.matching(
             NSPredicate(format: "value == %@", "Install Cuvee's DXMT, whose NVAPI tells the runner's card."))

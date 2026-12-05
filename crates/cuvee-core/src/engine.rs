@@ -3,14 +3,15 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use crate::app_management;
 use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange, SwitchStep};
 use crate::crossover::{
-    self, CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, WineProcess,
+    self, CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, SampleProcesses,
+    WineProcess,
 };
 use crate::downloads;
 use crate::dxmt::{NvapiIdentity, nvapi};
@@ -25,7 +26,7 @@ use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
 use crate::report::{FileReport, Outcome, Report, Summary};
 use crate::runner::{self, GptkView, Runner, RunnerKind};
-use crate::signing::{self, KeyStore};
+use crate::signing::{self, KeyStore, MemoryKeyStore};
 use crate::yaagl::{self, YaaglInstall};
 
 /// How many times the Wine processes are listed after Force Quit before one
@@ -47,7 +48,7 @@ fn dxmt_card(bottle: &Bottle) -> Option<Card> {
     if nvapi.copier != Some(Copier::Dxmt) || nvapi.file.after != crate::report::FileState::Patched {
         return None;
     }
-    let data = std::fs::read(mirror::in_bottle(&bottle.dir, mirror::NVAPI_DLL)).ok()?;
+    let data = crate::fsx::fs::read(mirror::in_bottle(&bottle.dir, mirror::NVAPI_DLL)).ok()?;
     match nvapi::tells(&data, bottle.family.identities()) {
         NvapiIdentity::Patched { card } => Some(card),
         // A copy left as shipped, or of a build that names no card, tells
@@ -148,6 +149,9 @@ pub struct Engine {
     /// This Mac's macOS major version, which decides whether the GPTK
     /// bottle step turns DLSS on.
     macos_major: Option<u32>,
+    /// A sample disk's made-up processes, which `processes` lists; None
+    /// on a real Mac.
+    sample_processes: Option<Arc<SampleProcesses>>,
 }
 
 impl Engine {
@@ -165,7 +169,49 @@ impl Engine {
             bundle_write: app_management::try_write,
             verifier: Box::new(Codesign),
             macos_major: crate::macos::major(),
+            sample_processes: None,
         }
+    }
+
+    /// The engine for the app's sample mode, on the sample disk at `root`:
+    /// every folder it reads is in the disk ([`Paths::sample`]), a runner
+    /// or bottle a caller names off it is refused, every write of this
+    /// process is kept in it, GitHub is read from the
+    /// answers the disk holds and no network request leaves, and the only
+    /// processes are the ones the disk makes up: the Mac's are never
+    /// listed or ended. Cuvee's signing key is kept in memory, never in the
+    /// Keychain. Signing and checking signatures run as on a real Mac. The
+    /// permissions the disk declares its build left to set are set on
+    /// opening it. Each process runs on one disk at most.
+    pub fn sample(root: &Path) -> Result<Engine> {
+        let paths = Paths::sample(root)?;
+        let disk = root.canonicalize().map_err(crate::error::io_at(root))?;
+        crate::fsx::confine_to(&disk).map_err(|set| Error::NotSampleDisk {
+            path: disk.clone(),
+            why: format!("this process runs on the sample disk {}", set.display()),
+        })?;
+        crate::sample_launch::apply_locks(&disk)?;
+        let processes = SampleProcesses::of_sample_disk(&disk)?;
+        Ok(Engine {
+            sample_processes: Some(Arc::clone(&processes)),
+            key_store: Some(Box::new(MemoryKeyStore::default())),
+            processes: Box::new(processes),
+            github: GithubClient::on_sample_disk(&disk)?,
+            ..Engine::new(paths)
+        })
+    }
+
+    /// Opens or quits the sample disk's runner at `runner`, as the user
+    /// would; only an engine on a sample disk has runners to open.
+    pub fn set_sample_running(&self, runner: &Path, running: bool) -> Result<()> {
+        let processes = self
+            .sample_processes
+            .as_ref()
+            .ok_or_else(|| Error::NotSampleDisk {
+                path: runner.to_path_buf(),
+                why: "only Cuvee running on a sample disk opens and quits its runners".into(),
+            })?;
+        processes.set_running(runner, running)
     }
 
     /// Runs as if on macOS `major`, or on one whose version cannot be
@@ -183,13 +229,19 @@ impl Engine {
         self
     }
 
-    /// Checks GPTK's D3DMetal for Apple's signature with `verifier`.
+    /// Checks GPTK's D3DMetal for Apple's signature with `verifier`, so a
+    /// test can accept a made-up D3DMetal. Never in a release: it can
+    /// replace that check.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_verifier(mut self, verifier: Box<dyn Verifier>) -> Engine {
         self.verifier = verifier;
         self
     }
 
-    pub fn with_signer(mut self, signer: Box<dyn Signer>) -> Engine {
+    /// Signs changed binaries with `signer`, so a test can make signing
+    /// fail. Never in a release: it can replace the signing.
+    #[cfg(test)]
+    pub(crate) fn with_signer(mut self, signer: Box<dyn Signer>) -> Engine {
         self.signer = signer;
         self
     }
@@ -208,16 +260,24 @@ impl Engine {
         app_management::probe_with(dirs, &self.bundle_write)
     }
 
+    /// Lists and ends runner processes with `processes`, so a test can
+    /// stand in for them. Never in a release: it decides what counts as
+    /// running and what Force Quit may end.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_process_probe(mut self, processes: Box<dyn ProcessProbe>) -> Engine {
         self.processes = processes;
         self
     }
 
+    /// Talks to Apple through `apple`, so a test can answer as Apple.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_apple(mut self, apple: AppleClient) -> Engine {
         self.apple = apple;
         self
     }
 
+    /// Reads GitHub through `github`, so a test can answer as GitHub.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_github(mut self, github: GithubClient) -> Engine {
         self.github = github;
         self
@@ -452,6 +512,7 @@ impl Engine {
 
     /// A runner picked by hand: a CrossOver app or a Yaagl folder.
     pub fn inspect_runner(&self, path: &Path) -> Result<Runner> {
+        self.admit([path])?;
         if let Some(yaagl) = yaagl::inspect(path) {
             return Ok(self.yaagl_view(&yaagl));
         }
@@ -467,7 +528,17 @@ impl Engine {
     /// family. Only CrossOver has bottles: Yaagl's prefix is part of the
     /// Yaagl runner.
     pub fn bottle_at(&self, dir: &Path) -> Result<Bottle> {
+        self.admit([dir])?;
         self.inspect_bottle(dir, RunnerKind::CrossOver.identities())
+    }
+
+    /// Refuses the first of `paths`, each named by the caller, that this
+    /// engine may not read: on a sample disk one off it, so a sample reads
+    /// the disk alone whoever calls; on the Mac every path is taken.
+    fn admit<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> Result<()> {
+        paths
+            .into_iter()
+            .try_for_each(|path| self.paths.admits_pick(path))
     }
 
     fn crossover_view(&self, install: &CrossOverInstall) -> Runner {
@@ -550,6 +621,7 @@ impl Engine {
     /// `card`, the card picked for the runner, with what makes it tell it.
     /// The rules are in the `games_see` module.
     pub fn games_see(&self, runner: &Path, card: Card) -> Result<GamesSee> {
+        self.admit([runner])?;
         if let Some(install) = yaagl::inspect(runner) {
             return Ok(games_see::yaagl(&self.paths, &install, card));
         }
@@ -562,6 +634,7 @@ impl Engine {
     /// settings, read from the files as they are now. A Yaagl folder runs no
     /// bottle.
     pub fn games_see_bottle(&self, bottle: &Path, runner: &Path, card: Card) -> Result<GamesSee> {
+        self.admit([bottle, runner])?;
         let settings = bottle::gpu_settings(bottle)?;
         if yaagl::inspect(runner).is_some() {
             return Err(Error::NotRunner {
@@ -641,6 +714,7 @@ impl Engine {
     /// Checks everything a job names, then the blockers, before anything is
     /// touched.
     fn prepare_job(&self, runner: &Path, bottles: &[PathBuf]) -> Result<Prepared> {
+        self.admit(std::iter::once(runner).chain(bottles.iter().map(PathBuf::as_path)))?;
         if let Some(install) = yaagl::inspect(runner) {
             if let Some(bottle) = bottles.first() {
                 return Err(Error::NoBottles {
@@ -694,6 +768,10 @@ impl Engine {
         paths
             .iter()
             .map(|path| {
+                // A path the engine may not read holds no runner it knows.
+                if self.admit([path.as_path()]).is_err() {
+                    return (path.clone(), None);
+                }
                 let blockers = match yaagl::inspect(path) {
                     Some(yaagl) => Some(yaagl.running(&self.paths, &processes)),
                     None => crossover::inspect(path)

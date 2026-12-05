@@ -6,8 +6,8 @@
 //! The root's private key signs the leaf once and is then dropped, so a
 //! leaked leaf key can sign DLLs but cannot issue further certificates.
 
+use crate::fsx::fs;
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
@@ -34,7 +34,7 @@ pub(crate) const KEY_BITS: usize = 3072;
 /// The step a job shows while it reads the signing key. macOS may hold the
 /// read until the user answers its Keychain prompt, so the window says what
 /// the run waits on rather than an earlier step.
-pub(crate) const KEYCHAIN_STEP: &str = "Waiting for the Keychain to open Cuvee's signing key";
+pub const KEYCHAIN_STEP: &str = "Waiting for the Keychain to open Cuvee's signing key";
 /// How long both certificates are valid: ten 365-day years, in seconds.
 /// Long, because the root's key is dropped once it has issued the leaf:
 /// a new leaf needs a new root, registered again in every bottle.
@@ -61,14 +61,14 @@ pub trait KeyStore: Send + Sync {
     fn save(&self, key: &[u8]) -> Result<(), String>;
 }
 
-/// A [`KeyStore`] in memory, for tests.
-#[cfg(test)]
+/// A [`KeyStore`] in memory, gone when the process ends: the key of an
+/// engine on a sample disk, so sample mode never makes or reads a Keychain
+/// item, and the tests'.
 #[derive(Default)]
 pub(crate) struct MemoryKeyStore {
     key: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
-#[cfg(test)]
 impl KeyStore for MemoryKeyStore {
     fn load(&self) -> Result<Option<Vec<u8>>, String> {
         let key = self.key.lock().map_err(|_| POISONED.to_owned())?;
@@ -83,7 +83,6 @@ impl KeyStore for MemoryKeyStore {
 }
 
 /// Why a [`MemoryKeyStore`] cannot be used: a thread panicked holding it.
-#[cfg(test)]
 const POISONED: &str = "the key store was left unusable by a crash";
 
 /// Why the signing chain could not be loaded or made.
@@ -410,7 +409,7 @@ pub(crate) mod testing {
     pub(crate) fn kept(dir: &std::path::Path, identity: &SigningIdentity) -> super::MemoryKeyStore {
         use super::KeyStore;
         use rsa::pkcs8::EncodePrivateKey;
-        std::fs::create_dir_all(dir).unwrap();
+        crate::fsx::fs::create_dir_all(dir).unwrap();
         super::write_certificate(&dir.join(super::ROOT_FILE), &identity.root).unwrap();
         super::write_certificate(&dir.join(super::LEAF_FILE), &identity.leaf).unwrap();
         let store = super::MemoryKeyStore::default();

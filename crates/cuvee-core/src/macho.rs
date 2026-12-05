@@ -367,6 +367,54 @@ pub(crate) mod testing {
         out
     }
 
+    /// `data`, an image built here, as a linker leaves it before signing:
+    /// without its code signature command or the bytes that command
+    /// covers, which end the file. codesign refuses the made-up signature
+    /// the builders write, and signs this. An image with no such command
+    /// comes back as it is.
+    pub(crate) fn unsigned(data: &[u8]) -> Vec<u8> {
+        let ncmds = read_u32(data, 16).unwrap() as usize;
+        let sizeofcmds = read_u32(data, 20).unwrap() as usize;
+        let mut commands = Vec::new();
+        let mut signature = None;
+        let mut at = HEADER_LEN;
+        for _ in 0..ncmds {
+            let cmd = read_u32(data, at).unwrap();
+            let size = read_u32(data, at + 4).unwrap() as usize;
+            if cmd == LC_CODE_SIGNATURE {
+                signature = Some((
+                    read_u32(data, at + 8).unwrap() as usize,
+                    read_u32(data, at + 12).unwrap() as usize,
+                ));
+            } else {
+                commands.push(data[at..at + size].to_vec());
+            }
+            at += size;
+        }
+        let Some((start, len)) = signature else {
+            return data.to_vec();
+        };
+        assert_eq!(start + len, data.len(), "the signature ends the file");
+        for command in &mut commands {
+            if read_u32(command, 0) == Some(LC_SEGMENT_64)
+                && name16(command, 8).as_deref() == Some(LINKEDIT)
+            {
+                // vmsize and filesize: the signature leaves __LINKEDIT.
+                for field in [32, 48] {
+                    let size = read_u64(command, field).unwrap() - len as u64;
+                    command[field..field + 8].copy_from_slice(&size.to_le_bytes());
+                }
+            }
+        }
+        let commands = commands.concat();
+        let mut out = data[..start].to_vec();
+        out[16..20].copy_from_slice(&(ncmds as u32 - 1).to_le_bytes());
+        out[20..24].copy_from_slice(&(commands.len() as u32).to_le_bytes());
+        out[HEADER_LEN..HEADER_LEN + sizeofcmds].fill(0);
+        out[HEADER_LEN..HEADER_LEN + commands.len()].copy_from_slice(&commands);
+        out
+    }
+
     /// One section of a segment command: `(name, addr, size, offset, flags)`.
     pub(crate) type SectionSpec<'a> = (&'a [u8], u64, u64, u32, u32);
 
@@ -678,5 +726,56 @@ mod tests {
         let mut b = a.clone();
         b[HEADER_LEN + 24] ^= 1; // __TEXT vmaddr
         assert!(same_build(&a, &b, &[]).is_err());
+    }
+
+    #[test]
+    fn codesign_signs_an_image_without_its_made_up_signature() {
+        use crate::patch::{Codesign, Signer};
+        let dir = crate::testing::tempdir();
+        let made_up = dir.path().join("made-up");
+        let data = image(&[0x90; 64], b"VENDOR LINKEDIT");
+        std::fs::write(&made_up, &data).unwrap();
+        assert!(
+            Codesign.sign(&made_up, None).is_err(),
+            "codesign refuses it"
+        );
+        let unsigned = dir.path().join("unsigned");
+        let stripped = super::testing::unsigned(&data);
+        std::fs::write(&unsigned, &stripped).unwrap();
+        Codesign.sign(&unsigned, None).unwrap();
+        Codesign.verify(&unsigned).unwrap();
+        let signed = std::fs::read(&unsigned).unwrap();
+        let text = Image::parse(&signed)
+            .unwrap()
+            .section("__TEXT", "__text")
+            .unwrap()
+            .file_range();
+        assert_eq!(signed[text.clone()], data[text], "the code is untouched");
+    }
+
+    #[test]
+    fn an_unsigned_image_loses_only_its_signature_and_the_bytes_it_covered() {
+        let data = image(&[0x90; 64], b"SIGNATURE");
+        let stripped = super::testing::unsigned(&data);
+        assert_eq!(stripped.len(), data.len() - b"SIGNATURE".len());
+        // One command fewer, 16 bytes fewer of them.
+        assert_eq!(read_u32(&stripped, 16), read_u32(&data, 16).map(|n| n - 1));
+        assert_eq!(read_u32(&stripped, 20), read_u32(&data, 20).map(|n| n - 16));
+        // __TEXT and its section stay as they were; __LINKEDIT is empty.
+        let text = HEADER_LEN..HEADER_LEN + SEGMENT_COMMAND_LEN + SECTION_LEN;
+        assert_eq!(stripped[text.clone()], data[text.clone()]);
+        let linkedit = text.end;
+        for field in [32, 48] {
+            assert_eq!(read_u64(&stripped, linkedit + field), Some(0));
+        }
+        assert_eq!(
+            Image::parse(&stripped).unwrap().sections,
+            Image::parse(&data).unwrap().sections
+        );
+        assert_eq!(
+            super::testing::unsigned(&stripped),
+            stripped,
+            "nothing left to take"
+        );
     }
 }

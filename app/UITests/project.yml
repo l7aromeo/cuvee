@@ -28,6 +28,10 @@ targets:
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
         DEVELOPMENT_TEAM: ""
+        # The runner is sandboxed, so com.cuvee would otherwise be a copy in
+        # its own container: SampleStateTests reads and writes the defaults
+        # the app itself keeps, and only those.
+        CODE_SIGN_ENTITLEMENTS: CuveeUITests.entitlements
 schemes:
   CuveeUITests:
     build:

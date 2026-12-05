@@ -444,53 +444,41 @@ private struct RunCard: View {
     }
 }
 
-/// The open panels for picking what detection did not find.
+/// The open panels for picking what detection did not find, each starting
+/// in the folder the engine looks in for it.
 @MainActor
 enum OpenPanel {
-    /// A runner's .app bundle, starting in /Applications.
-    static func chooseApp() async -> URL? {
+    /// A runner's .app bundle.
+    static func chooseApp(in folder: URL?) async -> URL? {
         let panel = NSOpenPanel()
         panel.message = "Choose a CrossOver app"
         panel.prompt = "Choose"
         panel.allowedContentTypes = [.applicationBundle]
-        panel.directoryURL = URL(filePath: "/Applications", directoryHint: .isDirectory)
+        panel.directoryURL = folder
         panel.treatsFilePackagesAsDirectories = false
         return await run(panel)
     }
 
-    /// A Yaagl edition's data folder (the one Yaagl keeps its Wine in),
-    /// starting in Application Support, where Yaagl puts them.
-    static func chooseYaaglEdition() async -> URL? {
+    /// A Yaagl edition's data folder (the one Yaagl keeps its Wine in).
+    static func chooseYaaglEdition(in folder: URL?) async -> URL? {
         let panel = NSOpenPanel()
         panel.message = "Choose a Yaagl edition's folder, such as \"Yaagl OS\""
         panel.prompt = "Choose"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Application Support", directoryHint: .isDirectory)
+        panel.directoryURL = folder
         return await run(panel)
     }
 
-    /// A bottle folder, starting in CrossOver's bottle folder when it exists.
-    static func chooseBottle() async -> URL? {
+    /// A bottle folder.
+    static func chooseBottle(in folder: URL?) async -> URL? {
         let panel = NSOpenPanel()
         panel.message = "Choose a bottle folder (the one that holds drive_c)"
         panel.prompt = "Choose"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        panel.directoryURL = crossOverBottleFolder
+        panel.directoryURL = folder
         return await run(panel)
-    }
-
-    /// CrossOver's bottle folder: its BottleDir preference, else its default.
-    private static var crossOverBottleFolder: URL {
-        if let custom = UserDefaults(suiteName: "com.codeweavers.CrossOver")?.string(forKey: "BottleDir"),
-            !custom.isEmpty
-        {
-            return URL(filePath: (custom as NSString).expandingTildeInPath, directoryHint: .isDirectory)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Application Support/CrossOver/Bottles", directoryHint: .isDirectory)
     }
 
     private static func run(_ panel: NSOpenPanel) async -> URL? {

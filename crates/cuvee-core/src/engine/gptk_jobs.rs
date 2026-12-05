@@ -42,7 +42,7 @@
 //!    It takes out each DLSS switch this step added once no other step
 //!    relies on it; a value the bottle sets itself stays.
 
-use std::fs;
+use crate::fsx::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
@@ -59,6 +59,7 @@ use crate::error::{Blocker, Error, Result};
 use crate::gptk::install::{self, Done, GptkKind, GptkSource, Stop, Work};
 use crate::gptk::mirror::{self, Copier, MIRRORED, Mirror};
 use crate::gptk::{Payload, tree};
+use crate::gptk_words as words;
 use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{
     self, CancelToken, GptkBottleResult, GptkInstallResult, GptkJobReport, JobSink, TargetOutcome,
@@ -92,14 +93,6 @@ pub(super) const KEPT_FOR_DLLS: &str =
 /// Why install leaves the DLLs of a bottle that does not trust the root.
 pub(super) const NOT_TRUSTED: &str =
     "left as it was, because the bottle does not trust Cuvee's root";
-/// Why a bottle named with CrossOvers is left alone when none of them
-/// ended the job with Cuvee's GPTK.
-const NONE_NAMED_HAS_GPTK: &str =
-    "No CrossOver named ended with Cuvee's GPTK in place, so it was left as it was.";
-/// Why a bottle named alone is left alone when no CrossOver holds Cuvee's
-/// GPTK to copy from.
-const NONE_FOUND_HAS_GPTK: &str = "No CrossOver holds Cuvee's GPTK, so it was left as it was. \
-     Install GPTK into a CrossOver first.";
 /// Why a bottle named alone is left alone when Cuvee's root, which its
 /// DLLs are signed with, cannot be read.
 const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as it was.";
@@ -177,14 +170,11 @@ impl Engine {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        sink.step(signing::KEYCHAIN_STEP);
+        sink.step(words::KEYCHAIN_STEP);
         let (chain, _) = signing::load_or_create(&self.paths.signing(), store)?;
         let mounts = self.paths.mounts();
         for mount in dmg::sweep(&mounts)? {
-            sink.log(&format!(
-                "{}: detached, left by an earlier run",
-                mount.display()
-            ));
+            sink.log(&words::detached_left_over(&mount.display().to_string()));
         }
         let shelf = Shelf::new(&self.paths, Kind::Gptk);
         let entry = kept_name(release);
@@ -197,7 +187,7 @@ impl Engine {
             Some(opened) => opened,
             None => {
                 self.download_image(release, cookies, &image.0, sink, cancel)?;
-                sink.step("Checking GPTK");
+                sink.step(words::CHECKING);
                 let attached = Attached::attach(&image.0, &mounts)?;
                 let payload = Payload::open(attached.mount_point(), self.verifier.as_ref())?;
                 (attached, payload)
@@ -210,13 +200,13 @@ impl Engine {
         let mut changed = false;
         for (install, (_, card)) in installs.iter().zip(apps) {
             let outcome = if cancel.is_cancelled() {
-                let reason = "Cancelled before GPTK went in, so it was left as it was.";
-                sink.log(&format!("{}: {reason}", install.name));
+                let reason = words::CANCELLED_BEFORE_INSTALL;
+                sink.log(&words::crossover_line(&install.name, reason));
                 TargetOutcome::Cancelled {
                     reason: reason.into(),
                 }
             } else {
-                sink.step(&format!("Installing GPTK into {}", install.name));
+                sink.step(&words::installing_into(&install.name));
                 let identity = RunnerKind::CrossOver.identity(*card);
                 let done = self.with_work(install, identity, sink, |work| {
                     install::install(
@@ -240,9 +230,9 @@ impl Engine {
         if let (true, Some(name)) = (keeps, &entry)
             && let Err(error) = shelf.keep(name, &[(&image.0, IMAGE_NAME)])
         {
-            sink.log(&format!(
-                "GPTK {} could not be kept for reuse: {error}",
-                release.version
+            sink.log(&words::not_kept(
+                &release.version.to_string(),
+                &error.to_string(),
             ));
         }
         // Read again from disk: a CrossOver left with Cuvee's GPTK of an
@@ -252,7 +242,7 @@ impl Engine {
             .zip(&installs_done)
             .find(|(_, done)| matches!(done.source, GptkSource::Cuvee { .. }))
             .and_then(|(install, _)| install::current_dir(install));
-        let gptk = gptk.ok_or_else(|| NONE_NAMED_HAS_GPTK.to_owned());
+        let gptk = gptk.ok_or_else(|| words::NONE_NAMED_HAS_GPTK.to_owned());
         let bottles_done =
             self.install_gptk_bottles(&bottles, gptk, Some(chain.root()), sink, cancel);
         finished(installs_done, bottles_done, changed, cancel)
@@ -305,20 +295,17 @@ impl Engine {
             })
             .collect();
         let Some(((name, dir, release), rest)) = found.split_first() else {
-            return Err(NONE_FOUND_HAS_GPTK.to_owned());
+            return Err(words::NONE_FOUND_HAS_GPTK.to_owned());
         };
         let others: Vec<String> = rest
             .iter()
             .filter(|(_, _, other)| other != release)
-            .map(|(other, _, other_release)| format!("{other} holds GPTK {other_release}"))
+            .map(|(other, _, other_release)| words::holds(other, other_release))
             .collect();
         let notes = if others.is_empty() {
             Vec::new()
         } else {
-            vec![format!(
-                "Took GPTK {release} from {name}; {}.",
-                others.join("; ")
-            )]
+            vec![words::took_from(release, name, &others)]
         };
         Ok((dir.clone(), notes))
     }
@@ -338,8 +325,7 @@ impl Engine {
             .map(|bottle| {
                 let gate = if cancel.is_cancelled() {
                     Err(TargetOutcome::Cancelled {
-                        reason: "Cancelled before GPTK reached it, so it was left as it was."
-                            .into(),
+                        reason: words::CANCELLED_BEFORE_BOTTLE.into(),
                     })
                 } else if let Some(reason) = left_alone(bottle) {
                     Err(TargetOutcome::refused(reason))
@@ -350,7 +336,7 @@ impl Engine {
                         (Ok(gptk), Some(root)) => Ok((gptk, root)),
                     }
                 };
-                let step = format!("Putting GPTK into {}", jobs::the_bottle(&bottle.name));
+                let step = words::putting_into(&bottle.name);
                 self.gptk_bottle_step(
                     bottle,
                     &step,
@@ -394,7 +380,7 @@ impl Engine {
         sink: &dyn JobSink,
         cancel: &CancelToken,
     ) -> Result<()> {
-        sink.step("Downloading GPTK");
+        sink.step(words::DOWNLOADING);
         let download = self.apple.download(cookies, release, to, &mut |progress| {
             sink.progress(progress.received, progress.total);
             if cancel.is_cancelled() {
@@ -422,11 +408,7 @@ impl Engine {
         sink: &dyn JobSink,
     ) -> Option<(Attached, Payload)> {
         let refused = |why: &str| {
-            sink.log(&format!(
-                "GPTK {} kept in Downloads was not reused: {}. It is downloaded again.",
-                release.version,
-                why.trim_end_matches('.')
-            ));
+            sink.log(&words::not_reused(&release.version.to_string(), why));
         };
         let entry = match shelf.find(name, None) {
             Found::Missing => return None,
@@ -436,7 +418,7 @@ impl Engine {
             }
             Found::Ready(entry) => entry,
         };
-        sink.step("Checking GPTK");
+        sink.step(words::CHECKING);
         let image = entry.join(IMAGE_NAME);
         let opened = match is_udif(&image) {
             Ok(true) => Attached::attach(&image, mounts)
@@ -451,10 +433,7 @@ impl Engine {
         };
         match opened {
             Ok(opened) => {
-                sink.log(&format!(
-                    "Reusing GPTK {} kept in Downloads",
-                    release.version
-                ));
+                sink.log(&words::reusing_kept(&release.version.to_string()));
                 Some(opened)
             }
             Err(why) => {
@@ -482,10 +461,7 @@ impl Engine {
         let installs = installs
             .iter()
             .map(|install| {
-                sink.step(&format!(
-                    "Putting back CrossOver's own GPTK in {}",
-                    install.name
-                ));
+                sink.step(&words::putting_back_in(&install.name));
                 // Any card's D3DMetal is a form restore recognises.
                 let identity = RunnerKind::CrossOver.identity(Card::DEFAULT);
                 let done = self.with_work(install, identity, sink, install::restore);
@@ -498,10 +474,7 @@ impl Engine {
             .iter()
             .map(|bottle| {
                 let gate = left_alone(bottle).map_or(Ok(()), |r| Err(TargetOutcome::refused(r)));
-                let step = format!(
-                    "Putting back what {} had before GPTK",
-                    jobs::the_bottle(&bottle.name)
-                );
+                let step = words::putting_back_into(&bottle.name);
                 self.gptk_bottle_step(
                     bottle,
                     &step,
@@ -535,6 +508,31 @@ impl Engine {
         Ok(GptkJobReport { installs, bottles })
     }
 
+    /// What installing GPTK into the CrossOvers at `apps` and the bottles
+    /// at `bottles` would meet, read from disk without changing it: what a
+    /// run refuses to start on, as it refuses, else for each bottle the
+    /// reason the run would leave it alone, if any. App Management is not
+    /// probed: macOS shows it only by refusing a real write, so only a run
+    /// finds it.
+    pub fn check_gptk(&self, apps: &[PathBuf], bottles: &[PathBuf]) -> Result<Vec<Option<String>>> {
+        self.check_gptk_with(apps, bottles, free_space)
+    }
+
+    /// [`Engine::check_gptk`], with each volume's free space read by
+    /// `volume`.
+    fn check_gptk_with(
+        &self,
+        apps: &[PathBuf],
+        bottles: &[PathBuf],
+        volume: impl Fn(&Path) -> Option<(u64, u64)>,
+    ) -> Result<Vec<Option<String>>> {
+        if apps.is_empty() && bottles.is_empty() {
+            return Err(Error::NothingNamed);
+        }
+        let (_, bottles) = self.preflight_gptk(apps, bottles, !apps.is_empty(), volume)?;
+        Ok(bottles.iter().map(left_alone).collect())
+    }
+
     /// Checks every app and bottle named and what a job on them needs,
     /// before anything is touched.
     fn prepare_gptk(
@@ -543,6 +541,40 @@ impl Engine {
         bottles: &[PathBuf],
         installing: bool,
     ) -> Result<(Vec<CrossOverInstall>, Vec<Bottle>)> {
+        self.prepare_gptk_with(apps, bottles, installing, free_space)
+    }
+
+    /// [`Engine::prepare_gptk`], with each volume's free space read by
+    /// `volume`: [`Engine::preflight_gptk`], then a write tried in each
+    /// CrossOver for App Management.
+    fn prepare_gptk_with(
+        &self,
+        apps: &[PathBuf],
+        bottles: &[PathBuf],
+        installing: bool,
+        volume: impl Fn(&Path) -> Option<(u64, u64)>,
+    ) -> Result<(Vec<CrossOverInstall>, Vec<Bottle>)> {
+        let (installs, bottles) = self.preflight_gptk(apps, bottles, installing, volume)?;
+        let dirs: Vec<PathBuf> = installs.iter().filter_map(install::current_dir).collect();
+        let reasons = self.app_management(&dirs);
+        if reasons.is_empty() {
+            Ok((installs, bottles))
+        } else {
+            Err(Error::Blocked { reasons })
+        }
+    }
+
+    /// Every check of [`Engine::prepare_gptk`] that only reads: the apps
+    /// and bottles named, what runs, what must be writable and the room
+    /// needed.
+    fn preflight_gptk(
+        &self,
+        apps: &[PathBuf],
+        bottles: &[PathBuf],
+        installing: bool,
+        volume: impl Fn(&Path) -> Option<(u64, u64)>,
+    ) -> Result<(Vec<CrossOverInstall>, Vec<Bottle>)> {
+        self.admit(apps.iter().chain(bottles).map(PathBuf::as_path))?;
         let installs = apps
             .iter()
             .map(|app| {
@@ -587,12 +619,8 @@ impl Engine {
         }
         reasons.extend(space_blockers(
             &space_needs(&self.paths, &installs, installing),
-            free_space,
+            volume,
         ));
-        if reasons.is_empty() {
-            let dirs: Vec<PathBuf> = installs.iter().filter_map(install::current_dir).collect();
-            reasons = self.app_management(&dirs);
-        }
         if reasons.is_empty() {
             Ok((installs, bottles))
         } else {
@@ -723,10 +751,9 @@ impl Engine {
         let (trust, mirror) = self.bottle_mirror(&bottle.dir);
         let (outcome, files) = match gate {
             Err(outcome) => {
-                sink.log(&format!(
-                    "{}{}",
-                    jobs::bottle_prefix(&bottle.name),
-                    outcome.reason().unwrap_or_default()
+                sink.log(&words::bottle_line(
+                    &bottle.name,
+                    outcome.reason().unwrap_or_default(),
                 ));
                 let mut files = vec![match root {
                     Some(root) => trust.status(root),
@@ -760,7 +787,7 @@ impl Engine {
         act: impl FnOnce(&Work) -> T,
     ) -> T {
         let d3dmetal = |dir: &Path| install::d3dmetal_of(&self.paths, install, identity, dir);
-        let log = |line: &str| sink.log(&format!("{}: {line}", install.name));
+        let log = |line: &str| sink.log(&words::crossover_line(&install.name, line));
         act(&Work {
             paths: &self.paths,
             install,
@@ -867,22 +894,22 @@ pub(super) fn outcome_of(
     sink: &dyn JobSink,
 ) -> TargetOutcome {
     let (outcome, line) = match done {
-        Ok(Done::Changed) => (TargetOutcome::Done, "done".to_owned()),
-        Ok(Done::Unchanged(reason)) => (TargetOutcome::Unchanged, format!("unchanged: {reason}")),
+        Ok(Done::Changed) => (TargetOutcome::Done, words::DONE.to_owned()),
+        Ok(Done::Unchanged(reason)) => (TargetOutcome::Unchanged, words::unchanged(&reason)),
         Err(Stop::Refused(reason)) => (
             TargetOutcome::Refused {
                 reason: reason.clone(),
             },
-            format!("left alone: {reason}"),
+            words::left_alone(&reason),
         ),
         Err(Stop::Failed(reason)) => (
             TargetOutcome::Failed {
                 reason: reason.clone(),
             },
-            format!("failed: {reason}"),
+            words::failed(&reason),
         ),
     };
-    sink.log(&format!("{name}: {line}"));
+    sink.log(&words::crossover_line(name, &line));
     outcome
 }
 
@@ -942,6 +969,22 @@ pub(super) fn free_space(path: &Path) -> Option<(u64, u64)> {
     let existing = path.ancestors().find(|dir| dir.exists())?;
     let stat = rustix::fs::statvfs(existing).ok()?;
     Some((stat.f_fsid, stat.f_bavail.saturating_mul(stat.f_frsize)))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Engine {
+    /// Moves the disk image at `image` into Downloads as `release`'s, as an
+    /// install that downloaded it keeps it, so installing `release`
+    /// downloads nothing. For the sample disks, which are built offline.
+    pub(crate) fn keep_gptk(&self, release: &GptkRelease, image: &Path) -> Result<()> {
+        let name = kept_name(release).ok_or_else(|| {
+            crate::error::io_at(Path::new(&release.remote_path))(std::io::Error::other(
+                "the release names no file to keep it under",
+            ))
+        })?;
+        Shelf::new(&self.paths, Kind::Gptk).keep(&name, &[(image, IMAGE_NAME)])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
