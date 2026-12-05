@@ -598,6 +598,16 @@ public struct GPTKVersion: Identifiable, Sendable, Hashable {
     }
 }
 
+extension GPTKVersion {
+    /// A D3DMetal version as Apple writes it, the way the picker lists it:
+    /// CodeWeavers' `4.0b3` reads `4.0 beta 3`. Anything not in that shape
+    /// is shown as read.
+    public static func applesForm(of read: String) -> String {
+        guard let beta = read.wholeMatch(of: #/(?<release>[0-9]+(?:\.[0-9]+)*)b(?<beta>[0-9]+)/#) else { return read }
+        return "\(beta.release) beta \(beta.beta)"
+    }
+}
+
 /// One DXMT build the user can install.
 public struct DXMTBuild: Identifiable, Sendable, Hashable {
     public enum Source: Sendable, Hashable {

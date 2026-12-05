@@ -569,7 +569,8 @@ extension BackendEngine {
             gptk: gptk(runner.gptk),
             gptkFolders: runner.gptk.map { folder in
                 GPTKFolder(
-                    name: URL(filePath: folder.dir).lastPathComponent, version: folder.d3dmetalVersion,
+                    name: URL(filePath: folder.dir).lastPathComponent,
+                    version: folder.d3dmetalVersion.map(GPTKVersion.applesForm),
                     identity: state(folder.identity.summary), card: folder.card.map(card))
             },
             gptkOriginalKept: runner.gptk.first { $0.kind == .current }?.originalKept,
@@ -584,16 +585,17 @@ extension BackendEngine {
         )
     }
 
-    /// GPTK as the folder CrossOver uses holds it. A runner with no GPTK
-    /// folder at all has no place for it; one with only older folders has
-    /// none in the place Cuvee installs to.
+    /// GPTK as the folder CrossOver uses holds it, its D3DMetal version in
+    /// Apple's form. A runner with no GPTK folder at all has no place for
+    /// it; one with only older folders has none in the place Cuvee installs
+    /// to.
     static func gptk(_ folders: [CuveeBackend.GptkFolder]) -> ComponentState {
         guard !folders.isEmpty else { return .notApplicable }
         guard let current = folders.first(where: { $0.kind == .current }) else { return .absent }
         switch current.source {
-        case .codeWeavers: return .stock(version: current.d3dmetalVersion)
+        case .codeWeavers: return .stock(version: current.d3dmetalVersion.map(GPTKVersion.applesForm))
         case .cuvee(let release): return .installed(version: release)
-        case .earlierTool: return .present(version: current.d3dmetalVersion)
+        case .earlierTool: return .present(version: current.d3dmetalVersion.map(GPTKVersion.applesForm))
         case .unrecognised(let reason): return .unsupported(reason: reason)
         }
     }

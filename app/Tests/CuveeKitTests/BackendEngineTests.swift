@@ -856,3 +856,27 @@ private struct StampedEngine: PatchEngine {
         model.eligibility(of: runner, in: .gptk)
             == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
 }
+
+private func current(_ source: GptkSource, version: String?) -> GptkFolder {
+    GptkFolder(
+        dir: "/Apps/CrossOver.app/lib/apple_gptk", d3dmetalVersion: version, identity: report(.original), card: nil,
+        kind: .current, source: source, originalKept: false, dlls: [])
+}
+
+@Test func crossOversOwnD3DMetalShipsInApplesForm() {
+    #expect(BackendEngine.gptk([current(.codeWeavers, version: "4.0b3")]) == .stock(version: "4.0 beta 3"))
+}
+
+@Test func anEarlierToolsD3DMetalIsPresentInApplesForm() {
+    #expect(
+        BackendEngine.gptk([current(.earlierTool(stamp: "gptk-patch"), version: "4.0b3")])
+            == .present(version: "4.0 beta 3"))
+}
+
+@Test func aGPTKFolderNamesItsD3DMetalInApplesForm() {
+    let runner = CuveeBackend.Runner(
+        kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "26.3.0", wineVersion: "11.0",
+        wine: report(.original), card: nil, earlierCard: nil, gptk: [current(.codeWeavers, version: "4.0b3")],
+        dxmtPresent: false, renderBackend: nil, blockers: [])
+    #expect(BackendEngine.runner(runner).gptkFolders.map(\.version) == ["4.0 beta 3"])
+}
