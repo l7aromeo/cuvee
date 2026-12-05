@@ -3,14 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use crate::app_management;
 use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange, SwitchStep};
 use crate::crossover::{
-    self, CrossOverInstall, GptkDir, NoProcesses, ProcessProbe, Ps, QuitOutcome, QuitResult,
+    self, CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, SampleProcesses,
     WineProcess,
 };
 use crate::downloads;
@@ -26,7 +26,7 @@ use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
 use crate::report::{FileReport, Outcome, Report, Summary};
 use crate::runner::{self, GptkView, Runner, RunnerKind};
-use crate::signing::{self, KeyStore};
+use crate::signing::{self, KeyStore, MemoryKeyStore};
 use crate::yaagl::{self, YaaglInstall};
 
 /// How many times the Wine processes are listed after Force Quit before one
@@ -149,6 +149,9 @@ pub struct Engine {
     /// This Mac's macOS major version, which decides whether the GPTK
     /// bottle step turns DLSS on.
     macos_major: Option<u32>,
+    /// A sample disk's made-up processes, which `processes` lists; None
+    /// on a real Mac.
+    sample_processes: Option<Arc<SampleProcesses>>,
 }
 
 impl Engine {
@@ -166,16 +169,18 @@ impl Engine {
             bundle_write: app_management::try_write,
             verifier: Box::new(Codesign),
             macos_major: crate::macos::major(),
+            sample_processes: None,
         }
     }
 
     /// The engine for the app's sample mode, on the sample disk at `root`:
     /// every folder it reads is in the disk ([`Paths::sample`]), every
     /// write of this process is kept in it, GitHub is read from the
-    /// answers the disk holds and no network request leaves, and no
-    /// process runs: the Mac's are never listed or ended. Signing and
-    /// checking signatures run as on a real Mac. Each process runs on one
-    /// disk at most.
+    /// answers the disk holds and no network request leaves, and the only
+    /// processes are the ones the disk makes up: the Mac's are never
+    /// listed or ended. Cuvee's signing key is kept in memory, never in the
+    /// Keychain. Signing and checking signatures run as on a real Mac. Each
+    /// process runs on one disk at most.
     pub fn sample(root: &Path) -> Result<Engine> {
         let paths = Paths::sample(root)?;
         let disk = root.canonicalize().map_err(crate::error::io_at(root))?;
@@ -183,9 +188,28 @@ impl Engine {
             path: disk.clone(),
             why: format!("this process runs on the sample disk {}", set.display()),
         })?;
-        Ok(Engine::new(paths)
-            .with_process_probe(Box::new(NoProcesses))
+        let processes = SampleProcesses::of_sample_disk(&disk)?;
+        let engine = Engine {
+            sample_processes: Some(Arc::clone(&processes)),
+            key_store: Some(Box::new(MemoryKeyStore::default())),
+            ..Engine::new(paths)
+        };
+        Ok(engine
+            .with_process_probe(Box::new(processes))
             .with_github(GithubClient::on_sample_disk(&disk)?))
+    }
+
+    /// Opens or quits the sample disk's runner at `runner`, as the user
+    /// would; only an engine on a sample disk has runners to open.
+    pub fn set_sample_running(&self, runner: &Path, running: bool) -> Result<()> {
+        let processes = self
+            .sample_processes
+            .as_ref()
+            .ok_or_else(|| Error::NotSampleDisk {
+                path: runner.to_path_buf(),
+                why: "only Cuvee running on a sample disk opens and quits its runners".into(),
+            })?;
+        processes.set_running(runner, running)
     }
 
     /// Runs as if on macOS `major`, or on one whose version cannot be

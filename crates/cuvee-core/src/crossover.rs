@@ -3,7 +3,7 @@
 
 use crate::fsx::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::OnceLock;
 
 use crate::app_management;
@@ -572,10 +572,8 @@ pub(crate) struct Ps;
 
 impl ProcessProbe for Ps {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
-        on_this_mac()?;
-        let output = Command::new(PS)
-            .args(["-axww", "-o", "comm="])
-            .output()
+        let output = crate::fsx::command_listing_processes(PS)
+            .and_then(|mut ps| ps.args(["-axww", "-o", "comm="]).output())
             .map_err(|e| format!("ps could not be started: {e}"))?;
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
@@ -587,18 +585,15 @@ impl ProcessProbe for Ps {
     }
 
     fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
-        on_this_mac()?;
         listed_wine_processes(
             || {
-                Command::new(PS)
-                    .args(["-axww", "-o", "pid=,comm="])
-                    .output()
+                crate::fsx::command_listing_processes(PS)
+                    .and_then(|mut ps| ps.args(["-axww", "-o", "pid=,comm="]).output())
                     .map_err(|e| format!("ps could not be started: {e}"))
             },
             |pids| {
-                Command::new(LSOF)
-                    .args(["-n", "-P", "-F", "pn", "-p", pids])
-                    .output()
+                crate::fsx::command_listing_processes(LSOF)
+                    .and_then(|mut lsof| lsof.args(["-n", "-P", "-F", "pn", "-p", pids]).output())
                     .map_err(|e| format!("lsof could not be started: {e}"))
             },
         )
@@ -610,37 +605,6 @@ impl ProcessProbe for Ps {
                 .and_then(|mut kill| kill.args(["-KILL", &pid.to_string()]).output())
                 .map_err(|e| format!("kill could not be started: {e}")),
         )
-    }
-}
-
-/// [`ProcessProbe`] of a sample disk, where no runner runs: it lists no
-/// process and ends none, so the Mac's own are never touched.
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct NoProcesses;
-
-impl ProcessProbe for NoProcesses {
-    fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
-        Ok(Vec::new())
-    }
-
-    fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
-        Ok(Vec::new())
-    }
-
-    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
-        Err(format!("pid {pid} is no process on the sample disk"))
-    }
-}
-
-/// Refuses while Cuvee runs on a sample disk, whose runners are not this
-/// Mac's: no process of the Mac is listed, or ended, then.
-fn on_this_mac() -> std::result::Result<(), String> {
-    match crate::fsx::confined_to() {
-        None => Ok(()),
-        Some(root) => Err(format!(
-            "no process of this Mac is listed while Cuvee runs on the sample disk {}",
-            root.display()
-        )),
     }
 }
 
@@ -761,6 +725,14 @@ pub(crate) mod testing {
         fs::write(unix.join("win32u.so"), image(&win32u, VENDOR)).unwrap();
     }
 }
+
+mod sample;
+
+#[cfg(test)]
+pub(crate) use sample::CANNOT_END;
+pub(crate) use sample::SampleProcesses;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use sample::{PROCESSES_FILE, Running, testing as sample_testing};
 
 #[cfg(test)]
 mod tests;

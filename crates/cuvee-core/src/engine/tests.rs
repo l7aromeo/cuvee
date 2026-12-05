@@ -445,6 +445,15 @@ fn only_a_sample_engine_reads_github_from_its_disk() {
 }
 
 #[test]
+fn only_a_sample_engine_opens_and_quits_runners() {
+    let mac = Engine::new(Paths::under_home(Path::new("/nonexistent-home")));
+    let error = mac
+        .set_sample_running(Path::new("/Applications/CrossOver.app"), true)
+        .unwrap_err();
+    assert!(matches!(error, Error::NotSampleDisk { .. }), "{error}");
+}
+
+#[test]
 fn a_second_sample_disk_in_one_process_is_refused() {
     let first = disk();
     let second = disk();

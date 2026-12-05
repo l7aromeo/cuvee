@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::bottle::BottleIdentity;
+use crate::crossover::QuitOutcome;
 use crate::dxmt::{DxmtSource, NvapiIdentity};
 use crate::error::Blocker;
 use crate::gptk::GptkSource;
@@ -112,6 +113,29 @@ fn typical_has_the_earlier_scripts_preview_one_yaagl_patched_and_set_bottles() {
     );
     assert_eq!(listed(&engine), listed_everywhere());
     assert!(engine.is_dxmt_kept(&listed_release(&engine, DXMT_TAG)));
+    let leftovers: Vec<u32> = engine
+        .leftover_wine_processes()
+        .iter()
+        .map(|p| p.pid)
+        .collect();
+    assert_eq!(leftovers, LEFTOVER_DRIVERS);
+}
+
+#[test]
+fn a_runner_opened_on_the_disk_reads_as_running_until_it_quits() {
+    let (_dir, engine) = built("typical");
+    let preview = runner(&engine.runners(), CROSSOVER_PREVIEW).path.clone();
+    engine.set_sample_running(&preview, true).unwrap();
+    let read = engine.running(std::slice::from_ref(&preview));
+    assert!(
+        matches!(read[0].1.as_deref(), Some([Blocker::Running { .. }])),
+        "{read:?}"
+    );
+    engine.set_sample_running(&preview, false).unwrap();
+    assert_eq!(
+        engine.running(std::slice::from_ref(&preview))[0].1,
+        Some(Vec::new())
+    );
 }
 
 #[test]
@@ -192,6 +216,18 @@ fn all_states_has_every_state_side_by_side() {
         identity("Old Games"),
         BottleIdentity::NotApplicable { .. }
     ));
+    let running = &runner(&runners, CROSSOVER).blockers;
+    assert!(
+        running.iter().any(|b| matches!(b, Blocker::Running { .. })),
+        "{running:?}"
+    );
+    let ended = engine.force_quit_leftovers(&[LEFTOVER_DRIVERS[0], STUCK_LEFTOVER]);
+    assert_eq!(ended[0].outcome, QuitOutcome::Quit);
+    assert!(
+        matches!(&ended[1].outcome, QuitOutcome::Failed { why } if why.contains(crate::crossover::CANNOT_END)),
+        "{:?}",
+        ended[1]
+    );
     remove(dir.path()).unwrap();
     assert!(!dir.path().exists(), "the locked disk is not taken away");
 }
@@ -451,7 +487,6 @@ fn a_write_outside_the_disk_is_refused_and_reported_by_the_engine() {
 #[test]
 fn a_listed_release_installs_from_what_github_serves_on_the_disk() {
     let (_dir, engine) = built("fresh");
-    let engine = engine.with_key_store(Box::new(MemoryKeyStore::default()));
     assert_eq!(listed(&engine), listed_everywhere());
     let release = listed_release(&engine, "v0.74");
     assert!(!engine.is_dxmt_kept(&release));
@@ -474,7 +509,6 @@ fn a_listed_release_installs_from_what_github_serves_on_the_disk() {
 #[test]
 fn a_release_github_serves_unlike_its_listing_is_not_installed() {
     let (dir, engine) = built("fresh");
-    let engine = engine.with_key_store(Box::new(MemoryKeyStore::default()));
     let release = listed_release(&engine, "v0.74");
     let DxmtBuild::Release(listed) = &release else {
         unreachable!("a release was asked for")
