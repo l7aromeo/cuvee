@@ -176,10 +176,18 @@ fn every_way_to_change_a_file_is_refused_outside_the_disk() {
 }
 
 #[test]
-fn no_process_is_ended_while_a_sample_disk_is_named() {
+fn no_process_is_listed_or_ended_while_a_sample_disk_is_named() {
     let _disk = confined();
     let why = refused(command_ending_processes("/bin/kill"));
-    assert!(why.contains("no process is ended"), "{why}");
+    assert!(why.contains("no process of this Mac is ended"), "{why}");
+    for program in ["/bin/ps", "/usr/sbin/lsof"] {
+        let why = refused(command_listing_processes(program));
+        assert!(why.contains("no process of this Mac is listed"), "{why}");
+    }
+    assert_eq!(
+        PROCESS_PROGRAMS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
 }
 
 #[test]

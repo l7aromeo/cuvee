@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
+use crate::crossover::{PROCESSES_FILE, Running, WineProcess, sample_testing};
 use crate::dxmt::nvapi::testing::Dll;
 use crate::dxmt::payload::testing::{write_32, write_64};
 use crate::dxmt::payload::{X86_64_UNIX, X86_64_WINDOWS};
@@ -30,7 +31,6 @@ use crate::macho::testing::{image, unsigned};
 use crate::patch::testing::VENDOR;
 use crate::patch::{Codesign, Signer};
 use crate::paths::{Paths, SAMPLE_MARK, SAMPLE_MARKER};
-use crate::signing::MemoryKeyStore;
 use crate::signing::testing::foreign_identity;
 use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_text};
 use crate::{Card, Engine, RunnerKind, digest, sites};
@@ -182,6 +182,13 @@ const DXMT_RELEASES: [(&str, &str, u64); 3] = [
     ("v0.74", "2026-02-10T09:12:44Z", 301),
     ("v0.71", "2025-12-02T15:03:27Z", 302),
 ];
+/// Two device drivers a removed CrossOver left running in the D3DMetal
+/// bottle, as on the developer Mac, by their made-up pids.
+const LEFTOVER_DRIVERS: [u32; 2] = [102_535, 192_902];
+/// A leftover a Force Quit cannot end, beside one it can.
+const STUCK_LEFTOVER: u32 = 103_310;
+/// The CrossOver the leftovers came from, no longer on the disk.
+const REMOVED_CROSSOVER: &str = "CrossOver 25";
 /// The last commits on DXMT's `main` whose builds GitHub lists on every
 /// disk, newest first: the commit, its title, when its CI run started and
 /// the run's id.
@@ -400,12 +407,9 @@ impl Disk {
         }
     }
 
-    /// The engine sample mode runs, over this disk, with Cuvee's key in
-    /// memory and no process running.
+    /// The engine sample mode runs, over this disk.
     fn engine(&self) -> Engine {
-        Engine::sample(&self.root)
-            .unwrap()
-            .with_key_store(Box::new(MemoryKeyStore::default()))
+        Engine::sample(&self.root).unwrap()
     }
 
     /// A DXMT release made of `nvapi`, kept in Downloads by `engine` as an
@@ -498,6 +502,29 @@ impl Disk {
         let bytes = std::fs::read(&archive).unwrap();
         std::fs::remove_dir_all(&self.scratch).unwrap();
         bytes
+    }
+
+    /// Declares what runs on the disk, as macOS would list it.
+    fn processes(&self, running: &Running) {
+        self.write(
+            &self.root.join(PROCESSES_FILE),
+            &sample_testing::declaration(running, &self.root),
+        );
+    }
+
+    /// A Windows process named `name` that the removed CrossOver left
+    /// running in the bottle `bottle`.
+    fn leftover(&self, pid: u32, name: &str, bottle: &str) -> WineProcess {
+        WineProcess {
+            pid,
+            name: name.into(),
+            files: vec![
+                self.app(REMOVED_CROSSOVER)
+                    .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-windows")
+                    .join(name),
+                self.bottle(bottle).join("drive_c/windows"),
+            ],
+        }
     }
 
     /// Marks the bundle at `app` as downloaded and never opened.
@@ -726,6 +753,12 @@ fn typical(disk: &Disk) {
     }
     let build = disk.keep_dxmt(&engine, &Dll::shipped());
     install_dxmt(&engine, &build, &preview, Card::Rtx5090);
+    disk.processes(&Running {
+        leftovers: LEFTOVER_DRIVERS
+            .map(|pid| disk.leftover(pid, "winedevice.exe", "D3DMetal"))
+            .to_vec(),
+        ..Running::default()
+    });
 }
 
 /// A Mac fresh from installing CrossOver: two installs as shipped, one
@@ -740,7 +773,7 @@ fn fresh(disk: &Disk) {
 
 /// Every state a runner and a bottle can be in, side by side.
 fn all_states(disk: &Disk) {
-    with_earlier_identity(disk, CROSSOVER);
+    let crossover = with_earlier_identity(disk, CROSSOVER);
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
     let at = CrossOverAt(&preview);
     put(
@@ -769,6 +802,14 @@ fn all_states(disk: &Disk) {
     lock(&locked.join(BOTTLE_CONF), READ_ONLY_FILE);
     lock(&locked, READ_ONLY_DIR);
     lock(&broken.join(BOTTLE_CONF), UNREADABLE_FILE);
+    disk.processes(&Running {
+        runners: [crossover].into(),
+        leftovers: vec![
+            disk.leftover(LEFTOVER_DRIVERS[0], "winedevice.exe", "D3DMetal"),
+            disk.leftover(STUCK_LEFTOVER, "services.exe", "D3DMetal"),
+        ],
+        stuck: [STUCK_LEFTOVER].into(),
+    });
 }
 
 /// typical, with CrossOver Preview's Wine patched by Cuvee and its DXMT a

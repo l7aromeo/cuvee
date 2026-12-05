@@ -87,12 +87,35 @@ pub(crate) fn command(program: &str, target: &Path) -> io::Result<Command> {
 /// `program`, which ends other processes: refused whenever writes are kept
 /// in a sample disk, where no process is the sample's to end.
 pub(crate) fn command_ending_processes(program: &str) -> io::Result<Command> {
+    of_the_mac(program, "ended")
+}
+
+/// `program`, which lists the Mac's processes or the files they have open:
+/// refused whenever writes are kept in a sample disk, whose processes are
+/// made up.
+pub(crate) fn command_listing_processes(program: &str) -> io::Result<Command> {
+    of_the_mac(program, "listed")
+}
+
+/// How many programs that list or end the Mac's processes this process
+/// has started, for tests to see that none was.
+#[cfg(test)]
+pub(crate) static PROCESS_PROGRAMS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// `program`, which acts on the Mac's processes as `done` says, unless
+/// writes are kept in a sample disk.
+fn of_the_mac(program: &str, done: &str) -> io::Result<Command> {
     match confined_to() {
-        None => Ok(Command::new(program)),
+        None => {
+            #[cfg(test)]
+            PROCESS_PROGRAMS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Command::new(program))
+        }
         Some(root) => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "no process is ended while Cuvee runs on the sample disk {}",
+                "no process of this Mac is {done} while Cuvee runs on the sample disk {}",
                 root.display()
             ),
         )),

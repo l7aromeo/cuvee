@@ -3,6 +3,7 @@
 use super::*;
 use crate::testing::tempdir;
 use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
 use tempfile::TempDir;
 
 fn write_plist(path: &Path, pairs: &[(&str, &str)]) {
@@ -589,9 +590,17 @@ fn on_a_sample_disk_no_process_of_this_mac_is_listed_or_ended() {
         "{listing}"
     );
     let ending = Ps.force_quit(child.0.id()).unwrap_err();
-    assert!(ending.contains("no process is ended"), "{ending}");
+    assert!(
+        ending.contains("no process of this Mac is ended"),
+        "{ending}"
+    );
     assert!(
         child.0.try_wait().unwrap().is_none(),
         "the process was ended"
+    );
+    assert_eq!(
+        crate::fsx::PROCESS_PROGRAMS.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "ps, lsof or kill was started"
     );
 }

@@ -61,14 +61,14 @@ pub trait KeyStore: Send + Sync {
     fn save(&self, key: &[u8]) -> Result<(), String>;
 }
 
-/// A [`KeyStore`] in memory, for tests and the sample disks.
-#[cfg(any(test, feature = "test-support"))]
+/// A [`KeyStore`] in memory, gone when the process ends: the key of an
+/// engine on a sample disk, so sample mode never makes or reads a Keychain
+/// item, and the tests'.
 #[derive(Default)]
 pub(crate) struct MemoryKeyStore {
     key: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
 impl KeyStore for MemoryKeyStore {
     fn load(&self) -> Result<Option<Vec<u8>>, String> {
         let key = self.key.lock().map_err(|_| POISONED.to_owned())?;
@@ -83,7 +83,6 @@ impl KeyStore for MemoryKeyStore {
 }
 
 /// Why a [`MemoryKeyStore`] cannot be used: a thread panicked holding it.
-#[cfg(any(test, feature = "test-support"))]
 const POISONED: &str = "the key store was left unusable by a crash";
 
 /// Why the signing chain could not be loaded or made.
