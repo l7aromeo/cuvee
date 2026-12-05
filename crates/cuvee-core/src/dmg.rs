@@ -321,7 +321,7 @@ pub(crate) mod testing {
     const MOUNT: &str = "/sbin/mount";
 
     /// The mount points under `dir` in the kernel's mount table, as `mount`
-    /// prints it: one line per volume, "<device> on <path> (<options>)".
+    /// prints it: one line per volume, `<device> on <path> (<options>)`.
     /// hdiutil's own list can leave out an attached image while another is
     /// being attached or detached.
     pub(crate) fn mounts_under(dir: &Path) -> Vec<PathBuf> {

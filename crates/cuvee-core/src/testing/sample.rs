@@ -50,7 +50,7 @@ pub const SCENARIOS: [&str; 10] = [
 ];
 
 /// Builds the disk of `scenario` at `root`, a folder in
-/// [`crate::paths::sample_disks`] that does not exist yet or is empty.
+/// `$TMPDIR/cuvee-tests/sample` that does not exist yet or is empty.
 /// Confines this process's writes to `root` for good, as sample mode does:
 /// one process builds one disk.
 pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
