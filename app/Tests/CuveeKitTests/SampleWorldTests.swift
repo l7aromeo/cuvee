@@ -2,6 +2,8 @@ import Foundation
 import Synchronization
 import Testing
 
+import func CuveeBackend.ioFailureSentence
+
 @testable import CuveeKit
 
 // What sample mode makes up around the engine. The engine on a disk is
@@ -12,9 +14,16 @@ import Testing
 /// A stand-in for the engine on a sample disk: the hand-made engine's
 /// answers and jobs, folders below `/disk`, and a record of what it was
 /// asked.
-private actor StandInDisk: SampleDisk {
+actor StandInDisk: SampleDisk {
     let inner: PreviewEngine
     private(set) var jobs: [Job] = []
+    /// The runners and bottles of every GPTK check it was asked.
+    private(set) var checkedRunners: [[URL]] = []
+    private(set) var checkedBottles: [[URL]] = []
+    /// Its reason, by bottle, for leaving one alone in a GPTK check.
+    private var leftAlone: [URL: String] = [:]
+    /// What it refuses every GPTK check with, when set.
+    private var blocking: EngineError?
     private(set) var opened: [(Bool, URL)] = []
     /// Every path it was asked to read as a runner or a bottle.
     private(set) var inspected: [URL] = []
@@ -70,6 +79,16 @@ private actor StandInDisk: SampleDisk {
     func clearKeptDownloads() async throws -> UInt64 { 0 }
 
     func record(_ job: Job) { jobs.append(job) }
+
+    func leaveAlone(_ bottle: URL, because reason: String) { leftAlone[bottle] = reason }
+    func block(with error: EngineError) { blocking = error }
+
+    func checkGPTK(runners: [URL], bottles: [URL]) async throws -> [String?] {
+        checkedRunners.append(runners)
+        checkedBottles.append(bottles)
+        if let blocking { throw blocking }
+        return bottles.map { leftAlone[$0] }
+    }
 
     nonisolated func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
         run(job, cancellation: Cancellation())
@@ -223,7 +242,6 @@ private let yearsLater = Date(timeIntervalSince1970: 2_000_000_000)
     let world = SampleWorld(disk: StandInDisk(.fresh))
     let bottle = try #require(try await world.listBottles().first)
     let alone = Job.installGPTK(version: nil, session: nil, runners: [], bottles: [bottle.path])
-    #expect(outcomes(try await events(world.run(alone))) == [bottle.path: .refused(SampleWorld.noCrossOverHasGPTK)])
 
     let version = SampleWorld.gptkVersions[1]
     _ = try await events(
@@ -263,14 +281,15 @@ private let yearsLater = Date(timeIntervalSince1970: 2_000_000_000)
     #expect(outcomes(try await events(world.run(job))) == [Sample.crossOverPreview: .done])
 }
 
-@Test func aCancelledGPTKDownloadLeavesEveryTargetAsItWas() async throws {
+@Test func aGPTKInstallCancelledBeforeItStartsLeavesEveryTargetAsItWas() async throws {
     let world = SampleWorld(disk: StandInDisk(.fresh))
     let cancellation = Cancellation()
     cancellation.cancel()
     let job = Job.installGPTK(
         version: SampleWorld.gptkVersions[0], session: session, runners: [Sample.crossOverPreview], bottles: [])
-    #expect(
-        outcomes(try await events(world.run(job, cancellation: cancellation))) == [Sample.crossOverPreview: .cancelled])
+    await #expect(throws: EngineError.cancelled(SampleWorld.words.cancelled)) {
+        _ = try await events(world.run(job, cancellation: cancellation))
+    }
     #expect(try await world.inspectRunner(at: Sample.crossOverPreview).gptk != .installed(version: "4.0 beta 3"))
     #expect(!(await world.isKept(SampleWorld.gptkVersions[0])))
 }
@@ -293,7 +312,7 @@ private let yearsLater = Date(timeIntervalSince1970: 2_000_000_000)
     let disk = StandInDisk()
     let world = SampleWorld(disk: disk, deniesAppManagement: true)
     let job = Job.applyWineIdentity(runner: Sample.crossOverPreview, bottles: [])
-    await #expect(throws: EngineError.needsAppManagement(SampleWorld.needsAppManagement("CrossOver Preview"))) {
+    await #expect(throws: EngineError.needsAppManagement(SampleWorld.needsAppManagement(Sample.crossOverPreview))) {
         _ = try await events(world.run(job))
     }
     #expect(await disk.jobs.isEmpty)
@@ -318,7 +337,7 @@ private let yearsLater = Date(timeIntervalSince1970: 2_000_000_000)
 @Test func aCheckOfTheDiskFailsAfterTheOnesThatSucceed() async throws {
     let world = SampleWorld(disk: StandInDisk(), checksBeforeFailing: 1)
     _ = try await world.listRunners()
-    await #expect(throws: EngineError.failed("/disk/Applications/ could not be read: Operation not permitted.")) {
+    await #expect(throws: EngineError.failed(ioFailureSentence(path: "/disk/Applications", osError: EPERM))) {
         _ = try await world.listRunners()
     }
 }

@@ -14,6 +14,7 @@
 mod error;
 mod handles;
 mod types;
+mod words;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,6 +33,13 @@ pub use types::{
     PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind,
     RunnerResult, RunnerRunning, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
     WithheldBuild,
+};
+
+pub use words::{
+    AppleSentences, GptkWords, apple_listing_not_json_sentence, apple_listing_with_file_sentence,
+    apple_sentences, gptk_bottle_line, gptk_crossover_line, gptk_installing_into, gptk_left_alone,
+    gptk_putting_back_in, gptk_putting_back_into, gptk_putting_into, gptk_reusing_kept, gptk_words,
+    io_failure_sentence, needs_app_management_sentence,
 };
 
 use handles::ForeignKeyStore;
@@ -265,6 +273,21 @@ impl CuveeEngine {
     /// hands a pick to the engine.
     pub fn check_pick(&self, path: String) -> Result<(), EngineError> {
         Ok(self.engine.paths().admits_pick(Path::new(&path))?)
+    }
+
+    /// What installing GPTK into the CrossOvers at `apps` and the bottles
+    /// at `bottles` would meet, read without changing anything: what a run
+    /// refuses to start on, as it refuses, else for each bottle in order
+    /// the reason a run would leave it alone, if any. App Management is
+    /// not probed; only a run's write finds it.
+    pub fn check_gptk(
+        &self,
+        apps: Vec<String>,
+        bottles: Vec<String>,
+    ) -> Result<Vec<Option<String>>, EngineError> {
+        Ok(self
+            .engine
+            .check_gptk(&path_bufs(apps), &path_bufs(bottles))?)
     }
 
     /// Asks CrossOver again where it keeps its bottles, after its

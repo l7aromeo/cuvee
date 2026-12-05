@@ -74,6 +74,14 @@ public struct BackendEngine: PatchEngine {
         try await call { engine in try engine.bottles().map(Self.bottle) }
     }
 
+    /// The engine's read-only check of a GPTK install into `runners` and
+    /// `bottles`; see ``SampleDisk/checkGPTK(runners:bottles:)``.
+    func checkGPTK(runners: [URL], bottles: [URL]) async throws -> [String?] {
+        let apps = runners.map(Self.path(of:))
+        let bottles = bottles.map(Self.path(of:))
+        return try await call { engine in try engine.checkGptk(apps: apps, bottles: bottles) }
+    }
+
     public func inspectBottle(at url: URL) async throws -> Bottle {
         let path = Self.path(of: url)
         return try await call { engine in Self.bottle(try engine.inspectBottle(path: path)) }
