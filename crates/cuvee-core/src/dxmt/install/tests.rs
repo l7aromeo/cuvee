@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::authenticode::testing::AMD64;
-use crate::dxmt::nvapi::tests::pe::Dll;
-use crate::dxmt::payload::tests::{builtin_dll, unix_lib, write_32, write_64};
+use crate::dxmt::nvapi::testing::Dll;
+use crate::dxmt::payload::testing::{builtin_dll, unix_lib, write_32, write_64};
 use crate::gptk::install::testing::signed_dll;
 use crate::patch::testing::FakeSigner;
 use crate::signing::testing::{earlier_tool_identity, foreign_identity, identity};

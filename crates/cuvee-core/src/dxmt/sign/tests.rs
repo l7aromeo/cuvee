@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::authenticode::SignatureState;
-use crate::dxmt::payload::tests::{write_32, write_64};
+use crate::dxmt::payload::testing::{write_32, write_64};
 use crate::patch::testing::FakeSigner;
 use crate::signing::testing::{foreign_identity, identity};
 use crate::testing::tempdir;
