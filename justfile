@@ -728,8 +728,15 @@ check-release-lib lib="target/release/libcuvee_ffi.a":
     # without cuvee-core's symbols is a read that went wrong.
     symbols="$(nm -j "{{lib}}" 2> /dev/null || true)"
     if ! grep -q 10cuvee_core <<< "$symbols"; then echo "nm read none of cuvee-core's symbols in {{lib}}" >&2; exit 1; fi
+    # CUVEE_TEST_SUPPORT is a marker every build with test support keeps,
+    # whatever else of it the library holds; the rest are that support's
+    # modules and the seams it adds to the engine, by their mangled names.
     # grep finding nothing is the good case, not a failure.
-    found="$({ grep -E -e 7testing -e 11AcceptApple -e 9keep_dxmt -e 9keep_gptk <<< "$symbols" || true; } | wc -l | tr -d ' ')"
+    found="$({ grep -E \
+        -e 18CUVEE_TEST_SUPPORT -e 7testing -e 11AcceptApple -e 9keep_dxmt -e 9keep_gptk \
+        -e 13with_verifier -e 18with_process_probe -e 10with_apple -e 11with_github \
+        -e 11answer_file -e 13download_file -e 11AppleClient5local -e 12GithubClient5local \
+        <<< "$symbols" || true; } | wc -l | tr -d ' ')"
     if [ "$found" != 0 ]; then
         echo "{{lib}} holds $found symbols of cuvee-core's test support and must not ship" >&2
         exit 1

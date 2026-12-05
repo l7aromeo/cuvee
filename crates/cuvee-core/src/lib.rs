@@ -34,6 +34,12 @@ mod report;
 mod runner;
 mod signing;
 mod sites;
+/// Found by `just check-release-lib` in an engine library built with test
+/// support, whichever part of that support the library still holds:
+/// `#[used]` keeps it whether anything reads it or not.
+#[cfg(feature = "test-support")]
+#[used]
+static CUVEE_TEST_SUPPORT: u8 = 0;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,
