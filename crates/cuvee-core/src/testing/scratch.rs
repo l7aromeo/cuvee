@@ -14,7 +14,7 @@
 //! named after the process running the tests, which the same sweep removes
 //! once that process has ended: the run's one leftover until the next.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,11 +22,11 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
-use rustix::io::Errno;
-use rustix::process::{Pid, getppid, test_kill_process};
+use rustix::process::getppid;
 use tempfile::TempDir;
 
 use crate::dmg;
+use crate::sample_launch::{owner, running};
 
 /// The folder in the system's temporary folder that holds every test
 /// process's folder, named so that leftovers are easy to find.
@@ -180,25 +180,6 @@ pub(crate) fn sweep(root: &Path, own: u32) {
             remove(root, &entry.path(), own);
         }
     }
-}
-
-/// The process a folder's name says made it: the digits before its first
-/// `-`. None for any other name, or an id no process can have.
-fn owner(name: &OsStr) -> Option<Pid> {
-    let (digits, _) = name.to_str()?.split_once('-')?;
-    // Digits only: `parse` takes a sign too. None are no number, too many
-    // no pid, and 0 no process.
-    if !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Pid::from_raw(digits.parse().ok()?)
-}
-
-/// Whether process `pid` runs. `kill` with no signal answers ESRCH only
-/// for a process that is gone; EPERM is one of another user's, and any
-/// other answer counts as running, so nothing in use is removed.
-fn running(pid: Pid) -> bool {
-    !matches!(test_kill_process(pid), Err(Errno::SRCH))
 }
 
 /// Removes `folder`, an ended process's folder in `root`. Another sweep

@@ -11,8 +11,8 @@ publish.workspace = true
 # Made-up stand-ins (a local server for Apple, a made-up GPTK image and
 # CrossOver bundle) for tests of crates built on this one; off in every
 # release build. Tests make their folders through `testing::tempdir`, which
-# needs tempfile, and rustix's `process` to tell an ended test's folders.
-test-support = ["dep:tempfile", "rustix/process"]
+# needs tempfile.
+test-support = ["dep:tempfile"]
 
 [dependencies]
 authenticode = { version = "0.6.0", features = ["object", "std"] }
@@ -20,7 +20,8 @@ cms = { version = "0.2.3", features = ["builder"] }
 object = { version = "0.39", default-features = false, features = ["pe", "read_core", "std"] }
 plist = "1"
 rsa = { version = "0.9", features = ["getrandom", "sha2"] }
-rustix = { version = "1", features = ["fs"] }
+# `process` tells an ended sample launch's copy of its disk.
+rustix = { version = "1", features = ["fs", "process"] }
 serde_json = "1"
 sha1 = "0.11"
 tempfile = { version = "3", optional = true }

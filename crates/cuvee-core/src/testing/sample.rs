@@ -33,6 +33,7 @@ use crate::macho::testing::{image, unsigned};
 use crate::patch::testing::VENDOR;
 use crate::patch::{Codesign, Signer};
 use crate::paths::{Paths, SAMPLE_MARK, SAMPLE_MARKER};
+use crate::sample_launch::SAMPLE_LOCKS;
 use crate::signing::testing::foreign_identity;
 use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_text};
 use crate::{Card, Engine, RunnerKind, digest, sites};
@@ -93,6 +94,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
     let disk = Disk::new(root)?;
     make(&disk);
     disk.hand_picked_edition();
+    disk.declare_locks();
     if !disk.offline.get() {
         disk.list_on_github();
     }
@@ -272,6 +274,9 @@ struct Disk {
     main_artifacts: RefCell<Option<(Vec<u8>, Vec<u8>)>>,
     /// Whether GitHub answers nothing on this disk, as when offline.
     offline: Cell<bool>,
+    /// The permissions opening the disk sets, in order: each a path below
+    /// the root and its mode.
+    locks: RefCell<Vec<(PathBuf, u32)>>,
 }
 
 impl Disk {
@@ -297,6 +302,7 @@ impl Disk {
             unlisted: RefCell::new(Vec::new()),
             main_artifacts: RefCell::new(None),
             offline: Cell::new(false),
+            locks: RefCell::new(Vec::new()),
         })
     }
 
@@ -615,6 +621,25 @@ impl Disk {
     }
 
     /// Declares what runs on the disk, as macOS would list it.
+    /// Leaves `path` for opening the disk to set to `mode`: the disk itself
+    /// stays readable, so each launch can copy it.
+    fn lock(&self, path: &Path, mode: u32) {
+        let below = path.strip_prefix(&self.root).unwrap().to_path_buf();
+        self.locks.borrow_mut().push((below, mode));
+    }
+
+    /// Writes the locks [`Disk::lock`] left, if any, to the disk's
+    /// [`SAMPLE_LOCKS`].
+    fn declare_locks(&self) {
+        let locks = self.locks.borrow();
+        if !locks.is_empty() {
+            self.write(
+                &self.root.join(SAMPLE_LOCKS),
+                serde_json::to_string(&*locks).unwrap().as_bytes(),
+            );
+        }
+    }
+
     fn processes(&self, running: &Running) {
         self.write(
             &self.root.join(PROCESSES_FILE),
@@ -980,9 +1005,9 @@ fn all_states(disk: &Disk) {
     apply_identity(&engine, &yaagl, Card::Rtx4090);
     let build = disk.keep_dxmt(&engine, &Dll::shipped());
     install_dxmt(&engine, &build, &preview, Card::Rtx4090);
-    lock(&locked.join(BOTTLE_CONF), READ_ONLY_FILE);
-    lock(&locked, READ_ONLY_DIR);
-    lock(&broken.join(BOTTLE_CONF), UNREADABLE_FILE);
+    disk.lock(&locked.join(BOTTLE_CONF), READ_ONLY_FILE);
+    disk.lock(&locked, READ_ONLY_DIR);
+    disk.lock(&broken.join(BOTTLE_CONF), UNREADABLE_FILE);
     disk.processes(&Running {
         runners: [crossover].into(),
         leftovers: vec![
@@ -1040,12 +1065,6 @@ fn unsupported_build(disk: &Disk) {
     disk.crossover_bottle("D3DMetal", D3DMETAL_ENV);
     disk.crossover_bottle("DXMT", &format!("{DXMT_ENV}{NVEXT_ENV}"));
     disk.sign_vendor_files();
-}
-
-/// Sets `path`'s permissions to `mode`.
-fn lock(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 mod bottles_waiting;

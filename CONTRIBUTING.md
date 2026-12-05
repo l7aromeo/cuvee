@@ -63,7 +63,10 @@ It runs the real engine on a made-up disk: `just sample-disk <scenario>`
 builds one in `$TMPDIR/cuvee-tests/sample/<scenario>`, with runners,
 bottles, GitHub's answers about DXMT and made-up running processes, and
 the engine reads and writes nothing outside it, lists no process of your
-Mac and keeps its signing key in memory, never in the Keychain. Add Runner
+Mac and keeps its signing key in memory, never in the Keychain. Each launch
+runs on its own copy of the disk, `<pid>-<scenario>` beside it, so it starts
+from the scenario as built whatever an earlier launch applied; a launch
+removes the copies of launches that have ended. Add Runner
 and the bottle picker open on the disk's folders, and a pick off the disk is
 refused before the engine reads it. Only what
 lies outside the Mac is made up in the app (`SampleWorld`): Apple's GPTK

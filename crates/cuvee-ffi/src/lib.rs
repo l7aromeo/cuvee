@@ -134,8 +134,9 @@ impl CuveeEngine {
         CuveeEngine::with(paths, key_store)
     }
 
-    /// The engine for the app's sample mode, on the made-up disk that
-    /// `just sample-disk <scenario>` built for `scenario`. Every folder it
+    /// The engine for the app's sample mode, on a new copy of the made-up
+    /// disk that `just sample-disk <scenario>` built for `scenario`, so each
+    /// launch starts from the scenario as built. Every folder it
     /// reads and every write of this process stays on the disk, GitHub is
     /// read from the answers the disk holds, its processes are made up, and
     /// its signing key is kept in memory: it takes no key store, so sample
@@ -144,7 +145,7 @@ impl CuveeEngine {
     /// another.
     #[uniffi::constructor]
     pub fn sample(scenario: String) -> Result<Arc<Self>, EngineError> {
-        let root = core::sample_disk(&scenario)?;
+        let root = core::sample_launch(&scenario)?;
         Ok(Arc::new(CuveeEngine {
             engine: core::Engine::sample(&root)?,
         }))

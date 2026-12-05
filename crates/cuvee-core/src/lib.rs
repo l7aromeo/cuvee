@@ -33,6 +33,7 @@ mod pattern;
 mod real;
 mod report;
 mod runner;
+mod sample_launch;
 mod signing;
 mod sites;
 /// Found by `just check-release-lib` in an engine library built with test
@@ -78,6 +79,7 @@ pub use jobs::{
 pub use paths::{Paths, sample_disk};
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{GptkView, Runner, RunnerKind};
+pub use sample_launch::sample_launch;
 pub use signing::{KeyStore, SigningError};
 
 /// Version of the patching engine; the app's tests check the bindings reach it.
