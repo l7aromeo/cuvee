@@ -494,6 +494,15 @@ struct LiveMap {
     }
 }
 
+/// What `--sample-live` opens and quits: the sample's CrossOver Preview.
+public protocol SampleRunnerSwitch: Sendable {
+    /// Opens or quits the sample's CrossOver Preview, as the user would,
+    /// and returns where it is; nil when the sample has none.
+    func setLiveRunnerRunning(_ running: Bool) async -> URL?
+}
+
+extension SampleWorld: SampleRunnerSwitch {}
+
 /// The sample's own events for `--sample-live`: its CrossOver Preview opens
 /// and quits every ``period``, as a user would, with the launch and quit
 /// macOS sends for it. The events of `inner`, macOS's own, come through as
@@ -505,13 +514,13 @@ public final class SampleLiveEvents: LiveEventSource {
 
     public let events: AsyncStream<LiveEvent>
     private let continuation: AsyncStream<LiveEvent>.Continuation
-    private let engine: PreviewEngine
+    private let engine: any SampleRunnerSwitch
     private let inner: LiveEventSource?
     private let scheduler: LiveScheduler
     private let period: Duration
 
     public init(
-        engine: PreviewEngine, inner: LiveEventSource?, scheduler: LiveScheduler = TaskScheduler(),
+        engine: any SampleRunnerSwitch, inner: LiveEventSource?, scheduler: LiveScheduler = TaskScheduler(),
         period: Duration = SampleLiveEvents.period
     ) {
         (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
@@ -536,9 +545,9 @@ public final class SampleLiveEvents: LiveEventSource {
     private func toggle(opening: Bool) {
         scheduler.after(period) { [weak self] in
             guard let self else { return }
-            let app = Sample.crossOverPreview
-            await engine.setRunning(opening, app)
-            continuation.yield(opening ? .launched(app) : .quit(app))
+            if let app = await engine.setLiveRunnerRunning(opening) {
+                continuation.yield(opening ? .launched(app) : .quit(app))
+            }
             toggle(opening: !opening)
         }
     }

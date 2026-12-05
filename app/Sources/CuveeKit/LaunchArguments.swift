@@ -2,11 +2,12 @@ import Foundation
 
 /// What Cuvee's own command-line arguments asked for.
 ///
-/// - `--sample[=scenario]` runs on sample data instead of the engine, with
-///   the session and the acceptance of Apple's terms kept in memory only.
-///   The scenarios are ``PreviewEngine/Scenario``'s cases.
+/// - `--sample[=scenario]` runs the engine on the made-up disk that
+///   `just sample-disk <scenario>` built (``SampleWorld``), `typical` when
+///   none is named, with the session and the acceptance of Apple's terms
+///   kept in memory only. A scenario with no disk stops the launch.
 /// - `--sample-apple=answer` makes Apple's GPTK listing answer so: one of
-///   ``PreviewEngine/AppleAnswer``'s cases.
+///   ``SampleWorld/AppleAnswer``'s cases.
 /// - `--sample-apply` ticks every row it can and applies, to show the window
 ///   while it works.
 /// - `--sample-update=answer` makes the update check at launch answer so:
@@ -49,8 +50,9 @@ public struct LaunchArguments: Equatable, Sendable {
         case light, dark
     }
 
-    public var scenario: PreviewEngine.Scenario?
-    public var appleAnswer: PreviewEngine.AppleAnswer = .versions
+    /// The sample disk's scenario; nil runs on the Mac itself.
+    public var scenario: String?
+    public var appleAnswer: SampleWorld.AppleAnswer = .versions
     public var updateAnswer: SampleUpdater.Answer = .upToDate
     public var sampleUsesSparkle = false
     public var autoApply = false
@@ -69,6 +71,8 @@ public struct LaunchArguments: Equatable, Sendable {
 
     public init() {}
 
+    /// The scenario `--sample` runs when it names none.
+    static let typical = "typical"
     /// The update check's answer that runs the real Sparkle check instead.
     static let sparkle = "sparkle"
     /// The only value `--sample-sign-in` takes.
@@ -101,7 +105,9 @@ public struct LaunchArguments: Equatable, Sendable {
     private mutating func read(_ option: Option, value: String?, in argument: String) throws(LaunchArgumentError) {
         switch option {
         case .sample:
-            scenario = try Self.choice(value ?? PreviewEngine.Scenario.typical.rawValue, of: option, in: argument)
+            let named = value ?? Self.typical
+            guard !named.isEmpty else { throw Self.unknownValue(of: option, in: argument) }
+            scenario = named
         case .sampleApple:
             appleAnswer = try Self.choice(Self.required(value, of: option, in: argument), of: option, in: argument)
         case .sampleUpdate:
@@ -224,7 +230,7 @@ public struct LaunchArguments: Equatable, Sendable {
         /// What follows the name in the usage.
         var form: String {
             switch self {
-            case .sample: "[=" + choices(PreviewEngine.Scenario.self).joined(separator: "|") + "]"
+            case .sample: "[=scenario]"
             case .sampleSignIn: "[=\(LaunchArguments.unreachable)]"
             case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload, .sampleHandPicked,
                 .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
@@ -236,7 +242,7 @@ public struct LaunchArguments: Equatable, Sendable {
         /// The values it accepts, as the refusal of an unknown one says.
         var accepted: String {
             switch self {
-            case .sample: "no value or one of " + choices(PreviewEngine.Scenario.self).joined(separator: ", ")
+            case .sample: "no value or the scenario of a disk `just sample-disk` built"
             case .sampleSignIn: "no value or \(LaunchArguments.unreachable)"
             case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload, .sampleHandPicked,
                 .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
@@ -247,7 +253,7 @@ public struct LaunchArguments: Equatable, Sendable {
 
         private var acceptedValues: [String] {
             switch self {
-            case .sampleApple: choices(PreviewEngine.AppleAnswer.self)
+            case .sampleApple: choices(SampleWorld.AppleAnswer.self)
             case .sampleUpdate: choices(SampleUpdater.Answer.self) + [LaunchArguments.sparkle]
             case .sampleRecheck: [LaunchArguments.fails]
             case .appearance: choices(LaunchArguments.Appearance.self)

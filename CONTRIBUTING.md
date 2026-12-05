@@ -58,13 +58,23 @@ brew install muter-mutation-testing/formulae/muter  # just mutants-app
 just sample
 ```
 
-opens the app on sample data, with no engine behind it, so no runner or
-bottle on your Mac changes. A first word names the scenario and the rest
-go to the app: `just sample allStates` shows one of every state the window
-has, `just sample offline --appearance=light` shows another in light mode,
-and `app/Sources/CuveeKit/LaunchArguments.swift` lists the other scenarios
-and options. The app refuses an option or a value it does not know, listing
-what it accepts. Try every change to the window this way. `just run` opens it on the
+opens the app on sample data, so no runner or bottle on your Mac changes.
+It runs the real engine on a made-up disk: `just sample-disk <scenario>`
+builds one in `$TMPDIR/cuvee-tests/sample/<scenario>`, with runners,
+bottles, GitHub's answers about DXMT and made-up running processes, and
+the engine reads and writes nothing outside it, lists no process of your
+Mac and keeps its signing key in memory, never in the Keychain. Only what
+lies outside the Mac is made up in the app (`SampleWorld`): Apple's GPTK
+listing, sign-in and downloads, where a GPTK install writes nothing;
+macOS refusing App Management; a check of the disk that fails.
+
+A first word names the scenario, built first, and the rest go to the app:
+`just sample allStates` shows one of every state the window has,
+`just sample typical --appearance=light` shows another in light mode.
+`just sample-disks` builds every scenario's disk; `crates/xtask` lists the
+scenarios, and `app/Sources/CuveeKit/LaunchArguments.swift` lists the other
+options. The app refuses an option or a value it does not know, listing
+what it accepts, and a scenario whose disk was not built. Try every change to the window this way. `just run` opens it on the
 real engine, which changes real runners and bottles when you apply. Its
 engine is built unoptimised, which makes reading runners and bottles many
 times slower than in a release; `just run-release` builds `build/Cuvee.app`

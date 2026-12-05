@@ -20,7 +20,8 @@ const USAGE: &str = "usage:
   xtask changelog check                      check every fragment in changelog.d
   xtask changelog assemble <version> <date>  move the fragments into CHANGELOG.md
   xtask changelog notes <version>            print the changelog's section for a version
-  xtask sample-disk <scenario>               build a scenario's disk for sample mode";
+  xtask sample-disk <scenario>               build a scenario's disk for sample mode
+  xtask sample-disks                         build every scenario's disk";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,6 +45,7 @@ fn run(root: &Path, args: &[&str]) -> Result<String, String> {
         ["changelog", "assemble", version, date] => assemble(root, version, date),
         ["changelog", "notes", version] => notes(root, version),
         ["sample-disk", scenario] => sample_disk(scenario),
+        ["sample-disks"] => sample_disks(),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -149,6 +151,37 @@ fn sample_disk(scenario: &str) -> Result<String, String> {
     Ok(format!(
         "sample-disk: {scenario} built in {}",
         root.display()
+    ))
+}
+
+/// Builds every scenario's disk, each by a process of its own: a process
+/// that builds a disk writes nowhere else after, so one cannot build two.
+fn sample_disks() -> Result<String, String> {
+    let xtask = std::env::current_exe().map_err(|e| format!("xtask cannot find itself: {e}"))?;
+    sample_disks_with(&|scenario| {
+        std::process::Command::new(&xtask)
+            .args(["sample-disk", scenario])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map_err(|e| format!("sample-disk {scenario} could not start: {e}"))
+            .and_then(|status| {
+                status
+                    .success()
+                    .then_some(())
+                    .ok_or_else(|| format!("sample-disk {scenario} failed ({status})"))
+            })
+    })
+}
+
+/// Builds each scenario's disk with `build`, in order, stopping at the
+/// first that fails.
+fn sample_disks_with(build: &dyn Fn(&str) -> Result<(), String>) -> Result<String, String> {
+    for scenario in sample::SCENARIOS {
+        build(scenario)?;
+    }
+    Ok(format!(
+        "sample-disks: built {}",
+        sample::SCENARIOS.join(", ")
     ))
 }
 
@@ -322,6 +355,33 @@ mod tests {
         for args in [&[][..], &["changelog"], &["changelog", "assemble", "0.2.0"]] {
             assert_eq!(run(repo.path(), args), Err(USAGE.to_owned()));
         }
+    }
+
+    #[test]
+    fn every_scenario_s_disk_is_built_once_in_order() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let said = sample_disks_with(&|scenario| {
+            asked.borrow_mut().push(scenario.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(asked.into_inner(), sample::SCENARIOS);
+        assert!(said.ends_with(&sample::SCENARIOS.join(", ")), "{said}");
+    }
+
+    #[test]
+    fn the_disks_stop_at_the_first_that_fails() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let error = sample_disks_with(&|scenario| {
+            asked.borrow_mut().push(scenario.to_owned());
+            Err(format!("sample-disk {scenario} failed"))
+        })
+        .unwrap_err();
+        assert_eq!(
+            error,
+            format!("sample-disk {} failed", sample::SCENARIOS[0])
+        );
+        assert_eq!(asked.into_inner(), [sample::SCENARIOS[0]]);
     }
 
     #[test]

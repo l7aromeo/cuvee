@@ -32,16 +32,20 @@ public struct NoSettings: SettingsOpener {
     @MainActor public func open(_ pane: SettingsPane) {}
 }
 
+/// A sample whose macOS can grant Cuvee App Management.
+protocol GrantsAppManagement: Sendable {
+    /// The user turned on App Management for Cuvee.
+    func grantAppManagement() async
+}
+
+extension SampleWorld: GrantsAppManagement {}
+
 /// The sample data's System Settings: opening App Management's pane stands
 /// for the user turning Cuvee on there, so the sample shows what follows.
-public struct SampleSettings: SettingsOpener {
-    let engine: PreviewEngine
+struct SampleSettings: SettingsOpener {
+    let engine: any GrantsAppManagement
 
-    public init(engine: PreviewEngine) {
-        self.engine = engine
-    }
-
-    @MainActor public func open(_ pane: SettingsPane) {
+    @MainActor func open(_ pane: SettingsPane) {
         switch pane {
         case .appManagement: Task { await engine.grantAppManagement() }
         }

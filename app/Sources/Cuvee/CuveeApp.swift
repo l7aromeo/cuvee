@@ -19,8 +19,10 @@ struct CuveeApp: App {
                             model.requestSignIn()
                         }
                         await model.refresh()
-                        if LaunchArguments.current.addsHandPicked {
-                            await model.addRunner(at: PreviewEngine.handPickedEdition)
+                        if LaunchArguments.current.addsHandPicked,
+                            let edition = await (model.engine as? SampleWorld)?.handPickedEdition()
+                        {
+                            await model.addRunner(at: edition)
                         }
                         if LaunchArguments.current.autoApply { await LaunchArguments.tickEverything(in: model) }
                         // From here on what changes on the Mac is read again
@@ -87,19 +89,15 @@ extension LaunchArguments {
     @MainActor
     func makeModel() -> AppModel {
         if let scenario {
-            let engine = PreviewEngine(
-                scenario: scenario, appleAnswer: appleAnswer, endsSessionAtDownload: endsSessionAtDownload,
-                downloadPause: slowDownload ? PreviewEngine.slowDownloadPause : nil,
-                checksBeforeFailing: failsRechecks ? 1 : nil, deniesAppManagement: deniesAppManagement)
-            return AppModel(
-                engine: engine,
-                sessionStore: MemorySessionStore(startsSignedIn ? PreviewEngine.madeUpSession : nil),
-                runStore: MemoryRunStore(
-                    savedRunsUnreadable ? .setAside(FileRunStore.setAside(because: FileRunStore.unreadable)) : .runs([])
-                ),
-                settings: SampleSettings(engine: engine),
-                isSampleData: true
-            )
+            do {
+                return try makeSampleModel(scenario: scenario)
+            } catch {
+                FileHandle.standardError.write(
+                    Data(
+                        "cuvee: \(error.localizedDescription)\nBuild its disk first: just sample-disk \(scenario)\n"
+                            .utf8))
+                exit(Self.usageExitCode)
+            }
         }
         return AppModel(
             engine: BackendEngine(), sessionStore: KeychainSessionStore(for: .ofThisProcess()),
@@ -114,8 +112,8 @@ extension LaunchArguments {
     @MainActor
     func makeLiveSource(for model: AppModel) -> any LiveEventSource {
         let mac = MacLiveEvents(watchesFiles: scenario == nil)
-        guard opensAndQuitsRunner, let engine = model.engine as? PreviewEngine else { return mac }
-        return SampleLiveEvents(engine: engine, inner: mac)
+        guard opensAndQuitsRunner, let world = model.engine as? SampleWorld else { return mac }
+        return SampleLiveEvents(engine: world, inner: mac)
     }
 
     /// Sample data's updater with sample data, unless asked for Sparkle.
