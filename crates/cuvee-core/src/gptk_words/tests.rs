@@ -54,3 +54,20 @@ fn the_lines_read_as_the_job_said_them() {
     assert_eq!(failed("no room"), "failed: no room");
     assert_eq!(crossover_line("A", "done"), "A: done");
 }
+
+#[test]
+fn the_steps_and_reasons_read_as_the_window_shows_them() {
+    assert_eq!(installing_into("A"), "Installing GPTK into A");
+    assert_eq!(putting_into("B"), "Putting GPTK into the bottle “B”");
+    assert_eq!(
+        putting_back_in("A"),
+        "Putting back CrossOver's own GPTK in A"
+    );
+    assert_eq!(
+        putting_back_into("B"),
+        "Putting back what the bottle “B” had before GPTK"
+    );
+    assert_eq!(reusing_kept("3.0"), "Reusing GPTK 3.0 kept in Downloads");
+    assert_eq!(bottle_line("B", "done"), "Bottle B: done");
+    assert_eq!(left_alone("it runs DXMT"), "left alone: it runs DXMT");
+}

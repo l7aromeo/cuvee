@@ -92,6 +92,17 @@ fn a_disk_declaring_a_pid_of_the_mac_runs_nothing() {
 }
 
 #[test]
+fn a_declaration_that_cannot_be_read_is_an_error_not_nothing_running() {
+    let (_dir, root) = confined();
+    std::fs::create_dir(root.join(PROCESSES_FILE)).unwrap();
+    let error = SampleProcesses::of_sample_disk(&root).unwrap_err();
+    assert!(
+        matches!(&error, Error::Io { path, .. } if *path == root.join(PROCESSES_FILE)),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_disk_that_declares_nothing_runs_nothing() {
     let (_dir, root) = confined();
     let processes = SampleProcesses::of_sample_disk(&root).unwrap();
