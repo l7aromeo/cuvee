@@ -34,7 +34,7 @@ pub(crate) const KEY_BITS: usize = 3072;
 /// The step a job shows while it reads the signing key. macOS may hold the
 /// read until the user answers its Keychain prompt, so the window says what
 /// the run waits on rather than an earlier step.
-pub(crate) const KEYCHAIN_STEP: &str = "Waiting for the Keychain to open Cuvee's signing key";
+pub const KEYCHAIN_STEP: &str = "Waiting for the Keychain to open Cuvee's signing key";
 /// How long both certificates are valid: ten 365-day years, in seconds.
 /// Long, because the root's key is dropped once it has issued the leaf:
 /// a new leaf needs a new root, registered again in every bottle.

@@ -20,6 +20,7 @@ mod fsx;
 mod games_see;
 mod github;
 mod gptk;
+pub mod gptk_words;
 mod identity;
 mod jobs;
 mod macho;
