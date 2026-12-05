@@ -7,7 +7,7 @@ is a visible change.
 
 | File               | What it is                                                         | Used by                                   |
 | ------------------ | ------------------------------------------------------------------ | ----------------------------------------- |
-| `AppIcon.icon/`    | the app icon, an Icon Composer document around a 1024 px master    | `just app-icon <folder>`                  |
+| `AppIcon.icon/`    | the app icon, an Icon Composer document around a 1024 px master    | `just app-icon`, `just app-icon-png`      |
 | `icon-loop.webp`   | the icon breathing: 256 px, 60 frames, 2.4 s at 25 fps, lossy      | pages that show the icon moving           |
 | `banner-dark.webp` | the banner, animated, dark palette                                 | GitHub, `prefers-color-scheme: dark`      |
 | `banner-light.webp`| the banner, animated, light palette                                | GitHub, `prefers-color-scheme: light`     |
@@ -26,6 +26,14 @@ Resources take: `Assets.car` for macOS 26 and later, `AppIcon.icns` for the
 earlier systems the app supports, and the two `Info.plist` keys naming them.
 It needs Xcode 26 or later. Those files are built, not committed: the
 document here is their only source.
+
+`just app-icon-png` renders the document once more, as the 512 px
+`app/Sources/Cuvee/Resources/Icon/AppIcon.png` the app shows when it runs
+outside an app bundle, as `just run`'s binary does. That file is committed:
+run the recipe after `just brand` changes the icon, and
+`just check-app-icon-png` fails while it is out of date. It needs Xcode 26
+or later too, and gives the same bytes only with the Xcode it was written
+with, so `just check` leaves it out.
 
 Seen on 2026-12-01 on macOS 27.2.1 with Xcode 27.2: an app bundle built
 that way, one with a full-bleed `.icns` from `iconutil`, and one with an
