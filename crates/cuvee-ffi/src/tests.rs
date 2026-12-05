@@ -768,10 +768,7 @@ fn a_cookie_jar_refuses_a_name_given_twice_with_the_engine_s_sentence() {
     let mut cookies = made_up_cookies();
     cookies[1].name = cookies[0].name.clone();
     let result = CookieJar::new(cookies);
-    let expected = core::AppleError::DuplicateCookie {
-        name: "myacinfo".into(),
-    }
-    .to_string();
+    let expected = core::AppleError::DuplicateCookie.to_string();
     assert!(
         matches!(&result, Err(EngineError::Failed { message }) if *message == expected),
         "{:?}",

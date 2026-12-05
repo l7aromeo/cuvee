@@ -241,9 +241,14 @@ public struct KeychainSessionStore: SessionStore {
     /// Keychain account of the item; one session per Mac user.
     public let account: String
 
-    public init(service: String = AppIdentity.keychainService, account: String = "developer.apple.com") {
+    public init(service: String, account: String = "developer.apple.com") {
         self.service = service
         self.account = account
+    }
+
+    /// The store a build of `kind` keeps its session in.
+    public init(for kind: BuildKind) {
+        self.init(service: AppIdentity.keychainService(for: kind))
     }
 
     public struct KeychainError: Error, LocalizedError, Equatable {

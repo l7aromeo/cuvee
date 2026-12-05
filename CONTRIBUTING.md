@@ -74,6 +74,13 @@ judge how fast it is. Both keep their settings, such as the accepted GPTK
 terms and the picked cards, in the app's own defaults domain; sample data
 keeps none.
 
+A build signed ad hoc, as `just run`'s binary and a `just bundle` without
+an identity are, is a development build. It keeps its Apple sign-in in a
+Keychain item of its own, so it starts signed out and never reads the
+release app's session. It shares the signing key with the release, since
+bottles trust one root. Each rebuild is a new app to the Keychain, so the
+first GPTK or DXMT install after a rebuild asks for that key again.
+
 ## Check a change
 
 ```bash
