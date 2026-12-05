@@ -1480,6 +1480,13 @@ fn games_see_on_crossover_26() {
         Some("DXMT's NVAPI names no card, not the RTX 4090.")
     );
     assert_eq!(nvapi.remedies, [crate::Remedy::Dxmt]);
+    // D3DMetal 3.0's DXGI holds a device but no vendor at the runner, whose
+    // vendor each bottle sets: it tells the device it read.
+    let dxgi = layers
+        .iter()
+        .find(|r| r.layer == crate::Layer::Dxgi && r.backend == Some(crate::Backend::D3DMetal))
+        .expect("a D3DMetal DXGI row");
+    assert_eq!(dxgi.tells.as_deref(), Some("device 66AF"));
 }
 
 #[test]

@@ -2147,3 +2147,8 @@ fn a_bottle_folder_moved_in_crossover_shows_in_the_places() {
     );
     assert!(!engine.reread_bottle_dir(), "unchanged");
 }
+
+#[test]
+fn a_driver_crosses_in_the_form_the_window_shows() {
+    assert_eq!(crate::shown_driver("32.0.16.2124".into()), "621.24");
+}

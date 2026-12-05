@@ -54,7 +54,9 @@ pub use crossover::{ProcessProbe, QuitOutcome, QuitResult, WineProcess};
 pub use dxmt::{DxmtError, DxmtSource, DxmtView, NvapiIdentity};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
-pub use games_see::{GamesSee, Layer, LayerReport, NamedGame, Remedy, Unsupported, Verdict};
+pub use games_see::{
+    GamesSee, Layer, LayerReport, NamedGame, Remedy, Unsupported, Verdict, shown_driver,
+};
 pub use github::{
     DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset,
     RunArtifact, WithheldBuild,

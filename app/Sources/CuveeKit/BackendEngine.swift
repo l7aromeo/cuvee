@@ -470,13 +470,15 @@ extension BackendEngine {
             remotePath: version.id)
     }
 
-    /// The engine's layer readings, in its order.
+    /// The engine's layer readings, in its order, each driver written as
+    /// the window shows it.
     static func gamesSee(_ seen: CuveeBackend.GamesSee) -> GamesSee {
         GamesSee(
             readings: seen.layers.map { report in
                 LayerReading(
                     layer: layer(report.layer), backend: report.backend.map(backend), source: report.source,
-                    card: report.card, vendorID: report.vendorId, deviceID: report.deviceId, driver: report.driver,
+                    card: report.card, vendorID: report.vendorId, deviceID: report.deviceId,
+                    driver: report.driver.map { shownDriver(read: $0) },
                     whyUnknown: report.whyUnknown, verdict: verdict(report.verdict),
                     shortOfCard: report.shortOfCard, runnerWide: report.runnerWide, oldDriver: report.oldDriver,
                     folders: report.folders,
