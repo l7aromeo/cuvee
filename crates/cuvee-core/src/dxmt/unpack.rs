@@ -22,10 +22,6 @@ use super::error::{DxmtError, io_at};
 
 mod zip;
 
-/// The archive tools macOS ships: bsdtar, which refuses `..` and absolute
-/// names unless told otherwise, and ditto for zip files.
-const TAR: &str = "/usr/bin/tar";
-const DITTO: &str = "/usr/bin/ditto";
 /// The unpacked folder is this user's alone.
 const PRIVATE: u32 = 0o700;
 
@@ -52,24 +48,12 @@ pub(crate) fn unpack(archive: &Path, kind: Archive, into: &Path) -> Result<(), D
 }
 
 fn run(archive: &Path, kind: Archive, into: &Path) -> Result<(), DxmtError> {
-    let mut command = match kind {
-        Archive::TarGz => {
-            let mut command = crate::fsx::command(TAR, into).map_err(io_at(into))?;
-            command
-                .arg("-x")
-                .arg("-z")
-                .arg("-f")
-                .arg(archive)
-                .arg("-C")
-                .arg(into);
-            command
-        }
-        Archive::Zip => {
-            let mut command = crate::fsx::command(DITTO, into).map_err(io_at(into))?;
-            command.arg("-x").arg("-k").arg(archive).arg(into);
-            command
-        }
-    };
+    // The archive tools macOS ships: bsdtar, and ditto for zip files.
+    let program = match kind {
+        Archive::TarGz => crate::fsx::tar_extract(archive, into),
+        Archive::Zip => crate::fsx::ditto_unzip(archive, into),
+    }
+    .map_err(io_at(into))?;
     let failed = |why: String| DxmtError::Unpack {
         archive: archive.display().to_string(),
         why,
@@ -84,7 +68,7 @@ fn run(archive: &Path, kind: Archive, into: &Path) -> Result<(), DxmtError> {
             });
         }
     }
-    let output = command
+    let output = program
         .output()
         .map_err(|error| failed(format!("the tool could not be started: {error}")))?;
     if output.status.success() {
