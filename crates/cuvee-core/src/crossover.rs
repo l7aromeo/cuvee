@@ -613,6 +613,25 @@ impl ProcessProbe for Ps {
     }
 }
 
+/// [`ProcessProbe`] of a sample disk, where no runner runs: it lists no
+/// process and ends none, so the Mac's own are never touched.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct NoProcesses;
+
+impl ProcessProbe for NoProcesses {
+    fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
+
+    fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
+        Ok(Vec::new())
+    }
+
+    fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
+        Err(format!("pid {pid} is no process on the sample disk"))
+    }
+}
+
 /// Refuses while Cuvee runs on a sample disk, whose runners are not this
 /// Mac's: no process of the Mac is listed, or ended, then.
 fn on_this_mac() -> std::result::Result<(), String> {

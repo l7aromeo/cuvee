@@ -6,7 +6,11 @@
 //! Nothing needs a sign-in. Only the shapes measured on DXMT's repository
 //! are accepted; anything else is refused with a sentence naming it, so a
 //! change on GitHub's side is looked at rather than guessed through.
+//!
+//! On a sample disk the same answers and files are read from the disk
+//! instead (`disk`), through the same readers and checks.
 
+mod disk;
 mod download;
 mod error;
 mod http;
@@ -18,5 +22,7 @@ pub use listing::{
     DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, ReleaseAsset, RunArtifact, WithheldBuild,
 };
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod testing;
 #[cfg(test)]
 mod tests;

@@ -18,7 +18,7 @@ use crate::testing::{sample_tempdir, tempdir};
 fn built(scenario: &str) -> (tempfile::TempDir, Engine) {
     let dir = sample_tempdir();
     build(scenario, dir.path()).unwrap();
-    let engine = Engine::sample(dir.path(), nothing_runs()).unwrap();
+    let engine = Engine::sample(dir.path()).unwrap();
     (dir, engine)
 }
 
@@ -45,6 +45,32 @@ fn bottles(engine: &Engine) -> Vec<(String, BottleIdentity, Option<Card>)> {
 fn dxmt(engine: &Engine, runner: &Runner) -> (DxmtSource, NvapiIdentity) {
     let view = engine.dxmt_view(&runner.path).unwrap();
     (view.source, view.nvapi)
+}
+
+/// The tags of the releases and the commits of the main builds GitHub
+/// lists on the disk, as the engine reads them.
+fn listed(engine: &Engine) -> (Vec<String>, Vec<String>) {
+    let builds = engine.list_dxmt_builds().unwrap();
+    assert_eq!(builds.withheld, Vec::new());
+    (
+        builds.releases.into_iter().map(|r| r.tag).collect(),
+        builds.commits.into_iter().map(|c| c.sha).collect(),
+    )
+}
+
+/// What GitHub lists on a disk that leaves nothing out.
+fn listed_everywhere() -> (Vec<String>, Vec<String>) {
+    (
+        DXMT_RELEASES.iter().map(|r| r.0.to_owned()).collect(),
+        DXMT_MAIN_BUILDS.iter().map(|b| b.0.to_owned()).collect(),
+    )
+}
+
+/// The release of `tag` GitHub lists on the disk.
+fn listed_release(engine: &Engine, tag: &str) -> DxmtBuild {
+    let builds = engine.list_dxmt_builds().unwrap();
+    let release = builds.releases.into_iter().find(|r| r.tag == tag).unwrap();
+    DxmtBuild::Release(release)
 }
 
 fn cuvee_build() -> DxmtSource {
@@ -84,6 +110,8 @@ fn typical_has_the_earlier_scripts_preview_one_yaagl_patched_and_set_bottles() {
             ("DXMT".into(), BottleIdentity::Set, Some(Card::Rtx5090)),
         ]
     );
+    assert_eq!(listed(&engine), listed_everywhere());
+    assert!(engine.is_dxmt_kept(&listed_release(&engine, DXMT_TAG)));
 }
 
 #[test]
@@ -181,6 +209,8 @@ fn nvapi_left_as_is_has_cuvee_s_dxmt_whose_nvapi_names_the_card_twice() {
         matches!(&nvapi, NvapiIdentity::AsShipped { why } if why.contains("found 2 times")),
         "{nvapi:?}"
     );
+    assert_eq!(listed(&engine), listed_everywhere());
+    assert!(engine.is_dxmt_kept(&listed_release(&engine, DXMT_TAG)));
 }
 
 #[test]
@@ -416,6 +446,63 @@ fn a_write_outside_the_disk_is_refused_and_reported_by_the_engine() {
     );
     assert!(said.contains("outside the sample disk"), "{said}");
     assert_eq!(std::fs::read(&winemac).unwrap(), before, "the file changed");
+}
+
+#[test]
+fn a_listed_release_installs_from_what_github_serves_on_the_disk() {
+    let (_dir, engine) = built("fresh");
+    let engine = engine.with_key_store(Box::new(MemoryKeyStore::default()));
+    assert_eq!(listed(&engine), listed_everywhere());
+    let release = listed_release(&engine, "v0.74");
+    assert!(!engine.is_dxmt_kept(&release));
+    let preview = runner(&engine.runners(), CROSSOVER_PREVIEW).path.clone();
+    install_dxmt(&engine, &release, &preview, Card::Rtx4090);
+    let read = runner(&engine.runners(), CROSSOVER_PREVIEW).clone();
+    assert_eq!(
+        dxmt(&engine, &read),
+        (
+            DxmtSource::Cuvee {
+                build: "v0.74".into()
+            },
+            NvapiIdentity::Patched {
+                card: Card::Rtx4090
+            }
+        )
+    );
+}
+
+#[test]
+fn a_release_github_serves_unlike_its_listing_is_not_installed() {
+    let (dir, engine) = built("fresh");
+    let engine = engine.with_key_store(Box::new(MemoryKeyStore::default()));
+    let release = listed_release(&engine, "v0.74");
+    let DxmtBuild::Release(listed) = &release else {
+        unreachable!("a release was asked for")
+    };
+    let root = dir.path().canonicalize().unwrap();
+    // The listed size, with one byte of another archive.
+    let served = release_archive_at(&root, listed);
+    let mut other = std::fs::read(&served).unwrap();
+    other[0] ^= 1;
+    std::fs::write(&served, other).unwrap();
+    let preview = runner(&engine.runners(), CROSSOVER_PREVIEW).path.clone();
+
+    let record = Record::default();
+    let report = engine.install_dxmt(
+        Some(&release),
+        &[(preview.clone(), Card::Rtx4090)],
+        &[],
+        false,
+        &record,
+        &CancelToken::new(),
+    );
+    let said = format!("{report:?}\n{}", record.lines.lock().unwrap().join("\n"));
+    assert!(
+        said.contains("its checksum is not the one listed"),
+        "{said}"
+    );
+    let read = runner(&engine.runners(), CROSSOVER_PREVIEW).clone();
+    assert_eq!(dxmt(&engine, &read).0, DxmtSource::Vendor, "{said}");
 }
 
 #[test]
