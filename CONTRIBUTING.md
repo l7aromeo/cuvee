@@ -82,7 +82,10 @@ as `just bundle` does, without the update key, and opens it on the real
 engine. Use `just run` while working on a change, and `just run-release` to
 judge how fast it is. Both keep their settings, such as the accepted GPTK
 terms and the picked cards, in the app's own defaults domain; sample data
-keeps none.
+keeps none, nor the window's size or layout. Two things reach that domain
+still: an open panel (Add runner, Choose Bottle) browses your Mac, and
+AppKit may keep where it was; `--sample-update=sparkle` runs Sparkle,
+which writes its caches and last check time for the app.
 
 A build signed ad hoc, as `just run`'s binary and a `just bundle` without
 an identity are, is a development build. It keeps its Apple sign-in in a
