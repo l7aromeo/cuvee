@@ -1492,13 +1492,6 @@ public final class AppModel {
         }
     }
 
-    /// The Activity line before a listing: the name of each cookie the
-    /// engine sends Apple, which is every one it is handed, so that a
-    /// missing one shows. Never a value or a domain.
-    static func askingForDownloads(_ session: AppleSession) -> String {
-        "Asking Apple for the downloads with cookies: " + session.cookies.map(\.name).joined(separator: ", ")
-    }
-
     /// Said when the account cookie has expired by its own date, so the app
     /// does not ask Apple at all.
     static let signInExpired = "The Apple sign-in has expired. Sign in again."

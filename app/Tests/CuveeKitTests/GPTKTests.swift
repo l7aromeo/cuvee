@@ -126,26 +126,77 @@ private func refusedModel(_ cookies: [SessionCookie]) -> AppModel {
         termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
 }
 
-@Test @MainActor func aListingNamesEachCookieItSendsBeforeAskingApple() async {
-    let cookies = [
-        SessionCookie(name: "myacinfo", value: "made-up-account", domain: ".apple.com"),
-        SessionCookie(name: "DES5a1b", value: "made-up-trust", domain: "idmsa.apple.com"),
-        SessionCookie(name: "dqsid", value: "made-up-session", domain: "developer.apple.com"),
-    ]
-    let model = refusedModel(cookies)
+/// A made-up session as Apple's sign-in leaves one: the account cookie, a
+/// trust cookie whose name carries an id, and a session cookie.
+private let madeUpSessionCookies = [
+    SessionCookie(name: "myacinfo", value: "made-up-account", domain: ".apple.com"),
+    SessionCookie(name: "DES5a1b9c3e7f0d2", value: "made-up-trust", domain: "idmsa.apple.com"),
+    SessionCookie(name: "dqsid", value: "made-up-session", domain: "developer.apple.com"),
+]
+
+@Test @MainActor func aListingCountsTheCookiesItSendsAndSaysTheAccountCookieIsAmongThem() async {
+    let model = refusedModel(madeUpSessionCookies)
     await model.refresh()
-    let asking = "Asking Apple for the downloads with cookies: myacinfo, DES5a1b, dqsid"
+    let asking = "Asking Apple for the downloads with 3 cookies, the account cookie among them."
     #expect(model.log.suffix(2).map(\.text) == [asking, Sample.signInNeededSentence])
 }
 
-@Test @MainActor func aListingDoesNotNameACookieThatHasExpired() async {
+@Test @MainActor func aListingDoesNotCountACookieThatHasExpired() async {
     let cookies = [
         SessionCookie(name: "myacinfo", value: "made-up-account", domain: ".apple.com"),
         SessionCookie(name: "dqsid", value: "made-up-session", domain: ".apple.com", expires: .distantPast),
     ]
     let model = refusedModel(cookies)
     await model.refresh()
-    #expect(model.log.contains { $0.text == "Asking Apple for the downloads with cookies: myacinfo" })
+    #expect(
+        model.log.contains { $0.text == "Asking Apple for the downloads with 1 cookie, the account cookie among them." }
+    )
+}
+
+@Test func theLineBeforeAListingSaysWhenTheAccountCookieIsMissing() {
+    let session = AppleSession(cookies: Array(madeUpSessionCookies.dropFirst()), signedInAt: .distantPast)
+    #expect(
+        AppModel.askingForDownloads(session)
+            == "Asking Apple for the downloads with 2 cookies; the account cookie is missing.")
+}
+
+@Test func theLineBeforeAListingNamesEveryNeededCookieByItsRole() {
+    let needs = [
+        AppModel.NeededCookie(role: "the account cookie", name: "myacinfo"),
+        AppModel.NeededCookie(role: "the session cookie", name: "dqsid"),
+        AppModel.NeededCookie(role: "the trust cookie", name: "DES5a1b9c3e7f0d2"),
+    ]
+    let all = AppleSession(cookies: madeUpSessionCookies, signedInAt: .distantPast)
+    #expect(
+        AppModel.askingForDownloads(all, needing: needs)
+            == "Asking Apple for the downloads with 3 cookies, the account cookie, the session cookie"
+            + " and the trust cookie among them.")
+    let one = AppleSession(cookies: [madeUpSessionCookies[2]], signedInAt: .distantPast)
+    #expect(
+        AppModel.askingForDownloads(one, needing: needs)
+            == "Asking Apple for the downloads with 1 cookie, the session cookie among them;"
+            + " the account cookie and the trust cookie are missing.")
+    let none = AppleSession(cookies: [], signedInAt: .distantPast)
+    #expect(
+        AppModel.askingForDownloads(none, needing: Array(needs.prefix(2)))
+            == "Asking Apple for the downloads with 0 cookies; the account cookie and the session cookie are missing.")
+}
+
+@Test @MainActor func noCookieNameOfTheSessionReachesTheLog() async {
+    let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero, acceptsSession: false)
+    let model = AppModel(
+        engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
+        isSampleData: true)
+    // Signed in and refused by Apple, then signed in again and listed.
+    await model.signedIn(with: madeUpSessionCookies)
+    await engine.setAcceptsSession(true)
+    await model.signedIn(with: madeUpSessionCookies)
+    #expect(model.gptkVersions == .loaded(Sample.gptkVersions))
+    #expect(model.log.contains { $0.text.hasPrefix("Asking Apple for the downloads") })
+    for cookie in madeUpSessionCookies {
+        let naming = model.log.filter { $0.text.contains(cookie.name) || $0.text.contains(cookie.value) }
+        #expect(naming.isEmpty, "\(cookie.name): \(naming.map(\.text))")
+    }
 }
 
 @Test @MainActor func aListingAfterASignInThatNeedsItAgainDoesNotAskAgain() async {
