@@ -71,8 +71,8 @@ impl Paths {
 
     /// The folders of the sample disk at `root`. None of them is outside
     /// `root`. Refused unless `root` is a folder directly in
-    /// [`sample_disks`], holds [`SAMPLE_MARKER`] with [`SAMPLE_MARK`], and
-    /// holds no symbolic link that leads out of it.
+    /// `$TMPDIR/cuvee-tests/sample`, holds the mark `xtask sample-disk`
+    /// writes, and holds no symbolic link that leads out of it.
     pub fn sample(root: &Path) -> Result<Paths> {
         let refused = |why: String| Error::NotSampleDisk {
             path: root.to_path_buf(),
@@ -222,7 +222,7 @@ fn link_out_of(root: &Path, dir: &Path) -> Option<PathBuf> {
 }
 
 /// Where the sample disk of `scenario` is: a folder of that name in
-/// [`sample_disks`]. A name that is no single plain folder name, such as
+/// `$TMPDIR/cuvee-tests/sample`. A name that is no single plain folder name, such as
 /// one holding a `/` or `..`, names none.
 pub fn sample_disk(scenario: &str) -> Result<PathBuf> {
     let plain = !scenario.is_empty()
