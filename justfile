@@ -184,8 +184,10 @@ mutants *args:
     {{ if args =~ '(^|\s)--in-place(\s|$)' { "" } else { "CARGO_MUTANTS_JOBS=" + mutants_jobs } }} NEXTEST_PROFILE=mutants cargo mutants {{args}}
 
 # Mutation-tests the Swift model, CuveeKit, with Muter (app/muter.conf.yml).
-# Name files under app/ to limit the run. Coverage is skipped because Muter's
-# coverage step fails on this package. Needs Muter, from its Homebrew tap.
+# Name files under app/ to limit the run. Four mutants run at a time, each
+# in its own clone of the package, as `mutationTestWorkers` in that file
+# says. Coverage is skipped because Muter's coverage step fails on this
+# package. Needs Muter 17 or later, from its Homebrew tap.
 [doc("Mutation-tests CuveeKit with Muter; name files under app/ to limit it.")]
 mutants-app *files: ffi
     cd app && muter run --skip-coverage --skip-update-check {{ if files == "" { "" } else { "--files-to-mutate " + files } }}
