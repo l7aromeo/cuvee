@@ -36,13 +36,14 @@ use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_
 use crate::{Card, Engine, RunnerKind, digest, sites};
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 6] = [
+pub const SCENARIOS: [&str; 7] = [
     "typical",
     "fresh",
     "allStates",
     "nvapiLeftAsIs",
     "nvapiNoCard",
     "unsupportedBuild",
+    "bottlesWaiting",
 ];
 
 /// Builds the disk of `scenario` at `root`, a folder in
@@ -57,6 +58,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "nvapiLeftAsIs" => nvapi_left_as_is,
         "nvapiNoCard" => nvapi_no_card,
         "unsupportedBuild" => unsupported_build,
+        "bottlesWaiting" => bottles_waiting::bottles_waiting,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",
@@ -866,6 +868,8 @@ fn lock(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
+
+mod bottles_waiting;
 
 #[cfg(test)]
 mod tests;

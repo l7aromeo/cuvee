@@ -16,25 +16,25 @@ use crate::testing::{sample_tempdir, tempdir};
 
 /// The disk of `scenario`, built in a fresh folder among the sample disks,
 /// and the engine sample mode runs over it.
-fn built(scenario: &str) -> (tempfile::TempDir, Engine) {
+pub(super) fn built(scenario: &str) -> (tempfile::TempDir, Engine) {
     let dir = sample_tempdir();
     build(scenario, dir.path()).unwrap();
     let engine = Engine::sample(dir.path()).unwrap();
     (dir, engine)
 }
 
-fn runner<'a>(runners: &'a [Runner], name: &str) -> &'a Runner {
+pub(super) fn runner<'a>(runners: &'a [Runner], name: &str) -> &'a Runner {
     runners
         .iter()
         .find(|r| r.name == name)
         .unwrap_or_else(|| panic!("no runner {name}"))
 }
 
-fn names(runners: &[Runner]) -> Vec<&str> {
+pub(super) fn names(runners: &[Runner]) -> Vec<&str> {
     runners.iter().map(|r| r.name.as_str()).collect()
 }
 
-fn bottles(engine: &Engine) -> Vec<(String, BottleIdentity, Option<Card>)> {
+pub(super) fn bottles(engine: &Engine) -> Vec<(String, BottleIdentity, Option<Card>)> {
     engine
         .bottles()
         .unwrap()
@@ -43,7 +43,7 @@ fn bottles(engine: &Engine) -> Vec<(String, BottleIdentity, Option<Card>)> {
         .collect()
 }
 
-fn dxmt(engine: &Engine, runner: &Runner) -> (DxmtSource, NvapiIdentity) {
+pub(super) fn dxmt(engine: &Engine, runner: &Runner) -> (DxmtSource, NvapiIdentity) {
     let view = engine.dxmt_view(&runner.path).unwrap();
     (view.source, view.nvapi)
 }
@@ -74,7 +74,7 @@ fn listed_release(engine: &Engine, tag: &str) -> DxmtBuild {
     DxmtBuild::Release(release)
 }
 
-fn cuvee_build() -> DxmtSource {
+pub(super) fn cuvee_build() -> DxmtSource {
     DxmtSource::Cuvee {
         build: DXMT_TAG.into(),
     }
