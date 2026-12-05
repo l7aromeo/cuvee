@@ -88,3 +88,29 @@ fn put_back_waiting_has_crossover_on_its_own_builds_and_bottles_whose_copies_it_
     assert_eq!(dxmt(&engine, crossover).0, DxmtSource::Vendor);
     assert_put_back(dir.path(), &engine);
 }
+
+/// The engine sample mode runs checks D3DMetal's signature as it does on a
+/// Mac: the disk's GPTK image, whose D3DMetal Apple never signed, is kept
+/// but not reused, and with nothing to download offline, no GPTK goes in.
+#[test]
+fn sample_mode_s_engine_refuses_the_disk_s_made_up_gptk_image() {
+    let (_dir, engine) = built("putBack");
+    let crossover = runner(&engine.runners(), CROSSOVER).path.clone();
+    let release = gptk_release();
+    assert!(engine.is_gptk_kept(&release));
+    let record = Record::default();
+    let installed = engine.install_gptk(
+        &[(crossover, Card::Rtx5090)],
+        &[],
+        &release,
+        &mut AppleCookies::default(),
+        &record,
+        &CancelToken::new(),
+    );
+    let lines = record.lines.into_inner().unwrap();
+    assert!(installed.is_err(), "{lines:?}");
+    assert!(
+        lines.iter().any(|line| line.contains("was not reused")),
+        "{lines:?}"
+    );
+}
