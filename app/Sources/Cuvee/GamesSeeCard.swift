@@ -42,13 +42,20 @@ struct GamesSeeCard: View {
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             VStack(alignment: .leading, spacing: compact ? 6 : 10) {
                 if !compact {
-                    // The chips sit on the title's line, which has room for
-                    // them.
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(Self.title).font(PageType.body).foregroundStyle(Palette.secondaryInk)
-                        if !done {
-                            Spacer(minLength: 8)
-                            chips(games)
+                    // The chips sit on the title's line where it has room
+                    // for them, else under it, wrapping; the title keeps
+                    // one line either way.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            title
+                            if !done {
+                                Spacer(minLength: 8)
+                                chips(games, wrapping: false)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            title
+                            if !done { chips(games, wrapping: true) }
                         }
                     }
                     headline(games, card: card, done: done)
@@ -61,11 +68,11 @@ struct GamesSeeCard: View {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             headline(games, card: card, done: false)
                             Spacer(minLength: 8)
-                            chips(games)
+                            chips(games, wrapping: false)
                         }
                         VStack(alignment: .leading, spacing: 6) {
                             headline(games, card: card, done: false)
-                            chips(games)
+                            chips(games, wrapping: true)
                         }
                     }
                 }
@@ -159,8 +166,25 @@ struct GamesSeeCard: View {
         return "\(named) \(verb) games the \(card.title).\(driver)"
     }
 
-    private func chips(_ games: GamesSee) -> some View {
-        HStack(spacing: 6) {
+    /// The card's title, on one line however narrow the page.
+    private var title: some View {
+        Text(Self.title)
+            .font(PageType.body)
+            .foregroundStyle(Palette.secondaryInk)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    /// The gap between two chips, and between two rows of them.
+    private static let chipSpacing: CGFloat = 6
+
+    /// Each layer's chip, in one row, or wrapping onto more where the width
+    /// runs out.
+    private func chips(_ games: GamesSee, wrapping: Bool) -> some View {
+        let layout =
+            wrapping
+            ? AnyLayout(WrappingLayout(spacing: Self.chipSpacing)) : AnyLayout(HStackLayout(spacing: Self.chipSpacing))
+        return layout {
             ForEach(GamesSeeLayer.allCases, id: \.self) { layer in
                 LayerChip(
                     layer: layer, title: games.chip(of: layer), status: games.status(of: layer),
@@ -288,6 +312,49 @@ private struct RemedyLine: View {
     private var queueTitle: String {
         if case .card(let card) = remedy { return "Pick \(card.title)" }
         return "Queue"
+    }
+}
+
+/// Lays views side by side as text wraps: a row takes them in order while
+/// they fit the width, and the next starts below.
+private struct WrappingLayout: Layout {
+    /// The gap between neighbours on a row, and between rows.
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let rows = rows(of: sizes, within: proposal.width)
+        let width = rows.map { rowWidth(sizes[$0]) }.max() ?? 0
+        let height = rows.map { rowHeight(sizes[$0]) }.reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        var y = bounds.minY
+        for row in rows(of: sizes, within: bounds.width) {
+            var x = bounds.minX
+            for index in row {
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(sizes[index]))
+                x += sizes[index].width + spacing
+            }
+            y += rowHeight(sizes[row]) + spacing
+        }
+    }
+
+    private func rows(of sizes: [CGSize], within width: CGFloat?) -> [Range<Int>] {
+        WrappedRows.rows(
+            widths: sizes.map { Double($0.width) }, spacing: Double(spacing),
+            within: width.map(Double.init) ?? .infinity)
+    }
+
+    private func rowWidth(_ sizes: ArraySlice<CGSize>) -> CGFloat {
+        sizes.map(\.width).reduce(0, +) + spacing * CGFloat(max(sizes.count - 1, 0))
+    }
+
+    private func rowHeight(_ sizes: ArraySlice<CGSize>) -> CGFloat {
+        sizes.map(\.height).max() ?? 0
     }
 }
 
