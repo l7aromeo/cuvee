@@ -6,7 +6,7 @@ use super::*;
 use crate::bottle::BottleIdentity;
 use crate::crossover::QuitOutcome;
 use crate::dxmt::{DxmtSource, NvapiIdentity};
-use crate::error::Blocker;
+use crate::error::{Blocker, Error};
 use crate::github::testing::{ARTIFACT_X86, commit_archive_at};
 use crate::gptk::GptkSource;
 use crate::macho::same_build;
@@ -489,10 +489,11 @@ fn a_kept_original_is_the_signed_vendor_file_and_goes_back_only_onto_its_build()
 }
 
 #[test]
-fn a_write_outside_the_disk_is_refused_and_reported_by_the_engine() {
+fn a_runner_picked_off_the_disk_is_refused_and_left_as_it_was() {
     // A CrossOver picked by hand from elsewhere on this Mac: here a
     // made-up one in the tests' own folder, made before the disk confines
-    // this process.
+    // this process. The engine refuses it before reading it, so no write
+    // to it is ever tried; fsx's tests cover a write that would be.
     let elsewhere = tempdir();
     let app = elsewhere.path().join("CrossOver.app");
     crate::games_see::testing::crossover(&app, 0, false);
@@ -507,7 +508,10 @@ fn a_write_outside_the_disk_is_refused_and_reported_by_the_engine() {
         !matches!(&report, Ok(report) if report.runner.outcome == TargetOutcome::Done),
         "{said}"
     );
-    assert!(said.contains("outside the sample disk"), "{said}");
+    assert!(
+        matches!(&report, Err(Error::OffSampleDisk { path }) if path == &app),
+        "{said}"
+    );
     assert_eq!(std::fs::read(&winemac).unwrap(), before, "the file changed");
 }
 

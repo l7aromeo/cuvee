@@ -269,8 +269,9 @@ impl CuveeEngine {
     }
 
     /// Refuses a folder or bundle the user picked that the engine may not
-    /// use: on a sample disk, anything off it. The app asks before it
-    /// hands a pick to the engine.
+    /// use: on a sample disk, anything off it. Every call that takes a
+    /// path refuses it too; the app asks first to say so as the pick is
+    /// made.
     pub fn check_pick(&self, path: String) -> Result<(), EngineError> {
         Ok(self.engine.paths().admits_pick(Path::new(&path))?)
     }
