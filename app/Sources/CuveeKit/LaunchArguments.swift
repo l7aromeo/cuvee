@@ -22,8 +22,8 @@ import Foundation
 ///   can be ticked without Apple's page.
 /// - `--sample-session-ends` starts signed in, and the sample's Apple ends
 ///   the session at the first GPTK download.
-/// - `--sample-slow-download` makes sample downloads take seconds, long
-///   enough to cancel one.
+/// - `--sample-slow-download` makes the sample's GPTK download take
+///   seconds, long enough to cancel it. DXMT's come off the disk at once.
 /// - `--sample-hand-picked` adds a Yaagl edition by hand at launch, one the
 ///   listing never returns, as Add Runner would.
 /// - `--sample-recheck=fails` lets the first check of the disk succeed and
