@@ -102,7 +102,8 @@ extension LaunchArguments {
             )
         }
         return AppModel(
-            engine: BackendEngine(), sessionStore: KeychainSessionStore(), termsStore: DefaultsTermsStore(),
+            engine: BackendEngine(), sessionStore: KeychainSessionStore(for: .ofThisProcess()),
+            termsStore: DefaultsTermsStore(),
             cardStore: DefaultsCardStore(), runStore: FileRunStore.inCaches, settings: MacSettings(),
             isSampleData: false)
     }
