@@ -84,7 +84,7 @@ fn with_no_sample_disk_every_write_is_let_through() {
     assert_eq!(confined_to(), None);
     may_write(Path::new("/")).unwrap();
     fs::write(dir.path().join("file"), b"x").unwrap();
-    command("/usr/bin/true", Path::new("/")).unwrap();
+    codesign_sign(Path::new("/"), None).unwrap();
     command_ending_processes("/bin/kill").unwrap();
 }
 
@@ -244,10 +244,68 @@ fn every_way_to_change_a_file_is_refused_outside_the_disk() {
         &existing,
         Permissions::from_mode(0o777),
     ));
-    refused(command("/usr/bin/codesign", &existing));
+    refused(codesign_sign(&existing, None));
     assert_eq!(std::fs::read(&existing).unwrap(), b"out");
     assert!(dir.exists() && !new.exists());
     assert_eq!(std::fs::read(&inside).unwrap(), b"in");
+}
+
+/// Every program fsx sets up, each with the path it changes as `changed`
+/// and any it only reads as `read`.
+fn programs(read: &Path, changed: &Path) -> Vec<(&'static str, std::io::Result<Program>)> {
+    vec![
+        ("codesign_sign", codesign_sign(changed, Some("cuvee.test"))),
+        ("ditto_copy", ditto_copy(read, changed)),
+        ("ditto_unzip", ditto_unzip(read, changed)),
+        ("tar_extract", tar_extract(read, changed)),
+        ("hdiutil_attach", hdiutil_attach(read, changed)),
+        ("hdiutil_detach", hdiutil_detach(changed, false)),
+        ("hdiutil_detach forced", hdiutil_detach(changed, true)),
+    ]
+}
+
+#[test]
+fn a_program_that_changes_a_path_off_the_disk_is_refused() {
+    let (disk, outside) = confined();
+    let inside = disk.path().join("inside");
+    let out = outside.path().join("out");
+    for (program, result) in programs(&inside, &out) {
+        let why = refused(result);
+        assert!(
+            why.contains("is outside the sample disk"),
+            "{program}: {why}"
+        );
+    }
+    // What a program only reads may be anywhere, as any read may.
+    for (program, result) in programs(&out, &inside) {
+        assert!(result.is_ok(), "{program}: {result:?}");
+    }
+    for verify in [codesign_verify(&out), codesign_verify_apple(&out)] {
+        verify.unwrap();
+    }
+}
+
+#[test]
+fn a_program_is_handed_only_full_paths() {
+    let full = Path::new("/");
+    // Relative, a name starting with `-` would be read as an option.
+    let option = Path::new("--help");
+    let mut results = programs(full, option);
+    results.extend(programs(option, full).into_iter().filter(|(program, _)| {
+        // codesign_sign and hdiutil_detach take only the one path.
+        !program.starts_with("codesign") && !program.starts_with("hdiutil_detach")
+    }));
+    results.push(("codesign_verify", codesign_verify(option)));
+    results.push(("codesign_verify_apple", codesign_verify_apple(option)));
+    assert_eq!(results.len(), 13);
+    for (program, result) in results {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{program}");
+        assert!(
+            error.to_string().contains("--help is not a full path"),
+            "{program}: {error}"
+        );
+    }
 }
 
 #[test]

@@ -706,7 +706,7 @@ fn codesign_signs_with_the_identifier_and_rejects_a_changed_byte() {
     fs::copy(SYSTEM_BINARY, &copy).unwrap();
     Codesign.sign(&copy, Some("cuvee.test.tool")).unwrap();
     Codesign.verify(&copy).unwrap();
-    let shown = std::process::Command::new(CODESIGN)
+    let shown = std::process::Command::new(crate::fsx::CODESIGN)
         .args(["--display", "--verbose=1"])
         .arg(&copy)
         .output()

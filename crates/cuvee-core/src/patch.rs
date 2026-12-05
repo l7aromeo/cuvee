@@ -28,32 +28,24 @@ pub(crate) trait Signer: Send + Sync {
     fn verify(&self, path: &Path) -> Result<(), String>;
 }
 
-/// Apple's codesign tool, which ships with macOS.
-const CODESIGN: &str = "/usr/bin/codesign";
-
 /// [`Signer`] backed by `/usr/bin/codesign`.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Codesign;
 
 impl Signer for Codesign {
     fn sign(&self, path: &Path, identifier: Option<&str>) -> Result<(), String> {
-        let mut args = vec!["--force", "--sign", "-"];
-        if let Some(identifier) = identifier {
-            args.extend(["--identifier", identifier]);
-        }
-        run_codesign(&args, path)
+        run_codesign(crate::fsx::codesign_sign(path, identifier))
     }
 
     fn verify(&self, path: &Path) -> Result<(), String> {
-        run_codesign(&["--verify"], path)
+        run_codesign(crate::fsx::codesign_verify(path))
     }
 }
 
-pub(crate) fn run_codesign(args: &[&str], path: &Path) -> Result<(), String> {
-    let output = crate::fsx::command(CODESIGN, path)
+/// Runs `codesign` as fsx set it up; a failure is what it printed.
+pub(crate) fn run_codesign(codesign: std::io::Result<crate::fsx::Program>) -> Result<(), String> {
+    let output = codesign
         .map_err(|e| e.to_string())?
-        .args(args)
-        .arg(path)
         .output()
         .map_err(|e| format!("codesign could not be started: {e}"))?;
     if output.status.success() {

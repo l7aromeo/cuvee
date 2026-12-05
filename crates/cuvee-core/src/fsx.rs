@@ -2,20 +2,21 @@
 //! that keeps them inside a sample disk.
 //!
 //! Production code writes only through this module: [`fs`] stands in for
-//! `std::fs`, with each function that changes the disk checked first;
-//! [`command`] starts every program that changes it, and the other
-//! `command_*` functions the few that list or end processes or only read,
-//! each known by its path. Once
-//! [`confine_to`] has named a sample disk, each of them refuses a path
-//! that resolves outside it, with an error the engine reports. Until then
-//! they are `std::fs` and `Command` as they are. `scan::tests` fails on
-//! any write in production code that goes around them.
+//! `std::fs`, with each function that changes the disk checked first. Every
+//! program that changes it is set up here whole, one function per use
+//! (`codesign_sign`, `ditto_copy`, `hdiutil_attach`, …), and handed out as
+//! a [`Program`] that takes no further argument; the `command_*` functions
+//! give the few that list or end processes or only read, each known by its
+//! path. Once [`confine_to`] has named a sample disk, each of them refuses
+//! a path that resolves outside it, with an error the engine reports.
+//! Until then they are `std::fs` and `Command` as they are. `scan::tests`
+//! fails on any write in production code that goes around them.
 
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::OnceLock;
 
 use crate::error::{Result, io_at};
@@ -112,11 +113,134 @@ fn opening_for_write() -> std::fs::OpenOptions {
     options
 }
 
-/// `program`, to be run on `target`, which it changes: refused when
-/// [`may_write`] refuses `target`.
-pub(crate) fn command(program: &str, target: &Path) -> io::Result<Command> {
-    may_write(target)?;
-    Ok(Command::new(program))
+/// Apple's code signing tool, which ships with macOS.
+pub(crate) const CODESIGN: &str = "/usr/bin/codesign";
+/// The `codesign` requirement a framework signed by Apple itself meets.
+const APPLE_REQUIREMENT: &str = "-R=anchor apple";
+/// macOS's copier, which keeps symbolic links, modes and extended
+/// attributes, so a framework's signature still verifies after a copy. It
+/// unpacks zip files too.
+pub(crate) const DITTO: &str = "/usr/bin/ditto";
+/// macOS's bsdtar, which refuses `..` and absolute names unless told
+/// otherwise.
+pub(crate) const TAR: &str = "/usr/bin/tar";
+/// macOS's disk image tool. It needs no privileges to attach an image for
+/// the user.
+pub(crate) const HDIUTIL: &str = "/usr/bin/hdiutil";
+
+/// A program set up with every argument it takes, ready to run. It offers
+/// nothing but [`Program::output`], so no caller adds an argument, a path
+/// among them, that fsx has not checked.
+#[derive(Debug)]
+pub(crate) struct Program(Command);
+
+impl Program {
+    /// Runs the program and collects what it printed.
+    pub(crate) fn output(mut self) -> io::Result<Output> {
+        self.0.output()
+    }
+}
+
+/// `path`, if it is whole: one that starts at the root, so no name in it
+/// can be read as an option by the program it is handed to.
+fn whole(path: &Path) -> io::Result<&Path> {
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a full path", path.display()),
+        ))
+    }
+}
+
+/// `codesign` signing `path` ad hoc in place, under `identifier` when
+/// given: refused when [`may_write`] refuses `path`.
+pub(crate) fn codesign_sign(path: &Path, identifier: Option<&str>) -> io::Result<Program> {
+    may_write(whole(path)?)?;
+    let mut command = Command::new(CODESIGN);
+    command.args(["--force", "--sign", "-"]);
+    if let Some(identifier) = identifier {
+        command.arg("--identifier").arg(identifier);
+    }
+    command.arg(path);
+    Ok(Program(command))
+}
+
+/// `codesign` checking the signature of `path`, which it only reads.
+pub(crate) fn codesign_verify(path: &Path) -> io::Result<Program> {
+    let mut command = Command::new(CODESIGN);
+    command.arg("--verify").arg(whole(path)?);
+    Ok(Program(command))
+}
+
+/// `codesign` checking strictly that `path` is signed by Apple itself; it
+/// only reads.
+pub(crate) fn codesign_verify_apple(path: &Path) -> io::Result<Program> {
+    let mut command = Command::new(CODESIGN);
+    command
+        .args(["--verify", "--strict", APPLE_REQUIREMENT])
+        .arg(whole(path)?);
+    Ok(Program(command))
+}
+
+/// `ditto` copying the folder `from` to `to`: refused when [`may_write`]
+/// refuses `to`.
+pub(crate) fn ditto_copy(from: &Path, to: &Path) -> io::Result<Program> {
+    may_write(whole(to)?)?;
+    let mut command = Command::new(DITTO);
+    command.arg(whole(from)?).arg(to);
+    Ok(Program(command))
+}
+
+/// `ditto` unpacking the zip file `archive` into the folder `into`:
+/// refused when [`may_write`] refuses `into`.
+pub(crate) fn ditto_unzip(archive: &Path, into: &Path) -> io::Result<Program> {
+    may_write(whole(into)?)?;
+    let mut command = Command::new(DITTO);
+    command.args(["-x", "-k"]).arg(whole(archive)?).arg(into);
+    Ok(Program(command))
+}
+
+/// `tar` unpacking the gzipped `archive` into the folder `into`: refused
+/// when [`may_write`] refuses `into`.
+pub(crate) fn tar_extract(archive: &Path, into: &Path) -> io::Result<Program> {
+    may_write(whole(into)?)?;
+    let mut command = Command::new(TAR);
+    command
+        .args(["-x", "-z", "-f"])
+        .arg(whole(archive)?)
+        .arg("-C")
+        .arg(into);
+    Ok(Program(command))
+}
+
+/// `hdiutil` attaching `image` read-only at a new folder under
+/// `mount_root`, hidden from the Finder and not opened, answering in a
+/// property list: refused when [`may_write`] refuses `mount_root`.
+pub(crate) fn hdiutil_attach(image: &Path, mount_root: &Path) -> io::Result<Program> {
+    may_write(whole(mount_root)?)?;
+    let mut command = Command::new(HDIUTIL);
+    command
+        .arg("attach")
+        .arg(whole(image)?)
+        .args(["-readonly", "-nobrowse", "-noautoopen", "-mountrandom"])
+        .arg(mount_root)
+        .arg("-plist");
+    Ok(Program(command))
+}
+
+/// `hdiutil` detaching the image mounted at `target`, a folder or a disk,
+/// forced when `force` is set: refused when [`may_write`] refuses
+/// `target`.
+pub(crate) fn hdiutil_detach(target: &Path, force: bool) -> io::Result<Program> {
+    may_write(whole(target)?)?;
+    let mut command = Command::new(HDIUTIL);
+    command.arg("detach").arg(target);
+    if force {
+        command.arg("-force");
+    }
+    Ok(Program(command))
 }
 
 /// Process lister that ships with macOS; `comm` is the executable's path.
