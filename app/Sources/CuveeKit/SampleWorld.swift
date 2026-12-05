@@ -591,8 +591,23 @@ extension LaunchArguments {
         makeSampleModel(
             world: try SampleWorld(
                 scenario: scenario, appleAnswer: appleAnswer, endsSessionAtDownload: endsSessionAtDownload,
-                downloadPause: slowDownload ? SampleWorld.slowDownloadPause : SampleWorld.downloadPause,
-                checksBeforeFailing: failsRechecks ? 1 : nil, deniesAppManagement: deniesAppManagement))
+                downloadPause: sampleDownloadPause, checksBeforeFailing: sampleChecksBeforeFailing,
+                deniesAppManagement: deniesAppManagement))
+    }
+
+    /// How long the sample's download pauses between parts, as asked.
+    var sampleDownloadPause: Duration {
+        slowDownload ? SampleWorld.slowDownloadPause : SampleWorld.downloadPause
+    }
+
+    /// How many checks of the disk succeed before one fails, when asked to
+    /// fail one: the first, which opens the window, and then the next.
+    var sampleChecksBeforeFailing: Int? { failsRechecks ? 1 : nil }
+
+    /// The runs the sample reads back as kept from earlier launches: none,
+    /// or set aside as unreadable when asked.
+    var sampleSavedRuns: SavedRunsRead {
+        savedRunsUnreadable ? .setAside(FileRunStore.setAside(because: FileRunStore.unreadable)) : .runs([])
     }
 
     @MainActor
@@ -600,8 +615,7 @@ extension LaunchArguments {
         AppModel(
             engine: world,
             sessionStore: MemorySessionStore(startsSignedIn ? SampleWorld.madeUpSession : nil),
-            runStore: MemoryRunStore(
-                savedRunsUnreadable ? .setAside(FileRunStore.setAside(because: FileRunStore.unreadable)) : .runs([])),
+            runStore: MemoryRunStore(sampleSavedRuns),
             settings: SampleSettings(engine: world),
             isSampleData: true)
     }

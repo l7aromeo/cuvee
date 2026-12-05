@@ -198,6 +198,7 @@ private func bottle(_ world: SampleWorld) async throws -> CuveeKit.Bottle {
     let bottle = try await bottle(world)
     _ = try await heard(world.run(install([Sample.crossOverPreview], [bottle.path])))
     let events = try await heard(world.run(.restoreGPTK(runners: [Sample.crossOverPreview], bottles: [bottle.path])))
+    #expect(outcomes(events) == [Sample.crossOverPreview: .done, bottle.path: .done])
     #expect(
         steps(events) == [
             gptkPuttingBackIn(crossover: "CrossOver Preview"), gptkPuttingBackInto(bottle: bottle.name),

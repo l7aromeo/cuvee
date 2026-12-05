@@ -142,6 +142,19 @@ private func outcomes(_ events: [JobEvent]) -> [URL: Outcome] {
     #expect(try model.sessionStore.load() == SampleWorld.madeUpSession)
 }
 
+@Test func theSampleTakesTheDownloadPaceRecheckAndSavedRunsAsked() throws {
+    var launch = try LaunchArguments.parse(["Cuvee", "--sample"])
+    #expect(launch.sampleDownloadPause == SampleWorld.downloadPause)
+    #expect(launch.sampleChecksBeforeFailing == nil)
+    #expect(launch.sampleSavedRuns == .runs([]))
+    launch.slowDownload = true
+    launch.failsRechecks = true
+    launch.savedRunsUnreadable = true
+    #expect(launch.sampleDownloadPause == SampleWorld.slowDownloadPause)
+    #expect(launch.sampleChecksBeforeFailing == 1)
+    #expect(launch.sampleSavedRuns == .setAside(FileRunStore.setAside(because: FileRunStore.unreadable)))
+}
+
 @Test func wineAndDXMTJobsRunOnTheDisk() async throws {
     let disk = StandInDisk()
     let world = SampleWorld(disk: disk)
@@ -292,6 +305,34 @@ private let yearsLater = Date(timeIntervalSince1970: 2_000_000_000)
     }
     #expect(try await world.inspectRunner(at: Sample.crossOverPreview).gptk != .installed(version: "4.0 beta 3"))
     #expect(!(await world.isKept(SampleWorld.gptkVersions[0])))
+}
+
+@Test func aGPTKDownloadTakesItsPaceBetweenParts() async throws {
+    let pause = Duration.milliseconds(20)
+    let world = SampleWorld(disk: StandInDisk(), downloadPause: pause)
+    let job = Job.installGPTK(
+        version: SampleWorld.gptkVersions[0], session: session, runners: [Sample.crossOverPreview], bottles: [])
+    let took = try await ContinuousClock().measure { _ = try await events(world.run(job)) }
+    #expect(took >= pause * SampleWorld.downloadParts)
+}
+
+/// Reused, a kept image counts as the most recent, as the engine's shelf
+/// counts it, so the next new one replaces the other.
+@Test func aReusedImageIsKeptAsTheMostRecent() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh))
+    let versions = SampleWorld.gptkVersions
+    for version in [versions[0], versions[1], versions[0]] {
+        _ = try await events(
+            world.run(.installGPTK(version: version, session: session, runners: [Sample.crossOverPreview], bottles: []))
+        )
+    }
+    #expect(await world.isKept(versions[1]))
+    _ = try await events(
+        world.run(.installGPTK(version: versions[2], session: session, runners: [Sample.crossOverPreview], bottles: []))
+    )
+    #expect(await world.isKept(versions[0]))
+    #expect(!(await world.isKept(versions[1])))
+    #expect(await world.isKept(versions[2]))
 }
 
 @Test func aGPTKDownloadReportsHowFarItCame() async throws {

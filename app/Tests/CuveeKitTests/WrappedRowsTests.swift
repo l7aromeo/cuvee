@@ -41,3 +41,8 @@ import Testing
 @Test func aRowAfterABreakStartsWithoutSpacing() {
     #expect(WrappedRows.rows(widths: [60, 45, 50], spacing: 5, within: 100) == [0..<1, 1..<3])
 }
+
+@Test func everyGapOnARowCountsTowardsItsWidth() {
+    // Three items fit in 95 only if the second gap is left out.
+    #expect(WrappedRows.rows(widths: [30, 30, 30], spacing: 5, within: 95) == [0..<2, 2..<3])
+}
