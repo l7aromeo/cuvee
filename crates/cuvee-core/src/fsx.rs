@@ -11,6 +11,7 @@
 
 use std::ffi::OsStr;
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -20,6 +21,9 @@ use crate::error::{Result, io_at};
 /// Suffix of the temporary file a write goes through before it is renamed
 /// over the target, so a crash leaves either the old or the new file.
 const TEMP_SUFFIX: &str = ".cuvee-tmp";
+/// How many links a path checked for a write may lead through: macOS's
+/// own limit, MAXSYMLINKS in <sys/param.h>, past which it gives up too.
+const MAX_LINKS: usize = 32;
 
 /// The sample disk every write of this process stays in, once named.
 static CONFINED_TO: OnceLock<PathBuf> = OnceLock::new();
@@ -62,9 +66,15 @@ pub(crate) fn may_write(path: &Path) -> io::Result<()> {
 }
 
 /// `path` as a write to it lands: its deepest existing folder resolved
-/// through any link, then the names below it. None when a name below is
-/// `..` or `.`, which no check can place.
+/// through any link, then the names below it, a link among them that
+/// leads nowhere yet followed to where it leads. None when a name below
+/// is `..` or `.`, which no check can place, or when links lead to links
+/// more than [`MAX_LINKS`] times, as a loop does.
 fn resolved(path: &Path) -> Option<PathBuf> {
+    resolved_within(path, MAX_LINKS)
+}
+
+fn resolved_within(path: &Path, links_left: usize) -> Option<PathBuf> {
     let mut existing = path;
     let mut below: Vec<&OsStr> = Vec::new();
     loop {
@@ -72,9 +82,32 @@ fn resolved(path: &Path) -> Option<PathBuf> {
             resolved.extend(below.iter().rev());
             return Some(resolved);
         }
+        if let Ok(meta) = std::fs::symlink_metadata(existing) {
+            // It is there, yet does not resolve: a link that leads nowhere
+            // yet, which a write would follow.
+            if !meta.is_symlink() {
+                return None;
+            }
+            let target = existing.parent()?.join(std::fs::read_link(existing).ok()?);
+            let mut resolved = resolved_within(&target, links_left.checked_sub(1)?)?;
+            resolved.extend(below.iter().rev());
+            return Some(resolved);
+        }
         below.push(existing.file_name()?);
         existing = existing.parent()?;
     }
+}
+
+/// Options that open a file for writing without following a link at its
+/// last name, once writes are kept in a sample disk: a link put there
+/// after [`may_write`] looked then fails to open instead of leading out.
+/// On the Mac they open as `std::fs` does.
+fn opening_for_write() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    if confined_to().is_some() {
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed());
+    }
+    options
 }
 
 /// `program`, to be run on `target`, which it changes: refused when
@@ -133,17 +166,16 @@ pub(crate) mod fs {
         symlink_metadata,
     };
 
-    use super::may_write;
+    use super::{may_write, opening_for_write};
 
     pub(crate) fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
-        may_write(path.as_ref())?;
-        std::fs::write(path, data)
+        use std::io::Write;
+        create(path)?.write_all(data.as_ref())
     }
 
     /// A new file at `path`, as `File::create` makes it.
     pub(crate) fn create(path: impl AsRef<Path>) -> io::Result<File> {
-        may_write(path.as_ref())?;
-        File::create(path)
+        open_with(path, |o| o.write(true).create(true).truncate(true))
     }
 
     /// `path` opened with the options `set` gives, which may write to it.
@@ -152,7 +184,7 @@ pub(crate) mod fs {
         set: impl FnOnce(&mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions,
     ) -> io::Result<File> {
         may_write(path.as_ref())?;
-        set(&mut std::fs::OpenOptions::new()).open(path)
+        set(&mut opening_for_write()).open(path)
     }
 
     pub(crate) fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
@@ -161,9 +193,19 @@ pub(crate) mod fs {
         std::fs::rename(from, to)
     }
 
+    /// Copies `from` to `to` with its permissions, as `std::fs::copy`
+    /// does; on a sample disk without following a link at `to`.
     pub(crate) fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
         may_write(to.as_ref())?;
-        std::fs::copy(from, to)
+        if super::confined_to().is_none() {
+            return std::fs::copy(from, to);
+        }
+        let mut source = File::open(from)?;
+        let permissions = source.metadata()?.permissions();
+        let mut copy = create(to)?;
+        let copied = io::copy(&mut source, &mut copy)?;
+        copy.set_permissions(permissions)?;
+        Ok(copied)
     }
 
     pub(crate) fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
