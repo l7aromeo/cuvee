@@ -212,9 +212,9 @@ You need Xcode 26 or later, a current stable [Rust](https://rustup.rs/) and
 just sample
 ```
 
-opens the app on sample data, with no engine behind it, so no runner or
-bottle changes; `just sample allStates` shows one of every state the
-window has. `just run` opens it on the real engine, which changes your
+opens the app on sample data: the engine on a made-up disk in your
+temporary folder, so no runner or bottle on your Mac changes;
+`just sample allStates` shows one of every state the window has. `just run` opens it on the real engine, which changes your
 runners and bottles when you apply. Its engine is built unoptimised and
 reads runners and bottles many times slower than a release, so
 `just run-release` builds `build/Cuvee.app` as `just bundle` does, without

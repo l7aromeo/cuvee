@@ -259,7 +259,7 @@ public enum RunState: Sendable, Equatable {
 @Observable
 public final class AppModel {
     public let engine: any PatchEngine
-    private let sessionStore: any SessionStore
+    let sessionStore: any SessionStore
     /// Opens System Settings for a permission Cuvee cannot ask for itself.
     private let settings: any SettingsOpener
     /// True when the engine answers with sample data, which the window must
@@ -310,7 +310,7 @@ public final class AppModel {
         let bottles: [URL]
     }
 
-    private let termsStore: any TermsStore
+    let termsStore: any TermsStore
     let cardStore: any CardStore
     /// The card picked for each runner that has one other than the default,
     /// by path; kept in ``cardStore``.

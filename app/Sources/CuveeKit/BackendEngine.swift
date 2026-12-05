@@ -29,6 +29,26 @@ public struct BackendEngine: PatchEngine {
         self.engine = .success(engine)
     }
 
+    /// The engine of sample mode, on the made-up disk that
+    /// `just sample-disk <scenario>` built: it reads and writes nothing
+    /// outside the disk, lists only the disk's made-up processes and keeps
+    /// its signing key in memory, never in the Keychain. Throws the
+    /// engine's reason when there is no such disk.
+    public init(sample scenario: String) throws {
+        do {
+            engine = .success(try CuveeEngine.sample(scenario: scenario))
+        } catch {
+            throw Self.translate(error)
+        }
+    }
+
+    /// Opens or quits the sample disk's runner at `url`, as the user would.
+    /// Refused on an engine that is not on a sample disk.
+    public func setSampleRunning(_ running: Bool, _ url: URL) async throws {
+        let path = Self.path(of: url)
+        try await call { engine in try engine.setSampleRunning(runner: path, running: running) }
+    }
+
     /// Every section is served.
     public var unavailableSections: [PatchSection: String] { [:] }
 

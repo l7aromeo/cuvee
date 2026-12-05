@@ -1,0 +1,272 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import CuveeKit
+
+// What sample mode makes up around the engine. The engine on a disk is
+// tested in Rust and by the UI tests, each app in its own process: it keeps
+// a process on the first disk it opens, so these tests, which share one,
+// give `SampleWorld` a stand-in for it.
+
+/// A stand-in for the engine on a sample disk: the hand-made engine's
+/// answers and jobs, folders below `/disk`, and a record of what it was
+/// asked.
+private actor StandInDisk: SampleDisk {
+    let inner: PreviewEngine
+    private(set) var jobs: [Job] = []
+    private(set) var opened: [(Bool, URL)] = []
+    static let applications = URL(filePath: "/disk/Applications", directoryHint: .isDirectory)
+    static let support = URL(filePath: "/disk/home/Library/Application Support", directoryHint: .isDirectory)
+
+    init(_ scenario: PreviewEngine.Scenario = .typical) {
+        inner = PreviewEngine(scenario: scenario, stepDelay: .zero)
+    }
+
+    func setSampleRunning(_ running: Bool, _ url: URL) async throws {
+        opened.append((running, url))
+    }
+
+    func places() async -> Places? {
+        Places(
+            applications: [Self.applications], applicationSupport: Self.support,
+            bottleDir: Self.support.appending(path: "CrossOver/Bottles"),
+            keepRoot: Self.support.appending(path: "Cuvee"),
+            crossOverPreferences: URL(filePath: "/disk/home/Library/Preferences/com.codeweavers.CrossOver.plist"))
+    }
+
+    nonisolated var unavailableSections: [PatchSection: String] { [:] }
+    func listRunners() async throws -> [Runner] { try await inner.listRunners() }
+    func inspectRunner(at url: URL) async throws -> Runner { try await inner.inspectRunner(at: url) }
+    func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
+    func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        Issue.record("the sample's Apple listing reached the engine")
+        return AppleReply(.success([]), cookies: nil)
+    }
+    func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
+    func keptDownloadsSize() async throws -> UInt64 { 0 }
+    func clearKeptDownloads() async throws -> UInt64 { 0 }
+
+    func record(_ job: Job) { jobs.append(job) }
+
+    nonisolated func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
+        run(job, cancellation: Cancellation())
+    }
+
+    nonisolated func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
+        AsyncThrowingStream { continuation in
+            Task {
+                await self.record(job)
+                for target in job.targets { continuation.yield(.finished(target: target, .done)) }
+                continuation.finish()
+            }
+        }
+    }
+}
+
+private let session = AppleSession(
+    cookies: [SessionCookie(name: AppleSession.accountCookieName, value: "x", domain: ".apple.com")],
+    signedInAt: .distantPast)
+
+private func events(_ stream: AsyncThrowingStream<JobEvent, any Error>) async throws -> [JobEvent] {
+    var heard: [JobEvent] = []
+    for try await event in stream { heard.append(event) }
+    return heard
+}
+
+private func outcomes(_ events: [JobEvent]) -> [URL: Outcome] {
+    var outcomes: [URL: Outcome] = [:]
+    for case .finished(let target, let outcome) in events { outcomes[target] = outcome }
+    return outcomes
+}
+
+// MARK: - The disk
+
+@Test func aScenarioWithNoDiskIsRefusedInTheEnginesWords() {
+    #expect {
+        _ = try SampleWorld(scenario: "noDiskWasBuiltForThis")
+    } throws: { error in
+        error.localizedDescription.contains("is not a sample disk")
+    }
+}
+
+@Test @MainActor func theSampleModelKeepsEverythingOfTheUsersInMemory() async throws {
+    let launch = try LaunchArguments.parse(["Cuvee", "--sample", "--sample-signed-in"])
+    let model = launch.makeSampleModel(world: SampleWorld(disk: StandInDisk()))
+    #expect(model.sessionStore is MemorySessionStore)
+    #expect(model.termsStore is MemoryTermsStore)
+    #expect(model.cardStore is MemoryCardStore)
+    #expect(model.isSampleData)
+    #expect(model.engine is SampleWorld)
+    #expect(try model.sessionStore.load() == SampleWorld.madeUpSession)
+}
+
+@Test func wineAndDXMTJobsRunOnTheDisk() async throws {
+    let disk = StandInDisk()
+    let world = SampleWorld(disk: disk)
+    let wine = Job.applyWineIdentity(runner: Sample.crossOverPreview, bottles: [])
+    let dxmt = Job.restoreDXMT(runners: [Sample.crossOverPreview], bottles: [])
+    _ = try await events(world.run(wine))
+    _ = try await events(world.run(dxmt))
+    #expect(await disk.jobs == [wine, dxmt])
+}
+
+@Test func theLiveRunnerIsTheDisksCrossOverPreview() async {
+    let disk = StandInDisk()
+    let world = SampleWorld(disk: disk)
+    let app = StandInDisk.applications.appending(path: "CrossOver Preview.app", directoryHint: .isDirectory)
+    #expect(await world.setLiveRunnerRunning(true) == app)
+    #expect(await world.setLiveRunnerRunning(false) == app)
+    #expect(await disk.opened.map(\.0) == [true, false])
+    #expect(await disk.opened.map(\.1) == [app, app])
+}
+
+@Test func theHandPickedEditionIsOnTheDiskOutsideTheFoldersCuveeLooksIn() async {
+    let edition = await SampleWorld(disk: StandInDisk()).handPickedEdition()
+    #expect(edition == URL(filePath: "/disk/home/Games/Yaagl Elsewhere", directoryHint: .isDirectory))
+}
+
+// MARK: - Apple, made up
+
+@Test(arguments: [
+    (SampleWorld.AppleAnswer.signInNeeded, SampleWorld.signInNeeded),
+    (.notEntitled, EngineError.gptkNotEntitled(SampleWorld.notEntitled)),
+    (.noneListed, EngineError.noGPTKListed(SampleWorld.noneListed)),
+    (.unexpected, EngineError.failed(SampleWorld.unexpectedListing)),
+])
+func applesAnswerIsMadeUpAsAsked(_ answer: SampleWorld.AppleAnswer, _ error: EngineError) async {
+    let reply = await SampleWorld(disk: StandInDisk(), appleAnswer: answer).listGPTKVersions(session: session)
+    #expect(throws: error) { try reply.result.get() }
+}
+
+@Test func applesListingIsTheSamplesVersions() async throws {
+    let reply = await SampleWorld(disk: StandInDisk()).listGPTKVersions(session: session)
+    #expect(try reply.result.get() == SampleWorld.gptkVersions)
+}
+
+@Test func aSessionAppleNoLongerTakesAsksToSignInAgain() async {
+    let world = SampleWorld(disk: StandInDisk())
+    await world.setAcceptsSession(false)
+    let reply = await world.listGPTKVersions(session: session)
+    #expect(throws: SampleWorld.signInNeeded) { try reply.result.get() }
+}
+
+// MARK: - GPTK, made up
+
+@Test func aGPTKInstallWritesNothingAndReadsAsInstalled() async throws {
+    let disk = StandInDisk(.fresh)
+    let world = SampleWorld(disk: disk)
+    let version = SampleWorld.gptkVersions[0]
+    let job = Job.installGPTK(version: version, session: session, runners: [Sample.crossOverPreview], bottles: [])
+    let heard = try await events(world.run(job))
+    #expect(outcomes(heard) == [Sample.crossOverPreview: .done])
+    #expect(await disk.jobs.isEmpty)
+    let preview = try await world.inspectRunner(at: Sample.crossOverPreview)
+    #expect(preview.gptk == .installed(version: version.version))
+    #expect(await world.isKept(version))
+}
+
+@Test func bottlesAloneTakeTheVersionOfTheCrossOverTheyCopyFrom() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh))
+    let bottle = try #require(try await world.listBottles().first)
+    let alone = Job.installGPTK(version: nil, session: nil, runners: [], bottles: [bottle.path])
+    #expect(outcomes(try await events(world.run(alone))) == [bottle.path: .refused(SampleWorld.noCrossOverHasGPTK)])
+
+    let version = SampleWorld.gptkVersions[1]
+    _ = try await events(
+        world.run(.installGPTK(version: version, session: session, runners: [Sample.crossOverPreview], bottles: [])))
+    #expect(outcomes(try await events(world.run(alone))) == [bottle.path: .done])
+    #expect(try await world.inspectBottle(at: bottle.path).gptk == .installed(version: version.version))
+}
+
+@Test func restoringAMadeUpGPTKUndoesItAndLeavesTheRestToTheEngine() async throws {
+    let disk = StandInDisk(.fresh)
+    let world = SampleWorld(disk: disk)
+    _ = try await events(
+        world.run(
+            .installGPTK(
+                version: SampleWorld.gptkVersions[0], session: session, runners: [Sample.crossOverPreview],
+                bottles: [])))
+    let restore = Job.restoreGPTK(runners: [Sample.crossOverPreview, Sample.crossOver], bottles: [])
+    let heard = try await events(world.run(restore))
+    #expect(outcomes(heard) == [Sample.crossOverPreview: .done, Sample.crossOver: .done])
+    #expect(await disk.jobs == [.restoreGPTK(runners: [Sample.crossOver], bottles: [])])
+    #expect(try await world.inspectRunner(at: Sample.crossOverPreview).gptk != .installed(version: "4.0 beta 3"))
+}
+
+@Test func aGPTKInstallWithoutASessionAsksToSignIn() async {
+    let job = Job.installGPTK(
+        version: SampleWorld.gptkVersions[0], session: nil, runners: [Sample.crossOverPreview], bottles: [])
+    await #expect(throws: EngineError.appleSessionExpired(AppModel.signInForGPTK)) {
+        _ = try await events(SampleWorld(disk: StandInDisk()).run(job))
+    }
+}
+
+@Test func applesSessionEndsAtTheFirstDownloadOnlyWhenAsked() async throws {
+    let world = SampleWorld(disk: StandInDisk(), endsSessionAtDownload: true)
+    let job = Job.installGPTK(
+        version: SampleWorld.gptkVersions[0], session: session, runners: [Sample.crossOverPreview], bottles: [])
+    await #expect(throws: SampleWorld.signInNeeded) { _ = try await events(world.run(job)) }
+    #expect(outcomes(try await events(world.run(job))) == [Sample.crossOverPreview: .done])
+}
+
+@Test func aCancelledGPTKDownloadLeavesEveryTargetAsItWas() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh))
+    let cancellation = Cancellation()
+    cancellation.cancel()
+    let job = Job.installGPTK(
+        version: SampleWorld.gptkVersions[0], session: session, runners: [Sample.crossOverPreview], bottles: [])
+    #expect(
+        outcomes(try await events(world.run(job, cancellation: cancellation))) == [Sample.crossOverPreview: .cancelled])
+    #expect(try await world.inspectRunner(at: Sample.crossOverPreview).gptk != .installed(version: "4.0 beta 3"))
+    #expect(!(await world.isKept(SampleWorld.gptkVersions[0])))
+}
+
+@Test func aGPTKDownloadReportsHowFarItCame() async throws {
+    let job = Job.installGPTK(
+        version: SampleWorld.gptkVersions[0], session: session, runners: [Sample.crossOverPreview], bottles: [])
+    let heard = try await events(SampleWorld(disk: StandInDisk()).run(job))
+    let progress = heard.compactMap { event -> DownloadProgress? in
+        if case .progress(let progress) = event { progress } else { nil }
+    }
+    #expect(progress.first == DownloadProgress(received: 0, total: SampleWorld.diskImageSize))
+    #expect(progress.last == DownloadProgress(received: SampleWorld.diskImageSize, total: SampleWorld.diskImageSize))
+    #expect(progress.count == SampleWorld.downloadParts + 1)
+}
+
+// MARK: - macOS, made up
+
+@Test func withoutAppManagementAJobOnACrossOverIsRefusedUntilGranted() async throws {
+    let disk = StandInDisk()
+    let world = SampleWorld(disk: disk, deniesAppManagement: true)
+    let job = Job.applyWineIdentity(runner: Sample.crossOverPreview, bottles: [])
+    await #expect(throws: EngineError.needsAppManagement(SampleWorld.needsAppManagement("CrossOver Preview"))) {
+        _ = try await events(world.run(job))
+    }
+    #expect(await disk.jobs.isEmpty)
+    let refused = try await world.listRunners().first { $0.path == Sample.crossOverPreview }
+    #expect(refused?.blockers.contains { $0.kind == .needsAppManagement } == true)
+
+    await world.grantAppManagement()
+    let granted = try await world.listRunners().first { $0.path == Sample.crossOverPreview }
+    #expect(granted?.blockers.contains { $0.kind == .needsAppManagement } == false)
+    _ = try await events(world.run(job))
+    #expect(await disk.jobs == [job])
+}
+
+@Test func aYaaglJobNeedsNoAppManagement() async throws {
+    let disk = StandInDisk()
+    let world = SampleWorld(disk: disk, deniesAppManagement: true)
+    let job = Job.applyWineIdentity(runner: Sample.yaagl, bottles: [])
+    _ = try await events(world.run(job))
+    #expect(await disk.jobs == [job])
+}
+
+@Test func aCheckOfTheDiskFailsAfterTheOnesThatSucceed() async throws {
+    let world = SampleWorld(disk: StandInDisk(), checksBeforeFailing: 1)
+    _ = try await world.listRunners()
+    await #expect(throws: EngineError.failed("/disk/Applications/ could not be read: Operation not permitted.")) {
+        _ = try await world.listRunners()
+    }
+}

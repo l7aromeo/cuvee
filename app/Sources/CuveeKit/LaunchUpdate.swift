@@ -174,7 +174,7 @@ public final class SampleUpdater: AppUpdater {
         try? await Task.sleep(for: step)
         switch answer {
         case .upToDate, .noKey: return .upToDate
-        case .offline: return .failed(Sample.offlineCheck)
+        case .offline: return .failed(SampleWorld.offlineCheck)
         case .found: return .found(version: Self.version)
         }
     }

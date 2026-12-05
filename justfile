@@ -80,6 +80,12 @@ changelog-notes version:
 sample-disk scenario:
     cargo run -q -p xtask -- sample-disk {{scenario}}
 
+# Builds every scenario's disk, as `sample-disk` does each, for the tests
+# that run the app or its model on them.
+[doc("Builds every scenario's made-up disk for sample mode.")]
+sample-disks:
+    cargo run -q -p xtask -- sample-disks
+
 # Rewrites THIRD_PARTY_NOTICES.txt from what the app links and the fonts it
 # bundles. Run after any change to Cargo.lock, the app's Swift packages or
 # its fonts. Needs cargo-about.
@@ -200,7 +206,7 @@ mutants *args:
 # says. Coverage is skipped because Muter's coverage step fails on this
 # package. Needs Muter 17 or later, from its Homebrew tap.
 [doc("Mutation-tests CuveeKit with Muter; name files under app/ to limit it.")]
-mutants-app *files: ffi
+mutants-app *files: ffi sample-disks
     cd app && muter run --skip-coverage --skip-update-check {{ if files == "" { "" } else { "--files-to-mutate " + files } }}
 
 # Rebuilds what the Swift package links against: the Rust static library, the
@@ -243,10 +249,10 @@ _build-ffi profile:
 app: ffi
     swift build --package-path app
 
-# Runs the Swift tests, which call into Rust. A compiler warning fails the
-# build, in the app and its tests alike; Sparkle comes built, so the flag
-# reaches only Cuvee's own code.
-app-test: ffi
+# Runs the Swift tests, which call into Rust, some on the sample disks. A
+# compiler warning fails the build, in the app and its tests alike; Sparkle
+# comes built, so the flag reaches only Cuvee's own code.
+app-test: ffi sample-disks
     swift test --package-path app -Xswiftc -warnings-as-errors
 
 # Builds and opens the app. It drives the real engine: Apply changes the
@@ -278,25 +284,26 @@ run-release *args:
     just --set sparkle_public_key "" bundle
     open "$app" --args "$@"
 
-# Builds and opens the app on sample data, with no engine behind it, so no
-# runner or bottle changes. A first word names the scenario and the rest go
-# to the app, such as `just sample allStates` for one of every state the
-# window shows, or `just sample offline --appearance=light`. LaunchArguments
-# in CuveeKit lists the scenarios and the other options, and the app refuses
-# one it does not know, listing them.
-[doc("Opens the app on sample data; no runner or bottle changes.")]
+# Builds and opens the app on sample data: the engine on a scenario's
+# made-up disk, built first, so no real runner or bottle changes. A first
+# word names the scenario (typical when none) and the rest go to the app,
+# such as `just sample allStates` for one of every state the window shows,
+# or `just sample typical --appearance=light`. The scenarios are the disks
+# xtask builds (`cargo run -p xtask` lists its commands); LaunchArguments in
+# CuveeKit lists the other options, and the app refuses one it does not
+# know, listing them.
+[doc("Opens the app on a scenario's made-up disk; no real runner or bottle changes.")]
 [positional-arguments]
 sample *args: ffi
     #!/usr/bin/env bash
     set -euo pipefail
+    scenario=typical
     if [[ $# -gt 0 && $1 != -* ]]; then
         scenario="$1"
         shift
-        set -- "--sample=$scenario" "$@"
-    else
-        set -- --sample "$@"
     fi
-    swift run --package-path app Cuvee "$@"
+    cargo run -q -p xtask -- sample-disk "$scenario"
+    swift run --package-path app Cuvee "--sample=$scenario" "$@"
 
 # Presses sidebar rows of the sample window through the accessibility API, as
 # VoiceOver does, and fails on a row that ignores the press. It launches the
@@ -304,7 +311,7 @@ sample *args: ffi
 # terminal, must be allowed under Privacy & Security > Accessibility, so it
 # runs locally, not in `check`.
 [doc("Presses the sample window's sidebar rows as VoiceOver does; run locally.")]
-ax-probe: app
+ax-probe: app (sample-disk "typical")
     mkdir -p app/.build
     swiftc -O tools/ax-probe.swift -o app/.build/ax-probe
     app/.build/ax-probe "$(swift build --package-path app --show-bin-path)/Cuvee" "Yaagl OS" "Activity" "CrossOver Preview"
@@ -333,7 +340,7 @@ ui-test-build: (ffi "release")
 # while they run, and macOS asks once for the password that allows UI
 # automation, unless it was turned on without one (CONTRIBUTING.md).
 [doc("Drives the app's window on sample data; takes over the screen.")]
-ui-test: bundle ui-test-build
+ui-test: bundle ui-test-build sample-disks
     #!/usr/bin/env bash
     set -euo pipefail
     rm -rf {{ui_test_build}}/results.xcresult
