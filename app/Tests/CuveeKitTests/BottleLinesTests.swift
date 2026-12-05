@@ -132,7 +132,7 @@ private func bottle(_ copier: DLLCopier, putBack: Bool, unreadable: String? = ni
     model.setSelected(true, crossOver, in: .dxmt)
     let shown = try #require(model.bottles.first)
     #expect(model.eligibility(of: shown, in: .dxmt).canTick)
-    #expect(model.bottleNotes(of: shown, in: .dxmt).first == dxmtPutBackTicks)
+    #expect(model.bottleNotes(of: shown, in: .dxmt) == [dxmtPutBackTicks, model.nvidiaExtensionNote(of: shown)])
 }
 
 @Test @MainActor func aPutBackRowHeldForAnotherReasonOffersNoStep() async throws {
@@ -150,4 +150,17 @@ private func bottle(_ copier: DLLCopier, putBack: Bool, unreadable: String? = ni
     let (model, shown) = try await loaded(bottle(.gptk, putBack: false))
     #expect(model.putBackLine(of: shown, in: .gptk) == nil)
     #expect(model.bottleNotes(of: shown, in: .gptk).isEmpty)
+}
+
+// MARK: - The NVIDIA extension
+
+@Test @MainActor func aDXMTBottlesDXMTRowAloneNotesTheNVIDIAExtension() async throws {
+    let (model, shown) = try await loaded(bottle(.dxmt, putBack: false))
+    #expect(model.bottleNotes(of: shown, in: .dxmt) == [model.nvidiaExtensionNote(of: shown)])
+    #expect(model.bottleNotes(of: shown, in: .gptk).isEmpty)
+}
+
+@Test @MainActor func aD3DMetalBottlesDXMTRowHasNoExtensionNote() async throws {
+    let (model, shown) = try await loaded(bottle(.gptk, putBack: false))
+    #expect(model.bottleNotes(of: shown, in: .dxmt).isEmpty)
 }
