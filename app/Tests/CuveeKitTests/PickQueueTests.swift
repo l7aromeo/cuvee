@@ -286,6 +286,53 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     #expect(d3d12)
 }
 
+// VoiceOver's hint on the switch says why it cannot be used, from the
+// model, so it reads as the window does.
+
+@Test @MainActor func theSwitchHasNoHintWhileItCanBeUsed() async throws {
+    let model = await loaded(.dxmtFromMain)
+    let page = try runner(model, preview)
+    #expect(model.dxmtD3D12Hint(for: page) == nil)
+    #expect(model.canPickDXMTD3D12(for: page))
+}
+
+@Test @MainActor func aSwitchHeldByItsBuildHintsTheLineUnderIt() async throws {
+    let model = await loaded()
+    let page = try runner(model, preview)
+    guard case .unavailable(let line) = model.dxmtD3D12Eligibility(for: page) else {
+        Issue.record("expected the typical CrossOver Preview's build to hold the switch")
+        return
+    }
+    #expect(model.dxmtD3D12Hint(for: page) == line)
+    #expect(!model.canPickDXMTD3D12(for: page))
+}
+
+@Test @MainActor func aSwitchHeldByItsRowHintsTheRowsReason() async throws {
+    let model = await loaded(.dxmtFromMain) { runner in
+        guard runner.path == Sample.crossOverPreview else { return }
+        runner.blockers = [Blocker(.running, "CrossOver Preview is running.")]
+    }
+    let page = try runner(model, preview)
+    #expect(model.dxmtD3D12Hint(for: page) == "CrossOver Preview is running.")
+    #expect(!model.canPickDXMTD3D12(for: page))
+}
+
+@Test @MainActor func aSwitchHeldByARunHintsWhatCuveeIsWorkingOn() async throws {
+    let engine = PreviewEngine(scenario: .dxmtFromMain, stepDelay: .milliseconds(60))
+    let model = AppModel(
+        engine: engine, sessionStore: MemorySessionStore(session), termsStore: MemoryTermsStore(accepted: true),
+        isSampleData: true)
+    await model.refresh()
+    let page = try runner(model, preview)
+    model.setSelected(true, Sample.yaaglZZZ, in: .wine)
+    let apply = Task { await model.apply() }
+    while !model.run.isRunning { await Task.yield() }
+    #expect(model.dxmtD3D12Hint(for: page) == "Cuvee is working on Yaagl ZZZ OS. Changes wait until it is done.")
+    #expect(!model.canPickDXMTD3D12(for: page))
+    model.cancelRun()
+    await apply.value
+}
+
 @Test @MainActor func turningDirect3D12BackUnticksWhatTheSwitchTicked() async throws {
     let model = await loaded(.dxmtFromMain)
     let page = try runner(model, preview)

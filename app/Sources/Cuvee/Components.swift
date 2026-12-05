@@ -279,6 +279,10 @@ struct DXMTControls: View {
             )
             .toggleStyle(.switch)
             .disabled(!model.canPickDXMTD3D12(for: runner))
+            // Named outright: a switch's title is a separate text, which
+            // VoiceOver finds but the switch itself does not carry.
+            .accessibilityLabel("Direct3D 12")
+            .accessibilityHint(model.dxmtD3D12Hint(for: runner) ?? "")
             .accessibilityIdentifier(AccessibilityID.dxmtD3D12Switch)
             InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
         }
