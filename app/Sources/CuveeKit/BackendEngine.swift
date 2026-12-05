@@ -431,8 +431,7 @@ extension BackendEngine {
                 date: try date(commit.date, of: String(commit.sha.prefix(DXMTBuild.shortHashLength))),
                 subject: commit.title, carriesD3D12: commit.carriesD3d12,
                 // The engine downloads both archives, as it counts them.
-                downloadSize: commit.x8664.size.addingReportingOverflow(commit.x86.size).overflow
-                    ? .max : commit.x8664.size + commit.x86.size)
+                downloadSize: AppModel.adding(commit.x8664.size, commit.x86.size))
             build.record = .commit(build: commit)
             return build
         }
