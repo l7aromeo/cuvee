@@ -337,18 +337,38 @@ fn write_certificate(path: &Path, certificate: &Certificate) -> Result<(), Signi
 )]
 pub(crate) mod testing {
     use std::sync::OnceLock;
-    use std::time::SystemTime;
+    use std::time::{Duration, UNIX_EPOCH};
 
-    use super::SigningIdentity;
+    use super::{SigningIdentity, Time, Validity};
 
     /// Key size of throwaway chains: quick to make in a debug build, and
     /// signed and checked by the same code as [`super::KEY_BITS`] keys.
     pub(crate) const TEST_BITS: usize = 1024;
 
+    /// When the made-up chains start to be valid, in seconds since 1970:
+    /// 2026-01-01 00:00:00 UTC, before any run of these tests. Fixed, so a
+    /// chain's dates never depend on when a test first asks for it: taken
+    /// from the clock then, they could start a second after a `now` the
+    /// test read before, and the chain would not yet be valid at it.
+    const MADE_UP_FROM_SECS: u64 = 1_767_225_600;
+
+    /// The made-up chains' dates: from [`MADE_UP_FROM_SECS`], with no end
+    /// (RFC 5280's 99991231235959Z), so they hold at whatever clock a test
+    /// reads, and no date to come makes them expire.
+    pub(crate) fn made_up_validity() -> Validity {
+        Validity {
+            not_before: Time::try_from(UNIX_EPOCH + Duration::from_secs(MADE_UP_FROM_SECS))
+                .unwrap(),
+            not_after: Time::INFINITY,
+        }
+    }
+
     /// One throwaway chain.
     pub(crate) fn identity() -> &'static SigningIdentity {
         static IDENTITY: OnceLock<SigningIdentity> = OnceLock::new();
-        IDENTITY.get_or_init(|| SigningIdentity::create(TEST_BITS, SystemTime::now()).unwrap())
+        IDENTITY.get_or_init(|| {
+            SigningIdentity::create_with(TEST_BITS, made_up_validity(), made_up_validity()).unwrap()
+        })
     }
 
     /// A chain of someone else's, with names of its own, standing in for a
@@ -356,15 +376,10 @@ pub(crate) mod testing {
     pub(crate) fn foreign_identity() -> &'static SigningIdentity {
         static IDENTITY: OnceLock<SigningIdentity> = OnceLock::new();
         IDENTITY.get_or_init(|| {
-            let now = SystemTime::now();
-            let validity = super::Validity {
-                not_before: super::Time::try_from(now).unwrap(),
-                not_after: super::Time::try_from(now + super::VALIDITY).unwrap(),
-            };
             SigningIdentity::create_named(
                 TEST_BITS,
-                validity,
-                validity,
+                made_up_validity(),
+                made_up_validity(),
                 "CN=Made-up Vendor Root,O=Made-up Vendor",
                 "CN=Made-up Vendor Signing,O=Made-up Vendor",
             )
@@ -377,12 +392,10 @@ pub(crate) mod testing {
     pub(crate) fn earlier_tool_identity() -> &'static SigningIdentity {
         static IDENTITY: OnceLock<SigningIdentity> = OnceLock::new();
         IDENTITY.get_or_init(|| {
-            // Dates matter to no test of it; it is valid when ours is.
-            let validity = identity().leaf().tbs_certificate.validity;
             SigningIdentity::create_named(
                 TEST_BITS,
-                validity,
-                validity,
+                made_up_validity(),
+                made_up_validity(),
                 "CN=DXMT Root CA,O=DXMT,C=US",
                 "CN=DXMT Code Signing,O=DXMT,C=US",
             )
@@ -475,7 +488,9 @@ pub(crate) mod testing {
     /// A second, unrelated throwaway chain with the same names.
     pub(crate) fn other_identity() -> &'static SigningIdentity {
         static IDENTITY: OnceLock<SigningIdentity> = OnceLock::new();
-        IDENTITY.get_or_init(|| SigningIdentity::create(TEST_BITS, SystemTime::now()).unwrap())
+        IDENTITY.get_or_init(|| {
+            SigningIdentity::create_with(TEST_BITS, made_up_validity(), made_up_validity()).unwrap()
+        })
     }
 }
 
