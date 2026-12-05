@@ -165,14 +165,23 @@ _notices output:
         done
     fi
 
+# How many mutants `just mutants` tests at a time: CARGO_MUTANTS_JOBS when it
+# is set, else 4. cargo-mutants takes `-j`/`--jobs` over the variable, so
+# either overrides it. Its jobs share one jobserver capped at the core count,
+# so more jobs do not crowd the CPU; each keeps its own copy of the tree and
+# its build, about 9 GB here, which is what bounds the count.
+mutants_jobs := env_var_or_default("CARGO_MUTANTS_JOBS", "4")
+
 # Mutation-tests the Rust code: changes it in small ways and reports each
 # change no test notices. Arguments go to cargo-mutants, such as
 # `just mutants --in-diff changes.diff`. Each mutant's tests run under
-# nextest's `mutants` profile, which stops at the first failure. Needs
-# cargo-mutants and cargo-nextest.
+# nextest's `mutants` profile, which stops at the first failure, and
+# `mutants_jobs` mutants run at a time. `--in-place` mutates this tree
+# itself, one mutant at a time, and cargo-mutants refuses a job count with
+# it, so none is set then. Needs cargo-mutants and cargo-nextest.
 [doc("Mutation-tests the Rust code and reports changes no test notices.")]
 mutants *args:
-    NEXTEST_PROFILE=mutants cargo mutants {{args}}
+    {{ if args =~ '(^|\s)--in-place(\s|$)' { "" } else { "CARGO_MUTANTS_JOBS=" + mutants_jobs } }} NEXTEST_PROFILE=mutants cargo mutants {{args}}
 
 # Mutation-tests the Swift model, CuveeKit, with Muter (app/muter.conf.yml).
 # Name files under app/ to limit the run. Coverage is skipped because Muter's

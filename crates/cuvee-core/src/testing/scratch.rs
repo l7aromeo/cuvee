@@ -1,12 +1,13 @@
 //! Scratch folders for tests, all under `$TMPDIR/cuvee-tests/`.
 //!
-//! Each test process gets one folder there, `<pid>-<random>`, and each
-//! [`tempdir`] is a folder inside it, removed when dropped. A process ended
-//! by a signal (a stopped run, or a timeout in nextest or cargo-mutants)
-//! drops nothing, so the first call in each process sweeps the folders of
-//! processes that have ended, along with any disk image still mounted in
-//! one. The Swift tests name their folders there the same way, so this
-//! sweep clears what a stopped Swift run left too.
+//! Each [`tempdir`] is a folder there, `<pid>-<random>` after the process
+//! that made it, removed when dropped, so a run whose tests all end leaves
+//! nothing. A process ended by a signal (a stopped run, or a timeout in
+//! nextest or cargo-mutants) drops nothing, so the first call in each
+//! process sweeps the folders of processes that have ended, along with any
+//! disk image still mounted in one. The Swift tests name their folders
+//! there the same way, so this sweep clears what a stopped Swift run left
+//! too.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -34,32 +35,31 @@ const CHMOD: &str = "/bin/chmod";
 const ITSELF: &[&str] = &[];
 const EVERYTHING: &[&str] = &["-R"];
 
-/// A new empty folder for one test, removed when dropped, in this
-/// process's folder under `$TMPDIR/cuvee-tests/`. Every folder a test makes
-/// at run time comes from here; clippy refuses the other ways.
+/// A new empty folder for one test, `$TMPDIR/cuvee-tests/<pid>-…`, removed
+/// when dropped. Every folder a test makes at run time comes from here;
+/// clippy refuses the other ways.
 pub fn tempdir() -> TempDir {
-    TempDir::new_in(process_folder()).unwrap()
+    tempfile::Builder::new()
+        .prefix(&format!("{}-", std::process::id()))
+        .tempdir_in(root())
+        .unwrap()
 }
 
-/// This process's folder, made on first use after sweeping the folders of
-/// ended processes. It is kept when the process exits, empty once each
-/// test's folder is dropped; the next process to start sweeps it.
-fn process_folder() -> &'static Path {
-    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-    FOLDER.get_or_init(|| {
+/// `$TMPDIR/cuvee-tests/`, with every link on the way resolved: made on
+/// first use in each process, after sweeping what ended processes left
+/// there.
+pub(crate) fn root() -> &'static Path {
+    static SWEPT: OnceLock<PathBuf> = OnceLock::new();
+    SWEPT.get_or_init(|| {
         #[expect(
             clippy::disallowed_methods,
             reason = "the one place tests read the temporary folder"
         )]
         let root = std::env::temp_dir().join(ROOT);
         std::fs::create_dir_all(&root).unwrap();
-        let pid = std::process::id();
-        sweep(&root, pid);
-        tempfile::Builder::new()
-            .prefix(&format!("{pid}-"))
-            .tempdir_in(&root)
-            .unwrap()
-            .keep()
+        let root = root.canonicalize().unwrap();
+        sweep(&root, std::process::id());
+        root
     })
 }
 
