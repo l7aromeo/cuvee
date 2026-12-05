@@ -257,7 +257,8 @@ from cuvee-core's `test-support` feature, and Cargo turns a feature on for
 everything one build selects, so the release engine is built with
 `-p cuvee-ffi` alone. Before it signs anything, `just bundle` runs
 `just check-release-lib`, which refuses an engine library holding any of
-that support.
+that support: a marker every such build keeps, its modules, or the seams
+it adds to the engine.
 
 The maintainer creates the certificate and the update key once, in their
 own terminal; the private halves never leave their Mac and its backups:
