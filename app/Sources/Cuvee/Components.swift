@@ -322,7 +322,8 @@ struct DXMTControls: View {
         case .loaded:
             // The default, the newest release, carries nil and is listed
             // first among the releases. With no release, a build must be
-            // picked.
+            // picked; so must one for a runner on a build DXMT no longer
+            // lists, where any choice, the default included, is a change.
             let fallback = model.defaultDXMTBuild
             let stable = model.dxmtStableBuilds
             let recent = model.dxmtRecentBuilds
@@ -331,7 +332,9 @@ struct DXMTControls: View {
                 selection: Binding(
                     get: { model.dxmtPickerChoice(of: runner) }, set: { model.pickDXMTBuild($0, for: runner) })
             ) {
-                if fallback == nil {
+                if model.awaitsDXMTBuild(for: runner) {
+                    Text("Choose a build").tag(Optional(AppModel.unchosenDXMTBuild))
+                } else if fallback == nil {
                     Text("Choose a build").tag(String?.none)
                 }
                 if !stable.isEmpty {
