@@ -279,6 +279,7 @@ struct DXMTControls: View {
             )
             .toggleStyle(.switch)
             .disabled(!model.canPickDXMTD3D12(for: runner))
+            .accessibilityIdentifier(AccessibilityID.dxmtD3D12Switch)
             InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
         }
         if case .unavailable(let reason) = model.dxmtD3D12Eligibility(for: runner) {

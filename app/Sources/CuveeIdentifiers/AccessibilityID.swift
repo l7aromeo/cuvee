@@ -27,4 +27,7 @@ public enum AccessibilityID {
     /// A runner's DXMT build picker. Its label, Build, is the label of
     /// nothing else on the page, but a picker shows no label to find it by.
     public static let dxmtBuildPicker = "runner-page.dxmt-build"
+    /// A runner's Direct3D 12 switch. A switch, like a picker, carries no
+    /// label to find it by: its title is drawn beside it.
+    public static let dxmtD3D12Switch = "runner-page.dxmt-d3d12"
 }

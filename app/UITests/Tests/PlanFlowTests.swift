@@ -260,6 +260,10 @@ final class PlanFlowTests: UITestCase {
         let chip = card.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "NVAPI · RTX 4090 / no card:")).firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: Self.timeout))
+        // D3DMetal's DXGI reads only its PCI device id, and tells it.
+        let dxgi = card.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "DXGI · device 66AF:")).firstMatch
+        XCTAssertTrue(dxgi.exists, "the DXGI chip does not tell its device id")
         XCTAssertTrue(card.staticTexts.showing("DXMT's NVAPI names no card, not the RTX 4090.").exists)
         let fix = card.staticTexts.matching(
             NSPredicate(format: "value == %@", "Install Cuvee's DXMT, whose NVAPI tells the runner's card."))
