@@ -543,26 +543,25 @@ public struct Bottle: Identifiable, Sendable, Hashable {
 
     /// What a mirror's row says beyond the badge: each part that tells more
     /// than the summary, leaving out the other mirror's copies replaced
-    /// since, which its own row tells.
+    /// since, which its own row tells, and the DLLs CrossOver put back,
+    /// which the row's own line tells with the step that works.
     public func details(of copier: DLLCopier) -> [String] {
+        shownParts(of: copier).filter { !$0.crossOverPutBack }.map(\.sentence)
+    }
+
+    /// The DLLs CrossOver put back over `copier`'s copies, in the engine's
+    /// order.
+    public func putBack(of copier: DLLCopier) -> [String] {
+        shownParts(of: copier).filter(\.crossOverPutBack).map(\.label)
+    }
+
+    /// The parts `copier`'s row tells of beyond its summary.
+    private func shownParts(of copier: DLLCopier) -> [WinePart] {
         guard let summary = files(of: copier) else { return [] }
-        let shown = mirrorParts.filter { part in
+        return mirrorParts.filter { part in
             let othersReplaced = part.state == .reverted && part.copier.map { $0 != copier } == true
             return !othersReplaced && part.addsTo(summary)
         }
-        // The DLLs CrossOver put back go in one line, where the first was.
-        let putBack = shown.filter(\.crossOverPutBack).map(\.label)
-        return shown.compactMap { part in
-            guard part.crossOverPutBack else { return part.sentence }
-            return part.label == putBack.first ? Self.crossOverPutBack(putBack, copier: copier) : nil
-        }
-    }
-
-    /// The line for the DLLs `labels` that CrossOver replaced with its own
-    /// when it updated the bottle for another Wine, on `copier`'s row.
-    static func crossOverPutBack(_ labels: [String], copier: DLLCopier) -> String {
-        "CrossOver put its own \(labels.formatted(.list(type: .and))) back when it updated this bottle. "
-            + "Ticking the row copies \(copier.title)'s again."
     }
 }
 
