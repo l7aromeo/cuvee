@@ -1,0 +1,21 @@
+# Periphery's settings for `just lint`, which reports Swift declarations
+# nothing uses. The test targets are scanned with the rest, so a
+# declaration only tests use counts as used.
+
+# SwiftPM's native build system writes the index store Periphery reads;
+# the newer one writes none.
+build_arguments:
+  - --build-system
+  - native
+
+# The UniFFI bindings `just ffi` writes are generated, not Cuvee's code.
+report_exclude:
+  - Sources/CuveeBackend/Generated/**
+
+# A synthesized `==` or `hash(into:)` reads every stored property, but the
+# index does not show that read.
+retain_equatable_properties: true
+
+relative_results: true
+disable_update_check: true
+strict: true

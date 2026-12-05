@@ -38,7 +38,11 @@ You need a Mac with:
 - [cargo-nextest](https://nexte.st/), which runs the Rust tests
   (`cargo install cargo-nextest --locked`);
 - [cargo-machete](https://github.com/bnjbvr/cargo-machete), which finds
-  dependencies no code uses (`cargo install cargo-machete --locked`).
+  dependencies no code uses (`cargo install cargo-machete --locked`);
+- [Periphery](https://github.com/peripheryapp/periphery) 3.8.0, which finds
+  Swift declarations nothing uses (`brew install periphery`). 3.8.0 is its
+  last open-source release, and CI pins it. It runs on its own and is no
+  dependency of the app.
 
 A few more tools are needed only for the checks named beside them:
 
@@ -78,10 +82,14 @@ just check
 
 It runs `cargo fmt --check`, `swift-format lint --strict`, clippy with
 warnings as errors, rustdoc with warnings as errors (so a broken link in a doc
-comment fails), cargo-machete, the Rust tests, the Swift tests and the
-changelog check. Clippy also reports unused Rust code: the workspace's
+comment fails), cargo-machete, Periphery, the Rust tests, the Swift tests
+and the changelog check. Clippy also reports unused Rust code: the workspace's
 `unreachable_pub` lint keeps an item no other crate reaches `pub(crate)`,
-where `dead_code` sees it once nothing calls it. The Swift tests build with
+where `dead_code` sees it once nothing calls it. Periphery does the same for
+the Swift, as `app/.periphery.yml` sets it up: the tests are scanned with
+the app, so a declaration only tests use counts as used, and the bindings
+`just ffi` writes are left out. A declaration Periphery cannot see used
+takes a `// periphery:ignore - <why>` comment. The Swift tests build with
 warnings as errors, so an unused value or a deprecated call fails them too.
 cargo-nextest runs the Rust tests, each in its own process, under the
 profiles in `.config/nextest.toml`: locally it stops at the first failure,
