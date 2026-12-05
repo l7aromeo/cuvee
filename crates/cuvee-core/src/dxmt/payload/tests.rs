@@ -6,6 +6,7 @@ use super::testing::{
     MARKED_HEADER, builtin_dll, unix_lib, write, write_32, write_64, write_release,
 };
 use super::*;
+use crate::authenticode::testing::{FILE_ALIGNMENT, PE_HEADER, pe};
 use crate::dxmt::NvapiIdentity;
 use crate::testing::tempdir;
 
@@ -398,4 +399,17 @@ fn an_nvapi_that_names_no_card_is_kept_as_shipped_as_telling_no_card() {
             assert_eq!(fs::read(payload.nvapi_dll(runner, card)).unwrap(), shipped);
         }
     }
+}
+
+#[test]
+fn a_made_up_builtin_dll_moves_only_its_headers() {
+    let plain = pe(AMD64, 2, 0);
+    let marked = builtin_dll(AMD64);
+    assert_eq!(marked.len(), plain.len());
+    let headers = FILE_ALIGNMENT - MARKED_HEADER;
+    assert_eq!(
+        marked[MARKED_HEADER..FILE_ALIGNMENT],
+        plain[PE_HEADER..PE_HEADER + headers]
+    );
+    assert_eq!(marked[FILE_ALIGNMENT..], plain[FILE_ALIGNMENT..]);
 }

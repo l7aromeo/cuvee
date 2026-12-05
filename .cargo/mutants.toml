@@ -22,6 +22,12 @@ exclude_re = [
     # process, so replacing it with Ok(()) cannot be told apart. signalled
     # carries its logic and is tested.
     ': replace <impl ProcessProbe for Ps>::force_quit -> std::result::Result<\(\), String> with Ok\(\(\)\)$',
+    # xtask's sample-disks builds each scenario's disk by running xtask
+    # again, one process per disk, and runs only as a process: a test may
+    # not build every disk in its own. sample_disks_with carries the logic
+    # and is tested, and `just check` builds every disk through this path.
+    'crates/xtask/src/main\.rs:.*: delete match arm \["sample-disks"\] in run$',
+    ': replace sample_disks -> Result<String, String> with Ok\((String::new\(\)|"xyzzy"\.into\(\))\)$',
     # The test key stores that record reads or refuse them are read by
     # their tests and never saved to; KeyStore needs a save all the same.
     ': replace testing::<impl super::KeyStore for (SequencedStore|DeniedStore)>::save -> Result<\(\), String> with Ok\(\(\)\)$',
