@@ -14,7 +14,9 @@ import Foundation
 ///   upToDate (the default), offline, found, noKey; or `sparkle` runs the
 ///   real check from Info.plist's feed and key, to prove a bundle's updates
 ///   without the real engine; Cuvee quits after the install instead of
-///   opening again, so no copy starts without `--sample`.
+///   opening again, so no copy starts without `--sample`. A copy macOS
+///   runs translocated opens again from its own folder with these same
+///   arguments first (`UpdatePlacement`).
 /// - `--sample-sign-in` opens Apple's sign-in sheet at launch, to check the
 ///   page loads; `--sample-sign-in=unreachable` opens it as without a
 ///   network, loading nothing.
