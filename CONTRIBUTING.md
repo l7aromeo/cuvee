@@ -112,7 +112,10 @@ or DXMT install after a rebuild asks for that key again.
 just check
 ```
 
-It runs `cargo fmt --check`, `swift-format lint --strict`, clippy with
+It first checks that CI's Check job installs its tools only through
+`.github/actions/check-tools` and that the release workflow uses that
+action too, so the release has every tool these checks need. It then runs
+`cargo fmt --check`, `swift-format lint --strict`, clippy with
 warnings as errors, rustdoc with warnings as errors (so a broken link in a doc
 comment fails), cargo-machete, Periphery, the Rust tests, the Swift tests
 and the changelog check. Clippy also reports unused Rust code: the workspace's
@@ -343,8 +346,10 @@ and merge that. A tag `v<version>` on it then runs
 on macos-15, the icon compiler of the Xcode 26 versions tried there crashes
 on the app icon. It refuses a tag that does not name the
 version in `Cargo.toml`, and an empty `sparkle_public_key` or
-`signing_certificate_sha1`. It runs `just check` and `just check-notices`,
-then `just release-dmg` and `just appcast`, and attaches the DMG, its
+`signing_certificate_sha1`. It installs the tools through
+`.github/actions/check-tools`, as CI's Check job does, then runs
+`just check` and `just check-notices`, then `just release-dmg` and
+`just appcast`, and attaches the DMG, its
 checksum and the update feed to a draft release whose notes are
 `just changelog-notes <version>`. The `.p12` file is deleted however the
 run ends. The maintainer tries the DMG and publishes the draft; installed

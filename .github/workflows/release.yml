@@ -33,23 +33,8 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
-        with:
-          tool: just,cargo-about,cargo-machete
-      # Periphery, for `just lint`: its release zip, held to the checksum
-      # GitHub lists for it. 3.8.0 is the last open-source release; neither
-      # install-action nor Homebrew can pin it.
-      - name: Install Periphery
-        env:
-          PERIPHERY_VERSION: 3.8.0
-          PERIPHERY_SHA256: 07d4e286e31dd79164df39097e0b59f533c94badbe18158464a455ea88a166d7
-        run: |
-          zip="$RUNNER_TEMP/periphery.zip"
-          curl -fsSL -o "$zip" "https://github.com/peripheryapp/periphery/releases/download/${PERIPHERY_VERSION}/periphery-${PERIPHERY_VERSION}.zip"
-          echo "${PERIPHERY_SHA256}  ${zip}" | shasum -a 256 -c -
-          unzip -q "$zip" -d "$RUNNER_TEMP/periphery"
-          test "$("$RUNNER_TEMP/periphery/periphery" version)" = "$PERIPHERY_VERSION"
-          echo "$RUNNER_TEMP/periphery" >> "$GITHUB_PATH"
+      # The tools `just check` needs, the same as CI's Check job installs.
+      - uses: ./.github/actions/check-tools
       - name: The tag names the version in Cargo.toml
         env:
           TAG: ${{ github.ref_name }}
