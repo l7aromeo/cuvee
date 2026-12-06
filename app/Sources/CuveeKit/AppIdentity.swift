@@ -9,9 +9,10 @@ public enum AppIdentity {
     public static let keychainService = bundleIdentifier + ".apple-developer-session"
 
     /// Added to ``keychainService`` for a development build's own item. Such
-    /// a build is signed ad hoc, so each rebuild is a new app to the
-    /// Keychain: on the release's item it would ask for the user's session
-    /// after every rebuild, and Always Allow would hand it that session.
+    /// a build is not signed with Cuvee's certificate, so it is another app
+    /// to the Keychain, and one signed ad hoc is a new one after every
+    /// rebuild: on the release's item it would ask for the user's session,
+    /// and Allow would hand it that session, which it could then delete.
     static let developmentServiceSuffix = ".development"
 
     /// Keychain service of the Apple session item a build of `kind` reads,
@@ -24,8 +25,9 @@ public enum AppIdentity {
     }
 
     /// Keychain service of the private key of Cuvee's signing chain. Every
-    /// build shares it, a development build too: bottles trust one root per
-    /// Mac, so a build that applies to them signs with the same chain.
+    /// build shares it, a development build too, whatever signs it: bottles
+    /// trust one root per Mac, so a build that applies to them signs with
+    /// the same chain.
     public static let signingKeyService = bundleIdentifier + ".signing-key"
 
     /// The defaults suite the app's settings are kept in, for a process
