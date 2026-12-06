@@ -842,6 +842,28 @@ fn install_dxmt_with(engine: &Engine, build: &DxmtBuild, runner: &Path, card: Ca
     record.done(&format!("DXMT into {}", runner.display()));
 }
 
+/// Installs `build`, whose NVAPI Cuvee cannot make tell `card`, into the
+/// runner at `runner`: DXMT goes in, and the install is partly done.
+fn install_dxmt_untold(engine: &Engine, build: &DxmtBuild, runner: &Path, card: Card) {
+    let record = Record::default();
+    engine
+        .install_dxmt(
+            Some(build),
+            &[(runner.to_path_buf(), card)],
+            &[],
+            false,
+            &record,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let wrong = record.wrong.into_inner().unwrap();
+    assert!(
+        matches!(wrong.as_slice(), [one] if one.contains("PartlyDone")
+            && one.contains("its NVAPI could not be made to tell games")),
+        "{wrong:?}"
+    );
+}
+
 /// A CrossOver as the owner's Mac has its Preview: Wine and the current
 /// D3DMetal holding the earlier scripts' identity, which kept no
 /// original, and the fallback D3DMetal as shipped.
@@ -1032,7 +1054,7 @@ fn nvapi_left_as_is(disk: &Disk) {
     apply_identity(&engine, &patched, Card::Rtx4090);
     apply_identity(&engine, &preview, Card::Rtx5090);
     let build = disk.keep_dxmt(&engine, &Dll::names_card_twice(b"RTX 4090"));
-    install_dxmt(&engine, &build, &preview, Card::Rtx5090);
+    install_dxmt_untold(&engine, &build, &preview, Card::Rtx5090);
 }
 
 /// CrossOver 26.3 as it ships, whose DXMT v0.72's NVAPI names no card.

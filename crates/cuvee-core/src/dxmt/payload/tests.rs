@@ -316,6 +316,7 @@ fn dxmt_s_nvapi_is_kept_once_per_runner_kind_and_card_at_its_identity() {
                 fs::read(payload.nvapi_dll(runner, card)).unwrap(),
                 nvapi::patch(&shipped, runner.identity(card)).unwrap()
             );
+            assert_eq!(payload.nvapi_why(runner, card), None);
         }
     }
     assert_ne!(
@@ -357,6 +358,11 @@ fn an_nvapi_one_runner_kind_cannot_take_is_kept_as_shipped_for_that_kind_only() 
             }
         );
         assert_eq!(
+            payload.nvapi_why(RunnerKind::CrossOver, card),
+            Some("its branch is found 2 times")
+        );
+        assert_eq!(payload.nvapi_why(RunnerKind::Yaagl, card), None);
+        assert_eq!(
             fs::read(payload.nvapi_dll(RunnerKind::Yaagl, card)).unwrap(),
             nvapi::patch(&shipped, RunnerKind::Yaagl.identity(card)).unwrap()
         );
@@ -383,8 +389,50 @@ fn an_nvapi_cuvee_cannot_patch_is_kept_as_shipped_for_every_runner_with_why() {
                 fs::read(payload.nvapi_dll(runner, card)).unwrap(),
                 builtin_dll(AMD64)
             );
+            assert_eq!(
+                payload.nvapi_why(runner, card),
+                Some("its card name is not there")
+            );
         }
     }
+}
+
+#[test]
+fn a_card_dxmt_does_not_answer_keeps_why_though_dxmt_answers_another() {
+    use crate::dxmt::nvapi::testing::{Dll, NAME_COPY_AT, RDATA};
+    // "RTX 5090" in .rdata too: Yaagl's RTX 4090 is what DXMT answers,
+    // while its RTX 5090 name would be found twice.
+    let mut dll = Dll::shipped();
+    dll.put(RDATA, NAME_COPY_AT, b"RTX 5090");
+    let build = Build::new();
+    let payload = release_with_nvapi(&build, &dll.bytes());
+    assert_eq!(payload.nvapi_why(RunnerKind::Yaagl, Card::Rtx4090), None);
+    assert_eq!(
+        payload.nvapi_why(RunnerKind::Yaagl, Card::Rtx5090),
+        Some("its card name is found 2 times")
+    );
+}
+
+#[test]
+fn a_signed_nvapi_is_kept_as_shipped_with_why_though_its_places_are_found() {
+    use crate::dxmt::nvapi::testing::Dll;
+    let mut dll = Dll::shipped();
+    dll.signed = true;
+    let shipped = dll.bytes();
+    let build = Build::new();
+    let payload = release_with_nvapi(&build, &shipped);
+    assert_eq!(
+        payload.nvapi_why(RunnerKind::CrossOver, Card::Rtx5090),
+        Some("it is signed, and a change would break its signature")
+    );
+    assert_eq!(
+        told(&payload, RunnerKind::CrossOver, Card::Rtx5090),
+        NvapiIdentity::AsShipped {
+            why: "it answers as DXMT ships it".into()
+        }
+    );
+    // DXMT already answers as Yaagl's RTX 4090, so nothing needed writing.
+    assert_eq!(payload.nvapi_why(RunnerKind::Yaagl, Card::Rtx4090), None);
 }
 
 #[test]
@@ -397,6 +445,7 @@ fn an_nvapi_that_names_no_card_is_kept_as_shipped_as_telling_no_card() {
         for card in Card::ALL {
             assert_eq!(told(&payload, runner, card), NvapiIdentity::NoCard);
             assert_eq!(fs::read(payload.nvapi_dll(runner, card)).unwrap(), shipped);
+            assert_eq!(payload.nvapi_why(runner, card), None);
         }
     }
 }

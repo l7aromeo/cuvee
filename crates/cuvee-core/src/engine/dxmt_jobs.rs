@@ -77,7 +77,7 @@ use crate::error::{Blocker, Error, Result};
 use crate::github::{DxmtBuild, GithubError};
 use crate::gptk::mirror::{Copier, MIRRORED, Mirror, MirroredDll};
 use crate::gptk::tree;
-use crate::identity::Card;
+use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{
     self, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, JobSink, TargetOutcome,
 };
@@ -373,9 +373,22 @@ impl Engine {
                 ));
                 let log = |line: &str| sink.log(&format!("{}: {line}", place.name));
                 let done = dxmt_install::install(place, payload, *card, d3d12, root.as_ref(), &log);
-                outcome_of(done, &place.name, sink)
+                match (
+                    outcome_of(done, &place.name, sink),
+                    payload.nvapi_why(place.kind, *card),
+                ) {
+                    (TargetOutcome::Done, Some(why)) => {
+                        let reason = nvapi_untold(place.kind.identity(*card));
+                        log(&format!("{reason} Cuvee cannot patch it: {why}."));
+                        TargetOutcome::PartlyDone { reason }
+                    }
+                    (outcome, _) => outcome,
+                }
             };
-            changed |= outcome == TargetOutcome::Done;
+            changed |= matches!(
+                outcome,
+                TargetOutcome::Done | TargetOutcome::PartlyDone { .. }
+            );
             results.push(self.dxmt_result(runner, place, outcome, notes, root.as_ref(), sink));
         }
         // Read again from disk: a CrossOver left with Cuvee's DXMT of an
@@ -821,6 +834,16 @@ fn finished(
         return Err(Error::Cancelled);
     }
     Ok(DxmtJobReport { runners, bottles })
+}
+
+/// Why a runner whose DXMT went in does not tell games the card of
+/// `identity`: the build's NVAPI is as DXMT ships it. The engine's reason
+/// goes to the log only, as every unsupported part's does.
+fn nvapi_untold(identity: &GpuIdentity) -> String {
+    format!(
+        "DXMT is in, but its NVAPI could not be made to tell games {}, so it is as DXMT ships it.",
+        identity.nvapi_name
+    )
 }
 
 /// Why `bottle` takes no DXMT, if it does not run games with it.
