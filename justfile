@@ -497,6 +497,12 @@ bundle identity="" keychain="": (ffi "release")
     plutil -insert SUEnableAutomaticChecks -bool false "$plist"
     plutil -insert SUVerifyUpdateBeforeExtraction -bool true "$plist"
     plutil -insert SURequireSignedFeed -bool true "$plist"
+    # Cuvee's own certificate, which the app compares with the leaf of its
+    # signature: only a match is a release, whose Apple session is the
+    # user's real one. Written whatever `identity` is, so a build signed ad
+    # hoc or with another certificate names one it is not signed with and
+    # keeps a session of its own. The signature seals it.
+    if [ -n "{{signing_certificate_sha1}}" ]; then plutil -insert CuveeSigningCertificateSHA1 -string "{{signing_certificate_sha1}}" "$plist"; fi
     # The icon's keys as actool wrote them, merged rather than restated.
     /usr/libexec/PlistBuddy -c "Merge build/icon/AppIcon-Info.plist" "$plist"
     plutil -lint "$plist"
@@ -574,7 +580,9 @@ signing_certificate_days := "7305"
 # The SHA-1 of Cuvee's signing certificate, as `just signing-certificate`
 # prints it. A release signed with any other certificate has a different
 # designated requirement, and every user's Keychain asks again, so a release
-# refuses one. The maintainer holds the certificate and its private key.
+# refuses one. `just bundle` writes it into Info.plist, where the app reads
+# it to tell a release from a development build. The maintainer holds the
+# certificate and its private key.
 signing_certificate_sha1 := "A544DBE3CDE5E7B4FC1A12550DD14505EABE5CB7"
 
 # Creates Cuvee's code-signing certificate, self-signed, as
@@ -718,8 +726,9 @@ check-release-lib lib="target/release/libcuvee_ffi.a":
 # Builds build/Cuvee-<version>.dmg as a release is built: signed with the
 # certificate in `p12`, whose password is in CUVEE_SIGNING_P12_PASSWORD, and
 # carrying sparkle_public_key. Refuses a certificate other than
-# signing_certificate_sha1's. The keychain the certificate is opened in lives
-# in a temporary folder for this run only. Publishes nothing.
+# signing_certificate_sha1's, and an app that does not then read as a
+# release. The keychain the certificate is opened in lives in a temporary
+# folder for this run only. Publishes nothing.
 [doc("Builds the DMG as a release is built, from Cuvee's .p12; publishes nothing.")]
 release-dmg p12:
     #!/usr/bin/env bash
@@ -734,7 +743,32 @@ release-dmg p12:
         exit 1
     fi
     # Passed on, as a nested just reads the justfile afresh.
-    just --set sparkle_public_key "{{sparkle_public_key}}" dmg "$identity" "$folder/signing.keychain-db"
+    just --set sparkle_public_key "{{sparkle_public_key}}" --set signing_certificate_sha1 "{{signing_certificate_sha1}}" \
+        dmg "$identity" "$folder/signing.keychain-db"
+    just check-build-kind release
+
+# Checks that `app` reads as a `kind` build, release or development, as the
+# app reads its own: the leaf certificate of its signature against the one
+# its Info.plist names. Run after `just bundle`, whose engine library the
+# check's test links.
+[doc("Checks a built Cuvee.app reads as a release or a development build.")]
+check-build-kind kind app="build/Cuvee.app":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    app="$(cd "$(dirname "{{app}}")" && pwd)/$(basename "{{app}}")"
+    test=aBuiltAppReadsAsTheKindItsCertificateMakesIt
+    if ! output="$(cd app && CUVEE_SIGNED_APP="$app" CUVEE_SIGNED_APP_KIND="{{kind}}" swift test --filter "$test" 2>&1)"; then
+        echo "$output" >&2
+        echo "{{app}} does not read as a {{kind}} build" >&2
+        exit 1
+    fi
+    # A filter that matches nothing, or a skipped test, also exits 0.
+    if ! grep -qF "Test $test() passed" <<< "$output"; then
+        echo "$output" >&2
+        echo "the check of {{app}} did not run" >&2
+        exit 1
+    fi
+    echo "{{app}} reads as a {{kind}} build"
 
 # Creates the EdDSA key that signs Cuvee's updates: writes the private key to
 # `file`, which must not exist, and prints the public key for

@@ -94,12 +94,17 @@ still: an open panel (Add runner, Choose Bottle) browses your Mac, and
 AppKit may keep where it was; `--sample-update=sparkle` runs Sparkle,
 which writes its caches and last check time for the app.
 
-A build signed ad hoc, as `just run`'s binary and a `just bundle` without
-an identity are, is a development build. It keeps its Apple sign-in in a
-Keychain item of its own, so it starts signed out and never reads the
-release app's session. It shares the signing key with the release, since
-bottles trust one root. Each rebuild is a new app to the Keychain, so the
-first GPTK or DXMT install after a rebuild asks for that key again.
+A build not signed with Cuvee's own certificate is a development build:
+one signed ad hoc, as `just run`'s binary and a `just bundle` without an
+identity are, and one signed with another certificate, such as
+`just test-signing-certificate`'s. The app tells a release by comparing
+the certificate it is signed with against `signing_certificate_sha1`,
+which `just bundle` writes into its Info.plist. A development build keeps
+its Apple sign-in in a Keychain item of its own, so it starts signed out
+and never reads or deletes the release app's session. It shares the
+signing key with the release, since bottles trust one root. A build signed
+ad hoc is a new app to the Keychain after each rebuild, so the first GPTK
+or DXMT install after a rebuild asks for that key again.
 
 ## Check a change
 
@@ -294,8 +299,10 @@ same names.
 
 `just release-dmg <folder>/Cuvee.p12`, with the same password set, builds
 the DMG as a release is built: signed with that certificate, which must be
-`signing_certificate_sha1`'s, and carrying `sparkle_public_key`. It
-publishes nothing.
+`signing_certificate_sha1`'s, and carrying `sparkle_public_key`. It then
+runs `just check-build-kind release`, which refuses an app that would not
+read itself as a release and so would not find the user's Apple session
+after the update. It publishes nothing.
 
 `release-dmg` refuses any other certificate. To try signing without
 Cuvee's, `just test-signing-certificate <folder>` makes a throwaway one,
@@ -303,7 +310,11 @@ Cuvee's, `just test-signing-certificate <folder>` makes a throwaway one,
 `just signing-keychain "<folder>/Cuvee Test.p12" <folder>` and pass the
 printed SHA-1 and the keychain to `just dmg`. Keep both in a temporary
 folder, never in the login keychain, and delete them with
-`security delete-keychain` and `rm`.
+`security delete-keychain` and `rm`. Such a build is a development build:
+its Info.plist names Cuvee's certificate, not the one it is signed with,
+so it starts signed out and cannot reach the release app's Apple session.
+`just check-build-kind development` confirms that `build/Cuvee.app`
+reads as one.
 
 Updates are signed apart from the app, with an EdDSA key Sparkle checks
 before it installs anything. `just sparkle-key <file>` creates one without
