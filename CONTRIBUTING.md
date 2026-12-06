@@ -66,23 +66,25 @@ the engine reads and writes nothing outside it, lists no process of your
 Mac and keeps its signing key in memory, never in the Keychain. Each launch
 runs on its own copy of the disk, `<pid>-<scenario>` beside it, so it starts
 from the scenario as built whatever an earlier launch applied; a launch
-removes the copies of launches that have ended. Add Runner
-and the bottle picker open on the disk's folders, and a pick off the disk is
-refused before the engine reads it. Only what
-lies outside the Mac is made up in the app (`SampleWorld`): Apple's GPTK
-listing, sign-in and downloads, where a GPTK install writes nothing;
-macOS refusing App Management; a check of the disk that fails.
+removes the copies of launches that have ended. Add runner and the bottle
+picker open on the disk's folders, and a pick off the disk is refused before
+the engine reads it. Only what lies outside the Mac is made up in the app
+(`SampleWorld`): Apple's GPTK listing, sign-in and downloads, where a GPTK
+install writes nothing; macOS refusing App Management; a check of the disk
+that fails.
 
-A first word names the scenario, built first, and the rest go to the app:
-`just sample allStates` shows one of every state the window has,
-`just sample typical --appearance=light` shows another in light mode.
-`just sample-disks` builds every scenario's disk; `crates/xtask` lists the
-scenarios, and `app/Sources/CuveeKit/LaunchArguments.swift` lists the other
-options. The app refuses an option or a value it does not know, listing
-what it accepts, and a scenario whose disk was not built. Try every change to the window this way. `just run` opens it on the
-real engine, which changes real runners and bottles when you apply. Its
-engine is built unoptimised, which makes reading runners and bottles many
-times slower than in a release; `just run-release` builds `build/Cuvee.app`
+A first word names the scenario, built first, and the rest go to the app;
+with none, it is `typical`. `just sample allStates` shows one of every
+state the window has, `just sample typical --appearance=light` shows
+another in light mode. `just sample-disks` builds every scenario's disk;
+`SCENARIOS` in `crates/cuvee-core/src/testing/sample.rs` lists the
+scenarios, and `app/Sources/CuveeKit/LaunchArguments.swift` the other
+options. The
+app refuses an option or a value it does not know, listing what it accepts,
+and a scenario whose disk was not built. Try every change to the window
+this way. `just run` opens it on the real engine, which changes real
+runners and bottles when you apply. Its engine is built unoptimised, which
+makes reading runners and bottles many times slower than in a release; `just run-release` builds `build/Cuvee.app`
 as `just bundle` does, without the update key, and opens it on the real
 engine. Use `just run` while working on a change, and `just run-release` to
 judge how fast it is. Both keep their settings, such as the accepted GPTK
@@ -196,9 +198,10 @@ terminal running it must be allowed under System Settings > Privacy &
 Security > Accessibility; run it locally after changing the sidebar.
 
 The UI tests in `app/UITests` drive the window as a user does: they launch
-`build/Cuvee.app` with `--sample`, click, type and read what it shows,
-through the labels it reads out and, where a label is not enough, the
-identifiers in `app/Sources/CuveeIdentifiers`, which views and tests share.
+`build/Cuvee.app` with `--sample`, on the disks `just sample-disks` builds,
+click, type and read what it shows, through the labels it reads out and,
+where a label is not enough, the identifiers in
+`app/Sources/CuveeIdentifiers`, which views and tests share.
 SwiftPM cannot build UI tests, so `just ui-test-build` writes an Xcode
 project around them from `app/UITests/project.yml`, with XcodeGen built by
 SwiftPM from `tools/generate-xcodeproj`, and builds them without running
@@ -225,13 +228,11 @@ changes, and CI runs them all.
   [changelog.d/README.md](changelog.d/README.md) describes. Do not edit
   `CHANGELOG.md`; it is assembled from the fragments when a release is
   prepared.
-- **Third-party notices**, when `Cargo.lock`, the app's Swift packages or
-  its bundled fonts change: run `just notices` and commit
-  `THIRD_PARTY_NOTICES.txt`. Each package `app/Package.resolved` pins has its
-  licence in `tools/release/licenses/<identity>.txt`, copied unchanged from
-  the pinned release under a first line naming that version. A font under
-  `app/Sources/Cuvee/Resources/Fonts` has its licence file in the same
-  folder.
+- **Third-party notices**, when `Cargo.lock` or the app's Swift packages
+  change: run `just notices` and commit `THIRD_PARTY_NOTICES.txt`. Each
+  package `app/Package.resolved` pins has its licence in
+  `tools/release/licenses/<identity>.txt`, copied unchanged from the pinned
+  release under a first line naming that version.
 - **Commits.** [Conventional Commits](https://www.conventionalcommits.org/):
   an imperative subject under 70 characters, such as `fix(core): refuse a
   bundle that is running`, and a body that says why.
