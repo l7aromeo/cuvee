@@ -57,16 +57,15 @@ waits until it quits.
   the Log. With DLSS on and the bottle's card applied, they are told the
   card like every other game.
 - **Install DXMT.** A [DXMT](https://github.com/3Shain/dxmt) release, or a
-  recent build of its main branch, installed into CrossOver or Yaagl with
-  an NVAPI that reports the runner's card. When a build's NVAPI cannot be
-  made to report the picked card, the install reads "Partly done" and says
-  why. The picker starts on the newest
-  release, or on Choose a build while the runner holds a build DXMT no
-  longer lists. Direct3D 12 is optional, and on CrossOver only. Each DXMT
-  bottle gets DXMT's `nvapi64.dll` and `nvngx.dll`, and
-  `DXMT_ENABLE_NVEXT=1` where it sets none, since games see no NVAPI
-  without it; a bottle can take them from a CrossOver that already has
-  Cuvee's DXMT, with no new build. Older DXMT builds, such as the one
+  recent build of its main branch, installed into CrossOver or Yaagl with an
+  NVAPI that reports the runner's card. When a build's NVAPI cannot be made
+  to report the picked card, the install reads "Partly done" and says why.
+  The picker starts on the newest release, or on Choose a build while the
+  runner holds a build DXMT no longer lists. Direct3D 12 is optional, and on
+  CrossOver only. Each DXMT bottle gets DXMT's `nvapi64.dll` and
+  `nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none, since games see
+  no NVAPI without it; a bottle can take them from a CrossOver that already
+  has Cuvee's DXMT, with no new build. Older DXMT builds, such as the one
   CrossOver 26 ships, have an NVAPI that names no card; installing Cuvee's
   DXMT replaces it.
 - **What games are told.** Each runner and bottle shows, layer by layer, the
@@ -171,13 +170,13 @@ tested with:
 - GPTK 3 and the GPTK 4 beta.
 - DXMT as CrossOver ships it, and the builds Cuvee installs.
 
-A part Cuvee does not recognise is left as it is, and the runner's page
-says so in one line, such as "<part>: not supported yet, left as shipped.
-It tells games the Apple GPU." For the NVAPI of a DXMT build Cuvee
-installed, the line reads "DXMT's NVAPI: not supported yet, installed as
-DXMT ships it." The second sentence names what the part tells games, and
-is left out when Cuvee could not read it or Left to do already says it.
-The Log has the detail.
+A part Cuvee does not recognise is left as it is, and the runner's page says
+so in one line, such as "<part>: not supported yet, left as shipped. It
+tells games the Apple GPU." The second sentence names what the part tells
+games, and is left out when Cuvee could not read it or Left to do already
+says it. For the NVAPI of a DXMT build Cuvee installed, the first sentence
+reads "DXMT's NVAPI: not supported yet, installed as DXMT ships it." The Log
+has the detail.
 
 ## Requirements
 
