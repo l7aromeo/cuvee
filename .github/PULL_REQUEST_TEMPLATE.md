@@ -13,12 +13,11 @@ Fixes #
 <!--
 A change users notice carries its own changelog entry: add `changelog.d/<this pull request's
 number>.md`, as changelog.d/README.md describes. Judge by what someone using the app sees, not by
-which file you edited. Until the first release, no pull request adds a fragment of its own; the
-README says why.
+which file you edited.
 -->
 
 - [ ] A changelog fragment is added
-- [ ] No fragment: users notice nothing, or the first release is not out yet
+- [ ] No fragment: users notice nothing
 
 ## Checklist
 

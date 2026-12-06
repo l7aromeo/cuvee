@@ -10,9 +10,9 @@ A macOS app that patches Wine-based game runners so Windows games see the
 graphics setup they expect. It works on [CrossOver](https://www.codeweavers.com/crossover)
 and [Yaagl](https://github.com/yaagl/yet-another-anime-game-launcher).
 
-> **Status: not released yet.** The app on `main` does everything this page
-> describes; the first release is being prepared. Until then, build it from
-> source.
+Get Cuvee from the [latest release](https://github.com/l7aromeo/cuvee/releases/latest): download
+`Cuvee-<version>.dmg` and follow [Install](#install). To build it yourself,
+see [Build from source](#build-from-source).
 
 <p>
   <img src="https://raw.githubusercontent.com/l7aromeo/cuvee/main/assets/screenshots/before.webp" width="49%" alt="Cuvee's CrossOver page before Apply: not every layer tells RTX 4090 yet, a Left to do list, and five changes queued for CrossOver and two bottles" /><img src="https://raw.githubusercontent.com/l7aromeo/cuvee/main/assets/screenshots/patched.webp" width="49%" alt="The same CrossOver page after Apply: games are told RTX 4090, every part is patched or installed, and both bottles' games are told RTX 4090 too" />
@@ -204,8 +204,9 @@ has the detail.
 
 ## Install
 
-Open `Cuvee-<version>.dmg` and drag Cuvee onto the Applications folder
-beside it, or into any other folder.
+Download `Cuvee-<version>.dmg` from the [latest release](https://github.com/l7aromeo/cuvee/releases/latest),
+open it and drag Cuvee onto the Applications folder beside it, or into any
+other folder.
 
 Cuvee is signed with its own certificate, not by a developer Apple has
 identified, so macOS stops it the first time it opens:

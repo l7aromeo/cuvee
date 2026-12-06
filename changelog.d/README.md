@@ -25,9 +25,6 @@ rest needing `main` merged in and CI run again.
 - The sections are `Breaking`, `Security`, `Fixed`, `Added` and `Changed`,
   and a release lists them in that order.
 - A change users do not notice (a refactor, a test, CI) needs no fragment.
-- Until the first release, no pull request adds a fragment of its own:
-  nobody has had a version to compare with. That release's section in
-  `CHANGELOG.md` says in `Added` what the version does.
 
 `just check-changelog`, which `just check` and CI run, refuses a fragment
 with another name, an empty one, a section the changelog does not have, a
