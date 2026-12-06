@@ -14,15 +14,17 @@
 //! 5. `nvapi64.dll` is kept once per runner kind and card, under
 //!    `nvapi64/<kind>/<card>/` and never in `x86_64-windows`, patched to
 //!    that kind's identity for the card when `nvapi::patch` can and as
-//!    shipped otherwise, with the reason. So an install takes the copy for
-//!    its runner and card, and the folders it copies whole hold none.
+//!    shipped otherwise. The reason a copy is as shipped is kept with the
+//!    build, unless the file names no card, which leaves nothing to tell.
+//!    So an install takes the copy for its runner and card, and the
+//!    folders it copies whole hold none.
 
 use crate::fsx::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use super::error::{DxmtError, io_at};
-use super::nvapi;
+use super::nvapi::{self, NvapiIdentity};
 use crate::identity::Card;
 use crate::macho::{CPU_TYPE_X86_64, MH_MAGIC_64, read_u32};
 use crate::runner::RunnerKind;
@@ -74,6 +76,9 @@ pub(crate) struct DxmtPayload {
     root: PathBuf,
     build: String,
     d3d12: bool,
+    /// Why the NVAPI kept for a runner kind and card does not tell the
+    /// card, for each copy kept as shipped although it names one.
+    nvapi_why: Vec<(RunnerKind, Card, String)>,
 }
 
 impl DxmtPayload {
@@ -130,11 +135,25 @@ impl DxmtPayload {
         // Each copy's kind and card folders, made as they are needed.
         // A copy Cuvee cannot patch, or one that names no card, is kept as
         // DXMT ships it. What each tells is read from the file it installs
-        // (`install::view`), never kept here.
+        // (`install::view`); only why a copy could not be patched is kept
+        // here, since signing the copies changes what a later patch says.
+        let mut nvapi_why = Vec::new();
         for runner in RunnerKind::ALL {
+            let shipped_tells = nvapi::tells(&shipped, runner.identities());
             for card in Card::ALL {
-                let data = nvapi::patch(&shipped, runner.identity(card))
-                    .unwrap_or_else(|_| shipped.clone());
+                let data = match nvapi::patch(&shipped, runner.identity(card)) {
+                    Ok(data) => data,
+                    Err(why) => {
+                        // Nothing needed writing when DXMT already answers as
+                        // the card, or names none.
+                        match shipped_tells {
+                            NvapiIdentity::Patched { card: told } if told == card => {}
+                            NvapiIdentity::NoCard => {}
+                            _ => nvapi_why.push((runner, card, why)),
+                        }
+                        shipped.clone()
+                    }
+                };
                 let to = nvapi_dll(into, runner, card);
                 if let Some(dir) = to.parent() {
                     fs::create_dir_with(dir, |b| b.mode(PRIVATE).recursive(true))
@@ -147,6 +166,7 @@ impl DxmtPayload {
             root: into.to_path_buf(),
             build: build.to_owned(),
             d3d12,
+            nvapi_why,
         })
     }
 
@@ -170,6 +190,15 @@ impl DxmtPayload {
     /// report `card`.
     pub(crate) fn nvapi_dll(&self, runner: RunnerKind, card: Card) -> PathBuf {
         nvapi_dll(&self.root, runner, card)
+    }
+
+    /// Why the NVAPI for runners of `runner`'s kind could not be made to
+    /// report `card`; `None` when it reports it, or names no card at all.
+    pub(crate) fn nvapi_why(&self, runner: RunnerKind, card: Card) -> Option<&str> {
+        self.nvapi_why
+            .iter()
+            .find(|(kind, picked, _)| (*kind, *picked) == (runner, card))
+            .map(|(_, _, why)| why.as_str())
     }
 
     /// Every DLL of the build, each runner kind's NVAPI included.

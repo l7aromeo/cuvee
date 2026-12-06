@@ -663,9 +663,15 @@ extension BackendEngine {
     /// The note on a DXMT whose NVAPI Cuvee patched.
     static func nvapiPatchedNote(_ card: Card) -> String { "Its NVAPI tells the \(card.title)." }
     /// The note on a DXMT whose NVAPI Cuvee left as DXMT ships it, with the
-    /// engine's reason.
-    static func nvapiAsShippedNote(_ why: String) -> String { "\(nvapiAsShippedPrefix)\(why)" }
+    /// engine's reason, unless that reason only says the same.
+    static func nvapiAsShippedNote(_ why: String) -> String {
+        why == nvapiAsShippedWhy ? nvapiAsShippedPlainNote : "\(nvapiAsShippedPrefix)\(why)"
+    }
     static let nvapiAsShippedPrefix = "Its NVAPI is as DXMT ships it: "
+    static let nvapiAsShippedPlainNote = "Its NVAPI is as DXMT ships it."
+    /// The engine's reason for an NVAPI every place of which holds DXMT's
+    /// bytes, which the note already says.
+    static let nvapiAsShippedWhy = CuveeBackend.nvapiAsShippedWhy()
     /// The note on a DXMT whose NVAPI names no card, as DXMT's builds before
     /// GetFullName do: there is nothing to tell.
     static let nvapiNoCardNote = "Its NVAPI names no card, so games take it from DXGI."

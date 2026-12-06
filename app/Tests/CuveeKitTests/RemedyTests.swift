@@ -248,7 +248,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     // Its sentence says what it tells, so the plain line does not again.
     #expect(
         model.unsupportedParts(of: try preview(model)).map(\.line)
-            == ["DXMT's NVAPI: not supported yet, left as shipped."])
+            == ["DXMT's NVAPI: not supported yet, installed as DXMT ships it."])
     await model.queue(.card(.rtx4090), on: try preview(model))
     await model.apply()
     let after = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
@@ -257,7 +257,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(after.leftAsIs.isEmpty)
     #expect(
         model.unsupportedParts(of: try preview(model)).map(\.line)
-            == ["DXMT's NVAPI: not supported yet, left as shipped. It tells games RTX 4090."])
+            == ["DXMT's NVAPI: not supported yet, installed as DXMT ships it. It tells games RTX 4090."])
     #expect(after.notes.isEmpty)
 }
 

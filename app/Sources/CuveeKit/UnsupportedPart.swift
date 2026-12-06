@@ -27,20 +27,27 @@ public struct UnsupportedPart: Sendable, Hashable {
     /// The file the engine does not know; nil where only its row's state
     /// says so.
     public var file: UnsupportedFile?
+    /// The part came with a DXMT Cuvee installed, rather than with the
+    /// runner.
+    public var installed: Bool
 
-    public init(part: String, tells: String? = nil, file: UnsupportedFile? = nil) {
+    public init(part: String, tells: String? = nil, file: UnsupportedFile? = nil, installed: Bool = false) {
         self.part = part
         self.tells = tells
         self.file = file
+        self.installed = installed
     }
 
-    /// What follows the part's name in every line.
+    /// What follows the part's name in every line of a part the runner
+    /// shipped with.
     public static let leftAsShipped = "not supported yet, left as shipped."
+    /// What follows it for DXMT's NVAPI in a DXMT Cuvee installed.
+    public static let installedAsShipped = "not supported yet, installed as DXMT ships it."
 
     /// The line, with what the part tells games only where the engine read
     /// it and nothing else on the page says it.
     public var line: String {
-        let line = "\(part): \(Self.leftAsShipped)"
+        let line = "\(part): \(installed ? Self.installedAsShipped : Self.leftAsShipped)"
         guard let tells else { return line }
         return "\(line) It tells games \(LayerReading.inSentence(tells))."
     }

@@ -415,7 +415,7 @@ fn a_cancel_during_the_download_changes_no_runner() {
 
 #[test]
 fn a_cancel_after_one_runner_reports_it_and_leaves_the_rest() {
-    let setup = Setup::release();
+    let setup = Setup::new(release_archive(false));
     let runners = setup.runners();
     let yaagl_before = snapshot(&runners.yaagl);
     let sink = Recorder::new(Some("Installing DXMT"));
@@ -442,6 +442,98 @@ fn a_cancel_after_one_runner_reports_it_and_leaves_the_rest() {
     assert_eq!(snapshot(&runners.yaagl), yaagl_before);
     // The build was whole and checked before the cancel, so it is kept.
     assert_eq!(setup.kept().len(), 1);
+}
+
+/// A release whose NVAPI holds CrossOver's branch twice, so Cuvee cannot
+/// patch it for CrossOver, while Yaagl keeps DXMT's own branch.
+fn untold_nvapi_release() -> Setup {
+    let mut dll = Dll::shipped();
+    dll.put(crate::dxmt::nvapi::testing::RDATA, 32, b"r999_99\0");
+    Setup::new(release_archive_with_nvapi(false, &dll.bytes()))
+}
+
+/// Why CrossOver's DXMT does not tell games its picked RTX 5090 then, and
+/// the log's line with the engine's reason.
+const UNTOLD: &str = "DXMT is in, but its NVAPI could not be made to tell games RTX 5090, so it is as DXMT ships it.";
+const UNTOLD_LOG: &str = "CrossOver: DXMT is in, but its NVAPI could not be made to tell games RTX 5090, so it is as DXMT ships it. Cuvee cannot patch it: its branch is found 2 times.";
+
+#[test]
+fn a_picked_card_dxmt_s_nvapi_cannot_tell_is_partly_done_with_why() {
+    let setup = untold_nvapi_release();
+    let runners = setup.runners();
+    let sink = Recorder::new(None);
+    let report = setup
+        .job_engine(Vec::new())
+        .install_dxmt(
+            Some(&DxmtBuild::Release(release(&setup.archive))),
+            &crate::identity::testing::legacy_cards(&[
+                runners.crossover.clone(),
+                runners.yaagl.clone(),
+            ]),
+            &[],
+            false,
+            &sink,
+            &sink.cancel,
+        )
+        .unwrap();
+    // Yaagl's RTX 4090 is what DXMT already answers.
+    assert_eq!(
+        outcomes(&report),
+        [
+            TargetOutcome::PartlyDone {
+                reason: UNTOLD.into()
+            },
+            TargetOutcome::Done
+        ]
+    );
+    assert_eq!(
+        report.runners[0].view.source,
+        DxmtSource::Cuvee { build: TAG.into() }
+    );
+    assert!(matches!(
+        report.runners[0].view.nvapi,
+        NvapiIdentity::AsShipped { .. }
+    ));
+    assert_eq!(
+        report.runners[1].view.nvapi,
+        NvapiIdentity::Patched {
+            card: Card::Rtx4090
+        }
+    );
+    assert!(
+        sink.lines.borrow().contains(&UNTOLD_LOG.to_owned()),
+        "{:?}",
+        sink.lines.borrow()
+    );
+}
+
+#[test]
+fn a_cancel_after_a_partly_done_runner_reports_it() {
+    let setup = untold_nvapi_release();
+    let runners = setup.runners();
+    let sink = Recorder::new(Some("Installing DXMT"));
+    let report = setup
+        .job_engine(Vec::new())
+        .install_dxmt(
+            Some(&DxmtBuild::Release(release(&setup.archive))),
+            &crate::identity::testing::legacy_cards(&[runners.crossover, runners.yaagl]),
+            &[],
+            false,
+            &sink,
+            &sink.cancel,
+        )
+        .unwrap();
+    assert_eq!(
+        outcomes(&report),
+        [
+            TargetOutcome::PartlyDone {
+                reason: UNTOLD.into()
+            },
+            TargetOutcome::Cancelled {
+                reason: CANCELLED_BEFORE.into()
+            }
+        ]
+    );
 }
 
 #[test]
@@ -939,7 +1031,7 @@ fn a_bottle_waits_for_a_crossover_of_the_job_with_cuvee_s_dxmt() {
 
 #[test]
 fn a_cancel_before_a_bottle_leaves_it() {
-    let setup = Setup::release();
+    let setup = Setup::new(release_archive(false));
     let runners = setup.runners();
     let games = setup.bottle("Games", DXMT_ENV);
     let before = snapshot(&games);

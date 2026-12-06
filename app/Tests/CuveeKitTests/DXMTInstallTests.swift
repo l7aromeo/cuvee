@@ -235,6 +235,13 @@ func aDXMTFolderReadsAsItsSource(_ source: DxmtSource, _ state: ComponentState) 
     #expect(BackendEngine.nvapiCard(noCard) == nil)
 }
 
+@Test func anNVAPIWhoseEveryPlaceHoldsDXMTsBytesSaysItOnce() {
+    // The engine's reason restates the note, so the note says it once.
+    let shipped = view(source: .vendor, nvapi: .asShipped(why: "it answers as DXMT ships it"))
+    #expect(BackendEngine.dxmtNotes(shipped, kind: .crossover) == ["Its NVAPI is as DXMT ships it."])
+    #expect(BackendEngine.nvapiAsShippedWhy == "it answers as DXMT ships it")
+}
+
 @Test func theNotesSayWhatTheFolderHolds() {
     #expect(BackendEngine.dxmtNotes(view(source: .vendor), kind: .crossover) == ["Its NVAPI tells the RTX 4090."])
     #expect(

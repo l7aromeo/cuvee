@@ -1,7 +1,7 @@
 //! The engine's own words, for sample mode: its made-up GPTK install and
 //! its made-up Apple say what the engine would, without running a job or
 //! asking Apple. Each export copies one of core's, so a rewording there
-//! reaches the sample too.
+//! reaches the sample too. The window also reads one to word a note.
 
 use std::path::PathBuf;
 
@@ -128,4 +128,11 @@ pub fn apple_listing_not_json_sentence(status: u16, content_type: Option<String>
 #[uniffi::export]
 pub fn apple_listing_with_file_sentence(name: String, path: String) -> String {
     core::AppleError::listing_with_file(name, path).to_string()
+}
+
+/// The engine's reason for a DXMT NVAPI every place of which holds DXMT's
+/// bytes: one Cuvee can patch and has not.
+#[uniffi::export]
+pub fn nvapi_as_shipped_why() -> String {
+    core::NVAPI_AS_SHIPPED.into()
 }

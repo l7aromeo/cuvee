@@ -61,7 +61,9 @@ waits until it quits.
   card like every other game.
 - **Install DXMT.** A [DXMT](https://github.com/3Shain/dxmt) release, or a
   recent build of its main branch, installed into CrossOver or Yaagl with
-  an NVAPI that reports the runner's card. The picker starts on the newest
+  an NVAPI that reports the runner's card. When a build's NVAPI cannot be
+  made to report the picked card, the install reads "Partly done" and says
+  why. The picker starts on the newest
   release, or on Choose a build while the runner holds a build DXMT no
   longer lists. Direct3D 12 is optional, and on CrossOver only. Each DXMT
   bottle gets DXMT's `nvapi64.dll` and `nvngx.dll`, and
@@ -174,9 +176,11 @@ tested with:
 
 A part Cuvee does not recognise is left as it is, and the runner's page
 says so in one line, such as "<part>: not supported yet, left as shipped.
-It tells games the Apple GPU." The second sentence names what the part
-tells games, and is left out when Cuvee could not read it or Left to do
-already says it. The Log has the detail.
+It tells games the Apple GPU." For the NVAPI of a DXMT build Cuvee
+installed, the line reads "DXMT's NVAPI: not supported yet, installed as
+DXMT ships it." The second sentence names what the part tells games, and
+is left out when Cuvee could not read it or Left to do already says it.
+The Log has the detail.
 
 ## Requirements
 

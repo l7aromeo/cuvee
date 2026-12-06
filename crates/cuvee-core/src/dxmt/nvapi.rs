@@ -10,7 +10,12 @@
 //!    the code that checks both versions of NVAPI's architecture
 //!    structure, which is only GetArchInfo: a function `.pdata` lists, or,
 //!    as DXMT f0f9000's build has it as a leaf function, a stretch of code
-//!    `.pdata` lists no function in. The name is found once in the
+//!    `.pdata` lists no function in. When GetArchInfo does not hold it, as
+//!    in DXMT v0.80's release build, it is an 8-byte constant in data,
+//!    found once in the whole file, that GetArchInfo loads exactly once
+//!    with a `mov r64, [rip+disp32]` and then stores from that register,
+//!    and that no other code appears to read (see
+//!    [`Layout::loaded_constant`]). The name is found once in the
 //!    whole file, or as exactly two places of known kinds and nothing
 //!    else: once as the immediate of a `mov r64, imm64` inside a function
 //!    in code, which is what GetFullName copies after the full name's
@@ -36,6 +41,7 @@
 use std::ops::Range;
 
 use object::LittleEndian as LE;
+use object::Object as _;
 use object::pe::{
     IMAGE_DIRECTORY_ENTRY_EXCEPTION, IMAGE_DIRECTORY_ENTRY_SECURITY, IMAGE_REL_BASED_ABSOLUTE,
     IMAGE_SCN_CNT_CODE, IMAGE_SCN_MEM_DISCARDABLE,
@@ -74,6 +80,37 @@ const MOV_IMM64_REX: [u8; 2] = [0x48, 0x49];
 const MOV_IMM64_OPCODES: std::ops::RangeInclusive<u8> = 0xB8..=0xBF;
 /// The prefix and opcode before the immediate.
 const MOV_IMM64_LEN: usize = 2;
+/// A REX prefix with W, which makes the operand 64 bits, under the mask
+/// that leaves out its R, X and B bits.
+const REX_W: u8 = 0x48;
+const REX_W_MASK: u8 = 0xF8;
+/// REX's R bit, the high bit of ModRM's register.
+const REX_R: u8 = 0x04;
+/// `mov r64, r/m64` and `mov r/m64, r64`.
+const MOV_LOAD: u8 = 0x8B;
+const MOV_STORE: u8 = 0x89;
+/// ModRM with mod 00 and r/m 101: memory at RIP plus a 32-bit
+/// displacement. The mask picks those two fields.
+const RIP_RELATIVE: u8 = 0x05;
+const MOD_RM_MASK: u8 = 0xC7;
+/// ModRM's reg field, the register a `mov` loads or stores.
+const REG_SHIFT: u8 = 3;
+const REG_MASK: u8 = 0x7;
+/// ModRM's mod field; 11 names a register, not memory.
+const MOD_MASK: u8 = 0xC0;
+const MOD_REGISTER: u8 = 0xC0;
+/// The bytes of a `mov r64, [rip+disp32]`: REX, opcode, ModRM, disp32.
+const RIP_LOAD_LEN: usize = 7;
+/// A displacement's bytes.
+const DISP_LEN: usize = 4;
+/// The widest read the readers check counts: 16 bytes, an SSE load such
+/// as the `movdqa` DXMT v0.80's release build has right before the
+/// architecture, which ends where the architecture starts.
+const WIDEST_READ: u32 = 16;
+
+/// Why a file every place of which holds DXMT's bytes tells no card of
+/// Cuvee's: Cuvee can patch it and has not.
+pub const AS_SHIPPED: &str = "it answers as DXMT ships it";
 
 /// Why a file whose places hold some of an identity's bytes is left alone.
 pub(crate) const PARTLY_PATCHED: &str = "it is partly patched";
@@ -158,7 +195,7 @@ pub(crate) fn tells(data: &[u8], identities: &[GpuIdentity; 4]) -> NvapiIdentity
     });
     let why = match found {
         Ok(found) if found.iter().all(|place| place.holds == Holds::Shipped) => {
-            "it answers as DXMT ships it".to_owned()
+            AS_SHIPPED.to_owned()
         }
         Ok(_) => PARTLY_PATCHED.to_owned(),
         Err(why) => why,
@@ -370,6 +407,9 @@ fn locate(
                 .iter()
                 .any(|function| function.start <= at && at + site.shipped.len() <= function.end)
         });
+        if candidates.is_empty() {
+            candidates.push(layout.loaded_constant(data, arch_info, site)?);
+        }
     }
     let len = site.shipped.len();
     let places = match candidates.as_slice() {
@@ -409,6 +449,9 @@ struct Layout {
     functions: Vec<Range<usize>>,
     /// What base relocations change, as RVAs.
     relocated: Vec<Range<u32>>,
+    /// Where the image is meant to load, which a relocated pointer holds
+    /// plus an RVA.
+    image_base: u64,
     signed: bool,
 }
 
@@ -423,6 +466,7 @@ struct Section {
 impl Layout {
     fn of(data: &[u8]) -> Result<Layout, String> {
         let pe = PeFile64::parse(data).map_err(|_| "it is not a 64-bit Windows DLL".to_owned())?;
+        let image_base = pe.relative_address_base();
         let table = pe.section_table();
         let directories = pe.data_directories();
         let sections: Vec<Section> = table
@@ -450,6 +494,7 @@ impl Layout {
             sections,
             functions,
             relocated,
+            image_base,
             signed,
         })
     }
@@ -546,6 +591,130 @@ impl Layout {
                 .is_some_and(|section| !section.code)
     }
 
+    /// The architecture as a constant GetArchInfo loads (rule 1), as DXMT
+    /// v0.80's release build has it: `site`'s bytes found once in the whole
+    /// file, in a data section; loaded exactly once inside `arch_info` by a
+    /// `mov r64, [rip+disp32]` aimed at their start; that register then
+    /// stored to memory by a 64-bit `mov` later in the same code; and no
+    /// other reader seen.
+    ///
+    /// A reader is any RIP-relative operand in code, or any relocated
+    /// pointer, aimed from 15 bytes before the constant to its last byte,
+    /// so a 16-byte read that overlaps it counts. Without a decoder, every
+    /// byte of code that looks like such a ModRM counts, and a false one
+    /// only refuses a file. What this cannot see is a base address built
+    /// some other way, such as with `lea`, and read at an offset; a read
+    /// wider than 16 bytes; and, since an operand is taken to end the
+    /// instruction, a 16-byte read with an immediate after its displacement
+    /// that reaches only the constant's first byte. That is accepted:
+    /// GetArchInfo's own load is aimed at the constant's exact start, the
+    /// constant occurs once in the file, and anything else found refuses.
+    fn loaded_constant(
+        &self,
+        data: &[u8],
+        arch_info: &[Range<usize>],
+        site: &Site,
+    ) -> Result<(usize, Holds), String> {
+        let what = site.what;
+        let not_there = || format!("its {what} is not there");
+        if arch_info.is_empty() {
+            return Err(not_there());
+        }
+        let mut found: Vec<(usize, Holds)> = occurrences(data, &site.shipped)
+            .map(|at| (at, Holds::Shipped))
+            .collect();
+        if site.identity != site.shipped {
+            found.extend(occurrences(data, &site.identity).map(|at| (at, Holds::Identity)));
+        }
+        let (at, holds) = match found.as_slice() {
+            [one] => *one,
+            [] => return Err(not_there()),
+            many => return Err(format!("its {what} is found {} times", many.len())),
+        };
+        // Rule 2, checked after, refuses a constant reaching past what
+        // Windows loads.
+        let start = match self
+            .sections
+            .iter()
+            .find(|section| section.file.contains(&at))
+        {
+            Some(section) if !section.code => section.rva + (at - section.file.start) as u32,
+            _ => return Err(not_there()),
+        };
+        let loads: Vec<(usize, &Range<usize>)> = arch_info
+            .iter()
+            .flat_map(|code| {
+                (code.start..code.end.saturating_sub(RIP_LOAD_LEN - 1))
+                    .filter(|&load| self.loads(data, load, start))
+                    .map(move |load| (load, code))
+            })
+            .collect();
+        let (load, code) = match loads.as_slice() {
+            [one] => *one,
+            [] => return Err(format!("GetArchInfo does not load its {what}")),
+            many => return Err(format!("GetArchInfo loads its {what} {} times", many.len())),
+        };
+        let register = register(data[load], data[load + 2]);
+        if !(load + RIP_LOAD_LEN..code.end.saturating_sub(2))
+            .any(|store| stores(data, store, register))
+        {
+            return Err(format!("GetArchInfo does not store the {what} it loads"));
+        }
+        let first = i64::from(start) - i64::from(WIDEST_READ - 1);
+        let reach = first..i64::from(start) + site.shipped.len() as i64;
+        if self.rip_reader(data, &reach, load + 2) || self.pointer_into(data, &reach) {
+            return Err(format!("other code may read its {what}"));
+        }
+        Ok((at, holds))
+    }
+
+    /// Whether the bytes at `at` are a `mov r64, [rip+disp32]` of the RVA
+    /// `target`.
+    fn loads(&self, data: &[u8], at: usize, target: u32) -> bool {
+        data[at] & REX_W_MASK == REX_W
+            && data[at + 1] == MOV_LOAD
+            && data[at + 2] & MOD_RM_MASK == RIP_RELATIVE
+            && self.rip_target(data, at + 2) == Some(i64::from(target))
+    }
+
+    /// Where a RIP-relative operand whose ModRM is at `modrm` points, as an
+    /// RVA, taking the instruction to end with its displacement.
+    fn rip_target(&self, data: &[u8], modrm: usize) -> Option<i64> {
+        let end = modrm + 1 + DISP_LEN;
+        let disp = data.get(modrm + 1..end)?;
+        let disp = i32::from_le_bytes([disp[0], disp[1], disp[2], disp[3]]);
+        let section = self.section(&(modrm..end))?;
+        let end = section.rva + (end - section.file.start) as u32;
+        Some(i64::from(end) + i64::from(disp))
+    }
+
+    /// Whether any byte of code but `except` looks like the ModRM of a
+    /// RIP-relative operand aimed into `reach`.
+    fn rip_reader(&self, data: &[u8], reach: &Range<i64>, except: usize) -> bool {
+        self.sections
+            .iter()
+            .filter(|section| section.code)
+            .flat_map(|section| section.file.clone())
+            .filter(|&modrm| modrm != except && data[modrm] & MOD_RM_MASK == RIP_RELATIVE)
+            .any(|modrm| {
+                self.rip_target(data, modrm)
+                    .is_some_and(|to| reach.contains(&to))
+            })
+    }
+
+    /// Whether a base relocation's pointer is aimed into `reach`.
+    fn pointer_into(&self, data: &[u8], reach: &Range<i64>) -> bool {
+        self.relocated.iter().any(|relocated| {
+            file_offset(&self.sections, relocated.start)
+                .and_then(|at| data.get(at..at + RELOCATED_LEN as usize))
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u64::from_le_bytes)
+                .and_then(|pointer| pointer.checked_sub(self.image_base))
+                .and_then(|rva| i64::try_from(rva).ok())
+                .is_some_and(|rva| reach.contains(&rva))
+        })
+    }
+
     /// Rule 2 for the bytes at `place`.
     fn check(&self, place: Range<usize>, what: &str) -> Result<(), String> {
         let section = self
@@ -567,6 +736,21 @@ impl Layout {
     }
 }
 
+/// Whether the bytes at `at` store the 64-bit `register` (0 to 15) to
+/// memory with a `mov r/m64, r64`.
+fn stores(data: &[u8], at: usize, register: u8) -> bool {
+    let [rex, opcode, modrm] = [data[at], data[at + 1], data[at + 2]];
+    rex & REX_W_MASK == REX_W
+        && opcode == MOV_STORE
+        && modrm & MOD_MASK != MOD_REGISTER
+        && self::register(rex, modrm) == register
+}
+
+/// The register, 0 to 15, of a ModRM's reg field and its REX's R bit.
+fn register(rex: u8, modrm: u8) -> u8 {
+    ((rex & REX_R) << 1) + ((modrm >> REG_SHIFT) & REG_MASK)
+}
+
 /// Each function `.pdata` lists, as file offsets.
 fn functions(
     data: &[u8],
@@ -580,12 +764,6 @@ fn functions(
     let entries = directory
         .data(data, table)
         .map_err(|_| "its function table lies outside the file".to_owned())?;
-    let file_offset = |rva: u32| {
-        sections.iter().find_map(|section| {
-            let offset = rva.checked_sub(section.rva)? as usize;
-            (offset < section.file.len()).then_some(section.file.start + offset)
-        })
-    };
     Ok(entries
         .as_chunks::<FUNCTION_ENTRY_LEN>()
         .0
@@ -594,11 +772,19 @@ fn functions(
             let rva = |at: usize| {
                 u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]])
             };
-            let start = file_offset(rva(0))?;
+            let start = file_offset(sections, rva(0))?;
             let end = start + rva(4).checked_sub(rva(0))? as usize;
             Some(start..end)
         })
         .collect())
+}
+
+/// Where the byte at `rva` lies in the file, when a section loads it.
+fn file_offset(sections: &[Section], rva: u32) -> Option<usize> {
+    sections.iter().find_map(|section| {
+        let offset = rva.checked_sub(section.rva)? as usize;
+        (offset < section.file.len()).then_some(section.file.start + offset)
+    })
 }
 
 /// What the base relocations change, as RVAs.

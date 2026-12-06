@@ -1,8 +1,9 @@
 //! NVAPI's places found, checked and patched in DLLs written byte by byte.
 
 use super::testing::{
-    ABSOLUTE, ARCH_AT, ARCH_INFO, BRANCH_AT, CODE, DIR64, DISCARDABLE, Dll, FULL_NAME, NAME_AT,
-    RDATA, READ_ONLY, TEXT,
+    ABSOLUTE, ARCH_AT, ARCH_INFO, BRANCH_AT, CODE, CONSTANT_AT, DIR64, DISCARDABLE, Dll, FULL_NAME,
+    IMAGE_BASE, LOAD_AT, LOAD_END, LOADED_ARCH_INFO, MOVDQA, NAME_AT, RDATA, READ_ONLY, STORE_AT,
+    TEXT, rip, rva,
 };
 
 use super::*;
@@ -769,4 +770,326 @@ fn get_arch_info_without_a_name_is_not_naming_no_card() {
         &[0xcc; (FULL_NAME.end - FULL_NAME.start) as usize],
     );
     assert_eq!(unrecognised(&dll), "its card name is not there");
+}
+
+/// DXMT v0.80's release build with Cuvee's bytes for `identity` at every
+/// place: the name, the constant GetArchInfo loads, and the branch.
+fn release_patched(identity: &GpuIdentity) -> Dll {
+    let mut dll = Dll::release();
+    dll.put(TEXT, NAME_AT, &identity.nvapi_name_bytes().unwrap());
+    let arch = [identity.architecture, identity.implementation].map(u32::to_le_bytes);
+    dll.put(RDATA, CONSTANT_AT, &arch.concat());
+    if identity.branch != SHIPPED_BRANCH {
+        dll.put(RDATA, BRANCH_AT, &identity.branch_bytes().unwrap());
+    }
+    dll
+}
+
+#[test]
+fn the_release_build_s_architecture_is_the_constant_get_arch_info_loads() {
+    let dll = Dll::release();
+    let before = dll.bytes();
+    assert_eq!(inspect(&before, &ID), NvapiState::Original);
+    let after = patch(&before, &ID).unwrap();
+    assert_eq!(after, release_patched(&ID).bytes());
+    let changed: Vec<usize> = (0..before.len())
+        .filter(|&at| before[at] != after[at])
+        .collect();
+    let name = dll.offset(TEXT, NAME_AT);
+    let arch = dll.offset(RDATA, CONSTANT_AT);
+    let branch = dll.offset(RDATA, BRANCH_AT);
+    // "RTX 4090" to "RTX 5090", "{}_000" to "999_99", 0x190 to 0x1B0.
+    let expected: Vec<usize> = std::iter::once(name + 4)
+        .chain(branch + 1..branch + 7)
+        .chain([arch])
+        .collect();
+    assert_eq!(changed, expected);
+    assert_eq!(inspect(&after, &ID), NvapiState::Patched);
+}
+
+#[test]
+fn the_release_build_is_patched_and_read_back_for_every_card() {
+    for (kind, identities) in [
+        ("CrossOver", &crate::identity::CROSSOVER_IDENTITIES),
+        ("Yaagl", &crate::identity::YAAGL_IDENTITIES),
+    ] {
+        for card in Card::ALL {
+            let identity = &identities[card.index()];
+            let after = patch(&Dll::release().bytes(), identity).unwrap();
+            assert_eq!(after, release_patched(identity).bytes(), "{kind} {card:?}");
+            assert_eq!(
+                tells(&after, identities),
+                NvapiIdentity::Patched { card },
+                "{kind} {card:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_release_build_s_kept_original_is_what_restore_puts_back() {
+    // What a restore writes back is the file before the patch: it reads as
+    // DXMT ships it and takes the patch again.
+    let original = Dll::release().bytes();
+    let after = patch(&original, &ID).unwrap();
+    assert_eq!(patch(&after, &ID).unwrap_err(), "it is already patched");
+    assert_eq!(inspect(&original, &ID), NvapiState::Original);
+    assert_eq!(patch(&original, &ID).unwrap(), after);
+}
+
+#[test]
+fn the_constant_partly_patched_reads_as_partly_patched() {
+    let mut dll = Dll::release();
+    dll.put(RDATA, CONSTANT_AT, &CUVEE_ARCH);
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::PartlyPatched);
+    assert_eq!(patch(&dll.bytes(), &ID).unwrap_err(), PARTLY_PATCHED);
+}
+
+#[test]
+fn another_reader_of_the_constant_is_refused() {
+    let mut dll = Dll::release();
+    // mov rcx, [rip+disp32] in the movdqa function, reading the pair.
+    let load = [
+        &[0x48, 0x8b, 0x0d][..],
+        &rip(TEXT, MOVDQA.start + 7, RDATA, CONSTANT_AT),
+    ]
+    .concat();
+    dll.put(TEXT, MOVDQA.start, &load);
+    assert_eq!(unrecognised(&dll), "other code may read its architecture");
+}
+
+#[test]
+fn a_16_byte_read_overlapping_the_constant_is_refused() {
+    for at in [CONSTANT_AT - 15, CONSTANT_AT, CONSTANT_AT + 7] {
+        let mut dll = Dll::release();
+        dll.movdqa(at);
+        assert_eq!(
+            unrecognised(&dll),
+            "other code may read its architecture",
+            "a read at {at}"
+        );
+    }
+    // Right before the pair, as the release build has it, and right after.
+    for at in [CONSTANT_AT - 16, CONSTANT_AT + 8] {
+        let mut dll = Dll::release();
+        dll.movdqa(at);
+        assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original, "{at}");
+    }
+}
+
+#[test]
+fn a_relocated_pointer_near_the_constant_is_refused() {
+    let pointer_at = CONSTANT_AT + 8;
+    for (target, refused) in [
+        (CONSTANT_AT - 15, true),
+        (CONSTANT_AT + 7, true),
+        (CONSTANT_AT - 16, false),
+        (CONSTANT_AT + 8, false),
+    ] {
+        let mut dll = Dll::release();
+        let pointer = IMAGE_BASE + u64::from(rva(RDATA, target));
+        dll.put(RDATA, pointer_at, &pointer.to_le_bytes());
+        dll.relocations.push((RDATA, pointer_at, DIR64));
+        if refused {
+            assert_eq!(
+                unrecognised(&dll),
+                "other code may read its architecture",
+                "{target}"
+            );
+        } else {
+            assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original, "{target}");
+        }
+    }
+}
+
+#[test]
+fn the_constant_twice_in_the_file_is_refused() {
+    for bytes in [SHIPPED_ARCH, CUVEE_ARCH] {
+        let mut dll = Dll::release();
+        dll.put(RDATA, CONSTANT_AT + 8, &bytes);
+        assert_eq!(unrecognised(&dll), "its architecture is found 2 times");
+    }
+    let mut dll = Dll::release();
+    dll.put(TEXT, 8, &SHIPPED_ARCH);
+    assert_eq!(unrecognised(&dll), "its architecture is found 2 times");
+}
+
+#[test]
+fn the_constant_missing_is_not_there() {
+    let mut dll = Dll::release();
+    dll.put(RDATA, CONSTANT_AT, &[0; 8]);
+    assert_eq!(unrecognised(&dll), "its architecture is not there");
+}
+
+#[test]
+fn the_constant_in_a_code_section_is_not_there() {
+    let mut dll = Dll::release();
+    dll.sections[RDATA].flags = CODE;
+    assert_eq!(unrecognised(&dll), "its architecture is not there");
+}
+
+#[test]
+fn a_constant_without_get_arch_info_is_not_there() {
+    let mut dll = Dll::release();
+    dll.put(TEXT, LOADED_ARCH_INFO.start + 3, &[0; 4]);
+    assert_eq!(unrecognised(&dll), "its architecture is not there");
+}
+
+#[test]
+fn a_constant_get_arch_info_does_not_load_is_refused() {
+    let not_loads: [(u32, &[u8]); 5] = [
+        // No REX.W: mov eax, [rip+disp32].
+        (LOAD_AT, &[0x40]),
+        // Another opcode: mov [rip+disp32], rax.
+        (LOAD_AT + 1, &[0x89]),
+        // Not RIP-relative: mov rax, [rbp+disp32].
+        (LOAD_AT + 2, &[0x85]),
+        // Another place: the disp32 off by 8.
+        (LOAD_AT + 3, &rip(TEXT, LOAD_END, RDATA, CONSTANT_AT + 8)),
+        // Outside GetArchInfo: the function ends before the load.
+        (LOAD_AT, &[0x48]),
+    ];
+    for (index, (at, bytes)) in not_loads.into_iter().enumerate() {
+        let mut dll = Dll::release();
+        dll.put(TEXT, at, bytes);
+        if index == 4 {
+            dll.functions[0].1.end = LOAD_AT + 6;
+        }
+        assert_eq!(
+            unrecognised(&dll),
+            "GetArchInfo does not load its architecture",
+            "case {index}"
+        );
+    }
+}
+
+#[test]
+fn the_load_may_use_any_64_bit_register() {
+    // mov r9, [rip+disp32], then mov [rdx+4], r9.
+    let mut dll = Dll::release();
+    dll.put(TEXT, LOAD_AT, &[0x4c, 0x8b, 0x0d]);
+    dll.put(TEXT, STORE_AT, &[0x4c, 0x89, 0x4a]);
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+}
+
+#[test]
+fn the_load_may_carry_rex_b_which_its_operand_ignores() {
+    // mov rax, [rip+disp32] with REX.B, which RIP-relative memory ignores.
+    let mut dll = Dll::release();
+    dll.put(TEXT, LOAD_AT, &[0x49]);
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+}
+
+#[test]
+fn a_load_ending_where_get_arch_info_ends_is_found() {
+    // Found, so what refuses it is the store it no longer holds.
+    let mut dll = Dll::release();
+    dll.functions[0].1.end = LOAD_END;
+    assert_eq!(
+        unrecognised(&dll),
+        "GetArchInfo does not store the architecture it loads"
+    );
+    dll.functions[0].1.end = LOAD_END - 1;
+    assert_eq!(
+        unrecognised(&dll),
+        "GetArchInfo does not load its architecture"
+    );
+}
+
+#[test]
+fn a_constant_past_what_windows_loads_is_refused() {
+    let mut dll = Dll::release();
+    dll.sections[RDATA].loaded = Some(CONSTANT_AT + 4);
+    assert_eq!(
+        unrecognised(&dll),
+        "its architecture lies outside what Windows loads"
+    );
+}
+
+#[test]
+fn the_release_fixture_is_laid_out_as_windows_loads_it() {
+    use object::LittleEndian as LE;
+    use object::read::pe::PeFile64;
+    let dll = Dll::release();
+    let data = dll.bytes();
+    let pe = PeFile64::parse(&*data).unwrap();
+    let header = &pe.nt_headers().optional_header;
+    let alignment = header.section_alignment.get(LE);
+    let headers = header.size_of_headers.get(LE);
+    for section in pe.section_table().iter() {
+        let at = section.virtual_address.get(LE);
+        assert!(at >= headers && at % alignment == 0, "{at:#x}");
+    }
+    // Its movdqa reads the 16 bytes right before the pair, as the
+    // release's does.
+    let disp = &dll.sections[TEXT].data[MOVDQA.start as usize + 4..MOVDQA.end as usize - 1];
+    assert_eq!(disp, rip(TEXT, MOVDQA.end - 1, RDATA, CONSTANT_AT - 16));
+}
+
+#[test]
+fn the_constant_loaded_twice_by_get_arch_info_is_refused() {
+    // mov rcx, [rip+disp32] in place of the store to +0xc.
+    let mut dll = Dll::release();
+    let second = [
+        &[0x48, 0x8b, 0x0d][..],
+        &rip(TEXT, LOAD_END + 7, RDATA, CONSTANT_AT),
+    ]
+    .concat();
+    dll.put(TEXT, LOAD_END, &second);
+    assert_eq!(
+        unrecognised(&dll),
+        "GetArchInfo loads its architecture 2 times"
+    );
+}
+
+#[test]
+fn a_load_get_arch_info_does_not_store_is_refused() {
+    let not_stores: [(u32, &[u8]); 5] = [
+        // Another register: mov [rdx+4], rcx.
+        (STORE_AT, &[0x48, 0x89, 0x4a]),
+        // r8, not rax: mov [rdx+4], r8.
+        (STORE_AT, &[0x4c, 0x89, 0x42]),
+        // r8, not rdx, for a load into rdx: mov [rdx+4], r8.
+        (LOAD_AT + 2, &[0x15]),
+        // A 32-bit store: mov [rdx+4], eax.
+        (STORE_AT, &[0x40, 0x89, 0x42]),
+        // A register, not memory: mov rdx, rax.
+        (STORE_AT, &[0x48, 0x89, 0xc2]),
+    ];
+    for (index, (at, bytes)) in not_stores.into_iter().enumerate() {
+        let mut dll = Dll::release();
+        dll.put(TEXT, at, bytes);
+        if at == LOAD_AT + 2 {
+            dll.put(TEXT, STORE_AT, &[0x4c, 0x89, 0x42]);
+        }
+        assert_eq!(
+            unrecognised(&dll),
+            "GetArchInfo does not store the architecture it loads",
+            "case {index}"
+        );
+    }
+    // A store right before the load does not count: both version checks,
+    // then mov [rdx+4], rax and two nops, then the load.
+    let mut dll = Dll::release();
+    let before = [
+        &[0x3d][..],
+        &0x0001_0010u32.to_le_bytes(),
+        &[0x3d],
+        &0x0002_0010u32.to_le_bytes(),
+        &[0x48, 0x89, 0x42, 0x04, 0x90, 0x90],
+    ]
+    .concat();
+    dll.put(TEXT, LOADED_ARCH_INFO.start, &before);
+    dll.put(TEXT, STORE_AT, &[0x48, 0x89, 0x4a]);
+    assert_eq!(
+        unrecognised(&dll),
+        "GetArchInfo does not store the architecture it loads"
+    );
+}
+
+#[test]
+fn a_relocation_over_the_constant_is_refused() {
+    let mut dll = Dll::release();
+    dll.relocations.push((RDATA, CONSTANT_AT + 4, DIR64));
+    assert_eq!(unrecognised(&dll), "a relocation changes its architecture");
 }

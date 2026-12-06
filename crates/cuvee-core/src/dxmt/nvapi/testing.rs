@@ -23,6 +23,21 @@ pub(crate) const ARCH_AT: u32 = 34;
 /// immediate.
 pub(crate) const FULL_NAME: Range<u32> = 64..75;
 pub(crate) const NAME_AT: u32 = 66;
+/// GetArchInfo in `.text` as DXMT v0.80's release build has it: after both
+/// version checks it loads the architecture pair from `.rdata` and stores
+/// it in the caller's structure.
+pub(crate) const LOADED_ARCH_INFO: Range<u32> = 16..53;
+/// That load, `mov rax, [rip+disp32]`: its REX prefix, and its end.
+pub(crate) const LOAD_AT: u32 = 32;
+pub(crate) const LOAD_END: u32 = 39;
+/// The store after it, `mov [rdx+4], rax`.
+pub(crate) const STORE_AT: u32 = 46;
+/// The pair in `.rdata`, which the release build keeps right after 16
+/// bytes another function reads.
+pub(crate) const CONSTANT_AT: u32 = 48;
+/// That function in `.text`: a `movdqa xmm0, [rip+disp32]` of the 16
+/// bytes before the pair, then `ret`.
+pub(crate) const MOVDQA: Range<u32> = 80..89;
 /// The branch format in `.rdata`.
 pub(crate) const BRANCH_AT: u32 = 10;
 /// Free room in `.rdata` where a variant puts a second string.
@@ -41,6 +56,20 @@ const AMD64: u16 = 0x8664;
 const EXCEPTION: usize = 3;
 const SECURITY: usize = 4;
 const BASERELOC: usize = 5;
+
+/// Where the image is loaded, as its header says.
+pub(crate) const IMAGE_BASE: u64 = 0x1_8000_0000;
+
+/// The RVA of `at` in a section.
+pub(crate) fn rva(section: usize, at: u32) -> u32 {
+    SECTION_ALIGNMENT * (section as u32 + 1) + at
+}
+
+/// The displacement of a RIP-relative operand in an instruction ending at
+/// `end` in section `from`, reaching `at` in section `to`.
+pub(crate) fn rip(from: usize, end: u32, to: usize, at: u32) -> [u8; 4] {
+    (rva(to, at) as i32 - rva(from, end) as i32).to_le_bytes()
+}
 
 pub(crate) struct Section {
     name: &'static str,
@@ -121,6 +150,42 @@ impl Dll {
         dll
     }
 
+    /// DXMT's NVAPI as v0.80's release build ships it: GetArchInfo loads
+    /// the architecture pair from `.rdata` rather than holding it.
+    pub(crate) fn release() -> Dll {
+        let mut dll = Dll::shipped();
+        let arch_info = [
+            &[0x8b, 0x02, 0x3d][..],
+            &0x0001_0010u32.to_le_bytes(),
+            &[0x74, 0x07, 0x3d],
+            &0x0002_0010u32.to_le_bytes(),
+            &[0x75, 0x13],
+            &[0x48, 0x8b, 0x05],
+            &rip(TEXT, LOAD_END, RDATA, CONSTANT_AT),
+            &[0xc7, 0x42, 0x0c, 0xff, 0xff, 0xff, 0xff],
+            &[0x48, 0x89, 0x42, 0x04],
+            &[0x31, 0xc0, 0xc3],
+        ]
+        .concat();
+        assert_eq!(arch_info.len(), LOADED_ARCH_INFO.len());
+        dll.put(TEXT, LOADED_ARCH_INFO.start, &arch_info);
+        dll.put(RDATA, CONSTANT_AT, &[0x90, 0x01, 0, 0, 0x02, 0, 0, 0]);
+        dll.movdqa(CONSTANT_AT - 16);
+        dll.functions = vec![(TEXT, LOADED_ARCH_INFO), (TEXT, FULL_NAME), (TEXT, MOVDQA)];
+        dll
+    }
+
+    /// Makes the `movdqa` function read the 16 bytes at `at` in `.rdata`.
+    pub(crate) fn movdqa(&mut self, at: u32) {
+        let code = [
+            &[0x66, 0x0f, 0x6f, 0x05][..],
+            &rip(TEXT, MOVDQA.end - 1, RDATA, at),
+            &[0xc3],
+        ]
+        .concat();
+        self.put(TEXT, MOVDQA.start, &code);
+    }
+
     /// Adds a section; returns its index.
     pub(crate) fn section(&mut self, name: &'static str, data: &[u8], flags: u32) -> usize {
         self.sections.push(Section {
@@ -159,7 +224,7 @@ impl Dll {
     }
 
     pub(crate) fn bytes(&self) -> Vec<u8> {
-        let rva = |index: usize| SECTION_ALIGNMENT * (index as u32 + 1);
+        let rva = |index: usize| rva(index, 0);
         let mut pdata = Vec::new();
         for (section, range) in &self.functions {
             for value in [rva(*section) + range.start, rva(*section) + range.end, 0] {
@@ -209,7 +274,7 @@ impl Dll {
         let mut optional = vec![0u8; OPTIONAL_LEN];
         let put = |o: &mut [u8], at: usize, v: &[u8]| o[at..at + v.len()].copy_from_slice(v);
         put(&mut optional, 0, &0x20bu16.to_le_bytes());
-        put(&mut optional, 24, &0x1_8000_0000u64.to_le_bytes());
+        put(&mut optional, 24, &IMAGE_BASE.to_le_bytes());
         put(&mut optional, 32, &SECTION_ALIGNMENT.to_le_bytes());
         put(&mut optional, 36, &(FILE_ALIGNMENT as u32).to_le_bytes());
         put(&mut optional, 40, &6u16.to_le_bytes());

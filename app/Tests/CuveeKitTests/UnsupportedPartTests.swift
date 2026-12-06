@@ -31,6 +31,13 @@ extension PreviewEngine {
         ]
     }
 
+    /// Makes the sample CrossOver's DXMT one Cuvee installed, as it reads
+    /// after Install DXMT with a build whose NVAPI Cuvee cannot patch.
+    fileprivate func installedDXMT() {
+        guard let index = runners.firstIndex(where: { $0.path == Sample.crossOver }) else { return }
+        runners[index].dxmt = .installed(version: "v0.80")
+    }
+
     /// Gives the sample's DXMT bottle its own nvapi64.dll of a build the
     /// engine does not know, and the runner DXMT's as shipped.
     fileprivate func ownNVAPIInDXMTBottle() {
@@ -49,6 +56,7 @@ extension PreviewEngine {
 private let wineLine = "CrossOver 27.1's Wine: not supported yet, left as shipped."
 private let d3dmetalLine = "D3DMetal 3.0 (apple_gptk3): not supported yet, left as shipped."
 private let nvapiLine = "DXMT's NVAPI: not supported yet, left as shipped. It tells games RTX 4090."
+private let installedNVAPILine = "DXMT's NVAPI: not supported yet, installed as DXMT ships it. It tells games RTX 4090."
 
 @MainActor private func crossOver(_ model: AppModel) throws -> Runner {
     try #require(model.runners.first { $0.path == Sample.crossOver })
@@ -96,6 +104,24 @@ private let nvapiLine = "DXMT's NVAPI: not supported yet, left as shipped. It te
     #expect(model.unsupportedParts(of: runner).map(\.line) == [wineLine, d3dmetalLine, nvapiLine])
     let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
     #expect(model.gamesSee(of: bottle, on: runner)?.value?.readings.contains { $0.unsupported != nil } == true)
+}
+
+@Test @MainActor func anNVAPIInTheDXMTCuveeInstalledSaysItWasInstalledAsDXMTShipsIt() async throws {
+    let engine = PreviewEngine(scenario: .unsupportedBuild, stepDelay: .zero)
+    await engine.installedDXMT()
+    let model = await loaded(engine)
+    let runner = try crossOver(model)
+    // Only DXMT's NVAPI came with Cuvee's install; the Wine and D3DMetal
+    // are still CrossOver's own.
+    #expect(model.unsupportedParts(of: runner).map(\.line) == [wineLine, d3dmetalLine, installedNVAPILine])
+}
+
+@Test func aPartLineSaysInstalledOnlyWhenThePartIsMarkedInstalled() {
+    #expect(
+        UnsupportedPart(part: UnsupportedPart.dxmtNVAPI, installed: true).line
+            == "DXMT's NVAPI: not supported yet, installed as DXMT ships it.")
+    #expect(
+        UnsupportedPart(part: UnsupportedPart.dxmtNVAPI).line == "DXMT's NVAPI: not supported yet, left as shipped.")
 }
 
 @Test @MainActor func aFixHeldByAPartLeftAsShippedLeavesItToTheCardsPlainLine() async throws {
