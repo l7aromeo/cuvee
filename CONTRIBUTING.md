@@ -257,10 +257,15 @@ changes, and CI runs them all.
 
 A local `just bundle` or `just dmg` signs the app ad hoc. A release is
 signed with Cuvee's own self-signed certificate, so every version has the
-same designated requirement and the Keychain keeps trusting the app after an
-update. `just signing-keychain <p12> <folder>`, with the `.p12` file's
-password in `CUVEE_SIGNING_P12_PASSWORD`, opens the certificate in a new
-keychain file, `<folder>/signing.keychain-db`, and prints its SHA-1;
+same designated requirement, the one each Keychain item Cuvee makes trusts.
+The Keychain still asks once per version for each item: an app without an
+Apple Team ID has its items partitioned by its code hash (`cdhash:…`),
+which every build changes, and Always Allow on that prompt lets the new
+version in. Only a Team ID, which an Apple Developer ID brings, avoids it.
+
+`just signing-keychain <p12> <folder>`, with the `.p12` file's password in
+`CUVEE_SIGNING_P12_PASSWORD`, opens the certificate in a new keychain file,
+`<folder>/signing.keychain-db`, and prints its SHA-1;
 `just bundle <sha1> <folder>/signing.keychain-db` signs with it.
 
 `just bundle` puts the frameworks the app links, Sparkle's among them, in
