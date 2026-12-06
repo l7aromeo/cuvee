@@ -157,6 +157,13 @@ shows. It cannot update while it runs from the mounted disk image: copy it
 out of the disk image first. If it cannot update where it is, the window
 opens as usual and says why at the bottom of the sidebar.
 
+After each update, macOS asks whether the new version may use what Cuvee
+kept in your Keychain, once for each item: the Apple sign-in, and the key
+that signs the DLLs it puts into bottles, the next time it signs one. Enter
+your login password and choose Always Allow, which covers that version. The
+question comes back with the next update, because Cuvee is not signed by a
+developer Apple has identified.
+
 ## What it connects to
 
 - `developer.apple.com` and Apple's sign-in pages, to sign in and to list
