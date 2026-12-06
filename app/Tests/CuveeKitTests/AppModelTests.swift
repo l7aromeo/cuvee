@@ -481,12 +481,12 @@ private struct CommitsFirstEngine: PatchEngine {
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     model.setSelected(true, d3dMetalBottle, in: .gptk)
     let jobs = model.plannedJobs()
-    // The identity first; the GPTK job names no runner, and the engine
-    // finds the CrossOver that holds Cuvee's GPTK.
-    guard jobs.count == 2, case .applyWineIdentity(let runner, _, _) = jobs[0],
-        case .installGPTK(_, _, let runners, let bottles, _) = jobs[1]
+    // The GPTK job names no runner, and the engine finds the CrossOver
+    // that holds Cuvee's GPTK; the identity follows it.
+    guard jobs.count == 2, case .installGPTK(_, _, let runners, let bottles, _) = jobs[0],
+        case .applyWineIdentity(let runner, _, _) = jobs[1]
     else {
-        Issue.record("expected the identity, then one GPTK install, got \(jobs)")
+        Issue.record("expected one GPTK install, then the identity, got \(jobs)")
         return
     }
     #expect(runner == Sample.crossOverPreview)

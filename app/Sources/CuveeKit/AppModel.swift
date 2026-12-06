@@ -1170,16 +1170,17 @@ public final class AppModel {
         }
     }
 
-    /// The jobs Apply would run for the ticked rows, in section order.
+    /// The jobs Apply would run for the ticked rows: GPTK's and DXMT's
+    /// installs, then the GPU identity. The identity is applied to what the
+    /// installs leave, so its outcome still holds when the run ends: a
+    /// D3DMetal GPTK installs, a DXMT bottle whose NVIDIA extension the DXMT
+    /// job turns on.
     public func plannedJobs() -> [Job] {
-        var jobs: [Job] = []
         let wine = selection[.wine, default: []]
-        for runner in runners where wine.contains(runner.path) {
-            jobs.append(
-                .applyWineIdentity(runner: runner.path, bottles: identityBottles(of: runner), card: card(for: runner)))
+        let identity = runners.filter { wine.contains($0.path) }.map { runner in
+            Job.applyWineIdentity(runner: runner.path, bottles: identityBottles(of: runner), card: card(for: runner))
         }
-        jobs += plannedGPTKJobs + plannedDXMTJobs
-        return jobs
+        return plannedGPTKJobs + plannedDXMTJobs + identity
     }
 
     /// One GPTK install per version the ticked runners get, in the order

@@ -46,8 +46,8 @@ private func steps(of job: Job) async throws -> [String] {
     model.setSelected(true, preview, in: .dxmt)
     let jobs = model.plannedJobs()
     await model.apply()
-    #expect(model.runJobs.map(\.title) == ["GPU identity", "DXMT"])
-    #expect(model.runJobs.map(\.targets) == ["Yaagl ZZZ OS", "CrossOver Preview"])
+    #expect(model.runJobs.map(\.title) == ["DXMT", "GPU identity"])
+    #expect(model.runJobs.map(\.targets) == ["CrossOver Preview", "Yaagl ZZZ OS"])
     for (progress, job) in zip(model.runJobs, jobs) {
         #expect(progress.steps == (try await steps(of: job)))
         #expect(!progress.steps.isEmpty)

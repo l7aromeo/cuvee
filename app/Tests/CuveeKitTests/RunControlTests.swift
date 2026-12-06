@@ -131,7 +131,7 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     model.cancelRun()
     await apply.value
     #expect(await engine.jobs.count == 1)
-    #expect(model.results[ResultKey(.dxmt, preview)] == .cancelled)
+    #expect(model.results[ResultKey(.wine, zzz)] == .cancelled)
     // The job not started is in the outcome, as a row still to do.
     guard case .finished(let tally) = model.run else {
         Issue.record("The run is \(model.run)")
@@ -140,7 +140,7 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     #expect(
         tally.changed + tally.unchanged + tally.partlyDone + tally.refused + tally.failed + tally.cancelled
             == model.results.count)
-    #expect(model.log.contains { $0.text == "Not started, cancelled: DXMT for CrossOver Preview" })
+    #expect(model.log.contains { $0.text == "Not started, cancelled: GPU identity for Yaagl ZZZ OS" })
 }
 
 // MARK: - A session that ends mid-run

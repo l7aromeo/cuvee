@@ -132,14 +132,14 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     model.setSelected(true, zzz, in: .wine)
     model.setSelected(true, preview, in: .dxmt)
     let apply = Task { await model.apply() }
-    // Cancelled once the Wine job is done, while DXMT downloads.
-    #expect(await eventually { model.results[ResultKey(.wine, zzz)] != nil })
+    // Cancelled once the DXMT job is done, before the identity's ends.
+    #expect(await eventually { model.results[ResultKey(.dxmt, preview)] != nil })
     model.cancelRun()
     await apply.value
-    #expect(model.results[ResultKey(.wine, zzz)] == .done)
-    #expect(model.results[ResultKey(.dxmt, preview)] == .cancelled)
-    #expect(!model.isSelected(zzz, in: .wine))
-    #expect(model.isSelected(preview, in: .dxmt))
+    #expect(model.results[ResultKey(.dxmt, preview)] == .done)
+    #expect(model.results[ResultKey(.wine, zzz)] == .cancelled)
+    #expect(!model.isSelected(preview, in: .dxmt))
+    #expect(model.isSelected(zzz, in: .wine))
     #expect(model.run == .finished(Tally(changed: 1, cancelled: 1)))
     #expect(Tally(changed: 1, cancelled: 1).summary == "1 changed, 1 cancelled")
 }
