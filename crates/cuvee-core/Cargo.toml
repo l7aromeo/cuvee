@@ -17,7 +17,7 @@ test-support = ["dep:tempfile"]
 [dependencies]
 authenticode = { version = "0.6.0", features = ["object", "std"] }
 cms = { version = "0.2.3", features = ["builder"] }
-object = { version = "0.39", default-features = false, features = ["pe", "read_core", "std"] }
+object = { version = "0.41", default-features = false, features = ["pe", "read_core", "std"] }
 plist = "1"
 rsa = { version = "0.9", features = ["getrandom", "sha2"] }
 # `process` tells an ended sample launch's copy of its disk.
