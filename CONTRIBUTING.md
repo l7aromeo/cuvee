@@ -170,8 +170,8 @@ detaching any disk image left mounted in one and unlocking read-only or
 its process has ended: the mutants `just mutants` tests at once share the
 folder, and a mutant of either check must not remove another mutant's. A
 leftover that still cannot be removed fails the run, saying how to clear
-it. What every test of a run needs alike and takes
-seconds to make, such as the made-up GPTK image, is made once per run in
+it. What every test of a run needs alike and takes seconds to make, such as
+the made-up GPTK image, is made once per run in
 `<pid>-shared`, named after the process running the tests, and goes like a
 test's folder once that process has ended. A run whose tests all end leaves
 only that folder there, until the next run removes it.
