@@ -1752,17 +1752,23 @@ public final class AppModel {
         // follows, so the footer never shows a run's outcome beside the
         // changes it just made as still queued.
         await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true) { [self] in
-            // A change the cancel kept from running is still to do. Only
-            // rows the user ticked stay ticked: a Wine job's bottles follow
-            // its row.
+            // A change the cancel or a missing App Management kept from
+            // running is still to do, picks and all. Only rows the user
+            // ticked stay ticked: a Wine job's bottles follow its row.
             for (key, outcome) in results
-            where outcome == .cancelled && ticked[key.section, default: []].contains(key.target) {
+            where Self.leftToDo(outcome) && ticked[key.section, default: []].contains(key.target) {
                 leftOut[key.section, default: []].insert(key.target)
             }
             selection = leftOut
             pickTicks = pickTicks.filter { isSelected($0.key.target, in: $0.key.section) }
             forgetD3D12ChoiceUnlessQueued()
         }
+    }
+
+    /// True for an outcome that left the row as it was with its change
+    /// still to do: cancelled, or refused until App Management is granted.
+    static func leftToDo(_ outcome: Outcome) -> Bool {
+        outcome == .cancelled || outcome == .refused(waitsForAppManagement)
     }
 
     private static func downloadsGPTK(_ job: Job) -> Bool {

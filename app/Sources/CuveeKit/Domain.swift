@@ -115,6 +115,14 @@ public struct Blocker: Sendable, Hashable {
             self == .running || self == .cannotCheckRunning
         }
 
+        /// True for the kinds the user clears outside Cuvee without touching
+        /// what they queued: quitting the runner, or granting App
+        /// Management. A row ticked before one appears stays ticked, and
+        /// Apply waits for it.
+        public var holdsTick: Bool {
+            isAboutRunning || self == .needsAppManagement
+        }
+
         /// What a row waits for, in a few words, where the page already
         /// shows the engine's whole sentence once.
         public var need: String {

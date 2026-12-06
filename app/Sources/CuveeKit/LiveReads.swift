@@ -79,21 +79,26 @@ extension AppModel {
         await refresh(quietly: true)
     }
 
-    // MARK: - Changes held while a runner runs
+    // MARK: - Changes held while the user clears a blocker
 
     /// True when `runner`'s row in `section` is ticked and waits only for
-    /// the runner to stop running: the tick stays, and Apply waits.
+    /// blockers the user clears outside Cuvee (``Blocker/Kind/holdsTick``):
+    /// the tick stays, and Apply waits.
     func isHeld(_ runner: Runner, in section: PatchSection) -> Bool {
-        guard isSelected(runner.path, in: section), runner.isRunning,
-            runner.blockers.allSatisfy(\.kind.isAboutRunning)
+        guard isSelected(runner.path, in: section), !runner.blockers.isEmpty,
+            runner.blockers.allSatisfy(\.kind.holdsTick)
         else { return false }
-        var stopped = runner
-        stopped.blockers = []
-        return eligibility(of: stopped, in: section).canTick
+        return eligibility(of: runner.cleared, in: section).canTick
     }
 
-    /// Why Apply waits: a runner with a change queued runs, in the engine's
-    /// words. Nil when none does.
+    /// What `runner`'s ticked row in `section` changes: its eligibility once
+    /// what holds it is cleared, or its own when nothing holds it.
+    func queuedEligibility(of runner: Runner, in section: PatchSection) -> Eligibility {
+        eligibility(of: isHeld(runner, in: section) ? runner.cleared : runner, in: section)
+    }
+
+    /// Why Apply waits: a runner with a change queued is held, in the
+    /// engine's words. Nil when none is.
     var heldReason: String? {
         for section in PatchSection.allCases {
             for runner in runners(in: section) where isHeld(runner, in: section) {
@@ -156,5 +161,12 @@ extension Runner {
     /// could not tell.
     public var isRunning: Bool {
         blockers.contains { $0.kind.isAboutRunning }
+    }
+
+    /// The runner as it reads once nothing blocks it.
+    var cleared: Runner {
+        var cleared = self
+        cleared.blockers = []
+        return cleared
     }
 }
