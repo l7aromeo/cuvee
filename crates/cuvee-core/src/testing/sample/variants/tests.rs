@@ -1,0 +1,123 @@
+use super::*;
+use crate::bottle::BottleIdentity;
+use crate::dxmt::{DxmtSource, NvapiIdentity};
+use crate::github::GithubError;
+use crate::gptk::GptkSource;
+use crate::report::Summary;
+use crate::testing::sample::tests::{bottles, built, cuvee_build, dxmt, names, runner};
+
+/// The main build's source, as the engine names one by its short commit.
+fn main_build_installed() -> DxmtSource {
+    DxmtSource::Cuvee {
+        build: DXMT_MAIN_BUILDS[0].0[..7].into(),
+    }
+}
+
+#[test]
+fn no_bottles_is_typical_without_a_bottle() {
+    let (_dir, engine) = built("noBottles");
+    assert_eq!(
+        names(&engine.runners()),
+        [CROSSOVER_PREVIEW, YAAGL_OS, YAAGL_ZZZ]
+    );
+    assert_eq!(bottles(&engine), []);
+}
+
+#[test]
+fn no_dxmt_bottle_is_typical_with_its_d3dmetal_bottle_alone() {
+    let (_dir, engine) = built("noDXMTBottle");
+    assert_eq!(
+        names(&engine.runners()),
+        [CROSSOVER_PREVIEW, YAAGL_OS, YAAGL_ZZZ]
+    );
+    assert_eq!(
+        bottles(&engine),
+        [("D3DMetal".into(), BottleIdentity::Set, Some(Card::Rtx5090))]
+    );
+}
+
+#[test]
+fn offline_is_typical_with_github_answering_nothing() {
+    let (_dir, engine) = built("offline");
+    assert_eq!(
+        names(&engine.runners()),
+        [CROSSOVER_PREVIEW, YAAGL_OS, YAAGL_ZZZ]
+    );
+    let error = engine.list_dxmt_builds().unwrap_err();
+    assert!(matches!(error, GithubError::Network { .. }), "{error}");
+}
+
+#[test]
+fn dxmt_d3d12_has_two_crossovers_and_only_the_preview_s_dxmt_with_direct3d_12() {
+    let (_dir, engine) = built("dxmtD3D12");
+    let runners = engine.runners();
+    assert_eq!(
+        names(&runners),
+        [CROSSOVER, CROSSOVER_PREVIEW, YAAGL_OS, YAAGL_ZZZ]
+    );
+    let crossover = runner(&runners, CROSSOVER);
+    assert_eq!(crossover.wine.summary, Summary::Patched);
+    assert_eq!(crossover.card, Some(Card::Rtx5090));
+    let view = engine.dxmt_view(&crossover.path).unwrap();
+    assert_eq!(
+        (view.source, view.nvapi, view.d3d12),
+        (
+            cuvee_build(),
+            NvapiIdentity::Patched {
+                card: Card::Rtx5090
+            },
+            false
+        )
+    );
+    let preview = engine
+        .dxmt_view(&runner(&runners, CROSSOVER_PREVIEW).path)
+        .unwrap();
+    assert_eq!(
+        (preview.source, preview.d3d12),
+        (main_build_installed(), true)
+    );
+}
+
+#[test]
+fn dxmt_from_main_is_typical_with_a_main_build_in_the_preview_without_direct3d_12() {
+    let (_dir, engine) = built("dxmtFromMain");
+    let runners = engine.runners();
+    assert_eq!(names(&runners), [CROSSOVER_PREVIEW, YAAGL_OS, YAAGL_ZZZ]);
+    let preview = engine
+        .dxmt_view(&runner(&runners, CROSSOVER_PREVIEW).path)
+        .unwrap();
+    assert_eq!(
+        (preview.source, preview.d3d12),
+        (main_build_installed(), false)
+    );
+    let kept = engine.list_dxmt_builds().unwrap().commits.remove(0);
+    assert!(engine.is_dxmt_kept(&crate::github::DxmtBuild::Commit(kept)));
+}
+
+#[test]
+fn two_crossovers_has_one_with_cuvee_s_gptk_and_one_with_cuvee_s_identity() {
+    let (_dir, engine) = built("twoCrossOvers");
+    let runners = engine.runners();
+    assert_eq!(
+        names(&runners),
+        [CROSSOVER, CROSSOVER_PREVIEW, YAAGL_OS, YAAGL_ZZZ]
+    );
+    let crossover = runner(&runners, CROSSOVER);
+    assert_eq!(crossover.wine.summary, Summary::Original);
+    let current: Vec<_> = crossover
+        .gptk
+        .iter()
+        .map(|view| view.source.clone())
+        .collect();
+    assert!(
+        current.contains(&GptkSource::Cuvee {
+            release: super::super::put_back::GPTK_RELEASE.into()
+        }),
+        "{current:?}"
+    );
+    assert_eq!(dxmt(&engine, crossover).0, DxmtSource::Vendor);
+    let preview = runner(&runners, CROSSOVER_PREVIEW);
+    assert_eq!(preview.wine.summary, Summary::Patched);
+    assert_eq!(preview.card, Some(Card::Rtx5090));
+    assert_eq!(preview.earlier_card, None);
+}

@@ -127,6 +127,13 @@ pub enum Error {
     Identity { why: String },
     #[error("the home folder is unknown because HOME is not set")]
     NoHome,
+    #[error("{} is not a sample disk: {why}", .path.display())]
+    NotSampleDisk { path: PathBuf, why: String },
+    #[error(
+        "{} is not on the sample disk, and sample mode uses only what is on it.",
+        .path.display()
+    )]
+    OffSampleDisk { path: PathBuf },
     #[error("{}", join_blockers(.reasons))]
     Blocked { reasons: Vec<Blocker> },
     #[error(transparent)]

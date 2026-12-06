@@ -8,7 +8,7 @@
 //! Removal takes out only those, and only while the key still holds the
 //! certificate its name says; a key another tool or the user added stays.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::PathBuf;
 
 use sha1::{Digest, Sha1};

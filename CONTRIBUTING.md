@@ -58,13 +58,28 @@ brew install muter-mutation-testing/formulae/muter  # just mutants-app
 just sample
 ```
 
-opens the app on sample data, with no engine behind it, so no runner or
-bottle on your Mac changes. A first word names the scenario and the rest
-go to the app: `just sample allStates` shows one of every state the window
-has, `just sample offline --appearance=light` shows another in light mode,
-and `app/Sources/CuveeKit/LaunchArguments.swift` lists the other scenarios
-and options. The app refuses an option or a value it does not know, listing
-what it accepts. Try every change to the window this way. `just run` opens it on the
+opens the app on sample data, so no runner or bottle on your Mac changes.
+It runs the real engine on a made-up disk: `just sample-disk <scenario>`
+builds one in `$TMPDIR/cuvee-tests/sample/<scenario>`, with runners,
+bottles, GitHub's answers about DXMT and made-up running processes, and
+the engine reads and writes nothing outside it, lists no process of your
+Mac and keeps its signing key in memory, never in the Keychain. Each launch
+runs on its own copy of the disk, `<pid>-<scenario>` beside it, so it starts
+from the scenario as built whatever an earlier launch applied; a launch
+removes the copies of launches that have ended. Add Runner
+and the bottle picker open on the disk's folders, and a pick off the disk is
+refused before the engine reads it. Only what
+lies outside the Mac is made up in the app (`SampleWorld`): Apple's GPTK
+listing, sign-in and downloads, where a GPTK install writes nothing;
+macOS refusing App Management; a check of the disk that fails.
+
+A first word names the scenario, built first, and the rest go to the app:
+`just sample allStates` shows one of every state the window has,
+`just sample typical --appearance=light` shows another in light mode.
+`just sample-disks` builds every scenario's disk; `crates/xtask` lists the
+scenarios, and `app/Sources/CuveeKit/LaunchArguments.swift` lists the other
+options. The app refuses an option or a value it does not know, listing
+what it accepts, and a scenario whose disk was not built. Try every change to the window this way. `just run` opens it on the
 real engine, which changes real runners and bottles when you apply. Its
 engine is built unoptimised, which makes reading runners and bottles many
 times slower than in a release; `just run-release` builds `build/Cuvee.app`
@@ -72,7 +87,10 @@ as `just bundle` does, without the update key, and opens it on the real
 engine. Use `just run` while working on a change, and `just run-release` to
 judge how fast it is. Both keep their settings, such as the accepted GPTK
 terms and the picked cards, in the app's own defaults domain; sample data
-keeps none.
+keeps none, nor the window's size or layout. Two things reach that domain
+still: an open panel (Add runner, Choose Bottle) browses your Mac, and
+AppKit may keep where it was; `--sample-update=sparkle` runs Sparkle,
+which writes its caches and last check time for the app.
 
 A build signed ad hoc, as `just run`'s binary and a `just bundle` without
 an identity are, is a development build. It keeps its Apple sign-in in a
@@ -92,8 +110,10 @@ warnings as errors, rustdoc with warnings as errors (so a broken link in a doc
 comment fails), cargo-machete, Periphery, the Rust tests, the Swift tests
 and the changelog check. Clippy also reports unused Rust code: the workspace's
 `unreachable_pub` lint keeps an item no other crate reaches `pub(crate)`,
-where `dead_code` sees it once nothing calls it. Periphery does the same for
-the Swift, as `app/.periphery.yml` sets it up: the tests are scanned with
+where `dead_code` sees it once nothing calls it. It runs a second time on the
+two libraries the app links, built as a release builds them, so Rust code
+only tests use is reported too. Periphery reports unused Swift, as
+`app/.periphery.yml` sets it up: the tests are scanned with
 the app, so a declaration only tests use counts as used, and the bindings
 `just ffi` writes are left out. A declaration Periphery cannot see used
 takes a `// periphery:ignore - <why>` comment. The Swift tests build with
@@ -242,6 +262,14 @@ build of the engine renames the Cargo and rustup homes and the checkout to
 `/cargo`, `/rustup` and `/cuvee`, `just bundle` strips the executable's
 debug map, and `just dmg` refuses a bundle in which
 `just check-bundle-paths` still finds a home folder.
+
+Nor may it carry the engine's test support. xtask builds the sample disks
+from cuvee-core's `test-support` feature, and Cargo turns a feature on for
+everything one build selects, so the release engine is built with
+`-p cuvee-ffi` alone. Before it signs anything, `just bundle` runs
+`just check-release-lib`, which refuses an engine library holding any of
+that support: a marker every such build keeps, its modules, or the seams
+it adds to the engine.
 
 The maintainer creates the certificate and the update key once, in their
 own terminal; the private halves never leave their Mac and its backups:

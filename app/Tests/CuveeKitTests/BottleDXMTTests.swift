@@ -126,7 +126,7 @@ private func model(
     let (model, _) = await model(crossOverDXMT: .stock(version: "v0.71"))
     #expect(
         model.eligibility(of: bottle(parts: parts((.original, nil), (.original, nil))), in: .dxmt)
-            == .unavailable("Install DXMT on a CrossOver first (tick it in Components)."))
+            == .unavailable("Copies Cuvee's DXMT from a CrossOver: tick DXMT in Components first."))
 }
 
 @Test @MainActor func aCrossOverTickedForDXMTWithABuildLetsTheBottleGo() async {

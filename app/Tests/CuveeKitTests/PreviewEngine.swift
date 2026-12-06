@@ -1,8 +1,11 @@
 import Foundation
 
-/// An engine that answers with sample data and pretends to patch, so every
-/// state of the window can be shown and tested without the Rust engine and
-/// without touching the disk. The window labels it as sample data.
+@testable import CuveeKit
+
+/// A hand-made engine for the model's tests: it answers with made-up data
+/// and pretends to patch, so many states of the window can be tested quickly
+/// without the Rust engine and without a disk. Sample mode itself runs the
+/// real engine (``SampleWorld``).
 public actor PreviewEngine: PatchEngine {
     /// A named set of sample installs and bottles.
     public enum Scenario: String, Sendable, CaseIterable {
@@ -49,19 +52,8 @@ public actor PreviewEngine: PatchEngine {
         case nvapiNoCard
     }
 
-    /// How Apple answers the GPTK listing, each with the engine's sentence.
-    public enum AppleAnswer: String, Sendable, CaseIterable {
-        /// The sample versions, newest first.
-        case versions
-        /// Apple asks to sign in again, every time.
-        case signInNeeded
-        /// The toolkit is listed with no file this Apple ID may download.
-        case notEntitled
-        /// No toolkit listed at all.
-        case noneListed
-        /// A listing the engine cannot read.
-        case unexpected
-    }
+    /// How Apple answers the GPTK listing, as sample mode makes it up.
+    public typealias AppleAnswer = SampleWorld.AppleAnswer
 
     var runners: [Runner]
     var bottles: [Bottle]
@@ -90,9 +82,6 @@ public actor PreviewEngine: PatchEngine {
     public static let madeUpSession = AppleSession(
         cookies: [SessionCookie(name: AppleSession.accountCookieName, value: "sample-account", domain: ".apple.com")],
         signedInAt: .distantPast)
-    /// The pause between two reports of a slow sample download: slow enough
-    /// to press Cancel while it runs, about seven seconds in all.
-    public static let slowDownloadPause: Duration = .milliseconds(800)
 
     /// Size of the sample disk image, nil to download without a known size.
     private let diskImageSize: Int64?
@@ -1020,7 +1009,9 @@ enum Sample {
     /// What the sample's Apple sets again on every call: the account cookie,
     /// with a new value and date. Every other cookie comes back as handed in.
     static let renewedAccountValue = "sample-renewed-account"
-    static let renewedUntil = date("2027-01-01")
+    /// Counted from when the tests run, so a test on the real clock sees
+    /// the renewed cookie live whatever day it runs on.
+    static let renewedUntil = Date.now.addingTimeInterval(SampleWorld.renewedLifetime)
 
     /// The session's cookies as the sample engine holds them after a listing.
     static func returned(_ session: AppleSession) -> [ReturnedCookie] {
@@ -1129,5 +1120,13 @@ enum Sample {
 
     private static func date(_ day: String) -> Date {
         (try? Date(day, strategy: .iso8601.year().month().day())) ?? .distantPast
+    }
+}
+
+extension PreviewEngine: SampleRunnerSwitch, GrantsAppManagement {
+    /// Opens or quits the sample's CrossOver Preview.
+    public func setLiveRunnerRunning(_ running: Bool) async -> URL? {
+        setRunning(running, Sample.crossOverPreview)
+        return Sample.crossOverPreview
     }
 }

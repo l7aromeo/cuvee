@@ -9,11 +9,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub mod sample;
 mod scratch;
 pub(crate) mod server;
 
 pub use crate::patch::testing::FakeSigner;
-pub use scratch::tempdir;
+pub(crate) use scratch::holds;
+pub use scratch::{sample_tempdir, tempdir};
 pub use server::{Route, Seen, Server, answer, redirect};
 
 use crate::dmg::testing::compressed;

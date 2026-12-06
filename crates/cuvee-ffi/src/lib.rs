@@ -14,6 +14,7 @@
 mod error;
 mod handles;
 mod types;
+mod words;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,6 +35,13 @@ pub use types::{
     WithheldBuild,
 };
 
+pub use words::{
+    AppleSentences, GptkWords, apple_listing_not_json_sentence, apple_listing_with_file_sentence,
+    apple_sentences, gptk_bottle_line, gptk_crossover_line, gptk_installing_into, gptk_left_alone,
+    gptk_putting_back_in, gptk_putting_back_into, gptk_putting_into, gptk_reusing_kept, gptk_words,
+    io_failure_sentence, needs_app_management_sentence,
+};
+
 use handles::ForeignKeyStore;
 
 uniffi::setup_scaffolding!();
@@ -42,6 +50,12 @@ uniffi::setup_scaffolding!();
 #[uniffi::export]
 pub fn core_version() -> String {
     core::version().to_owned()
+}
+
+/// A driver as read from a layer, written the way the window shows it.
+#[uniffi::export]
+pub fn shown_driver(read: String) -> String {
+    core::shown_driver(&read)
 }
 
 /// Hears what a running job does. Implemented in Swift; called on the
@@ -118,6 +132,23 @@ impl CuveeEngine {
         let mut paths = core::Paths::under_home(Path::new(&home));
         paths.applications = path_bufs(applications);
         CuveeEngine::with(paths, key_store)
+    }
+
+    /// The engine for the app's sample mode, on a new copy of the made-up
+    /// disk that `just sample-disk <scenario>` built for `scenario`, so each
+    /// launch starts from the scenario as built. Every folder it
+    /// reads and every write of this process stays on the disk, GitHub is
+    /// read from the answers the disk holds, its processes are made up, and
+    /// its signing key is kept in memory: it takes no key store, so sample
+    /// mode never makes or reads a Keychain item. Refused when the disk is
+    /// missing or is no sample disk, and when this process already runs on
+    /// another.
+    #[uniffi::constructor]
+    pub fn sample(scenario: String) -> Result<Arc<Self>, EngineError> {
+        let root = core::sample_launch(&scenario)?;
+        Ok(Arc::new(CuveeEngine {
+            engine: core::Engine::sample(&root)?,
+        }))
     }
 
     /// Every runner found in its usual place.
@@ -238,6 +269,29 @@ impl CuveeEngine {
         (&self.engine).into()
     }
 
+    /// Refuses a folder or bundle the user picked that the engine may not
+    /// use: on a sample disk, anything off it. Every call that takes a
+    /// path refuses it too; the app asks first to say so as the pick is
+    /// made.
+    pub fn check_pick(&self, path: String) -> Result<(), EngineError> {
+        Ok(self.engine.paths().admits_pick(Path::new(&path))?)
+    }
+
+    /// What installing GPTK into the CrossOvers at `apps` and the bottles
+    /// at `bottles` would meet, read without changing anything: what a run
+    /// refuses to start on, as it refuses, else for each bottle in order
+    /// the reason a run would leave it alone, if any. App Management is
+    /// not probed; only a run's write finds it.
+    pub fn check_gptk(
+        &self,
+        apps: Vec<String>,
+        bottles: Vec<String>,
+    ) -> Result<Vec<Option<String>>, EngineError> {
+        Ok(self
+            .engine
+            .check_gptk(&path_bufs(apps), &path_bufs(bottles))?)
+    }
+
     /// Asks CrossOver again where it keeps its bottles, after its
     /// preferences changed. True when the folder moved: [`Self::places`]
     /// and [`Self::bottles`] then read the new one.
@@ -276,6 +330,15 @@ impl CuveeEngine {
             .into_iter()
             .map(Into::into)
             .collect()
+    }
+
+    /// Opens or quits the sample disk's runner at `runner`, as the user
+    /// would. Refused on an engine that is not on a sample disk, and for a
+    /// runner off the disk.
+    pub fn set_sample_running(&self, runner: String, running: bool) -> Result<(), EngineError> {
+        Ok(self
+            .engine
+            .set_sample_running(Path::new(&runner), running)?)
     }
 
     /// Bytes the GPTK images and DXMT builds kept for reuse take.

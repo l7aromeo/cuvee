@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::authenticode::{self, SignatureState};
-use crate::dxmt::payload::tests::{write_32, write_64, write_release};
+use crate::dxmt::payload::testing::{write_32, write_64, write_release};
 use crate::github::{
     DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset, RunArtifact,
 };

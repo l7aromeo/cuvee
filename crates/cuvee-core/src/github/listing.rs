@@ -22,18 +22,18 @@ pub(crate) const ARTIFACT_X86: &str = "clang-release-x86-windows-cross";
 /// known only once prepared: `DxmtPayload::has_d3d12`.
 const COMMIT_BUILD_CARRIES_D3D12: bool = true;
 /// The mirror tags each copied run `run-<run id>`.
-const MIRROR_TAG_PREFIX: &str = "run-";
+pub(crate) const MIRROR_TAG_PREFIX: &str = "run-";
 /// How GitHub writes a file's digest.
-const DIGEST_PREFIX: &str = "sha256:";
+pub(crate) const DIGEST_PREFIX: &str = "sha256:";
 /// Hex digits of a SHA-256 and of a Git commit id.
 pub(crate) const SHA256_HEX: usize = 64;
 const COMMIT_HEX: usize = 40;
 /// An asset's state once its upload is complete.
-const UPLOADED: &str = "uploaded";
+pub(crate) const UPLOADED: &str = "uploaded";
 /// What a commit build's run must be: a push to `main` that succeeded.
-const BRANCH: &str = "main";
-const EVENT: &str = "push";
-const SUCCESS: &str = "success";
+pub(crate) const BRANCH: &str = "main";
+pub(crate) const EVENT: &str = "push";
+pub(crate) const SUCCESS: &str = "success";
 
 /// What Cuvee can install from GitHub.
 #[derive(Debug, Clone, PartialEq, Eq)]

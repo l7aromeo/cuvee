@@ -259,7 +259,7 @@ public enum RunState: Sendable, Equatable {
 @Observable
 public final class AppModel {
     public let engine: any PatchEngine
-    private let sessionStore: any SessionStore
+    let sessionStore: any SessionStore
     /// Opens System Settings for a permission Cuvee cannot ask for itself.
     private let settings: any SettingsOpener
     /// True when the engine answers with sample data, which the window must
@@ -271,6 +271,9 @@ public final class AppModel {
     /// check that succeeded. After a failed check the pages show what this
     /// one found, and say so.
     public private(set) var lastCheck: Date?
+    /// The folders the engine read at the last check; nil before one, or
+    /// for an engine that reads none.
+    public private(set) var places: Places?
     public internal(set) var runners: [Runner] = []
     public internal(set) var bottles: [Bottle] = []
 
@@ -310,7 +313,7 @@ public final class AppModel {
         let bottles: [URL]
     }
 
-    private let termsStore: any TermsStore
+    let termsStore: any TermsStore
     let cardStore: any CardStore
     /// The card picked for each runner that has one other than the default,
     /// by path; kept in ``cardStore``.
@@ -491,6 +494,7 @@ public final class AppModel {
             async let foundRunners = engine.listRunners()
             async let foundBottles = engine.listBottles()
             let (newRunners, newBottles) = try await (foundRunners, foundBottles)
+            places = await engine.places()
             let pickedRunners = runners.filter(\.pickedByHand)
             let pickedBottles = bottles.filter(\.pickedByHand)
             runners =
@@ -778,6 +782,7 @@ public final class AppModel {
     /// Adds a runner the user picked with the open panel.
     public func addRunner(at url: URL) async {
         do {
+            try await engine.checkPick(url)
             var runner = try await engine.inspectRunner(at: url)
             runner.pickedByHand = true
             runners.removeAll { $0.path == runner.path }
@@ -789,9 +794,50 @@ public final class AppModel {
         }
     }
 
+    /// What can be picked with an open panel.
+    public enum Pick: Sendable {
+        case crossOver, yaaglEdition, bottle
+    }
+
+    /// The folder the open panel for `pick` starts in: where the engine
+    /// looks for one. Nil leaves the panel where macOS puts it.
+    public func panelFolder(_ pick: Pick) -> URL? {
+        switch pick {
+        case .crossOver: places?.applications.first
+        case .yaaglEdition: places?.applicationSupport
+        case .bottle: places?.bottleDir
+        }
+    }
+
+    /// Where the engine looked for runners of `kind`, as a missing kind's
+    /// row says it. Nil before the engine has said.
+    public func searchedPlace(_ kind: RunnerKind) -> String? {
+        folders(kind).map { "Cuvee looked in \($0)" }
+    }
+
+    /// Where the engine looks for every kind of runner, as the page with
+    /// none says it. Nil before the engine has said.
+    public var searchedPlaces: String? {
+        guard let crossOver = folders(.crossover), let yaagl = folders(.yaagl) else { return nil }
+        return "Cuvee looks for CrossOver in \(crossOver) and for Yaagl editions in \(yaagl)."
+    }
+
+    /// The folders the engine reads runners of `kind` from, as it words
+    /// them and joined as a list.
+    private func folders(_ kind: RunnerKind) -> String? {
+        guard let places else { return nil }
+        let folders =
+            switch kind {
+            case .crossover: places.shownApplications
+            case .yaagl: [places.shownApplicationSupport]
+            }
+        return folders.isEmpty ? nil : folders.formatted(.list(type: .and))
+    }
+
     /// Adds a bottle the user picked with the open panel.
     public func addBottle(at url: URL) async {
         do {
+            try await engine.checkPick(url)
             var bottle = try await engine.inspectBottle(at: url)
             bottle.pickedByHand = true
             bottles.removeAll { $0.path == bottle.path }
@@ -950,7 +996,9 @@ public final class AppModel {
         case .gptk:
             // The engine leaves a bottle alone when no CrossOver ends the job
             // with Cuvee's GPTK, so the row says so before a run.
-            if !hasOrGetsCuveesGPTK { return .unavailable(Self.gptkOnACrossOverFirst) }
+            if !hasOrGetsCuveesGPTK {
+                return .unavailable(putBackLine(of: bottle, in: section) ?? Self.gptkOnACrossOverFirst)
+            }
             switch bottle.gptkFiles {
             case nil: return componentEligibility(bottle.gptk, wanted: bottleGPTKVersion?.version)
             case .patched: return .redo("Already has GPTK's files. Ticking it copies them again.")
@@ -964,7 +1012,9 @@ public final class AppModel {
             case .d3dmetal: return .unavailable(Self.dxmtNotOnD3DMetal)
             case .other, .unset: return .unavailable(Self.dxmtNotUsed)
             }
-            if !hasOrGetsCuveesDXMT { return .unavailable(Self.dxmtOnACrossOverFirst) }
+            if !hasOrGetsCuveesDXMT {
+                return .unavailable(putBackLine(of: bottle, in: section) ?? Self.dxmtOnACrossOverFirst)
+            }
             switch bottle.dxmtFiles {
             case nil: return componentEligibility(bottle.dxmt, wanted: bottleDXMTBuildName)
             case .patched:
@@ -1968,8 +2018,9 @@ public final class AppModel {
     }
 
     /// Why a bottle's DXMT row cannot be ticked while no CrossOver has
-    /// Cuvee's DXMT or is ticked to get it: its DLLs come from there.
-    public static let dxmtOnACrossOverFirst = "Install DXMT on a CrossOver first (tick it in Components)."
+    /// Cuvee's DXMT or is ticked to get it: its DLLs come from there, and
+    /// a CrossOver's own DXMT does not count.
+    public static let dxmtOnACrossOverFirst = "Copies Cuvee's DXMT from a CrossOver: " + componentsStep(.dxmt)
     /// The engine's sentences for bottles a DXMT job leaves alone.
     public static let dxmtNotOnD3DMetal =
         "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK."
@@ -1980,8 +2031,50 @@ public final class AppModel {
     nonisolated public static let signInForGPTK = "Sign in with Apple to install GPTK."
 
     /// Why a bottle's GPTK row cannot be ticked while no CrossOver has
-    /// Cuvee's GPTK or is ticked to get it.
-    public static let gptkOnACrossOverFirst = "Install GPTK on a CrossOver first (tick it in Components)."
+    /// Cuvee's GPTK or is ticked to get it: a CrossOver's own GPTK does not
+    /// count.
+    public static let gptkOnACrossOverFirst = "Copies Cuvee's GPTK from a CrossOver: " + componentsStep(.gptk)
+
+    /// The step that gets a CrossOver `copier`'s build for its bottles: its
+    /// row in Components, by the title the row has there.
+    static func componentsStep(_ copier: DLLCopier) -> String {
+        "tick \(copier == .gptk ? "Game Porting Toolkit" : "DXMT") in Components first."
+    }
+
+    /// What a bottle's GPTK or DXMT row says of the DLLs CrossOver put back
+    /// over its copies; nil when CrossOver put none back.
+    /// The step is the one that works now: ticking the row, else getting a
+    /// CrossOver Cuvee's build first; none while the row waits on something
+    /// else, which its reason says.
+    public func putBackLine(of bottle: Bottle, in section: PatchSection) -> String? {
+        let copier: DLLCopier
+        let hasOrGets: Bool
+        switch section {
+        case .wine: return nil
+        case .gptk: (copier, hasOrGets) = (.gptk, hasOrGetsCuveesGPTK)
+        case .dxmt: (copier, hasOrGets) = (.dxmt, hasOrGetsCuveesDXMT)
+        }
+        let labels = bottle.putBack(of: copier)
+        guard !labels.isEmpty else { return nil }
+        let happened = "CrossOver put its own \(labels.formatted(.list(type: .and))) back when it updated this bottle."
+        if !hasOrGets { return "\(happened) To copy \(copier.title)'s again, \(Self.componentsStep(copier))" }
+        guard eligibility(of: bottle, in: section).canTick else { return happened }
+        return "\(happened) Ticking the row copies \(copier.title)'s again."
+    }
+
+    /// The lines a bottle's GPTK or DXMT row shows besides its reason, most
+    /// pressing first: the DLLs CrossOver put back, unless the reason says
+    /// it already, then on a DXMT bottle's DXMT row the NVIDIA extension.
+    public func bottleNotes(of bottle: Bottle, in section: PatchSection) -> [String] {
+        var notes: [String] = []
+        if let putBack = putBackLine(of: bottle, in: section),
+            eligibility(of: bottle, in: section) != .unavailable(putBack)
+        {
+            notes.append(putBack)
+        }
+        if section == .dxmt, bottle.backend == .dxmt { notes.append(nvidiaExtensionNote(of: bottle)) }
+        return notes
+    }
 
     /// True when a CrossOver has Cuvee's DXMT, or is ticked to get it with a
     /// build chosen.

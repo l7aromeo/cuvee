@@ -10,7 +10,7 @@
 pub(crate) mod launcher;
 pub(crate) mod settings;
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 
 use crate::bottle::Backend;

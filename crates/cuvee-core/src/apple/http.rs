@@ -11,7 +11,7 @@
 //! is asked for uncompressed, so its Content-Length is its size and progress
 //! has a total; one a server compresses anyway is still decoded.
 
-use std::fs::{self, File};
+use crate::fsx::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -227,7 +227,7 @@ impl AppleClient {
             fs::create_dir_all(parent).map_err(io_at(parent))?;
         }
         let part = Part::new(to);
-        let mut file = File::create(&part.path).map_err(io_at(&part.path))?;
+        let mut file = fs::create(&part.path).map_err(io_at(&part.path))?;
         let mut body = response.into_body().into_reader();
         let mut buffer = vec![0; CHUNK];
         let mut received = 0;
@@ -361,6 +361,15 @@ fn resolve(from: &Uri, location: &str) -> Option<Uri> {
         let whole = uri.scheme().is_some() && uri.host().is_some();
         whole.then_some(uri)
     }
+}
+
+/// Where Apple's listing is, as a message names it when Apple answers
+/// there without a redirect.
+pub(super) fn listing_place() -> String {
+    format!(
+        "{}{LISTING_PATH}",
+        ORIGIN.strip_prefix("https://").unwrap_or(ORIGIN)
+    )
 }
 
 /// Host and path, for messages: no port, no query, which holds the path

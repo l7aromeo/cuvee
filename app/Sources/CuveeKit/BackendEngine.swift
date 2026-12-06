@@ -29,6 +29,26 @@ public struct BackendEngine: PatchEngine {
         self.engine = .success(engine)
     }
 
+    /// The engine of sample mode, on the made-up disk that
+    /// `just sample-disk <scenario>` built: it reads and writes nothing
+    /// outside the disk, lists only the disk's made-up processes and keeps
+    /// its signing key in memory, never in the Keychain. Throws the
+    /// engine's reason when there is no such disk.
+    public init(sample scenario: String) throws {
+        do {
+            engine = .success(try CuveeEngine.sample(scenario: scenario))
+        } catch {
+            throw Self.translate(error)
+        }
+    }
+
+    /// Opens or quits the sample disk's runner at `url`, as the user would.
+    /// Refused on an engine that is not on a sample disk.
+    public func setSampleRunning(_ running: Bool, _ url: URL) async throws {
+        let path = Self.path(of: url)
+        try await call { engine in try engine.setSampleRunning(runner: path, running: running) }
+    }
+
     /// Every section is served.
     public var unavailableSections: [PatchSection: String] { [:] }
 
@@ -52,6 +72,14 @@ public struct BackendEngine: PatchEngine {
 
     public func listBottles() async throws -> [Bottle] {
         try await call { engine in try engine.bottles().map(Self.bottle) }
+    }
+
+    /// The engine's read-only check of a GPTK install into `runners` and
+    /// `bottles`; see ``SampleDisk/checkGPTK(runners:bottles:)``.
+    func checkGPTK(runners: [URL], bottles: [URL]) async throws -> [String?] {
+        let apps = runners.map(Self.path(of:))
+        let bottles = bottles.map(Self.path(of:))
+        return try await call { engine in try engine.checkGptk(apps: apps, bottles: bottles) }
     }
 
     public func inspectBottle(at url: URL) async throws -> Bottle {
@@ -96,10 +124,17 @@ public struct BackendEngine: PatchEngine {
             let places = engine.places()
             let folder = Self.url(of:)
             return Places(
-                applications: places.applications.map(folder), applicationSupport: folder(places.applicationSupport),
+                applications: places.applications.map(folder), shownApplications: places.applicationsShown,
+                applicationSupport: folder(places.applicationSupport),
+                shownApplicationSupport: places.applicationSupportShown,
                 bottleDir: folder(places.bottleDir), keepRoot: folder(places.keepRoot),
                 crossOverPreferences: URL(filePath: places.crossoverPreferences, directoryHint: .notDirectory))
         }
+    }
+
+    public func checkPick(_ url: URL) async throws {
+        let path = Self.path(of: url)
+        try await call { engine in try engine.checkPick(path: path) }
     }
 
     public func rereadBottleFolder() async -> Bool {
@@ -470,13 +505,15 @@ extension BackendEngine {
             remotePath: version.id)
     }
 
-    /// The engine's layer readings, in its order.
+    /// The engine's layer readings, in its order, each driver written as
+    /// the window shows it.
     static func gamesSee(_ seen: CuveeBackend.GamesSee) -> GamesSee {
         GamesSee(
             readings: seen.layers.map { report in
                 LayerReading(
                     layer: layer(report.layer), backend: report.backend.map(backend), source: report.source,
-                    card: report.card, vendorID: report.vendorId, deviceID: report.deviceId, driver: report.driver,
+                    card: report.card, vendorID: report.vendorId, deviceID: report.deviceId,
+                    driver: report.driver.map { shownDriver(read: $0) },
                     whyUnknown: report.whyUnknown, verdict: verdict(report.verdict),
                     shortOfCard: report.shortOfCard, runnerWide: report.runnerWide, oldDriver: report.oldDriver,
                     folders: report.folders,
@@ -567,7 +604,8 @@ extension BackendEngine {
             gptk: gptk(runner.gptk),
             gptkFolders: runner.gptk.map { folder in
                 GPTKFolder(
-                    name: URL(filePath: folder.dir).lastPathComponent, version: folder.d3dmetalVersion,
+                    name: URL(filePath: folder.dir).lastPathComponent,
+                    version: folder.d3dmetalVersion.map(GPTKVersion.applesForm),
                     identity: state(folder.identity.summary), card: folder.card.map(card))
             },
             gptkOriginalKept: runner.gptk.first { $0.kind == .current }?.originalKept,
@@ -582,16 +620,17 @@ extension BackendEngine {
         )
     }
 
-    /// GPTK as the folder CrossOver uses holds it. A runner with no GPTK
-    /// folder at all has no place for it; one with only older folders has
-    /// none in the place Cuvee installs to.
+    /// GPTK as the folder CrossOver uses holds it, its D3DMetal version in
+    /// Apple's form. A runner with no GPTK folder at all has no place for
+    /// it; one with only older folders has none in the place Cuvee installs
+    /// to.
     static func gptk(_ folders: [CuveeBackend.GptkFolder]) -> ComponentState {
         guard !folders.isEmpty else { return .notApplicable }
         guard let current = folders.first(where: { $0.kind == .current }) else { return .absent }
         switch current.source {
-        case .codeWeavers: return .stock(version: current.d3dmetalVersion)
+        case .codeWeavers: return .stock(version: current.d3dmetalVersion.map(GPTKVersion.applesForm))
         case .cuvee(let release): return .installed(version: release)
-        case .earlierTool: return .present(version: current.d3dmetalVersion)
+        case .earlierTool: return .present(version: current.d3dmetalVersion.map(GPTKVersion.applesForm))
         case .unrecognised(let reason): return .unsupported(reason: reason)
         }
     }

@@ -1,7 +1,7 @@
 //! Runners as the app shows them: everything about one runner in one value,
 //! with the identity chosen by its kind.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 
 use crate::bottle::Backend;

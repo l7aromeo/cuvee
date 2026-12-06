@@ -2112,7 +2112,10 @@ fn places_are_the_folders_the_engine_reads() {
         engine.places(),
         Places {
             applications: vec![text(&world.applications())],
+            // Outside home, where an engine for tests looks, it reads as it is.
+            applications_shown: vec![text(&world.applications())],
             application_support: text(&support),
+            application_support_shown: "~/Library/Application Support".into(),
             bottle_dir: text(&support.join("CrossOver/Bottles")),
             keep_root: text(&support.join("Cuvee")),
             crossover_preferences: text(
@@ -2146,4 +2149,308 @@ fn a_bottle_folder_moved_in_crossover_shows_in_the_places() {
         text(&world.home().join("Games"))
     );
     assert!(!engine.reread_bottle_dir(), "unchanged");
+}
+
+#[test]
+fn a_driver_crosses_in_the_form_the_window_shows() {
+    assert_eq!(crate::shown_driver("32.0.16.2124".into()), "621.24");
+}
+
+/// Asks a run of this test binary to build a sample disk: the scenario, a
+/// line break, and the folder to build it in.
+const BUILD_DISK: &str = "CUVEE_TEST_BUILD_DISK";
+
+/// The disk of `scenario`, built among the sample disks under a name of its
+/// own, and that name: what `--sample=` would take. It is built in a
+/// process of its own, as `xtask sample-disk` builds one: building confines
+/// its process to the disk, and the engine under test copies it beside.
+fn sample_disk(scenario: &str) -> (tempfile::TempDir, String) {
+    let dir = cuvee_core::testing::sample_tempdir();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::builds_a_sample_disk_when_asked",
+            "--nocapture",
+        ])
+        .env(BUILD_DISK, format!("{scenario}\n{}", dir.path().display()))
+        .status()
+        .unwrap();
+    assert!(status.success(), "the {scenario} disk was not built");
+    let name = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
+    (dir, name)
+}
+
+/// Builds the disk [`BUILD_DISK`] asks for, in the process [`sample_disk`]
+/// runs; any other run has nothing to do.
+#[test]
+fn builds_a_sample_disk_when_asked() {
+    let Ok(asked) = std::env::var(BUILD_DISK) else {
+        return;
+    };
+    let (scenario, dir) = asked.split_once('\n').unwrap();
+    cuvee_core::testing::sample::build(scenario, std::path::Path::new(dir)).unwrap();
+}
+
+#[test]
+fn a_sample_engine_reads_the_disk_of_its_scenario() {
+    let (_dir, name) = sample_disk("typical");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let names: Vec<String> = engine.runners().into_iter().map(|r| r.name).collect();
+    assert!(names.iter().any(|n| n == "CrossOver Preview"), "{names:?}");
+    let pids: Vec<u32> = engine
+        .leftover_wine_processes()
+        .into_iter()
+        .map(|p| p.pid)
+        .collect();
+    assert!(
+        !pids.is_empty() && pids.iter().all(|pid| *pid > 99_999),
+        "{pids:?}"
+    );
+}
+
+#[test]
+fn a_sample_engine_reads_what_the_disk_s_build_kept_for_its_bottles() {
+    // The build kept each bottle's copies, which CrossOver then put back;
+    // the launch runs on a copy of the disk elsewhere and still finds them.
+    let (_dir, name) = sample_disk("putBack");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let put_back: Vec<String> = engine
+        .bottles()
+        .unwrap()
+        .into_iter()
+        .filter(|b| b.mirrored_dlls.iter().any(|dll| dll.crossover_put_back))
+        .map(|b| b.name)
+        .collect();
+    assert_eq!(put_back.len(), 2, "{put_back:?}");
+}
+
+#[test]
+fn a_sample_engine_of_a_scenario_with_no_disk_is_refused() {
+    let Err(error) = CuveeEngine::sample("noDiskWasBuiltForThis".into()) else {
+        panic!("an engine started with no disk");
+    };
+    assert!(
+        matches!(&error, EngineError::Failed { message } if message.contains("is not a sample disk")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_sample_engine_opens_and_quits_its_runners() {
+    let (_dir, name) = sample_disk("typical");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let preview = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.name == "CrossOver Preview")
+        .unwrap()
+        .path;
+    engine.set_sample_running(preview.clone(), true).unwrap();
+    let read = engine.running(vec![preview.clone()]);
+    assert!(
+        matches!(read[0].blockers.as_deref(), Some([b]) if b.kind == BlockerKind::Running),
+        "{read:?}"
+    );
+    engine.set_sample_running(preview.clone(), false).unwrap();
+    assert_eq!(engine.running(vec![preview])[0].blockers, Some(Vec::new()));
+}
+
+#[test]
+fn a_sample_engine_installs_a_main_build_the_disk_serves() {
+    let (_dir, name) = sample_disk("fresh");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let newest = engine.list_dxmt_builds().unwrap().commits.remove(0);
+    let short = newest.sha[..7].to_owned();
+    let preview = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.name == "CrossOver Preview")
+        .unwrap()
+        .path;
+    let report = engine
+        .install_dxmt(
+            Some(DxmtBuild::Commit { build: newest }),
+            vec![RunnerCard {
+                runner: preview.clone(),
+                card: Card::Rtx4090,
+            }],
+            vec![],
+            false,
+            Arc::new(Heard::default()),
+            CancelToken::new(),
+        )
+        .unwrap();
+    assert!(
+        matches!(report.runners.as_slice(), [r] if matches!(r.outcome, TargetOutcome::Done)),
+        "{report:?}"
+    );
+    assert!(
+        matches!(engine.dxmt_view(preview).unwrap().source, DxmtSource::Cuvee { build } if build == short),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn only_a_sample_engine_opens_runners() {
+    let world = World::new();
+    let error = world
+        .engine()
+        .set_sample_running(text(&world.applications().join("CrossOver.app")), true)
+        .unwrap_err();
+    assert!(
+        matches!(&error, EngineError::Failed { message } if message.contains("only Cuvee running on a sample disk")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_sample_engine_shows_its_places_as_a_mac_s_and_takes_picks_on_its_disk_alone() {
+    let (_dir, name) = sample_disk("fresh");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let places = engine.places();
+    assert_eq!(places.applications_shown, ["/Applications"]);
+    assert_eq!(
+        places.application_support_shown,
+        "~/Library/Application Support"
+    );
+    let preview = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.name == "CrossOver Preview")
+        .unwrap()
+        .path;
+    assert_eq!(engine.check_pick(preview), Ok(()));
+    let elsewhere = tempdir();
+    let error = engine
+        .check_pick(elsewhere.path().display().to_string())
+        .unwrap_err();
+    assert!(
+        matches!(&error, EngineError::Failed { message } if message.contains("is not on the sample disk")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_sample_engine_checks_a_gptk_install_as_its_engine_does() {
+    let (_dir, name) = sample_disk("typical");
+    let engine = CuveeEngine::sample(name).unwrap();
+    let preview = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.name == "CrossOver Preview")
+        .unwrap()
+        .path;
+    let bottles: Vec<String> = ["D3DMetal", "DXMT"]
+        .iter()
+        .map(|name| {
+            engine
+                .bottles()
+                .unwrap()
+                .into_iter()
+                .find(|b| b.name == *name)
+                .unwrap()
+                .path
+        })
+        .collect();
+    // The disk's made-up Wine leftovers run from the D3DMetal bottle, so
+    // a run would not start on it.
+    let blocked = engine.check_gptk(vec![preview.clone()], bottles.clone());
+    assert!(
+        matches!(&blocked, Err(EngineError::Blocked { blockers, .. })
+            if blockers.iter().all(|b| b.kind == BlockerKind::Running && b.path == bottles[0])),
+        "{blocked:?}"
+    );
+    let checked = engine
+        .check_gptk(vec![preview], vec![bottles[1].clone()])
+        .unwrap();
+    assert_eq!(checked.len(), 1);
+    assert!(
+        checked[0]
+            .as_deref()
+            .is_some_and(|r| r.contains("runs games with DXMT")),
+        "{checked:?}"
+    );
+    assert!(matches!(
+        engine.check_gptk(Vec::new(), Vec::new()),
+        Err(EngineError::NothingNamed { .. })
+    ));
+}
+
+#[test]
+fn gptk_s_words_are_the_engine_s() {
+    use cuvee_core::gptk_words as words;
+    assert_eq!(
+        crate::gptk_words(),
+        crate::GptkWords {
+            keychain_step: words::KEYCHAIN_STEP.into(),
+            downloading: words::DOWNLOADING.into(),
+            checking: words::CHECKING.into(),
+            done: words::DONE.into(),
+            cancelled_before_install: words::CANCELLED_BEFORE_INSTALL.into(),
+            cancelled_before_bottle: words::CANCELLED_BEFORE_BOTTLE.into(),
+            none_named_has_gptk: words::NONE_NAMED_HAS_GPTK.into(),
+            none_found_has_gptk: words::NONE_FOUND_HAS_GPTK.into(),
+            cancelled: "Cancelled. Nothing was changed.".into(),
+        }
+    );
+    let named = |x: &str| x.to_owned();
+    assert_eq!(
+        crate::gptk_installing_into(named("X")),
+        words::installing_into("X")
+    );
+    assert_eq!(
+        crate::gptk_putting_into(named("B")),
+        words::putting_into("B")
+    );
+    assert_eq!(
+        crate::gptk_putting_back_in(named("X")),
+        words::putting_back_in("X")
+    );
+    assert_eq!(
+        crate::gptk_putting_back_into(named("B")),
+        words::putting_back_into("B")
+    );
+    assert_eq!(
+        crate::gptk_reusing_kept(named("4.0")),
+        words::reusing_kept("4.0")
+    );
+    assert_eq!(
+        crate::gptk_crossover_line(named("X"), named("done")),
+        words::crossover_line("X", "done")
+    );
+    assert_eq!(
+        crate::gptk_bottle_line(named("B"), named("done")),
+        words::bottle_line("B", "done")
+    );
+    assert_eq!(
+        crate::gptk_left_alone(named("why")),
+        words::left_alone("why")
+    );
+}
+
+#[test]
+fn the_sample_s_outside_world_speaks_the_engine_s_sentences() {
+    assert_eq!(
+        crate::needs_app_management_sentence("/A/CrossOver Preview.app".into()),
+        "Cuvee needs App Management to change CrossOver Preview. Turn Cuvee on in System Settings › Privacy & Security › App Management, then check again."
+    );
+    assert_eq!(
+        crate::io_failure_sentence("/A".into(), 1),
+        "could not read or write /A: Operation not permitted (os error 1)"
+    );
+    assert_eq!(
+        crate::apple_sentences(),
+        crate::AppleSentences {
+            not_entitled: cuvee_core::AppleError::NotEntitled.to_string(),
+            none_listed: cuvee_core::AppleError::NoGptkListed.to_string(),
+        }
+    );
+    assert_eq!(
+        crate::apple_listing_not_json_sentence(200, Some("text/html".into())),
+        cuvee_core::AppleError::listing_not_json(200, Some("text/html".into())).to_string()
+    );
+    assert_eq!(
+        crate::apple_listing_with_file_sentence("N".into(), "/p.zip".into()),
+        cuvee_core::AppleError::listing_with_file("N".into(), "/p.zip".into()).to_string()
+    );
 }

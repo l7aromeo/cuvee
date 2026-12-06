@@ -113,7 +113,7 @@ struct Sidebar: View {
                 .frame(width: SidebarMetrics.railWidth, height: SidebarMetrics.iconSize)
             VStack(alignment: .leading, spacing: 2) {
                 Text(missingTitle(kind)).font(.callout)
-                Text("\(searchedPlace(kind)). Use + to add one from elsewhere.")
+                Text(searchedLine(kind))
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -122,7 +122,7 @@ struct Sidebar: View {
         }
         .foregroundStyle(Palette.secondaryInk)
         .padding(.vertical, 4)
-        .help("\(missingTitle(kind)). \(searchedPlace(kind)).")
+        .help("\(missingTitle(kind)). \(searchedLine(kind))")
         .accessibilityElement(children: .combine)
     }
 
@@ -137,11 +137,10 @@ struct Sidebar: View {
         }
     }
 
-    private func searchedPlace(_ kind: RunnerKind) -> String {
-        switch kind {
-        case .crossover: "Cuvee looked in /Applications"
-        case .yaagl: "Cuvee looked in ~/Library/Application Support"
-        }
+    /// Where the engine looked, and the way to add one from elsewhere.
+    private func searchedLine(_ kind: RunnerKind) -> String {
+        let addOne = "Use + to add one from elsewhere."
+        return model.searchedPlace(kind).map { "\($0). \(addOne)" } ?? addOne
     }
 }
 
@@ -247,10 +246,18 @@ private struct AddRunnerMenu: View {
         Menu {
             Section("Add a runner Cuvee did not find") {
                 Button("CrossOver App…") {
-                    Task { if let url = await OpenPanel.chooseApp() { await model.addRunner(at: url) } }
+                    Task {
+                        if let url = await OpenPanel.chooseApp(in: model.panelFolder(.crossOver)) {
+                            await model.addRunner(at: url)
+                        }
+                    }
                 }
                 Button("Yaagl Edition…") {
-                    Task { if let url = await OpenPanel.chooseYaaglEdition() { await model.addRunner(at: url) } }
+                    Task {
+                        if let url = await OpenPanel.chooseYaaglEdition(in: model.panelFolder(.yaaglEdition)) {
+                            await model.addRunner(at: url)
+                        }
+                    }
                 }
             }
         } label: {

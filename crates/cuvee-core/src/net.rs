@@ -2,12 +2,13 @@
 //! trust store, redirects left to the client so it can check every hop,
 //! and statuses returned as answers rather than errors.
 
-use std::fs;
+use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ureq::Agent;
+use ureq::middleware::MiddlewareNext;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::{Agent, Body, SendBody};
 
 /// Time to connect, and to receive a response's head. The body of a large
 /// download has no total limit; it can be cancelled instead.
@@ -72,6 +73,61 @@ pub(crate) fn agent(stall: Duration) -> Agent {
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_recv_response(Some(RESPONSE_TIMEOUT))
         .timeout_per_read(Some(stall))
+        .middleware(offline_on_a_sample_disk)
         .build();
     Agent::new_with_config(config)
+}
+
+/// Sends `request` on, unless writes are kept in a sample disk: sample
+/// mode reaches no network, so every request is refused before any
+/// connection is made.
+fn offline_on_a_sample_disk(
+    request: ureq::http::Request<SendBody>,
+    next: MiddlewareNext,
+) -> Result<ureq::http::Response<Body>, ureq::Error> {
+    match crate::fsx::confined_to() {
+        None => next.handle(request),
+        Some(root) => Err(ureq::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "no network request is made while Cuvee runs on the sample disk {}",
+                root.display()
+            ),
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crate::github::GithubClient;
+    use crate::testing::{Server, answer, sample_tempdir};
+
+    /// The made-up server's patience in these tests.
+    const STALL: Duration = Duration::from_secs(2);
+
+    fn listing_server() -> Server {
+        Server::start(|_, _| answer(200, &[("Content-Type", "application/json")], b"[]"))
+    }
+
+    #[test]
+    fn a_request_reaches_the_server_with_no_sample_disk() {
+        let server = listing_server();
+        let _ = GithubClient::local(server.port, STALL).list_dxmt_builds();
+        assert!(!server.seen().is_empty());
+    }
+
+    #[test]
+    fn no_request_leaves_while_a_sample_disk_is_named() {
+        let disk = sample_tempdir();
+        crate::fsx::confine_to(&disk.path().canonicalize().unwrap()).unwrap();
+        let server = listing_server();
+        let error = GithubClient::local(server.port, STALL)
+            .list_dxmt_builds()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no network request is made"), "{error}");
+        assert!(server.seen().is_empty(), "the server was reached");
+    }
 }

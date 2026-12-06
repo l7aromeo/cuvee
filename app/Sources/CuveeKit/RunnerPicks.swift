@@ -114,16 +114,30 @@ extension AppModel {
         return builds.first { $0.id == dxmtPicks[runner.path] } ?? defaultDXMTBuild
     }
 
+    /// The Build picker's tag for "Choose a build", shown while `runner`
+    /// holds a build DXMT no longer lists and nothing is picked or ticked:
+    /// the picker then shows no build as chosen, since none was. Empty,
+    /// which no build's id is.
+    public static let unchosenDXMTBuild = ""
+
+    /// Whether `runner`'s Build picker waits on "Choose a build".
+    public func awaitsDXMTBuild(for runner: Runner) -> Bool {
+        unlistedHeldDXMT(of: runner) != nil
+    }
+
     /// The picker's selection for `runner`: nil while it is on the default.
     public func dxmtPickerChoice(of runner: Runner) -> String? {
+        if awaitsDXMTBuild(for: runner) { return Self.unchosenDXMTBuild }
         guard let chosen = chosenDXMTBuild(for: runner), chosen != defaultDXMTBuild else { return nil }
         return chosen.id
     }
 
     /// Picks `id` for `runner`; nil, or its default, goes back to the
-    /// default.
+    /// default. A runner on a build DXMT no longer lists keeps the default
+    /// as a pick, since choosing it is a change like any other build.
     func setDXMTPick(_ id: String?, for runner: Runner) {
-        dxmtPicks[runner.path] = id == defaultDXMTBuild?.id ? nil : id
+        let id = id ?? defaultDXMTBuild?.id
+        dxmtPicks[runner.path] = id == defaultDXMTBuild?.id && unlistedDXMT(of: runner) == nil ? nil : id
     }
 
     /// The build a bottle's DXMT copies come from, as the engine takes
@@ -147,7 +161,7 @@ extension AppModel {
                 let instead =
                     chosenDXMTBuild(for: runner).map { "\($0.shortName) is chosen instead" } ?? "choose another build"
                 appendLog("\(name), picked for \(runner.name), is no longer listed; \(instead)")
-            } else if id == defaultDXMTBuild?.id {
+            } else if id == defaultDXMTBuild?.id, unlistedDXMT(of: runner) == nil {
                 dxmtPicks[path] = nil
             }
         }
@@ -195,8 +209,14 @@ extension AppModel {
     /// but DXMT no longer lists it: turning the switch could then only move
     /// the runner to another build, so it waits for a pick.
     private func unlistedHeldDXMT(of runner: Runner) -> String? {
-        guard dxmtPicks[runner.path] == nil, !isSelected(runner.path, in: .dxmt), dxmtBuilds.value != nil,
-            let held = Self.heldVersion(runner.dxmt), heldDXMTBuild(of: runner) == nil
+        guard dxmtPicks[runner.path] == nil, !isSelected(runner.path, in: .dxmt) else { return nil }
+        return unlistedDXMT(of: runner)
+    }
+
+    /// The version `runner` holds when DXMT's listing, once read, does not
+    /// have it.
+    private func unlistedDXMT(of runner: Runner) -> String? {
+        guard dxmtBuilds.value != nil, let held = Self.heldVersion(runner.dxmt), heldDXMTBuild(of: runner) == nil
         else { return nil }
         return held
     }
@@ -216,7 +236,8 @@ extension AppModel {
     /// by, and if not, the way to a build that can take it.
     public func dxmtD3D12Eligibility(for runner: Runner) -> Eligibility {
         if let held = unlistedHeldDXMT(of: runner) {
-            return .unavailable("\(held) is not among DXMT's listed builds. Pick a build to change Direct3D 12.")
+            return .unavailable(
+                "\(held) is not among DXMT's listed builds. Choose a build in Build above to change Direct3D 12.")
         }
         guard let build = dxmtSwitchBuild(for: runner) else { return .unavailable(noDXMTBuildReason) }
         let elsewhere =

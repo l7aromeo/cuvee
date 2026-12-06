@@ -41,11 +41,33 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 # their own start last, at nextest's lowest priority: the fast tests that
 # catch most mutants are not queued behind them, and none is still running
 # when one of those fails. A module whose tests mostly take that long, as
-# they drive hdiutil, joins by its path; a slow test in a fast module by
-# its name. `ci` and `default` keep the order of names.
+# they drive hdiutil or build whole sample disks, joins by its path; a slow
+# test in a fast module by its name. `ci` and `default` keep the order of
+# names.
 [[profile.mutants.overrides]]
 filter = '''
 test(/^engine::gptk_jobs::/) | test(/^dmg::/)
 | test(=apple::http::tests::a_download_that_stalls_fails_after_the_stall_timeout_and_leaves_nothing_behind)
+| test(/^testing::sample::put_back::/) | test(/^testing::sample::variants::/)
+| test(/^testing::sample::dxmt_unlisted::/)
+| test(=testing::sample::tests::all_states_has_every_state_side_by_side)
+| test(=testing::sample::tests::a_runner_opened_on_the_disk_reads_as_running_until_it_quits)
+| test(=testing::sample::tests::every_disk_is_built_readable_whole_so_each_launch_can_copy_it)
+| test(=testing::sample::tests::a_release_github_serves_unlike_its_listing_is_not_installed)
+| test(=testing::sample::tests::nvapi_left_as_is_has_cuvee_s_dxmt_whose_nvapi_names_the_card_twice)
+| test(=testing::sample::tests::restoring_a_yaagl_edition_on_a_disk_takes_its_identity_off)
+| test(=testing::sample::tests::a_listed_main_build_installs_from_what_the_mirror_serves_on_the_disk)
+| test(=testing::sample::tests::a_main_build_the_mirror_serves_unlike_its_listing_is_not_installed)
+| test(=testing::sample::tests::typical_has_the_earlier_scripts_preview_one_yaagl_patched_and_set_bottles)
+| test(=testing::sample::tests::typical_has_a_yaagl_edition_to_add_by_hand)
+| test(=testing::sample::tests::unsetting_a_bottle_on_a_disk_leaves_it_without_the_identity)
+| test(=testing::sample::tests::a_listed_release_installs_from_what_github_serves_on_the_disk)
+| (package(cuvee-ffi) & (
+    test(=tests::a_sample_engine_reads_what_the_disk_s_build_kept_for_its_bottles)
+    | test(=tests::a_sample_engine_opens_and_quits_its_runners)
+    | test(=tests::a_sample_engine_checks_a_gptk_install_as_its_engine_does)
+    | test(=tests::a_sample_engine_reads_the_disk_of_its_scenario)
+    | test(=tests::a_sample_engine_installs_a_main_build_the_disk_serves)
+))
 '''
 priority = -100

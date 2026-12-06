@@ -3,6 +3,7 @@
 use super::*;
 use crate::testing::tempdir;
 use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
 use tempfile::TempDir;
 
 fn write_plist(path: &Path, pairs: &[(&str, &str)]) {
@@ -560,5 +561,46 @@ fn reading_once_still_quits_through_the_probe_it_reads() {
     assert_eq!(
         once.force_quit(7),
         Err("no test of this probe quits pid 7".to_owned())
+    );
+}
+
+/// A child process, ended when dropped, so a failing test leaves none.
+struct Child(std::process::Child);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn on_a_sample_disk_no_process_of_this_mac_is_listed_or_ended() {
+    let disk = crate::testing::sample_tempdir();
+    let mut child = Child(Command::new("/bin/sleep").arg("30").spawn().unwrap());
+    crate::fsx::confine_to(&disk.path().canonicalize().unwrap()).unwrap();
+    let listing = Ps.executables().unwrap_err();
+    assert!(
+        listing.contains("no process of this Mac is listed"),
+        "{listing}"
+    );
+    let listing = Ps.wine_processes().unwrap_err();
+    assert!(
+        listing.contains("no process of this Mac is listed"),
+        "{listing}"
+    );
+    let ending = Ps.force_quit(child.0.id()).unwrap_err();
+    assert!(
+        ending.contains("no process of this Mac is ended"),
+        "{ending}"
+    );
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "the process was ended"
+    );
+    assert_eq!(
+        crate::fsx::PROCESS_PROGRAMS.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "ps, lsof or kill was started"
     );
 }

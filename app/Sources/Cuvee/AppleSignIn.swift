@@ -167,7 +167,7 @@ private struct SignInWebView: NSViewRepresentable {
             Task { @MainActor in
                 onPageChange(AppleSession.signInURL, false)
                 stopWatching(showPage: true)
-                failed(PreviewEngine.signInUnreachable)
+                failed(SampleWorld.signInUnreachable)
             }
         }
 

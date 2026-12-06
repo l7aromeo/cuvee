@@ -20,6 +20,7 @@ mod fsx;
 mod games_see;
 mod github;
 mod gptk;
+pub mod gptk_words;
 mod identity;
 mod jobs;
 mod macho;
@@ -32,8 +33,15 @@ mod pattern;
 mod real;
 mod report;
 mod runner;
+mod sample_launch;
 mod signing;
 mod sites;
+/// Found by `just check-release-lib` in an engine library built with test
+/// support, whichever part of that support the library still holds:
+/// `#[used]` keeps it whether anything reads it or not.
+#[cfg(feature = "test-support")]
+#[used]
+static CUVEE_TEST_SUPPORT: u8 = 0;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,
@@ -54,7 +62,9 @@ pub use crossover::{ProcessProbe, QuitOutcome, QuitResult, WineProcess};
 pub use dxmt::{DxmtError, DxmtSource, DxmtView, NvapiIdentity};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
-pub use games_see::{GamesSee, Layer, LayerReport, NamedGame, Remedy, Unsupported, Verdict};
+pub use games_see::{
+    GamesSee, Layer, LayerReport, NamedGame, Remedy, Unsupported, Verdict, shown_driver,
+};
 pub use github::{
     DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset,
     RunArtifact, WithheldBuild,
@@ -66,9 +76,10 @@ pub use jobs::{
     BottleResult, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, GptkBottleResult,
     GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink, RunnerResult, TargetOutcome,
 };
-pub use paths::Paths;
+pub use paths::{Paths, sample_disk};
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{GptkView, Runner, RunnerKind};
+pub use sample_launch::sample_launch;
 pub use signing::{KeyStore, SigningError};
 
 /// Version of the patching engine; the app's tests check the bindings reach it.
