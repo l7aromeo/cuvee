@@ -33,7 +33,8 @@ struct CuveeApp: App {
             }
             .task {
                 // Before any page: a newer release is installed first.
-                model.recordUpdate(await launch.run(LaunchArguments.current.makeUpdater()))
+                model.recordUpdate(
+                    await launch.run(LaunchArguments.current.makeUpdater(), host: LaunchArguments.current.makeHost()))
             }
         }
         // Sample mode neither restores the window nor saves it, frame
@@ -125,6 +126,26 @@ extension LaunchArguments {
         if scenario == nil { return SparkleUpdater() }
         if sampleUsesSparkle { return SparkleUpdater(relaunches: false) }
         return SampleUpdater(answer: updateAnswer)
+    }
+
+    /// The bundle Sparkle would update, made updatable where it is before
+    /// the check; nil for sample data's own updater, which updates nothing.
+    @MainActor
+    func makeHost() -> (any HostBundle)? {
+        guard scenario == nil || sampleUsesSparkle else { return nil }
+        return MacHostBundle(open: Self.reopen)
+    }
+
+    /// Opens Cuvee from `bundle` as a new process with `arguments`, then
+    /// quits this one. A new instance, since macOS would otherwise bring
+    /// this running Cuvee forward instead.
+    @MainActor
+    static func reopen(_ bundle: URL, arguments: [String]) async throws {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.arguments = arguments
+        configuration.createsNewApplicationInstance = true
+        _ = try await NSWorkspace.shared.openApplication(at: bundle, configuration: configuration)
+        NSApp.terminate(nil)
     }
 
     @MainActor

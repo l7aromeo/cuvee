@@ -19,6 +19,11 @@ public enum UpdateOutcome: Sendable, Equatable {
     case checkFailed(String)
     /// A release was found and could not be installed, with why.
     case installFailed(version: String, String)
+    /// Cuvee opened again from the user's own copy, from where it can
+    /// update; this process is quitting.
+    case reopened(from: String)
+    /// Cuvee cannot update where macOS runs it; the check was not made.
+    case notUpdatable(UpdateProblem)
 
     /// The line for the log.
     public var logLine: String {
@@ -27,6 +32,8 @@ public enum UpdateOutcome: Sendable, Equatable {
         case .upToDate: LaunchUpdate.upToDate
         case .checkFailed(let why): LaunchUpdate.couldNotCheck(why)
         case .installFailed(let version, let why): LaunchUpdate.couldNotInstall(version, why)
+        case .reopened(let path): LaunchUpdate.reopening(path)
+        case .notUpdatable(let problem): problem.why
         }
     }
 
@@ -34,7 +41,8 @@ public enum UpdateOutcome: Sendable, Equatable {
     /// left Cuvee possibly out of date; nil when there is nothing to fix.
     public var problem: UpdateProblem? {
         switch self {
-        case .skipped, .upToDate: nil
+        case .skipped, .upToDate, .reopened: nil
+        case .notUpdatable(let problem): problem
         case .checkFailed(let why): UpdateProblem(title: UpdateProblem.couldNotCheck, why: why)
         case .installFailed(let version, let why):
             UpdateProblem(title: UpdateProblem.couldNotInstall, why: LaunchUpdate.couldNotInstall(version, why))
@@ -96,16 +104,30 @@ public final class LaunchUpdate {
     nonisolated public static func couldNotInstall(_ version: String, _ why: String) -> String {
         "Could not install Cuvee \(version): \(why)"
     }
+    nonisolated public static func reopening(_ path: String) -> String {
+        "Opening Cuvee again from \(path), without the download mark, so it can update there."
+    }
 
     public init() {}
 
     /// Runs the check and, when a release is found, the install. Returns
     /// how it ended once the window may show; a successful install
-    /// relaunches Cuvee and never returns.
-    public func run(_ updater: some AppUpdater, timeout: Duration = checkTimeout) async -> UpdateOutcome {
+    /// relaunches Cuvee and never returns. With a `host`, Cuvee first makes
+    /// sure it runs where it can be updated (`UpdatePlacement`), and
+    /// checks only then.
+    public func run(
+        _ updater: some AppUpdater, host: (any HostBundle)? = nil, timeout: Duration = checkTimeout
+    ) async -> UpdateOutcome {
         defer { phase = .done }
         guard updater.canVerifyUpdates else { return .skipped }
         phase = .checking
+        if let host {
+            switch await UpdatePlacement.prepare(host) {
+            case .updatable: break
+            case .reopened(let path): return .reopened(from: path)
+            case .notUpdatable(let problem): return .notUpdatable(problem)
+            }
+        }
         let check = await Self.check(updater, timeout: timeout)
         switch check {
         case .upToDate:

@@ -148,6 +148,15 @@ example offline, Cuvee opens as usual and says why. The app `just run`
 starts carries no update key and does not check, and neither does the one
 `just run-release` opens.
 
+Cuvee updates itself in whatever folder you put it in. A copy that still
+carries the mark of its download is run by macOS from a temporary, read-only
+copy, where no update can be installed. Cuvee then checks that the copy in
+your folder holds exactly the code that is running, removes the download
+mark from that copy only, and opens again from there, before its window
+shows. It cannot update while it runs from the mounted disk image: copy it
+out of the disk image first. If it cannot update where it is, the window
+opens as usual and says why at the bottom of the sidebar.
+
 ## What it connects to
 
 - `developer.apple.com` and Apple's sign-in pages, to sign in and to list
@@ -189,7 +198,7 @@ has the detail.
 ## Install
 
 Open `Cuvee-<version>.dmg` and drag Cuvee onto the Applications folder
-beside it.
+beside it, or into any other folder.
 
 Cuvee is signed with its own certificate, not by a developer Apple has
 identified, so macOS stops it the first time it opens:
