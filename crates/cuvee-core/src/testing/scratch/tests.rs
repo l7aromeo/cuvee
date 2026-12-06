@@ -298,6 +298,26 @@ fn an_image_left_mounted_is_detached_before_its_folder_goes() {
 }
 
 #[test]
+fn an_image_left_mounted_in_a_folder_renamed_since_is_detached() {
+    let dir = tempdir();
+    let image = make_image(dir.path(), "Leftover", |source| {
+        fs::write(source.join("data"), "made up").unwrap();
+    });
+    let root = dir.path().join("root");
+    let folder = leftover(&root, &format!("{ENDED}-stopped"));
+    let attached = Attached::attach(&image, &folder.join("mounts")).unwrap();
+    std::mem::forget(attached);
+    // An earlier sweep that could not detach it claimed the folder anyway;
+    // hdiutil cannot detach a volume whose mount point has moved.
+    let claimed = root.join(format!("{ENDED}-removing-{ENDED}-stopped"));
+    fs::rename(&folder, &claimed).unwrap();
+    assert_eq!(mounts_under(&root).len(), 1);
+    sweep(&root, own());
+    assert_eq!(mounts_under(&root), Vec::<PathBuf>::new());
+    assert_eq!(names(&root), Vec::<String>::new());
+}
+
+#[test]
 fn a_read_only_leftover_is_made_writable_and_goes() {
     let root = tempdir();
     let folder = leftover(root.path(), &format!("{ENDED}-read-only"));
@@ -363,7 +383,7 @@ fn a_leftover_that_cannot_go_fails_saying_how_to_clear_it() {
     for part in [
         format!("test leftovers in {} cannot be removed", folder.display()),
         "Permission denied".to_string(),
-        "hdiutil detach -force <mount>".to_string(),
+        "`umount -f <mount>` and `hdiutil detach <device>`".to_string(),
         format!("chflags -R nouchg {}", folder.display()),
         format!("rm -rf {}", folder.display()),
     ] {
