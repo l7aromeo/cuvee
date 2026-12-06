@@ -210,3 +210,31 @@ private func signedBundle(_ name: String, in folder: URL, executable: String = "
     #expect(opened.first?.0 == copy)
     #expect(opened.first?.1 == arguments)
 }
+
+private let underTranslocation = URL(filePath: "/private/var/folders/xy/T/AppTranslocation/0A1B/d/Cuvee.app")
+private let plainCopy = URL(filePath: "/Users/Shared/Games/Cuvee.app")
+
+@MainActor @Test func withoutSecuritysRecordsATranslocationPathStillReadsAsTranslocated() {
+    #expect(MacHostBundle.translocation(of: underTranslocation, records: nil) == .translocated(original: nil))
+    #expect(MacHostBundle.translocation(of: plainCopy, records: nil) == .notTranslocated)
+}
+
+@MainActor @Test func whenSecurityCannotSayATranslocationPathStillReadsAsTranslocated() {
+    let unsure = MacHostBundle.TranslocationRecords(isTranslocated: { _ in nil }, original: { _ in plainCopy })
+    #expect(MacHostBundle.translocation(of: underTranslocation, records: unsure) == .translocated(original: nil))
+    #expect(MacHostBundle.translocation(of: plainCopy, records: unsure) == .notTranslocated)
+}
+
+@MainActor @Test func securitysAnswerDecidesAndNamesTheOriginal() {
+    let translocated = MacHostBundle.TranslocationRecords(isTranslocated: { _ in true }, original: { _ in plainCopy })
+    #expect(
+        MacHostBundle.translocation(of: underTranslocation, records: translocated) == .translocated(original: plainCopy)
+    )
+    let not = MacHostBundle.TranslocationRecords(isTranslocated: { _ in false }, original: { _ in plainCopy })
+    #expect(MacHostBundle.translocation(of: underTranslocation, records: not) == .notTranslocated)
+}
+
+@MainActor @Test func thisSignedProcessHasAnIdentity() {
+    // Test runners on Apple silicon are signed, ad hoc at least.
+    #expect(CodeIdentity.ofThisProcess() != nil)
+}

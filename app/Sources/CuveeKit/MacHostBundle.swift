@@ -165,22 +165,37 @@ public final class MacHostBundle: HostBundle {
     private typealias OriginalPath =
         @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
 
-    /// What macOS says of `url`. Security exports these two functions but
-    /// the SDK has no header for them, so they are looked up at run time;
-    /// when they are missing, a path under macOS's translocation folder
-    /// still reads as translocated, with no original known.
-    static func translocation(of url: URL) -> Translocation {
-        let looksTranslocated = url.pathComponents.contains(translocationComponent)
+    /// macOS's answers about translocation: whether a path is translocated
+    /// (nil when it could not say) and the bundle a translocated one copies.
+    struct TranslocationRecords {
+        let isTranslocated: (URL) -> Bool?
+        let original: (URL) -> URL?
+    }
+
+    /// Security's own records. Security exports these two functions but the
+    /// SDK has no header for them, so they are looked up at run time; nil
+    /// when this macOS does not have them.
+    static let securityRecords: TranslocationRecords? = {
         guard let isTranslocated: IsTranslocated = securityFunction("SecTranslocateIsTranslocatedURL"),
             let originalPath: OriginalPath = securityFunction("SecTranslocateCreateOriginalPathForURL")
-        else { return looksTranslocated ? .translocated(original: nil) : .notTranslocated }
-        var translocated = false
-        guard isTranslocated(url as CFURL, &translocated, nil) != 0 else {
-            return looksTranslocated ? .translocated(original: nil) : .notTranslocated
+        else { return nil }
+        return TranslocationRecords(
+            isTranslocated: { url in
+                var translocated = false
+                return isTranslocated(url as CFURL, &translocated, nil) != 0 ? translocated : nil
+            },
+            original: { url in originalPath(url as CFURL, nil)?.takeRetainedValue() as URL? })
+    }()
+
+    /// What macOS says of `url`. When it cannot say, a path under its
+    /// translocation folder still reads as translocated, with no original
+    /// known, as Sparkle would refuse it.
+    static func translocation(of url: URL, records: TranslocationRecords? = securityRecords) -> Translocation {
+        guard let records, let translocated = records.isTranslocated(url) else {
+            return url.pathComponents.contains(translocationComponent) ? .translocated(original: nil) : .notTranslocated
         }
         guard translocated else { return .notTranslocated }
-        let original = originalPath(url as CFURL, nil)?.takeRetainedValue() as URL?
-        return .translocated(original: original?.standardizedFileURL)
+        return .translocated(original: records.original(url)?.standardizedFileURL)
     }
 
     /// The handle `dlsym` searches every loaded image with (`RTLD_DEFAULT`).
