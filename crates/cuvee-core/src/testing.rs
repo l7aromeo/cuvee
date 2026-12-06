@@ -24,6 +24,8 @@ use crate::gptk::install::testing::{Gptk, ORIGINAL_SITE};
 const IMAGE_LIB: &str = "redist/lib";
 /// The volume name of the made-up image.
 const IMAGE_NAME: &str = "GPTK";
+/// The made-up image's file among what a test run shares.
+const IMAGE_FILE: &str = "gptk.dmg";
 /// Tells the made-up image's DLLs from CrossOver's own.
 const IMAGE_BUILD: u8 = 2;
 /// The made-up D3DMetal build in a CrossOver bundle's GPTK folders: the
@@ -44,17 +46,20 @@ impl Verifier for AcceptApple {
 }
 
 /// Apple's GPTK image as a test serves it: a compressed disk image of a
-/// made-up GPTK, its DLLs unsigned but DLSS, as Apple ships them. Made once
-/// per process with hdiutil, which takes about a second.
+/// made-up GPTK, its DLLs unsigned but DLSS, as Apple ships them. hdiutil
+/// takes about a second to make it, so a test run makes it once and every
+/// test of the run reads that.
 pub fn gptk_image() -> Vec<u8> {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE
         .get_or_init(|| {
-            let dir = tempdir();
-            let image = compressed(dir.path(), IMAGE_NAME, |source| {
-                Gptk::image(ORIGINAL_SITE, IMAGE_BUILD).write(&source.join(IMAGE_LIB));
-            });
-            std::fs::read(image).unwrap()
+            scratch::shared(IMAGE_FILE, |path| {
+                let dir = tempdir();
+                let image = compressed(dir.path(), IMAGE_NAME, |source| {
+                    Gptk::image(ORIGINAL_SITE, IMAGE_BUILD).write(&source.join(IMAGE_LIB));
+                });
+                std::fs::rename(image, path).unwrap();
+            })
         })
         .clone()
 }

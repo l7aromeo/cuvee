@@ -35,3 +35,17 @@ fail-fast = true
 # A mutant that hangs a test ends it here, before cargo-mutants' own timeout
 # ends the whole suite.
 slow-timeout = { period = "30s", terminate-after = 2 }
+
+# A mutant is caught by the first test that fails, and nextest starts tests
+# in the order of their names. The tests that take a second or more on
+# their own start last, at nextest's lowest priority: the fast tests that
+# catch most mutants are not queued behind them, and none is still running
+# when one of those fails. A module whose tests mostly take that long, as
+# they drive hdiutil, joins by its path; a slow test in a fast module by
+# its name. `ci` and `default` keep the order of names.
+[[profile.mutants.overrides]]
+filter = '''
+test(/^engine::gptk_jobs::/) | test(/^dmg::/)
+| test(=apple::http::tests::a_download_that_stalls_fails_after_the_stall_timeout_and_leaves_nothing_behind)
+'''
+priority = -100
