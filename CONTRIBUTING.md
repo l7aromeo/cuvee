@@ -104,16 +104,20 @@ and CI's `ci` profile reports every failure instead. `cargo test` then runs
 the doc tests, which nextest cannot. CI runs the same recipe on every pull
 request on macos-15, the oldest macOS Cuvee runs on, then
 `just check-notices`. Once both pass, it mutation-tests the Rust lines the
-pull request changed, in three shards of two mutants at a time. Beside
-them, it packs the DMG with `just dmg` and checks it with `just check-dmg`
+pull request changed, in three shards of two mutants at a time, dealt out
+in turn so that one file's mutants spread over all three. Beside them, it
+packs the DMG with `just dmg` and checks it with `just check-dmg`
 on the release job's image, xcode-27 with Xcode 27.2, then runs the UI
 tests on that app with `just ui-test`.
 
 `just mutants` mutation-tests the Rust code, four mutants at a time; set
 `CARGO_MUTANTS_JOBS` or pass `-j <n>` to run another number. Each mutant
 running at once takes its own copy of the tree and its own build, about
-9 GB here. `just mutants-app` does the same for CuveeKit with Muter, also
-four at a time, each in its own clone of the package: `mutationTestWorkers`
+9 GB here. A mutant is caught by the first test that fails, so nextest's
+`mutants` profile runs the tests that take seconds each last, after the
+fast ones that catch most mutants; a new test that takes seconds joins its
+filter. `just mutants-app` mutation-tests CuveeKit with Muter, also four at
+a time, each in its own clone of the package: `mutationTestWorkers`
 in `app/muter.conf.yml` sets the number, and Muter 17 or later reads it.
 
 `just fmt` formats the Rust with rustfmt and the Swift with the swift-format
@@ -141,7 +145,11 @@ Swift tests take theirs from `scratchFolder()`. A run stopped partway
 Rust test process first removes the folders of processes that have ended,
 detaching any disk image left mounted in one and unlocking read-only or
 `chflags uchg` files. A leftover that still cannot be removed fails the run,
-saying how to clear it. A run whose tests all end leaves nothing there.
+saying how to clear it. What every test of a run needs alike and takes
+seconds to make, such as the made-up GPTK image, is made once per run in
+`<pid>-shared`, named after the process running the tests, and goes like a
+test's folder once that process has ended. A run whose tests all end leaves
+only that folder there, until the next run removes it.
 
 The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the

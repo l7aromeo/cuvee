@@ -108,6 +108,11 @@ jobs:
   # Mac), so tested one at a time, 118 mutants outran two hours. Each shard
   # tests JOBS mutants at a time instead.
   #
+  # The mutants are dealt out round-robin, the first to shard 0, the second
+  # to shard 1 and so on, rather than in consecutive slices: the mutants of
+  # one file take about as long as each other, so a file whose mutants are
+  # slow to catch spreads over every shard instead of filling one.
+  #
   # The shards start once Check has passed and run on macos-15 like it, at
   # most two at a time. They need only Rust and the system's hdiutil and
   # codesign.
@@ -161,7 +166,7 @@ jobs:
           # otherwise prints only missed mutants. --caught and --unviable
           # print a line for every mutant as it finishes, with its times, so
           # the log shows a shard's progress and where its time goes.
-          just mutants --in-diff "${RUNNER_TEMP}/changes.diff" --no-shuffle --shard "${SHARD}/${SHARDS}" --jobs "${JOBS}" --caught --unviable
+          just mutants --in-diff "${RUNNER_TEMP}/changes.diff" --no-shuffle --shard "${SHARD}/${SHARDS}" --sharding round-robin --jobs "${JOBS}" --caught --unviable
       - name: Keep the mutants report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

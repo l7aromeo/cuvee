@@ -1,10 +1,12 @@
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, UNIX_EPOCH};
 
-use super::{remove, root, sweep, tempdir};
+use super::{SHARED, build_key, remove, root, shared, shared_in, sweep, tempdir};
 use crate::dmg::Attached;
 use crate::dmg::testing::{make_image, mounts_under};
 
@@ -91,8 +93,139 @@ fn an_ended_process_s_folders_go_whether_empty_or_not() {
     let root = tempdir();
     leftover(root.path(), &format!("{ENDED}-stopped"));
     fs::create_dir(root.path().join(format!("{ENDED}-passed"))).unwrap();
+    // What an ended run shared.
+    leftover(root.path(), &format!("{ENDED}-{SHARED}"));
     sweep(root.path(), own());
     assert_eq!(names(root.path()), Vec::<String>::new());
+}
+
+/// A `make` for [`shared_in`] that writes `bytes` and counts its calls in
+/// `made`.
+fn writes<'a>(made: &'a Cell<u32>, bytes: &'static [u8]) -> impl FnOnce(&Path) + 'a {
+    move |path| {
+        made.set(made.get() + 1);
+        fs::write(path, bytes).unwrap();
+    }
+}
+
+#[test]
+fn a_shared_file_is_made_once_per_build_and_read_after() {
+    let dir = tempdir();
+    let folder = dir.path().join("run");
+    let made = Cell::new(0);
+    assert_eq!(
+        shared_in(&folder, "one", "f", writes(&made, b"first")),
+        b"first"
+    );
+    assert_eq!(
+        shared_in(&folder, "one", "f", writes(&made, b"again")),
+        b"first"
+    );
+    assert_eq!(made.get(), 1);
+    // Another build of the binary makes its own.
+    assert_eq!(
+        shared_in(&folder, "two", "f", writes(&made, b"other")),
+        b"other"
+    );
+    assert_eq!(made.get(), 2);
+    assert_eq!(names(&folder), ["one-f", "two-f"]);
+}
+
+#[test]
+fn a_file_whose_making_fails_is_not_shared() {
+    let dir = tempdir();
+    let folder = dir.path().join("run");
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        shared_in(&folder, "one", "f", |path| {
+            fs::write(path, b"half").unwrap();
+            panic!("hdiutil failed");
+        })
+    }));
+    assert!(failed.is_err());
+    assert!(!folder.join("one-f").exists());
+    let made = Cell::new(0);
+    assert_eq!(
+        shared_in(&folder, "one", "f", writes(&made, b"whole")),
+        b"whole"
+    );
+    assert_eq!(made.get(), 1);
+}
+
+#[test]
+fn a_shared_file_that_cannot_be_read_fails_naming_it() {
+    let dir = tempdir();
+    let folder = dir.path().join("run");
+    let file = folder.join("one-f");
+    fs::create_dir_all(&file).unwrap();
+    let made = Cell::new(0);
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        shared_in(&folder, "one", "f", writes(&made, b"made"))
+    }));
+    let message = *failed.unwrap_err().downcast::<String>().unwrap();
+    assert!(
+        message.starts_with(&file.display().to_string()),
+        "{message}"
+    );
+    assert_eq!(made.get(), 0);
+}
+
+#[test]
+fn a_binary_linked_again_has_another_key() {
+    let dir = tempdir();
+    let binary = dir.path().join("cuvee_core-1");
+    fs::write(&binary, b"build").unwrap();
+    let linked = |secs: u64| {
+        let file = fs::File::options().write(true).open(&binary).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    linked(1);
+    assert_eq!(build_key(&binary), "cuvee_core-1-5-1000000000");
+    // The same size, linked a second later.
+    linked(2);
+    assert_eq!(build_key(&binary), "cuvee_core-1-5-2000000000");
+    // Another size at the same time.
+    fs::write(&binary, b"build 2").unwrap();
+    linked(2);
+    assert_eq!(build_key(&binary), "cuvee_core-1-7-2000000000");
+    // Another binary of the run, the same in all else.
+    let other = dir.path().join("cuvee_ffi-1");
+    fs::copy(&binary, &other).unwrap();
+    let file = fs::File::options().write(true).open(&other).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(build_key(&other), "cuvee_ffi-1-7-2000000000");
+}
+
+/// What [`SHARES_A_FILE`] shares.
+const PROBE: &[u8] = b"probe";
+/// The test a process of its own runs to share a file and end.
+const SHARES_A_FILE: &str = "testing::scratch::tests::shares_a_file_and_ends";
+
+#[test]
+#[ignore = "a_test_s_shared_file_is_in_its_runner_s_folder runs it in a process of its own"]
+fn shares_a_file_and_ends() {
+    assert_eq!(
+        shared("probe", |path| fs::write(path, PROBE).unwrap()),
+        PROBE
+    );
+}
+
+#[test]
+fn a_test_s_shared_file_is_in_its_runner_s_folder() {
+    let root = root();
+    let test = std::env::current_exe().unwrap();
+    // This process runs the child test, as nextest runs each test.
+    let output = Command::new(&test)
+        .args(["--exact", SHARES_A_FILE, "--ignored"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let folder = root.join(format!("{}-{SHARED}", own()));
+    let file = folder.join(format!("{}-probe", build_key(&test)));
+    let read = fs::read(&file);
+    fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(read.unwrap(), PROBE);
 }
 
 #[test]

@@ -8,15 +8,22 @@
 //! disk image still mounted in one. The Swift tests name their folders
 //! there the same way, so this sweep clears what a stopped Swift run left
 //! too.
+//!
+//! What every test of a run needs alike and takes seconds to make, such as
+//! a disk image, is made once per run instead ([`shared`]), in a folder
+//! named after the process running the tests, which the same sweep removes
+//! once that process has ended: the run's one leftover until the next.
 
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::time::UNIX_EPOCH;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, test_kill_process};
+use rustix::process::{Pid, getppid, test_kill_process};
 use tempfile::TempDir;
 
 use crate::dmg;
@@ -24,6 +31,9 @@ use crate::dmg;
 /// The folder in the system's temporary folder that holds every test
 /// process's folder, named so that leftovers are easy to find.
 const ROOT: &str = "cuvee-tests";
+/// Names a run's shared folder, after the id of the process running the
+/// tests: `<pid>-shared`.
+const SHARED: &str = "shared";
 /// Marks a folder a sweep has taken for removal, after the sweeping
 /// process's id: no other sweep touches it while that process runs.
 const CLAIMED: &str = "removing";
@@ -61,6 +71,60 @@ pub(crate) fn root() -> &'static Path {
         sweep(&root, std::process::id());
         root
     })
+}
+
+/// The file `name` that `make` writes to the path it is given, made once
+/// per test run and build of the test binary rather than once per test.
+/// nextest runs each test in a process of its own; their parent, the
+/// process running the tests, names the run's folder in `cuvee-tests/`,
+/// which the sweep removes once that process has ended, as it removes a
+/// test's own. `cargo test` runs a binary's tests in one process, its
+/// parent cargo, which names the folder the same way. Inside the folder,
+/// the build's key ([`build_key`]) keeps one build's file from another's:
+/// a mutant's rebuilt binary never reads what the unmutated code made,
+/// even in a run whose process id an ended run had.
+pub(crate) fn shared(name: &str, make: impl FnOnce(&Path)) -> Vec<u8> {
+    // Every process but launchd has a parent.
+    let runner = getppid().unwrap().as_raw_pid();
+    let folder = root().join(format!("{runner}-{SHARED}"));
+    let binary = std::env::current_exe().unwrap();
+    shared_in(&folder, &build_key(&binary), name, make)
+}
+
+/// What tells one build of the binary at `path` from another: its name,
+/// size and time of change, which every link of a new build sets anew.
+fn build_key(path: &Path) -> String {
+    let metadata = fs::metadata(path).unwrap();
+    let changed = metadata
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let name = path.file_name().unwrap().to_string_lossy();
+    format!("{name}-{}-{changed}", metadata.len())
+}
+
+/// The file `name` of build `key` in `folder`: read when a process made it
+/// already, otherwise made with `make` in this process's own folder and
+/// renamed into `folder` whole, so no process reads a half-written one.
+/// Two processes may make it at once; the later rename replaces the
+/// earlier's file with an equal one, and a process reading the earlier
+/// keeps reading it, as a replaced file stays whole while it is open.
+fn shared_in(folder: &Path, key: &str, name: &str, make: impl FnOnce(&Path)) -> Vec<u8> {
+    let path = folder.join(format!("{key}-{name}"));
+    match fs::read(&path) {
+        Ok(bytes) => return bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => panic!("{}: {e}", path.display()),
+    }
+    let dir = tempdir();
+    let made = dir.path().join(name);
+    make(&made);
+    let bytes = fs::read(&made).unwrap();
+    fs::create_dir_all(folder).unwrap();
+    fs::rename(&made, &path).unwrap();
+    bytes
 }
 
 /// Removes the folders in `root` that ended processes left. A folder is
