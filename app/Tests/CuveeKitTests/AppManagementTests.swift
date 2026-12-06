@@ -112,18 +112,131 @@ private struct SilentListing: PatchEngine {
     #expect(model.needsAppManagement)
 }
 
-@Test @MainActor func aRefusedChangeIsTickedAgainOnceItCanGo() async throws {
-    let (model, engine) = await loaded()
-    await applyToCrossOver(model)
-    // A row held by App Management cannot be ticked, so it is not left
-    // ticked: Apply acts only on rows the user sees ticked.
+// MARK: - Keeping what was queued
+
+/// Everything the user queued: the ticks and every picker's value.
+private struct Queued: Equatable {
+    let selection: [PatchSection: Set<URL>]
+    let pickTicks: [ResultKey: PickState]
+    let cards: [URL: Card]
+    let gptk: [URL: String]
+    let dxmt: [URL: String]
+    let d3d12: [URL: Bool]
+
+    @MainActor init(_ model: AppModel) {
+        selection = model.selection.filter { !$0.value.isEmpty }
+        pickTicks = model.pickTicks
+        cards = model.picks
+        gptk = model.gptkPicks
+        dxmt = model.dxmtPicks
+        d3d12 = model.d3d12Choices
+    }
+}
+
+/// Picks the RTX 4090 for CrossOver Preview, whose Wine holds the stock
+/// card, and DXMT's build with Direct3D 12 on: each queues its row.
+@MainActor
+private func pickOnCrossOver(_ model: AppModel) async throws {
+    let runner = try #require(model.runners.first { $0.path == preview })
+    await model.pick(.rtx4090, for: runner)
+    let picked = try #require(model.runners.first { $0.path == preview })
+    model.chooseDXMTD3D12Build(for: picked)
+    #expect(model.isSelected(preview, in: .wine))
+    #expect(model.isSelected(preview, in: .dxmt))
+    #expect(model.d3d12Choices[preview] == true)
+}
+
+@Test @MainActor func aRefusedChangeStaysQueued() async throws {
+    let (model, _) = await loaded()
+    model.setSelected(true, preview, in: .wine)
+    let queued = Queued(model)
+    await model.apply()
+    #expect(model.needsAppManagement)
+    #expect(Queued(model) == queued)
+    // The tick waits for the permission, as one waits for a runner to quit:
+    // the row says what is queued, and Apply says what it waits for.
     let held = try #require(model.runners.first { $0.path == preview })
-    #expect(!model.eligibility(of: held, in: .wine).canTick)
-    #expect(!model.isSelected(preview, in: .wine))
-    await engine.grantAppManagement()
+    #expect(model.applyBlockedReason == PreviewEngine.needsAppManagement(held))
+    #expect(model.queuedNote(of: preview, in: .wine) == "Queued to report the RTX 5090.")
+}
+
+@Test @MainActor func aRefusedChangeStaysQueuedWhenTheListingDoesNotNameIt() async {
+    let engine = PreviewEngine(scenario: .typical, stepDelay: .zero, deniesAppManagement: true)
+    let model = AppModel(engine: SilentListing(inner: engine), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    model.setSelected(true, preview, in: .wine)
+    let queued = Queued(model)
+    await model.apply()
+    #expect(model.needsAppManagement)
+    #expect(Queued(model) == queued)
+}
+
+@Test @MainActor func aTickStaysWhenACheckFindsThePermissionMissing() async {
+    let (model, engine) = await loaded()
+    model.setSelected(true, preview, in: .wine)
+    let queued = Queued(model)
+    // Another window's Apply was refused: this one learns it from the disk.
+    let other = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await other.refresh()
+    await applyToCrossOver(other)
     await model.checkAgain()
-    let granted = try #require(model.runners.first { $0.path == preview })
-    #expect(model.eligibility(of: granted, in: .wine).canTick)
+    #expect(model.needsAppManagement)
+    #expect(Queued(model) == queued)
+}
+
+@Test @MainActor func applyWaitsForTheHeldRowBesideAFreeOne() async throws {
+    let (model, engine) = await loaded()
+    // Wine's section comes first: its free row is looked at before the
+    // held DXMT row.
+    model.setSelected(true, zzz, in: .wine)
+    model.setSelected(true, preview, in: .dxmt)
+    #expect(model.isSelected(preview, in: .dxmt))
+    let other = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await other.refresh()
+    await applyToCrossOver(other)
+    await model.checkAgain()
+    let held = try #require(model.runners.first { $0.path == preview })
+    #expect(model.applyBlockedReason == PreviewEngine.needsAppManagement(held))
+}
+
+@Test @MainActor func picksStayQueuedAfterARefusal() async throws {
+    let (model, _) = await loaded()
+    try await pickOnCrossOver(model)
+    let queued = Queued(model)
+    await model.apply()
+    #expect(model.needsAppManagement)
+    #expect(Queued(model) == queued)
+}
+
+@Test @MainActor func picksSurviveTheReturnFromSettings() async throws {
+    let (model, engine) = await loaded()
+    try await pickOnCrossOver(model)
+    let queued = Queued(model)
+    await model.apply()
+    model.openAppManagementSettings()
+    await engine.grantAppManagement()
+    await model.becameActive()
+    #expect(!model.needsAppManagement)
+    #expect(Queued(model) == queued)
+    #expect(model.applyBlockedReason == nil)
+    await model.apply()
+    #expect(model.results[ResultKey(.wine, preview)] == .done)
+    #expect(model.results[ResultKey(.dxmt, preview)] == .done)
+    let patched = try #require(model.runners.first { $0.path == preview })
+    #expect(patched.card == .rtx4090)
+    #expect(patched.dxmtHasD3D12 == true)
+}
+
+@Test @MainActor func aRowThatChangedInTheSameRunReadsTheDisk() async throws {
+    let (model, _) = await loaded()
+    model.setSelected(true, preview, in: .wine)
+    model.setSelected(true, zzz, in: .wine)
+    await model.apply()
+    #expect(model.results[ResultKey(.wine, zzz)] == .done)
+    #expect(model.isSelected(preview, in: .wine))
+    #expect(!model.isSelected(zzz, in: .wine))
+    let changed = try #require(model.runners.first { $0.path == zzz })
+    #expect(changed.wine == .patched)
 }
 
 // MARK: - Granting it

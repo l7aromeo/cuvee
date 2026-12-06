@@ -89,7 +89,7 @@ extension AppModel {
         let runner = runners.first { $0.path == target }
         let eligibility =
             if let runner {
-                eligibility(of: runner, in: section)
+                queuedEligibility(of: runner, in: section)
             } else if let bottle = bottles.first(where: { $0.path == target }) {
                 eligibility(of: bottle, in: section)
             } else {
@@ -168,7 +168,7 @@ extension AppModel {
             let runner = runners.first { $0.path == key.target }
             let changesDisk =
                 if let runner {
-                    eligibility(of: runner, in: key.section).changesDisk
+                    queuedEligibility(of: runner, in: key.section).changesDisk
                 } else if let bottle = bottles.first(where: { $0.path == key.target }) {
                     eligibility(of: bottle, in: key.section).changesDisk
                 } else {
