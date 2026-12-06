@@ -16,7 +16,8 @@
 //!   has saved;
 //! - `CUVEE_BOTTLE`: a bottle of the CrossOver `CUVEE_CROSSOVER_APP` names,
 //!   which what games see is read from in place;
-//! - `CUVEE_DXMT_NVAPI`: the x86_64 `nvapi64.dll` of DXMT v0.80 or of the
+//! - `CUVEE_DXMT_NVAPI`: the x86_64 `nvapi64.dll` of DXMT v0.80, as its
+//!   release archive ships it or as the owner's local build, or of the
 //!   f0f9000 build, read and patched in memory only;
 //! - `CUVEE_CROSSOVER_26_APP`: a CrossOver 26.3.0.39832 install (Wine 11.0,
 //!   DXMT v0.72), whose Wine and DXMT files are read in place and patched in
@@ -1315,6 +1316,66 @@ fn dxmt_v0_80_nvapi_is_patched_at_its_three_places_to_the_probed_file() {
     assert_eq!(crate::digest::sha256_hex(&patched), NVAPI_V080_PATCHED);
     assert_eq!(nvapi::inspect(&patched, &ID), NvapiState::Patched);
     assert_eq!(nvapi::patch(&data, &GpuIdentity::YAAGL).unwrap(), data);
+}
+
+/// DXMT v0.80's `x86_64-windows/nvapi64.dll` as its release archive
+/// (`dxmt-v0.80-builtin.tar.gz`) ships it, unsigned, and that file at
+/// Cuvee's identity. Its GetArchInfo loads the architecture from `.rdata`.
+const NVAPI_V080_RELEASE: &str = "7c37b66a88aa1fdb08c6035a7fe738af1c1b5eea53af78c4812498d22bef8bc3";
+const NVAPI_V080_RELEASE_PATCHED: &str =
+    "2bfb6dd7ac828e3cda5fe81b6cf40e2eed2b8e592f9d4dbf8b3d06fea470ce56";
+
+#[test]
+fn dxmt_v0_80_release_nvapi_is_patched_at_the_constant_get_arch_info_loads() {
+    use crate::dxmt::nvapi::{self, NvapiIdentity, NvapiState};
+    use crate::identity::{CROSSOVER_IDENTITIES, Card, YAAGL_IDENTITIES};
+    let Some(path) = std::env::var_os("CUVEE_DXMT_NVAPI").map(PathBuf::from) else {
+        eprintln!("SKIPPED dxmt_nvapi_release: CUVEE_DXMT_NVAPI is not set (see crate::real)");
+        return;
+    };
+    if !have("dxmt_nvapi_release", std::slice::from_ref(&path)) {
+        return;
+    }
+    let data = fs::read(&path).unwrap();
+    if crate::digest::sha256_hex(&data) != NVAPI_V080_RELEASE {
+        eprintln!(
+            "SKIPPED dxmt_nvapi_release: {} is not DXMT v0.80's released nvapi64.dll",
+            path.display()
+        );
+        return;
+    }
+    assert_eq!(nvapi::inspect(&data, &ID), NvapiState::Original);
+    let patched = nvapi::patch(&data, &ID).unwrap();
+    let changed: Vec<usize> = (0..data.len())
+        .filter(|&at| data[at] != patched[at])
+        .collect();
+    // GetFullName's immediate, the branch format and the constant
+    // GetArchInfo loads, where the disassembly found them.
+    let places = [0x21DC..0x21E4, 0x103ADD..0x103AE5, 0x107F20..0x107F28];
+    assert!(
+        changed
+            .iter()
+            .all(|at| places.iter().any(|place| place.contains(at)))
+    );
+    assert!(
+        places
+            .iter()
+            .all(|place| changed.iter().any(|at| place.contains(at)))
+    );
+    assert_eq!(
+        crate::digest::sha256_hex(&patched),
+        NVAPI_V080_RELEASE_PATCHED
+    );
+    assert_eq!(nvapi::inspect(&patched, &ID), NvapiState::Patched);
+    for identities in [&CROSSOVER_IDENTITIES, &YAAGL_IDENTITIES] {
+        for card in Card::ALL {
+            let patched = nvapi::patch(&data, &identities[card.index()]).unwrap();
+            assert_eq!(
+                nvapi::tells(&patched, identities),
+                NvapiIdentity::Patched { card }
+            );
+        }
+    }
 }
 
 /// The f0f9000 build's `x86_64-windows/nvapi64.dll` as DXMT's CI builds
