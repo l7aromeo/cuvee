@@ -14,14 +14,11 @@ and [Yaagl](https://github.com/yaagl/yet-another-anime-game-launcher).
 > describes; the first release is being prepared. Until then, build it from
 > source.
 
-<!--
-  Screenshots go here, taken from the final build. Wanted:
-  1. A CrossOver runner's page, every part patched, "Games are told RTX 4090".
-  2. The same page with work left: the "Left to do" list and its Queue buttons.
-  3. The card picker open on a runner's page.
-  4. A bottle's row, with its own chips.
-  5. Activity, with a finished run and its log.
--->
+<p>
+  <img src="https://raw.githubusercontent.com/l7aromeo/cuvee/main/assets/screenshots/before.webp" width="49%" alt="Cuvee's CrossOver page before Apply: not every layer tells RTX 4090 yet, a Left to do list, and five changes queued for CrossOver and two bottles" /><img src="https://raw.githubusercontent.com/l7aromeo/cuvee/main/assets/screenshots/patched.webp" width="49%" alt="The same CrossOver page after Apply: games are told RTX 4090, every part is patched or installed, and both bottles' games are told RTX 4090 too" />
+</p>
+
+*Before and after: a CrossOver page with changes queued, and the same page once they are applied.*
 
 ## What it is for
 
@@ -60,31 +57,30 @@ waits until it quits.
   the Log. With DLSS on and the bottle's card applied, they are told the
   card like every other game.
 - **Install DXMT.** A [DXMT](https://github.com/3Shain/dxmt) release, or a
-  recent build of its main branch, installed into CrossOver or Yaagl with
-  an NVAPI that reports the runner's card. When a build's NVAPI cannot be
-  made to report the picked card, the install reads "Partly done" and says
-  why. The picker starts on the newest
-  release, or on Choose a build while the runner holds a build DXMT no
-  longer lists. Direct3D 12 is optional, and on CrossOver only. Each DXMT
-  bottle gets DXMT's `nvapi64.dll` and `nvngx.dll`, and
-  `DXMT_ENABLE_NVEXT=1` where it sets none, since games see no NVAPI
-  without it; a bottle can take them from a CrossOver that already has
-  Cuvee's DXMT, with no new build. Older DXMT builds, such as the v0.72
-  that CrossOver 26.3 ships, have an NVAPI that names no card;
-  installing Cuvee's DXMT replaces it.
-- **What games are told.** Each runner and bottle shows, layer by layer,
-  the card and driver that Wine's device list, DXGI and NVAPI tell games,
-  each driver written as NVIDIA writes it. When every layer tells the picked card it says so, as in "Games are
-  told RTX 4090". Otherwise "Left to do" lists each layer that tells
-  something else, such as the Apple GPU, an old driver or no card at all,
-  with one Queue button for each distinct fix. A layer each bottle decides
-  for itself, such as DXGI on CrossOver, is marked "per bottle". A bottle
-  whose only fix is on its runner points up to the runner's section. A
-  DXMT build whose NVAPI Cuvee cannot patch is still read: the page says
-  which card it names and offers to pick that card or install another
-  DXMT build. In the sidebar, a runner as it shipped keeps a grey dot,
-  "Not changed by Cuvee", though its games are told the Apple GPU; its
-  page still lists what is left to do.
+  recent build of its main branch, installed into CrossOver or Yaagl with an
+  NVAPI that reports the runner's card. When a build's NVAPI cannot be made
+  to report the picked card, the install reads "Partly done" and says why.
+  The picker starts on the newest release, or on Choose a build while the
+  runner holds a build DXMT no longer lists. Direct3D 12 is optional, and on
+  CrossOver only. Each DXMT bottle gets DXMT's `nvapi64.dll` and
+  `nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none, since games see
+  no NVAPI without it; a bottle can take them from a CrossOver that already
+  has Cuvee's DXMT, with no new build. Older DXMT builds, such as the one
+  CrossOver 26 ships, have an NVAPI that names no card; installing Cuvee's
+  DXMT replaces it.
+- **What games are told.** Each runner and bottle shows, layer by layer, the
+  card and driver that Wine's device list, DXGI and NVAPI tell games, each
+  driver written as NVIDIA writes it. When every layer tells the picked card
+  it says so, as in "Games are told RTX 4090". Otherwise "Left to do" lists
+  each layer that tells something else, such as the Apple GPU, an old driver
+  or no card at all, with one Queue button for each distinct fix. A layer
+  each bottle decides for itself, such as DXGI on CrossOver, is marked "per
+  bottle". A bottle whose only fix is on its runner points up to the
+  runner's section. A DXMT build whose NVAPI Cuvee cannot patch is still
+  read: the page says which card it names and offers to pick that card or
+  install another DXMT build. In the sidebar, a runner as it shipped keeps a
+  grey dot, "Not changed by Cuvee", though its games are told the Apple GPU;
+  its page still lists what is left to do.
 
 Every change can be put back: Cuvee keeps the original of each file it
 replaces and restores it only onto the build it came from. One exception: a
@@ -169,18 +165,18 @@ Cuvee finds each place it patches by the code around it, not by a version
 number or an address, so it requires no particular version. It has been
 tested with:
 
-- CrossOver 26.3 (26.3.0.39832, Wine 11.0) and CrossOver Preview 27.0.
+- CrossOver 26 and CrossOver Preview 27.
 - Yaagl's Wine.
-- GPTK 3.0 and 4.0 beta 3.
-- DXMT v0.72, as CrossOver 26.3 ships it, and the builds Cuvee installs.
+- GPTK 3 and the GPTK 4 beta.
+- DXMT as CrossOver ships it, and the builds Cuvee installs.
 
-A part Cuvee does not recognise is left as it is, and the runner's page
-says so in one line, such as "<part>: not supported yet, left as shipped.
-It tells games the Apple GPU." For the NVAPI of a DXMT build Cuvee
-installed, the line reads "DXMT's NVAPI: not supported yet, installed as
-DXMT ships it." The second sentence names what the part tells games, and
-is left out when Cuvee could not read it or Left to do already says it.
-The Log has the detail.
+A part Cuvee does not recognise is left as it is, and the runner's page says
+so in one line, such as "<part>: not supported yet, left as shipped. It
+tells games the Apple GPU." The second sentence names what the part tells
+games, and is left out when Cuvee could not read it or Left to do already
+says it. For the NVAPI of a DXMT build Cuvee installed, the first sentence
+reads "DXMT's NVAPI: not supported yet, installed as DXMT ships it." The Log
+has the detail.
 
 ## Requirements
 
