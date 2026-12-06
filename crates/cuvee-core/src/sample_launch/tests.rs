@@ -141,7 +141,7 @@ fn a_running_launch_s_copy_and_this_process_s_are_left_alone() {
     let running = Launch::new();
     let live = copy_in(disks.path(), running.id());
     let own = copy_in(disks.path(), std::process::id());
-    sweep(disks.path(), std::process::id());
+    sweep(disks.path());
     running.end();
     assert!(live.exists(), "a running launch's copy was removed");
     assert!(own.exists(), "this launch's own copy was removed");
@@ -164,7 +164,7 @@ fn an_ended_launch_s_folder_without_its_own_mark_is_left_alone() {
     )
     .unwrap();
 
-    sweep(disks.path(), std::process::id());
+    sweep(disks.path());
     assert!(wrong.exists(), "a folder with another mark was removed");
     assert!(missing.exists(), "a folder without a mark was removed");
     assert!(linked.exists(), "a folder whose mark is a link was removed");
@@ -177,7 +177,7 @@ fn a_link_named_as_an_ended_launch_s_copy_is_left_and_not_followed() {
     let link = disks.path().join(format!("{}-link", ended()));
     symlink(elsewhere.path(), &link).unwrap();
 
-    sweep(disks.path(), std::process::id());
+    sweep(disks.path());
     assert_eq!(
         read(elsewhere.path()),
         BUILT,
@@ -193,7 +193,7 @@ fn a_link_inside_an_ended_launch_s_copy_is_not_followed() {
     let elsewhere = built_elsewhere();
     symlink(elsewhere.path(), crashed.join("home/out")).unwrap();
 
-    sweep(disks.path(), std::process::id());
+    sweep(disks.path());
     assert!(!crashed.exists(), "an ended launch's copy stayed");
     assert_eq!(read(elsewhere.path()), BUILT, "removal followed a link");
 }
@@ -204,7 +204,7 @@ fn an_ended_launch_s_copy_with_a_locked_folder_is_removed() {
     let crashed = copy_in(disks.path(), ended());
     std::fs::set_permissions(crashed.join("home"), std::fs::Permissions::from_mode(0o555)).unwrap();
 
-    sweep(disks.path(), std::process::id());
+    sweep(disks.path());
     assert!(!crashed.exists(), "a copy with a locked folder stayed");
 }
 
@@ -296,6 +296,37 @@ fn a_process_runs_until_it_ends_whoever_runs_it() {
     assert!(running(pid(std::process::id())));
     assert!(running(Pid::from_raw(LAUNCHD).unwrap()));
     assert!(!running(pid(ended())));
+}
+
+#[test]
+fn a_process_is_there_until_it_ends_whoever_runs_it() {
+    let pid = |id: u32| Pid::from_raw(i32::try_from(id).unwrap()).unwrap();
+    assert!(exists(pid(std::process::id())));
+    assert!(exists(Pid::from_raw(LAUNCHD).unwrap()));
+    assert!(!exists(pid(ended())));
+}
+
+/// A check that says every process is there, and one that says none is.
+fn there(_: Pid) -> bool {
+    true
+}
+fn gone(_: Pid) -> bool {
+    false
+}
+
+#[test]
+fn an_ended_launch_s_copy_goes_only_when_both_checks_say_it_ended() {
+    let disks = tempdir();
+    let copy = copy_in(disks.path(), ended());
+    for (runs, is) in [
+        (there as fn(Pid) -> bool, gone as fn(Pid) -> bool),
+        (gone, there),
+    ] {
+        sweep_with(disks.path(), runs, is);
+        assert!(copy.exists(), "removed while one check says it runs");
+    }
+    sweep_with(disks.path(), gone, gone);
+    assert!(!copy.exists());
 }
 
 /// A marked disk outside the sample disks, which no removal may reach.

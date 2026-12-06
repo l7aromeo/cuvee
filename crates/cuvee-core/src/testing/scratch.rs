@@ -5,9 +5,12 @@
 //! nothing. A process ended by a signal (a stopped run, or a timeout in
 //! nextest or cargo-mutants) drops nothing, so the first call in each
 //! process sweeps the folders of processes that have ended, along with any
-//! disk image still mounted in one. The Swift tests name their folders
-//! there the same way, so this sweep clears what a stopped Swift run left
-//! too.
+//! disk image still mounted in one. A folder goes only when two checks of
+//! their own both say its process is gone: cargo-mutants runs several
+//! mutants at a time, each its own build sharing this folder, and a mutant
+//! of one check must not remove the folders of another build's tests. The
+//! Swift tests name their folders there the same way, so this sweep clears
+//! what a stopped Swift run left too.
 //!
 //! What every test of a run needs alike and takes seconds to make, such as
 //! a disk image, is made once per run instead ([`shared`]), in a folder
@@ -22,12 +25,12 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
-use rustix::process::getppid;
+use rustix::process::{Pid, getppid};
 use tempfile::TempDir;
 
 use crate::dmg;
 use crate::dmg::testing::Volume;
-use crate::sample_launch::{owner, running};
+use crate::sample_launch::{exists, owner, running};
 
 /// The folder in the system's temporary folder that holds every test
 /// process's folder, named so that leftovers are easy to find.
@@ -163,17 +166,23 @@ fn shared_in(folder: &Path, key: &str, name: &str, make: impl FnOnce(&Path)) -> 
 }
 
 /// Removes the folders in `root` that ended processes left. A folder is
-/// named `<pid>-…` after the process that made it: it goes once that
-/// process is gone, or when the pid is `own`, this process's, since it can
-/// then only be an earlier process's that had the same id. A process that
-/// reused a dead one's id only delays its removal. Other names are left
-/// alone.
+/// named `<pid>-…` after the process that made it, and goes once that
+/// process is gone. A process with a dead one's id, this one included,
+/// only delays its removal. Other names are left alone. `own`, this
+/// process's id, names the folders it claims.
 ///
 /// # Panics
 ///
 /// When a leftover cannot be removed, naming it, the error, and how to
 /// clear it by hand: a leak is never silent.
 pub(crate) fn sweep(root: &Path, own: u32) {
+    sweep_with(root, own, running, exists);
+}
+
+/// [`sweep`], with `runs` and `is` the two checks of whether a process is
+/// there. A folder goes only when both say its process is gone, so that
+/// one check wrong, as a mutant of it is, never removes a folder in use.
+fn sweep_with(root: &Path, own: u32, runs: fn(Pid) -> bool, is: fn(Pid) -> bool) {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return,
@@ -184,7 +193,7 @@ pub(crate) fn sweep(root: &Path, own: u32) {
         let Some(pid) = owner(&entry.file_name()) else {
             continue;
         };
-        if pid.as_raw_pid().cast_unsigned() == own || !running(pid) {
+        if !runs(pid) && !is(pid) {
             remove(root, &entry.path(), own);
         }
     }
