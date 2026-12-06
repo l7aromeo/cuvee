@@ -103,10 +103,10 @@ jobs:
   # On one runner, a change of 121 mutants outran 45 minutes after a 5-minute
   # build, so the mutants are split across parallel runners. cargo-mutants
   # numbers shards from 0. A shard may take up to three hours: on macos-15 a
-  # mutant takes about a minute even under nextest's `mutants` profile (a
-  # baseline of 169 s build and 98 s test, against 11 s and 17 s on a 14-core
-  # Mac), so tested one at a time, 118 mutants outran two hours. Each shard
-  # tests JOBS mutants at a time instead.
+  # mutant's tests take 40 to 90 s even under nextest's `mutants` profile, and
+  # the unmutated tree takes 2.5 to 3.5 minutes to build and 2.5 to 3 to test,
+  # against 11 s and about 30 s on a 14-core Mac. Each shard tests JOBS
+  # mutants at a time; at two, a shard of 196 mutants took about two hours.
   #
   # The mutants are dealt out round-robin, the first to shard 0, the second
   # to shard 1 and so on, rather than in consecutive slices: the mutants of
