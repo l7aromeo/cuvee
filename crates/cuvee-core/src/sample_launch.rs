@@ -41,6 +41,12 @@ pub fn sample_launch(scenario: &str) -> Result<PathBuf> {
 pub(crate) fn copy_for_launch(built: &Path, own: u32) -> Result<PathBuf> {
     // `ditto` would copy any folder: only a sample disk is copied.
     Paths::sample(built)?;
+    copy_beside(built, own)
+}
+
+/// What [`copy_for_launch`] does once `built` is known to be a sample disk:
+/// sweeps the folder it lies in, then copies it there for process `own`.
+fn copy_beside(built: &Path, own: u32) -> Result<PathBuf> {
     let refused = |why: String| Error::NotSampleDisk {
         path: built.to_path_buf(),
         why,

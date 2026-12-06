@@ -73,7 +73,6 @@ fn a_launch_starts_from_the_built_disk_whatever_an_earlier_launch_wrote() {
     std::fs::write(earlier.join("home/new"), WRITTEN).unwrap();
 
     let launch = copy_for_launch(built.path(), std::process::id()).unwrap();
-    running.end();
     assert_eq!(read(&launch), BUILT);
     assert!(!launch.join("home/new").exists());
     assert_eq!(
@@ -84,6 +83,8 @@ fn a_launch_starts_from_the_built_disk_whatever_an_earlier_launch_wrote() {
     for folder in [earlier, launch] {
         std::fs::remove_dir_all(folder).unwrap();
     }
+    // Only now: an ended launch's copy is any test process's to remove.
+    running.end();
 }
 
 #[test]
@@ -106,24 +107,32 @@ fn a_copy_an_earlier_process_with_this_id_left_is_replaced() {
 
 #[test]
 fn a_crashed_launch_s_copy_is_removed_by_the_next_launch() {
-    let built = built();
-    let crashed = copy_for_launch(built.path(), ended()).unwrap();
+    // Apart from the sample disks, where every test process's first sweep
+    // removes an ended process's copy before this launch can.
+    let disks = tempdir();
+    let built = disk_in(disks.path(), "typical");
+    let crashed = copy_in(disks.path(), ended());
 
-    let launch = copy_for_launch(built.path(), std::process::id()).unwrap();
+    let launch = copy_beside(&built, std::process::id()).unwrap();
     assert!(!crashed.exists(), "an ended launch's copy stayed");
-    std::fs::remove_dir_all(launch).unwrap();
+    assert_eq!(read(&launch), BUILT);
 }
 
 /// A launch's copy of [`built`] made by process `pid` in `disks`, a
 /// folder of the test's own: the tests' own sweep clears every ended
 /// process's folder among the sample disks, so what a launch's sweep must
-/// leave is set out apart from them.
+/// leave, or must be the one to remove, is set out apart from them.
 fn copy_in(disks: &Path, pid: u32) -> PathBuf {
-    let copy = disks.join(format!("{pid}-typical"));
-    std::fs::create_dir_all(copy.join("home")).unwrap();
-    std::fs::write(copy.join(SAMPLE_MARKER), SAMPLE_MARK).unwrap();
-    std::fs::write(copy.join(FILE), BUILT).unwrap();
-    copy
+    disk_in(disks, &format!("{pid}-typical"))
+}
+
+/// A marked disk holding [`FILE`] as built, `name` in `disks`.
+fn disk_in(disks: &Path, name: &str) -> PathBuf {
+    let disk = disks.join(name);
+    std::fs::create_dir_all(disk.join("home")).unwrap();
+    std::fs::write(disk.join(SAMPLE_MARKER), SAMPLE_MARK).unwrap();
+    std::fs::write(disk.join(FILE), BUILT).unwrap();
+    disk
 }
 
 #[test]
