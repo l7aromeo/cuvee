@@ -1170,6 +1170,29 @@ fn a_d3dmetal_bottle_with_an_nvapi_no_gptk_folder_has_is_unknown() {
 }
 
 #[test]
+fn a_bottle_s_nvapi_that_gptk_folders_reading_alike_hold_is_one_row() {
+    let b = Bottle::new(D3DMETAL_ENV, false);
+    // A second GPTK folder as the first: the same D3DMetal and NVAPI.
+    let second = b.c.d3dmetal("apple_gptk3");
+    fs::create_dir_all(second.parent().unwrap()).unwrap();
+    fs::copy(b.c.d3dmetal("apple_gptk"), &second).unwrap();
+    let nvapi =
+        b.c.lib()
+            .join("apple_gptk3/wine/x86_64-windows/nvapi64.dll");
+    fs::create_dir_all(nvapi.parent().unwrap()).unwrap();
+    fs::write(nvapi, GPTK_NVAPI).unwrap();
+    // GPTK's own NVAPI in system32, not a placeholder: both folders hold it.
+    b.nvapi(Some(GPTK_NVAPI));
+    let rows: Vec<LayerReport> = b
+        .see()
+        .into_iter()
+        .filter(|r| r.layer == Layer::Nvapi)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].source, Some(b.c.d3dmetal("apple_gptk")));
+}
+
+#[test]
 fn a_bottle_without_nvapi64_has_no_nvapi() {
     for env in [D3DMETAL_ENV, DXMT_ENV] {
         let b = Bottle::new(env, true);
