@@ -176,9 +176,11 @@ tested with:
 
 A part Cuvee does not recognise is left as it is, and the runner's page
 says so in one line, such as "<part>: not supported yet, left as shipped.
-It tells games the Apple GPU." The second sentence names what the part
-tells games, and is left out when Cuvee could not read it or Left to do
-already says it. The Log has the detail.
+It tells games the Apple GPU." For the NVAPI of a DXMT build Cuvee
+installed, the line reads "DXMT's NVAPI: not supported yet, installed as
+DXMT ships it." The second sentence names what the part tells games, and
+is left out when Cuvee could not read it or Left to do already says it.
+The Log has the detail.
 
 ## Requirements
 

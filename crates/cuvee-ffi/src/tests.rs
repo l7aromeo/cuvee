@@ -2429,6 +2429,11 @@ fn gptk_s_words_are_the_engine_s() {
 }
 
 #[test]
+fn dxmt_s_nvapi_as_shipped_is_said_with_the_engine_s_reason() {
+    assert_eq!(crate::nvapi_as_shipped_why(), cuvee_core::NVAPI_AS_SHIPPED);
+}
+
+#[test]
 fn the_sample_s_outside_world_speaks_the_engine_s_sentences() {
     assert_eq!(
         crate::needs_app_management_sentence("/A/CrossOver Preview.app".into()),

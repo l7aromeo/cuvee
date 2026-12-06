@@ -608,8 +608,9 @@ public final class AppModel {
 
     /// Each part of `runner` left as shipped because Cuvee does not support
     /// its build yet, as what the runner and its bottles tell games reads it,
-    /// each line once. A part one of whose readings is left to do leaves
-    /// what it tells to that sentence, in every line of it.
+    /// each line once; DXMT's NVAPI in a DXMT Cuvee installed is said to be
+    /// installed as DXMT ships it. A part one of whose readings is left to
+    /// do leaves what it tells to that sentence, in every line of it.
     public func unsupportedParts(of runner: Runner) -> [UnsupportedPart] {
         let read =
             [gamesSee[runner.path]] + bottles.filter { $0.runner == runner.kind }.map { gamesSee(of: $0, on: runner) }
@@ -625,7 +626,9 @@ public final class AppModel {
         let leftToDo = Set(named.filter(\.reading.isLeftToDo).map(\.part))
         var parts: [UnsupportedPart] = []
         for (reading, file, name) in named {
-            let part = UnsupportedPart(part: name, tells: leftToDo.contains(name) ? nil : reading.tells, file: file)
+            let part = UnsupportedPart(
+                part: name, tells: leftToDo.contains(name) ? nil : reading.tells, file: file,
+                installed: name == UnsupportedPart.dxmtNVAPI && Self.isCuveeInstall(runner.dxmt))
             if !parts.contains(where: { $0.line == part.line }) { parts.append(part) }
         }
         return parts
