@@ -57,7 +57,37 @@ _periphery: ffi
     cd app && periphery scan
 
 # Everything a pull request must pass; CI runs exactly this.
-check: lint test app-test check-changelog
+check: check-workflow-tools lint test app-test check-changelog
+
+# The action that installs the tools `just check` needs beyond the runner
+# image, which CI's Check job and the release job both use.
+check_tools_action := "./.github/actions/check-tools"
+
+# Fails unless CI's Check job installs its tools through check_tools_action
+# alone and the release job uses it too. Nothing runs the release workflow
+# before a tag, so a tool only the Check job installs would first be missed
+# by a release (#207).
+check-workflow-tools:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # CI's Check job: its lines up to the next job's key.
+    check_job="$(awk '/^  check:$/ { on = 1; next } on && /^  [a-z][a-z-]*:$/ { exit } on' .github/workflows/ci.yml)"
+    if [ -z "$check_job" ]; then echo "ci.yml has no job named check" >&2; exit 1; fi
+    problems=0
+    if ! grep -qF "uses: {{check_tools_action}}" <<< "$check_job"; then
+        echo "ci.yml's Check job does not use {{check_tools_action}}" >&2
+        problems=1
+    fi
+    if grep -qE 'taiki-e/install-action|periphery\.zip' <<< "$check_job"; then
+        echo "ci.yml's Check job installs tools of its own: install them in {{check_tools_action}}, which the release uses too" >&2
+        problems=1
+    fi
+    if ! grep -qF "uses: {{check_tools_action}}" .github/workflows/release.yml; then
+        echo "release.yml does not use {{check_tools_action}}, so it may lack a tool just check needs" >&2
+        problems=1
+    fi
+    if [ "$problems" != 0 ]; then exit 1; fi
+    echo "CI's Check job and the release job install the same tools"
 
 # Refuses a changelog fragment the changelog could not take as it is.
 check-changelog:
