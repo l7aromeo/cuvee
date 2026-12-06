@@ -66,10 +66,20 @@ extension AppModel {
         queuePick(in: .dxmt, of: runner, from: before)
     }
 
-    /// True when `runner`'s Direct3D 12 switch can be used: its chosen
-    /// build can take it and its DXMT row can be ticked.
+    /// True when `runner`'s Direct3D 12 switch can be used: no run holds
+    /// it, its chosen build can take it and its DXMT row can be ticked.
     public func canPickDXMTD3D12(for runner: Runner) -> Bool {
-        !run.isRunning && dxmtD3D12Eligibility(for: runner).canTick && eligibility(of: runner, in: .dxmt).canTick
+        dxmtD3D12Hint(for: runner) == nil
+    }
+
+    /// Why `runner`'s Direct3D 12 switch cannot be used now, for VoiceOver
+    /// to say with it; nil while it can. The run holding it comes first, as
+    /// it passes; then the line under the switch; then its DXMT row's reason.
+    public func dxmtD3D12Hint(for runner: Runner) -> String? {
+        if run.isRunning { return busyNote ?? Self.remedyWaitsForRun }
+        if case .unavailable(let reason) = dxmtD3D12Eligibility(for: runner) { return reason }
+        if case .unavailable(let reason) = eligibility(of: runner, in: .dxmt) { return reason }
+        return nil
     }
 
     /// What a ticked row's change does, as the row says it; nil when the
