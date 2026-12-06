@@ -62,7 +62,8 @@ waits until it quits.
 - **Install DXMT.** A [DXMT](https://github.com/3Shain/dxmt) release, or a
   recent build of its main branch, installed into CrossOver or Yaagl with
   an NVAPI that reports the runner's card. The picker starts on the newest
-  release. Direct3D 12 is optional, and on CrossOver only. Each DXMT
+  release, or on Choose a build while the runner holds a build DXMT no
+  longer lists. Direct3D 12 is optional, and on CrossOver only. Each DXMT
   bottle gets DXMT's `nvapi64.dll` and `nvngx.dll`, and
   `DXMT_ENABLE_NVEXT=1` where it sets none, since games see no NVAPI
   without it; a bottle can take them from a CrossOver that already has
@@ -70,8 +71,8 @@ waits until it quits.
   that CrossOver 26.3 ships, have an NVAPI that names no card;
   installing Cuvee's DXMT replaces it.
 - **What games are told.** Each runner and bottle shows, layer by layer,
-  the card and driver that Wine's device list, DXGI and NVAPI tell games.
-  When every layer tells the picked card it says so, as in "Games are
+  the card and driver that Wine's device list, DXGI and NVAPI tell games,
+  each driver written as NVIDIA writes it. When every layer tells the picked card it says so, as in "Games are
   told RTX 4090". Otherwise "Left to do" lists each layer that tells
   something else, such as the Apple GPU, an old driver or no card at all,
   with one Queue button for each distinct fix. A layer each bottle decides
@@ -214,8 +215,9 @@ just sample
 
 opens the app on sample data: the engine on a made-up disk in your
 temporary folder, so no runner or bottle on your Mac changes;
-`just sample allStates` shows one of every state the window has. `just run` opens it on the real engine, which changes your
-runners and bottles when you apply. Its engine is built unoptimised and
+`just sample allStates` shows one of every state the window has.
+`just run` opens it on the real engine, which changes your runners and
+bottles when you apply. Its engine is built unoptimised and
 reads runners and bottles many times slower than a release, so
 `just run-release` builds `build/Cuvee.app` as `just bundle` does, without
 the update key, and opens it on the real engine. Use `just run` while
