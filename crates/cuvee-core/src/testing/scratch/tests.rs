@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{SHARED, build_key, remove, root, shared, shared_in, sweep, tempdir};
+use super::{SHARED, build_key, remove, root, shared, shared_in, sweep, sweep_with, tempdir};
+use rustix::process::Pid;
+
 use crate::dmg::Attached;
 use crate::dmg::testing::{make_image, mounts_under};
 
@@ -244,10 +246,35 @@ fn a_running_process_s_folder_stays_whoever_runs_it() {
 }
 
 #[test]
-fn an_earlier_process_with_this_process_s_id_is_cleared() {
+fn an_earlier_process_s_folder_with_this_process_s_id_waits_for_it() {
     let root = tempdir();
-    leftover(root.path(), &format!("{}-earlier", own()));
+    let earlier = format!("{}-earlier", own());
+    leftover(root.path(), &earlier);
     sweep(root.path(), own());
+    assert_eq!(names(root.path()), [earlier]);
+}
+
+/// A check that says every process is there, and one that says none is.
+fn there(_: Pid) -> bool {
+    true
+}
+fn gone(_: Pid) -> bool {
+    false
+}
+
+#[test]
+fn an_ended_process_s_folder_goes_only_when_both_checks_say_it_ended() {
+    let root = tempdir();
+    let name = format!("{ENDED}-stopped");
+    leftover(root.path(), &name);
+    for (runs, is) in [
+        (there as fn(Pid) -> bool, gone as fn(Pid) -> bool),
+        (gone, there),
+    ] {
+        sweep_with(root.path(), own(), runs, is);
+        assert_eq!(names(root.path()), std::slice::from_ref(&name));
+    }
+    sweep_with(root.path(), own(), gone, gone);
     assert_eq!(names(root.path()), Vec::<String>::new());
 }
 

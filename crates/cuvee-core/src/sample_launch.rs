@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use rustix::io::Errno;
-use rustix::process::{Pid, test_kill_process};
+use rustix::process::{Pid, getpriority_process, test_kill_process};
 
 use crate::error::{Error, Result};
 use crate::fsx;
@@ -54,7 +54,7 @@ fn copy_beside(built: &Path, own: u32) -> Result<PathBuf> {
     let (Some(disks), Some(name)) = (built.parent(), built.file_name()) else {
         return Err(refused("it names no folder".into()));
     };
-    sweep(disks, own);
+    sweep(disks);
     let mut copy_name = OsString::from(format!("{own}-"));
     copy_name.push(name);
     let copy = disks.join(copy_name);
@@ -74,9 +74,19 @@ fn copy_beside(built: &Path, own: u32) -> Result<PathBuf> {
 
 /// Removes the copies in `disks` whose launch has ended: each folder
 /// named `<pid>-…` after a process that is gone and holding the sample
-/// mark. A folder of this process's, or of a running one, stays, as does
-/// one that cannot be removed: the next launch tries again.
-fn sweep(disks: &Path, own: u32) {
+/// mark. A folder of a running process's, this one's included, stays, as
+/// does one that cannot be removed: the next launch tries again.
+fn sweep(disks: &Path) {
+    sweep_with(disks, running, exists);
+}
+
+/// [`sweep`], with `runs` and `is` the two checks of whether a process is
+/// there. A copy goes only when both say its launch is gone, so that one
+/// check wrong, as a mutant of it is under mutation testing, never removes
+/// the copy of a launch still running, another test run's included. The
+/// condition holds the two checks and nothing else: a third term joined by
+/// `&&` would let one mutant turn it into `a || (b && c)`.
+fn sweep_with(disks: &Path, runs: fn(Pid) -> bool, is: fn(Pid) -> bool) {
     let Ok(entries) = fsx::fs::read_dir(disks) else {
         return;
     };
@@ -84,7 +94,7 @@ fn sweep(disks: &Path, own: u32) {
         let Some(pid) = owner(&entry.file_name()) else {
             continue;
         };
-        if pid.as_raw_pid().cast_unsigned() != own && !running(pid) {
+        if !runs(pid) && !is(pid) {
             let _ = remove_copy(&entry.path());
         }
     }
@@ -175,6 +185,13 @@ pub(crate) fn owner(name: &OsStr) -> Option<Pid> {
 /// other answer counts as running, so nothing in use is removed.
 pub(crate) fn running(pid: Pid) -> bool {
     !matches!(test_kill_process(pid), Err(Errno::SRCH))
+}
+
+/// Whether process `pid` is there, asked apart from [`running`]:
+/// `getpriority` answers ESRCH only for a process that is gone, and needs
+/// no permission to ask about another user's.
+pub(crate) fn exists(pid: Pid) -> bool {
+    !matches!(getpriority_process(Some(pid)), Err(Errno::SRCH))
 }
 
 #[cfg(test)]
