@@ -287,6 +287,17 @@ fn only_a_pid_and_a_dash_name_a_launch() {
     }
 }
 
+/// launchd's id: a process of root's, which `kill` answers with EPERM.
+const LAUNCHD: i32 = 1;
+
+#[test]
+fn a_process_runs_until_it_ends_whoever_runs_it() {
+    let pid = |id: u32| Pid::from_raw(i32::try_from(id).unwrap()).unwrap();
+    assert!(running(pid(std::process::id())));
+    assert!(running(Pid::from_raw(LAUNCHD).unwrap()));
+    assert!(!running(pid(ended())));
+}
+
 /// A marked disk outside the sample disks, which no removal may reach.
 fn built_elsewhere() -> tempfile::TempDir {
     let dir = tempdir();
