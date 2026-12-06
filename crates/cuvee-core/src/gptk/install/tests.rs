@@ -382,7 +382,10 @@ fn an_identity_on_crossover_s_d3dmetal_is_kept_as_its_original_and_retired_for_t
         d3dmetal(ORIGINAL_SITE, 2)
     );
     assert!(
-        log.iter().any(|l| l.contains("no longer kept apart")),
+        log.iter().any(|l| l.ends_with(&format!(
+            "no longer kept apart, {}",
+            "since the kept GPTK holds the same file"
+        ))),
         "{log:?}"
     );
     assert_eq!(f.installed_d3dmetal(), d3dmetal(IDENTITY_SITE, 2));
@@ -638,7 +641,8 @@ fn another_build_of_apple_s_replaces_the_one_cuvee_installed() {
     let (done, log) = f.install(&next, OTHER_RELEASE);
     assert_eq!(done, Ok(Done::Changed), "{log:?}");
     assert!(
-        log.iter().any(|l| l.contains("no longer kept apart")),
+        log.iter()
+            .any(|l| l.ends_with(&format!("no longer kept apart, {}", "since it is the original of the Apple GPTK being replaced, which comes again with its download"))),
         "{log:?}"
     );
     assert_eq!(
@@ -659,4 +663,76 @@ fn a_record_of_a_kept_tree_that_is_gone_is_no_kept_tree() {
         panic!("restored a tree that is gone");
     };
     assert!(reason.contains("was never kept"), "{reason}");
+}
+
+/// CrossOver's own tree put back over the one Cuvee installed, with the
+/// identity original of Cuvee's build still kept, as after CrossOver is
+/// put back as it shipped while Cuvee's originals stay.
+fn shipped_again_with_apple_s_original_kept() -> Fixture {
+    let f = fixture();
+    f.existing(&Gptk::crossover(ORIGINAL_SITE, 1));
+    let payload = f.payload(&Gptk::image(ORIGINAL_SITE, 2));
+    assert_eq!(f.install(&payload, RELEASE).0, Ok(Done::Changed));
+    fs::remove_dir_all(f.dir()).unwrap();
+    f.existing(&Gptk::crossover(ORIGINAL_SITE, 1));
+    assert_eq!(f.source(), GptkSource::CodeWeavers);
+    assert_eq!(
+        fs::read(f.kept_identity()).unwrap(),
+        d3dmetal(ORIGINAL_SITE, 2)
+    );
+    f
+}
+
+#[test]
+fn the_identity_after_the_install_finds_the_new_build_patched_and_its_original_kept() {
+    let f = shipped_again_with_apple_s_original_kept();
+    let payload = f.payload(&Gptk::image(ORIGINAL_SITE, 2));
+    let (done, log) = f.install(&payload, RELEASE);
+    assert_eq!(done, Ok(Done::Changed), "{log:?}");
+    let report = patch::apply(&f.target(&f.dir()), &Codesigner(true));
+    assert_eq!(
+        (report.before, report.after, report.outcome),
+        (FileState::Patched, FileState::Patched, Outcome::Unchanged)
+    );
+    assert_eq!(f.installed_d3dmetal(), d3dmetal(IDENTITY_SITE, 2));
+    assert_eq!(
+        fs::read(f.kept_identity()).unwrap(),
+        d3dmetal(ORIGINAL_SITE, 2)
+    );
+}
+
+#[test]
+fn the_identity_before_the_install_refuses_the_build_the_install_then_patches() {
+    let f = shipped_again_with_apple_s_original_kept();
+    let report = patch::apply(&f.target(&f.dir()), &Codesigner(true));
+    let Outcome::Refused { reason } = report.outcome else {
+        panic!("{report:?}");
+    };
+    assert!(
+        reason.contains("holds the original of another build"),
+        "{reason}"
+    );
+    let payload = f.payload(&Gptk::image(ORIGINAL_SITE, 2));
+    assert_eq!(f.install(&payload, RELEASE).0, Ok(Done::Changed));
+    assert_eq!(
+        patch::status(&f.target(&f.dir()), &Codesigner(true)).after,
+        FileState::Patched
+    );
+}
+
+#[test]
+fn putting_crossover_s_tree_back_says_why_apple_s_original_goes() {
+    let f = fixture();
+    f.existing(&Gptk::crossover(ORIGINAL_SITE, 1));
+    let payload = f.payload(&Gptk::image(ORIGINAL_SITE, 2));
+    assert_eq!(f.install(&payload, RELEASE).0, Ok(Done::Changed));
+    let (done, log) = f.restore();
+    assert_eq!(done, Ok(Done::Changed), "{log:?}");
+    assert_eq!(f.installed_d3dmetal(), d3dmetal(ORIGINAL_SITE, 1));
+    assert!(!f.kept_identity().exists());
+    assert!(
+        log.iter()
+            .any(|l| l.ends_with(&format!("no longer kept apart, {}", "since it is the original of the Apple GPTK being replaced, which comes again with its download"))),
+        "{log:?}"
+    );
 }
