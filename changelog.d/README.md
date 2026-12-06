@@ -25,13 +25,19 @@ rest needing `main` merged in and CI run again.
 - The sections are `Breaking`, `Security`, `Fixed`, `Added` and `Changed`,
   and a release lists them in that order.
 - A change users do not notice (a refactor, a test, CI) needs no fragment.
+- Until the first release, no pull request adds a fragment of its own:
+  nobody has had a version to compare with. One fragment, kept by the
+  first release's own pull request, says in `Added` what that version
+  does, and changes as other pull requests land.
 
 `just check-changelog`, which `just check` and CI run, refuses a fragment
-with another name, a section the changelog does not have, an entry without a
-link, and anything that is neither a section nor an entry.
+with another name, an empty one, a section the changelog does not have, a
+section twice or with no entry, an entry without a link, and anything that
+is neither a section nor an entry.
 
 When a release is prepared, `just changelog-assemble <version>` writes the
 fragments into `CHANGELOG.md` as that version's section, the newest pull
 request first in each section, and removes them. It refuses a version that
-`Cargo.toml` does not carry yet and one the changelog already has. The
-release workflow takes the release notes from that section.
+`Cargo.toml` does not carry yet, one the changelog already has, and a
+release with no fragment. The release workflow takes the release notes from
+that section, with `just changelog-notes <version>`.

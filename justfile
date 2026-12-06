@@ -86,14 +86,10 @@ sample-disk scenario:
 sample-disks:
     cargo run -q -p xtask -- sample-disks
 
-# Rewrites THIRD_PARTY_NOTICES.txt from what the app links and the fonts it
-# bundles. Run after any change to Cargo.lock, the app's Swift packages or
-# its fonts. Needs cargo-about.
-[doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links and bundles.")]
+# Rewrites THIRD_PARTY_NOTICES.txt from what the app links. Run after any
+# change to Cargo.lock or the app's Swift packages. Needs cargo-about.
+[doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links.")]
 notices: (_notices "THIRD_PARTY_NOTICES.txt")
-
-# The fonts the app bundles, each folder with the licence of the fonts in it.
-app_fonts := "app/Sources/Cuvee/Resources/Fonts"
 
 # The Swift packages the app links, as SwiftPM pins them.
 app_resolved := "app/Package.resolved"
@@ -103,8 +99,8 @@ app_resolved := "app/Package.resolved"
 # was taken from, which must be the pinned one.
 app_licenses := "tools/release/licenses"
 
-# Fails when THIRD_PARTY_NOTICES.txt no longer matches Cargo.lock, the app's
-# Swift packages and its fonts.
+# Fails when THIRD_PARTY_NOTICES.txt no longer matches Cargo.lock and the
+# app's Swift packages.
 check-notices:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -121,10 +117,6 @@ check-notices:
 # names the package, its version and where the licence came from. A pin
 # without a licence file, a licence from another version, or a file for a
 # package no longer pinned fails.
-#
-# A font's licence is the licence file in its folder, appended in the same
-# shape as the crates' licences. Only licences named below are known; a
-# folder with fonts and no known licence fails rather than ship unnoticed.
 _notices output:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -161,26 +153,6 @@ _notices output:
             printf '\n'
         } >> "{{output}}"
     done
-    if [ -d "{{app_fonts}}" ]; then
-        # The folders holding fonts, in a stable order.
-        find "{{app_fonts}}" -type f \( -name '*.ttf' -o -name '*.otf' -o -name '*.ttc' \) -exec dirname {} \; | LC_ALL=C sort -u | while read -r folder; do
-            # The SIL Open Font License names itself in its first heading.
-            if [ -f "$folder/OFL.txt" ] && grep -q '^SIL OPEN FONT LICENSE Version 1.1' "$folder/OFL.txt"; then
-                licence="$folder/OFL.txt"
-                name="SIL Open Font License 1.1"
-            else
-                echo "$folder has fonts but no licence the notices know: add an OFL.txt, or teach _notices its licence" >&2
-                exit 1
-            fi
-            {
-                printf '\n-------------------------------------------------------------------------------\n%s\n\nUsed by:\n' "$name"
-                find "$folder" -maxdepth 1 -type f \( -name '*.ttf' -o -name '*.otf' -o -name '*.ttc' \) -exec basename {} \; | LC_ALL=C sort | sed 's/^/  /'
-                printf '\n'
-                tr -d '\r' < "$licence"
-                printf '\n'
-            } >> "{{output}}"
-        done
-    fi
 
 # How many mutants `just mutants` tests at a time: CARGO_MUTANTS_JOBS when it
 # is set, else 4. cargo-mutants takes `-j`/`--jobs` over the variable, so
