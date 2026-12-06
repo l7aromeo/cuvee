@@ -26,6 +26,7 @@ use rustix::process::getppid;
 use tempfile::TempDir;
 
 use crate::dmg;
+use crate::dmg::testing::Volume;
 use crate::sample_launch::{owner, running};
 
 /// The folder in the system's temporary folder that holds every test
@@ -37,6 +38,13 @@ const SHARED: &str = "shared";
 /// Marks a folder a sweep has taken for removal, after the sweeping
 /// process's id: no other sweep touches it while that process runs.
 const CLAIMED: &str = "removing";
+/// macOS's tool that unmounts a volume by its mount point.
+const UMOUNT: &str = "/sbin/umount";
+/// Unmounts a leftover even while a file in it is open. Only a volume
+/// mounted in a folder a sweep has claimed is unmounted: the process that
+/// made the folder has ended, so whatever holds the volume is a leftover
+/// too.
+const FORCE: &str = "-f";
 /// macOS's tools for file flags and permissions.
 const CHFLAGS: &str = "/usr/bin/chflags";
 const CHMOD: &str = "/bin/chmod";
@@ -182,17 +190,14 @@ pub(crate) fn sweep(root: &Path, own: u32) {
     }
 }
 
-/// Removes `folder`, an ended process's folder in `root`. Another sweep
-/// may be removing it at the same time: the one that renames it first,
-/// to `<own>-removing-<name>`, removes it, and the other leaves it.
+/// Removes `folder`, an ended process's folder in `root`, after detaching
+/// every disk image still mounted in it. Another sweep may be removing it
+/// at the same time: the one that renames it first, to
+/// `<own>-removing-<name>`, removes it, and the other leaves it.
 fn remove(root: &Path, folder: &Path, own: u32) {
     // What a passing process leaves: its folder, empty.
     if std::fs::remove_dir(folder).is_ok() {
         return;
-    }
-    for mount in dmg::testing::mounts_under(folder) {
-        // A failure shows below: removing a folder with a mount in it fails.
-        let _ = dmg::detach(&mount);
     }
     let Some(name) = folder.file_name() else {
         return;
@@ -211,11 +216,40 @@ fn remove(root: &Path, folder: &Path, own: u32) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return,
         Err(e) => panic!("{}", stuck(folder, &e)),
     }
+    // Detached only once claimed, so no other sweep works on it meanwhile.
+    for volume in dmg::testing::volumes_under(&claimed) {
+        // A failure shows below: removing a folder with a mount in it fails.
+        detach(&volume);
+    }
     if std::fs::remove_dir_all(&claimed).is_err() {
         unlock(&claimed, EVERYTHING);
         if let Err(e) = std::fs::remove_dir_all(&claimed) {
             panic!("{}", stuck(&claimed, &e));
         }
+    }
+}
+
+/// Detaches `volume`, a disk image a test left mounted in a folder this
+/// sweep has claimed. hdiutil cannot detach a volume whose mount point was
+/// renamed after it was mounted (it answers "Resource busy", with `-force`
+/// too), as claiming does, so the volume is unmounted by its mount point
+/// first and its device detached after. The device is detached only once
+/// that unmount succeeded: until it is detached, the image keeps it, so it
+/// cannot name another disk by then. The sweep detaches on its own rather
+/// than through [`dmg::detach`], the code under test, so that what a broken
+/// build of that leaves, such as a mutant's, the next build's sweep still
+/// clears.
+fn detach(volume: &Volume) {
+    let unmounted = Command::new(UMOUNT)
+        .arg(FORCE)
+        .arg(&volume.mount)
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if unmounted {
+        let _ = Command::new(crate::fsx::HDIUTIL)
+            .arg("detach")
+            .arg(&volume.device)
+            .output();
     }
 }
 
@@ -241,8 +275,8 @@ fn stuck(path: &Path, error: &io::Error) -> String {
     let path = path.display();
     format!(
         "test leftovers in {path} cannot be removed: {error}. Clear them by hand: \
-         detach each image `mount | grep cuvee-tests` lists with \
-         `hdiutil detach -force <mount>`, then run `chflags -R nouchg {path}`, \
+         for each volume `mount | grep cuvee-tests` lists, run `umount -f <mount>` \
+         and `hdiutil detach <device>`, then run `chflags -R nouchg {path}`, \
          `chmod -R u+rwx {path}` and `rm -rf {path}`."
     )
 }

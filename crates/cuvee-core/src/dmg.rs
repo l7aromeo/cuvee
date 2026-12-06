@@ -302,11 +302,20 @@ pub(crate) mod testing {
     /// macOS's tool that prints the kernel's mount table.
     const MOUNT: &str = "/sbin/mount";
 
-    /// The mount points under `dir` in the kernel's mount table, as `mount`
-    /// prints it: one line per volume, `<device> on <path> (<options>)`.
-    /// hdiutil's own list can leave out an attached image while another is
-    /// being attached or detached.
-    pub(crate) fn mounts_under(dir: &Path) -> Vec<PathBuf> {
+    /// A volume in the kernel's mount table.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) struct Volume {
+        /// Its device node, such as `/dev/disk4s2`.
+        pub(crate) device: PathBuf,
+        /// Where it is mounted.
+        pub(crate) mount: PathBuf,
+    }
+
+    /// The volumes mounted under `dir` in the kernel's mount table, as
+    /// `mount` prints it: one line per volume, `<device> on <path>
+    /// (<options>)`. hdiutil's own list can leave out an attached image
+    /// while another is being attached or detached.
+    pub(crate) fn volumes_under(dir: &Path) -> Vec<Volume> {
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         let output = Command::new(MOUNT).output().unwrap();
         assert!(output.status.success(), "mount failed");
@@ -314,11 +323,22 @@ pub(crate) mod testing {
             .unwrap()
             .lines()
             .filter_map(|line| {
-                let (_, rest) = line.split_once(" on ")?;
+                let (device, rest) = line.split_once(" on ")?;
                 let (path, _) = rest.rsplit_once(" (")?;
-                Some(PathBuf::from(path))
+                Some(Volume {
+                    device: PathBuf::from(device),
+                    mount: PathBuf::from(path),
+                })
             })
-            .filter(|path| path.starts_with(&dir))
+            .filter(|volume| volume.mount.starts_with(&dir))
+            .collect()
+    }
+
+    /// The mount points under `dir`, as [`volumes_under`] reads them.
+    pub(crate) fn mounts_under(dir: &Path) -> Vec<PathBuf> {
+        volumes_under(dir)
+            .into_iter()
+            .map(|volume| volume.mount)
             .collect()
     }
 }
