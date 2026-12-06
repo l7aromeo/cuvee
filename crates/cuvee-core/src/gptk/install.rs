@@ -318,8 +318,8 @@ pub(crate) fn install(
     // holds it for good, or where it is the original of a tree Cuvee
     // installed: Apple's file, which comes again with its download.
     let cuvee = matches!(source, GptkSource::Cuvee { .. });
-    let retire = redundant_keep(&target, original.as_ref())
-        || cuvee && redundant_keep(&target, current.ok().flatten().as_ref());
+    let kept_holds_it = redundant_keep(&target, original.as_ref());
+    let retire = kept_holds_it || cuvee && redundant_keep(&target, current.ok().flatten().as_ref());
     let incoming_d3dmetal = payload
         .external()
         .join(FRAMEWORK)
@@ -339,7 +339,12 @@ pub(crate) fn install(
         keep_tree(work, &dir, &kept, original.as_ref())?;
     }
     if retire {
-        retire_keep(work, &target)?;
+        let why = if kept_holds_it {
+            KEPT_TREE_HOLDS_IT
+        } else {
+            DOWNLOAD_BRINGS_IT
+        };
+        retire_keep(work, &target, why)?;
     }
     let keep_existed = target.keep.binary.exists();
     let incoming = tree::incoming(&dir);
@@ -478,14 +483,21 @@ fn put_original(target: &Target, files: &Files, dir: &Path, copy: &Path) -> Resu
     Ok(())
 }
 
-/// Removes D3DMetal's kept identity original, which the kept GPTK tree
-/// holds too, so the new build's original can be kept.
-fn retire_keep(work: &Work, target: &Target) -> Result<(), Stop> {
+/// Why D3DMetal's identity original need not stay kept: the kept GPTK
+/// tree holds the same file.
+const KEPT_TREE_HOLDS_IT: &str = "since the kept GPTK holds the same file";
+/// Why D3DMetal's identity original need not stay kept: it is the original
+/// of Apple's GPTK, which its download brings again.
+const DOWNLOAD_BRINGS_IT: &str = "since it is the original of the Apple GPTK being replaced, which comes again with its download";
+
+/// Removes D3DMetal's kept identity original, which is redundant for the
+/// reason `why` gives, so another build's original can be kept.
+fn retire_keep(work: &Work, target: &Target, why: &str) -> Result<(), Stop> {
     for file in std::iter::once(&target.keep.binary).chain(&target.keep.companions) {
         fsx::remove_if_present(file).map_err(Stop::Failed)?;
     }
     (work.log)(&format!(
-        "{}: no longer kept apart, since the kept GPTK holds the same file",
+        "{}: no longer kept apart, {why}",
         target.keep.binary.display()
     ));
     Ok(())
@@ -647,7 +659,7 @@ pub(crate) fn restore(work: &Work) -> Result<Done, Stop> {
     if redundant_keep(&target, replaced.as_ref()) {
         let restored = fs::read(&target.installed.binary).ok();
         if restored != replaced {
-            retire_keep(work, &target).map_err(|stop| match stop {
+            retire_keep(work, &target, DOWNLOAD_BRINGS_IT).map_err(|stop| match stop {
                 Stop::Refused(why) | Stop::Failed(why) => {
                     Stop::Failed(format!("CrossOver's own GPTK is back, but {why}"))
                 }
