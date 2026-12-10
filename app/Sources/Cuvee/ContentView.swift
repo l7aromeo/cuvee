@@ -13,6 +13,12 @@ enum WindowMetrics {
     /// "What games are told" with most of its Components.
     static let defaultWidth: CGFloat = 1040
     static let defaultHeight: CGFloat = 860
+
+    /// The size the window opens at with no saved frame: the default, or
+    /// the minimum when a sample run asks for it.
+    static func opening(atMinimum: Bool) -> CGSize {
+        atMinimum ? CGSize(width: minWidth, height: minHeight) : CGSize(width: defaultWidth, height: defaultHeight)
+    }
 }
 
 /// The window's minimum size, the same whether it shows the launch gate or

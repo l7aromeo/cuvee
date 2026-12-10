@@ -42,7 +42,7 @@ struct CuveeApp: App {
         .restorationBehavior(LaunchArguments.current.keepsWindowState ? .automatic : .disabled)
         // With no saved frame the window opens at this size: the scene
         // does not take its content's ideal size.
-        .defaultSize(width: WindowMetrics.defaultWidth, height: WindowMetrics.defaultHeight)
+        .defaultSize(WindowMetrics.opening(atMinimum: LaunchArguments.current.opensAtMinimum))
         .windowResizability(.contentMinSize)
         // One bar with the window: no title (the sidebar carries the
         // wordmark), and the page runs up under the traffic lights.

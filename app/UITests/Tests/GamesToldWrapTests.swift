@@ -14,42 +14,31 @@ final class GamesToldWrapTests: UITestCase {
     /// tells after a dot, if it tells anything, and the chip's tooltip after
     /// a colon.
     static let layers = ["Wine", "DXGI", "NVAPI"]
-    /// How far left the window's lower right corner is dragged: further than
-    /// any screen is wide, so the window stops at its minimum width.
-    static let narrowing: CGFloat = 4000
-    /// How far in from the window's lower right corner the drag starts, to
-    /// land on its resize edge rather than outside the window.
-    static let cornerInset: CGFloat = 3
-    /// How long the corner is held before the drag, for the window to take
-    /// it as a resize.
-    static let hold: TimeInterval = 0.2
+    /// The window's minimum width, which the app asks for.
+    static let minimumWidth: CGFloat = 860
+    /// Opens the window at its minimum size: a UI test's drag of the
+    /// window's corner does not resize it.
+    static let atMinimum = "--sample-window=minimum"
     /// How far two frames may differ and still be the same: the window's
     /// scale rounds them.
     static let tolerance: CGFloat = 2
 
     func testTheChipsWrapUnderTheTitleWhichKeepsOneLine() throws {
-        let app = try launchListed()
-        app.buttons.labeled(Self.runner).click()
-        let card = app.descendants(matching: .any).identified(AccessibilityID.runnerGamesSee)
-        XCTAssertTrue(card.waitForExistence(timeout: Self.timeout))
-        let title = card.staticTexts.showing(Self.title)
-        XCTAssertTrue(title.waitForExistence(timeout: Self.timeout))
-        let chips = Self.layers.map {
-            card.descendants(matching: .any)
-                .matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "\($0) · ", "\($0): "))
-                .firstMatch
-        }
-        XCTAssertTrue(chips.allSatisfy { $0.waitForExistence(timeout: Self.timeout) }, "a layer shows no chip")
-        // The title as the window opens, wide enough for it on any screen.
-        let line = title.frame
+        // The title at the window's default size, wide enough for it on any
+        // screen.
+        let wide = try launchListed()
+        let line = try card(in: wide).title.frame
+        wide.terminate()
 
-        // As narrow as the window goes. The window opens wider than its
-        // minimum, but a small screen, such as CI's, may already wrap the
-        // chips, so only how they sit at the minimum is checked.
+        // As narrow as the window goes. A small screen, such as CI's, may
+        // wrap the chips at the default size already, so only how they sit
+        // at the minimum is checked.
+        let app = try launchListed([Self.atMinimum])
+        let (title, chips) = try card(in: app)
         let window = app.windows.firstMatch
-        let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1))
-            .withOffset(CGVector(dx: -Self.cornerInset, dy: -Self.cornerInset))
-        corner.press(forDuration: Self.hold, thenDragTo: corner.withOffset(CGVector(dx: -Self.narrowing, dy: 0)))
+        XCTAssertEqual(
+            window.frame.width, Self.minimumWidth, accuracy: Self.tolerance,
+            "the window did not open at its minimum width")
         XCTAssertTrue(
             wait { self.rows(of: chips) > 1 },
             "the chips did not wrap at the window's minimum width: window \(window.frame), chips \(chips.map(\.frame))")
@@ -62,6 +51,23 @@ final class GamesToldWrapTests: UITestCase {
         XCTAssertTrue(
             chips.allSatisfy { $0.frame.minY >= narrow.maxY },
             "a chip sits beside the title: title \(narrow), chips \(chips.map(\.frame))")
+    }
+
+    /// Opens the runner's page and waits for the card's title and each
+    /// layer's chip.
+    private func card(in app: XCUIApplication) throws -> (title: XCUIElement, chips: [XCUIElement]) {
+        app.buttons.labeled(Self.runner).click()
+        let card = app.descendants(matching: .any).identified(AccessibilityID.runnerGamesSee)
+        XCTAssertTrue(card.waitForExistence(timeout: Self.timeout))
+        let title = card.staticTexts.showing(Self.title)
+        XCTAssertTrue(title.waitForExistence(timeout: Self.timeout))
+        let chips = Self.layers.map {
+            card.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "\($0) · ", "\($0): "))
+                .firstMatch
+        }
+        XCTAssertTrue(chips.allSatisfy { $0.waitForExistence(timeout: Self.timeout) }, "a layer shows no chip")
+        return (title, chips)
     }
 
     /// How many rows `chips` sit on: frames whose tops differ by more than
