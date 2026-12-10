@@ -29,11 +29,13 @@ mod net;
 mod patch;
 mod paths;
 mod pattern;
+mod pe;
 #[cfg(test)]
 mod real;
 mod report;
 mod runner;
 mod sample_launch;
+mod script;
 mod signing;
 mod sites;
 /// Found by `just check-release-lib` in an engine library built with test
@@ -49,6 +51,7 @@ static CUVEE_TEST_SUPPORT: u8 = 0;
     reason = "test support: a panic is the test's failure"
 )]
 pub mod testing;
+mod wineloader;
 mod winereg;
 mod yaagl;
 

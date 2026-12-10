@@ -43,7 +43,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
                 kind: .crossover, name: "CrossOver", path: world.crossOver, version: "27.0.0.1",
                 wineVersion: nil, wine: .missing,
                 wineParts: [WinePart("winemac.so", .missing), WinePart("win32u.so", .missing)],
-                gptk: .notApplicable, gptkFolders: [], dxmt: .absent, blockers: [])
+                gptk: .notApplicable, gptkFolders: [], dxmt: .absent, wineloader: .missing, blockers: [])
         ])
 
     let bottles = try await world.engine.listBottles()
@@ -248,7 +248,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let runner = CuveeBackend.Runner(
         kind: .yaagl, name: "Yaagl OS", path: "/Library/Yaagl OS", version: nil, wineVersion: "11.8",
         wine: report(.unsupported(reason: reason)), card: nil, earlierCard: nil, gptk: [], dxmtPresent: false,
-        renderBackend: nil,
+        renderBackend: nil, wineloader: nil,
         blockers: [])
 
     #expect(
@@ -263,7 +263,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let runner = CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
         wine: report(.patchedEarlierIdentity), card: nil, earlierCard: .rtx5090, gptk: [], dxmtPresent: false,
-        renderBackend: nil, blockers: [])
+        renderBackend: nil, wineloader: nil, blockers: [])
     let mapped = BackendEngine.runner(runner)
     #expect(mapped.wine == .patchedEarlierIdentity)
     #expect(mapped.earlierCard == .rtx5090)
@@ -291,7 +291,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
                 dir: "/Apps/CrossOver.app/lib/apple_gptk3", d3dmetalVersion: nil, identity: report(.missing), card: nil,
                 kind: .fallback, source: .unrecognised(reason: "no D3DMetal"), originalKept: false, dlls: []),
         ],
-        dxmtPresent: true, renderBackend: nil, blockers: blockers)
+        dxmtPresent: true, renderBackend: nil, wineloader: nil, blockers: blockers)
 
     let dxmt = DxmtView(
         dir: "/Apps/CrossOver.app/lib/dxmt", source: .vendor, nvapi: .asShipped(why: "not patched yet"), d3d12: false,
@@ -518,7 +518,8 @@ func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
                 file("winemac.so", before: .original, after: .patched),
                 file("dxmt.conf", before: .missing, after: .ownValues(keys: ["dxgi.customDeviceDesc"])),
             ]),
-        card: nil, earlierCard: nil, gptk: [], dxmtPresent: true, renderBackend: .other(name: "wined3d"), blockers: [])
+        card: nil, earlierCard: nil, gptk: [], dxmtPresent: true, renderBackend: .other(name: "wined3d"),
+        wineloader: nil, blockers: [])
 
     let mapped = BackendEngine.runner(runner)
 
@@ -781,6 +782,7 @@ func anOriginalCountsAsKeptForTheFolderCrossOverUses(_ folders: [GptkFolder], _ 
     let runner = CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
         wine: report(.original), card: nil, earlierCard: nil, gptk: folders, dxmtPresent: false, renderBackend: nil,
+        wineloader: nil,
         blockers: [])
     #expect(BackendEngine.runner(runner).gptkOriginalKept == kept)
 }
@@ -843,7 +845,7 @@ private struct StampedEngine: PatchEngine {
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
         wine: report(.original), card: nil, earlierCard: nil,
         gptk: [folder(.current, .cuvee(release: "4.0 beta 3"), kept: true)],
-        dxmtPresent: false, renderBackend: nil, blockers: [])
+        dxmtPresent: false, renderBackend: nil, wineloader: nil, blockers: [])
     let model = AppModel(
         engine: StampedEngine(runner: BackendEngine.runner(stamped)), sessionStore: MemorySessionStore(madeUpSession),
         termsStore: MemoryTermsStore(accepted: true), isSampleData: false)
@@ -877,6 +879,30 @@ private func current(_ source: GptkSource, version: String?) -> GptkFolder {
     let runner = CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "26.3.0", wineVersion: "11.0",
         wine: report(.original), card: nil, earlierCard: nil, gptk: [current(.codeWeavers, version: "4.0b3")],
-        dxmtPresent: false, renderBackend: nil, blockers: [])
+        dxmtPresent: false, renderBackend: nil, wineloader: nil, blockers: [])
     #expect(BackendEngine.runner(runner).gptkFolders.map(\.version) == ["4.0 beta 3"])
+}
+
+@Test(arguments: [
+    (PatchSummary.patched, PatchState.patched),
+    (.partlyPatched, .partlyPatched),
+    (.patchedUnsigned, .patchedUnsigned),
+    (.original, .original),
+])
+func theWineloaderStateComesAcrossAsTheEngineSummedItUp(_ summary: PatchSummary, _ state: PatchState) {
+    let runner = CuveeBackend.Runner(
+        kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "26.3.0.1", wineVersion: "11.0",
+        wine: report(.original), card: nil, earlierCard: nil, gptk: [], dxmtPresent: false, renderBackend: nil,
+        wineloader: report(summary), blockers: [])
+    #expect(BackendEngine.runner(runner).wineloader == state)
+}
+
+@Test(arguments: [(true, "Hiding WINELOADER from games"), (false, "Putting WINELOADER back")])
+func theWineloaderJobReachesTheEngineAsQueued(_ hidden: Bool, _ step: String) async throws {
+    let world = try MadeUpWorld()
+    try world.addCrossOver()
+    let (events, error) = await drain(world.engine.run(.setWineloaderHidden(runner: world.crossOver, hidden: hidden)))
+    #expect(error == nil)
+    #expect(events.first == .step(step))
+    #expect(events.contains { if case .finished(world.crossOver, _) = $0 { true } else { false } })
 }

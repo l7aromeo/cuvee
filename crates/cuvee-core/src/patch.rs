@@ -1,6 +1,8 @@
-//! The patch engine: finds each site in a Mach-O binary, tells original from
-//! patched from anything else, replaces bytes atomically, keeps the
-//! untouched file once, re-signs, and restores.
+//! The patch engine: finds each site in a Mach-O binary or a Windows DLL,
+//! tells original from patched from anything else, replaces bytes
+//! atomically, keeps the untouched file once, re-signs a Mach-O (a DLL is
+//! left unsigned, as its vendor's signature no longer covers it), and
+//! restores.
 //!
 //! The engine prefers refusing to guessing. A site must be found exactly
 //! once and must hold bytes it knows; a kept file goes back only onto the
@@ -12,9 +14,11 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use crate::authenticode;
 use crate::fsx;
 use crate::macho::{self, Image};
 use crate::pattern::Pattern;
+use crate::pe;
 use crate::report::{FileReport, FileState, Outcome, WRITTEN_AGAIN_UNCHANGED};
 
 /// Signs and checks binaries. The engine signs after every change because
@@ -70,6 +74,25 @@ pub(crate) enum Locator {
         before: Pattern,
         after: Pattern,
     },
+    /// A UTF-16 string of a Windows DLL, terminator included, in `section`:
+    /// a whole name, not the end of a longer one (the unit before it is no
+    /// capital, digit or underscore) and at an even offset, as wide
+    /// strings are kept.
+    Utf16Name {
+        section: &'static str,
+        copies: Copies,
+    },
+}
+
+/// How many times a [`Locator::Utf16Name`] is in its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Copies {
+    /// Exactly once, in an image that is not ARM64X.
+    Only,
+    /// Exactly twice in an ARM64X image, which keeps a constant once for
+    /// its arm64 code and once for its ARM64EC code; both hold the same
+    /// form, and the site is the copy at this index, in file order.
+    Arm64x(usize),
 }
 
 /// Bytes the engine replaces, and every form it accepts there.
@@ -141,7 +164,7 @@ pub(crate) struct Inspection {
 
 impl Inspection {
     pub(crate) fn of(data: Vec<u8>, sites: &[Site]) -> Inspection {
-        let image = match Image::parse(&data) {
+        let image = match Parsed::of(&data) {
             Ok(image) => image,
             Err(reason) => return Inspection::unrecognised(data, reason),
         };
@@ -269,14 +292,47 @@ fn judge(located: &[Located], earlier_count: usize) -> FileState {
     }
 }
 
-fn locate(data: &[u8], image: &Image, site: &Site) -> Result<Located, String> {
+/// A binary's layout, by its format.
+enum Parsed {
+    MachO(Image),
+    Pe(pe::Image),
+}
+
+impl Parsed {
+    fn of(data: &[u8]) -> Result<Parsed, String> {
+        if pe::looks_like_pe(data) {
+            pe::Image::parse(data).map(Parsed::Pe)
+        } else {
+            Image::parse(data).map(Parsed::MachO)
+        }
+    }
+}
+
+/// Whether the UTF-16 string at `at` in `haystack` starts a name rather
+/// than ending a longer one, such as `CX_WINELOADER` for `WINELOADER`.
+fn whole_name(haystack: &[u8], at: usize) -> bool {
+    let Some(before) = at.checked_sub(2).and_then(|b| haystack.get(b..at)) else {
+        return true;
+    };
+    let unit = u16::from_le_bytes([before[0], before[1]]);
+    !char::from_u32(u32::from(unit))
+        .is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Every form a site may hold, as patterns.
+fn forms(site: &Site) -> impl Iterator<Item = Pattern> + '_ {
+    std::iter::once(site.original.clone()).chain(
+        std::iter::once(&site.current)
+            .chain(site.earlier.iter().flatten())
+            .map(|form| Pattern::exact(form)),
+    )
+}
+
+fn locate(data: &[u8], image: &Parsed, site: &Site) -> Result<Located, String> {
     let len = site.len();
     let offset = match &site.locator {
         Locator::Unique => {
-            let mut hits: BTreeSet<usize> = site.original.find_all(data).into_iter().collect();
-            for form in std::iter::once(&site.current).chain(site.earlier.iter().flatten()) {
-                hits.extend(Pattern::exact(form).find_all(data));
-            }
+            let hits: BTreeSet<usize> = forms(site).flat_map(|f| f.find_all(data)).collect();
             match hits.len() {
                 1 => hits.into_iter().next().unwrap_or_default(),
                 0 => return Err("not found in the file".into()),
@@ -289,6 +345,9 @@ fn locate(data: &[u8], image: &Image, site: &Site) -> Result<Located, String> {
             before,
             after,
         } => {
+            let Parsed::MachO(image) = image else {
+                return Err("the file is not a Mach-O binary".into());
+            };
             let range = image
                 .section(segment, section)
                 .ok_or_else(|| format!("the file has no {segment},{section} section"))?
@@ -310,6 +369,7 @@ fn locate(data: &[u8], image: &Image, site: &Site) -> Result<Located, String> {
                 }
             }
         }
+        Locator::Utf16Name { section, copies } => locate_name(data, image, site, section, *copies)?,
     };
     let bytes = data.get(offset..offset + len).unwrap_or_default();
     let original = site.original.matches_at(data, offset);
@@ -329,6 +389,61 @@ fn locate(data: &[u8], image: &Image, site: &Site) -> Result<Located, String> {
         Err(format!(
             "the bytes at {offset:#x} are neither the original nor a known patch"
         ))
+    }
+}
+
+/// Where a [`Locator::Utf16Name`] site is, or why it cannot be told.
+fn locate_name(
+    data: &[u8],
+    image: &Parsed,
+    site: &Site,
+    section: &str,
+    copies: Copies,
+) -> Result<usize, String> {
+    let Parsed::Pe(image) = image else {
+        return Err("the file is not a Windows DLL".into());
+    };
+    let range = image
+        .section(section)
+        .ok_or_else(|| format!("the file has no one {section} section"))?
+        .file
+        .clone();
+    let haystack = data.get(range.clone()).unwrap_or_default();
+    let hits: Vec<usize> = forms(site)
+        .flat_map(|f| f.find_all(haystack))
+        // Wide strings are 2-byte aligned within their section.
+        .filter(|&at| at % 2 == 0 && whole_name(haystack, at))
+        .collect::<BTreeSet<usize>>()
+        .into_iter()
+        .map(|at| range.start + at)
+        .collect();
+    match (copies, hits.as_slice()) {
+        (Copies::Only, _) if image.is_arm64x() => {
+            Err("an ARM64X image holds it twice, once for each half".into())
+        }
+        (Copies::Only, [at]) => Ok(*at),
+        (Copies::Only, []) | (Copies::Arm64x(_), []) => Err("not found in the file".into()),
+        (Copies::Only, many) => Err(format!(
+            "found {} times, so which one to patch is unknown",
+            many.len()
+        )),
+        (Copies::Arm64x(_), _) if !image.is_arm64x() => {
+            Err("found twice only in an ARM64X image, which this is not".into())
+        }
+        (Copies::Arm64x(index), [first, second]) => {
+            let len = site.len();
+            if data.get(*first..first + len) != data.get(*second..second + len) {
+                return Err("its two copies hold different forms".into());
+            }
+            [*first, *second]
+                .get(index)
+                .copied()
+                .ok_or_else(|| format!("an ARM64X image has no copy {index} of two"))
+        }
+        (Copies::Arm64x(_), other) => Err(format!(
+            "found {} times where an ARM64X image holds it twice",
+            other.len()
+        )),
     }
 }
 
@@ -398,7 +513,7 @@ impl Target {
     /// verify (the process stopped between writing and signing) is told
     /// apart, since macOS refuses to load it.
     fn judge(&self, installed: &Inspection, signer: &dyn Signer) -> FileState {
-        if installed.state == FileState::Patched && signer.verify(&self.sign_path).is_err() {
+        if installed.state == FileState::Patched && !self.signature_holds(&installed.data, signer) {
             FileState::PatchedUnsigned
         } else {
             installed.state.clone()
@@ -410,6 +525,17 @@ impl Target {
             Ok(Some(i)) => self.judge(&i, signer),
             Ok(None) => FileState::Missing,
             Err(reason) => FileState::Unrecognised { reason },
+        }
+    }
+
+    /// Whether the installed file, holding `data`, may load: a Mach-O
+    /// whose signature verifies, or a DLL without a signature or with one
+    /// that still covers it.
+    fn signature_holds(&self, data: &[u8], signer: &dyn Signer) -> bool {
+        if pe::looks_like_pe(data) {
+            !authenticode::is_signed(data) || authenticode::digest_holds(data)
+        } else {
+            signer.verify(&self.sign_path).is_ok()
         }
     }
 
@@ -548,6 +674,9 @@ fn install(
     done: Outcome,
 ) -> Outcome {
     let binary = &target.installed.binary;
+    if pe::looks_like_pe(&bytes) {
+        return install_unsigned_dll(binary, &bytes, done);
+    }
     if target.signs_itself() {
         let copy = fsx::temp_path(binary);
         // codesign names an ad hoc signature after the file unless told;
@@ -599,6 +728,36 @@ fn install(
                         "it could not be re-signed ({why}), and putting it back failed too: {e}"
                     ),
                 },
+            }
+        }
+    }
+}
+
+/// Puts `bytes`, a Windows DLL, in place without the signature it carries,
+/// which no longer covers it: written as a copy beside it, checked, then
+/// renamed over it.
+fn install_unsigned_dll(binary: &Path, bytes: &[u8], done: Outcome) -> Outcome {
+    let copy = fsx::temp_path(binary);
+    let written = (|| -> Result<(), String> {
+        let unsigned = authenticode::unsigned(bytes)
+            .map_err(|e| format!("its signature could not be taken off: {e}"))?;
+        let permissions = fs::metadata(binary)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        fsx::write_new(&copy, &unsigned, Some(permissions)).map_err(|e| e.to_string())?;
+        let check = fs::read(&copy).map_err(|e| e.to_string())?;
+        pe::Image::parse(&check)?;
+        if check != unsigned {
+            return Err("the copy written does not read back as written".into());
+        }
+        fsx::rename(&copy, binary).map_err(|e| e.to_string())
+    })();
+    match written {
+        Ok(()) => done,
+        Err(why) => {
+            let _ = fs::remove_file(&copy);
+            Outcome::Failed {
+                reason: format!("it could not be written ({why}), so it was left as it was"),
             }
         }
     }
@@ -691,7 +850,11 @@ fn same_build(a: &Inspection, b: &Inspection) -> Result<(), String> {
     }
     let mut masked = a.site_ranges();
     masked.extend(b.site_ranges());
-    macho::same_build(&a.data, &b.data, &masked)
+    if pe::looks_like_pe(&a.data) {
+        pe::same_build(&a.data, &b.data, &masked)
+    } else {
+        macho::same_build(&a.data, &b.data, &masked)
+    }
 }
 
 pub(crate) fn restore(target: &Target, signer: &dyn Signer) -> FileReport {
@@ -779,7 +942,7 @@ fn put_back(
     })();
     match written {
         Ok(()) => Outcome::Restored {
-            signature_verified: signer.verify(&target.sign_path).is_ok(),
+            signature_verified: target.signature_holds(&kept.data, signer),
         },
         Err(reason) => {
             let reason = match companions.put_back() {

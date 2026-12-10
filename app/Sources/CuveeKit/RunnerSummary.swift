@@ -162,11 +162,23 @@ extension AppModel {
         }
     }
 
-    /// The sections in which a runner has a row: GPU identity always, GPTK
-    /// and DXMT where it has a place for them.
+    /// The sections in which a runner has something to change: GPU
+    /// identity always, GPTK and DXMT where it has a place for them, and
+    /// hiding WINELOADER on CrossOver.
     public func sections(of runner: Runner) -> [PatchSection] {
         PatchSection.allCases.filter { section in runners(in: section).contains { $0.path == runner.path } }
     }
+
+    /// A runner's sections in the order its Components card shows them:
+    /// what games are told of the runner first, the graphics components
+    /// after.
+    public func componentRows(of runner: Runner) -> [PatchSection] {
+        let sections = sections(of: runner)
+        return Self.componentOrder.filter(sections.contains)
+    }
+
+    /// The Components card's order of rows.
+    static let componentOrder: [PatchSection] = [.wine, .wineloader, .gptk, .dxmt]
 
     /// The row on a runner's page that shows the running download: the
     /// runner's own row of the download's section when the job is for it,

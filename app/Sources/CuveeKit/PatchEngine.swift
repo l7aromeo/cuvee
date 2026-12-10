@@ -30,6 +30,9 @@ public enum Job: Sendable, Equatable {
         cards: [URL: Card] = [:])
     /// Put back what an earlier DXMT install replaced.
     case restoreDXMT(runners: [URL], bottles: [URL])
+    /// Hide WINELOADER from the games of a CrossOver, or show it again by
+    /// putting the kept originals back.
+    case setWineloaderHidden(runner: URL, hidden: Bool)
 
     /// Every install and bottle the job writes to, runners first.
     public var targets: [URL] { runners + bottles }
@@ -37,7 +40,9 @@ public enum Job: Sendable, Equatable {
     /// The installs the job writes to.
     public var runners: [URL] {
         switch self {
-        case .applyWineIdentity(let runner, _, _), .restoreWineIdentity(let runner, _): [runner]
+        case .applyWineIdentity(let runner, _, _), .restoreWineIdentity(let runner, _),
+            .setWineloaderHidden(let runner, _):
+            [runner]
         case .installGPTK(_, _, let runners, _, _), .restoreGPTK(let runners, _),
             .installDXMT(_, _, let runners, _, _), .restoreDXMT(let runners, _):
             runners
@@ -51,6 +56,7 @@ public enum Job: Sendable, Equatable {
         case .installGPTK(_, _, _, let bottles, _), .restoreGPTK(_, let bottles),
             .installDXMT(_, _, _, let bottles, _), .restoreDXMT(_, let bottles):
             bottles
+        case .setWineloaderHidden: []
         }
     }
 
@@ -60,7 +66,7 @@ public enum Job: Sendable, Equatable {
         case .applyWineIdentity(_, _, let card): card
         case .installGPTK(_, _, _, _, let cards), .installDXMT(_, _, _, _, let cards):
             cards[runner] ?? .default
-        case .restoreWineIdentity, .restoreGPTK, .restoreDXMT: .default
+        case .restoreWineIdentity, .restoreGPTK, .restoreDXMT, .setWineloaderHidden: .default
         }
     }
 }

@@ -108,7 +108,8 @@ extension AppModel {
 
     private func whatItDoes(_ target: URL, in section: PatchSection, job: Job) -> String {
         switch job {
-        case .restoreWineIdentity, .restoreGPTK, .restoreDXMT: return "put back what Cuvee replaced"
+        case .restoreWineIdentity, .restoreGPTK, .restoreDXMT, .setWineloaderHidden(_, false):
+            return "put back what Cuvee replaced"
         default: break
         }
         let eligibility: Eligibility

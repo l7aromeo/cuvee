@@ -367,6 +367,49 @@ pub(crate) fn without_signature(image: &[u8]) -> Result<Vec<u8>, AuthenticodeErr
     Ok(out)
 }
 
+/// `image` as the engine leaves a Windows DLL it changed: without its
+/// signature, which no longer covers it, and with the checksum written
+/// again for what is left.
+pub(crate) fn unsigned(image: &[u8]) -> Result<Vec<u8>, AuthenticodeError> {
+    let mut out = without_signature(image)?;
+    let field = checksum_field(&out)?;
+    let sum = checksum(&out, field).ok_or(AuthenticodeError::TooLarge)?;
+    write_u32(&mut out, field, sum)?;
+    Ok(out)
+}
+
+/// Where the checksum of `image` sits, as a file offset.
+pub(crate) fn checksum_field(image: &[u8]) -> Result<usize, AuthenticodeError> {
+    Ok(with_pe(image, |pe| pe.offsets())?
+        .map_err(not_pe)?
+        .check_sum)
+}
+
+/// Whether `image` carries a certificate table, holding or not.
+pub(crate) fn is_signed(image: &[u8]) -> bool {
+    !matches!(signature_state(image, None), Ok(SignatureState::Unsigned))
+}
+
+/// Whether the SHA-256 signature `image` carries covers it as it is. Who
+/// signed it is not checked: this tells a vendor's file as shipped from
+/// one changed after signing.
+pub(crate) fn digest_holds(image: &[u8]) -> bool {
+    with_pe(image, |pe| {
+        let Ok(Some(mut entries)) = AttributeCertificateIterator::new(pe) else {
+            return false;
+        };
+        let Some(Ok(entry)) = entries.next() else {
+            return false;
+        };
+        let Ok(signature) = entry.get_authenticode_signature() else {
+            return false;
+        };
+        signature.digest_algorithm().oid == SHA256
+            && file_digest(pe).is_ok_and(|digest| digest == signature.digest())
+    })
+    .unwrap_or(false)
+}
+
 /// The Authenticode SHA-256 digest of `pe`, hashed with sha2 0.11, the
 /// digest version authenticode takes.
 fn file_digest(pe: &dyn PeTrait) -> Result<Vec<u8>, AuthenticodeError> {

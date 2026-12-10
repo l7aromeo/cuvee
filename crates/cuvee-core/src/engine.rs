@@ -26,7 +26,9 @@ use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
 use crate::report::{FileReport, Outcome, Report, Summary};
 use crate::runner::{self, GptkView, Runner, RunnerKind};
+use crate::script::{Checker, PerlCheck};
 use crate::signing::{self, KeyStore, MemoryKeyStore};
+use crate::wineloader;
 use crate::yaagl::{self, YaaglInstall};
 
 /// How many times the Wine processes are listed after Force Quit before one
@@ -136,6 +138,8 @@ pub struct Engine {
     /// set to another while the engine runs.
     bottle_dir: RwLock<PathBuf>,
     signer: Box<dyn Signer>,
+    /// Compiles a changed launcher script before it replaces the original.
+    checker: Box<dyn Checker>,
     processes: Box<dyn ProcessProbe>,
     apple: AppleClient,
     github: GithubClient,
@@ -162,6 +166,7 @@ impl Engine {
             bottle_dir: RwLock::new(paths.bottle_dir.clone()),
             paths,
             signer: Box::new(Codesign),
+            checker: Box::new(PerlCheck),
             processes: Box::new(Ps),
             apple: AppleClient::new(),
             github: GithubClient::new(),
@@ -243,6 +248,14 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn with_signer(mut self, signer: Box<dyn Signer>) -> Engine {
         self.signer = signer;
+        self
+    }
+
+    /// Checks changed launcher scripts with `checker`, so a test can make
+    /// the check fail. Never in a release: it can replace the check.
+    #[cfg(test)]
+    pub(crate) fn with_checker(mut self, checker: Box<dyn Checker>) -> Engine {
+        self.checker = checker;
         self
     }
 
@@ -393,6 +406,66 @@ impl Engine {
             self.processes.as_ref(),
             &self.identity_targets(install, identity),
         )
+    }
+
+    /// What the files that hide WINELOADER from games hold in `install`.
+    pub fn wineloader_status(&self, install: &CrossOverInstall) -> Report {
+        wineloader::status(&install.wineloader_files(&self.paths), self.signer.as_ref())
+    }
+
+    /// Hides WINELOADER from the games of the CrossOver at `runner`, or
+    /// shows it again by putting the kept originals back. Refused on the
+    /// conditions any patch of the install is, and for Yaagl.
+    pub fn set_wineloader_hidden(
+        &self,
+        runner: &Path,
+        hidden: bool,
+        sink: &dyn JobSink,
+    ) -> Result<JobReport> {
+        self.admit(std::iter::once(runner))?;
+        if yaagl::inspect(runner).is_some() {
+            return Err(Error::NotRunner {
+                path: runner.to_path_buf(),
+                why: "hiding WINELOADER is for CrossOver only".into(),
+            });
+        }
+        let install = crossover::inspect(runner).map_err(|e| match e {
+            Error::NotCrossOver { path, why } => Error::NotRunner { path, why },
+            e => e,
+        })?;
+        let files = install.wineloader_files(&self.paths);
+        let (existing, created) = files.paths();
+        let mut reasons = install.blockers(self.processes.as_ref(), &[]);
+        reasons.extend(crossover::not_writable(&existing, &created));
+        if reasons.is_empty() {
+            let dirs: Vec<PathBuf> = existing
+                .iter()
+                .filter_map(|file| file.parent().map(Path::to_path_buf))
+                .collect();
+            reasons = self.app_management(&dirs);
+        }
+        if !reasons.is_empty() {
+            return Err(Error::Blocked { reasons });
+        }
+        sink.step(if hidden {
+            "Hiding WINELOADER from games"
+        } else {
+            "Putting WINELOADER back"
+        });
+        let report = wineloader::set(&files, hidden, self.signer.as_ref(), self.checker.as_ref());
+        log_files(sink, "", &report.files);
+        let outcome = jobs::fold(&report.files);
+        sink.target_finished(&install.app, &outcome);
+        Ok(JobReport {
+            runner: RunnerResult {
+                path: install.app.clone(),
+                name: install.name.clone(),
+                outcome,
+                wine: report,
+                gptk: Vec::new(),
+            },
+            bottles: Vec::new(),
+        })
     }
 
     /// Wine's files and D3DMetal in every GPTK folder that has one: what a
@@ -566,6 +639,7 @@ impl Engine {
                 .collect(),
             dxmt_present: install.dxmt_dir.is_some(),
             render_backend: None,
+            wineloader: Some(self.wineloader_status(install)),
             blockers: self.preflight(install, kind.identity(Card::DEFAULT)),
         }
     }
@@ -612,6 +686,7 @@ impl Engine {
             gptk: Vec::new(),
             dxmt_present: install.dxmt_dir.is_some(),
             render_backend: install.render_backend(&self.paths),
+            wineloader: None,
             blockers: self.yaagl_preflight(install, kind.identity(Card::DEFAULT)),
         }
     }

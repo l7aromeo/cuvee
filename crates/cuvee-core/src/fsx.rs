@@ -121,6 +121,8 @@ const APPLE_REQUIREMENT: &str = "-R=anchor apple";
 /// attributes, so a framework's signature still verifies after a copy. It
 /// unpacks zip files too.
 pub(crate) const DITTO: &str = "/usr/bin/ditto";
+/// The Perl CrossOver's launcher `bin/wine` names on its first line.
+pub(crate) const PERL: &str = "/usr/bin/perl";
 /// macOS's bsdtar, which refuses `..` and absolute names unless told
 /// otherwise.
 pub(crate) const TAR: &str = "/usr/bin/tar";
@@ -181,6 +183,16 @@ pub(crate) fn codesign_verify_apple(path: &Path) -> io::Result<Program> {
     command
         .args(["--verify", "--strict", APPLE_REQUIREMENT])
         .arg(whole(path)?);
+    Ok(Program(command))
+}
+
+/// `perl -c` compiling the script at `path` without running it, to check
+/// a changed copy before it replaces the original. It writes nothing,
+/// though compiling runs the script's `BEGIN` blocks and loads the modules
+/// it `use`s, as starting it would.
+pub(crate) fn perl_check(path: &Path) -> io::Result<Program> {
+    let mut command = Command::new(PERL);
+    command.arg("-c").arg(whole(path)?);
     Ok(Program(command))
 }
 

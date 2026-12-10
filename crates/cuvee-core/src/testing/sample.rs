@@ -28,15 +28,15 @@ use crate::github::testing::{
 use crate::github::{DxmtBuild, DxmtCommitBuild, DxmtRelease, ReleaseAsset, RunArtifact};
 use crate::gptk::install::testing::{DLSS, Gptk};
 use crate::jobs::{CancelToken, JobSink, TargetOutcome};
-use crate::macho::MH_MAGIC_64;
 use crate::macho::testing::{image, unsigned};
+use crate::macho::{CPU_TYPE_X86_64, MH_MAGIC_64};
 use crate::patch::testing::VENDOR;
 use crate::patch::{Codesign, Signer};
 use crate::paths::{Paths, SAMPLE_MARK, SAMPLE_MARKER};
 use crate::sample_launch::SAMPLE_LOCKS;
 use crate::signing::testing::foreign_identity;
 use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_text};
-use crate::{Card, Engine, RunnerKind, digest, sites};
+use crate::{Card, Engine, RunnerKind, digest, sites, wineloader};
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
 pub const SCENARIOS: [&str; 18] = [
@@ -199,6 +199,9 @@ const QUARANTINE_ATTR: &str = "com.apple.quarantine";
 /// Code in which no site of winemac.so is found, all no-ops: a Wine build
 /// Cuvee does not know.
 const UNKNOWN_CODE: [u8; 128] = [0x90; 128];
+/// The entry a later Wine's ntdll.so holds where CrossOver's names
+/// WINELOADER: a build whose table Cuvee does not know.
+const LATER_LOADER_ENTRY: &[u8] = b"WINELOADERPATH";
 /// What a folder is given back before the disk is taken away.
 const UNLOCKED_DIR: u32 = 0o755;
 /// Read and search only, so writing into a folder fails.
@@ -351,7 +354,13 @@ impl Disk {
         };
         self.write(&at.unix("winemac.so"), &image(&winemac, VENDOR));
         self.write(&at.unix("win32u.so"), &image(&win32u, VENDOR));
-        self.write(&at.unix("ntdll.so"), &ntdll(spec.wine));
+        let entry = if spec.known_wine {
+            wineloader::testing::SHIPPED
+        } else {
+            LATER_LOADER_ENTRY
+        };
+        self.write(&at.unix("ntdll.so"), &crossover_ntdll(spec.wine, entry));
+        wineloader::testing::put_launcher(&app);
         for (folder, d3dmetal) in spec.gptk {
             self.gptk(&at.lib().join(folder), d3dmetal);
         }
@@ -723,6 +732,24 @@ fn ntdll(version: &str) -> Vec<u8> {
     image(format!("wine-{version}\0").as_bytes(), VENDOR)
 }
 
+/// CrossOver's ntdll.so of Wine `version`: Wine's build id beside the
+/// names `add_dynamic_environment` sets, with `entry` among them.
+fn crossover_ntdll(version: &str, entry: &[u8]) -> Vec<u8> {
+    let cstrings = [
+        wineloader::testing::cstrings(entry),
+        format!("wine-{version}\0").into_bytes(),
+    ]
+    .concat();
+    wineloader::testing::ntdll_of(&cstrings, CPU_TYPE_X86_64)
+}
+
+/// Hides WINELOADER in the CrossOver at `runner`, as the switch does.
+fn hide_wineloader(engine: &Engine, runner: &Path) {
+    let record = Record::default();
+    engine.set_wineloader_hidden(runner, true, &record).unwrap();
+    record.done("hiding WINELOADER");
+}
+
 /// winemetal.so: a Mach-O codesign signs.
 fn winemetal() -> Vec<u8> {
     unsigned(&image(b"winemetal", VENDOR))
@@ -999,7 +1026,9 @@ fn fresh(disk: &Disk) {
     disk.never_opened(&crossover);
 }
 
-/// Every state a runner and a bottle can be in, side by side.
+/// Every state a runner and a bottle can be in, side by side: WINELOADER
+/// hidden in CrossOver's ntdll.so, now unsigned, and in CrossOver
+/// Preview's ntdll.so but not its launcher.
 fn all_states(disk: &Disk) {
     let crossover = with_earlier_identity(disk, CROSSOVER);
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
@@ -1027,6 +1056,13 @@ fn all_states(disk: &Disk) {
     apply_identity(&engine, &yaagl, Card::Rtx4090);
     let build = disk.keep_dxmt(&engine, &Dll::shipped());
     install_dxmt(&engine, &build, &preview, Card::Rtx4090);
+    // WINELOADER hidden, then CrossOver's ntdll.so left unsigned and
+    // CrossOver Preview's launcher put back as shipped.
+    hide_wineloader(&engine, &crossover);
+    let ntdll = CrossOverAt(&crossover).unix("ntdll.so");
+    std::fs::write(&ntdll, unsigned(&std::fs::read(&ntdll).unwrap())).unwrap();
+    hide_wineloader(&engine, &preview);
+    wineloader::testing::put_launcher(&preview);
     disk.lock(&locked.join(BOTTLE_CONF), READ_ONLY_FILE);
     disk.lock(&locked, READ_ONLY_DIR);
     disk.lock(&broken.join(BOTTLE_CONF), UNREADABLE_FILE);

@@ -301,6 +301,12 @@ public struct BackendEngine: PatchEngine {
                     let report = try engine.restoreDxmt(runners: paths, bottles: bottles, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
+            case .setWineloaderHidden(let runner, let hidden):
+                let runner = Self.path(of: runner)
+                work = {
+                    let report = try engine.setWineloaderHidden(runner: runner, hidden: hidden, listener: listener)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
@@ -616,6 +622,7 @@ extension BackendEngine {
             dxmtNotes: (try? view?.get()).map { dxmtNotes($0, kind: kind(runner.kind)) } ?? [],
             dxmtHasD3D12: (try? view?.get())?.d3d12 ?? false,
             dxmtRestorable: (try? view?.get()).map(dxmtRestorable) ?? true,
+            wineloader: runner.wineloader.map { state($0.summary) },
             blockers: runner.blockers.map(blocker)
         )
     }

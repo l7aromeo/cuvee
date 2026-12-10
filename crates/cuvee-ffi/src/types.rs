@@ -404,6 +404,9 @@ pub struct Runner {
     /// not a bottle chooses it; absent for CrossOver and when it cannot be
     /// read.
     pub render_backend: Option<Backend>,
+    /// State of the files that hide WINELOADER from games; absent for
+    /// Yaagl.
+    pub wineloader: Option<PatchReport>,
     pub blockers: Vec<Blocker>,
 }
 
@@ -421,6 +424,7 @@ impl From<core::Runner> for Runner {
             gptk: runner.gptk.into_iter().map(Into::into).collect(),
             dxmt_present: runner.dxmt_present,
             render_backend: runner.render_backend.map(Into::into),
+            wineloader: runner.wineloader.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
         }
     }

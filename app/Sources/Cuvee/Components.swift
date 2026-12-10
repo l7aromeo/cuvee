@@ -391,3 +391,86 @@ extension String {
         return hasPrefix(trimmedHome + "/") ? "~" + dropFirst(trimmedHome.count) : self
     }
 }
+
+/// A CrossOver's Game compatibility row: what games may see of Wine, and
+/// the switch that hides WINELOADER from them. No checkbox: its header
+/// starts where the other rows' checkboxes do, so it reads as their peer,
+/// and says what the engine read from disk with a badge, like the other
+/// rows; its one line says the queued change, how the last run ended or
+/// why the switch cannot be turned; and the switch sits under it at the
+/// other rows' control indent, as Direct3D 12 sits under DXMT.
+struct GameCompatibilityRow: View {
+    @Bindable var model: AppModel
+    let runner: Runner
+
+    static let title = "Game compatibility"
+    static let summary = "What games see of Wine"
+
+    private var key: ResultKey { ResultKey(.wineloader, runner.path) }
+    private var badge: StateBadge { StateBadge.wine(runner.wineloader ?? .missing) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(Self.title).font(PageType.body).foregroundStyle(Palette.ink)
+                    InfoButton(subject: Self.title, text: InfoText.wineloader, details: [Self.summary])
+                    Spacer(minLength: 12)
+                    badge.accessibilityIdentifier(AccessibilityID.wineloaderBadge)
+                }
+                // A note insets its symbol past a checkbox; with none, the
+                // symbol lines up with the title.
+                if let line { line.padding(.leading, -22) }
+            }
+            .padding(.vertical, 2)
+            WineloaderSwitch(model: model, runner: runner).padding(.leading, 22)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AccessibilityID.gameCompatibilityRow)
+    }
+
+    /// The most pressing line: a change queued now, then how the last run
+    /// ended, then why the switch cannot be turned, unless the page says
+    /// that already.
+    private var line: Note? {
+        if let queued = model.queuedNote(of: runner.path, in: .wineloader) {
+            return Note(text: queued, symbol: "arrow.right.circle.fill", tint: Palette.goldInk)
+        }
+        if let result = model.results[key] {
+            return ResultLine.note(for: result, saying: model.resultNotes[key] ?? [])
+        }
+        if runner.blockers.isEmpty, case .unavailable(let reason) = model.eligibility(of: runner, in: .wineloader) {
+            return Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange)
+        }
+        return nil
+    }
+}
+
+/// The switch that hides WINELOADER from games: what the disk holds until
+/// a change is queued, then that change.
+struct WineloaderSwitch: View {
+    @Bindable var model: AppModel
+    let runner: Runner
+
+    private var title: String { PatchSection.wineloader.title }
+    private var isQueued: Bool { model.isSelected(runner.path, in: .wineloader) }
+
+    var body: some View {
+        Toggle(
+            title,
+            isOn: Binding(
+                get: { model.wineloaderShown(for: runner) },
+                set: { model.setWineloaderShown($0, for: runner) })
+        )
+        .toggleStyle(.switch)
+        // A queued change can always be turned back.
+        .disabled(isQueued ? model.run.isRunning : model.wineloaderHint(for: runner) != nil)
+        // Named outright: a switch's title is a separate text, which
+        // VoiceOver finds but the switch itself does not carry.
+        .accessibilityLabel(title)
+        .accessibilityHint(model.wineloaderHint(for: runner) ?? "")
+        .accessibilityIdentifier(AccessibilityID.wineloaderSwitch)
+    }
+}

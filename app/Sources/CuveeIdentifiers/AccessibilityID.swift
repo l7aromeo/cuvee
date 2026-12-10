@@ -30,4 +30,14 @@ public enum AccessibilityID {
     /// A runner's Direct3D 12 switch. Its label, Direct3D 12, is also the
     /// text of its title beside it, which a search by label finds as well.
     public static let dxmtD3D12Switch = "runner-page.dxmt-d3d12"
+    /// A CrossOver's Game compatibility row in its Components card,
+    /// holding everything the row shows. The rows with a checkbox have no
+    /// such container, which would be found as a second checkbox of the
+    /// same name.
+    public static let gameCompatibilityRow = "runner-page.game-compatibility"
+    /// A CrossOver's switch that hides WINELOADER from games, in its Game
+    /// compatibility row.
+    public static let wineloaderSwitch = "runner-page.wineloader"
+    /// That row's badge: what the engine read from disk.
+    public static let wineloaderBadge = "runner-page.wineloader-badge"
 }

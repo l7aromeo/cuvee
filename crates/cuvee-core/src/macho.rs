@@ -8,6 +8,10 @@ pub(crate) const MH_MAGIC_64: u32 = 0xFEED_FACF;
 /// Universal ("fat") files, read big-endian, in either byte order.
 const FAT_MAGICS: [u32; 2] = [0xCAFE_BABE, 0xBEBA_FECA];
 pub(crate) const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+/// Wine's arm64 Unix side, such as CrossOver 27's `aarch64-unix/ntdll.so`.
+pub(crate) const CPU_TYPE_ARM64: u32 = 0x0100_000C;
+/// The processors whose thin binaries the engine reads.
+const CPU_TYPES: [u32; 2] = [CPU_TYPE_X86_64, CPU_TYPE_ARM64];
 const HEADER_LEN: usize = 32;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_CODE_SIGNATURE: u32 = 0x1D;
@@ -63,13 +67,13 @@ impl Image {
     pub(crate) fn parse(data: &[u8]) -> Result<Image, String> {
         let magic = read_u32(data, 0).ok_or("the file is too short to be a Mach-O binary")?;
         if FAT_MAGICS.contains(&u32::from_be_bytes(magic.to_le_bytes())) {
-            return Err("the file is a universal binary, not a thin x86_64 one".into());
+            return Err("the file is a universal binary, not a thin one".into());
         }
         if magic != MH_MAGIC_64 {
             return Err("the file is not a 64-bit Mach-O binary".into());
         }
-        if read_u32(data, 4) != Some(CPU_TYPE_X86_64) {
-            return Err("the binary is not x86_64".into());
+        if !read_u32(data, 4).is_some_and(|cpu| CPU_TYPES.contains(&cpu)) {
+            return Err("the binary is neither x86_64 nor arm64".into());
         }
         let ncmds = read_u32(data, 16).ok_or(TRUNCATED)? as usize;
         let sizeofcmds = read_u32(data, 20).ok_or(TRUNCATED)? as usize;
@@ -415,6 +419,12 @@ pub(crate) mod testing {
         out
     }
 
+    /// `data`, an image built here, marked as built for `cpu`.
+    pub(crate) fn for_cpu(mut data: Vec<u8>, cpu: u32) -> Vec<u8> {
+        data[4..8].copy_from_slice(&cpu.to_le_bytes());
+        data
+    }
+
     /// One section of a segment command: `(name, addr, size, offset, flags)`.
     pub(crate) type SectionSpec<'a> = (&'a [u8], u64, u64, u32, u32);
 
@@ -466,6 +476,23 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::{TEXT_OFFSET, image, other, raw, segment};
     use super::*;
+
+    /// CPU_TYPE_I386, a processor whose binaries the engine never reads.
+    const CPU_TYPE_I386: u32 = 0x0000_0007;
+
+    #[test]
+    fn x86_64_and_arm64_binaries_are_read_and_others_refused() {
+        let text = [0x90; 16];
+        for cpu in [CPU_TYPE_X86_64, CPU_TYPE_ARM64] {
+            let data = super::testing::for_cpu(image(&text, &[]), cpu);
+            assert!(Image::parse(&data).is_ok(), "{cpu:#x}");
+        }
+        let i386 = super::testing::for_cpu(image(&text, &[]), CPU_TYPE_I386);
+        assert_eq!(
+            Image::parse(&i386).unwrap_err(),
+            "the binary is neither x86_64 nor arm64"
+        );
+    }
 
     /// A load command type with no meaning to the parser.
     const LC_OTHER: u32 = 0x99;
@@ -681,12 +708,9 @@ mod tests {
     }
 
     #[test]
-    fn refuses_what_is_not_thin_x86_64() {
+    fn refuses_what_is_not_a_thin_mach_o() {
         assert!(Image::parse(b"not a mach-o file").is_err());
         assert!(Image::parse(&[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2]).is_err());
-        let mut arm = image(&[0; 8], &[]);
-        arm[4..8].copy_from_slice(&0x0100_000Cu32.to_le_bytes());
-        assert!(Image::parse(&arm).is_err());
     }
 
     #[test]

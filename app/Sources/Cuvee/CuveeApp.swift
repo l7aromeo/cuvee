@@ -151,7 +151,10 @@ extension LaunchArguments {
     @MainActor
     static func tickEverything(in model: AppModel) async {
         await model.sessionLoaded()
-        for section in PatchSection.allCases where section != .gptk || model.appleSession != nil {
+        // The WINELOADER switch only turns on: off would undo a change.
+        for runner in model.runners(in: .wineloader) { model.setWineloaderShown(true, for: runner) }
+        for section in PatchSection.allCases
+        where section != .wineloader && (section != .gptk || model.appleSession != nil) {
             // Only rows Apply would change; a patched row is not done again.
             for runner in model.runners(in: section) where model.eligibility(of: runner, in: section).changesDisk {
                 model.setSelected(true, runner.path, in: section)
