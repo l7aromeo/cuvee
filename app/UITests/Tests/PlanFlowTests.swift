@@ -118,7 +118,9 @@ final class PlanFlowTests: UITestCase {
     // MARK: - The page's column
 
     func testGamesSeeSpansTheColumnAndTheColumnCentresOnceTheTitleBarZooms() throws {
-        let app = try launchListed()
+        // At its minimum the window is narrower than any screen, so zooming
+        // widens it.
+        let app = try launchListed([Self.atMinimum])
         app.buttons.labeled("CrossOver Preview").click()
         let window = app.windows.firstMatch
         let page = app.scrollViews.identified(AccessibilityID.runnerPage)

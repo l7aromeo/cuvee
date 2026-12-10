@@ -16,9 +16,6 @@ final class GamesToldWrapTests: UITestCase {
     static let layers = ["Wine", "DXGI", "NVAPI"]
     /// The window's minimum width, which the app asks for.
     static let minimumWidth: CGFloat = 860
-    /// Opens the window at its minimum size: a UI test's drag of the
-    /// window's corner does not resize it.
-    static let atMinimum = "--sample-window=minimum"
     /// How far two frames may differ and still be the same: the window's
     /// scale rounds them.
     static let tolerance: CGFloat = 2

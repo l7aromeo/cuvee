@@ -1,3 +1,4 @@
+import AppKit
 import CuveeIdentifiers
 import XCTest
 
@@ -11,12 +12,24 @@ final class WindowTests: UITestCase {
     /// never has: tall enough for a runner's "What games are told" and
     /// most of its Components.
     static let defaultSize = CGSize(width: 1040, height: 860)
+    /// How far two sizes may differ and still be the same: the window's
+    /// scale rounds them.
+    static let tolerance: CGFloat = 2
 
     func testTheWindowOpensAtItsDefaultSize() throws {
+        // A screen smaller than the default, such as CI's 1024 by 768,
+        // fits the window to the part of it the menu bar and Dock leave.
+        let screen = try XCTUnwrap(NSScreen.main, "no screen to open the window on").visibleFrame.size
+        let expected = CGSize(
+            width: min(Self.defaultSize.width, screen.width), height: min(Self.defaultSize.height, screen.height))
         let app = try launchListed()
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: Self.timeout))
-        XCTAssertEqual(window.frame.size, Self.defaultSize, "the window did not open at its default size")
+        let opened = window.frame.size
+        XCTAssertTrue(
+            abs(opened.width - expected.width) <= Self.tolerance
+                && abs(opened.height - expected.height) <= Self.tolerance,
+            "the window opened at \(opened), not its default size as far as the screen \(screen) holds it")
     }
 
     func testEachSidebarRowOpensItsRunnersPage() throws {
