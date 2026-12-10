@@ -383,11 +383,42 @@ fn a_kept_original_of_another_build_is_never_overwritten() {
 }
 
 #[test]
-fn a_kept_file_that_is_no_original_is_replaced() {
+fn a_kept_file_holding_patched_bytes_is_replaced() {
+    let partly = build(&CURR_A, b"ORIG", 0, b"adhoc");
+    let earlier = build(&EARL_A, b"EARL", 0, b"adhoc");
+    for kept in [patched(), partly, earlier] {
+        let s = Setup::new(&original());
+        s.put_kept(&s.target.keep, &kept);
+        let report = apply(&s.target, &FakeSigner::default());
+        assert_eq!(report.outcome, Outcome::Patched, "{:?}", state_of(kept));
+        assert_eq!(s.kept(), Some(original()), "{:?}", state_of(kept));
+    }
+}
+
+#[test]
+fn a_kept_file_the_engine_does_not_recognise_is_never_overwritten() {
+    let unknown = build(&ORIG_A, b"NONE", 0, VENDOR);
+    assert!(matches!(
+        state_of(unknown.clone()),
+        FileState::Unrecognised { .. }
+    ));
     let s = Setup::new(&original());
-    s.put_kept(&s.target.keep, &patched());
-    apply(&s.target, &FakeSigner::default());
-    assert_eq!(s.kept(), Some(original()));
+    s.put_kept(&s.target.keep, &unknown);
+    let kept_companion = &s.target.keep.companions[0];
+    fs::write(kept_companion, b"its own resources").unwrap();
+    let report = apply(&s.target, &FakeSigner::default());
+    let Outcome::Refused { reason } = report.outcome else {
+        panic!("patched over a kept file it does not know: {report:?}");
+    };
+    assert!(
+        reason.starts_with(&s.target.keep.binary.display().to_string())
+            && reason.contains("may be another build's original")
+            && reason.ends_with("Move it elsewhere, then try again."),
+        "{reason}"
+    );
+    assert_eq!(s.kept(), Some(unknown));
+    assert_eq!(fs::read(kept_companion).unwrap(), b"its own resources");
+    assert_eq!(s.installed(), original());
 }
 
 #[test]

@@ -432,24 +432,26 @@ fn hiding_changes_nothing_when_a_kept_file_must_not_be_lost() {
         &[cstrings(NAME), b"wine-9.0\0".to_vec()].concat(),
         CPU_TYPE_X86_64,
     );
-    for kept in 0..3 {
+    // The last: a kept ntdll.so Cuvee cannot read, perhaps another build's.
+    for (case, kept) in [0, 1, 2, 0].into_iter().enumerate() {
         let install = Install::new();
-        match kept {
+        match case {
             0 => put(&install.files.binaries[0].keep.binary, &other_ntdll),
             1 => put(&install.files.binaries[1].keep.binary, &dbghelp(I386)),
-            _ => put(
+            2 => put(
                 &install.files.script.keep,
                 b"#!/usr/bin/perl\nexec \"wine\", @ARGV\n",
             ),
+            _ => put(&install.files.binaries[0].keep.binary, b"no library"),
         }
         let before = install.snapshot();
         let report = install.set(true);
-        assert_eq!(install.snapshot(), before, "{kept}");
+        assert_eq!(install.snapshot(), before, "{case}");
         assert!(
             matches!(&report.files[kept].outcome, Outcome::Refused { reason } if reason.contains("must not be lost") && reason.ends_with("Nothing was changed.")),
-            "{kept}: {report:#?}"
+            "{case}: {report:#?}"
         );
-        assert_eq!(report.summary, Summary::Original, "{kept}");
+        assert_eq!(report.summary, Summary::Original, "{case}");
     }
 }
 

@@ -763,28 +763,35 @@ fn install_unsigned_dll(binary: &Path, bytes: &[u8], done: Outcome) -> Outcome {
     }
 }
 
-/// Keeps the installed original unless the same build's original is kept
-/// already. A kept original of another build is never replaced: patching
-/// is refused instead. Companions are written first and the binary last,
-/// so a kept binary always comes with its companions.
-/// Why `installed`, an original, could not be kept: the original of another
-/// build is kept already (`Refused`), or the kept file cannot be read
-/// (`Failed`). `Ok(true)` when this build's original is kept already,
-/// `Ok(false)` when nothing usable is kept and it may be written.
+/// Why `installed`, an original, could not be kept: the kept file may be
+/// another build's original (`Refused`), being one or a file the engine
+/// does not recognise, or it cannot be read (`Failed`). `Ok(true)` when
+/// this build's original is kept already, `Ok(false)` when nothing is kept
+/// or only patched bytes, which this build's original replaces.
 fn kept_already(target: &Target, installed: &Inspection) -> Result<bool, Outcome> {
+    let path = target.keep.binary.display();
+    let refused = |what: String| {
+        Err(Outcome::Refused {
+            reason: format!(
+                "{path} {what}, which must not be lost. Move it elsewhere, then try again."
+            ),
+        })
+    };
     match target.load(&target.keep.binary) {
-        Ok(Some(kept)) if kept.state == FileState::Original => match same_build(&kept, installed) {
-            Ok(()) => Ok(true),
-            Err(_) => Err(Outcome::Refused {
-                reason: format!(
-                    "{} holds the original of another build, which must not be lost. Move it elsewhere, then try again.",
-                    target.keep.binary.display()
-                ),
-            }),
+        Ok(Some(kept)) => match kept.state {
+            FileState::Original => match same_build(&kept, installed) {
+                Ok(()) => Ok(true),
+                Err(_) => refused("holds the original of another build".to_owned()),
+            },
+            FileState::Unrecognised { reason } => refused(format!(
+                "is no build Cuvee knows ({reason}) and may be another build's original"
+            )),
+            // Patched, in part or with an earlier identity: no original,
+            // so this build's replaces it.
+            _ => Ok(false),
         },
+        Ok(None) => Ok(false),
         Err(reason) => Err(Outcome::Failed { reason }),
-        // Nothing kept, or a kept file that is no original: (re)write it.
-        Ok(_) => Ok(false),
     }
 }
 
@@ -813,6 +820,10 @@ pub(crate) fn original_of(target: &Target, data: Vec<u8>) -> Result<Option<Files
     }
 }
 
+/// Keeps the installed original unless the same build's original is kept
+/// already. A kept file that may be another build's original is never
+/// replaced: patching is refused instead. Companions are written first and
+/// the binary last, so a kept binary always comes with its companions.
 fn keep_original(target: &Target, installed: &Inspection) -> Result<(), Outcome> {
     if kept_already(target, installed)? {
         return Ok(());
