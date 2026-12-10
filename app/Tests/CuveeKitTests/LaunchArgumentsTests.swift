@@ -66,6 +66,11 @@ func everyUpdateAnswerIsAccepted(_ answer: SampleUpdater.Answer) throws {
     #expect(launch.failsRechecks)
 }
 
+@Test func theWindowOpensAtItsMinimumOnlyWhenTheSampleAsks() throws {
+    #expect(try parse("--sample", "--sample-window=minimum").opensAtMinimum)
+    #expect(try !parse("--sample").opensAtMinimum)
+}
+
 @Test func theSamplesAppleSessionAndDownloadsAreRead() throws {
     let signedIn = try parse("--sample", "--sample-signed-in", "--sample-slow-download")
     #expect(signedIn.startsSignedIn && !signedIn.endsSessionAtDownload && signedIn.slowDownload)
@@ -147,6 +152,7 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
               --sample-no-app-management
               --sample-live
               --sample-saved-runs-unreadable
+              --sample-window=minimum
               --appearance=light|dark
               --glass-tint=a number from 0 to 1
             """)
@@ -173,7 +179,7 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
             + "sparkle.")
 }
 
-@Test(arguments: ["--sample-apple", "--sample-update", "--sample-recheck"])
+@Test(arguments: ["--sample-apple", "--sample-update", "--sample-recheck", "--sample-window"])
 func aSampleOptionMissingItsValueIsRefused(_ argument: String) {
     #expect(refusal("--sample", argument)?.hasPrefix("Unknown value in \(argument). \(argument) accepts ") == true)
 }
@@ -204,6 +210,12 @@ func aValueForAnOptionThatTakesNoneIsRefused(_ argument: String) {
             == "Unknown value in --sample-recheck=succeeds. --sample-recheck accepts fails.")
 }
 
+@Test func anUnknownWindowSizeIsRefused() {
+    #expect(
+        refusal("--sample", "--sample-window=narrow")
+            == "Unknown value in --sample-window=narrow. --sample-window accepts minimum.")
+}
+
 @Test func anUnknownAppearanceIsNamedWithTheAppearances() {
     #expect(
         refusal("--appearance=sepia") == "Unknown value in --appearance=sepia. --appearance accepts light, dark.")
@@ -219,7 +231,7 @@ func aGlassTintOutsideZeroToOneIsRefused(_ tint: String) {
 @Test(arguments: [
     "--sample-apply", "--sample-sign-in", "--sample-update=found", "--sample-recheck=fails", "--sample-signed-in",
     "--sample-session-ends", "--sample-slow-download", "--sample-no-app-management", "--sample-live",
-    "--sample-saved-runs-unreadable",
+    "--sample-saved-runs-unreadable", "--sample-window=minimum",
 ])
 func aSampleOptionWithoutSampleIsRefused(_ argument: String) {
     #expect(refusal(argument) == "\(argument) works only with --sample.")

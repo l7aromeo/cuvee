@@ -39,6 +39,11 @@ extension UITestCase {
     /// How many scrolls it takes at most to bring the lowest element of
     /// the longest sample page into view, and as many to turn round once.
     static let intoViewTries = 60
+    /// Opens the window at its minimum size, which fits any screen: a UI
+    /// test's drag of the window's edge does not resize it, and a window
+    /// that opens at its default size on a small screen, such as CI's,
+    /// already fills the screen's width.
+    static let atMinimum = "--sample-window=minimum"
 
     /// Launches the app with `arguments` and waits until the sidebar lists
     /// each of `runners`. Rows below them, Activity among them, move down as

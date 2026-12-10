@@ -39,6 +39,9 @@ import Foundation
 /// - `--sample-saved-runs-unreadable` starts as if the runs kept from
 ///   earlier launches could not be read and were set aside, to show what
 ///   Activity says then. Sample mode keeps its runs in memory only.
+/// - `--sample-window=minimum` opens the window at its minimum size rather
+///   than its default one, to show the pages at their narrowest. A window
+///   cannot be narrowed by a UI test's drag.
 /// - `--appearance=light` or `=dark` overrides the system appearance, to
 ///   check the window in both.
 /// - `--glass-tint=<0…1>` sets how much graphite covers the glass of the
@@ -68,6 +71,9 @@ public struct LaunchArguments: Equatable, Sendable {
     public var deniesAppManagement = false
     public var opensAndQuitsRunner = false
     public var savedRunsUnreadable = false
+    /// Whether the window opens at its minimum size rather than its default
+    /// one. Only a sample run asks; a real one opens at its saved frame.
+    public var opensAtMinimum = false
     public var appearance: Appearance?
     public var glassTint: Double?
 
@@ -87,6 +93,8 @@ public struct LaunchArguments: Equatable, Sendable {
     static let unreachable = "unreachable"
     /// The only value `--sample-recheck` takes.
     static let fails = "fails"
+    /// The only value `--sample-window` takes.
+    static let minimum = "minimum"
     /// The glass tint is an opacity.
     static let glassTintRange: ClosedRange<Double> = 0...1
 
@@ -162,6 +170,11 @@ public struct LaunchArguments: Equatable, Sendable {
                 throw Self.unknownValue(of: option, in: argument)
             }
             failsRechecks = true
+        case .sampleWindow:
+            guard try Self.required(value, of: option, in: argument) == Self.minimum else {
+                throw Self.unknownValue(of: option, in: argument)
+            }
+            opensAtMinimum = true
         case .appearance:
             appearance = try Self.choice(Self.required(value, of: option, in: argument), of: option, in: argument)
         case .glassTint:
@@ -222,6 +235,7 @@ public struct LaunchArguments: Equatable, Sendable {
         case sampleNoAppManagement = "--sample-no-app-management"
         case sampleLive = "--sample-live"
         case sampleSavedRunsUnreadable = "--sample-saved-runs-unreadable"
+        case sampleWindow = "--sample-window"
         case appearance = "--appearance"
         case glassTint = "--glass-tint"
 
@@ -264,6 +278,7 @@ public struct LaunchArguments: Equatable, Sendable {
             case .sampleApple: choices(SampleWorld.AppleAnswer.self)
             case .sampleUpdate: choices(SampleUpdater.Answer.self) + [LaunchArguments.sparkle]
             case .sampleRecheck: [LaunchArguments.fails]
+            case .sampleWindow: [LaunchArguments.minimum]
             case .appearance: choices(LaunchArguments.Appearance.self)
             case .glassTint: ["a number from 0 to 1"]
             case .sample, .sampleSignIn, .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload,
