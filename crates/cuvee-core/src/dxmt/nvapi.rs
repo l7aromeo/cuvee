@@ -480,8 +480,11 @@ impl Layout {
                 Section {
                     file: start..start + loaded,
                     rva: header.virtual_address.get(LE),
-                    discardable: header.characteristics.get(LE) & IMAGE_SCN_MEM_DISCARDABLE != 0,
-                    code: header.characteristics.get(LE) & IMAGE_SCN_CNT_CODE != 0,
+                    discardable: header
+                        .characteristics
+                        .get(LE)
+                        .contains(IMAGE_SCN_MEM_DISCARDABLE),
+                    code: header.characteristics.get(LE).contains(IMAGE_SCN_CNT_CODE),
                 }
             })
             .collect();

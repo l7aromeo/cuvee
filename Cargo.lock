@@ -97,14 +97,14 @@ dependencies = [
 
 [[package]]
 name = "authenticode"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e68f4bbb3221256060f0e164b8d41b659cdee9f3c1fb7f97706a25d3148875a3"
+checksum = "bfeba8285840dea6b5a25ecfddc277f10a25f4de43cb860daee5394dc9393c6f"
 dependencies = [
  "cms",
  "const-oid 0.9.6",
  "der 0.7.10",
- "digest 0.10.7",
+ "digest 0.11.3",
  "object",
  "spki",
  "x509-cert",
@@ -296,7 +296,7 @@ dependencies = [
  "der 0.7.10",
  "rsa",
  "sha1 0.10.7",
- "sha2",
+ "sha2 0.10.9",
  "sha3",
  "signature",
  "spki",
@@ -403,6 +403,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "sha1 0.11.0",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror",
  "ureq",
@@ -809,9 +810,9 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.39.1"
+version = "0.41.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
+checksum = "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b"
 dependencies = [
  "memchr",
 ]
@@ -1026,7 +1027,7 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core",
- "sha2",
+ "sha2 0.10.9",
  "signature",
  "spki",
  "subtle",
@@ -1206,6 +1207,17 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "digest 0.11.3",
 ]
 
 [[package]]

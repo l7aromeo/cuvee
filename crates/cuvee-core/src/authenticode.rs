@@ -25,6 +25,7 @@ use rsa::RsaPublicKey;
 use rsa::pkcs1v15::{Signature, VerifyingKey};
 use rsa::sha2::{Digest, Sha256};
 use rsa::signature::Verifier;
+use sha2::Digest as _;
 use x509_cert::Certificate;
 use x509_cert::attr::Attribute;
 use x509_cert::builder::Builder;
@@ -366,9 +367,10 @@ pub(crate) fn without_signature(image: &[u8]) -> Result<Vec<u8>, AuthenticodeErr
     Ok(out)
 }
 
-/// The Authenticode SHA-256 digest of `pe`.
+/// The Authenticode SHA-256 digest of `pe`, hashed with sha2 0.11, the
+/// digest version authenticode takes.
 fn file_digest(pe: &dyn PeTrait) -> Result<Vec<u8>, AuthenticodeError> {
-    let mut hasher = Sha256::new();
+    let mut hasher = sha2::Sha256::new();
     authenticode_digest(pe, &mut hasher).map_err(not_pe)?;
     Ok(hasher.finalize().to_vec())
 }
