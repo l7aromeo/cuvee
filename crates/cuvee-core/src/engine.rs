@@ -22,6 +22,7 @@ use crate::gptk::mirror::{self, Copier};
 use crate::gptk::{self, Verifier};
 use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{self, BottleResult, GptkResult, JobReport, JobSink, RunnerResult};
+use crate::launcher_env;
 use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
 use crate::report::{FileReport, Outcome, Report, Summary};
@@ -422,21 +423,78 @@ impl Engine {
         hidden: bool,
         sink: &dyn JobSink,
     ) -> Result<JobReport> {
+        let install = self.crossover_only(runner, "hiding WINELOADER is for CrossOver only")?;
+        let files = install.wineloader_files(&self.paths);
+        let (existing, created) = files.paths();
+        self.may_write(&install, &existing, &created)?;
+        sink.step(if hidden {
+            "Hiding WINELOADER from games"
+        } else {
+            "Putting WINELOADER back"
+        });
+        let report = wineloader::set(&files, hidden, self.signer.as_ref(), self.checker.as_ref());
+        Ok(finished(sink, &install, report))
+    }
+
+    /// What CrossOver's launcher in `install` holds of the patch that
+    /// starts its launcher apps with the bottle's variables.
+    pub fn launcher_env_status(&self, install: &CrossOverInstall) -> Report {
+        launcher_env::status(&install.launcher_env_files(&self.paths))
+    }
+
+    /// Has CrossOver at `runner` start its launcher apps with the bottle's
+    /// variables, or start them as it ships by writing its launcher from
+    /// the kept original again. Refused on the conditions any patch of the
+    /// install is, and for Yaagl, which has no launcher apps.
+    pub fn set_launcher_env(
+        &self,
+        runner: &Path,
+        on: bool,
+        sink: &dyn JobSink,
+    ) -> Result<JobReport> {
+        let install = self.crossover_only(
+            runner,
+            "starting launcher apps with the bottle's variables is for CrossOver only",
+        )?;
+        let files = install.launcher_env_files(&self.paths);
+        let (existing, created) = files.paths();
+        self.may_write(&install, &existing, &created)?;
+        sink.step(if on {
+            "Starting launcher apps with the bottle's variables"
+        } else {
+            "Starting launcher apps as CrossOver ships"
+        });
+        let report = launcher_env::set(&files, on, self.checker.as_ref());
+        Ok(finished(sink, &install, report))
+    }
+
+    /// The CrossOver at `runner`, admitted for a patch only CrossOver
+    /// takes; `yaagl` says why Yaagl does not.
+    fn crossover_only(&self, runner: &Path, yaagl: &str) -> Result<CrossOverInstall> {
         self.admit(std::iter::once(runner))?;
         if yaagl::inspect(runner).is_some() {
             return Err(Error::NotRunner {
                 path: runner.to_path_buf(),
-                why: "hiding WINELOADER is for CrossOver only".into(),
+                why: yaagl.into(),
             });
         }
-        let install = crossover::inspect(runner).map_err(|e| match e {
+        crossover::inspect(runner).map_err(|e| match e {
             Error::NotCrossOver { path, why } => Error::NotRunner { path, why },
             e => e,
-        })?;
-        let files = install.wineloader_files(&self.paths);
-        let (existing, created) = files.paths();
+        })
+    }
+
+    /// Refuses while `install` is in use, while a file in `existing` or a
+    /// kept file in `created` is not writable, or while macOS's app
+    /// management keeps Cuvee out of their folders.
+    fn may_write(
+        &self,
+        install: &CrossOverInstall,
+        existing: &[PathBuf],
+        created: &[PathBuf],
+    ) -> Result<()> {
         let mut reasons = install.blockers(self.processes.as_ref(), &[]);
-        reasons.extend(crossover::not_writable(&existing, &created));
+        reasons.extend(crossover::not_writable(existing, created));
         if reasons.is_empty() {
             let dirs: Vec<PathBuf> = existing
                 .iter()
@@ -444,28 +502,11 @@ impl Engine {
                 .collect();
             reasons = self.app_management(&dirs);
         }
-        if !reasons.is_empty() {
-            return Err(Error::Blocked { reasons });
-        }
-        sink.step(if hidden {
-            "Hiding WINELOADER from games"
+        if reasons.is_empty() {
+            Ok(())
         } else {
-            "Putting WINELOADER back"
-        });
-        let report = wineloader::set(&files, hidden, self.signer.as_ref(), self.checker.as_ref());
-        log_files(sink, "", &report.files);
-        let outcome = jobs::fold(&report.files);
-        sink.target_finished(&install.app, &outcome);
-        Ok(JobReport {
-            runner: RunnerResult {
-                path: install.app.clone(),
-                name: install.name.clone(),
-                outcome,
-                wine: report,
-                gptk: Vec::new(),
-            },
-            bottles: Vec::new(),
-        })
+            Err(Error::Blocked { reasons })
+        }
     }
 
     /// Wine's files and D3DMetal in every GPTK folder that has one: what a
@@ -640,6 +681,7 @@ impl Engine {
             dxmt_present: install.dxmt_dir.is_some(),
             render_backend: None,
             wineloader: Some(self.wineloader_status(install)),
+            launcher_env: Some(self.launcher_env_status(install)),
             blockers: self.preflight(install, kind.identity(Card::DEFAULT)),
         }
     }
@@ -687,6 +729,7 @@ impl Engine {
             dxmt_present: install.dxmt_dir.is_some(),
             render_backend: install.render_backend(&self.paths),
             wineloader: None,
+            launcher_env: None,
             blockers: self.yaagl_preflight(install, kind.identity(Card::DEFAULT)),
         }
     }
@@ -1248,6 +1291,23 @@ fn written_dirs(targets: &[Target]) -> Vec<PathBuf> {
 /// default card when no card is held. Other cards are forms the default
 /// card's targets know, so only a file patched as another card is read
 /// again.
+/// The report of a runner patch's job on `install`, told to `sink`.
+fn finished(sink: &dyn JobSink, install: &CrossOverInstall, report: Report) -> JobReport {
+    log_files(sink, "", &report.files);
+    let outcome = jobs::fold(&report.files);
+    sink.target_finished(&install.app, &outcome);
+    JobReport {
+        runner: RunnerResult {
+            path: install.app.clone(),
+            name: install.name.clone(),
+            outcome,
+            wine: report,
+            gptk: Vec::new(),
+        },
+        bottles: Vec::new(),
+    }
+}
+
 fn by_card(
     kind: RunnerKind,
     report: impl Fn(&GpuIdentity) -> Result<Report>,

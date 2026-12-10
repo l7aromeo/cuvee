@@ -102,6 +102,22 @@ enum InfoText {
         every one hides it. Turning it off puts CrossOver's own files back, as Restore Originals does.
         """
 
+    static let launcherEnv = """
+        A game double-clicked in CrossOver, or opened from its app in ~/Applications/CrossOver, \
+        starts through that launcher app and runs inside it. macOS started the launcher app without \
+        the bottle's variables, so a setting read only when a program starts, such as \
+        ROSETTA_ADVERTISE_AVX, is lost: the game starts as if the bottle did not set it.
+
+        With Start launcher apps with the bottle's variables turned on, Cuvee adds a block to \
+        CrossOver's launcher, bin/wine. When a launcher app lacks any of the bottle's variables, or \
+        holds a different value, the block starts that launcher app again with all of them, once, \
+        and the game starts from there. Run with Options and Run Command start a game without its \
+        launcher app, so they are not affected.
+
+        Until a change is queued, the switch shows what the launcher holds now. Turning it off puts \
+        CrossOver's own launcher back, as Restore Originals does, keeping WINELOADER hidden if it is.
+        """
+
     static let dxmtD3D12 = """
         Also installs the build's d3d12.dll, DXMT's Direct3D 12 support, so Direct3D 12 games in DXMT \
         bottles use it. Only some builds include it; for the others this switch is off. Until a DXMT \

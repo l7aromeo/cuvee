@@ -307,6 +307,12 @@ public struct BackendEngine: PatchEngine {
                     let report = try engine.setWineloaderHidden(runner: runner, hidden: hidden, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
+            case .setLauncherEnv(let runner, let on):
+                let runner = Self.path(of: runner)
+                work = {
+                    let report = try engine.setLauncherEnv(runner: runner, on: on, listener: listener)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
@@ -623,6 +629,7 @@ extension BackendEngine {
             dxmtHasD3D12: (try? view?.get())?.d3d12 ?? false,
             dxmtRestorable: (try? view?.get()).map(dxmtRestorable) ?? true,
             wineloader: runner.wineloader.map { state($0.summary) },
+            launcherEnv: runner.launcherEnv.map { state($0.summary) },
             blockers: runner.blockers.map(blocker)
         )
     }

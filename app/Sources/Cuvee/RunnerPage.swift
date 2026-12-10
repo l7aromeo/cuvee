@@ -204,7 +204,7 @@ private struct ComponentRow: View {
             if model.unavailableReason(.dxmt) == nil {
                 DXMTControls(model: model, runner: runner).padding(.leading, 22)
             }
-        case .wineloader:
+        case .wineloader, .launcherEnv:
             EmptyView()
         }
     }
@@ -216,7 +216,7 @@ private struct ComponentRow: View {
         case .wine: "The graphics card games see"
         case .gptk: "D3DMetal for DirectX 11 and 12"
         case .dxmt: "DirectX 10 and 11 on Metal"
-        case .wineloader: GameCompatibilityRow.summary
+        case .wineloader, .launcherEnv: GameCompatibilityRow.summary
         }
     }
 
@@ -226,13 +226,14 @@ private struct ComponentRow: View {
         case .gptk: InfoText.gptkInstall
         case .dxmt: InfoText.dxmtInstall(restorable: runner.dxmtRestorable)
         case .wineloader: InfoText.wineloader
+        case .launcherEnv: InfoText.launcherEnv
         }
     }
 
     private var badge: StateBadge {
         switch section {
         case .wine: StateBadge.wine(runner.wine, as: model.patchedOtherCard(of: runner))
-        case .wineloader: StateBadge.wine(runner.wineloader ?? .missing)
+        case .wineloader, .launcherEnv: StateBadge.wine(model.switchState(section, of: runner) ?? .missing)
         case .gptk, .dxmt:
             StateBadge.component(
                 section == .gptk ? runner.gptk : runner.dxmt, in: section, of: runner.path, model: model)
@@ -249,7 +250,7 @@ private struct ComponentRow: View {
                 [BottleIdentityText.problem(model, runner) ?? model.wineNote(of: runner)].compactMap { $0 }
                 + model.identityLeftOut(of: runner)
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
-        case .gptk, .dxmt, .wineloader: return model.usageNote(of: runner, in: section)
+        case .gptk, .dxmt, .wineloader, .launcherEnv: return model.usageNote(of: runner, in: section)
         }
     }
 
@@ -262,7 +263,7 @@ private struct ComponentRow: View {
             [RunnerText.gptkOriginalNote(runner), RunnerText.gptkFoldersNote(runner.gptkFolders)].compactMap { $0 }
         case .dxmt:
             runner.dxmtNotes
-        case .wineloader:
+        case .wineloader, .launcherEnv:
             []
         }
     }

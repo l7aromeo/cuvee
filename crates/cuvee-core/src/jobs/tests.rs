@@ -1187,3 +1187,115 @@ fn hiding_wineloader_is_for_crossover_only() {
         "{error:?}"
     );
 }
+
+#[test]
+fn starting_launcher_apps_with_variables_adds_the_block_and_turning_it_off_takes_it_out() {
+    let job = Job::new();
+    crate::launcher_env::testing::put_launcher(&job.app);
+    let launcher = job.app.join("Contents/SharedSupport/CrossOver/bin/wine");
+    let engine = job.engine(vec![]).with_checker(Box::new(AcceptScript));
+    let state = |engine: &Engine| {
+        engine
+            .inspect_runner(&job.app)
+            .unwrap()
+            .launcher_env
+            .unwrap()
+            .summary
+    };
+    assert_eq!(state(&engine), crate::Summary::Original);
+    let heard = Heard::default();
+    let report = engine.set_launcher_env(&job.app, true, &heard).unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+    assert_eq!(report.runner.wine.files.len(), 1);
+    assert!(report.bottles.is_empty());
+    assert_eq!(
+        *heard.steps.borrow(),
+        ["Starting launcher apps with the bottle's variables"]
+    );
+    assert_eq!(
+        *heard.finished.borrow(),
+        [(job.app.clone(), TargetOutcome::Done)]
+    );
+    assert!(
+        fs::read_to_string(&launcher)
+            .unwrap()
+            .contains(crate::launcher_env::MARKER)
+    );
+    assert_eq!(state(&engine), crate::Summary::Patched);
+    let heard = Heard::default();
+    let report = engine.set_launcher_env(&job.app, false, &heard).unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+    assert_eq!(
+        *heard.steps.borrow(),
+        ["Starting launcher apps as CrossOver ships"]
+    );
+    assert_eq!(
+        fs::read_to_string(&launcher).unwrap(),
+        crate::launcher_env::testing::LAUNCHER
+    );
+    assert_eq!(state(&engine), crate::Summary::Original);
+}
+
+#[test]
+fn starting_launcher_apps_with_variables_is_blocked_while_crossover_runs() {
+    let job = Job::new();
+    crate::launcher_env::testing::put_launcher(&job.app);
+    let exe = job.app.join("Contents/MacOS/CrossOver");
+    let engine = job.engine(vec![exe]).with_checker(Box::new(AcceptScript));
+    let heard = Heard::default();
+    let Err(Error::Blocked { reasons }) = engine.set_launcher_env(&job.app, true, &heard) else {
+        panic!("the launcher was changed while CrossOver runs");
+    };
+    assert_eq!(
+        reasons,
+        vec![Blocker::Running {
+            app: job.app.clone()
+        }]
+    );
+    assert!(heard.steps.borrow().is_empty());
+    assert_eq!(
+        fs::read_to_string(job.app.join("Contents/SharedSupport/CrossOver/bin/wine")).unwrap(),
+        crate::launcher_env::testing::LAUNCHER
+    );
+}
+
+#[test]
+fn starting_launcher_apps_with_variables_is_blocked_when_the_launcher_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let job = Job::new();
+    crate::launcher_env::testing::put_launcher(&job.app);
+    let bin = job.app.join("Contents/SharedSupport/CrossOver/bin");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = job
+        .engine(vec![])
+        .with_checker(Box::new(AcceptScript))
+        .set_launcher_env(&job.app, true, &Heard::default());
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let Err(Error::Blocked { reasons }) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(reasons, vec![Blocker::NotWritable { path: bin }]);
+}
+
+#[test]
+fn starting_launcher_apps_with_variables_is_for_crossover_only() {
+    let job = Job::new();
+    let mut paths = job.engine(vec![]).paths().clone();
+    paths.application_support = job.dir.path().join("support");
+    let yaagl = paths.application_support.join("Yaagl OS");
+    fs::create_dir_all(yaagl.join("wine")).unwrap();
+    let engine = Engine::new(paths);
+    let runner = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.kind == crate::RunnerKind::Yaagl)
+        .unwrap();
+    assert_eq!(runner.launcher_env, None);
+    let error = engine
+        .set_launcher_env(&runner.path, true, &Heard::default())
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::NotRunner { why, .. } if why.contains("CrossOver only")),
+        "{error:?}"
+    );
+}

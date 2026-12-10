@@ -44,6 +44,7 @@ mod sites;
 #[cfg(feature = "test-support")]
 #[used]
 static CUVEE_TEST_SUPPORT: u8 = 0;
+mod launcher_env;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,

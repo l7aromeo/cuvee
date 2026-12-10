@@ -344,6 +344,10 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// State of the patch that hides WINELOADER from games: Patched means
     /// hidden. Nil where Cuvee offers no such patch: Yaagl.
     public var wineloader: PatchState?
+    /// State of the patch that starts a CrossOver's launcher apps with the
+    /// bottle's variables: Patched means its launcher holds it. Nil where
+    /// Cuvee offers no such patch: Yaagl.
+    public var launcherEnv: PatchState?
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
     /// True when the user picked it by hand rather than it being found.
@@ -369,6 +373,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         dxmtHasD3D12: Bool = false,
         dxmtRestorable: Bool = true,
         wineloader: PatchState? = nil,
+        launcherEnv: PatchState? = nil,
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
     ) {
@@ -391,6 +396,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.dxmtHasD3D12 = dxmtHasD3D12
         self.dxmtRestorable = dxmtRestorable
         self.wineloader = wineloader
+        self.launcherEnv = launcherEnv
         self.blockers = blockers
         self.pickedByHand = pickedByHand
     }

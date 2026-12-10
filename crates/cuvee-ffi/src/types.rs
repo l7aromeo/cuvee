@@ -407,6 +407,9 @@ pub struct Runner {
     /// State of the files that hide WINELOADER from games; absent for
     /// Yaagl.
     pub wineloader: Option<PatchReport>,
+    /// State of the launcher's patch that starts launcher apps with the
+    /// bottle's variables; absent for Yaagl.
+    pub launcher_env: Option<PatchReport>,
     pub blockers: Vec<Blocker>,
 }
 
@@ -425,6 +428,7 @@ impl From<core::Runner> for Runner {
             dxmt_present: runner.dxmt_present,
             render_backend: runner.render_backend.map(Into::into),
             wineloader: runner.wineloader.map(Into::into),
+            launcher_env: runner.launcher_env.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
         }
     }

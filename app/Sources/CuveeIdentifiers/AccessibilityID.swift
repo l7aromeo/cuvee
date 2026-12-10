@@ -38,6 +38,16 @@ public enum AccessibilityID {
     /// A CrossOver's switch that hides WINELOADER from games, in its Game
     /// compatibility row.
     public static let wineloaderSwitch = "runner-page.wineloader"
-    /// That row's badge: what the engine read from disk.
+    /// That switch's badge: what the engine read from disk.
     public static let wineloaderBadge = "runner-page.wineloader-badge"
+    /// The line under that switch: the queued change, how the last run
+    /// ended or why it cannot be turned.
+    public static let wineloaderLine = "runner-page.wineloader-line"
+    /// A CrossOver's switch that starts its launcher apps with the bottle's
+    /// variables, in its Game compatibility row.
+    public static let launcherEnvSwitch = "runner-page.launcher-env"
+    /// That switch's badge: what the engine read from disk.
+    public static let launcherEnvBadge = "runner-page.launcher-env-badge"
+    /// The line under that switch.
+    public static let launcherEnvLine = "runner-page.launcher-env-line"
 }

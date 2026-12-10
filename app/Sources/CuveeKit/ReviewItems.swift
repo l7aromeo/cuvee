@@ -38,12 +38,19 @@ extension AppModel {
                 downloads: downloadLine(for: key), replaces: Self.dxmtReplaces(runner),
                 keeps: Self.dxmtKeeps(runner), cannotKeep: Self.dxmtCannotKeep(runner))
         case .wineloader:
-            let hides = !wineloaderHiddenOnDisk(runner)
+            let hides = !switchOnDisk(.wineloader, runner)
             return ReviewItem(
                 key: key, title: section.title, target: runner.name,
                 does: hides ? Self.wineloaderHides : Self.wineloaderShows, downloads: nil,
                 replaces: hides ? Self.wineloaderReplaces : Self.wineloaderPutsBack,
-                keeps: hides ? Self.wineloaderKeeps : nil, cannotKeep: nil)
+                keeps: hides ? Self.switchKeeps : nil, cannotKeep: nil)
+        case .launcherEnv:
+            let adds = !switchOnDisk(.launcherEnv, runner)
+            return ReviewItem(
+                key: key, title: section.title, target: runner.name,
+                does: adds ? Self.launcherEnvAdds : Self.launcherEnvTakesOut, downloads: nil,
+                replaces: adds ? Self.launcherEnvChanges : Self.launcherEnvPutsBack,
+                keeps: adds ? Self.switchKeeps : nil, cannotKeep: nil)
         }
     }
 
@@ -55,8 +62,15 @@ extension AppModel {
         + "and adds a line to CrossOver's launcher that removes it before Wine starts."
     static let wineloaderPutsBack =
         "Puts back CrossOver's own ntdll.so, dbghelp.dll and launcher, with CodeWeavers' signatures."
-    static let wineloaderKeeps =
+    static let switchKeeps =
         "Keeps CrossOver's own files the first time, so turning the switch off puts them back."
+    static let launcherEnvAdds =
+        "Starts a game's launcher app again with the bottle's variables when it lacks them, "
+        + "so settings read only at start, such as ROSETTA_ADVERTISE_AVX, reach a game double-clicked in CrossOver."
+    static let launcherEnvTakesOut = "Starts launcher apps as CrossOver ships them again."
+    static let launcherEnvChanges =
+        "Adds a block to CrossOver's launcher, bin/wine, right after it sets the bottle's variables."
+    static let launcherEnvPutsBack = "Puts back CrossOver's own launcher, keeping any other change Cuvee made to it."
 
     private func wineDoes(_ runner: Runner) -> String {
         let card = card(for: runner).title

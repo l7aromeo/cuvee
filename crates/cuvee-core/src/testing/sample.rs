@@ -36,7 +36,7 @@ use crate::paths::{Paths, SAMPLE_MARK, SAMPLE_MARKER};
 use crate::sample_launch::SAMPLE_LOCKS;
 use crate::signing::testing::foreign_identity;
 use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_text};
-use crate::{Card, Engine, RunnerKind, digest, sites, wineloader};
+use crate::{Card, Engine, RunnerKind, digest, launcher_env, sites, wineloader};
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
 pub const SCENARIOS: [&str; 18] = [
@@ -360,7 +360,7 @@ impl Disk {
             LATER_LOADER_ENTRY
         };
         self.write(&at.unix("ntdll.so"), &crossover_ntdll(spec.wine, entry));
-        wineloader::testing::put_launcher(&app);
+        launcher_env::testing::put_launcher(&app);
         for (folder, d3dmetal) in spec.gptk {
             self.gptk(&at.lib().join(folder), d3dmetal);
         }
@@ -750,6 +750,14 @@ fn hide_wineloader(engine: &Engine, runner: &Path) {
     record.done("hiding WINELOADER");
 }
 
+/// Has the CrossOver at `runner` start its launcher apps with the bottle's
+/// variables, as the switch does.
+fn start_with_variables(engine: &Engine, runner: &Path) {
+    let record = Record::default();
+    engine.set_launcher_env(runner, true, &record).unwrap();
+    record.done("starting launcher apps with the bottle's variables");
+}
+
 /// winemetal.so: a Mach-O codesign signs.
 fn winemetal() -> Vec<u8> {
     unsigned(&image(b"winemetal", VENDOR))
@@ -1028,7 +1036,8 @@ fn fresh(disk: &Disk) {
 
 /// Every state a runner and a bottle can be in, side by side: WINELOADER
 /// hidden in CrossOver's ntdll.so, now unsigned, and in CrossOver
-/// Preview's ntdll.so but not its launcher.
+/// Preview's ntdll.so but not its launcher, which is an older one without
+/// the line the launcher variables go after.
 fn all_states(disk: &Disk) {
     let crossover = with_earlier_identity(disk, CROSSOVER);
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
@@ -1057,7 +1066,7 @@ fn all_states(disk: &Disk) {
     let build = disk.keep_dxmt(&engine, &Dll::shipped());
     install_dxmt(&engine, &build, &preview, Card::Rtx4090);
     // WINELOADER hidden, then CrossOver's ntdll.so left unsigned and
-    // CrossOver Preview's launcher put back as shipped.
+    // CrossOver Preview's launcher put back as an older build shipped it.
     hide_wineloader(&engine, &crossover);
     let ntdll = CrossOverAt(&crossover).unix("ntdll.so");
     std::fs::write(&ntdll, unsigned(&std::fs::read(&ntdll).unwrap())).unwrap();
