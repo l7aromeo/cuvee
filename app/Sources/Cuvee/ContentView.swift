@@ -2,6 +2,28 @@ import AppKit
 import CuveeKit
 import SwiftUI
 
+/// The window's sizes, in points.
+enum WindowMetrics {
+    /// The smallest window the sidebar and a runner's page fit in.
+    static let minWidth: CGFloat = 860
+    static let minHeight: CGFloat = 600
+    /// The size the window opens at with no saved frame: a first launch,
+    /// and every sample-mode launch. 860 points tall fits a current
+    /// MacBook's usable height with the Dock shown, and shows a runner's
+    /// "What games are told" with most of its Components.
+    static let defaultWidth: CGFloat = 1040
+    static let defaultHeight: CGFloat = 860
+}
+
+/// The window's minimum size, the same whether it shows the launch gate or
+/// the pages, so it does not jump when the pages appear. The size it opens
+/// at is the scene's default size.
+struct WindowSize: ViewModifier {
+    func body(content: Content) -> some View {
+        content.frame(minWidth: WindowMetrics.minWidth, minHeight: WindowMetrics.minHeight)
+    }
+}
+
 /// The window: runners in the sidebar, one page per runner, and the plan
 /// bar across the bottom of the page.
 ///
@@ -9,14 +31,6 @@ import SwiftUI
 /// the split view can only show or hide its sidebar, and the owner wants it
 /// to narrow to a rail of icons. Only the column's width animates; what is
 /// inside it keeps its layout.
-/// The window's size, the same whether it shows the launch gate or the
-/// pages, so it does not jump when the pages appear.
-struct WindowSize: ViewModifier {
-    func body(content: Content) -> some View {
-        content.frame(minWidth: 860, idealWidth: 1040, minHeight: 600, idealHeight: 760)
-    }
-}
-
 struct ContentView: View {
     @Bindable var model: AppModel
     @State private var selection: SidebarItem?

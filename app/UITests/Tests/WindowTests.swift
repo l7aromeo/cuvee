@@ -7,6 +7,17 @@ final class WindowTests: UITestCase {
     /// The runner whose GPU identity is not patched yet, so ticking it
     /// queues a change.
     static let unpatched = "Yaagl ZZZ OS"
+    /// The size the window opens at with no saved frame, which sample mode
+    /// never has: tall enough for a runner's "What games are told" and
+    /// most of its Components.
+    static let defaultSize = CGSize(width: 1040, height: 860)
+
+    func testTheWindowOpensAtItsDefaultSize() throws {
+        let app = try launchListed()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: Self.timeout))
+        XCTAssertEqual(window.frame.size, Self.defaultSize, "the window did not open at its default size")
+    }
 
     func testEachSidebarRowOpensItsRunnersPage() throws {
         let app = try launchListed()

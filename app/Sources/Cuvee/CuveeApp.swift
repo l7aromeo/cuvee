@@ -40,6 +40,9 @@ struct CuveeApp: App {
         // Sample mode neither restores the window nor saves it, frame
         // included: the app's defaults are the Mac's own run's too.
         .restorationBehavior(LaunchArguments.current.keepsWindowState ? .automatic : .disabled)
+        // With no saved frame the window opens at this size: the scene
+        // does not take its content's ideal size.
+        .defaultSize(width: WindowMetrics.defaultWidth, height: WindowMetrics.defaultHeight)
         .windowResizability(.contentMinSize)
         // One bar with the window: no title (the sidebar carries the
         // wordmark), and the page runs up under the traffic lights.
