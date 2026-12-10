@@ -11,8 +11,9 @@
 //!
 //! The rules, each tested in `script::tests`:
 //!
-//! 1. The file is UTF-8 with Unix line endings, and every edit's anchor is
-//!    in it exactly once.
+//! 1. The file is UTF-8 with Unix line endings. An edit whose anchor is
+//!    not in it exactly once cannot be placed: that edit is unsupported in
+//!    this build, and the others are read and written as usual.
 //! 2. An edit is there only as its exact lines on its side of its anchor.
 //!    Any line of it found elsewhere, even within another line, makes the
 //!    file unknown, and an unknown file is never written or kept.
@@ -34,32 +35,35 @@ use crate::report::{FileReport, FileState, Outcome};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
     Before,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no edit of the launcher goes after its anchor yet"
-        )
-    )]
     After,
 }
 
-/// Lines one patch writes into the script.
+/// Lines one patch writes into the script. Each line must be one the
+/// vendor's script never holds, even within a line of its own, or the
+/// script reads as unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Edit {
     /// What the patch is called in reports.
     pub label: &'static str,
     /// The line the edit sits beside, as the vendor wrote it.
     pub anchor: &'static str,
+    /// What that line does, in words, for the reason a script without it
+    /// is not supported: the line itself is code, often indented.
+    pub anchor_name: &'static str,
     pub side: Side,
     pub lines: &'static [&'static str],
 }
 
 /// Every edit the engine writes to `bin/wine`, so each is read apart from
 /// the others. A new patch of the script adds its edit here.
-pub(crate) const EDITS: &[&Edit] = &[&crate::wineloader::LAUNCHER_EDIT];
+pub(crate) const EDITS: &[&Edit] = &[
+    &crate::wineloader::LAUNCHER_EDIT,
+    &crate::launcher_env::LAUNCHER_EDIT,
+];
 /// Where [`crate::wineloader::LAUNCHER_EDIT`] is in [`EDITS`].
 pub(crate) const LAUNCHER_EDIT_INDEX: usize = 0;
+/// Where [`crate::launcher_env::LAUNCHER_EDIT`] is in [`EDITS`].
+pub(crate) const LAUNCHER_ENV_EDIT_INDEX: usize = 1;
 
 /// The script read: its original and which edits it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +72,9 @@ pub(crate) struct Reading {
     pub original: Vec<u8>,
     /// For each edit, in the order given, whether the file holds it.
     pub present: Vec<bool>,
+    /// For each edit, in the order given, why it cannot be placed in this
+    /// build: its anchor is missing or found more than once.
+    pub unplaced: Vec<Option<String>>,
 }
 
 /// Reads `data` against `edits`, or says why it is not a script the
@@ -80,8 +87,17 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut removed = vec![false; lines.len()];
     let mut present = Vec::with_capacity(edits.len());
+    let mut unplaced = Vec::with_capacity(edits.len());
     for edit in edits {
-        let anchor = only_line(&lines, edit.anchor)?;
+        let anchor = match only_line(&lines, edit) {
+            Ok(anchor) => anchor,
+            Err(reason) => {
+                present.push(false);
+                unplaced.push(Some(reason));
+                continue;
+            }
+        };
+        unplaced.push(None);
         let block = block_at(anchor, edit);
         let held = block
             .clone()
@@ -110,17 +126,19 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
     Ok(Reading {
         original: kept.join("\n").into_bytes(),
         present,
+        unplaced,
     })
 }
 
 /// The index of the one line that is `anchor`.
-fn only_line(lines: &[&str], anchor: &str) -> Result<usize, String> {
-    let mut found = lines.iter().enumerate().filter(|(_, l)| **l == anchor);
+fn only_line(lines: &[&str], edit: &Edit) -> Result<usize, String> {
+    let mut found = lines.iter().enumerate().filter(|(_, l)| **l == edit.anchor);
+    let name = edit.anchor_name;
     match (found.next(), found.next()) {
         (Some((at, _)), None) => Ok(at),
-        (None, _) => Err(format!("the line `{anchor}` was not found")),
+        (None, _) => Err(format!("{name} was not found")),
         (Some(_), Some(_)) => Err(format!(
-            "the line `{anchor}` was found more than once, so where to write is unknown"
+            "{name} was found more than once, so where to write is unknown"
         )),
     }
 }
@@ -146,7 +164,7 @@ pub(crate) fn render(original: &[u8], edits: &[&Edit], wanted: &[bool]) -> Resul
     let mut lines: Vec<&str> = text.split('\n').collect();
     let mut inserts: Vec<(usize, &Edit)> = Vec::new();
     for (edit, _) in edits.iter().zip(wanted).filter(|(_, want)| **want) {
-        let anchor = only_line(&lines, edit.anchor)?;
+        let anchor = only_line(&lines, edit)?;
         let at = match edit.side {
             Side::Before => anchor,
             Side::After => anchor + 1,
@@ -213,6 +231,11 @@ fn state_now(script: &Script, edits: &[&Edit], index: usize) -> FileState {
 }
 
 fn held(reading: &Reading, index: usize) -> FileState {
+    if let Some(Some(reason)) = reading.unplaced.get(index) {
+        return FileState::Unrecognised {
+            reason: reason.clone(),
+        };
+    }
     if reading.present.get(index).copied().unwrap_or(false) {
         FileState::Patched
     } else {
@@ -308,12 +331,30 @@ pub(crate) fn keep_refusal(script: &Script, edits: &[&Edit], index: usize) -> Op
     let Ok(Some((_, Ok(reading)))) = load(&script.installed, edits) else {
         return None;
     };
-    if reading.present.get(index).copied() == Some(true) {
+    // Held already, or unplaceable, which the file's state tells.
+    if reading.present.get(index).copied() == Some(true)
+        || reading.unplaced.get(index).is_some_and(Option::is_some)
+    {
         return None;
     }
     match kept(script, edits, &reading.original) {
         Ok(kept) => kept_refusal(script, &kept),
         Err(reason) => Some(reason),
+    }
+}
+
+/// Whether the kept original is this build's, so turning an edit off can
+/// put it back.
+pub(crate) fn restorable(script: &Script, edits: &[&Edit]) -> Result<(), String> {
+    let installed = fs::read(&script.installed).map_err(|e| e.to_string())?;
+    let reading = read(&installed, edits)?;
+    match fs::read(&script.keep) {
+        Ok(kept) if kept == reading.original => Ok(()),
+        Ok(_) => Err(format!(
+            "the kept file {} is not this build's original, so it can't be put back.",
+            script.keep.display()
+        )),
+        Err(_) => Err("no original of it was kept, so it can't be put back. Reinstalling CrossOver brings it back.".into()),
     }
 }
 
@@ -359,6 +400,11 @@ fn change(
     };
     if reading.present.get(index).copied() == Some(on) {
         return Ok(Outcome::Unchanged);
+    }
+    if let Some(Some(reason)) = reading.unplaced.get(index) {
+        return Err(Outcome::Refused {
+            reason: format!("{reason}. This build is not supported, so it was left untouched."),
+        });
     }
     let kept = kept(script, edits, &reading.original).map_err(failed)?;
     if on && let Some(reason) = kept_refusal(script, &kept) {

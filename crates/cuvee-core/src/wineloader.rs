@@ -53,6 +53,7 @@ const LAUNCHER_ANCHOR: &str = "exec $cmd, @wine_args, @args";
 pub(crate) const LAUNCHER_EDIT: Edit = Edit {
     label: "WINELOADER",
     anchor: LAUNCHER_ANCHOR,
+    anchor_name: "the line that starts Wine",
     side: Side::Before,
     lines: &["delete $ENV{WINELOADER};"],
 };
@@ -270,25 +271,11 @@ fn cannot_put_back(files: &Files, now: &[FileReport]) -> Vec<(usize, String)> {
     let i = files.binaries.len();
     if let Some(report) = now.get(i)
         && report.before == FileState::Patched
-        && let Err(reason) = script_restorable(&files.script)
+        && let Err(reason) = script::restorable(&files.script, script::EDITS)
     {
         refusals.push((i, format!("{reason} Nothing was changed.")));
     }
     refusals
-}
-
-/// Whether the kept original of the script is this build's.
-fn script_restorable(script: &Script) -> Result<(), String> {
-    let installed = crate::fsx::fs::read(&script.installed).map_err(|e| e.to_string())?;
-    let reading = script::read(&installed, script::EDITS)?;
-    match crate::fsx::fs::read(&script.keep) {
-        Ok(kept) if kept == reading.original => Ok(()),
-        Ok(_) => Err(format!(
-            "the kept file {} is not this build's original, so it can't be put back.",
-            script.keep.display()
-        )),
-        Err(_) => Err("no original of it was kept, so it can't be put back. Reinstalling CrossOver brings it back.".into()),
-    }
 }
 
 /// `files` as they are, each refusal on its file and the rest unchanged.

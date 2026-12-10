@@ -8,11 +8,12 @@ use tempfile::TempDir;
 /// A made-up launcher with both edits' anchors, as `bin/wine` has them.
 const SCRIPT: &str = "#!/usr/bin/perl\nuse strict;\nCXBottle::set_environment($cxconfig, \"Bottle environment variables\");\nmy $cmd = \"wine\";\nexec $cmd, @wine_args, @args\n";
 
-/// A second edit after another anchor, as #214's block will be, so the
-/// two are seen to leave each other alone.
+/// A second edit after another anchor, as the launcher variables' block
+/// is, so the two are seen to leave each other alone.
 const REOPEN: Edit = Edit {
     label: "reopen",
     anchor: "CXBottle::set_environment($cxconfig, \"Bottle environment variables\");",
+    anchor_name: "the line that sets the bottle's variables",
     side: Side::After,
     lines: &["# reopen", "reopen_launcher();"],
 };
@@ -121,13 +122,43 @@ fn a_script_reads_as_its_original_and_the_edits_it_holds() {
 }
 
 #[test]
-fn an_anchor_missing_or_found_twice_is_refused() {
-    let missing = SCRIPT.replace("exec $cmd, @wine_args, @args\n", "exec $cmd\n");
-    let error = read(missing.as_bytes(), &edits()).unwrap_err();
-    assert!(error.contains("was not found"), "{error}");
-    let twice = format!("{SCRIPT}exec $cmd, @wine_args, @args\n");
-    let error = read(twice.as_bytes(), &edits()).unwrap_err();
-    assert!(error.contains("more than once"), "{error}");
+fn an_anchor_missing_or_found_twice_leaves_its_edit_unplaced_and_reads_the_others() {
+    let missing = reopened().replace("exec $cmd, @wine_args, @args\n", "exec $cmd\n");
+    let twice = format!("{}exec $cmd, @wine_args, @args\n", reopened());
+    for (text, why) in [
+        (missing, "the line that starts Wine was not found"),
+        (twice, "the line that starts Wine was found more than once"),
+    ] {
+        let reading = read(text.as_bytes(), &edits()).unwrap();
+        assert!(
+            reading.unplaced[0]
+                .as_deref()
+                .is_some_and(|r| r.contains(why)),
+            "{text}: {reading:?}"
+        );
+        assert_eq!(reading.unplaced[1], None, "{text}");
+        assert_eq!(reading.present, [false, true], "{text}");
+    }
+}
+
+#[test]
+fn an_unplaced_edit_reads_unsupported_and_is_refused_while_the_other_turns() {
+    let without = SCRIPT.replace("exec $cmd, @wine_args, @args\n", "exec $cmd\n");
+    let setup = Setup::new(&without);
+    let state = status(&setup.script, &edits(), 0).after;
+    assert!(
+        matches!(&state, FileState::Unrecognised { reason } if reason.contains("was not found")),
+        "{state:?}"
+    );
+    // A kept file in the way is not what stops it, so it is not told.
+    setup.put_kept("#!/usr/bin/perl\n");
+    assert_eq!(keep_refusal(&setup.script, &edits(), 0), None);
+    let report = setup.set(0, true);
+    assert!(refusal(&report).contains("not supported"), "{report:?}");
+    assert_eq!(setup.installed(), without);
+    fs::remove_file(&setup.script.keep).unwrap();
+    assert_eq!(setup.set(1, true).outcome, Outcome::Patched);
+    assert_eq!(status(&setup.script, &edits(), 1).after, FileState::Patched);
 }
 
 #[test]

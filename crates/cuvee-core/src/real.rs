@@ -23,8 +23,9 @@
 //!   DXMT v0.72), whose Wine and DXMT files are read in place and patched in
 //!   memory only, and whose `lib64/apple_gptk` (D3DMetal 3.0) is copied.
 //!
-//! The files that hide WINELOADER are read in place from both CrossOver
-//! installs, and hidden and shown again on copies.
+//! The files that hide WINELOADER, and the launcher the launcher
+//! variables go in, are read in place from both CrossOver installs, and
+//! changed and put back on copies.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes.
@@ -1642,13 +1643,99 @@ fn copied(target: &crate::patch::Target, app: &Path, root: &Path) -> crate::patc
     }
 }
 
+/// A copy of `script`, the launcher of the CrossOver at `app`, under
+/// `dir`, with its kept original to be under `dir` too. The launcher
+/// compiles only beside the files its BEGIN block loads: cxmenu, and Perl
+/// modules read where they are.
+fn launcher_copy(script: &crate::script::Script, app: &Path, dir: &Path) -> crate::script::Script {
+    let bin = script.installed.parent().unwrap();
+    let shared = bin.parent().unwrap();
+    let copy_bin = dir.join("copy").join(bin.strip_prefix(app).unwrap());
+    fs::create_dir_all(&copy_bin).unwrap();
+    fs::copy(&script.installed, copy_bin.join("wine")).unwrap();
+    fs::copy(bin.join("cxmenu"), copy_bin.join("cxmenu")).unwrap();
+    let copy_lib = copy_bin.parent().unwrap().join("lib");
+    fs::create_dir_all(&copy_lib).unwrap();
+    std::os::unix::fs::symlink(shared.join("lib/perl"), copy_lib.join("perl")).unwrap();
+    crate::script::Script {
+        installed: copy_bin.join("wine"),
+        keep: dir.join("keep/bin/wine"),
+    }
+}
+
+/// Each CrossOver named has the line the launcher variables go after,
+/// read in place; on a copy of its launcher, the block goes in right after
+/// it, beside the WINELOADER line too, `perl -c` accepts the result, and
+/// taking both out gives back the shipped bytes.
+#[test]
+fn launcher_variables_are_added_and_taken_out_on_copies_of_each_real_crossover() {
+    use crate::launcher_env::{self, Files};
+    use crate::script::{self, PerlCheck};
+    for app in [real_app(), crossover_26_app()] {
+        if !have(
+            "launcher variables on a real CrossOver",
+            std::slice::from_ref(&app),
+        ) {
+            continue;
+        }
+        let install = crate::crossover::inspect(&app).unwrap();
+        let dir = tempdir();
+        let paths = Paths::under_home(&dir.path().join("home"));
+        let real = install.launcher_env_files(&paths);
+        let shipped = launcher_env::status(&real);
+        assert_eq!(
+            shipped.summary,
+            Summary::Original,
+            "{}: {shipped:#?}",
+            app.display()
+        );
+        let copies = Files {
+            script: launcher_copy(&real.script, &app, dir.path()),
+        };
+        let before = fs::read(&copies.script.installed).unwrap();
+        let on = launcher_env::set(&copies, true, &PerlCheck);
+        assert_eq!(on.summary, Summary::Patched, "{on:#?}");
+        let hidden = script::set(
+            &copies.script,
+            script::EDITS,
+            script::LAUNCHER_EDIT_INDEX,
+            true,
+            &PerlCheck,
+        );
+        assert_eq!(hidden.outcome, Outcome::Patched, "{hidden:#?}");
+        let text = fs::read_to_string(&copies.script.installed).unwrap();
+        let block = format!(
+            "    CXBottle::set_environment($cxconfig, \"Bottle environment variables\");\n{}\n",
+            launcher_env::LAUNCHER_EDIT.lines.join("\n")
+        );
+        assert_eq!(text.matches(&block).count(), 1, "{}", app.display());
+        assert_eq!(
+            launcher_env::set(&copies, false, &PerlCheck).summary,
+            Summary::Original
+        );
+        let shown = script::set(
+            &copies.script,
+            script::EDITS,
+            script::LAUNCHER_EDIT_INDEX,
+            false,
+            &PerlCheck,
+        );
+        assert_eq!(shown.outcome, Outcome::Removed, "{shown:#?}");
+        assert!(
+            fs::read(&copies.script.installed).unwrap() == before,
+            "{}: taking both out did not give back the shipped launcher",
+            app.display()
+        );
+    }
+}
+
 /// Every file that hides WINELOADER in each CrossOver named is a build the
 /// engine knows, read in place; on copies, hiding renames every site and
 /// adds the launcher's line, which `perl -c` accepts, and showing gives
 /// back the shipped bytes, signatures included.
 #[test]
 fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
-    use crate::script::{PerlCheck, Script};
+    use crate::script::PerlCheck;
     use crate::wineloader::{self, Files};
     for app in [real_app(), crossover_26_app()] {
         if !have("wineloader on a real CrossOver", std::slice::from_ref(&app)) {
@@ -1670,26 +1757,9 @@ fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
             .iter()
             .map(|t| copied(t, &app, dir.path()))
             .collect();
-        // The launcher compiles only beside the files its BEGIN block
-        // loads: cxmenu, and Perl modules read where they are.
-        let bin = real.script.installed.parent().unwrap();
-        let shared = bin.parent().unwrap();
-        let copy_bin = dir
-            .path()
-            .join("copy")
-            .join(bin.strip_prefix(&app).unwrap());
-        fs::create_dir_all(&copy_bin).unwrap();
-        fs::copy(&real.script.installed, copy_bin.join("wine")).unwrap();
-        fs::copy(bin.join("cxmenu"), copy_bin.join("cxmenu")).unwrap();
-        let copy_lib = copy_bin.parent().unwrap().join("lib");
-        fs::create_dir_all(&copy_lib).unwrap();
-        std::os::unix::fs::symlink(shared.join("lib/perl"), copy_lib.join("perl")).unwrap();
         let copies = Files {
             binaries,
-            script: Script {
-                installed: copy_bin.join("wine"),
-                keep: dir.path().join("keep/bin/wine"),
-            },
+            script: launcher_copy(&real.script, &app, dir.path()),
         };
         let before: Vec<Vec<u8>> = copies
             .binaries

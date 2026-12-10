@@ -23,17 +23,19 @@ public struct JobProgress: Sendable, Equatable, Identifiable {
     public internal(set) var steps: [String] = []
     public internal(set) var state: State = .waiting
 
-    /// "Restore DXMT", "Game Porting Toolkit"; the WINELOADER switch's
-    /// undo says what it does.
+    /// "Restore DXMT", "Game Porting Toolkit"; a Game compatibility
+    /// switch's undo says what it does.
     public var title: String {
         switch (section, isRestore) {
         case (.wineloader, true): Self.showWineloader
+        case (.launcherEnv, true): Self.launcherEnvAsShipped
         case (_, true): "Restore \(section.title)"
         case (_, false): section.title
         }
     }
 
     static let showWineloader = "Show WINELOADER to games"
+    static let launcherEnvAsShipped = "Start launcher apps as CrossOver ships them"
 }
 
 /// One finished run, as Activity lists it, with the log lines written
@@ -102,6 +104,7 @@ extension AppModel {
         case .restoreWineIdentity, .restoreGPTK, .restoreDXMT: true
         case .applyWineIdentity, .installGPTK, .installDXMT: false
         case .setWineloaderHidden(_, let hidden): !hidden
+        case .setLauncherEnv(_, let on): !on
         }
     }
 }

@@ -81,16 +81,28 @@ waits until it quits.
   install another DXMT build. In the sidebar, a runner as it shipped keeps a
   grey dot, "Not changed by Cuvee", though its games are told the Apple GPU;
   its page still lists what is left to do.
-- **Game compatibility.** Wine tells every Windows program where its
-  loader is, in a variable named `WINELOADER`, and some games read it as a
-  sign of Wine and turn NVIDIA features off: Horizon Forbidden West then
-  offers no DLSS Frame Generation. On a CrossOver's page, the Game
-  compatibility row, right below GPU identity, has a switch, Hide WINELOADER
-  from games, that renames the variable in Wine's `ntdll.so` and in each
-  `dbghelp.dll`, and has CrossOver's launcher (`bin/wine`) remove it before
-  Wine starts. The row has its own badge; the switch reads on only when
-  every file hides it, and is off on a build Cuvee does not know. Turning it off and applying puts CrossOver's
-  own files back, as Restore Originals does. CrossOver only.
+- **Game compatibility.** On a CrossOver's page, the Game compatibility
+  row, right below GPU identity, has two switches, each with its own badge
+  and its own line saying what is queued, how the last run ended or why it
+  cannot be turned. Each turns on and off without touching the other.
+  Turning one off and applying puts CrossOver's own files back, as Restore
+  Originals does. CrossOver only.
+  - *Hide WINELOADER from games.* Wine tells every Windows program where its
+    loader is, in a variable named `WINELOADER`, and some games read it as
+    a sign of Wine and turn NVIDIA features off: Horizon Forbidden West
+    then offers no DLSS Frame Generation. The switch renames the variable
+    in Wine's `ntdll.so` and in each `dbghelp.dll`, and has CrossOver's
+    launcher (`bin/wine`) remove it before Wine starts. It reads on only
+    when every file hides it, and is off on a build Cuvee does not know.
+  - *Start launcher apps with the bottle's variables.* A game
+    double-clicked in CrossOver, or opened from its app in
+    `~/Applications/CrossOver`, starts through that launcher app, which
+    started without the bottle's variables, so a setting read only when a
+    program starts, such as `ROSETTA_ADVERTISE_AVX`, is lost; Run with
+    Options and Run Command are not affected. The switch adds a block to
+    `bin/wine` that starts the launcher app again with all of the bottle's
+    variables, once, when it lacks any of them or holds another value. It
+    is off on a launcher without the line the block goes after.
 
 Every change can be put back: Cuvee keeps the original of each file it
 replaces and restores it only onto the build it came from. One exception: a
@@ -106,7 +118,11 @@ it.
   them ad hoc, and it replaces the runner's D3DMetal and DXMT folders. The
   runner's own code signature no longer covers those files. A Windows
   `dbghelp.dll` Cuvee changes is left without CodeWeavers' signature, which
-  no longer matches it, and CrossOver's launcher script gets one line.
+  no longer matches it. CrossOver's launcher script gets one line to hide
+  WINELOADER, and a block to start launcher apps with the bottle's
+  variables; when that block starts a launcher app again, it runs
+  `/usr/bin/open` with the bottle's variables, and reads which variables
+  the running launcher app started with.
 - In a CrossOver bottle it changes `cxbottle.conf` (the card the backend
   reports, `D3DM_ENABLE_METALFX` and `DXMT_ENABLE_NVEXT`), adds Cuvee's own root certificate to
   the trusted roots in `user.reg`, and puts DLLs into `system32`. Restore

@@ -583,6 +583,8 @@ public actor PreviewEngine: PatchEngine {
         case .restoreDXMT: ["Finding the kept originals"]
         case .setWineloaderHidden(_, true): ["Hiding WINELOADER from games"]
         case .setWineloaderHidden(_, false): ["Putting WINELOADER back"]
+        case .setLauncherEnv(_, true): ["Starting launcher apps with the bottle's variables"]
+        case .setLauncherEnv(_, false): ["Starting launcher apps as CrossOver ships"]
         }
     }
 
@@ -637,6 +639,8 @@ public actor PreviewEngine: PatchEngine {
                 runners[index].dxmtHasD3D12 = false
             case .setWineloaderHidden(_, let hidden):
                 runners[index].wineloader = hidden ? .patched : .original
+            case .setLauncherEnv(_, let on):
+                runners[index].launcherEnv = on ? .patched : .original
             }
         }
         if let index = bottles.firstIndex(where: { $0.path == target }) {
@@ -665,7 +669,7 @@ public actor PreviewEngine: PatchEngine {
                     bottles[index].nvidiaExtension = true
                     bottles[index].nvidiaExtensionAdded = true
                 }
-            case .setWineloaderHidden:
+            case .setWineloaderHidden, .setLauncherEnv:
                 break
             case .restoreDXMT:
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: nil)

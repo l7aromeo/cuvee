@@ -302,6 +302,19 @@ impl CrossOverInstall {
         }
     }
 
+    /// The launcher script the patch that starts launcher apps with the
+    /// bottle's variables changes, with where its original is kept: the
+    /// same as the WINELOADER patch's, so both edit it from one original.
+    pub(crate) fn launcher_env_files(&self, paths: &Paths) -> crate::launcher_env::Files {
+        let installed = self.app.join(SHARED_SUPPORT).join(LAUNCHER);
+        crate::launcher_env::Files {
+            script: crate::script::Script {
+                keep: self.kept(paths, &installed),
+                installed,
+            },
+        }
+    }
+
     /// The D3DMetal binary of one GPTK folder, signed as a framework.
     pub(crate) fn d3dmetal_target(
         &self,

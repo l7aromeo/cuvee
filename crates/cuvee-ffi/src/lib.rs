@@ -222,6 +222,20 @@ impl CuveeEngine {
         Ok(report.into())
     }
 
+    /// Has the CrossOver at `runner` start its launcher apps with the
+    /// bottle's variables, or start them as it ships again.
+    pub fn set_launcher_env(
+        &self,
+        runner: String,
+        on: bool,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<JobReport, EngineError> {
+        let report = self
+            .engine
+            .set_launcher_env(Path::new(&runner), on, &Listening(listener))?;
+        Ok(report.into())
+    }
+
     /// The GPTK releases Apple offers the signed-in Apple ID, newest first.
     /// `jar` is left as Apple left it, whether the call succeeds or not.
     pub fn list_gptk_releases(&self, jar: Arc<CookieJar>) -> Result<Vec<GptkRelease>, EngineError> {

@@ -31,6 +31,17 @@ pub(super) fn runner<'a>(runners: &'a [Runner], name: &str) -> &'a Runner {
         .unwrap_or_else(|| panic!("no runner {name}"))
 }
 
+/// What the engine read of a CrossOver's launcher for the launcher
+/// variables.
+pub(super) fn launcher_env(runner: &Runner) -> Summary {
+    runner
+        .launcher_env
+        .as_ref()
+        .unwrap_or_else(|| panic!("{} has no launcher", runner.name))
+        .summary
+        .clone()
+}
+
 /// What the engine read of a CrossOver's WINELOADER files.
 pub(super) fn wineloader(runner: &Runner) -> Summary {
     runner
@@ -204,6 +215,12 @@ fn fresh_has_two_crossovers_as_shipped_one_never_opened() {
             "{}",
             crossover.name
         );
+        assert_eq!(
+            launcher_env(crossover),
+            Summary::Original,
+            "{}",
+            crossover.name
+        );
     }
     let crossover = runner(&runners, CROSSOVER);
     assert!(
@@ -239,8 +256,14 @@ fn all_states_has_every_state_side_by_side() {
         Summary::PatchedUnsigned
     );
     assert_eq!(wineloader(preview), Summary::PartlyPatched);
+    assert!(
+        matches!(&launcher_env(preview), Summary::Unsupported { reason } if reason.contains("was not found")),
+        "{:?}",
+        launcher_env(preview)
+    );
     let yaagl = runner(&runners, YAAGL_OS);
     assert_eq!(yaagl.wineloader, None);
+    assert_eq!(yaagl.launcher_env, None);
     assert_eq!(yaagl.render_backend, Some(crate::Backend::D3DMetal));
     assert!(!yaagl.dxmt_present);
     let found = bottles(&engine);
