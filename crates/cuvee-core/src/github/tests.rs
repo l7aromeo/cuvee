@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::listing::{self, ARTIFACT_X86, ARTIFACT_X86_64, Artifact, MirrorAsset, MirrorRun, Run};
+use super::listing::{
+    self, ARTIFACT_X86, ARTIFACT_X86_64, Artifact, MirrorAsset, MirrorRun, Run, UPLOADED,
+};
 use super::*;
 use crate::testing::{Seen, Server, answer};
 
@@ -32,6 +34,13 @@ fn asset(tag: &str, digest: Value) -> Value {
         "digest": digest,
         "browser_download_url": format!("https://github.com/3Shain/dxmt/releases/download/{tag}/dxmt-{tag}-builtin.tar.gz"),
     })
+}
+
+/// `tag`'s archive under the name DXMT's CI gives it.
+fn ci_asset(tag: &str, digest: Value) -> Value {
+    let mut file = asset(tag, digest);
+    file["name"] = json!(format!("dxmt-{tag}.tar.gz"));
+    file
 }
 
 fn release(tag: &str, assets: Vec<Value>) -> Value {
@@ -123,7 +132,11 @@ fn github() -> Server {
         let whole = |id| mirrored(id, vec![copy(X86_64_ZIP, DIGEST), copy(X86_ZIP, DIGEST_32)]);
         let body = match path {
             "/repos/3Shain/dxmt/releases" => json!([
-                release("v0.81", vec![asset("v0.81", sha256(DIGEST))]),
+                release(
+                    "v0.82",
+                    vec![named("v0.82", "dxmt-v0.82-arm64.tar.gz", UPLOADED)]
+                ),
+                release("v0.81", vec![ci_asset("v0.81", sha256(DIGEST))]),
                 release("v0.80", vec![asset("v0.80", Value::Null)]),
             ]),
             "/repos/3Shain/dxmt/actions/workflows/ci.yml/runs" => json!({
@@ -180,7 +193,7 @@ fn releases_and_the_last_three_commit_builds_are_listed() {
                 prerelease: false,
                 asset: ReleaseAsset {
                     id: 300,
-                    name: "dxmt-v0.81-builtin.tar.gz".into(),
+                    name: "dxmt-v0.81.tar.gz".into(),
                     size: 18_681_669,
                     sha256: Some(DIGEST.into()),
                 },
@@ -234,6 +247,13 @@ fn releases_and_the_last_three_commit_builds_are_listed() {
                 why: "the mirror's clang-release-x86_64-windows-cross.zip is not DXMT's".into(),
             },
         ]
+    );
+    assert_eq!(
+        builds.withheld_releases,
+        [WithheldRelease {
+            tag: "v0.82".into(),
+            why: "it has no dxmt-v0.82.tar.gz or dxmt-v0.82-builtin.tar.gz".into(),
+        }]
     );
 }
 
@@ -304,9 +324,152 @@ fn every_call_asks_github_s_api_in_its_documented_form_and_signs_nothing_in() {
     }
 }
 
+/// `tag`'s archive named `name`, uploaded or in `state`.
+fn named(tag: &str, name: &str, state: &str) -> Value {
+    let mut file = asset(tag, Value::Null);
+    file["name"] = json!(name);
+    file["state"] = json!(state);
+    file
+}
+
+/// Pairs of a release's tag and one thing said of it.
+type Pairs = Vec<(String, String)>;
+
+/// What [`listing::releases`] makes of `answer`: each listed release's tag
+/// and archive name, and each withheld one's tag and why.
+fn read(answer: &Value) -> (Pairs, Pairs) {
+    let (found, withheld) = listing::releases(&bytes(answer)).unwrap();
+    (
+        found.into_iter().map(|r| (r.tag, r.asset.name)).collect(),
+        withheld.into_iter().map(|w| (w.tag, w.why)).collect(),
+    )
+}
+
+fn pairs(list: &[(&str, &str)]) -> Pairs {
+    list.iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect()
+}
+
 #[test]
-fn drafts_and_releases_without_a_finished_archive_are_left_out() {
-    let mut draft = release("v0.90", vec![asset("v0.90", Value::Null)]);
+fn a_release_s_archive_is_read_under_either_of_dxmt_s_names() {
+    let answer = json!([
+        release("v0.81", vec![named("v0.81", "dxmt-v0.81.tar.gz", UPLOADED)]),
+        release(
+            "v0.80",
+            vec![named("v0.80", "dxmt-v0.80-builtin.tar.gz", UPLOADED)]
+        ),
+    ]);
+    assert_eq!(
+        read(&answer),
+        (
+            pairs(&[
+                ("v0.81", "dxmt-v0.81.tar.gz"),
+                ("v0.80", "dxmt-v0.80-builtin.tar.gz")
+            ]),
+            Vec::new()
+        )
+    );
+}
+
+/// Why a release with no file of either name is withheld.
+fn no_archive(tag: &str) -> String {
+    format!("it has no dxmt-{tag}.tar.gz or dxmt-{tag}-builtin.tar.gz")
+}
+
+/// DXMT's own list holds v0.30 and v0.10 with no files at all; below a
+/// release Cuvee offers they hide nothing, so they are not named.
+#[test]
+fn an_old_release_without_an_archive_below_an_offered_one_is_not_named() {
+    let answer = json!([
+        release("v0.81", vec![named("v0.81", "dxmt-v0.81.tar.gz", UPLOADED)]),
+        release("v0.30", vec![]),
+        release("v0.10", vec![]),
+    ]);
+    assert_eq!(
+        read(&answer),
+        (pairs(&[("v0.81", "dxmt-v0.81.tar.gz")]), Vec::new())
+    );
+}
+
+#[test]
+fn the_newest_release_without_an_archive_above_an_offered_one_is_named() {
+    let answer = json!([
+        release(
+            "v0.82",
+            vec![named("v0.82", "dxmt-v0.82-arm64.tar.gz", UPLOADED)]
+        ),
+        release("v0.81", vec![named("v0.81", "dxmt-v0.81.tar.gz", UPLOADED)]),
+        release("v0.30", vec![]),
+    ]);
+    assert_eq!(
+        read(&answer),
+        (
+            pairs(&[("v0.81", "dxmt-v0.81.tar.gz")]),
+            vec![("v0.82".to_owned(), no_archive("v0.82"))]
+        )
+    );
+}
+
+#[test]
+fn with_no_release_offered_every_release_is_named() {
+    let answer = json!([
+        release(
+            "v0.82",
+            vec![named("v0.82", "dxmt-v0.82.tar.gz", "starter")]
+        ),
+        release("v0.30", vec![]),
+        release("v0.10", vec![]),
+    ]);
+    assert_eq!(
+        read(&answer),
+        (
+            Vec::new(),
+            vec![
+                (
+                    "v0.82".to_owned(),
+                    "its archive, dxmt-v0.82.tar.gz, is still uploading".to_owned()
+                ),
+                ("v0.30".to_owned(), no_archive("v0.30")),
+                ("v0.10".to_owned(), no_archive("v0.10")),
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_release_with_both_names_takes_the_ci_s_unless_only_the_other_is_uploaded() {
+    let both = |ci: &str, builtin: &str| {
+        json!([release(
+            "v0.82",
+            vec![
+                named("v0.82", "dxmt-v0.82-builtin.tar.gz", builtin),
+                named("v0.82", "dxmt-v0.82.tar.gz", ci),
+            ]
+        )])
+    };
+    let taken = |name: &str| (pairs(&[("v0.82", name)]), Vec::new());
+    assert_eq!(read(&both(UPLOADED, UPLOADED)), taken("dxmt-v0.82.tar.gz"));
+    assert_eq!(
+        read(&both("starter", UPLOADED)),
+        taken("dxmt-v0.82-builtin.tar.gz")
+    );
+    assert_eq!(read(&both(UPLOADED, "starter")), taken("dxmt-v0.82.tar.gz"));
+    assert_eq!(
+        read(&both("starter", "starter")),
+        (
+            Vec::new(),
+            pairs(&[(
+                "v0.82",
+                "its archive, dxmt-v0.82.tar.gz, is still uploading"
+            )])
+        )
+    );
+}
+
+#[test]
+fn a_draft_is_left_out_and_a_release_without_a_finished_archive_is_withheld_with_why() {
+    let mut draft = release("v0.90", vec![]);
     draft["draft"] = json!(true);
     draft["published_at"] = Value::Null;
     let mut uploading = asset("v0.85", Value::Null);
@@ -316,16 +479,38 @@ fn drafts_and_releases_without_a_finished_archive_are_left_out() {
     pre["prerelease"] = json!(true);
     let answer = json!([
         draft,
+        release(
+            "v0.86",
+            vec![named("v0.86", "dxmt-v0.86-arm64.tar.gz", UPLOADED)]
+        ),
         release("v0.85", vec![uploading]),
         release("v0.84", vec![other_file]),
-        release("v0.83", vec![]),
+        release("v0.83", vec![named("v0.83", "dxmt-v0.82.tar.gz", UPLOADED)]),
+        release("v0.82", vec![]),
         pre,
     ]);
-    let found = listing::releases(&bytes(&answer)).unwrap();
+    let (found, withheld) = listing::releases(&bytes(&answer)).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(
         (found[0].tag.as_str(), found[0].prerelease),
         ("v0.81-rc.0", true)
+    );
+    let none = |tag: &str| WithheldRelease {
+        tag: tag.into(),
+        why: format!("it has no dxmt-{tag}.tar.gz or dxmt-{tag}-builtin.tar.gz"),
+    };
+    assert_eq!(
+        withheld,
+        [
+            none("v0.86"),
+            WithheldRelease {
+                tag: "v0.85".into(),
+                why: "its archive, dxmt-v0.85-builtin.tar.gz, is still uploading".into(),
+            },
+            none("v0.84"),
+            none("v0.83"),
+            none("v0.82"),
+        ]
     );
 }
 

@@ -70,7 +70,7 @@ pub use games_see::{
 };
 pub use github::{
     DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset,
-    RunArtifact, WithheldBuild,
+    RunArtifact, WithheldBuild, WithheldRelease,
 };
 pub use gptk::mirror::{Copier, MirroredDll};
 pub use gptk::{DllSignature, GptkKind, GptkSource, GptkVersion, Payload};

@@ -29,7 +29,7 @@ use super::GithubError;
 use super::http::{DXMT, GithubClient, MIRROR, refusal};
 use super::listing::{
     ARTIFACT_X86, ARTIFACT_X86_64, DxmtCommitBuild, DxmtRelease, RunArtifact, SHA256_HEX,
-    archive_name, is_hex, is_tag, mirror_asset_name, mirror_tag,
+    archive_names, is_hex, is_tag, mirror_asset_name, mirror_tag,
 };
 use crate::digest;
 use crate::net::{CHUNK, Download, DownloadProgress, Part};
@@ -59,7 +59,7 @@ impl GithubClient {
         progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
     ) -> Result<Download, GithubError> {
         let asset = &release.asset;
-        if !is_tag(&release.tag) || asset.name != archive_name(&release.tag) {
+        if !is_tag(&release.tag) || !archive_names(&release.tag).contains(&asset.name) {
             return Err(GithubError::UnknownRelease {
                 tag: release.tag.clone(),
             });

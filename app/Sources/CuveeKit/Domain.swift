@@ -687,10 +687,27 @@ public struct DXMTListing: Sendable, Equatable {
     public var builds: [DXMTBuild]
     /// Builds of main the mirror holds that are not offered.
     public var heldBack: [HeldBackDXMTBuild]
+    /// Published releases newer than every one offered that are not
+    /// offered, newest first; with none offered, every one.
+    public var heldBackReleases: [HeldBackDXMTRelease]
 
-    public init(builds: [DXMTBuild], heldBack: [HeldBackDXMTBuild] = []) {
+    public init(
+        builds: [DXMTBuild], heldBack: [HeldBackDXMTBuild] = [], heldBackReleases: [HeldBackDXMTRelease] = []
+    ) {
         self.builds = builds
         self.heldBack = heldBack
+        self.heldBackReleases = heldBackReleases
+    }
+}
+
+/// A release of DXMT the engine does not offer, and the engine's reason.
+public struct HeldBackDXMTRelease: Sendable, Equatable {
+    public var tag: String
+    public var why: String
+
+    public init(tag: String, why: String) {
+        self.tag = tag
+        self.why = why
     }
 }
 

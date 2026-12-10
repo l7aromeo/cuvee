@@ -477,7 +477,8 @@ extension BackendEngine {
             return build
         }
         return DXMTListing(
-            builds: releases + commits, heldBack: builds.withheld.map { HeldBackDXMTBuild(sha: $0.sha, why: $0.why) })
+            builds: releases + commits, heldBack: builds.withheld.map { HeldBackDXMTBuild(sha: $0.sha, why: $0.why) },
+            heldBackReleases: builds.withheldReleases.map { HeldBackDXMTRelease(tag: $0.tag, why: $0.why) })
     }
 
     /// A date of DXMT's listing: ISO 8601 in UTC, as GitHub writes it.

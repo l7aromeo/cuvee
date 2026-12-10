@@ -66,10 +66,9 @@ fn write_answers(root: &Path, releases: &[DxmtRelease], commits: &[DxmtCommitBui
 #[test]
 fn answers_read_back_as_the_builds_they_list() {
     let (_dir, root) = confined();
-    let releases = vec![
-        release("v0.81", Some("c".repeat(64))),
-        release("v0.80", None),
-    ];
+    let mut current = release("v0.81", Some("c".repeat(64)));
+    current.asset.name = "dxmt-v0.81.tar.gz".into();
+    let releases = vec![current, release("v0.80", None)];
     let commits = vec![
         commit(43, &"1".repeat(40)),
         commit(42, &"2".repeat(40)),
@@ -86,6 +85,7 @@ fn answers_read_back_as_the_builds_they_list() {
             releases,
             commits,
             withheld: Vec::new(),
+            withheld_releases: Vec::new(),
         }
     );
 }

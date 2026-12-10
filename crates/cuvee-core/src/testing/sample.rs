@@ -495,7 +495,7 @@ impl Disk {
             prerelease: false,
             asset: ReleaseAsset {
                 id,
-                name: crate::github::testing::archive_name(tag),
+                name: crate::github::testing::builtin_archive_name(tag),
                 size: archive.len() as u64,
                 sha256: Some(digest::sha256_hex(&archive)),
             },
@@ -571,7 +571,9 @@ impl Disk {
             &nvapi.bytes(),
         );
         self.write(&top.join(X86_64_UNIX).join("winemetal.so"), &winemetal());
-        let archive = self.scratch.join(crate::github::testing::archive_name(tag));
+        let archive = self
+            .scratch
+            .join(crate::github::testing::builtin_archive_name(tag));
         let status = Command::new("/usr/bin/tar")
             .arg("-czf")
             .arg(&archive)

@@ -1287,7 +1287,7 @@ fn dxmt_github() -> Server {
         let path = seen.target.split('?').next().unwrap_or_default();
         let body = match path {
             "/repos/3Shain/dxmt/releases" => format!(
-                r#"[{{"tag_name":"v0.80","draft":false,"prerelease":false,"published_at":"2026-04-23T10:52:06Z","assets":[{{"id":300,"name":"dxmt-v0.80-builtin.tar.gz","state":"uploaded","size":18681669,"digest":"sha256:{RELEASE_SHA}"}}]}}]"#
+                r#"[{{"tag_name":"v0.81","draft":false,"prerelease":false,"published_at":"2026-12-08T09:00:00Z","assets":[{{"id":301,"name":"notes.txt","state":"uploaded","size":1}}]}},{{"tag_name":"v0.80","draft":false,"prerelease":false,"published_at":"2026-04-23T10:52:06Z","assets":[{{"id":300,"name":"dxmt-v0.80-builtin.tar.gz","state":"uploaded","size":18681669,"digest":"sha256:{RELEASE_SHA}"}}]}}]"#
             ),
             "/repos/3Shain/dxmt/actions/workflows/ci.yml/runs" => {
                 format!(
@@ -1368,6 +1368,13 @@ fn dxmt_s_releases_and_the_mirror_s_unchanged_builds_reach_swift_whole() {
         builds.withheld[0].why.contains("is not DXMT's"),
         "{}",
         builds.withheld[0].why
+    );
+    assert_eq!(
+        builds.withheld_releases,
+        vec![WithheldRelease {
+            tag: "v0.81".into(),
+            why: "it has no dxmt-v0.81.tar.gz or dxmt-v0.81-builtin.tar.gz".into(),
+        }]
     );
 }
 

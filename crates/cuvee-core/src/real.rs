@@ -19,6 +19,8 @@
 //! - `CUVEE_DXMT_NVAPI`: the x86_64 `nvapi64.dll` of DXMT v0.80, as its
 //!   release archive ships it or as the owner's local build, or of the
 //!   f0f9000 build, read and patched in memory only;
+//! - `CUVEE_DXMT_RELEASE`: a DXMT release archive, unpacked, read in place
+//!   and gathered into a temporary folder;
 //! - `CUVEE_CROSSOVER_26_APP`: a CrossOver 26.3.0.39832 install (Wine 11.0,
 //!   DXMT v0.72), whose Wine and DXMT files are read in place and patched in
 //!   memory only, and whose `lib64/apple_gptk` (D3DMetal 3.0) is copied.
@@ -1735,4 +1737,46 @@ fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
             app.display()
         );
     }
+}
+
+/// A real release archive's builds, as a release install gathers them:
+/// the x86_64 and 32-bit DLLs and winemetal.so, and none of the ARM64
+/// builds v0.81 added beside them.
+#[test]
+fn a_dxmt_release_gathers_its_x86_builds_and_leaves_arm64_out() {
+    use crate::dxmt::DxmtPayload;
+    let Some(source) = std::env::var_os("CUVEE_DXMT_RELEASE").map(PathBuf::from) else {
+        eprintln!("SKIPPED dxmt_release: CUVEE_DXMT_RELEASE is not set (see crate::real)");
+        return;
+    };
+    if !have("dxmt_release", std::slice::from_ref(&source)) {
+        return;
+    }
+    let dir = tempdir();
+    let payload = DxmtPayload::gather(&[&source], &dir.path().join("gathered"), "release").unwrap();
+    let mut files = Vec::new();
+    let mut folders = vec![payload.root().to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push(path.strip_prefix(payload.root()).unwrap().to_owned());
+            }
+        }
+    }
+    let tops: std::collections::BTreeSet<_> = files
+        .iter()
+        .filter_map(|file| file.components().next())
+        .map(|top| top.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        tops,
+        ["i386-windows", "nvapi64", "x86_64-unix", "x86_64-windows"]
+            .map(String::from)
+            .into()
+    );
+    assert!(payload.unix_lib().is_file());
+    assert!(!payload.dlls().is_empty());
 }

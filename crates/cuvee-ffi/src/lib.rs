@@ -32,7 +32,7 @@ pub use types::{
     Layer, LayerReport, ListingDate, MirroredDll, NamedGame, NvapiIdentity, PatchReport,
     PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind,
     RunnerResult, RunnerRunning, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
-    WithheldBuild,
+    WithheldBuild, WithheldRelease,
 };
 
 pub use words::{
