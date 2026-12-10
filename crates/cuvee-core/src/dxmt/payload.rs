@@ -10,7 +10,8 @@
 //! 3. Each DLL is a PE for its folder's processor and carries Wine's
 //!    builtin mark, so CrossOver loads it from its own DLL folder.
 //!    `winemetal.so` is a 64-bit Intel Mach-O.
-//! 4. Only those files are gathered; nothing else in the archive is kept.
+//! 4. Only those files are gathered; nothing else in the archive is kept,
+//!    a release's ARM64 builds (`aarch64-windows`, `aarch64-unix`) included.
 //! 5. `nvapi64.dll` is kept once per runner kind and card, under
 //!    `nvapi64/<kind>/<card>/` and never in `x86_64-windows`, patched to
 //!    that kind's identity for the card when `nvapi::patch` can and as

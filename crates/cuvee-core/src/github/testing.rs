@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::disk::{answer_file, download_file};
 use super::download::download_path;
 use super::http::{DXMT, MIRROR, artifacts_path, releases_path, runs_path};
-pub(crate) use super::listing::{ARTIFACT_X86, ARTIFACT_X86_64, archive_name};
+pub(crate) use super::listing::{ARTIFACT_X86, ARTIFACT_X86_64, builtin_archive_name};
 use super::listing::{
     BRANCH, DIGEST_PREFIX, DxmtCommitBuild, DxmtRelease, EVENT, SUCCESS, UPLOADED,
     mirror_asset_name, mirror_tag,

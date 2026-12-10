@@ -7,10 +7,24 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-/// The release archive's name for a tag, as DXMT names it: one archive per
-/// release, holding the 64-bit and 32-bit DLLs and winemetal.so.
+/// A release archive's name for a tag as DXMT's CI packs it, which
+/// releases carry from v0.81: one archive per release, holding the 64-bit
+/// and 32-bit DLLs and winemetal.so, plus ARM64 builds Cuvee leaves out.
 pub(crate) fn archive_name(tag: &str) -> String {
+    format!("dxmt-{tag}.tar.gz")
+}
+
+/// The name releases up to v0.80 carry: the CI's, renamed by hand at
+/// upload. The DLLs in it are the same builtin ones.
+pub(crate) fn builtin_archive_name(tag: &str) -> String {
     format!("dxmt-{tag}-builtin.tar.gz")
+}
+
+/// The names a release's archive may have, the one taken first when a
+/// release has both: the CI's, since it is the file as built, unrenamed,
+/// and the name DXMT's releases carry now.
+pub(crate) fn archive_names(tag: &str) -> [String; 2] {
+    [archive_name(tag), builtin_archive_name(tag)]
 }
 
 /// The CI artifacts a commit build is made of: the clang builds, the only
@@ -45,6 +59,10 @@ pub struct DxmtBuilds {
     pub commits: Vec<DxmtCommitBuild>,
     /// Commit builds the mirror holds but Cuvee does not offer, and why.
     pub withheld: Vec<WithheldBuild>,
+    /// Published releases newer than every one offered that Cuvee does
+    /// not offer, and why, newest first, so a newer release never passes
+    /// unseen behind an older one. With none offered, every one.
+    pub withheld_releases: Vec<WithheldRelease>,
 }
 
 /// A build Cuvee can install: a stable release, or a commit's build from
@@ -72,6 +90,13 @@ impl DxmtBuild {
 pub struct WithheldBuild {
     pub sha: String,
     pub run_id: u64,
+    pub why: String,
+}
+
+/// A published release of DXMT with no archive Cuvee can take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithheldRelease {
+    pub tag: String,
     pub why: String,
 }
 
@@ -160,14 +185,18 @@ pub(crate) struct Run {
 }
 
 /// The releases in a `GET /repos/…/releases` answer that carry DXMT's
-/// archive, in GitHub's order. Drafts, and releases without the archive
-/// or whose archive is still uploading, are left out.
-pub(crate) fn releases(json: &[u8]) -> Result<Vec<DxmtRelease>, String> {
+/// archive, in GitHub's newest-first order, and apart from them each
+/// published release above the first of those whose archive is missing or
+/// still uploading, with why. One below it hides nothing newer, such as
+/// DXMT's early releases with no files at all, and is left out unnamed, as
+/// are drafts, which are not published.
+pub(crate) fn releases(json: &[u8]) -> Result<(Vec<DxmtRelease>, Vec<WithheldRelease>), String> {
     let value = parse(json)?;
     let entries = value
         .as_array()
         .ok_or("the list of releases is not a list")?;
     let mut found = Vec::new();
+    let mut withheld = Vec::new();
     for entry in entries {
         let release = object(entry, "a release")?;
         if boolean(release, "draft")? {
@@ -177,37 +206,58 @@ pub(crate) fn releases(json: &[u8]) -> Result<Vec<DxmtRelease>, String> {
         if !is_tag(tag) {
             return Err(format!("a release's tag, {tag:?}, is not one Cuvee reads"));
         }
-        let wanted = archive_name(tag);
+        let names = archive_names(tag);
         let assets = release
             .get("assets")
             .and_then(Value::as_array)
             .ok_or_else(|| format!("release {tag} has no list of files"))?;
-        let mut archive = None;
+        // Each name's file, in the order of `names`.
+        let mut archives = [None, None];
         for asset in assets {
             let asset = object(asset, "a release file")?;
-            if string(asset, "name")? == wanted {
-                archive = Some(asset);
+            let name = string(asset, "name")?;
+            if let Some(at) = names.iter().position(|wanted| wanted == name) {
+                archives[at] = Some(asset);
             }
         }
-        let Some(asset) = archive else {
+        let mut uploading = None;
+        let mut chosen = None;
+        for (asset, name) in archives.into_iter().zip(&names) {
+            let Some(asset) = asset else { continue };
+            if string(asset, "state")? == UPLOADED {
+                chosen = Some((asset, name));
+                break;
+            }
+            uploading.get_or_insert(name);
+        }
+        let Some((asset, name)) = chosen else {
+            if !found.is_empty() {
+                continue;
+            }
+            let [ci, builtin] = &names;
+            let why = match uploading {
+                Some(name) => format!("its archive, {name}, is still uploading"),
+                None => format!("it has no {ci} or {builtin}"),
+            };
+            withheld.push(WithheldRelease {
+                tag: tag.to_owned(),
+                why,
+            });
             continue;
         };
-        if string(asset, "state")? != UPLOADED {
-            continue;
-        }
         found.push(DxmtRelease {
             tag: tag.to_owned(),
             published: string(release, "published_at")?.to_owned(),
             prerelease: boolean(release, "prerelease")?,
             asset: ReleaseAsset {
                 id: number(asset, "id")?,
-                name: wanted,
+                name: name.clone(),
                 size: number(asset, "size")?,
                 sha256: digest(asset)?,
             },
         });
     }
-    Ok(found)
+    Ok((found, withheld))
 }
 
 /// The first `count` runs in a `GET /repos/…/actions/workflows/…/runs`

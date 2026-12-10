@@ -89,7 +89,8 @@ private func listed() throws -> DXMTBuild {
         tag: "v0.80", published: "2026-04-23T12:34:56Z", prerelease: false,
         asset: DxmtReleaseAsset(id: 7, name: "dxmt-v0.80.tar.gz", size: 1_000, sha256: nil), carriesD3d12: true)
     return try #require(
-        BackendEngine.listing(DxmtBuilds(releases: [release], commits: [], withheld: [])).builds.first)
+        BackendEngine.listing(DxmtBuilds(releases: [release], commits: [], withheld: [], withheldReleases: [])).builds
+            .first)
 }
 
 private func drain(

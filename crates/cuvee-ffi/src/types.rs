@@ -919,6 +919,9 @@ pub struct DxmtBuilds {
     pub commits: Vec<DxmtCommitBuild>,
     /// Commit builds the mirror holds that are not offered, and why.
     pub withheld: Vec<WithheldBuild>,
+    /// Published releases newer than every one offered that are not
+    /// offered, and why, newest first; with none offered, every one.
+    pub withheld_releases: Vec<WithheldRelease>,
 }
 
 impl From<core::DxmtBuilds> for DxmtBuilds {
@@ -927,6 +930,11 @@ impl From<core::DxmtBuilds> for DxmtBuilds {
             releases: builds.releases.into_iter().map(Into::into).collect(),
             commits: builds.commits.into_iter().map(Into::into).collect(),
             withheld: builds.withheld.into_iter().map(Into::into).collect(),
+            withheld_releases: builds
+                .withheld_releases
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         }
     }
 }
@@ -1113,6 +1121,22 @@ impl From<core::WithheldBuild> for WithheldBuild {
             sha: build.sha,
             run_id: build.run_id,
             why: build.why,
+        }
+    }
+}
+
+/// A published release of DXMT with no archive Cuvee can take.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WithheldRelease {
+    pub tag: String,
+    pub why: String,
+}
+
+impl From<core::WithheldRelease> for WithheldRelease {
+    fn from(release: core::WithheldRelease) -> Self {
+        WithheldRelease {
+            tag: release.tag,
+            why: release.why,
         }
     }
 }

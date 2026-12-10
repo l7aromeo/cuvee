@@ -13,6 +13,8 @@ use crate::testing::{Server, answer, redirect};
 
 const TAG: &str = "v0.80";
 const PAGE: &str = "/3Shain/dxmt/releases/download/v0.80/dxmt-v0.80-builtin.tar.gz";
+/// The same release's archive under the name DXMT's CI gives it.
+const CI_PAGE: &str = "/3Shain/dxmt/releases/download/v0.80/dxmt-v0.80.tar.gz";
 /// The asset host's address carries a signed token in its query.
 const SIGNED: &str = "/assets/300?sig=madeup-secret";
 
@@ -56,7 +58,7 @@ fn github(served: Vec<u8>) -> GitHub {
     });
     let asset_port = assets.port;
     let web = Server::start(move |seen, _| {
-        if seen.target == PAGE {
+        if seen.target == PAGE || seen.target == CI_PAGE {
             redirect(302, &format!("http://127.0.0.1:{asset_port}{SIGNED}"), None)
         } else {
             answer(404, &[], b"")
@@ -128,6 +130,24 @@ fn the_archive_arrives_through_github_s_redirect_and_is_checked() {
     let asked = &gh.assets.seen()[0];
     assert_eq!(asked.target, SIGNED);
     assert_eq!(asked.header("authorization"), None);
+}
+
+#[test]
+fn an_archive_under_either_of_dxmt_s_names_is_fetched_from_its_own_page() {
+    let body = archive();
+    let gh = github(body.clone());
+    for name in ["dxmt-v0.80.tar.gz", "dxmt-v0.80-builtin.tar.gz"] {
+        let place = Place::new();
+        let mut named = release(&body);
+        named.asset.name = name.into();
+        let done = client(&gh.web)
+            .download_release(&named, &place.to, &mut keep_going)
+            .unwrap();
+        assert_eq!(done, Download::Complete);
+        assert_eq!(std::fs::read(&place.to).unwrap(), body);
+    }
+    let asked: Vec<String> = gh.web.seen().into_iter().map(|seen| seen.target).collect();
+    assert_eq!(asked, [CI_PAGE, PAGE]);
 }
 
 #[test]

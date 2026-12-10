@@ -105,19 +105,20 @@ private func commit(x64: UInt64, x86: UInt64) -> DxmtCommitBuild {
     let release = DxmtRelease(
         tag: "v0.80", published: "2026-04-23T12:34:56Z", prerelease: false,
         asset: DxmtReleaseAsset(id: 7, name: "dxmt-v0.80.tar.gz", size: 1_234, sha256: nil), carriesD3d12: true)
-    let listed = try BackendEngine.listing(DxmtBuilds(releases: [release], commits: [], withheld: []))
+    let listed = try BackendEngine.listing(
+        DxmtBuilds(releases: [release], commits: [], withheld: [], withheldReleases: []))
     #expect(listed.builds.first?.downloadSize == 1_234)
 }
 
 @Test func aCommitBuildDownloadsBothArchives() throws {
     let listed = try BackendEngine.listing(
-        DxmtBuilds(releases: [], commits: [commit(x64: 3_000, x86: 2_000)], withheld: []))
+        DxmtBuilds(releases: [], commits: [commit(x64: 3_000, x86: 2_000)], withheld: [], withheldReleases: []))
     #expect(listed.builds.first?.downloadSize == 5_000)
 }
 
 @Test func archivesTooLargeToAddUpCountAsTheLargestSize() throws {
     let listed = try BackendEngine.listing(
-        DxmtBuilds(releases: [], commits: [commit(x64: .max, x86: 1)], withheld: []))
+        DxmtBuilds(releases: [], commits: [commit(x64: .max, x86: 1)], withheld: [], withheldReleases: []))
     #expect(listed.builds.first?.downloadSize == .max)
     #expect(AppModel.adding(.max, 1) == .max)
     #expect(AppModel.adding(2, 3) == 5)

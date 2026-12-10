@@ -61,8 +61,11 @@ waits until it quits.
   NVAPI that reports the runner's card. When a build's NVAPI cannot be made
   to report the picked card, the install reads "Partly done" and says why.
   The picker starts on the newest release, or on Choose a build while the
-  runner holds a build DXMT no longer lists. Direct3D 12 is optional, and on
-  CrossOver only. Each DXMT bottle gets DXMT's `nvapi64.dll` and
+  runner holds a build DXMT no longer lists. A release newer than the newest
+  one offered, without an archive Cuvee can take, is named in the Log, with
+  why. Only the x86_64 and 32-bit builds are installed; a release's ARM64
+  builds are left out, since CrossOver runs Windows programs as x86_64.
+  Direct3D 12 is optional, and on CrossOver only. Each DXMT bottle gets DXMT's `nvapi64.dll` and
   `nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none, since games see
   no NVAPI without it; a bottle can take them from a CrossOver that already
   has Cuvee's DXMT, with no new build. Older DXMT builds, such as the one

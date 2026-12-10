@@ -28,7 +28,8 @@ const PRIVATE: u32 = 0o700;
 /// How an archive is packed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Archive {
-    /// A release: `dxmt-<tag>-builtin.tar.gz`.
+    /// A release: `dxmt-<tag>.tar.gz`, or `dxmt-<tag>-builtin.tar.gz` up
+    /// to v0.80.
     TarGz,
     /// A CI artifact, as GitHub serves it and the mirror keeps it.
     Zip,

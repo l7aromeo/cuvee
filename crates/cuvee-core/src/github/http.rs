@@ -121,12 +121,13 @@ impl GithubClient {
         })
     }
 
-    /// DXMT's releases, and the builds of its last commits on `main`
+    /// DXMT's releases, each published one it does not offer with why,
+    /// and the builds of its last commits on `main`
     /// whose CI run succeeded and which the mirror holds unchanged: each of
     /// the mirror's copies must have the SHA-256 DXMT's CI lists for it.
     /// A run on the mirror that DXMT does not list is not looked at.
     pub fn list_dxmt_builds(&self) -> Result<DxmtBuilds, GithubError> {
-        let releases = self.read(&releases_path(DXMT), listing::releases)?;
+        let (releases, withheld_releases) = self.read(&releases_path(DXMT), listing::releases)?;
         let runs = self.read(&runs_path(), |json| listing::runs(json, RUNS_PAGE))?;
         let mirrored = self.read(&releases_path(MIRROR), listing::mirror)?;
         let mut commits = Vec::new();
@@ -148,6 +149,7 @@ impl GithubClient {
             releases,
             commits,
             withheld,
+            withheld_releases,
         })
     }
 

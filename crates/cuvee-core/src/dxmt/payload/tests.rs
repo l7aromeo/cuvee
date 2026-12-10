@@ -93,6 +93,28 @@ fn a_release_s_files_are_gathered_and_nothing_else() {
     );
 }
 
+/// From v0.81 a release also holds ARM64 builds, which CrossOver, running
+/// Windows programs as x86_64 under Rosetta, does not load.
+#[test]
+fn a_release_s_arm64_builds_are_left_out() {
+    let build = Build::new();
+    let release = build.source("release");
+    write_release(&release);
+    let top = release.join("v0.80");
+    for name in DLLS_64 {
+        write(
+            &top.join("aarch64-windows").join(name),
+            &builtin_dll(crate::pe::testing::ARM64),
+        );
+    }
+    write(
+        &top.join("aarch64-unix").join(UNIX_LIB),
+        b"an arm64 winemetal",
+    );
+    let payload = build.gather(&[&release]).unwrap();
+    assert_eq!(listing(payload.root()), expected(false));
+}
+
 #[test]
 fn a_commit_s_two_artifacts_make_one_build_with_d3d12() {
     let build = Build::new();

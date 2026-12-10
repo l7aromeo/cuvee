@@ -1746,6 +1746,11 @@ public final class AppModel {
             return
         }
         dxmtBuilds = .loaded(listing.builds)
+        // A release first, so a newer one never passes unseen behind the
+        // older one the picker offers as latest.
+        for held in listing.heldBackReleases {
+            appendLog("DXMT \(held.tag) is held back: \(held.why)")
+        }
         for held in listing.heldBack {
             appendLog("\(held.mirrorName) is held back: \(held.why)")
         }

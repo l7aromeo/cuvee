@@ -18,7 +18,7 @@ private final class ListingBridge: CuveeEngine, @unchecked Sendable {
     }
 
     required init(unsafeFromHandle handle: UInt64) {
-        answer = .success(DxmtBuilds(releases: [], commits: [], withheld: []))
+        answer = .success(DxmtBuilds(releases: [], commits: [], withheld: [], withheldReleases: []))
         super.init(unsafeFromHandle: handle)
     }
 
@@ -47,9 +47,10 @@ private func commit(_ digit: Character, date: String, d3d12: Bool?) -> DxmtCommi
 }
 
 private func builds(
-    releases: [DxmtRelease] = [], commits: [DxmtCommitBuild] = [], withheld: [WithheldBuild] = []
+    releases: [DxmtRelease] = [], commits: [DxmtCommitBuild] = [], withheld: [WithheldBuild] = [],
+    withheldReleases: [WithheldRelease] = []
 ) -> DxmtBuilds {
-    DxmtBuilds(releases: releases, commits: commits, withheld: withheld)
+    DxmtBuilds(releases: releases, commits: commits, withheld: withheld, withheldReleases: withheldReleases)
 }
 
 /// 2026-04-23 12:34:56 UTC.
@@ -73,6 +74,7 @@ private let november = Date(timeIntervalSince1970: 1_796_025_600)
     // A release says nothing of Direct3D 12 before it is downloaded.
     #expect(listing.builds.map(\.carriesD3D12) == [nil, nil, true, false])
     #expect(listing.heldBack.isEmpty)
+    #expect(listing.heldBackReleases.isEmpty)
 }
 
 @Test func eachBuildKeepsTheEnginesRecordToHandBack() async throws {
@@ -88,6 +90,18 @@ private let november = Date(timeIntervalSince1970: 1_796_025_600)
         .success(builds(releases: [release("v0.80", published: "2026-04-23T12:34:56Z")], withheld: [held])))
     #expect(listing.builds.map(\.shortName) == ["v0.80"])
     #expect(listing.heldBack == [HeldBackDXMTBuild(sha: held.sha, why: "its digest does not match DXMT's")])
+}
+
+@Test func heldBackReleasesComeApartWithTheEnginesReason() async throws {
+    let held = WithheldRelease(tag: "v0.82", why: "it has no dxmt-v0.82.tar.gz or dxmt-v0.82-builtin.tar.gz")
+    let listing = try await listed(
+        .success(builds(releases: [release("v0.81", published: "2026-12-08T09:00:00Z")], withheldReleases: [held])))
+    #expect(listing.builds.map(\.shortName) == ["v0.81"])
+    #expect(
+        listing.heldBackReleases == [
+            HeldBackDXMTRelease(tag: "v0.82", why: "it has no dxmt-v0.82.tar.gz or dxmt-v0.82-builtin.tar.gz")
+        ])
+    #expect(listing.heldBack.isEmpty)
 }
 
 @Test func anEmptyListingIsNoError() async throws {
@@ -131,6 +145,30 @@ func aDateTheAppCannotReadFailsTheListing(_ answer: DxmtBuilds, _ build: String,
             "dxmt-ddddddd is held back: DXMT's run failed",
         ])
     // A held-back build is never offered.
+    #expect(model.dxmtBuilds.value == [newest])
+}
+
+/// A newer release Cuvee cannot take is named, so the older one offered is
+/// not mistaken for DXMT's latest.
+@Test @MainActor func eachHeldBackReleaseIsOneLineOfTheLogBeforeTheBuilds() async {
+    let newest = DXMTBuild(source: .release(tag: "v0.80"), date: april, subject: "DXMT v0.80", carriesD3D12: nil)
+    let engine = ListingEngine(
+        DXMTListing(
+            builds: [newest],
+            heldBack: [HeldBackDXMTBuild(sha: String(repeating: "c", count: 40), why: "DXMT's run failed")],
+            heldBackReleases: [
+                HeldBackDXMTRelease(tag: "v0.82", why: "its archive, dxmt-v0.82.tar.gz, is still uploading"),
+                HeldBackDXMTRelease(tag: "v0.81", why: "it has no dxmt-v0.81.tar.gz or dxmt-v0.81-builtin.tar.gz"),
+            ]))
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.loadDXMTBuilds()
+
+    #expect(
+        model.log.map(\.text) == [
+            "DXMT v0.82 is held back: its archive, dxmt-v0.82.tar.gz, is still uploading",
+            "DXMT v0.81 is held back: it has no dxmt-v0.81.tar.gz or dxmt-v0.81-builtin.tar.gz",
+            "dxmt-ccccccc is held back: DXMT's run failed",
+        ])
     #expect(model.dxmtBuilds.value == [newest])
 }
 
