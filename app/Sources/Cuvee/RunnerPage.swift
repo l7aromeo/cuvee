@@ -3,7 +3,7 @@ import CuveeKit
 import SwiftUI
 
 /// Everything about one runner on one page: its header, its components
-/// (GPU identity, GPTK, DXMT) and its family's bottles, with its notes at
+/// (GPU identity, Game compatibility, GPTK, DXMT) and its family's bottles, with its notes at
 /// the panel's foot, below the page's scrolling content.
 struct RunnerPage: View {
     @Bindable var model: AppModel
@@ -18,9 +18,13 @@ struct RunnerPage: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(AccessibilityID.runnerGamesSee)
                 Card(title: "Components") {
-                    ForEach(Array(model.sections(of: runner).enumerated()), id: \.element) { index, section in
+                    ForEach(Array(model.componentRows(of: runner).enumerated()), id: \.element) { index, section in
                         if index > 0 { RowSeparator() }
-                        ComponentRow(model: model, runner: runner, section: section)
+                        if section == .wineloader {
+                            GameCompatibilityRow(model: model, runner: runner)
+                        } else {
+                            ComponentRow(model: model, runner: runner, section: section)
+                        }
                     }
                 }
                 if runner.kind.hasBottles {
@@ -200,6 +204,8 @@ private struct ComponentRow: View {
             if model.unavailableReason(.dxmt) == nil {
                 DXMTControls(model: model, runner: runner).padding(.leading, 22)
             }
+        case .wineloader:
+            EmptyView()
         }
     }
 
@@ -210,6 +216,7 @@ private struct ComponentRow: View {
         case .wine: "The graphics card games see"
         case .gptk: "D3DMetal for DirectX 11 and 12"
         case .dxmt: "DirectX 10 and 11 on Metal"
+        case .wineloader: GameCompatibilityRow.summary
         }
     }
 
@@ -218,12 +225,14 @@ private struct ComponentRow: View {
         case .wine: InfoText.wine(runner.kind)
         case .gptk: InfoText.gptkInstall
         case .dxmt: InfoText.dxmtInstall(restorable: runner.dxmtRestorable)
+        case .wineloader: InfoText.wineloader
         }
     }
 
     private var badge: StateBadge {
         switch section {
         case .wine: StateBadge.wine(runner.wine, as: model.patchedOtherCard(of: runner))
+        case .wineloader: StateBadge.wine(runner.wineloader ?? .missing)
         case .gptk, .dxmt:
             StateBadge.component(
                 section == .gptk ? runner.gptk : runner.dxmt, in: section, of: runner.path, model: model)
@@ -240,7 +249,7 @@ private struct ComponentRow: View {
                 [BottleIdentityText.problem(model, runner) ?? model.wineNote(of: runner)].compactMap { $0 }
                 + model.identityLeftOut(of: runner)
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
-        case .gptk, .dxmt: return model.usageNote(of: runner, in: section)
+        case .gptk, .dxmt, .wineloader: return model.usageNote(of: runner, in: section)
         }
     }
 
@@ -253,6 +262,8 @@ private struct ComponentRow: View {
             [RunnerText.gptkOriginalNote(runner), RunnerText.gptkFoldersNote(runner.gptkFolders)].compactMap { $0 }
         case .dxmt:
             runner.dxmtNotes
+        case .wineloader:
+            []
         }
     }
 }

@@ -138,6 +138,9 @@ pub struct Runner {
     /// choose (see [`crate::Bottle::backend`]), and when the launcher's
     /// choice cannot be read unambiguously.
     pub render_backend: Option<Backend>,
+    /// The files that hide WINELOADER from games, judged as one patch;
+    /// `None` for Yaagl, whose Wine Cuvee does not change for it.
+    pub wineloader: Option<Report>,
     /// Reasons a job on this runner would be refused right now.
     pub blockers: Vec<Blocker>,
 }

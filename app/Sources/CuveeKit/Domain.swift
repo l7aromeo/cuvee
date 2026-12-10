@@ -341,6 +341,9 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// replaces what is there: false where an earlier tool's build was
     /// replaced, which kept nothing.
     public var dxmtRestorable: Bool
+    /// State of the patch that hides WINELOADER from games: Patched means
+    /// hidden. Nil where Cuvee offers no such patch: Yaagl.
+    public var wineloader: PatchState?
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
     /// True when the user picked it by hand rather than it being found.
@@ -365,6 +368,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         dxmtNotes: [String] = [],
         dxmtHasD3D12: Bool = false,
         dxmtRestorable: Bool = true,
+        wineloader: PatchState? = nil,
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
     ) {
@@ -386,6 +390,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.dxmtNotes = dxmtNotes
         self.dxmtHasD3D12 = dxmtHasD3D12
         self.dxmtRestorable = dxmtRestorable
+        self.wineloader = wineloader
         self.blockers = blockers
         self.pickedByHand = pickedByHand
     }

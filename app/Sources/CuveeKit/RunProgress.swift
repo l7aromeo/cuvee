@@ -23,8 +23,17 @@ public struct JobProgress: Sendable, Equatable, Identifiable {
     public internal(set) var steps: [String] = []
     public internal(set) var state: State = .waiting
 
-    /// "Restore DXMT", "Game Porting Toolkit".
-    public var title: String { isRestore ? "Restore \(section.title)" : section.title }
+    /// "Restore DXMT", "Game Porting Toolkit"; the WINELOADER switch's
+    /// undo says what it does.
+    public var title: String {
+        switch (section, isRestore) {
+        case (.wineloader, true): Self.showWineloader
+        case (_, true): "Restore \(section.title)"
+        case (_, false): section.title
+        }
+    }
+
+    static let showWineloader = "Show WINELOADER to games"
 }
 
 /// One finished run, as Activity lists it, with the log lines written
@@ -92,6 +101,7 @@ extension AppModel {
         switch job {
         case .restoreWineIdentity, .restoreGPTK, .restoreDXMT: true
         case .applyWineIdentity, .installGPTK, .installDXMT: false
+        case .setWineloaderHidden(_, let hidden): !hidden
         }
     }
 }

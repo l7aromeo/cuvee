@@ -88,6 +88,20 @@ enum InfoText {
         turned it on.
         """
 
+    static let wineloader = """
+        Wine tells every Windows program where its loader is, in a variable named WINELOADER. Some \
+        games read it as a sign they run under Wine and turn NVIDIA features off: Horizon Forbidden \
+        West, for one, then offers no DLSS Frame Generation.
+
+        With Hide WINELOADER from games turned on, Cuvee renames the variable in Wine's ntdll.so and in each dbghelp.dll, and has \
+        CrossOver's launcher remove it before Wine starts, so games no longer see it. ntdll.so is \
+        signed again; dbghelp.dll is left without CodeWeavers' signature, which no longer covers it. \
+        Debugger backtraces of a crashing game may then name fewer of its parts.
+
+        Until a change is queued, the switch shows what the files hold now, and reads on only when \
+        every one hides it. Turning it off puts CrossOver's own files back, as Restore Originals does.
+        """
+
     static let dxmtD3D12 = """
         Also installs the build's d3d12.dll, DXMT's Direct3D 12 support, so Direct3D 12 games in DXMT \
         bottles use it. Only some builds include it; for the others this switch is off. Until a DXMT \

@@ -28,6 +28,10 @@ exclude_re = [
     # and is tested, and `just check` builds every disk through this path.
     'crates/xtask/src/main\.rs:.*: delete match arm \["sample-disks"\] in run$',
     ': replace sample_disks -> Result<String, String> with Ok\((String::new\(\)|"xyzzy"\.into\(\))\)$',
+    # pe::testing::dll lays out the image size and each section's address
+    # as Windows wants them, but nothing in Cuvee reads either: it finds
+    # sections by name and file offset.
+    ': replace (\*|\+) with (\+|-|\*|/) in testing::dll$',
     # The test key stores that record reads or refuse them are read by
     # their tests and never saved to; KeyStore needs a save all the same.
     ': replace testing::<impl super::KeyStore for (SequencedStore|DeniedStore)>::save -> Result<\(\), String> with Ok\(\(\)\)$',

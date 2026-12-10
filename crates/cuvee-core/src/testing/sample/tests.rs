@@ -31,6 +31,16 @@ pub(super) fn runner<'a>(runners: &'a [Runner], name: &str) -> &'a Runner {
         .unwrap_or_else(|| panic!("no runner {name}"))
 }
 
+/// What the engine read of a CrossOver's WINELOADER files.
+pub(super) fn wineloader(runner: &Runner) -> Summary {
+    runner
+        .wineloader
+        .as_ref()
+        .unwrap_or_else(|| panic!("{} has no WINELOADER files", runner.name))
+        .summary
+        .clone()
+}
+
 pub(super) fn names(runners: &[Runner]) -> Vec<&str> {
     runners.iter().map(|r| r.name.as_str()).collect()
 }
@@ -188,6 +198,12 @@ fn fresh_has_two_crossovers_as_shipped_one_never_opened() {
             .collect();
         assert_eq!(versions, [Some(D3DMETAL_4B3), Some(D3DMETAL_3)]);
         assert_eq!(dxmt(&engine, crossover).0, DxmtSource::Vendor);
+        assert_eq!(
+            wineloader(crossover),
+            Summary::Original,
+            "{}",
+            crossover.name
+        );
     }
     let crossover = runner(&runners, CROSSOVER);
     assert!(
@@ -218,7 +234,13 @@ fn all_states_has_every_state_side_by_side() {
     assert_eq!(preview.wine.summary, Summary::PartlyPatched);
     assert_eq!(preview.gptk[0].identity.summary, Summary::PartlyPatched);
     assert_eq!(dxmt(&engine, preview).0, cuvee_build());
+    assert_eq!(
+        wineloader(runner(&runners, CROSSOVER)),
+        Summary::PatchedUnsigned
+    );
+    assert_eq!(wineloader(preview), Summary::PartlyPatched);
     let yaagl = runner(&runners, YAAGL_OS);
+    assert_eq!(yaagl.wineloader, None);
     assert_eq!(yaagl.render_backend, Some(crate::Backend::D3DMetal));
     assert!(!yaagl.dxmt_present);
     let found = bottles(&engine);
@@ -309,6 +331,11 @@ fn unsupported_build_has_a_wine_a_d3dmetal_and_an_nvapi_cuvee_does_not_know() {
         dxmt(&engine, crossover),
         (DxmtSource::Vendor, NvapiIdentity::AsShipped { .. })
     ));
+    assert!(
+        matches!(&wineloader(crossover), Summary::Unsupported { reason } if reason.contains("not found")),
+        "{:?}",
+        wineloader(crossover)
+    );
 }
 
 #[test]

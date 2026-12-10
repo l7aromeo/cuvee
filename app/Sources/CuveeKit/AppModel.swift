@@ -1,11 +1,14 @@
 import Foundation
 import Observation
 
-/// The three groups of patches the window offers.
+/// The groups of patches the window offers: three component rows, and
+/// the switch that hides WINELOADER, which queues and reports as a row
+/// does.
 public enum PatchSection: String, Sendable, Hashable, CaseIterable {
     case wine
     case gptk
     case dxmt
+    case wineloader
 
     /// The section's name, as its rows and the log say it.
     public var title: String {
@@ -13,6 +16,7 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
         case .wine: "GPU identity"
         case .gptk: "Game Porting Toolkit"
         case .dxmt: "DXMT"
+        case .wineloader: "Hide WINELOADER from games"
         }
     }
 }
@@ -903,12 +907,13 @@ public final class AppModel {
             case .wine: [runner.wine, runner.wineParts]
             case .gptk: [runner.gptk, runner.gptkOriginalKept]
             case .dxmt: [runner.dxmt, runner.dxmtHasD3D12]
+            case .wineloader: [runner.wineloader]
             }
         }
         if let bottle = bottles.first(where: { $0.path == key.target }) {
             let copier: DLLCopier? =
                 switch key.section {
-                case .wine: nil
+                case .wine, .wineloader: nil
                 case .gptk: .gptk
                 case .dxmt: .dxmt
                 }
@@ -929,15 +934,17 @@ public final class AppModel {
         case .wine: runners
         case .gptk: runners.filter { $0.gptk != .notApplicable }
         case .dxmt: runners.filter { $0.dxmt != .notApplicable }
+        case .wineloader: runners.filter { $0.wineloader != nil }
         }
     }
 
     /// Bottles shown in a section: those using the section's backend, and any
     /// the user picked by hand. The Wine section shows none; its bottles
-    /// follow the runner they belong to.
+    /// follow the runner they belong to. Hiding WINELOADER changes no
+    /// bottle.
     public func bottles(in section: PatchSection) -> [Bottle] {
         switch section {
-        case .wine: []
+        case .wine, .wineloader: []
         case .gptk: bottles.filter { $0.backend == .d3dmetal || $0.pickedByHand }
         case .dxmt: bottles.filter { $0.backend == .dxmt || $0.pickedByHand }
         }
@@ -972,6 +979,7 @@ public final class AppModel {
             if case .redo = build, let change = d3d12Change(of: runner) { return .change(change) }
             if case .redo = build, let change = nvapiCardChange(of: runner) { return .change(change) }
             return build
+        case .wineloader: return wineloaderEligibility(of: runner)
         }
     }
 
@@ -990,6 +998,7 @@ public final class AppModel {
         if let reason = unavailableReason(section) { return .unavailable(reason) }
         if let note = bottle.unreadableNote { return .unavailable(note) }
         switch section {
+        case .wineloader: return .unavailable(Self.wineloaderNoBottles)
         case .wine:
             switch bottle.identity {
             case .set: return .redo("Identity already set. Ticking it sets it again.")
@@ -1088,6 +1097,7 @@ public final class AppModel {
             }
         case .gptk: return Self.isCuveeInstall(runner.gptk) && runner.gptkOriginalKept != false
         case .dxmt: return Self.isCuveeInstall(runner.dxmt)
+        case .wineloader: return wineloaderRestorable(runner)
         }
     }
 
@@ -1099,6 +1109,7 @@ public final class AppModel {
         // window never offers one that would change nothing.
         case .gptk: return bottle.restorable.contains(.gptk)
         case .dxmt: return bottle.restorable.contains(.dxmt)
+        case .wineloader: return false
         }
     }
 
@@ -1183,7 +1194,9 @@ public final class AppModel {
         let identity = runners.filter { wine.contains($0.path) }.map { runner in
             Job.applyWineIdentity(runner: runner.path, bottles: identityBottles(of: runner), card: card(for: runner))
         }
-        return plannedGPTKJobs + plannedDXMTJobs + identity
+        let wineloader = selection[.wineloader, default: []]
+        let hides = runners(in: .wineloader).filter { wineloader.contains($0.path) }.map(wineloaderJob(of:))
+        return plannedGPTKJobs + plannedDXMTJobs + identity + hides
     }
 
     /// One GPTK install per version the ticked runners get, in the order
@@ -1663,6 +1676,8 @@ public final class AppModel {
     /// What Yaagl's DXMT row says in place of the Direct3D 12 switch, in
     /// the engine's words: the engine puts the DLL into CrossOver only.
     public static let yaaglD3D12 = "Yaagl's launcher does not use Direct3D 12."
+    /// Why no bottle takes the WINELOADER switch: only the runner's files change.
+    public static let wineloaderNoBottles = "Hiding WINELOADER changes CrossOver's own files, not a bottle's."
 
     /// Why a runner's GPTK or DXMT would not be used yet and how to change
     /// that, or nil. It never blocks the install: it is valid ahead of time.
@@ -1815,6 +1830,8 @@ public final class AppModel {
             return .restoreGPTK(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
         case .dxmt:
             return .restoreDXMT(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
+        case .wineloader:
+            return isRunner ? .setWineloaderHidden(runner: target, hidden: false) : nil
         }
     }
 
@@ -1857,6 +1874,7 @@ public final class AppModel {
         case .applyWineIdentity, .restoreWineIdentity: .wine
         case .installGPTK, .restoreGPTK: .gptk
         case .installDXMT, .restoreDXMT: .dxmt
+        case .setWineloaderHidden: .wineloader
         }
     }
 
@@ -2060,7 +2078,7 @@ public final class AppModel {
         let copier: DLLCopier
         let hasOrGets: Bool
         switch section {
-        case .wine: return nil
+        case .wine, .wineloader: return nil
         case .gptk: (copier, hasOrGets) = (.gptk, hasOrGetsCuveesGPTK)
         case .dxmt: (copier, hasOrGets) = (.dxmt, hasOrGetsCuveesDXMT)
         }

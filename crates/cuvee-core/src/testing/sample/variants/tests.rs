@@ -4,7 +4,7 @@ use crate::dxmt::{DxmtSource, NvapiIdentity};
 use crate::github::GithubError;
 use crate::gptk::GptkSource;
 use crate::report::Summary;
-use crate::testing::sample::tests::{bottles, built, cuvee_build, dxmt, names, runner};
+use crate::testing::sample::tests::{bottles, built, cuvee_build, dxmt, names, runner, wineloader};
 
 /// The main build's source, as the engine names one by its short commit.
 fn main_build_installed() -> DxmtSource {
@@ -116,8 +116,10 @@ fn two_crossovers_has_one_with_cuvee_s_gptk_and_one_with_cuvee_s_identity() {
         "{current:?}"
     );
     assert_eq!(dxmt(&engine, crossover).0, DxmtSource::Vendor);
+    assert_eq!(wineloader(crossover), Summary::Original);
     let preview = runner(&runners, CROSSOVER_PREVIEW);
     assert_eq!(preview.wine.summary, Summary::Patched);
     assert_eq!(preview.card, Some(Card::Rtx5090));
     assert_eq!(preview.earlier_card, None);
+    assert_eq!(wineloader(preview), Summary::Patched);
 }

@@ -23,6 +23,9 @@
 //!   DXMT v0.72), whose Wine and DXMT files are read in place and patched in
 //!   memory only, and whose `lib64/apple_gptk` (D3DMetal 3.0) is copied.
 //!
+//! The files that hide WINELOADER are read in place from both CrossOver
+//! installs, and hidden and shown again on copies.
+//!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes.
 
@@ -1609,6 +1612,127 @@ fn games_see_on_a_bottle() {
                 crate::Layer::Dxgi,
                 crate::Layer::Nvapi
             ]
+        );
+    }
+}
+
+/// A copy of `target`'s file under `root`, at the same place relative to
+/// `app`, with its original kept under `root/keep`.
+fn copied(target: &crate::patch::Target, app: &Path, root: &Path) -> crate::patch::Target {
+    let place = |base: &str| {
+        root.join(base)
+            .join(target.installed.binary.strip_prefix(app).unwrap())
+    };
+    let binary = place("copy");
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::copy(&target.installed.binary, &binary).unwrap();
+    crate::patch::Target {
+        label: target.label.clone(),
+        installed: crate::patch::Files {
+            binary: binary.clone(),
+            companions: vec![],
+        },
+        sign_path: binary,
+        layouts: target.layouts.clone(),
+        keep: crate::patch::Files {
+            binary: place("keep"),
+            companions: vec![],
+        },
+        legacy: vec![],
+    }
+}
+
+/// Every file that hides WINELOADER in each CrossOver named is a build the
+/// engine knows, read in place; on copies, hiding renames every site and
+/// adds the launcher's line, which `perl -c` accepts, and showing gives
+/// back the shipped bytes, signatures included.
+#[test]
+fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
+    use crate::script::{PerlCheck, Script};
+    use crate::wineloader::{self, Files};
+    for app in [real_app(), crossover_26_app()] {
+        if !have("wineloader on a real CrossOver", std::slice::from_ref(&app)) {
+            continue;
+        }
+        let install = crate::crossover::inspect(&app).unwrap();
+        let dir = tempdir();
+        let paths = Paths::under_home(&dir.path().join("home"));
+        let real = install.wineloader_files(&paths);
+        let shipped = wineloader::status(&real, &crate::patch::Codesign);
+        assert_eq!(
+            shipped.summary,
+            Summary::Original,
+            "{}: {shipped:#?}",
+            app.display()
+        );
+        let binaries: Vec<_> = real
+            .binaries
+            .iter()
+            .map(|t| copied(t, &app, dir.path()))
+            .collect();
+        // The launcher compiles only beside the files its BEGIN block
+        // loads: cxmenu, and Perl modules read where they are.
+        let bin = real.script.installed.parent().unwrap();
+        let shared = bin.parent().unwrap();
+        let copy_bin = dir
+            .path()
+            .join("copy")
+            .join(bin.strip_prefix(&app).unwrap());
+        fs::create_dir_all(&copy_bin).unwrap();
+        fs::copy(&real.script.installed, copy_bin.join("wine")).unwrap();
+        fs::copy(bin.join("cxmenu"), copy_bin.join("cxmenu")).unwrap();
+        let copy_lib = copy_bin.parent().unwrap().join("lib");
+        fs::create_dir_all(&copy_lib).unwrap();
+        std::os::unix::fs::symlink(shared.join("lib/perl"), copy_lib.join("perl")).unwrap();
+        let copies = Files {
+            binaries,
+            script: Script {
+                installed: copy_bin.join("wine"),
+                keep: dir.path().join("keep/bin/wine"),
+            },
+        };
+        let before: Vec<Vec<u8>> = copies
+            .binaries
+            .iter()
+            .map(|t| fs::read(&t.installed.binary).unwrap())
+            .chain([fs::read(&copies.script.installed).unwrap()])
+            .collect();
+        let hidden = wineloader::set(&copies, true, &crate::patch::Codesign, &PerlCheck);
+        assert_eq!(hidden.summary, Summary::Patched, "{hidden:#?}");
+        for target in &copies.binaries {
+            let data = fs::read(&target.installed.binary).unwrap();
+            let utf16 =
+                |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+            let (name, hidden_name) = if target.label.starts_with("dbghelp") {
+                (utf16("WINELOADER\0"), utf16("XINELOADER\0"))
+            } else {
+                (b"\0WINELOADER\0".to_vec(), b"\0XINELOADER\0".to_vec())
+            };
+            assert_eq!(count(&data, &name), 0, "{}", target.label);
+            assert!(count(&data, &hidden_name) >= 1, "{}", target.label);
+            if target.label.starts_with("ntdll") {
+                assert!(verifies(&target.installed.binary), "{}", target.label);
+            }
+        }
+        let script = fs::read_to_string(&copies.script.installed).unwrap();
+        assert_eq!(
+            script
+                .matches("delete $ENV{WINELOADER};\nexec $cmd, @wine_args, @args\n")
+                .count(),
+            1
+        );
+        let shown = wineloader::set(&copies, false, &crate::patch::Codesign, &PerlCheck);
+        assert_eq!(shown.summary, Summary::Original, "{shown:#?}");
+        let after: Vec<Vec<u8>> = copies
+            .binaries
+            .iter()
+            .map(|t| fs::read(&t.installed.binary).unwrap())
+            .chain([fs::read(&copies.script.installed).unwrap()])
+            .collect();
+        assert!(
+            before == after,
+            "{}: showing did not give back the shipped files",
+            app.display()
         );
     }
 }

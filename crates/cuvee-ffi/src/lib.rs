@@ -207,6 +207,21 @@ impl CuveeEngine {
         Ok(report.into())
     }
 
+    /// Hides WINELOADER from the games of the CrossOver at `runner`, or
+    /// shows it again by putting the kept originals back. Every file
+    /// changes, or none does.
+    pub fn set_wineloader_hidden(
+        &self,
+        runner: String,
+        hidden: bool,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<JobReport, EngineError> {
+        let report =
+            self.engine
+                .set_wineloader_hidden(Path::new(&runner), hidden, &Listening(listener))?;
+        Ok(report.into())
+    }
+
     /// The GPTK releases Apple offers the signed-in Apple ID, newest first.
     /// `jar` is left as Apple left it, whether the call succeeds or not.
     pub fn list_gptk_releases(&self, jar: Arc<CookieJar>) -> Result<Vec<GptkRelease>, EngineError> {

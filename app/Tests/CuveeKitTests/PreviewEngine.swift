@@ -581,6 +581,8 @@ public actor PreviewEngine: PatchEngine {
         case .installDXMT(.some, _, _, _, _): ["Signing DLLs"]
         case .installDXMT(nil, _, _, _, _): ["Copying DXMT's NVIDIA DLLs"]
         case .restoreDXMT: ["Finding the kept originals"]
+        case .setWineloaderHidden(_, true): ["Hiding WINELOADER from games"]
+        case .setWineloaderHidden(_, false): ["Putting WINELOADER back"]
         }
     }
 
@@ -633,6 +635,8 @@ public actor PreviewEngine: PatchEngine {
                 runners[index].dxmtNotes = []
                 runners[index].dxmtCard = nil
                 runners[index].dxmtHasD3D12 = false
+            case .setWineloaderHidden(_, let hidden):
+                runners[index].wineloader = hidden ? .patched : .original
             }
         }
         if let index = bottles.firstIndex(where: { $0.path == target }) {
@@ -661,6 +665,8 @@ public actor PreviewEngine: PatchEngine {
                     bottles[index].nvidiaExtension = true
                     bottles[index].nvidiaExtensionAdded = true
                 }
+            case .setWineloaderHidden:
+                break
             case .restoreDXMT:
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: nil)
                 bottles[index].restorable.remove(.dxmt)

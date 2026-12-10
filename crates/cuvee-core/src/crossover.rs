@@ -20,10 +20,28 @@ const BUNDLE_ID: &str = "com.codeweavers.CrossOver";
 const DEFAULT_BUNDLES: [&str; 2] = ["CrossOver.app", "CrossOver Preview.app"];
 /// Where CrossOver keeps Wine and its graphics libraries inside the bundle.
 const SHARED_SUPPORT: &str = "Contents/SharedSupport/CrossOver";
+/// [`SHARED_SUPPORT`], for test files placed in a made-up bundle.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) const SHARED_SUPPORT_DIR: &str = SHARED_SUPPORT;
 /// Library folders: CrossOver 27 uses `lib`, 26 and earlier `lib64`.
 const LIB_DIRS: [&str; 2] = ["lib", "lib64"];
 /// Wine's x86_64 Unix-side libraries, relative to a library folder.
 const WINE_UNIX: &str = "wine/x86_64-unix";
+/// Wine's folders of one build each, inside `lib/wine`: the Unix side for
+/// x86_64, whose ntdll.so every install has, then for arm64, which
+/// CrossOver 27 adds.
+const NTDLL_DIRS: [(&str, &str); 2] = [("x86_64-unix", "x86_64"), ("aarch64-unix", "arm64")];
+/// The Windows side of each build, holding dbghelp.dll.
+const WINDOWS_DIRS: [(&str, &str); 3] = [
+    ("i386-windows", "i386"),
+    ("x86_64-windows", "x86_64"),
+    ("aarch64-windows", "arm64"),
+];
+/// CrossOver's launcher script, relative to its shared support folder.
+const LAUNCHER: &str = "bin/wine";
+/// [`LAUNCHER`], for the launcher placed in a made-up bundle.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) const LAUNCHER_FILE: &str = LAUNCHER;
 /// Prefix of the folders holding a D3DMetal (apple_gptk, apple_gptk3).
 const GPTK_PREFIX: &str = "apple_gptk";
 const D3DMETAL_FRAMEWORK: &str = "external/D3DMetal.framework";
@@ -225,6 +243,63 @@ impl CrossOverInstall {
             ));
         }
         Ok(targets)
+    }
+
+    /// The files that hide WINELOADER from games: ntdll.so of each Unix
+    /// build and dbghelp.dll of each Windows build, the x86_64 ntdll.so
+    /// always and the others when present, and the launcher script. No
+    /// earlier tool kept originals of them, so only Cuvee's own count.
+    pub(crate) fn wineloader_files(&self, paths: &Paths) -> crate::wineloader::Files {
+        let shared = self.app.join(SHARED_SUPPORT);
+        let wine = self
+            .wine_unix_dir
+            .as_deref()
+            .and_then(Path::parent)
+            .map_or_else(|| shared.join("lib").join("wine"), Path::to_path_buf);
+        let mut binaries = Vec::new();
+        let mut add = |dir: &str, arch: &str, name: &str, layouts: Vec<Vec<Site>>, always: bool| {
+            let binary = wine.join(dir).join(name);
+            if always || binary.exists() {
+                let mut target = self.target(
+                    paths,
+                    &format!("{name} ({arch})"),
+                    Files {
+                        binary: binary.clone(),
+                        companions: vec![],
+                    },
+                    binary,
+                    layouts,
+                );
+                target.legacy.clear();
+                binaries.push(target);
+            }
+        };
+        for (index, (dir, arch)) in NTDLL_DIRS.iter().enumerate() {
+            add(
+                dir,
+                arch,
+                "ntdll.so",
+                vec![crate::wineloader::ntdll()],
+                index == 0,
+            );
+        }
+        for (dir, arch) in WINDOWS_DIRS {
+            add(
+                dir,
+                arch,
+                "dbghelp.dll",
+                crate::wineloader::dbghelp_layouts(),
+                false,
+            );
+        }
+        let installed = shared.join(LAUNCHER);
+        crate::wineloader::Files {
+            binaries,
+            script: crate::script::Script {
+                keep: self.kept(paths, &installed),
+                installed,
+            },
+        }
     }
 
     /// The D3DMetal binary of one GPTK folder, signed as a framework.

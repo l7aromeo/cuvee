@@ -210,6 +210,10 @@ fn runners_are_listed_with_what_the_engine_read() {
     assert!(runner.gptk.is_empty());
     assert!(!runner.dxmt_present);
     assert_eq!(runner.render_backend, None);
+    assert_eq!(
+        runner.wineloader.as_ref().map(|r| r.summary.clone()),
+        Some(PatchSummary::Missing)
+    );
     assert_eq!(runner.blockers, []);
     assert_eq!(
         world.engine().inspect_runner(text(&world.app())),
@@ -227,6 +231,7 @@ fn a_yaagl_folder_is_a_runner_with_the_backend_its_launcher_chose() {
     assert_eq!(runner.name, "Yaagl OS");
     assert_eq!(runner.path, text(&world.yaagl()));
     assert_eq!(runner.render_backend, Some(Backend::Dxmt));
+    assert_eq!(runner.wineloader, None);
     assert!(runner.gptk.is_empty());
     assert_eq!(
         world.engine().inspect_runner(text(&world.yaagl())),
@@ -2458,4 +2463,19 @@ fn the_sample_s_outside_world_speaks_the_engine_s_sentences() {
         crate::apple_listing_with_file_sentence("N".into(), "/p.zip".into()),
         cuvee_core::AppleError::listing_with_file("N".into(), "/p.zip".into()).to_string()
     );
+}
+
+#[test]
+fn hiding_wineloader_in_yaagl_is_refused_before_the_listener_hears_anything() {
+    let world = World::new().with_yaagl();
+    let heard = Arc::new(Heard::default());
+    let result = world
+        .engine()
+        .set_wineloader_hidden(text(&world.yaagl()), true, heard.clone());
+    assert!(
+        matches!(&result, Err(EngineError::NotRunner { message, .. }) if message.contains("CrossOver only")),
+        "{result:?}"
+    );
+    assert!(heard.steps.lock().unwrap().is_empty());
+    assert!(heard.finished.lock().unwrap().is_empty());
 }

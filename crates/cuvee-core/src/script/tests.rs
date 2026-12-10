@@ -1,0 +1,411 @@
+//! The launcher script's edits, on made-up scripts in temporary folders.
+
+use super::*;
+use crate::testing::tempdir;
+use std::sync::Mutex;
+use tempfile::TempDir;
+
+/// A made-up launcher with both edits' anchors, as `bin/wine` has them.
+const SCRIPT: &str = "#!/usr/bin/perl\nuse strict;\nCXBottle::set_environment($cxconfig, \"Bottle environment variables\");\nmy $cmd = \"wine\";\nexec $cmd, @wine_args, @args\n";
+
+/// A second edit after another anchor, as #214's block will be, so the
+/// two are seen to leave each other alone.
+const REOPEN: Edit = Edit {
+    label: "reopen",
+    anchor: "CXBottle::set_environment($cxconfig, \"Bottle environment variables\");",
+    side: Side::After,
+    lines: &["# reopen", "reopen_launcher();"],
+};
+
+const HIDE: &Edit = &crate::wineloader::LAUNCHER_EDIT;
+
+fn edits() -> Vec<&'static Edit> {
+    vec![HIDE, &REOPEN]
+}
+
+const HIDDEN_LINE: &str = "delete $ENV{WINELOADER};";
+
+fn hidden() -> String {
+    SCRIPT.replace("exec $cmd", &format!("{HIDDEN_LINE}\nexec $cmd"))
+}
+
+fn reopened() -> String {
+    SCRIPT.replace(
+        "variables\");\n",
+        "variables\");\n# reopen\nreopen_launcher();\n",
+    )
+}
+
+fn both() -> String {
+    reopened().replace("exec $cmd", &format!("{HIDDEN_LINE}\nexec $cmd"))
+}
+
+/// A checker that records what it was given and refuses on demand.
+#[derive(Default)]
+struct FakeCheck {
+    refuse: bool,
+    seen: Mutex<Vec<Vec<u8>>>,
+}
+
+impl Checker for FakeCheck {
+    fn check(&self, path: &Path) -> Result<(), String> {
+        self.seen.lock().unwrap().push(fs::read(path).unwrap());
+        if self.refuse {
+            Err("syntax error at line 3".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct Setup {
+    _dir: TempDir,
+    script: Script,
+}
+
+impl Setup {
+    fn new(installed: &str) -> Setup {
+        let dir = tempdir();
+        let script = Script {
+            installed: dir.path().join("app/bin/wine"),
+            keep: dir.path().join("keep/bin/wine"),
+        };
+        fs::create_dir_all(dir.path().join("app/bin")).unwrap();
+        fs::write(&script.installed, installed).unwrap();
+        Setup { _dir: dir, script }
+    }
+
+    fn installed(&self) -> String {
+        String::from_utf8(fs::read(&self.script.installed).unwrap()).unwrap()
+    }
+
+    fn kept(&self) -> Option<String> {
+        fs::read(&self.script.keep)
+            .ok()
+            .map(|k| String::from_utf8(k).unwrap())
+    }
+
+    fn put_kept(&self, text: &str) {
+        fs::create_dir_all(self.script.keep.parent().unwrap()).unwrap();
+        fs::write(&self.script.keep, text).unwrap();
+    }
+
+    fn set(&self, index: usize, on: bool) -> FileReport {
+        set(&self.script, &edits(), index, on, &FakeCheck::default())
+    }
+}
+
+fn refusal(report: &FileReport) -> &str {
+    match &report.outcome {
+        Outcome::Refused { reason } => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn render_with(edits: &[&Edit], wanted: &[bool]) -> String {
+    String::from_utf8(render(SCRIPT.as_bytes(), edits, wanted).unwrap()).unwrap()
+}
+
+#[test]
+fn a_script_reads_as_its_original_and_the_edits_it_holds() {
+    for (text, present) in [
+        (SCRIPT.to_owned(), vec![false, false]),
+        (hidden(), vec![true, false]),
+        (reopened(), vec![false, true]),
+        (both(), vec![true, true]),
+    ] {
+        let reading = read(text.as_bytes(), &edits()).unwrap();
+        assert_eq!(reading.present, present, "{text}");
+        assert_eq!(reading.original, SCRIPT.as_bytes(), "{text}");
+    }
+}
+
+#[test]
+fn an_anchor_missing_or_found_twice_is_refused() {
+    let missing = SCRIPT.replace("exec $cmd, @wine_args, @args\n", "exec $cmd\n");
+    let error = read(missing.as_bytes(), &edits()).unwrap_err();
+    assert!(error.contains("was not found"), "{error}");
+    let twice = format!("{SCRIPT}exec $cmd, @wine_args, @args\n");
+    let error = read(twice.as_bytes(), &edits()).unwrap_err();
+    assert!(error.contains("more than once"), "{error}");
+}
+
+#[test]
+fn an_edit_line_anywhere_else_is_refused() {
+    // Before the wrong line, after its own anchor, within a line, a second
+    // copy beside a real edit, and another edit's line out of place.
+    for text in [
+        SCRIPT.replace("my $cmd", &format!("{HIDDEN_LINE}\nmy $cmd")),
+        format!("{SCRIPT}{HIDDEN_LINE}\n"),
+        SCRIPT.replace("use strict;", &format!("use strict; {HIDDEN_LINE}")),
+        hidden().replace("use strict;", &format!("use strict; {HIDDEN_LINE}")),
+        SCRIPT.replace("my $cmd", "reopen_launcher();\nmy $cmd"),
+    ] {
+        let error = read(text.as_bytes(), &edits()).unwrap_err();
+        assert!(
+            error.contains("away from where Cuvee writes it"),
+            "{text}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_part_of_an_edit_is_no_edit() {
+    let half = SCRIPT.replace("variables\");\n", "variables\");\n# reopen\n");
+    let error = read(half.as_bytes(), &edits()).unwrap_err();
+    assert!(error.contains("# reopen"), "{error}");
+}
+
+#[test]
+fn an_edit_at_the_top_of_the_file_has_no_room_and_is_no_edit() {
+    let top: Edit = Edit {
+        anchor: "#!/usr/bin/perl",
+        ..crate::wineloader::LAUNCHER_EDIT
+    };
+    let reading = read(SCRIPT.as_bytes(), &[&top]).unwrap();
+    assert_eq!(reading.present, [false]);
+}
+
+#[test]
+fn what_is_not_unix_utf8_text_is_refused() {
+    let crlf = SCRIPT.replace('\n', "\r\n");
+    let error = read(crlf.as_bytes(), &edits()).unwrap_err();
+    assert!(error.contains("Windows line endings"), "{error}");
+    let mut binary = SCRIPT.as_bytes().to_vec();
+    binary.push(0xff);
+    let error = read(&binary, &edits()).unwrap_err();
+    assert!(error.contains("not UTF-8"), "{error}");
+}
+
+#[test]
+fn each_edit_is_written_at_its_anchor_whatever_the_others() {
+    let all = edits();
+    assert_eq!(render_with(&all, &[false, false]), SCRIPT);
+    assert_eq!(render_with(&all, &[true, false]), hidden());
+    assert_eq!(render_with(&all, &[false, true]), reopened());
+    assert_eq!(render_with(&all, &[true, true]), both());
+    // The order edits are listed in does not change where they go.
+    assert_eq!(render_with(&[&REOPEN, HIDE], &[true, true]), both());
+}
+
+#[test]
+fn writing_from_a_file_that_holds_an_edit_is_refused() {
+    let error = render(hidden().as_bytes(), &edits(), &[true, false]).unwrap_err();
+    assert!(error.contains("holds an edit already"), "{error}");
+}
+
+#[test]
+fn hiding_keeps_the_original_once_and_writes_the_line() {
+    let setup = Setup::new(SCRIPT);
+    let check = FakeCheck::default();
+    let report = set(&setup.script, &edits(), 0, true, &check);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(
+        (report.before, report.after),
+        (FileState::Original, FileState::Patched)
+    );
+    assert_eq!(setup.installed(), hidden());
+    assert_eq!(setup.kept().as_deref(), Some(SCRIPT));
+    // The copy checked is the copy that was put in place.
+    assert_eq!(
+        check.seen.lock().unwrap().as_slice(),
+        [hidden().into_bytes()]
+    );
+    // Already hidden: nothing is written or checked again.
+    let again = FakeCheck::default();
+    let report = set(&setup.script, &edits(), 0, true, &again);
+    assert_eq!(report.outcome, Outcome::Unchanged);
+    assert!(again.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn turning_one_edit_on_or_off_leaves_the_other() {
+    let setup = Setup::new(&reopened());
+    // The installed file holds an edit, so it is not kept as the original.
+    let report = setup.set(0, true);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(setup.installed(), both());
+    assert_eq!(setup.kept(), None);
+    setup.put_kept(SCRIPT);
+    assert_eq!(setup.set(0, false).outcome, Outcome::Removed);
+    assert_eq!(setup.installed(), reopened());
+    assert_eq!(setup.set(1, false).outcome, Outcome::Removed);
+    assert_eq!(setup.installed(), SCRIPT);
+    assert_eq!(setup.set(0, true).outcome, Outcome::Patched);
+    assert_eq!(setup.installed(), hidden());
+}
+
+#[test]
+fn turning_off_without_a_kept_original_is_refused() {
+    let setup = Setup::new(&hidden());
+    let report = setup.set(0, false);
+    assert!(
+        refusal(&report).contains("no original of it was kept"),
+        "{report:?}"
+    );
+    assert_eq!(setup.installed(), hidden());
+}
+
+#[test]
+fn another_build_kept_is_never_replaced_nor_put_back() {
+    let other = SCRIPT.replace("use strict;", "use strict; use warnings;");
+    let setup = Setup::new(SCRIPT);
+    setup.put_kept(&other);
+    let report = setup.set(0, true);
+    assert!(refusal(&report).contains("another build"), "{report:?}");
+    assert_eq!(setup.installed(), SCRIPT);
+    assert_eq!(setup.kept(), Some(other.clone()));
+    let setup = Setup::new(&hidden());
+    setup.put_kept(&other);
+    let report = setup.set(0, false);
+    assert!(
+        refusal(&report).contains("not this build's original"),
+        "{report:?}"
+    );
+    assert_eq!(setup.installed(), hidden());
+}
+
+#[test]
+fn a_kept_file_holding_an_edit_is_no_original_and_never_replaced() {
+    let setup = Setup::new(&hidden());
+    setup.put_kept(&hidden());
+    let report = setup.set(0, false);
+    assert!(
+        refusal(&report).contains("not this build's original"),
+        "{report:?}"
+    );
+    let setup = Setup::new(SCRIPT);
+    setup.put_kept(&hidden());
+    let report = setup.set(0, true);
+    assert!(
+        refusal(&report).contains("holds a changed copy"),
+        "{report:?}"
+    );
+    assert_eq!(setup.installed(), SCRIPT);
+    assert_eq!(setup.kept(), Some(hidden()));
+}
+
+#[test]
+fn a_kept_file_the_engine_cannot_read_is_never_replaced() {
+    // Another build's launcher, without the anchor an edit needs.
+    let other = "#!/usr/bin/perl\nexec \"wine\", @ARGV\n";
+    let setup = Setup::new(SCRIPT);
+    setup.put_kept(other);
+    let report = setup.set(0, true);
+    assert!(refusal(&report).contains("must not be lost"), "{report:?}");
+    assert_eq!(setup.installed(), SCRIPT);
+    assert_eq!(setup.kept().as_deref(), Some(other));
+}
+
+#[test]
+fn a_kept_file_that_stops_the_edit_is_told_before_anything_is_written() {
+    let setup = Setup::new(SCRIPT);
+    assert_eq!(keep_refusal(&setup.script, &edits(), 0), None);
+    for kept in [
+        hidden(),
+        "#!/usr/bin/perl\n".to_owned(),
+        SCRIPT.replace("use strict;", ""),
+    ] {
+        setup.put_kept(&kept);
+        let refusal = keep_refusal(&setup.script, &edits(), 0);
+        assert!(
+            refusal
+                .as_deref()
+                .is_some_and(|r| r.ends_with("Move it elsewhere, then try again.")),
+            "{kept}: {refusal:?}"
+        );
+    }
+    setup.put_kept(SCRIPT);
+    assert_eq!(keep_refusal(&setup.script, &edits(), 0), None);
+    // An edit already in place is not written again, so nothing stops it.
+    let setup = Setup::new(&hidden());
+    setup.put_kept("#!/usr/bin/perl\n");
+    assert_eq!(keep_refusal(&setup.script, &edits(), 0), None);
+}
+
+#[test]
+fn a_script_the_engine_does_not_know_is_left_untouched() {
+    let unknown = format!("{SCRIPT}{HIDDEN_LINE}\n");
+    let setup = Setup::new(&unknown);
+    let report = setup.set(0, true);
+    assert!(refusal(&report).contains("not supported"), "{report:?}");
+    assert!(matches!(report.after, FileState::Unrecognised { .. }));
+    assert_eq!(setup.installed(), unknown);
+    assert_eq!(setup.kept(), None);
+}
+
+#[test]
+fn a_copy_perl_refuses_is_never_put_in_place() {
+    let setup = Setup::new(SCRIPT);
+    let check = FakeCheck {
+        refuse: true,
+        ..FakeCheck::default()
+    };
+    let report = set(&setup.script, &edits(), 0, true, &check);
+    match &report.outcome {
+        Outcome::Failed { reason } => {
+            assert!(reason.contains("syntax error at line 3"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(setup.installed(), SCRIPT);
+    assert_eq!(report.after, FileState::Original);
+    assert!(!crate::fsx::temp_path(&setup.script.installed).exists());
+}
+
+#[test]
+fn the_installed_files_permissions_are_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::new(SCRIPT);
+    fs::set_permissions(&setup.script.installed, fs::Permissions::from_mode(0o755)).unwrap();
+    setup.set(0, true);
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&setup.script.installed), 0o755);
+    assert_eq!(mode(&setup.script.keep), 0o755);
+}
+
+#[test]
+fn a_missing_script_reads_missing_and_is_not_created() {
+    let setup = Setup::new(SCRIPT);
+    fs::remove_file(&setup.script.installed).unwrap();
+    assert_eq!(status(&setup.script, &edits(), 0).after, FileState::Missing);
+    assert_eq!(setup.set(0, true).outcome, Outcome::Unchanged);
+    assert!(!setup.script.installed.exists());
+}
+
+#[test]
+fn status_reads_the_one_edit_asked_about() {
+    let setup = Setup::new(&reopened());
+    assert_eq!(
+        status(&setup.script, &edits(), 0).after,
+        FileState::Original
+    );
+    assert_eq!(status(&setup.script, &edits(), 1).after, FileState::Patched);
+    assert_eq!(
+        status(&setup.script, &edits(), 0).label,
+        "bin/wine (WINELOADER)"
+    );
+}
+
+/// `perl -c` on a script: macOS's Perl accepts one that compiles and
+/// refuses one that does not. Skipped where that Perl is not.
+#[test]
+fn perl_check_tells_a_script_that_compiles_from_one_that_does_not() {
+    if !Path::new(crate::fsx::PERL).exists() {
+        eprintln!("skipped: {} is not on this Mac", crate::fsx::PERL);
+        return;
+    }
+    let dir = tempdir();
+    let good = dir.path().join("good.pl");
+    let bad = dir.path().join("bad.pl");
+    fs::write(&good, "my %e = %ENV;\ndelete $ENV{WINELOADER};\n").unwrap();
+    fs::write(&bad, "sub broken {\n").unwrap();
+    assert_eq!(PerlCheck.check(&good), Ok(()));
+    let error = PerlCheck.check(&bad).unwrap_err();
+    assert!(error.contains("Missing right curly"), "{error}");
+}
+
+#[test]
+fn the_launcher_edit_is_where_its_index_says() {
+    assert!(*EDITS[LAUNCHER_EDIT_INDEX] == crate::wineloader::LAUNCHER_EDIT);
+}

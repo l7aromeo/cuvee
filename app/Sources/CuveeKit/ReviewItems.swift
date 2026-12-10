@@ -37,8 +37,26 @@ extension AppModel {
                 key: key, title: section.title, target: runner.name, does: componentDoes(runner, in: section),
                 downloads: downloadLine(for: key), replaces: Self.dxmtReplaces(runner),
                 keeps: Self.dxmtKeeps(runner), cannotKeep: Self.dxmtCannotKeep(runner))
+        case .wineloader:
+            let hides = !wineloaderHiddenOnDisk(runner)
+            return ReviewItem(
+                key: key, title: section.title, target: runner.name,
+                does: hides ? Self.wineloaderHides : Self.wineloaderShows, downloads: nil,
+                replaces: hides ? Self.wineloaderReplaces : Self.wineloaderPutsBack,
+                keeps: hides ? Self.wineloaderKeeps : nil, cannotKeep: nil)
         }
     }
+
+    static let wineloaderHides =
+        "Keeps WINELOADER out of what games see, so games that turn NVIDIA features off when they see it keep them."
+    static let wineloaderShows = "Lets games see WINELOADER again."
+    static let wineloaderReplaces =
+        "Renames it in Wine's ntdll.so, signed again, and in each dbghelp.dll, which is left unsigned, "
+        + "and adds a line to CrossOver's launcher that removes it before Wine starts."
+    static let wineloaderPutsBack =
+        "Puts back CrossOver's own ntdll.so, dbghelp.dll and launcher, with CodeWeavers' signatures."
+    static let wineloaderKeeps =
+        "Keeps CrossOver's own files the first time, so turning the switch off puts them back."
 
     private func wineDoes(_ runner: Runner) -> String {
         let card = card(for: runner).title

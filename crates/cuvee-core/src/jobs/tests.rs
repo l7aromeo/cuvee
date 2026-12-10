@@ -1067,3 +1067,123 @@ fn a_crossover_26_wine_takes_the_identity_at_its_own_site() {
     assert_eq!(restored.runner.wine.summary, Summary::Original);
     assert_eq!(fs::read(&winemac).unwrap(), original);
 }
+
+/// A checker that accepts every script, as `perl -c` does a good one.
+struct AcceptScript;
+
+impl crate::script::Checker for AcceptScript {
+    fn check(&self, _: &Path) -> std::result::Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn hiding_wineloader_hides_it_in_every_file_and_showing_puts_them_back() {
+    let job = Job::new();
+    crate::wineloader::testing::put_in(&job.app);
+    let launcher = job.app.join("Contents/SharedSupport/CrossOver/bin/wine");
+    let engine = job.engine(vec![]).with_checker(Box::new(AcceptScript));
+    let wineloader = |engine: &Engine| {
+        engine
+            .inspect_runner(&job.app)
+            .unwrap()
+            .wineloader
+            .unwrap()
+            .summary
+    };
+    assert_eq!(wineloader(&engine), crate::Summary::Original);
+    let heard = Heard::default();
+    let report = engine
+        .set_wineloader_hidden(&job.app, true, &heard)
+        .unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+    assert_eq!(report.runner.wine.files.len(), 2);
+    assert!(report.bottles.is_empty());
+    assert_eq!(*heard.steps.borrow(), ["Hiding WINELOADER from games"]);
+    assert_eq!(
+        *heard.finished.borrow(),
+        [(job.app.clone(), TargetOutcome::Done)]
+    );
+    assert!(
+        fs::read_to_string(&launcher)
+            .unwrap()
+            .contains("delete $ENV{WINELOADER};")
+    );
+    assert_eq!(wineloader(&engine), crate::Summary::Patched);
+    let heard = Heard::default();
+    let report = engine
+        .set_wineloader_hidden(&job.app, false, &heard)
+        .unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+    assert_eq!(*heard.steps.borrow(), ["Putting WINELOADER back"]);
+    assert_eq!(
+        fs::read_to_string(&launcher).unwrap(),
+        crate::wineloader::testing::LAUNCHER
+    );
+    assert_eq!(wineloader(&engine), crate::Summary::Original);
+}
+
+#[test]
+fn hiding_wineloader_is_blocked_while_crossover_runs() {
+    let job = Job::new();
+    crate::wineloader::testing::put_in(&job.app);
+    let exe = job.app.join("Contents/MacOS/CrossOver");
+    let engine = job.engine(vec![exe]).with_checker(Box::new(AcceptScript));
+    let heard = Heard::default();
+    let Err(Error::Blocked { reasons }) = engine.set_wineloader_hidden(&job.app, true, &heard)
+    else {
+        panic!("WINELOADER was hidden while CrossOver runs");
+    };
+    assert_eq!(
+        reasons,
+        vec![Blocker::Running {
+            app: job.app.clone()
+        }]
+    );
+    assert!(heard.steps.borrow().is_empty());
+    assert_eq!(
+        fs::read_to_string(job.app.join("Contents/SharedSupport/CrossOver/bin/wine")).unwrap(),
+        crate::wineloader::testing::LAUNCHER
+    );
+}
+
+#[test]
+fn hiding_wineloader_is_blocked_when_a_file_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let job = Job::new();
+    crate::wineloader::testing::put_in(&job.app);
+    let bin = job.app.join("Contents/SharedSupport/CrossOver/bin");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = job
+        .engine(vec![])
+        .with_checker(Box::new(AcceptScript))
+        .set_wineloader_hidden(&job.app, true, &Heard::default());
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let Err(Error::Blocked { reasons }) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(reasons, vec![Blocker::NotWritable { path: bin }]);
+}
+
+#[test]
+fn hiding_wineloader_is_for_crossover_only() {
+    let job = Job::new();
+    let mut paths = job.engine(vec![]).paths().clone();
+    paths.application_support = job.dir.path().join("support");
+    let yaagl = paths.application_support.join("Yaagl OS");
+    fs::create_dir_all(yaagl.join("wine")).unwrap();
+    let engine = Engine::new(paths);
+    let runner = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.kind == crate::RunnerKind::Yaagl)
+        .unwrap();
+    assert_eq!(runner.wineloader, None);
+    let error = engine
+        .set_wineloader_hidden(&runner.path, true, &Heard::default())
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::NotRunner { why, .. } if why.contains("CrossOver only")),
+        "{error:?}"
+    );
+}
