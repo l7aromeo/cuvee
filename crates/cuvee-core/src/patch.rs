@@ -786,9 +786,20 @@ fn kept_already(target: &Target, installed: &Inspection) -> Result<bool, Outcome
             FileState::Unrecognised { reason } => refused(format!(
                 "is no build Cuvee knows ({reason}) and may be another build's original"
             )),
-            // Patched, in part or with an earlier identity: no original,
-            // so this build's replaces it.
-            _ => Ok(false),
+            // Patched bytes, in part or with an earlier identity: no
+            // original, so this build's replaces it. An inspection never
+            // reads as PatchedUnsigned, which only the installed file's
+            // signature check tells; were it to, it is patched bytes too.
+            FileState::Patched
+            | FileState::PatchedUnsigned
+            | FileState::PatchedEarlierIdentity
+            | FileState::PartlyPatched => Ok(false),
+            // States of setting files and mirrored DLLs, never of an
+            // inspected binary: were one to come, it is not known to hold
+            // no original, so it stays.
+            FileState::Missing | FileState::OwnValues { .. } | FileState::Reverted => refused(
+                "is no binary Cuvee can judge and may be another build's original".to_owned(),
+            ),
         },
         Ok(None) => Ok(false),
         Err(reason) => Err(Outcome::Failed { reason }),
