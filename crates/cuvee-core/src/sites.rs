@@ -1583,6 +1583,30 @@ mod tests {
         }
     }
 
+    /// Every card the engine offers fits the 24 bytes the code copies;
+    /// a longer name is refused, never cut short, as on x86_64.
+    #[test]
+    fn an_arm64_winemac_name_longer_than_the_copy_is_refused() {
+        for card in crate::identity::Card::ALL {
+            let identity = crate::RunnerKind::CrossOver.identity(card);
+            assert!(winemac_arm64_code(identity).is_ok(), "{card:?}");
+        }
+        // 23 characters, the most that fits: the NUL is the last byte.
+        let longest = GpuIdentity {
+            name: "NVIDIA GeForce RTX 409X",
+            ..ID
+        };
+        let code = winemac_arm64_code(&longest).unwrap();
+        assert_eq!(&code[code.len() - 2..], b"X\0");
+        for name in ["NVIDIA GeForce RTX 4080 SUPER", "NVIDIA GeForce RTX 50900"] {
+            let error = winemac_arm64_code(&GpuIdentity { name, ..ID }).unwrap_err();
+            assert!(
+                error.to_string().contains("shorter than 24 bytes"),
+                "{name}: {error}"
+            );
+        }
+    }
+
     #[test]
     fn crossover_arm64_winemac_is_its_own_layout_whatever_the_offsets() {
         use crate::patch::Inspection;

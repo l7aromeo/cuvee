@@ -1475,6 +1475,57 @@ fn crossover_26_wine_is_its_own_known_build() {
     assert_eq!(Inspection::of(win32u, &sites).state, FileState::Original);
 }
 
+/// Checks the arm64 winemac.so at `file`, patched at `site` for
+/// `identity`: disassembled, the site copies the name and stores the ids,
+/// and its branch lands on the instruction right after it, whose first
+/// instruction is the loop's `tbnz` as shipped. Prints the listing.
+fn check_arm64_site(test: &str, file: &Path, site: std::ops::Range<usize>, identity: &GpuIdentity) {
+    let patched = fs::read(file).unwrap();
+    let text = macho::Image::parse(&patched).unwrap();
+    let text = text.section("__TEXT", "__text").unwrap();
+    let address = |offset: usize| offset as u64 - u64::from(text.offset) + text.addr;
+    let otool = Command::new("/usr/bin/otool")
+        .arg("-tv")
+        .arg(file)
+        .output()
+        .unwrap();
+    let listing = String::from_utf8(otool.stdout).unwrap();
+    let at = |offset: usize| format!("{:016x}\t", address(offset));
+    let from = |offset: usize| -> Vec<&str> {
+        listing
+            .lines()
+            .skip_while(|line| !line.starts_with(&at(offset)))
+            .collect()
+    };
+    // Eight instructions, then the name otool reads as instructions too.
+    let code = &from(site.start)[..8];
+    let after = from(site.end)[0];
+    let name = identity.winemac_name().unwrap();
+    eprintln!(
+        "{test}: {:?} ({} bytes with its NUL), the site's code and the instruction after it:",
+        identity.name,
+        identity.name.len() + 1
+    );
+    for line in code.iter().chain([&after]) {
+        eprintln!("  {line}");
+    }
+    let expected = [
+        "ldr\tq0, ".to_owned(),
+        "stur\tq0, [x26, #0x8]".to_owned(),
+        "ldr\tx10, ".to_owned(),
+        "str\tx10, [x26, #0x18]".to_owned(),
+        format!("mov\tw10, #{:#x}", identity.vendor_id),
+        format!("mov\tw11, #{:#x}", identity.device_id),
+        "stp\tw10, w11, [x26, #0x88]".to_owned(),
+        format!("b\t{:#x}", address(site.end)),
+    ];
+    for (line, want) in code.iter().zip(&expected) {
+        assert!(line.contains(want.as_str()), "{line:?} lacks {want:?}");
+    }
+    assert!(after.contains("tbnz\tw24, #0x0"), "{after}");
+    assert_eq!(&patched[site.end - name.len()..site.end], name.as_slice());
+}
+
 /// SHA-256 of CrossOver Preview 27.0.0.41303's arm64 winemac.so and
 /// win32u.so as CodeWeavers ships them.
 const ARM64_WINEMAC: &str = "1b7e0ef5a407c7b2b64d668eebf8a18a30eec9dcb42840a4d34aeec87de6489d";
@@ -1539,52 +1590,60 @@ fn crossover_27_arm64_wine_is_patched_on_a_copy_and_put_back() {
     let patched = fs::read(unix.join("winemac.so")).unwrap();
     assert_eq!(&patched[site.clone()], layouts[2][0].current.as_slice());
 
-    // The site disassembles to the store, and its branch lands on the
-    // instruction right after it.
-    let text = macho::Image::parse(&patched).unwrap();
-    let text = text.section("__TEXT", "__text").unwrap();
-    let address = |offset: usize| offset as u64 - u64::from(text.offset) + text.addr;
-    let otool = Command::new("/usr/bin/otool")
-        .arg("-tv")
-        .arg(unix.join("winemac.so"))
-        .output()
-        .unwrap();
-    let listing = String::from_utf8(otool.stdout).unwrap();
-    let at = |offset: usize| format!("{:016x}\t", address(offset));
-    let from = |offset: usize| -> Vec<&str> {
-        listing
-            .lines()
-            .skip_while(|line| !line.starts_with(&at(offset)))
-            .collect()
-    };
-    // Eight instructions, then the name otool reads as instructions too.
-    let code = &from(site.start)[..8];
-    let after = from(site.end)[0];
-    eprintln!("{test}: the patched site's code and the instruction after the site:");
-    for line in code.iter().chain([&after]) {
-        eprintln!("  {line}");
-    }
-    let expected = [
-        "ldr\tq0, ".to_owned(),
-        "stur\tq0, [x26, #0x8]".to_owned(),
-        "ldr\tx10, ".to_owned(),
-        "str\tx10, [x26, #0x18]".to_owned(),
-        format!("mov\tw10, #{:#x}", ID.vendor_id),
-        format!("mov\tw11, #{:#x}", ID.device_id),
-        "stp\tw10, w11, [x26, #0x88]".to_owned(),
-        format!("b\t{:#x}", address(site.end)),
-    ];
-    for (line, want) in code.iter().zip(&expected) {
-        assert!(line.contains(want.as_str()), "{line:?} lacks {want:?}");
-    }
-    assert!(after.contains("tbnz\tw24, #0x0"), "{after}");
-    let name = ID.winemac_name().unwrap();
-    assert_eq!(&patched[site.end - name.len()..site.end], name.as_slice());
+    check_arm64_site(test, &unix.join("winemac.so"), site, &ID);
 
     // Restore puts both files back as shipped.
     engine.restore_wine_identity(&install, &ID).unwrap();
     assert_eq!(fs::read(unix.join("winemac.so")).unwrap(), shipped.0);
     assert_eq!(fs::read(unix.join("win32u.so")).unwrap(), shipped.1);
+}
+
+#[test]
+fn crossover_27_arm64_winemac_tells_every_card_as_the_x86_64_one_does() {
+    use crate::identity::Card;
+    use crate::runner::RunnerKind;
+    let test = "crossover_27_arm64_winemac_cards";
+    let arm64 = real_app().join(ARM64_UNIX).join("winemac.so");
+    if !have(test, std::slice::from_ref(&arm64)) {
+        return;
+    }
+    let arm64 = fs::read(&arm64).unwrap();
+    if crate::digest::sha256_hex(&arm64) != ARM64_WINEMAC {
+        eprintln!("SKIPPED {test}: its arm64 winemac.so is not Preview 27.0.0.41303's as shipped");
+        return;
+    }
+    let dir = tempdir();
+    let file = dir.path().join("winemac.so");
+    for card in Card::ALL {
+        let identity = RunnerKind::CrossOver.identity(card);
+        let layouts = sites::winemac_layouts(identity, &[]).unwrap();
+        let name = identity.winemac_name().unwrap();
+        // arm64: the 56 bytes of the arm64 layout, checked disassembled.
+        let seen = Inspection::of_layouts(arm64.clone(), &layouts);
+        assert_eq!(seen.layout, 2);
+        let site = seen.site_ranges()[0].clone();
+        let mut patched = arm64.clone();
+        patched[site.clone()].copy_from_slice(&layouts[2][0].current);
+        fs::write(&file, &patched).unwrap();
+        check_arm64_site(test, &file, site.clone(), identity);
+        let told_arm64 = &patched[site.end - name.len()..site.end];
+        // x86_64: the same 24 bytes, as the three immediates the x86_64
+        // layout's code writes in order.
+        let code = &layouts[0][0].current;
+        let mut from = 0;
+        let mut told_x86_64 = Vec::new();
+        for chunk in name.chunks(8) {
+            let at = code[from..]
+                .windows(chunk.len())
+                .position(|window| window == chunk)
+                .unwrap()
+                + from;
+            told_x86_64.extend_from_slice(&code[at..at + chunk.len()]);
+            from = at + chunk.len();
+        }
+        assert_eq!(told_arm64, told_x86_64.as_slice(), "{card:?}");
+        assert_eq!(&told_arm64[..identity.name.len()], identity.name.as_bytes());
+    }
 }
 
 /// SHA-256 of DXMT v0.81's arm64 nvapi64.dll as its release archive ships
