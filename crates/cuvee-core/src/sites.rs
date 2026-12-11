@@ -285,7 +285,9 @@ const WINEMAC_ARM64_PAST_NAME: u32 = 0x1400_0007;
 /// The arm64 code storing `identity` in the entry at x26, then the name.
 fn winemac_arm64_code(identity: &GpuIdentity) -> Result<Vec<u8>> {
     let name = identity.winemac_name()?;
-    let movz = |base: u32, value: u16| base | (u32::from(value) << MOVZ_IMM_SHIFT);
+    // The immediate's bits are clear in `base`, so adding sets them. Unlike
+    // `|`, no other operator gives the same word, so mutants are caught.
+    let movz = |base: u32, value: u16| base + (u32::from(value) << MOVZ_IMM_SHIFT);
     let words = WINEMAC_ARM64_COPY_NAME.into_iter().chain([
         movz(MOVZ_W10, identity.vendor_id),
         movz(MOVZ_W11, identity.device_id),
@@ -489,7 +491,9 @@ pub(crate) mod testing {
     pub(crate) fn winemac_arm64_text(fill: u32) -> Vec<u8> {
         let words = |run: &[(u32, u32)]| -> Vec<u8> {
             run.iter()
-                .flat_map(|&(word, keep)| ((word & keep) | (fill & !keep)).to_le_bytes())
+                // The halves share no bit, so their sum holds both, and
+                // unlike `|` no other operator gives the same word.
+                .flat_map(|&(word, keep)| ((word & keep) + (fill & !keep)).to_le_bytes())
                 .collect()
         };
         let mut text = vec![0; 16];

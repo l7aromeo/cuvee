@@ -416,11 +416,14 @@ fn arm64_pair(architecture: u32, implementation: u32) -> Result<Vec<u8>, String>
             .map(|value| u32::from(value) << IMM16_SHIFT)
             .map_err(|_| format!("its {what} does not fit the instruction that writes it"))
     };
+    // An immediate's bits are clear in its instruction, so adding sets
+    // them. Unlike `|`, no other operator gives the same word, so mutants
+    // are caught.
     let words = [
-        MOVZ_X8 | immediate(architecture, "architecture")?,
+        MOVZ_X8 + immediate(architecture, "architecture")?,
         MOV_W0_WZR,
         MOV_W9_ALL_ONES,
-        MOVK_X8_HIGH | immediate(implementation, "implementation")?,
+        MOVK_X8_HIGH + immediate(implementation, "implementation")?,
     ];
     Ok(words.iter().flat_map(|word| word.to_le_bytes()).collect())
 }
