@@ -2471,6 +2471,12 @@ fn dxmt_s_nvapi_as_shipped_is_said_with_the_engine_s_reason() {
 }
 
 #[test]
+fn a_backend_s_key_reads_as_the_engine_names_it() {
+    assert_eq!(crate::backend_title("dxvk".into()), "DXVK");
+    assert_eq!(crate::backend_title("made-up".into()), "made-up");
+}
+
+#[test]
 fn the_sample_s_outside_world_speaks_the_engine_s_sentences() {
     assert_eq!(
         crate::needs_app_management_sentence("/A/CrossOver Preview.app".into()),

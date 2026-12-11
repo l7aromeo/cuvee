@@ -1124,6 +1124,54 @@ fn arm64_patched(mut dll: Dll, views: &[usize]) -> Dll {
     dll
 }
 
+/// GetArchInfo's shape counts only in code: the same bytes at the start
+/// of `.rdata`, right after `.text`, are no function.
+#[test]
+fn an_arm64_get_arch_info_shape_in_data_is_not_get_arch_info() {
+    let mut dll = Dll::arm64(&[], &ARM64_VIEW_DATA);
+    dll.put(RDATA, 0, &arm64_code(&ARM64_ARCH_INFO));
+    let data = dll.bytes();
+    let layout = Layout::of(&data).unwrap();
+    assert!(layout.arm64);
+    assert_eq!(layout.arch_info(&data), Vec::<Range<usize>>::new());
+    let mut code = Dll::arm64(&[], &ARM64_VIEW_DATA);
+    code.put(TEXT, 0, &arm64_code(&ARM64_ARCH_INFO));
+    let data = code.bytes();
+    assert_eq!(Layout::of(&data).unwrap().arch_info(&data).len(), 1);
+}
+
+/// The pair is found only where GetArchInfo holds it: the same four
+/// instructions in the code just before it are another function's.
+#[test]
+fn an_arm64_pair_just_before_get_arch_info_is_not_its_place() {
+    let shape = arm64_code(&ARM64_ARCH_INFO);
+    let pair = &shape[PAIR_AT as usize..PAIR_AT as usize + 16];
+    let mut dll = Dll::arm64x();
+    for view in ARM64_VIEW_CODE {
+        dll.put(TEXT, view - 16, pair);
+    }
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+}
+
+/// Nor do bytes Windows does not load: `.text`'s virtual size ending
+/// right after the pair, before the stores that follow it.
+#[test]
+fn an_arm64_get_arch_info_shape_past_the_loaded_code_is_not_get_arch_info() {
+    let shape = arm64_code(&ARM64_ARCH_INFO);
+    let mut dll = Dll::arm64(&[], &ARM64_VIEW_DATA);
+    dll.put(TEXT, 0, &shape);
+    let loaded = u32::try_from(shape.len()).unwrap();
+    dll.sections[TEXT].loaded = Some(PAIR_AT + 16);
+    let data = dll.bytes();
+    assert_eq!(
+        Layout::of(&data).unwrap().arch_info(&data),
+        Vec::<Range<usize>>::new()
+    );
+    dll.sections[TEXT].loaded = Some(loaded);
+    let data = dll.bytes();
+    assert_eq!(Layout::of(&data).unwrap().arch_info(&data).len(), 1);
+}
+
 #[test]
 fn an_arm64x_nvapi_as_dxmt_ships_it_is_original() {
     let data = Dll::arm64x().bytes();

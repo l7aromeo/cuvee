@@ -827,7 +827,6 @@ fn runner_d3dmetal_dxgi(read: &D3dmetalRead) -> LayerReport {
                 device_id: shared.map(|entry| entry.device),
                 driver: shared.map(|entry| entry.driver.clone()),
                 named_games: read.named_games.clone(),
-                arch: None,
                 verdict: Verdict::PerBottle,
                 ..unknown(D3DMETAL_PER_BOTTLE)
             }

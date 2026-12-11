@@ -773,6 +773,31 @@ fn a_folder_without_an_arm64_side_shows_none() {
     assert_eq!(fixture.view(&yaagl).arm64, None);
 }
 
+/// Where a bottle's DLLs come from: a CrossOver's folder per processor,
+/// Yaagl's flat folder at its top for Intel and nowhere for Arm.
+#[test]
+fn a_folder_names_where_it_holds_each_processor_s_dlls() {
+    let fixture = Fixture::new();
+    let crossover = fixture.crossover_arm();
+    vendor_crossover(&crossover.dir);
+    assert_eq!(
+        crossover.dll_for(Arch::Intel, NVAPI),
+        Some(crossover.dir.join(X86_64_WINDOWS).join(NVAPI))
+    );
+    assert_eq!(
+        crossover.dll_for(Arch::Arm, NVAPI),
+        Some(crossover.dir.join(AARCH64_WINDOWS).join(NVAPI))
+    );
+    let yaagl = fixture.yaagl();
+    vendor_yaagl(&yaagl.dir);
+    fs::create_dir_all(yaagl.dir.join(AARCH64_WINDOWS)).unwrap();
+    assert_eq!(
+        yaagl.dll_for(Arch::Intel, NVAPI),
+        Some(yaagl.dir.join(NVAPI))
+    );
+    assert_eq!(yaagl.dll_for(Arch::Arm, NVAPI), None);
+}
+
 #[test]
 fn an_arm64_nvapi_carrying_an_identity_is_not_the_vendor_s() {
     let fixture = Fixture::new();
