@@ -120,8 +120,8 @@ enum InfoText {
 
     static let dxmtD3D12 = """
         Also installs the build's d3d12.dll, DXMT's Direct3D 12 support, so Direct3D 12 games in DXMT \
-        bottles use it. Only some builds include it; for the others this switch is off. Until a DXMT \
-        change is queued, the switch shows whether Direct3D 12 is installed now; turning it the other \
+        bottles use it. Only some builds include it; for the others this switch is off. DXMT builds it \
+        for Intel bottles only, so Arm bottles get none. Until a DXMT change is queued, the switch shows whether Direct3D 12 is installed now; turning it the other \
         way queues DXMT on this runner.
 
         Restore puts back what the install replaced.
@@ -136,7 +136,8 @@ enum InfoText {
             library folders for Yaagl) with the chosen build. Each runner has its own pick, which starts \
             on the latest release; the badge shows the build the runner has. On a CrossOver that runs \
             Arm bottles, the build's Arm files go in too; a build without them leaves Arm bottles on \
-            CrossOver's own DXMT.
+            CrossOver's own DXMT. There the Build picker marks a recent build without Arm files \
+            "Intel only", and the Log says why it has none.
             """
         guard restorable else { return replaces }
         return replaces

@@ -70,8 +70,8 @@ pub use games_see::{
     GamesSee, Layer, LayerReport, NamedGame, Remedy, Unsupported, Verdict, shown_driver,
 };
 pub use github::{
-    DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset,
-    RunArtifact, WithheldBuild, WithheldRelease,
+    DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, IntelOnlyBuild,
+    ReleaseAsset, RunArtifact, WithheldBuild, WithheldRelease,
 };
 pub use gptk::mirror::{Copier, MirroredDll};
 pub use gptk::{DllSignature, GptkKind, GptkSource, GptkVersion, Payload};

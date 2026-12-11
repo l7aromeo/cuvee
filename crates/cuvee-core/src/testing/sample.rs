@@ -17,19 +17,19 @@ use std::sync::Mutex;
 
 use crate::crossover::{PROCESSES_FILE, Running, WineProcess, sample_testing};
 use crate::dxmt::nvapi::testing::Dll;
-use crate::dxmt::payload::testing::{write_32, write_64};
-use crate::dxmt::payload::{X86_64_UNIX, X86_64_WINDOWS};
+use crate::dxmt::payload::testing::{write_32, write_64, write_arm64};
+use crate::dxmt::payload::{AARCH64_UNIX, AARCH64_WINDOWS, X86_64_UNIX, X86_64_WINDOWS};
 use crate::games_see::testing::{
     CrossOverAt, crossover_sites, last_other, placeholder, put, put_some, system32, unknown_build,
 };
 use crate::github::testing::{
-    ARTIFACT_X86, ARTIFACT_X86_64, answer_at, commit_archive_at, release_archive_at,
+    ARTIFACT_ARM64, ARTIFACT_X86, ARTIFACT_X86_64, answer_at, commit_archive_at, release_archive_at,
 };
 use crate::github::{DxmtBuild, DxmtCommitBuild, DxmtRelease, ReleaseAsset, RunArtifact};
 use crate::gptk::install::testing::{DLSS, Gptk};
 use crate::jobs::{CancelToken, JobSink, TargetOutcome};
 use crate::macho::testing::{image, unsigned};
-use crate::macho::{CPU_TYPE_X86_64, MH_MAGIC_64};
+use crate::macho::{CPU_TYPE_ARM64, CPU_TYPE_X86_64, MH_MAGIC_64};
 use crate::patch::testing::VENDOR;
 use crate::patch::{Codesign, Signer};
 use crate::paths::{Paths, SAMPLE_MARK, SAMPLE_MARKER};
@@ -255,6 +255,9 @@ pub(crate) const DXMT_MAIN_BUILDS: [(&str, &str, &str, u64); 3] = [
         19_702_377,
     ),
 ];
+/// The one build of [`DXMT_MAIN_BUILDS`] whose run built no Arm side, as
+/// DXMT's runs before it did, so it is offered for Intel bottles only.
+pub(crate) const DXMT_MAIN_BUILD_INTEL_ONLY: &str = DXMT_MAIN_BUILDS[2].0;
 /// The folder a main build's CI artifact zips, as meson installs it.
 const ARTIFACT_ROOT: &str = "install";
 /// When DXMT's own copies of the listed main builds expire, as GitHub
@@ -276,9 +279,9 @@ struct Disk {
     /// Commits of [`DXMT_MAIN_BUILDS`] GitHub no longer lists on this
     /// disk.
     unlisted: RefCell<Vec<&'static str>>,
-    /// The main builds' two CI artifacts, made once so that what a disk
-    /// keeps is what GitHub lists on it.
-    main_artifacts: RefCell<Option<(Vec<u8>, Vec<u8>)>>,
+    /// The main builds' CI artifacts, made once so that what a disk keeps
+    /// is what GitHub lists on it.
+    main_artifacts: RefCell<Option<MainArtifacts>>,
     /// Whether GitHub answers nothing on this disk, as when offline.
     offline: Cell<bool>,
     /// The permissions opening the disk sets, in order: each a path below
@@ -517,13 +520,18 @@ impl Disk {
     /// The build of `commit`, one of [`DXMT_MAIN_BUILDS`], kept in
     /// Downloads by `engine` as an install that downloaded it keeps it.
     fn keep_main_build(&self, engine: &Engine, commit: &str) -> DxmtBuild {
-        let (x86_64, x86) = self.commit_archives();
+        let artifacts = self.commit_archives();
         let &row = DXMT_MAIN_BUILDS
             .iter()
             .find(|(sha, ..)| *sha == commit)
             .unwrap_or_else(|| panic!("{commit} is no build GitHub lists"));
-        let build = DxmtBuild::Commit(main_build(row, &x86_64, &x86));
-        engine.keep_dxmt(&build, &[x86_64, x86]).unwrap();
+        let build = main_build(row, &artifacts);
+        let mut archives = vec![artifacts.x86_64, artifacts.x86];
+        if build.arm64.is_some() {
+            archives.push(artifacts.arm64);
+        }
+        let build = DxmtBuild::Commit(build);
+        engine.keep_dxmt(&build, &archives).unwrap();
         build
     }
 
@@ -551,18 +559,27 @@ impl Disk {
             })
             .collect();
         let unlisted = self.unlisted.borrow();
-        let (x86_64, x86) = self.commit_archives();
+        let artifacts = self.commit_archives();
         let commits: Vec<DxmtCommitBuild> = DXMT_MAIN_BUILDS
             .iter()
             .filter(|(sha, ..)| !unlisted.contains(sha))
-            .map(|&row| main_build(row, &x86_64, &x86))
+            .map(|&row| main_build(row, &artifacts))
             .collect();
         for build in &commits {
             self.write(
                 &commit_archive_at(&self.root, build, ARTIFACT_X86_64),
-                &x86_64,
+                &artifacts.x86_64,
             );
-            self.write(&commit_archive_at(&self.root, build, ARTIFACT_X86), &x86);
+            self.write(
+                &commit_archive_at(&self.root, build, ARTIFACT_X86),
+                &artifacts.x86,
+            );
+            if build.arm64.is_some() {
+                self.write(
+                    &commit_archive_at(&self.root, build, ARTIFACT_ARM64),
+                    &artifacts.arm64,
+                );
+            }
         }
         for (path, answer) in crate::github::testing::answers(&releases, &commits) {
             self.write(&answer_at(&self.root, &path), &answer);
@@ -598,17 +615,18 @@ impl Disk {
         bytes
     }
 
-    /// A main build's two CI artifacts, 64-bit and 32-bit, as DXMT's CI
-    /// uploads them: its NVAPI as DXMT ships it and a winemetal.so codesign
-    /// signs. Every main build on a disk is made of the same two.
-    fn commit_archives(&self) -> (Vec<u8>, Vec<u8>) {
+    /// A main build's CI artifacts, 64-bit, 32-bit and Arm, as DXMT's CI
+    /// uploads them: its NVAPIs as DXMT ships them and winemetal.so files
+    /// codesign signs. Every main build on a disk is made of the same ones,
+    /// the Arm one left out of those without it.
+    fn commit_archives(&self) -> MainArtifacts {
         self.main_artifacts
             .borrow_mut()
             .get_or_insert_with(|| self.make_commit_archives())
             .clone()
     }
 
-    fn make_commit_archives(&self) -> (Vec<u8>, Vec<u8>) {
+    fn make_commit_archives(&self) -> MainArtifacts {
         let x86_64 = self.artifact_zip("x86_64", |root| {
             write_64(root, true);
             self.write(
@@ -618,8 +636,19 @@ impl Disk {
             self.write(&root.join(X86_64_UNIX).join("winemetal.so"), &winemetal());
         });
         let x86 = self.artifact_zip("x86", write_32);
+        let arm64 = self.artifact_zip("arm64", |root| {
+            write_arm64(root);
+            self.write(
+                &root.join(AARCH64_WINDOWS).join("nvapi64.dll"),
+                &Dll::arm64x().bytes(),
+            );
+            self.write(
+                &root.join(AARCH64_UNIX).join("winemetal.so"),
+                &winemetal_arm64(),
+            );
+        });
         std::fs::remove_dir_all(&self.scratch).unwrap();
-        (x86_64, x86)
+        MainArtifacts { x86_64, x86, arm64 }
     }
 
     /// One half of a main build as DXMT's CI uploads it: a zip of meson's
@@ -775,6 +804,16 @@ fn winemetal() -> Vec<u8> {
     unsigned(&image(b"winemetal", VENDOR))
 }
 
+/// Where a Mach-O header names its processor.
+const CPU_TYPE_FIELD: std::ops::Range<usize> = 4..8;
+
+/// [`winemetal`] for Arm bottles: the same image, for arm64.
+fn winemetal_arm64() -> Vec<u8> {
+    let mut data = winemetal();
+    data[CPU_TYPE_FIELD].copy_from_slice(&CPU_TYPE_ARM64.to_le_bytes());
+    data
+}
+
 /// Every file below `dir`, links left out.
 fn files(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -792,9 +831,18 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// A main build's CI artifacts.
+#[derive(Clone)]
+struct MainArtifacts {
+    x86_64: Vec<u8>,
+    x86: Vec<u8>,
+    arm64: Vec<u8>,
+}
+
 /// The build of `row`, one of [`DXMT_MAIN_BUILDS`], as GitHub lists it
-/// when its CI artifacts, which the mirror holds, are `x86_64` and `x86`.
-fn main_build(row: (&str, &str, &str, u64), x86_64: &[u8], x86: &[u8]) -> DxmtCommitBuild {
+/// when its CI artifacts, which the mirror holds, are `artifacts`: the Arm
+/// one but for [`DXMT_MAIN_BUILD_INTEL_ONLY`].
+fn main_build(row: (&str, &str, &str, u64), artifacts: &MainArtifacts) -> DxmtCommitBuild {
     let (sha, title, date, run_id) = row;
     let artifact = |zip: &[u8]| RunArtifact {
         size: zip.len() as u64,
@@ -807,8 +855,9 @@ fn main_build(row: (&str, &str, &str, u64), x86_64: &[u8], x86: &[u8]) -> DxmtCo
         title: title.into(),
         date: date.into(),
         run_id,
-        x86_64: artifact(x86_64),
-        x86: artifact(x86),
+        x86_64: artifact(&artifacts.x86_64),
+        x86: artifact(&artifacts.x86),
+        arm64: (sha != DXMT_MAIN_BUILD_INTEL_ONLY).then(|| artifact(&artifacts.arm64)),
     }
 }
 

@@ -25,7 +25,9 @@
 //!    checked and signed as a downloaded one is.
 //! 3. Direct3D 12 asked of a build without it refuses the job after the
 //!    download and before any runner changes. Only CrossOver takes
-//!    `d3d12.dll`; a Yaagl named in such a job says it does not use it.
+//!    `d3d12.dll`; a Yaagl named in such a job says it does not use it,
+//!    and a CrossOver that runs Arm bottles says when the build's Arm half
+//!    has none.
 //! 4. A cancel is seen during the download and between steps, never inside
 //!    one. With nothing changed yet, the job is [`Error::Cancelled`]; once a
 //!    runner changed, the report says which changed and which were left.
@@ -90,6 +92,8 @@ use crate::yaagl::{self, YaaglInstall};
 
 /// The folder under Cuvee's downloads where DXMT builds are prepared.
 const WORK_DIR: &str = "dxmt";
+/// What a commit build's Arm archive and its kept entry are named by.
+const ARM64_HALF: &str = "arm64";
 /// A commit is shown by the first seven digits of its id, as Git does.
 const SHORT_SHA: usize = 7;
 /// The folders a build is unpacked into are this user's alone.
@@ -106,6 +110,11 @@ const FOLDER_BYTES: u64 = 400_000_000;
 /// DXMT folder into Wine at each launch, never d3d12 (DXMT design §0.2).
 const YAAGL_NO_D3D12: &str =
     "Direct3D 12 was not put in: Yaagl's launcher does not copy d3d12.dll from its DXMT folder.";
+/// What a CrossOver running Arm bottles is told when Direct3D 12 is asked
+/// of a build whose Arm half has none: DXMT's CI builds `d3d12.dll` for
+/// x86_64 only, so its Arm bottles get DXMT without it.
+const NO_D3D12_FOR_ARM: &str =
+    "Direct3D 12 went in for Intel bottles only: this DXMT build has none for Arm bottles.";
 /// What a CrossOver running Arm bottles is told when the build has no
 /// arm64 half: its `aarch64-*` folders stay as they were.
 const NO_ARM_FILES: &str =
@@ -173,8 +182,12 @@ impl Work {
             DxmtBuild::Commit(commit) => {
                 let key = format!("run-{}", commit.run_id);
                 let unpacked = dir.join(format!("{key}.unpacked"));
+                let mut halves = vec!["x86_64", "x86"];
+                if commit.arm64.is_some() {
+                    halves.push(ARM64_HALF);
+                }
                 Work {
-                    archives: ["x86_64", "x86"]
+                    archives: halves
                         .iter()
                         .map(|half| {
                             (
@@ -374,6 +387,13 @@ impl Engine {
             if place.arm64 && !payload.has_arm64() {
                 sink.log(&format!("{}: {NO_ARM_FILES}", place.name));
                 notes.push(NO_ARM_FILES.to_owned());
+            }
+            if d3d12
+                && dxmt_install::takes_arm64(place, payload)
+                && !payload.has_d3d12_for(Arch::Arm)
+            {
+                sink.log(&format!("{}: {NO_D3D12_FOR_ARM}", place.name));
+                notes.push(NO_D3D12_FOR_ARM.to_owned());
             }
             let outcome = if cancel.is_cancelled() {
                 sink.log(&format!("{}: {CANCELLED_BEFORE}", place.name));
@@ -806,6 +826,7 @@ impl Engine {
                 commit,
                 &work.archives[0].0,
                 &work.archives[1].0,
+                work.archives.get(2).map(|(arm64, _, _)| arm64.as_path()),
                 &mut progress,
             ),
         }
@@ -952,7 +973,9 @@ const KEPT_CHECKSUM: usize = 12;
 /// The name `build` is kept under, its tag or short commit id and the
 /// start of its first archive's checksum, and what each archive must be,
 /// as the listing gives them; `None` for a build listed without checksums,
-/// which is not downloaded either.
+/// which is not downloaded either. A commit build with its Arm archive is
+/// kept under a name of its own, so one kept before the mirror held that
+/// archive is never taken for it.
 fn kept_entry(build: &DxmtBuild, work: &Work) -> Option<(String, Vec<Expected>)> {
     let names = work
         .archives
@@ -960,10 +983,15 @@ fn kept_entry(build: &DxmtBuild, work: &Work) -> Option<(String, Vec<Expected>)>
         .map(|(archive, _, _)| file_name(archive));
     let listed: Vec<(u64, &str)> = match build {
         DxmtBuild::Release(release) => vec![(release.asset.size, release.asset.sha256.as_deref()?)],
-        DxmtBuild::Commit(commit) => vec![
-            (commit.x86_64.size, commit.x86_64.sha256.as_str()),
-            (commit.x86.size, commit.x86.sha256.as_str()),
-        ],
+        DxmtBuild::Commit(commit) => [
+            Some(&commit.x86_64),
+            Some(&commit.x86),
+            commit.arm64.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|artifact| (artifact.size, artifact.sha256.as_str()))
+        .collect(),
     };
     let wanted: Vec<Expected> = names
         .zip(&listed)
@@ -974,7 +1002,11 @@ fn kept_entry(build: &DxmtBuild, work: &Work) -> Option<(String, Vec<Expected>)>
         })
         .collect();
     let checksum: String = listed[0].1.chars().take(KEPT_CHECKSUM).collect();
-    let name = format!("{}-{}", work.label, checksum);
+    let arm64 = match build {
+        DxmtBuild::Commit(commit) if commit.arm64.is_some() => format!("-{ARM64_HALF}"),
+        _ => String::new(),
+    };
+    let name = format!("{}-{}{arm64}", work.label, checksum);
     name.chars()
         .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
         .then_some((name, wanted))

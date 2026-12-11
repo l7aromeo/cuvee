@@ -477,14 +477,17 @@ extension BackendEngine {
                 source: .commit(sha: commit.sha),
                 date: try date(commit.date, of: String(commit.sha.prefix(DXMTBuild.shortHashLength))),
                 subject: commit.title, carriesD3D12: commit.carriesD3d12,
-                // The engine downloads both archives, as it counts them.
-                downloadSize: AppModel.adding(commit.x8664.size, commit.x86.size))
+                // The engine downloads every archive, as it counts them.
+                downloadSize: [commit.x86.size, commit.arm64?.size].compactMap { $0 }
+                    .reduce(commit.x8664.size, AppModel.adding),
+                armFiles: commit.arm64 != nil)
             build.record = .commit(build: commit)
             return build
         }
         return DXMTListing(
             builds: releases + commits, heldBack: builds.withheld.map { HeldBackDXMTBuild(sha: $0.sha, why: $0.why) },
-            heldBackReleases: builds.withheldReleases.map { HeldBackDXMTRelease(tag: $0.tag, why: $0.why) })
+            heldBackReleases: builds.withheldReleases.map { HeldBackDXMTRelease(tag: $0.tag, why: $0.why) },
+            intelOnly: builds.intelOnly.map { IntelOnlyDXMTBuild(sha: $0.sha, why: $0.why) })
     }
 
     /// A date of DXMT's listing: ISO 8601 in UTC, as GitHub writes it.

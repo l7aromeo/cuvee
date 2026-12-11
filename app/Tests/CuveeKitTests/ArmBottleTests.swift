@@ -108,3 +108,23 @@ private func source(_ model: AppModel) throws -> CuveeKit.Runner {
     unreadable.unreadable = "could not read cxbottle.conf"
     #expect(unreadable.kindTitle(armBottles: true) == "Settings unreadable")
 }
+
+/// The Build picker marks a recent build "Intel only" on a CrossOver that
+/// runs Arm bottles, where the listing says it has no Arm files; nowhere
+/// else, and never a release, whose listing does not say.
+@Test @MainActor func theBuildPickerMarksABuildWithoutArmFilesIntelOnlyWhereArmBottlesRun() async throws {
+    let model = await model(nil)
+    let arm = try source(model)
+    var intel = arm
+    intel.armBottles = false
+    let build = { (armFiles: Bool?) in
+        DXMTBuild(
+            source: .commit(sha: String(repeating: "c", count: 40)), date: .now, subject: "change c",
+            carriesD3D12: true, armFiles: armFiles)
+    }
+    #expect(model.dxmtBuildMark(build(false), for: arm) == "Intel only")
+    #expect(AppModel.dxmtIntelOnly == "Intel only")
+    #expect(model.dxmtBuildMark(build(true), for: arm) == nil)
+    #expect(model.dxmtBuildMark(build(nil), for: arm) == nil)
+    #expect(model.dxmtBuildMark(build(false), for: intel) == nil)
+}

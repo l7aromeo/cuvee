@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::authenticode::{self, SignatureState};
-use crate::dxmt::payload::testing::{write_32, write_64, write_release};
+use crate::dxmt::payload::testing::{write_32, write_64, write_arm64, write_release};
 use crate::github::{
     DxmtCommitBuild, DxmtRelease, GithubClient, GithubError, ReleaseAsset, RunArtifact,
 };
@@ -503,16 +503,22 @@ fn listed(zip: &[u8]) -> RunArtifact {
     }
 }
 
-/// The mirror serving run 41's two zips.
+/// The mirror serving run 41's zips: the two x86 ones, and the Arm one
+/// when it has it.
 struct Mirror {
     server: Server,
     x86_64: Vec<u8>,
     x86: Vec<u8>,
+    arm64: Option<Vec<u8>>,
 }
 
 impl Mirror {
     fn new(x86_64: Vec<u8>, x86: Vec<u8>) -> Mirror {
-        let (big, small) = (x86_64.clone(), x86.clone());
+        Mirror::serving(x86_64, x86, None)
+    }
+
+    fn serving(x86_64: Vec<u8>, x86: Vec<u8>, arm64: Option<Vec<u8>>) -> Mirror {
+        let (big, small, arm) = (x86_64.clone(), x86.clone(), arm64.clone());
         let server = Server::start(move |seen, _| match seen.target.strip_prefix(MIRROR_RUN) {
             Some("clang-release-x86_64-windows-cross.zip") => {
                 answer(200, &[("Content-Type", "application/zip")], &big)
@@ -520,13 +526,28 @@ impl Mirror {
             Some("clang-release-x86-windows-cross.zip") => {
                 answer(200, &[("Content-Type", "application/zip")], &small)
             }
+            Some("clang-release-arm64ec-windows-cross.zip") => match &arm {
+                Some(arm) => answer(200, &[("Content-Type", "application/zip")], arm),
+                None => answer(404, &[], b""),
+            },
             _ => answer(404, &[], b""),
         });
         Mirror {
             server,
             x86_64,
             x86,
+            arm64,
         }
+    }
+
+    /// Both x86 halves and the Arm one, as DXMT's arm64ec artifact holds
+    /// it.
+    fn with_arm() -> Mirror {
+        Mirror::serving(
+            artifact_zip(|root| write_64(root, true)),
+            artifact_zip(write_32),
+            Some(artifact_zip(write_arm64)),
+        )
     }
 
     fn whole() -> Mirror {
@@ -544,6 +565,7 @@ impl Mirror {
             run_id: 41,
             x86_64: listed(&self.x86_64),
             x86: listed(&self.x86),
+            arm64: self.arm64.as_deref().map(listed),
         }
     }
 
@@ -846,4 +868,93 @@ fn a_commit_build_is_kept_whole_and_reused() {
         *sink.lines.borrow(),
         ["Reusing DXMT f0f9000 kept in Downloads"]
     );
+}
+
+#[test]
+fn a_commit_build_with_its_arm_half_comes_in_three_archives() {
+    let mirror = Mirror::with_arm();
+    let setup = mirror.setup();
+    let sink = Recorder::new(None);
+    let engine = mirror.engine(&setup);
+    let build = DxmtBuild::Commit(mirror.build());
+    let payload = engine
+        .prepare_dxmt(&build, &sink, &CancelToken::new())
+        .unwrap();
+    assert!(payload.has_arm64());
+    assert!(payload.has_d3d12_for(Arch::Intel));
+    assert!(!payload.has_d3d12_for(Arch::Arm));
+    let arm64 = mirror.arm64.as_ref().map_or(0, Vec::len);
+    let total = (mirror.x86_64.len() + mirror.x86.len() + arm64) as u64;
+    assert_eq!(sink.progress.borrow().last(), Some(&(total, Some(total))));
+    assert_eq!(mirror.server.seen().len(), 3);
+    // Kept under a name of its own, with the Arm archive beside the others.
+    let name = format!(
+        "f0f9000-{}-arm64",
+        &digest::sha256_hex(&mirror.x86_64)[..12]
+    );
+    assert_eq!(setup.kept(), std::slice::from_ref(&name));
+    let entry = crate::downloads::kept_dir(&setup.paths)
+        .join("DXMT")
+        .join(&name);
+    assert_eq!(
+        fs::read(entry.join("run-41-arm64.zip")).ok(),
+        mirror.arm64.clone()
+    );
+    assert!(engine.is_dxmt_kept(&build));
+    let again = Recorder::new(None);
+    let payload = engine
+        .prepare_dxmt(&build, &again, &CancelToken::new())
+        .unwrap();
+    assert!(payload.has_arm64());
+    assert_eq!(mirror.server.seen().len(), 3);
+}
+
+#[test]
+fn a_commit_build_kept_before_its_arm_half_is_downloaded_again_whole() {
+    let mirror = Mirror::with_arm();
+    let setup = mirror.setup();
+    let engine = mirror.engine(&setup);
+    let mut without = mirror.build();
+    without.arm64 = None;
+    let without = DxmtBuild::Commit(without);
+    let payload = engine
+        .prepare_dxmt(&without, &Recorder::new(None), &CancelToken::new())
+        .unwrap();
+    assert!(!payload.has_arm64());
+    assert_eq!(mirror.server.seen().len(), 2);
+
+    let with = DxmtBuild::Commit(mirror.build());
+    assert!(engine.is_dxmt_kept(&without));
+    assert!(!engine.is_dxmt_kept(&with));
+    let sink = Recorder::new(None);
+    let payload = engine
+        .prepare_dxmt(&with, &sink, &CancelToken::new())
+        .unwrap();
+    assert!(payload.has_arm64());
+    assert_eq!(mirror.server.seen().len(), 5);
+    assert!(sink.lines.borrow().is_empty(), "{:?}", sink.lines.borrow());
+}
+
+#[test]
+fn a_commit_build_whose_arm_half_is_not_dxmt_s_leaves_nothing() {
+    let mirror = Mirror::with_arm();
+    let setup = mirror.setup();
+    let mut build = mirror.build();
+    if let Some(arm64) = build.arm64.as_mut() {
+        arm64.sha256 = digest::sha256_hex(b"another zip");
+    }
+    let error = mirror
+        .engine(&setup)
+        .prepare_dxmt(
+            &DxmtBuild::Commit(build),
+            &Recorder::new(None),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Dxmt(DxmtError::Download(GithubError::Damaged { name, .. })) if name == "clang-release-arm64ec-windows-cross.zip"),
+        "{error:?}"
+    );
+    assert!(setup.left().is_empty(), "{:?}", setup.left());
+    assert!(setup.nothing_kept());
 }

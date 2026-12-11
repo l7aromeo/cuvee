@@ -214,6 +214,11 @@ impl DxmtPayload {
         !self.d3d12.is_empty()
     }
 
+    /// Whether `arch`'s half of the build has Direct3D 12.
+    pub(crate) fn has_d3d12_for(&self, arch: Arch) -> bool {
+        self.d3d12.contains(&arch)
+    }
+
     /// Whether the build has an arm64 half, for Arm bottles.
     pub(crate) fn has_arm64(&self) -> bool {
         self.arm64

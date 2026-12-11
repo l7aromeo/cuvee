@@ -696,9 +696,12 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
     /// some builds, so the app never assumes it.
     public var carriesD3D12: Bool?
     /// How many bytes installing it downloads, as the listing gives them:
-    /// a release's archive, or a commit build's two archives together. Nil
+    /// a release's archive, or a commit build's archives together. Nil
     /// when the listing does not say.
     public var downloadSize: UInt64?
+    /// Whether the build has Arm files, for Arm bottles, as the listing
+    /// tells: a commit build's says; a release's archive does not, so nil.
+    public var armFiles: Bool?
     /// The engine's own record of the build, handed back unchanged to
     /// install it; nil for a build the engine did not list, such as the
     /// sample's.
@@ -711,12 +714,16 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
         }
     }
 
-    public init(source: Source, date: Date, subject: String, carriesD3D12: Bool?, downloadSize: UInt64? = nil) {
+    public init(
+        source: Source, date: Date, subject: String, carriesD3D12: Bool?, downloadSize: UInt64? = nil,
+        armFiles: Bool? = nil
+    ) {
         self.source = source
         self.date = date
         self.subject = subject
         self.carriesD3D12 = carriesD3D12
         self.downloadSize = downloadSize
+        self.armFiles = armFiles
     }
 
     /// The tag for a release, the seven-character hash for a commit.
@@ -729,6 +736,12 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
 
     /// Length of a shortened commit hash, as git and GitHub print it.
     static let shortHashLength = 7
+
+    /// The name the mirror gives the release of `sha`'s build: "dxmt-" and
+    /// the short hash.
+    static func mirrorName(of sha: String) -> String {
+        "dxmt-" + sha.prefix(shortHashLength)
+    }
 }
 
 /// What the engine lists of DXMT.
@@ -738,15 +751,19 @@ public struct DXMTListing: Sendable, Equatable {
     public var builds: [DXMTBuild]
     /// Builds of main the mirror holds that are not offered.
     public var heldBack: [HeldBackDXMTBuild]
+    /// Builds of main offered without their Arm files, and why.
+    public var intelOnly: [IntelOnlyDXMTBuild]
     /// Published releases newer than every one offered that are not
     /// offered, newest first; with none offered, every one.
     public var heldBackReleases: [HeldBackDXMTRelease]
 
     public init(
-        builds: [DXMTBuild], heldBack: [HeldBackDXMTBuild] = [], heldBackReleases: [HeldBackDXMTRelease] = []
+        builds: [DXMTBuild], heldBack: [HeldBackDXMTBuild] = [], heldBackReleases: [HeldBackDXMTRelease] = [],
+        intelOnly: [IntelOnlyDXMTBuild] = []
     ) {
         self.builds = builds
         self.heldBack = heldBack
+        self.intelOnly = intelOnly
         self.heldBackReleases = heldBackReleases
     }
 }
@@ -759,6 +776,24 @@ public struct HeldBackDXMTRelease: Sendable, Equatable {
     public init(tag: String, why: String) {
         self.tag = tag
         self.why = why
+    }
+}
+
+/// A build of main the engine offers for Intel bottles only, and the
+/// engine's reason it has no Arm files.
+public struct IntelOnlyDXMTBuild: Sendable, Equatable {
+    /// The full commit hash.
+    public var sha: String
+    public var why: String
+
+    public init(sha: String, why: String) {
+        self.sha = sha
+        self.why = why
+    }
+
+    /// The name the mirror gives the build's release.
+    public var mirrorName: String {
+        DXMTBuild.mirrorName(of: sha)
     }
 }
 
@@ -776,6 +811,6 @@ public struct HeldBackDXMTBuild: Sendable, Equatable {
     /// The name the mirror gives the build's release: "dxmt-" and the short
     /// hash.
     public var mirrorName: String {
-        "dxmt-" + sha.prefix(DXMTBuild.shortHashLength)
+        DXMTBuild.mirrorName(of: sha)
     }
 }

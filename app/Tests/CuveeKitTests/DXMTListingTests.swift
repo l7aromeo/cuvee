@@ -18,7 +18,7 @@ private final class ListingBridge: CuveeEngine, @unchecked Sendable {
     }
 
     required init(unsafeFromHandle handle: UInt64) {
-        answer = .success(DxmtBuilds(releases: [], commits: [], withheld: [], withheldReleases: []))
+        answer = .success(DxmtBuilds(releases: [], commits: [], withheld: [], intelOnly: [], withheldReleases: []))
         super.init(unsafeFromHandle: handle)
     }
 
@@ -43,14 +43,16 @@ private func artifact(_ digit: Character) -> DxmtRunArtifact {
 private func commit(_ digit: Character, date: String, d3d12: Bool?) -> DxmtCommitBuild {
     DxmtCommitBuild(
         sha: String(repeating: digit, count: 40), title: "change \(digit)", date: date, runId: 42,
-        x8664: artifact("e"), x86: artifact("f"), carriesD3d12: d3d12)
+        x8664: artifact("e"), x86: artifact("f"), arm64: nil, carriesD3d12: d3d12)
 }
 
 private func builds(
     releases: [DxmtRelease] = [], commits: [DxmtCommitBuild] = [], withheld: [WithheldBuild] = [],
-    withheldReleases: [WithheldRelease] = []
+    intelOnly: [IntelOnlyBuild] = [], withheldReleases: [WithheldRelease] = []
 ) -> DxmtBuilds {
-    DxmtBuilds(releases: releases, commits: commits, withheld: withheld, withheldReleases: withheldReleases)
+    DxmtBuilds(
+        releases: releases, commits: commits, withheld: withheld, intelOnly: intelOnly,
+        withheldReleases: withheldReleases)
 }
 
 /// 2026-04-23 12:34:56 UTC.
@@ -172,15 +174,52 @@ func aDateTheAppCannotReadFailsTheListing(_ answer: DxmtBuilds, _ build: String,
     #expect(model.dxmtBuilds.value == [newest])
 }
 
+/// Each build of main offered without Arm files is one line of the Log,
+/// with the engine's reason, where a CrossOver runs Arm bottles; elsewhere
+/// Arm files are of no use, and nothing is said.
+@Test @MainActor func eachIntelOnlyBuildIsOneLineOfTheLogWhereACrossOverRunsArmBottles() async throws {
+    let recent = DXMTBuild(
+        source: .commit(sha: String(repeating: "c", count: 40)), date: april, subject: "change c",
+        carriesD3D12: true, armFiles: false)
+    let listing = DXMTListing(
+        builds: [recent],
+        intelOnly: [
+            IntelOnlyDXMTBuild(
+                sha: String(repeating: "c", count: 40),
+                why: "DXMT's run has no clang-release-arm64ec-windows-cross")
+        ])
+    let crossover = try #require(
+        await PreviewEngine(scenario: .typical, stepDelay: .zero).runners.first { $0.kind == .crossover })
+    var arm = crossover
+    arm.armBottles = true
+    let said = { (runner: CuveeKit.Runner) in
+        let model = AppModel(
+            engine: ListingEngine(listing, runners: [runner]), sessionStore: MemorySessionStore(),
+            isSampleData: true)
+        // A refresh lists DXMT's builds once the runners are known.
+        await model.refresh()
+        return model.log.map(\.text).filter { $0.contains("Intel bottles only") }
+    }
+    let onArm = await said(arm)
+    #expect(
+        onArm == [
+            "dxmt-ccccccc is for Intel bottles only: DXMT's run has no clang-release-arm64ec-windows-cross"
+        ])
+    let onIntel = await said(crossover)
+    #expect(onIntel.isEmpty)
+}
+
 /// Answers every DXMT listing with the same one.
 private struct ListingEngine: PatchEngine {
     let listing: DXMTListing
+    var runners: [CuveeKit.Runner] = []
 
-    init(_ listing: DXMTListing) {
+    init(_ listing: DXMTListing, runners: [CuveeKit.Runner] = []) {
         self.listing = listing
+        self.runners = runners
     }
 
-    func listRunners() async throws -> [CuveeKit.Runner] { [] }
+    func listRunners() async throws -> [CuveeKit.Runner] { runners }
     func inspectRunner(at url: URL) async throws -> CuveeKit.Runner { throw CuveeKit.EngineError.notImplemented("") }
     func listBottles() async throws -> [CuveeKit.Bottle] { [] }
     func inspectBottle(at url: URL) async throws -> CuveeKit.Bottle { throw CuveeKit.EngineError.notImplemented("") }

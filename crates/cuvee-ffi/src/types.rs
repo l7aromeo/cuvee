@@ -941,6 +941,8 @@ pub struct DxmtBuilds {
     pub commits: Vec<DxmtCommitBuild>,
     /// Commit builds the mirror holds that are not offered, and why.
     pub withheld: Vec<WithheldBuild>,
+    /// Commit builds offered without their Arm files, and why.
+    pub intel_only: Vec<IntelOnlyBuild>,
     /// Published releases newer than every one offered that are not
     /// offered, and why, newest first; with none offered, every one.
     pub withheld_releases: Vec<WithheldRelease>,
@@ -952,6 +954,7 @@ impl From<core::DxmtBuilds> for DxmtBuilds {
             releases: builds.releases.into_iter().map(Into::into).collect(),
             commits: builds.commits.into_iter().map(Into::into).collect(),
             withheld: builds.withheld.into_iter().map(Into::into).collect(),
+            intel_only: builds.intel_only.into_iter().map(Into::into).collect(),
             withheld_releases: builds
                 .withheld_releases
                 .into_iter()
@@ -1061,6 +1064,8 @@ pub struct DxmtCommitBuild {
     pub x86_64: DxmtRunArtifact,
     /// The 32-bit build.
     pub x86: DxmtRunArtifact,
+    /// The Arm build, for Arm bottles, when the mirror holds DXMT's.
+    pub arm64: Option<DxmtRunArtifact>,
     /// Whether the build has Direct3D 12, as far as its listing tells.
     pub carries_d3d12: Option<bool>,
 }
@@ -1075,6 +1080,7 @@ impl From<core::DxmtCommitBuild> for DxmtCommitBuild {
             run_id: build.run_id,
             x86_64: build.x86_64.into(),
             x86: build.x86.into(),
+            arm64: build.arm64.map(Into::into),
             carries_d3d12,
         }
     }
@@ -1090,6 +1096,7 @@ impl From<DxmtCommitBuild> for core::DxmtCommitBuild {
             run_id: build.run_id,
             x86_64: build.x86_64.into(),
             x86: build.x86.into(),
+            arm64: build.arm64.map(Into::into),
         }
     }
 }
@@ -1140,6 +1147,25 @@ pub struct WithheldBuild {
 impl From<core::WithheldBuild> for WithheldBuild {
     fn from(build: core::WithheldBuild) -> Self {
         WithheldBuild {
+            sha: build.sha,
+            run_id: build.run_id,
+            why: build.why,
+        }
+    }
+}
+
+/// A commit build offered for Intel bottles only: its Arm files are
+/// missing or cannot be checked.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IntelOnlyBuild {
+    pub sha: String,
+    pub run_id: u64,
+    pub why: String,
+}
+
+impl From<core::IntelOnlyBuild> for IntelOnlyBuild {
+    fn from(build: core::IntelOnlyBuild) -> Self {
+        IntelOnlyBuild {
             sha: build.sha,
             run_id: build.run_id,
             why: build.why,

@@ -29,10 +29,11 @@ pub use types::{
     DxmtCommitBuild, DxmtJobReport, DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact,
     DxmtRunnerResult, DxmtSource, DxmtView, FileOutcome, FileReport, FileState, GamesSee,
     GptkBottleResult, GptkFolder, GptkInstallResult, GptkJobReport, GptkKind, GptkRelease,
-    GptkResult, GptkSource, JobReport, Layer, LayerReport, ListingDate, MirroredDll, NamedGame,
-    NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner,
-    RunnerCard, RunnerKind, RunnerResult, RunnerRunning, SignatureState, TargetOutcome,
-    Unsupported, Verdict, WineProcess, WithheldBuild, WithheldRelease,
+    GptkResult, GptkSource, IntelOnlyBuild, JobReport, Layer, LayerReport, ListingDate,
+    MirroredDll, NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome,
+    QuitResult, Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning,
+    SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess, WithheldBuild,
+    WithheldRelease,
 };
 
 pub use words::{

@@ -132,6 +132,7 @@ impl GithubClient {
         let mirrored = self.read(&releases_path(MIRROR), listing::mirror)?;
         let mut commits = Vec::new();
         let mut withheld = Vec::new();
+        let mut intel_only = Vec::new();
         for run in runs {
             if commits.len() == COMMITS {
                 break;
@@ -141,7 +142,10 @@ impl GithubClient {
             };
             let artifacts = self.read(&artifacts_path(run.id), listing::artifacts)?;
             match listing::commit_build(run, artifacts, copy) {
-                Ok(build) => commits.push(build),
+                Ok((build, no_arm)) => {
+                    commits.push(build);
+                    intel_only.extend(no_arm);
+                }
                 Err(build) => withheld.push(build),
             }
         }
@@ -149,6 +153,7 @@ impl GithubClient {
             releases,
             commits,
             withheld,
+            intel_only,
             withheld_releases,
         })
     }
