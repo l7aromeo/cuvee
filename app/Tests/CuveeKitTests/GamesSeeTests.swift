@@ -294,7 +294,8 @@ private let runnerWine = LayerReading(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: "RTX 4090", vendorId: nil, deviceId: nil,
             driver: "999.99 (r57218_000)", whyUnknown: nil, verdict: .other, shortOfCard: shortOf5090,
             runnerWide: true, oldDriver: true, folders: [], remedies: [.dxmt], leftAsIs: nil, tells: nil,
-            unsupported: Unsupported(file: "nvapi64.dll", detail: "its card name is found 2 times"), namedGames: nil, arch: nil),
+            unsupported: Unsupported(file: "nvapi64.dll", detail: "its card name is found 2 times"), namedGames: nil,
+            arch: nil),
         LayerReport(
             layer: .nvapi, backend: .d3dMetal, source: nil, card: nil, vendorId: nil, deviceId: nil, driver: nil,
             whyUnknown: "gone", verdict: .unread, shortOfCard: nil, runnerWide: false, oldDriver: false, folders: [],
@@ -872,7 +873,9 @@ private struct FailingGamesSee: PatchEngine {
         LayerReading(layer: .wine, whyUnknown: "winemac.so is missing.", arch: .arm),
     ])
     #expect(
-        unread.notes == ["Wine for Intel bottles: win32u.so is missing.", "Wine for Arm bottles: winemac.so is missing."])
+        unread.notes == [
+            "Wine for Intel bottles: win32u.so is missing.", "Wine for Arm bottles: winemac.so is missing.",
+        ])
 }
 
 @Test func theEnginesProcessorOfAReadingComesAcross() {

@@ -341,11 +341,12 @@ private struct BottleRow: View {
                 Text(bottle.name).font(PageType.body.weight(.medium)).foregroundStyle(Palette.ink)
                 Text(
                     "\(bottle.kindTitle(armBottles: runner.armBottles)) · "
-                        + bottle.path.path(percentEncoded: false).abbreviatingHome)
-                    .font(PageType.secondary)
-                    .foregroundStyle(Palette.secondaryInk)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                        + bottle.path.path(percentEncoded: false).abbreviatingHome
+                )
+                .font(PageType.secondary)
+                .foregroundStyle(Palette.secondaryInk)
+                .lineLimit(1)
+                .truncationMode(.middle)
             }
             // Nothing else about a bottle is known while its settings cannot
             // be read, so the row says only why.
