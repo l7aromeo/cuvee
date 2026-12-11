@@ -4,7 +4,8 @@
 //! run Cuvee's DXMT while its Arm bottles keep CrossOver's own, which
 //! tells games another card. CrossOver ships DXMT without Arm files. The
 //! bottles: an Intel and an Arm one on DXMT, and Arm ones on D3DMetal,
-//! which CrossOver does not run there, and on DXVK.
+//! which CrossOver does not run there, and on DXVK, which no component
+//! changes, so a runner's page gives it no row.
 
 use super::*;
 use crate::crossover::testing::with_arm64_wine;

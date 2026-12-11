@@ -2,10 +2,10 @@ import XCTest
 
 /// A CrossOver that runs Arm bottles beside Intel ones: each bottle's row
 /// names its processor, an Arm bottle on D3DMetal says GPTK leaves it
-/// alone, one beside CrossOver's own Arm DXMT shows that as its state with
-/// the way to Cuvee's, and one on DXVK reads as any DXVK bottle. The
-/// armBottles sample has these on CrossOver Preview, whose DXMT is Cuvee's
-/// for Intel bottles alone.
+/// alone, and one beside CrossOver's own Arm DXMT shows that as its state
+/// with the way to Cuvee's. One on DXVK, which no component changes, has no
+/// row, as any DXVK bottle. The armBottles sample has these on CrossOver
+/// Preview, whose DXMT is Cuvee's for Intel bottles alone.
 final class ArmBottleTests: UITestCase {
     static let crossOver = "CrossOver"
     static let preview = "CrossOver Preview"
@@ -20,8 +20,8 @@ final class ArmBottleTests: UITestCase {
     static let keeps =
         "Keeps CrossOver Preview's own DXMT, since the DXMT build Cuvee put in CrossOver Preview has no Arm files. "
         + "Install a build that has Arm files in CrossOver Preview's DXMT row to give it Cuvee's."
-    /// How the Arm DXVK bottle's readings start.
-    static let dxvk = "This bottle runs games with DXVK"
+    /// The Arm bottle on DXVK.
+    static let armDXVK = "Arm DXVK"
     /// How readings that differ for Intel and Arm bottles name them.
     static let forArm = "for Arm bottles"
 
@@ -34,7 +34,10 @@ final class ArmBottleTests: UITestCase {
         XCTAssertTrue(app.staticTexts.containing(Self.intelDXMT).exists, "the Intel bottle is not named so")
         XCTAssertTrue(app.staticTexts.showing(Self.gptkNotInArm).exists, "the Arm D3DMetal bottle's GPTK row")
         XCTAssertTrue(app.staticTexts.showing(Self.keeps).exists, "the Arm DXMT bottle does not show its state")
-        XCTAssertTrue(app.staticTexts.containing(Self.dxvk).exists, "the Arm DXVK bottle is not read as DXVK")
-        XCTAssertTrue(app.staticTexts.containing(Self.forArm).exists, "no reading names Arm bottles")
+        XCTAssertFalse(app.staticTexts.showing(Self.armDXVK).exists, "the Arm DXVK bottle has a row")
+        // Readings arrive after the rows.
+        XCTAssertTrue(
+            app.staticTexts.containing(Self.forArm).waitForExistence(timeout: Self.timeout),
+            "no reading names Arm bottles")
     }
 }
