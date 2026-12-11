@@ -94,7 +94,7 @@ private func installs(_ jobs: [Job]) -> [Install] {
         switch job {
         case .installGPTK(let version, _, let runners, let bottles, _):
             Install(version: version?.version, runners: runners, bottles: bottles)
-        case .installDXMT(let build, let d3d12, let runners, let bottles, _):
+        case .installDXMT(let build, let d3d12, let runners, let bottles, _, _):
             Install(version: build?.shortName, d3d12: d3d12, runners: runners, bottles: bottles)
         default: nil
         }
@@ -220,13 +220,13 @@ private func installs(_ jobs: [Job]) -> [Install] {
     let dxmt = try bottle(model, "DXMT")
     model.pickDXMTBuild(try build("v0.74").id, for: try runner(model, Sample.yaagl))
     model.setSelected(true, preview, in: .dxmt)
-    model.setSelected(true, dxmt, in: .dxmt)
+    model.setSelected(true, dxmt, in: .dxmt, on: preview)
     #expect(
         installs(model.plannedJobs()) == [
             Install(version: "v0.74", runners: [Sample.yaagl], bottles: []),
             Install(version: "v0.80", runners: [preview], bottles: [dxmt]),
         ])
-    #expect(model.bottleDXMTBuildName == "v0.80")
+    #expect(model.bottleDXMTBuildName(from: try runner(model, preview)) == "v0.80")
 }
 
 @Test @MainActor func withNoCrossOverTickedTheDXMTBottlesGetAJobOfTheirOwn() async throws {
@@ -235,22 +235,26 @@ private func installs(_ jobs: [Job]) -> [Install] {
     let model = await loaded(Shaped(.typical))
     let dxmt = try bottle(model, "DXMT")
     model.setSelected(true, Sample.yaagl, in: .dxmt)
-    model.setSelected(true, dxmt, in: .dxmt)
+    model.setSelected(true, dxmt, in: .dxmt, on: preview)
     #expect(
         installs(model.plannedJobs()) == [
             Install(version: "v0.80", runners: [Sample.yaagl], bottles: []),
             Install(version: nil, runners: [], bottles: [dxmt]),
         ])
     // The copies come from CrossOver Preview's DXMT, as installed.
-    #expect(model.bottleDXMTBuildName == "v0.80")
+    #expect(model.bottleDXMTBuildName(from: try runner(model, preview)) == "v0.80")
 }
 
-@Test @MainActor func aBottleAlonesCopiesComeFromACrossOverWithCuveesDXMT() async throws {
+@Test @MainActor func aBottleAlonesCopiesComeFromItsPagesCrossOverOnlyWhenItHasCuveesDXMT() async throws {
     // CrossOver, listed first, has its own v0.74; CrossOver Preview has
-    // Cuvee's v0.80, which the bottle's copies come from.
+    // Cuvee's v0.80, which the bottle's copies on its page come from.
     let model = await loaded(Shaped(.twoCrossOvers))
-    model.setSelected(true, try bottle(model, "DXMT"), in: .dxmt)
-    #expect(model.bottleDXMTBuildName == "v0.80")
+    let dxmt = try #require(model.bottles.first { $0.name == "DXMT" })
+    #expect(model.bottleDXMTBuildName(from: try runner(model, preview)) == "v0.80")
+    #expect(model.bottleDXMTBuildName(from: try runner(model, crossOver)) == nil)
+    #expect(
+        model.eligibility(of: dxmt, in: .dxmt, on: try runner(model, crossOver))
+            == .unavailable(AppModel.dxmtOnThisCrossOverFirst("CrossOver")))
 }
 
 @Test @MainActor func eachRunnersReviewNamesItsOwnJobsDownload() async throws {

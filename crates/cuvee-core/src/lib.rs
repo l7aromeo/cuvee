@@ -77,8 +77,9 @@ pub use gptk::mirror::{Copier, MirroredDll};
 pub use gptk::{DllSignature, GptkKind, GptkSource, GptkVersion, Payload};
 pub use identity::{Card, GpuIdentity};
 pub use jobs::{
-    BottleResult, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, GptkBottleResult,
-    GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink, RunnerResult, TargetOutcome,
+    BottleResult, CancelToken, DxmtBottleResult, DxmtBottles, DxmtJobReport, DxmtRunnerResult,
+    GptkBottleResult, GptkInstallResult, GptkJobReport, GptkResult, JobReport, JobSink,
+    RunnerResult, TargetOutcome,
 };
 pub use paths::{Paths, sample_disk};
 pub use report::{FileReport, FileState, Outcome, Report, Summary};

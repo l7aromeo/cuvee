@@ -39,6 +39,12 @@ public actor PreviewEngine: PatchEngine {
         /// Cuvee's GPTK, CrossOver Preview with Cuvee's identity. The shared
         /// bottles tell games something different under each.
         case twoCrossOvers
+        /// Two CrossOvers sharing their bottles, each with Cuvee's DXMT:
+        /// CrossOver telling the RTX 4090 and running Intel bottles only, so
+        /// its DXMT has no Arm files, and CrossOver Preview telling the RTX
+        /// 5090 with the build's Arm files. Each bottle's DXMT row is that
+        /// page's CrossOver's to fill.
+        case sharedBottle
         /// Like typical, with CrossOver Preview patched as the RTX 5090 and
         /// a DXMT build whose NVAPI Cuvee cannot patch, which still tells
         /// the RTX 4090.
@@ -69,7 +75,7 @@ public actor PreviewEngine: PatchEngine {
     /// Pause between simulated steps; zero in tests.
     private let stepDelay: Duration
     /// Targets whose jobs end in failure, to show and test that path.
-    private let failing: Set<URL>
+    private var failing: Set<URL>
     /// When false, ``listGPTKVersions(session:)`` and a GPTK install answer
     /// as Apple does for a session it no longer accepts.
     private var acceptsSession: Bool
@@ -436,7 +442,7 @@ public actor PreviewEngine: PatchEngine {
                     name, size: size, total: diskImageSize, cancellation: cancellation, emit: emit)
                 if downloaded { keep(name, bytes: size, in: .gptk) }
             }
-        case .installDXMT(let build?, let d3d12, _, _, _):
+        case .installDXMT(let build?, let d3d12, _, _, _, _):
             emit(.step(Sample.keychainStep))
             let name = Self.keptName(of: build)
             if !reuse(name, in: .dxmt, emit: emit) {
@@ -509,6 +515,7 @@ public actor PreviewEngine: PatchEngine {
     /// again and ends as it was, and an installed DXMT tells of its NVAPI
     /// and Direct3D 12.
     private func notes(_ job: Job, _ target: URL) -> [String] {
+        if case .installDXMT = job, target == Sample.nvextOffBottle { return [AppModel.nvidiaExtensionTurnedOff] }
         guard let runner = runners.first(where: { $0.path == target }) else { return [] }
         switch job {
         case .applyWineIdentity:
@@ -517,7 +524,7 @@ public actor PreviewEngine: PatchEngine {
             guard endsAsItWas(job, target) else { return [] }
             return runner.wineParts.filter { $0.state == .patched && $0.label.hasSuffix(".so") }
                 .map { "\($0.label): \(Sample.redone)" }
-        case .installDXMT(_, let d3d12, _, _, _):
+        case .installDXMT(_, let d3d12, _, _, _, _):
             return Self.dxmtNotes(card: job.card(for: target), d3d12: d3d12)
         default:
             return []
@@ -551,6 +558,18 @@ public actor PreviewEngine: PatchEngine {
         case .installGPTK(nil, _, _, let bottles, _):
             guard bottles.contains(target), cuveesGPTKVersion == nil else { return nil }
             return Sample.noCrossOverHasGPTK
+        case .installDXMT(_, _, _, let bottles, let source, _) where bottles.contains(target):
+            // As the engine reads it after the job's runners: only the
+            // CrossOver named serves, never another.
+            guard let crossOver = runners.first(where: { $0.kind == .crossover && $0.path == source }) else {
+                return BackendEngine.noDXMTSource
+            }
+            guard AppModel.isCuveeInstall(crossOver.dxmt) else { return "Install DXMT into \(crossOver.name) first." }
+            let isArm = self.bottles.first { $0.path == target }?.arch == .arm
+            guard !isArm || crossOver.dxmtArm != nil else {
+                return "This is an Arm bottle, and \(crossOver.name)'s DXMT has no Arm files."
+            }
+            return nil
         default:
             return nil
         }
@@ -578,8 +597,8 @@ public actor PreviewEngine: PatchEngine {
         case .restoreWineIdentity: ["Finding the kept originals"]
         case .installGPTK: ["Opening the disk image", "Signing DLLs"]
         case .restoreGPTK: ["Finding the kept originals"]
-        case .installDXMT(.some, _, _, _, _): ["Signing DLLs"]
-        case .installDXMT(nil, _, _, _, _): ["Copying DXMT's NVIDIA DLLs"]
+        case .installDXMT(.some, _, _, _, _, _): ["Signing DLLs"]
+        case .installDXMT(nil, _, _, _, _, _): ["Copying DXMT's NVIDIA DLLs"]
         case .restoreDXMT: ["Finding the kept originals"]
         case .setWineloaderHidden(_, true): ["Hiding WINELOADER from games"]
         case .setWineloaderHidden(_, false): ["Putting WINELOADER back"]
@@ -589,15 +608,11 @@ public actor PreviewEngine: PatchEngine {
     }
 
     /// The card a bottle's copy of DXMT's NVAPI tells once copied, as the
-    /// engine copies it: from the job's first CrossOver, else from the only
-    /// one with Cuvee's DXMT. Nil when that copy tells no card. A job
-    /// changes its runners before its bottles, so the card is the new one.
-    private func dxmtCardCopied(from runnersInJob: [URL]) -> Card? {
-        let crossOvers = runners.filter { $0.kind == .crossover }
-        let source =
-            crossOvers.first { runnersInJob.contains($0.path) }
-            ?? crossOvers.first { AppModel.isCuveeInstall($0.dxmt) }
-        return source?.dxmtCard
+    /// engine copies it: from the CrossOver the job names as the bottles'
+    /// source. Nil when that copy tells no card. A job changes its runners
+    /// before its bottles, so the card is the new one.
+    private func dxmtCardCopied(from source: URL?) -> Card? {
+        runners.first { $0.kind == .crossover && $0.path == source }?.dxmtCard
     }
 
     /// Changes the sample data the way the real job would change the disk, so
@@ -625,7 +640,7 @@ public actor PreviewEngine: PatchEngine {
                 if case .stock = runners[index].gptk { runners[index].gptkOriginalKept = true }
                 runners[index].gptk = .installed(version: version.version)
             case .restoreGPTK: runners[index].gptk = .stock(version: "3.0")
-            case .installDXMT(let build, let d3d12, _, _, _):
+            case .installDXMT(let build, let d3d12, _, _, _, _):
                 guard let build else { break }
                 let card = job.card(for: target)
                 runners[index].dxmt = .installed(version: build.shortName)
@@ -660,12 +675,12 @@ public actor PreviewEngine: PatchEngine {
             case .restoreGPTK:
                 bottles[index].gptk = .absent
                 bottles[index].restorable.remove(.gptk)
-            case .installDXMT(_, _, let sources, _, _):
+            case .installDXMT(_, _, _, _, let source, _):
                 // The engine reads the bottle's DLLs by whose copy they are.
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: .dxmt)
-                bottles[index].dxmtCard = dxmtCardCopied(from: sources)
+                bottles[index].dxmtCard = dxmtCardCopied(from: source)
                 bottles[index].restorable.insert(.dxmt)
-                if !bottles[index].nvidiaExtension {
+                if !bottles[index].nvidiaExtension, target != Sample.nvextOffBottle {
                     bottles[index].nvidiaExtension = true
                     bottles[index].nvidiaExtensionAdded = true
                 }
@@ -702,6 +717,9 @@ enum Sample {
     /// A second Yaagl edition, with its own folder and Wine.
     static let yaaglZZZ = home.appending(path: "Library/Application Support/Yaagl ZZZ OS", directoryHint: .isDirectory)
     static let bottleRoot = home.appending(path: "CrossOverBottles", directoryHint: .isDirectory)
+    /// A DXMT bottle whose own DXMT_ENABLE_NVEXT is "0", which a DXMT
+    /// job keeps, noting so.
+    static let nvextOffBottle = bottleRoot.appending(path: "NVEXT Off")
 
     /// A bottle whose cxbottle.conf the engine could not read, as it lists
     /// one: by its folder name, with the error as the reason.
@@ -943,6 +961,26 @@ enum Sample {
                     dxmt: .stock(version: "v0.74")),
                 at: 0)
             return set
+        case .sharedBottle:
+            var set = make(.twoCrossOvers)
+            if let index = set.runners.firstIndex(where: { $0.path == crossOver }) {
+                set.runners[index].dxmt = .installed(version: "v0.80")
+                set.runners[index].dxmtCard = .rtx4090
+            }
+            if let index = set.runners.firstIndex(where: { $0.path == crossOverPreview }) {
+                set.runners[index].armBottles = true
+                set.runners[index].dxmtArm = .sameBuild
+            }
+            set.bottles.append(
+                Bottle(
+                    name: "ARMDXMT", path: bottleRoot.appending(path: "ARMDXMT"), runner: .crossover, arch: .arm,
+                    backend: .dxmt, identity: .set, card: .rtx5090, mirrorParts: dxmtBottleParts(copier: nil),
+                    dxmt: .unknown, nvidiaExtension: true))
+            set.bottles.append(
+                Bottle(
+                    name: "NVEXT Off", path: nvextOffBottle, runner: .crossover, backend: .dxmt, identity: .set,
+                    card: .rtx5090, mirrorParts: dxmtBottleParts(copier: nil), dxmt: .unknown))
+            return set
         case .nvapiLeftAsIs:
             var set = make(.typical)
             if let preview = set.runners.firstIndex(where: { $0.path == crossOverPreview }) {
@@ -1138,5 +1176,20 @@ extension PreviewEngine: SampleRunnerSwitch, GrantsAppManagement {
     public func setLiveRunnerRunning(_ running: Bool) async -> URL? {
         setRunning(running, Sample.crossOverPreview)
         return Sample.crossOverPreview
+    }
+}
+
+extension PreviewEngine {
+    /// Fails every later job's work on `target`, as a file that became
+    /// unwritable.
+    func startFailing(_ target: URL) {
+        failing.insert(target)
+    }
+}
+
+extension AppModel {
+    /// The runner at `path`, whose page a bottle's row is looked at on.
+    func page(_ path: URL) -> Runner? {
+        runners.first { $0.path == path }
     }
 }

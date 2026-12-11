@@ -113,14 +113,18 @@ public struct LogLine: Identifiable, Sendable, Equatable {
     public let text: String
 }
 
-/// Where a result belongs: one row of one section.
+/// Where a result belongs: one row of one section. A bottle's DXMT row is
+/// one per CrossOver page, since each page's CrossOver fills it with its own
+/// DXMT: `page` names that CrossOver, and is nil for every other row.
 public struct ResultKey: Sendable, Hashable {
     public let section: PatchSection
     public let target: URL
+    public let page: URL?
 
-    public init(_ section: PatchSection, _ target: URL) {
+    public init(_ section: PatchSection, _ target: URL, page: URL? = nil) {
         self.section = section
         self.target = target
+        self.page = page
     }
 }
 
@@ -290,7 +294,15 @@ public final class AppModel {
     public internal(set) var runners: [Runner] = []
     public internal(set) var bottles: [Bottle] = []
 
-    public var selection: [PatchSection: Set<URL>] = [:]
+    public var selection: [PatchSection: Set<URL>] = [:] {
+        // A page belongs to a DXMT bottle's tick and goes with it.
+        didSet { dxmtBottlePages = dxmtBottlePages.filter { selection[.dxmt, default: []].contains($0.key) } }
+    }
+    /// The CrossOver page each bottle ticked for DXMT was ticked on, whose
+    /// DXMT Apply copies into it. Every CrossOver runs the same bottles, so
+    /// the tick is that page's: one page at a time, as a bottle holds one
+    /// DXMT. See BottlePages.swift.
+    var dxmtBottlePages: [URL: URL] = [:]
     /// The rows a pick ticked rather than the user, each with the picks as
     /// they stood before it: picks that go back there, or to what is on
     /// disk, untick it. A tick the user makes or takes away is theirs.
@@ -899,6 +911,15 @@ public final class AppModel {
         }
     }
 
+    /// Where a run of `job` keeps the outcome of `target`'s row in
+    /// `section`: a bottle's DXMT row under the CrossOver page whose DXMT
+    /// the install copies, or that a Restore ran from.
+    func rowKey(_ section: PatchSection, _ target: URL, of job: Job, restoredOn page: URL?) -> ResultKey {
+        guard section == .dxmt, job.bottles.contains(target) else { return ResultKey(section, target) }
+        if case .installDXMT(_, _, _, _, let source, _) = job { return ResultKey(section, target, page: source) }
+        return ResultKey(section, target, page: page)
+    }
+
     /// Forgets a row's outcome and everything kept beside it.
     private func dropOutcome(_ key: ResultKey) {
         results[key] = nil
@@ -1005,7 +1026,16 @@ public final class AppModel {
             ? "add Direct3D 12 with \(build.shortName)" : "install \(build.shortName) without Direct3D 12"
     }
 
+    /// The eligibility of a ticked bottle's row: a DXMT row as the page it
+    /// was ticked on shows it. See ``eligibility(of:in:on:)``.
     public func eligibility(of bottle: Bottle, in section: PatchSection) -> Eligibility {
+        eligibility(of: bottle, in: section, on: section == .dxmt ? dxmtPage(of: bottle.path) : nil)
+    }
+
+    /// Whether `bottle`'s row in `section` can be ticked on the page of the
+    /// CrossOver `page`, and what ticking it does. A DXMT row takes that
+    /// CrossOver's DXMT, so it is judged by it; without a page it has none.
+    public func eligibility(of bottle: Bottle, in section: PatchSection, on page: Runner?) -> Eligibility {
         if let reason = unavailableReason(section) { return .unavailable(reason) }
         if let note = bottle.unreadableNote { return .unavailable(note) }
         switch section {
@@ -1024,7 +1054,7 @@ public final class AppModel {
             // The engine leaves a bottle alone when no CrossOver ends the job
             // with Cuvee's GPTK, so the row says so before a run.
             if !hasOrGetsCuveesGPTK {
-                return .unavailable(putBackLine(of: bottle, in: section) ?? Self.gptkOnACrossOverFirst)
+                return .unavailable(putBackLine(of: bottle, in: section, on: page) ?? Self.gptkOnACrossOverFirst)
             }
             switch bottle.gptkFiles {
             case nil: return componentEligibility(bottle.gptk, wanted: bottleGPTKVersion?.version)
@@ -1039,10 +1069,12 @@ public final class AppModel {
             case .d3dmetal: return .unavailable(Self.dxmtNotOnD3DMetal)
             case .other, .unset: return .unavailable(Self.dxmtNotUsed)
             }
-            if !hasOrGetsCuveesDXMT {
-                return .unavailable(putBackLine(of: bottle, in: section) ?? Self.dxmtOnACrossOverFirst)
+            guard let source = page else { return .unavailable(Self.dxmtOnACrossOverFirst) }
+            if !hasOrGetsCuveesDXMT(source) {
+                return .unavailable(
+                    putBackLine(of: bottle, in: section, on: source) ?? Self.dxmtOnThisCrossOverFirst(source.name))
             }
-            if bottle.arch == .arm, let source = dxmtSource(), !getsABuild(source) {
+            if bottle.arch == .arm, !getsABuild(source) {
                 switch source.dxmtArm {
                 case .sameBuild: break
                 case .crossOversOwn: return .keeps(Self.dxmtArmKeepsCrossOvers(source.name))
@@ -1050,9 +1082,9 @@ public final class AppModel {
                 }
             }
             switch bottle.dxmtFiles {
-            case nil: return componentEligibility(bottle.dxmt, wanted: bottleDXMTBuildName)
+            case nil: return componentEligibility(bottle.dxmt, wanted: bottleDXMTBuildName(from: source))
             case .patched:
-                if let change = bottleNVAPICardChange(of: bottle) { return .change(change) }
+                if let change = bottleNVAPICardChange(of: bottle, from: source) { return .change(change) }
                 return .redo("Already has DXMT's NVIDIA DLLs. Ticking it copies them again.")
             default: return .available
             }
@@ -1065,7 +1097,9 @@ public final class AppModel {
     public func nvidiaExtensionNote(of bottle: Bottle) -> String {
         if bottle.nvidiaExtensionAdded { return Self.nvidiaExtensionAdded }
         if bottle.nvidiaExtension { return Self.nvidiaExtensionOwn }
-        let notes = resultNotes[ResultKey(.dxmt, bottle.path)] ?? []
+        // What the bottle's settings hold is the same on every page, so a
+        // job from any page tells it.
+        let notes = resultNotes.filter { $0.key.section == .dxmt && $0.key.target == bottle.path }.values.joined()
         if notes.contains(where: { $0.hasSuffix(Self.nvidiaExtensionTurnedOff) }) {
             return Self.nvidiaExtensionTurnedOff + "."
         }
@@ -1075,7 +1109,7 @@ public final class AppModel {
     public static let nvidiaExtensionAdded = "Cuvee turned on DXMT's NVIDIA extension."
     public static let nvidiaExtensionOwn = "NVIDIA extension on in this bottle's settings."
     /// The engine's note when a bottle's own value keeps the extension off.
-    public static let nvidiaExtensionTurnedOff = "NVIDIA extension turned off in this bottle's settings"
+    public nonisolated static let nvidiaExtensionTurnedOff = "NVIDIA extension turned off in this bottle's settings"
     public static let nvidiaExtensionWillBeAdded = "Ticking it also turns on DXMT's NVIDIA extension."
 
     private func componentEligibility(_ state: ComponentState, wanted: String?) -> Eligibility {
@@ -1249,28 +1283,30 @@ public final class AppModel {
         }
     }
 
-    /// One DXMT install per build and Direct3D 12 the ticked runners get,
-    /// the bottles with the first CrossOver's; with no CrossOver ticked,
-    /// the bottles alone, without a build, when a CrossOver already has
-    /// Cuvee's DXMT.
+    /// One DXMT install per build and Direct3D 12 the ticked runners get.
+    /// Each bottle takes the DXMT of the CrossOver whose page it was ticked
+    /// on: with that CrossOver's job when it has one and the job carries no
+    /// other's bottles, else alone after the runners' jobs, without a build.
     private var plannedDXMTJobs: [Job] {
         let (paths, bottles) = ticked(in: .dxmt)
         let picked = runners.filter { paths.contains($0.path) }.compactMap { runner in
             chosenDXMTBuild(for: runner).map { (runner: runner.path, build: $0, d3d12: installsDXMTD3D12(for: runner)) }
         }
         let groups = Self.grouped(picked) { DXMTInstall(build: $0.build, d3d12: $0.d3d12) }
-        let withBottles = bottleGroup(of: groups.map { $0.1.map(\.runner) }, in: .dxmt)
-        var jobs: [Job] = groups.enumerated().map { index, group in
-            let paths = group.1.map(\.runner)
-            return .installDXMT(
-                build: group.0.build, d3d12: group.0.d3d12, runners: paths,
-                bottles: index == withBottles ? bottles : [], cards: cards(of: paths))
+        let sources = Self.grouped(bottles.compactMap { bottle in dxmtPage(of: bottle).map { (bottle, $0) } }) {
+            $0.1.path
         }
-        // With no CrossOver ticked the bottles take their copies from one
-        // that has Cuvee's DXMT, in a job of their own: the engine takes a
-        // bottle's copies only from a CrossOver named in its job.
-        if withBottles == nil, !bottles.isEmpty, hasCuveesDXMT {
-            jobs.append(.installDXMT(build: nil, d3d12: false, runners: [], bottles: bottles))
+        var placed = Set<URL>()
+        var jobs: [Job] = groups.map { group in
+            let paths = group.1.map(\.runner)
+            let served = sources.first { paths.contains($0.0) && !placed.contains($0.0) }
+            if let served { placed.insert(served.0) }
+            return .installDXMT(
+                build: group.0.build, d3d12: group.0.d3d12, runners: paths, bottles: served?.1.map(\.0) ?? [],
+                source: served?.0, cards: cards(of: paths))
+        }
+        for (source, served) in sources where !placed.contains(source) {
+            jobs.append(.installDXMT(build: nil, d3d12: false, runners: [], bottles: served.map(\.0), source: source))
         }
         return jobs
     }
@@ -1307,7 +1343,7 @@ public final class AppModel {
         guard plannedJobs().isEmpty else { return nil }
         if let gptk = gptkBlockedReason { return gptk }
         if dxmtTickedWithoutBuild { return noDXMTBuildReason }
-        if dxmtBottlesWithoutSource { return Self.dxmtOnACrossOverFirst }
+        if dxmtBottlesWithoutPage { return Self.dxmtOnACrossOverFirst }
         return nil
     }
 
@@ -1375,10 +1411,12 @@ public final class AppModel {
         !selection[.dxmt, default: []].isEmpty && (dxmtRunnersWithoutBuild || dxmtBuilds.value == nil)
     }
 
-    /// Bottles ticked for DXMT while no CrossOver has Cuvee's DXMT or is
-    /// ticked to get it, so their copies have nowhere to come from.
-    private var dxmtBottlesWithoutSource: Bool {
-        !ticked(in: .dxmt).bottles.isEmpty && !hasOrGetsCuveesDXMT
+    /// Bottles ticked for DXMT on no CrossOver's page, so their copies have
+    /// nowhere to come from. A page's tick always has its source: the page
+    /// takes only a tick its CrossOver can serve, and unticking that
+    /// CrossOver's DXMT takes the bottle's tick with it.
+    private var dxmtBottlesWithoutPage: Bool {
+        ticked(in: .dxmt).bottles.contains { dxmtPage(of: $0) == nil }
     }
 
     /// Runners ticked for DXMT with no build to install.
@@ -1460,8 +1498,15 @@ public final class AppModel {
         guard count > 0 else { return "No changes queued" }
         let ticked = Set(selection.values.joined())
         var owners = runners.filter { ticked.contains($0.path) }.map(\.name)
-        let bottles = ticked.filter { target in !runners.contains { $0.path == target } }.count
-        if bottles > 0 { owners.append(bottles == 1 ? "1 bottle" : "\(bottles) bottles") }
+        let bottles = ticked.filter { target in !runners.contains { $0.path == target } }
+        // A bottle's DXMT change says whose DXMT it copies, in page order.
+        let pages = Dictionary(grouping: bottles.compactMap { dxmtPage(of: $0) }, by: \.path)
+        for crossOver in runners where pages[crossOver.path] != nil {
+            let count = pages[crossOver.path, default: []].count
+            owners.append((count == 1 ? "1 bottle" : "\(count) bottles") + " with \(crossOver.name)'s DXMT")
+        }
+        let others = bottles.count - pages.values.reduce(0) { $0 + $1.count }
+        if others > 0 { owners.append(others == 1 ? "1 bottle" : "\(others) bottles") }
         let changes = count == 1 ? "1 change queued" : "\(count) changes queued"
         return "\(changes) for \(owners.formatted(.list(type: .and)))"
     }
@@ -1860,6 +1905,13 @@ public final class AppModel {
         await perform([job], labels: [section], asksForSignIn: true)
     }
 
+    /// Puts back what `bottle`'s row in `section` changed, from the page of
+    /// the CrossOver at `page`, whose row then tells how it went.
+    public func restore(_ bottle: URL, in section: PatchSection, on page: URL) async {
+        guard !run.isRunning, let job = restoreJob(bottle, in: section) else { return }
+        await perform([job], labels: [section], asksForSignIn: true, page: page)
+    }
+
     /// Puts back every component of a runner that Restore can, as one run:
     /// Cancel ends all of it, and the outcome counts every component.
     public func restoreAll(of runner: Runner) async {
@@ -1936,19 +1988,20 @@ public final class AppModel {
     /// run this one finishes; a row reported again counts once, as it ended.
     /// `beforeCheck` runs once the jobs have ended, before the check of the
     /// disk.
+    /// `page` is the CrossOver page a Restore of a bottle ran from.
     private func perform(
-        _ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool, continuing: [ResultKey] = [],
+        _ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool, continuing: [ResultKey] = [], page: URL? = nil,
         beforeCheck: () -> Void = {}
     ) async {
         guard !jobs.isEmpty else { return }
         for (job, section) in zip(jobs, labels) {
-            for target in job.targets {
-                results[ResultKey(section, target)] = nil
-                resultNotes[ResultKey(section, target)] = nil
-                outcomeStates[ResultKey(section, target)] = nil
+            for key in job.targets.map({ rowKey(section, $0, of: job, restoredOn: page) }) {
+                results[key] = nil
+                resultNotes[key] = nil
+                outcomeStates[key] = nil
             }
             for bottle in job.bottles {
-                resultRunners[ResultKey(section, bottle)] = Set(job.runners)
+                resultRunners[rowKey(section, bottle, of: job, restoredOn: page)] = Set(job.runners)
             }
         }
         run = .running(step: "Starting")
@@ -1962,7 +2015,7 @@ public final class AppModel {
         var reportedRows = continuing
 
         for (index, (job, section)) in zip(jobs, labels).enumerated() {
-            let keys = job.targets.map { ResultKey(section, $0) }
+            let keys = job.targets.map { rowKey(section, $0, of: job, restoredOn: page) }
             // However the job ends, its rows are counted on its line.
             defer { runJobs[index].state = .finished(tally(of: keys)) }
             if cancellation.isCancelled {
@@ -1971,8 +2024,8 @@ public final class AppModel {
                 let names = job.targets.map(name(of:)).formatted(.list(type: .and))
                 appendLog("Not started, cancelled: \(section.title) for \(names)")
                 for target in job.targets {
-                    results[ResultKey(section, target)] = .cancelled
-                    reportedRows.append(ResultKey(section, target))
+                    results[rowKey(section, target, of: job, restoredOn: page)] = .cancelled
+                    reportedRows.append(rowKey(section, target, of: job, restoredOn: page))
                 }
                 continue
             }
@@ -1989,8 +2042,8 @@ public final class AppModel {
                 guard let live = liveSession() else {
                     sessionEnded(Self.signInExpired, retry: asksForSignIn ? Self.retry(of: job) : nil)
                     for target in job.targets {
-                        results[ResultKey(section, target)] = .failed(Self.signInExpired)
-                        reportedRows.append(ResultKey(section, target))
+                        results[rowKey(section, target, of: job, restoredOn: page)] = .failed(Self.signInExpired)
+                        reportedRows.append(rowKey(section, target, of: job, restoredOn: page))
                     }
                     continue
                 }
@@ -2011,10 +2064,10 @@ public final class AppModel {
                         keepReturned(returned)
                     case .finished(let target, let outcome):
                         reported.insert(target)
-                        results[ResultKey(section, target)] = outcome
-                        reportedRows.append(ResultKey(section, target))
+                        results[rowKey(section, target, of: job, restoredOn: page)] = outcome
+                        reportedRows.append(rowKey(section, target, of: job, restoredOn: page))
                     case .notes(let target, let notes):
-                        resultNotes[ResultKey(section, target)] = notes
+                        resultNotes[rowKey(section, target, of: job, restoredOn: page)] = notes
                         // The run's log keeps what the engine noted, as the
                         // row's line shows it.
                         for note in notes { appendLog("\(name(of: target)): \(note)") }
@@ -2026,18 +2079,18 @@ public final class AppModel {
                 refusedForAppManagement = true
                 appendLog(message)
                 for target in job.targets where !reported.contains(target) {
-                    results[ResultKey(section, target)] = .refused(Self.waitsForAppManagement)
+                    results[rowKey(section, target, of: job, restoredOn: page)] = .refused(Self.waitsForAppManagement)
                     reported.insert(target)
-                    reportedRows.append(ResultKey(section, target))
+                    reportedRows.append(rowKey(section, target, of: job, restoredOn: page))
                 }
             } catch EngineError.cancelled(let message) {
                 // Cancelled before anything changed: every target the engine
                 // did not report on is as it was, and still to do.
                 appendLog(message)
                 for target in job.targets where !reported.contains(target) {
-                    results[ResultKey(section, target)] = .cancelled
+                    results[rowKey(section, target, of: job, restoredOn: page)] = .cancelled
                     reported.insert(target)
-                    reportedRows.append(ResultKey(section, target))
+                    reportedRows.append(rowKey(section, target, of: job, restoredOn: page))
                 }
             } catch {
                 if case EngineError.appleSessionExpired(let message) = error {
@@ -2045,9 +2098,9 @@ public final class AppModel {
                 }
                 appendLog("Failed: \(error.localizedDescription)")
                 for target in job.targets where !reported.contains(target) {
-                    results[ResultKey(section, target)] = .failed(error.localizedDescription)
+                    results[rowKey(section, target, of: job, restoredOn: page)] = .failed(error.localizedDescription)
                     reported.insert(target)
-                    reportedRows.append(ResultKey(section, target))
+                    reportedRows.append(rowKey(section, target, of: job, restoredOn: page))
                 }
             }
             // A download belongs to its job; the next job's row must not
@@ -2056,8 +2109,8 @@ public final class AppModel {
             // A target the engine never reported on was not checked; saying
             // nothing would let the row look done.
             for target in job.targets where !reported.contains(target) {
-                results[ResultKey(section, target)] = .failed(Self.noReport)
-                reportedRows.append(ResultKey(section, target))
+                results[rowKey(section, target, of: job, restoredOn: page)] = .failed(Self.noReport)
+                reportedRows.append(rowKey(section, target, of: job, restoredOn: page))
             }
         }
         self.cancellation = nil
@@ -2085,6 +2138,14 @@ public final class AppModel {
         // shows as being read until the check below has read it again.
         gamesSee = gamesSee.mapValues { _ in .loading }
         bottleGamesSee = bottleGamesSee.mapValues { _ in .loading }
+        // A shared bottle holds the DXMT of the page that wrote it last, so
+        // another page's line about its DXMT no longer says what is there.
+        for key in reportedRows where key.page != nil && results[key] == .done {
+            for other in Array(results.keys)
+            where other.section == key.section && other.target == key.target && other.page != key.page {
+                dropOutcome(other)
+            }
+        }
         beforeCheck()
         await refresh()
         await retryIfSignedIn()
@@ -2100,6 +2161,11 @@ public final class AppModel {
     /// Cuvee's DXMT or is ticked to get it: its DLLs come from there, and
     /// a CrossOver's own DXMT does not count.
     public static let dxmtOnACrossOverFirst = "Copies Cuvee's DXMT from a CrossOver: " + componentsStep(.dxmt)
+    /// Why a bottle's DXMT row waits on the page of `crossOver`, which has
+    /// no Cuvee's DXMT to copy yet.
+    public static func dxmtOnThisCrossOverFirst(_ crossOver: String) -> String {
+        "Copies Cuvee's DXMT from \(crossOver): " + componentsStep(.dxmt)
+    }
     /// The engine's sentences for bottles a DXMT job leaves alone.
     public static let dxmtNotOnD3DMetal =
         "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK."
@@ -2139,29 +2205,32 @@ public final class AppModel {
     /// The step is the one that works now: ticking the row, else getting a
     /// CrossOver Cuvee's build first; none while the row waits on something
     /// else, which its reason says.
-    public func putBackLine(of bottle: Bottle, in section: PatchSection) -> String? {
+    /// `page` is the CrossOver whose page shows the row, whose DXMT a DXMT
+    /// row copies.
+    public func putBackLine(of bottle: Bottle, in section: PatchSection, on page: Runner?) -> String? {
         let copier: DLLCopier
         let hasOrGets: Bool
         switch section {
         case .wine, .wineloader, .launcherEnv: return nil
         case .gptk: (copier, hasOrGets) = (.gptk, hasOrGetsCuveesGPTK)
-        case .dxmt: (copier, hasOrGets) = (.dxmt, hasOrGetsCuveesDXMT)
+        case .dxmt: (copier, hasOrGets) = (.dxmt, page.map(hasOrGetsCuveesDXMT) ?? false)
         }
         let labels = bottle.putBack(of: copier)
         guard !labels.isEmpty else { return nil }
         let happened = "CrossOver put its own \(labels.formatted(.list(type: .and))) back when it updated this bottle."
         if !hasOrGets { return "\(happened) To copy \(copier.title)'s again, \(Self.componentsStep(copier))" }
-        guard eligibility(of: bottle, in: section).canTick else { return happened }
+        guard eligibility(of: bottle, in: section, on: page).canTick else { return happened }
         return "\(happened) Ticking the row copies \(copier.title)'s again."
     }
 
-    /// The lines a bottle's GPTK or DXMT row shows besides its reason, most
-    /// pressing first: the DLLs CrossOver put back, unless the reason says
-    /// it already, then on a DXMT bottle's DXMT row the NVIDIA extension.
-    public func bottleNotes(of bottle: Bottle, in section: PatchSection) -> [String] {
+    /// The lines a bottle's GPTK or DXMT row shows on the page of `page`
+    /// besides its reason, most pressing first: the DLLs CrossOver put back,
+    /// unless the reason says it already, then on a DXMT bottle's DXMT row
+    /// the NVIDIA extension.
+    public func bottleNotes(of bottle: Bottle, in section: PatchSection, on page: Runner) -> [String] {
         var notes: [String] = []
-        if let putBack = putBackLine(of: bottle, in: section),
-            eligibility(of: bottle, in: section) != .unavailable(putBack)
+        if let putBack = putBackLine(of: bottle, in: section, on: page),
+            eligibility(of: bottle, in: section, on: page) != .unavailable(putBack)
         {
             notes.append(putBack)
         }
@@ -2169,10 +2238,10 @@ public final class AppModel {
         return notes
     }
 
-    /// True when a CrossOver has Cuvee's DXMT, or is ticked to get it with a
-    /// build chosen.
-    private var hasOrGetsCuveesDXMT: Bool {
-        hasCuveesDXMT || runners.contains { $0.kind == .crossover && getsABuild($0) }
+    /// True when `crossOver` has Cuvee's DXMT, or is ticked to get it with
+    /// a build chosen: its page's bottles can take its DXMT.
+    func hasOrGetsCuveesDXMT(_ crossOver: Runner) -> Bool {
+        crossOver.kind == .crossover && (Self.isCuveeInstall(crossOver.dxmt) || getsABuild(crossOver))
     }
 
     /// True when a runner is ticked to get a DXMT build in the next Apply.
@@ -2180,11 +2249,6 @@ public final class AppModel {
     /// downloaded.
     private func getsABuild(_ runner: Runner) -> Bool {
         isSelected(runner.path, in: .dxmt) && chosenDXMTBuild(for: runner) != nil
-    }
-
-    /// True when a CrossOver has Cuvee's DXMT installed.
-    private var hasCuveesDXMT: Bool {
-        runners.contains { $0.kind == .crossover && Self.isCuveeInstall($0.dxmt) }
     }
 
     /// True when a CrossOver has Cuvee's GPTK installed, or is ticked to get

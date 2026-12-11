@@ -435,8 +435,11 @@ private func commit(x64: UInt64, x86: UInt64, arm64: UInt64? = nil) -> DxmtCommi
         bottle.nvidiaExtension = false
         bottle.nvidiaExtensionAdded = false
     })
-    let bottle = try #require(model.bottles(in: .dxmt).first { model.eligibility(of: $0, in: .dxmt).canTick })
-    model.setSelected(true, bottle.path, in: .dxmt)
+    let bottle = try #require(
+        model.bottles(in: .dxmt).first {
+            model.eligibility(of: $0, in: .dxmt, on: model.page(Sample.crossOverPreview)).canTick
+        })
+    model.setSelected(true, bottle.path, in: .dxmt, on: Sample.crossOverPreview)
     let item = try #require(model.reviewItems.first { $0.key.target == bottle.path })
     #expect(item.does.hasSuffix("Turns on DXMT's NVIDIA extension in its settings."))
     #expect(item.keeps == "Keeps the files it replaces; Restore puts them back.")
@@ -449,8 +452,11 @@ private func commit(x64: UInt64, x86: UInt64, arm64: UInt64? = nil) -> DxmtCommi
 
 @Test @MainActor func aDXMTBottleWithTheExtensionOnLeavesItAlone() async throws {
     let model = await loaded(changeBottle: { bottle in bottle.nvidiaExtension = true })
-    let bottle = try #require(model.bottles(in: .dxmt).first { model.eligibility(of: $0, in: .dxmt).canTick })
-    model.setSelected(true, bottle.path, in: .dxmt)
+    let bottle = try #require(
+        model.bottles(in: .dxmt).first {
+            model.eligibility(of: $0, in: .dxmt, on: model.page(Sample.crossOverPreview)).canTick
+        })
+    model.setSelected(true, bottle.path, in: .dxmt, on: Sample.crossOverPreview)
     let item = try #require(model.reviewItems.first { $0.key.target == bottle.path })
     #expect(!item.does.contains("NVIDIA extension"))
 }

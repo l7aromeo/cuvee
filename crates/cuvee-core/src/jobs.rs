@@ -260,9 +260,19 @@ pub struct DxmtBottleResult {
     /// The trusted root, DXMT_ENABLE_NVEXT, then each mirrored DLL: what
     /// was done to it and its state after the job, read from disk.
     pub files: Vec<FileReport>,
-    /// Sentences on how the work was done, such as which CrossOver's DXMT
-    /// went in when those found hold different builds.
+    /// Sentences on how the work was done, such as why an Arm bottle keeps
+    /// its CrossOver's own DXMT.
     pub notes: Vec<String>,
+}
+
+/// The CrossOver bottles a DXMT job puts DXMT into, and the CrossOver
+/// whose DXMT they take. Every CrossOver runs the same bottles, so the
+/// source is named rather than found: it is the CrossOver whose page the
+/// bottles were picked on.
+#[derive(Debug, Clone, Copy)]
+pub struct DxmtBottles<'a> {
+    pub source: &'a Path,
+    pub bottles: &'a [PathBuf],
 }
 
 /// What a DXMT install or restore did.

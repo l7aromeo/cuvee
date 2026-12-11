@@ -49,6 +49,14 @@ pub struct RunnerCard {
     pub card: Card,
 }
 
+/// The CrossOver bottles a DXMT job names, and the CrossOver whose DXMT
+/// they take: the one whose page they were picked on.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtBottles {
+    pub source: String,
+    pub bottles: Vec<String>,
+}
+
 /// Each runner of `picked` as a path, with its card.
 pub(crate) fn runner_cards(picked: Vec<RunnerCard>) -> Vec<(std::path::PathBuf, core::Card)> {
     picked

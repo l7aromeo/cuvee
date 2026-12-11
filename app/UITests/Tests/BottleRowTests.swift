@@ -9,9 +9,10 @@ final class BottleRowTests: UITestCase {
     /// The rows' titles, the same on the CrossOver and on each bottle.
     static let gptk = "Game Porting Toolkit"
     static let dxmt = "DXMT"
-    /// Why a bottle's row waits while no CrossOver has or gets Cuvee's build.
+    /// Why a bottle's row waits while no CrossOver has or gets Cuvee's
+    /// build: a DXMT row on the page whose CrossOver it copies from.
     static let gptkWaits = "Copies Cuvee's GPTK from a CrossOver: tick Game Porting Toolkit in Components first."
-    static let dxmtWaits = "Copies Cuvee's DXMT from a CrossOver: tick DXMT in Components first."
+    static let dxmtWaits = "Copies Cuvee's DXMT from CrossOver: tick DXMT in Components first."
     /// What a bottle's row says of the DLLs CrossOver put back over its
     /// copies.
     static let putBack = "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle."

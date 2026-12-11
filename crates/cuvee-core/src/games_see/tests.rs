@@ -2769,3 +2769,32 @@ fn an_arm_bottle_on_dxvk_runs_as_any_dxvk_bottle() {
         assert_ne!(why, NO_D3DMETAL_ARM);
     }
 }
+
+#[test]
+fn an_arm_bottle_shared_by_two_crossovers_reads_each_one_s_own_arm_side() {
+    let b = Bottle::arm(&format!("{DXMT_ENV}{NVEXT_ENV}"));
+    // A CrossOver beside it that runs no Arm bottles: no arm64 Wine, and
+    // DXMT without Arm files.
+    let intel_only = b.c.dir.path().join("CrossOver 26.app");
+    super::testing::crossover(&intel_only, 1, true);
+    for _ in 0..2 {
+        let arm = b.see();
+        assert_eq!(
+            row(&arm, Layer::WineDevices, None).source,
+            Some(b.c.lib().join("wine/aarch64-unix").join(WINEMAC))
+        );
+        assert_eq!(
+            row(&arm, Layer::Nvapi, DXMT).source,
+            Some(arm64_nvapi(&b.c.app))
+        );
+        let intel = b.see_under(&intel_only);
+        assert_eq!(
+            row(&intel, Layer::WineDevices, None).why_unknown.as_deref(),
+            Some(NO_WINE)
+        );
+        assert_eq!(
+            row(&intel, Layer::Nvapi, DXMT),
+            LayerReport::unknown(Layer::Nvapi, DXMT, None, NO_DXMT_ARM)
+        );
+    }
+}

@@ -76,8 +76,10 @@ waits until it quits.
   says why. Direct3D 12 is optional, and on CrossOver only; DXMT builds it
   for Intel bottles, so Arm bottles get none, and the runner's page says so. Each DXMT bottle gets DXMT's `nvapi64.dll` and
   `nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none, since games see
-  no NVAPI without it; a bottle can take them from a CrossOver that already
-  has Cuvee's DXMT, with no new build. Older DXMT builds, such as the one
+  no NVAPI without it. Every CrossOver runs the same bottles, so each
+  CrossOver's page shows them as that CrossOver runs them, and a bottle
+  ticked on a page takes that CrossOver's DXMT, even one it already has with
+  no new build. Older DXMT builds, such as the one
   CrossOver 26 ships, have an NVAPI that names no card; installing Cuvee's
   DXMT replaces it.
 - **What games are told.** Each runner and bottle shows, layer by layer, the

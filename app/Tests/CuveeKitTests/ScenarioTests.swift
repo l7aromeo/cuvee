@@ -261,5 +261,6 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
 @Test @MainActor func aDXMTBottleCanBeTickedWhileACrossOverHasCuveesDXMT() async {
     let model = await loaded(.typical)
     let dxmtBottle = model.bottles.first { $0.backend == .dxmt }
-    #expect(dxmtBottle.map { model.eligibility(of: $0, in: .dxmt) } == .available)
+    let page = model.runners.first { $0.path == Sample.crossOverPreview }
+    #expect(dxmtBottle.map { model.eligibility(of: $0, in: .dxmt, on: page) } == .available)
 }

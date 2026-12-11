@@ -606,7 +606,7 @@ fn a_release_github_serves_unlike_its_listing_is_not_installed() {
     let report = engine.install_dxmt(
         Some(&release),
         &[(preview.clone(), Card::Rtx4090)],
-        &[],
+        None,
         false,
         &record,
         &CancelToken::new(),
@@ -698,7 +698,7 @@ fn a_main_build_the_mirror_serves_unlike_its_listing_is_not_installed() {
     let report = engine.install_dxmt(
         Some(&build),
         &[(preview.clone(), Card::Rtx4090)],
-        &[],
+        None,
         false,
         &record,
         &CancelToken::new(),

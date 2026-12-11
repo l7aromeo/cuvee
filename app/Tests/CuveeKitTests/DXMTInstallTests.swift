@@ -44,14 +44,15 @@ private final class InstallBridge: CuveeEngine, @unchecked Sendable {
     }
 
     override func installDxmt(
-        build: CuveeBackend.DxmtBuild?, runners: [RunnerCard], bottles: [String], d3d12: Bool,
+        build: CuveeBackend.DxmtBuild?, runners: [RunnerCard], bottles: DxmtBottles?, d3d12: Bool,
         listener: JobListener, cancel: CancelToken
     ) throws -> DxmtJobReport {
         installs.withLock {
             $0.append(
                 InstallCall(
-                    build: build, runners: runners.map(\.runner), cards: runners.map(\.card), bottles: bottles,
-                    d3d12: d3d12, cancelledAtStart: cancel.isCancelled()))
+                    build: build, runners: runners.map(\.runner), cards: runners.map(\.card),
+                    bottles: bottles?.bottles ?? [], d3d12: d3d12,
+                    cancelledAtStart: cancel.isCancelled()))
         }
         return try answer(runners.map(\.runner), listener)
     }
@@ -371,9 +372,9 @@ private final class NotingEngine: PatchEngine {
         isSampleData: true)
     await model.refresh()
     let bottle = try #require(model.bottles.first { $0.name == "DXMT" })
-    model.setSelected(true, bottle.path, in: .dxmt)
+    model.setSelected(true, bottle.path, in: .dxmt, on: Sample.crossOverPreview)
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
-    guard case .installDXMT(let build, _, let runners, let bottles, _) = model.plannedJobs().first else {
+    guard case .installDXMT(let build, _, let runners, let bottles, _, _) = model.plannedJobs().first else {
         Issue.record("a ticked DXMT runner must plan a DXMT job")
         return
     }

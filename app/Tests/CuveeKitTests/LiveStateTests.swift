@@ -353,7 +353,7 @@ extension PreviewEngine {
     let live = await Live()
     let bottle = try #require(live.model.bottles.first { $0.backend == .dxmt })
     let listed = live.model.bottles.map(\.path)
-    live.model.setSelected(true, bottle.path, in: .dxmt)
+    live.model.setSelected(true, bottle.path, in: .dxmt, on: preview)
     await live.engine.setBackend(.d3dmetal, of: bottle.path)
     await live.live.handle(.filesChanged([file(bottle.path, "cxbottle.conf")]))
     await live.scheduler.runDue()

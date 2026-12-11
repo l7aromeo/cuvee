@@ -392,13 +392,13 @@ func signInSheetStaysOnApple(url: String, allowed: Bool) {
     let model = await loaded(.fresh)
     model.d3d12Choices[Sample.crossOverPreview] = true
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
-    guard case .installDXMT(_, let withoutIt, _, _, _) = model.plannedJobs().first else {
+    guard case .installDXMT(_, let withoutIt, _, _, _, _) = model.plannedJobs().first else {
         Issue.record("ticking a DXMT row must plan a DXMT job")
         return
     }
     #expect(!withoutIt)
     model.dxmtPicks[Sample.crossOverPreview] = Sample.dxmtBuilds.first { $0.carriesD3D12 == true }?.id
-    guard case .installDXMT(_, let withIt, _, _, _) = model.plannedJobs().first else { return }
+    guard case .installDXMT(_, let withIt, _, _, _, _) = model.plannedJobs().first else { return }
     #expect(withIt)
 }
 

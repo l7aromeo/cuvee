@@ -30,7 +30,7 @@ extension AppModel {
         guard let bottle = bottles.first(where: { $0.path == row.target }) else {
             return .unavailable(Self.remedyBottleGone)
         }
-        return eligibility(of: bottle, in: row.section)
+        return eligibility(of: bottle, in: row.section, on: runner)
     }
 
     /// Why the remedy's row cannot be ticked, in the words its line shows:
@@ -55,7 +55,9 @@ extension AppModel {
     /// Whether the remedy's row is ticked, with its card picked.
     public func isQueued(_ remedy: Remedy, on runner: Runner) -> Bool {
         if case .card(let card) = remedy, card != self.card(for: runner) { return false }
-        return row(of: remedy, on: runner).map { isSelected($0.target, in: $0.section) } ?? false
+        guard let row = row(of: remedy, on: runner) else { return false }
+        return row.target == runner.path
+            ? isSelected(row.target, in: row.section) : isSelected(row.target, in: row.section, on: runner.path)
     }
 
     /// Ticks the remedy's row, when it can be ticked, after picking its
@@ -65,7 +67,11 @@ extension AppModel {
             return
         }
         if case .card(let card) = remedy { await pick(card, for: runner) }
-        setSelected(true, row.target, in: row.section)
+        if row.target == runner.path {
+            setSelected(true, row.target, in: row.section)
+        } else {
+            setSelected(true, row.target, in: row.section, on: runner.path)
+        }
     }
 
     /// What the remedy does on `runner`'s page, naming the row it ticks, or

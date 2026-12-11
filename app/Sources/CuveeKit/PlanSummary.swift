@@ -44,7 +44,7 @@ extension AppModel {
         switch job {
         case .installGPTK(let version?, _, _, _, _):
             return PlannedDownload(name: "GPTK \(version.version)", source: "Apple", bytes: nil)
-        case .installDXMT(let build?, _, _, _, _):
+        case .installDXMT(let build?, _, _, _, _, _):
             let source = build.isRelease ? "DXMT's releases on GitHub" : "Cuvee's copy of DXMT's builds of main"
             // One archive serves with or without Direct3D 12.
             return PlannedDownload(name: "DXMT \(build.shortName)", source: source, bytes: build.downloadSize)

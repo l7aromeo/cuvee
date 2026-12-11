@@ -89,14 +89,17 @@ struct StateBadge: View {
         }
     }
 
-    /// The GPTK or DXMT badge of the row of `target`, in the model's words.
+    /// The GPTK or DXMT badge of the row of `target`, in the model's words;
+    /// a bottle's on the page of the CrossOver at `page`.
     @MainActor
-    static func component(_ state: ComponentState, in section: PatchSection, of target: URL, model: AppModel)
-        -> StateBadge
-    {
-        let queued = model.isSelected(target, in: section)
-        return component(state, text: model.badgeText(of: state, in: section, of: target, queued: queued)) {
-            model.installedVersion($0, in: section, of: target, queued: queued)
+    static func component(
+        _ state: ComponentState, in section: PatchSection, of target: URL, on page: URL? = nil, model: AppModel
+    ) -> StateBadge {
+        let queued =
+            page.map { model.isSelected(target, in: section, on: $0) } ?? model.isSelected(target, in: section)
+        let text = model.badgeText(of: state, in: section, of: target, on: page, queued: queued)
+        return component(state, text: text) {
+            model.installedVersion($0, in: section, of: target, on: page, queued: queued)
         }
     }
 

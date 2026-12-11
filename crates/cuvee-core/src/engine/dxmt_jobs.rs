@@ -39,12 +39,14 @@
 //!    keeps it off below, and DXMT_ENABLE_NVEXT=1 on any macOS. Writing
 //!    one alone would not last, since CrossOver syncs the pair when it
 //!    loads the bottle. Then nvapi64.dll and
-//!    nvngx.dll from the first CrossOver of the job that ends with Cuvee's
-//!    DXMT; with no runner named, from the first CrossOver found that holds
-//!    Cuvee's DXMT, saying so when others found hold other builds. A DLL
-//!    goes in only when its signature holds. A bottle of another backend,
-//!    or with no such CrossOver, is left alone, saying why. A bottle's own
-//!    value of either key is kept, "0" included.
+//!    nvngx.dll for the bottle's processor from the one CrossOver the job
+//!    names as their source, read after the job's runners are done. Every
+//!    CrossOver runs the same bottles, so the source is the one whose page
+//!    the bottle was ticked on, never another found on disk. A DLL goes in
+//!    only when its signature holds. A bottle of another backend, or whose
+//!    source holds no Cuvee's DXMT or none for its processor, is left
+//!    alone, saying why and naming that CrossOver. A bottle's own value of
+//!    either key is kept, "0" included.
 //! 7. Restore puts back what DXMT's copies replaced and leaves GPTK's,
 //!    takes out each of the pair only where Cuvee added it and the GPTK
 //!    step does not rely on it, then Cuvee's roots once no DLL in the
@@ -81,7 +83,8 @@ use crate::gptk::mirror::{Copier, MIRRORED, Mirror, MirroredDll};
 use crate::gptk::tree;
 use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{
-    self, CancelToken, DxmtBottleResult, DxmtJobReport, DxmtRunnerResult, JobSink, TargetOutcome,
+    self, CancelToken, DxmtBottleResult, DxmtBottles, DxmtJobReport, DxmtRunnerResult, JobSink,
+    TargetOutcome,
 };
 use crate::net::{Download, DownloadProgress};
 use crate::paths::Paths;
@@ -124,13 +127,19 @@ const CANCELLED_BEFORE: &str = "Cancelled before DXMT went in, so it was left as
 /// Why a bottle was left alone when a cancel came before its turn.
 const CANCELLED_BEFORE_BOTTLE: &str = "Cancelled before DXMT reached it, so it was left as it was.";
 /// Why a D3DMetal bottle takes none of DXMT's DLLs.
-/// Why an Arm bottle is left alone when the CrossOver whose DXMT it would
-/// take has no build for Arm bottles.
-const NO_ARM_DXMT: &str = "This is an Arm bottle, and this CrossOver's DXMT has no Arm files.";
-/// What an Arm bottle is told when Cuvee's DXMT in its CrossOver is for
-/// Intel bottles only: it keeps running CrossOver's own, a working setup
-/// the job leaves as it is.
-const ARM_KEEPS_CROSSOVER_S: &str = "This Arm bottle keeps CrossOver's own DXMT, since the DXMT build in this CrossOver has no Arm files.";
+/// Why an Arm bottle is left alone when `crossover`, whose DXMT it would
+/// take, has no build for Arm bottles.
+fn no_arm_dxmt(crossover: &str) -> String {
+    format!("This is an Arm bottle, and {crossover}'s DXMT has no Arm files.")
+}
+/// What an Arm bottle is told when Cuvee's DXMT in `crossover` is for Intel
+/// bottles only: it keeps running the CrossOver's own, a working setup the
+/// job leaves as it is.
+fn arm_keeps_crossover_s(crossover: &str) -> String {
+    format!(
+        "This Arm bottle keeps {crossover}'s own DXMT, since the DXMT build Cuvee put in {crossover} has no Arm files."
+    )
+}
 const D3DMETAL_BOTTLE: &str = "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK.";
 /// Why a bottle is left alone when no signing root is kept to trust.
 const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as it was.";
@@ -227,24 +236,28 @@ impl Engine {
     /// Downloads `build` and installs it into each runner at `runners`: a
     /// CrossOver app (its `lib/dxmt`) or a Yaagl folder (its `dxmt`), with
     /// Direct3D 12 where `d3d12` and the runner takes it; then into each
-    /// CrossOver bottle at `bottles`. With bottles alone, `build` and
-    /// `d3d12` go unused: the bottles take Cuvee's DXMT from a CrossOver
-    /// found. The rules are in this module's documentation.
+    /// CrossOver bottle of `bottles`, from the CrossOver they name. With
+    /// bottles alone, `build` and `d3d12` go unused. The rules are in this
+    /// module's documentation.
     pub fn install_dxmt(
         &self,
         build: Option<&DxmtBuild>,
         runners: &[(PathBuf, Card)],
-        bottles: &[PathBuf],
+        bottles: Option<DxmtBottles<'_>>,
         d3d12: bool,
         sink: &dyn JobSink,
         cancel: &CancelToken,
     ) -> Result<DxmtJobReport> {
-        if runners.is_empty() && bottles.is_empty() {
+        let bottles = bottles.filter(|named| !named.bottles.is_empty());
+        if runners.is_empty() && bottles.is_none() {
             return Err(Error::NothingNamed);
         }
         let named = self.dxmt_runners(runners.iter().map(|(path, _)| path))?;
         let cards: Vec<Card> = runners.iter().map(|(_, card)| *card).collect();
-        let bottles = self.dxmt_bottles(bottles)?;
+        let source = bottles
+            .map(|named| self.dxmt_source(named.source))
+            .transpose()?;
+        let bottles = self.dxmt_bottles(bottles.map_or(&[], |named| named.bottles))?;
         let build = match build {
             Some(build) => Some(build),
             None if named.is_empty() => None,
@@ -262,8 +275,8 @@ impl Engine {
         }
         let Some(build) = build.filter(|_| !named.is_empty()) else {
             let root = signing::kept_root(&self.paths.signing());
-            let source = self.found_source(root.as_ref());
-            let bottles = self.install_bottles(&bottles, source, root.as_ref(), sink, cancel);
+            let bottles =
+                self.install_bottles(&bottles, source.as_ref(), root.as_ref(), sink, cancel);
             return finished(Vec::new(), bottles, false, cancel);
         };
         let payload = self.prepare_dxmt(build, sink, cancel)?;
@@ -272,7 +285,8 @@ impl Engine {
             cards: &cards,
             d3d12,
         };
-        let report = self.install_payload(&named, &bottles, &install, sink, cancel);
+        let report =
+            self.install_payload(&named, &bottles, source.as_ref(), &install, sink, cancel);
         // The prepared build has served; a later install downloads again.
         if let Err(error) = remove(payload.root()) {
             sink.log(&error.to_string());
@@ -360,6 +374,7 @@ impl Engine {
         &self,
         named: &[(Runner, Place)],
         bottles: &[Bottle],
+        source: Option<&Place>,
         install: &Install,
         sink: &dyn JobSink,
         cancel: &CancelToken,
@@ -430,63 +445,26 @@ impl Engine {
             );
             results.push(self.dxmt_result(runner, place, outcome, notes, root.as_ref(), sink));
         }
-        // Read again from disk: a CrossOver left with Cuvee's DXMT of an
-        // earlier run serves as well as one that took it now.
-        let source = named
-            .iter()
-            .zip(&results)
-            .find(|((runner, _), result)| {
-                matches!(runner, Runner::CrossOver(_))
-                    && matches!(result.view.source, DxmtSource::Cuvee { .. })
-            })
-            .map(|((_, place), _)| (place.clone(), Vec::new()))
-            .ok_or_else(|| no_source(named));
         let bottles_done = self.install_bottles(bottles, source, root.as_ref(), sink, cancel);
         finished(results, bottles_done, changed, cancel)
-    }
-
-    /// The first CrossOver found that holds Cuvee's DXMT, for bottles named
-    /// without a runner, with a note when others found hold other builds.
-    fn found_source(&self, root: Option<&Certificate>) -> Source {
-        let found: Vec<(Place, String)> = crossover::find(&self.paths)
-            .iter()
-            .filter_map(|install| {
-                let place = Place::crossover(&self.paths, install)?;
-                match dxmt_install::view(&place, root).source {
-                    DxmtSource::Cuvee { build } => Some((place, build)),
-                    _ => None,
-                }
-            })
-            .collect();
-        let Some(((place, build), rest)) = found.split_first() else {
-            return Err(no_source(&[]));
-        };
-        let others: Vec<String> = rest
-            .iter()
-            .filter(|(_, other)| other != build)
-            .map(|(other, other_build)| format!("{} holds DXMT {other_build}", other.name))
-            .collect();
-        let notes = if others.is_empty() {
-            Vec::new()
-        } else {
-            vec![format!(
-                "Took DXMT {build} from {}; {}.",
-                place.name,
-                others.join("; ")
-            )]
-        };
-        Ok((place.clone(), notes))
     }
 
     /// Puts the DXMT of `source` into each of `bottles`, or says why not.
     fn install_bottles(
         &self,
         bottles: &[Bottle],
-        source: Source,
+        source: Option<&Place>,
         root: Option<&Certificate>,
         sink: &dyn JobSink,
         cancel: &CancelToken,
     ) -> Vec<DxmtBottleResult> {
+        // Bottles always come with their source; none comes without them.
+        let Some(place) = source else {
+            return Vec::new();
+        };
+        // Read from disk now, after the runners of this job: the source may
+        // be one of them, or hold Cuvee's DXMT from an earlier run.
+        let source = serving(place, root);
         bottles
             .iter()
             .map(|bottle| {
@@ -500,12 +478,12 @@ impl Engine {
                     match (&source, root) {
                         (Err(reason), _) => Err(TargetOutcome::refused(reason.clone())),
                         (Ok(_), None) => Err(TargetOutcome::refused(NO_ROOT)),
-                        (Ok((place, _)), Some(_))
+                        (Ok(place), Some(_))
                             if place.dll_for(bottle.arch, MIRRORED[0]).is_none() =>
                         {
-                            Err(TargetOutcome::refused(NO_ARM_DXMT))
+                            Err(TargetOutcome::refused(no_arm_dxmt(&place.name)))
                         }
-                        (Ok((place, _)), Some(_))
+                        (Ok(place), Some(_))
                             if bottle.arch == Arch::Arm
                                 && dxmt_install::arm64_left_as_shipped(place) =>
                         {
@@ -514,16 +492,13 @@ impl Engine {
                         (Ok(source), Some(root)) => Ok((source, root)),
                     }
                 };
-                let notes = match &gate {
-                    Ok(((_, notes), _)) => notes.clone(),
-                    Err(TargetOutcome::Unchanged) => {
-                        sink.log(&format!(
-                            "{}{ARM_KEEPS_CROSSOVER_S}",
-                            jobs::bottle_prefix(&bottle.name)
-                        ));
-                        vec![ARM_KEEPS_CROSSOVER_S.to_owned()]
+                let notes = match (&gate, &source) {
+                    (Err(TargetOutcome::Unchanged), Ok(place)) => {
+                        let note = arm_keeps_crossover_s(&place.name);
+                        sink.log(&format!("{}{note}", jobs::bottle_prefix(&bottle.name)));
+                        vec![note]
                     }
-                    Err(_) => Vec::new(),
+                    _ => Vec::new(),
                 };
                 let step = format!("Putting DXMT into {}", jobs::the_bottle(&bottle.name));
                 let result = self.dxmt_bottle_step(
@@ -532,7 +507,7 @@ impl Engine {
                     gate,
                     root,
                     sink,
-                    |((source, _), root), trust, _, mirror| {
+                    |(source, root), trust, _, mirror| {
                         let trusted = trust.set(root);
                         let trusts = matches!(
                             trusted.after,
@@ -660,6 +635,17 @@ impl Engine {
             why: "it has no library folder to put DXMT into".into(),
         })?;
         Ok((Runner::CrossOver(install), place))
+    }
+
+    /// The CrossOver at `path`, whose DXMT the bottles of a job take.
+    fn dxmt_source(&self, path: &Path) -> Result<Place> {
+        match self.dxmt_runner(path)? {
+            (Runner::CrossOver(_), place) => Ok(place),
+            (Runner::Yaagl(_), _) => Err(Error::NotRunner {
+                path: path.to_path_buf(),
+                why: super::YAAGL_RUNS_NO_BOTTLE.into(),
+            }),
+        }
     }
 
     /// Every reason the job on `named` and `bottles` must not start now.
@@ -870,9 +856,18 @@ impl Engine {
     }
 }
 
-/// The CrossOver DXMT folder bottles take their DLLs from, with notes on
-/// the choice; or why there is none.
-type Source = std::result::Result<(Place, Vec<String>), String>;
+/// The CrossOver DXMT folder bottles take their DLLs from, or why there is
+/// none.
+type Source = std::result::Result<Place, String>;
+
+/// The DXMT folder of `place` when it holds Cuvee's DXMT, as the disk reads
+/// now; never another CrossOver's.
+fn serving(place: &Place, root: Option<&Certificate>) -> Source {
+    match dxmt_install::view(place, root).source {
+        DxmtSource::Cuvee { .. } => Ok(place.clone()),
+        _ => Err(format!("Install DXMT into {} first.", place.name)),
+    }
+}
 
 /// The report of an install, or [`Error::Cancelled`] when a cancel left
 /// every runner and bottle as it was.
@@ -933,19 +928,6 @@ struct Install<'a> {
     payload: &'a DxmtPayload,
     cards: &'a [Card],
     d3d12: bool,
-}
-
-fn no_source(named: &[(Runner, Place)]) -> String {
-    let crossovers: Vec<&str> = named
-        .iter()
-        .filter(|(runner, _)| matches!(runner, Runner::CrossOver(_)))
-        .map(|(_, place)| place.name.as_str())
-        .collect();
-    if crossovers.is_empty() {
-        "Install DXMT into a CrossOver first.".to_owned()
-    } else {
-        format!("Install DXMT into {} first.", crossovers.join(" or "))
-    }
 }
 
 /// What a job writes where: a build in Cuvee's downloads when installing,
