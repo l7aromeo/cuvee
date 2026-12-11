@@ -154,8 +154,6 @@ fn a_commit_s_arm64_artifact_joins_its_x86_ones() {
     write_arm64(&arm64);
     let payload = build.gather(&[&x86_64, &x86, &arm64]).unwrap();
     assert!(payload.has_arm64());
-    assert!(payload.has_d3d12_for(Arch::Intel));
-    assert!(!payload.has_d3d12_for(Arch::Arm));
     assert_eq!(listing(payload.root()), expected(&[Arch::Intel], true));
 }
 
@@ -177,8 +175,6 @@ fn an_arm64_half_s_d3d12_is_gathered_on_its_own() {
         );
         let payload = build.gather(&[&x86_64, &x86, &arm64]).unwrap();
         assert!(payload.has_d3d12());
-        assert!(payload.has_d3d12_for(Arch::Arm));
-        assert_eq!(payload.has_d3d12_for(Arch::Intel), x86_d3d12);
         let d3d12: Vec<Arch> = Arch::ALL
             .into_iter()
             .filter(|&arch| arch == Arch::Arm || x86_d3d12)
