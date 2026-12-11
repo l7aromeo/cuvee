@@ -353,7 +353,8 @@ struct DXMTControls: View {
                 if !recent.isEmpty {
                     Section("Recent builds of main") {
                         ForEach(recent) { build in
-                            Text("\(build.shortName) · \(Self.day(build.date)) · \(build.subject)")
+                            let mark = model.dxmtBuildMark(build, for: runner).map { " · \($0)" } ?? ""
+                            Text("\(build.shortName) · \(Self.day(build.date))\(mark) · \(build.subject)")
                                 .tag(Optional(build.id))
                         }
                     }

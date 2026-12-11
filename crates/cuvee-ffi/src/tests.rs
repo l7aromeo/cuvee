@@ -1267,10 +1267,13 @@ const GITHUB_STALL: Duration = Duration::from_secs(5);
 const DXMT_64: &str = "6464646464646464646464646464646464646464646464646464646464646464";
 const DXMT_32: &str = "3232323232323232323232323232323232323232323232323232323232323232";
 const NOT_DXMT: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+/// A made-up SHA-256 for a commit build's Arm archive.
+const DXMT_ARM: &str = "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4";
 const RELEASE_SHA: &str = "abababababababababababababababababababababababababababababababab";
 
-/// A stand-in for GitHub: one release, and two successful runs on main,
-/// 7 mirrored whole and 8 mirrored with a 64-bit file that is not DXMT's.
+/// A stand-in for GitHub: one release, and three successful runs on main:
+/// 7 mirrored whole with its Arm build, 6 whole from a run without one,
+/// and 8 mirrored with a 64-bit file that is not DXMT's.
 fn dxmt_github() -> Server {
     Server::start(|seen, _| {
         let run = |id: u64| {
@@ -1284,12 +1287,32 @@ fn dxmt_github() -> Server {
                 r#"{{"id":500,"name":"{name}","state":"uploaded","size":1000,"digest":"sha256:{digest}"}}"#
             )
         };
-        let mirrored = |id: u64, x86_64: &str| {
+        let mirrored = |id: u64, x86_64: &str, arm: bool| {
+            let arm = if arm {
+                format!(
+                    ",{}",
+                    copy("clang-release-arm64ec-windows-cross.zip", DXMT_ARM)
+                )
+            } else {
+                String::new()
+            };
             format!(
-                r#"{{"tag_name":"run-{id}","name":"dxmt-{short}","draft":false,"prerelease":false,"published_at":"2026-11-30T07:30:00Z","assets":[{a},{b}]}}"#,
+                r#"{{"tag_name":"run-{id}","name":"dxmt-{short}","draft":false,"prerelease":false,"published_at":"2026-11-30T07:30:00Z","assets":[{a},{b}{arm}]}}"#,
                 short = &format!("{id:040x}")[..7],
                 a = copy("clang-release-x86_64-windows-cross.zip", x86_64),
                 b = copy("clang-release-x86-windows-cross.zip", DXMT_32),
+            )
+        };
+        let artifacts = |arm: bool| {
+            let arm = if arm {
+                format!(
+                    r#",{{"id":4,"name":"clang-release-arm64ec-windows-cross","size_in_bytes":1000,"digest":"sha256:{DXMT_ARM}","expired":false,"expires_at":"2027-02-28T06:58:10Z"}}"#
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                r#"{{"artifacts":[{{"id":2,"name":"clang-release-x86_64-windows-cross","size_in_bytes":1000,"digest":"sha256:{DXMT_64}","expired":false,"expires_at":"2027-02-28T06:58:10Z"}},{{"id":3,"name":"clang-release-x86-windows-cross","size_in_bytes":1000,"digest":"sha256:{DXMT_32}","expired":true,"expires_at":"2027-02-28T06:58:10Z"}}{arm}]}}"#
             )
         };
         let path = seen.target.split('?').next().unwrap_or_default();
@@ -1299,18 +1322,23 @@ fn dxmt_github() -> Server {
             ),
             "/repos/3Shain/dxmt/actions/workflows/ci.yml/runs" => {
                 format!(
-                    r#"{{"total_count":2,"workflow_runs":[{},{}]}}"#,
+                    r#"{{"total_count":3,"workflow_runs":[{},{},{}]}}"#,
                     run(8),
-                    run(7)
+                    run(7),
+                    run(6)
                 )
             }
             "/repos/l7aromeo/dxmt-builds/releases" => {
-                format!("[{},{}]", mirrored(8, NOT_DXMT), mirrored(7, DXMT_64))
+                format!(
+                    "[{},{},{}]",
+                    mirrored(8, NOT_DXMT, false),
+                    mirrored(7, DXMT_64, true),
+                    mirrored(6, DXMT_64, false)
+                )
             }
-            "/repos/3Shain/dxmt/actions/runs/7/artifacts"
-            | "/repos/3Shain/dxmt/actions/runs/8/artifacts" => format!(
-                r#"{{"artifacts":[{{"id":2,"name":"clang-release-x86_64-windows-cross","size_in_bytes":1000,"digest":"sha256:{DXMT_64}","expired":false,"expires_at":"2027-02-28T06:58:10Z"}},{{"id":3,"name":"clang-release-x86-windows-cross","size_in_bytes":1000,"digest":"sha256:{DXMT_32}","expired":true,"expires_at":"2027-02-28T06:58:10Z"}}]}}"#
-            ),
+            "/repos/3Shain/dxmt/actions/runs/7/artifacts" => artifacts(true),
+            "/repos/3Shain/dxmt/actions/runs/6/artifacts"
+            | "/repos/3Shain/dxmt/actions/runs/8/artifacts" => artifacts(false),
             _ => return answer(404, &[], b"{}"),
         };
         answer(
@@ -1357,16 +1385,26 @@ fn dxmt_s_releases_and_the_mirror_s_unchanged_builds_reach_swift_whole() {
         expired,
         expires: "2027-02-28T06:58:10Z".into(),
     };
+    let commit = |id: u64, arm64| DxmtCommitBuild {
+        sha: format!("{id:040x}"),
+        title: format!("change {id}"),
+        date: "2026-11-30T06:58:10Z".into(),
+        run_id: id,
+        x86_64: artifact(DXMT_64, false),
+        x86: artifact(DXMT_32, true),
+        arm64,
+        carries_d3d12: Some(true),
+    };
     assert_eq!(
         builds.commits,
-        vec![DxmtCommitBuild {
-            sha: format!("{:040x}", 7),
-            title: "change 7".into(),
-            date: "2026-11-30T06:58:10Z".into(),
-            run_id: 7,
-            x86_64: artifact(DXMT_64, false),
-            x86: artifact(DXMT_32, true),
-            carries_d3d12: Some(true),
+        vec![commit(7, Some(artifact(DXMT_ARM, false))), commit(6, None)]
+    );
+    assert_eq!(
+        builds.intel_only,
+        vec![IntelOnlyBuild {
+            sha: format!("{:040x}", 6),
+            run_id: 6,
+            why: "DXMT's run has no clang-release-arm64ec-windows-cross".into(),
         }]
     );
     assert_eq!(builds.withheld.len(), 1);

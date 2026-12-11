@@ -1,5 +1,5 @@
 //! Downloading a DXMT build: a release's archive from DXMT, or a commit
-//! build's two archives from the mirror. Each starts at github.com, goes
+//! build's two archives, three with its Arm build, from the mirror. Each starts at github.com, goes
 //! through the redirect GitHub answers with, and is checked against the
 //! size and SHA-256 listed for it.
 //!
@@ -14,7 +14,7 @@
 //!    no further than [`MAX_REDIRECTS`] hops.
 //! 4. Each file is written as `.part` and renamed only once its size and
 //!    SHA-256 are the listed ones; a cancel or any failure leaves nothing
-//!    behind, not even a commit build's first file.
+//!    behind, not even a commit build's earlier files.
 
 use crate::fsx::fs::{self};
 use std::io::{Read, Write};
@@ -28,8 +28,8 @@ use ureq::http::header::LOCATION;
 use super::GithubError;
 use super::http::{DXMT, GithubClient, MIRROR, refusal};
 use super::listing::{
-    ARTIFACT_X86, ARTIFACT_X86_64, DxmtCommitBuild, DxmtRelease, RunArtifact, SHA256_HEX,
-    archive_names, is_hex, is_tag, mirror_asset_name, mirror_tag,
+    ARTIFACT_ARM64, ARTIFACT_X86, ARTIFACT_X86_64, DxmtCommitBuild, DxmtRelease, RunArtifact,
+    SHA256_HEX, archive_names, is_hex, is_tag, mirror_asset_name, mirror_tag,
 };
 use crate::digest;
 use crate::net::{CHUNK, Download, DownloadProgress, Part};
@@ -81,45 +81,55 @@ impl GithubClient {
     }
 
     /// Downloads `build`'s 64-bit and 32-bit archives from the mirror to
-    /// `x86_64_to` and `x86_to`, each checked against the SHA-256 DXMT's
-    /// CI lists. `progress` counts both files as one download. When the
-    /// second fails or is cancelled, the first is removed too.
+    /// `x86_64_to` and `x86_to`, and its Arm archive, when it has one and
+    /// `arm64_to` is given, to `arm64_to`; each checked against the SHA-256
+    /// DXMT's CI lists.
+    /// `progress` counts the files as one download. When one fails or is
+    /// cancelled, those before it are removed too.
     pub fn download_commit_build(
         &self,
         build: &DxmtCommitBuild,
         x86_64_to: &Path,
         x86_to: &Path,
+        arm64_to: Option<&Path>,
         progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
     ) -> Result<Download, GithubError> {
         let tag = mirror_tag(build.run_id);
-        let names = [
-            mirror_asset_name(ARTIFACT_X86_64),
-            mirror_asset_name(ARTIFACT_X86),
+        let mut files: Vec<(String, &RunArtifact, &Path)> = vec![
+            (mirror_asset_name(ARTIFACT_X86_64), &build.x86_64, x86_64_to),
+            (mirror_asset_name(ARTIFACT_X86), &build.x86, x86_to),
         ];
-        let artifacts: [&RunArtifact; 2] = [&build.x86_64, &build.x86];
-        for (name, artifact) in names.iter().zip(artifacts) {
+        if let (Some(arm64), Some(to)) = (&build.arm64, arm64_to) {
+            files.push((mirror_asset_name(ARTIFACT_ARM64), arm64, to));
+        }
+        for (name, artifact, _) in &files {
             if !is_hex(&artifact.sha256, SHA256_HEX) {
                 return Err(GithubError::NoChecksum { name: name.clone() });
             }
         }
-        let total = build.x86_64.size.saturating_add(build.x86.size);
-        let wanted = |index: usize| Wanted {
-            repository: MIRROR,
-            tag: &tag,
-            name: &names[index],
-            size: artifacts[index].size,
-            sha256: &artifacts[index].sha256,
-        };
-        let first = self.fetch(&wanted(0), x86_64_to, 0, total, progress)?;
-        if first == Download::Cancelled {
-            return Ok(first);
+        let total = files.iter().fold(0u64, |total, (_, artifact, _)| {
+            total.saturating_add(artifact.size)
+        });
+        let mut before = 0u64;
+        for (index, (name, artifact, to)) in files.iter().enumerate() {
+            let wanted = Wanted {
+                repository: MIRROR,
+                tag: &tag,
+                name,
+                size: artifact.size,
+                sha256: &artifact.sha256,
+            };
+            let fetched = self.fetch(&wanted, to, before, total, progress);
+            if !matches!(fetched, Ok(Download::Complete)) {
+                // The files before are no use without this one.
+                for (_, _, done) in &files[..index] {
+                    let _ = fs::remove_file(done);
+                }
+                return fetched;
+            }
+            before = before.saturating_add(artifact.size);
         }
-        let second = self.fetch(&wanted(1), x86_to, build.x86_64.size, total, progress);
-        if !matches!(second, Ok(Download::Complete)) {
-            // The first file is no use without the second.
-            let _ = fs::remove_file(x86_64_to);
-        }
-        second
+        Ok(Download::Complete)
     }
 
     /// Fetches `wanted` to `to`. `progress` sees `before` bytes already

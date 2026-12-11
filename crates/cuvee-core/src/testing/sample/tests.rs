@@ -788,3 +788,22 @@ fn every_disk_is_built_readable_whole_so_each_launch_can_copy_it() {
         }
     }
 }
+
+#[test]
+fn arm_bottles_lists_the_oldest_main_build_for_intel_bottles_only() {
+    let (_dir, engine) = built("armBottles");
+    let builds = engine.list_dxmt_builds().unwrap();
+    let with_arm: Vec<(&str, bool)> = builds
+        .commits
+        .iter()
+        .map(|c| (c.sha.as_str(), c.arm64.is_some()))
+        .collect();
+    let expected: Vec<(&str, bool)> = DXMT_MAIN_BUILDS
+        .iter()
+        .map(|b| (b.0, b.0 != DXMT_MAIN_BUILD_INTEL_ONLY))
+        .collect();
+    assert_eq!(with_arm, expected);
+    assert!(expected.iter().any(|(_, arm)| *arm));
+    let intel_only: Vec<&str> = builds.intel_only.iter().map(|b| b.sha.as_str()).collect();
+    assert_eq!(intel_only, [DXMT_MAIN_BUILD_INTEL_ONLY]);
+}

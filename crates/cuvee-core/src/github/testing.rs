@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use super::disk::{answer_file, download_file};
 use super::download::download_path;
 use super::http::{DXMT, MIRROR, artifacts_path, releases_path, runs_path};
-pub(crate) use super::listing::{ARTIFACT_X86, ARTIFACT_X86_64, builtin_archive_name};
+pub(crate) use super::listing::{
+    ARTIFACT_ARM64, ARTIFACT_X86, ARTIFACT_X86_64, builtin_archive_name,
+};
 use super::listing::{
     BRANCH, DIGEST_PREFIX, DxmtCommitBuild, DxmtRelease, EVENT, SUCCESS, UPLOADED,
     mirror_asset_name, mirror_tag,
@@ -63,7 +65,8 @@ pub(crate) fn release_archive_at(root: &Path, release: &DxmtRelease) -> PathBuf 
 }
 
 /// Where a sample disk at `root` keeps the mirror's copy of `build`'s CI
-/// artifact `artifact`, [`ARTIFACT_X86_64`] or [`ARTIFACT_X86`].
+/// artifact `artifact`, [`ARTIFACT_X86_64`], [`ARTIFACT_X86`] or
+/// [`ARTIFACT_ARM64`].
 pub(crate) fn commit_archive_at(root: &Path, build: &DxmtCommitBuild, artifact: &str) -> PathBuf {
     let path = download_path(
         MIRROR,
@@ -111,6 +114,13 @@ fn run(build: &DxmtCommitBuild) -> Value {
     })
 }
 
+/// `build`'s artifacts by name: the Arm one only when it has it.
+fn built(build: &DxmtCommitBuild) -> Vec<(&'static str, &super::RunArtifact)> {
+    let mut built = vec![(ARTIFACT_X86_64, &build.x86_64), (ARTIFACT_X86, &build.x86)];
+    built.extend(build.arm64.as_ref().map(|arm64| (ARTIFACT_ARM64, arm64)));
+    built
+}
+
 fn artifacts(build: &DxmtCommitBuild) -> Value {
     let artifact = |name: &str, built: &super::RunArtifact| {
         json!({
@@ -121,10 +131,11 @@ fn artifacts(build: &DxmtCommitBuild) -> Value {
             "expires_at": built.expires,
         })
     };
-    json!({ "artifacts": [
-        artifact(ARTIFACT_X86_64, &build.x86_64),
-        artifact(ARTIFACT_X86, &build.x86),
-    ]})
+    let listed: Vec<Value> = built(build)
+        .into_iter()
+        .map(|(name, built)| artifact(name, built))
+        .collect();
+    json!({ "artifacts": listed })
 }
 
 fn mirrored(build: &DxmtCommitBuild) -> Value {
@@ -142,6 +153,9 @@ fn mirrored(build: &DxmtCommitBuild) -> Value {
         "draft": false,
         "prerelease": false,
         "published_at": build.date,
-        "assets": [copy(ARTIFACT_X86_64, &build.x86_64), copy(ARTIFACT_X86, &build.x86)],
+        "assets": built(build)
+            .into_iter()
+            .map(|(name, built)| copy(name, built))
+            .collect::<Vec<_>>(),
     })
 }

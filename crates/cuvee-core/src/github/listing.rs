@@ -32,6 +32,10 @@ pub(crate) fn archive_names(tag: &str) -> [String; 2] {
 /// ones built with Direct3D 12.
 pub(crate) const ARTIFACT_X86_64: &str = "clang-release-x86_64-windows-cross";
 pub(crate) const ARTIFACT_X86: &str = "clang-release-x86-windows-cross";
+/// The clang build of the Arm side, `aarch64-windows` and `aarch64-unix`,
+/// which Arm bottles load. A run may lack it; the build is then for Intel
+/// bottles only.
+pub(crate) const ARTIFACT_ARM64: &str = "clang-release-arm64ec-windows-cross";
 /// DXMT's CI builds the x86_64 clang artifact with `-Denable_d3d12=true`,
 /// so a commit build is expected to carry `d3d12.dll`. Whether it does is
 /// known only once prepared: `DxmtPayload::has_d3d12`.
@@ -60,6 +64,9 @@ pub struct DxmtBuilds {
     pub commits: Vec<DxmtCommitBuild>,
     /// Commit builds the mirror holds but Cuvee does not offer, and why.
     pub withheld: Vec<WithheldBuild>,
+    /// Commit builds offered without their Arm files, and why, in the
+    /// order of `commits`.
+    pub intel_only: Vec<IntelOnlyBuild>,
     /// Published releases newer than every one offered that Cuvee does
     /// not offer, and why, newest first, so a newer release never passes
     /// unseen behind an older one. With none offered, every one.
@@ -89,6 +96,16 @@ impl DxmtBuild {
 /// A commit build the mirror holds that is not DXMT's, or not whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithheldBuild {
+    pub sha: String,
+    pub run_id: u64,
+    pub why: String,
+}
+
+/// A commit build offered for Intel bottles only: its Arm files are
+/// missing or cannot be checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntelOnlyBuild {
+    /// The full commit id.
     pub sha: String,
     pub run_id: u64,
     pub why: String,
@@ -138,6 +155,8 @@ pub struct DxmtCommitBuild {
     pub x86_64: RunArtifact,
     /// The 32-bit build.
     pub x86: RunArtifact,
+    /// The Arm build, when the mirror holds DXMT's.
+    pub arm64: Option<RunArtifact>,
 }
 
 /// One artifact of a CI run, as the mirror holds it.
@@ -162,6 +181,14 @@ pub(crate) struct Artifact {
     pub(crate) expires: String,
 }
 
+/// The clang artifacts of one run as DXMT's CI lists them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RunArtifacts {
+    pub(crate) x86_64: Option<Artifact>,
+    pub(crate) x86: Option<Artifact>,
+    pub(crate) arm64: Option<Artifact>,
+}
+
 /// One copied artifact on the mirror.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MirrorAsset {
@@ -174,6 +201,7 @@ pub(crate) struct MirrorAsset {
 pub(crate) struct MirrorRun {
     pub(crate) x86_64: Option<MirrorAsset>,
     pub(crate) x86: Option<MirrorAsset>,
+    pub(crate) arm64: Option<MirrorAsset>,
 }
 
 /// A CI run that built a commit, before its artifacts are read.
@@ -308,21 +336,21 @@ pub(crate) fn runs(json: &[u8], count: usize) -> Result<Vec<Run>, String> {
     Ok(found)
 }
 
-/// The 64-bit and 32-bit clang builds in a `GET /repos/…/actions/runs/…/
-/// artifacts` answer.
-pub(crate) fn artifacts(json: &[u8]) -> Result<(Option<Artifact>, Option<Artifact>), String> {
+/// The 64-bit, 32-bit and Arm clang builds in a `GET /repos/…/actions/
+/// runs/…/artifacts` answer.
+pub(crate) fn artifacts(json: &[u8]) -> Result<RunArtifacts, String> {
     let value = parse(json)?;
     let entries = value
         .get("artifacts")
         .and_then(Value::as_array)
         .ok_or("the answer holds no list of artifacts")?;
-    let mut x86_64 = None;
-    let mut x86 = None;
+    let mut found = RunArtifacts::default();
     for entry in entries {
         let artifact = object(entry, "an artifact")?;
         let slot = match string(artifact, "name")? {
-            ARTIFACT_X86_64 => &mut x86_64,
-            ARTIFACT_X86 => &mut x86,
+            ARTIFACT_X86_64 => &mut found.x86_64,
+            ARTIFACT_X86 => &mut found.x86,
+            ARTIFACT_ARM64 => &mut found.arm64,
             _ => continue,
         };
         *slot = Some(Artifact {
@@ -331,7 +359,7 @@ pub(crate) fn artifacts(json: &[u8]) -> Result<(Option<Artifact>, Option<Artifac
             expires: string(artifact, "expires_at")?.to_owned(),
         });
     }
-    Ok((x86_64, x86))
+    Ok(found)
 }
 
 /// The mirror's file for a DXMT artifact: its name plus `.zip`, as DXMT's
@@ -355,6 +383,7 @@ pub(crate) fn mirror(json: &[u8]) -> Result<BTreeMap<u64, MirrorRun>, String> {
         .ok_or("the list of releases is not a list")?;
     let x86_64_name = mirror_asset_name(ARTIFACT_X86_64);
     let x86_name = mirror_asset_name(ARTIFACT_X86);
+    let arm64_name = mirror_asset_name(ARTIFACT_ARM64);
     let mut found = BTreeMap::new();
     for entry in entries {
         let release = object(entry, "a release")?;
@@ -380,6 +409,8 @@ pub(crate) fn mirror(json: &[u8]) -> Result<BTreeMap<u64, MirrorRun>, String> {
                 &mut run.x86_64
             } else if name == x86_name {
                 &mut run.x86
+            } else if name == arm64_name {
+                &mut run.arm64
             } else {
                 continue;
             };
@@ -396,34 +427,63 @@ pub(crate) fn mirror(json: &[u8]) -> Result<BTreeMap<u64, MirrorRun>, String> {
     Ok(found)
 }
 
-/// `run`'s build when the mirror holds both of DXMT's artifacts with the
-/// SHA-256 DXMT's CI lists for them; otherwise why it is withheld.
+/// `run`'s build when the mirror holds both x86 artifacts with the SHA-256
+/// DXMT's CI lists for them; otherwise why it is withheld. Its Arm build
+/// comes with it when the mirror's copy is DXMT's. When it is missing or
+/// cannot be checked, the build is offered without it, with why; a copy
+/// that differs from DXMT's withholds the whole build, as for the others.
 pub(crate) fn commit_build(
     run: Run,
-    dxmt: (Option<Artifact>, Option<Artifact>),
+    dxmt: RunArtifacts,
     copy: &MirrorRun,
-) -> Result<DxmtCommitBuild, WithheldBuild> {
-    let checked = [
-        (ARTIFACT_X86_64, dxmt.0, copy.x86_64.as_ref()),
-        (ARTIFACT_X86, dxmt.1, copy.x86.as_ref()),
-    ]
-    .map(|(name, theirs, ours)| check(name, theirs, ours));
+) -> Result<(DxmtCommitBuild, Option<IntelOnlyBuild>), WithheldBuild> {
     let withheld = |why: String| WithheldBuild {
         sha: run.sha.clone(),
         run_id: run.id,
         why,
     };
-    let [x86_64, x86] = checked;
-    let x86_64 = x86_64.map_err(withheld)?;
-    let x86 = x86.map_err(withheld)?;
-    Ok(DxmtCommitBuild {
+    let x86_64 = check(ARTIFACT_X86_64, dxmt.x86_64, copy.x86_64.as_ref())
+        .map_err(|unoffered| withheld(unoffered.why()))?;
+    let x86 = check(ARTIFACT_X86, dxmt.x86, copy.x86.as_ref())
+        .map_err(|unoffered| withheld(unoffered.why()))?;
+    let (arm64, intel_only) = match check(ARTIFACT_ARM64, dxmt.arm64, copy.arm64.as_ref()) {
+        Ok(arm64) => (Some(arm64), None),
+        Err(Unoffered::Unchecked(why)) => (
+            None,
+            Some(IntelOnlyBuild {
+                sha: run.sha.clone(),
+                run_id: run.id,
+                why,
+            }),
+        ),
+        Err(Unoffered::Differs(why)) => return Err(withheld(why)),
+    };
+    let build = DxmtCommitBuild {
         sha: run.sha,
         title: run.title,
         date: run.date,
         run_id: run.id,
         x86_64,
         x86,
-    })
+        arm64,
+    };
+    Ok((build, intel_only))
+}
+
+/// Why an artifact is not offered.
+enum Unoffered {
+    /// Missing on either side, or listed with no checksum to check by.
+    Unchecked(String),
+    /// The mirror's copy is not the file DXMT's CI lists.
+    Differs(String),
+}
+
+impl Unoffered {
+    fn why(self) -> String {
+        match self {
+            Unoffered::Unchecked(why) | Unoffered::Differs(why) => why,
+        }
+    }
 }
 
 /// One artifact, offered when the mirror's copy is DXMT's.
@@ -431,15 +491,17 @@ fn check(
     name: &str,
     theirs: Option<Artifact>,
     ours: Option<&MirrorAsset>,
-) -> Result<RunArtifact, String> {
-    let theirs = theirs.ok_or_else(|| format!("DXMT's run has no {name}"))?;
+) -> Result<RunArtifact, Unoffered> {
+    let theirs = theirs.ok_or_else(|| Unoffered::Unchecked(format!("DXMT's run has no {name}")))?;
     let listed = theirs
         .sha256
-        .ok_or_else(|| format!("DXMT's CI lists no checksum for {name}"))?;
+        .ok_or_else(|| Unoffered::Unchecked(format!("DXMT's CI lists no checksum for {name}")))?;
     let file = mirror_asset_name(name);
-    let ours = ours.ok_or_else(|| format!("the mirror lacks {file}"))?;
+    let ours = ours.ok_or_else(|| Unoffered::Unchecked(format!("the mirror lacks {file}")))?;
     if ours.sha256.as_deref() != Some(listed.as_str()) {
-        return Err(format!("the mirror's {file} is not DXMT's"));
+        return Err(Unoffered::Differs(format!(
+            "the mirror's {file} is not DXMT's"
+        )));
     }
     Ok(RunArtifact {
         size: ours.size,

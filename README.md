@@ -70,8 +70,11 @@ waits until it quits.
   runs Arm bottles the build's Arm files too, each NVAPI made to report the
   card. A build without Arm files leaves Arm bottles on CrossOver's own
   DXMT, which still works; the runner's page and each Arm bottle's row say
-  so, and installing a build that has Arm files gives them Cuvee's.
-  Direct3D 12 is optional, and on CrossOver only. Each DXMT bottle gets DXMT's `nvapi64.dll` and
+  so, and installing a build that has Arm files gives them Cuvee's. Recent
+  builds have Arm files where DXMT's CI built them; on a CrossOver that runs
+  Arm bottles, the picker marks one without them "Intel only", and the Log
+  says why. Direct3D 12 is optional, and on CrossOver only; DXMT builds it
+  for Intel bottles, so Arm bottles get none, and the runner's page says so. Each DXMT bottle gets DXMT's `nvapi64.dll` and
   `nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none, since games see
   no NVAPI without it; a bottle can take them from a CrossOver that already
   has Cuvee's DXMT, with no new build. Older DXMT builds, such as the one

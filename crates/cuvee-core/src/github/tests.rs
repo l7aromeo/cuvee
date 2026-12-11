@@ -6,7 +6,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::listing::{
-    self, ARTIFACT_X86, ARTIFACT_X86_64, Artifact, MirrorAsset, MirrorRun, Run, UPLOADED,
+    self, ARTIFACT_ARM64, ARTIFACT_X86, ARTIFACT_X86_64, Artifact, MirrorAsset, MirrorRun, Run,
+    RunArtifacts, UPLOADED,
 };
 use super::*;
 use crate::testing::{Seen, Server, answer};
@@ -19,10 +20,13 @@ const OLDEST: &str = "25ea28f0000000000000000000000000000000bb";
 const FOURTH: &str = "0df86100000000000000000000000000000000cc";
 /// Made-up digests of the 32-bit build and of a file that is not DXMT's.
 const DIGEST_32: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+/// A made-up digest of the Arm build.
+const DIGEST_ARM: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 const FOREIGN: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const MIRROR: &str = "/repos/l7aromeo/dxmt-builds/releases";
 const X86_64_ZIP: &str = "clang-release-x86_64-windows-cross.zip";
 const X86_ZIP: &str = "clang-release-x86-windows-cross.zip";
+const ARM_ZIP: &str = "clang-release-arm64ec-windows-cross.zip";
 const JSON: (&str, &str) = ("Content-Type", "application/json");
 
 fn asset(tag: &str, digest: Value) -> Value {
@@ -114,6 +118,18 @@ fn both(expired: bool) -> Value {
     ]})
 }
 
+/// The three artifacts of a run that built the Arm side too.
+fn all_three() -> Value {
+    let mut listed = both(false);
+    listed["artifacts"].as_array_mut().unwrap().push(artifact(
+        4,
+        ARTIFACT_ARM64,
+        false,
+        sha256(DIGEST_ARM),
+    ));
+    listed
+}
+
 fn sha256(hex: &str) -> Value {
     json!(format!("sha256:{hex}"))
 }
@@ -123,9 +139,10 @@ fn bytes(value: &Value) -> Vec<u8> {
 }
 
 /// A server answering as GitHub does for DXMT and the mirror: two
-/// releases; seven successful runs, of which the mirror holds 41, 45, 46
-/// and 47 whole, 42 without its 32-bit file and 43 with a 64-bit file
-/// that is not DXMT's; and a mirrored run 99 that DXMT does not list.
+/// releases; seven successful runs, of which the mirror holds 41 with its
+/// Arm build, 45 and 47 whole from runs without one, 46 without the Arm
+/// build its run has, 42 without its 32-bit file and 43 with a 64-bit
+/// file that is not DXMT's; and a mirrored run 99 that DXMT does not list.
 fn github() -> Server {
     Server::start(|seen, _| {
         let path = seen.target.split('?').next().unwrap_or_default();
@@ -161,13 +178,20 @@ fn github() -> Server {
                     vec![copy(X86_64_ZIP, FOREIGN), copy(X86_ZIP, DIGEST_32)]
                 ),
                 mirrored(42, vec![copy(X86_64_ZIP, DIGEST)]),
-                whole(41),
+                mirrored(
+                    41,
+                    vec![
+                        copy(X86_64_ZIP, DIGEST),
+                        copy(X86_ZIP, DIGEST_32),
+                        copy(ARM_ZIP, DIGEST_ARM)
+                    ]
+                ),
             ]),
             "/repos/3Shain/dxmt/actions/runs/45/artifacts" => both(true),
             "/repos/3Shain/dxmt/actions/runs/41/artifacts"
-            | "/repos/3Shain/dxmt/actions/runs/42/artifacts"
+            | "/repos/3Shain/dxmt/actions/runs/46/artifacts" => all_three(),
+            "/repos/3Shain/dxmt/actions/runs/42/artifacts"
             | "/repos/3Shain/dxmt/actions/runs/43/artifacts"
-            | "/repos/3Shain/dxmt/actions/runs/46/artifacts"
             | "/repos/3Shain/dxmt/actions/runs/47/artifacts"
             | "/repos/3Shain/dxmt/actions/runs/99/artifacts" => both(false),
             _ => return answer(404, &[JSON], b"{}"),
@@ -217,20 +241,41 @@ fn releases_and_the_last_three_commit_builds_are_listed() {
         expired,
         expires: "2027-02-28T06:58:10Z".into(),
     };
-    let build = |id: u64, title: &str, expired| DxmtCommitBuild {
+    let build = |id: u64, title: &str, expired, arm64| DxmtCommitBuild {
         sha: commit(id),
         title: title.into(),
         date: "2026-11-30T06:58:10Z".into(),
         run_id: id,
         x86_64: artifact(DIGEST, expired),
         x86: artifact(DIGEST_32, expired),
+        arm64,
     };
     assert_eq!(
         builds.commits,
         [
-            build(41, "fix(airconv): correct the name", false),
-            build(45, "an older build", true),
-            build(46, "third offered", false),
+            build(
+                41,
+                "fix(airconv): correct the name",
+                false,
+                Some(artifact(DIGEST_ARM, false))
+            ),
+            build(45, "an older build", true, None),
+            build(46, "third offered", false, None),
+        ]
+    );
+    assert_eq!(
+        builds.intel_only,
+        [
+            IntelOnlyBuild {
+                sha: commit(45),
+                run_id: 45,
+                why: "DXMT's run has no clang-release-arm64ec-windows-cross".into(),
+            },
+            IntelOnlyBuild {
+                sha: commit(46),
+                run_id: 46,
+                why: "the mirror lacks clang-release-arm64ec-windows-cross.zip".into(),
+            },
         ]
     );
     assert_eq!(
@@ -272,6 +317,7 @@ fn only_a_commit_build_is_known_to_carry_d3d12_before_it_is_prepared() {
         run_id: 41,
         x86_64: artifact.clone(),
         x86: artifact,
+        arm64: None,
     });
     let release = DxmtBuild::Release(DxmtRelease {
         tag: "v0.80".into(),
@@ -666,12 +712,12 @@ fn an_artifact_answer_cuvee_does_not_know_is_refused() {
         listing::artifacts(&bytes(&json!({ "artifacts": [wrong] }))).unwrap_err(),
         "\"expired\" is missing or not true or false"
     );
-    // Only the two clang builds are read.
+    // Only the three clang builds are read.
     let mut other = artifact(1, "clang-release-arm64-macos", false, Value::Null);
     other["expired"] = json!("no");
     assert_eq!(
         listing::artifacts(&bytes(&json!({ "artifacts": [other] }))).unwrap(),
-        (None, None)
+        RunArtifacts::default()
     );
 }
 
@@ -851,7 +897,8 @@ fn the_mirror_s_runs_are_read_by_their_tag() {
             vec![
                 copy(X86_64_ZIP, DIGEST),
                 uploading,
-                copy("notes.txt", FOREIGN)
+                copy("notes.txt", FOREIGN),
+                copy(ARM_ZIP, DIGEST),
             ]
         ),
         mirrored(52, vec![]),
@@ -867,8 +914,9 @@ fn the_mirror_s_runs_are_read_by_their_tag() {
             (
                 51,
                 MirrorRun {
-                    x86_64: Some(whole),
+                    x86_64: Some(whole.clone()),
                     x86: None,
+                    arm64: Some(whole),
                 }
             ),
             (52, MirrorRun::default()),
@@ -949,18 +997,24 @@ fn each_way_a_mirrored_build_can_fail_withholds_it_with_why() {
     let whole = MirrorRun {
         x86_64: Some(ours(Some(DIGEST))),
         x86: Some(ours(Some(DIGEST_32))),
+        arm64: None,
     };
-    let why = |theirs: (Option<Artifact>, Option<Artifact>), copy: &MirrorRun| {
+    let theirs = |x86_64, x86| RunArtifacts {
+        x86_64,
+        x86,
+        arm64: None,
+    };
+    let why = |theirs: RunArtifacts, copy: &MirrorRun| {
         listing::commit_build(run(), theirs, copy).unwrap_err().why
     };
-    let good = || (Some(dxmt(Some(DIGEST))), Some(dxmt(Some(DIGEST_32))));
+    let good = || theirs(Some(dxmt(Some(DIGEST))), Some(dxmt(Some(DIGEST_32))));
     assert!(listing::commit_build(run(), good(), &whole).is_ok());
     assert_eq!(
-        why((None, Some(dxmt(Some(DIGEST_32)))), &whole),
+        why(theirs(None, Some(dxmt(Some(DIGEST_32)))), &whole),
         "DXMT's run has no clang-release-x86_64-windows-cross"
     );
     assert_eq!(
-        why((Some(dxmt(Some(DIGEST))), Some(dxmt(None))), &whole),
+        why(theirs(Some(dxmt(Some(DIGEST))), Some(dxmt(None))), &whole),
         "DXMT's CI lists no checksum for clang-release-x86-windows-cross"
     );
     let mut lacking = whole.clone();
@@ -978,6 +1032,102 @@ fn each_way_a_mirrored_build_can_fail_withholds_it_with_why() {
             "{digest:?}"
         );
     }
-    let withheld = listing::commit_build(run(), (None, None), &whole).unwrap_err();
+    let withheld = listing::commit_build(run(), theirs(None, None), &whole).unwrap_err();
     assert_eq!((withheld.sha.as_str(), withheld.run_id), (NEWEST, 41));
+}
+
+#[test]
+fn an_arm_build_that_cannot_be_checked_leaves_the_build_for_intel_only_and_says_why() {
+    let run = || Run {
+        id: 41,
+        sha: NEWEST.into(),
+        title: "t".into(),
+        date: "d".into(),
+    };
+    let dxmt = |sha256: Option<&str>| Artifact {
+        sha256: sha256.map(str::to_owned),
+        expired: false,
+        expires: "e".into(),
+    };
+    let ours = |sha256: &str| MirrorAsset {
+        size: 7,
+        sha256: Some(sha256.to_owned()),
+    };
+    let theirs = |arm64| RunArtifacts {
+        x86_64: Some(dxmt(Some(DIGEST))),
+        x86: Some(dxmt(Some(DIGEST_32))),
+        arm64,
+    };
+    let copy = |arm64| MirrorRun {
+        x86_64: Some(ours(DIGEST)),
+        x86: Some(ours(DIGEST_32)),
+        arm64,
+    };
+    let intel_only = |theirs, copy: &MirrorRun| {
+        let (build, why) = listing::commit_build(run(), theirs, copy).unwrap();
+        assert_eq!(build.arm64, None);
+        let why = why.unwrap();
+        assert_eq!((why.sha.as_str(), why.run_id), (NEWEST, 41));
+        why.why
+    };
+    assert_eq!(
+        intel_only(theirs(None), &copy(Some(ours(DIGEST_ARM)))),
+        "DXMT's run has no clang-release-arm64ec-windows-cross"
+    );
+    assert_eq!(
+        intel_only(theirs(Some(dxmt(None))), &copy(Some(ours(DIGEST_ARM)))),
+        "DXMT's CI lists no checksum for clang-release-arm64ec-windows-cross"
+    );
+    assert_eq!(
+        intel_only(theirs(Some(dxmt(Some(DIGEST_ARM)))), &copy(None)),
+        "the mirror lacks clang-release-arm64ec-windows-cross.zip"
+    );
+    let (build, why) = listing::commit_build(
+        run(),
+        theirs(Some(dxmt(Some(DIGEST_ARM)))),
+        &copy(Some(ours(DIGEST_ARM))),
+    )
+    .unwrap();
+    assert_eq!(why, None);
+    assert_eq!(
+        build.arm64.map(|arm64| (arm64.size, arm64.sha256)),
+        Some((7, DIGEST_ARM.to_owned()))
+    );
+}
+
+#[test]
+fn an_arm_copy_that_is_not_dxmt_s_withholds_the_whole_build() {
+    let run = Run {
+        id: 41,
+        sha: NEWEST.into(),
+        title: "t".into(),
+        date: "d".into(),
+    };
+    let dxmt = |sha256: &str| Artifact {
+        sha256: Some(sha256.to_owned()),
+        expired: false,
+        expires: "e".into(),
+    };
+    let ours = |sha256: &str| MirrorAsset {
+        size: 7,
+        sha256: Some(sha256.to_owned()),
+    };
+    let theirs = RunArtifacts {
+        x86_64: Some(dxmt(DIGEST)),
+        x86: Some(dxmt(DIGEST_32)),
+        arm64: Some(dxmt(DIGEST_ARM)),
+    };
+    let copy = MirrorRun {
+        x86_64: Some(ours(DIGEST)),
+        x86: Some(ours(DIGEST_32)),
+        arm64: Some(ours(FOREIGN)),
+    };
+    let withheld = listing::commit_build(run, theirs, &copy).unwrap_err();
+    assert_eq!(
+        (withheld.run_id, withheld.why.as_str()),
+        (
+            41,
+            "the mirror's clang-release-arm64ec-windows-cross.zip is not DXMT's"
+        )
+    );
 }

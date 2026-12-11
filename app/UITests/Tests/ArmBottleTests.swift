@@ -1,3 +1,4 @@
+import CuveeIdentifiers
 import XCTest
 
 /// A CrossOver that runs Arm bottles beside Intel ones: each bottle's row
@@ -39,5 +40,47 @@ final class ArmBottleTests: UITestCase {
         XCTAssertTrue(
             app.staticTexts.containing(Self.forArm).waitForExistence(timeout: Self.timeout),
             "no reading names Arm bottles")
+    }
+
+    /// The sample's recent builds of main by the start of their titles:
+    /// two with Arm files, and the oldest, whose run built none.
+    static let withArm = ["f0f9000 · ", "9b2e41a · "]
+    static let withoutArm = "c47d8e2 · "
+    /// The Build picker's mark on a build without Arm files.
+    static let intelOnly = "Intel only"
+
+    func testTheBuildPickerMarksARecentBuildWithoutArmFilesIntelOnlyWhereArmBottlesRun() throws {
+        let app = try launchListed(["--sample=armBottles"], runners: Self.runners)
+        XCTAssertEqual(
+            titles(of: Self.withArm + [Self.withoutArm], on: Self.preview, in: app).map(marked),
+            [
+                false, false, true,
+            ])
+        // Yaagl runs no Arm bottles: nothing is marked there.
+        XCTAssertEqual(
+            titles(of: Self.withArm + [Self.withoutArm], on: "Yaagl OS", in: app).map(marked),
+            [
+                false, false, false,
+            ])
+    }
+
+    private func marked(_ title: String) -> Bool {
+        title.contains(" · \(Self.intelOnly) · ")
+    }
+
+    /// The titles the Build picker of `runner` gives the builds whose titles
+    /// start with `starts`, in that order.
+    private func titles(of starts: [String], on runner: String, in app: XCUIApplication) -> [String] {
+        app.buttons.labeled(runner).click()
+        let picker = app.popUpButtons.identified(AccessibilityID.dxmtBuildPicker)
+        XCTAssertTrue(picker.waitForExistence(timeout: Self.timeout), "\(runner) has no Build picker")
+        picker.click()
+        let titles = starts.map { start in
+            let item = app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", start)).firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: Self.timeout), "the Build menu has no \(start)")
+            return item.title
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        return titles
     }
 }

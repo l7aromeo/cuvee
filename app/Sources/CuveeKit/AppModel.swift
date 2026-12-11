@@ -1687,6 +1687,17 @@ public final class AppModel {
         dxmtBuilds.value?.filter { !$0.isRelease } ?? []
     }
 
+    /// What the Build picker adds to `build` for `runner`: "Intel only"
+    /// where the runner runs Arm bottles and the listing says the build has
+    /// no Arm files for them; nil anywhere else, a release included, whose
+    /// listing does not say.
+    public func dxmtBuildMark(_ build: DXMTBuild, for runner: Runner) -> String? {
+        runner.armBottles && build.armFiles == false ? Self.dxmtIntelOnly : nil
+    }
+
+    /// The Build picker's mark on a build without Arm files.
+    public static let dxmtIntelOnly = "Intel only"
+
     /// Why no DXMT build is chosen.
     var noDXMTBuildReason: String {
         switch dxmtBuilds {
@@ -1769,6 +1780,12 @@ public final class AppModel {
         }
         for held in listing.heldBack {
             appendLog("\(held.mirrorName) is held back: \(held.why)")
+        }
+        // Only a CrossOver that runs Arm bottles has a use for Arm files.
+        if runners.contains(where: \.armBottles) {
+            for build in listing.intelOnly {
+                appendLog("\(build.mirrorName) is for Intel bottles only: \(build.why)")
+            }
         }
         settleDXMTPicks(listedBefore: before)
         settlePickTicks()

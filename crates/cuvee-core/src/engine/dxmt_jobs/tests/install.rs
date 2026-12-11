@@ -89,12 +89,14 @@ impl Setup {
     }
 
     fn job_engine(&self, running: Vec<PathBuf>) -> Engine {
+        self.job_engine_on(self.server.port, running)
+    }
+
+    /// [`Setup::job_engine`] with GitHub served on `port`.
+    fn job_engine_on(&self, port: u16, running: Vec<PathBuf>) -> Engine {
         let store = kept(&self.paths.signing(), identity());
         Engine::new(self.paths_here())
-            .with_github(GithubClient::local(
-                self.server.port,
-                Duration::from_secs(2),
-            ))
+            .with_github(GithubClient::local(port, Duration::from_secs(2)))
             .with_signer(Box::new(FakeSigner::default()))
             .with_key_store(Box::new(store))
             .with_process_probe(Box::new(Running(running)))
@@ -1963,4 +1965,161 @@ fn an_arm_bottle_beside_crossover_s_own_arm_dxmt_keeps_it_and_is_told_so() {
             crate::Remedy::OtherDxmtBuild
         ]
     );
+}
+
+/// A release with Direct3D 12 in its x86_64 half and an arm64 half, which
+/// has it too when `arm_d3d12`.
+fn d3d12_arm64_release(arm_d3d12: bool) -> Setup {
+    Setup::new(archive(|root| {
+        let top = root.join(TAG);
+        write_64(&top, true);
+        write_32(&top);
+        write_arm64(&top);
+        fs::write(
+            top.join("x86_64-windows/nvapi64.dll"),
+            Dll::shipped().bytes(),
+        )
+        .unwrap();
+        fs::write(
+            top.join("aarch64-windows/nvapi64.dll"),
+            Dll::arm64x().bytes(),
+        )
+        .unwrap();
+        if arm_d3d12 {
+            fs::write(
+                top.join("aarch64-windows/d3d12.dll"),
+                builtin_dll(crate::dxmt::nvapi::testing::ARM64),
+            )
+            .unwrap();
+        }
+    }))
+}
+
+fn install_d3d12_into_crossover(
+    setup: &Setup,
+    runners: &Runners,
+    sink: &Recorder,
+) -> DxmtJobReport {
+    setup
+        .job_engine(Vec::new())
+        .install_dxmt(
+            Some(&DxmtBuild::Release(release(&setup.archive))),
+            &crate::identity::testing::legacy_cards(std::slice::from_ref(&runners.crossover)),
+            &[],
+            true,
+            sink,
+            &sink.cancel,
+        )
+        .unwrap()
+}
+
+#[test]
+fn direct3d_12_for_a_crossover_with_arm_bottles_says_its_arm_bottles_get_none() {
+    let setup = d3d12_arm64_release(false);
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let sink = Recorder::new(None);
+    let report = install_d3d12_into_crossover(&setup, &runners, &sink);
+    assert_eq!(outcomes(&report), [TargetOutcome::Done]);
+    assert!(report.runners[0].view.d3d12);
+    assert_eq!(report.runners[0].notes, [NO_D3D12_FOR_ARM]);
+    assert!(
+        sink.lines
+            .borrow()
+            .contains(&format!("CrossOver: {NO_D3D12_FOR_ARM}"))
+    );
+}
+
+#[test]
+fn no_arm_direct3d_12_note_when_it_does_not_apply() {
+    // Direct3D 12 not asked for.
+    let setup = d3d12_arm64_release(false);
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let report = install_into_crossover(&setup, &runners, &Recorder::new(None));
+    assert!(report.runners[0].notes.is_empty(), "{report:?}");
+    // A CrossOver without Arm bottles.
+    let setup = d3d12_arm64_release(false);
+    let runners = setup.runners();
+    let report = install_d3d12_into_crossover(&setup, &runners, &Recorder::new(None));
+    assert!(report.runners[0].notes.is_empty(), "{report:?}");
+    // A build whose Arm half has Direct3D 12.
+    let setup = d3d12_arm64_release(true);
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let report = install_d3d12_into_crossover(&setup, &runners, &Recorder::new(None));
+    assert!(report.runners[0].notes.is_empty(), "{report:?}");
+    // A build with no Arm half says that instead.
+    let setup = Setup::new(release_archive(true));
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let report = install_d3d12_into_crossover(&setup, &runners, &Recorder::new(None));
+    assert_eq!(report.runners[0].notes, [NO_ARM_FILES]);
+}
+
+/// Names a folder holding DXMT's own CI artifacts of one run, as GitHub
+/// serves them: `clang-release-x86_64-windows-cross.zip`,
+/// `clang-release-x86-windows-cross.zip` and
+/// `clang-release-arm64ec-windows-cross.zip`. They stay out of the
+/// repository.
+const COMMIT_ZIPS: &str = "CUVEE_DXMT_COMMIT_ZIPS";
+
+#[test]
+fn dxmt_s_own_commit_build_goes_into_a_crossover_s_arm_bottles_when_it_is_given() {
+    let Some(dir) = std::env::var_os(COMMIT_ZIPS).map(PathBuf::from) else {
+        eprintln!("{COMMIT_ZIPS} is not set; DXMT's own commit build is not tried");
+        return;
+    };
+    let read = |artifact: &str| {
+        let zip = dir.join(format!("{artifact}.zip"));
+        fs::read(&zip).unwrap_or_else(|error| panic!("{}: {error}", zip.display()))
+    };
+    let mirror = Mirror::serving(
+        read(crate::github::testing::ARTIFACT_X86_64),
+        read(crate::github::testing::ARTIFACT_X86),
+        Some(read(crate::github::testing::ARTIFACT_ARM64)),
+    );
+    let setup = Setup::new(Vec::new());
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let sink = Recorder::new(None);
+    let report = setup
+        .job_engine_on(mirror.server.port, Vec::new())
+        .install_dxmt(
+            Some(&DxmtBuild::Commit(mirror.build())),
+            &crate::identity::testing::legacy_cards(std::slice::from_ref(&runners.crossover)),
+            &[],
+            true,
+            &sink,
+            &sink.cancel,
+        )
+        .unwrap();
+    let crossover = &report.runners[0];
+    assert!(
+        matches!(
+            crossover.outcome,
+            TargetOutcome::Done | TargetOutcome::PartlyDone { .. }
+        ),
+        "{:?}\n{:#?}",
+        crossover.outcome,
+        sink.lines.borrow()
+    );
+    assert!(crossover.view.d3d12);
+    assert!(crossover.view.arm64.is_some(), "{:?}", crossover.view);
+    // DXMT's CI builds Direct3D 12 for x86_64 only.
+    assert_eq!(crossover.notes, [NO_D3D12_FOR_ARM]);
+    let dxmt = runners
+        .crossover
+        .join("Contents/SharedSupport/CrossOver/lib/dxmt");
+    for file in [
+        "aarch64-windows/d3d11.dll",
+        "aarch64-windows/dxgi.dll",
+        "aarch64-windows/winemetal.dll",
+        "aarch64-unix/winemetal.so",
+        "x86_64-windows/d3d12.dll",
+    ] {
+        assert!(dxmt.join(file).is_file(), "{file}");
+    }
+    assert!(!dxmt.join("aarch64-windows/d3d11.dll.a").exists());
+    eprintln!("{:?}: {:#?}", crossover.outcome, crossover.view.arm64);
 }

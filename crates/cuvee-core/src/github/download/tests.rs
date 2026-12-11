@@ -415,6 +415,7 @@ fn the_progress_seen_is_in_order() {
 const MIRROR_PAGE: &str = "/l7aromeo/dxmt-builds/releases/download/run-41/";
 const X86_64_ZIP: &str = "clang-release-x86_64-windows-cross.zip";
 const X86_ZIP: &str = "clang-release-x86-windows-cross.zip";
+const ARM_ZIP: &str = "clang-release-arm64ec-windows-cross.zip";
 
 fn listed(body: &[u8]) -> RunArtifact {
     RunArtifact {
@@ -433,14 +434,21 @@ fn commit_build(big: &[u8], small: &[u8]) -> DxmtCommitBuild {
         run_id: 41,
         x86_64: listed(big),
         x86: listed(small),
+        arm64: None,
     }
 }
 
 /// The mirror's github.com page redirecting to its asset host.
 fn mirror(big: Vec<u8>, small: Vec<u8>) -> GitHub {
+    mirror_with_arm(big, small, Vec::new())
+}
+
+/// The mirror serving a run's Arm archive too.
+fn mirror_with_arm(big: Vec<u8>, small: Vec<u8>, arm: Vec<u8>) -> GitHub {
     let assets = Server::start(move |seen, _| match seen.target.as_str() {
         "/assets/x86_64?sig=madeup-secret" => answer(200, &[], &big),
         "/assets/x86?sig=madeup-secret" => answer(200, &[], &small),
+        "/assets/arm64?sig=madeup-secret" => answer(200, &[], &arm),
         _ => answer(404, &[], b""),
     });
     let asset_port = assets.port;
@@ -448,6 +456,7 @@ fn mirror(big: Vec<u8>, small: Vec<u8>) -> GitHub {
         let half = match seen.target.strip_prefix(MIRROR_PAGE) {
             Some(X86_64_ZIP) => "x86_64",
             Some(X86_ZIP) => "x86",
+            Some(ARM_ZIP) => "arm64",
             _ => return answer(404, &[], b""),
         };
         redirect(
@@ -463,6 +472,7 @@ struct Halves {
     _dir: tempfile::TempDir,
     big: PathBuf,
     small: PathBuf,
+    arm: PathBuf,
 }
 
 impl Halves {
@@ -470,15 +480,17 @@ impl Halves {
         let dir = tempdir();
         let big = dir.path().join("dxmt").join("run-41-x86_64.zip");
         let small = dir.path().join("dxmt").join("run-41-x86.zip");
+        let arm = dir.path().join("dxmt").join("run-41-arm64.zip");
         Halves {
             _dir: dir,
             big,
             small,
+            arm,
         }
     }
 
     fn assert_empty(&self) {
-        for path in [&self.big, &self.small] {
+        for path in [&self.big, &self.small, &self.arm] {
             assert!(!path.exists(), "{}", path.display());
             let mut part = path.as_os_str().to_owned();
             part.push(".part");
@@ -498,6 +510,7 @@ fn a_commit_build_arrives_from_the_mirror_as_one_download() {
             &commit_build(&big, &small),
             &halves.big,
             &halves.small,
+            None,
             &mut |now| {
                 seen.push(now);
                 ControlFlow::Continue(())
@@ -540,6 +553,7 @@ fn a_commit_build_whose_second_half_fails_keeps_neither() {
             &commit_build(&big, &small),
             &halves.big,
             &halves.small,
+            None,
             &mut keep_going,
         )
         .unwrap_err();
@@ -561,6 +575,7 @@ fn a_cancel_in_either_half_keeps_neither() {
                 &commit_build(&big, &small),
                 &halves.big,
                 &halves.small,
+                None,
                 &mut |now| {
                     if now.received >= stop_after {
                         ControlFlow::Break(())
@@ -590,7 +605,7 @@ fn a_commit_build_without_dxmt_s_checksums_is_not_asked_for() {
         artifact.sha256 = "not a checksum".into();
         assert_eq!(
             client(&gh.web)
-                .download_commit_build(&build, &halves.big, &halves.small, &mut keep_going)
+                .download_commit_build(&build, &halves.big, &halves.small, None, &mut keep_going)
                 .unwrap_err(),
             GithubError::NoChecksum { name: name.into() }
         );
@@ -615,6 +630,7 @@ fn a_mirror_redirect_to_another_host_is_not_followed() {
             &commit_build(&big, &small),
             &halves.big,
             &halves.small,
+            None,
             &mut keep_going,
         )
         .unwrap_err();
@@ -625,5 +641,156 @@ fn a_mirror_redirect_to_another_host_is_not_followed() {
         }
     );
     assert_eq!(page.seen().len(), 1);
+    halves.assert_empty();
+}
+
+/// A build with its Arm archive, listed as `arm`.
+fn with_arm(big: &[u8], small: &[u8], arm: &[u8]) -> DxmtCommitBuild {
+    let mut build = commit_build(big, small);
+    build.arm64 = Some(listed(arm));
+    build
+}
+
+#[test]
+fn a_commit_build_with_its_arm_archive_arrives_as_one_download() {
+    let (big, small, arm) = (
+        archive(),
+        b"a smaller made-up zip".to_vec(),
+        b"a made-up arm zip".to_vec(),
+    );
+    let gh = mirror_with_arm(big.clone(), small.clone(), arm.clone());
+    let halves = Halves::new();
+    let mut seen = Vec::new();
+    let done = client(&gh.web)
+        .download_commit_build(
+            &with_arm(&big, &small, &arm),
+            &halves.big,
+            &halves.small,
+            Some(&halves.arm),
+            &mut |now| {
+                seen.push(now);
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+    assert_eq!(done, Download::Complete);
+    assert_eq!(std::fs::read(&halves.arm).unwrap(), arm);
+    let total = (big.len() + small.len() + arm.len()) as u64;
+    assert_eq!(
+        seen.last(),
+        Some(&DownloadProgress {
+            received: total,
+            total: Some(total),
+        })
+    );
+    assert!(seen.iter().all(|now| now.total == Some(total)));
+    assert!(
+        seen.windows(2)
+            .all(|pair| pair[0].received < pair[1].received)
+    );
+    let asked: Vec<String> = gh.web.seen().into_iter().map(|s| s.target).collect();
+    assert_eq!(
+        asked,
+        [
+            format!("{MIRROR_PAGE}{X86_64_ZIP}"),
+            format!("{MIRROR_PAGE}{X86_ZIP}"),
+            format!("{MIRROR_PAGE}{ARM_ZIP}"),
+        ]
+    );
+}
+
+#[test]
+fn an_arm_archive_with_nowhere_to_go_is_not_asked_for() {
+    let (big, small, arm) = (archive(), b"small".to_vec(), b"arm".to_vec());
+    let gh = mirror_with_arm(big.clone(), small.clone(), arm.clone());
+    let halves = Halves::new();
+    let done = client(&gh.web)
+        .download_commit_build(
+            &with_arm(&big, &small, &arm),
+            &halves.big,
+            &halves.small,
+            None,
+            &mut keep_going,
+        )
+        .unwrap();
+    assert_eq!(done, Download::Complete);
+    assert_eq!(gh.web.seen().len(), 2);
+    assert!(!halves.arm.exists());
+}
+
+#[test]
+fn a_commit_build_whose_arm_archive_fails_keeps_none() {
+    let (big, small, arm) = (archive(), b"small".to_vec(), b"arm".to_vec());
+    let gh = mirror_with_arm(
+        big.clone(),
+        small.clone(),
+        b"not the listed arm zip".to_vec(),
+    );
+    let halves = Halves::new();
+    let error = client(&gh.web)
+        .download_commit_build(
+            &with_arm(&big, &small, &arm),
+            &halves.big,
+            &halves.small,
+            Some(&halves.arm),
+            &mut keep_going,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&error, GithubError::Damaged { name, .. } if name == ARM_ZIP),
+        "{error:?}"
+    );
+    halves.assert_empty();
+}
+
+#[test]
+fn a_cancel_in_the_arm_archive_keeps_none() {
+    let (big, small, arm) = (archive(), b"small".to_vec(), b"a made-up arm zip".to_vec());
+    let gh = mirror_with_arm(big.clone(), small.clone(), arm.clone());
+    let halves = Halves::new();
+    let stop_after = (big.len() + small.len() + 1) as u64;
+    let done = client(&gh.web)
+        .download_commit_build(
+            &with_arm(&big, &small, &arm),
+            &halves.big,
+            &halves.small,
+            Some(&halves.arm),
+            &mut |now| {
+                if now.received >= stop_after {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(done, Download::Cancelled);
+    halves.assert_empty();
+}
+
+#[test]
+fn an_arm_archive_without_dxmt_s_checksum_is_not_asked_for() {
+    let (big, small, arm) = (archive(), b"small".to_vec(), b"arm".to_vec());
+    let gh = mirror_with_arm(big.clone(), small.clone(), arm.clone());
+    let halves = Halves::new();
+    let mut build = with_arm(&big, &small, &arm);
+    if let Some(arm64) = build.arm64.as_mut() {
+        arm64.sha256 = "not a checksum".into();
+    }
+    assert_eq!(
+        client(&gh.web)
+            .download_commit_build(
+                &build,
+                &halves.big,
+                &halves.small,
+                Some(&halves.arm),
+                &mut keep_going
+            )
+            .unwrap_err(),
+        GithubError::NoChecksum {
+            name: ARM_ZIP.into()
+        }
+    );
+    assert!(gh.web.seen().is_empty());
     halves.assert_empty();
 }

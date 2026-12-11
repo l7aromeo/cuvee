@@ -6,7 +6,8 @@ use super::*;
 use crate::digest;
 use crate::github::testing::{answer_at, answers, release_archive_at};
 use crate::github::{
-    DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, ReleaseAsset, RunArtifact,
+    DxmtBuilds, DxmtCommitBuild, DxmtRelease, GithubClient, IntelOnlyBuild, ReleaseAsset,
+    RunArtifact,
 };
 use crate::net::Download;
 use crate::testing::sample_tempdir;
@@ -54,6 +55,7 @@ fn commit(run_id: u64, sha: &str) -> DxmtCommitBuild {
         run_id,
         x86_64: artifact("a"),
         x86: artifact("b"),
+        arm64: None,
     }
 }
 
@@ -69,12 +71,19 @@ fn answers_read_back_as_the_builds_they_list() {
     let mut current = release("v0.81", Some("c".repeat(64)));
     current.asset.name = "dxmt-v0.81.tar.gz".into();
     let releases = vec![current, release("v0.80", None)];
+    let mut with_arm = commit(43, &"1".repeat(40));
+    with_arm.arm64 = Some(with_arm.x86.clone());
     let commits = vec![
-        commit(43, &"1".repeat(40)),
+        with_arm,
         commit(42, &"2".repeat(40)),
         commit(41, &"3".repeat(40)),
     ];
     write_answers(&root, &releases, &commits);
+    let intel_only = |run_id, sha: &str| IntelOnlyBuild {
+        sha: sha.repeat(40),
+        run_id,
+        why: "DXMT's run has no clang-release-arm64ec-windows-cross".into(),
+    };
     let listed = GithubClient::on_sample_disk(&root)
         .unwrap()
         .list_dxmt_builds()
@@ -85,6 +94,7 @@ fn answers_read_back_as_the_builds_they_list() {
             releases,
             commits,
             withheld: Vec::new(),
+            intel_only: vec![intel_only(42, "2"), intel_only(41, "3")],
             withheld_releases: Vec::new(),
         }
     );

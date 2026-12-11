@@ -19,8 +19,8 @@ mod listing;
 pub use error::GithubError;
 pub use http::GithubClient;
 pub use listing::{
-    DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, ReleaseAsset, RunArtifact, WithheldBuild,
-    WithheldRelease,
+    DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtRelease, IntelOnlyBuild, ReleaseAsset, RunArtifact,
+    WithheldBuild, WithheldRelease,
 };
 
 #[cfg(any(test, feature = "test-support"))]
