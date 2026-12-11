@@ -31,6 +31,10 @@ Fixes go into the next release. Only the latest release is supported.
 - The patching engine: what it writes, where, and what it refuses. Examples:
   a way to make it write outside the runner it was pointed at, patch a
   binary it does not recognise, or restore a file onto another build.
+- The block Cuvee adds to CrossOver's launcher script (`bin/wine`) to start
+  launcher apps with the bottle's variables: anything that makes it open a
+  program other than that launcher app, pass variables other than the
+  bottle's, or open it again and again.
 - The Apple sign-in: anything that lets the password reach Cuvee, lets the
   sign-in page load from a host that is not Apple's, or puts the session
   cookies anywhere but the Keychain, including a log.
