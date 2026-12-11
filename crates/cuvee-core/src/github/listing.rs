@@ -9,7 +9,8 @@ use serde_json::{Map, Value};
 
 /// A release archive's name for a tag as DXMT's CI packs it, which
 /// releases carry from v0.81: one archive per release, holding the 64-bit
-/// and 32-bit DLLs and winemetal.so, plus ARM64 builds Cuvee leaves out.
+/// and 32-bit DLLs and winemetal.so, plus the ARM64 builds Arm bottles
+/// load.
 pub(crate) fn archive_name(tag: &str) -> String {
     format!("dxmt-{tag}.tar.gz")
 }
