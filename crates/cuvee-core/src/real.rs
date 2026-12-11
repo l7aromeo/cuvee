@@ -6,8 +6,9 @@
 //! - `CUVEE_ORIGINALS`: folder with the untouched `winemac.so`, `win32u.so`,
 //!   `D3DMetal` and `CodeResources` of CrossOver Preview 27.0.0.41303;
 //! - `CUVEE_CROSSOVER_APP`: that CrossOver install, for its D3DMetal
-//!   framework and its files as the first patch scripts left them, and
-//!   for what games see in it, read in place;
+//!   framework and its files as the first patch scripts left them, for
+//!   its arm64 Wine (`lib/wine/aarch64-unix`), copied, and for what games
+//!   see in it, read in place;
 //! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so, in its data folder, which
 //!   what games see is read from in place;
 //! - `CUVEE_YAAGL_APP`: Yaagl's launcher app, whose Wine build list is
@@ -1471,6 +1472,118 @@ fn crossover_26_wine_is_its_own_known_build() {
     // win32u.so: its one site, as in Preview.
     let sites = sites::win32u(&ID, &[]).unwrap();
     assert_eq!(Inspection::of(win32u, &sites).state, FileState::Original);
+}
+
+/// SHA-256 of CrossOver Preview 27.0.0.41303's arm64 winemac.so and
+/// win32u.so as CodeWeavers ships them.
+const ARM64_WINEMAC: &str = "1b7e0ef5a407c7b2b64d668eebf8a18a30eec9dcb42840a4d34aeec87de6489d";
+const ARM64_WIN32U: &str = "a71559d86bba3965ead5609ec1d80f9ff8dfd26810391bebf9a0a50ad5111a18";
+const ARM64_UNIX: &str = "Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix";
+
+#[test]
+fn crossover_27_arm64_wine_is_patched_on_a_copy_and_put_back() {
+    let test = "crossover_27_arm64_wine";
+    let real = real_app().join(ARM64_UNIX);
+    let (winemac, win32u) = (real.join("winemac.so"), real.join("win32u.so"));
+    if !have(test, &[winemac.clone(), win32u.clone()]) {
+        return;
+    }
+    let shipped = (fs::read(&winemac).unwrap(), fs::read(&win32u).unwrap());
+    if crate::digest::sha256_hex(&shipped.0) != ARM64_WINEMAC
+        || crate::digest::sha256_hex(&shipped.1) != ARM64_WIN32U
+    {
+        eprintln!("SKIPPED {test}: its arm64 Wine is not Preview 27.0.0.41303's as shipped");
+        return;
+    }
+    let dir = tempdir();
+    let app = dir.path().join(APP_NAME);
+    let unix = app.join(ARM64_UNIX);
+    fs::create_dir_all(&unix).unwrap();
+    fs::create_dir_all(app.join(WINE_UNIX)).unwrap();
+    let mut info = plist::Dictionary::new();
+    info.insert(
+        "CFBundleIdentifier".into(),
+        "com.codeweavers.CrossOver".into(),
+    );
+    info.insert("CFBundleVersion".into(), "27.0.0.41303".into());
+    plist::Value::Dictionary(info)
+        .to_file_xml(app.join("Contents/Info.plist"))
+        .unwrap();
+    fs::copy(&winemac, unix.join("winemac.so")).unwrap();
+    fs::copy(&win32u, unix.join("win32u.so")).unwrap();
+    let mut paths = Paths::under_home(&dir.path().join("home"));
+    paths.applications = vec![dir.path().to_path_buf()];
+    let engine = Engine::new(paths).with_process_probe(Box::new(Idle));
+    let install = engine.inspect_crossover(&app).unwrap();
+
+    // Judged by the arm64 layout, the third, and patched there and signed.
+    let layouts = sites::winemac_layouts(&ID, &[]).unwrap();
+    let seen = Inspection::of_layouts(shipped.0.clone(), &layouts);
+    assert_eq!((seen.state.clone(), seen.layout), (FileState::Original, 2));
+    let site = seen.site_ranges()[0].clone();
+    let report = engine.apply_wine_identity(&install, &ID).unwrap();
+    let arm64: Vec<_> = report
+        .files
+        .iter()
+        .filter(|f| f.label.ends_with("(arm64)"))
+        .map(|f| (f.label.as_str(), f.after.clone()))
+        .collect();
+    assert_eq!(
+        arm64,
+        [
+            ("winemac.so (arm64)", FileState::Patched),
+            ("win32u.so (arm64)", FileState::Patched)
+        ]
+    );
+    let patched = fs::read(unix.join("winemac.so")).unwrap();
+    assert_eq!(&patched[site.clone()], layouts[2][0].current.as_slice());
+
+    // The site disassembles to the store, and its branch lands on the
+    // instruction right after it.
+    let text = macho::Image::parse(&patched).unwrap();
+    let text = text.section("__TEXT", "__text").unwrap();
+    let address = |offset: usize| offset as u64 - u64::from(text.offset) + text.addr;
+    let otool = Command::new("/usr/bin/otool")
+        .arg("-tv")
+        .arg(unix.join("winemac.so"))
+        .output()
+        .unwrap();
+    let listing = String::from_utf8(otool.stdout).unwrap();
+    let at = |offset: usize| format!("{:016x}\t", address(offset));
+    let from = |offset: usize| -> Vec<&str> {
+        listing
+            .lines()
+            .skip_while(|line| !line.starts_with(&at(offset)))
+            .collect()
+    };
+    // Eight instructions, then the name otool reads as instructions too.
+    let code = &from(site.start)[..8];
+    let after = from(site.end)[0];
+    eprintln!("{test}: the patched site's code and the instruction after the site:");
+    for line in code.iter().chain([&after]) {
+        eprintln!("  {line}");
+    }
+    let expected = [
+        "ldr\tq0, ".to_owned(),
+        "stur\tq0, [x26, #0x8]".to_owned(),
+        "ldr\tx10, ".to_owned(),
+        "str\tx10, [x26, #0x18]".to_owned(),
+        format!("mov\tw10, #{:#x}", ID.vendor_id),
+        format!("mov\tw11, #{:#x}", ID.device_id),
+        "stp\tw10, w11, [x26, #0x88]".to_owned(),
+        format!("b\t{:#x}", address(site.end)),
+    ];
+    for (line, want) in code.iter().zip(&expected) {
+        assert!(line.contains(want.as_str()), "{line:?} lacks {want:?}");
+    }
+    assert!(after.contains("tbnz\tw24, #0x0"), "{after}");
+    let name = ID.winemac_name().unwrap();
+    assert_eq!(&patched[site.end - name.len()..site.end], name.as_slice());
+
+    // Restore puts both files back as shipped.
+    engine.restore_wine_identity(&install, &ID).unwrap();
+    assert_eq!(fs::read(unix.join("winemac.so")).unwrap(), shipped.0);
+    assert_eq!(fs::read(unix.join("win32u.so")).unwrap(), shipped.1);
 }
 
 /// SHA-256 of CrossOver 26.3.0.39832's DXMT nvapi64.dll, DXMT v0.72's, as
