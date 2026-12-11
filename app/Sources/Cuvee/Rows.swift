@@ -184,6 +184,9 @@ struct PatchRow: View {
         if case .unavailable(let reason) = eligibility, !hidesReason {
             lines.append(Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange))
         }
+        if case .keeps(let state) = eligibility, !hidesReason {
+            lines.append(Note(text: state, symbol: "info.circle", tint: .secondary))
+        }
         if let note { lines.append(Note(text: note, symbol: "info.circle", tint: .secondary)) }
         // What ticking it again does, until it is ticked.
         if case .redo(let sentence) = eligibility, queued == nil {
@@ -205,6 +208,7 @@ struct PatchRow: View {
         case .available, .change: [badge.text, queued].compactMap { $0 }.joined(separator: ". ")
         case .redo(let why): "\(badge.text). \(queued ?? why)"
         case .unavailable(let why): "\(badge.text). Unavailable: \(why)"
+        case .keeps(let state): "\(badge.text). \(state)"
         }
     }
 }

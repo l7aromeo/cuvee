@@ -339,7 +339,9 @@ private struct BottleRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(bottle.name).font(PageType.body.weight(.medium)).foregroundStyle(Palette.ink)
-                Text("\(bottle.backendTitle) · \(bottle.path.path(percentEncoded: false).abbreviatingHome)")
+                Text(
+                    "\(bottle.kindTitle(armBottles: runner.armBottles)) · "
+                        + bottle.path.path(percentEncoded: false).abbreviatingHome)
                     .font(PageType.secondary)
                     .foregroundStyle(Palette.secondaryInk)
                     .lineLimit(1)
@@ -386,6 +388,9 @@ private struct BottleRow: View {
         PatchSection.allCases.filter { model.bottles(in: $0).contains(bottle) }
     }
 
+    /// The badge of an Arm bottle that keeps CrossOver's own DXMT.
+    static let keepsCrossOversDXMT = "CrossOver's DXMT"
+
     private static func copier(_ section: PatchSection) -> DLLCopier {
         section == .gptk ? .gptk : .dxmt
     }
@@ -397,6 +402,11 @@ private struct BottleRow: View {
     }
 
     private func badge(_ section: PatchSection) -> StateBadge {
+        // A bottle that keeps what it has shows that, not files Cuvee
+        // never meant to change.
+        if case .keeps = model.eligibility(of: bottle, in: section) {
+            return StateBadge(text: Self.keepsCrossOversDXMT, symbol: "checkmark.circle", tint: .secondary)
+        }
         let copier = Self.copier(section)
         if let other = bottle.replacement(of: copier) {
             return StateBadge(

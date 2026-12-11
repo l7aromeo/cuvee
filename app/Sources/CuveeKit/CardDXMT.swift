@@ -125,7 +125,7 @@ extension AppModel {
         return switch eligibility {
         case .change(let phrase): phrase
         case .redo: "do it again from scratch"
-        case .available, .unavailable: "apply"
+        case .available, .unavailable, .keeps: "apply"
         }
     }
 

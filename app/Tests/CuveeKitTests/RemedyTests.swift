@@ -52,7 +52,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
                 .bottleDxmt(bottle: "/Bottles/Games"),
                 .setting(setting: "D3DM_DEVICE_ID", file: "/Bottles/Games/cxbottle.conf"),
                 .bottleGptk(bottle: "/Bottles/Games"),
-            ], leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil)
+            ], leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil, arch: nil)
     ])
     let games = URL(filePath: "/Bottles/Games", directoryHint: .isDirectory)
     #expect(
@@ -180,7 +180,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
             driver: nil, whyUnknown: nil, verdict: .other, shortOfCard: "differs", runnerWide: false, oldDriver: false,
             folders: [],
             remedies: [.card(card: .rtx4090), .otherDxmtBuild], leftAsIs: why, tells: "RTX 4090", unsupported: nil,
-            namedGames: nil)
+            namedGames: nil, arch: nil)
     ])
     let games = BackendEngine.gamesSee(seen)
     #expect(games.readings.first?.leftAsIs == why)

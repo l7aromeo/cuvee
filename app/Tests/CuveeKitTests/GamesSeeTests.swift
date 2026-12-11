@@ -278,28 +278,28 @@ private let runnerWine = LayerReading(
             layer: .wineDevices, backend: nil, source: "winemac.so", card: "NVIDIA GeForce RTX 5090", vendorId: 0x10DE,
             deviceId: 0x2B85, driver: "32.0.19.9999", whyUnknown: nil, verdict: .tells, shortOfCard: nil,
             runnerWide: false, oldDriver: false, folders: [], remedies: [], leftAsIs: nil, tells: nil, unsupported: nil,
-            namedGames: nil),
+            namedGames: nil, arch: nil),
         LayerReport(
             layer: .dxgi, backend: .d3dMetal, source: "apple_gptk", card: nil, vendorId: 0x10DE, deviceId: 0x2684,
             driver: "32.0.16.2124", whyUnknown: "from the bottle", verdict: .other, shortOfCard: dxgiShortOf5090,
             runnerWide: false, oldDriver: false, folders: ["apple_gptk", "apple_gptk3"], remedies: [.gpuIdentity],
             leftAsIs: nil,
-            tells: nil, unsupported: nil, namedGames: nil),
+            tells: nil, unsupported: nil, namedGames: nil, arch: nil),
         LayerReport(
             layer: .dxgi, backend: .dxmt, source: nil, card: nil, vendorId: nil, deviceId: nil, driver: nil,
             whyUnknown: "per bottle", verdict: .perBottle, shortOfCard: nil, runnerWide: false, oldDriver: false,
             folders: [],
-            remedies: [], leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil),
+            remedies: [], leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil, arch: nil),
         LayerReport(
             layer: .nvapi, backend: .dxmt, source: "lib/dxmt", card: "RTX 4090", vendorId: nil, deviceId: nil,
             driver: "999.99 (r57218_000)", whyUnknown: nil, verdict: .other, shortOfCard: shortOf5090,
             runnerWide: true, oldDriver: true, folders: [], remedies: [.dxmt], leftAsIs: nil, tells: nil,
-            unsupported: Unsupported(file: "nvapi64.dll", detail: "its card name is found 2 times"), namedGames: nil),
+            unsupported: Unsupported(file: "nvapi64.dll", detail: "its card name is found 2 times"), namedGames: nil, arch: nil),
         LayerReport(
             layer: .nvapi, backend: .d3dMetal, source: nil, card: nil, vendorId: nil, deviceId: nil, driver: nil,
             whyUnknown: "gone", verdict: .unread, shortOfCard: nil, runnerWide: false, oldDriver: false, folders: [],
             remedies: [],
-            leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil),
+            leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil, arch: nil),
     ])
     #expect(
         BackendEngine.gamesSee(seen).readings == [
@@ -816,7 +816,7 @@ private struct FailingGamesSee: PatchEngine {
             driver: nil, whyUnknown: Sample.wineNamesMac, verdict: .other,
             shortOfCard: "Wine reports the Apple GPU, not the RTX 4090.", runnerWide: false, oldDriver: false,
             folders: [],
-            remedies: [.gpuIdentity], leftAsIs: nil, tells: "Apple GPU", unsupported: nil, namedGames: nil)
+            remedies: [.gpuIdentity], leftAsIs: nil, tells: "Apple GPU", unsupported: nil, namedGames: nil, arch: nil)
     ])
     let games = BackendEngine.gamesSee(seen)
     #expect(games.tells(of: .wine) == Sample.macGPU)
@@ -846,4 +846,40 @@ private struct FailingGamesSee: PatchEngine {
     var runner = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     runner.gptkFolders = [GPTKFolder(name: "apple_gptk3", version: nil, identity: .unsupported(reason: "Gone."))]
     #expect(model.identityLeftOut(of: runner) == ["D3DMetal (apple_gptk3): not supported yet, left as shipped."])
+}
+
+/// A CrossOver whose Intel and Arm files tell otherwise has a reading of
+/// each: the chip's tooltip and the lines under the pills name whose
+/// bottles each is for.
+@Test func readingsOfIntelAndArmBottlesSayWhoseTheyAre() {
+    let seen = GamesSee(readings: [
+        LayerReading(layer: .wine, card: "RTX 5090", verdict: .tells, tells: "RTX 5090", arch: .intel),
+        LayerReading(layer: .wine, whyUnknown: "winemac.so is missing.", arch: .arm),
+        LayerReading(
+            layer: .nvapi, backend: .dxmt, card: "RTX 5090", verdict: .tells, tells: "RTX 5090", arch: .intel),
+        LayerReading(
+            layer: .nvapi, backend: .dxmt, card: "RTX 4090", verdict: .tells, tells: "RTX 4090", arch: .arm),
+    ])
+    #expect(
+        seen.help(of: .wine)
+            == "Wine for Intel bottles: Tells RTX 5090.\nWine for Arm bottles: winemac.so is missing.")
+    #expect(
+        seen.help(of: .nvapi)
+            == "DXMT for Intel bottles: Tells RTX 5090.\nDXMT for Arm bottles: Tells RTX 4090.")
+    #expect(seen.notes.isEmpty)
+    let unread = GamesSee(readings: [
+        LayerReading(layer: .wine, whyUnknown: "win32u.so is missing.", arch: .intel),
+        LayerReading(layer: .wine, whyUnknown: "winemac.so is missing.", arch: .arm),
+    ])
+    #expect(
+        unread.notes == ["Wine for Intel bottles: win32u.so is missing.", "Wine for Arm bottles: winemac.so is missing."])
+}
+
+@Test func theEnginesProcessorOfAReadingComesAcross() {
+    let report = CuveeBackend.LayerReport(
+        layer: .wineDevices, backend: nil, source: nil, card: nil, vendorId: nil, deviceId: nil, driver: nil,
+        whyUnknown: "winemac.so is missing.", verdict: .unread, shortOfCard: nil, runnerWide: false,
+        oldDriver: false, folders: [], remedies: [], leftAsIs: nil, tells: nil, unsupported: nil, namedGames: nil,
+        arch: .arm)
+    #expect(BackendEngine.gamesSee(CuveeBackend.GamesSee(layers: [report])).readings.first?.arch == .arm)
 }

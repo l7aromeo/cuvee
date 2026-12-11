@@ -74,11 +74,12 @@ private final class InstallBridge: CuveeEngine, @unchecked Sendable {
 }
 
 private func view(
-    source: DxmtSource, nvapi: NvapiIdentity = .patched(card: .rtx4090), d3d12: Bool = false, originalKept: Bool = true
+    source: DxmtSource, nvapi: NvapiIdentity = .patched(card: .rtx4090), d3d12: Bool = false, originalKept: Bool = true,
+    arm64: DxmtArmView? = nil
 ) -> DxmtView {
     DxmtView(
         dir: "/Apps/CrossOver.app/lib/dxmt", source: source, nvapi: nvapi, d3d12: d3d12, originalKept: originalKept,
-        dlls: [])
+        arm64: arm64, dlls: [])
 }
 
 private let crossOver = URL(filePath: "/Apps/CrossOver.app", directoryHint: .isDirectory)
@@ -265,6 +266,37 @@ func aDXMTFolderReadsAsItsSource(_ source: DxmtSource, _ state: ComponentState) 
     // Kept, or not Cuvee's: nothing to warn of.
     #expect(BackendEngine.dxmtNotes(view(source: .cuvee(build: "v0.80")), kind: .crossover).count == 1)
     #expect(BackendEngine.dxmtNotes(view(source: .vendor, originalKept: false), kind: .crossover).count == 1)
+}
+
+/// A CrossOver running Arm bottles: its NVAPI note covers both when they
+/// tell alike, else names Arm bottles'; Arm bottles kept on CrossOver's own
+/// DXMT are a state with its way forward; a runner without Arm bottles
+/// says nothing of them.
+@Test func theNotesSayWhatArmBottlesGet() {
+    func notes(_ arm: DxmtArmView, d3d12: Bool = false, armBottles: Bool = true) -> [String] {
+        BackendEngine.dxmtNotes(
+            view(source: .cuvee(build: "v0.81"), nvapi: .patched(card: .rtx5090), d3d12: d3d12, arm64: arm),
+            kind: .crossover, armBottles: armBottles)
+    }
+    let alike = DxmtArmView(nvapi: .patched(card: .rtx5090), d3d12: false, crossoverSOwn: false)
+    #expect(notes(alike) == ["Its NVAPI tells the RTX 5090, for Intel and Arm bottles."])
+    #expect(notes(alike, armBottles: false) == ["Its NVAPI tells the RTX 5090."])
+    let other = DxmtArmView(nvapi: .asShipped(why: "its branch is found 1 times"), d3d12: true, crossoverSOwn: false)
+    #expect(
+        notes(other, d3d12: true) == [
+            "Its NVAPI tells the RTX 5090.",
+            "For Arm bottles: Its NVAPI is as DXMT ships it: its branch is found 1 times",
+            "Direct3D 12 is installed for Intel and Arm bottles.",
+        ])
+    #expect(notes(other).last == "Direct3D 12 is installed for Arm bottles.")
+    let kept = DxmtArmView(nvapi: .patched(card: .rtx4090), d3d12: true, crossoverSOwn: true)
+    #expect(
+        notes(kept, d3d12: true) == [
+            "Its NVAPI tells the RTX 5090.",
+            "Arm bottles keep CrossOver's own DXMT, since this build has no Arm files. "
+                + "Installing a DXMT build with Arm files gives them Cuvee's.",
+            "Direct3D 12 is installed.",
+        ])
 }
 
 @Test func restoreCanPutBackTheRunnersOwnDXMTUnlessAnEarlierToolsWasReplaced() {

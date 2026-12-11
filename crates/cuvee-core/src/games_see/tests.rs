@@ -2751,3 +2751,21 @@ fn an_arm_bottle_whose_crossover_s_dxmt_has_no_arm_files_says_so() {
         LayerReport::unknown(Layer::Nvapi, DXMT, None, NO_DXMT_ARM)
     );
 }
+
+/// CrossOver offers DXVK to Arm bottles too, its x86_64 DLLs emulated:
+/// such a bottle runs, read as any DXVK bottle, its Wine from the Arm side.
+#[test]
+fn an_arm_bottle_on_dxvk_runs_as_any_dxvk_bottle() {
+    let b = Bottle::arm("\"CX_GRAPHICS_BACKEND\" = \"dxvk\"\n");
+    let layers = b.see();
+    assert_eq!(
+        row(&layers, Layer::WineDevices, None).source,
+        Some(b.c.lib().join("wine/aarch64-unix").join(WINEMAC))
+    );
+    let dxvk = Some(Backend::Other("dxvk".into()));
+    for layer in [Layer::Dxgi, Layer::Nvapi] {
+        let why = row(&layers, layer, dxvk.clone()).why_unknown.unwrap();
+        assert!(why.starts_with("This bottle runs games with DXVK"), "{why}");
+        assert_ne!(why, NO_D3DMETAL_ARM);
+    }
+}

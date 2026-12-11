@@ -77,7 +77,7 @@ extension AppModel {
         return switch eligibility(of: runner, in: .wine) {
         case .change(let phrase): Self.sentence(phrase)
         case .redo: "Patches it again from scratch as the \(card)."
-        case .available, .unavailable: "Makes it report the \(card)."
+        case .available, .unavailable, .keeps: "Makes it report the \(card)."
         }
     }
 
@@ -105,7 +105,7 @@ extension AppModel {
         switch eligibility(of: runner, in: section) {
         case .change(let phrase): return Self.sentence(phrase)
         case .redo: return "Installs it again from scratch."
-        case .available, .unavailable:
+        case .available, .unavailable, .keeps:
             let wanted =
                 section == .gptk ? chosenGPTKVersion(for: runner)?.version : chosenDXMTBuild(for: runner)?.shortName
             return wanted.map { "Installs \($0)." } ?? "Installs it."
