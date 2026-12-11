@@ -17,10 +17,16 @@ use crate::fsx;
 use crate::gptk::mirror::{Copier, MirroredDll};
 use crate::identity::{Card, GpuIdentity};
 use crate::report::FileState;
-use crate::runner::RunnerKind;
+use crate::runner::{Arch, RunnerKind};
 
 const CONFIG_FILE: &str = "cxbottle.conf";
 const ENV_SECTION: &str = "[EnvironmentVariables]";
+/// The section naming the bottle's Wine, as `bin/wine` reads it.
+const BOTTLE_SECTION: &str = "[Bottle]";
+/// The Wine a bottle runs: `bin/wine` takes `arm64` as an Arm bottle and
+/// any other value, or none, as Intel.
+const WINE_ARCH_KEY: &str = "WineArch";
+const WINE_ARCH_ARM: &str = "arm64";
 const BACKEND_KEY: &str = "CX_GRAPHICS_BACKEND";
 pub(crate) const D3DMETAL_ID_KEY: &str = "D3DM_DEVICE_ID";
 pub(crate) const D3DMETAL_NAME_KEY: &str = "D3DM_DEVICE_DESCRIPTION";
@@ -100,6 +106,8 @@ pub struct Bottle {
     /// The runner family the bottle belongs to: jobs on a runner take the
     /// bottles of its family.
     pub family: RunnerKind,
+    /// The processor the bottle's Wine runs on.
+    pub arch: Arch,
     /// Whether the bottle trusts the root of Cuvee's signing chain, which
     /// the GPTK and DXMT DLLs Cuvee signs need. Filled by the engine, which
     /// knows where the root and the records are kept.
@@ -126,6 +134,8 @@ pub struct Bottle {
 pub(crate) struct GpuSettings {
     /// The bottle's cxbottle.conf.
     pub config: PathBuf,
+    /// The processor the bottle's Wine runs on.
+    pub arch: Arch,
     pub backend: Backend,
     /// DXMT_ENABLE_NVEXT is "1".
     pub nvidia_extension: bool,
@@ -149,6 +159,7 @@ pub(crate) fn gpu_settings(dir: &Path) -> Result<GpuSettings> {
     let env = conf.env();
     let value = |key: &str| env.as_ref().and_then(|e| e.value(key)).map(str::to_owned);
     Ok(GpuSettings {
+        arch: conf.arch(),
         backend: value(BACKEND_KEY).map_or(Backend::Unset, |name| Backend::from_name(&name)),
         nvidia_extension: value(DXMT_NVIDIA_SWITCH.0).as_deref() == Some(DXMT_NVIDIA_SWITCH.1),
         nvidia_extension_written: value(DXMT_NVIDIA_SWITCH.0).is_some(),
@@ -211,6 +222,7 @@ fn unreadable(dir: &Path, error: &Error) -> Bottle {
         },
         card: None,
         family: RunnerKind::CrossOver,
+        arch: Arch::Intel,
         trusts_cuvee_ca: FileState::Missing,
         mirrored_dlls: Vec::new(),
         restorable: Vec::new(),
@@ -242,6 +254,7 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
             },
             card: None,
             family: RunnerKind::CrossOver,
+            arch: conf.arch(),
             trusts_cuvee_ca: FileState::Missing,
             mirrored_dlls: Vec::new(),
             restorable: Vec::new(),
@@ -294,6 +307,7 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
         identity,
         card,
         family: RunnerKind::CrossOver,
+        arch: conf.arch(),
         trusts_cuvee_ca: FileState::Missing,
         mirrored_dlls: Vec::new(),
         restorable: Vec::new(),
@@ -534,7 +548,12 @@ impl Conf {
     }
 
     fn env(&self) -> Option<Env> {
-        let header = self.lines.iter().position(|l| l.trim() == ENV_SECTION)?;
+        self.section(ENV_SECTION)
+    }
+
+    /// The entries of the section headed `header`.
+    fn section(&self, header: &str) -> Option<Env> {
+        let header = self.lines.iter().position(|l| l.trim() == header)?;
         let start = header + 1;
         let end = self.lines[start..]
             .iter()
@@ -544,6 +563,14 @@ impl Conf {
             .filter_map(|i| env_entry(&self.lines[i]).map(|(n, v)| (n, i, v)))
             .collect();
         Some(Env { start, entries })
+    }
+
+    /// The processor the bottle's Wine runs on.
+    fn arch(&self) -> Arch {
+        let arm = self
+            .section(BOTTLE_SECTION)
+            .is_some_and(|bottle| bottle.value(WINE_ARCH_KEY) == Some(WINE_ARCH_ARM));
+        if arm { Arch::Arm } else { Arch::Intel }
     }
 
     fn env_line(&self, name: &str, value: &str) -> String {

@@ -1092,6 +1092,7 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
         identity: core::BottleIdentity::Set,
         card: Some(core::Card::Rtx4080),
         family: core::RunnerKind::CrossOver,
+        arch: core::Arch::Intel,
         trusts_cuvee_ca: core::FileState::Patched,
         mirrored_dlls: vec![core::MirroredDll {
             file: core::FileReport {
@@ -1445,6 +1446,7 @@ fn a_dxmt_job_report_crosses_whole() {
                 },
                 d3d12: true,
                 original_kept: true,
+                arm64: None,
                 dlls: vec![core::DllSignature {
                     label: "dxgi.dll".into(),
                     path: "/made/up/Yaagl OS/dxmt/dxgi.dll".into(),
@@ -1683,6 +1685,7 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
             vendor: 0x106b,
             device: Some(0),
         }]),
+        arch: None,
     });
     assert_eq!(
         report,
@@ -1779,6 +1782,7 @@ fn an_unknown_layer_keeps_the_engine_s_sentence_and_every_layer_its_kind() {
             tells: None,
             unsupported: None,
             named_games: None,
+            arch: None,
         })
         .collect(),
     });

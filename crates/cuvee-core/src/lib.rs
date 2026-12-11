@@ -63,7 +63,7 @@ pub use apple::{
 };
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
 pub use crossover::{ProcessProbe, QuitOutcome, QuitResult, WineProcess};
-pub use dxmt::{DxmtError, DxmtSource, DxmtView, NVAPI_AS_SHIPPED, NvapiIdentity};
+pub use dxmt::{DxmtArmView, DxmtError, DxmtSource, DxmtView, NVAPI_AS_SHIPPED, NvapiIdentity};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
 pub use games_see::{

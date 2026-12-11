@@ -1808,3 +1808,76 @@ fn an_arm64_nvapi_that_cannot_tell_the_card_is_partly_done_with_why() {
         }
     );
 }
+
+impl Setup {
+    /// An Arm bottle using DXMT, as CrossOver 27 makes one.
+    fn arm_bottle(&self, name: &str) -> PathBuf {
+        let dir = self.bottle(name, DXMT_ENV);
+        let conf = dir.join("cxbottle.conf");
+        let text = fs::read_to_string(&conf).unwrap();
+        fs::write(&conf, format!("[Bottle]\n\"WineArch\" = \"arm64\"\n{text}")).unwrap();
+        dir
+    }
+}
+
+#[test]
+fn an_arm_bottle_gets_dxmt_s_arm64_nvidia_dlls() {
+    let setup = arm64_release(&Dll::arm64x().bytes());
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let arm = setup.arm_bottle("Arm");
+    let intel = setup.bottle("Intel", DXMT_ENV);
+    let sink = Recorder::new(None);
+    let report = setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            &[arm.clone(), intel.clone()],
+            &sink,
+        )
+        .unwrap();
+    assert!(
+        report
+            .bottles
+            .iter()
+            .all(|b| b.outcome == TargetOutcome::Done),
+        "{report:?}"
+    );
+    let dxmt = runners
+        .crossover
+        .join("Contents/SharedSupport/CrossOver/lib/dxmt");
+    for (bottle, folder) in [(&arm, "aarch64-windows"), (&intel, "x86_64-windows")] {
+        for dll in MIRRORED {
+            assert_eq!(
+                fs::read(system32(bottle, dll)).unwrap(),
+                fs::read(dxmt.join(folder).join(dll)).unwrap(),
+                "{} {dll}",
+                bottle.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn an_arm_bottle_is_left_alone_when_the_crossover_has_no_arm_dxmt() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let arm = setup.arm_bottle("Arm");
+    let before = snapshot(&arm);
+    let sink = Recorder::new(None);
+    let report = setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&arm),
+            &sink,
+        )
+        .unwrap();
+    assert_eq!(
+        report.bottles[0].outcome,
+        TargetOutcome::Refused {
+            reason: NO_ARM_DXMT.into()
+        }
+    );
+    assert_eq!(snapshot(&arm), before);
+}

@@ -204,11 +204,13 @@ impl Place {
     }
 
     /// Where this runner's DXMT folder holds the 64-bit `dll`.
-    pub(crate) fn dll_64(&self, dll: &str) -> PathBuf {
-        if self.flat() {
-            self.dir.join(dll)
-        } else {
-            self.dir.join(X86_64_WINDOWS).join(dll)
+    /// Where the folder holds `dll` for `arch` bottles; `None` when it
+    /// has no build for them: a flat folder holds Intel's alone.
+    pub(crate) fn dll_for(&self, arch: Arch, dll: &str) -> Option<PathBuf> {
+        match arch {
+            Arch::Intel if self.flat() => Some(self.dir.join(dll)),
+            Arch::Intel => Some(self.dir.join(X86_64_WINDOWS).join(dll)),
+            Arch::Arm => self.arm64_in(&self.dir).map(|folder| folder.join(dll)),
         }
     }
 

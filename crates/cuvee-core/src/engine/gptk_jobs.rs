@@ -67,7 +67,7 @@ use crate::jobs::{
 use crate::net::Download;
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState};
-use crate::runner::RunnerKind;
+use crate::runner::{Arch, RunnerKind};
 use crate::signing::{self, SigningError};
 
 /// Bytes one GPTK tree takes, with room to grow: 4.0 beta 3's measures
@@ -878,6 +878,13 @@ fn finished(
 
 /// Why a GPTK job leaves `bottle` alone whole, if it does.
 pub(super) fn left_alone(bottle: &Bottle) -> Option<String> {
+    if bottle.arch == Arch::Arm {
+        return Some(format!(
+            "The bottle “{}” is an Arm bottle, and D3DMetal does not run in Arm bottles, so GPTK \
+             leaves it alone.",
+            bottle.name
+        ));
+    }
     (bottle.backend == Backend::Dxmt).then(|| {
         format!(
             "The bottle “{}” runs games with DXMT, which brings its own nvapi64 and nvngx, so GPTK \

@@ -41,7 +41,7 @@ const WINDOWS_DIRS: [(&str, &str); 3] = [
     ("aarch64-windows", "arm64"),
 ];
 /// What names a file of Wine's arm64 build apart from its x86_64 twin.
-const ARM64_LABEL: &str = " (arm64)";
+pub(crate) const ARM64_LABEL: &str = " (arm64)";
 /// CrossOver's launcher script, relative to its shared support folder.
 const LAUNCHER: &str = "bin/wine";
 /// [`LAUNCHER`], for the launcher placed in a made-up bundle.

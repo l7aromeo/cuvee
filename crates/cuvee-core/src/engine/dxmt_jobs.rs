@@ -115,6 +115,10 @@ const CANCELLED_BEFORE: &str = "Cancelled before DXMT went in, so it was left as
 /// Why a bottle was left alone when a cancel came before its turn.
 const CANCELLED_BEFORE_BOTTLE: &str = "Cancelled before DXMT reached it, so it was left as it was.";
 /// Why a D3DMetal bottle takes none of DXMT's DLLs.
+/// Why an Arm bottle is left alone when the CrossOver whose DXMT it would
+/// take has no build for Arm bottles.
+const NO_ARM_DXMT: &str =
+    "This is an Arm bottle, and the CrossOver's DXMT has no Arm files to give it.";
 const D3DMETAL_BOTTLE: &str = "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK.";
 /// Why a bottle is left alone when no signing root is kept to trust.
 const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as it was.";
@@ -473,6 +477,11 @@ impl Engine {
                     match (&source, root) {
                         (Err(reason), _) => Err(TargetOutcome::refused(reason.clone())),
                         (Ok(_), None) => Err(TargetOutcome::refused(NO_ROOT)),
+                        (Ok((place, _)), Some(_))
+                            if place.dll_for(bottle.arch, MIRRORED[0]).is_none() =>
+                        {
+                            Err(TargetOutcome::refused(NO_ARM_DXMT))
+                        }
                         (Ok(source), Some(root)) => Ok((source, root)),
                     }
                 };
@@ -496,8 +505,11 @@ impl Engine {
                         let mut files = vec![trusted];
                         files.extend(self.dlss_on(&bottle.dir, SwitchStep::Dxmt));
                         for dll in MIRRORED {
+                            // The gate made sure the folder has a build
+                            // for the bottle's processor.
+                            let from = source.dll_for(bottle.arch, dll).unwrap_or_default();
                             files.push(if trusts {
-                                mirror.mirror(dll, &source.dll_64(dll), root, Copier::Dxmt)
+                                mirror.mirror(dll, &from, root, Copier::Dxmt)
                             } else {
                                 untouched(mirror.status(dll), NOT_TRUSTED)
                             });

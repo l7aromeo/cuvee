@@ -2006,3 +2006,33 @@ fn a_check_with_nothing_named_is_refused_as_a_run_is() {
     let error = f.engine().check_gptk(&[], &[]).unwrap_err();
     assert!(matches!(error, Error::NothingNamed), "{error:?}");
 }
+
+#[test]
+fn an_arm_bottle_is_left_alone_whole_whatever_its_backend() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let arm = f.bottle("Arm", "d3dmetal");
+    let conf = arm.join("cxbottle.conf");
+    let text = fs::read_to_string(&conf).unwrap();
+    fs::write(&conf, format!("[Bottle]\n\"WineArch\" = \"arm64\"\n{text}")).unwrap();
+    let before = Manifest::of_tree(&arm, None).unwrap();
+    let reason = "The bottle “Arm” is an Arm bottle, and D3DMetal does not run in Arm bottles, so GPTK leaves it alone.";
+    let engine = f.engine();
+    let sink = Recorder::default();
+    let report = f
+        .install_into(
+            &engine,
+            std::slice::from_ref(&app),
+            std::slice::from_ref(&arm),
+            &sink,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        bottle_outcomes(&report),
+        [TargetOutcome::Refused {
+            reason: reason.into()
+        }]
+    );
+    assert_eq!(Manifest::of_tree(&arm, None).unwrap(), before);
+}
