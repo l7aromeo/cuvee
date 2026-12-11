@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::authenticode::testing::AMD64;
 use crate::dxmt::nvapi::testing::Dll;
-use crate::dxmt::payload::testing::{builtin_dll, unix_lib, write_32, write_64};
+use crate::dxmt::payload::AARCH64_WINDOWS;
+use crate::dxmt::payload::testing::{builtin_dll, unix_lib, write_32, write_64, write_arm64};
 use crate::gptk::install::testing::signed_dll;
 use crate::patch::testing::FakeSigner;
 use crate::signing::testing::{earlier_tool_identity, foreign_identity, identity};
@@ -52,7 +53,49 @@ impl Fixture {
         payload
     }
 
+    /// The same build with an arm64 half, whose NVAPI is DXMT's, and with
+    /// an arm64 `d3d12.dll` when `arm64_d3d12`.
+    fn arm64_payload(&self, build: &str, arm64_d3d12: bool) -> DxmtPayload {
+        let source = self.tmp.path().join(format!("source-{build}"));
+        write_64(&source, false);
+        write_32(&source);
+        write_arm64(&source);
+        fs::write(
+            source.join(X86_64_WINDOWS).join(NVAPI),
+            Dll::shipped().bytes(),
+        )
+        .unwrap();
+        fs::write(
+            source.join(AARCH64_WINDOWS).join(NVAPI),
+            Dll::arm64x().bytes(),
+        )
+        .unwrap();
+        if arm64_d3d12 {
+            fs::write(
+                source.join(AARCH64_WINDOWS).join(D3D12),
+                builtin_dll(crate::pe::testing::ARM64),
+            )
+            .unwrap();
+        }
+        let payload = DxmtPayload::gather(&[&source], &self.tmp.path().join(build), build).unwrap();
+        crate::dxmt::sign(&payload, identity(), &FakeSigner::default()).unwrap();
+        payload
+    }
+
+    /// A CrossOver running Intel bottles only, as 26.3 does.
     fn crossover(&self) -> Place {
+        self.crossover_with(None)
+    }
+
+    /// A CrossOver running Arm bottles too, as 27 does.
+    fn crossover_arm(&self) -> Place {
+        let app = self.tmp.path().join("CrossOver.app");
+        self.crossover_with(Some(
+            app.join("Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix"),
+        ))
+    }
+
+    fn crossover_with(&self, wine_arm64_unix_dir: Option<PathBuf>) -> Place {
         let app = self.tmp.path().join("CrossOver.app");
         let install = CrossOverInstall {
             dxmt_dir: Some(app.join("Contents/SharedSupport/CrossOver/lib/dxmt")),
@@ -60,7 +103,7 @@ impl Fixture {
             name: CROSSOVER.into(),
             version: CROSSOVER_VERSION.into(),
             wine_unix_dir: None,
-            wine_arm64_unix_dir: None,
+            wine_arm64_unix_dir,
             gptk: Vec::new(),
         };
         Place::crossover(&self.paths, &install).unwrap()
@@ -544,6 +587,7 @@ fn the_dlls_are_listed_by_folder_with_their_signatures() {
     assert_eq!(
         labels,
         [
+            ("aarch64-windows/d3d11.dll".into(), SignatureState::Others),
             ("i386-windows/d3d11.dll".into(), SignatureState::Others),
             ("x86_64-windows/d3d11.dll".into(), SignatureState::Others),
             (
@@ -592,4 +636,145 @@ fn card_of(kind: RunnerKind) -> Card {
         RunnerKind::CrossOver => Card::Rtx5090,
         RunnerKind::Yaagl => Card::Rtx4090,
     }
+}
+
+#[test]
+fn a_crossover_with_arm_bottles_takes_the_build_s_arm64_half_and_gives_it_back() {
+    let fixture = Fixture::new();
+    let place = fixture.crossover_arm();
+    vendor_crossover(&place.dir);
+    write(
+        &place.dir.join(AARCH64_WINDOWS).join(NVAPI),
+        &Dll::arm64x().bytes(),
+    );
+    let original = files(&place.dir);
+    assert_eq!(fixture.view(&place).source, DxmtSource::Vendor);
+    let payload = fixture.arm64_payload(BUILD, false);
+
+    assert_eq!(fixture.install(&place, &payload, false), Ok(Done::Changed));
+
+    assert_eq!(files(&place.kept), original);
+    let arm64: Vec<String> = names(&place.dir)
+        .into_iter()
+        .filter(|name| name.starts_with("aarch64"))
+        .collect();
+    let mut expected: Vec<String> = [
+        "d3d10core.dll",
+        "d3d11.dll",
+        "dxgi.dll",
+        "nvapi64.dll",
+        "nvngx.dll",
+        "winemetal.dll",
+    ]
+    .iter()
+    .map(|name| format!("{AARCH64_WINDOWS}/{name}"))
+    .chain([format!("aarch64-unix/{UNIX_LIB}")])
+    .collect();
+    expected.sort();
+    assert_eq!(arm64, expected);
+    assert_eq!(
+        fs::read(place.dir.join(AARCH64_WINDOWS).join(NVAPI)).unwrap(),
+        fs::read(payload.nvapi_dll(Arch::Arm, RunnerKind::CrossOver, Card::Rtx5090)).unwrap()
+    );
+    assert_eq!(
+        fs::read(place.dir.join("aarch64-unix").join(UNIX_LIB)).unwrap(),
+        fs::read(&payload.unix_libs()[1]).unwrap()
+    );
+    let view = fixture.view(&place);
+    assert_eq!(
+        view.source,
+        DxmtSource::Cuvee {
+            build: BUILD.into()
+        }
+    );
+    assert_eq!(
+        view.arm64,
+        Some(DxmtArmView {
+            nvapi: NvapiIdentity::Patched {
+                card: Card::Rtx5090
+            },
+            d3d12: false,
+        })
+    );
+    assert!(
+        view.dlls
+            .iter()
+            .filter(|dll| dll.label.starts_with(AARCH64_WINDOWS))
+            .all(|dll| dll.state == SignatureState::Ours)
+    );
+
+    assert_eq!(fixture.restore(&place), Ok(Done::Changed));
+    assert_eq!(files(&place.dir), original);
+}
+
+#[test]
+fn a_build_without_arm_files_leaves_arm_bottles_the_dxmt_they_had() {
+    let fixture = Fixture::new();
+    let place = fixture.crossover_arm();
+    vendor_crossover(&place.dir);
+    let vendor_arm64 = files(&place.dir.join(AARCH64_WINDOWS));
+    let payload = fixture.payload(BUILD, false);
+    assert_eq!(fixture.install(&place, &payload, false), Ok(Done::Changed));
+    assert_eq!(files(&place.dir.join(AARCH64_WINDOWS)), vendor_arm64);
+    assert_eq!(
+        fs::read(place.dir.join("aarch64-unix").join(UNIX_LIB)).unwrap(),
+        b"vendor arm winemetal"
+    );
+}
+
+#[test]
+fn a_crossover_without_arm_bottles_takes_no_arm64_half() {
+    let fixture = Fixture::new();
+    let place = fixture.crossover();
+    vendor_crossover(&place.dir);
+    let vendor_arm64 = files(&place.dir.join(AARCH64_WINDOWS));
+    let payload = fixture.arm64_payload(BUILD, false);
+    assert_eq!(fixture.install(&place, &payload, false), Ok(Done::Changed));
+    assert_eq!(files(&place.dir.join(AARCH64_WINDOWS)), vendor_arm64);
+}
+
+#[test]
+fn an_arm64_d3d12_goes_in_only_when_asked() {
+    let fixture = Fixture::new();
+    let place = fixture.crossover_arm();
+    vendor_crossover(&place.dir);
+    let payload = fixture.arm64_payload(BUILD, true);
+    let arm64_d3d12 = |fixture: &Fixture| fixture.view(&place).arm64.map(|arm| arm.d3d12);
+    assert_eq!(fixture.install(&place, &payload, false), Ok(Done::Changed));
+    assert!(!place.dir.join(AARCH64_WINDOWS).join(D3D12).exists());
+    assert_eq!(arm64_d3d12(&fixture), Some(false));
+    assert_eq!(fixture.install(&place, &payload, true), Ok(Done::Changed));
+    assert!(place.dir.join(AARCH64_WINDOWS).join(D3D12).is_file());
+    assert_eq!(arm64_d3d12(&fixture), Some(true));
+    // This build has no x86_64 one.
+    assert!(!fixture.view(&place).d3d12);
+}
+
+#[test]
+fn a_folder_without_an_arm64_side_shows_none() {
+    let fixture = Fixture::new();
+    let place = fixture.crossover_arm();
+    vendor_crossover(&place.dir);
+    fs::remove_dir_all(place.dir.join(AARCH64_WINDOWS)).unwrap();
+    assert_eq!(fixture.view(&place).arm64, None);
+    // Yaagl's flat folder has none either.
+    let yaagl = fixture.yaagl();
+    vendor_yaagl(&yaagl.dir);
+    fs::create_dir_all(yaagl.dir.join(AARCH64_WINDOWS)).unwrap();
+    assert_eq!(fixture.view(&yaagl).arm64, None);
+}
+
+#[test]
+fn an_arm64_nvapi_carrying_an_identity_is_not_the_vendor_s() {
+    let fixture = Fixture::new();
+    let place = fixture.crossover_arm();
+    vendor_crossover(&place.dir);
+    let patched = nvapi::patch(&Dll::arm64x().bytes(), &crate::GpuIdentity::CROSSOVER).unwrap();
+    write(&place.dir.join(AARCH64_WINDOWS).join(NVAPI), &patched);
+    assert_eq!(
+        fixture.view(&place).source,
+        DxmtSource::Unrecognised {
+            why: "its nvapi64.dll carries a GPU identity, so it is not the vendor's".into()
+        }
+    );
 }

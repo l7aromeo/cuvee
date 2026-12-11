@@ -87,7 +87,7 @@ pub(crate) const ARM64_VIEW_DATA: [u32; 2] = [0, 0x40];
 pub(crate) const ARM64_BRANCH_AT: u32 = 10;
 pub(crate) const ARM64_FULL_NAME_AT: u32 = 24;
 /// The card name in the full name, after "NVIDIA GeForce ".
-pub(crate) const ARM64_NAME_AT: u32 = ARM64_FULL_NAME_AT + 15;
+pub(crate) const ARM64_NAME_AT: u32 = ARM64_FULL_NAME_AT + b"NVIDIA GeForce ".len() as u32;
 /// Free room after both views, in `.text` and `.rdata`, where a variant
 /// puts a third copy.
 pub(crate) const ARM64_SPARE_CODE: u32 = 0xB0;

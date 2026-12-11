@@ -16,7 +16,7 @@ mod unpack;
 
 pub use error::DxmtError;
 pub(crate) use error::io_error;
-pub use install::{DxmtSource, DxmtView};
+pub use install::{DxmtArmView, DxmtSource, DxmtView};
 pub use nvapi::{AS_SHIPPED as NVAPI_AS_SHIPPED, NvapiIdentity};
 pub(crate) use payload::DxmtPayload;
 pub(crate) use sign::sign;
