@@ -106,6 +106,9 @@ pub struct DxmtArmView {
     pub nvapi: NvapiIdentity,
     /// Whether its `d3d12.dll` is in place.
     pub d3d12: bool,
+    /// Whether it is still CrossOver's own while the rest of the folder is
+    /// Cuvee's build, which had no Arm files.
+    pub crossover_s_own: bool,
 }
 
 /// One runner's DXMT folder and what Cuvee keeps for it.
@@ -363,6 +366,7 @@ pub(crate) fn view(place: &Place, root: Option<&Certificate>) -> DxmtView {
     let arm64 = place.arm64_in(&place.dir).map(|folder| DxmtArmView {
         nvapi: tells(folder.join(NVAPI)),
         d3d12: folder.join(D3D12).is_file(),
+        crossover_s_own: arm64_left_as_shipped(place),
     });
     DxmtView {
         dir: place.dir.clone(),

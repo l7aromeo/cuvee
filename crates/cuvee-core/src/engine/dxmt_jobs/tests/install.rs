@@ -1885,7 +1885,7 @@ fn an_arm_bottle_is_left_alone_when_the_crossover_has_no_arm_dxmt() {
 /// CrossOver 27 after Cuvee put in an x86-only build: its Arm side is
 /// still CrossOver's own, whose NVAPI is signed and tells the RTX 4090.
 #[test]
-fn an_arm_bottle_beside_crossover_s_own_arm_dxmt_is_told_so_and_left_alone() {
+fn an_arm_bottle_beside_crossover_s_own_arm_dxmt_keeps_it_and_is_told_so() {
     let setup = Setup::new(release_archive(false));
     let runners = setup.runners();
     runs_arm_bottles(&runners);
@@ -1911,20 +1911,23 @@ fn an_arm_bottle_beside_crossover_s_own_arm_dxmt_is_told_so_and_left_alone() {
     .unwrap();
     let before = snapshot(&arm);
     let engine = setup.job_engine(Vec::new());
+    let sink = Recorder::new(None);
     let report = setup
         .install_with(
             &engine,
             std::slice::from_ref(&runners.crossover),
             std::slice::from_ref(&arm),
-            &Recorder::new(None),
+            &sink,
         )
         .unwrap();
     assert_eq!(report.runners[0].notes, [NO_ARM_FILES]);
-    assert_eq!(
-        report.bottles[0].outcome,
-        TargetOutcome::Refused {
-            reason: ARM_KEEPS_CROSSOVER_S.into()
-        }
+    // A working setup, left as it is rather than refused.
+    assert_eq!(report.bottles[0].outcome, TargetOutcome::Unchanged);
+    assert_eq!(report.bottles[0].notes, [ARM_KEEPS_CROSSOVER_S]);
+    assert!(
+        sink.lines
+            .borrow()
+            .contains(&format!("Bottle Arm: {ARM_KEEPS_CROSSOVER_S}"))
     );
     assert_eq!(snapshot(&arm), before);
     assert_eq!(

@@ -403,7 +403,11 @@ fn the_runner_view_has_everything_in_one_value() {
     assert!(matches!(runner.wine.summary, Summary::Unsupported { .. }));
     assert!(runner.blockers.is_empty());
     assert!(!runner.dxmt_present);
+    assert!(!runner.arm_bottles);
     assert_eq!(engine.inspect_runner(&job.app).unwrap(), *runner);
+    // Its arm64 Wine makes it run Arm bottles.
+    crate::crossover::testing::with_arm64_wine(&job.app);
+    assert!(engine.inspect_runner(&job.app).unwrap().arm_bottles);
 }
 
 #[test]

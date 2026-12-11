@@ -209,6 +209,7 @@ fn runners_are_listed_with_what_the_engine_read() {
     assert_eq!(runner.wine.summary, PatchSummary::Missing);
     assert!(runner.gptk.is_empty());
     assert!(!runner.dxmt_present);
+    assert!(!runner.arm_bottles);
     assert_eq!(runner.render_backend, None);
     assert_eq!(
         runner.wineloader.as_ref().map(|r| r.summary.clone()),
@@ -1092,7 +1093,7 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
         identity: core::BottleIdentity::Set,
         card: Some(core::Card::Rtx4080),
         family: core::RunnerKind::CrossOver,
-        arch: core::Arch::Intel,
+        arch: core::Arch::Arm,
         trusts_cuvee_ca: core::FileState::Patched,
         mirrored_dlls: vec![core::MirroredDll {
             file: core::FileReport {
@@ -1115,6 +1116,7 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
     assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);
     assert_eq!(bottle.card, Some(Card::Rtx4080));
     assert_eq!(bottle.dxmt_card, Some(Card::Rtx4070));
+    assert_eq!(bottle.arch, Arch::Arm);
     assert!(bottle.nvidia_extension_added);
     assert_eq!(
         bottle.mirrored_dlls,
@@ -1446,7 +1448,13 @@ fn a_dxmt_job_report_crosses_whole() {
                 },
                 d3d12: true,
                 original_kept: true,
-                arm64: None,
+                arm64: Some(core::DxmtArmView {
+                    nvapi: core::NvapiIdentity::Patched {
+                        card: core::Card::Rtx4070,
+                    },
+                    d3d12: true,
+                    crossover_s_own: true,
+                }),
                 dlls: vec![core::DllSignature {
                     label: "dxgi.dll".into(),
                     path: "/made/up/Yaagl OS/dxmt/dxgi.dll".into(),
@@ -1475,6 +1483,13 @@ fn a_dxmt_job_report_crosses_whole() {
                     },
                     d3d12: true,
                     original_kept: true,
+                    arm64: Some(DxmtArmView {
+                        nvapi: NvapiIdentity::Patched {
+                            card: Card::Rtx4070
+                        },
+                        d3d12: true,
+                        crossover_s_own: true,
+                    }),
                     dlls: vec![DllSignature {
                         label: "dxgi.dll".into(),
                         path: "/made/up/Yaagl OS/dxmt/dxgi.dll".into(),
@@ -1685,7 +1700,7 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
             vendor: 0x106b,
             device: Some(0),
         }]),
-        arch: None,
+        arch: Some(core::Arch::Arm),
     });
     assert_eq!(
         report,
@@ -1735,6 +1750,7 @@ fn every_field_of_a_layer_report_crosses_unchanged() {
                 vendor: 0x106b,
                 device: Some(0),
             }]),
+            arch: Some(Arch::Arm),
         }
     );
 }

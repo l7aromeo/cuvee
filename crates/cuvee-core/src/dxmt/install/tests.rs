@@ -694,6 +694,7 @@ fn a_crossover_with_arm_bottles_takes_the_build_s_arm64_half_and_gives_it_back()
                 card: Card::Rtx5090
             },
             d3d12: false,
+            crossover_s_own: false,
         })
     );
     assert!(
@@ -712,10 +713,18 @@ fn a_build_without_arm_files_leaves_arm_bottles_the_dxmt_they_had() {
     let fixture = Fixture::new();
     let place = fixture.crossover_arm();
     vendor_crossover(&place.dir);
+    write(
+        &place.dir.join(AARCH64_WINDOWS).join(NVAPI),
+        &Dll::arm64x().bytes(),
+    );
     let vendor_arm64 = files(&place.dir.join(AARCH64_WINDOWS));
     let payload = fixture.payload(BUILD, false);
     assert_eq!(fixture.install(&place, &payload, false), Ok(Done::Changed));
     assert_eq!(files(&place.dir.join(AARCH64_WINDOWS)), vendor_arm64);
+    assert_eq!(
+        fixture.view(&place).arm64.map(|arm| arm.crossover_s_own),
+        Some(true)
+    );
     assert_eq!(
         fs::read(place.dir.join("aarch64-unix").join(UNIX_LIB)).unwrap(),
         b"vendor arm winemetal"

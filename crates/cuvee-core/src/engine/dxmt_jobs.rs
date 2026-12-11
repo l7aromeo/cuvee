@@ -118,9 +118,10 @@ const CANCELLED_BEFORE_BOTTLE: &str = "Cancelled before DXMT reached it, so it w
 /// Why an Arm bottle is left alone when the CrossOver whose DXMT it would
 /// take has no build for Arm bottles.
 const NO_ARM_DXMT: &str = "This is an Arm bottle, and this CrossOver's DXMT has no Arm files.";
-/// Why an Arm bottle is left alone when Cuvee's DXMT in its CrossOver is
-/// for Intel bottles only: Arm bottles keep CrossOver's own.
-const ARM_KEEPS_CROSSOVER_S: &str = "This is an Arm bottle, and the DXMT build in this CrossOver has no Arm files, so Arm bottles keep CrossOver's own DXMT.";
+/// What an Arm bottle is told when Cuvee's DXMT in its CrossOver is for
+/// Intel bottles only: it keeps running CrossOver's own, a working setup
+/// the job leaves as it is.
+const ARM_KEEPS_CROSSOVER_S: &str = "This Arm bottle keeps CrossOver's own DXMT, since the DXMT build in this CrossOver has no Arm files.";
 const D3DMETAL_BOTTLE: &str = "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK.";
 /// Why a bottle is left alone when no signing root is kept to trust.
 const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as it was.";
@@ -488,13 +489,20 @@ impl Engine {
                             if bottle.arch == Arch::Arm
                                 && dxmt_install::arm64_left_as_shipped(place) =>
                         {
-                            Err(TargetOutcome::refused(ARM_KEEPS_CROSSOVER_S))
+                            Err(TargetOutcome::Unchanged)
                         }
                         (Ok(source), Some(root)) => Ok((source, root)),
                     }
                 };
                 let notes = match &gate {
                     Ok(((_, notes), _)) => notes.clone(),
+                    Err(TargetOutcome::Unchanged) => {
+                        sink.log(&format!(
+                            "{}{ARM_KEEPS_CROSSOVER_S}",
+                            jobs::bottle_prefix(&bottle.name)
+                        ));
+                        vec![ARM_KEEPS_CROSSOVER_S.to_owned()]
+                    }
                     Err(_) => Vec::new(),
                 };
                 let step = format!("Putting DXMT into {}", jobs::the_bottle(&bottle.name));
@@ -585,11 +593,9 @@ impl Engine {
         let (trust, switches, mirror) = self.dxmt_bottle(&bottle.dir);
         let (outcome, files) = match gate {
             Err(outcome) => {
-                sink.log(&format!(
-                    "{}{}",
-                    jobs::bottle_prefix(&bottle.name),
-                    outcome.reason().unwrap_or_default()
-                ));
+                if let Some(reason) = outcome.reason() {
+                    sink.log(&format!("{}{reason}", jobs::bottle_prefix(&bottle.name)));
+                }
                 let mut files = vec![match root {
                     Some(root) => trust.status(root),
                     None => trust.status_without_root(),

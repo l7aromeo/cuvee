@@ -146,6 +146,9 @@ pub struct Runner {
     pub earlier_card: Option<Card>,
     pub gptk: Vec<GptkView>,
     pub dxmt_present: bool,
+    /// Whether the runner runs Arm bottles beside Intel ones: CrossOver 27
+    /// with its arm64 Wine.
+    pub arm_bottles: bool,
     /// The backend the runner runs every game with, where the runner
     /// chooses one: Yaagl's launcher does, per Wine build. Only under DXMT
     /// do games see the identity in DXGI and NVAPI; under another backend

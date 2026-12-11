@@ -57,6 +57,22 @@ pub(crate) fn runner_cards(picked: Vec<RunnerCard>) -> Vec<(std::path::PathBuf, 
         .collect()
 }
 
+/// The processor a bottle's Wine runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Arch {
+    Intel,
+    Arm,
+}
+
+impl From<core::Arch> for Arch {
+    fn from(arch: core::Arch) -> Self {
+        match arch {
+            core::Arch::Intel => Arch::Intel,
+            core::Arch::Arm => Arch::Arm,
+        }
+    }
+}
+
 /// Which family of Wine runner an install belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RunnerKind {
@@ -400,6 +416,8 @@ pub struct Runner {
     pub earlier_card: Option<Card>,
     pub gptk: Vec<GptkFolder>,
     pub dxmt_present: bool,
+    /// Whether the runner runs Arm bottles beside Intel ones.
+    pub arm_bottles: bool,
     /// The backend the runner runs every game with, where the runner and
     /// not a bottle chooses it; absent for CrossOver and when it cannot be
     /// read.
@@ -426,6 +444,7 @@ impl From<core::Runner> for Runner {
             earlier_card: runner.earlier_card.map(Into::into),
             gptk: runner.gptk.into_iter().map(Into::into).collect(),
             dxmt_present: runner.dxmt_present,
+            arm_bottles: runner.arm_bottles,
             render_backend: runner.render_backend.map(Into::into),
             wineloader: runner.wineloader.map(Into::into),
             launcher_env: runner.launcher_env.map(Into::into),
@@ -546,6 +565,8 @@ pub struct Bottle {
     pub card: Option<Card>,
     /// The runner family whose jobs take this bottle.
     pub family: RunnerKind,
+    /// The processor the bottle's Wine runs on.
+    pub arch: Arch,
     /// Whether the bottle trusts the root of Cuvee's signing chain, which
     /// the GPTK DLLs Cuvee signs need.
     pub trusts_cuvee_ca: FileState,
@@ -573,6 +594,7 @@ impl From<core::Bottle> for Bottle {
             identity: bottle.identity.into(),
             card: bottle.card.map(Into::into),
             family: bottle.family.into(),
+            arch: bottle.arch.into(),
             trusts_cuvee_ca: bottle.trusts_cuvee_ca.into(),
             mirrored_dlls: bottle.mirrored_dlls.into_iter().map(Into::into).collect(),
             restorable: bottle.restorable.into_iter().map(Into::into).collect(),
@@ -1201,7 +1223,30 @@ pub struct DxmtView {
     pub d3d12: bool,
     /// Whether the vendor's folder is kept for this runner build.
     pub original_kept: bool,
+    /// The folder's side for Arm bottles; absent when it has none.
+    pub arm64: Option<DxmtArmView>,
     pub dlls: Vec<DllSignature>,
+}
+
+/// What the side of a runner's DXMT folder for Arm bottles holds.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DxmtArmView {
+    pub nvapi: NvapiIdentity,
+    /// Whether its `d3d12.dll` is in place.
+    pub d3d12: bool,
+    /// Whether it is still CrossOver's own while the rest of the folder is
+    /// Cuvee's build, which had no Arm files.
+    pub crossover_s_own: bool,
+}
+
+impl From<core::DxmtArmView> for DxmtArmView {
+    fn from(view: core::DxmtArmView) -> Self {
+        DxmtArmView {
+            nvapi: view.nvapi.into(),
+            d3d12: view.d3d12,
+            crossover_s_own: view.crossover_s_own,
+        }
+    }
 }
 
 impl From<core::DxmtView> for DxmtView {
@@ -1212,6 +1257,7 @@ impl From<core::DxmtView> for DxmtView {
             nvapi: view.nvapi.into(),
             d3d12: view.d3d12,
             original_kept: view.original_kept,
+            arm64: view.arm64.map(Into::into),
             dlls: view.dlls.into_iter().map(Into::into).collect(),
         }
     }
@@ -1376,6 +1422,10 @@ pub struct LayerReport {
     /// what it gives them while DLSS is off; none elsewhere or when the list
     /// could not be read.
     pub named_games: Option<Vec<NamedGame>>,
+    /// The bottles the row holds for, where a runner's Intel and Arm
+    /// bottles read different files that tell different things; absent
+    /// where it holds for every bottle.
+    pub arch: Option<Arch>,
 }
 
 /// A file of a build Cuvee does not know, so it does not patch it.
@@ -1485,6 +1535,7 @@ impl From<core::LayerReport> for LayerReport {
             named_games: report
                 .named_games
                 .map(|games| games.into_iter().map(Into::into).collect()),
+            arch: report.arch.map(Into::into),
         }
     }
 }

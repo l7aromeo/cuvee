@@ -679,6 +679,7 @@ impl Engine {
                 .map(|g| self.gptk_view(install, g))
                 .collect(),
             dxmt_present: install.dxmt_dir.is_some(),
+            arm_bottles: install.wine_arm64_unix_dir.is_some(),
             render_backend: None,
             wineloader: Some(self.wineloader_status(install)),
             launcher_env: Some(self.launcher_env_status(install)),
@@ -727,6 +728,7 @@ impl Engine {
             earlier_card,
             gptk: Vec::new(),
             dxmt_present: install.dxmt_dir.is_some(),
+            arm_bottles: false,
             render_backend: install.render_backend(&self.paths),
             wineloader: None,
             launcher_env: None,
