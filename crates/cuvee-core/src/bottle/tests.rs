@@ -244,7 +244,10 @@ fn other_backend_is_left_alone() {
     let b = B::new(&conf);
     assert_eq!(b.bottle().backend, Backend::Other("dxvk".into()));
     let change = b.set();
-    assert!(change.skipped.unwrap().contains("backend dxvk"));
+    assert_eq!(
+        change.skipped.as_deref(),
+        Some("DXVK has no GPU identity setting")
+    );
     assert_eq!(b.conf(), conf);
 }
 
@@ -253,7 +256,10 @@ fn missing_backend_is_reported() {
     let conf = D3DMETAL_CONF.replace("\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n", "");
     let b = B::new(&conf);
     assert_eq!(b.bottle().backend, Backend::Unset);
-    assert!(b.set().skipped.unwrap().contains("not set"));
+    assert_eq!(
+        b.set().skipped.as_deref(),
+        Some("the bottle sets no graphics backend")
+    );
 }
 
 #[test]
@@ -390,4 +396,60 @@ fn a_bottle_whose_settings_are_a_folder_is_not_called_one_without_them() {
         Err(Error::Io { path, .. }) => assert_eq!(path, conf),
         other => panic!("expected an error reading {}: {other:?}", conf.display()),
     }
+}
+
+/// What CrossOver's `bin/wine` does: an Arm bottle is one whose
+/// `[Bottle]` section says `"WineArch" = "arm64"`; any other value, or
+/// none, runs Intel Wine.
+#[test]
+fn a_bottle_s_processor_is_read_as_crossover_reads_it() {
+    let arm = r#""WineArch" = "arm64""#;
+    for (conf, arch) in [
+        (D3DMETAL_CONF.to_owned(), Arch::Intel),
+        (
+            D3DMETAL_CONF.replace(r#""WineArch" = "win64""#, arm),
+            Arch::Arm,
+        ),
+        (
+            D3DMETAL_CONF.replace(r#""WineArch" = "win64""#, ""),
+            Arch::Intel,
+        ),
+        (
+            D3DMETAL_CONF.replace(r#""WineArch" = "win64""#, r#""WineArch" = "win32""#),
+            Arch::Intel,
+        ),
+        // Only the [Bottle] section counts, and only an uncommented line.
+        (
+            D3DMETAL_CONF
+                .replace(r#""WineArch" = "win64""#, "")
+                .replace(r#""Enabled" = "1""#, &format!("\"Enabled\" = \"1\"\n{arm}")),
+            Arch::Intel,
+        ),
+        (
+            D3DMETAL_CONF.replace(r#""WineArch" = "win64""#, &format!(";;{arm}")),
+            Arch::Intel,
+        ),
+        // An Arm bottle without an environment section is still Arm.
+        (format!("[Bottle]\n{arm}\n"), Arch::Arm),
+    ] {
+        let b = B::new(&conf);
+        assert_eq!(b.bottle().arch, arch, "{conf}");
+        assert_eq!(gpu_settings(b.dir.path()).unwrap().arch, arch, "{conf}");
+    }
+}
+
+/// The backends CrossOver knows read by their names; any other by the key
+/// as written.
+#[test]
+fn a_backend_reads_by_its_name_and_an_unknown_one_by_its_key() {
+    for (key, title) in [
+        ("d3dmetal", "D3DMetal"),
+        ("dxmt", "DXMT"),
+        ("dxvk", "DXVK"),
+        ("wined3d", "WineD3D"),
+        ("vkd3d-made-up", "vkd3d-made-up"),
+    ] {
+        assert_eq!(Backend::from_name(key).title(), title);
+    }
+    assert_eq!(Backend::Unset.title(), "No backend set");
 }

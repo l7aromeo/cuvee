@@ -134,7 +134,9 @@ enum InfoText {
         let replaces = """
             Replaces the DXMT files inside the runner (lib/dxmt for CrossOver, the dxmt folder and Wine's \
             library folders for Yaagl) with the chosen build. Each runner has its own pick, which starts \
-            on the latest release; the badge shows the build the runner has.
+            on the latest release; the badge shows the build the runner has. On a CrossOver that runs \
+            Arm bottles, the build's Arm files go in too; a build without them leaves Arm bottles on \
+            CrossOver's own DXMT.
             """
         guard restorable else { return replaces }
         return replaces
@@ -145,7 +147,7 @@ enum InfoText {
         Copies DXMT's nvapi64.dll and nvngx.dll from a CrossOver with Cuvee's DXMT into the bottle's \
         system32, makes the bottle trust Cuvee's certificate, and turns on DXMT's NVIDIA extension \
         (DXMT_ENABLE_NVEXT=1) unless the bottle sets it itself. Games that look these DLLs up by path \
-        then find DXMT's.
+        then find DXMT's. An Arm bottle gets the Arm DLLs, once that CrossOver's DXMT has them.
 
         Restore puts back what DXMT's copies replaced, leaves GPTK's, and turns the extension off \
         only where Cuvee turned it on.

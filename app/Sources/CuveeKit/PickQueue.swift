@@ -98,7 +98,7 @@ extension AppModel {
         switch eligibility {
         case .change(let phrase): return "Queued to \(phrase)."
         case .redo: return "Queued to do again from scratch."
-        case .available, .unavailable:
+        case .available, .unavailable, .keeps:
             return runner.flatMap { firstChange(of: $0, in: section) }.map { "Queued to \($0)." } ?? "Queued."
         }
     }

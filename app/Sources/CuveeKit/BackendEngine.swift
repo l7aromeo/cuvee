@@ -534,7 +534,8 @@ extension BackendEngine {
                     unsupported: report.unsupported.map { UnsupportedFile(file: $0.file, detail: $0.detail) },
                     namedGames: report.namedGames?.map {
                         NamedGame(exe: $0.exe, vendor: $0.vendor, device: $0.device)
-                    })
+                    },
+                    arch: report.arch.map { $0 == .arm ? .arm : .intel })
             })
     }
 
@@ -626,9 +627,13 @@ extension BackendEngine {
             earlierCard: runner.earlierCard.map(card),
             dxmt: dxmt(view),
             dxmtCard: (try? view?.get()).flatMap(nvapiCard),
-            dxmtNotes: (try? view?.get()).map { dxmtNotes($0, kind: kind(runner.kind)) } ?? [],
+            dxmtNotes: (try? view?.get()).map {
+                dxmtNotes($0, kind: kind(runner.kind), armBottles: runner.armBottles)
+            } ?? [],
             dxmtHasD3D12: (try? view?.get())?.d3d12 ?? false,
             dxmtRestorable: (try? view?.get()).map(dxmtRestorable) ?? true,
+            armBottles: runner.armBottles,
+            dxmtArm: (try? view?.get())?.arm64.map { $0.crossoverSOwn ? .crossOversOwn : .sameBuild },
             wineloader: runner.wineloader.map { state($0.summary) },
             launcherEnv: runner.launcherEnv.map { state($0.summary) },
             blockers: runner.blockers.map(blocker)
@@ -692,6 +697,31 @@ extension BackendEngine {
     static let nvapiNoCardNote = "Its NVAPI names no card, so games take it from DXGI."
     /// The note on a DXMT that has Direct3D 12.
     static let d3d12InstalledNote = "Direct3D 12 is installed."
+    /// The note on a DXMT that has Direct3D 12 for Intel and Arm bottles.
+    static let d3d12BothNote = "Direct3D 12 is installed for Intel and Arm bottles."
+    /// The note on a DXMT that has Direct3D 12 for Arm bottles alone.
+    static let d3d12ArmNote = "Direct3D 12 is installed for Arm bottles."
+    /// What the NVAPI note ends with where Intel and Arm bottles' NVAPI
+    /// tell the same.
+    static let forBothSuffix = ", for Intel and Arm bottles."
+    /// What starts a note on the NVAPI of Arm bottles where it tells
+    /// otherwise than Intel bottles'.
+    static let armPrefix = "For Arm bottles: "
+    /// The note on a CrossOver whose Arm bottles keep its own DXMT, since
+    /// the build Cuvee put in has no Arm files: a working setup, with the
+    /// way to Cuvee's for them.
+    static let armKeepsCrossOverNote =
+        "Arm bottles keep CrossOver's own DXMT, since this build has no Arm files. "
+        + "Installing a DXMT build with Arm files gives them Cuvee's."
+
+    /// The note on what an NVAPI tells.
+    static func nvapiNote(_ nvapi: NvapiIdentity) -> String {
+        switch nvapi {
+        case .patched(let told): nvapiPatchedNote(card(told))
+        case .asShipped(let why): nvapiAsShippedNote(why)
+        case .noCard: nvapiNoCardNote
+        }
+    }
 
     /// Whether Restore can put back the DXMT a runner shipped with, once
     /// Cuvee's replaces what is there: not where an earlier tool's build
@@ -715,14 +745,28 @@ extension BackendEngine {
 
     /// What the window says of a runner's DXMT beyond its state, from the
     /// engine's reading of the folder.
-    static func dxmtNotes(_ view: DxmtView, kind: RunnerKind) -> [String] {
+    static func dxmtNotes(_ view: DxmtView, kind: RunnerKind, armBottles: Bool = false) -> [String] {
         var notes: [String] = []
-        switch view.nvapi {
-        case .patched(let told): notes.append(nvapiPatchedNote(card(told)))
-        case .asShipped(let why): notes.append(nvapiAsShippedNote(why))
-        case .noCard: notes.append(nvapiNoCardNote)
+        let arm = armBottles ? view.arm64 : nil
+        let nvapi = nvapiNote(view.nvapi)
+        switch arm {
+        case .some(let arm) where arm.crossoverSOwn:
+            notes.append(nvapi)
+            notes.append(armKeepsCrossOverNote)
+        case .some(let arm) where arm.nvapi == view.nvapi:
+            notes.append(nvapi.dropLast() + forBothSuffix)
+        case .some(let arm):
+            notes.append(nvapi)
+            notes.append(armPrefix + nvapiNote(arm.nvapi))
+        case nil:
+            notes.append(nvapi)
         }
-        if view.d3d12 { notes.append(d3d12InstalledNote) }
+        switch (view.d3d12, arm.map { $0.d3d12 && !$0.crossoverSOwn }) {
+        case (true, true?): notes.append(d3d12BothNote)
+        case (true, _): notes.append(d3d12InstalledNote)
+        case (false, true?): notes.append(d3d12ArmNote)
+        default: break
+        }
         switch view.source {
         case .earlierTool:
             notes.append("Built and signed by an earlier tool. Installing replaces it and keeps nothing to restore.")
@@ -741,6 +785,7 @@ extension BackendEngine {
             name: bottle.name,
             path: url(of: bottle.path),
             runner: kind(bottle.family),
+            arch: bottle.arch == .arm ? .arm : .intel,
             backend: backend(bottle.backend),
             identity: identity(bottle.identity),
             card: bottle.card.map(card),

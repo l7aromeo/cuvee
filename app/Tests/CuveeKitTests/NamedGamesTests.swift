@@ -117,7 +117,7 @@ private let dlssKeepsTheDevice =
             namedGames: [
                 CuveeBackend.NamedGame(exe: "One.exe", vendor: 0x10DE, device: nil),
                 CuveeBackend.NamedGame(exe: "Three.exe", vendor: 0x1002, device: 0x66AF),
-            ])
+            ], arch: nil)
     ])
     #expect(
         BackendEngine.gamesSee(seen).readings.first?.namedGames == [

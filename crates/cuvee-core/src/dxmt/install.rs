@@ -16,10 +16,13 @@
 //! 4. The new folder is built beside the old one and takes its place in
 //!    one swap; anything that fails before leaves the old folder as it was.
 //!    CrossOver's is its current folder with `x86_64-windows`,
-//!    `i386-windows` and `x86_64-unix` replaced by the build's, so its Arm
-//!    builds stay. Yaagl's is the build's 64-bit DLLs and `winemetal.so`
-//!    side by side, as the launcher lays it out. Each gets the NVAPI of its
-//!    runner kind, and `d3d12.dll` only CrossOver, only when asked.
+//!    `i386-windows` and `x86_64-unix` replaced by the build's, and
+//!    `aarch64-windows` and `aarch64-unix` too when the CrossOver runs Arm
+//!    bottles and the build has an arm64 half; otherwise its Arm builds
+//!    stay. Yaagl's is the build's 64-bit DLLs and `winemetal.so` side by
+//!    side, as the launcher lays it out. Each Windows folder gets the NVAPI
+//!    of its processor and runner kind, and `d3d12.dll` only CrossOver,
+//!    only when asked and the build's half has it.
 //! 5. Restore puts back the kept folder of this runner build, checked
 //!    against what was recorded when it was kept.
 
@@ -30,7 +33,9 @@ use x509_cert::Certificate;
 
 use super::DxmtPayload;
 use super::nvapi::{self, NvapiIdentity};
-use super::payload::{I386_WINDOWS, X86_64_UNIX, X86_64_WINDOWS};
+use super::payload::{
+    AARCH64_UNIX, AARCH64_WINDOWS, I386_WINDOWS, X86_64_UNIX, X86_64_WINDOWS, windows_folder,
+};
 use crate::authenticode::{self, SignatureState};
 use crate::crossover::CrossOverInstall;
 use crate::fsx;
@@ -39,7 +44,7 @@ use crate::gptk::install::{Done, Stop};
 use crate::gptk::tree::{self, Manifest};
 use crate::identity::Card;
 use crate::paths::Paths;
-use crate::runner::RunnerKind;
+use crate::runner::{Arch, RunnerKind};
 use crate::yaagl::YaaglInstall;
 
 /// A runner's DXMT folder, and the names of the kept original and its
@@ -87,8 +92,23 @@ pub struct DxmtView {
     pub d3d12: bool,
     /// Whether the vendor's folder is kept for this runner build.
     pub original_kept: bool,
+    /// The folder's arm64 side, for Arm bottles; `None` when it has no
+    /// `aarch64-windows`.
+    pub arm64: Option<DxmtArmView>,
     /// Every Windows DLL of the folder, with whose signature it carries.
     pub dlls: Vec<DllSignature>,
+}
+
+/// What the arm64 side of a runner's DXMT folder holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DxmtArmView {
+    /// Whether its NVAPI tells the runner's card.
+    pub nvapi: NvapiIdentity,
+    /// Whether its `d3d12.dll` is in place.
+    pub d3d12: bool,
+    /// Whether it is still CrossOver's own while the rest of the folder is
+    /// Cuvee's build, which had no Arm files.
+    pub crossover_s_own: bool,
 }
 
 /// One runner's DXMT folder and what Cuvee keeps for it.
@@ -103,6 +123,9 @@ pub(crate) struct Place {
     pub kept_manifest: PathBuf,
     /// Cuvee's record of the build it installed.
     pub record: PathBuf,
+    /// The runner runs Arm bottles, so its folder takes a build's arm64
+    /// half.
+    pub arm64: bool,
 }
 
 impl Place {
@@ -120,6 +143,7 @@ impl Place {
             &install.name,
             &install.version,
             dir,
+            install.wine_arm64_unix_dir.is_some(),
         ))
     }
 
@@ -132,10 +156,18 @@ impl Place {
             &install.name(),
             install.dxmt_version.as_deref().unwrap_or(NO_VERSION),
             install.dir.join(DXMT_DIR),
+            false,
         )
     }
 
-    fn new(paths: &Paths, kind: RunnerKind, name: &str, version: &str, dir: PathBuf) -> Place {
+    fn new(
+        paths: &Paths,
+        kind: RunnerKind,
+        name: &str,
+        version: &str,
+        dir: PathBuf,
+        arm64: bool,
+    ) -> Place {
         let originals = paths.originals(name, version);
         Place {
             kind,
@@ -144,6 +176,7 @@ impl Place {
             kept: originals.join(DXMT_DIR),
             kept_manifest: originals.join(KEPT_MANIFEST),
             record: paths.installed_dxmt(name, version),
+            arm64,
         }
     }
 
@@ -155,19 +188,31 @@ impl Place {
 
     /// Where the folder at `dir` holds NVAPI.
     pub(crate) fn nvapi_in(&self, dir: &Path) -> PathBuf {
+        self.nvapi_for(dir, Arch::Intel)
+    }
+
+    /// Where the folder at `dir` holds the NVAPI for `arch` bottles; a
+    /// flat folder holds Intel's alone.
+    fn nvapi_for(&self, dir: &Path, arch: Arch) -> PathBuf {
         if self.flat() {
             dir.join(NVAPI)
         } else {
-            dir.join(X86_64_WINDOWS).join(NVAPI)
+            dir.join(windows_folder(arch)).join(NVAPI)
         }
     }
 
-    /// Where this runner's DXMT folder holds the 64-bit `dll`.
-    pub(crate) fn dll_64(&self, dll: &str) -> PathBuf {
-        if self.flat() {
-            self.dir.join(dll)
-        } else {
-            self.dir.join(X86_64_WINDOWS).join(dll)
+    /// The folder at `dir`'s arm64 Windows DLLs, when it has them.
+    fn arm64_in(&self, dir: &Path) -> Option<PathBuf> {
+        Some(dir.join(AARCH64_WINDOWS)).filter(|arm64| !self.flat() && arm64.is_dir())
+    }
+
+    /// Where the folder holds `dll` for `arch` bottles; `None` when it
+    /// has no build for them: a flat folder holds Intel's alone.
+    pub(crate) fn dll_for(&self, arch: Arch, dll: &str) -> Option<PathBuf> {
+        match arch {
+            Arch::Intel if self.flat() => Some(self.dir.join(dll)),
+            Arch::Intel => Some(self.dir.join(X86_64_WINDOWS).join(dll)),
+            Arch::Arm => self.arm64_in(&self.dir).map(|folder| folder.join(dll)),
         }
     }
 
@@ -182,7 +227,7 @@ impl Place {
         if self.flat() {
             vec![(dir.to_path_buf(), String::new())]
         } else {
-            [X86_64_WINDOWS, I386_WINDOWS]
+            [X86_64_WINDOWS, I386_WINDOWS, AARCH64_WINDOWS]
                 .map(|folder| (dir.join(folder), format!("{folder}/")))
                 .to_vec()
         }
@@ -239,6 +284,19 @@ fn by_earlier_tool(path: &Path) -> bool {
 }
 
 /// Where the DXMT in `place` came from, judged from what is on disk.
+/// Whether `place` holds Cuvee's DXMT for Intel bottles while its Arm
+/// bottles keep the vendor's: the build Cuvee installed had no Arm files,
+/// so the folder's arm64 NVAPI is still the one Cuvee kept as original.
+pub(crate) fn arm64_left_as_shipped(place: &Place) -> bool {
+    let Some(nvapi) = place.dll_for(Arch::Arm, NVAPI) else {
+        return false;
+    };
+    let kept = place.kept.join(AARCH64_WINDOWS).join(NVAPI);
+    place.arm64
+        && matches!(source(place, &[]), DxmtSource::Cuvee { .. })
+        && fs::read(nvapi).is_ok_and(|now| fs::read(kept).is_ok_and(|kept| kept == now))
+}
+
 pub(crate) fn source(place: &Place, dlls: &[DllSignature]) -> DxmtSource {
     if !place.dir.is_dir() {
         return DxmtSource::Missing;
@@ -278,12 +336,15 @@ pub(crate) fn source(place: &Place, dlls: &[DllSignature]) -> DxmtSource {
     }
     // A vendor's NVAPI answers as DXMT ships it, or is a build whose
     // places are not found at all; one changed at any place is not theirs.
-    if fs::read(place.nvapi_in(&place.dir)).is_ok_and(|data| {
-        RunnerKind::CrossOver
-            .identities()
-            .iter()
-            .any(|identity| nvapi::changed(&data, identity))
-    }) {
+    let changed = |arch| {
+        fs::read(place.nvapi_for(&place.dir, arch)).is_ok_and(|data| {
+            RunnerKind::CrossOver
+                .identities()
+                .iter()
+                .any(|identity| nvapi::changed(&data, identity))
+        })
+    };
+    if changed(Arch::Intel) || changed(Arch::Arm) {
         return DxmtSource::Unrecognised {
             why: "its nvapi64.dll carries a GPU identity, so it is not the vendor's".into(),
         };
@@ -295,12 +356,18 @@ pub(crate) fn source(place: &Place, dlls: &[DllSignature]) -> DxmtSource {
 /// apart.
 pub(crate) fn view(place: &Place, root: Option<&Certificate>) -> DxmtView {
     let dlls = dlls_in(place, &place.dir, root);
-    let nvapi = match fs::read(place.nvapi_in(&place.dir)) {
+    let tells = |path: PathBuf| match fs::read(path) {
         Ok(data) => nvapi::tells(&data, place.kind.identities()),
         Err(_) => NvapiIdentity::AsShipped {
             why: "there is no nvapi64.dll".into(),
         },
     };
+    let nvapi = tells(place.nvapi_in(&place.dir));
+    let arm64 = place.arm64_in(&place.dir).map(|folder| DxmtArmView {
+        nvapi: tells(folder.join(NVAPI)),
+        d3d12: folder.join(D3D12).is_file(),
+        crossover_s_own: arm64_left_as_shipped(place),
+    });
     DxmtView {
         dir: place.dir.clone(),
         source: source(place, &dlls),
@@ -309,6 +376,7 @@ pub(crate) fn view(place: &Place, root: Option<&Certificate>) -> DxmtView {
             .d3d12_in(&place.dir)
             .is_some_and(|path| path.is_file()),
         original_kept: place.kept.is_dir(),
+        arm64,
         dlls,
     }
 }
@@ -431,7 +499,11 @@ fn stage(
         } else {
             create(incoming)?;
         }
-        for folder in [X86_64_WINDOWS, I386_WINDOWS, X86_64_UNIX] {
+        let mut folders = vec![X86_64_WINDOWS, I386_WINDOWS, X86_64_UNIX];
+        if takes_arm64(place, payload) {
+            folders.extend([AARCH64_WINDOWS, AARCH64_UNIX]);
+        }
+        for folder in folders {
             let to = incoming.join(folder);
             if to.exists() {
                 fs::remove_dir_all(&to)
@@ -441,11 +513,21 @@ fn stage(
             copy_files(&root.join(folder), &to, &skip_d3d12)?;
         }
     }
-    let nvapi = payload.nvapi_dll(place.kind, card);
-    let to = place.nvapi_in(incoming);
-    fs::copy(&nvapi, &to)
-        .map(|_| ())
-        .map_err(|e| format!("{} could not be copied: {e}", nvapi.display()))
+    for arch in Arch::ALL {
+        if arch == Arch::Arm && !takes_arm64(place, payload) {
+            continue;
+        }
+        let nvapi = payload.nvapi_dll(arch, place.kind, card);
+        fs::copy(&nvapi, place.nvapi_for(incoming, arch))
+            .map_err(|e| format!("{} could not be copied: {e}", nvapi.display()))?;
+    }
+    Ok(())
+}
+
+/// Whether `place` takes `payload`'s arm64 half: it runs Arm bottles and
+/// the build has one.
+pub(crate) fn takes_arm64(place: &Place, payload: &DxmtPayload) -> bool {
+    place.arm64 && payload.has_arm64()
 }
 
 fn create(dir: &Path) -> Result<(), String> {

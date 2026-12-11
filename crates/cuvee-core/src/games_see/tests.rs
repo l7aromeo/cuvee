@@ -165,6 +165,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
         layers[1],
         LayerReport {
             named_games: Some(named(D3dmetalBuild::V4b3)),
+            arch: None,
             verdict: Verdict::PerBottle,
             folders: vec!["apple_gptk".into()],
             ..LayerReport::unknown(Layer::Dxgi, D3DMETAL, d3dmetal.clone(), D3DMETAL_PER_BOTTLE)
@@ -200,6 +201,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             tells: Some("RTX 4090".into()),
             unsupported: None,
             named_games: None,
+            arch: None,
         }
     );
     assert_eq!(
@@ -225,6 +227,7 @@ fn an_original_crossover_tells_what_each_layer_ships_with() {
             tells: Some("RTX 4090".into()),
             unsupported: None,
             named_games: None,
+            arch: None,
         }
     );
 }
@@ -662,6 +665,7 @@ fn a_patched_yaagl_tells_its_rtx_4090_in_every_layer() {
             tells: Some("RTX 4090".into()),
             unsupported: None,
             named_games: None,
+            arch: None,
         }
     );
     assert_eq!(layers[2].card.as_deref(), Some("RTX 4090"));
@@ -889,6 +893,7 @@ fn amd_entry(source: PathBuf) -> LayerReport {
         why_unknown: None,
         tells: Some(COMPATIBILITY_MODE.into()),
         named_games: Some(named(D3dmetalBuild::V4b3)),
+        arch: None,
         ..LayerReport::unknown(Layer::Dxgi, D3DMETAL, Some(source), "")
     }
 }
@@ -1261,6 +1266,7 @@ fn a_dxmt_bottle_s_config_and_switch_make_its_dxgi() {
             tells: Some("RTX 5090".into()),
             unsupported: None,
             named_games: None,
+            arch: None,
         }
     );
 }
@@ -1302,11 +1308,11 @@ fn a_bottle_of_another_backend_or_none_says_so() {
         row(&layers, Layer::Dxgi, dxvk.clone())
             .why_unknown
             .as_deref(),
-        Some("This bottle runs games with dxvk, whose DXGI Cuvee does not read.")
+        Some("This bottle runs games with DXVK, whose DXGI Cuvee does not read.")
     );
     assert_eq!(
         row(&layers, Layer::Nvapi, dxvk).why_unknown.as_deref(),
-        Some("This bottle runs games with dxvk, whose NVAPI Cuvee does not read.")
+        Some("This bottle runs games with DXVK, whose NVAPI Cuvee does not read.")
     );
     let unset = Bottle::new("", false);
     let layers = unset.see();
@@ -2315,7 +2321,9 @@ fn a_row_says_which_backend_serves_it_and_one_without_says_its_layer_alone() {
     row.backend = Some(Backend::Unset);
     assert_eq!(said(&row, false), plain);
     row.backend = Some(Backend::Other("dxvk".to_owned()));
-    assert_eq!(said(&row, false), format!("dxvk's {plain}"));
+    assert_eq!(said(&row, false), format!("DXVK's {plain}"));
+    row.backend = Some(Backend::Other("made-up".to_owned()));
+    assert_eq!(said(&row, false), format!("made-up's {plain}"));
     // A folder is named only where the backend's folders read apart.
     row.backend = D3DMETAL;
     row.folders = vec!["apple_gptk3".to_owned()];
@@ -2572,5 +2580,192 @@ fn a_driver_shows_as_nvidia_numbers_it() {
         ("", ""),
     ] {
         assert_eq!(shown_driver(read), shown, "{read:?}");
+    }
+}
+
+/// CrossOver 27's Arm side: arm64 Wine, and DXMT's `aarch64-windows` with
+/// its NVAPI as DXMT ships it.
+fn arm_side(app: &Path) -> PathBuf {
+    let arm64_wine = crate::crossover::testing::with_arm64_wine(app);
+    let nvapi = CrossOverAt(app)
+        .lib()
+        .join("dxmt/aarch64-windows/nvapi64.dll");
+    fs::create_dir_all(nvapi.parent().unwrap()).unwrap();
+    fs::write(&nvapi, Dll::arm64x().bytes()).unwrap();
+    arm64_wine
+}
+
+fn arm64_nvapi(app: &Path) -> PathBuf {
+    CrossOverAt(app)
+        .lib()
+        .join("dxmt/aarch64-windows/nvapi64.dll")
+}
+
+/// The rows of `layer` and `backend`, each with the bottles it holds for.
+fn arches(layers: &[LayerReport], layer: Layer, backend: Option<Backend>) -> Vec<Option<Arch>> {
+    layers
+        .iter()
+        .filter(|r| r.layer == layer && r.backend == backend)
+        .map(|r| r.arch)
+        .collect()
+}
+
+#[test]
+fn a_crossover_s_intel_and_arm_files_reading_alike_make_one_row_each_layer() {
+    let c = CrossOver::new(1, true);
+    arm_side(&c.app);
+    let layers = c.see();
+    assert_eq!(arches(&layers, Layer::WineDevices, None), [None]);
+    assert_eq!(arches(&layers, Layer::Nvapi, DXMT), [None]);
+    // Patched alike, they still read as one.
+    c.put_all(current);
+    let arm64_wine = c.lib().join("wine/aarch64-unix");
+    put(
+        &arm64_wine.join(WINEMAC),
+        &crossover_sites(sites::winemac_arm64),
+        current,
+    );
+    put(
+        &arm64_wine.join(WIN32U),
+        &crossover_sites(sites::win32u),
+        current,
+    );
+    for nvapi in [c.nvapi(), arm64_nvapi(&c.app)] {
+        let data = fs::read(&nvapi).unwrap();
+        fs::write(&nvapi, nvapi::patch(&data, &CROSSOVER).unwrap()).unwrap();
+    }
+    let layers = c.see();
+    assert_eq!(arches(&layers, Layer::WineDevices, None), [None]);
+    assert_eq!(arches(&layers, Layer::Nvapi, DXMT), [None]);
+    for (layer, backend) in [(Layer::WineDevices, None), (Layer::Nvapi, DXMT)] {
+        assert_eq!(row(&layers, layer, backend).verdict, Verdict::Tells);
+    }
+}
+
+#[test]
+fn a_crossover_s_arm_files_telling_otherwise_get_rows_of_their_own() {
+    let c = CrossOver::new(1, true);
+    arm_side(&c.app);
+    c.put_all(current);
+    let data = fs::read(c.nvapi()).unwrap();
+    fs::write(c.nvapi(), nvapi::patch(&data, &CROSSOVER).unwrap()).unwrap();
+    let layers = c.see();
+    let both = [Some(Arch::Intel), Some(Arch::Arm)];
+    assert_eq!(arches(&layers, Layer::WineDevices, None), both);
+    assert_eq!(arches(&layers, Layer::Nvapi, DXMT), both);
+    let arm = |layer, backend| {
+        layers
+            .iter()
+            .find(|r| r.layer == layer && r.backend == backend && r.arch == Some(Arch::Arm))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        arm(Layer::WineDevices, None).short_of_card.as_deref(),
+        Some("Wine for Arm bottles reports the Apple GPU, not the RTX 5090.")
+    );
+    assert_eq!(
+        arm(Layer::Nvapi, DXMT).short_of_card.as_deref(),
+        Some("DXMT's NVAPI for Arm bottles reports RTX 4090, not the RTX 5090.")
+    );
+    assert_eq!(arm(Layer::Nvapi, DXMT).source, Some(arm64_nvapi(&c.app)));
+}
+
+#[test]
+fn a_crossover_without_arm_wine_shows_no_arm_rows() {
+    // DXMT's Arm build alone does not run Arm bottles.
+    let c = CrossOver::new(1, true);
+    fs::create_dir_all(arm64_nvapi(&c.app).parent().unwrap()).unwrap();
+    fs::write(arm64_nvapi(&c.app), Dll::arm64x().bytes()).unwrap();
+    let data = fs::read(c.nvapi()).unwrap();
+    fs::write(c.nvapi(), nvapi::patch(&data, &CROSSOVER).unwrap()).unwrap();
+    assert_eq!(arches(&c.see(), Layer::Nvapi, DXMT), [None]);
+}
+
+impl Bottle {
+    /// The bottle made an Arm one, beside CrossOver 27's Arm side.
+    fn arm(env: &str) -> Bottle {
+        let b = Bottle::new(env, true);
+        arm_side(&b.c.app);
+        let conf = fs::read_to_string(b.conf()).unwrap();
+        fs::write(
+            b.conf(),
+            format!("[Bottle]\n\"WineArch\" = \"arm64\"\n{conf}"),
+        )
+        .unwrap();
+        b
+    }
+}
+
+#[test]
+fn an_arm_bottle_reads_the_arm_wine_and_dxmt_s_arm_nvapi() {
+    let b = Bottle::arm(&format!("{DXMT_ENV}{NVEXT_ENV}"));
+    let data = fs::read(arm64_nvapi(&b.c.app)).unwrap();
+    fs::write(
+        arm64_nvapi(&b.c.app),
+        nvapi::patch(&data, &CROSSOVER).unwrap(),
+    )
+    .unwrap();
+    let layers = b.see();
+    let wine = row(&layers, Layer::WineDevices, None);
+    assert_eq!(
+        wine.source,
+        Some(b.c.lib().join("wine/aarch64-unix").join(WINEMAC))
+    );
+    assert!(wine.mac_gpu);
+    let nvapi = row(&layers, Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.source, Some(arm64_nvapi(&b.c.app)));
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 5090"));
+    // The same bottle as an Intel one reads the x86_64 files.
+    let intel = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    arm_side(&intel.c.app);
+    let layers = intel.see();
+    assert_eq!(
+        row(&layers, Layer::WineDevices, None).source,
+        Some(intel.c.unix(WINEMAC))
+    );
+    assert_eq!(
+        row(&layers, Layer::Nvapi, DXMT).source,
+        Some(intel.c.nvapi())
+    );
+}
+
+#[test]
+fn an_arm_bottle_on_d3dmetal_says_d3dmetal_does_not_run_there() {
+    let b = Bottle::arm(D3DMETAL_ENV);
+    let layers = b.see();
+    for layer in [Layer::Dxgi, Layer::Nvapi] {
+        assert_eq!(
+            row(&layers, layer, D3DMETAL),
+            LayerReport::unknown(layer, D3DMETAL, None, NO_D3DMETAL_ARM)
+        );
+    }
+}
+
+#[test]
+fn an_arm_bottle_whose_crossover_s_dxmt_has_no_arm_files_says_so() {
+    let b = Bottle::arm(&format!("{DXMT_ENV}{NVEXT_ENV}"));
+    fs::remove_dir_all(arm64_nvapi(&b.c.app).parent().unwrap()).unwrap();
+    assert_eq!(
+        row(&b.see(), Layer::Nvapi, DXMT),
+        LayerReport::unknown(Layer::Nvapi, DXMT, None, NO_DXMT_ARM)
+    );
+}
+
+/// CrossOver offers DXVK to Arm bottles too, its x86_64 DLLs emulated:
+/// such a bottle runs, read as any DXVK bottle, its Wine from the Arm side.
+#[test]
+fn an_arm_bottle_on_dxvk_runs_as_any_dxvk_bottle() {
+    let b = Bottle::arm("\"CX_GRAPHICS_BACKEND\" = \"dxvk\"\n");
+    let layers = b.see();
+    assert_eq!(
+        row(&layers, Layer::WineDevices, None).source,
+        Some(b.c.lib().join("wine/aarch64-unix").join(WINEMAC))
+    );
+    let dxvk = Some(Backend::Other("dxvk".into()));
+    for layer in [Layer::Dxgi, Layer::Nvapi] {
+        let why = row(&layers, layer, dxvk.clone()).why_unknown.unwrap();
+        assert!(why.starts_with("This bottle runs games with DXVK"), "{why}");
+        assert_ne!(why, NO_D3DMETAL_ARM);
     }
 }

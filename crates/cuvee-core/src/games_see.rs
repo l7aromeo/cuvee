@@ -111,7 +111,7 @@ use crate::bottle::{
     Backend, D3DMETAL_ID_KEY, D3DMETAL_NAME_KEY, D3DMETAL_VENDOR_KEY, DXMT_CONFIG_KEY,
     DXMT_NVIDIA_SWITCH, GpuSettings, METALFX_KEY,
 };
-use crate::crossover::{CrossOverInstall, GptkDir};
+use crate::crossover::{ARM64_LABEL, CrossOverInstall, GptkDir};
 use crate::dxmt::install::Place;
 use crate::dxmt::nvapi::{self, NvapiState};
 use crate::gptk::install as gptk_install;
@@ -121,7 +121,7 @@ use crate::identity::{
 };
 use crate::patch::{Held, Inspection, Site, Target};
 use crate::paths::Paths;
-use crate::runner::RunnerKind;
+use crate::runner::{Arch, RunnerKind};
 use crate::sites::{self, D3DMETAL_TABLE_DEVICE, d3dmetal_3_original, d3dmetal_original};
 use crate::yaagl::YaaglInstall;
 use crate::yaagl::settings::{
@@ -156,6 +156,15 @@ const DXMT_PER_BOTTLE: &str =
 const NVAPI_OFF: &str = "NVAPI finds no NVIDIA GPU, because DXMT's NVIDIA mode is off.";
 const NO_D3DMETAL: &str = "This CrossOver has no D3DMetal.";
 const NO_DXMT: &str = "This runner has no DXMT.";
+/// Why an Arm bottle's D3DMetal rows are not read: CrossOver ships D3DMetal
+/// for Intel Wine alone.
+const NO_D3DMETAL_ARM: &str = "D3DMetal does not run in Arm bottles.";
+/// Why an Arm bottle's DXMT NVAPI is not read when its CrossOver's DXMT
+/// folder has no `aarch64-windows`.
+const NO_DXMT_ARM: &str = "This CrossOver's DXMT has no Arm files.";
+/// Why the arm64 NVAPI of a CrossOver holding Cuvee's x86-only DXMT is as
+/// CrossOver ships it.
+const ARM_KEPT: &str = "Cuvee leaves this nvapi64.dll as CrossOver ships it, because the DXMT build in this CrossOver has no Arm files.";
 const NO_WINE: &str = "This runner's Wine libraries were not found.";
 const NO_BACKEND: &str = "This bottle sets no graphics backend.";
 const NO_NVAPI_IN_BOTTLE: &str = "nvapi64.dll is not in the bottle, so games find no NVAPI.";
@@ -258,6 +267,10 @@ pub struct LayerReport {
     /// it gives them while DLSS is off (rule 10); `None` on other rows and
     /// where the list could not be read.
     pub named_games: Option<Vec<NamedGame>>,
+    /// The bottles the row holds for, where a runner's Intel and Arm
+    /// bottles read different files that tell different things; `None`
+    /// where it holds for every bottle the runner runs.
+    pub arch: Option<Arch>,
 }
 
 /// A file of a build Cuvee does not know, so it does not patch it.
@@ -339,6 +352,7 @@ impl LayerReport {
             tells: None,
             unsupported: None,
             named_games: None,
+            arch: None,
         }
     }
 
@@ -505,10 +519,66 @@ fn nvapi_driver(driver: DriverVersion, branch: &str) -> String {
     format!("{}.{:02} ({branch})", hundredths / 100, hundredths % 100)
 }
 
-/// Each build of CrossOver's winemac.so the engine knows, in the order of
-/// [`sites::winemac_layouts`]: Preview 27.0's, then 26.3's.
-fn crossover_winemac(earlier: &[EarlierIdentity]) -> [Build<'_>; 2] {
-    [(sites::winemac, earlier), (sites::winemac_26, earlier)]
+/// Each build of CrossOver's winemac.so the engine knows for `arch`
+/// bottles: Preview 27.0's, then 26.3's, for Intel; Preview 27.0's for Arm.
+fn crossover_winemac(arch: Arch, earlier: &[EarlierIdentity]) -> Vec<Build<'_>> {
+    match arch {
+        Arch::Intel => vec![(sites::winemac, earlier), (sites::winemac_26, earlier)],
+        Arch::Arm => vec![(sites::winemac_arm64, earlier)],
+    }
+}
+
+/// The Wine files of `targets` that `arch` bottles run, named as the
+/// x86_64 ones are.
+fn wine_for(
+    targets: crate::error::Result<Vec<Target>>,
+    arch: Arch,
+) -> crate::error::Result<Vec<Target>> {
+    Ok(targets?
+        .into_iter()
+        .filter_map(|target| {
+            let label = match (arch, target.label.strip_suffix(ARM64_LABEL)) {
+                (Arch::Arm, Some(label)) => label.to_owned(),
+                (Arch::Intel, None) => target.label.clone(),
+                _ => return None,
+            };
+            Some(Target { label, ..target })
+        })
+        .collect())
+}
+
+/// The Wine row CrossOver's `install` gives `arch` bottles.
+fn crossover_wine(
+    paths: &Paths,
+    install: &CrossOverInstall,
+    own: &GpuIdentity,
+    arch: Arch,
+) -> LayerReport {
+    wine_devices(
+        wine_for(install.wine_targets(paths, own), arch),
+        &crossover_winemac(arch, CROSSOVER_EARLIER),
+        own,
+        CROSSOVER_EARLIER,
+    )
+}
+
+/// `intel`, the row Intel bottles get, made the row of every bottle when
+/// `arm`, the row of Arm bottles, reads the same or there is none; else
+/// both, each naming its bottles.
+fn per_arch(intel: LayerReport, arm: Option<LayerReport>) -> Vec<LayerReport> {
+    match arm {
+        Some(arm) if !same_reading(&intel, &arm) => vec![
+            LayerReport {
+                arch: Some(Arch::Intel),
+                ..intel
+            },
+            LayerReport {
+                arch: Some(Arch::Arm),
+                ..arm
+            },
+        ],
+        _ => vec![intel],
+    }
 }
 
 /// Wine's device list: the card from winemac.so, judged by the one of
@@ -584,6 +654,7 @@ fn wine_devices(
         tells: None,
         unsupported: win32u_unsupported,
         named_games: None,
+        arch: None,
     }
 }
 
@@ -845,7 +916,25 @@ fn bottle_d3dmetal_dxgi(read: &D3dmetalRead, bottle: &Path, settings: &GpuSettin
         tells: None,
         unsupported: None,
         named_games: read.named_games.clone(),
+        arch: None,
     }
+}
+
+/// The NVAPI row of the arm64 `nvapi64.dll` in `place`, the CrossOver
+/// DXMT folder Arm bottles load; `None` when it has none. When the build
+/// Cuvee installed there had no Arm files, the row names it as CrossOver's.
+fn arm_dxmt_nvapi(place: &Place, nvidia: Option<Result<bool, String>>) -> Option<LayerReport> {
+    let row = dxmt_nvapi(&place.dll_for(Arch::Arm, NVAPI_DLL)?, nvidia);
+    Some(
+        if row.card.is_some() && crate::dxmt::install::arm64_left_as_shipped(place) {
+            LayerReport {
+                left_as_is: Some(ARM_KEPT.to_owned()),
+                ..row
+            }
+        } else {
+            row
+        },
+    )
 }
 
 /// The NVAPI row of DXMT's `nvapi64.dll` at `path`; `nvidia` is whether its
@@ -1040,6 +1129,7 @@ fn dxmt_dxgi(
         tells: None,
         unsupported: None,
         named_games: None,
+        arch: None,
     }
 }
 
@@ -1100,13 +1190,11 @@ fn one_id(vendor: Option<u16>, device: Option<u16>) -> Option<String> {
 /// What each layer of a CrossOver tells, with remedies toward `card`.
 pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall, card: Card) -> GamesSee {
     let own = RunnerKind::CrossOver.identity(card);
-    let earlier = CROSSOVER_EARLIER;
-    let mut layers = vec![wine_devices(
-        install.wine_targets(paths, own),
-        &crossover_winemac(earlier),
-        own,
-        earlier,
-    )];
+    let arm = install.wine_arm64_unix_dir.is_some();
+    let mut layers = per_arch(
+        crossover_wine(paths, install, own, Arch::Intel),
+        arm.then(|| crossover_wine(paths, install, own, Arch::Arm)),
+    );
     if install.gptk.is_empty() {
         layers.push(LayerReport::unknown(
             Layer::Dxgi,
@@ -1143,7 +1231,10 @@ pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall, card: Card) -
                 verdict: Verdict::PerBottle,
                 ..LayerReport::unknown(Layer::Dxgi, Some(Backend::Dxmt), None, DXMT_PER_BOTTLE)
             });
-            layers.push(dxmt_nvapi(&place.nvapi_in(&place.dir), None));
+            layers.extend(per_arch(
+                dxmt_nvapi(&place.nvapi_in(&place.dir), None),
+                arm_dxmt_nvapi(&place, None).filter(|_| arm),
+            ));
         }
         None => layers.extend(no_dxmt()),
     }
@@ -1276,14 +1367,22 @@ fn layer_name(layer: Layer) -> &'static str {
 fn subject(row: &LayerReport, apart: bool) -> String {
     let layer = layer_name(row.layer);
     let named = match &row.backend {
+        Some(Backend::Dxmt) if row.left_as_is.as_deref() == Some(ARM_KEPT) => {
+            format!("CrossOver's own DXMT's {layer}")
+        }
         Some(Backend::D3DMetal) => format!("D3DMetal's {layer}"),
         Some(Backend::Dxmt) => format!("DXMT's {layer}"),
-        Some(Backend::Other(name)) => format!("{name}'s {layer}"),
+        Some(other @ Backend::Other(_)) => format!("{}'s {layer}", other.title()),
         Some(Backend::Unset) | None => layer.to_owned(),
     };
-    match row.folders.as_slice() {
+    let named = match row.folders.as_slice() {
         folders if apart && !folders.is_empty() => format!("{named} in {}", folders.join(", ")),
         _ => named,
+    };
+    match row.arch {
+        Some(Arch::Intel) => format!("{named} for Intel bottles"),
+        Some(Arch::Arm) => format!("{named} for Arm bottles"),
+        None => named,
     }
 }
 
@@ -1609,6 +1708,12 @@ fn bottle_dxgi(
     let backend = Some(settings.backend.clone());
     let mut per_vendor = false;
     let rows = match &settings.backend {
+        Backend::D3DMetal if settings.arch == Arch::Arm => vec![LayerReport::unknown(
+            Layer::Dxgi,
+            backend,
+            None,
+            NO_D3DMETAL_ARM,
+        )],
         Backend::D3DMetal => {
             let rows: Vec<LayerReport> = current_gptk(install)
                 .map(|gptk| {
@@ -1647,11 +1752,14 @@ fn bottle_dxgi(
             vec![row]
         }
         Backend::Dxmt => vec![LayerReport::unknown(Layer::Dxgi, backend, None, NO_DXMT)],
-        Backend::Other(name) => vec![LayerReport::unknown(
+        other @ Backend::Other(_) => vec![LayerReport::unknown(
             Layer::Dxgi,
             backend.clone(),
             None,
-            format!("This bottle runs games with {name}, whose DXGI Cuvee does not read."),
+            format!(
+                "This bottle runs games with {}, whose DXGI Cuvee does not read.",
+                other.title()
+            ),
         )],
         Backend::Unset => vec![LayerReport::unknown(Layer::Dxgi, backend, None, NO_BACKEND)],
     };
@@ -1693,6 +1801,12 @@ fn bottle_nvapi(
     let placeholder = gptk_mirror::is_wine_placeholder(&data);
     let nvidia = Some(Ok(settings.nvidia_extension));
     match &settings.backend {
+        Backend::D3DMetal if settings.arch == Arch::Arm => vec![LayerReport::unknown(
+            Layer::Nvapi,
+            backend,
+            None,
+            NO_D3DMETAL_ARM,
+        )],
         Backend::D3DMetal => {
             let nvapi = |gptk: &GptkDir| {
                 let [_, row] = d3dmetal(paths, install, gptk, runner_d3dmetal_dxgi);
@@ -1728,13 +1842,25 @@ fn bottle_nvapi(
                 .as_ref()
                 .and_then(|_| Place::crossover(paths, install))
             {
-                Some(place) => vec![dxmt_nvapi(&place.nvapi_in(&place.dir), nvidia)],
+                Some(place) => match place.dll_for(settings.arch, NVAPI_DLL) {
+                    Some(_) if settings.arch == Arch::Arm => {
+                        arm_dxmt_nvapi(&place, nvidia).into_iter().collect()
+                    }
+                    Some(path) => vec![dxmt_nvapi(&path, nvidia)],
+                    None => vec![LayerReport::unknown(
+                        Layer::Nvapi,
+                        backend,
+                        None,
+                        NO_DXMT_ARM,
+                    )],
+                },
                 None => vec![LayerReport::unknown(Layer::Nvapi, backend, None, NO_DXMT)],
             }
         }
         Backend::Dxmt => vec![dxmt_nvapi(&system32, nvidia)],
-        Backend::Other(name) => vec![unknown(format!(
-            "This bottle runs games with {name}, whose NVAPI Cuvee does not read."
+        other @ Backend::Other(_) => vec![unknown(format!(
+            "This bottle runs games with {}, whose NVAPI Cuvee does not read.",
+            other.title()
         ))],
         Backend::Unset => vec![unknown(NO_BACKEND.to_owned())],
     }
@@ -1752,12 +1878,7 @@ pub(crate) fn bottle(
     let own = RunnerKind::CrossOver.identity(card);
     let wine = LayerReport {
         runner_wide: true,
-        ..wine_devices(
-            install.wine_targets(paths, own),
-            &crossover_winemac(CROSSOVER_EARLIER),
-            own,
-            CROSSOVER_EARLIER,
-        )
+        ..crossover_wine(paths, install, own, settings.arch)
     };
     let (mut layers, per_vendor) = bottle_dxgi(paths, install, bottle, settings);
     layers.extend(bottle_nvapi(paths, install, bottle, settings));

@@ -53,14 +53,16 @@ pub(crate) fn sign(
             }
         }
     }
-    let lib = payload.unix_lib();
-    let label = lib.strip_prefix(root).unwrap_or(&lib).display().to_string();
-    let failed = |why: String| DxmtError::Signing {
-        file: label.clone(),
-        why,
-    };
-    signer.sign(&lib, None).map_err(failed)?;
-    signer.verify(&lib).map_err(failed)
+    for lib in payload.unix_libs() {
+        let label = lib.strip_prefix(root).unwrap_or(&lib).display().to_string();
+        let failed = |why: String| DxmtError::Signing {
+            file: label.clone(),
+            why,
+        };
+        signer.sign(&lib, None).map_err(failed)?;
+        signer.verify(&lib).map_err(failed)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

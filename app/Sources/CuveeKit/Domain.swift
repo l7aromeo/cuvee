@@ -341,6 +341,11 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// replaces what is there: false where an earlier tool's build was
     /// replaced, which kept nothing.
     public var dxmtRestorable: Bool
+    /// Whether it runs Arm bottles beside Intel ones: CrossOver 27.
+    public var armBottles: Bool
+    /// What its DXMT folder gives Arm bottles; nil where it has no Arm
+    /// files.
+    public var dxmtArm: DXMTArmSide?
     /// State of the patch that hides WINELOADER from games: Patched means
     /// hidden. Nil where Cuvee offers no such patch: Yaagl.
     public var wineloader: PatchState?
@@ -372,6 +377,8 @@ public struct Runner: Identifiable, Sendable, Hashable {
         dxmtNotes: [String] = [],
         dxmtHasD3D12: Bool = false,
         dxmtRestorable: Bool = true,
+        armBottles: Bool = false,
+        dxmtArm: DXMTArmSide? = nil,
         wineloader: PatchState? = nil,
         launcherEnv: PatchState? = nil,
         blockers: [Blocker] = [],
@@ -395,6 +402,8 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.dxmtNotes = dxmtNotes
         self.dxmtHasD3D12 = dxmtHasD3D12
         self.dxmtRestorable = dxmtRestorable
+        self.armBottles = armBottles
+        self.dxmtArm = dxmtArm
         self.wineloader = wineloader
         self.launcherEnv = launcherEnv
         self.blockers = blockers
@@ -437,7 +446,8 @@ public enum GraphicsBackend: Sendable, Hashable {
         switch self {
         case .d3dmetal: "D3DMetal"
         case .dxmt: "DXMT"
-        case .other(let name): name
+        // The engine names the backends CrossOver knows.
+        case .other(let key): backendTitle(key: key)
         case .unset: "No backend set"
         }
     }
@@ -457,6 +467,30 @@ public enum BottleIdentity: Sendable, Hashable {
     case notApplicable(reason: String)
 }
 
+/// The processor a bottle's Wine runs on. CrossOver 27 runs Arm bottles
+/// beside Intel ones; every other runner runs Intel bottles only.
+public enum BottleArch: Sendable, Hashable {
+    case intel
+    case arm
+
+    /// The bottle's tag, shown where its runner runs both.
+    public var title: String {
+        switch self {
+        case .intel: "Intel"
+        case .arm: "Arm"
+        }
+    }
+}
+
+/// What a runner's DXMT folder gives its Arm bottles.
+public enum DXMTArmSide: Sendable, Hashable {
+    /// The folder's own build, as Intel bottles get it.
+    case sameBuild
+    /// CrossOver's own DXMT, while Intel bottles get Cuvee's: the build
+    /// Cuvee put in has no Arm files.
+    case crossOversOwn
+}
+
 /// One Wine prefix: a CrossOver bottle or a Yaagl edition's prefix.
 public struct Bottle: Identifiable, Sendable, Hashable {
     public var id: URL { path }
@@ -464,6 +498,8 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     public var path: URL
     /// The runner family it belongs to.
     public var runner: RunnerKind
+    /// The processor its Wine runs on.
+    public var arch: BottleArch
     public var backend: GraphicsBackend
     public var identity: BottleIdentity
     /// The card whose every identity setting the bottle holds.
@@ -495,6 +531,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         name: String,
         path: URL,
         runner: RunnerKind,
+        arch: BottleArch = .intel,
         backend: GraphicsBackend,
         identity: BottleIdentity,
         card: Card? = nil,
@@ -511,6 +548,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         self.name = name
         self.path = path
         self.runner = runner
+        self.arch = arch
         self.backend = backend
         self.identity = identity
         self.card = card
@@ -533,6 +571,13 @@ public struct Bottle: Identifiable, Sendable, Hashable {
 
     /// What the row says the bottle runs games with.
     public var backendTitle: String { unreadable == nil ? backend.title : "Settings unreadable" }
+
+    /// What the bottle's row says beside its name: its backend, after its
+    /// processor where its runner runs Intel and Arm bottles alike. Nothing
+    /// is known of a bottle whose settings cannot be read.
+    public func kindTitle(armBottles: Bool) -> String {
+        armBottles && unreadable == nil ? "\(arch.title) · \(backendTitle)" : backendTitle
+    }
 
     /// GPTK's files in the bottle in one state.
     public var gptkFiles: PatchState? { files(of: .gptk) }

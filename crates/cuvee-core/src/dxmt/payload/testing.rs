@@ -27,9 +27,18 @@ pub(crate) fn builtin_dll(machine: u16) -> Vec<u8> {
 
 /// A stand-in for winemetal.so: a 64-bit Intel Mach-O header and filler.
 pub(crate) fn unix_lib() -> Vec<u8> {
+    unix_lib_for(CPU_TYPE_X86_64)
+}
+
+/// A stand-in for the arm64 winemetal.so.
+pub(crate) fn arm64_unix_lib() -> Vec<u8> {
+    unix_lib_for(CPU_TYPE_ARM64)
+}
+
+fn unix_lib_for(cpu: u32) -> Vec<u8> {
     let mut data = vec![0; 64];
     data[..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
-    data[4..8].copy_from_slice(&CPU_TYPE_X86_64.to_le_bytes());
+    data[4..8].copy_from_slice(&cpu.to_le_bytes());
     data.extend(b"winemetal");
     data
 }
@@ -56,6 +65,19 @@ pub(crate) fn write_32(dir: &Path) {
     for name in DLLS_32 {
         write(&dir.join(I386_WINDOWS).join(name), &builtin_dll(I386));
     }
+}
+
+/// The arm64 half of a build under `dir`, as DXMT v0.81's release has
+/// it: ARM64 DLLs, an arm64 winemetal.so and the import libraries beside.
+pub(crate) fn write_arm64(dir: &Path) {
+    for name in DLLS_64 {
+        write(&dir.join(AARCH64_WINDOWS).join(name), &builtin_dll(ARM64));
+    }
+    write(
+        &dir.join(AARCH64_WINDOWS).join("d3d11.dll.a"),
+        b"import library",
+    );
+    write(&dir.join(AARCH64_UNIX).join(UNIX_LIB), &arm64_unix_lib());
 }
 
 /// A release as its archive unpacks: everything under `v0.80/`, with

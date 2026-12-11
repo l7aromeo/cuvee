@@ -7,7 +7,7 @@ use crate::authenticode::testing::AMD64;
 use crate::crossover::ProcessProbe;
 use crate::dxmt::DxmtSource;
 use crate::dxmt::nvapi::testing::Dll;
-use crate::dxmt::payload::testing::builtin_dll;
+use crate::dxmt::payload::testing::{builtin_dll, write_arm64};
 use crate::engine::gptk_jobs::{DLSS_NEEDS_MACOS, METALFX_MACOS, METALFX_RECORD, NVEXT_RECORD};
 use crate::gptk::install::testing::signed_dll;
 use crate::identity::Card;
@@ -1695,4 +1695,272 @@ fn a_bundle_refusing_the_write_stops_dxmt_before_it_starts() {
         );
     }
     assert_eq!(snapshot(&runners.crossover), before);
+}
+
+/// A release with an arm64 half whose nvapi64.dll is `arm64_nvapi`.
+fn arm64_release(arm64_nvapi: &[u8]) -> Setup {
+    Setup::new(archive(|root| {
+        let top = root.join(TAG);
+        write_64(&top, false);
+        write_32(&top);
+        write_arm64(&top);
+        fs::write(
+            top.join("x86_64-windows/nvapi64.dll"),
+            Dll::shipped().bytes(),
+        )
+        .unwrap();
+        fs::write(top.join("aarch64-windows/nvapi64.dll"), arm64_nvapi).unwrap();
+    }))
+}
+
+/// Gives the CrossOver of `runners` arm64 Wine, so it runs Arm bottles.
+fn runs_arm_bottles(runners: &Runners) {
+    fs::create_dir_all(
+        runners
+            .crossover
+            .join("Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix"),
+    )
+    .unwrap();
+}
+
+fn install_into_crossover(setup: &Setup, runners: &Runners, sink: &Recorder) -> DxmtJobReport {
+    setup
+        .job_engine(Vec::new())
+        .install_dxmt(
+            Some(&DxmtBuild::Release(release(&setup.archive))),
+            &crate::identity::testing::legacy_cards(std::slice::from_ref(&runners.crossover)),
+            &[],
+            false,
+            sink,
+            &sink.cancel,
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_build_with_arm_files_goes_into_a_crossover_s_arm_bottles_too() {
+    let setup = arm64_release(&Dll::arm64x().bytes());
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let sink = Recorder::new(None);
+    let report = install_into_crossover(&setup, &runners, &sink);
+    assert_eq!(outcomes(&report), [TargetOutcome::Done]);
+    let crossover = &report.runners[0];
+    assert!(crossover.notes.is_empty());
+    assert_eq!(
+        crossover.view.arm64.as_ref().map(|arm| arm.nvapi.clone()),
+        Some(NvapiIdentity::Patched {
+            card: Card::Rtx5090
+        })
+    );
+}
+
+#[test]
+fn a_build_without_arm_files_tells_a_crossover_with_arm_bottles_so() {
+    let setup = Setup::new(release_archive(false));
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let sink = Recorder::new(None);
+    let report = install_into_crossover(&setup, &runners, &sink);
+    assert_eq!(outcomes(&report), [TargetOutcome::Done]);
+    assert_eq!(report.runners[0].notes, [NO_ARM_FILES]);
+    assert!(
+        sink.lines
+            .borrow()
+            .contains(&format!("CrossOver: {NO_ARM_FILES}"))
+    );
+    // A CrossOver without Arm bottles is told nothing of them.
+    let setup = Setup::new(release_archive(false));
+    let runners = setup.runners();
+    let report = install_into_crossover(&setup, &runners, &Recorder::new(None));
+    assert!(report.runners[0].notes.is_empty());
+}
+
+#[test]
+fn an_arm64_nvapi_that_cannot_tell_the_card_is_partly_done_with_why() {
+    use crate::dxmt::nvapi::testing::{ARM64_BRANCH_AT, ARM64_VIEW_DATA, RDATA};
+    let mut dll = Dll::arm64x();
+    dll.put(RDATA, ARM64_VIEW_DATA[1] + ARM64_BRANCH_AT, b"r{}_001\0");
+    let setup = arm64_release(&dll.bytes());
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let sink = Recorder::new(None);
+    let report = install_into_crossover(&setup, &runners, &sink);
+    let reason = "DXMT is in, but its NVAPI for Arm bottles could not be made to tell games RTX 5090, so it is as DXMT ships it.";
+    assert_eq!(
+        outcomes(&report),
+        [TargetOutcome::PartlyDone {
+            reason: reason.into()
+        }]
+    );
+    assert!(
+        sink.lines.borrow().contains(&format!(
+            "CrossOver: {reason} Cuvee cannot patch it: its branch is found 1 times where an ARM64X image holds it twice."
+        )),
+        "{:?}",
+        sink.lines.borrow()
+    );
+    // Its x86_64 NVAPI tells the card all the same.
+    assert_eq!(
+        report.runners[0].view.nvapi,
+        NvapiIdentity::Patched {
+            card: Card::Rtx5090
+        }
+    );
+}
+
+impl Setup {
+    /// An Arm bottle using DXMT, as CrossOver 27 makes one.
+    fn arm_bottle(&self, name: &str) -> PathBuf {
+        let dir = self.bottle(name, DXMT_ENV);
+        let conf = dir.join("cxbottle.conf");
+        let text = fs::read_to_string(&conf).unwrap();
+        fs::write(&conf, format!("[Bottle]\n\"WineArch\" = \"arm64\"\n{text}")).unwrap();
+        dir
+    }
+}
+
+#[test]
+fn an_arm_bottle_gets_dxmt_s_arm64_nvidia_dlls() {
+    let setup = arm64_release(&Dll::arm64x().bytes());
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let arm = setup.arm_bottle("Arm");
+    let intel = setup.bottle("Intel", DXMT_ENV);
+    let sink = Recorder::new(None);
+    let report = setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            &[arm.clone(), intel.clone()],
+            &sink,
+        )
+        .unwrap();
+    assert!(
+        report
+            .bottles
+            .iter()
+            .all(|b| b.outcome == TargetOutcome::Done),
+        "{report:?}"
+    );
+    let dxmt = runners
+        .crossover
+        .join("Contents/SharedSupport/CrossOver/lib/dxmt");
+    for (bottle, folder) in [(&arm, "aarch64-windows"), (&intel, "x86_64-windows")] {
+        for dll in MIRRORED {
+            assert_eq!(
+                fs::read(system32(bottle, dll)).unwrap(),
+                fs::read(dxmt.join(folder).join(dll)).unwrap(),
+                "{} {dll}",
+                bottle.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn an_arm_bottle_is_left_alone_when_the_crossover_has_no_arm_dxmt() {
+    let setup = Setup::release();
+    let runners = setup.runners();
+    let arm = setup.arm_bottle("Arm");
+    let before = snapshot(&arm);
+    let sink = Recorder::new(None);
+    let report = setup
+        .install_with(
+            &setup.job_engine(Vec::new()),
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&arm),
+            &sink,
+        )
+        .unwrap();
+    assert_eq!(
+        report.bottles[0].outcome,
+        TargetOutcome::Refused {
+            reason: NO_ARM_DXMT.into()
+        }
+    );
+    assert_eq!(snapshot(&arm), before);
+}
+
+/// CrossOver 27 after Cuvee put in an x86-only build: its Arm side is
+/// still CrossOver's own, whose NVAPI is signed and tells the RTX 4090.
+#[test]
+fn an_arm_bottle_beside_crossover_s_own_arm_dxmt_keeps_it_and_is_told_so() {
+    let setup = Setup::new(release_archive(false));
+    let runners = setup.runners();
+    runs_arm_bottles(&runners);
+    let dxmt = runners
+        .crossover
+        .join("Contents/SharedSupport/CrossOver/lib/dxmt");
+    let vendor = crate::authenticode::sign_pe(&Dll::arm64x().bytes(), foreign_identity()).unwrap();
+    write(&dxmt.join("aarch64-windows/nvapi64.dll"), &vendor);
+    write(
+        &dxmt.join("aarch64-unix/winemetal.so"),
+        b"vendor arm winemetal",
+    );
+    let arm = setup.arm_bottle("Arm");
+    // Its NVIDIA mode on by its own setting, so its NVAPI answers.
+    let conf = arm.join("cxbottle.conf");
+    let text = fs::read_to_string(&conf).unwrap();
+    fs::write(&conf, format!("{text}\"DXMT_ENABLE_NVEXT\" = \"1\"\n")).unwrap();
+    // As CrossOver makes it: Wine's placeholder loads DXMT's own NVAPI.
+    fs::write(
+        system32(&arm, "nvapi64.dll"),
+        crate::games_see::testing::placeholder(),
+    )
+    .unwrap();
+    let before = snapshot(&arm);
+    let engine = setup.job_engine(Vec::new());
+    let sink = Recorder::new(None);
+    let report = setup
+        .install_with(
+            &engine,
+            std::slice::from_ref(&runners.crossover),
+            std::slice::from_ref(&arm),
+            &sink,
+        )
+        .unwrap();
+    assert_eq!(report.runners[0].notes, [NO_ARM_FILES]);
+    // A working setup, left as it is rather than refused.
+    assert_eq!(report.bottles[0].outcome, TargetOutcome::Unchanged);
+    assert_eq!(report.bottles[0].notes, [ARM_KEEPS_CROSSOVER_S]);
+    assert!(
+        sink.lines
+            .borrow()
+            .contains(&format!("Bottle Arm: {ARM_KEEPS_CROSSOVER_S}"))
+    );
+    assert_eq!(snapshot(&arm), before);
+    assert_eq!(
+        fs::read(dxmt.join("aarch64-windows/nvapi64.dll")).unwrap(),
+        vendor
+    );
+    let see = engine
+        .games_see_bottle(&arm, &runners.crossover, Card::Rtx5090)
+        .unwrap();
+    let nvapi = see
+        .layers
+        .iter()
+        .find(|r| r.layer == crate::Layer::Nvapi)
+        .unwrap();
+    assert_eq!(nvapi.source, Some(dxmt.join("aarch64-windows/nvapi64.dll")));
+    assert_eq!(nvapi.card.as_deref(), Some("RTX 4090"));
+    assert_eq!(
+        nvapi.short_of_card.as_deref(),
+        Some("CrossOver's own DXMT's NVAPI reports RTX 4090, not the RTX 5090.")
+    );
+    assert_eq!(
+        nvapi.left_as_is.as_deref(),
+        Some(
+            "Cuvee leaves this nvapi64.dll as CrossOver ships it, because the DXMT build in this CrossOver has no Arm files."
+        )
+    );
+    assert_eq!(
+        nvapi.remedies,
+        [
+            crate::Remedy::Card {
+                card: Card::Rtx4090
+            },
+            crate::Remedy::OtherDxmtBuild
+        ]
+    );
 }

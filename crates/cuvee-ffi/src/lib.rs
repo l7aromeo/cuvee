@@ -24,22 +24,23 @@ use cuvee_core as core;
 pub use error::{EngineError, KeyStoreError};
 pub use handles::{CancelToken, CookieJar, KeyStore};
 pub use types::{
-    AppleCookie, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity, BottleResult,
-    Card, Copier, DllSignature, DxmtBottleResult, DxmtBuild, DxmtBuilds, DxmtCommitBuild,
-    DxmtJobReport, DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource,
-    DxmtView, FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkFolder,
-    GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource, JobReport,
-    Layer, LayerReport, ListingDate, MirroredDll, NamedGame, NvapiIdentity, PatchReport,
-    PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind,
-    RunnerResult, RunnerRunning, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
-    WithheldBuild, WithheldRelease,
+    AppleCookie, Arch, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity,
+    BottleResult, Card, Copier, DllSignature, DxmtArmView, DxmtBottleResult, DxmtBuild, DxmtBuilds,
+    DxmtCommitBuild, DxmtJobReport, DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact,
+    DxmtRunnerResult, DxmtSource, DxmtView, FileOutcome, FileReport, FileState, GamesSee,
+    GptkBottleResult, GptkFolder, GptkInstallResult, GptkJobReport, GptkKind, GptkRelease,
+    GptkResult, GptkSource, JobReport, Layer, LayerReport, ListingDate, MirroredDll, NamedGame,
+    NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner,
+    RunnerCard, RunnerKind, RunnerResult, RunnerRunning, SignatureState, TargetOutcome,
+    Unsupported, Verdict, WineProcess, WithheldBuild, WithheldRelease,
 };
 
 pub use words::{
     AppleSentences, GptkWords, apple_listing_not_json_sentence, apple_listing_with_file_sentence,
-    apple_sentences, gptk_bottle_line, gptk_crossover_line, gptk_installing_into, gptk_left_alone,
-    gptk_putting_back_in, gptk_putting_back_into, gptk_putting_into, gptk_reusing_kept, gptk_words,
-    io_failure_sentence, needs_app_management_sentence, nvapi_as_shipped_why,
+    apple_sentences, backend_title, gptk_bottle_line, gptk_crossover_line, gptk_installing_into,
+    gptk_left_alone, gptk_putting_back_in, gptk_putting_back_into, gptk_putting_into,
+    gptk_reusing_kept, gptk_words, io_failure_sentence, needs_app_management_sentence,
+    nvapi_as_shipped_why,
 };
 
 use handles::ForeignKeyStore;

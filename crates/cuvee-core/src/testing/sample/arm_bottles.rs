@@ -1,0 +1,65 @@
+//! armBottles: two CrossOvers that run Arm bottles beside Intel ones, as
+//! CrossOver 27 does. CrossOver Preview ships DXMT with Arm files and has
+//! Cuvee's identity and a DXMT release without them, so its Intel bottles
+//! run Cuvee's DXMT while its Arm bottles keep CrossOver's own, which
+//! tells games another card. CrossOver ships DXMT without Arm files. The
+//! bottles: an Intel and an Arm one on DXMT, and Arm ones on D3DMetal,
+//! which CrossOver does not run there, and on DXVK, which no component
+//! changes, so a runner's page gives it no row.
+
+use super::*;
+use crate::crossover::testing::with_arm64_wine;
+use crate::dxmt::payload::AARCH64_WINDOWS;
+use crate::dxmt::payload::testing::write_arm64;
+
+/// The bottles, named for their processor and backend.
+pub(super) const INTEL_DXMT: &str = "Intel DXMT";
+pub(super) const ARM_DXMT: &str = "Arm DXMT";
+pub(super) const ARM_D3DMETAL: &str = "Arm D3DMetal";
+pub(super) const ARM_DXVK: &str = "Arm DXVK";
+/// What CrossOver's DXVK backend writes in a bottle's settings.
+const DXVK_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"dxvk\"\n";
+/// What a bottle's settings name an Arm bottle's processor, as CrossOver
+/// writes it.
+const ARM_WINE_ARCH: &str = "arm64";
+
+pub(super) fn arm_bottles(disk: &Disk) {
+    let crossover = shipped_crossover(disk, CROSSOVER);
+    with_arm64_wine(&crossover);
+    let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
+    with_arm64_wine(&preview);
+    disk.vendor_dxmt_arm64(&CrossOverAt(&preview).lib().join("dxmt"));
+    let intel = disk.crossover_bottle(INTEL_DXMT, &[DXMT_ENV, NVEXT_ENV].concat());
+    let arm = disk.crossover_bottle_on(ARM_WINE_ARCH, ARM_DXMT, &[DXMT_ENV, NVEXT_ENV].concat());
+    let d3dmetal = disk.crossover_bottle_on(ARM_WINE_ARCH, ARM_D3DMETAL, D3DMETAL_ENV);
+    disk.crossover_bottle_on(ARM_WINE_ARCH, ARM_DXVK, DXVK_ENV);
+    disk.yaagl_edition(YAAGL_OS, true);
+    disk.sign_vendor_files();
+    let engine = disk.engine();
+    apply_identity(&engine, &preview, Card::Rtx5090);
+    for bottle in [&intel, &arm, &d3dmetal] {
+        set_bottle_identity(&engine, bottle, Card::Rtx5090);
+    }
+    let build = disk.keep_dxmt(&engine, &Dll::shipped());
+    install_dxmt(&engine, &build, &preview, Card::Rtx5090);
+    let record = Record::default();
+    engine
+        .install_dxmt(None, &[], &[intel], false, &record, &CancelToken::new())
+        .unwrap();
+    record.done("DXMT into the Intel bottle");
+}
+
+impl Disk {
+    /// The Arm files of a DXMT folder as CrossOver 27 ships them: ARM64
+    /// DLLs, its NVAPI an ARM64X build signed by the vendor, and an arm64
+    /// winemetal.so.
+    fn vendor_dxmt_arm64(&self, dir: &Path) {
+        write_arm64(dir);
+        let nvapi =
+            crate::authenticode::sign_pe(&Dll::arm64x().bytes(), foreign_identity()).unwrap();
+        self.write(&dir.join(AARCH64_WINDOWS).join("nvapi64.dll"), &nvapi);
+    }
+}
+
+#[cfg(test)]
+mod tests;

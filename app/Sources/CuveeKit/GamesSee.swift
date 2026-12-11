@@ -116,10 +116,10 @@ public struct GamesSee: Sendable, Hashable {
             let ofLayer = readings.filter { $0.layer == layer && $0.unsupported == nil }
             var lines: [String] = []
             if case .unknown = status(of: layer) {
-                lines += Self.distinct(ofLayer.compactMap(\.whyUnknown)).map { "\(layer.title): \($0)" }
+                lines += Self.distinct(ofLayer.compactMap { $0.whyUnknown.map($0.ofLayer) })
             }
             let unnamed = ofLayer.filter { $0.verdict != .other && $0.card == nil }
-            lines += Self.distinct(unnamed.compactMap(\.leftAsIs)).map { "\(layer.title): \($0)" }
+            lines += Self.distinct(unnamed.compactMap { $0.leftAsIs.map($0.ofLayer) })
             return lines
         }
     }
@@ -389,6 +389,9 @@ public struct LayerReading: Sendable, Hashable {
     /// On D3DMetal's DXGI readings, the games D3DMetal names itself, which
     /// keep what it gives them; nil elsewhere or when the list was not read.
     public var namedGames: [NamedGame]?
+    /// Whose bottles it is for, where a CrossOver's Intel and Arm files
+    /// tell otherwise; nil where one reading stands for both.
+    public var arch: BottleArch?
 
     public init(
         layer: GamesSeeLayer, backend: GraphicsBackend? = nil, source: String? = nil, card: String? = nil,
@@ -397,7 +400,7 @@ public struct LayerReading: Sendable, Hashable {
         shortOfCard: String? = nil, runnerWide: Bool = false, oldDriver: Bool = false, folders: [String] = [],
         remedies: [Remedy] = [],
         leftAsIs: String? = nil, tells: String? = nil, unsupported: UnsupportedFile? = nil,
-        namedGames: [NamedGame]? = nil
+        namedGames: [NamedGame]? = nil, arch: BottleArch? = nil
     ) {
         self.layer = layer
         self.backend = backend
@@ -417,6 +420,7 @@ public struct LayerReading: Sendable, Hashable {
         self.tells = tells
         self.unsupported = unsupported
         self.namedGames = namedGames
+        self.arch = arch
     }
 
     /// The GPTK folder whose D3DMetal it was read from, such as
@@ -431,11 +435,24 @@ public struct LayerReading: Sendable, Hashable {
     }
 
     /// Who gives the reading, for a chip's tooltip: its backend, with its
-    /// GPTK folders, as in "D3DMetal (apple_gptk, apple_gptk3)"; nil for
-    /// Wine's, which every backend shares.
+    /// GPTK folders, as in "D3DMetal (apple_gptk, apple_gptk3)", and whose
+    /// bottles it is for where Intel and Arm bottles read apart; nil for
+    /// Wine's, which every backend shares, where it stands for both.
     var place: String? {
-        guard let backend, backend != .unset else { return nil }
-        return folders.isEmpty ? backend.title : "\(backend.title) (\(folders.joined(separator: ", ")))"
+        let named: String? =
+            if let backend, backend != .unset {
+                folders.isEmpty ? backend.title : "\(backend.title) (\(folders.joined(separator: ", ")))"
+            } else {
+                nil
+            }
+        guard let arch else { return named }
+        return "\(named ?? layer.title) for \(arch.title) bottles"
+    }
+
+    /// A line of the card's notes, `said` of this reading's layer, naming
+    /// whose bottles it is for where Intel and Arm bottles read apart.
+    func ofLayer(_ said: String) -> String {
+        "\(arch.map { "\(layer.title) for \($0.title) bottles" } ?? layer.title): \(said)"
     }
 
     /// Whether the reading is said in what is left to do: it tells another

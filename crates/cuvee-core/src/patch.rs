@@ -417,34 +417,20 @@ fn locate_name(
         .into_iter()
         .map(|at| range.start + at)
         .collect();
-    match (copies, hits.as_slice()) {
-        (Copies::Only, _) if image.is_arm64x() => {
-            Err("an ARM64X image holds it twice, once for each half".into())
+    let index = match copies {
+        Copies::Only if image.is_arm64x() => {
+            return Err("an ARM64X image holds it twice, once for each half".into());
         }
-        (Copies::Only, [at]) => Ok(*at),
-        (Copies::Only, []) | (Copies::Arm64x(_), []) => Err("not found in the file".into()),
-        (Copies::Only, many) => Err(format!(
-            "found {} times, so which one to patch is unknown",
-            many.len()
-        )),
-        (Copies::Arm64x(_), _) if !image.is_arm64x() => {
-            Err("found twice only in an ARM64X image, which this is not".into())
+        Copies::Arm64x(_) if !image.is_arm64x() => {
+            return Err("found twice only in an ARM64X image, which this is not".into());
         }
-        (Copies::Arm64x(index), [first, second]) => {
-            let len = site.len();
-            if data.get(*first..first + len) != data.get(*second..second + len) {
-                return Err("its two copies hold different forms".into());
-            }
-            [*first, *second]
-                .get(index)
-                .copied()
-                .ok_or_else(|| format!("an ARM64X image has no copy {index} of two"))
-        }
-        (Copies::Arm64x(_), other) => Err(format!(
-            "found {} times where an ARM64X image holds it twice",
-            other.len()
-        )),
-    }
+        Copies::Only => 0,
+        Copies::Arm64x(index) => index,
+    };
+    image.one_per_view(data, &hits, site.len())?;
+    hits.get(index)
+        .copied()
+        .ok_or_else(|| format!("an ARM64X image has no copy {index} of two"))
 }
 
 /// A binary and the files codesign rewrites beside it.

@@ -6,8 +6,9 @@
 //! - `CUVEE_ORIGINALS`: folder with the untouched `winemac.so`, `win32u.so`,
 //!   `D3DMetal` and `CodeResources` of CrossOver Preview 27.0.0.41303;
 //! - `CUVEE_CROSSOVER_APP`: that CrossOver install, for its D3DMetal
-//!   framework and its files as the first patch scripts left them, and
-//!   for what games see in it, read in place;
+//!   framework and its files as the first patch scripts left them, for
+//!   its arm64 Wine (`lib/wine/aarch64-unix`), copied, and for what games
+//!   see in it, read in place;
 //! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so, in its data folder, which
 //!   what games see is read from in place;
 //! - `CUVEE_YAAGL_APP`: Yaagl's launcher app, whose Wine build list is
@@ -20,7 +21,8 @@
 //!   release archive ships it or as the owner's local build, or of the
 //!   f0f9000 build, read and patched in memory only;
 //! - `CUVEE_DXMT_RELEASE`: a DXMT release archive, unpacked, read in place
-//!   and gathered into a temporary folder;
+//!   and gathered into a temporary folder; v0.81's arm64 `nvapi64.dll` in
+//!   it is patched in memory only;
 //! - `CUVEE_CROSSOVER_26_APP`: a CrossOver 26.3.0.39832 install (Wine 11.0,
 //!   DXMT v0.72), whose Wine and DXMT files are read in place and patched in
 //!   memory only, and whose `lib64/apple_gptk` (D3DMetal 3.0) is copied.
@@ -1473,6 +1475,285 @@ fn crossover_26_wine_is_its_own_known_build() {
     assert_eq!(Inspection::of(win32u, &sites).state, FileState::Original);
 }
 
+/// Checks the arm64 winemac.so at `file`, patched at `site` for
+/// `identity`: disassembled, the site copies the name and stores the ids,
+/// and its branch lands on the instruction right after it, whose first
+/// instruction is the loop's `tbnz` as shipped. Prints the listing.
+fn check_arm64_site(test: &str, file: &Path, site: std::ops::Range<usize>, identity: &GpuIdentity) {
+    let patched = fs::read(file).unwrap();
+    let text = macho::Image::parse(&patched).unwrap();
+    let text = text.section("__TEXT", "__text").unwrap();
+    let address = |offset: usize| offset as u64 - u64::from(text.offset) + text.addr;
+    let otool = Command::new("/usr/bin/otool")
+        .arg("-tv")
+        .arg(file)
+        .output()
+        .unwrap();
+    let listing = String::from_utf8(otool.stdout).unwrap();
+    let at = |offset: usize| format!("{:016x}\t", address(offset));
+    let from = |offset: usize| -> Vec<&str> {
+        listing
+            .lines()
+            .skip_while(|line| !line.starts_with(&at(offset)))
+            .collect()
+    };
+    // Eight instructions, then the name otool reads as instructions too.
+    let code = &from(site.start)[..8];
+    let after = from(site.end)[0];
+    let name = identity.winemac_name().unwrap();
+    eprintln!(
+        "{test}: {:?} ({} bytes with its NUL), the site's code and the instruction after it:",
+        identity.name,
+        identity.name.len() + 1
+    );
+    for line in code.iter().chain([&after]) {
+        eprintln!("  {line}");
+    }
+    let expected = [
+        "ldr\tq0, ".to_owned(),
+        "stur\tq0, [x26, #0x8]".to_owned(),
+        "ldr\tx10, ".to_owned(),
+        "str\tx10, [x26, #0x18]".to_owned(),
+        format!("mov\tw10, #{:#x}", identity.vendor_id),
+        format!("mov\tw11, #{:#x}", identity.device_id),
+        "stp\tw10, w11, [x26, #0x88]".to_owned(),
+        format!("b\t{:#x}", address(site.end)),
+    ];
+    for (line, want) in code.iter().zip(&expected) {
+        assert!(line.contains(want.as_str()), "{line:?} lacks {want:?}");
+    }
+    assert!(after.contains("tbnz\tw24, #0x0"), "{after}");
+    assert_eq!(&patched[site.end - name.len()..site.end], name.as_slice());
+}
+
+/// SHA-256 of CrossOver Preview 27.0.0.41303's arm64 winemac.so and
+/// win32u.so as CodeWeavers ships them.
+const ARM64_WINEMAC: &str = "1b7e0ef5a407c7b2b64d668eebf8a18a30eec9dcb42840a4d34aeec87de6489d";
+const ARM64_WIN32U: &str = "a71559d86bba3965ead5609ec1d80f9ff8dfd26810391bebf9a0a50ad5111a18";
+const ARM64_UNIX: &str = "Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix";
+
+#[test]
+fn crossover_27_arm64_wine_is_patched_on_a_copy_and_put_back() {
+    let test = "crossover_27_arm64_wine";
+    let real = real_app().join(ARM64_UNIX);
+    let (winemac, win32u) = (real.join("winemac.so"), real.join("win32u.so"));
+    if !have(test, &[winemac.clone(), win32u.clone()]) {
+        return;
+    }
+    let shipped = (fs::read(&winemac).unwrap(), fs::read(&win32u).unwrap());
+    if crate::digest::sha256_hex(&shipped.0) != ARM64_WINEMAC
+        || crate::digest::sha256_hex(&shipped.1) != ARM64_WIN32U
+    {
+        eprintln!("SKIPPED {test}: its arm64 Wine is not Preview 27.0.0.41303's as shipped");
+        return;
+    }
+    let dir = tempdir();
+    let app = dir.path().join(APP_NAME);
+    let unix = app.join(ARM64_UNIX);
+    fs::create_dir_all(&unix).unwrap();
+    fs::create_dir_all(app.join(WINE_UNIX)).unwrap();
+    let mut info = plist::Dictionary::new();
+    info.insert(
+        "CFBundleIdentifier".into(),
+        "com.codeweavers.CrossOver".into(),
+    );
+    info.insert("CFBundleVersion".into(), "27.0.0.41303".into());
+    plist::Value::Dictionary(info)
+        .to_file_xml(app.join("Contents/Info.plist"))
+        .unwrap();
+    fs::copy(&winemac, unix.join("winemac.so")).unwrap();
+    fs::copy(&win32u, unix.join("win32u.so")).unwrap();
+    let mut paths = Paths::under_home(&dir.path().join("home"));
+    paths.applications = vec![dir.path().to_path_buf()];
+    let engine = Engine::new(paths).with_process_probe(Box::new(Idle));
+    let install = engine.inspect_crossover(&app).unwrap();
+
+    // Judged by the arm64 layout, the third, and patched there and signed.
+    let layouts = sites::winemac_layouts(&ID, &[]).unwrap();
+    let seen = Inspection::of_layouts(shipped.0.clone(), &layouts);
+    assert_eq!((seen.state.clone(), seen.layout), (FileState::Original, 2));
+    let site = seen.site_ranges()[0].clone();
+    let report = engine.apply_wine_identity(&install, &ID).unwrap();
+    let arm64: Vec<_> = report
+        .files
+        .iter()
+        .filter(|f| f.label.ends_with("(arm64)"))
+        .map(|f| (f.label.as_str(), f.after.clone()))
+        .collect();
+    assert_eq!(
+        arm64,
+        [
+            ("winemac.so (arm64)", FileState::Patched),
+            ("win32u.so (arm64)", FileState::Patched)
+        ]
+    );
+    let patched = fs::read(unix.join("winemac.so")).unwrap();
+    assert_eq!(&patched[site.clone()], layouts[2][0].current.as_slice());
+
+    check_arm64_site(test, &unix.join("winemac.so"), site, &ID);
+
+    // Restore puts both files back as shipped.
+    engine.restore_wine_identity(&install, &ID).unwrap();
+    assert_eq!(fs::read(unix.join("winemac.so")).unwrap(), shipped.0);
+    assert_eq!(fs::read(unix.join("win32u.so")).unwrap(), shipped.1);
+}
+
+#[test]
+fn crossover_27_arm64_winemac_tells_every_card_as_the_x86_64_one_does() {
+    use crate::identity::Card;
+    use crate::runner::RunnerKind;
+    let test = "crossover_27_arm64_winemac_cards";
+    let arm64 = real_app().join(ARM64_UNIX).join("winemac.so");
+    if !have(test, std::slice::from_ref(&arm64)) {
+        return;
+    }
+    let arm64 = fs::read(&arm64).unwrap();
+    if crate::digest::sha256_hex(&arm64) != ARM64_WINEMAC {
+        eprintln!("SKIPPED {test}: its arm64 winemac.so is not Preview 27.0.0.41303's as shipped");
+        return;
+    }
+    let dir = tempdir();
+    let file = dir.path().join("winemac.so");
+    for card in Card::ALL {
+        let identity = RunnerKind::CrossOver.identity(card);
+        let layouts = sites::winemac_layouts(identity, &[]).unwrap();
+        let name = identity.winemac_name().unwrap();
+        // arm64: the 56 bytes of the arm64 layout, checked disassembled.
+        let seen = Inspection::of_layouts(arm64.clone(), &layouts);
+        assert_eq!(seen.layout, 2);
+        let site = seen.site_ranges()[0].clone();
+        let mut patched = arm64.clone();
+        patched[site.clone()].copy_from_slice(&layouts[2][0].current);
+        fs::write(&file, &patched).unwrap();
+        check_arm64_site(test, &file, site.clone(), identity);
+        let told_arm64 = &patched[site.end - name.len()..site.end];
+        // x86_64: the same 24 bytes, as the three immediates the x86_64
+        // layout's code writes in order.
+        let code = &layouts[0][0].current;
+        let mut from = 0;
+        let mut told_x86_64 = Vec::new();
+        for chunk in name.chunks(8) {
+            let at = code[from..]
+                .windows(chunk.len())
+                .position(|window| window == chunk)
+                .unwrap()
+                + from;
+            told_x86_64.extend_from_slice(&code[at..at + chunk.len()]);
+            from = at + chunk.len();
+        }
+        assert_eq!(told_arm64, told_x86_64.as_slice(), "{card:?}");
+        assert_eq!(&told_arm64[..identity.name.len()], identity.name.as_bytes());
+    }
+}
+
+/// SHA-256 of DXMT v0.81's arm64 nvapi64.dll as its release archive ships
+/// it, and of the one CrossOver Preview 27.0.0.41303 ships, signed, in
+/// `lib/dxmt/aarch64-windows`. Both are ARM64X images.
+const DXMT_081_ARM64_NVAPI: &str =
+    "5be41672657f59f735c811f1677cd270ffcb1b80b1f74020c04882361cfeac0b";
+const PREVIEW_ARM64_NVAPI: &str =
+    "98208b2141fa97431588f4aade97e684d231e6b77c84965a653cc551650ce8cb";
+
+/// Patches `data`, an ARM64X nvapi64.dll as DXMT ships it, in memory to
+/// every card of every runner kind: each of its three places changes in
+/// both views, and nothing else.
+fn arm64_nvapi_takes_every_card(test: &str, data: &[u8]) {
+    use crate::dxmt::nvapi::{self, NvapiIdentity, NvapiState};
+    use crate::identity::Card;
+    use crate::runner::RunnerKind;
+    assert!(crate::pe::Image::parse(data).unwrap().is_arm64x());
+    for runner in RunnerKind::ALL {
+        for card in Card::ALL {
+            let identity = runner.identity(card);
+            assert_eq!(nvapi::inspect(data, identity), NvapiState::Original);
+            let patched = nvapi::patch(data, identity).unwrap();
+            // An identity DXMT already answers with changes nothing.
+            let state = if patched == data {
+                NvapiState::Original
+            } else {
+                NvapiState::Patched
+            };
+            assert_eq!(nvapi::inspect(&patched, identity), state);
+            assert_eq!(
+                nvapi::tells(&patched, runner.identities()),
+                NvapiIdentity::Patched { card }
+            );
+            // Changed bytes come in runs, one per place and view, so each
+            // run's new bytes are written twice; a place whose bytes are
+            // DXMT's for this card changes none.
+            let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+            for at in (0..data.len()).filter(|&at| data[at] != patched[at]) {
+                match runs.last_mut() {
+                    Some(run) if at - run.end < 16 => run.end = at + 1,
+                    _ => runs.push(at..at + 1),
+                }
+            }
+            let written: Vec<&[u8]> = runs.iter().map(|run| &patched[run.clone()]).collect();
+            assert!(written.len() <= 6, "{test}: {runs:?} changed for {card:?}");
+            for run in &written {
+                let copies = written.iter().filter(|other| other == &run).count();
+                assert_eq!(copies, 2, "{test}: {runs:?} changed for {card:?}");
+            }
+        }
+    }
+    eprintln!("{test}: every card of every runner kind written in both views");
+}
+
+#[test]
+fn dxmt_0_81_arm64_nvapi_is_patched_in_both_views() {
+    let test = "dxmt_0_81_arm64_nvapi";
+    let Some(release) = std::env::var_os("CUVEE_DXMT_RELEASE").map(PathBuf::from) else {
+        eprintln!("SKIPPED {test}: CUVEE_DXMT_RELEASE is not set (see crate::real)");
+        return;
+    };
+    let path = release.join("v0.81/aarch64-windows/nvapi64.dll");
+    if !have(test, std::slice::from_ref(&path)) {
+        return;
+    }
+    let data = fs::read(&path).unwrap();
+    if crate::digest::sha256_hex(&data) != DXMT_081_ARM64_NVAPI {
+        eprintln!("SKIPPED {test}: it is not DXMT v0.81's arm64 nvapi64.dll as shipped");
+        return;
+    }
+    arm64_nvapi_takes_every_card(test, &data);
+}
+
+#[test]
+fn crossover_27_arm64_dxmt_nvapi_is_found_and_left_signed() {
+    use crate::dxmt::nvapi::{self, NvapiIdentity, NvapiState};
+    use crate::identity::Card;
+    use crate::runner::RunnerKind;
+    let test = "crossover_27_arm64_dxmt_nvapi";
+    let path =
+        real_app().join("Contents/SharedSupport/CrossOver/lib/dxmt/aarch64-windows/nvapi64.dll");
+    if !have(test, std::slice::from_ref(&path)) {
+        return;
+    }
+    let data = fs::read(&path).unwrap();
+    if crate::digest::sha256_hex(&data) != PREVIEW_ARM64_NVAPI {
+        eprintln!("SKIPPED {test}: it is not Preview 27.0.0.41303's as shipped");
+        return;
+    }
+    // CodeWeavers signs it, so Cuvee finds its places and leaves it as
+    // shipped; a DXMT Cuvee installs brings its own.
+    let crossover = RunnerKind::CrossOver;
+    assert_eq!(
+        nvapi::inspect(&data, crossover.identity(Card::DEFAULT)),
+        NvapiState::Original
+    );
+    assert_eq!(
+        nvapi::tells(&data, crossover.identities()),
+        NvapiIdentity::AsShipped {
+            why: nvapi::AS_SHIPPED.into()
+        }
+    );
+    assert_eq!(
+        nvapi::patch(&data, crossover.identity(Card::Rtx5090)).unwrap_err(),
+        "it is signed, and a change would break its signature"
+    );
+    eprintln!("{test}: its places are found in both views, and it is signed");
+}
+
 /// SHA-256 of CrossOver 26.3.0.39832's DXMT nvapi64.dll, DXMT v0.72's, as
 /// CodeWeavers ships it.
 const CROSSOVER_26_NVAPI: &str = "ee4cddfa6a06dee0184cee02dd6c9f3d7ab43381e2f2b110905298128c78cf21";
@@ -1813,8 +2094,10 @@ fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
 /// the x86_64 and 32-bit DLLs and winemetal.so, and none of the ARM64
 /// builds v0.81 added beside them.
 #[test]
-fn a_dxmt_release_gathers_its_x86_builds_and_leaves_arm64_out() {
+fn a_dxmt_release_gathers_its_arm64_builds_when_it_has_them() {
+    use crate::authenticode::{self, SignatureState};
     use crate::dxmt::DxmtPayload;
+    use crate::signing::testing::identity;
     let Some(source) = std::env::var_os("CUVEE_DXMT_RELEASE").map(PathBuf::from) else {
         eprintln!("SKIPPED dxmt_release: CUVEE_DXMT_RELEASE is not set (see crate::real)");
         return;
@@ -1822,6 +2105,10 @@ fn a_dxmt_release_gathers_its_x86_builds_and_leaves_arm64_out() {
     if !have("dxmt_release", std::slice::from_ref(&source)) {
         return;
     }
+    // v0.81 and later hold an arm64 half one folder down; v0.80 none.
+    let arm64 = fs::read_dir(&source)
+        .unwrap()
+        .any(|entry| entry.unwrap().path().join("aarch64-windows").is_dir());
     let dir = tempdir();
     let payload = DxmtPayload::gather(&[&source], &dir.path().join("gathered"), "release").unwrap();
     let mut files = Vec::new();
@@ -1841,12 +2128,37 @@ fn a_dxmt_release_gathers_its_x86_builds_and_leaves_arm64_out() {
         .filter_map(|file| file.components().next())
         .map(|top| top.as_os_str().to_string_lossy().into_owned())
         .collect();
+    let mut expected = vec!["i386-windows", "nvapi64", "x86_64-unix", "x86_64-windows"];
+    if arm64 {
+        expected.extend(["aarch64-unix", "aarch64-windows"]);
+    }
     assert_eq!(
         tops,
-        ["i386-windows", "nvapi64", "x86_64-unix", "x86_64-windows"]
+        expected
+            .into_iter()
             .map(String::from)
-            .into()
+            .collect::<std::collections::BTreeSet<_>>()
     );
-    assert!(payload.unix_lib().is_file());
-    assert!(!payload.dlls().is_empty());
+    assert_eq!(payload.has_arm64(), arm64);
+    assert!(payload.unix_libs().iter().all(|lib| lib.is_file()));
+    // Every DLL, ARM64X ones included, takes Cuvee's signature.
+    crate::dxmt::sign(
+        &payload,
+        identity(),
+        &crate::patch::testing::FakeSigner::default(),
+    )
+    .unwrap();
+    for dll in payload.dlls() {
+        let data = fs::read(&dll).unwrap();
+        assert_eq!(
+            authenticode::pe_signature(&data, identity().root()).unwrap(),
+            SignatureState::Ours,
+            "{}",
+            dll.display()
+        );
+    }
+    eprintln!(
+        "dxmt_release: {} DLLs gathered and signed, arm64 half: {arm64}",
+        payload.dlls().len()
+    );
 }

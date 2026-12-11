@@ -63,7 +63,7 @@ pub use apple::{
 };
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
 pub use crossover::{ProcessProbe, QuitOutcome, QuitResult, WineProcess};
-pub use dxmt::{DxmtError, DxmtSource, DxmtView, NVAPI_AS_SHIPPED, NvapiIdentity};
+pub use dxmt::{DxmtArmView, DxmtError, DxmtSource, DxmtView, NVAPI_AS_SHIPPED, NvapiIdentity};
 pub use engine::Engine;
 pub use error::{Blocker, Error, Result};
 pub use games_see::{
@@ -82,7 +82,7 @@ pub use jobs::{
 };
 pub use paths::{Paths, sample_disk};
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
-pub use runner::{GptkView, Runner, RunnerKind};
+pub use runner::{Arch, GptkView, Runner, RunnerKind};
 pub use sample_launch::sample_launch;
 pub use signing::{KeyStore, SigningError};
 

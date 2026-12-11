@@ -83,11 +83,17 @@ public enum Eligibility: Sendable, Equatable {
     case redo(String)
     /// Cannot be patched, with the reason shown beside the row.
     case unavailable(String)
+    /// Works as it is and nothing here changes it, as an Arm bottle that
+    /// keeps CrossOver's own DXMT: no failure, so the row says it as its
+    /// state, with the way to change it.
+    case keeps(String)
 
     /// True when the checkbox can be ticked.
     public var canTick: Bool {
-        if case .unavailable = self { return false }
-        return true
+        switch self {
+        case .available, .change, .redo: true
+        case .unavailable, .keeps: false
+        }
     }
 
     /// True when ticking the row changes what is on disk, rather than
@@ -95,7 +101,7 @@ public enum Eligibility: Sendable, Equatable {
     public var changesDisk: Bool {
         switch self {
         case .available, .change: true
-        case .redo, .unavailable: false
+        case .redo, .unavailable, .keeps: false
         }
     }
 }
@@ -1012,6 +1018,9 @@ public final class AppModel {
             case .ownValues, .partial, .notSet: return .available
             }
         case .gptk:
+            // CrossOver offers no D3DMetal to Arm bottles, and the engine
+            // leaves them alone.
+            if bottle.arch == .arm { return .unavailable(Self.gptkNotInArm) }
             // The engine leaves a bottle alone when no CrossOver ends the job
             // with Cuvee's GPTK, so the row says so before a run.
             if !hasOrGetsCuveesGPTK {
@@ -1032,6 +1041,13 @@ public final class AppModel {
             }
             if !hasOrGetsCuveesDXMT {
                 return .unavailable(putBackLine(of: bottle, in: section) ?? Self.dxmtOnACrossOverFirst)
+            }
+            if bottle.arch == .arm, let source = dxmtSource(), !getsABuild(source) {
+                switch source.dxmtArm {
+                case .sameBuild: break
+                case .crossOversOwn: return .keeps(Self.dxmtArmKeepsCrossOvers(source.name))
+                case nil: return .unavailable(Self.dxmtNoArmFiles(source.name))
+                }
             }
             switch bottle.dxmtFiles {
             case nil: return componentEligibility(bottle.dxmt, wanted: bottleDXMTBuildName)
@@ -2071,6 +2087,20 @@ public final class AppModel {
     public static let dxmtNotOnD3DMetal =
         "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK."
     public static let dxmtNotUsed = "This bottle does not use DXMT."
+    /// What an Arm bottle's DXMT row says where the CrossOver Cuvee takes
+    /// DXMT from keeps its own for Arm bottles: a working state, with the
+    /// way to Cuvee's.
+    public static func dxmtArmKeepsCrossOvers(_ crossOver: String) -> String {
+        "Keeps \(crossOver)'s own DXMT, since the DXMT build Cuvee put in \(crossOver) has no Arm files. "
+            + "Install a build that has Arm files in \(crossOver)'s DXMT row to give it Cuvee's."
+    }
+    /// What an Arm bottle's DXMT row says where the CrossOver Cuvee takes
+    /// DXMT from has no Arm DXMT at all.
+    public static func dxmtNoArmFiles(_ crossOver: String) -> String {
+        "This is an Arm bottle, and \(crossOver)'s DXMT has no Arm files, so DXMT leaves it alone."
+    }
+    /// What an Arm bottle's GPTK row says: CrossOver offers no D3DMetal there.
+    public static let gptkNotInArm = "D3DMetal does not run in Arm bottles, so GPTK leaves this bottle alone."
 
     /// What a CrossOver's GPTK install waits on without an Apple session:
     /// the download needs one.
@@ -2125,10 +2155,14 @@ public final class AppModel {
     /// True when a CrossOver has Cuvee's DXMT, or is ticked to get it with a
     /// build chosen.
     private var hasOrGetsCuveesDXMT: Bool {
-        hasCuveesDXMT
-            || runners.contains {
-                $0.kind == .crossover && isSelected($0.path, in: .dxmt) && chosenDXMTBuild(for: $0) != nil
-            }
+        hasCuveesDXMT || runners.contains { $0.kind == .crossover && getsABuild($0) }
+    }
+
+    /// True when a runner is ticked to get a DXMT build in the next Apply.
+    /// What the build gives Arm bottles is known only once it is
+    /// downloaded.
+    private func getsABuild(_ runner: Runner) -> Bool {
+        isSelected(runner.path, in: .dxmt) && chosenDXMTBuild(for: runner) != nil
     }
 
     /// True when a CrossOver has Cuvee's DXMT installed.

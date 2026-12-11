@@ -1093,3 +1093,306 @@ fn a_relocation_over_the_constant_is_refused() {
     dll.relocations.push((RDATA, CONSTANT_AT + 4, DIR64));
     assert_eq!(unrecognised(&dll), "a relocation changes its architecture");
 }
+
+use super::testing::{
+    ARM64_ARCH_INFO, ARM64_BRANCH_AT, ARM64_FULL_NAME_AT, ARM64_NAME_AT, ARM64_PAIR,
+    ARM64_SPARE_CODE, ARM64_SPARE_DATA, ARM64_VIEW_CODE, ARM64_VIEW_DATA, arm64_code,
+};
+use crate::runner::RunnerKind;
+
+/// Where the arm64 pair starts in GetArchInfo.
+const PAIR_AT: u32 = ARM64_PAIR as u32 * 4;
+
+/// The arm64 pair's four instructions for an architecture and
+/// implementation.
+fn arm64_pair(architecture: u32, implementation: u32) -> Vec<u8> {
+    arm64_code(&[
+        0xD280_0008 | architecture << 5,
+        0x2A1F_03E0,
+        0x1280_0009,
+        0xF2C0_0008 | implementation << 5,
+    ])
+}
+
+/// `dll` with Cuvee's bytes at every place of the views `views`.
+fn arm64_patched(mut dll: Dll, views: &[usize]) -> Dll {
+    for &view in views {
+        dll.put(TEXT, ARM64_VIEW_CODE[view] + PAIR_AT, &arm64_pair(0x1B0, 2));
+        dll.put(RDATA, ARM64_VIEW_DATA[view] + ARM64_NAME_AT, b"RTX 5090");
+        dll.put(RDATA, ARM64_VIEW_DATA[view] + ARM64_BRANCH_AT, b"r999_99\0");
+    }
+    dll
+}
+
+/// GetArchInfo's shape counts only in code: the same bytes at the start
+/// of `.rdata`, right after `.text`, are no function.
+#[test]
+fn an_arm64_get_arch_info_shape_in_data_is_not_get_arch_info() {
+    let mut dll = Dll::arm64(&[], &ARM64_VIEW_DATA);
+    dll.put(RDATA, 0, &arm64_code(&ARM64_ARCH_INFO));
+    let data = dll.bytes();
+    let layout = Layout::of(&data).unwrap();
+    assert!(layout.arm64);
+    assert_eq!(layout.arch_info(&data), Vec::<Range<usize>>::new());
+    let mut code = Dll::arm64(&[], &ARM64_VIEW_DATA);
+    code.put(TEXT, 0, &arm64_code(&ARM64_ARCH_INFO));
+    let data = code.bytes();
+    assert_eq!(Layout::of(&data).unwrap().arch_info(&data).len(), 1);
+}
+
+/// The pair is found only where GetArchInfo holds it: the same four
+/// instructions in the code just before it are another function's.
+#[test]
+fn an_arm64_pair_just_before_get_arch_info_is_not_its_place() {
+    let shape = arm64_code(&ARM64_ARCH_INFO);
+    let pair = &shape[PAIR_AT as usize..PAIR_AT as usize + 16];
+    let mut dll = Dll::arm64x();
+    for view in ARM64_VIEW_CODE {
+        dll.put(TEXT, view - 16, pair);
+    }
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+}
+
+/// Nor do bytes Windows does not load: `.text`'s virtual size ending
+/// right after the pair, before the stores that follow it.
+#[test]
+fn an_arm64_get_arch_info_shape_past_the_loaded_code_is_not_get_arch_info() {
+    let shape = arm64_code(&ARM64_ARCH_INFO);
+    let mut dll = Dll::arm64(&[], &ARM64_VIEW_DATA);
+    dll.put(TEXT, 0, &shape);
+    let loaded = u32::try_from(shape.len()).unwrap();
+    dll.sections[TEXT].loaded = Some(PAIR_AT + 16);
+    let data = dll.bytes();
+    assert_eq!(
+        Layout::of(&data).unwrap().arch_info(&data),
+        Vec::<Range<usize>>::new()
+    );
+    dll.sections[TEXT].loaded = Some(loaded);
+    let data = dll.bytes();
+    assert_eq!(Layout::of(&data).unwrap().arch_info(&data).len(), 1);
+}
+
+#[test]
+fn an_arm64x_nvapi_as_dxmt_ships_it_is_original() {
+    let data = Dll::arm64x().bytes();
+    assert_eq!(inspect(&data, &ID), NvapiState::Original);
+    assert_eq!(
+        tells(&data, RunnerKind::CrossOver.identities()),
+        NvapiIdentity::AsShipped {
+            why: AS_SHIPPED.into()
+        }
+    );
+}
+
+#[test]
+fn patching_an_arm64x_nvapi_changes_each_place_in_both_views() {
+    let after = patch(&Dll::arm64x().bytes(), &ID).unwrap();
+    assert_eq!(after, arm64_patched(Dll::arm64x(), &[0, 1]).bytes());
+    assert_eq!(inspect(&after, &ID), NvapiState::Patched);
+    assert_eq!(
+        tells(&after, RunnerKind::CrossOver.identities()),
+        NvapiIdentity::Patched {
+            card: Card::Rtx5090
+        }
+    );
+    assert!(changed(&after, &ID));
+}
+
+/// One place of an arm64 test DLL: its view 1 copy, bytes that are no
+/// form of it, where a third copy goes and that copy.
+struct Arm64Place {
+    what: &'static str,
+    section: usize,
+    view_1: u32,
+    other: Vec<u8>,
+    spare: u32,
+    third: Vec<u8>,
+}
+
+#[test]
+fn an_arm64x_nvapi_place_found_once_or_three_times_is_refused() {
+    let third_name = ARM64_SPARE_DATA + ARM64_FULL_NAME_AT;
+    let third_branch = ARM64_SPARE_DATA + ARM64_BRANCH_AT;
+    let cases = [
+        Arm64Place {
+            what: "card name",
+            section: RDATA,
+            view_1: ARM64_VIEW_DATA[1] + ARM64_NAME_AT,
+            other: b"RTX 3090".to_vec(),
+            spare: third_name,
+            third: b"NVIDIA GeForce RTX 4090\0".to_vec(),
+        },
+        Arm64Place {
+            what: "architecture",
+            section: TEXT,
+            view_1: ARM64_VIEW_CODE[1] + PAIR_AT,
+            other: arm64_pair(0x1A0, 2),
+            spare: ARM64_SPARE_CODE,
+            third: arm64_code(&ARM64_ARCH_INFO),
+        },
+        Arm64Place {
+            what: "branch",
+            section: RDATA,
+            view_1: ARM64_VIEW_DATA[1] + ARM64_BRANCH_AT,
+            other: b"r{}_001\0".to_vec(),
+            spare: third_branch,
+            third: b"r{}_000\0".to_vec(),
+        },
+    ];
+    for place in cases {
+        let what = place.what;
+        let mut once = Dll::arm64x();
+        once.put(place.section, place.view_1, &place.other);
+        assert_eq!(
+            unrecognised(&once),
+            format!("its {what} is found 1 times where an ARM64X image holds it twice")
+        );
+        let mut thrice = Dll::arm64x();
+        thrice.put(place.section, place.spare, &place.third);
+        assert_eq!(
+            unrecognised(&thrice),
+            format!("its {what} is found 3 times where an ARM64X image holds it twice")
+        );
+        assert!(patch(&thrice.bytes(), &ID).is_err());
+    }
+}
+
+#[test]
+fn an_arm64x_nvapi_whose_views_hold_two_forms_is_refused() {
+    let dll = arm64_patched(Dll::arm64x(), &[1]);
+    let why = "its card name is found twice, in two different forms";
+    assert_eq!(unrecognised(&dll), why);
+    assert_eq!(patch(&dll.bytes(), &ID).unwrap_err(), why);
+}
+
+#[test]
+fn a_plain_arm64_nvapi_takes_each_place_once_only() {
+    let one = Dll::arm64(&ARM64_VIEW_CODE[..1], &ARM64_VIEW_DATA[..1]);
+    assert_eq!(inspect(&one.bytes(), &ID), NvapiState::Original);
+    let after = patch(&one.bytes(), &ID).unwrap();
+    assert_eq!(after, arm64_patched(one, &[0]).bytes());
+
+    let two = Dll::arm64(&ARM64_VIEW_CODE, &ARM64_VIEW_DATA);
+    assert_eq!(
+        unrecognised(&two),
+        "its card name is found 2 times, so which one to patch is unknown"
+    );
+}
+
+#[test]
+fn the_arm64_pair_outside_get_arch_info_does_not_count() {
+    let mut dll = Dll::arm64x();
+    let stray = arm64_pair(0x190, 2);
+    dll.put(TEXT, ARM64_SPARE_CODE, &stray);
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+    let after = patch(&dll.bytes(), &ID).unwrap();
+    let at = dll.offset(TEXT, ARM64_SPARE_CODE);
+    assert_eq!(&after[at..at + stray.len()], stray.as_slice());
+}
+
+#[test]
+fn arm64_get_arch_info_must_hold_each_instruction_as_dxmt_does() {
+    // Each instruction but the pair's immediates, changed in both views:
+    // another register, or the other condition for a branch.
+    for (index, word) in ARM64_ARCH_INFO.iter().enumerate() {
+        let mut dll = Dll::arm64x();
+        let changed = word ^ 1;
+        for view in ARM64_VIEW_CODE {
+            dll.put(TEXT, view + 4 * index as u32, &changed.to_le_bytes());
+        }
+        if index == ARM64_ARCH_INFO.len() - 1 {
+            // ret is not part of GetArchInfo's shape.
+            assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+        } else {
+            assert_eq!(
+                unrecognised(&dll),
+                "its architecture is not there",
+                "instruction {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn arm64_get_arch_info_branching_elsewhere_is_still_found() {
+    let mut dll = Dll::arm64x();
+    for view in ARM64_VIEW_CODE {
+        // b.eq and b.ne, each one instruction further.
+        for (index, word) in [(3, 0x5400_00C0u32), (7, 0x5400_0121)] {
+            dll.put(TEXT, view + 4 * index, &word.to_le_bytes());
+        }
+    }
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::Original);
+}
+
+#[test]
+fn an_arm64_card_name_outside_a_full_name_is_refused() {
+    let mut dll = Dll::arm64x();
+    dll.put(RDATA, ARM64_SPARE_DATA, b"RTX 4090\0");
+    assert_eq!(
+        unrecognised(&dll),
+        "its card name is found outside the full name"
+    );
+}
+
+#[test]
+fn a_relocation_over_an_arm64_place_is_refused() {
+    let mut dll = Dll::arm64x();
+    dll.relocations
+        .push((RDATA, ARM64_VIEW_DATA[1] + ARM64_BRANCH_AT, DIR64));
+    assert_eq!(unrecognised(&dll), "a relocation changes its branch");
+}
+
+#[test]
+fn an_arm64_pair_too_wide_for_its_instructions_cannot_be_written() {
+    let data = Dll::arm64x().bytes();
+    for (identity, what) in [
+        (
+            GpuIdentity {
+                architecture: 0x1_0000,
+                ..ID
+            },
+            "architecture",
+        ),
+        (
+            GpuIdentity {
+                implementation: 0x1_0000,
+                ..ID
+            },
+            "implementation",
+        ),
+    ] {
+        let why = format!("its {what} does not fit the instruction that writes it");
+        assert_eq!(patch(&data, &identity).unwrap_err(), why);
+    }
+    // The widest that fits is written.
+    let widest = GpuIdentity {
+        architecture: 0xFFFF,
+        implementation: 0xFFFF,
+        ..ID
+    };
+    let after = patch(&data, &widest).unwrap();
+    let at = Dll::arm64x().offset(TEXT, ARM64_VIEW_CODE[0] + PAIR_AT);
+    assert_eq!(&after[at..at + 16], arm64_pair(0xFFFF, 0xFFFF).as_slice());
+}
+
+#[test]
+fn an_arm64x_nvapi_naming_no_card_tells_none() {
+    let mut dll = Dll::arm64x();
+    let get_arch_info = vec![0; ARM64_ARCH_INFO.len() * 4];
+    for view in 0..2 {
+        dll.put(TEXT, ARM64_VIEW_CODE[view], &get_arch_info);
+        dll.put(RDATA, ARM64_VIEW_DATA[view] + ARM64_FULL_NAME_AT, &[0; 24]);
+    }
+    assert_eq!(inspect(&dll.bytes(), &ID), NvapiState::TellsNoCard);
+    assert_eq!(
+        tells(&dll.bytes(), RunnerKind::CrossOver.identities()),
+        NvapiIdentity::NoCard
+    );
+    // Its branch found once is not DXMT's either.
+    dll.put(RDATA, ARM64_VIEW_DATA[1] + ARM64_BRANCH_AT, &[0; 8]);
+    assert!(matches!(
+        inspect(&dll.bytes(), &ID),
+        NvapiState::Unrecognised { .. }
+    ));
+}

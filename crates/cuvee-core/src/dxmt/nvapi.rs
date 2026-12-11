@@ -23,6 +23,18 @@
 //!    GeForce " and the name with its terminator, in data. No code reads
 //!    that end, as DXMT f0f9000's build has it, but it is patched too so
 //!    the file never names two cards. Any other occurrence is refused.
+//!
+//!    An arm64 build, which DXMT ships as an ARM64X image, holds each place
+//!    once for each view of the image ([`crate::pe::Image::one_per_view`]):
+//!    twice, both in one form, in an ARM64X image. Its GetFullName copies
+//!    the whole full name from data, so the name counts only as the end of
+//!    a full name there, and any other occurrence is refused. Its
+//!    GetArchInfo writes the architecture with four instructions, `mov x8,
+//!    #architecture`, `mov w0, wzr`, `mov w9, #-1`, `movk x8,
+//!    #implementation, lsl #32`, between the two version checks and the
+//!    stores to the caller's structure; only those four are its place, and
+//!    an architecture or implementation wider than the 16 bits of their
+//!    immediates cannot be written.
 //! 2. A place lies in a section Windows loads and keeps, and no base
 //!    relocation touches it.
 //! 3. DXMT's bytes at every place is a file as shipped; the identity's at
@@ -49,6 +61,8 @@ use object::pe::{
 use object::read::pe::{DataDirectories, PeFile64, SectionTable};
 
 use crate::identity::{Card, DriverVersion, GpuIdentity, arch};
+use crate::pattern::Pattern;
+use crate::pe::Image;
 
 /// What DXMT's NVAPI answers as shipped (nvapi.cpp: GetFullName,
 /// GetArchInfo, GetDriverAndBranchVersion).
@@ -107,6 +121,52 @@ const DISP_LEN: usize = 4;
 /// as the `movdqa` DXMT v0.80's release build has right before the
 /// architecture, which ends where the architecture starts.
 const WIDEST_READ: u32 = 16;
+
+/// `IMAGE_FILE_MACHINE_ARM64`: DXMT's arm64 build, whose GetArchInfo is
+/// found by its arm64 code and whose `.pdata` entries are not x64's.
+const ARM64: u16 = object::pe::IMAGE_FILE_MACHINE_ARM64.0;
+/// An arm64 instruction's bytes.
+const ARM64_INSTRUCTION: usize = 4;
+/// A whole arm64 instruction, every bit of it as DXMT has it.
+const WHOLE: u32 = u32::MAX;
+/// What of a `b.cond` must match: its opcode and condition, not where it
+/// branches to.
+const B_COND_KEEP: u32 = 0xFF00_001F;
+/// What of a `movz` or `movk` must match: all but its 16-bit immediate,
+/// which starts at bit 5.
+const IMM16_KEEP: u32 = 0xFFE0_001F;
+const IMM16_SHIFT: u32 = 5;
+/// The arm64 pair's instructions with zero immediates: `mov x8, #imm`
+/// (`movz`), `mov w0, wzr`, `mov w9, #-1` (`movn w9, #0`) and `movk x8,
+/// #imm, lsl #32`.
+const MOVZ_X8: u32 = 0xD280_0008;
+const MOV_W0_WZR: u32 = 0x2A1F_03E0;
+const MOV_W9_ALL_ONES: u32 = 0x1280_0009;
+const MOVK_X8_HIGH: u32 = 0xF2C0_0008;
+/// DXMT's arm64 GetArchInfo before the pair: it loads the caller's version
+/// (`ldr w8, [x1]`), checks it against version 2 (`sub w9, w8, #0x20, lsl
+/// #12`, `cmp w9, #0x10`, `b.eq`) and version 1 (`mov w9, #0x10`, `movk w9,
+/// #0x1, lsl #16`, `cmp w8, w9`, `b.ne`).
+const ARM64_VERSION_CHECKS: [(u32, u32); 8] = [
+    (0xB940_0028, WHOLE),
+    (0x5140_8109, WHOLE),
+    (0x7100_413F, WHOLE),
+    (0x5400_00A0, B_COND_KEEP),
+    (0x5280_0209, WHOLE),
+    (0x72A0_0029, WHOLE),
+    (0x6B09_011F, WHOLE),
+    (0x5400_0101, B_COND_KEEP),
+];
+/// The pair, whatever its immediates.
+const ARM64_PAIR: [(u32, u32); 4] = [
+    (MOVZ_X8, IMM16_KEEP),
+    (MOV_W0_WZR, WHOLE),
+    (MOV_W9_ALL_ONES, WHOLE),
+    (MOVK_X8_HIGH, IMM16_KEEP),
+];
+/// After the pair: the revision and the pair stored in the caller's
+/// structure (`str w9, [x1, #0xc]`, `stur x8, [x1, #0x4]`).
+const ARM64_ARCH_STORES: [(u32, u32); 2] = [(0xB900_0C29, WHOLE), (0xF800_4028, WHOLE)];
 
 /// Why a file every place of which holds DXMT's bytes tells no card of
 /// Cuvee's: Cuvee can patch it and has not.
@@ -295,7 +355,8 @@ struct Place {
     unchanged: bool,
 }
 
-fn sites(identity: &GpuIdentity) -> Result<[Site; 3], String> {
+/// The places of `identity`, in an arm64 build when `arm64`.
+fn sites(identity: &GpuIdentity, arm64: bool) -> Result<[Site; 3], String> {
     if identity.driver != SHIPPED_DRIVER {
         return Err(format!(
             "DXMT's NVAPI answers driver {}, and Cuvee does not change it",
@@ -314,9 +375,13 @@ fn sites(identity: &GpuIdentity) -> Result<[Site; 3], String> {
             .to_vec()
     };
     let arch = |architecture: u32, implementation: u32| {
-        [architecture, implementation]
-            .map(u32::to_le_bytes)
-            .concat()
+        if arm64 {
+            arm64_pair(architecture, implementation)
+        } else {
+            Ok([architecture, implementation]
+                .map(u32::to_le_bytes)
+                .concat())
+        }
     };
     Ok([
         Site {
@@ -328,8 +393,8 @@ fn sites(identity: &GpuIdentity) -> Result<[Site; 3], String> {
         },
         Site {
             what: "architecture",
-            shipped: arch(SHIPPED_ARCHITECTURE, SHIPPED_IMPLEMENTATION),
-            identity: arch(identity.architecture, identity.implementation),
+            shipped: arch(SHIPPED_ARCHITECTURE, SHIPPED_IMPLEMENTATION)?,
+            identity: arch(identity.architecture, identity.implementation)?,
             in_arch_info: true,
             is_name: false,
         },
@@ -341,6 +406,26 @@ fn sites(identity: &GpuIdentity) -> Result<[Site; 3], String> {
             is_name: false,
         },
     ])
+}
+
+/// The arm64 pair's bytes for an architecture and implementation, or why
+/// one does not fit its instruction.
+fn arm64_pair(architecture: u32, implementation: u32) -> Result<Vec<u8>, String> {
+    let immediate = |value: u32, what: &str| {
+        u16::try_from(value)
+            .map(|value| u32::from(value) << IMM16_SHIFT)
+            .map_err(|_| format!("its {what} does not fit the instruction that writes it"))
+    };
+    // An immediate's bits are clear in its instruction, so adding sets
+    // them. Unlike `|`, no other operator gives the same word, so mutants
+    // are caught.
+    let words = [
+        MOVZ_X8 + immediate(architecture, "architecture")?,
+        MOV_W0_WZR,
+        MOV_W9_ALL_ONES,
+        MOVK_X8_HIGH + immediate(implementation, "implementation")?,
+    ];
+    Ok(words.iter().flat_map(|word| word.to_le_bytes()).collect())
 }
 
 /// True when `data` is DXMT's NVAPI with no place that names a card (rule
@@ -380,7 +465,7 @@ fn located(data: &[u8], identity: &GpuIdentity) -> Result<Vec<Place>, String> {
     let layout = Layout::of(data)?;
     let arch_info = layout.arch_info(data);
     let mut found = Vec::new();
-    for site in sites(identity)? {
+    for site in sites(identity, layout.arm64)? {
         found.extend(locate(data, &layout, &arch_info, &site)?);
     }
     Ok(found)
@@ -407,18 +492,15 @@ fn locate(
                 .iter()
                 .any(|function| function.start <= at && at + site.shipped.len() <= function.end)
         });
-        if candidates.is_empty() {
+        if candidates.is_empty() && !layout.arm64 {
             candidates.push(layout.loaded_constant(data, arch_info, site)?);
         }
     }
     let len = site.shipped.len();
-    let places = match candidates.as_slice() {
-        [one] => vec![*one],
-        [] => return Err(format!("its {} is not there", site.what)),
-        many if site.is_name && layout.name_kinds(data, many, len) => many.to_vec(),
-        many => {
-            return Err(format!("its {} is found {} times", site.what, many.len()));
-        }
+    let places = if layout.arm64 {
+        layout.one_per_view(data, candidates, site)?
+    } else {
+        one_or_name(data, layout, candidates, site)?
     };
     places
         .into_iter()
@@ -432,6 +514,25 @@ fn locate(
             })
         })
         .collect()
+}
+
+/// An x64 build's places of `site` among `candidates`: one, or for a name
+/// two of the kinds rule 1 accepts.
+fn one_or_name(
+    data: &[u8],
+    layout: &Layout,
+    candidates: Vec<(usize, Holds)>,
+    site: &Site,
+) -> Result<Vec<(usize, Holds)>, String> {
+    let len = site.shipped.len();
+    Ok(match candidates.as_slice() {
+        [one] => vec![*one],
+        [] => return Err(format!("its {} is not there", site.what)),
+        many if site.is_name && layout.name_kinds(data, many, len) => many.to_vec(),
+        many => {
+            return Err(format!("its {} is found {} times", site.what, many.len()));
+        }
+    })
 }
 
 /// Where `needle` starts in `data`.
@@ -453,6 +554,10 @@ struct Layout {
     /// plus an RVA.
     image_base: u64,
     signed: bool,
+    /// The image's views, which an arm64 build's places are counted by.
+    image: Image,
+    /// An arm64 build.
+    arm64: bool,
 }
 
 /// A section's bytes Windows loads.
@@ -488,7 +593,14 @@ impl Layout {
                 }
             })
             .collect();
-        let functions = functions(data, &directories, &table, &sections)?;
+        let image = Image::parse(data)?;
+        let arm64 = image.machine == ARM64;
+        // Its GetArchInfo is found by its code alone.
+        let functions = if arm64 {
+            Vec::new()
+        } else {
+            functions(data, &directories, &table, &sections)?
+        };
         let relocated = relocated(data, &directories, &table)?;
         let signed = directories
             .get(IMAGE_DIRECTORY_ENTRY_SECURITY)
@@ -499,6 +611,8 @@ impl Layout {
             relocated,
             image_base,
             signed,
+            image,
+            arm64,
         })
     }
 
@@ -506,6 +620,9 @@ impl Layout {
     /// functions `.pdata` lists, and the stretches of code it lists none in,
     /// where a leaf function, which needs no unwind entry, lies.
     fn arch_info(&self, data: &[u8]) -> Vec<Range<usize>> {
+        if self.arm64 {
+            return self.arm64_arch_info(data);
+        }
         let holds =
             |code: &[u8], value: u32| occurrences(code, &value.to_le_bytes()).next().is_some();
         self.functions
@@ -517,6 +634,53 @@ impl Layout {
                     .is_some_and(|code| holds(code, ARCH_INFO_V1) && holds(code, ARCH_INFO_V2))
             })
             .collect()
+    }
+
+    /// An arm64 build's GetArchInfo: each place in code holding its version
+    /// checks, a pair and its stores; only the pair's four instructions,
+    /// where the architecture is found.
+    fn arm64_arch_info(&self, data: &[u8]) -> Vec<Range<usize>> {
+        let shape: Vec<(u32, u32)> =
+            [&ARM64_VERSION_CHECKS[..], &ARM64_PAIR, &ARM64_ARCH_STORES].concat();
+        let shape = Pattern::arm64(&shape);
+        let pair = ARM64_VERSION_CHECKS.len() * ARM64_INSTRUCTION;
+        shape
+            .find_all(data)
+            .into_iter()
+            .filter(|&at| {
+                self.section(&(at..at + shape.len()))
+                    .is_some_and(|section| section.code)
+            })
+            .map(|at| at + pair..at + pair + ARM64_PAIR.len() * ARM64_INSTRUCTION)
+            .collect()
+    }
+
+    /// An arm64 build's places of `site` among `candidates`: one per view
+    /// of the image, in one form, and a name only as the end of a full
+    /// name.
+    fn one_per_view(
+        &self,
+        data: &[u8],
+        candidates: Vec<(usize, Holds)>,
+        site: &Site,
+    ) -> Result<Vec<(usize, Holds)>, String> {
+        let len = site.shipped.len();
+        let what = site.what;
+        if candidates.is_empty() {
+            return Err(format!("its {what} is not there"));
+        }
+        if site.is_name
+            && candidates
+                .iter()
+                .any(|&(at, _)| !self.ends_full_name(data, at, len))
+        {
+            return Err(format!("its {what} is found outside the full name"));
+        }
+        let hits: Vec<usize> = candidates.iter().map(|&(at, _)| at).collect();
+        self.image
+            .one_per_view(data, &hits, len)
+            .map_err(|why| format!("its {what} is {why}"))?;
+        Ok(candidates)
     }
 
     /// Each stretch of a code section no function `.pdata` lists covers.

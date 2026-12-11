@@ -1,6 +1,8 @@
 //! 64-bit DLLs written byte by byte, laid out as DXMT's `nvapi64.dll` is
 //! where it matters: GetArchInfo and GetFullName in `.text` with their
 //! `.pdata` entries, the branch format in `.rdata`, and base relocations.
+//! The arm64 ones hold GetArchInfo's code and the full name and branch
+//! format once per view, as DXMT's ARM64X build does.
 
 use std::ops::Range;
 
@@ -52,6 +54,51 @@ const BUILTIN_MARK: &[u8] = b"Wine builtin DLL\0";
 const BUILTIN_MARK_AT: usize = 0x40;
 const OPTIONAL_LEN: usize = 240;
 const AMD64: u16 = 0x8664;
+/// `IMAGE_FILE_MACHINE_ARM64`.
+pub(crate) const ARM64: u16 = 0xAA64;
+/// The section only an ARM64X image has.
+const ARM64X_SECTION: &str = ".a64xrm";
+
+/// DXMT's arm64 GetArchInfo, as its ARM64X build has it in both views:
+/// the version checks, the architecture pair, its stores, `ret`.
+pub(crate) const ARM64_ARCH_INFO: [u32; 15] = [
+    0xB940_0028, // ldr w8, [x1]
+    0x5140_8109, // sub w9, w8, #0x20, lsl #12
+    0x7100_413F, // cmp w9, #0x10
+    0x5400_00A0, // b.eq to the pair
+    0x5280_0209, // mov w9, #0x10
+    0x72A0_0029, // movk w9, #0x1, lsl #16
+    0x6B09_011F, // cmp w8, w9
+    0x5400_0101, // b.ne past ret
+    0xD280_3208, // mov x8, #0x190
+    0x2A1F_03E0, // mov w0, wzr
+    0x1280_0009, // mov w9, #-1
+    0xF2C0_0048, // movk x8, #0x2, lsl #32
+    0xB900_0C29, // str w9, [x1, #0xc]
+    0xF800_4028, // stur x8, [x1, #0x4]
+    0xD65F_03C0, // ret
+];
+/// The pair's first instruction in it.
+pub(crate) const ARM64_PAIR: usize = 8;
+/// Each view's GetArchInfo in `.text`, and its `.rdata`: the branch format
+/// and the full name at these offsets from the view's start.
+pub(crate) const ARM64_VIEW_CODE: [u32; 2] = [0x10, 0x60];
+pub(crate) const ARM64_VIEW_DATA: [u32; 2] = [0, 0x40];
+pub(crate) const ARM64_BRANCH_AT: u32 = 10;
+pub(crate) const ARM64_FULL_NAME_AT: u32 = 24;
+/// The card name in the full name, after "NVIDIA GeForce ".
+pub(crate) const ARM64_NAME_AT: u32 = ARM64_FULL_NAME_AT + b"NVIDIA GeForce ".len() as u32;
+/// Free room after both views, in `.text` and `.rdata`, where a variant
+/// puts a third copy.
+pub(crate) const ARM64_SPARE_CODE: u32 = 0xB0;
+pub(crate) const ARM64_SPARE_DATA: u32 = 0x80;
+const ARM64_TEXT_LEN: usize = 0x100;
+const ARM64_RDATA_LEN: usize = 0xC0;
+
+/// `words` as the little-endian bytes arm64 code is.
+pub(crate) fn arm64_code(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
 /// Exception, security and base relocation directories.
 const EXCEPTION: usize = 3;
 const SECURITY: usize = 4;
@@ -86,6 +133,7 @@ pub(crate) struct Dll {
     /// Base relocations: a section, the offset in it, and the kind.
     pub(crate) relocations: Vec<(usize, u32, u16)>,
     pub(crate) signed: bool,
+    pub(crate) machine: u16,
 }
 
 impl Dll {
@@ -125,6 +173,58 @@ impl Dll {
             functions: vec![(TEXT, ARCH_INFO), (TEXT, FULL_NAME)],
             relocations: vec![(TEXT, 0, DIR64), (RDATA, 24, DIR64), (RDATA, 0, ABSOLUTE)],
             signed: false,
+            machine: AMD64,
+        }
+    }
+
+    /// DXMT's arm64 NVAPI as its ARM64X build ships it: each place once
+    /// in each view, and `.pdata` listing no function, since arm64's
+    /// entries are not x64's.
+    pub(crate) fn arm64x() -> Dll {
+        let mut dll = Dll::arm64(&ARM64_VIEW_CODE, &ARM64_VIEW_DATA);
+        dll.section(ARM64X_SECTION, &[0; 16], READ_ONLY);
+        dll
+    }
+
+    /// DXMT's arm64 NVAPI as a plain arm64 build would ship it, with
+    /// GetArchInfo at each of `code` in `.text` and the branch format and
+    /// full name at each of `data` in `.rdata`.
+    pub(crate) fn arm64(code: &[u32], data: &[u32]) -> Dll {
+        let mut text = vec![0; ARM64_TEXT_LEN];
+        for &at in code {
+            let at = at as usize;
+            let bytes = arm64_code(&ARM64_ARCH_INFO);
+            text[at..at + bytes.len()].copy_from_slice(&bytes);
+        }
+        let mut rdata = vec![0; ARM64_RDATA_LEN];
+        for &view in data {
+            for (at, bytes) in [
+                (ARM64_BRANCH_AT, &b"r{}_000\0"[..]),
+                (ARM64_FULL_NAME_AT, b"NVIDIA GeForce RTX 4090\0"),
+            ] {
+                let at = (view + at) as usize;
+                rdata[at..at + bytes.len()].copy_from_slice(bytes);
+            }
+        }
+        Dll {
+            sections: vec![
+                Section {
+                    name: ".text",
+                    data: text,
+                    flags: CODE,
+                    loaded: None,
+                },
+                Section {
+                    name: ".rdata",
+                    data: rdata,
+                    flags: READ_ONLY,
+                    loaded: None,
+                },
+            ],
+            functions: Vec::new(),
+            relocations: vec![(TEXT, 0, DIR64), (RDATA, 0, ABSOLUTE)],
+            signed: false,
+            machine: ARM64,
         }
     }
 
@@ -266,7 +366,7 @@ impl Dll {
         out[0x3c..0x40].copy_from_slice(&(PE_HEADER as u32).to_le_bytes());
         out[BUILTIN_MARK_AT..BUILTIN_MARK_AT + BUILTIN_MARK.len()].copy_from_slice(BUILTIN_MARK);
         let mut header = b"PE\0\0".to_vec();
-        header.extend(AMD64.to_le_bytes());
+        header.extend(self.machine.to_le_bytes());
         header.extend((all.len() as u16).to_le_bytes());
         header.extend([0; 12]);
         header.extend((OPTIONAL_LEN as u16).to_le_bytes());

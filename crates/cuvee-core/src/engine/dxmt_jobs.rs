@@ -84,7 +84,7 @@ use crate::jobs::{
 use crate::net::{Download, DownloadProgress};
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState};
-use crate::runner::RunnerKind;
+use crate::runner::{Arch, RunnerKind};
 use crate::signing::{self, SigningError};
 use crate::yaagl::{self, YaaglInstall};
 
@@ -106,11 +106,22 @@ const FOLDER_BYTES: u64 = 400_000_000;
 /// DXMT folder into Wine at each launch, never d3d12 (DXMT design §0.2).
 const YAAGL_NO_D3D12: &str =
     "Direct3D 12 was not put in: Yaagl's launcher does not copy d3d12.dll from its DXMT folder.";
+/// What a CrossOver running Arm bottles is told when the build has no
+/// arm64 half: its `aarch64-*` folders stay as they were.
+const NO_ARM_FILES: &str =
+    "This DXMT build has no Arm files, so Arm bottles keep the DXMT they had.";
 /// Why a runner was left alone when a cancel came before its turn.
 const CANCELLED_BEFORE: &str = "Cancelled before DXMT went in, so it was left as it was.";
 /// Why a bottle was left alone when a cancel came before its turn.
 const CANCELLED_BEFORE_BOTTLE: &str = "Cancelled before DXMT reached it, so it was left as it was.";
 /// Why a D3DMetal bottle takes none of DXMT's DLLs.
+/// Why an Arm bottle is left alone when the CrossOver whose DXMT it would
+/// take has no build for Arm bottles.
+const NO_ARM_DXMT: &str = "This is an Arm bottle, and this CrossOver's DXMT has no Arm files.";
+/// What an Arm bottle is told when Cuvee's DXMT in its CrossOver is for
+/// Intel bottles only: it keeps running CrossOver's own, a working setup
+/// the job leaves as it is.
+const ARM_KEEPS_CROSSOVER_S: &str = "This Arm bottle keeps CrossOver's own DXMT, since the DXMT build in this CrossOver has no Arm files.";
 const D3DMETAL_BOTTLE: &str = "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK.";
 /// Why a bottle is left alone when no signing root is kept to trust.
 const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as it was.";
@@ -360,6 +371,10 @@ impl Engine {
                 sink.log(&format!("{}: {YAAGL_NO_D3D12}", place.name));
                 notes.push(YAAGL_NO_D3D12.to_owned());
             }
+            if place.arm64 && !payload.has_arm64() {
+                sink.log(&format!("{}: {NO_ARM_FILES}", place.name));
+                notes.push(NO_ARM_FILES.to_owned());
+            }
             let outcome = if cancel.is_cancelled() {
                 sink.log(&format!("{}: {CANCELLED_BEFORE}", place.name));
                 TargetOutcome::Cancelled {
@@ -373,12 +388,16 @@ impl Engine {
                 ));
                 let log = |line: &str| sink.log(&format!("{}: {line}", place.name));
                 let done = dxmt_install::install(place, payload, *card, d3d12, root.as_ref(), &log);
-                match (
-                    outcome_of(done, &place.name, sink),
-                    payload.nvapi_why(place.kind, *card),
-                ) {
-                    (TargetOutcome::Done, Some(why)) => {
-                        let reason = nvapi_untold(place.kind.identity(*card));
+                // The NVAPI of each processor's bottles that went in.
+                let untold = Arch::ALL
+                    .into_iter()
+                    .filter(|&arch| {
+                        arch == Arch::Intel || dxmt_install::takes_arm64(place, payload)
+                    })
+                    .find_map(|arch| Some((arch, payload.nvapi_why(arch, place.kind, *card)?)));
+                match (outcome_of(done, &place.name, sink), untold) {
+                    (TargetOutcome::Done, Some((arch, why))) => {
+                        let reason = nvapi_untold(arch, place.kind.identity(*card));
                         log(&format!("{reason} Cuvee cannot patch it: {why}."));
                         TargetOutcome::PartlyDone { reason }
                     }
@@ -461,11 +480,29 @@ impl Engine {
                     match (&source, root) {
                         (Err(reason), _) => Err(TargetOutcome::refused(reason.clone())),
                         (Ok(_), None) => Err(TargetOutcome::refused(NO_ROOT)),
+                        (Ok((place, _)), Some(_))
+                            if place.dll_for(bottle.arch, MIRRORED[0]).is_none() =>
+                        {
+                            Err(TargetOutcome::refused(NO_ARM_DXMT))
+                        }
+                        (Ok((place, _)), Some(_))
+                            if bottle.arch == Arch::Arm
+                                && dxmt_install::arm64_left_as_shipped(place) =>
+                        {
+                            Err(TargetOutcome::Unchanged)
+                        }
                         (Ok(source), Some(root)) => Ok((source, root)),
                     }
                 };
                 let notes = match &gate {
                     Ok(((_, notes), _)) => notes.clone(),
+                    Err(TargetOutcome::Unchanged) => {
+                        sink.log(&format!(
+                            "{}{ARM_KEEPS_CROSSOVER_S}",
+                            jobs::bottle_prefix(&bottle.name)
+                        ));
+                        vec![ARM_KEEPS_CROSSOVER_S.to_owned()]
+                    }
                     Err(_) => Vec::new(),
                 };
                 let step = format!("Putting DXMT into {}", jobs::the_bottle(&bottle.name));
@@ -484,8 +521,11 @@ impl Engine {
                         let mut files = vec![trusted];
                         files.extend(self.dlss_on(&bottle.dir, SwitchStep::Dxmt));
                         for dll in MIRRORED {
+                            // The gate made sure the folder has a build
+                            // for the bottle's processor.
+                            let from = source.dll_for(bottle.arch, dll).unwrap_or_default();
                             files.push(if trusts {
-                                mirror.mirror(dll, &source.dll_64(dll), root, Copier::Dxmt)
+                                mirror.mirror(dll, &from, root, Copier::Dxmt)
                             } else {
                                 untouched(mirror.status(dll), NOT_TRUSTED)
                             });
@@ -553,11 +593,9 @@ impl Engine {
         let (trust, switches, mirror) = self.dxmt_bottle(&bottle.dir);
         let (outcome, files) = match gate {
             Err(outcome) => {
-                sink.log(&format!(
-                    "{}{}",
-                    jobs::bottle_prefix(&bottle.name),
-                    outcome.reason().unwrap_or_default()
-                ));
+                if let Some(reason) = outcome.reason() {
+                    sink.log(&format!("{}{reason}", jobs::bottle_prefix(&bottle.name)));
+                }
                 let mut files = vec![match root {
                     Some(root) => trust.status(root),
                     None => trust.status_without_root(),
@@ -839,9 +877,13 @@ fn finished(
 /// Why a runner whose DXMT went in does not tell games the card of
 /// `identity`: the build's NVAPI is as DXMT ships it. The engine's reason
 /// goes to the log only, as every unsupported part's does.
-fn nvapi_untold(identity: &GpuIdentity) -> String {
+fn nvapi_untold(arch: Arch, identity: &GpuIdentity) -> String {
+    let nvapi = match arch {
+        Arch::Intel => "its NVAPI",
+        Arch::Arm => "its NVAPI for Arm bottles",
+    };
     format!(
-        "DXMT is in, but its NVAPI could not be made to tell games {}, so it is as DXMT ships it.",
+        "DXMT is in, but {nvapi} could not be made to tell games {}, so it is as DXMT ships it.",
         identity.nvapi_name
     )
 }

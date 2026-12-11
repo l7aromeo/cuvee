@@ -42,7 +42,9 @@ waits until it quits.
   with no pick whose Wine is already patched as one of them, by Cuvee or
   by an earlier tool Cuvee recognises, keeps it. Bottles are shared by
   every CrossOver, so they get the card only while every CrossOver reports
-  the same one. On Yaagl, DXMT's settings (`dxmt.conf`) and its NVIDIA
+  the same one. CrossOver Preview 27 runs Arm bottles beside Intel ones,
+  each with its own Wine; Cuvee patches both, and a bottle's row says which
+  kind it is. On Yaagl, DXMT's settings (`dxmt.conf`) and its NVIDIA
   mode are set too. Each Yaagl edition, such as Yaagl OS or Yaagl ZZZ OS,
   has its own Wine and its own page.
 - **Install GPTK.** Apple's Game Porting Toolkit (D3DMetal), downloaded
@@ -55,7 +57,8 @@ waits until it quits.
   card. D3DMetal keeps its own list of games that get the Apple GPU while
   DLSS is off; Cuvee leaves that list as it is and names those games in
   the Log. With DLSS on and the bottle's card applied, they are told the
-  card like every other game.
+  card like every other game. D3DMetal does not run in Arm bottles, as
+  CrossOver's own Graphics menu shows, so GPTK leaves them alone.
 - **Install DXMT.** A [DXMT](https://github.com/3Shain/dxmt) release, or a
   recent build of its main branch, installed into CrossOver or Yaagl with an
   NVAPI that reports the runner's card. When a build's NVAPI cannot be made
@@ -63,8 +66,11 @@ waits until it quits.
   The picker starts on the newest release, or on Choose a build while the
   runner holds a build DXMT no longer lists. A release newer than the newest
   one offered, without an archive Cuvee can take, is named in the Log, with
-  why. Only the x86_64 and 32-bit builds are installed; a release's ARM64
-  builds are left out, since CrossOver runs Windows programs as x86_64.
+  why. The x86_64 and 32-bit builds are installed, and on a CrossOver that
+  runs Arm bottles the build's Arm files too, each NVAPI made to report the
+  card. A build without Arm files leaves Arm bottles on CrossOver's own
+  DXMT, which still works; the runner's page and each Arm bottle's row say
+  so, and installing a build that has Arm files gives them Cuvee's.
   Direct3D 12 is optional, and on CrossOver only. Each DXMT bottle gets DXMT's `nvapi64.dll` and
   `nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none, since games see
   no NVAPI without it; a bottle can take them from a CrossOver that already
@@ -81,7 +87,9 @@ waits until it quits.
   bottle". A bottle whose only fix is on its runner points up to the
   runner's section. A DXMT build whose NVAPI Cuvee cannot patch is still
   read: the page says which card it names and offers to pick that card or
-  install another DXMT build. In the sidebar, a runner as it shipped keeps a
+  install another DXMT build. Where a CrossOver's Intel and Arm files tell
+  games different things, each gets its own reading, named for whose
+  bottles it is. In the sidebar, a runner as it shipped keeps a
   grey dot, "Not changed by Cuvee", though its games are told the Apple GPU;
   its page still lists what is left to do.
 - **Game compatibility.** On a CrossOver's page, the Game compatibility
@@ -212,7 +220,7 @@ Cuvee finds each place it patches by the code around it, not by a version
 number or an address, so it requires no particular version. It has been
 tested with:
 
-- CrossOver 26 and CrossOver Preview 27.
+- CrossOver 26 and CrossOver Preview 27, its Intel and Arm bottles alike.
 - Yaagl's Wine.
 - GPTK 3 and the GPTK 4 beta.
 - DXMT as CrossOver ships it, and the builds Cuvee installs.
