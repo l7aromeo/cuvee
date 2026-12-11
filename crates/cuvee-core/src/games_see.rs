@@ -1373,7 +1373,7 @@ fn subject(row: &LayerReport, apart: bool) -> String {
         }
         Some(Backend::D3DMetal) => format!("D3DMetal's {layer}"),
         Some(Backend::Dxmt) => format!("DXMT's {layer}"),
-        Some(Backend::Other(name)) => format!("{name}'s {layer}"),
+        Some(other @ Backend::Other(_)) => format!("{}'s {layer}", other.title()),
         Some(Backend::Unset) | None => layer.to_owned(),
     };
     let named = match row.folders.as_slice() {
@@ -1753,11 +1753,14 @@ fn bottle_dxgi(
             vec![row]
         }
         Backend::Dxmt => vec![LayerReport::unknown(Layer::Dxgi, backend, None, NO_DXMT)],
-        Backend::Other(name) => vec![LayerReport::unknown(
+        other @ Backend::Other(_) => vec![LayerReport::unknown(
             Layer::Dxgi,
             backend.clone(),
             None,
-            format!("This bottle runs games with {name}, whose DXGI Cuvee does not read."),
+            format!(
+                "This bottle runs games with {}, whose DXGI Cuvee does not read.",
+                other.title()
+            ),
         )],
         Backend::Unset => vec![LayerReport::unknown(Layer::Dxgi, backend, None, NO_BACKEND)],
     };
@@ -1856,8 +1859,9 @@ fn bottle_nvapi(
             }
         }
         Backend::Dxmt => vec![dxmt_nvapi(&system32, nvidia)],
-        Backend::Other(name) => vec![unknown(format!(
-            "This bottle runs games with {name}, whose NVAPI Cuvee does not read."
+        other @ Backend::Other(_) => vec![unknown(format!(
+            "This bottle runs games with {}, whose NVAPI Cuvee does not read.",
+            other.title()
         ))],
         Backend::Unset => vec![unknown(NO_BACKEND.to_owned())],
     }

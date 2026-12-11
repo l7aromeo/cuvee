@@ -54,10 +54,31 @@ pub enum Backend {
     Unset,
 }
 
+/// The other backends CrossOver's Graphics menu offers, by the key a bottle
+/// writes and the name people know them by: CrossOver's `bottlewrapper`
+/// knows `dxvk` and `wined3d` beside D3DMetal and DXMT. The menu calls
+/// wined3d "Wine", which in a sentence about Wine reads as Wine itself, so
+/// it goes by Wine's own name for it.
+const OTHER_BACKEND_TITLES: [(&str, &str); 2] = [("dxvk", "DXVK"), ("wined3d", "WineD3D")];
+
 impl Backend {
+    /// The backend's name as people read it, for a backend CrossOver knows;
+    /// the key as written for any other.
+    pub fn title(&self) -> String {
+        match self {
+            Backend::D3DMetal => "D3DMetal".into(),
+            Backend::Dxmt => "DXMT".into(),
+            Backend::Other(key) => OTHER_BACKEND_TITLES
+                .iter()
+                .find(|(known, _)| known == key)
+                .map_or_else(|| key.clone(), |(_, title)| (*title).to_owned()),
+            Backend::Unset => "No backend set".into(),
+        }
+    }
+
     /// The backend a runner names in its settings, where CrossOver and
     /// Yaagl's launcher use the same names.
-    pub(crate) fn from_name(name: &str) -> Backend {
+    pub fn from_name(name: &str) -> Backend {
         match name {
             "d3dmetal" => Backend::D3DMetal,
             "dxmt" => Backend::Dxmt,
@@ -354,12 +375,13 @@ fn edit(
             (dxmt_wanted, Conf::remove_dxmt_options, Conf::add_dxmt_options)
         }
         Some("dxmt") => return Ok(skipped("DXMT without its NVIDIA extension (DXMT_ENABLE_NVEXT=1) presents no NVIDIA card, so it was left as is".into())),
-        other => {
+        Some(other) => {
             return Ok(skipped(format!(
-                "backend {} has no GPU identity setting",
-                other.unwrap_or("not set")
+                "{} has no GPU identity setting",
+                Backend::from_name(other).title()
             )));
         }
+        None => return Ok(skipped("the bottle sets no graphics backend".into())),
     };
     let removals: Vec<BottleChange> = others
         .iter()
@@ -447,7 +469,7 @@ fn wanted_for(
             "DXMT without its NVIDIA extension (DXMT_ENABLE_NVEXT=1) presents no NVIDIA card"
                 .into(),
         ),
-        Backend::Other(name) => Err(format!("backend {name} has no GPU identity setting")),
+        Backend::Other(_) => Err(format!("{} has no GPU identity setting", backend.title())),
         Backend::Unset => Err("the bottle sets no graphics backend".into()),
     }
 }

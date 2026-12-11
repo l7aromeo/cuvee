@@ -130,6 +130,13 @@ pub fn apple_listing_with_file_sentence(name: String, path: String) -> String {
     core::AppleError::listing_with_file(name, path).to_string()
 }
 
+/// A graphics backend's name as people read it, from the key a bottle
+/// writes: its name for one CrossOver knows, the key for any other.
+#[uniffi::export]
+pub fn backend_title(key: String) -> String {
+    core::Backend::from_name(&key).title()
+}
+
 /// The engine's reason for a DXMT NVAPI every place of which holds DXMT's
 /// bytes: one Cuvee can patch and has not.
 #[uniffi::export]

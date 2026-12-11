@@ -267,7 +267,7 @@ private func yaagl(
     ),
     (
         .other("wined3d"),
-        "Yaagl runs games with wined3d, so games see the NVIDIA identity in Wine only, not in DXGI or NVAPI."
+        "Yaagl runs games with WineD3D, so games see the NVIDIA identity in Wine only, not in DXGI or NVAPI."
     ),
 ])
 func aBackendOtherThanDXMTIsSaid(_ backend: GraphicsBackend, _ line: String) {

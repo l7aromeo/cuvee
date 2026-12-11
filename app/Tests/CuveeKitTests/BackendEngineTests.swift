@@ -410,6 +410,20 @@ func everyBackendHasItsBackend(_ backend: CuveeBackend.Backend, _ expected: Grap
     #expect(BackendEngine.backend(backend) == expected)
 }
 
+/// The backends CrossOver knows read by their names; any other by the key
+/// the bottle writes.
+@Test(arguments: [
+    (GraphicsBackend.d3dmetal, "D3DMetal"),
+    (.dxmt, "DXMT"),
+    (.other("dxvk"), "DXVK"),
+    (.other("wined3d"), "WineD3D"),
+    (.other("made-up"), "made-up"),
+    (.unset, "No backend set"),
+])
+func everyBackendReadsByItsName(_ backend: GraphicsBackend, _ title: String) {
+    #expect(backend.title == title)
+}
+
 @Test(arguments: [
     (CuveeBackend.BottleIdentity.set, CuveeKit.BottleIdentity.set),
     (.ownValues(keys: ["D3DM_DEVICE_ID"]), .ownValues(keys: ["D3DM_DEVICE_ID"])),

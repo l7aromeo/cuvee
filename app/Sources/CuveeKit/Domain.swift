@@ -437,7 +437,8 @@ public enum GraphicsBackend: Sendable, Hashable {
         switch self {
         case .d3dmetal: "D3DMetal"
         case .dxmt: "DXMT"
-        case .other(let name): name
+        // The engine names the backends CrossOver knows.
+        case .other(let key): backendTitle(key: key)
         case .unset: "No backend set"
         }
     }

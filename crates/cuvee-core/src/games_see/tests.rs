@@ -1308,11 +1308,11 @@ fn a_bottle_of_another_backend_or_none_says_so() {
         row(&layers, Layer::Dxgi, dxvk.clone())
             .why_unknown
             .as_deref(),
-        Some("This bottle runs games with dxvk, whose DXGI Cuvee does not read.")
+        Some("This bottle runs games with DXVK, whose DXGI Cuvee does not read.")
     );
     assert_eq!(
         row(&layers, Layer::Nvapi, dxvk).why_unknown.as_deref(),
-        Some("This bottle runs games with dxvk, whose NVAPI Cuvee does not read.")
+        Some("This bottle runs games with DXVK, whose NVAPI Cuvee does not read.")
     );
     let unset = Bottle::new("", false);
     let layers = unset.see();
@@ -2321,7 +2321,9 @@ fn a_row_says_which_backend_serves_it_and_one_without_says_its_layer_alone() {
     row.backend = Some(Backend::Unset);
     assert_eq!(said(&row, false), plain);
     row.backend = Some(Backend::Other("dxvk".to_owned()));
-    assert_eq!(said(&row, false), format!("dxvk's {plain}"));
+    assert_eq!(said(&row, false), format!("DXVK's {plain}"));
+    row.backend = Some(Backend::Other("made-up".to_owned()));
+    assert_eq!(said(&row, false), format!("made-up's {plain}"));
     // A folder is named only where the backend's folders read apart.
     row.backend = D3DMETAL;
     row.folders = vec!["apple_gptk3".to_owned()];
