@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::authenticode::SignatureState;
-use crate::dxmt::payload::testing::{write_32, write_64};
+use crate::dxmt::payload::testing::{write_32, write_64, write_arm64};
 use crate::patch::testing::FakeSigner;
 use crate::signing::testing::{foreign_identity, identity};
 use crate::testing::tempdir;
@@ -62,7 +62,7 @@ fn unsigned_dlls_are_signed_with_cuvee_s_chain_and_the_library_ad_hoc() {
     assert_eq!(*signer.identifiers.lock().unwrap(), vec![None]);
     assert_eq!(
         *signer.contents.lock().unwrap(),
-        vec![fs::read(build.payload.unix_lib()).unwrap()]
+        vec![fs::read(&build.payload.unix_libs()[0]).unwrap()]
     );
 }
 
@@ -114,7 +114,7 @@ fn a_dll_that_cannot_be_read_as_pe_is_named() {
 #[test]
 fn a_library_that_cannot_be_signed_or_checked_refuses_the_build() {
     let build = build(false);
-    let lib = label(&build, &build.payload.unix_lib());
+    let lib = label(&build, &build.payload.unix_libs()[0]);
     let failing = FakeSigner {
         fail: true,
         ..FakeSigner::default()
@@ -146,4 +146,33 @@ fn a_dll_that_cannot_be_written_back_is_named() {
         matches!(&error, DxmtError::Io { path, .. } if *path == dll.display().to_string()),
         "{error:?}"
     );
+}
+
+#[test]
+fn an_arm64_half_is_signed_with_the_x86_one() {
+    let dir = tempdir();
+    let source = dir.path().join("source");
+    write_64(&source, false);
+    write_32(&source);
+    write_arm64(&source);
+    let payload = DxmtPayload::gather(&[&source], &dir.path().join("gathered"), "v0.81").unwrap();
+    let signer = FakeSigner::default();
+    sign(&payload, identity(), &signer).unwrap();
+    let arm64: Vec<PathBuf> = payload
+        .dlls()
+        .into_iter()
+        .filter(|dll| dll.to_string_lossy().contains("aarch64-windows"))
+        .collect();
+    // Five arm64 DLLs, and NVAPI for each runner kind and card.
+    assert_eq!(arm64.len(), 5 + 2 * 4);
+    for dll in &arm64 {
+        assert_eq!(state(dll), SignatureState::Ours, "{}", dll.display());
+    }
+    let libs: Vec<Vec<u8>> = payload
+        .unix_libs()
+        .iter()
+        .map(|lib| fs::read(lib).unwrap())
+        .collect();
+    assert_eq!(libs.len(), 2);
+    assert_eq!(*signer.contents.lock().unwrap(), libs);
 }

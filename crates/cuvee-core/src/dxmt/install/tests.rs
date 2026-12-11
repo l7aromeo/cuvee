@@ -207,7 +207,7 @@ fn crossover_s_own_dxmt_is_kept_then_replaced_by_the_build_with_its_arm_builds_l
     assert_eq!(names(&place.dir), expected);
     assert_eq!(
         fs::read(place.dir.join(X86_64_WINDOWS).join(NVAPI)).unwrap(),
-        fs::read(payload.nvapi_dll(RunnerKind::CrossOver, Card::Rtx5090)).unwrap()
+        fs::read(payload.nvapi_dll(Arch::Intel, RunnerKind::CrossOver, Card::Rtx5090)).unwrap()
     );
     assert_eq!(
         files(&place.dir.join("aarch64-windows")),
@@ -283,7 +283,7 @@ fn yaagl_gets_the_build_side_by_side_with_its_own_nvapi_and_no_d3d12() {
     );
     assert_eq!(
         fs::read(place.dir.join(NVAPI)).unwrap(),
-        fs::read(payload.nvapi_dll(RunnerKind::Yaagl, Card::Rtx4090)).unwrap()
+        fs::read(payload.nvapi_dll(Arch::Intel, RunnerKind::Yaagl, Card::Rtx4090)).unwrap()
     );
     assert_eq!(fs::read(place.dir.join(UNIX_LIB)).unwrap(), unix_lib());
     let view = fixture.view(&place);
@@ -502,7 +502,7 @@ fn a_build_that_cannot_be_staged_leaves_the_folder_as_it_was() {
     vendor_crossover(&place.dir);
     let payload = fixture.payload(BUILD, false);
     // The vendor's folder is kept first; that stays.
-    fs::remove_file(payload.nvapi_dll(RunnerKind::CrossOver, Card::Rtx5090)).unwrap();
+    fs::remove_file(payload.nvapi_dll(Arch::Intel, RunnerKind::CrossOver, Card::Rtx5090)).unwrap();
     let before = files(&place.dir);
     assert!(matches!(
         fixture.install(&place, &payload, false),

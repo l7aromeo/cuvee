@@ -375,7 +375,7 @@ impl Engine {
                 let done = dxmt_install::install(place, payload, *card, d3d12, root.as_ref(), &log);
                 match (
                     outcome_of(done, &place.name, sink),
-                    payload.nvapi_why(place.kind, *card),
+                    payload.nvapi_why(crate::Arch::Intel, place.kind, *card),
                 ) {
                     (TargetOutcome::Done, Some(why)) => {
                         let reason = nvapi_untold(place.kind.identity(*card));

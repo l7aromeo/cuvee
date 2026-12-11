@@ -2035,8 +2035,10 @@ fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
 /// the x86_64 and 32-bit DLLs and winemetal.so, and none of the ARM64
 /// builds v0.81 added beside them.
 #[test]
-fn a_dxmt_release_gathers_its_x86_builds_and_leaves_arm64_out() {
+fn a_dxmt_release_gathers_its_arm64_builds_when_it_has_them() {
+    use crate::authenticode::{self, SignatureState};
     use crate::dxmt::DxmtPayload;
+    use crate::signing::testing::identity;
     let Some(source) = std::env::var_os("CUVEE_DXMT_RELEASE").map(PathBuf::from) else {
         eprintln!("SKIPPED dxmt_release: CUVEE_DXMT_RELEASE is not set (see crate::real)");
         return;
@@ -2044,6 +2046,10 @@ fn a_dxmt_release_gathers_its_x86_builds_and_leaves_arm64_out() {
     if !have("dxmt_release", std::slice::from_ref(&source)) {
         return;
     }
+    // v0.81 and later hold an arm64 half one folder down; v0.80 none.
+    let arm64 = fs::read_dir(&source)
+        .unwrap()
+        .any(|entry| entry.unwrap().path().join("aarch64-windows").is_dir());
     let dir = tempdir();
     let payload = DxmtPayload::gather(&[&source], &dir.path().join("gathered"), "release").unwrap();
     let mut files = Vec::new();
@@ -2063,12 +2069,37 @@ fn a_dxmt_release_gathers_its_x86_builds_and_leaves_arm64_out() {
         .filter_map(|file| file.components().next())
         .map(|top| top.as_os_str().to_string_lossy().into_owned())
         .collect();
+    let mut expected = vec!["i386-windows", "nvapi64", "x86_64-unix", "x86_64-windows"];
+    if arm64 {
+        expected.extend(["aarch64-unix", "aarch64-windows"]);
+    }
     assert_eq!(
         tops,
-        ["i386-windows", "nvapi64", "x86_64-unix", "x86_64-windows"]
+        expected
+            .into_iter()
             .map(String::from)
-            .into()
+            .collect::<std::collections::BTreeSet<_>>()
     );
-    assert!(payload.unix_lib().is_file());
-    assert!(!payload.dlls().is_empty());
+    assert_eq!(payload.has_arm64(), arm64);
+    assert!(payload.unix_libs().iter().all(|lib| lib.is_file()));
+    // Every DLL, ARM64X ones included, takes Cuvee's signature.
+    crate::dxmt::sign(
+        &payload,
+        identity(),
+        &crate::patch::testing::FakeSigner::default(),
+    )
+    .unwrap();
+    for dll in payload.dlls() {
+        let data = fs::read(&dll).unwrap();
+        assert_eq!(
+            authenticode::pe_signature(&data, identity().root()).unwrap(),
+            SignatureState::Ours,
+            "{}",
+            dll.display()
+        );
+    }
+    eprintln!(
+        "dxmt_release: {} DLLs gathered and signed, arm64 half: {arm64}",
+        payload.dlls().len()
+    );
 }

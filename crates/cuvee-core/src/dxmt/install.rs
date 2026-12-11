@@ -39,7 +39,7 @@ use crate::gptk::install::{Done, Stop};
 use crate::gptk::tree::{self, Manifest};
 use crate::identity::Card;
 use crate::paths::Paths;
-use crate::runner::RunnerKind;
+use crate::runner::{Arch, RunnerKind};
 use crate::yaagl::YaaglInstall;
 
 /// A runner's DXMT folder, and the names of the kept original and its
@@ -441,7 +441,7 @@ fn stage(
             copy_files(&root.join(folder), &to, &skip_d3d12)?;
         }
     }
-    let nvapi = payload.nvapi_dll(place.kind, card);
+    let nvapi = payload.nvapi_dll(Arch::Intel, place.kind, card);
     let to = place.nvapi_in(incoming);
     fs::copy(&nvapi, &to)
         .map(|_| ())

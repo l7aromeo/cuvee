@@ -82,7 +82,7 @@ pub use jobs::{
 };
 pub use paths::{Paths, sample_disk};
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
-pub use runner::{GptkView, Runner, RunnerKind};
+pub use runner::{Arch, GptkView, Runner, RunnerKind};
 pub use sample_launch::sample_launch;
 pub use signing::{KeyStore, SigningError};
 
