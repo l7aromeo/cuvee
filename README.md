@@ -57,8 +57,10 @@ waits until it quits.
   card. D3DMetal keeps its own list of games that get the Apple GPU while
   DLSS is off; Cuvee leaves that list as it is and names those games in
   the Log. With DLSS on and the bottle's card applied, they are told the
-  card like every other game. D3DMetal does not run in Arm bottles, as
-  CrossOver's own Graphics menu shows, so GPTK leaves them alone.
+  card like every other game. A bottle ticked on a CrossOver's page takes
+  that CrossOver's GPTK, as with DXMT below. D3DMetal does not run in Arm
+  bottles, as CrossOver's own Graphics menu shows, so GPTK leaves them
+  alone.
 - **Install DXMT.** A [DXMT](https://github.com/3Shain/dxmt) release, or a
   recent build of its main branch, installed into CrossOver or Yaagl with an
   NVAPI that reports the runner's card. When a build's NVAPI cannot be made

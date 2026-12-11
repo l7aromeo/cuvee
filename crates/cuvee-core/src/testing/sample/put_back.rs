@@ -10,7 +10,7 @@ use crate::apple::{AppleCookies, GPTK_NAME_PREFIX, GptkRelease, ListingDate};
 use crate::gptk::GptkVersion;
 use crate::gptk::install::testing::DLSS_IN_IMAGE;
 use crate::gptk::mirror::MIRRORED;
-use crate::jobs::DxmtBottles;
+use crate::jobs::{DxmtBottles, GptkBottles};
 use crate::testing::AcceptApple;
 
 /// The bottles, named for the backend each runs.
@@ -74,7 +74,10 @@ fn copied_then_put_back(disk: &Disk, restored: bool) {
     engine
         .install_gptk(
             &[(crossover.clone(), Card::Rtx4090)],
-            &bottles[..1],
+            Some(GptkBottles {
+                source: &crossover,
+                bottles: &bottles[..1],
+            }),
             &release,
             &mut AppleCookies::default(),
             &record,

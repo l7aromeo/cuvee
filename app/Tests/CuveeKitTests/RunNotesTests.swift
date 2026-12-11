@@ -70,10 +70,10 @@ private final class GPTKBridge: CuveeEngine, @unchecked Sendable {
     required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
 
     override func installGptk(
-        apps: [RunnerCard], bottles: [String], release: GptkRelease, jar: CookieJar, listener: JobListener,
+        apps: [RunnerCard], bottles: GptkBottles?, release: GptkRelease, jar: CookieJar, listener: JobListener,
         cancel: CancelToken
     ) throws -> GptkJobReport {
-        answer(bottles, listener)
+        answer(bottles?.bottles ?? [], listener)
     }
 
     override func restoreGptk(apps: [String], bottles: [String], listener: JobListener) throws -> GptkJobReport {
@@ -144,7 +144,8 @@ private func drain(_ stream: AsyncThrowingStream<JobEvent, any Error>) async -> 
     let session = AppleSession(
         cookies: [SessionCookie(name: "myacinfo", value: "made-up-session", domain: ".apple.com")],
         signedInAt: .now)
-    let job = Job.installGPTK(version: version, session: session, runners: [], bottles: [gamesBottle])
+    let job = Job.installGPTK(
+        version: version, session: session, runners: [], bottles: [gamesBottle], source: Sample.crossOver)
     let events = await drain(BackendEngine(engine: GPTKBridge()).run(job))
     // The session's cookies go back last, after the report.
     #expect(

@@ -50,7 +50,7 @@ extension AppModel {
             && bottleNVAPICardChange(of: bottle, from: runner) != nil
             && eligibility(of: bottle, in: .dxmt, on: runner).changesDisk
         {
-            dxmtBottlePages[bottle.path] = runner.path
+            bottlePages[.dxmt, default: [:]][bottle.path] = runner.path
             selection[.dxmt, default: []].insert(bottle.path)
             pickTicks[ResultKey(.dxmt, bottle.path)] = owned
         }

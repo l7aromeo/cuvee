@@ -281,11 +281,12 @@ public actor SampleWorld: PatchEngine {
             throw EngineError.needsAppManagement(Self.needsAppManagement(crossover.path))
         }
         switch job {
-        case .installGPTK(_, _, let runners, let bottles, _) where runners.isEmpty:
-            try await installGPTK(bottlesAlone: job, bottles, cancellation: cancellation, emit: emit)
-        case .installGPTK(let version?, let session, let runners, let bottles, _):
+        case .installGPTK(_, _, let runners, let bottles, let source, _) where runners.isEmpty:
+            try await installGPTK(bottlesAlone: job, bottles, from: source, cancellation: cancellation, emit: emit)
+        case .installGPTK(let version?, let session, let runners, let bottles, let source, _):
             try await installGPTK(
-                version, session: session, runners: runners, bottles: bottles, cancellation: cancellation, emit: emit)
+                version, session: session, runners: runners, bottles: bottles, from: source,
+                cancellation: cancellation, emit: emit)
         case .restoreGPTK(let runners, let bottles):
             try await restoreGPTK(runners: runners, bottles: bottles, cancellation: cancellation, emit: emit)
         default:
@@ -301,11 +302,12 @@ public actor SampleWorld: PatchEngine {
     /// A GPTK install into CrossOvers as the engine would run it, after the
     /// engine's own check of the disk, writing nothing: each CrossOver then
     /// reads as holding `version`, and each bottle the engine would not
-    /// leave alone as holding it too.
+    /// leave alone as holding what `source` holds then.
     private func installGPTK(
-        _ version: GPTKVersion, session: AppleSession?, runners: [URL], bottles: [URL],
+        _ version: GPTKVersion, session: AppleSession?, runners: [URL], bottles: [URL], from source: URL?,
         cancellation: Cancellation, emit: @Sendable (JobEvent) -> Void
     ) async throws {
+        if !bottles.isEmpty, source == nil { throw EngineError.failed(BackendEngine.noGPTKSource) }
         guard let session else { throw EngineError.appleSessionExpired(AppModel.signInForGPTK) }
         let leftAlone = try await engine.checkGPTK(runners: runners, bottles: bottles)
         if cancellation.isCancelled { throw EngineError.cancelled(Self.words.cancelled) }
@@ -340,34 +342,55 @@ public actor SampleWorld: PatchEngine {
             emit(.log(gptkCrossoverLine(crossover: name, line: Self.words.done)))
             emit(.finished(target: runner, .done))
         }
-        try await putGPTK(
-            version.version, into: bottles, leftAlone: leftAlone, cancellation: cancellation, emit: emit)
+        guard let source else { return }
+        let served = try await servedGPTK(from: source)
+        try await putGPTK(served, into: bottles, leftAlone: leftAlone, cancellation: cancellation, emit: emit)
     }
 
-    /// GPTK for bottles named alone: the engine's own job, unless the first
-    /// CrossOver holding Cuvee's GPTK, the one the engine copies from,
-    /// holds a made-up install, which the disk has no trace of.
+    /// GPTK for bottles named alone: the engine's own job, unless the
+    /// CrossOver they copy from, `source`, holds a made-up install, which
+    /// the disk has no trace of.
     private func installGPTK(
-        bottlesAlone job: Job, _ bottles: [URL], cancellation: Cancellation, emit: @Sendable (JobEvent) -> Void
+        bottlesAlone job: Job, _ bottles: [URL], from source: URL?, cancellation: Cancellation,
+        emit: @Sendable (JobEvent) -> Void
     ) async throws {
-        let source = try await listRunnersQuietly().first { runner in
-            guard runner.kind == .crossover, case .installed = runner.gptk else { return false }
-            return true
-        }
-        guard let source, let version = gptkInstalled[source.path] else {
+        guard let source else { throw EngineError.failed(BackendEngine.noGPTKSource) }
+        guard gptkInstalled[source] != nil else {
             return try await forward(job, cancellation: cancellation, emit: emit)
         }
+        let served = try await servedGPTK(from: source)
         let leftAlone = try await engine.checkGPTK(runners: [], bottles: bottles)
         if cancellation.isCancelled { throw EngineError.cancelled(Self.words.cancelled) }
-        try await putGPTK(version, into: bottles, leftAlone: leftAlone, cancellation: cancellation, emit: emit)
+        try await putGPTK(served, into: bottles, leftAlone: leftAlone, cancellation: cancellation, emit: emit)
     }
 
-    /// Puts made-up GPTK `version` into each of `bottles` as the engine
-    /// would, leaving alone each the engine's check gave a reason for in
-    /// `leftAlone`.
+    /// What the CrossOver at `source` gives bottles as the engine reads it
+    /// once a job's CrossOvers are done: the version of its Cuvee's GPTK,
+    /// made up or on disk, else the engine's sentence for a source without.
+    private func servedGPTK(from source: URL) async throws -> ServedGPTK {
+        if let version = gptkInstalled[source] { return .version(version) }
+        let runner = try await listRunnersQuietly().first { $0.path == source }
+        if let runner, runner.kind == .crossover, case .installed(let version) = runner.gptk {
+            return .version(version)
+        }
+        let name = runner?.name ?? source.deletingPathExtension().lastPathComponent
+        return .missing(gptkInstallIntoFirst(crossover: name))
+    }
+
+    /// What a CrossOver gives the bottles that copy GPTK from it.
+    private enum ServedGPTK {
+        /// The version of Cuvee's GPTK it holds.
+        case version(String)
+        /// It holds none: the engine's reason for leaving them alone.
+        case missing(String)
+    }
+
+    /// Puts the made-up GPTK `served` names into each of `bottles` as the
+    /// engine would, leaving alone each the engine's check gave a reason
+    /// for in `leftAlone`, then each when the source holds none.
     private func putGPTK(
-        _ version: String, into bottles: [URL], leftAlone: [String?], cancellation: Cancellation,
-        emit: @Sendable (JobEvent) -> Void
+        _ served: ServedGPTK, into bottles: [URL], leftAlone: [String?],
+        cancellation: Cancellation, emit: @Sendable (JobEvent) -> Void
     ) async throws {
         let names = try await bottleNames()
         for (bottle, reason) in zip(bottles, leftAlone) {
@@ -375,10 +398,13 @@ public actor SampleWorld: PatchEngine {
             if cancellation.isCancelled {
                 emit(.log(gptkBottleLine(bottle: name, line: Self.words.cancelledBeforeBottle)))
                 emit(.finished(target: bottle, .cancelled))
-            } else if let reason {
-                emit(.log(gptkBottleLine(bottle: name, line: reason)))
-                emit(.finished(target: bottle, .refused(reason)))
-            } else {
+                continue
+            }
+            switch (reason, served) {
+            case (let refusal?, _), (nil, .missing(let refusal)):
+                emit(.log(gptkBottleLine(bottle: name, line: refusal)))
+                emit(.finished(target: bottle, .refused(refusal)))
+            case (nil, .version(let version)):
                 try await step(gptkPuttingInto(bottle: name), emit: emit)
                 gptkInstalled[bottle] = version
                 emit(.log(gptkBottleLine(bottle: name, line: Self.words.done)))

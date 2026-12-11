@@ -28,8 +28,8 @@ pub use types::{
     BottleResult, Card, Copier, DllSignature, DxmtArmView, DxmtBottleResult, DxmtBottles,
     DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport, DxmtRelease, DxmtReleaseAsset,
     DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView, FileOutcome, FileReport, FileState,
-    GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult, GptkJobReport, GptkKind,
-    GptkRelease, GptkResult, GptkSource, IntelOnlyBuild, JobReport, Layer, LayerReport,
+    GamesSee, GptkBottleResult, GptkBottles, GptkFolder, GptkInstallResult, GptkJobReport,
+    GptkKind, GptkRelease, GptkResult, GptkSource, IntelOnlyBuild, JobReport, Layer, LayerReport,
     ListingDate, MirroredDll, NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places,
     QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning,
     SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess, WithheldBuild,
@@ -38,10 +38,10 @@ pub use types::{
 
 pub use words::{
     AppleSentences, GptkWords, apple_listing_not_json_sentence, apple_listing_with_file_sentence,
-    apple_sentences, backend_title, gptk_bottle_line, gptk_crossover_line, gptk_installing_into,
-    gptk_left_alone, gptk_putting_back_in, gptk_putting_back_into, gptk_putting_into,
-    gptk_reusing_kept, gptk_words, io_failure_sentence, needs_app_management_sentence,
-    nvapi_as_shipped_why,
+    apple_sentences, backend_title, gptk_bottle_line, gptk_crossover_line, gptk_install_into_first,
+    gptk_installing_into, gptk_left_alone, gptk_putting_back_in, gptk_putting_back_into,
+    gptk_putting_into, gptk_reusing_kept, gptk_words, io_failure_sentence,
+    needs_app_management_sentence, nvapi_as_shipped_why,
 };
 
 use handles::ForeignKeyStore;
@@ -431,23 +431,27 @@ impl CuveeEngine {
     }
 
     /// Downloads `release` with `jar`'s cookies, installs it into each
-    /// CrossOver at `apps` and puts it into each bottle at `bottles`. `jar`
+    /// CrossOver at `apps` and puts it into each bottle `bottles` names,
+    /// from the CrossOver it names. `jar`
     /// is left as Apple left it. With bottles alone nothing is downloaded,
     /// as in [`Self::install_gptk_bottles_alone`]. `cancel` stops the job
     /// between steps.
     pub fn install_gptk(
         &self,
         apps: Vec<RunnerCard>,
-        bottles: Vec<String>,
+        bottles: Option<GptkBottles>,
         release: GptkRelease,
         jar: Arc<CookieJar>,
         listener: Arc<dyn JobListener>,
         cancel: Arc<CancelToken>,
     ) -> Result<GptkJobReport, EngineError> {
         let release = core::GptkRelease::try_from(release)?;
+        let bottles = bottles.map(|named| (PathBuf::from(named.source), path_bufs(named.bottles)));
         let report = self.engine.install_gptk(
             &types::runner_cards(apps),
-            &path_bufs(bottles),
+            bottles
+                .as_ref()
+                .map(|(source, bottles)| core::GptkBottles { source, bottles }),
             &release,
             &mut jar.held(),
             &Listening(listener),
@@ -456,18 +460,23 @@ impl CuveeEngine {
         Ok(report.into())
     }
 
-    /// Puts GPTK's DLLs into each bottle at `bottles` from a CrossOver that
-    /// holds Cuvee's GPTK. Nothing is downloaded and Apple is not asked, so
-    /// it takes no release or cookies. `cancel` stops the job between
-    /// steps.
+    /// Puts GPTK's DLLs into each bottle `bottles` names from the CrossOver
+    /// it names, which must hold Cuvee's GPTK. Nothing is downloaded and
+    /// Apple is not asked, so it takes no release or cookies. `cancel`
+    /// stops the job between steps.
     pub fn install_gptk_bottles_alone(
         &self,
-        bottles: Vec<String>,
+        bottles: GptkBottles,
         listener: Arc<dyn JobListener>,
         cancel: Arc<CancelToken>,
     ) -> Result<GptkJobReport, EngineError> {
+        let source = PathBuf::from(bottles.source);
+        let named = path_bufs(bottles.bottles);
         let report = self.engine.install_gptk_bottles_alone(
-            &path_bufs(bottles),
+            core::GptkBottles {
+                source: &source,
+                bottles: &named,
+            },
             &Listening(listener),
             &cancel.0,
         )?;

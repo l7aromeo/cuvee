@@ -78,7 +78,8 @@ enum InfoText {
 
     static let gptkBottle = """
         Copies GPTK's nvapi64.dll and nvngx.dll into this bottle and makes the bottle trust Cuvee's \
-        certificate, for games that check the DLL in system32. Needs a CrossOver with Cuvee's GPTK.
+        certificate, for games that check the DLL in system32. Copies them from the CrossOver whose page \
+        it is ticked on, which needs Cuvee's GPTK.
 
         On macOS 26 or later it also turns DLSS on, as CrossOver's own setting does \
         (D3DM_ENABLE_METALFX=1 and DXMT_ENABLE_NVEXT=1), unless the bottle sets it itself. Without it \

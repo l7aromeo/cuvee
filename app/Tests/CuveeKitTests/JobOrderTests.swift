@@ -51,7 +51,7 @@ private final class OrderedEngine: PatchEngine, Sendable {
         }
         guard case .applyWineIdentity(let runner, let bottles, let card) = job else { return inner.run(job) }
         let gptkFirst = earlier.contains {
-            if case .installGPTK(_?, _, let runners, _, _) = $0 { runners.contains(runner) } else { false }
+            if case .installGPTK(_?, _, let runners, _, _, _) = $0 { runners.contains(runner) } else { false }
         }
         let extensionOn = Set(
             earlier.flatMap { job -> [URL] in

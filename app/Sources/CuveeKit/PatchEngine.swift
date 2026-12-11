@@ -12,11 +12,12 @@ public enum Job: Sendable, Equatable {
     case restoreWineIdentity(runner: URL, bottles: [URL])
     /// Download a GPTK version with the Apple session and install it.
     /// Each runner's D3DMetal reports its card in `cards`, or the default
-    /// card when it has none there. Bottles take GPTK's NVIDIA DLLs from a
-    /// CrossOver with Cuvee's GPTK; with no version, only bottles are named,
-    /// nothing is downloaded and no session is needed.
+    /// card when it has none there. Bottles take GPTK's NVIDIA DLLs from
+    /// `source`, the CrossOver whose page they were ticked on, which must
+    /// hold Cuvee's GPTK once the runners are done; with no version, only
+    /// bottles are named, nothing is downloaded and no session is needed.
     case installGPTK(
-        version: GPTKVersion?, session: AppleSession?, runners: [URL], bottles: [URL],
+        version: GPTKVersion?, session: AppleSession?, runners: [URL], bottles: [URL], source: URL? = nil,
         cards: [URL: Card] = [:])
     /// Put back what an earlier GPTK install replaced.
     case restoreGPTK(runners: [URL], bottles: [URL])
@@ -47,7 +48,7 @@ public enum Job: Sendable, Equatable {
         case .applyWineIdentity(let runner, _, _), .restoreWineIdentity(let runner, _),
             .setWineloaderHidden(let runner, _), .setLauncherEnv(let runner, _):
             [runner]
-        case .installGPTK(_, _, let runners, _, _), .restoreGPTK(let runners, _),
+        case .installGPTK(_, _, let runners, _, _, _), .restoreGPTK(let runners, _),
             .installDXMT(_, _, let runners, _, _, _), .restoreDXMT(let runners, _):
             runners
         }
@@ -57,7 +58,7 @@ public enum Job: Sendable, Equatable {
     public var bottles: [URL] {
         switch self {
         case .applyWineIdentity(_, let bottles, _), .restoreWineIdentity(_, let bottles): bottles
-        case .installGPTK(_, _, _, let bottles, _), .restoreGPTK(_, let bottles),
+        case .installGPTK(_, _, _, let bottles, _, _), .restoreGPTK(_, let bottles),
             .installDXMT(_, _, _, let bottles, _, _), .restoreDXMT(_, let bottles):
             bottles
         case .setWineloaderHidden, .setLauncherEnv: []
@@ -68,7 +69,7 @@ public enum Job: Sendable, Equatable {
     public func card(for runner: URL) -> Card {
         switch self {
         case .applyWineIdentity(_, _, let card): card
-        case .installGPTK(_, _, _, _, let cards), .installDXMT(_, _, _, _, _, let cards):
+        case .installGPTK(_, _, _, _, _, let cards), .installDXMT(_, _, _, _, _, let cards):
             cards[runner] ?? .default
         case .restoreWineIdentity, .restoreGPTK, .restoreDXMT, .setWineloaderHidden, .setLauncherEnv: .default
         }

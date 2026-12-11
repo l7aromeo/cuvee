@@ -58,13 +58,6 @@ extension AppModel {
         gptkPicks[runner.path] = id == defaultGPTKVersion?.id ? nil : id
     }
 
-    /// The version a bottle's GPTK copies come from: that of the first
-    /// CrossOver ticked for GPTK, as the engine takes them from the first
-    /// CrossOver of the job; else the default.
-    var bottleGPTKVersion: GPTKVersion? {
-        firstTickedCrossOver(in: .gptk).flatMap(chosenGPTKVersion(for:)) ?? defaultGPTKVersion
-    }
-
     /// Drops each runner's pick the picker no longer offers, saying in the
     /// log whether Apple stopped listing it or newer ones pushed it out,
     /// and each that has become the default. `before` is the listing the
@@ -275,12 +268,6 @@ extension AppModel {
         let listed = Set(runners.map(\.path))
         gptkPicks = gptkPicks.filter { listed.contains($0.key) }
         dxmtPicks = dxmtPicks.filter { listed.contains($0.key) }
-    }
-
-    /// The first CrossOver ticked in `section`, in the order runners are
-    /// listed.
-    func firstTickedCrossOver(in section: PatchSection) -> Runner? {
-        runners.first { $0.kind == .crossover && isSelected($0.path, in: section) }
     }
 
     /// `items` in groups of equal key, in the order each key first comes.

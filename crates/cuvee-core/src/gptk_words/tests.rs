@@ -24,7 +24,7 @@ fn a_gptk_job_logs_no_line_it_puts_together_itself() {
 #[test]
 fn no_line_or_note_a_gptk_job_gives_is_built_in_it() {
     // The words a job puts in a line or a note it does not log itself.
-    let built = ["holds GPTK", "Took GPTK", "\"unchanged: ", "\"failed: "]
+    let built = ["Install GPTK into", "\"unchanged: ", "\"failed: "]
         .into_iter()
         .filter(|words| gptk_jobs().contains(words))
         .collect::<Vec<_>>();
@@ -44,11 +44,6 @@ fn the_lines_read_as_the_job_said_them() {
     assert_eq!(
         not_reused("3.0", "it is damaged."),
         "GPTK 3.0 kept in Downloads was not reused: it is damaged. It is downloaded again."
-    );
-    let others = [holds("B", "2.1"), holds("C", "3.0b1")];
-    assert_eq!(
-        took_from("3.0", "A", &others),
-        "Took GPTK 3.0 from A; B holds GPTK 2.1; C holds GPTK 3.0b1."
     );
     assert_eq!(unchanged("it has it"), "unchanged: it has it");
     assert_eq!(failed("no room"), "failed: no room");
@@ -70,4 +65,5 @@ fn the_steps_and_reasons_read_as_the_window_shows_them() {
     assert_eq!(reusing_kept("3.0"), "Reusing GPTK 3.0 kept in Downloads");
     assert_eq!(bottle_line("B", "done"), "Bottle B: done");
     assert_eq!(left_alone("it runs DXMT"), "left alone: it runs DXMT");
+    assert_eq!(install_into_first("A"), "Install GPTK into A first.");
 }

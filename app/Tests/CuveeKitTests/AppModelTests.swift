@@ -461,29 +461,32 @@ private struct CommitsFirstEngine: PatchEngine {
 @Test @MainActor func aBottlesGPTKTickedAloneGoesToTheEngineAsBottlesAlone() async throws {
     let (model, _, _) = model(.typical, session: signedIn)
     await model.refresh()
-    // The engine copies from the CrossOver that holds Cuvee's GPTK.
+    // The engine copies from the CrossOver of the page, which holds
+    // Cuvee's GPTK.
     let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(AppModel.isCuveeInstall(preview.gptk))
-    #expect(model.eligibility(of: try #require(model.bottles.first { $0.path == d3dMetalBottle }), in: .gptk).canTick)
-    model.setSelected(true, d3dMetalBottle, in: .gptk)
+    let bottle = try #require(model.bottles.first { $0.path == d3dMetalBottle })
+    #expect(model.eligibility(of: bottle, in: .gptk, on: preview).canTick)
+    model.setSelected(true, d3dMetalBottle, in: .gptk, on: preview.path)
     let jobs = model.plannedJobs()
-    guard jobs.count == 1, case .installGPTK(_, _, let runners, let bottles, _) = jobs[0] else {
+    guard jobs.count == 1, case .installGPTK(_, _, let runners, let bottles, let source, _) = jobs[0] else {
         Issue.record("expected one GPTK install, got \(jobs)")
         return
     }
     #expect(runners.isEmpty)
     #expect(bottles == [d3dMetalBottle])
+    #expect(source == preview.path)
 }
 
 @Test @MainActor func aBottlesGPTKTickedWithItsCrossOversIdentityStillGoesAsBottlesAlone() async throws {
     let (model, _, _) = model(.typical, session: signedIn, cards: previewOnDXMTsCard)
     await model.refresh()
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
-    model.setSelected(true, d3dMetalBottle, in: .gptk)
+    model.setSelected(true, d3dMetalBottle, in: .gptk, on: Sample.crossOverPreview)
     let jobs = model.plannedJobs()
-    // The GPTK job names no runner, and the engine finds the CrossOver
-    // that holds Cuvee's GPTK; the identity follows it.
-    guard jobs.count == 2, case .installGPTK(_, _, let runners, let bottles, _) = jobs[0],
+    // The GPTK job names no runner, only the CrossOver the bottle copies
+    // from; the identity follows it.
+    guard jobs.count == 2, case .installGPTK(_, _, let runners, let bottles, _, _) = jobs[0],
         case .applyWineIdentity(let runner, _, _) = jobs[1]
     else {
         Issue.record("expected one GPTK install, then the identity, got \(jobs)")

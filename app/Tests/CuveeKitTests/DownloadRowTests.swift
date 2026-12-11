@@ -16,10 +16,6 @@ private let preview = Sample.crossOverPreview
 private let otherCrossOver = Sample.crossOver
 private let steam = Sample.bottleRoot.appending(path: "Steam")
 private let half = DownloadProgress(received: 50, total: 100)
-/// A second CrossOver bottle, which only some tests add.
-private let games = Bottle(
-    name: "Games", path: Sample.bottleRoot.appending(path: "Games"), runner: .crossover, backend: .d3dmetal,
-    identity: .notSet)
 
 extension PreviewEngine {
     fileprivate func add(_ bottle: Bottle) {
@@ -74,9 +70,9 @@ private func applying(_ ticked: [(URL, PatchSection)], on engine: HeldEngine) as
         engine: engine, sessionStore: MemorySessionStore(session), termsStore: MemoryTermsStore(accepted: true),
         isSampleData: true)
     await model.refresh()
-    // A bottle's DXMT row is ticked on CrossOver Preview's page.
+    // A bottle's GPTK or DXMT row is ticked on CrossOver Preview's page.
     for (target, section) in ticked {
-        if section == .dxmt, model.bottles.contains(where: { $0.path == target }) {
+        if section.copier != nil, model.bottles.contains(where: { $0.path == target }) {
             model.setSelected(true, target, in: section, on: preview)
         } else {
             model.setSelected(true, target, in: section)
@@ -152,33 +148,10 @@ private func finish(_ engine: HeldEngine) {
     await apply.value
 }
 
-@Test @MainActor func aDownloadForBottlesAloneShowsUnderTheBottlesRow() async throws {
-    let engine = HeldEngine()
-    let (model, apply) = await applying([(steam, .gptk)], on: engine)
-    #expect(await eventually { engine.latest != nil })
-    #expect(engine.jobs.last?.targets == [steam])
-    engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download?.progress == half })
-    #expect(model.downloadRow(onPageOf: try page(model, preview)) == ResultKey(.gptk, steam))
-    finish(engine)
-    await apply.value
-}
-
-@Test @MainActor func aDownloadForSeveralBottlesShowsOnceUnderTheFirst() async throws {
-    let engine = HeldEngine()
-    await engine.inner.add(games)
-    let (model, apply) = await applying([(steam, .gptk), (games.path, .gptk)], on: engine)
-    #expect(await eventually { engine.latest != nil })
-    let bottles = try #require(engine.jobs.last?.targets)
-    #expect(Set(bottles) == [steam, games.path])
-    engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download?.progress == half })
-    #expect(model.downloadRow(onPageOf: try page(model, preview)) == ResultKey(.gptk, bottles[0]))
-    finish(engine)
-    await apply.value
-}
-
-@Test @MainActor func aDownloadForARunnerAndItsBottleShowsOnceUnderTheRunner() async throws {
+/// A bottle takes the GPTK of the page it was ticked on, whose own row
+/// shows the download; another CrossOver's page does not, as its row of the
+/// bottle is not in the job.
+@Test @MainActor func aGPTKDownloadForARunnerAndABottleShowsOnlyOnThatRunnersPage() async throws {
     let engine = HeldEngine()
     let (model, apply) = await applying([(preview, .gptk), (steam, .gptk)], on: engine)
     #expect(await eventually { engine.latest != nil })
@@ -186,8 +159,7 @@ private func finish(_ engine: HeldEngine) {
     engine.latest?.yield(.progress(half))
     #expect(await eventually { model.download?.progress == half })
     #expect(model.downloadRow(onPageOf: try page(model, preview)) == ResultKey(.gptk, preview))
-    // Another CrossOver's page shows the same bottle, so the bar goes there.
-    #expect(model.downloadRow(onPageOf: try page(model, otherCrossOver)) == ResultKey(.gptk, steam))
+    #expect(model.downloadRow(onPageOf: try page(model, otherCrossOver)) == nil)
     finish(engine)
     await apply.value
 }

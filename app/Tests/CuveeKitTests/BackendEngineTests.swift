@@ -626,7 +626,8 @@ private let lockedKeychain = "The Keychain is locked."
     try world.addBottle("Games")
 
     let job = Job.installGPTK(
-        version: madeUpVersion, session: madeUpSession, runners: [world.crossOver], bottles: [world.bottle("Games")])
+        version: madeUpVersion, session: madeUpSession, runners: [world.crossOver], bottles: [world.bottle("Games")],
+        source: world.crossOver)
     let (events, error) = await drain(world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job))
 
     #expect(isFailure(try #require(error), containing: lockedKeychain))
@@ -637,22 +638,41 @@ private let lockedKeychain = "The Keychain is locked."
 /// The engine's sentence for a job that names nothing it can work from.
 private let nothingNamed = "Nothing was named to work on."
 
-/// The engine's sentence for a bottle named alone while no CrossOver holds
-/// Cuvee's GPTK to copy from.
-/// Bottles alone go to the engine with no version and no session; it
-/// leaves them as they were, in the words the sample uses too.
+/// Bottles alone go to the engine with no version and no session; while
+/// the CrossOver named holds no Cuvee's GPTK it leaves them as they were,
+/// in the words the sample uses too.
 @Test func aGPTKInstallOnBottlesAloneWithoutCuveesGPTKSaysToInstallItFirst() async throws {
     let world = try MadeUpWorld()
     try world.addCrossOver()
     try world.addBottle("Games")
 
-    let job = Job.installGPTK(version: nil, session: nil, runners: [], bottles: [world.bottle("Games")])
+    let job = Job.installGPTK(
+        version: nil, session: nil, runners: [], bottles: [world.bottle("Games")], source: world.crossOver)
     let (events, error) = await drain(world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job))
 
     // Bottles alone need neither the Keychain nor a download.
     #expect(error == nil)
     #expect(!events.contains(.step(Sample.keychainStep)))
-    #expect(events.contains(.finished(target: world.bottle("Games"), .refused(Sample.noCrossOverHasGPTK))))
+    #expect(events.contains(.finished(target: world.bottle("Games"), .refused("Install GPTK into CrossOver first."))))
+}
+
+/// GPTK bottles copy from the CrossOver named for them, so a job that
+/// names none is refused before the engine, in either form.
+@Test func aGPTKJobWithBottlesAndNoCrossOverToCopyFromIsRefusedBeforeTheEngine() async throws {
+    let world = try MadeUpWorld()
+    try world.addCrossOver()
+    try world.addBottle("Games")
+
+    for job in [
+        Job.installGPTK(version: nil, session: nil, runners: [], bottles: [world.bottle("Games")]),
+        .installGPTK(
+            version: madeUpVersion, session: madeUpSession, runners: [world.crossOver],
+            bottles: [world.bottle("Games")]),
+    ] {
+        let (events, error) = await drain(world.engine.run(job))
+        #expect(error as? CuveeKit.EngineError == .failed(BackendEngine.noGPTKSource))
+        #expect(events.isEmpty)
+    }
 }
 
 /// A CrossOver's GPTK downloads from Apple, so a job for one without a

@@ -261,7 +261,7 @@ private let madeUpRelease = GptkRelease(
 
     #expect {
         try world.engine.installGptk(
-            apps: [RunnerCard(runner: World.path(world.app), card: .rtx4090)], bottles: [], release: madeUpRelease,
+            apps: [RunnerCard(runner: World.path(world.app), card: .rtx4090)], bottles: nil, release: madeUpRelease,
             jar: jar, listener: heard,
             cancel: cancel)
     } throws: { error in
@@ -279,7 +279,7 @@ private let madeUpRelease = GptkRelease(
 
     #expect {
         try world.engine(keys: Keys(failure: "The Keychain is locked.")).installGptk(
-            apps: [RunnerCard(runner: World.path(world.app), card: .rtx4090)], bottles: [], release: madeUpRelease,
+            apps: [RunnerCard(runner: World.path(world.app), card: .rtx4090)], bottles: nil, release: madeUpRelease,
             jar: jar, listener: heard,
             cancel: CancelToken())
     } throws: { error in

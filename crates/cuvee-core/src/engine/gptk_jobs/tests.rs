@@ -176,6 +176,15 @@ impl Fixture {
         bundle(self.tmp.path(), name)
     }
 
+    /// The made-up CrossOver named `name`, as found where it was made; a
+    /// path where none is when there is no such CrossOver.
+    fn found(&self, name: &str) -> PathBuf {
+        crossover::find(&self.paths)
+            .into_iter()
+            .find(|install| install.name == name)
+            .map_or_else(|| self.tmp.path().join("none"), |install| install.app)
+    }
+
     /// A made-up bottle named `name` on `backend`, with CrossOver's
     /// placeholders in system32.
     fn bottle(&self, name: &str, backend: &str) -> PathBuf {
@@ -229,6 +238,8 @@ impl Fixture {
         self.install_into(engine, apps, &[], sink, cancel)
     }
 
+    /// Installs into `apps`, then into `bottles` from the first of `apps`,
+    /// or with none from the CrossOver named "CrossOver".
     fn install_into(
         &self,
         engine: &Engine,
@@ -237,9 +248,26 @@ impl Fixture {
         sink: &Recorder,
         cancel: &CancelToken,
     ) -> Result<GptkJobReport> {
+        let source = apps
+            .first()
+            .cloned()
+            .unwrap_or_else(|| self.found("CrossOver"));
+        self.install_from(engine, apps, bottles, &source, sink, cancel)
+    }
+
+    /// Installs into `apps`, then into `bottles` from `source`.
+    fn install_from(
+        &self,
+        engine: &Engine,
+        apps: &[PathBuf],
+        bottles: &[PathBuf],
+        source: &Path,
+        sink: &Recorder,
+        cancel: &CancelToken,
+    ) -> Result<GptkJobReport> {
         engine.install_gptk(
             &crate::identity::testing::legacy_cards(apps),
-            bottles,
+            Some(GptkBottles { source, bottles }),
             &release(),
             &mut Fixture::cookies(),
             sink,
@@ -275,7 +303,7 @@ fn gptk_is_downloaded_once_installed_signed_and_put_back() {
     let report = engine
         .install_gptk(
             &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
-            &[],
+            None,
             &release(),
             &mut cookies,
             &sink,
@@ -358,7 +386,7 @@ fn the_run_says_it_waits_on_the_keychain_while_the_key_is_read() {
     let error = engine
         .install_gptk(
             &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
-            &[],
+            None,
             &release(),
             &mut Fixture::cookies(),
             &sequence,
@@ -486,7 +514,7 @@ fn an_expired_session_ends_the_job_and_hands_back_what_apple_set() {
     let error = engine
         .install_gptk(
             &crate::identity::testing::legacy_cards(&[app]),
-            &[],
+            None,
             &release(),
             &mut cookies,
             &Recorder::default(),
@@ -813,9 +841,7 @@ fn bottles_are_left_alone_when_no_crossover_ends_with_cuvee_s_gptk() {
     assert_eq!(
         bottle_outcomes(&report),
         [TargetOutcome::Refused {
-            reason:
-                "No CrossOver named ended with Cuvee's GPTK in place, so it was left as it was."
-                    .into()
+            reason: "Install GPTK into CrossOver first.".into()
         }]
     );
     assert_eq!(Manifest::of_tree(&games, None).unwrap(), before);
@@ -1274,8 +1300,11 @@ fn a_crossover_left_with_cuvee_s_gptk_serves_the_bottles() {
         .engine()
         .with_verifier(Box::new(RejectCopies))
         .install_gptk(
-            &crate::identity::testing::legacy_cards(&[app]),
-            std::slice::from_ref(&games),
+            &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
+            Some(GptkBottles {
+                source: &app,
+                bottles: std::slice::from_ref(&games),
+            }),
             &later,
             &mut Fixture::cookies(),
             &Recorder::default(),
@@ -1336,7 +1365,7 @@ fn a_bundle_refusing_the_write_stops_gptk_before_it_starts() {
     let mut cookies = Fixture::cookies();
     let installed = engine.install_gptk(
         &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
-        &[],
+        None,
         &release(),
         &mut cookies,
         &Recorder::default(),
@@ -1558,7 +1587,7 @@ fn only_the_last_two_images_are_kept() {
         engine
             .install_gptk(
                 &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
-                &[],
+                None,
                 &release_at(&format!("/Developer_Tools/{name}/{name}.dmg")),
                 &mut Fixture::cookies(),
                 &Recorder::default(),
@@ -1640,56 +1669,165 @@ fn a_bottle_named_alone_is_left_alone_when_no_crossover_holds_cuvee_s_gptk() {
     assert_eq!(
         bottle_outcomes(&report),
         [TargetOutcome::Refused {
-            reason: "No CrossOver holds Cuvee's GPTK, so it was left as it was. \
-                 Install GPTK into a CrossOver first."
-                .into()
+            reason: "Install GPTK into CrossOver first.".into()
         }]
     );
     assert_eq!(Manifest::of_tree(&games, None).unwrap(), before);
     assert!(f.server.seen().is_empty());
 }
 
+/// Two made-up CrossOvers running the same bottle, as CrossOver and
+/// CrossOver Preview do: each listed first in turn.
+fn two_crossovers(f: &Fixture) -> [PathBuf; 2] {
+    [f.app("CrossOver"), f.app("CrossOver Preview")]
+}
+
 #[test]
-fn a_bottle_named_alone_says_which_crossover_its_gptk_came_from() {
-    let f = fixture();
-    let first = f.app("CrossOver");
-    let second = f.app("CrossOver Preview");
-    let games = f.bottle("Games", "d3dmetal");
-    let mut later = release();
-    later.name = format!("{GPTK_NAME_PREFIX}9.1");
-    later.version = crate::gptk::GptkVersion::parse("9.1").unwrap();
-    for (app, release) in [(&first, release()), (&second, later)] {
-        f.engine()
-            .install_gptk(
-                &crate::identity::testing::legacy_cards(std::slice::from_ref(app)),
+fn a_bottle_named_alone_takes_gptk_only_from_the_crossover_named_in_either_order() {
+    for named in 0..2 {
+        let f = fixture();
+        let apps = two_crossovers(&f);
+        let (source, other) = (&apps[named], &apps[1 - named]);
+        let games = f.bottle("Games", "d3dmetal");
+        let before = Manifest::of_tree(&games, None).unwrap();
+        // Only the other CrossOver holds Cuvee's GPTK: the bottle waits on
+        // the one named and is not served by the other.
+        f.install(
+            &f.engine(),
+            std::slice::from_ref(other),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let report = f
+            .install_from(
+                &f.engine_without_key(),
                 &[],
-                &release,
-                &mut Fixture::cookies(),
+                std::slice::from_ref(&games),
+                source,
                 &Recorder::default(),
                 &CancelToken::new(),
             )
             .unwrap();
-    }
-    let sink = Recorder::default();
-    let report = f
-        .install_into(
-            &f.engine_without_key(),
-            &[],
-            std::slice::from_ref(&games),
-            &sink,
+        let name = crossover::inspect(source).unwrap().name;
+        assert_eq!(
+            bottle_outcomes(&report),
+            [TargetOutcome::Refused {
+                reason: format!("Install GPTK into {name} first.")
+            }]
+        );
+        assert_eq!(Manifest::of_tree(&games, None).unwrap(), before);
+        // Once the one named holds it, the bottle takes it from there.
+        f.install(
+            &f.engine(),
+            std::slice::from_ref(source),
+            &Recorder::default(),
             &CancelToken::new(),
         )
         .unwrap();
-    assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
-    let took = format!(
-        "Took GPTK {} from CrossOver; CrossOver Preview holds GPTK 9.1.",
-        release().version
-    );
-    assert!(
-        sink.lines.borrow().contains(&took),
-        "{:?}",
-        sink.lines.borrow()
-    );
+        let report = f
+            .install_from(
+                &f.engine_without_key(),
+                &[],
+                std::slice::from_ref(&games),
+                source,
+                &Recorder::default(),
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(bottle_outcomes(&report), [TargetOutcome::Done]);
+    }
+}
+
+#[test]
+fn a_bottle_takes_gptk_from_the_crossover_named_even_when_another_is_installed_into() {
+    for named in 0..2 {
+        let f = fixture();
+        let apps = two_crossovers(&f);
+        let (source, installed) = (&apps[named], &apps[1 - named]);
+        let games = f.bottle("Games", "d3dmetal");
+        let report = f
+            .install_from(
+                &f.engine(),
+                std::slice::from_ref(installed),
+                std::slice::from_ref(&games),
+                source,
+                &Recorder::default(),
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(report.installs[0].outcome, TargetOutcome::Done);
+        let name = crossover::inspect(source).unwrap().name;
+        assert_eq!(
+            bottle_outcomes(&report),
+            [TargetOutcome::Refused {
+                reason: format!("Install GPTK into {name} first.")
+            }]
+        );
+    }
+}
+
+#[test]
+fn a_bottle_s_source_must_be_a_crossover() {
+    let f = fixture();
+    // A CrossOver with Cuvee's GPTK is there, but it is not the one named.
+    let app = f.app("CrossOver");
+    f.install(
+        &f.engine(),
+        std::slice::from_ref(&app),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let games = f.bottle("Games", "d3dmetal");
+    let others = f.bottle("Others", "d3dmetal");
+    let before = f.snapshot();
+    for source in [others, f.tmp.path().join("Applications/Missing.app")] {
+        let error = f
+            .install_from(
+                &f.engine_without_key(),
+                &[],
+                std::slice::from_ref(&games),
+                &source,
+                &Recorder::default(),
+                &CancelToken::new(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, Error::NotRunner { .. }), "{error:?}");
+    }
+    assert_eq!(f.snapshot(), before);
+}
+
+#[test]
+fn a_job_naming_an_empty_list_of_bottles_names_nothing() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let error = f
+        .engine_without_key()
+        .install_gptk(
+            &[],
+            Some(GptkBottles {
+                source: &app,
+                bottles: &[],
+            }),
+            &release(),
+            &mut Fixture::cookies(),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::NothingNamed), "{error:?}");
+    let report = f
+        .install_from(
+            &f.engine(),
+            std::slice::from_ref(&app),
+            &[],
+            &app,
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(report.bottles.is_empty());
 }
 
 #[test]

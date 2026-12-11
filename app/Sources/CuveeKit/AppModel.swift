@@ -22,6 +22,16 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
         case .launcherEnv: "Start launcher apps with the bottle's variables"
         }
     }
+
+    /// The build a bottle's row in this section copies from a CrossOver;
+    /// nil for a section whose bottle rows copy nothing.
+    public var copier: DLLCopier? {
+        switch self {
+        case .gptk: .gptk
+        case .dxmt: .dxmt
+        case .wine, .wineloader, .launcherEnv: nil
+        }
+    }
 }
 
 /// A value fetched from the engine, with the states on the way to it.
@@ -295,14 +305,19 @@ public final class AppModel {
     public internal(set) var bottles: [Bottle] = []
 
     public var selection: [PatchSection: Set<URL>] = [:] {
-        // A page belongs to a DXMT bottle's tick and goes with it.
-        didSet { dxmtBottlePages = dxmtBottlePages.filter { selection[.dxmt, default: []].contains($0.key) } }
+        // A page belongs to a bottle's tick and goes with it.
+        didSet {
+            for section in Self.pagedSections {
+                let ticked = selection[section, default: []]
+                bottlePages[section] = bottlePages[section]?.filter { ticked.contains($0.key) }
+            }
+        }
     }
-    /// The CrossOver page each bottle ticked for DXMT was ticked on, whose
-    /// DXMT Apply copies into it. Every CrossOver runs the same bottles, so
-    /// the tick is that page's: one page at a time, as a bottle holds one
-    /// DXMT. See BottlePages.swift.
-    var dxmtBottlePages: [URL: URL] = [:]
+    /// For each section of ``pagedSections``, the CrossOver page each
+    /// bottle ticked there was ticked on, whose build Apply copies into it.
+    /// Every CrossOver runs the same bottles, so the tick is that page's:
+    /// one page at a time, as a bottle holds one copy. See BottlePages.swift.
+    var bottlePages: [PatchSection: [URL: URL]] = [:]
     /// The rows a pick ticked rather than the user, each with the picks as
     /// they stood before it: picks that go back there, or to what is on
     /// disk, untick it. A tick the user makes or takes away is theirs.
@@ -336,6 +351,8 @@ public final class AppModel {
         let version: GPTKVersion
         let runners: [URL]
         let bottles: [URL]
+        /// The CrossOver the bottles take GPTK from.
+        let source: URL?
     }
 
     let termsStore: any TermsStore
@@ -912,12 +929,17 @@ public final class AppModel {
     }
 
     /// Where a run of `job` keeps the outcome of `target`'s row in
-    /// `section`: a bottle's DXMT row under the CrossOver page whose DXMT
-    /// the install copies, or that a Restore ran from.
+    /// `section`: a bottle's GPTK or DXMT row under the CrossOver page whose
+    /// build the install copies, or that a Restore ran from.
     func rowKey(_ section: PatchSection, _ target: URL, of job: Job, restoredOn page: URL?) -> ResultKey {
-        guard section == .dxmt, job.bottles.contains(target) else { return ResultKey(section, target) }
-        if case .installDXMT(_, _, _, _, let source, _) = job { return ResultKey(section, target, page: source) }
-        return ResultKey(section, target, page: page)
+        guard Self.pagedSections.contains(section), job.bottles.contains(target) else {
+            return ResultKey(section, target)
+        }
+        switch job {
+        case .installDXMT(_, _, _, _, let source, _), .installGPTK(_, _, _, _, let source, _):
+            return ResultKey(section, target, page: source)
+        default: return ResultKey(section, target, page: page)
+        }
     }
 
     /// Forgets a row's outcome and everything kept beside it.
@@ -1026,15 +1048,16 @@ public final class AppModel {
             ? "add Direct3D 12 with \(build.shortName)" : "install \(build.shortName) without Direct3D 12"
     }
 
-    /// The eligibility of a ticked bottle's row: a DXMT row as the page it
-    /// was ticked on shows it. See ``eligibility(of:in:on:)``.
+    /// The eligibility of a ticked bottle's row: a GPTK or DXMT row as the
+    /// page it was ticked on shows it. See ``eligibility(of:in:on:)``.
     public func eligibility(of bottle: Bottle, in section: PatchSection) -> Eligibility {
-        eligibility(of: bottle, in: section, on: section == .dxmt ? dxmtPage(of: bottle.path) : nil)
+        eligibility(of: bottle, in: section, on: page(of: bottle.path, in: section))
     }
 
     /// Whether `bottle`'s row in `section` can be ticked on the page of the
-    /// CrossOver `page`, and what ticking it does. A DXMT row takes that
-    /// CrossOver's DXMT, so it is judged by it; without a page it has none.
+    /// CrossOver `page`, and what ticking it does. A GPTK or DXMT row takes
+    /// that CrossOver's build, so it is judged by it; without a page it has
+    /// none.
     public func eligibility(of bottle: Bottle, in section: PatchSection, on page: Runner?) -> Eligibility {
         if let reason = unavailableReason(section) { return .unavailable(reason) }
         if let note = bottle.unreadableNote { return .unavailable(note) }
@@ -1051,13 +1074,16 @@ public final class AppModel {
             // CrossOver offers no D3DMetal to Arm bottles, and the engine
             // leaves them alone.
             if bottle.arch == .arm { return .unavailable(Self.gptkNotInArm) }
-            // The engine leaves a bottle alone when no CrossOver ends the job
-            // with Cuvee's GPTK, so the row says so before a run.
-            if !hasOrGetsCuveesGPTK {
-                return .unavailable(putBackLine(of: bottle, in: section, on: page) ?? Self.gptkOnACrossOverFirst)
+            // The engine leaves a bottle alone when its page's CrossOver
+            // ends the job without Cuvee's GPTK, so the row says so before
+            // a run.
+            guard let source = page else { return .unavailable(Self.gptkOnACrossOverFirst) }
+            if !hasOrGetsCuveesGPTK(source) {
+                return .unavailable(
+                    putBackLine(of: bottle, in: section, on: source) ?? Self.gptkOnThisCrossOverFirst(source.name))
             }
             switch bottle.gptkFiles {
-            case nil: return componentEligibility(bottle.gptk, wanted: bottleGPTKVersion?.version)
+            case nil: return componentEligibility(bottle.gptk, wanted: bottleGPTKVersion(from: source))
             case .patched: return .redo("Already has GPTK's files. Ticking it copies them again.")
             default: return .available
             }
@@ -1258,29 +1284,39 @@ public final class AppModel {
     }
 
     /// One GPTK install per version the ticked runners get, in the order
-    /// they are listed. The bottles go with the first CrossOver's, see
-    /// ``bottleGroup(of:in:)``. With no CrossOver ticked the bottles go
-    /// alone, without a version or a session: they take GPTK's DLLs from a
-    /// CrossOver that has Cuvee's GPTK, and nothing asks Apple.
+    /// they are listed. Each bottle takes the GPTK of the CrossOver whose
+    /// page it was ticked on: with that CrossOver's job when it has one and
+    /// the job carries no other's bottles, else alone after the runners'
+    /// jobs, without a version or a session, asking Apple nothing.
     private var plannedGPTKJobs: [Job] {
         let (paths, bottles) = ticked(in: .gptk)
-        guard !paths.isEmpty else {
-            guard !bottles.isEmpty else { return [] }
-            return [.installGPTK(version: nil, session: nil, runners: [], bottles: bottles)]
-        }
-        guard let session = appleSession else { return [] }
+        if !paths.isEmpty, appleSession == nil { return [] }
         let picked = runners.filter { paths.contains($0.path) }.compactMap { runner in
             chosenGPTKVersion(for: runner).map { (runner: runner.path, version: $0) }
         }
-        let groups = Self.grouped(picked) { $0.version }
-        // Only CrossOver takes GPTK, so a ticked runner's group is there.
-        let withBottles = bottleGroup(of: groups.map { $0.1.map(\.runner) }, in: .gptk) ?? 0
-        return groups.enumerated().map { index, group in
+        let sources = pageSources(of: bottles, in: .gptk)
+        var placed = Set<URL>()
+        var jobs: [Job] = Self.grouped(picked) { $0.version }.map { group in
             let paths = group.1.map(\.runner)
+            let served = sources.first { paths.contains($0.0) && !placed.contains($0.0) }
+            if let served { placed.insert(served.0) }
             return .installGPTK(
-                version: group.0, session: session, runners: paths, bottles: index == withBottles ? bottles : [],
-                cards: cards(of: paths))
+                version: group.0, session: appleSession, runners: paths, bottles: served?.1 ?? [],
+                source: served?.0, cards: cards(of: paths))
         }
+        for (source, served) in sources where !placed.contains(source) {
+            jobs.append(.installGPTK(version: nil, session: nil, runners: [], bottles: served, source: source))
+        }
+        return jobs
+    }
+
+    /// `bottles` grouped by the CrossOver page each was ticked on in
+    /// `section`, in the order the bottles come; a bottle on no page is in
+    /// none.
+    private func pageSources(of bottles: [URL], in section: PatchSection) -> [(URL, [URL])] {
+        Self.grouped(bottles.compactMap { bottle in page(of: bottle, in: section).map { (bottle, $0.path) } }) {
+            $0.1
+        }.map { ($0.0, $0.1.map(\.0)) }
     }
 
     /// One DXMT install per build and Direct3D 12 the ticked runners get.
@@ -1293,31 +1329,20 @@ public final class AppModel {
             chosenDXMTBuild(for: runner).map { (runner: runner.path, build: $0, d3d12: installsDXMTD3D12(for: runner)) }
         }
         let groups = Self.grouped(picked) { DXMTInstall(build: $0.build, d3d12: $0.d3d12) }
-        let sources = Self.grouped(bottles.compactMap { bottle in dxmtPage(of: bottle).map { (bottle, $0) } }) {
-            $0.1.path
-        }
+        let sources = pageSources(of: bottles, in: .dxmt)
         var placed = Set<URL>()
         var jobs: [Job] = groups.map { group in
             let paths = group.1.map(\.runner)
             let served = sources.first { paths.contains($0.0) && !placed.contains($0.0) }
             if let served { placed.insert(served.0) }
             return .installDXMT(
-                build: group.0.build, d3d12: group.0.d3d12, runners: paths, bottles: served?.1.map(\.0) ?? [],
+                build: group.0.build, d3d12: group.0.d3d12, runners: paths, bottles: served?.1 ?? [],
                 source: served?.0, cards: cards(of: paths))
         }
         for (source, served) in sources where !placed.contains(source) {
-            jobs.append(.installDXMT(build: nil, d3d12: false, runners: [], bottles: served.map(\.0), source: source))
+            jobs.append(.installDXMT(build: nil, d3d12: false, runners: [], bottles: served, source: source))
         }
         return jobs
-    }
-
-    /// Which of the jobs' runner groups the ticked bottles go with: the one
-    /// holding the first CrossOver ticked in `section`, since the engine
-    /// copies a bottle's files from the first CrossOver of its job. Nil
-    /// when no CrossOver is ticked.
-    private func bottleGroup(of groups: [[URL]], in section: PatchSection) -> Int? {
-        guard let crossOver = firstTickedCrossOver(in: section) else { return nil }
-        return groups.firstIndex { $0.contains(crossOver.path) }
     }
 
     /// What one DXMT install puts in: a build, with or without Direct3D 12.
@@ -1343,7 +1368,8 @@ public final class AppModel {
         guard plannedJobs().isEmpty else { return nil }
         if let gptk = gptkBlockedReason { return gptk }
         if dxmtTickedWithoutBuild { return noDXMTBuildReason }
-        if dxmtBottlesWithoutPage { return Self.dxmtOnACrossOverFirst }
+        if bottlesWithoutPage(in: .gptk) { return Self.gptkOnACrossOverFirst }
+        if bottlesWithoutPage(in: .dxmt) { return Self.dxmtOnACrossOverFirst }
         return nil
     }
 
@@ -1411,12 +1437,12 @@ public final class AppModel {
         !selection[.dxmt, default: []].isEmpty && (dxmtRunnersWithoutBuild || dxmtBuilds.value == nil)
     }
 
-    /// Bottles ticked for DXMT on no CrossOver's page, so their copies have
-    /// nowhere to come from. A page's tick always has its source: the page
-    /// takes only a tick its CrossOver can serve, and unticking that
-    /// CrossOver's DXMT takes the bottle's tick with it.
-    private var dxmtBottlesWithoutPage: Bool {
-        ticked(in: .dxmt).bottles.contains { dxmtPage(of: $0) == nil }
+    /// Bottles ticked in `section` on no CrossOver's page, so their copies
+    /// have nowhere to come from. A page's tick always has its source: the
+    /// page takes only a tick its CrossOver can serve, and unticking that
+    /// CrossOver's row takes the bottle's tick with it.
+    private func bottlesWithoutPage(in section: PatchSection) -> Bool {
+        ticked(in: section).bottles.contains { page(of: $0, in: section) == nil }
     }
 
     /// Runners ticked for DXMT with no build to install.
@@ -1499,13 +1525,20 @@ public final class AppModel {
         let ticked = Set(selection.values.joined())
         var owners = runners.filter { ticked.contains($0.path) }.map(\.name)
         let bottles = ticked.filter { target in !runners.contains { $0.path == target } }
-        // A bottle's DXMT change says whose DXMT it copies, in page order.
-        let pages = Dictionary(grouping: bottles.compactMap { dxmtPage(of: $0) }, by: \.path)
-        for crossOver in runners where pages[crossOver.path] != nil {
-            let count = pages[crossOver.path, default: []].count
-            owners.append((count == 1 ? "1 bottle" : "\(count) bottles") + " with \(crossOver.name)'s DXMT")
+        // A bottle's GPTK or DXMT change says whose build it copies, in
+        // section and page order.
+        var paged = Set<URL>()
+        for section in PatchSection.allCases {
+            guard let copier = section.copier else { continue }
+            let pages = Dictionary(grouping: bottles.compactMap { page(of: $0, in: section) }, by: \.path)
+            for crossOver in runners where pages[crossOver.path] != nil {
+                let count = pages[crossOver.path, default: []].count
+                owners.append(
+                    (count == 1 ? "1 bottle" : "\(count) bottles") + " with \(crossOver.name)'s \(copier.title)")
+            }
+            paged.formUnion(bottles.filter { page(of: $0, in: section) != nil })
         }
-        let others = bottles.count - pages.values.reduce(0) { $0 + $1.count }
+        let others = bottles.count - paged.count
         if others > 0 { owners.append(others == 1 ? "1 bottle" : "\(others) bottles") }
         let changes = count == 1 ? "1 change queued" : "\(count) changes queued"
         return "\(changes) for \(owners.formatted(.list(type: .and)))"
@@ -1574,7 +1607,7 @@ public final class AppModel {
             let jobs = installs.map {
                 Job.installGPTK(
                     version: $0.version, session: session, runners: $0.runners, bottles: $0.bottles,
-                    cards: cards(of: $0.runners))
+                    source: $0.source, cards: cards(of: $0.runners))
             }
             await perform(jobs, labels: jobs.map { _ in .gptk }, asksForSignIn: false, continuing: lastRunKeys)
         }
@@ -1886,7 +1919,7 @@ public final class AppModel {
     }
 
     private static func downloadsGPTK(_ job: Job) -> Bool {
-        if case .installGPTK(_?, _, _, _, _) = job { return true }
+        if case .installGPTK(_?, _, _, _, _, _) = job { return true }
         return false
     }
 
@@ -2035,7 +2068,7 @@ public final class AppModel {
             appendLog(jobHeader(job, in: section))
             var reported = Set<URL>()
             var job = job
-            if case .installGPTK(let version?, _, let runners, let bottles, let cards) = job {
+            if case .installGPTK(let version?, _, let runners, let bottles, let source, let cards) = job {
                 // An account cookie past its date ends the session without
                 // asking Apple; the install waits for a sign-in like one
                 // Apple stopped.
@@ -2047,7 +2080,8 @@ public final class AppModel {
                     }
                     continue
                 }
-                job = .installGPTK(version: version, session: live, runners: runners, bottles: bottles, cards: cards)
+                job = .installGPTK(
+                    version: version, session: live, runners: runners, bottles: bottles, source: source, cards: cards)
             }
             do {
                 for try await event in engine.run(job, cancellation: cancellation) {
@@ -2153,8 +2187,8 @@ public final class AppModel {
 
     /// The install to make again after a sign-in; nil for any other job.
     private static func retry(of job: Job) -> Retry? {
-        guard case .installGPTK(let version?, _, let runners, let bottles, _) = job else { return nil }
-        return .installs([GPTKInstall(version: version, runners: runners, bottles: bottles)])
+        guard case .installGPTK(let version?, _, let runners, let bottles, let source, _) = job else { return nil }
+        return .installs([GPTKInstall(version: version, runners: runners, bottles: bottles, source: source)])
     }
 
     /// Why a bottle's DXMT row cannot be ticked while no CrossOver has
@@ -2193,6 +2227,11 @@ public final class AppModel {
     /// Cuvee's GPTK or is ticked to get it: a CrossOver's own GPTK does not
     /// count.
     public static let gptkOnACrossOverFirst = "Copies Cuvee's GPTK from a CrossOver: " + componentsStep(.gptk)
+    /// Why a bottle's GPTK row waits on the page of `crossOver`, which has
+    /// no Cuvee's GPTK to copy yet.
+    public static func gptkOnThisCrossOverFirst(_ crossOver: String) -> String {
+        "Copies Cuvee's GPTK from \(crossOver): " + componentsStep(.gptk)
+    }
 
     /// The step that gets a CrossOver `copier`'s build for its bottles: its
     /// row in Components, by the title the row has there.
@@ -2205,14 +2244,14 @@ public final class AppModel {
     /// The step is the one that works now: ticking the row, else getting a
     /// CrossOver Cuvee's build first; none while the row waits on something
     /// else, which its reason says.
-    /// `page` is the CrossOver whose page shows the row, whose DXMT a DXMT
+    /// `page` is the CrossOver whose page shows the row, whose build the
     /// row copies.
     public func putBackLine(of bottle: Bottle, in section: PatchSection, on page: Runner?) -> String? {
         let copier: DLLCopier
         let hasOrGets: Bool
         switch section {
         case .wine, .wineloader, .launcherEnv: return nil
-        case .gptk: (copier, hasOrGets) = (.gptk, hasOrGetsCuveesGPTK)
+        case .gptk: (copier, hasOrGets) = (.gptk, page.map(hasOrGetsCuveesGPTK) ?? false)
         case .dxmt: (copier, hasOrGets) = (.dxmt, page.map(hasOrGetsCuveesDXMT) ?? false)
         }
         let labels = bottle.putBack(of: copier)
@@ -2251,13 +2290,11 @@ public final class AppModel {
         isSelected(runner.path, in: .dxmt) && chosenDXMTBuild(for: runner) != nil
     }
 
-    /// True when a CrossOver has Cuvee's GPTK installed, or is ticked to get
-    /// it in the next Apply.
-    private var hasOrGetsCuveesGPTK: Bool {
-        let ticked = selection[.gptk, default: []]
-        return runners.contains { runner in
-            runner.kind == .crossover && (Self.isCuveeInstall(runner.gptk) || ticked.contains(runner.path))
-        }
+    /// True when `crossOver` has Cuvee's GPTK installed, or is ticked to
+    /// get it in the next Apply: its page's bottles can take its GPTK.
+    func hasOrGetsCuveesGPTK(_ crossOver: Runner) -> Bool {
+        crossOver.kind == .crossover
+            && (Self.isCuveeInstall(crossOver.gptk) || isSelected(crossOver.path, in: .gptk))
     }
 
     /// Result of a target the engine never reported on: it was not checked,

@@ -275,6 +275,15 @@ pub struct DxmtBottles<'a> {
     pub bottles: &'a [PathBuf],
 }
 
+/// The CrossOver bottles a GPTK install names, and the CrossOver whose GPTK
+/// they take. As with [`DxmtBottles`], the source is named rather than
+/// found: it is the CrossOver whose page the bottles were picked on.
+#[derive(Debug, Clone, Copy)]
+pub struct GptkBottles<'a> {
+    pub source: &'a Path,
+    pub bottles: &'a [PathBuf],
+}
+
 /// What a DXMT install or restore did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DxmtJobReport {

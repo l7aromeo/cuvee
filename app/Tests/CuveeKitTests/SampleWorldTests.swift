@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 
+import func CuveeBackend.gptkInstallIntoFirst
 import func CuveeBackend.ioFailureSentence
 
 @testable import CuveeKit
@@ -254,13 +255,53 @@ private let yearsLater = Date(timeIntervalSince1970: 2_000_000_000)
 @Test func bottlesAloneTakeTheVersionOfTheCrossOverTheyCopyFrom() async throws {
     let world = SampleWorld(disk: StandInDisk(.fresh))
     let bottle = try #require(try await world.listBottles().first)
-    let alone = Job.installGPTK(version: nil, session: nil, runners: [], bottles: [bottle.path])
+    let alone = Job.installGPTK(
+        version: nil, session: nil, runners: [], bottles: [bottle.path], source: Sample.crossOverPreview)
 
     let version = SampleWorld.gptkVersions[1]
     _ = try await events(
         world.run(.installGPTK(version: version, session: session, runners: [Sample.crossOverPreview], bottles: [])))
     #expect(outcomes(try await events(world.run(alone))) == [bottle.path: .done])
     #expect(try await world.inspectBottle(at: bottle.path).gptk == .installed(version: version.version))
+}
+
+/// As the engine, an install's bottles take GPTK from the CrossOver named
+/// only, read after the install: one with none is named in the reason.
+@Test func aGPTKInstallsBottlesWaitOnTheCrossOverNamedNotTheOneInstalledInto() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh))
+    let bottle = try #require(try await world.listBottles().first)
+    let job = Job.installGPTK(
+        version: SampleWorld.gptkVersions[0], session: session, runners: [Sample.crossOver], bottles: [bottle.path],
+        source: Sample.crossOverPreview)
+    let refused = gptkInstallIntoFirst(crossover: "CrossOver Preview")
+    #expect(outcomes(try await events(world.run(job))) == [Sample.crossOver: .done, bottle.path: .refused(refused)])
+    #expect(try await world.inspectBottle(at: bottle.path).gptk != .installed(version: "4.0 beta 3"))
+}
+
+@Test func aGPTKJobWithBottlesAndNoCrossOverToCopyFromDoesNotStart() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh))
+    let bottle = try #require(try await world.listBottles().first)
+    for job in [
+        Job.installGPTK(version: nil, session: nil, runners: [], bottles: [bottle.path]),
+        .installGPTK(
+            version: SampleWorld.gptkVersions[0], session: session, runners: [Sample.crossOverPreview],
+            bottles: [bottle.path]),
+    ] {
+        await #expect(throws: EngineError.failed(BackendEngine.noGPTKSource)) { _ = try await events(world.run(job)) }
+    }
+    #expect(try await world.inspectRunner(at: Sample.crossOverPreview).gptk != .installed(version: "4.0 beta 3"))
+}
+
+/// A CrossOver the job does not install into serves its bottles the
+/// Cuvee's GPTK it holds on disk.
+@Test func aGPTKJobsBottlesTakeTheGPTKTheirCrossOverHoldsOnDisk() async throws {
+    let world = SampleWorld(disk: StandInDisk(.sharedBottle))
+    let bottle = Sample.gamesBottle
+    let job = Job.installGPTK(
+        version: SampleWorld.gptkVersions[0], session: session, runners: [Sample.crossOverPreview], bottles: [bottle],
+        source: Sample.crossOver)
+    #expect(outcomes(try await events(world.run(job))) == [Sample.crossOverPreview: .done, bottle: .done])
+    #expect(try await world.inspectBottle(at: bottle).gptk == .installed(version: "4.0 beta 2"))
 }
 
 @Test func restoringAMadeUpGPTKUndoesItAndLeavesTheRestToTheEngine() async throws {

@@ -900,7 +900,7 @@ fn installing_gptk_into_what_is_no_crossover_fails_before_apple_is_asked() {
         .gptk_engine(Arc::new(Keys::default()), &apple)
         .install_gptk(
             picked(vec![text(&world.home())]),
-            Vec::new(),
+            None,
             made_up_release(),
             jar.clone(),
             heard.clone(),
@@ -927,7 +927,7 @@ fn an_install_cancelled_before_it_starts_is_cancelled_without_asking_apple() {
         .gptk_engine(Arc::new(Keys::default()), &apple)
         .install_gptk(
             picked(vec![text(&world.app())]),
-            Vec::new(),
+            None,
             made_up_release(),
             jar.clone(),
             heard.clone(),
@@ -1048,7 +1048,7 @@ fn an_install_whose_key_store_fails_stops_with_the_app_s_sentence_before_apple_i
     let apple = unreachable_apple();
     let result = world.gptk_engine(keys, &apple).install_gptk(
         picked(vec![text(&world.app())]),
-        Vec::new(),
+        None,
         made_up_release(),
         jar.clone(),
         heard.clone(),
@@ -1191,20 +1191,24 @@ fn an_install_naming_only_bottles_asks_nothing_of_apple() {
         .gptk_engine(Arc::new(Keys::default()), &apple)
         .install_gptk(
             picked(Vec::new()),
-            vec![text(&world.bottle())],
+            Some(GptkBottles {
+                source: text(&world.app()),
+                bottles: vec![text(&world.bottle())],
+            }),
             made_up_release(),
             jar.clone(),
             heard.clone(),
             CancelToken::new(),
         )
         .unwrap();
-    // With no CrossOver holding Cuvee's GPTK, the bottle says what to do.
+    // With the CrossOver named holding no Cuvee's GPTK, the bottle says
+    // what to do.
     assert!(report.installs.is_empty());
     let [bottle] = report.bottles.as_slice() else {
         panic!("{report:?}");
     };
     assert!(
-        matches!(&bottle.outcome, TargetOutcome::Refused { reason } if reason.contains("Install GPTK into a CrossOver first")),
+        matches!(&bottle.outcome, TargetOutcome::Refused { reason } if reason.starts_with("Install GPTK into ") && reason.ends_with(" first.")),
         "{report:?}"
     );
     assert!(apple.seen().is_empty(), "{:?}", apple.seen());
@@ -1217,19 +1221,23 @@ fn bottles_alone_take_gptk_without_a_release_or_cookies() {
     let report = world
         .engine()
         .install_gptk_bottles_alone(
-            vec![text(&world.bottle())],
+            GptkBottles {
+                source: text(&world.app()),
+                bottles: vec![text(&world.bottle())],
+            },
             heard.clone(),
             CancelToken::new(),
         )
         .unwrap();
-    // With no CrossOver holding Cuvee's GPTK, the bottle says what to do.
+    // With the CrossOver named holding no Cuvee's GPTK, the bottle says
+    // what to do.
     assert!(report.installs.is_empty());
     let [bottle] = report.bottles.as_slice() else {
         panic!("{report:?}");
     };
     assert_eq!(bottle.path, text(&world.bottle()));
     assert!(
-        matches!(&bottle.outcome, TargetOutcome::Refused { reason } if reason.contains("Install GPTK into a CrossOver first")),
+        matches!(&bottle.outcome, TargetOutcome::Refused { reason } if reason.starts_with("Install GPTK into ") && reason.ends_with(" first.")),
         "{report:?}"
     );
 }
@@ -1239,7 +1247,14 @@ fn bottles_alone_naming_no_bottle_is_nothing_named() {
     let world = World::new();
     let error = world
         .engine()
-        .install_gptk_bottles_alone(Vec::new(), Arc::new(Heard::default()), CancelToken::new())
+        .install_gptk_bottles_alone(
+            GptkBottles {
+                source: text(&world.app()),
+                bottles: Vec::new(),
+            },
+            Arc::new(Heard::default()),
+            CancelToken::new(),
+        )
         .unwrap_err();
     assert!(
         matches!(error, EngineError::NothingNamed { .. }),
@@ -2476,12 +2491,14 @@ fn gptk_s_words_are_the_engine_s() {
             done: words::DONE.into(),
             cancelled_before_install: words::CANCELLED_BEFORE_INSTALL.into(),
             cancelled_before_bottle: words::CANCELLED_BEFORE_BOTTLE.into(),
-            none_named_has_gptk: words::NONE_NAMED_HAS_GPTK.into(),
-            none_found_has_gptk: words::NONE_FOUND_HAS_GPTK.into(),
             cancelled: "Cancelled. Nothing was changed.".into(),
         }
     );
     let named = |x: &str| x.to_owned();
+    assert_eq!(
+        crate::gptk_install_into_first(named("X")),
+        words::install_into_first("X")
+    );
     assert_eq!(
         crate::gptk_installing_into(named("X")),
         words::installing_into("X")

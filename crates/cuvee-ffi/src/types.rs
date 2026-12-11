@@ -57,6 +57,14 @@ pub struct DxmtBottles {
     pub bottles: Vec<String>,
 }
 
+/// The CrossOver bottles a GPTK job names, and the CrossOver whose GPTK
+/// they take: the one whose page they were picked on.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GptkBottles {
+    pub source: String,
+    pub bottles: Vec<String>,
+}
+
 /// Each runner of `picked` as a path, with its card.
 pub(crate) fn runner_cards(picked: Vec<RunnerCard>) -> Vec<(std::path::PathBuf, core::Card)> {
     picked

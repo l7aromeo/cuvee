@@ -218,9 +218,13 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
         engine: FixedEngine(runners: [crossOver], bottles: [games]), sessionStore: MemorySessionStore(),
         isSampleData: true)
     await model.refresh()
+    let page = model.page(crossOver.path)
     #expect(model.eligibility(of: games, in: .gptk) == .unavailable(AppModel.gptkOnACrossOverFirst))
+    #expect(
+        model.eligibility(of: games, in: .gptk, on: page)
+            == .unavailable(AppModel.gptkOnThisCrossOverFirst(crossOver.name)))
     model.setSelected(true, crossOver.path, in: .gptk)
-    #expect(model.eligibility(of: games, in: .gptk).canTick)
+    #expect(model.eligibility(of: games, in: .gptk, on: page).canTick)
 }
 
 @Test @MainActor func aBottlesGPTKTickGoesWithTheCrossOversThatItNeeded() async {
@@ -230,7 +234,8 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
         isSampleData: true)
     await model.refresh()
     model.setSelected(true, crossOver.path, in: .gptk)
-    model.setSelected(true, games.path, in: .gptk)
+    model.setSelected(true, games.path, in: .gptk, on: crossOver.path)
+    #expect(model.isSelected(games.path, in: .gptk))
     model.setSelected(false, crossOver.path, in: .gptk)
     #expect(!model.isSelected(games.path, in: .gptk))
 }
@@ -243,7 +248,7 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
         engine: FixedEngine(runners: [withGPTK], bottles: [games]), sessionStore: MemorySessionStore(),
         isSampleData: true)
     await model.refresh()
-    #expect(model.eligibility(of: games, in: .gptk) == .available)
+    #expect(model.eligibility(of: games, in: .gptk, on: model.page(withGPTK.path)) == .available)
 }
 
 @Test @MainActor func aYaaglWithAnythingDoesNotCountAsACrossOversGPTK() async {
