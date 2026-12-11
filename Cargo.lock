@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "cuvee-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "authenticode",
  "cms",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "cuvee-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cuvee-core",
  "tempfile",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "uniffi",
 ]
@@ -1762,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cuvee-core",
  "tempfile",
