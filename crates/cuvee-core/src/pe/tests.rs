@@ -92,15 +92,21 @@ fn an_arm64x_image_refuses_any_other_count_or_two_forms() {
     let data = holding(&[0, 16, 32], &[b"ab"]);
     for (hits, why) in [
         (&[][..], "not found in the file"),
-        (&[0][..], "found 1 times where an ARM64X image holds it twice"),
-        (&[0, 16, 32][..], "found 3 times where an ARM64X image holds it twice"),
+        (
+            &[0][..],
+            "found 1 times where an ARM64X image holds it twice",
+        ),
+        (
+            &[0, 16, 32][..],
+            "found 3 times where an ARM64X image holds it twice",
+        ),
     ] {
         assert_eq!(image.one_per_view(&data, hits, 2), Err(why.to_owned()));
     }
     let two_forms = holding(&[0, 16], &[b"ab", b"cd"]);
     assert_eq!(
         image.one_per_view(&two_forms, &[0, 16], 2),
-        Err("its two copies hold different forms".to_owned())
+        Err("found twice, in two different forms".to_owned())
     );
 }
 

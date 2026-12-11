@@ -21,7 +21,8 @@
 //!   release archive ships it or as the owner's local build, or of the
 //!   f0f9000 build, read and patched in memory only;
 //! - `CUVEE_DXMT_RELEASE`: a DXMT release archive, unpacked, read in place
-//!   and gathered into a temporary folder;
+//!   and gathered into a temporary folder; v0.81's arm64 `nvapi64.dll` in
+//!   it is patched in memory only;
 //! - `CUVEE_CROSSOVER_26_APP`: a CrossOver 26.3.0.39832 install (Wine 11.0,
 //!   DXMT v0.72), whose Wine and DXMT files are read in place and patched in
 //!   memory only, and whose `lib64/apple_gptk` (D3DMetal 3.0) is copied.
@@ -1584,6 +1585,114 @@ fn crossover_27_arm64_wine_is_patched_on_a_copy_and_put_back() {
     engine.restore_wine_identity(&install, &ID).unwrap();
     assert_eq!(fs::read(unix.join("winemac.so")).unwrap(), shipped.0);
     assert_eq!(fs::read(unix.join("win32u.so")).unwrap(), shipped.1);
+}
+
+/// SHA-256 of DXMT v0.81's arm64 nvapi64.dll as its release archive ships
+/// it, and of the one CrossOver Preview 27.0.0.41303 ships, signed, in
+/// `lib/dxmt/aarch64-windows`. Both are ARM64X images.
+const DXMT_081_ARM64_NVAPI: &str =
+    "5be41672657f59f735c811f1677cd270ffcb1b80b1f74020c04882361cfeac0b";
+const PREVIEW_ARM64_NVAPI: &str =
+    "98208b2141fa97431588f4aade97e684d231e6b77c84965a653cc551650ce8cb";
+
+/// Patches `data`, an ARM64X nvapi64.dll as DXMT ships it, in memory to
+/// every card of every runner kind: each of its three places changes in
+/// both views, and nothing else.
+fn arm64_nvapi_takes_every_card(test: &str, data: &[u8]) {
+    use crate::dxmt::nvapi::{self, NvapiIdentity, NvapiState};
+    use crate::identity::Card;
+    use crate::runner::RunnerKind;
+    assert!(crate::pe::Image::parse(data).unwrap().is_arm64x());
+    for runner in RunnerKind::ALL {
+        for card in Card::ALL {
+            let identity = runner.identity(card);
+            assert_eq!(nvapi::inspect(data, identity), NvapiState::Original);
+            let patched = nvapi::patch(data, identity).unwrap();
+            // An identity DXMT already answers with changes nothing.
+            let state = if patched == data {
+                NvapiState::Original
+            } else {
+                NvapiState::Patched
+            };
+            assert_eq!(nvapi::inspect(&patched, identity), state);
+            assert_eq!(
+                nvapi::tells(&patched, runner.identities()),
+                NvapiIdentity::Patched { card }
+            );
+            // Changed bytes come in runs, one per place and view, so each
+            // run's new bytes are written twice; a place whose bytes are
+            // DXMT's for this card changes none.
+            let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+            for at in (0..data.len()).filter(|&at| data[at] != patched[at]) {
+                match runs.last_mut() {
+                    Some(run) if at - run.end < 16 => run.end = at + 1,
+                    _ => runs.push(at..at + 1),
+                }
+            }
+            let written: Vec<&[u8]> = runs.iter().map(|run| &patched[run.clone()]).collect();
+            assert!(written.len() <= 6, "{test}: {runs:?} changed for {card:?}");
+            for run in &written {
+                let copies = written.iter().filter(|other| other == &run).count();
+                assert_eq!(copies, 2, "{test}: {runs:?} changed for {card:?}");
+            }
+        }
+    }
+    eprintln!("{test}: every card of every runner kind written in both views");
+}
+
+#[test]
+fn dxmt_0_81_arm64_nvapi_is_patched_in_both_views() {
+    let test = "dxmt_0_81_arm64_nvapi";
+    let Some(release) = std::env::var_os("CUVEE_DXMT_RELEASE").map(PathBuf::from) else {
+        eprintln!("SKIPPED {test}: CUVEE_DXMT_RELEASE is not set (see crate::real)");
+        return;
+    };
+    let path = release.join("v0.81/aarch64-windows/nvapi64.dll");
+    if !have(test, std::slice::from_ref(&path)) {
+        return;
+    }
+    let data = fs::read(&path).unwrap();
+    if crate::digest::sha256_hex(&data) != DXMT_081_ARM64_NVAPI {
+        eprintln!("SKIPPED {test}: it is not DXMT v0.81's arm64 nvapi64.dll as shipped");
+        return;
+    }
+    arm64_nvapi_takes_every_card(test, &data);
+}
+
+#[test]
+fn crossover_27_arm64_dxmt_nvapi_is_found_and_left_signed() {
+    use crate::dxmt::nvapi::{self, NvapiIdentity, NvapiState};
+    use crate::identity::Card;
+    use crate::runner::RunnerKind;
+    let test = "crossover_27_arm64_dxmt_nvapi";
+    let path =
+        real_app().join("Contents/SharedSupport/CrossOver/lib/dxmt/aarch64-windows/nvapi64.dll");
+    if !have(test, std::slice::from_ref(&path)) {
+        return;
+    }
+    let data = fs::read(&path).unwrap();
+    if crate::digest::sha256_hex(&data) != PREVIEW_ARM64_NVAPI {
+        eprintln!("SKIPPED {test}: it is not Preview 27.0.0.41303's as shipped");
+        return;
+    }
+    // CodeWeavers signs it, so Cuvee finds its places and leaves it as
+    // shipped; a DXMT Cuvee installs brings its own.
+    let crossover = RunnerKind::CrossOver;
+    assert_eq!(
+        nvapi::inspect(&data, crossover.identity(Card::DEFAULT)),
+        NvapiState::Original
+    );
+    assert_eq!(
+        nvapi::tells(&data, crossover.identities()),
+        NvapiIdentity::AsShipped {
+            why: nvapi::AS_SHIPPED.into()
+        }
+    );
+    assert_eq!(
+        nvapi::patch(&data, crossover.identity(Card::Rtx5090)).unwrap_err(),
+        "it is signed, and a change would break its signature"
+    );
+    eprintln!("{test}: its places are found in both views, and it is signed");
 }
 
 /// SHA-256 of CrossOver 26.3.0.39832's DXMT nvapi64.dll, DXMT v0.72's, as
