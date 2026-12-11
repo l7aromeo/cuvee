@@ -4,6 +4,24 @@ What changed in each release of Cuvee, newest first. Entries are written in
 pull requests, as fragments in [changelog.d](changelog.d/README.md), and
 gathered here when a release is prepared.
 
+## [v0.2.0] - 2026-12-11
+
+### Fixed
+
+- **A bottle shared by several CrossOvers takes the GPTK of the CrossOver whose page it is ticked on, and each page weighs it by that CrossOver's GPTK.** ([#233](https://github.com/l7aromeo/cuvee/pull/233), [#232](https://github.com/l7aromeo/cuvee/issues/232))
+- **A bottle shared by several CrossOvers takes the DXMT of the CrossOver whose page it is ticked on, and each page shows that CrossOver's view of it.** ([#231](https://github.com/l7aromeo/cuvee/pull/231), [#230](https://github.com/l7aromeo/cuvee/issues/230))
+- **Bottles on DXVK or WineD3D read DXVK and WineD3D, not the raw keys `dxvk` and `wined3d` from the bottle's settings.** ([#225](https://github.com/l7aromeo/cuvee/pull/225), [#223](https://github.com/l7aromeo/cuvee/issues/223))
+- **DXMT v0.81 and later releases are offered again, and a newer release Cuvee cannot install is named in the Log instead of passed over without a word.** ([#224](https://github.com/l7aromeo/cuvee/pull/224), [#222](https://github.com/l7aromeo/cuvee/issues/222))
+- **On a first launch the window opens at 1040 × 860, tall enough to show a runner's Components.** ([#220](https://github.com/l7aromeo/cuvee/pull/220), [#216](https://github.com/l7aromeo/cuvee/issues/216))
+- **Patching no longer writes over a kept file Cuvee does not recognise, which may be another build's original; it refuses and says which file is in the way.** ([#219](https://github.com/l7aromeo/cuvee/pull/219), [#218](https://github.com/l7aromeo/cuvee/issues/218))
+
+### Added
+
+- **Recent DXMT builds bring their Arm files to a CrossOver that runs Arm bottles, and the Build picker marks one without them "Intel only".** ([#229](https://github.com/l7aromeo/cuvee/pull/229), [#228](https://github.com/l7aromeo/cuvee/issues/228))
+- **CrossOver Preview 27's Arm bottles get the NVIDIA identity and Cuvee's DXMT, and each bottle says whether it is Intel or Arm.** ([#225](https://github.com/l7aromeo/cuvee/pull/225), [#223](https://github.com/l7aromeo/cuvee/issues/223))
+- **A CrossOver's Game compatibility row can start launcher apps with the bottle's variables, so a game double-clicked in CrossOver, or opened from its app in `~/Applications/CrossOver`, keeps settings read only at start, such as `ROSETTA_ADVERTISE_AVX`.** ([#221](https://github.com/l7aromeo/cuvee/pull/221), [#214](https://github.com/l7aromeo/cuvee/issues/214))
+- **A CrossOver's Game compatibility row can hide WINELOADER from games, so Horizon Forbidden West keeps DLSS Frame Generation.** ([#217](https://github.com/l7aromeo/cuvee/pull/217), [#213](https://github.com/l7aromeo/cuvee/issues/213))
+
 ## [v0.1.0] - 2026-12-06
 
 ### Added
