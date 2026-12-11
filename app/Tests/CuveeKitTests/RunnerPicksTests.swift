@@ -92,7 +92,7 @@ private struct Install: Equatable {
 private func installs(_ jobs: [Job]) -> [Install] {
     jobs.compactMap { job in
         switch job {
-        case .installGPTK(let version, _, let runners, let bottles, _):
+        case .installGPTK(let version, _, let runners, let bottles, _, _):
             Install(version: version?.version, runners: runners, bottles: bottles)
         case .installDXMT(let build, let d3d12, let runners, let bottles, _, _):
             Install(version: build?.shortName, d3d12: d3d12, runners: runners, bottles: bottles)
@@ -185,24 +185,28 @@ private func installs(_ jobs: [Job]) -> [Install] {
 
 // MARK: - Jobs and bottles
 
-@Test @MainActor func runnersOnDifferentGPTKVersionsGetAJobEachAndTheBottlesGoWithTheFirstCrossOver() async throws {
+@Test @MainActor func runnersOnDifferentGPTKVersionsGetAJobEachAndABottleGoesWithItsPagesCrossOver() async throws {
     // CrossOver is listed before CrossOver Preview; both hold 4.0 beta 3.
     let model = await loaded(Shaped(.twoCrossOvers))
     let d3dmetal = try bottle(model, "D3DMetal")
     model.pickGPTKVersion(Sample.gptkVersions[1].id, for: try runner(model, preview))
     model.setSelected(true, crossOver, in: .gptk)
-    model.setSelected(true, d3dmetal, in: .gptk)
+    model.setSelected(true, preview, in: .gptk)
+    model.setSelected(true, d3dmetal, in: .gptk, on: preview)
+    #expect(
+        installs(model.plannedJobs()) == [
+            Install(version: "4.0 beta 3", runners: [crossOver], bottles: []),
+            Install(version: "4.0 beta 2", runners: [preview], bottles: [d3dmetal]),
+        ])
+    #expect(model.bottleGPTKVersion(from: try runner(model, crossOver)) == "4.0 beta 3")
+    #expect(model.bottleGPTKVersion(from: try runner(model, preview)) == "4.0 beta 2")
+
+    model.setSelected(true, d3dmetal, in: .gptk, on: crossOver)
     #expect(
         installs(model.plannedJobs()) == [
             Install(version: "4.0 beta 3", runners: [crossOver], bottles: [d3dmetal]),
             Install(version: "4.0 beta 2", runners: [preview], bottles: []),
         ])
-    #expect(model.bottleGPTKVersion == Sample.gptkVersions[0])
-
-    model.setSelected(false, crossOver, in: .gptk)
-    #expect(
-        installs(model.plannedJobs()) == [Install(version: "4.0 beta 2", runners: [preview], bottles: [d3dmetal])])
-    #expect(model.bottleGPTKVersion == Sample.gptkVersions[1])
 }
 
 @Test @MainActor func runnersOnTheSameGPTKVersionShareOneJob() async throws {

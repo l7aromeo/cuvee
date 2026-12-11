@@ -29,7 +29,7 @@ private let signedIn = AppleSession(
     await model.refresh()
     await model.addBottle(at: picked)
     model.setSelected(true, Sample.crossOverPreview, in: .gptk)
-    model.setSelected(true, steam, in: .gptk)
+    model.setSelected(true, steam, in: .gptk, on: Sample.crossOverPreview)
     await model.apply()
     let bottles = try await engine.listBottles()
     #expect(bottles.first { $0.path == steam }?.gptk == .installed(version: "4.0 beta 3"))
@@ -40,10 +40,10 @@ private let signedIn = AppleSession(
 /// was while no CrossOver holds Cuvee's GPTK to copy from, saying why.
 @Test func theSampleEngineLeavesABottleAloneWithoutCuveesGPTK() async throws {
     let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero)
-    let job = Job.installGPTK(version: nil, session: nil, runners: [], bottles: [steam])
+    let job = Job.installGPTK(version: nil, session: nil, runners: [], bottles: [steam], source: Sample.crossOver)
     var events: [JobEvent] = []
     for try await event in engine.run(job) { events.append(event) }
-    #expect(events.contains(.finished(target: steam, .refused(Sample.noCrossOverHasGPTK))))
+    #expect(events.contains(.finished(target: steam, .refused("Install GPTK into CrossOver first."))))
     #expect(try await engine.listBottles().first { $0.path == steam }?.gptk == .absent)
 }
 
@@ -55,7 +55,9 @@ private let signedIn = AppleSession(
         version: Sample.gptkVersions[0], session: signedIn, runners: [Sample.crossOverPreview], bottles: [])
     for try await _ in engine.run(install) {}
     var events: [JobEvent] = []
-    for try await event in engine.run(.installGPTK(version: nil, session: nil, runners: [], bottles: [steam])) {
+    let alone = Job.installGPTK(
+        version: nil, session: nil, runners: [], bottles: [steam], source: Sample.crossOverPreview)
+    for try await event in engine.run(alone) {
         events.append(event)
     }
     #expect(!events.contains { if case .progress = $0 { true } else { false } })

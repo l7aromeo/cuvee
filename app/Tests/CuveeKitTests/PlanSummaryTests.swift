@@ -255,8 +255,10 @@ private func commit(x64: UInt64, x86: UInt64, arm64: UInt64? = nil) -> DxmtCommi
 @Test @MainActor func aBottleChangeNeedsEveryCrossOverClosed() async throws {
     // Any CrossOver may be running the bottle.
     let model = await loaded(.twoCrossOvers)
-    let bottle = try #require(model.bottles(in: .gptk).first { model.eligibility(of: $0, in: .gptk).canTick })
-    model.setSelected(true, bottle.path, in: .gptk)
+    let page = model.page(Sample.crossOverPreview)
+    let bottle = try #require(
+        model.bottles(in: .gptk).first { model.eligibility(of: $0, in: .gptk, on: page).canTick })
+    model.setSelected(true, bottle.path, in: .gptk, on: Sample.crossOverPreview)
     #expect(model.mustBeClosed == ["CrossOver", "CrossOver Preview"])
 }
 
@@ -481,9 +483,12 @@ private func commit(x64: UInt64, x86: UInt64, arm64: UInt64? = nil) -> DxmtCommi
 
 @Test @MainActor func aGPTKBottleCopiesGPTKsDLLs() async throws {
     let model = await loaded()
-    let bottle = try #require(model.bottles(in: .gptk).first { model.eligibility(of: $0, in: .gptk).canTick })
-    model.setSelected(true, bottle.path, in: .gptk)
-    let item = try #require(model.reviewItems.first { $0.key == ResultKey(.gptk, bottle.path) })
+    let page = model.page(Sample.crossOverPreview)
+    let bottle = try #require(
+        model.bottles(in: .gptk).first { model.eligibility(of: $0, in: .gptk, on: page).canTick })
+    model.setSelected(true, bottle.path, in: .gptk, on: Sample.crossOverPreview)
+    let item = try #require(
+        model.reviewItems.first { $0.key == ResultKey(.gptk, bottle.path, page: Sample.crossOverPreview) })
     #expect(
         item.does
             == "Copies GPTK's nvapi64.dll and nvngx.dll into its system32 and makes it trust Cuvee's certificate.")

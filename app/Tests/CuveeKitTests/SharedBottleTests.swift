@@ -4,9 +4,9 @@ import Testing
 @testable import CuveeKit
 
 // Every CrossOver runs the same bottles, and each page shows a bottle as its
-// own CrossOver runs it. A bottle's DXMT row belongs to the page it is on:
-// its tick, the CrossOver whose DXMT Apply copies and the last run's line.
-// What the bottle holds is the same on every page.
+// own CrossOver runs it. A bottle's GPTK or DXMT row belongs to the page it
+// is on: its tick, the CrossOver whose build Apply copies and the last run's
+// line. What the bottle holds is the same on every page.
 
 @MainActor private func loaded() async -> AppModel {
     await loadedWithEngine().model
@@ -25,6 +25,9 @@ import Testing
 private let orders = [(Sample.crossOver, Sample.crossOverPreview), (Sample.crossOverPreview, Sample.crossOver)]
 private let intel = Sample.bottleRoot.appending(path: "DXMT")
 private let arm = Sample.bottleRoot.appending(path: "ARMDXMT")
+/// The D3DMetal bottles: one holding Cuvee's GPTK 4.0 beta 3, one with none.
+private let d3dMetal = Sample.bottleRoot.appending(path: "D3DMetal")
+private let games = Sample.gamesBottle
 
 @MainActor private func runner(_ model: AppModel, _ path: URL) throws -> Runner {
     try #require(model.runners.first { $0.path == path })
@@ -64,8 +67,27 @@ private struct Row: Equatable {
     }
 }
 
-@MainActor private func result(_ model: AppModel, _ bottle: URL, on page: URL) -> Outcome? {
-    model.results[model.resultKey(of: bottle, in: .dxmt, on: page)]
+@MainActor private func result(
+    _ model: AppModel, _ bottle: URL, in section: PatchSection = .dxmt, on page: URL
+) -> Outcome? {
+    model.results[model.resultKey(of: bottle, in: section, on: page)]
+}
+
+/// The version of Cuvee's GPTK the CrossOver at `path` holds.
+@MainActor private func gptkVersion(_ model: AppModel, _ path: URL) throws -> String {
+    guard case .installed(let version) = try runner(model, path).gptk else {
+        Issue.record("\(path.lastPathComponent) holds no Cuvee's GPTK")
+        return ""
+    }
+    return version
+}
+
+/// What a page's GPTK row offers a bottle holding GPTK `held` while the
+/// page's CrossOver holds `wanted`.
+private func gptkRow(holding held: String, from wanted: String) -> Eligibility {
+    held == wanted
+        ? .redo("Already has \(held). Ticking it installs it again from scratch.")
+        : .change("install \(wanted) in place of \(held)")
 }
 
 /// What a page's DXMT row offers a bottle holding a copy that tells `told`
@@ -278,4 +300,180 @@ private func copiesAgain(_ wanted: Card, insteadOf told: Card) -> Eligibility {
     #expect(
         model.installedVersion("v0.80", in: .dxmt, of: intel, on: Sample.crossOverPreview, queued: false)
             != .chosen("v0.80"))
+}
+
+// MARK: - GPTK
+
+/// Sequence 1: A, B, A with no Apply. Each page weighs the bottle against
+/// its own CrossOver's GPTK, and shows the same again on return.
+@Test @MainActor func eachPageWeighsASharedBottlesGPTKByItsOwnCrossOver() async throws {
+    for (first, second) in orders {
+        let model = await loaded()
+        let before = try page(model, first)
+        _ = try page(model, second)
+        #expect(try page(model, first) == before)
+        for path in [first, second] {
+            let version = try gptkVersion(model, path)
+            #expect(
+                model.eligibility(of: try bottle(model, d3dMetal), in: .gptk, on: try runner(model, path))
+                    == gptkRow(holding: "4.0 beta 3", from: version))
+            // The badge weighs what the bottle holds against the same.
+            let badge = model.installedVersion("4.0 beta 3", in: .gptk, of: d3dMetal, on: path, queued: false)
+            #expect((badge == .chosen("4.0 beta 3")) == (version == "4.0 beta 3"))
+        }
+    }
+}
+
+/// A page whose CrossOver holds no Cuvee's GPTK waits on it by name, while
+/// another page's CrossOver serves the same bottle.
+@Test @MainActor func aPageWhoseCrossOverHasNoCuveesGPTKWaitsOnItByName() async throws {
+    let engine = PreviewEngine(scenario: .sharedBottle, stepDelay: .zero)
+    await engine.setGPTK(.stock(version: "3.0"), of: Sample.crossOver)
+    let model = AppModel(
+        engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
+        cardStore: MemoryCardStore([:]), isSampleData: true)
+    await model.refresh()
+    let row = try bottle(model, games)
+    #expect(
+        model.eligibility(of: row, in: .gptk, on: try runner(model, Sample.crossOver))
+            == .unavailable(AppModel.gptkOnThisCrossOverFirst("CrossOver")))
+    #expect(model.eligibility(of: row, in: .gptk, on: try runner(model, Sample.crossOverPreview)) == .available)
+    model.setSelected(true, games, in: .gptk, on: Sample.crossOver)
+    #expect(model.tickedCount == 0)
+}
+
+/// Sequence 3: a tick on A, then B and back. The tick stays on A, B says
+/// where it is, and ticking it on B moves it: a bottle holds one GPTK.
+@Test @MainActor func aGPTKTickStaysOnThePageItWasMadeOnAndTheOtherPageSaysWhere() async throws {
+    for (first, second) in orders {
+        let model = await loaded()
+        let name = try runner(model, first).name
+        model.setSelected(true, games, in: .gptk, on: first)
+        _ = try page(model, second)
+        _ = try page(model, first)
+        #expect(model.isSelected(games, in: .gptk, on: first))
+        #expect(!model.isSelected(games, in: .gptk, on: second))
+        #expect(model.queuedNote(of: games, in: .gptk, on: second) == "Queued on \(name)'s page, with its GPTK.")
+        #expect(model.queuedNote(of: games, in: .gptk, on: first) == model.queuedNote(of: games, in: .gptk))
+        #expect(
+            model.plannedJobs() == [
+                .installGPTK(version: nil, session: nil, runners: [], bottles: [games], source: first)
+            ])
+        #expect(model.queuedSummary == "1 change queued for 1 bottle with \(name)'s GPTK")
+        #expect(model.reviewItems.map(\.target) == ["Bottle “Games”, with \(name)'s GPTK"])
+        model.setSelected(false, games, in: .gptk, on: second)
+        #expect(model.isSelected(games, in: .gptk, on: first))
+        model.setSelected(true, games, in: .gptk, on: second)
+        #expect(!model.isSelected(games, in: .gptk, on: first))
+        #expect(
+            model.plannedJobs() == [
+                .installGPTK(version: nil, session: nil, runners: [], bottles: [games], source: second)
+            ])
+        #expect(model.tickedCount == 1)
+    }
+}
+
+/// Sequence 2: Apply on A, then B. A keeps its line; B shows what the
+/// bottle holds now, weighed by its own CrossOver, and not A's line.
+@Test @MainActor func aGPTKBottleAppliedOnOnePageShowsTheOtherPageItsNewStateAndNotTheRunsLine() async throws {
+    for (first, second) in orders {
+        let model = await loaded()
+        let (copied, own) = (try gptkVersion(model, first), try gptkVersion(model, second))
+        model.setSelected(true, games, in: .gptk, on: first)
+        await model.apply()
+        #expect(result(model, games, in: .gptk, on: first) == .done)
+        #expect(try bottle(model, games).gptk == .installed(version: copied))
+        #expect(result(model, games, in: .gptk, on: second) == nil)
+        #expect(
+            model.eligibility(of: try bottle(model, games), in: .gptk, on: try runner(model, second))
+                == gptkRow(holding: copied, from: own))
+        _ = try page(model, second)
+        #expect(result(model, games, in: .gptk, on: first) == .done)
+    }
+}
+
+/// Sequence 4: Apply on B after A applied. The bottle holds B's GPTK, so
+/// B's line holds and A's "Done" goes; A weighs the bottle again.
+@Test @MainActor func applyingAGPTKBottleOnTheOtherPageAfterwardsLeavesEachPageALineThatHolds() async throws {
+    for (first, second) in orders {
+        let model = await loaded()
+        let (ofFirst, ofSecond) = (try gptkVersion(model, first), try gptkVersion(model, second))
+        model.setSelected(true, games, in: .gptk, on: first)
+        await model.apply()
+        model.setSelected(true, games, in: .gptk, on: second)
+        await model.apply()
+        #expect(try bottle(model, games).gptk == .installed(version: ofSecond))
+        #expect(result(model, games, in: .gptk, on: second) == .done)
+        #expect(result(model, games, in: .gptk, on: first) == nil)
+        #expect(
+            model.eligibility(of: try bottle(model, games), in: .gptk, on: try runner(model, first))
+                == gptkRow(holding: ofSecond, from: ofFirst))
+    }
+}
+
+/// A run on the other page that did not write the bottle leaves this
+/// page's line, which still says what is there.
+@Test @MainActor func aFailedGPTKRunOnTheOtherPageLeavesThisPagesLine() async throws {
+    for (first, second) in orders {
+        let (model, engine) = await loadedWithEngine()
+        model.setSelected(true, games, in: .gptk, on: first)
+        await model.apply()
+        await engine.startFailing(games)
+        model.setSelected(true, games, in: .gptk, on: second)
+        await model.apply()
+        #expect(
+            result(model, games, in: .gptk, on: second) == .failed("Could not write winemac.so: permission denied."))
+        #expect(result(model, games, in: .gptk, on: first) == .done)
+    }
+}
+
+/// Sequence 5: bottles ticked on both pages go in one Apply, each with its
+/// own page's GPTK, and each page keeps its own line.
+@Test @MainActor func gptkBottlesTickedOnTwoPagesEachTakeTheirOwnPagesGPTKInOneApply() async throws {
+    let model = await loaded()
+    model.setSelected(true, games, in: .gptk, on: Sample.crossOver)
+    model.setSelected(true, d3dMetal, in: .gptk, on: Sample.crossOverPreview)
+    // In the order the bottles are listed.
+    #expect(
+        model.plannedJobs() == [
+            .installGPTK(version: nil, session: nil, runners: [], bottles: [d3dMetal], source: Sample.crossOverPreview),
+            .installGPTK(version: nil, session: nil, runners: [], bottles: [games], source: Sample.crossOver),
+        ])
+    #expect(
+        model.queuedSummary
+            == "2 changes queued for 1 bottle with CrossOver's GPTK and 1 bottle with CrossOver Preview's GPTK")
+    #expect(
+        model.reviewItems.map(\.target) == [
+            "Bottle “D3DMetal”, with CrossOver Preview's GPTK", "Bottle “Games”, with CrossOver's GPTK",
+        ])
+    await model.apply()
+    #expect(try bottle(model, games).gptk == .installed(version: "4.0 beta 2"))
+    #expect(try bottle(model, d3dMetal).gptk == .installed(version: "4.0 beta 3"))
+    #expect(result(model, games, in: .gptk, on: Sample.crossOver) == .done)
+    #expect(result(model, games, in: .gptk, on: Sample.crossOverPreview) == nil)
+    #expect(result(model, d3dMetal, in: .gptk, on: Sample.crossOverPreview) == .done)
+    #expect(result(model, d3dMetal, in: .gptk, on: Sample.crossOver) == nil)
+}
+
+/// A bottle's GPTK and DXMT ticks are on their own pages, and the footer
+/// names each.
+@Test @MainActor func aFootersBottleChangesNameEachCrossOverTheyCopyFrom() async throws {
+    let model = await loaded()
+    model.setSelected(true, games, in: .gptk, on: Sample.crossOverPreview)
+    model.setSelected(true, intel, in: .dxmt, on: Sample.crossOver)
+    #expect(
+        model.queuedSummary
+            == "2 changes queued for 1 bottle with CrossOver Preview's GPTK and 1 bottle with CrossOver's DXMT")
+}
+
+@Test @MainActor func aGPTKRestoreLineStaysOnItsPageAndTheOtherReadsTheBottleAgain() async throws {
+    for (first, second) in orders {
+        let model = await loaded()
+        model.setSelected(true, games, in: .gptk, on: first)
+        await model.apply()
+        await model.restore(games, in: .gptk, on: second)
+        #expect(result(model, games, in: .gptk, on: second) == .done)
+        #expect(result(model, games, in: .gptk, on: first) == nil)
+        #expect(try bottle(model, games).gptk == .absent)
+    }
 }

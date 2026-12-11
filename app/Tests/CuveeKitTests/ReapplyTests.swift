@@ -64,14 +64,14 @@ import Testing
         termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
     await model.refresh()
     let bottle = try #require(model.bottles.first { $0.name == "D3DMetal" })
-    guard case .redo = model.eligibility(of: bottle, in: .gptk) else {
+    guard case .redo = model.eligibility(of: bottle, in: .gptk, on: model.page(Sample.crossOverPreview)) else {
         Issue.record("a bottle at the chosen GPTK version must be offered again")
         return
     }
-    model.setSelected(true, bottle.path, in: .gptk)
+    model.setSelected(true, bottle.path, in: .gptk, on: Sample.crossOverPreview)
     await model.refresh()
     #expect(model.isSelected(bottle.path, in: .gptk))
-    guard case .installGPTK(_, _, let runners, let bottles, _) = model.plannedJobs().first else {
+    guard case .installGPTK(_, _, let runners, let bottles, _, _) = model.plannedJobs().first else {
         Issue.record("a ticked GPTK bottle must plan a GPTK job")
         return
     }

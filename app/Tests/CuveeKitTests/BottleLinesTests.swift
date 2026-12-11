@@ -3,7 +3,7 @@ import Testing
 
 @testable import CuveeKit
 
-// A bottle's GPTK and DXMT rows copy Cuvee's builds from a CrossOver. Beside
+// A bottle's GPTK and DXMT rows copy Cuvee's builds from their page's CrossOver. Beside
 // a CrossOver with only its own GPTK and DXMT, the rows say that Cuvee's is
 // what they need and where to get it; a bottle whose copies CrossOver put
 // back says so on the row, with the step that works now, and never offers a
@@ -17,7 +17,7 @@ private let shippedCrossOver = Runner(
     kind: .crossover, name: "CrossOver", path: crossOver, version: "26.3.0", wine: .original,
     gptk: .stock(version: "3.0"), dxmt: .stock(version: nil))
 
-private let gptkWaits = "Copies Cuvee's GPTK from a CrossOver: tick Game Porting Toolkit in Components first."
+private let gptkWaits = "Copies Cuvee's GPTK from CrossOver: tick Game Porting Toolkit in Components first."
 private let dxmtWaits = "Copies Cuvee's DXMT from CrossOver: tick DXMT in Components first."
 private let gptkPutBackWaits =
     "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle. "

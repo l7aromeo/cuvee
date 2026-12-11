@@ -101,7 +101,7 @@ fn sample_mode_s_engine_refuses_the_disk_s_made_up_gptk_image() {
     let record = Record::default();
     let installed = engine.install_gptk(
         &[(crossover, Card::Rtx5090)],
-        &[],
+        None,
         &release,
         &mut AppleCookies::default(),
         &record,

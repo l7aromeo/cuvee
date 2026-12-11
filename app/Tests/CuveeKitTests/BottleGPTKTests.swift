@@ -53,6 +53,11 @@ private func shown(_ bottle: Bottle) async throws -> (AppModel, Bottle) {
     return (model, try #require(model.bottles(in: .gptk).first))
 }
 
+/// The CrossOver page `model` shows its bottles on.
+@MainActor private func page(_ model: AppModel) throws -> Runner {
+    try #require(model.runners.first)
+}
+
 @Test(arguments: [
     (bottle(.patched, .patched, .patched), PatchState.patched),
     (bottle(.original, .original, .original), .original),
@@ -86,18 +91,20 @@ func aBottlesGPTKFilesReadAsOneState(_ bottle: Bottle, _ files: PatchState) {
 
 @Test @MainActor func aBottleWithEveryGPTKFileIsDone() async throws {
     let (model, shown) = try await shown(bottle(.patched, .patched, .patched))
-    #expect(model.eligibility(of: shown, in: .gptk) == .redo("Already has GPTK's files. Ticking it copies them again."))
+    #expect(
+        model.eligibility(of: shown, in: .gptk, on: try page(model))
+            == .redo("Already has GPTK's files. Ticking it copies them again."))
 }
 
 @Test @MainActor func aBottleWithNoneOfThemCanBeSetUp() async throws {
     let (model, shown) = try await shown(bottle(.original, .original, .missing))
-    #expect(model.eligibility(of: shown, in: .gptk) == .available)
+    #expect(model.eligibility(of: shown, in: .gptk, on: try page(model)) == .available)
 }
 
 @Test(arguments: [bottle(.patched, .original, .patched), bottle(.original, .reverted, .original)])
 @MainActor func aBottleWithSomeOfThemCanBeFinished(_ bottle: Bottle) async throws {
     let (model, shown) = try await shown(bottle)
-    #expect(model.eligibility(of: shown, in: .gptk) == .available)
+    #expect(model.eligibility(of: shown, in: .gptk, on: try page(model)) == .available)
 }
 
 @Test(arguments: [false, true])

@@ -237,18 +237,25 @@ public struct BackendEngine: PatchEngine {
                     let report = try engine.restoreIdentity(runner: runner, bottles: bottles, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
-            case .installGPTK(nil, _, _, let bottles, _):
+            case .installGPTK(nil, _, _, let bottles, let source, _):
                 // No version names bottles alone: the engine takes GPTK's
-                // DLLs from a CrossOver that has Cuvee's GPTK, asking Apple
-                // nothing.
-                let bottles = bottles.map(Self.path(of:))
+                // DLLs from the CrossOver at `source`, asking Apple nothing.
+                guard let named = Self.gptkBottles(bottles, from: source) else {
+                    continuation.finish(throwing: EngineError.failed(Self.noGPTKSource))
+                    return
+                }
                 let token = CancelToken()
                 cancellation.onCancel { token.cancel() }
                 work = {
-                    let report = try engine.installGptkBottlesAlone(bottles: bottles, listener: listener, cancel: token)
+                    let report = try engine.installGptkBottlesAlone(bottles: named, listener: listener, cancel: token)
                     Self.yieldNotes(of: report, to: continuation)
                 }
-            case .installGPTK(let version?, let session, let runners, let bottles, _):
+            case .installGPTK(let version?, let session, let runners, let bottles, let source, _):
+                let named = Self.gptkBottles(bottles, from: source)
+                if !bottles.isEmpty, named == nil {
+                    continuation.finish(throwing: EngineError.failed(Self.noGPTKSource))
+                    return
+                }
                 let release: GptkRelease
                 let jar: CookieJar
                 do {
@@ -261,13 +268,13 @@ public struct BackendEngine: PatchEngine {
                 }
                 let token = CancelToken()
                 cancellation.onCancel { token.cancel() }
-                let (apps, bottles) = (Self.runnerCards(runners, of: job), bottles.map(Self.path(of:)))
+                let apps = Self.runnerCards(runners, of: job)
                 work = {
                     // Apple may renew the session on a failed call too, so
                     // the jar goes back either way, before the job ends.
                     defer { continuation.yield(.cookies(Self.returned(jar))) }
                     let report = try engine.installGptk(
-                        apps: apps, bottles: bottles, release: release, jar: jar, listener: listener, cancel: token)
+                        apps: apps, bottles: named, release: release, jar: jar, listener: listener, cancel: token)
                     Self.yieldNotes(of: report, to: continuation)
                 }
             case .restoreGPTK(let runners, let bottles):
@@ -711,6 +718,15 @@ extension BackendEngine {
     /// from does not start: every CrossOver runs the same bottles, so none
     /// is picked for them.
     static let noDXMTSource = "No CrossOver was named for the bottles to take DXMT from."
+    /// The same for a GPTK job.
+    static let noGPTKSource = "No CrossOver was named for the bottles to take GPTK from."
+
+    /// The bottles of a GPTK job with the CrossOver they take GPTK from;
+    /// nil when there are bottles but no source, or no bottles.
+    static func gptkBottles(_ bottles: [URL], from source: URL?) -> GptkBottles? {
+        guard !bottles.isEmpty, let source else { return nil }
+        return GptkBottles(source: path(of: source), bottles: bottles.map(path(of:)))
+    }
     /// The note on a DXMT that has Direct3D 12.
     static let d3d12InstalledNote = "Direct3D 12 is installed."
     /// The note on a DXMT that has Direct3D 12 for Intel and Arm bottles.

@@ -88,7 +88,7 @@ pub(super) fn two_crossovers(disk: &Disk) {
     engine
         .install_gptk(
             &[(crossover, Card::Rtx4090)],
-            &[],
+            None,
             &release,
             &mut AppleCookies::default(),
             &record,

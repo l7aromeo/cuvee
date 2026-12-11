@@ -17,8 +17,6 @@ pub struct GptkWords {
     pub done: String,
     pub cancelled_before_install: String,
     pub cancelled_before_bottle: String,
-    pub none_named_has_gptk: String,
-    pub none_found_has_gptk: String,
     /// The sentence of a job cancelled before anything changed.
     pub cancelled: String,
 }
@@ -32,10 +30,13 @@ pub fn gptk_words() -> GptkWords {
         done: words::DONE.into(),
         cancelled_before_install: words::CANCELLED_BEFORE_INSTALL.into(),
         cancelled_before_bottle: words::CANCELLED_BEFORE_BOTTLE.into(),
-        none_named_has_gptk: words::NONE_NAMED_HAS_GPTK.into(),
-        none_found_has_gptk: words::NONE_FOUND_HAS_GPTK.into(),
         cancelled: core::Error::Cancelled.to_string(),
     }
+}
+
+#[uniffi::export]
+pub fn gptk_install_into_first(crossover: String) -> String {
+    words::install_into_first(&crossover)
 }
 
 #[uniffi::export]

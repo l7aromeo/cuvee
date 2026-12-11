@@ -325,7 +325,7 @@ private func tickGPTK(_ model: AppModel) async {
     engine.latest?.yield(.finished(target: preview, .done))
     engine.latest?.finish()
     await apply.value
-    guard case .installGPTK(_, let used, let runners, _, _) = try #require(engine.jobs.last) else {
+    guard case .installGPTK(_, let used, let runners, _, _, _) = try #require(engine.jobs.last) else {
         Issue.record("the job made again is not a GPTK install: \(engine.jobs)")
         return
     }
@@ -364,11 +364,11 @@ private func tickGPTK(_ model: AppModel) async {
     let bottle = Sample.bottleRoot.appending(path: "D3DMetal")
     let (model, _) = signedInModel(PreviewEngine(scenario: .typical, stepDelay: .zero), terms: MemoryTermsStore())
     await model.refresh()
-    model.setSelected(true, bottle, in: .gptk)
+    model.setSelected(true, bottle, in: .gptk, on: Sample.crossOverPreview)
     #expect(model.plannedDownloads.isEmpty)
     await model.apply()
     #expect(!model.isAskingForGPTKTerms)
-    #expect(model.results[ResultKey(.gptk, bottle)] == .done)
+    #expect(model.results[ResultKey(.gptk, bottle, page: Sample.crossOverPreview)] == .done)
 }
 
 @Test @MainActor func decliningTheTermsDownloadsNothing() async {

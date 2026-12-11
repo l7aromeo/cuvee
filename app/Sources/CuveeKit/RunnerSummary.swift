@@ -182,18 +182,12 @@ extension AppModel {
     static let componentOrder: [PatchSection] = [.wine, .wineloader, .gptk, .dxmt]
 
     /// The row on a runner's page that shows the running download: the
-    /// runner's own row of the download's section when the job is for it,
-    /// otherwise the first of the job's bottles the page shows. One row at
-    /// most, so a page never shows the same download twice; nil when
-    /// nothing on the page is what downloads. A DXMT job's bottles take the
-    /// DXMT of a CrossOver of the job, whose page shows the download on its
-    /// own row.
+    /// runner's own row of the download's section when the job is for it;
+    /// nil on any other page. A job's bottles take the build of a CrossOver
+    /// of the job, whose page shows the download on its own row.
     public func downloadRow(onPageOf runner: Runner) -> ResultKey? {
-        guard let download else { return nil }
-        if download.targets.contains(runner.path) { return ResultKey(download.section, runner.path) }
-        guard download.section != .dxmt else { return nil }
-        let shown = Set(pageBottles(of: runner.kind).map(\.path))
-        return download.targets.first { shown.contains($0) }.map { ResultKey(download.section, $0) }
+        guard let download, download.targets.contains(runner.path) else { return nil }
+        return ResultKey(download.section, runner.path)
     }
 
     /// The bottles shown on a page of a runner family: each of its bottles

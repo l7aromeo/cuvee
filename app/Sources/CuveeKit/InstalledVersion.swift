@@ -41,13 +41,14 @@ public enum InstalledVersion: Sendable, Equatable {
 extension AppModel {
     /// How `installed`, the GPTK or DXMT version the row of `target` has,
     /// stands beside the one its picker chose: the runner's own, or for a
-    /// bottle the one its copies would come from: a DXMT row's from the
-    /// CrossOver of `page`, the page showing it. `queued` is whether the row
-    /// is ticked to install the chosen one.
+    /// bottle the one its copies would come from the CrossOver of `page`,
+    /// the page showing it. `queued` is whether the row is ticked to
+    /// install the chosen one.
     public func installedVersion(
         _ installed: String, in section: PatchSection, of target: URL, on page: URL? = nil, queued: Bool
     ) -> InstalledVersion {
         let runner = runners.first { $0.path == target }
+        let source = runners.first { $0.path == page }
         let dated: [(version: String, date: Date?)]
         let chosen: String?
         switch section {
@@ -55,10 +56,9 @@ extension AppModel {
             return .chosen(installed)
         case .gptk:
             dated = (gptkVersions.value ?? []).map { ($0.version, $0.published) }
-            chosen = runner.map { chosenGPTKVersion(for: $0)?.version } ?? bottleGPTKVersion?.version
+            chosen = runner.map { chosenGPTKVersion(for: $0)?.version } ?? source.flatMap(bottleGPTKVersion(from:))
         case .dxmt:
             dated = (dxmtBuilds.value ?? []).map { ($0.shortName, $0.date) }
-            let source = runners.first { $0.path == page }
             chosen = runner.map { chosenDXMTBuild(for: $0)?.shortName } ?? source.flatMap(bottleDXMTBuildName(from:))
         }
         guard let chosen, chosen != installed else { return .chosen(installed) }

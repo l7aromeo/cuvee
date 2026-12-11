@@ -81,17 +81,19 @@ private let unoffered: [(PreviewEngine.AppleAnswer, String)] = [
     #expect(model.applyBlockedReason == "Sign in with Apple to install GPTK.")
 }
 
-/// A bottle's GPTK copies from a CrossOver that holds Cuvee's GPTK: nothing
-/// asks Apple, so it goes signed out, with no version and no session.
+/// A bottle's GPTK copies from its page's CrossOver, which holds Cuvee's GPTK:
+/// nothing asks Apple, so it goes signed out, with no version and no session.
 @Test @MainActor func aBottlesGPTKAloneWhileSignedOutApplies() async {
     let (model, _) = await loaded(signedIn: false)
-    model.setSelected(true, d3dMetalBottle, in: .gptk)
+    model.setSelected(true, d3dMetalBottle, in: .gptk, on: preview)
     #expect(model.applyBlockedReason == nil)
     #expect(model.gptkLeftOutReason == nil)
     #expect(
-        model.plannedJobs() == [.installGPTK(version: nil, session: nil, runners: [], bottles: [d3dMetalBottle])])
+        model.plannedJobs() == [
+            .installGPTK(version: nil, session: nil, runners: [], bottles: [d3dMetalBottle], source: preview)
+        ])
     await model.apply()
-    #expect(model.results[ResultKey(.gptk, d3dMetalBottle)] == .done)
+    #expect(model.results[ResultKey(.gptk, d3dMetalBottle, page: preview)] == .done)
 }
 
 /// Apple's listing has no part in a bottle's GPTK, so one that offers
@@ -99,17 +101,18 @@ private let unoffered: [(PreviewEngine.AppleAnswer, String)] = [
 @Test(arguments: unoffered)
 @MainActor func aBottlesGPTKAloneGoesWhatEverAppleLists(_ answer: PreviewEngine.AppleAnswer, _: String) async {
     let (model, _) = await loaded(appleAnswer: answer)
-    model.setSelected(true, d3dMetalBottle, in: .gptk)
+    model.setSelected(true, d3dMetalBottle, in: .gptk, on: preview)
     #expect(model.applyBlockedReason == nil)
     await model.apply()
-    #expect(model.results[ResultKey(.gptk, d3dMetalBottle)] == .done)
+    #expect(model.results[ResultKey(.gptk, d3dMetalBottle, page: preview)] == .done)
 }
 
 /// A CrossOver ticked beside the bottle still needs Apple's download.
 @Test @MainActor func aCrossOversGPTKBesideABottleWhileSignedOutAsksForASignIn() async {
     let (model, _) = await loaded(signedIn: false)
     model.setSelected(true, preview, in: .gptk)
-    model.setSelected(true, d3dMetalBottle, in: .gptk)
+    model.setSelected(true, d3dMetalBottle, in: .gptk, on: preview)
+    #expect(model.isSelected(d3dMetalBottle, in: .gptk))
     #expect(model.applyBlockedReason == AppModel.signInForGPTK)
 }
 

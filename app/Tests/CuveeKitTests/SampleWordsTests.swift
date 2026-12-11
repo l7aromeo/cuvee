@@ -14,8 +14,11 @@ private let session = AppleSession(
     cookies: [SessionCookie(name: AppleSession.accountCookieName, value: "x", domain: ".apple.com")],
     signedInAt: .distantPast)
 
+/// An install into `runners` whose `bottles` copy from the first of them.
 private func install(_ runners: [URL], _ bottles: [URL] = []) -> Job {
-    .installGPTK(version: version, session: session, runners: runners, bottles: bottles)
+    .installGPTK(
+        version: version, session: session, runners: runners, bottles: bottles,
+        source: bottles.isEmpty ? nil : runners.first)
 }
 
 private func heard(_ stream: AsyncThrowingStream<JobEvent, any Error>) async throws -> [JobEvent] {
@@ -180,13 +183,20 @@ private func bottle(_ world: SampleWorld) async throws -> CuveeKit.Bottle {
     let disk = StandInDisk(.fresh)
     let world = SampleWorld(disk: disk)
     let bottle = try await bottle(world)
-    let alone = Job.installGPTK(version: nil, session: nil, runners: [], bottles: [bottle.path])
+    let alone = Job.installGPTK(
+        version: nil, session: nil, runners: [], bottles: [bottle.path], source: Sample.crossOverPreview)
     _ = try await heard(world.run(alone))
     #expect(await disk.jobs == [alone])
 
+    _ = try await heard(world.run(install([Sample.crossOver])))
+    // Another CrossOver's made-up GPTK serves no bottle that copies from
+    // this one: the engine decides.
+    _ = try await heard(world.run(alone))
+    #expect(await disk.jobs == [alone, alone])
+
     _ = try await heard(world.run(install([Sample.crossOverPreview])))
     let events = try await heard(world.run(alone))
-    #expect(await disk.jobs == [alone])
+    #expect(await disk.jobs == [alone, alone])
     #expect(await disk.checkedBottles.last == [bottle.path])
     #expect(steps(events) == [gptkPuttingInto(bottle: bottle.name)])
     #expect(logs(events) == [gptkBottleLine(bottle: bottle.name, line: words.done)])

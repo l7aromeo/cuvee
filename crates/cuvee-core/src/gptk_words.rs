@@ -22,14 +22,11 @@ pub const CANCELLED_BEFORE_INSTALL: &str =
 /// Why a bottle was left alone when the job was cancelled before it.
 pub const CANCELLED_BEFORE_BOTTLE: &str =
     "Cancelled before GPTK reached it, so it was left as it was.";
-/// Why a bottle named with CrossOvers is left alone when none of them
-/// ended the job with Cuvee's GPTK.
-pub const NONE_NAMED_HAS_GPTK: &str =
-    "No CrossOver named ended with Cuvee's GPTK in place, so it was left as it was.";
-/// Why a bottle named alone is left alone when no CrossOver holds Cuvee's
-/// GPTK to copy from.
-pub const NONE_FOUND_HAS_GPTK: &str = "No CrossOver holds Cuvee's GPTK, so it was left as it was. \
-     Install GPTK into a CrossOver first.";
+/// Why a bottle is left alone when `crossover`, the CrossOver it takes
+/// GPTK from, does not hold Cuvee's GPTK once the job's installs are done.
+pub fn install_into_first(crossover: &str) -> String {
+    format!("Install GPTK into {crossover} first.")
+}
 
 /// The step that installs GPTK into the CrossOver named `crossover`.
 pub fn installing_into(crossover: &str) -> String {
@@ -93,20 +90,6 @@ pub fn not_reused(version: &str, why: &str) -> String {
     format!(
         "GPTK {version} kept in Downloads was not reused: {}. It is downloaded again.",
         why.trim_end_matches('.')
-    )
-}
-
-/// That the CrossOver named `crossover` holds GPTK `release`.
-pub fn holds(crossover: &str, release: &str) -> String {
-    format!("{crossover} holds GPTK {release}")
-}
-
-/// The note when bottles took GPTK `release` from the CrossOver named
-/// `crossover` while `others`, each said by [`holds`], hold another.
-pub fn took_from(release: &str, crossover: &str, others: &[String]) -> String {
-    format!(
-        "Took GPTK {release} from {crossover}; {}.",
-        others.join("; ")
     )
 }
 

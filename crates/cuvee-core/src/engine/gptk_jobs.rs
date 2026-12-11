@@ -25,12 +25,14 @@
 //!    fails is removed and downloaded again, saying so.
 //! 4. Each install and each bottle gets one outcome and is read again from
 //!    disk after.
-//! 5. A bottle gets Cuvee's root, then GPTK's NVIDIA DLLs, from the first
-//!    CrossOver that ends the job with Cuvee's GPTK in place; with no
-//!    CrossOver named, from the first CrossOver found that holds Cuvee's
-//!    GPTK, saying so when others found hold other releases. GPTK is never
-//!    installed into that CrossOver. With no such CrossOver, the bottle is
-//!    left alone, saying why. Earlier roots of Cuvee's are taken out. Then
+//! 5. A bottle gets Cuvee's root, then GPTK's NVIDIA DLLs, from the
+//!    CrossOver the job names as its source: the CrossOver whose page it
+//!    was picked on, as every CrossOver runs the same bottles. The source
+//!    is read once the job's installs are done, so one installed into in
+//!    the same job serves; one named only as the source is not installed
+//!    into. A source that does not hold Cuvee's GPTK by then leaves the
+//!    bottle alone, naming it; no other CrossOver serves instead. A source
+//!    that is no CrossOver is refused before anything starts. Earlier roots of Cuvee's are taken out. Then
 //!    DLSS is turned on as CrossOver's own setting does it:
 //!    D3DM_ENABLE_METALFX and DXMT_ENABLE_NVEXT, each where the bottle does
 //!    not set it, noted as relied on by this step. Below macOS 26 both are
@@ -62,7 +64,8 @@ use crate::gptk::{Payload, tree};
 use crate::gptk_words as words;
 use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{
-    self, CancelToken, GptkBottleResult, GptkInstallResult, GptkJobReport, JobSink, TargetOutcome,
+    self, CancelToken, GptkBottleResult, GptkBottles, GptkInstallResult, GptkJobReport, JobSink,
+    TargetOutcome,
 };
 use crate::net::Download;
 use crate::paths::Paths;
@@ -146,22 +149,30 @@ impl Engine {
 
     /// Downloads Apple's `release` with `cookies` and installs it into each
     /// CrossOver at `apps`, its D3DMetal made to report the card named with
-    /// it, then into each bottle at `bottles`. `cookies`
+    /// it, then into each bottle `bottles` names, from its source. `cookies`
     /// come back as Apple left them. With bottles alone, `release` and
     /// `cookies` go unused, as in [`Engine::install_gptk_bottles_alone`]. The
     /// rules are in this module's documentation.
     pub fn install_gptk(
         &self,
         apps: &[(PathBuf, Card)],
-        bottles: &[PathBuf],
+        bottles: Option<GptkBottles<'_>>,
         release: &GptkRelease,
         cookies: &mut AppleCookies,
         sink: &dyn JobSink,
         cancel: &CancelToken,
     ) -> Result<GptkJobReport> {
+        let bottles = bottles.filter(|named| !named.bottles.is_empty());
         if apps.is_empty() {
-            return self.install_gptk_bottles_alone(bottles, sink, cancel);
+            return match bottles {
+                Some(bottles) => self.install_gptk_bottles_alone(bottles, sink, cancel),
+                None => Err(Error::NothingNamed),
+            };
         }
+        let source = bottles
+            .map(|named| self.gptk_source(named.source))
+            .transpose()?;
+        let bottles = bottles.map_or(&[][..], |named| named.bottles);
         let store = self.key_store.as_deref().ok_or_else(|| {
             Error::Signing(SigningError::KeyStore("no key store was given".into()))
         })?;
@@ -235,79 +246,68 @@ impl Engine {
                 &error.to_string(),
             ));
         }
-        // Read again from disk: a CrossOver left with Cuvee's GPTK of an
-        // earlier run serves as well as one that took it now.
-        let gptk = installs
-            .iter()
-            .zip(&installs_done)
-            .find(|(_, done)| matches!(done.source, GptkSource::Cuvee { .. }))
-            .and_then(|(install, _)| install::current_dir(install));
-        let gptk = gptk.ok_or_else(|| words::NONE_NAMED_HAS_GPTK.to_owned());
-        let bottles_done =
-            self.install_gptk_bottles(&bottles, gptk, Some(chain.root()), sink, cancel);
+        // Read again from disk: a source left with Cuvee's GPTK of an
+        // earlier run serves as well as one that took it now. Bottles always
+        // come with their source.
+        let bottles_done = match &source {
+            Some(source) => {
+                let gptk = self.serving_gptk(source, Some(chain.root()));
+                self.install_gptk_bottles(&bottles, gptk, Some(chain.root()), sink, cancel)
+            }
+            None => Vec::new(),
+        };
         finished(installs_done, bottles_done, changed, cancel)
     }
 
-    /// Puts Cuvee's GPTK into each bottle at `bottles`, from the first
-    /// CrossOver found that holds it, without a download or a change to
-    /// that CrossOver. Nothing asks Apple, so no release or sign-in is
-    /// needed.
+    /// Puts Cuvee's GPTK into each bottle `bottles` names, from its source
+    /// CrossOver, without a download or a change to that CrossOver. Nothing
+    /// asks Apple, so no release or sign-in is needed.
     pub fn install_gptk_bottles_alone(
         &self,
-        bottles: &[PathBuf],
+        bottles: GptkBottles<'_>,
         sink: &dyn JobSink,
         cancel: &CancelToken,
     ) -> Result<GptkJobReport> {
-        if bottles.is_empty() {
+        if bottles.bottles.is_empty() {
             return Err(Error::NothingNamed);
         }
-        let (_, bottles) = self.prepare_gptk(&[], bottles, false)?;
+        let source = self.gptk_source(bottles.source)?;
+        let (_, bottles) = self.prepare_gptk(&[], bottles.bottles, false)?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         let root = signing::kept_root(&self.paths.signing());
-        let gptk = self.found_gptk(root.as_ref()).map(|(dir, notes)| {
-            for note in notes {
-                sink.log(&note);
-            }
-            dir
-        });
+        let gptk = self.serving_gptk(&source, root.as_ref());
         let bottles = self.install_gptk_bottles(&bottles, gptk, root.as_ref(), sink, cancel);
         finished(Vec::new(), bottles, false, cancel)
     }
 
-    /// The GPTK folder of the first CrossOver found that holds Cuvee's
-    /// GPTK, for bottles named without a CrossOver, with a note when others
-    /// found hold other releases; or why there is none.
-    fn found_gptk(
+    /// The CrossOver at `path`, which a job's bottles take GPTK from; an
+    /// error when it is not one Cuvee may touch or not a CrossOver.
+    fn gptk_source(&self, path: &Path) -> Result<CrossOverInstall> {
+        self.admit(std::iter::once(path))?;
+        crossover::inspect(path).map_err(|e| match e {
+            Error::NotCrossOver { path, why } => Error::NotRunner { path, why },
+            e => e,
+        })
+    }
+
+    /// The GPTK folder of `source`, read from disk now, when it holds
+    /// Cuvee's GPTK; else why the bottles cannot take it.
+    fn serving_gptk(
         &self,
+        source: &CrossOverInstall,
         root: Option<&Certificate>,
-    ) -> std::result::Result<(PathBuf, Vec<String>), String> {
-        let found: Vec<(String, PathBuf, String)> = crossover::find(&self.paths)
-            .iter()
-            .filter_map(|found| {
-                let dir = install::current_dir(found)?;
-                let dlls = install::dlls(&dir, root);
-                match install::source(&self.paths, found, &dir, &dlls) {
-                    GptkSource::Cuvee { release } => Some((found.name.clone(), dir, release)),
-                    _ => None,
-                }
+    ) -> std::result::Result<PathBuf, String> {
+        install::current_dir(source)
+            .filter(|dir| {
+                let dlls = install::dlls(dir, root);
+                matches!(
+                    install::source(&self.paths, source, dir, &dlls),
+                    GptkSource::Cuvee { .. }
+                )
             })
-            .collect();
-        let Some(((name, dir, release), rest)) = found.split_first() else {
-            return Err(words::NONE_FOUND_HAS_GPTK.to_owned());
-        };
-        let others: Vec<String> = rest
-            .iter()
-            .filter(|(_, _, other)| other != release)
-            .map(|(other, _, other_release)| words::holds(other, other_release))
-            .collect();
-        let notes = if others.is_empty() {
-            Vec::new()
-        } else {
-            vec![words::took_from(release, name, &others)]
-        };
-        Ok((dir.clone(), notes))
+            .ok_or_else(|| words::install_into_first(&source.name))
     }
 
     /// Puts the GPTK in `gptk`, a CrossOver's GPTK folder, into each of
