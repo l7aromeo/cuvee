@@ -116,7 +116,9 @@ waits until it quits.
     is off on a launcher without the line the block goes after.
 
 Every change can be put back: Cuvee keeps the original of each file it
-replaces and restores it only onto the build it came from. One exception: a
+replaces and restores it only onto the build it came from. It never writes
+over a kept file it does not recognise, which may be another build's
+original: patching refuses and names that file. One exception: a
 DXMT folder another tool built and signed is replaced without being kept,
 because the vendor's files were already gone; the log says so.
 

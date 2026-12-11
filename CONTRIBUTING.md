@@ -345,22 +345,38 @@ backup of each outside GitHub:
 
 ## Releasing
 
-Set the version in `Cargo.toml`, run `just changelog-assemble <version>`,
-and merge that. A tag `v<version>` on it then runs
-`.github/workflows/release.yml` on GitHub's xcode-27 image with Xcode 27.2;
-on macos-15, the icon compiler of the Xcode 26 versions tried there crashes
-on the app icon. It refuses a tag that does not name the
-version in `Cargo.toml`, and an empty `sparkle_public_key` or
-`signing_certificate_sha1`. It installs the tools through
-`.github/actions/check-tools`, as CI's Check job does, then runs
-`just check` and `just check-notices`, then `just release-dmg` and
-`just appcast`, and attaches the DMG, its
-checksum and the update feed to a draft release whose notes are
-`just changelog-notes <version>`. The `.p12` file is deleted however the
-run ends. The maintainer tries the DMG and publishes the draft; installed
-copies see the version only then, because a draft never becomes the latest
-release the feed address leads to. The workflow reads three secrets: `CUVEE_SIGNING_P12` (the `.p12` file
-in base64), `CUVEE_SIGNING_P12_PASSWORD` and `SPARKLE_ED_PRIVATE_KEY`.
+A release goes in this order. No DMG reaches users before the maintainer
+has tried it on a Mac.
+
+1. Set the version in `Cargo.toml` and run
+   `just changelog-assemble <version>`. Cargo then rewrites `Cargo.lock`,
+   whose workspace crates carry the version: commit it with the other two,
+   and merge that.
+2. On the merged commit, run `just dmg` and `just check-dmg`, install Cuvee
+   from the image and try it. This build is signed ad hoc, so it is a
+   development build.
+3. Tag `v<version>` on that commit. The tag runs
+   `.github/workflows/release.yml` on GitHub's xcode-27 image with Xcode
+   27.2; on macos-15, the icon compiler of the Xcode 26 versions tried there
+   crashes on the app icon. It refuses a tag that does not name the version
+   in `Cargo.toml`, and an empty `sparkle_public_key` or
+   `signing_certificate_sha1`. It installs the tools through
+   `.github/actions/check-tools`, as CI's Check job does, then runs
+   `just check` and `just check-notices`, then `just release-dmg` and
+   `just appcast`, and attaches the DMG, its checksum and the update feed to
+   a draft release whose notes are `just changelog-notes <version>`. The
+   `.p12` file is deleted however the run ends. The workflow reads three
+   secrets: `CUVEE_SIGNING_P12` (the `.p12` file in base64),
+   `CUVEE_SIGNING_P12_PASSWORD` and `SPARKLE_ED_PRIVATE_KEY`.
+4. Download the draft's DMG, check it against its `.sha256`, install it and
+   try it again. It is the build users get, signed with Cuvee's
+   certificate. Downloaded, it is the first copy macOS stops when it opens,
+   so check that macOS's messages still read as [Install](README.md#install)
+   quotes them.
+5. Publish the draft. Installed copies see the version only then, because a
+   draft never becomes the latest release the feed address leads to, so
+   the update from the previous version can be tried only now: open an
+   installed copy of it and check that it updates.
 
 ## Security issues
 
