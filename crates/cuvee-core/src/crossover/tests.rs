@@ -683,7 +683,12 @@ fn an_arm64_wine_the_engine_does_not_know_is_reported_alone() {
     let states: Vec<_> = report
         .files
         .iter()
-        .map(|f| (f.label.as_str(), matches!(f.after, crate::FileState::Unrecognised { .. })))
+        .map(|f| {
+            (
+                f.label.as_str(),
+                matches!(f.after, crate::FileState::Unrecognised { .. }),
+            )
+        })
         .collect();
     assert_eq!(
         states,
