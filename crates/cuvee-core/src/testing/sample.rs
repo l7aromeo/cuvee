@@ -39,7 +39,7 @@ use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_
 use crate::{Card, Engine, RunnerKind, digest, launcher_env, sites, wineloader};
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 18] = [
+pub const SCENARIOS: [&str; 19] = [
     "typical",
     "fresh",
     "allStates",
@@ -58,6 +58,7 @@ pub const SCENARIOS: [&str; 18] = [
     "dxmtD3D12",
     "dxmtFromMain",
     "twoCrossOvers",
+    "armBottles",
 ];
 
 /// Builds the disk of `scenario` at `root`, a folder in
@@ -84,6 +85,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "dxmtD3D12" => variants::dxmt_d3d12,
         "dxmtFromMain" => variants::dxmt_from_main,
         "twoCrossOvers" => variants::two_crossovers,
+        "armBottles" => arm_bottles::arm_bottles,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",
@@ -181,6 +183,8 @@ const BOTTLE_USER_REG: &str = "WINE REGISTRY Version 2
 [Environment] 1794223111
 \"TEMP\"=\"C:\\\\temp\"
 ";
+/// What a bottle's settings name an Intel bottle's processor.
+const INTEL_WINE_ARCH: &str = "win64";
 const D3DMETAL_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n";
 const DXMT_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"dxmt\"\n";
 const WINED3D_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"wined3d\"\n";
@@ -450,10 +454,16 @@ impl Disk {
     /// A CrossOver bottle with `env` in its environment and CrossOver's
     /// placeholder for NVAPI in system32.
     fn crossover_bottle(&self, name: &str, env: &str) -> PathBuf {
+        self.crossover_bottle_on(INTEL_WINE_ARCH, name, env)
+    }
+
+    /// A CrossOver bottle as [`Disk::crossover_bottle`] makes one, whose
+    /// Wine runs on `wine_arch` as its settings name it.
+    fn crossover_bottle_on(&self, wine_arch: &str, name: &str, env: &str) -> PathBuf {
         let dir = self.bottle(name);
         self.write(
             &dir.join(BOTTLE_CONF),
-            format!("[Bottle]\n\"WineArch\" = \"win64\"\n\n[EnvironmentVariables]\n{env}")
+            format!("[Bottle]\n\"WineArch\" = \"{wine_arch}\"\n\n[EnvironmentVariables]\n{env}")
                 .as_bytes(),
         );
         self.write(&dir.join(USER_REG), BOTTLE_USER_REG.as_bytes());
@@ -1136,6 +1146,7 @@ fn unsupported_build(disk: &Disk) {
     disk.sign_vendor_files();
 }
 
+mod arm_bottles;
 mod bottles_waiting;
 mod dxmt_unlisted;
 mod put_back;
