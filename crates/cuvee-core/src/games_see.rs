@@ -162,6 +162,9 @@ const NO_D3DMETAL_ARM: &str = "D3DMetal does not run in Arm bottles.";
 /// Why an Arm bottle's DXMT NVAPI is not read when its CrossOver's DXMT
 /// folder has no `aarch64-windows`.
 const NO_DXMT_ARM: &str = "This CrossOver's DXMT has no Arm files.";
+/// Why the arm64 NVAPI of a CrossOver holding Cuvee's x86-only DXMT is as
+/// CrossOver ships it.
+const ARM_KEPT: &str = "Cuvee leaves this nvapi64.dll as CrossOver ships it, because the DXMT build in this CrossOver has no Arm files.";
 const NO_WINE: &str = "This runner's Wine libraries were not found.";
 const NO_BACKEND: &str = "This bottle sets no graphics backend.";
 const NO_NVAPI_IN_BOTTLE: &str = "nvapi64.dll is not in the bottle, so games find no NVAPI.";
@@ -918,6 +921,23 @@ fn bottle_d3dmetal_dxgi(read: &D3dmetalRead, bottle: &Path, settings: &GpuSettin
     }
 }
 
+/// The NVAPI row of the arm64 `nvapi64.dll` in `place`, the CrossOver
+/// DXMT folder Arm bottles load; `None` when it has none. When the build
+/// Cuvee installed there had no Arm files, the row names it as CrossOver's.
+fn arm_dxmt_nvapi(place: &Place, nvidia: Option<Result<bool, String>>) -> Option<LayerReport> {
+    let row = dxmt_nvapi(&place.dll_for(Arch::Arm, NVAPI_DLL)?, nvidia);
+    Some(
+        if row.card.is_some() && crate::dxmt::install::arm64_left_as_shipped(place) {
+            LayerReport {
+                left_as_is: Some(ARM_KEPT.to_owned()),
+                ..row
+            }
+        } else {
+            row
+        },
+    )
+}
+
 /// The NVAPI row of DXMT's `nvapi64.dll` at `path`; `nvidia` is whether its
 /// NVIDIA switch is on, where the runner decides it.
 fn dxmt_nvapi(path: &Path, nvidia: Option<Result<bool, String>>) -> LayerReport {
@@ -1212,14 +1232,9 @@ pub(crate) fn crossover(paths: &Paths, install: &CrossOverInstall, card: Card) -
                 verdict: Verdict::PerBottle,
                 ..LayerReport::unknown(Layer::Dxgi, Some(Backend::Dxmt), None, DXMT_PER_BOTTLE)
             });
-            let nvapi = |arch| {
-                place
-                    .dll_for(arch, NVAPI_DLL)
-                    .map(|path| dxmt_nvapi(&path, None))
-            };
             layers.extend(per_arch(
                 dxmt_nvapi(&place.nvapi_in(&place.dir), None),
-                nvapi(Arch::Arm).filter(|_| arm),
+                arm_dxmt_nvapi(&place, None).filter(|_| arm),
             ));
         }
         None => layers.extend(no_dxmt()),
@@ -1353,6 +1368,9 @@ fn layer_name(layer: Layer) -> &'static str {
 fn subject(row: &LayerReport, apart: bool) -> String {
     let layer = layer_name(row.layer);
     let named = match &row.backend {
+        Some(Backend::Dxmt) if row.left_as_is.as_deref() == Some(ARM_KEPT) => {
+            format!("CrossOver's own DXMT's {layer}")
+        }
         Some(Backend::D3DMetal) => format!("D3DMetal's {layer}"),
         Some(Backend::Dxmt) => format!("DXMT's {layer}"),
         Some(Backend::Other(name)) => format!("{name}'s {layer}"),
@@ -1823,6 +1841,9 @@ fn bottle_nvapi(
                 .and_then(|_| Place::crossover(paths, install))
             {
                 Some(place) => match place.dll_for(settings.arch, NVAPI_DLL) {
+                    Some(_) if settings.arch == Arch::Arm => {
+                        arm_dxmt_nvapi(&place, nvidia).into_iter().collect()
+                    }
                     Some(path) => vec![dxmt_nvapi(&path, nvidia)],
                     None => vec![LayerReport::unknown(
                         Layer::Nvapi,

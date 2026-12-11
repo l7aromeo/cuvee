@@ -203,7 +203,6 @@ impl Place {
         Some(dir.join(AARCH64_WINDOWS)).filter(|arm64| !self.flat() && arm64.is_dir())
     }
 
-    /// Where this runner's DXMT folder holds the 64-bit `dll`.
     /// Where the folder holds `dll` for `arch` bottles; `None` when it
     /// has no build for them: a flat folder holds Intel's alone.
     pub(crate) fn dll_for(&self, arch: Arch, dll: &str) -> Option<PathBuf> {
@@ -282,6 +281,19 @@ fn by_earlier_tool(path: &Path) -> bool {
 }
 
 /// Where the DXMT in `place` came from, judged from what is on disk.
+/// Whether `place` holds Cuvee's DXMT for Intel bottles while its Arm
+/// bottles keep the vendor's: the build Cuvee installed had no Arm files,
+/// so the folder's arm64 NVAPI is still the one Cuvee kept as original.
+pub(crate) fn arm64_left_as_shipped(place: &Place) -> bool {
+    let Some(nvapi) = place.dll_for(Arch::Arm, NVAPI) else {
+        return false;
+    };
+    let kept = place.kept.join(AARCH64_WINDOWS).join(NVAPI);
+    place.arm64
+        && matches!(source(place, &[]), DxmtSource::Cuvee { .. })
+        && fs::read(nvapi).is_ok_and(|now| fs::read(kept).is_ok_and(|kept| kept == now))
+}
+
 pub(crate) fn source(place: &Place, dlls: &[DllSignature]) -> DxmtSource {
     if !place.dir.is_dir() {
         return DxmtSource::Missing;

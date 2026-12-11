@@ -117,8 +117,10 @@ const CANCELLED_BEFORE_BOTTLE: &str = "Cancelled before DXMT reached it, so it w
 /// Why a D3DMetal bottle takes none of DXMT's DLLs.
 /// Why an Arm bottle is left alone when the CrossOver whose DXMT it would
 /// take has no build for Arm bottles.
-const NO_ARM_DXMT: &str =
-    "This is an Arm bottle, and the CrossOver's DXMT has no Arm files to give it.";
+const NO_ARM_DXMT: &str = "This is an Arm bottle, and this CrossOver's DXMT has no Arm files.";
+/// Why an Arm bottle is left alone when Cuvee's DXMT in its CrossOver is
+/// for Intel bottles only: Arm bottles keep CrossOver's own.
+const ARM_KEEPS_CROSSOVER_S: &str = "This is an Arm bottle, and the DXMT build in this CrossOver has no Arm files, so Arm bottles keep CrossOver's own DXMT.";
 const D3DMETAL_BOTTLE: &str = "This bottle runs games with D3DMetal, which does not load DXMT's DLLs. Its NVAPI comes from GPTK.";
 /// Why a bottle is left alone when no signing root is kept to trust.
 const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as it was.";
@@ -481,6 +483,12 @@ impl Engine {
                             if place.dll_for(bottle.arch, MIRRORED[0]).is_none() =>
                         {
                             Err(TargetOutcome::refused(NO_ARM_DXMT))
+                        }
+                        (Ok((place, _)), Some(_))
+                            if bottle.arch == Arch::Arm
+                                && dxmt_install::arm64_left_as_shipped(place) =>
+                        {
+                            Err(TargetOutcome::refused(ARM_KEEPS_CROSSOVER_S))
                         }
                         (Ok(source), Some(root)) => Ok((source, root)),
                     }
