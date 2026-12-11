@@ -77,7 +77,49 @@ impl Image {
         self.machine == pe::IMAGE_FILE_MACHINE_ARM64.0
             && self.sections.iter().any(|s| s.name == ARM64X_SECTION)
     }
+
+    /// How many copies of one patch place the image holds: two in an
+    /// ARM64X image, one for its arm64 view and one for its ARM64EC view,
+    /// else one.
+    pub(crate) fn views(&self) -> usize {
+        if self.is_arm64x() {
+            ARM64X_VIEWS
+        } else {
+            1
+        }
+    }
+
+    /// Checks `hits`, where one patch place of `len` bytes was found in
+    /// `data`: one per view of the image, and in an ARM64X image both
+    /// holding the same bytes, so they are patched together. Any other
+    /// count is refused, since which one to patch would be a guess.
+    pub(crate) fn one_per_view(&self, data: &[u8], hits: &[usize], len: usize) -> Result<(), String> {
+        let views = self.views();
+        match hits {
+            [] => Err("not found in the file".into()),
+            _ if hits.len() != views && views == ARM64X_VIEWS => Err(format!(
+                "found {} times where an ARM64X image holds it twice",
+                hits.len()
+            )),
+            _ if hits.len() != views => Err(format!(
+                "found {} times, so which one to patch is unknown",
+                hits.len()
+            )),
+            [first, rest @ ..] => {
+                let form = data.get(*first..first + len);
+                if rest.iter().all(|at| data.get(*at..at + len) == form) {
+                    Ok(())
+                } else {
+                    Err("its two copies hold different forms".into())
+                }
+            }
+        }
+    }
 }
+
+/// The views of an ARM64X image, each with its own copy of the code and
+/// constants a patch changes.
+const ARM64X_VIEWS: usize = 2;
 
 fn not_pe(error: object::read::Error) -> String {
     format!("the file is not a Windows DLL ({error})")

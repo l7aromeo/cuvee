@@ -69,6 +69,63 @@ fn only_an_arm64_image_with_the_arm64x_section_is_arm64x() {
     assert!(!Image::parse(&x64).unwrap().is_arm64x());
 }
 
+/// A made-up `data` with `forms` in turn at `hits`, for one_per_view.
+fn holding(hits: &[usize], forms: &[&[u8]]) -> Vec<u8> {
+    let mut data = vec![0; 64];
+    for (&at, form) in hits.iter().zip(forms.iter().cycle()) {
+        data[at..at + form.len()].copy_from_slice(form);
+    }
+    data
+}
+
+#[test]
+fn an_arm64x_image_takes_a_place_found_twice_in_one_form() {
+    let image = Image::parse(&dll(ARM64, &[(".rdata", b"x"), (".a64xrm", b"x")])).unwrap();
+    assert_eq!(image.views(), 2);
+    let data = holding(&[0, 16], &[b"ab"]);
+    assert_eq!(image.one_per_view(&data, &[0, 16], 2), Ok(()));
+}
+
+#[test]
+fn an_arm64x_image_refuses_any_other_count_or_two_forms() {
+    let image = Image::parse(&dll(ARM64, &[(".rdata", b"x"), (".a64xrm", b"x")])).unwrap();
+    let data = holding(&[0, 16, 32], &[b"ab"]);
+    for (hits, why) in [
+        (&[][..], "not found in the file"),
+        (&[0][..], "found 1 times where an ARM64X image holds it twice"),
+        (&[0, 16, 32][..], "found 3 times where an ARM64X image holds it twice"),
+    ] {
+        assert_eq!(image.one_per_view(&data, hits, 2), Err(why.to_owned()));
+    }
+    let two_forms = holding(&[0, 16], &[b"ab", b"cd"]);
+    assert_eq!(
+        image.one_per_view(&two_forms, &[0, 16], 2),
+        Err("its two copies hold different forms".to_owned())
+    );
+}
+
+#[test]
+fn any_other_image_takes_a_place_found_once_only() {
+    for image in [
+        dll(AMD64, &[(".rdata", b"x")]),
+        dll(ARM64, &[(".rdata", b"x")]),
+        dll(AMD64, &[(".rdata", b"x"), (".a64xrm", b"x")]),
+    ] {
+        let image = Image::parse(&image).unwrap();
+        assert_eq!(image.views(), 1);
+        let data = holding(&[0, 16], &[b"ab"]);
+        assert_eq!(image.one_per_view(&data, &[0], 2), Ok(()));
+        assert_eq!(
+            image.one_per_view(&data, &[0, 16], 2),
+            Err("found 2 times, so which one to patch is unknown".to_owned())
+        );
+        assert_eq!(
+            image.one_per_view(&data, &[], 2),
+            Err("not found in the file".to_owned())
+        );
+    }
+}
+
 #[test]
 fn a_signed_file_and_its_unsigned_copy_are_one_build() {
     let data = dll(AMD64, &[(".rdata", &rdata())]);

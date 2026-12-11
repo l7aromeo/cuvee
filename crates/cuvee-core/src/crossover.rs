@@ -27,6 +27,9 @@ pub(crate) const SHARED_SUPPORT_DIR: &str = SHARED_SUPPORT;
 const LIB_DIRS: [&str; 2] = ["lib", "lib64"];
 /// Wine's x86_64 Unix-side libraries, relative to a library folder.
 const WINE_UNIX: &str = "wine/x86_64-unix";
+/// Wine's arm64 Unix-side libraries, which CrossOver 27's arm64 bottles
+/// run; an install without them runs Intel bottles only.
+const WINE_ARM64_UNIX: &str = "wine/aarch64-unix";
 /// Wine's folders of one build each, inside `lib/wine`: the Unix side for
 /// x86_64, whose ntdll.so every install has, then for arm64, which
 /// CrossOver 27 adds.
@@ -37,6 +40,8 @@ const WINDOWS_DIRS: [(&str, &str); 3] = [
     ("x86_64-windows", "x86_64"),
     ("aarch64-windows", "arm64"),
 ];
+/// What names a file of Wine's arm64 build apart from its x86_64 twin.
+const ARM64_LABEL: &str = " (arm64)";
 /// CrossOver's launcher script, relative to its shared support folder.
 const LAUNCHER: &str = "bin/wine";
 /// [`LAUNCHER`], for the launcher placed in a made-up bundle.
@@ -62,6 +67,9 @@ pub struct CrossOverInstall {
     pub version: String,
     /// Wine's x86_64 Unix libraries (winemac.so, win32u.so).
     pub wine_unix_dir: Option<PathBuf>,
+    /// Wine's arm64 Unix libraries, present where the install runs arm64
+    /// bottles.
+    pub wine_arm64_unix_dir: Option<PathBuf>,
     pub gptk: Vec<GptkDir>,
     pub dxmt_dir: Option<PathBuf>,
 }
@@ -116,6 +124,10 @@ pub(crate) fn inspect(app: &Path) -> Result<CrossOverInstall> {
         wine_unix_dir: lib_dirs
             .iter()
             .map(|d| d.join(WINE_UNIX))
+            .find(|d| d.is_dir()),
+        wine_arm64_unix_dir: lib_dirs
+            .iter()
+            .map(|d| d.join(WINE_ARM64_UNIX))
             .find(|d| d.is_dir()),
         gptk: lib_dirs.iter().flat_map(|d| gptk_dirs(d)).collect(),
         dxmt_dir: lib_dirs.iter().map(|d| d.join("dxmt")).find(|d| d.is_dir()),
@@ -214,33 +226,42 @@ impl CrossOverInstall {
         }
     }
 
-    /// winemac.so and win32u.so, which every bottle of the install shares.
+    /// winemac.so and win32u.so, which every bottle of the install shares:
+    /// the x86_64 ones Intel bottles run, then the arm64 ones arm64 bottles
+    /// run, where the install has them.
     pub(crate) fn wine_targets(
         &self,
         paths: &Paths,
         identity: &GpuIdentity,
     ) -> Result<Vec<Target>> {
-        let dir = self
+        let x86_64 = self
             .wine_unix_dir
             .clone()
             .unwrap_or_else(|| self.app.join(SHARED_SUPPORT).join("lib").join(WINE_UNIX));
         let earlier = &RunnerKind::CrossOver.earlier(identity);
         let mut targets = Vec::new();
-        for (name, layouts) in [
-            ("winemac.so", sites::winemac_layouts(identity, earlier)?),
-            ("win32u.so", vec![sites::win32u(identity, earlier)?]),
-        ] {
-            let binary = dir.join(name);
-            targets.push(self.target(
-                paths,
-                name,
-                Files {
-                    binary: binary.clone(),
-                    companions: vec![],
-                },
-                binary,
-                layouts,
-            ));
+        let dirs = std::iter::once((x86_64, "")).chain(
+            self.wine_arm64_unix_dir
+                .clone()
+                .map(|dir| (dir, ARM64_LABEL)),
+        );
+        for (dir, arch) in dirs {
+            for (name, layouts) in [
+                ("winemac.so", sites::winemac_layouts(identity, earlier)?),
+                ("win32u.so", vec![sites::win32u(identity, earlier)?]),
+            ] {
+                let binary = dir.join(name);
+                targets.push(self.target(
+                    paths,
+                    &format!("{name}{arch}"),
+                    Files {
+                        binary: binary.clone(),
+                        companions: vec![],
+                    },
+                    binary,
+                    layouts,
+                ));
+            }
         }
         Ok(targets)
     }
@@ -804,6 +825,19 @@ pub(crate) mod testing {
         };
         fs::write(unix.join("winemac.so"), image(&winemac, VENDOR)).unwrap();
         fs::write(unix.join("win32u.so"), image(&win32u, VENDOR)).unwrap();
+    }
+
+    /// Gives the bundle at `app` CrossOver 27's arm64 Wine, a build the
+    /// engine knows; returns its folder.
+    pub(crate) fn with_arm64_wine(app: &Path) -> std::path::PathBuf {
+        use crate::macho::{CPU_TYPE_ARM64, testing::for_cpu};
+        use crate::sites::testing::winemac_arm64_text;
+        let unix = app.join("Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix");
+        fs::create_dir_all(&unix).unwrap();
+        let arm64 = |text: &[u8]| for_cpu(image(text, VENDOR), CPU_TYPE_ARM64);
+        fs::write(unix.join("winemac.so"), arm64(&winemac_arm64_text(0))).unwrap();
+        fs::write(unix.join("win32u.so"), arm64(&win32u_data())).unwrap();
+        unix
     }
 }
 

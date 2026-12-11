@@ -604,3 +604,95 @@ fn on_a_sample_disk_no_process_of_this_mac_is_listed_or_ended() {
         "ps, lsof or kill was started"
     );
 }
+
+#[test]
+fn an_install_runs_arm64_bottles_only_with_arm64_wine() {
+    let dir = tempdir();
+    let app = bundle(dir.path(), "CrossOver Preview.app", "lib", &[]);
+    assert_eq!(inspect(&app).unwrap().wine_arm64_unix_dir, None);
+    let arm64 = testing::with_arm64_wine(&app);
+    assert_eq!(inspect(&app).unwrap().wine_arm64_unix_dir, Some(arm64));
+}
+
+#[test]
+fn the_gpu_identity_covers_arm64_wine_beside_x86_64_where_the_install_has_it() {
+    let dir = tempdir();
+    let paths = Paths::under_home(&dir.path().join("home"));
+    let app = dir.path().join("CrossOver Preview.app");
+    testing::crossover_bundle(&app, true);
+    let labels = |install: &CrossOverInstall| -> Vec<String> {
+        install
+            .wine_targets(&paths, &GpuIdentity::CROSSOVER)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.label)
+            .collect()
+    };
+    assert_eq!(labels(&inspect(&app).unwrap()), ["winemac.so", "win32u.so"]);
+
+    let arm64 = testing::with_arm64_wine(&app);
+    let install = inspect(&app).unwrap();
+    assert_eq!(
+        labels(&install),
+        [
+            "winemac.so",
+            "win32u.so",
+            "winemac.so (arm64)",
+            "win32u.so (arm64)"
+        ]
+    );
+    let shipped = fs::read(arm64.join("winemac.so")).unwrap();
+    let engine = crate::Engine::new(paths.clone())
+        .with_process_probe(Box::new(Running(Ok(vec![]))))
+        .with_signer(Box::new(crate::patch::testing::FakeSigner::default()));
+    let id = &GpuIdentity::CROSSOVER;
+    let report = engine.apply_wine_identity(&install, id).unwrap();
+    assert_eq!(report.summary, crate::Summary::Patched, "{report:?}");
+    let patched = fs::read(arm64.join("winemac.so")).unwrap();
+    let name = id.winemac_name().unwrap();
+    assert!(patched.windows(name.len()).any(|w| w == name));
+    let win32u = fs::read(arm64.join("win32u.so")).unwrap();
+    let driver = id.driver_string_bytes().unwrap();
+    assert!(win32u.windows(driver.len()).any(|w| w == driver));
+    let status = engine.wine_identity_status(&install, id).unwrap();
+    assert_eq!(status.summary, crate::Summary::Patched, "{status:?}");
+
+    engine.restore_wine_identity(&install, id).unwrap();
+    assert_eq!(fs::read(arm64.join("winemac.so")).unwrap(), shipped);
+}
+
+#[test]
+fn an_arm64_wine_the_engine_does_not_know_is_reported_alone() {
+    let dir = tempdir();
+    let paths = Paths::under_home(&dir.path().join("home"));
+    let app = dir.path().join("CrossOver Preview.app");
+    testing::crossover_bundle(&app, true);
+    let arm64 = testing::with_arm64_wine(&app);
+    let unknown = crate::macho::testing::for_cpu(
+        crate::macho::testing::image(&[0; 64], crate::patch::testing::VENDOR),
+        crate::macho::CPU_TYPE_ARM64,
+    );
+    fs::write(arm64.join("winemac.so"), &unknown).unwrap();
+    let install = inspect(&app).unwrap();
+    let engine = crate::Engine::new(paths)
+        .with_process_probe(Box::new(Running(Ok(vec![]))))
+        .with_signer(Box::new(crate::patch::testing::FakeSigner::default()));
+    let report = engine
+        .apply_wine_identity(&install, &GpuIdentity::CROSSOVER)
+        .unwrap();
+    let states: Vec<_> = report
+        .files
+        .iter()
+        .map(|f| (f.label.as_str(), matches!(f.after, crate::FileState::Unrecognised { .. })))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("winemac.so", false),
+            ("win32u.so", false),
+            ("winemac.so (arm64)", true),
+            ("win32u.so (arm64)", false)
+        ]
+    );
+    assert_eq!(fs::read(arm64.join("winemac.so")).unwrap(), unknown);
+}

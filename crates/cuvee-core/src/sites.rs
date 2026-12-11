@@ -171,9 +171,9 @@ const WINEMAC_26_ORIGINAL: [u8; 102] = [
 ];
 const WINEMAC_26_ORIGINAL_MASK: [Range<usize>; 4] = [12..16, 23..27, 44..48, 61..65];
 
-/// Every layout of CrossOver's winemac.so the engine knows, newest Wine
-/// first: Preview 27.0's, then 26.3's. A file is judged by the one it
-/// holds.
+/// Every layout of CrossOver's winemac.so the engine knows: Preview
+/// 27.0's, then 26.3's, then Preview 27.0's arm64 one. A file is judged by
+/// the one it holds.
 pub(crate) fn winemac_layouts(
     identity: &GpuIdentity,
     earlier: &[EarlierIdentity],
@@ -181,6 +181,7 @@ pub(crate) fn winemac_layouts(
     Ok(vec![
         winemac(identity, earlier)?,
         winemac_26(identity, earlier)?,
+        winemac_arm64(identity, earlier)?,
     ])
 }
 
@@ -205,6 +206,123 @@ pub(crate) fn winemac_26(identity: &GpuIdentity, earlier: &[EarlierIdentity]) ->
         Pattern::masked(&WINEMAC_26_ORIGINAL, &WINEMAC_26_ORIGINAL_MASK),
         winemac_26_code(identity)?,
         earlier_forms(earlier, None, winemac_26_code)?,
+    )])
+}
+
+/// What an arm64 instruction keeps when its target may move: a `bl`'s
+/// opcode; a `cbz`'s or `cbnz`'s opcode and register; a `tbz`'s or `tbnz`'s
+/// opcode, bit and register.
+const BL_KEEP: u32 = 0xFC00_0000;
+const CB_KEEP: u32 = 0xFF00_001F;
+const TB_KEEP: u32 = 0xFFF8_001F;
+/// An instruction matched whole.
+const WHOLE: u32 = u32::MAX;
+
+/// CrossOver Preview 27.0's arm64 Wine builds the function inline, twice,
+/// in `macdrv_get_gpus_from_metal`: once for the primary GPU, of which only
+/// the id is read afterwards, and once for each entry of the GPU list games
+/// are told, which is the site. Before it, with the entry at x26: the call
+/// to macdrv_get_gpu_info_from_entry, the release call and the `cbnz` that
+/// skips the site on failure. Call and branch offsets masked by bit.
+const WINEMAC_ARM64_BEFORE: [(u32, u32); 7] = [
+    (0xAA1A_03E0, WHOLE),   // mov x0, x26
+    (0xAA1C_03E1, WHOLE),   // mov x1, x28
+    (0x9400_043B, BL_KEEP), // bl macdrv_get_gpu_info_from_entry
+    (0xAA00_03F3, WHOLE),   // mov x19, x0
+    (0xAA1C_03E0, WHOLE),   // mov x0, x28
+    (0x9400_A4B3, BL_KEEP), // bl IOObjectRelease
+    (0x35FF_F093, CB_KEEP), // cbnz w19, <failure>
+];
+
+/// The site: when IOKit gave no device id, the device id derived from the
+/// Metal GPU family, stored in the entry at x26. Replaced whole; the
+/// branches inside it keep their offsets, the two calls do not.
+const WINEMAC_ARM64_ORIGINAL: [(u32, u32); 14] = [
+    (0xB940_8F48, WHOLE),   // ldr w8, [x26, #0x8c]
+    (0x3500_01A8, WHOLE),   // cbnz w8, <after the site>
+    (0xAA1B_03E0, WHOLE),   // mov x0, x27
+    (0x5280_7D22, WHOLE),   // mov w2, #1001
+    (0x9400_B8D5, BL_KEEP), // bl supportsFamily:
+    (0x3400_0120, WHOLE),   // cbz w0, <after the site>
+    (0x5280_7D5C, WHOLE),   // mov w28, #1002
+    (0xAA1B_03E0, WHOLE),   // mov x0, x27
+    (0xAA1C_03E2, WHOLE),   // mov x2, x28
+    (0x9400_B8D0, BL_KEEP), // bl supportsFamily:
+    (0x9100_079C, WHOLE),   // add x28, x28, #1
+    (0x3707_FF80, WHOLE),   // tbnz w0, #0, <the second call>
+    (0x5100_0B88, WHOLE),   // sub w8, w28, #2
+    (0xB900_8F48, WHOLE),   // str w8, [x26, #0x8c]
+];
+
+/// What follows: the loop's next step.
+const WINEMAC_ARM64_AFTER: [(u32, u32); 3] = [
+    (0x3707_FAB8, TB_KEEP), // tbnz w24, #0, <next device>
+    (0xAA17_03E0, WHOLE),   // mov x0, x23
+    (0xAA19_03E2, WHOLE),   // mov x2, x25
+];
+
+/// The arm64 store, eight instructions and then the 24-byte name they
+/// read, which fills the site exactly: the name loaded from the site's end
+/// and stored, vendor and device id stored together, then a branch past
+/// the name to the instruction after the site. It writes only q0, x10 and
+/// x11, which the original's own calls clobber, so nothing after the site
+/// can depend on them.
+const WINEMAC_ARM64_COPY_NAME: [u32; 4] = [
+    0x9C00_0100, // ldr q0, <name: 32 bytes on>
+    0x3C80_8340, // stur q0, [x26, #0x8]
+    0x5800_014A, // ldr x10, <name + 16: 40 bytes on>
+    0xF900_0F4A, // str x10, [x26, #0x18]
+];
+/// `mov w10, #imm16` and `mov w11, #imm16`, the immediate at bit 5.
+const MOVZ_W10: u32 = 0x5280_000A;
+const MOVZ_W11: u32 = 0x5280_000B;
+const MOVZ_IMM_SHIFT: u32 = 5;
+/// `stp w10, w11, [x26, #0x88]`: vendor_id, then device_id.
+const WINEMAC_ARM64_STORE_IDS: u32 = 0x2911_2F4A;
+/// `b` 28 bytes on, from the eighth instruction past the name.
+const WINEMAC_ARM64_PAST_NAME: u32 = 0x1400_0007;
+
+/// The arm64 code storing `identity` in the entry at x26, then the name.
+fn winemac_arm64_code(identity: &GpuIdentity) -> Result<Vec<u8>> {
+    let name = identity.winemac_name()?;
+    let movz = |base: u32, value: u16| base | (u32::from(value) << MOVZ_IMM_SHIFT);
+    let words = WINEMAC_ARM64_COPY_NAME.into_iter().chain([
+        movz(MOVZ_W10, identity.vendor_id),
+        movz(MOVZ_W11, identity.device_id),
+        WINEMAC_ARM64_STORE_IDS,
+        WINEMAC_ARM64_PAST_NAME,
+    ]);
+    let mut code: Vec<u8> = words.flat_map(u32::to_le_bytes).collect();
+    code.extend(name);
+    if code.len() != WINEMAC_ARM64_ORIGINAL.len() * ARM64_INSTRUCTION {
+        return Err(crate::error::Error::Identity {
+            why: "the replacement code does not fill the arm64 site".into(),
+        });
+    }
+    Ok(code)
+}
+
+/// The bytes of one arm64 instruction.
+const ARM64_INSTRUCTION: usize = 4;
+
+/// winemac.so of CrossOver Preview 27.0's arm64 Wine, which arm64 bottles
+/// run: code bytes from CodeWeavers' build of Wine (LGPL), the shortest
+/// run that pins the site down, with only call and branch offsets masked.
+pub(crate) fn winemac_arm64(
+    identity: &GpuIdentity,
+    earlier: &[EarlierIdentity],
+) -> Result<Vec<Site>> {
+    Ok(vec![Site::new(
+        "GPU identity",
+        Locator::Context {
+            segment: "__TEXT",
+            section: "__text",
+            before: Pattern::arm64(&WINEMAC_ARM64_BEFORE),
+            after: Pattern::arm64(&WINEMAC_ARM64_AFTER),
+        },
+        Pattern::arm64(&WINEMAC_ARM64_ORIGINAL),
+        winemac_arm64_code(identity)?,
+        earlier_forms(earlier, None, winemac_arm64_code)?,
     )])
 }
 
@@ -364,6 +482,30 @@ pub(crate) mod testing {
         text.extend(WINEMAC_AFTER);
         text.extend([NOP; 16]);
         text
+    }
+
+    /// Code around CrossOver Preview's arm64 winemac site, every masked bit
+    /// of each instruction set to `fill`'s.
+    pub(crate) fn winemac_arm64_text(fill: u32) -> Vec<u8> {
+        let words = |run: &[(u32, u32)]| -> Vec<u8> {
+            run.iter()
+                .flat_map(|&(word, keep)| ((word & keep) | (fill & !keep)).to_le_bytes())
+                .collect()
+        };
+        let mut text = vec![0; 16];
+        text.extend(words(&WINEMAC_ARM64_BEFORE));
+        text.extend(words(&WINEMAC_ARM64_ORIGINAL));
+        text.extend(words(&WINEMAC_ARM64_AFTER));
+        text.extend([0; 16]);
+        text
+    }
+
+    /// An arm64 Mach-O holding `text`.
+    pub(crate) fn arm64_image(text: &[u8]) -> Vec<u8> {
+        crate::macho::testing::for_cpu(
+            crate::macho::testing::image(text, b""),
+            crate::macho::CPU_TYPE_ARM64,
+        )
     }
 
     /// Data of win32u.so around its driver version string.
@@ -1401,6 +1543,72 @@ mod tests {
         assert_eq!(&code[stores..stores + 2], &[JMP_REL8, rel]);
         assert!(code[stores + 2..].iter().all(|&b| b == NOP));
         assert_eq!(site.earlier.len(), CROSSOVER_EARLIER.len());
+    }
+
+    /// The word at instruction `index` of `code`.
+    fn word(code: &[u8], index: usize) -> u32 {
+        let at = index * ARM64_INSTRUCTION;
+        u32::from_le_bytes(code[at..at + 4].try_into().unwrap())
+    }
+
+    /// Where the PC-relative instruction at `index` of `code` reaches, as
+    /// an offset from the start of the site: a literal load's or a `b`'s.
+    fn reaches(code: &[u8], index: usize) -> usize {
+        let word = word(code, index);
+        let units = if word >> 26 == 0b000101 {
+            word & 0x03FF_FFFF
+        } else {
+            (word >> 5) & 0x7_FFFF
+        };
+        index * ARM64_INSTRUCTION + units as usize * ARM64_INSTRUCTION
+    }
+
+    #[test]
+    fn arm64_winemac_code_copies_the_name_and_ids_then_branches_past_the_site() {
+        for card in [&ID, &GpuIdentity::YAAGL] {
+            let code = winemac_arm64_code(card).unwrap();
+            let site = WINEMAC_ARM64_ORIGINAL.len() * ARM64_INSTRUCTION;
+            assert_eq!(code.len(), site);
+            let name = site - (crate::identity::MAX_NAME_LEN + 1);
+            assert_eq!(&code[name..], &card.winemac_name().unwrap());
+            // Both loads read the name: 16 bytes, then the 8 after them.
+            assert_eq!(reaches(&code, 0), name);
+            assert_eq!(reaches(&code, 2), name + 16);
+            // The ids, each the immediate of its `mov`.
+            let imm = |index| ((word(&code, index) >> 5) & 0xFFFF) as u16;
+            assert_eq!((imm(4), imm(5)), (card.vendor_id, card.device_id));
+            // The branch lands on the first instruction after the site.
+            assert_eq!(word(&code, 7) >> 26, 0b000101, "a `b`, not a `bl`");
+            assert_eq!(reaches(&code, 7), site);
+        }
+    }
+
+    #[test]
+    fn crossover_arm64_winemac_is_its_own_layout_whatever_the_offsets() {
+        use crate::patch::Inspection;
+        let layouts = winemac_layouts(&ID, CROSSOVER_EARLIER).unwrap();
+        for fill in [0, u32::MAX] {
+            let data = testing::arm64_image(&testing::winemac_arm64_text(fill));
+            let seen = Inspection::of_layouts(data, &layouts);
+            assert_eq!(seen.state, crate::FileState::Original, "{fill:#x}");
+            assert_eq!(seen.layout, 2);
+        }
+    }
+
+    #[test]
+    fn an_arm64_winemac_site_on_another_register_is_refused() {
+        use crate::patch::Inspection;
+        let sites = winemac_arm64(&ID, &[]).unwrap();
+        let mut text = testing::winemac_arm64_text(0);
+        // `ldr w8, [x25, #0x8c]` where Preview has x26: the stores would
+        // land in another struct.
+        let site = 16 + WINEMAC_ARM64_BEFORE.len() * ARM64_INSTRUCTION;
+        text[site..site + 4].copy_from_slice(&0xB940_8F28u32.to_le_bytes());
+        let state = Inspection::of(testing::arm64_image(&text), &sites).state;
+        assert!(
+            matches!(state, crate::FileState::Unrecognised { .. }),
+            "{state:?}"
+        );
     }
 
     #[test]

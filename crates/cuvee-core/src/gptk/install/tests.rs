@@ -40,6 +40,7 @@ fn fixture() -> Fixture {
         name: "CrossOver".into(),
         version: VERSION.into(),
         wine_unix_dir: Some(wine),
+        wine_arm64_unix_dir: None,
         gptk: Vec::new(),
         dxmt_dir: None,
     };

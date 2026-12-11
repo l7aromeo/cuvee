@@ -60,6 +60,7 @@ impl Fixture {
             name: CROSSOVER.into(),
             version: CROSSOVER_VERSION.into(),
             wine_unix_dir: None,
+            wine_arm64_unix_dir: None,
             gptk: Vec::new(),
         };
         Place::crossover(&self.paths, &install).unwrap()
