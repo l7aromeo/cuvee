@@ -279,7 +279,7 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     #expect(model.isSelected(preview, in: .dxmt))
     #expect(model.dxmtD3D12Shown(for: page))
     #expect(model.queuedNote(of: preview, in: .dxmt) == "Queued to add Direct3D 12 with f0f9000.")
-    guard case .installDXMT(_, let d3d12, _, _, _) = try #require(model.plannedJobs().first) else {
+    guard case .installDXMT(_, let d3d12, _, _, _, _) = try #require(model.plannedJobs().first) else {
         Issue.record("expected a DXMT install")
         return
     }
@@ -362,7 +362,7 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     #expect(model.queuedNote(of: preview, in: .dxmt) == "Queued to install f0f9000 without Direct3D 12.")
     // The build stays the one the runner has, not the picker's default.
     #expect(model.chosenDXMTBuild(for: page) == (try build("f0f9000")))
-    guard case .installDXMT(let queued?, let d3d12, _, _, _) = try #require(model.plannedJobs().first) else {
+    guard case .installDXMT(let queued?, let d3d12, _, _, _, _) = try #require(model.plannedJobs().first) else {
         Issue.record("expected a DXMT install of a build")
         return
     }
@@ -482,7 +482,7 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(session), isSampleData: true)
     await model.refresh()
     let target = try #require(first.withLock { $0 })
-    model.setSelected(true, target, in: .dxmt)
+    model.setSelected(true, target, in: .dxmt, on: Sample.crossOverPreview)
     #expect(model.queuedNote(of: target, in: .dxmt) == "Queued to do again from scratch.")
     #expect(model.queuedNote(of: preview, in: .dxmt) == nil)
 }
@@ -568,6 +568,6 @@ private final class ShrinkingListing: PatchEngine {
     await model.refresh()
     let bottle = try #require(model.bottles.first { $0.path == dxmtBottle })
     #expect(
-        model.eligibility(of: bottle, in: .dxmt)
+        model.eligibility(of: bottle, in: .dxmt, on: model.page(Sample.crossOverPreview))
             == .change("copy Cuvee's DXMT into it again so its NVAPI tells the RTX 4090 instead of the RTX 5090"))
 }

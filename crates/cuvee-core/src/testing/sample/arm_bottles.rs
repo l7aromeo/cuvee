@@ -11,6 +11,7 @@ use super::*;
 use crate::crossover::testing::with_arm64_wine;
 use crate::dxmt::payload::AARCH64_WINDOWS;
 use crate::dxmt::payload::testing::write_arm64;
+use crate::jobs::DxmtBottles;
 
 /// The bottles, named for their processor and backend.
 pub(super) const INTEL_DXMT: &str = "Intel DXMT";
@@ -44,7 +45,17 @@ pub(super) fn arm_bottles(disk: &Disk) {
     install_dxmt(&engine, &build, &preview, Card::Rtx5090);
     let record = Record::default();
     engine
-        .install_dxmt(None, &[], &[intel], false, &record, &CancelToken::new())
+        .install_dxmt(
+            None,
+            &[],
+            Some(DxmtBottles {
+                source: &preview,
+                bottles: &[intel],
+            }),
+            false,
+            &record,
+            &CancelToken::new(),
+        )
         .unwrap();
     record.done("DXMT into the Intel bottle");
 }

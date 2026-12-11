@@ -40,10 +40,10 @@ private func model(_ arm: DXMTArmSide?, _ bottles: CuveeKit.Bottle...) async -> 
     return model
 }
 
-/// The CrossOver the engine takes DXMT from: the only one with Cuvee's.
+/// The CrossOver whose page shows the bottle, which takes its DXMT.
 @MainActor
 private func source(_ model: AppModel) throws -> CuveeKit.Runner {
-    let source = try #require(model.dxmtSource())
+    let source = try #require(model.runners.first { $0.kind == .crossover })
     #expect(source.armBottles)
     return source
 }
@@ -51,7 +51,7 @@ private func source(_ model: AppModel) throws -> CuveeKit.Runner {
 @Test @MainActor func anArmBottleBesideCrossOversOwnArmDXMTKeepsItAsItsState() async throws {
     let arm = bottle(.arm)
     let model = await model(.crossOversOwn, arm)
-    let eligibility = model.eligibility(of: arm, in: .dxmt)
+    let eligibility = model.eligibility(of: arm, in: .dxmt, on: try source(model))
     #expect(eligibility == .keeps(AppModel.dxmtArmKeepsCrossOvers(try source(model).name)))
     #expect(!eligibility.canTick)
     #expect(
@@ -60,22 +60,24 @@ private func source(_ model: AppModel) throws -> CuveeKit.Runner {
             + "Arm files. Install a build that has Arm files in CrossOver Preview's DXMT row to give it Cuvee's.")
 }
 
-@Test @MainActor func anIntelBottleBesideCrossOversOwnArmDXMTTakesCuvees() async {
+@Test @MainActor func anIntelBottleBesideCrossOversOwnArmDXMTTakesCuvees() async throws {
     let intel = bottle(.intel)
     let model = await model(.crossOversOwn, intel)
-    #expect(model.eligibility(of: intel, in: .dxmt) == .available)
+    #expect(model.eligibility(of: intel, in: .dxmt, on: try source(model)) == .available)
 }
 
-@Test @MainActor func anArmBottleWhoseCrossOverHasArmDXMTTakesIt() async {
+@Test @MainActor func anArmBottleWhoseCrossOverHasArmDXMTTakesIt() async throws {
     let arm = bottle(.arm)
     let model = await model(.sameBuild, arm)
-    #expect(model.eligibility(of: arm, in: .dxmt) == .available)
+    #expect(model.eligibility(of: arm, in: .dxmt, on: try source(model)) == .available)
 }
 
 @Test @MainActor func anArmBottleWhoseCrossOverHasNoArmDXMTIsLeftAlone() async throws {
     let arm = bottle(.arm)
     let model = await model(nil, arm)
-    #expect(model.eligibility(of: arm, in: .dxmt) == .unavailable(AppModel.dxmtNoArmFiles(try source(model).name)))
+    #expect(
+        model.eligibility(of: arm, in: .dxmt, on: try source(model))
+            == .unavailable(AppModel.dxmtNoArmFiles(try source(model).name)))
     #expect(
         AppModel.dxmtNoArmFiles("CrossOver")
             == "This is an Arm bottle, and CrossOver's DXMT has no Arm files, so DXMT leaves it alone.")
@@ -89,7 +91,7 @@ private func source(_ model: AppModel) throws -> CuveeKit.Runner {
     let crossOver = try source(model)
     model.setSelected(true, crossOver.path, in: .dxmt)
     #expect(model.chosenDXMTBuild(for: crossOver) != nil)
-    #expect(model.eligibility(of: arm, in: .dxmt) == .available)
+    #expect(model.eligibility(of: arm, in: .dxmt, on: try source(model)) == .available)
 }
 
 @Test @MainActor func anArmBottleOnD3DMetalSaysGPTKDoesNotRunThere() async {

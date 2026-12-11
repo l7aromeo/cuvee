@@ -929,7 +929,7 @@ fn install_dxmt_with(engine: &Engine, build: &DxmtBuild, runner: &Path, card: Ca
         .install_dxmt(
             Some(build),
             &[(runner.to_path_buf(), card)],
-            &[],
+            None,
             d3d12,
             &record,
             &CancelToken::new(),
@@ -946,7 +946,7 @@ fn install_dxmt_untold(engine: &Engine, build: &DxmtBuild, runner: &Path, card: 
         .install_dxmt(
             Some(build),
             &[(runner.to_path_buf(), card)],
-            &[],
+            None,
             false,
             &record,
             &CancelToken::new(),

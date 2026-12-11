@@ -22,11 +22,12 @@ public enum Job: Sendable, Equatable {
     case restoreGPTK(runners: [URL], bottles: [URL])
     /// Download a DXMT build and install it; with `d3d12`, its Direct3D 12
     /// DLL too. Only asked for when the build carries one. Bottles take
-    /// DXMT's NVIDIA DLLs from a CrossOver with Cuvee's DXMT; with no build,
-    /// only bottles are named and nothing is downloaded. Each CrossOver's
-    /// DXMT NVAPI tells its card in `cards`, or the default card.
+    /// DXMT's NVIDIA DLLs from the CrossOver at `source`, the one whose page
+    /// they were picked on, since every CrossOver runs the same bottles;
+    /// with no build, only bottles are named and nothing is downloaded. Each
+    /// CrossOver's DXMT NVAPI tells its card in `cards`, or the default card.
     case installDXMT(
-        build: DXMTBuild?, d3d12: Bool, runners: [URL], bottles: [URL],
+        build: DXMTBuild?, d3d12: Bool, runners: [URL], bottles: [URL], source: URL? = nil,
         cards: [URL: Card] = [:])
     /// Put back what an earlier DXMT install replaced.
     case restoreDXMT(runners: [URL], bottles: [URL])
@@ -47,7 +48,7 @@ public enum Job: Sendable, Equatable {
             .setWineloaderHidden(let runner, _), .setLauncherEnv(let runner, _):
             [runner]
         case .installGPTK(_, _, let runners, _, _), .restoreGPTK(let runners, _),
-            .installDXMT(_, _, let runners, _, _), .restoreDXMT(let runners, _):
+            .installDXMT(_, _, let runners, _, _, _), .restoreDXMT(let runners, _):
             runners
         }
     }
@@ -57,7 +58,7 @@ public enum Job: Sendable, Equatable {
         switch self {
         case .applyWineIdentity(_, let bottles, _), .restoreWineIdentity(_, let bottles): bottles
         case .installGPTK(_, _, _, let bottles, _), .restoreGPTK(_, let bottles),
-            .installDXMT(_, _, _, let bottles, _), .restoreDXMT(_, let bottles):
+            .installDXMT(_, _, _, let bottles, _, _), .restoreDXMT(_, let bottles):
             bottles
         case .setWineloaderHidden, .setLauncherEnv: []
         }
@@ -67,7 +68,7 @@ public enum Job: Sendable, Equatable {
     public func card(for runner: URL) -> Card {
         switch self {
         case .applyWineIdentity(_, _, let card): card
-        case .installGPTK(_, _, _, _, let cards), .installDXMT(_, _, _, _, let cards):
+        case .installGPTK(_, _, _, _, let cards), .installDXMT(_, _, _, _, _, let cards):
             cards[runner] ?? .default
         case .restoreWineIdentity, .restoreGPTK, .restoreDXMT, .setWineloaderHidden, .setLauncherEnv: .default
         }

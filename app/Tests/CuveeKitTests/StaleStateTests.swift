@@ -237,21 +237,21 @@ extension PreviewEngine {
 private func dxmtBottleAfterARun() async -> (AppModel, PreviewEngine) {
     let (model, engine) = sampleModel()
     await model.refresh()
-    model.setSelected(true, dxmtBottle, in: .dxmt)
+    model.setSelected(true, dxmtBottle, in: .dxmt, on: Sample.crossOverPreview)
     await model.apply()
     return (model, engine)
 }
 
 @Test @MainActor func aBottlesOutcomeGoesOnceItsCopiesAreReplaced() async {
     let (model, engine) = await dxmtBottleAfterARun()
-    #expect(model.results[ResultKey(.dxmt, dxmtBottle)] == .done)
-    #expect(model.resultRunners[ResultKey(.dxmt, dxmtBottle)] != nil)
+    #expect(model.results[ResultKey(.dxmt, dxmtBottle, page: Sample.crossOverPreview)] == .done)
+    #expect(model.resultRunners[ResultKey(.dxmt, dxmtBottle, page: Sample.crossOverPreview)] != nil)
 
     await engine.replaceDXMTCopiesOutsideCuvee(dxmtBottle)
     await model.refresh()
 
-    #expect(model.results[ResultKey(.dxmt, dxmtBottle)] == nil)
-    #expect(model.resultRunners[ResultKey(.dxmt, dxmtBottle)] == nil)
+    #expect(model.results[ResultKey(.dxmt, dxmtBottle, page: Sample.crossOverPreview)] == nil)
+    #expect(model.resultRunners[ResultKey(.dxmt, dxmtBottle, page: Sample.crossOverPreview)] == nil)
 }
 
 @Test @MainActor func aBottlesDXMTOutcomeStaysWhenOnlyGPTKsCopiesChange() async {
@@ -260,7 +260,7 @@ private func dxmtBottleAfterARun() async -> (AppModel, PreviewEngine) {
     await engine.addGPTKCopyOutsideCuvee(dxmtBottle)
     await model.refresh()
 
-    #expect(model.results[ResultKey(.dxmt, dxmtBottle)] == .done)
+    #expect(model.results[ResultKey(.dxmt, dxmtBottle, page: Sample.crossOverPreview)] == .done)
 }
 
 @Test @MainActor func aBottlesDXMTOutcomeGoesOnceItsNVIDIAExtensionIsTurnedOff() async {
@@ -269,5 +269,5 @@ private func dxmtBottleAfterARun() async -> (AppModel, PreviewEngine) {
     await engine.turnOffNVIDIAExtensionOutsideCuvee(dxmtBottle)
     await model.refresh()
 
-    #expect(model.results[ResultKey(.dxmt, dxmtBottle)] == nil)
+    #expect(model.results[ResultKey(.dxmt, dxmtBottle, page: Sample.crossOverPreview)] == nil)
 }

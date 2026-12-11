@@ -65,6 +65,13 @@ impl World {
         self.dir.path().join("home")
     }
 
+    /// Gives the CrossOver a DXMT folder, so bottles can name it as the
+    /// one they take DXMT from.
+    fn with_dxmt_folder(self) -> World {
+        fs::create_dir_all(self.app().join("Contents/SharedSupport/CrossOver/lib/dxmt")).unwrap();
+        self
+    }
+
     fn applications(&self) -> PathBuf {
         self.dir.path().join("Applications")
     }
@@ -1635,13 +1642,16 @@ fn made_up_dxmt_release() -> DxmtBuild {
 
 #[test]
 fn a_dxmt_install_naming_a_folder_that_is_no_bottle_asks_github_nothing() {
-    let world = World::new();
+    let world = World::new().with_dxmt_folder();
     let github = dxmt_github();
     let error = dxmt_engine(&world, &github)
         .install_dxmt(
             Some(made_up_dxmt_release()),
             picked(vec![]),
-            vec![text(&world.home().join("CrossOverBottles/Steam"))],
+            Some(DxmtBottles {
+                source: text(&world.app()),
+                bottles: vec![text(&world.home().join("CrossOverBottles/Steam"))],
+            }),
             false,
             Arc::new(Heard::default()),
             CancelToken::new(),
@@ -1991,13 +2001,16 @@ fn a_windows_process_of_no_runner_found_is_a_leftover_with_its_files() {
 
 #[test]
 fn a_dxmt_install_of_a_bottle_alone_needs_no_build_and_reports_the_bottle() {
-    let world = World::new();
+    let world = World::new().with_dxmt_folder();
     let github = dxmt_github();
     let report = dxmt_engine(&world, &github)
         .install_dxmt(
             None,
             picked(vec![]),
-            vec![text(&world.bottle())],
+            Some(DxmtBottles {
+                source: text(&world.app()),
+                bottles: vec![text(&world.bottle())],
+            }),
             false,
             Arc::new(Heard::default()),
             CancelToken::new(),
@@ -2016,7 +2029,7 @@ fn a_dxmt_build_handed_in_reaches_the_engine() {
     let result = dxmt_engine(&world, &github).install_dxmt(
         Some(made_up_dxmt_release()),
         picked(vec![text(&world.yaagl())]),
-        vec![],
+        None,
         false,
         Arc::new(Heard::default()),
         CancelToken::new(),
@@ -2349,7 +2362,7 @@ fn a_sample_engine_installs_a_main_build_the_disk_serves() {
                 runner: preview.clone(),
                 card: Card::Rtx4090,
             }],
-            vec![],
+            None,
             false,
             Arc::new(Heard::default()),
             CancelToken::new(),

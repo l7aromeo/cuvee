@@ -28,7 +28,7 @@ extension AppModel {
     func usesKeptDownload(_ job: Job) -> Bool {
         switch job {
         case .installGPTK(let version?, _, _, _, _): keptGPTKIDs.contains(version.id)
-        case .installDXMT(let build?, _, _, _, _): keptDXMTIDs.contains(build.id)
+        case .installDXMT(let build?, _, _, _, _, _): keptDXMTIDs.contains(build.id)
         default: false
         }
     }

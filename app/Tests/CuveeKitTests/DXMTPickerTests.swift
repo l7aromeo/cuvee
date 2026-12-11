@@ -88,7 +88,7 @@ private let page = Runner(
     let older = try #require(model.dxmtStableBuilds.dropFirst().first)
     model.dxmtPicks[page.path] = older.id
     model.setSelected(true, Sample.crossOverPreview, in: .dxmt)
-    guard case .installDXMT(let build, _, _, _, _) = model.plannedJobs().first else {
+    guard case .installDXMT(let build, _, _, _, _, _) = model.plannedJobs().first else {
         Issue.record("ticking a DXMT row must plan a DXMT job")
         return
     }

@@ -74,7 +74,14 @@ private func applying(_ ticked: [(URL, PatchSection)], on engine: HeldEngine) as
         engine: engine, sessionStore: MemorySessionStore(session), termsStore: MemoryTermsStore(accepted: true),
         isSampleData: true)
     await model.refresh()
-    for (target, section) in ticked { model.setSelected(true, target, in: section) }
+    // A bottle's DXMT row is ticked on CrossOver Preview's page.
+    for (target, section) in ticked {
+        if section == .dxmt, model.bottles.contains(where: { $0.path == target }) {
+            model.setSelected(true, target, in: section, on: preview)
+        } else {
+            model.setSelected(true, target, in: section)
+        }
+    }
     return (model, Task { await model.apply() })
 }
 
@@ -185,7 +192,10 @@ private func finish(_ engine: HeldEngine) {
     await apply.value
 }
 
-@Test @MainActor func aDXMTDownloadForARunnerAndABottleShowsUnderTheBottlesDXMTRowElsewhere() async throws {
+/// A bottle takes the DXMT of the page it was ticked on, whose own row
+/// shows the download; another CrossOver's page does not, as its row of the
+/// bottle is not in the job.
+@Test @MainActor func aDXMTDownloadForARunnerAndABottleShowsOnlyOnThatRunnersPage() async throws {
     let engine = HeldEngine()
     let dxmtBottle = Bottle(
         name: "DXMT", path: Sample.bottleRoot.appending(path: "DXMT"), runner: .crossover, backend: .dxmt,
@@ -196,7 +206,8 @@ private func finish(_ engine: HeldEngine) {
     #expect(engine.jobs.last?.targets == [preview, dxmtBottle.path])
     engine.latest?.yield(.progress(half))
     #expect(await eventually { model.download?.progress == half })
-    #expect(model.downloadRow(onPageOf: try page(model, otherCrossOver)) == ResultKey(.dxmt, dxmtBottle.path))
+    #expect(model.downloadRow(onPageOf: try page(model, preview)) == ResultKey(.dxmt, preview))
+    #expect(model.downloadRow(onPageOf: try page(model, otherCrossOver)) == nil)
     finish(engine)
     await apply.value
 }

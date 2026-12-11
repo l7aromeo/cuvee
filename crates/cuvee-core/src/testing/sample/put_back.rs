@@ -10,6 +10,7 @@ use crate::apple::{AppleCookies, GPTK_NAME_PREFIX, GptkRelease, ListingDate};
 use crate::gptk::GptkVersion;
 use crate::gptk::install::testing::DLSS_IN_IMAGE;
 use crate::gptk::mirror::MIRRORED;
+use crate::jobs::DxmtBottles;
 use crate::testing::AcceptApple;
 
 /// The bottles, named for the backend each runs.
@@ -87,7 +88,10 @@ fn copied_then_put_back(disk: &Disk, restored: bool) {
         .install_dxmt(
             Some(&build),
             &[(crossover.clone(), Card::Rtx4090)],
-            &bottles[1..],
+            Some(DxmtBottles {
+                source: &crossover,
+                bottles: &bottles[1..],
+            }),
             false,
             &record,
             &CancelToken::new(),

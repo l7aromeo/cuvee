@@ -165,8 +165,13 @@ extension LaunchArguments {
             for runner in model.runners(in: section) where model.eligibility(of: runner, in: section).changesDisk {
                 model.setSelected(true, runner.path, in: section)
             }
-            for bottle in model.bottles(in: section) where model.eligibility(of: bottle, in: section).changesDisk {
-                model.setSelected(true, bottle.path, in: section)
+            // Each bottle on the first page of its family that can change
+            // it, as ticking it there would.
+            for bottle in model.bottles(in: section) {
+                let page = model.runners.first { runner in
+                    runner.kind == bottle.runner && model.eligibility(of: bottle, in: section, on: runner).changesDisk
+                }
+                if let page { model.setSelected(true, bottle.path, in: section, on: page.path) }
             }
         }
         await model.apply()

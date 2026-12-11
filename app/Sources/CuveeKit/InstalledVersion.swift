@@ -41,10 +41,11 @@ public enum InstalledVersion: Sendable, Equatable {
 extension AppModel {
     /// How `installed`, the GPTK or DXMT version the row of `target` has,
     /// stands beside the one its picker chose: the runner's own, or for a
-    /// bottle the one its copies would come from. `queued` is whether the
-    /// row is ticked to install the chosen one.
+    /// bottle the one its copies would come from: a DXMT row's from the
+    /// CrossOver of `page`, the page showing it. `queued` is whether the row
+    /// is ticked to install the chosen one.
     public func installedVersion(
-        _ installed: String, in section: PatchSection, of target: URL, queued: Bool
+        _ installed: String, in section: PatchSection, of target: URL, on page: URL? = nil, queued: Bool
     ) -> InstalledVersion {
         let runner = runners.first { $0.path == target }
         let dated: [(version: String, date: Date?)]
@@ -57,7 +58,8 @@ extension AppModel {
             chosen = runner.map { chosenGPTKVersion(for: $0)?.version } ?? bottleGPTKVersion?.version
         case .dxmt:
             dated = (dxmtBuilds.value ?? []).map { ($0.shortName, $0.date) }
-            chosen = runner.map { chosenDXMTBuild(for: $0)?.shortName } ?? bottleDXMTBuildName
+            let source = runners.first { $0.path == page }
+            chosen = runner.map { chosenDXMTBuild(for: $0)?.shortName } ?? source.flatMap(bottleDXMTBuildName(from:))
         }
         guard let chosen, chosen != installed else { return .chosen(installed) }
         let installedDate = dated.first { $0.version == installed }?.date
@@ -70,11 +72,14 @@ extension AppModel {
     /// The words on the GPTK or DXMT badge of the row of `target`: what it
     /// has, read from its own folder, and beside a version Cuvee installed,
     /// how that stands to the one its picker chose.
-    public func badgeText(of state: ComponentState, in section: PatchSection, of target: URL, queued: Bool) -> String {
+    public func badgeText(
+        of state: ComponentState, in section: PatchSection, of target: URL, on page: URL? = nil, queued: Bool
+    ) -> String {
         switch state {
         case .notApplicable, .absent: "Not installed"
         case .stock(let version): version.map { "Shipped \($0)" } ?? "As shipped"
-        case .installed(let installed): installedVersion(installed, in: section, of: target, queued: queued).text
+        case .installed(let installed):
+            installedVersion(installed, in: section, of: target, on: page, queued: queued).text
         case .unsupported: "Not supported"
         case .present(let version): version.map { "Present: \($0)" } ?? "Present"
         case .unknown: "Not checked"

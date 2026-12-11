@@ -25,13 +25,13 @@ pub use error::{EngineError, KeyStoreError};
 pub use handles::{CancelToken, CookieJar, KeyStore};
 pub use types::{
     AppleCookie, Arch, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity,
-    BottleResult, Card, Copier, DllSignature, DxmtArmView, DxmtBottleResult, DxmtBuild, DxmtBuilds,
-    DxmtCommitBuild, DxmtJobReport, DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact,
-    DxmtRunnerResult, DxmtSource, DxmtView, FileOutcome, FileReport, FileState, GamesSee,
-    GptkBottleResult, GptkFolder, GptkInstallResult, GptkJobReport, GptkKind, GptkRelease,
-    GptkResult, GptkSource, IntelOnlyBuild, JobReport, Layer, LayerReport, ListingDate,
-    MirroredDll, NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome,
-    QuitResult, Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning,
+    BottleResult, Card, Copier, DllSignature, DxmtArmView, DxmtBottleResult, DxmtBottles,
+    DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport, DxmtRelease, DxmtReleaseAsset,
+    DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView, FileOutcome, FileReport, FileState,
+    GamesSee, GptkBottleResult, GptkFolder, GptkInstallResult, GptkJobReport, GptkKind,
+    GptkRelease, GptkResult, GptkSource, IntelOnlyBuild, JobReport, Layer, LayerReport,
+    ListingDate, MirroredDll, NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places,
+    QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning,
     SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess, WithheldBuild,
     WithheldRelease,
 };
@@ -253,25 +253,28 @@ impl CuveeEngine {
 
     /// Downloads `build`, checks and signs it, and installs it into each
     /// runner at `runners`: a CrossOver app or a Yaagl data folder.
-    /// `d3d12` puts Direct3D 12 into CrossOver. Each bottle at `bottles`
-    /// gets DXMT's NVIDIA DLLs from a CrossOver of the job, or, with no
-    /// runner named, from a CrossOver found holding Cuvee's DXMT, in which
-    /// case no build is needed and nothing is downloaded. `cancel` stops
-    /// the job between steps.
+    /// `d3d12` puts Direct3D 12 into CrossOver. Each bottle of `bottles`
+    /// gets DXMT's NVIDIA DLLs from the CrossOver they name, after the
+    /// runners named are installed; with no runner named, no build is
+    /// needed and nothing is downloaded. `cancel` stops the job
+    /// between steps.
     pub fn install_dxmt(
         &self,
         build: Option<DxmtBuild>,
         runners: Vec<RunnerCard>,
-        bottles: Vec<String>,
+        bottles: Option<DxmtBottles>,
         d3d12: bool,
         listener: Arc<dyn JobListener>,
         cancel: Arc<CancelToken>,
     ) -> Result<DxmtJobReport, EngineError> {
         let build: Option<core::DxmtBuild> = build.map(Into::into);
+        let bottles = bottles.map(|named| (PathBuf::from(named.source), path_bufs(named.bottles)));
         let report = self.engine.install_dxmt(
             build.as_ref(),
             &types::runner_cards(runners),
-            &path_bufs(bottles),
+            bottles
+                .as_ref()
+                .map(|(source, bottles)| core::DxmtBottles { source, bottles }),
             d3d12,
             &Listening(listener),
             &cancel.0,

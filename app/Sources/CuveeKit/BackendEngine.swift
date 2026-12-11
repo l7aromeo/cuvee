@@ -276,9 +276,9 @@ public struct BackendEngine: PatchEngine {
                     let report = try engine.restoreGptk(apps: apps, bottles: bottles, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
-            case .installDXMT(let build, let d3d12, let runners, let bottles, _):
+            case .installDXMT(let build, let d3d12, let runners, let bottles, let source, _):
                 // No build names bottles alone: the engine takes DXMT's DLLs
-                // from a CrossOver that has Cuvee's DXMT.
+                // from the CrossOver at `source`.
                 let record = build?.record
                 if let build, record == nil {
                     continuation.finish(
@@ -286,12 +286,21 @@ public struct BackendEngine: PatchEngine {
                             "DXMT \(build.shortName) was not listed by the engine. List DXMT's builds again."))
                     return
                 }
+                let named: DxmtBottles?
+                switch (bottles.isEmpty, source) {
+                case (true, _): named = nil
+                case (false, let source?):
+                    named = DxmtBottles(source: Self.path(of: source), bottles: bottles.map(Self.path(of:)))
+                case (false, nil):
+                    continuation.finish(throwing: EngineError.failed(Self.noDXMTSource))
+                    return
+                }
                 let token = CancelToken()
                 cancellation.onCancel { token.cancel() }
-                let (paths, bottles) = (Self.runnerCards(runners, of: job), bottles.map(Self.path(of:)))
+                let paths = Self.runnerCards(runners, of: job)
                 work = {
                     let report = try engine.installDxmt(
-                        build: record, runners: paths, bottles: bottles, d3d12: d3d12, listener: listener, cancel: token
+                        build: record, runners: paths, bottles: named, d3d12: d3d12, listener: listener, cancel: token
                     )
                     Self.yieldNotes(of: report, to: continuation)
                 }
@@ -698,6 +707,10 @@ extension BackendEngine {
     /// The note on a DXMT whose NVAPI names no card, as DXMT's builds before
     /// GetFullName do: there is nothing to tell.
     static let nvapiNoCardNote = "Its NVAPI names no card, so games take it from DXGI."
+    /// Why a DXMT job naming bottles without the CrossOver they take DXMT
+    /// from does not start: every CrossOver runs the same bottles, so none
+    /// is picked for them.
+    static let noDXMTSource = "No CrossOver was named for the bottles to take DXMT from."
     /// The note on a DXMT that has Direct3D 12.
     static let d3d12InstalledNote = "Direct3D 12 is installed."
     /// The note on a DXMT that has Direct3D 12 for Intel and Arm bottles.

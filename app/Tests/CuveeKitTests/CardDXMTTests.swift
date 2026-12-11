@@ -45,7 +45,7 @@ private func onRTX5090(_ engine: PreviewEngine) async -> AppModel {
 @MainActor
 private func withBottleCopies() async throws -> AppModel {
     let model = await onRTX5090()
-    model.setSelected(true, dxmtBottle, in: .dxmt)
+    model.setSelected(true, dxmtBottle, in: .dxmt, on: Sample.crossOverPreview)
     await model.apply()
     #expect(try bottle(model).dxmtCard == .rtx5090)
     return model
@@ -65,7 +65,7 @@ private func withBottleCopies() async throws -> AppModel {
     build: DXMTBuild?, runners: [URL], bottles: [URL], card: Card
 )? {
     for job in model.plannedJobs() {
-        if case .installDXMT(let build, _, let runners, let bottles, _) = job {
+        if case .installDXMT(let build, _, let runners, let bottles, _, _) = job {
             return (build, runners, bottles, job.card(for: preview))
         }
     }
@@ -103,7 +103,7 @@ private func withBottleCopies() async throws -> AppModel {
     await model.pick(.rtx4090, for: try runner(model))
     #expect(model.isSelected(dxmtBottle, in: .dxmt))
     #expect(
-        model.eligibility(of: try bottle(model), in: .dxmt)
+        model.eligibility(of: try bottle(model), in: .dxmt, on: model.page(Sample.crossOverPreview))
             == .change("copy Cuvee's DXMT into it again so its NVAPI tells the RTX 4090 instead of the RTX 5090"))
     #expect(dxmtInstall(model)?.bottles == [dxmtBottle])
 }
@@ -161,7 +161,7 @@ private func withBottleCopies() async throws -> AppModel {
             "Installs v0.80 again so its NVAPI tells the RTX 4090 instead of the RTX 5090.",
             "Copies Cuvee's DXMT into it again so its NVAPI tells the RTX 4090 instead of the RTX 5090.",
         ])
-    #expect(items.map(\.target) == ["CrossOver Preview", "Bottle “DXMT”"])
+    #expect(items.map(\.target) == ["CrossOver Preview", "Bottle “DXMT”, with CrossOver Preview's DXMT"])
 }
 
 @Test @MainActor func activitySaysWhatEachJobDoesAndWhy() async throws {
@@ -195,7 +195,7 @@ private func withBottleCopies() async throws -> AppModel {
 @Test @MainActor func aBottleCopyLeftOnTheEarlierCardIsFixedByCopyingItAgain() async throws {
     let model = try await withBottleCopies()
     await model.pick(.rtx4090, for: try runner(model))
-    model.setSelected(false, dxmtBottle, in: .dxmt)
+    model.setSelected(false, dxmtBottle, in: .dxmt, on: Sample.crossOverPreview)
     await model.apply()
     let sees = try #require(model.gamesSee(of: try bottle(model), on: try runner(model))?.value)
     let nvapi = try #require(sees.readings.first { $0.layer == .nvapi })
@@ -204,7 +204,7 @@ private func withBottleCopies() async throws -> AppModel {
     // With no CrossOver ticked, the copies come from the one with Cuvee's
     // DXMT, which now tells the RTX 4090.
     #expect(
-        model.eligibility(of: try bottle(model), in: .dxmt)
+        model.eligibility(of: try bottle(model), in: .dxmt, on: model.page(Sample.crossOverPreview))
             == .change("copy Cuvee's DXMT into it again so its NVAPI tells the RTX 4090 instead of the RTX 5090"))
 }
 
@@ -251,7 +251,7 @@ private func withBottleCopies() async throws -> AppModel {
     // Not the default card, so a DXMT job that forgot the pick shows.
     await model.pick(.rtx4080, for: try runner(model))
     model.setSelected(false, preview, in: .dxmt)
-    model.setSelected(false, dxmtBottle, in: .dxmt)
+    model.setSelected(false, dxmtBottle, in: .dxmt, on: Sample.crossOverPreview)
     #expect(
         model.dxmtKeepsEarlierCard
             == ["CrossOver Preview's DXMT NVAPI keeps telling the RTX 5090: its DXMT row is not ticked."])
@@ -261,7 +261,7 @@ private func withBottleCopies() async throws -> AppModel {
     #expect(try bottle(model).dxmtCard == .rtx5090)
 
     model.setSelected(true, preview, in: .dxmt)
-    model.setSelected(true, dxmtBottle, in: .dxmt)
+    model.setSelected(true, dxmtBottle, in: .dxmt, on: Sample.crossOverPreview)
     #expect(!model.isSelected(preview, in: .wine))
     await model.apply()
     #expect(try runner(model).dxmtCard == .rtx4080)
@@ -290,7 +290,7 @@ private func withBottleCopies() async throws -> AppModel {
     let model = try await withBottleCopies()
     await model.pick(.rtx4090, for: try runner(model))
     // The user ticks the bottle's row themselves.
-    model.setSelected(true, dxmtBottle, in: .dxmt)
+    model.setSelected(true, dxmtBottle, in: .dxmt, on: Sample.crossOverPreview)
     model.setSelected(false, preview, in: .wine)
     #expect(!model.isSelected(preview, in: .dxmt))
     #expect(model.isSelected(dxmtBottle, in: .dxmt))

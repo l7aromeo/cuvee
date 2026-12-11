@@ -55,7 +55,7 @@ private final class OrderedEngine: PatchEngine, Sendable {
         }
         let extensionOn = Set(
             earlier.flatMap { job -> [URL] in
-                if case .installDXMT(_, _, _, let bottles, _) = job { bottles } else { [] }
+                if case .installDXMT(_, _, _, let bottles, _, _) = job { bottles } else { [] }
             })
         return AsyncThrowingStream { continuation in
             Task {
@@ -135,7 +135,7 @@ private func model(_ engine: OrderedEngine) -> AppModel {
     let model = model(engine)
     await model.refresh()
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
-    model.setSelected(true, dxmtBottle, in: .dxmt)
+    model.setSelected(true, dxmtBottle, in: .dxmt, on: Sample.crossOverPreview)
     await model.apply()
     #expect(model.results[ResultKey(.wine, dxmtBottle)] == .done)
     let bottle = try #require(model.bottles.first { $0.path == dxmtBottle })

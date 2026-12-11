@@ -185,10 +185,13 @@ extension AppModel {
     /// runner's own row of the download's section when the job is for it,
     /// otherwise the first of the job's bottles the page shows. One row at
     /// most, so a page never shows the same download twice; nil when
-    /// nothing on the page is what downloads.
+    /// nothing on the page is what downloads. A DXMT job's bottles take the
+    /// DXMT of a CrossOver of the job, whose page shows the download on its
+    /// own row.
     public func downloadRow(onPageOf runner: Runner) -> ResultKey? {
         guard let download else { return nil }
         if download.targets.contains(runner.path) { return ResultKey(download.section, runner.path) }
+        guard download.section != .dxmt else { return nil }
         let shown = Set(pageBottles(of: runner.kind).map(\.path))
         return download.targets.first { shown.contains($0) }.map { ResultKey(download.section, $0) }
     }

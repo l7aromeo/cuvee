@@ -5,7 +5,10 @@ extension AppModel {
     /// Every queued change Apply would make now, in section order, runners
     /// before bottles.
     public var reviewItems: [ReviewItem] {
-        let planned = Set(plannedJobs().flatMap { job in job.targets.map { ResultKey(Self.section(of: job), $0) } })
+        let planned = Set(
+            plannedJobs().flatMap { job in
+                job.targets.map { rowKey(Self.section(of: job), $0, of: job, restoredOn: nil) }
+            })
         return PatchSection.allCases.flatMap { section in
             let (runnerPaths, bottlePaths) = ticked(in: section)
             let runnerItems = runnerPaths.compactMap { path in
@@ -188,7 +191,8 @@ extension AppModel {
     // MARK: - Bottles
 
     private func reviewItem(of bottle: Bottle, in section: PatchSection) -> ReviewItem {
-        let key = ResultKey(section, bottle.path)
+        let page = section == .dxmt ? dxmtPage(of: bottle.path) : nil
+        let key = ResultKey(section, bottle.path, page: page?.path)
         let backend = section == .gptk ? "GPTK" : "DXMT"
         var does =
             "Copies \(backend)'s nvapi64.dll and nvngx.dll into its system32 and makes it trust Cuvee's "
@@ -199,7 +203,8 @@ extension AppModel {
             does += " Turns on DXMT's NVIDIA extension in its settings."
         }
         return ReviewItem(
-            key: key, title: section.title, target: "Bottle “\(bottle.name)”", does: does,
+            key: key, title: section.title,
+            target: "Bottle “\(bottle.name)”" + (page.map { ", with \($0.name)'s DXMT" } ?? ""), does: does,
             downloads: nil, replaces: "Replaces nvapi64.dll and nvngx.dll in its system32.",
             keeps: "Keeps the files it replaces; Restore puts them back.", cannotKeep: nil)
     }

@@ -140,15 +140,6 @@ extension AppModel {
         dxmtPicks[runner.path] = id == defaultDXMTBuild?.id && unlistedDXMT(of: runner) == nil ? nil : id
     }
 
-    /// The build a bottle's DXMT copies come from, as the engine takes
-    /// them: that of the first CrossOver ticked for DXMT, else the build of
-    /// the first CrossOver that has Cuvee's DXMT.
-    var bottleDXMTBuildName: String? {
-        if let runner = firstTickedCrossOver(in: .dxmt) { return chosenDXMTBuild(for: runner)?.shortName }
-        return runners.first { $0.kind == .crossover && Self.isCuveeInstall($0.dxmt) }
-            .flatMap { Self.heldVersion($0.dxmt) }
-    }
-
     /// Drops each runner's pick the new listing no longer holds, saying so
     /// in the log, and each that has become the default.
     func settleDXMTPicks(listedBefore before: [DXMTBuild]?) {

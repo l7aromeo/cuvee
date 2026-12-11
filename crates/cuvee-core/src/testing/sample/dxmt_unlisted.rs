@@ -27,7 +27,7 @@ pub(super) fn dxmt_unlisted(disk: &Disk) {
         .install_dxmt(
             Some(&build),
             &[(crossover.clone(), Card::Rtx4090)],
-            &[],
+            None,
             true,
             &record,
             &CancelToken::new(),

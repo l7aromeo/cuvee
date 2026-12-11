@@ -362,21 +362,21 @@ private struct BottleRow: View {
                     summary: "NVIDIA DLLs in system32",
                     info: section == .gptk ? InfoText.gptkBottle : InfoText.dxmtBottle,
                     badge: badge(section),
-                    eligibility: model.eligibility(of: bottle, in: section),
+                    eligibility: model.eligibility(of: bottle, in: section, on: runner),
                     isOn: Binding(
-                        get: { model.isSelected(bottle.path, in: section) },
-                        set: { model.setSelected($0, bottle.path, in: section) }),
+                        get: { model.isSelected(bottle.path, in: section, on: runner.path) },
+                        set: { model.setSelected($0, bottle.path, in: section, on: runner.path) }),
                     canRestore: model.canRestore(bottle: bottle, in: section),
                     isBusy: model.run.isRunning,
-                    queued: model.queuedNote(of: bottle.path, in: section),
-                    result: model.results[ResultKey(section, bottle.path)],
-                    resultNotes: model.resultNotes[ResultKey(section, bottle.path)] ?? [],
+                    queued: model.queuedNote(of: bottle.path, in: section, on: runner.path),
+                    result: model.results[key(section)],
+                    resultNotes: model.resultNotes[key(section)] ?? [],
                     note: notes(section).first,
                     details: notes(section).dropFirst() + bottle.details(of: Self.copier(section)),
                     hidesReason: model.unavailableReason(section) != nil,
-                    restore: { Task { await model.restore(bottle.path, in: section) } }
+                    restore: { Task { await model.restore(bottle.path, in: section, on: runner.path) } }
                 )
-                if downloadRow == ResultKey(section, bottle.path), let download = model.download {
+                if downloadRow == key(section), let download = model.download {
                     DownloadRow(model: model, progress: download.progress).padding(.leading, 22)
                 }
             }
@@ -389,6 +389,11 @@ private struct BottleRow: View {
         PatchSection.allCases.filter { model.bottles(in: $0).contains(bottle) }
     }
 
+    /// Where the row's last run is kept for this page.
+    private func key(_ section: PatchSection) -> ResultKey {
+        model.resultKey(of: bottle.path, in: section, on: runner.path)
+    }
+
     /// The badge of an Arm bottle that keeps CrossOver's own DXMT.
     static let keepsCrossOversDXMT = "CrossOver's DXMT"
 
@@ -399,13 +404,13 @@ private struct BottleRow: View {
     /// The row's lines besides its reason: the first under it, the rest in
     /// its popover.
     private func notes(_ section: PatchSection) -> [String] {
-        model.bottleNotes(of: bottle, in: section)
+        model.bottleNotes(of: bottle, in: section, on: runner)
     }
 
     private func badge(_ section: PatchSection) -> StateBadge {
         // A bottle that keeps what it has shows that, not files Cuvee
         // never meant to change.
-        if case .keeps = model.eligibility(of: bottle, in: section) {
+        if case .keeps = model.eligibility(of: bottle, in: section, on: runner) {
             return StateBadge(text: Self.keepsCrossOversDXMT, symbol: "checkmark.circle", tint: .secondary)
         }
         let copier = Self.copier(section)
@@ -416,7 +421,8 @@ private struct BottleRow: View {
         let files = section == .gptk ? bottle.gptkFiles : bottle.dxmtFiles
         return files.map { StateBadge.wine($0) }
             ?? StateBadge.component(
-                section == .gptk ? bottle.gptk : bottle.dxmt, in: section, of: bottle.path, model: model)
+                section == .gptk ? bottle.gptk : bottle.dxmt, in: section, of: bottle.path, on: runner.path,
+                model: model)
     }
 }
 

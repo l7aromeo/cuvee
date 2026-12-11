@@ -19,38 +19,18 @@ extension AppModel {
         return "install \(held.shortName) again so its NVAPI tells the \(wanted.title) instead of the \(told.title)"
     }
 
-    /// What copying Cuvee's DXMT into `bottle` again does to its NVAPI when
-    /// its copy tells another card than the CrossOver it copies from will
-    /// once the queued changes are made; nil when they agree, or when its
-    /// copy is not Cuvee's.
-    func bottleNVAPICardChange(of bottle: Bottle) -> String? {
-        guard let told = bottle.dxmtCard, let source = dxmtSource(), let wanted = nvapiCardAfterApply(of: source),
-            wanted != told
-        else { return nil }
-        return "copy Cuvee's DXMT into it again so its NVAPI tells the \(wanted.title) instead of the \(told.title)"
-    }
-
-    /// The CrossOver whose DXMT a bottle's copies come from in the next
-    /// Apply, as the engine takes them: the first ticked for DXMT, else the
-    /// only one with Cuvee's DXMT. Nil when more than one has it and none is
-    /// ticked, since which one the engine takes is not the window's to say.
-    func dxmtSource() -> Runner? {
-        if let ticked = firstTickedCrossOver(in: .dxmt) { return ticked }
-        let cuvees = runners.filter { $0.kind == .crossover && Self.isCuveeInstall($0.dxmt) }
-        return cuvees.count == 1 ? cuvees.first : nil
-    }
-
     /// The card `runner`'s DXMT NVAPI tells once the queued changes are
     /// made: the picked card when its DXMT row is ticked, else the card it
     /// tells now.
-    private func nvapiCardAfterApply(of runner: Runner) -> Card? {
+    func nvapiCardAfterApply(of runner: Runner) -> Card? {
         isSelected(runner.path, in: .dxmt) ? card(for: runner) : runner.dxmtCard
     }
 
     /// Ticks what brings Cuvee's DXMT along to the card `runner`'s ticked
     /// GPU identity applies: its DXMT row, with the build it holds picked
-    /// when no build is, and each DXMT bottle of its family whose copy would
-    /// then tell another card. Each tick belongs to that GPU identity tick
+    /// when no build is, and on its page each DXMT bottle of its family
+    /// whose copy would then tell another card, unless another page ticked
+    /// it. Each tick belongs to that GPU identity tick
     /// and goes with it, or once its card no longer changes. Rows the user
     /// ticked, and a build they picked, stay as they are.
     func queueDXMTForIdentity(of runner: Runner) {
@@ -67,8 +47,10 @@ extension AppModel {
         }
         for bottle in bottles(in: .dxmt)
         where bottle.runner == runner.kind && !isSelected(bottle.path, in: .dxmt)
-            && bottleNVAPICardChange(of: bottle) != nil && eligibility(of: bottle, in: .dxmt).changesDisk
+            && bottleNVAPICardChange(of: bottle, from: runner) != nil
+            && eligibility(of: bottle, in: .dxmt, on: runner).changesDisk
         {
+            dxmtBottlePages[bottle.path] = runner.path
             selection[.dxmt, default: []].insert(bottle.path)
             pickTicks[ResultKey(.dxmt, bottle.path)] = owned
         }
@@ -118,7 +100,12 @@ extension AppModel {
             eligibility = self.eligibility(of: runner, in: section)
             if case .available = eligibility, let first = firstChange(of: runner, in: section) { return first }
         } else if let bottle = bottles.first(where: { $0.path == target }) {
-            eligibility = self.eligibility(of: bottle, in: section)
+            // A DXMT job's bottles take the DXMT of the CrossOver it names.
+            if case .installDXMT(_, _, _, _, let source, _) = job {
+                eligibility = self.eligibility(of: bottle, in: section, on: runners.first { $0.path == source })
+            } else {
+                eligibility = self.eligibility(of: bottle, in: section)
+            }
         } else {
             return "apply"
         }

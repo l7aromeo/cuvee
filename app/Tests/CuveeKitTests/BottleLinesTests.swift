@@ -18,7 +18,7 @@ private let shippedCrossOver = Runner(
     gptk: .stock(version: "3.0"), dxmt: .stock(version: nil))
 
 private let gptkWaits = "Copies Cuvee's GPTK from a CrossOver: tick Game Porting Toolkit in Components first."
-private let dxmtWaits = "Copies Cuvee's DXMT from a CrossOver: tick DXMT in Components first."
+private let dxmtWaits = "Copies Cuvee's DXMT from CrossOver: tick DXMT in Components first."
 private let gptkPutBackWaits =
     "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle. "
     + "To copy GPTK's again, tick Game Porting Toolkit in Components first."
@@ -85,10 +85,17 @@ private func bottle(_ copier: DLLCopier, putBack: Bool, unreadable: String? = ni
     return (model, try #require(model.bottles.first))
 }
 
+/// The page showing the bottle: its CrossOver's.
+@MainActor private func page(_ model: AppModel) throws -> Runner {
+    try #require(model.runners.first)
+}
+
 /// Every line a row can show or put in its popover.
-@MainActor private func everyLine(_ model: AppModel, _ bottle: Bottle, _ section: PatchSection) -> [String] {
-    var lines = model.bottleNotes(of: bottle, in: section)
-    if case .unavailable(let reason) = model.eligibility(of: bottle, in: section) { lines.insert(reason, at: 0) }
+@MainActor private func everyLine(_ model: AppModel, _ bottle: Bottle, _ section: PatchSection) throws -> [String] {
+    var lines = model.bottleNotes(of: bottle, in: section, on: try page(model))
+    if case .unavailable(let reason) = model.eligibility(of: bottle, in: section, on: try page(model)) {
+        lines.insert(reason, at: 0)
+    }
     return lines + bottle.details(of: section == .gptk ? .gptk : .dxmt)
 }
 
@@ -96,43 +103,46 @@ private func bottle(_ copier: DLLCopier, putBack: Bool, unreadable: String? = ni
 
 @Test @MainActor func aGPTKBottleBesideShippedGPTKNamesCuveesAndTheComponentsStep() async throws {
     let (model, shown) = try await loaded(bottle(.gptk, putBack: false))
-    #expect(model.eligibility(of: shown, in: .gptk) == .unavailable(gptkWaits))
+    #expect(model.eligibility(of: shown, in: .gptk, on: try page(model)) == .unavailable(gptkWaits))
 }
 
 @Test @MainActor func aDXMTBottleBesideShippedDXMTNamesCuveesAndTheComponentsStep() async throws {
     let (model, shown) = try await loaded(bottle(.dxmt, putBack: false))
-    #expect(model.eligibility(of: shown, in: .dxmt) == .unavailable(dxmtWaits))
+    #expect(model.eligibility(of: shown, in: .dxmt, on: try page(model)) == .unavailable(dxmtWaits))
 }
 
 // MARK: - Put back by CrossOver
 
 @Test @MainActor func aGPTKBottlePutBackWithNoCuveeGPTKSaysWhatHappenedAndTheStep() async throws {
     let (model, shown) = try await loaded(bottle(.gptk, putBack: true))
-    #expect(model.eligibility(of: shown, in: .gptk) == .unavailable(gptkPutBackWaits))
-    #expect(!everyLine(model, shown, .gptk).contains { $0.contains("Ticking the row") })
+    #expect(model.eligibility(of: shown, in: .gptk, on: try page(model)) == .unavailable(gptkPutBackWaits))
+    #expect(try !everyLine(model, shown, .gptk).contains { $0.contains("Ticking the row") })
 }
 
 @Test @MainActor func aGPTKBottlePutBackOffersTheTickOnceACrossOverGetsCuveesGPTK() async throws {
     let (model, _) = try await loaded(bottle(.gptk, putBack: true))
     model.setSelected(true, crossOver, in: .gptk)
     let shown = try #require(model.bottles.first)
-    #expect(model.eligibility(of: shown, in: .gptk).canTick)
-    #expect(model.bottleNotes(of: shown, in: .gptk).first == gptkPutBackTicks)
-    #expect(everyLine(model, shown, .gptk).filter { $0.hasPrefix("CrossOver put") } == [gptkPutBackTicks])
+    #expect(model.eligibility(of: shown, in: .gptk, on: try page(model)).canTick)
+    #expect(model.bottleNotes(of: shown, in: .gptk, on: try page(model)).first == gptkPutBackTicks)
+    #expect(try everyLine(model, shown, .gptk).filter { $0.hasPrefix("CrossOver put") } == [gptkPutBackTicks])
 }
 
 @Test @MainActor func aDXMTBottlePutBackWithNoCuveeDXMTSaysWhatHappenedAndTheStep() async throws {
     let (model, shown) = try await loaded(bottle(.dxmt, putBack: true))
-    #expect(model.eligibility(of: shown, in: .dxmt) == .unavailable(dxmtPutBackWaits))
-    #expect(!everyLine(model, shown, .dxmt).contains { $0.contains("Ticking the row") })
+    #expect(model.eligibility(of: shown, in: .dxmt, on: try page(model)) == .unavailable(dxmtPutBackWaits))
+    #expect(try !everyLine(model, shown, .dxmt).contains { $0.contains("Ticking the row") })
 }
 
 @Test @MainActor func aDXMTBottlePutBackOffersTheTickOnceACrossOverGetsCuveesDXMT() async throws {
     let (model, _) = try await loaded(bottle(.dxmt, putBack: true))
     model.setSelected(true, crossOver, in: .dxmt)
     let shown = try #require(model.bottles.first)
-    #expect(model.eligibility(of: shown, in: .dxmt).canTick)
-    #expect(model.bottleNotes(of: shown, in: .dxmt) == [dxmtPutBackTicks, model.nvidiaExtensionNote(of: shown)])
+    #expect(model.eligibility(of: shown, in: .dxmt, on: try page(model)).canTick)
+    #expect(
+        model.bottleNotes(of: shown, in: .dxmt, on: try page(model)) == [
+            dxmtPutBackTicks, model.nvidiaExtensionNote(of: shown),
+        ])
 }
 
 @Test @MainActor func aPutBackRowHeldForAnotherReasonOffersNoStep() async throws {
@@ -141,26 +151,26 @@ private func bottle(_ copier: DLLCopier, putBack: Bool, unreadable: String? = ni
     var cuvees = shippedCrossOver
     cuvees.gptk = .installed(version: "4.0 beta 3")
     let (model, shown) = try await loaded(bottle(.gptk, putBack: true, unreadable: "made-up error"), on: cuvees)
-    #expect(!model.eligibility(of: shown, in: .gptk).canTick)
-    #expect(model.putBackLine(of: shown, in: .gptk) == putBackAlone)
-    #expect(!everyLine(model, shown, .gptk).contains { $0.contains("Ticking the row") })
+    #expect(!model.eligibility(of: shown, in: .gptk, on: try page(model)).canTick)
+    #expect(model.putBackLine(of: shown, in: .gptk, on: try page(model)) == putBackAlone)
+    #expect(try !everyLine(model, shown, .gptk).contains { $0.contains("Ticking the row") })
 }
 
 @Test @MainActor func aBottleCrossOverPutNothingBackInHasNoPutBackLine() async throws {
     let (model, shown) = try await loaded(bottle(.gptk, putBack: false))
-    #expect(model.putBackLine(of: shown, in: .gptk) == nil)
-    #expect(model.bottleNotes(of: shown, in: .gptk).isEmpty)
+    #expect(model.putBackLine(of: shown, in: .gptk, on: try page(model)) == nil)
+    #expect(model.bottleNotes(of: shown, in: .gptk, on: try page(model)).isEmpty)
 }
 
 // MARK: - The NVIDIA extension
 
 @Test @MainActor func aDXMTBottlesDXMTRowAloneNotesTheNVIDIAExtension() async throws {
     let (model, shown) = try await loaded(bottle(.dxmt, putBack: false))
-    #expect(model.bottleNotes(of: shown, in: .dxmt) == [model.nvidiaExtensionNote(of: shown)])
-    #expect(model.bottleNotes(of: shown, in: .gptk).isEmpty)
+    #expect(model.bottleNotes(of: shown, in: .dxmt, on: try page(model)) == [model.nvidiaExtensionNote(of: shown)])
+    #expect(model.bottleNotes(of: shown, in: .gptk, on: try page(model)).isEmpty)
 }
 
 @Test @MainActor func aD3DMetalBottlesDXMTRowHasNoExtensionNote() async throws {
     let (model, shown) = try await loaded(bottle(.gptk, putBack: false))
-    #expect(model.bottleNotes(of: shown, in: .dxmt).isEmpty)
+    #expect(model.bottleNotes(of: shown, in: .dxmt, on: try page(model)).isEmpty)
 }
