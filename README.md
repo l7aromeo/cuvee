@@ -6,9 +6,14 @@
   <img src="assets/brand/banner.webp" alt="Cuvee: a champagne bubble of glass, lit gold from within, beside the name" width="1280" />
 </picture>
 
-A macOS app that patches Wine-based game runners so Windows games see the
-graphics setup they expect. It works on [CrossOver](https://www.codeweavers.com/crossover)
-and [Yaagl](https://github.com/yaagl/yet-another-anime-game-launcher).
+A macOS app that manages the Game Porting Toolkit and DXMT, and patches the
+Wine-based game runners [CrossOver](https://www.codeweavers.com/crossover)
+and [Yaagl](https://github.com/yaagl/yet-another-anime-game-launcher). On
+CrossOver it installs and updates the Game Porting Toolkit (D3DMetal) and
+DXMT, and patches CrossOver so games do not see `WINELOADER` and launcher
+apps keep the bottle's variables. On Yaagl it installs and updates DXMT.
+On both it can make every layer report the same NVIDIA card, so games
+offer features such as DLSS. It changes the runner, never a game.
 
 Get Cuvee from the [latest release](https://github.com/l7aromeo/cuvee/releases/latest): download
 `Cuvee-<version>.dmg` and follow [Install](#install). To build it yourself,
@@ -22,105 +27,24 @@ see [Build from source](#build-from-source).
 
 ## What it is for
 
-A graphics backend such as D3DMetal or DXMT presents the Apple GPU to a game
-as an NVIDIA card, but only through DXGI and NVAPI. Wine itself still tells
-Windows that the GPU is Apple's: in the device list, in `EnumDisplayDevices`
-and in WMI (`Win32_VideoController`). A game that asks there concludes that
-no NVIDIA card is present and hides features such as DLSS.
+- **Install and update the Game Porting Toolkit** (D3DMetal) in CrossOver,
+  from Apple, with your own Apple Account.
+- **Install and update DXMT** in CrossOver and Yaagl: a release or a recent
+  build of its main branch.
+- **Give games one NVIDIA card**, if you want: Wine, DXGI and NVAPI all report
+  the card you pick, so games offer features such as DLSS.
+- **Hide WINELOADER from games** in CrossOver, for games that turn NVIDIA
+  features off when they see Wine.
+- **Start launcher apps with the bottle's variables** in CrossOver, so a game
+  double-clicked in CrossOver keeps settings such as `ROSETTA_ADVERTISE_AVX`.
+- **Show what games are told**, layer by layer, for each runner and bottle,
+  with what is left to do.
 
-Cuvee makes them agree, and keeps the runner's graphics components current.
 Each runner has its own page; changes are queued and applied together.
 The window follows the Mac while it is open: a runner opened or quit, a
 bottle created or removed, or a runner's files changed by another tool
 show without Check Again, and a change queued for a runner that is running
 waits until it quits.
-
-- **Patch Wine.** Wine (`winemac.so`, `win32u.so`) reports an NVIDIA card,
-  and each bottle's settings give D3DMetal or DXMT the same one. Each
-  runner reports the card picked on its page, with driver 999.99: the
-  GeForce RTX 4090 unless the RTX 5090, 4070 or 4080 is picked. A runner
-  with no pick whose Wine is already patched as one of them, by Cuvee or
-  by an earlier tool Cuvee recognises, keeps it. Bottles are shared by
-  every CrossOver, so they get the card only while every CrossOver reports
-  the same one. CrossOver Preview 27 runs Arm bottles beside Intel ones,
-  each with its own Wine; Cuvee patches both, and a bottle's row says which
-  kind it is. On Yaagl, DXMT's settings (`dxmt.conf`) and its NVIDIA
-  mode are set too. Each Yaagl edition, such as Yaagl OS or Yaagl ZZZ OS,
-  has its own Wine and its own page.
-- **Install GPTK.** Apple's Game Porting Toolkit (D3DMetal), downloaded
-  from Apple with your own Apple Account and installed into CrossOver. The
-  picker offers Apple's five newest versions from 3.0 on, betas included,
-  and starts on the newest. Each D3DMetal bottle gets GPTK's `nvapi64.dll`
-  and `nvngx.dll`, and DLSS turned on as CrossOver's own setting does it
-  (`D3DM_ENABLE_METALFX=1` and `DXMT_ENABLE_NVEXT=1`, each where it sets
-  none) on macOS 26 or later. Without that switch D3DMetal reports an AMD
-  card. D3DMetal keeps its own list of games that get the Apple GPU while
-  DLSS is off; Cuvee leaves that list as it is and names those games in
-  the Log. With DLSS on and the bottle's card applied, they are told the
-  card like every other game. A bottle ticked on a CrossOver's page takes
-  that CrossOver's GPTK, as with DXMT below. D3DMetal does not run in Arm
-  bottles, as CrossOver's own Graphics menu shows, so GPTK leaves them
-  alone.
-- **Install DXMT.** A [DXMT](https://github.com/3Shain/dxmt) release, or a
-  recent build of its main branch, installed into CrossOver or Yaagl with an
-  NVAPI that reports the runner's card. When a build's NVAPI cannot be made
-  to report the picked card, the install reads "Partly done" and says why.
-  The picker starts on the newest release, or on Choose a build while the
-  runner holds a build DXMT no longer lists. A release newer than the newest
-  one offered, without an archive Cuvee can take, is named in the Log, with
-  why. The x86_64 and 32-bit builds are installed, and on a CrossOver that
-  runs Arm bottles the build's Arm files too, each NVAPI made to report the
-  card. A build without Arm files leaves Arm bottles on CrossOver's own
-  DXMT, which still works; the runner's page and each Arm bottle's row say
-  so, and installing a build that has Arm files gives them Cuvee's. Recent
-  builds have Arm files where DXMT's CI built them; on a CrossOver that runs
-  Arm bottles, the picker marks one without them "Intel only", and the Log
-  says why. Direct3D 12 is optional, and on CrossOver only; DXMT builds it
-  for Intel bottles, so Arm bottles get none, and the runner's page says so. Each DXMT bottle gets DXMT's `nvapi64.dll` and
-  `nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none, since games see
-  no NVAPI without it. Every CrossOver runs the same bottles, so each
-  CrossOver's page shows them as that CrossOver runs them, and a bottle
-  ticked on a page takes that CrossOver's DXMT, even one it already has with
-  no new build. Older DXMT builds, such as the one
-  CrossOver 26 ships, have an NVAPI that names no card; installing Cuvee's
-  DXMT replaces it.
-- **What games are told.** Each runner and bottle shows, layer by layer, the
-  card and driver that Wine's device list, DXGI and NVAPI tell games, each
-  driver written as NVIDIA writes it. When every layer tells the picked card
-  it says so, as in "Games are told RTX 4090". Otherwise "Left to do" lists
-  each layer that tells something else, such as the Apple GPU, an old driver
-  or no card at all, with one Queue button for each distinct fix. A layer
-  each bottle decides for itself, such as DXGI on CrossOver, is marked "per
-  bottle". A bottle whose only fix is on its runner points up to the
-  runner's section. A DXMT build whose NVAPI Cuvee cannot patch is still
-  read: the page says which card it names and offers to pick that card or
-  install another DXMT build. Where a CrossOver's Intel and Arm files tell
-  games different things, each gets its own reading, named for whose
-  bottles it is. In the sidebar, a runner as it shipped keeps a
-  grey dot, "Not changed by Cuvee", though its games are told the Apple GPU;
-  its page still lists what is left to do.
-- **Game compatibility.** On a CrossOver's page, the Game compatibility
-  row, right below GPU identity, has two switches, each with its own badge
-  and its own line saying what is queued, how the last run ended or why it
-  cannot be turned. Each turns on and off without touching the other.
-  Turning one off and applying puts CrossOver's own files back, as Restore
-  Originals does. CrossOver only.
-  - *Hide WINELOADER from games.* Wine tells every Windows program where its
-    loader is, in a variable named `WINELOADER`, and some games read it as
-    a sign of Wine and turn NVIDIA features off: Horizon Forbidden West
-    then offers no DLSS Frame Generation. The switch renames the variable
-    in Wine's `ntdll.so` and in each `dbghelp.dll`, and has CrossOver's
-    launcher (`bin/wine`) remove it before Wine starts. It reads on only
-    when every file hides it, and is off on a build Cuvee does not know.
-  - *Start launcher apps with the bottle's variables.* A game
-    double-clicked in CrossOver, or opened from its app in
-    `~/Applications/CrossOver`, starts through that launcher app, which
-    started without the bottle's variables, so a setting read only when a
-    program starts, such as `ROSETTA_ADVERTISE_AVX`, is lost; Run with
-    Options and Run Command are not affected. The switch adds a block to
-    `bin/wine` that starts the launcher app again with all of the bottle's
-    variables, once, when it lacks any of them or holds another value. It
-    is off on a launcher without the line the block goes after.
 
 Every change can be put back: Cuvee keeps the original of each file it
 replaces and restores it only onto the build it came from. It never writes
@@ -128,6 +52,115 @@ over a kept file it does not recognise, which may be another build's
 original: patching refuses and names that file. One exception: a
 DXMT folder another tool built and signed is replaced without being kept,
 because the vendor's files were already gone; the log says so.
+
+## How each part works
+
+### GPU identity
+
+A graphics backend such as D3DMetal or DXMT presents the Apple GPU to a game
+as an NVIDIA card, but only through DXGI and NVAPI. Wine itself still tells
+Windows that the GPU is Apple's: in the device list, in `EnumDisplayDevices`
+and in WMI (`Win32_VideoController`). A game that asks there concludes that
+no NVIDIA card is present and hides features such as DLSS.
+
+Wine (`winemac.so`, `win32u.so`) reports an NVIDIA card,
+and each bottle's settings give D3DMetal or DXMT the same one. Each
+runner reports the card picked on its page, with driver 999.99: the
+GeForce RTX 4090 unless the RTX 5090, 4070 or 4080 is picked. A runner
+with no pick whose Wine is already patched as one of them, by Cuvee or
+by an earlier tool Cuvee recognises, keeps it. Bottles are shared by
+every CrossOver, so they get the card only while every CrossOver reports
+the same one. CrossOver Preview 27 runs Arm bottles beside Intel ones,
+each with its own Wine; Cuvee patches both, and a bottle's row says which
+kind it is. On Yaagl, DXMT's settings (`dxmt.conf`) and its NVIDIA
+mode are set too. Each Yaagl edition, such as Yaagl OS or Yaagl ZZZ OS,
+has its own Wine and its own page.
+
+### Game Porting Toolkit
+
+Apple's Game Porting Toolkit (D3DMetal), downloaded
+from Apple with your own Apple Account and installed into CrossOver. The
+picker offers Apple's five newest versions from 3.0 on, betas included,
+and starts on the newest. Each D3DMetal bottle gets GPTK's `nvapi64.dll`
+and `nvngx.dll`, and DLSS turned on as CrossOver's own setting does it
+(`D3DM_ENABLE_METALFX=1` and `DXMT_ENABLE_NVEXT=1`, each where it sets
+none) on macOS 26 or later. Without that switch D3DMetal reports an AMD
+card. D3DMetal keeps its own list of games that get the Apple GPU while
+DLSS is off; Cuvee leaves that list as it is and names those games in
+the Log. With DLSS on and the bottle's card applied, they are told the
+card like every other game. A bottle ticked on a CrossOver's page takes
+that CrossOver's GPTK, as with DXMT below. D3DMetal does not run in Arm
+bottles, as CrossOver's own Graphics menu shows, so GPTK leaves them
+alone.
+
+### DXMT
+
+A [DXMT](https://github.com/3Shain/dxmt) release, or a
+recent build of its main branch, installed into CrossOver or Yaagl with an
+NVAPI that reports the runner's card. When a build's NVAPI cannot be made
+to report the picked card, the install reads "Partly done" and says why.
+The picker starts on the newest release, or on Choose a build while the
+runner holds a build DXMT no longer lists. A release newer than the newest
+one offered, without an archive Cuvee can take, is named in the Log, with
+why. The x86_64 and 32-bit builds are installed, and on a CrossOver that
+runs Arm bottles the build's Arm files too, each NVAPI made to report the
+card. A build without Arm files leaves Arm bottles on CrossOver's own
+DXMT, which still works; the runner's page and each Arm bottle's row say
+so, and installing a build that has Arm files gives them Cuvee's. Recent
+builds have Arm files where DXMT's CI built them; on a CrossOver that runs
+Arm bottles, the picker marks one without them "Intel only", and the Log
+says why. Direct3D 12 is optional, and on CrossOver only; DXMT builds it
+for Intel bottles, so Arm bottles get none, and the runner's page says so. Each DXMT bottle gets DXMT's `nvapi64.dll` and
+`nvngx.dll`, and `DXMT_ENABLE_NVEXT=1` where it sets none, since games see
+no NVAPI without it. Every CrossOver runs the same bottles, so each
+CrossOver's page shows them as that CrossOver runs them, and a bottle
+ticked on a page takes that CrossOver's DXMT, even one it already has with
+no new build. Older DXMT builds, such as the one
+CrossOver 26 ships, have an NVAPI that names no card; installing Cuvee's
+DXMT replaces it.
+
+### What games are told
+
+Each runner and bottle shows, layer by layer, the
+card and driver that Wine's device list, DXGI and NVAPI tell games, each
+driver written as NVIDIA writes it. When every layer tells the picked card
+it says so, as in "Games are told RTX 4090". Otherwise "Left to do" lists
+each layer that tells something else, such as the Apple GPU, an old driver
+or no card at all, with one Queue button for each distinct fix. A layer
+each bottle decides for itself, such as DXGI on CrossOver, is marked "per
+bottle". A bottle whose only fix is on its runner points up to the
+runner's section. A DXMT build whose NVAPI Cuvee cannot patch is still
+read: the page says which card it names and offers to pick that card or
+install another DXMT build. Where a CrossOver's Intel and Arm files tell
+games different things, each gets its own reading, named for whose
+bottles it is. In the sidebar, a runner as it shipped keeps a
+grey dot, "Not changed by Cuvee", though its games are told the Apple GPU;
+its page still lists what is left to do.
+
+### Game compatibility
+
+On a CrossOver's page, the Game compatibility
+row, right below GPU identity, has two switches, each with its own badge
+and its own line saying what is queued, how the last run ended or why it
+cannot be turned. Each turns on and off without touching the other.
+Turning one off and applying puts CrossOver's own files back, as Restore
+Originals does. CrossOver only.
+- *Hide WINELOADER from games.* Wine tells every Windows program where its
+  loader is, in a variable named `WINELOADER`, and some games read it as
+  a sign of Wine and turn NVIDIA features off: Horizon Forbidden West
+  then offers no DLSS Frame Generation. The switch renames the variable
+  in Wine's `ntdll.so` and in each `dbghelp.dll`, and has CrossOver's
+  launcher (`bin/wine`) remove it before Wine starts. It reads on only
+  when every file hides it, and is off on a build Cuvee does not know.
+- *Start launcher apps with the bottle's variables.* A game
+  double-clicked in CrossOver, or opened from its app in
+  `~/Applications/CrossOver`, starts through that launcher app, which
+  started without the bottle's variables, so a setting read only when a
+  program starts, such as `ROSETTA_ADVERTISE_AVX`, is lost; Run with
+  Options and Run Command are not affected. The switch adds a block to
+  `bin/wine` that starts the launcher app again with all of the bottle's
+  variables, once, when it lacks any of them or holds another value. It
+  is off on a launcher without the line the block goes after.
 
 ## What it changes on your Mac
 
