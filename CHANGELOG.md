@@ -4,6 +4,20 @@ What changed in each release of Cuvee, newest first. Entries are written in
 pull requests, as fragments in [changelog.d](changelog.d/README.md), and
 gathered here when a release is prepared.
 
+## [v0.3.0] - 2026-12-12
+
+### Fixed
+
+- **GPTK 4.0 beta 4 installs, its D3DMetal given the card in both its Intel and Arm code.** ([#242](https://github.com/l7aromeo/cuvee/pull/242), [#236](https://github.com/l7aromeo/cuvee/issues/236))
+
+### Added
+
+- **Arm bottles get GPTK where their CrossOver's Arm Wine loads D3DMetal, with Apple's CrossArchitecture beside it.** ([#242](https://github.com/l7aromeo/cuvee/pull/242), [#236](https://github.com/l7aromeo/cuvee/issues/236))
+
+### Changed
+
+- **A CrossOver that can't run Arm bottles leaves them off its page, and one line under its bottles names them.** ([#247](https://github.com/l7aromeo/cuvee/pull/247), [#237](https://github.com/l7aromeo/cuvee/issues/237))
+
 ## [v0.2.0] - 2026-12-11
 
 ### Fixed
