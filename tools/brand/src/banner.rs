@@ -27,7 +27,7 @@ pub const TEXT_FONT: &str = "DM Sans";
 const NAME_TRACKING: f32 = -3.0;
 const NAME: &str = "Cuvee";
 /// What Cuvee does, in one line.
-pub const TAGLINE: &str = "Makes Windows games on your Mac see an NVIDIA GPU.";
+pub const TAGLINE: &str = "Manage GPTK and DXMT, and patch CrossOver and Yaagl.";
 
 /// The colours one palette draws with.
 #[derive(Debug, Clone, Copy)]
