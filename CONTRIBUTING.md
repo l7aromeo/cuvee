@@ -194,10 +194,12 @@ kept in a temporary folder and removed afterwards. A suite named like a
 domain leaves an empty file in `~/Library/Preferences` on every run, since
 removing a domain does not delete its file.
 
-The disk image tests make small images of made-up files with `hdiutil` and
-attach them side by side, each under its own temporary folder. They detach
-every image they attach; one left behind by an interrupted run is detached
-by the next run.
+The disk image tests make small HFS+ images of made-up files with
+`hdiutil`, as Apple's GPTK image is (`diskutil image` makes no HFS+), and
+compress them with `diskutil image create`. They attach them side by side,
+each under its own temporary folder, with `hdiutil`, which checks an image's
+checksums, and eject them with `diskutil`. They detach every image they attach; one left behind by an
+interrupted run is detached by the next run.
 
 `just ax-probe` presses the sample window's sidebar rows through the
 accessibility API, as VoiceOver does, and fails on one that ignores the

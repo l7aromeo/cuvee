@@ -34,11 +34,8 @@ const GPTK_REMOTE_PATH: &str = "/Developer_Tools/Sample_Kit/Sample_Kit.dmg";
 /// The image's volume, and where GPTK's library folder is in it.
 const GPTK_VOLUME: &str = "GPTK";
 const GPTK_IMAGE_LIB: &str = "redist/lib";
-/// macOS's tool for disk images.
-const HDIUTIL: &str = "/usr/bin/hdiutil";
-/// The image's file system, and the compressed format Apple serves it in.
+/// The image's file system, as Apple's GPTK images have it.
 const IMAGE_FS: &str = "HFS+";
-const IMAGE_FORMAT: &str = "UDZO";
 /// Tells the image's DLLs from CrossOver's own, which are variant 1.
 const GPTK_IMAGE_VARIANT: u8 = 2;
 
@@ -139,31 +136,25 @@ fn gptk_release() -> GptkRelease {
 }
 
 /// A compressed image of the folder `fill` fills, in the disk's scratch
-/// folder. Made with `hdiutil create` as Apple's are, since `makehybrid`
-/// gives every file Finder information, which codesign refuses when the
-/// engine signs D3DMetal's framework.
+/// folder. Made with `hdiutil create` as Apple's are: `diskutil image
+/// create` makes no HFS+ image, and `makehybrid` gives every file Finder
+/// information, which codesign refuses when the engine signs D3DMetal's
+/// framework.
 fn apples_image(disk: &Disk, fill: impl FnOnce(&Path)) -> PathBuf {
     let dir = disk.scratch.join("gptk-image");
     let source = dir.join("source");
     std::fs::create_dir_all(&source).unwrap();
     fill(&source);
     let plain = dir.join("plain.dmg");
-    let status = Command::new(HDIUTIL)
-        .args(["create", "-quiet", "-fs", IMAGE_FS, "-volname", GPTK_VOLUME])
+    let mut create = Command::new(crate::fsx::HDIUTIL);
+    create
+        .args(["create", "-fs", IMAGE_FS, "-volname", GPTK_VOLUME])
         .arg("-srcfolder")
         .arg(&source)
-        .arg(&plain)
-        .status()
-        .unwrap();
-    assert!(status.success(), "hdiutil create failed");
+        .arg(&plain);
+    crate::dmg::testing::run(create);
     let image = dir.join(format!("{GPTK_VOLUME}.dmg"));
-    let status = Command::new(HDIUTIL)
-        .args(["convert", "-quiet", "-format", IMAGE_FORMAT, "-o"])
-        .arg(&image)
-        .arg(&plain)
-        .status()
-        .unwrap();
-    assert!(status.success(), "hdiutil convert failed");
+    crate::dmg::testing::compress(&plain, &image);
     image
 }
 

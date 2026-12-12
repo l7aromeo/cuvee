@@ -99,8 +99,8 @@ jobs:
   # slow to catch spreads over every shard instead of filling one.
   #
   # The shards start once Check has passed and run on macos-15 like it, at
-  # most two at a time. They need only Rust and the system's hdiutil and
-  # codesign.
+  # most two at a time. They need only Rust and the system's hdiutil,
+  # diskutil and codesign.
   mutants-shard:
     name: Mutants on changed lines (shard ${{ matrix.shard }}/3)
     if: github.event_name == 'pull_request'

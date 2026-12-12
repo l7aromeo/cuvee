@@ -1,8 +1,8 @@
 //! A disk image attached read-only with macOS's own `hdiutil`, under a
 //! folder of Cuvee's: checksums verified, hidden from the Finder, never
-//! opened. The attached image is a guard that detaches it when dropped, so
-//! every way out of an install leaves nothing mounted; [`sweep`] detaches
-//! what a crash left behind.
+//! opened, and ejected with `diskutil`. The attached image is a guard that
+//! detaches it when dropped, so every way out of an install leaves nothing
+//! mounted; [`sweep`] detaches what a crash left behind.
 
 use crate::fsx::fs;
 use std::io::Cursor;
@@ -10,17 +10,26 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
 
-/// hdiutil warns on every attach and detach that `diskutil image` is to
-/// replace it; that line says nothing about the call and is left out of
-/// messages. `diskutil image` is not on every macOS Cuvee supports.
+/// hdiutil warns on every attach that `diskutil image` is to replace it;
+/// that line says nothing about the call and is left out of messages. Why
+/// Cuvee attaches with hdiutil all the same is at [`crate::fsx::HDIUTIL`].
 const DEPRECATION_NOTE: &str = "is deprecated";
 /// Keys of `hdiutil -plist` answers.
 const SYSTEM_ENTITIES: &str = "system-entities";
 const MOUNT_POINT: &str = "mount-point";
 const DEV_ENTRY: &str = "dev-entry";
-/// A whole disk's device is this and a number; a partition's adds `s` and
-/// another number.
-const DISK_DEVICE: &str = "/dev/disk";
+/// Where hdiutil's answers put a disk's device; diskutil names the disk by
+/// what follows.
+const DEVICES: &str = "/dev/";
+/// Keys of `diskutil info -plist` answers: the volume's mount point, the
+/// kind of disk it is on, that disk, and why diskutil found none.
+const INFO_MOUNT_POINT: &str = "MountPoint";
+const BUS_PROTOCOL: &str = "BusProtocol";
+const PARENT_WHOLE_DISK: &str = "ParentWholeDisk";
+const ERROR_MESSAGE: &str = "ErrorMessage";
+/// The bus diskutil reports for an attached disk image, the only kind of
+/// disk [`detach`] ejects.
+const DISK_IMAGE_BUS: &str = "Disk Image";
 
 /// Why an image could not be attached, read or detached.
 #[derive(Debug, thiserror::Error)]
@@ -57,11 +66,13 @@ impl Attached {
             path: mount_root.to_path_buf(),
             source,
         })?;
-        let output = hdiutil(crate::fsx::hdiutil_attach(image, mount_root)).map_err(|why| {
-            DmgError::Attach {
-                image: image.to_path_buf(),
-                why,
-            }
+        let output = run(
+            crate::fsx::hdiutil_attach(image, mount_root),
+            crate::fsx::HDIUTIL,
+        )
+        .map_err(|why| DmgError::Attach {
+            image: image.to_path_buf(),
+            why,
         })?;
         let (mounts, disks) = attached_image(&output.stdout)?;
         match mounts.as_slice() {
@@ -73,7 +84,7 @@ impl Attached {
                 // Detaching its disks detaches the image whether or not a
                 // volume of it was mounted.
                 for disk in &disks {
-                    let _ = detach(disk);
+                    let _ = eject(mount_root, disk);
                 }
                 Err(DmgError::Attach {
                     image: image.to_path_buf(),
@@ -139,38 +150,88 @@ pub(crate) fn sweep(mount_root: &Path) -> Result<Vec<PathBuf>, DmgError> {
     Ok(detached)
 }
 
-/// Detaches the image mounted at `mount`, forcing it when a plain detach
-/// fails (a file still open in it).
+/// Ejects the image mounted at `mount`, forcing it when a plain eject
+/// fails (a file still open in it). Only a disk image's volume mounted
+/// exactly there is ejected, so no path can lead to another disk.
 pub(crate) fn detach(mount: &Path) -> Result<(), DmgError> {
-    let plain = hdiutil(crate::fsx::hdiutil_detach(mount, false));
-    if plain.is_ok() {
-        return Ok(());
-    }
-    hdiutil(crate::fsx::hdiutil_detach(mount, true))
-        .map(|_| ())
-        .map_err(|why| DmgError::Detach {
-            mount: mount.to_path_buf(),
-            why,
-        })
+    let failed = |why: String| DmgError::Detach {
+        mount: mount.to_path_buf(),
+        why,
+    };
+    // diskutil answers a volume it does not find with exit status 1 and
+    // the reason in the property list it prints all the same.
+    let answer = crate::fsx::diskutil_info(mount)
+        .and_then(crate::fsx::Program::output)
+        .map_err(|e| failed(format!("{} could not be run: {e}", crate::fsx::DISKUTIL)))?;
+    let disk = image_disk(&answer.stdout, mount).map_err(failed)?;
+    eject(mount, &disk).map_err(failed)
 }
 
-/// Runs hdiutil as fsx set it up; a failure is its message, without the
-/// deprecation note.
-fn hdiutil(hdiutil: std::io::Result<crate::fsx::Program>) -> Result<Output, String> {
-    let output = hdiutil
+/// Ejects `disk`, the whole disk of an image whose volume is at `mount`,
+/// unmounting it by force first when a plain eject is refused.
+fn eject(mount: &Path, disk: &str) -> Result<(), String> {
+    if run(
+        crate::fsx::diskutil_eject(mount, disk),
+        crate::fsx::DISKUTIL,
+    )
+    .is_ok()
+    {
+        return Ok(());
+    }
+    run(
+        crate::fsx::diskutil_unmount_forced(mount, disk),
+        crate::fsx::DISKUTIL,
+    )?;
+    run(
+        crate::fsx::diskutil_eject(mount, disk),
+        crate::fsx::DISKUTIL,
+    )
+    .map(|_| ())
+}
+
+/// The whole disk of the disk image whose volume is mounted at `mount`, in
+/// `diskutil info -plist`'s answer `plist`: refused when diskutil found no
+/// volume there, or one that is not a disk image's.
+fn image_disk(plist: &[u8], mount: &Path) -> Result<String, String> {
+    let value = plist::Value::from_reader(Cursor::new(plist))
+        .map_err(|e| format!("diskutil's answer could not be read: {e}"))?;
+    let info = value.as_dictionary();
+    let text = |key: &str| {
+        info.and_then(|i| i.get(key))
+            .and_then(plist::Value::as_string)
+    };
+    if let Some(why) = text(ERROR_MESSAGE) {
+        return Err(why.to_owned());
+    }
+    if text(INFO_MOUNT_POINT).map(Path::new) != Some(mount) {
+        return Err(format!("no volume is mounted at {}", mount.display()));
+    }
+    if text(BUS_PROTOCOL) != Some(DISK_IMAGE_BUS) {
+        return Err(format!("{} is not a disk image's volume", mount.display()));
+    }
+    text(PARENT_WHOLE_DISK)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("diskutil names no disk for {}", mount.display()))
+}
+
+/// Runs `tool` as fsx set it up; a failure is its message, without
+/// hdiutil's deprecation note.
+fn run(program: std::io::Result<crate::fsx::Program>, tool: &str) -> Result<Output, String> {
+    let output = program
         .map_err(|e| e.to_string())?
         .output()
-        .map_err(|e| format!("{} could not be run: {e}", crate::fsx::HDIUTIL))?;
+        .map_err(|e| format!("{tool} could not be run: {e}"))?;
     if output.status.success() {
         Ok(output)
     } else {
-        Err(failure(&output.stderr, output.status))
+        Err(failure(tool, &output.stderr, output.status))
     }
 }
 
-/// What a failed hdiutil call says: its stderr without blank lines and the
-/// deprecation note, or its exit status when nothing else is left.
-fn failure(stderr: &[u8], status: ExitStatus) -> String {
+/// What a failed call of `tool` says: its stderr without blank lines and
+/// hdiutil's deprecation note, or its exit status when nothing else is
+/// left.
+fn failure(tool: &str, stderr: &[u8], status: ExitStatus) -> String {
     let message: Vec<&str> = std::str::from_utf8(stderr)
         .unwrap_or_default()
         .lines()
@@ -178,27 +239,26 @@ fn failure(stderr: &[u8], status: ExitStatus) -> String {
         .filter(|line| !line.is_empty() && !line.contains(DEPRECATION_NOTE))
         .collect();
     if message.is_empty() {
-        format!("hdiutil failed ({status})")
+        let name = Path::new(tool).file_name().unwrap_or_default().display();
+        format!("{name} failed ({status})")
     } else {
         message.join(" ")
     }
 }
 
-/// The mount points and the whole-disk devices in an `attach -plist`
-/// answer.
-fn attached_image(plist: &[u8]) -> Result<(Vec<PathBuf>, Vec<PathBuf>), DmgError> {
+/// The mount points and the whole disks, as diskutil names them, in an
+/// `attach -plist` answer. A whole disk's device is `/dev/disk` and a
+/// number; a partition's adds `s` and another number.
+fn attached_image(plist: &[u8]) -> Result<(Vec<PathBuf>, Vec<String>), DmgError> {
     let value = plist::Value::from_reader(Cursor::new(plist))
         .map_err(|e| DmgError::Unreadable(e.to_string()))?;
     let dictionary = value.as_dictionary();
     let disks = entities(dictionary)
         .iter()
         .filter_map(|entity| entity.as_dictionary()?.get(DEV_ENTRY)?.as_string())
-        .filter(|device| {
-            device
-                .strip_prefix(DISK_DEVICE)
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        })
-        .map(PathBuf::from)
+        .filter_map(|device| device.strip_prefix(DEVICES))
+        .filter(|disk| crate::fsx::is_whole_disk(disk))
+        .map(str::to_owned)
         .collect();
     Ok((entity_mounts(dictionary), disks))
 }
@@ -225,7 +285,8 @@ fn entity_mounts(dictionary: Option<&plist::Dictionary>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Synthetic disk images for tests, made with `hdiutil create`.
+/// Synthetic disk images for tests: HFS+ like Apple's GPTK image, compressed
+/// with checksums as Apple serves it.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,
@@ -240,39 +301,56 @@ pub(crate) mod testing {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    /// An HFS+ image of the folder `build` fills, in `dir`. `makehybrid`
-    /// writes it directly, in a fraction of the seconds `create
-    /// -srcfolder` spends mounting a scratch image; mutation testing runs
-    /// every test once per mutant.
+    /// The file [`compressed_image`] holds, and its length: several of the
+    /// megabyte chunks a compressed image is cut into, so that most of
+    /// them hold nothing but this file. Damage there reaches no file
+    /// system structure, so only the image's checksums can catch it.
+    pub(crate) const DATA_FILE: &str = "data.bin";
+    const DATA_LEN: usize = 4 << 20;
+    /// The name `diskutil image create` takes for the compressed format
+    /// Apple serves its images in.
+    const COMPRESSED_FORMAT: &str = "UDZO";
+
+    /// Runs `command`, panicking with what it printed when it fails, so a
+    /// test or a sample disk that cannot be built says why.
+    pub(crate) fn run(mut command: Command) {
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{command:?} failed ({}): {} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+
+    /// An HFS+ image of the folder `build` fills, in `dir`. Apple's GPTK
+    /// image is HFS+, and diskutil makes no HFS+ image, so hdiutil does.
+    /// `makehybrid` writes it directly, in a fraction of the seconds
+    /// `create -srcfolder` spends mounting a scratch image; mutation
+    /// testing runs every test once per mutant.
     pub(crate) fn make_image(dir: &Path, name: &str, build: impl FnOnce(&Path)) -> PathBuf {
         let source = dir.join(format!("{name}-source"));
         crate::fsx::fs::create_dir_all(&source).unwrap();
         build(&source);
         let image = dir.join(format!("{name}.dmg"));
-        let status = Command::new(crate::fsx::HDIUTIL)
-            .args([
-                "makehybrid",
-                "-quiet",
-                "-hfs",
-                "-hfs-volume-name",
-                name,
-                "-o",
-            ])
+        let mut command = Command::new(crate::fsx::HDIUTIL);
+        command
+            .args(["makehybrid", "-hfs", "-hfs-volume-name", name, "-o"])
             .arg(&image)
-            .arg(&source)
-            .status()
-            .unwrap();
-        assert!(status.success(), "hdiutil makehybrid failed");
+            .arg(&source);
+        run(command);
         image
     }
 
     /// A compressed image with checksums, the kind Apple serves, in `dir`,
-    /// holding 64 KiB that do not compress, so the image is mostly data.
-    /// Converting takes seconds, so only the checksum test makes one.
+    /// holding [`DATA_FILE`]: [`DATA_LEN`] bytes that do not compress, in
+    /// `dir/Compressed-source` too. Converting takes seconds, so only the
+    /// checksum test makes one.
     pub(crate) fn compressed_image(dir: &Path) -> PathBuf {
         compressed(dir, "Compressed", |source| {
             let mut state = 0x2545_f491_4f6c_dd1d_u64;
-            let data: Vec<u8> = (0..65_536)
+            let data: Vec<u8> = (0..DATA_LEN)
                 .map(|_| {
                     state ^= state << 13;
                     state ^= state >> 7;
@@ -280,7 +358,7 @@ pub(crate) mod testing {
                     state.to_le_bytes()[0]
                 })
                 .collect();
-            crate::fsx::fs::write(source.join("data.bin"), data).unwrap();
+            crate::fsx::fs::write(source.join(DATA_FILE), data).unwrap();
         })
     }
 
@@ -289,14 +367,43 @@ pub(crate) mod testing {
     pub(crate) fn compressed(dir: &Path, name: &str, build: impl FnOnce(&Path)) -> PathBuf {
         let plain = make_image(dir, name, build);
         let image = dir.join(format!("{name}-udzo.dmg"));
-        let status = Command::new(crate::fsx::HDIUTIL)
-            .args(["convert", "-quiet", "-format", "UDZO", "-o"])
-            .arg(&image)
-            .arg(&plain)
-            .status()
-            .unwrap();
-        assert!(status.success(), "hdiutil convert failed");
+        compress(&plain, &image);
         image
+    }
+
+    /// Writes `plain` to `image` compressed, with checksums.
+    pub(crate) fn compress(plain: &Path, image: &Path) {
+        let mut command = Command::new(crate::fsx::DISKUTIL);
+        command
+            .args(["image", "create", "from", "--format", COMPRESSED_FORMAT])
+            .arg(plain)
+            .arg(image);
+        run(command);
+    }
+
+    /// Attaches `image` at `mount` without checking its checksums, as
+    /// `diskutil image attach` does, for tests that show what only the
+    /// checksums catch.
+    pub(crate) fn attach_unchecked(image: &Path, mount: &Path) {
+        let mut command = Command::new(crate::fsx::DISKUTIL);
+        command
+            .args([
+                "image",
+                "attach",
+                "--readOnly",
+                "--nobrowse",
+                "--mountPoint",
+            ])
+            .arg(mount)
+            .arg(image);
+        run(command);
+    }
+
+    /// Ejects the image mounted at `mount`.
+    pub(crate) fn eject(mount: &Path) {
+        let mut command = Command::new(crate::fsx::DISKUTIL);
+        command.arg("eject").arg(mount);
+        run(command);
     }
 
     /// macOS's tool that prints the kernel's mount table.
@@ -309,6 +416,8 @@ pub(crate) mod testing {
         pub(crate) device: PathBuf,
         /// Where it is mounted.
         pub(crate) mount: PathBuf,
+        /// How, as `mount` lists it: `hfs, local, read-only, nobrowse`.
+        pub(crate) options: String,
     }
 
     /// The volumes mounted under `dir` in the kernel's mount table, as
@@ -324,10 +433,11 @@ pub(crate) mod testing {
             .lines()
             .filter_map(|line| {
                 let (device, rest) = line.split_once(" on ")?;
-                let (path, _) = rest.rsplit_once(" (")?;
+                let (path, options) = rest.rsplit_once(" (")?;
                 Some(Volume {
                     device: PathBuf::from(device),
                     mount: PathBuf::from(path),
+                    options: options.trim_end_matches(')').to_owned(),
                 })
             })
             .filter(|volume| volume.mount.starts_with(&dir))

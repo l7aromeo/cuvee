@@ -10,7 +10,7 @@ use super::{SHARED, build_key, remove, root, shared, shared_in, sweep, sweep_wit
 use rustix::process::Pid;
 
 use crate::dmg::Attached;
-use crate::dmg::testing::{make_image, mounts_under};
+use crate::dmg::testing::{make_image, mounts_under, volumes_under};
 
 /// A process id no process can have: macOS's highest is 99999.
 const ENDED: u32 = 100_000;
@@ -335,12 +335,14 @@ fn an_image_left_mounted_in_a_folder_renamed_since_is_detached() {
     let attached = Attached::attach(&image, &folder.join("mounts")).unwrap();
     std::mem::forget(attached);
     // An earlier sweep that could not detach it claimed the folder anyway;
-    // hdiutil cannot detach a volume whose mount point has moved.
+    // Disk tools cannot unmount a volume whose mount point has moved.
     let claimed = root.join(format!("{ENDED}-removing-{ENDED}-stopped"));
     fs::rename(&folder, &claimed).unwrap();
-    assert_eq!(mounts_under(&root).len(), 1);
+    let [volume] = volumes_under(&root).try_into().unwrap();
     sweep(&root, own());
     assert_eq!(mounts_under(&root), Vec::<PathBuf>::new());
+    // Ejected, not only unmounted: the image no longer holds its device.
+    assert!(!volume.device.exists(), "{}", volume.device.display());
     assert_eq!(names(&root), Vec::<String>::new());
 }
 
@@ -410,7 +412,7 @@ fn a_leftover_that_cannot_go_fails_saying_how_to_clear_it() {
     for part in [
         format!("test leftovers in {} cannot be removed", folder.display()),
         "Permission denied".to_string(),
-        "`umount -f <mount>` and `hdiutil detach <device>`".to_string(),
+        "`umount -f <mount>` and `diskutil eject <device>`".to_string(),
         format!("chflags -R nouchg {}", folder.display()),
         format!("rm -rf {}", folder.display()),
     ] {

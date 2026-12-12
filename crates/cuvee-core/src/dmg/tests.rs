@@ -3,11 +3,15 @@
 
 use std::mem;
 
-use super::testing::{compressed_image, make_image, mounts_under};
+use super::testing::{
+    DATA_FILE, attach_unchecked, compressed_image, eject as eject_unchecked, make_image,
+    mounts_under, volumes_under,
+};
 use super::*;
+use crate::fsx::{DISKUTIL, HDIUTIL};
 use crate::testing::tempdir;
 
-/// An exit status of 1, as hdiutil fails with.
+/// An exit status of 1, as hdiutil and diskutil fail with.
 fn failed() -> ExitStatus {
     std::os::unix::process::ExitStatusExt::from_raw(1 << 8)
 }
@@ -21,7 +25,7 @@ fn a_failure_says_what_hdiutil_said_without_the_note_or_blank_lines() {
         "{NOTE_LINE}\n\n  hdiutil: attach failed - no mountable file systems  \n\nsecond line\n"
     );
     assert_eq!(
-        failure(stderr.as_bytes(), failed()),
+        failure(HDIUTIL, stderr.as_bytes(), failed()),
         "hdiutil: attach failed - no mountable file systems second line"
     );
 }
@@ -34,11 +38,15 @@ fn a_failure_with_nothing_but_the_note_gives_the_exit_status() {
         String::new(),
     ] {
         assert_eq!(
-            failure(stderr.as_bytes(), failed()),
+            failure(HDIUTIL, stderr.as_bytes(), failed()),
             "hdiutil failed (exit status: 1)",
             "{stderr:?}"
         );
     }
+    assert_eq!(
+        failure(DISKUTIL, b"", failed()),
+        "diskutil failed (exit status: 1)"
+    );
 }
 
 fn note(dir: &Path) {
@@ -60,6 +68,11 @@ fn an_image_is_attached_read_only_under_the_mount_root_and_detached() {
     assert_eq!(fs::read(mount.join("note.txt")).unwrap(), b"made up");
     assert!(fs::write(mount.join("new.txt"), b"x").is_err());
     assert_eq!(mounts_under(&root), [mount.as_path()]);
+    // Hidden from the Finder's sidebar and desktop. hdiutil opens no window
+    // for an image unless asked to (`-autoopen`), and nothing asks it.
+    let options = volumes_under(&root).remove(0).options;
+    assert!(options.contains("read-only"), "{options}");
+    assert!(options.contains("nobrowse"), "{options}");
     attached.detach().unwrap();
     assert_eq!(mounts_under(&root), Vec::<PathBuf>::new());
     assert!(!mount.exists());
@@ -74,6 +87,20 @@ fn dropping_the_guard_detaches_the_image() {
     drop(attached);
     assert_eq!(mounts_under(dir.path()), Vec::<PathBuf>::new());
     assert!(!mount.exists());
+}
+
+#[test]
+fn an_image_with_a_file_open_in_it_is_still_detached() {
+    let dir = tempdir();
+    let image = make_image(dir.path(), "Held", note);
+    let root = dir.path().join("mounts");
+    let attached = Attached::attach(&image, &root).unwrap();
+    let mount = attached.mount_point().to_path_buf();
+    let held = fs::File::open(mount.join("note.txt")).unwrap();
+    attached.detach().unwrap();
+    assert_eq!(mounts_under(&root), Vec::<PathBuf>::new());
+    assert!(!mount.exists());
+    drop(held);
 }
 
 #[test]
@@ -118,6 +145,15 @@ fn a_damaged_image_fails_its_checksum_and_is_not_attached() {
         *byte ^= 0x5a;
     }
     fs::write(&image, bytes).unwrap();
+    // The damage is in a chunk of the file's data, not in the file system
+    // or the image's own tables: unchecked, the image mounts and serves
+    // other bytes. Only the checksums can tell.
+    let unchecked = dir.path().join("unchecked");
+    attach_unchecked(&image, &unchecked);
+    let served = fs::read(unchecked.join(DATA_FILE));
+    eject_unchecked(&unchecked);
+    let written = fs::read(dir.path().join("Compressed-source").join(DATA_FILE)).unwrap();
+    assert!(served.is_ok_and(|served| served != written));
     let error = Attached::attach(&image, &dir.path().join("mounts")).unwrap_err();
     assert!(
         matches!(&error, DmgError::Attach { image: path, .. } if path == &image),
@@ -218,10 +254,13 @@ fn a_mount_root_that_cannot_be_listed_is_an_io_error_in_sweep() {
 #[test]
 fn detaching_what_is_not_attached_fails_and_says_so() {
     let dir = tempdir();
-    let error = detach(&dir.path().join("nothing")).unwrap_err();
-    assert!(
-        matches!(&error, DmgError::Detach { mount, .. } if mount == &dir.path().join("nothing"))
-    );
+    let nothing = dir.path().join("nothing");
+    let error = detach(&nothing).unwrap_err();
+    let DmgError::Detach { mount, why } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(mount, &nothing);
+    assert_eq!(why, &format!("Could not find disk: {}", nothing.display()));
 }
 
 #[test]
@@ -246,15 +285,13 @@ fn answers_are_read_for_their_mount_points_and_whole_disks() {
             entity("/dev/disk", None),
             entity("/dev/diskX", None),
             entity("/dev/rdisk3", None),
+            entity("disk11", None),
         ]
         .concat(),
     );
     let (mounts, disks) = attached_image(text.as_bytes()).unwrap();
     assert_eq!(mounts, [PathBuf::from("/tmp/m/dmg.x")]);
-    assert_eq!(
-        disks,
-        [PathBuf::from("/dev/disk9"), PathBuf::from("/dev/disk10")]
-    );
+    assert_eq!(disks, ["disk9", "disk10"]);
     assert_eq!(
         attached_image(answer("").as_bytes()).unwrap(),
         (vec![], vec![])
@@ -263,4 +300,62 @@ fn answers_are_read_for_their_mount_points_and_whole_disks() {
         attached_image(b"not a plist"),
         Err(DmgError::Unreadable(_))
     ));
+}
+
+#[test]
+fn the_disk_ejected_is_the_disk_image_mounted_exactly_there() {
+    let mount = Path::new("/tmp/m/dmg.x");
+    let answer = |entries: &[(&str, &str)]| {
+        let entries: String = entries
+            .iter()
+            .map(|(key, value)| format!("<key>{key}</key><string>{value}</string>"))
+            .collect();
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>{entries}</dict></plist>"#
+        )
+    };
+    let image = [
+        ("MountPoint", "/tmp/m/dmg.x"),
+        ("BusProtocol", "Disk Image"),
+        ("ParentWholeDisk", "disk9"),
+    ];
+    assert_eq!(
+        image_disk(answer(&image).as_bytes(), mount).unwrap(),
+        "disk9"
+    );
+    // diskutil found nothing there: its own words.
+    assert_eq!(
+        image_disk(
+            answer(&[
+                ("Error", "true"),
+                ("ErrorMessage", "Could not find disk: /tmp/m/dmg.x")
+            ])
+            .as_bytes(),
+            mount
+        )
+        .unwrap_err(),
+        "Could not find disk: /tmp/m/dmg.x"
+    );
+    // A folder inside a volume, which diskutil answers for that volume.
+    let mut inside = image;
+    inside[0] = ("MountPoint", "/tmp/m");
+    assert_eq!(
+        image_disk(answer(&inside).as_bytes(), mount).unwrap_err(),
+        "no volume is mounted at /tmp/m/dmg.x"
+    );
+    let mut internal = image;
+    internal[1] = ("BusProtocol", "Apple Fabric");
+    assert_eq!(
+        image_disk(answer(&internal).as_bytes(), mount).unwrap_err(),
+        "/tmp/m/dmg.x is not a disk image's volume"
+    );
+    assert_eq!(
+        image_disk(answer(&image[..2]).as_bytes(), mount).unwrap_err(),
+        "diskutil names no disk for /tmp/m/dmg.x"
+    );
+    let unreadable = image_disk(b"not a plist", mount).unwrap_err();
+    assert!(
+        unreadable.starts_with("diskutil's answer could not be read"),
+        "{unreadable}"
+    );
 }

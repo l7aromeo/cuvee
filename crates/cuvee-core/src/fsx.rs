@@ -127,8 +127,15 @@ pub(crate) const PERL: &str = "/usr/bin/perl";
 /// otherwise.
 pub(crate) const TAR: &str = "/usr/bin/tar";
 /// macOS's disk image tool. It needs no privileges to attach an image for
-/// the user.
+/// the user. Apple points to `diskutil image` instead, but Cuvee still
+/// attaches with it: `diskutil image attach` mounts an image whose
+/// checksums fail, and cancels one carrying a licence, as Apple's GPTK
+/// image does, when no one answers it.
 pub(crate) const HDIUTIL: &str = "/usr/bin/hdiutil";
+/// macOS's disk tool, which ejects an attached image.
+pub(crate) const DISKUTIL: &str = "/usr/sbin/diskutil";
+/// How diskutil names a whole disk: this and a number.
+const WHOLE_DISK: &str = "disk";
 
 /// A program set up with every argument it takes, ready to run. It offers
 /// nothing but [`Program::output`], so no caller adds an argument, a path
@@ -242,17 +249,53 @@ pub(crate) fn hdiutil_attach(image: &Path, mount_root: &Path) -> io::Result<Prog
     Ok(Program(command))
 }
 
-/// `hdiutil` detaching the image mounted at `target`, a folder or a disk,
-/// forced when `force` is set: refused when [`may_write`] refuses
-/// `target`.
-pub(crate) fn hdiutil_detach(target: &Path, force: bool) -> io::Result<Program> {
-    may_write(whole(target)?)?;
-    let mut command = Command::new(HDIUTIL);
-    command.arg("detach").arg(target);
-    if force {
-        command.arg("-force");
-    }
+/// `diskutil` answering, in a property list, what it knows of the volume
+/// mounted at `mount`.
+pub(crate) fn diskutil_info(mount: &Path) -> io::Result<Program> {
+    let mut command = Command::new(DISKUTIL);
+    command.args(["info", "-plist"]).arg(whole(mount)?);
     Ok(Program(command))
+}
+
+/// `diskutil` ejecting `disk`, the whole disk of the image mounted at
+/// `mount`, which it refuses while a file in it is open: refused when
+/// [`may_write`] refuses `mount`.
+pub(crate) fn diskutil_eject(mount: &Path, disk: &str) -> io::Result<Program> {
+    may_write(whole(mount)?)?;
+    let mut command = Command::new(DISKUTIL);
+    command.arg("eject").arg(whole_disk(disk)?);
+    Ok(Program(command))
+}
+
+/// `diskutil` unmounting every volume of `disk`, the whole disk of the
+/// image mounted at `mount`, even while a file in one is open: refused
+/// when [`may_write`] refuses `mount`.
+pub(crate) fn diskutil_unmount_forced(mount: &Path, disk: &str) -> io::Result<Program> {
+    may_write(whole(mount)?)?;
+    let mut command = Command::new(DISKUTIL);
+    command
+        .args(["unmountDisk", "force"])
+        .arg(whole_disk(disk)?);
+    Ok(Program(command))
+}
+
+/// Whether `name` names a whole disk as diskutil does: `disk` and a
+/// number, which cannot be read as an option or a path.
+pub(crate) fn is_whole_disk(name: &str) -> bool {
+    name.strip_prefix(WHOLE_DISK)
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `name`, if [`is_whole_disk`].
+fn whole_disk(name: &str) -> io::Result<&str> {
+    if is_whole_disk(name) {
+        Ok(name)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} is not a whole disk"),
+        ))
+    }
 }
 
 /// Process lister that ships with macOS; `comm` is the executable's path.

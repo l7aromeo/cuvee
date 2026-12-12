@@ -250,6 +250,9 @@ fn every_way_to_change_a_file_is_refused_outside_the_disk() {
     assert_eq!(std::fs::read(&inside).unwrap(), b"in");
 }
 
+/// A whole disk as diskutil names one.
+const DISK: &str = "disk9";
+
 /// Every program fsx sets up, each with the path it changes as `changed`
 /// and any it only reads as `read`.
 fn programs(read: &Path, changed: &Path) -> Vec<(&'static str, std::io::Result<Program>)> {
@@ -259,8 +262,11 @@ fn programs(read: &Path, changed: &Path) -> Vec<(&'static str, std::io::Result<P
         ("ditto_unzip", ditto_unzip(read, changed)),
         ("tar_extract", tar_extract(read, changed)),
         ("hdiutil_attach", hdiutil_attach(read, changed)),
-        ("hdiutil_detach", hdiutil_detach(changed, false)),
-        ("hdiutil_detach forced", hdiutil_detach(changed, true)),
+        ("diskutil_eject", diskutil_eject(changed, DISK)),
+        (
+            "diskutil_unmount_forced",
+            diskutil_unmount_forced(changed, DISK),
+        ),
     ]
 }
 
@@ -292,12 +298,13 @@ fn a_program_is_handed_only_full_paths() {
     let option = Path::new("--help");
     let mut results = programs(full, option);
     results.extend(programs(option, full).into_iter().filter(|(program, _)| {
-        // codesign_sign and hdiutil_detach take only the one path.
-        !program.starts_with("codesign") && !program.starts_with("hdiutil_detach")
+        // codesign_sign and the diskutil programs take only the one path.
+        !program.starts_with("codesign") && !program.starts_with("diskutil")
     }));
     results.push(("codesign_verify", codesign_verify(option)));
     results.push(("codesign_verify_apple", codesign_verify_apple(option)));
-    assert_eq!(results.len(), 13);
+    results.push(("diskutil_info", diskutil_info(option)));
+    assert_eq!(results.len(), 14);
     for (program, result) in results {
         let error = result.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{program}");
@@ -305,6 +312,33 @@ fn a_program_is_handed_only_full_paths() {
             error.to_string().contains("--help is not a full path"),
             "{program}: {error}"
         );
+    }
+}
+
+#[test]
+fn diskutil_is_handed_only_a_whole_disk() {
+    let mount = Path::new("/");
+    for name in [
+        "disk",
+        "disk9s1",
+        "diskX",
+        "/dev/disk9",
+        "-force",
+        "rdisk9",
+        "",
+    ] {
+        for result in [
+            diskutil_eject(mount, name),
+            diskutil_unmount_forced(mount, name),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name}");
+            assert_eq!(error.to_string(), format!("{name} is not a whole disk"));
+        }
+    }
+    for name in ["disk0", "disk9", "disk123"] {
+        assert!(diskutil_eject(mount, name).is_ok(), "{name}");
+        assert!(diskutil_unmount_forced(mount, name).is_ok(), "{name}");
     }
 }
 
