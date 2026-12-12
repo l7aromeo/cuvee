@@ -2,11 +2,14 @@ import CuveeIdentifiers
 import XCTest
 
 /// A CrossOver that runs Arm bottles beside Intel ones: each bottle's row
-/// names its processor, an Arm bottle on D3DMetal says GPTK leaves it
-/// alone, and one beside CrossOver's own Arm DXMT shows that as its state
-/// with the way to Cuvee's. One on DXVK, which no component changes, has no
-/// row, as any DXVK bottle. The armBottles sample has these on CrossOver
-/// Preview, whose DXMT is Cuvee's for Intel bottles alone.
+/// names its processor, an Arm bottle on D3DMetal takes GPTK where the
+/// CrossOver loads D3DMetal in Arm bottles, and one beside CrossOver's own
+/// Arm DXMT shows that as its state with the way to Cuvee's. One on DXVK,
+/// which no component changes, has no row, as any DXVK bottle. The
+/// armBottles sample has these on CrossOver Preview, which loads D3DMetal
+/// in Arm bottles and whose DXMT is Cuvee's for Intel bottles alone. Its
+/// CrossOver is 26.3, which runs no Arm bottles: its page leaves them out
+/// and names them.
 final class ArmBottleTests: UITestCase {
     static let crossOver = "CrossOver"
     static let preview = "CrossOver Preview"
@@ -15,7 +18,11 @@ final class ArmBottleTests: UITestCase {
     /// How a bottle's row names its processor and backend.
     static let armDXMT = "Arm · DXMT"
     static let intelDXMT = "Intel · DXMT"
-    /// What the Arm D3DMetal bottle's GPTK row says.
+    /// What the Arm D3DMetal bottle's GPTK row says on CrossOver Preview,
+    /// which loads D3DMetal in Arm bottles but has no GPTK of Cuvee's yet.
+    static let gptkFromPreview =
+        "Copies Cuvee's GPTK from CrossOver Preview: tick Game Porting Toolkit in Components first."
+    /// What it would say on a CrossOver that does not load D3DMetal there.
     static let gptkNotInArm = "D3DMetal does not run in Arm bottles, so GPTK leaves this bottle alone."
     /// What the Arm DXMT bottle's DXMT row says.
     static let keeps =
@@ -33,13 +40,35 @@ final class ArmBottleTests: UITestCase {
             app.staticTexts.containing(Self.armDXMT).waitForExistence(timeout: Self.timeout),
             "no bottle row names its processor")
         XCTAssertTrue(app.staticTexts.containing(Self.intelDXMT).exists, "the Intel bottle is not named so")
-        XCTAssertTrue(app.staticTexts.showing(Self.gptkNotInArm).exists, "the Arm D3DMetal bottle's GPTK row")
+        XCTAssertTrue(app.staticTexts.showing(Self.gptkFromPreview).exists, "the Arm D3DMetal bottle's GPTK row")
+        XCTAssertFalse(app.staticTexts.showing(Self.gptkNotInArm).exists, "GPTK leaves an Arm bottle alone")
         XCTAssertTrue(app.staticTexts.showing(Self.keeps).exists, "the Arm DXMT bottle does not show its state")
         XCTAssertFalse(app.staticTexts.showing(Self.armDXVK).exists, "the Arm DXVK bottle has a row")
         // Readings arrive after the rows.
         XCTAssertTrue(
             app.staticTexts.containing(Self.forArm).waitForExistence(timeout: Self.timeout),
             "no reading names Arm bottles")
+    }
+
+    /// What CrossOver 26.3's page says under its bottles of the Arm ones
+    /// with rows it leaves out.
+    static let armNotShown = "Arm D3DMetal and Arm DXMT are not shown: CrossOver 26.3 can't run Arm bottles."
+    static let intelDXMTBottle = "Intel DXMT"
+
+    func testACrossOverThatRunsNoArmBottlesLeavesThemOutAndNamesThem() throws {
+        let app = try launchListed(["--sample=armBottles"], runners: Self.runners)
+        app.buttons.labeled(Self.crossOver).click()
+        XCTAssertTrue(
+            app.staticTexts.showing(Self.armNotShown).waitForExistence(timeout: Self.timeout),
+            "CrossOver's page does not name the Arm bottles it leaves out")
+        XCTAssertTrue(app.staticTexts.showing(Self.intelDXMTBottle).exists, "the Intel bottle is not on the page")
+        XCTAssertFalse(app.staticTexts.containing(Self.armDXMT).exists, "an Arm bottle has a row")
+        // CrossOver Preview runs them: its page shows them and no such line.
+        app.buttons.labeled(Self.preview).click()
+        XCTAssertTrue(
+            app.staticTexts.containing(Self.armDXMT).waitForExistence(timeout: Self.timeout),
+            "CrossOver Preview's page lost its Arm bottles")
+        XCTAssertFalse(app.staticTexts.showing(Self.armNotShown).exists, "CrossOver Preview's page hides them")
     }
 
     /// A bottle shared by both CrossOvers, which takes the DXMT of the page

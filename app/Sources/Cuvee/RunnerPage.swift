@@ -96,7 +96,7 @@ struct RunnerPage: View {
     /// What on this page is shared beyond this runner, said once here
     /// rather than under each control.
     private var scope: String? {
-        guard runner.kind.hasBottles, !model.pageBottles(of: runner.kind).isEmpty else { return nil }
+        guard runner.kind.hasBottles, !model.pageBottles(on: runner).isEmpty else { return nil }
         return "Bottles are shared by every \(runner.kind.title) install. "
             + "Here, each shows what games see when this \(runner.kind.title) runs it."
     }
@@ -258,7 +258,7 @@ private struct ComponentRow: View {
     private var details: [String] {
         switch section {
         case .wine:
-            runner.wineDetails + [BottleIdentityText.summary(model, runner.kind)].compactMap { $0 }
+            runner.wineDetails + [BottleIdentityText.summary(model, runner)].compactMap { $0 }
         case .gptk:
             [
                 RunnerText.gptkOriginalNote(runner), RunnerText.gptkFoldersNote(runner.gptkFolders),
@@ -274,7 +274,8 @@ private struct ComponentRow: View {
 
 /// The bottles of one runner family, each with a row per component it can
 /// take. CrossOver's bottles are shared by every CrossOver install, so the
-/// same bottles show on each CrossOver page.
+/// same bottles show on each CrossOver page, but for Arm bottles on the page
+/// of one without Arm Wine, which a line under them names.
 struct BottlesCard: View {
     @Bindable var model: AppModel
     /// The page's runner: its family's bottles are shown, each as it runs
@@ -283,20 +284,18 @@ struct BottlesCard: View {
     /// The row on this page that shows the running download, if a bottle's.
     let downloadRow: ResultKey?
 
-    private var kind: RunnerKind { runner.kind }
-
     var body: some View {
         Card(
             title: "Bottles",
             // The empty state carries its own buttons.
-            trailing: model.bottlesEmptyNote(of: kind) != nil
+            trailing: model.bottlesEmptyNote(on: runner) != nil
                 ? nil
                 : AnyView(
                     Button("Choose Bottle…") { chooseBottle() }
                         .controlSize(.small)
                         .disabled(model.run.isRunning))
         ) {
-            if let empty = model.bottlesEmptyNote(of: kind) {
+            if let empty = model.bottlesEmptyNote(on: runner) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(empty)
                         .foregroundStyle(Palette.ink)
@@ -317,14 +316,28 @@ struct BottlesCard: View {
                     BottleRow(model: model, runner: runner, bottle: bottle, downloadRow: downloadRow)
                 }
             }
+            // Under the list: the bottles left off it, since this runner
+            // cannot run them.
+            if let hidden = model.hiddenArmBottlesNote(on: runner) {
+                RowSeparator()
+                // Its icon at the card's edge, as a bottle's name is.
+                Note(text: hidden, symbol: "info.circle", tint: .secondary)
+                    .padding(.leading, -22)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            }
         }
     }
 
-    private var bottles: [Bottle] { model.pageBottles(of: kind) }
+    private var bottles: [Bottle] { model.pageBottles(on: runner) }
 
     private func chooseBottle() {
         Task {
-            if let url = await OpenPanel.chooseBottle(in: model.panelFolder(.bottle)) { await model.addBottle(at: url) }
+            let (model, runner) = (model, runner)
+            let folder = model.panelFolder(.bottle)
+            if let url = await OpenPanel.chooseBottle(in: folder, offers: { model.canPickBottle(at: $0, on: runner) }) {
+                await model.addBottle(at: url)
+            }
         }
     }
 }

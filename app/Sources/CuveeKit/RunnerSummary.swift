@@ -36,7 +36,7 @@ extension AppModel {
     /// family, and each of their pages shows them, so each counts them.
     public func queuedCount(of runner: Runner) -> Int {
         let ownRows = PatchSection.allCases.filter { isSelected(runner.path, in: $0) }.count
-        let bottleRows = pageBottles(of: runner.kind).reduce(0) { count, bottle in
+        let bottleRows = pageBottles(on: runner).reduce(0) { count, bottle in
             count + PatchSection.allCases.filter { isSelected(bottle.path, in: $0) }.count
         }
         return ownRows + bottleRows
@@ -47,7 +47,7 @@ extension AppModel {
     public func gamesAreToldAnotherCard(on runner: Runner) -> Bool {
         let readings =
             [gamesSee[runner.path]?.value]
-            + pageBottles(of: runner.kind).map { gamesSee(of: $0, on: runner)?.value }
+            + pageBottles(on: runner).map { gamesSee(of: $0, on: runner)?.value }
         return readings.contains { $0?.tellsAnother ?? false }
     }
 
@@ -199,5 +199,34 @@ extension AppModel {
             bottle.runner == kind
                 && (bottle.unreadable != nil || PatchSection.allCases.contains { bottles(in: $0).contains(bottle) })
         }
+    }
+
+    /// The bottles `runner`'s page shows: its family's, but for those it
+    /// cannot run, which are Arm bottles where it has no Arm Wine.
+    public func pageBottles(on runner: Runner) -> [Bottle] {
+        pageBottles(of: runner.kind).filter(runner.runs)
+    }
+
+    /// The bottles of `runner`'s family it cannot run and so leaves off its
+    /// page, though they have rows on others.
+    public func hiddenArmBottles(on runner: Runner) -> [Bottle] {
+        pageBottles(of: runner.kind).filter { !runner.runs($0) }
+    }
+
+    /// Every bottle of `runner`'s family it can run, with a row or not.
+    public func runnableBottles(on runner: Runner) -> [Bottle] {
+        bottles.filter(runner.runs)
+    }
+
+    /// Whether the bottle picker on `runner`'s page offers the folder at
+    /// `url`: not an Arm bottle Cuvee has read where `runner` has no Arm
+    /// Wine. A folder it has not read is offered, since reading one takes
+    /// the engine, which the picker cannot wait for.
+    public func canPickBottle(at url: URL, on runner: Runner) -> Bool {
+        let folder = url.standardizedFileURL.pathComponents
+        guard let bottle = bottles.first(where: { $0.path.standardizedFileURL.pathComponents == folder }) else {
+            return true
+        }
+        return bottle.arch != .arm || runner.armBottles
     }
 }

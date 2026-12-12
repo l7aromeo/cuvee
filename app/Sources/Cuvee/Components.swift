@@ -51,8 +51,9 @@ enum BottleIdentityText {
     }
 
     /// One sentence for the info popover on what each bottle reports.
-    static func summary(_ model: AppModel, _ kind: RunnerKind) -> String? {
-        let parts = bottles(model, kind).map { bottle in
+    static func summary(_ model: AppModel, _ runner: Runner) -> String? {
+        let kind = runner.kind
+        let parts = model.runnableBottles(on: runner).map { bottle in
             switch bottle.identity {
             case .set: "\(bottle.name) reports the same card"
             case .ownValues(let keys): "\(bottle.name) keeps its own \(keys.joined(separator: ", "))"
@@ -63,10 +64,6 @@ enum BottleIdentityText {
         }
         guard !parts.isEmpty else { return nil }
         return "\(kind.title) bottles follow this patch. " + parts.joined(separator: "; ") + "."
-    }
-
-    private static func bottles(_ model: AppModel, _ kind: RunnerKind) -> [Bottle] {
-        model.bottles.filter { $0.runner == kind }
     }
 }
 

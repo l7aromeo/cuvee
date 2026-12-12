@@ -470,15 +470,34 @@ enum OpenPanel {
         return await run(panel)
     }
 
-    /// A bottle folder.
-    static func chooseBottle(in folder: URL?) async -> URL? {
+    /// A bottle folder; `offers` says which folders can be picked, so a
+    /// page leaves out the bottles its runner cannot run.
+    static func chooseBottle(in folder: URL?, offers: @escaping @MainActor (URL) -> Bool) async -> URL? {
         let panel = NSOpenPanel()
         panel.message = "Choose a bottle folder (the one that holds drive_c)"
         panel.prompt = "Choose"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.directoryURL = folder
-        return await run(panel)
+        // The panel holds its delegate weakly: this keeps it while it runs.
+        let filter = PickFilter(offers: offers)
+        panel.delegate = filter
+        let picked = await run(panel)
+        withExtendedLifetime(filter) {}
+        return picked
+    }
+
+    /// Greys out the folders a panel does not offer.
+    private final class PickFilter: NSObject, NSOpenSavePanelDelegate {
+        let offers: @MainActor (URL) -> Bool
+
+        init(offers: @escaping @MainActor (URL) -> Bool) {
+            self.offers = offers
+        }
+
+        func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
+            offers(url)
+        }
     }
 
     private static func run(_ panel: NSOpenPanel) async -> URL? {

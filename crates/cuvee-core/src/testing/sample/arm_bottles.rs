@@ -1,11 +1,12 @@
-//! armBottles: two CrossOvers that run Arm bottles beside Intel ones, as
-//! CrossOver 27 does. CrossOver Preview ships DXMT with Arm files and has
-//! Cuvee's identity and a DXMT release without them, so its Intel bottles
-//! run Cuvee's DXMT while its Arm bottles keep CrossOver's own, which
-//! tells games another card. CrossOver ships DXMT without Arm files. The
-//! bottles: an Intel and an Arm one on DXMT, and Arm ones on D3DMetal,
-//! which CrossOver does not run there, and on DXVK, which no component
-//! changes, so a runner's page gives it no row.
+//! armBottles: CrossOver Preview runs Arm bottles beside Intel ones and
+//! loads D3DMetal in them, as CrossOver 27.0.0.41428 does; CrossOver is
+//! 26.3, which has no Arm Wine and so runs none, and its page leaves them
+//! out. CrossOver Preview ships DXMT with Arm files and has Cuvee's
+//! identity and a DXMT release without them, so its Intel bottles run
+//! Cuvee's DXMT while its Arm bottles keep CrossOver's own, which tells
+//! games another card. The bottles: an Intel and an Arm one on DXMT, an Arm
+//! one on D3DMetal, and one on DXVK, which no component changes, so a
+//! runner's page gives it no row.
 
 use super::*;
 use crate::crossover::testing::with_arm64_wine;
@@ -27,11 +28,17 @@ const DXVK_ENV: &str = "\"CX_GRAPHICS_BACKEND\" = \"dxvk\"\n";
 const ARM_WINE_ARCH: &str = "arm64";
 
 pub(super) fn arm_bottles(disk: &Disk) {
-    let crossover = shipped_crossover(disk, CROSSOVER);
-    with_arm64_wine(&crossover);
-    d3dmetal_in_arm(&crossover);
+    disk.crossover(&CrossOverSpec {
+        name: CROSSOVER,
+        version: RELEASE_VERSION,
+        wine: RELEASE_WINE,
+        known_wine: true,
+        gptk: &[(APPLE_GPTK, D3dmetal::Known(D3dmetalBuild::V3))],
+        dxmt: Some(Dll::shipped()),
+    });
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
     with_arm64_wine(&preview);
+    d3dmetal_in_arm(&preview);
     disk.vendor_dxmt_arm64(&CrossOverAt(&preview).lib().join("dxmt"));
     let intel = disk.crossover_bottle(INTEL_DXMT, &[DXMT_ENV, NVEXT_ENV].concat());
     let arm = disk.crossover_bottle_on(ARM_WINE_ARCH, ARM_DXMT, &[DXMT_ENV, NVEXT_ENV].concat());

@@ -57,15 +57,11 @@ public struct UnsupportedPart: Sendable, Hashable {
         file.map { "\(part) is not supported yet: \($0.file): \($0.detail)" }
     }
 
-    /// The Wine of `runner`, named with its version's first two numbers,
-    /// as in "CrossOver 26.3's Wine".
+    /// The Wine of `runner`, named with its release, as in "CrossOver
+    /// 26.3's Wine".
     public static func wine(of runner: Runner) -> String {
-        let version = runner.version.map { $0.split(separator: ".").prefix(shortVersionParts).joined(separator: ".") }
-        return "\([runner.name, version].compactMap { $0 }.joined(separator: " "))'s Wine"
+        "\(runner.nameWithRelease)'s Wine"
     }
-
-    /// A release's own number, as people say it: "26.3" of "26.3.0.41303".
-    private static let shortVersionParts = 2
 
     /// The D3DMetal of the GPTK folder `folder`, as in "D3DMetal 3.0
     /// (apple_gptk3)".

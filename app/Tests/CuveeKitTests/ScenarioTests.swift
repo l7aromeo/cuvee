@@ -114,7 +114,7 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
             == "No bottle uses D3DMetal yet. In CrossOver, set a bottle's graphics backend to D3DMetal.")
     #expect(model.usageNote(of: preview, in: .dxmt) != nil)
     #expect(
-        model.bottlesEmptyNote(of: .crossover) == "No CrossOver bottles yet. Create one in CrossOver, then come back.")
+        model.bottlesEmptyNote(on: preview) == "No CrossOver bottles yet. Create one in CrossOver, then come back.")
 }
 
 @Test @MainActor func bottlesOnOtherBackendsAreToldHowToUseOneOfCuvees() async {
@@ -123,7 +123,7 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
         sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     #expect(
-        model.bottlesEmptyNote(of: .crossover)
+        model.bottlesEmptyNote(on: crossOver)
             == "None of your CrossOver bottles uses D3DMetal or DXMT. In CrossOver, set a bottle's graphics backend "
             + "to one of them.")
 }
@@ -144,7 +144,7 @@ private func bottle(_ name: String, _ backend: GraphicsBackend) -> Bottle {
     let preview = try runner(model, Sample.crossOverPreview)
     #expect(model.usageNote(of: preview, in: .gptk) == nil)
     #expect(model.usageNote(of: preview, in: .dxmt) == nil)
-    #expect(model.bottlesEmptyNote(of: .crossover) == nil)
+    #expect(model.bottlesEmptyNote(on: preview) == nil)
 }
 
 // MARK: - Yaagl editions
