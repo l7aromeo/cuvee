@@ -30,7 +30,7 @@ sha2 = "0.11"
 tempfile = { version = "3", optional = true }
 thiserror = { workspace = true }
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default", "gzip"] }
-x509-cert = { version = "0.2", features = ["builder"] }
+x509-cert = { version = "0.3", features = ["builder"] }
 xattr = "1"
 
 [dev-dependencies]
