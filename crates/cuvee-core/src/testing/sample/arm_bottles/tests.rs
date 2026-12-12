@@ -6,13 +6,14 @@ use crate::runner::Arch;
 use crate::testing::sample::tests::{built, names, runner};
 
 #[test]
-fn arm_bottles_has_two_crossovers_running_arm_bottles_and_one_with_arm_dxmt() {
+fn arm_bottles_has_one_crossover_running_arm_bottles_with_arm_dxmt_and_one_running_none() {
     let (_dir, engine) = built("armBottles");
     let runners = engine.runners();
     assert_eq!(names(&runners), [CROSSOVER, CROSSOVER_PREVIEW, YAAGL_OS]);
-    for name in [CROSSOVER, CROSSOVER_PREVIEW] {
-        assert!(runner(&runners, name).arm_bottles, "{name}");
-    }
+    let crossover = runner(&runners, CROSSOVER);
+    assert!(!crossover.arm_bottles);
+    assert_eq!(crossover.version.as_deref(), Some(RELEASE_VERSION));
+    assert!(runner(&runners, CROSSOVER_PREVIEW).arm_bottles);
     let preview = engine
         .dxmt_view(&runner(&runners, CROSSOVER_PREVIEW).path)
         .unwrap();
@@ -108,41 +109,31 @@ fn arm_bottles_tells_intel_and_arm_bottles_apart() {
     }
 }
 
-/// CrossOver loads D3DMetal in Arm bottles, with its own Arm GPTK files,
-/// as 27.0.0.41428 does; CrossOver Preview does not, as 27.0.0.41303.
+/// CrossOver Preview loads D3DMetal in Arm bottles, with its own Arm GPTK
+/// files, as 27.0.0.41428 does; CrossOver, as 26.3, runs no Arm bottles.
 #[test]
-fn arm_bottles_has_one_crossover_that_loads_d3dmetal_in_arm_bottles() {
+fn arm_bottles_has_a_crossover_preview_that_loads_d3dmetal_in_arm_bottles() {
     let (_dir, engine) = built("armBottles");
     let runners = engine.runners();
-    let crossover = runner(&runners, CROSSOVER);
-    assert!(crossover.d3dmetal_in_arm);
-    let current = crossover
+    let preview = runner(&runners, CROSSOVER_PREVIEW);
+    assert!(preview.d3dmetal_in_arm);
+    let current = preview
         .gptk
         .iter()
         .find(|g| g.kind == crate::GptkKind::Current)
         .unwrap();
     assert!(current.serves_arm);
     assert!(current.cross_architecture.is_some());
-    assert!(!runner(&runners, CROSSOVER_PREVIEW).d3dmetal_in_arm);
+    assert!(!runner(&runners, CROSSOVER).d3dmetal_in_arm);
     let arm = engine
         .bottles()
         .unwrap()
         .into_iter()
         .find(|b| b.name == ARM_D3DMETAL)
         .unwrap();
-    let dxgi = |app: &Path| {
-        let seen = engine
-            .games_see_bottle(&arm.dir, app, Card::Rtx5090)
-            .unwrap();
-        seen.layers
-            .into_iter()
-            .find(|r| r.layer == Layer::Dxgi)
-            .unwrap()
-            .why_unknown
-    };
-    assert_eq!(dxgi(&crossover.path), None);
-    assert_eq!(
-        dxgi(&runner(&runners, CROSSOVER_PREVIEW).path).as_deref(),
-        Some("D3DMetal does not run in Arm bottles.")
-    );
+    let seen = engine
+        .games_see_bottle(&arm.dir, &preview.path, Card::Rtx5090)
+        .unwrap();
+    let dxgi = seen.layers.iter().find(|r| r.layer == Layer::Dxgi).unwrap();
+    assert_eq!(dxgi.why_unknown, None, "{dxgi:?}");
 }

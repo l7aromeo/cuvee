@@ -854,6 +854,23 @@ public struct HeldBackDXMTBuild: Sendable, Equatable {
 }
 
 extension Runner {
+    /// Its name with its release's first two numbers, as people say it:
+    /// "CrossOver 26.3" of version 26.3.0.39832. Its name alone when its
+    /// version is unknown.
+    public var nameWithRelease: String {
+        let release = version.map { $0.split(separator: ".").prefix(Self.releaseParts).joined(separator: ".") }
+        return [name, release].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// How many numbers of a version name its release: "26.3" of
+    /// "26.3.0.39832".
+    private static let releaseParts = 2
+
+    /// Whether it can run `bottle`: an Arm bottle needs Arm Wine.
+    public func runs(_ bottle: Bottle) -> Bool {
+        bottle.runner == kind && (bottle.arch != .arm || armBottles)
+    }
+
     /// What lib/apple_crossarchitecture holds, for the GPTK row's details.
     public var gptkCrossArchitectureNote: String? {
         guard let cross = gptkCrossArchitecture else { return nil }

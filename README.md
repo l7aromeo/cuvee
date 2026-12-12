@@ -70,6 +70,8 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
   every CrossOver reports the same one.
 - CrossOver Preview 27 runs Arm bottles beside Intel ones, each with its own
   Wine. Cuvee patches both, and a bottle's row says which kind it is.
+- A CrossOver without Arm Wine, such as 26.3, leaves Arm bottles off its
+  page, and one line under its bottles names them.
 - On Yaagl, DXMT's settings (`dxmt.conf`) and its NVIDIA mode are set too.
   Each Yaagl edition, such as Yaagl OS or Yaagl ZZZ OS, has its own page.
 

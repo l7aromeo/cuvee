@@ -1826,16 +1826,35 @@ public final class AppModel {
         }
     }
 
-    /// What a family's Bottles section says when it has no row: none
+    /// What a runner's Bottles section says when it has no row: none
     /// found invites making one; some found that use neither D3DMetal nor
-    /// DXMT says how to change that. Nil when it has rows.
-    public func bottlesEmptyNote(of kind: RunnerKind) -> String? {
-        guard pageBottles(of: kind).isEmpty else { return nil }
-        guard bottles.contains(where: { $0.runner == kind }) else {
-            return "No \(kind.title) bottles yet. Create one in \(kind.title), then come back."
+    /// DXMT says how to change that. Where Arm bottles are left off the
+    /// page, it speaks of Intel bottles, the ones the runner runs. Nil when
+    /// it has rows.
+    public func bottlesEmptyNote(on runner: Runner) -> String? {
+        let kind = runner.kind
+        guard pageBottles(on: runner).isEmpty else { return nil }
+        let which = hiddenArmBottles(on: runner).isEmpty ? kind.title : BottleArch.intel.title
+        guard !runnableBottles(on: runner).isEmpty else {
+            return "No \(which) bottles yet. Create one in \(kind.title), then come back."
         }
-        return "None of your \(kind.title) bottles uses D3DMetal or DXMT. In \(kind.title), set a bottle's "
+        return "None of your \(which) bottles uses D3DMetal or DXMT. In \(kind.title), set a bottle's "
             + "graphics backend to one of them."
+    }
+
+    /// The line under a runner's Bottles section naming the bottles it
+    /// leaves off its page because it cannot run Arm bottles: one or two by
+    /// name, which fit one line beside the reason, more by how many. Nil
+    /// when none is left off.
+    public func hiddenArmBottlesNote(on runner: Runner) -> String? {
+        let hidden = hiddenArmBottles(on: runner).map(\.name)
+        let why = "\(runner.nameWithRelease) can't run Arm bottles."
+        switch hidden.count {
+        case 0: return nil
+        case 1: return "\(hidden[0]) is not shown: \(why)"
+        case 2: return "\(hidden[0]) and \(hidden[1]) are not shown: \(why)"
+        default: return "\(hidden.count) Arm bottles are not shown: \(why)"
+        }
     }
 
     private func familyUses(_ backend: GraphicsBackend, _ kind: RunnerKind) -> Bool {
