@@ -2327,6 +2327,64 @@ fn an_arm_bottle_takes_gptk_s_arm_dlls_from_a_crossover_that_loads_d3dmetal_ther
 }
 
 #[test]
+fn an_intel_and_an_arm_bottle_in_one_job_each_take_their_own_processor_s_dlls() {
+    let f = fixture_with(crate::testing::gptk_arm_image());
+    let app = f.app("CrossOver");
+    crate::testing::arm_wine(&app, true);
+    let intel = f.bottle("Intel", "d3dmetal");
+    let arm = f.arm_bottle("Arm", "d3dmetal");
+    let bottles = [intel.clone(), arm.clone()];
+    let before = bottles
+        .each_ref()
+        .map(|b| Manifest::of_tree(b, None).unwrap());
+    let engine = f.engine();
+    let report = f
+        .install_into(
+            &engine,
+            std::slice::from_ref(&app),
+            &bottles,
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        bottle_outcomes(&report),
+        [TargetOutcome::Done, TargetOutcome::Done]
+    );
+    let gptk = install::current_dir(&crossover::inspect(&app).unwrap()).unwrap();
+    for (bottle, own, other) in [
+        (&intel, Arch::Intel, Arch::Arm),
+        (&arm, Arch::Arm, Arch::Intel),
+    ] {
+        for dll in MIRRORED {
+            let copied = fs::read(mirror::in_bottle(bottle, dll)).unwrap();
+            let name = bottle.display();
+            assert_eq!(
+                copied,
+                fs::read(mirror::source(&gptk, dll, own)).unwrap(),
+                "{name}: {dll}"
+            );
+            assert_ne!(
+                copied,
+                fs::read(mirror::source(&gptk, dll, other)).unwrap(),
+                "{name}: {dll}"
+            );
+        }
+    }
+    let restored = engine
+        .restore_gptk(&[], &bottles, &Recorder::default())
+        .unwrap();
+    assert_eq!(
+        bottle_outcomes(&restored),
+        [TargetOutcome::Done, TargetOutcome::Done]
+    );
+    let after = bottles
+        .each_ref()
+        .map(|b| Manifest::of_tree(b, None).unwrap());
+    assert_eq!(after, before);
+}
+
+#[test]
 fn an_arm_bottle_is_left_alone_when_cuvee_s_gptk_has_no_arm_files() {
     let f = fixture();
     let app = f.app("CrossOver");
