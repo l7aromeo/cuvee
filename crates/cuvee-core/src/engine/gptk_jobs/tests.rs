@@ -161,7 +161,12 @@ fn image() -> Vec<u8> {
 }
 
 fn fixture() -> Fixture {
-    let server = apple(image());
+    fixture_with(image())
+}
+
+/// [`fixture`], Apple serving `image`.
+fn fixture_with(image: Vec<u8>) -> Fixture {
+    let server = apple(image);
     let tmp = tempdir();
     let mut paths = Paths::under_home(&tmp.path().join("home"));
     // Where `bundle` puts the made-up bundles, so the real folder is never
@@ -705,7 +710,7 @@ fn gptk_reaches_each_bottle_named_and_leaves_it_again() {
     for dll in MIRRORED {
         assert_eq!(
             fs::read(games.join("drive_c/windows/system32").join(dll)).unwrap(),
-            fs::read(mirror::source(&gptk, dll)).unwrap()
+            fs::read(mirror::source(&gptk, dll, Arch::Intel)).unwrap()
         );
     }
     assert!(
@@ -2046,11 +2051,16 @@ fn checked_and_prepared(
     volume: impl Fn(&Path) -> Option<(u64, u64)> + Copy,
 ) -> (String, String) {
     let before = tree_state(f.tmp.path());
-    let checked = engine.check_gptk_with(apps, bottles, volume);
+    let checked = engine.check_gptk_with(apps, bottles, None, volume);
     assert_eq!(tree_state(f.tmp.path()), before, "the check wrote");
     let prepared = engine
         .prepare_gptk_with(apps, bottles, !apps.is_empty(), volume)
-        .map(|(_, bottles)| bottles.iter().map(left_alone).collect::<Vec<_>>());
+        .map(|(_, bottles)| {
+            bottles
+                .iter()
+                .map(|bottle| left_alone(bottle, false))
+                .collect::<Vec<_>>()
+        });
     (format!("{checked:?}"), format!("{prepared:?}"))
 }
 
@@ -2064,7 +2074,7 @@ fn a_check_writes_nothing_and_names_the_bottles_a_run_leaves_alone() {
     let engine = f.engine().with_bundle_write(never_tried);
     let before = tree_state(f.tmp.path());
     let checked = engine
-        .check_gptk(std::slice::from_ref(&app), &bottles)
+        .check_gptk(std::slice::from_ref(&app), &bottles, None)
         .unwrap();
     assert_eq!(tree_state(f.tmp.path()), before);
     let report = f
@@ -2141,20 +2151,32 @@ fn a_check_leaves_app_management_to_the_run_that_writes() {
 #[test]
 fn a_check_with_nothing_named_is_refused_as_a_run_is() {
     let f = fixture();
-    let error = f.engine().check_gptk(&[], &[]).unwrap_err();
+    let error = f.engine().check_gptk(&[], &[], None).unwrap_err();
     assert!(matches!(error, Error::NothingNamed), "{error:?}");
 }
+
+impl Fixture {
+    /// A made-up Arm bottle named `name` on `backend`.
+    fn arm_bottle(&self, name: &str, backend: &str) -> PathBuf {
+        let arm = self.bottle(name, backend);
+        let conf = arm.join("cxbottle.conf");
+        let text = fs::read_to_string(&conf).unwrap();
+        fs::write(&conf, format!("[Bottle]\n\"WineArch\" = \"arm64\"\n{text}")).unwrap();
+        arm
+    }
+}
+
+/// Why a CrossOver whose Arm Wine does not load D3DMetal leaves the Arm
+/// bottle "Arm" alone.
+const NOT_IN_ARM: &str = "The bottle “Arm” is an Arm bottle, and D3DMetal does not run in Arm bottles, so GPTK leaves it alone.";
 
 #[test]
 fn an_arm_bottle_is_left_alone_whole_whatever_its_backend() {
     let f = fixture();
     let app = f.app("CrossOver");
-    let arm = f.bottle("Arm", "d3dmetal");
-    let conf = arm.join("cxbottle.conf");
-    let text = fs::read_to_string(&conf).unwrap();
-    fs::write(&conf, format!("[Bottle]\n\"WineArch\" = \"arm64\"\n{text}")).unwrap();
+    let arm = f.arm_bottle("Arm", "d3dmetal");
     let before = Manifest::of_tree(&arm, None).unwrap();
-    let reason = "The bottle “Arm” is an Arm bottle, and D3DMetal does not run in Arm bottles, so GPTK leaves it alone.";
+    let reason = NOT_IN_ARM;
     let engine = f.engine();
     let sink = Recorder::default();
     let report = f
@@ -2173,4 +2195,185 @@ fn an_arm_bottle_is_left_alone_whole_whatever_its_backend() {
         }]
     );
     assert_eq!(Manifest::of_tree(&arm, None).unwrap(), before);
+}
+
+/// CrossOver's own CrossArchitecture beside `app`'s GPTK, as CrossOver 27
+/// ships it.
+fn with_cross_architecture(app: &Path) -> PathBuf {
+    let install = crossover::inspect(app).unwrap();
+    let cross = install::cross_dir(&install::current_dir(&install).unwrap());
+    install::testing::write_cross(&cross, Some(crate::signing::testing::foreign_identity()), 1);
+    cross
+}
+
+#[test]
+fn a_crossarchitecture_folder_that_cannot_be_written_stops_the_job() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let cross = with_cross_architecture(&app);
+    fs::set_permissions(&cross, fs::Permissions::from_mode(0o555)).unwrap();
+    let error = f
+        .engine()
+        .restore_gptk(std::slice::from_ref(&app), &[], &Recorder::default())
+        .unwrap_err();
+    fs::set_permissions(&cross, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(&error, Error::Blocked { reasons } if reasons == &[Blocker::NotWritable { path: cross.clone() }]),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_runner_view_reads_crossarchitecture_beside_the_current_gptk_only() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let engine = f.engine();
+    let view = engine.inspect_runner(&app).unwrap();
+    assert!(view.gptk.iter().all(|g| g.cross_architecture.is_none()));
+    let cross = with_cross_architecture(&app);
+    let view = engine.inspect_runner(&app).unwrap();
+    let found: Vec<_> = view
+        .gptk
+        .iter()
+        .map(|g| (g.kind, g.cross_architecture.clone()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                GptkKind::Current,
+                Some(crate::runner::CrossArchitectureView {
+                    dir: cross,
+                    source: GptkSource::CodeWeavers,
+                    original_kept: false,
+                })
+            ),
+            (GptkKind::Fallback, None),
+        ]
+    );
+}
+
+/// What the Arm bottle at `arm` gets from installing into `app`, which
+/// it takes GPTK from, and what a check said before.
+fn arm_run(f: &Fixture, app: &Path, arm: &Path) -> (Vec<Option<String>>, Vec<TargetOutcome>) {
+    let engine = f.engine();
+    let checked = engine
+        .check_gptk(&[app.to_path_buf()], &[arm.to_path_buf()], Some(app))
+        .unwrap();
+    let report = f
+        .install_into(
+            &engine,
+            &[app.to_path_buf()],
+            &[arm.to_path_buf()],
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    (checked, bottle_outcomes(&report))
+}
+
+#[test]
+fn an_arm_bottle_of_a_crossover_whose_arm_wine_does_not_load_d3dmetal_is_left_alone() {
+    let f = fixture_with(crate::testing::gptk_arm_image());
+    let app = f.app("CrossOver");
+    crate::testing::arm_wine(&app, false);
+    let arm = f.arm_bottle("Arm", "d3dmetal");
+    let before = Manifest::of_tree(&arm, None).unwrap();
+    let refused = TargetOutcome::Refused {
+        reason: NOT_IN_ARM.into(),
+    };
+    assert_eq!(
+        arm_run(&f, &app, &arm),
+        (vec![Some(NOT_IN_ARM.to_owned())], vec![refused])
+    );
+    assert_eq!(Manifest::of_tree(&arm, None).unwrap(), before);
+}
+
+#[test]
+fn an_arm_bottle_takes_gptk_s_arm_dlls_from_a_crossover_that_loads_d3dmetal_there() {
+    let f = fixture_with(crate::testing::gptk_arm_image());
+    let app = f.app("CrossOver");
+    crate::testing::arm_wine(&app, true);
+    let arm = f.arm_bottle("Arm", "d3dmetal");
+    assert_eq!(
+        arm_run(&f, &app, &arm),
+        (vec![None], vec![TargetOutcome::Done])
+    );
+    let gptk = install::current_dir(&crossover::inspect(&app).unwrap()).unwrap();
+    for dll in MIRRORED {
+        let copied = fs::read(mirror::in_bottle(&arm, dll)).unwrap();
+        assert_eq!(
+            copied,
+            fs::read(mirror::source(&gptk, dll, Arch::Arm)).unwrap(),
+            "{dll}"
+        );
+        assert_ne!(
+            copied,
+            fs::read(mirror::source(&gptk, dll, Arch::Intel)).unwrap(),
+            "{dll}"
+        );
+    }
+    let restored = f
+        .engine()
+        .restore_gptk(&[], std::slice::from_ref(&arm), &Recorder::default())
+        .unwrap();
+    assert_eq!(bottle_outcomes(&restored), [TargetOutcome::Done]);
+    for dll in MIRRORED {
+        assert_eq!(
+            fs::read(mirror::in_bottle(&arm, dll)).unwrap(),
+            placeholder(dll)
+        );
+    }
+}
+
+#[test]
+fn an_arm_bottle_is_left_alone_when_cuvee_s_gptk_has_no_arm_files() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    crate::testing::arm_wine(&app, true);
+    let arm = f.arm_bottle("Arm", "d3dmetal");
+    let before = Manifest::of_tree(&arm, None).unwrap();
+    let (checked, outcomes) = arm_run(&f, &app, &arm);
+    assert_eq!(checked, [None]);
+    assert_eq!(
+        outcomes,
+        [TargetOutcome::Refused {
+            reason: words::no_arm_files("Arm", "CrossOver")
+        }]
+    );
+    assert_eq!(Manifest::of_tree(&arm, None).unwrap(), before);
+}
+
+#[test]
+fn the_runner_view_reads_whether_arm_bottles_may_run_d3dmetal_from_disk() {
+    let f = fixture_with(crate::testing::gptk_arm_image());
+    let app = f.app("CrossOver");
+    let engine = f.engine();
+    let read = |engine: &Engine| {
+        let view = engine.inspect_runner(&app).unwrap();
+        let current = view
+            .gptk
+            .iter()
+            .find(|g| g.kind == GptkKind::Current)
+            .unwrap();
+        (view.d3dmetal_in_arm, current.serves_arm)
+    };
+    // No arm64 Wine, as CrossOver 26.3.
+    assert_eq!(read(&engine), (false, false));
+    // An arm64 Wine that names no GPTK, as 27.0.0.41303.
+    crate::testing::arm_wine(&app, false);
+    assert_eq!(read(&engine), (false, false));
+    // One that loads D3DMetal, as 27.0.0.41428; Cuvee's GPTK with Arm DLLs.
+    crate::testing::arm_wine(&app, true);
+    assert_eq!(read(&engine), (true, false));
+    let report = f
+        .install(
+            &engine,
+            std::slice::from_ref(&app),
+            &Recorder::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(outcomes(&report), [TargetOutcome::Done]);
+    assert_eq!(read(&engine), (true, true));
 }

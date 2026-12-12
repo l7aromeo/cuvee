@@ -1,24 +1,34 @@
 //! Apple's GPTK put into one CrossOver's `apple_gptk` (in `lib`, or `lib64`
-//! before CrossOver 27), and CrossOver's own put back.
+//! before CrossOver 27), and CrossOver's own put back. A release that
+//! carries the Arm half (4.0 beta 4 on) brings CrossArchitecture too, which
+//! goes to `apple_crossarchitecture` beside it, the folder CrossOver reads
+//! it from, and only on a CrossOver that has that folder already. The two
+//! folders change together, as one set, or neither does.
 //!
 //! The rules, each tested in `install::tests`:
 //!
 //! 1. Before anything else, what an interrupted run left beside
-//!    `apple_gptk` is repaired ([`tree::repair`]).
+//!    `apple_gptk` and `apple_crossarchitecture` is repaired
+//!    ([`tree::repair_all`]).
 //! 2. Every check that can refuse runs before the first change: an
 //!    original that cannot be kept, and D3DMetal's identity original of
 //!    another build kept already. A refusal changes nothing. A tree that
 //!    already holds the release gets it again from scratch, as any other.
-//! 3. CodeWeavers' own tree is kept once, under the keep root, before it is
-//!    first replaced, with its true original D3DMetal even when D3DMetal
-//!    carries the identity now. A kept tree is never overwritten.
-//! 4. The new tree is built beside the old one: copied from the image, DLSS
-//!    under its own name, every unsigned DLL signed with Cuvee's chain, the
-//!    framework checked for Apple's signature again, and D3DMetal given the
-//!    identity. Only a whole, checked tree takes the old one's place, in one
-//!    swap; anything that fails before leaves the old tree as it was.
-//! 5. Restore puts back the kept tree of this CrossOver's version, checked
-//!    against what was recorded when it was kept.
+//! 3. CodeWeavers' own trees are kept once each, under the keep root, before
+//!    they are first replaced, GPTK's with its true original D3DMetal even
+//!    when D3DMetal carries the identity now. A kept tree is never
+//!    overwritten.
+//! 4. The new trees are built beside the old ones: copied from the image,
+//!    DLSS under its own name, every unsigned DLL signed with Cuvee's chain,
+//!    the frameworks checked for Apple's signature again, and D3DMetal given
+//!    the identity. Only whole, checked trees take the old ones' place, in
+//!    one swap of the set; anything that fails before, or during it, leaves
+//!    both folders as they were.
+//! 5. A release without the Arm half puts back CrossOver's own
+//!    CrossArchitecture where Cuvee's is in place, so the two folders are
+//!    never of different releases.
+//! 6. Restore puts back the kept trees of this CrossOver's version, checked
+//!    against what was recorded when they were kept, in one swap.
 
 use crate::fsx::fs;
 use std::path::{Path, PathBuf};
@@ -26,7 +36,8 @@ use std::path::{Path, PathBuf};
 use x509_cert::Certificate;
 
 use super::payload::{
-    EXTERNAL, FRAMEWORK, NVNGX, NVNGX_ON_METALFX, Payload, UNIX_DIR, WINDOWS_DIR, WINE,
+    ARM_UNIX_DIR, ARM_WINDOWS_DIR, CROSS_FRAMEWORK, EXTERNAL, FRAMEWORK, NVNGX, NVNGX_ON_METALFX,
+    Payload, UNIX_DIR, WINDOWS_DIR, WINE,
 };
 use super::tree::{self, Manifest};
 use super::{GptkVersion, Verifier};
@@ -59,6 +70,12 @@ pub(crate) const IDENTITY_FILES: [&str; 2] = [
 /// originals of the bundle version.
 const KEPT_DIR: &str = "apple_gptk";
 const KEPT_MANIFEST: &str = "apple_gptk.json";
+/// The folder beside `apple_gptk` CrossOver 27 reads CrossArchitecture
+/// from, which Arm bottles run x86_64 code through.
+pub(crate) const CROSS_DIR: &str = "apple_crossarchitecture";
+/// Names of its kept original tree and of that tree's record.
+const KEPT_CROSS_DIR: &str = "apple_crossarchitecture";
+const KEPT_CROSS_MANIFEST: &str = "apple_crossarchitecture.json";
 
 /// Which GPTK folder of a CrossOver a view is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,25 +129,40 @@ pub(crate) fn current_dir(install: &CrossOverInstall) -> Option<PathBuf> {
     Some(lib.join(CURRENT_DIR))
 }
 
-/// The Windows DLLs of the GPTK folder `dir`, by name, with whose signature
-/// each carries; `root` tells Cuvee's apart.
+/// The `apple_crossarchitecture` folder beside the GPTK folder `dir`.
+pub(crate) fn cross_dir(dir: &Path) -> PathBuf {
+    dir.with_file_name(CROSS_DIR)
+}
+
+/// The Windows DLLs of the GPTK or CrossArchitecture folder `dir`, by name
+/// (an Arm one's under its folder, as `aarch64-windows/dxgi.dll`), with
+/// whose signature each carries; `root` tells Cuvee's apart.
 pub(crate) fn dlls(dir: &Path, root: Option<&Certificate>) -> Vec<DllSignature> {
-    let folder = dir.join(WINE).join(WINDOWS_DIR);
-    let Ok(entries) = fs::read_dir(&folder) else {
-        return Vec::new();
-    };
-    let mut found: Vec<DllSignature> = entries
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == DLL))
-        .map(|path| DllSignature {
-            label: path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            state: signature_of(&path, root),
-            path,
-        })
-        .collect();
+    let mut found = Vec::new();
+    for (folder, prefix) in [
+        (WINDOWS_DIR, None),
+        (ARM_WINDOWS_DIR, Some(ARM_WINDOWS_DIR)),
+    ] {
+        let Ok(entries) = fs::read_dir(dir.join(WINE).join(folder)) else {
+            continue;
+        };
+        found.extend(
+            entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.extension().is_some_and(|ext| ext == DLL))
+                .map(|path| {
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    DllSignature {
+                        label: prefix.map_or_else(|| name.clone(), |p| format!("{p}/{name}")),
+                        state: signature_of(&path, root),
+                        path,
+                    }
+                }),
+        );
+    }
     found.sort_by(|a, b| a.label.cmp(&b.label));
     found
 }
@@ -153,10 +185,40 @@ pub(crate) fn source(
     dir: &Path,
     dlls: &[DllSignature],
 ) -> GptkSource {
-    let record = paths.installed_gptk(&install.name, &install.version);
-    if kind(dir) == GptkKind::Current
-        && let Ok(Some(manifest)) = Manifest::read(&record)
-        && manifest.files == ours(dir).map(|m| m.files).unwrap_or_default()
+    let record = (kind(dir) == GptkKind::Current)
+        .then(|| paths.installed_gptk(&install.name, &install.version));
+    judged(record.as_deref(), || ours(dir), dir, dlls)
+}
+
+/// Where the CrossArchitecture folder `cross` of `install` came from,
+/// judged as a GPTK folder is; `root` tells Cuvee's signature apart.
+pub(crate) fn cross_source(
+    paths: &Paths,
+    install: &CrossOverInstall,
+    cross: &Path,
+    root: Option<&Certificate>,
+) -> GptkSource {
+    let record = paths.installed_cross_architecture(&install.name, &install.version);
+    judged(
+        Some(&record),
+        || Manifest::of_tree(cross, None),
+        cross,
+        &dlls(cross, root),
+    )
+}
+
+/// Where the folder `dir` came from: Cuvee's when `record` holds what
+/// `now` reads, an earlier tool's by its stamp, else by whose signature
+/// its DLLs carry.
+fn judged(
+    record: Option<&Path>,
+    now: impl FnOnce() -> Result<Manifest, String>,
+    dir: &Path,
+    dlls: &[DllSignature],
+) -> GptkSource {
+    if let Some(record) = record
+        && let Ok(Some(manifest)) = Manifest::read(record)
+        && manifest.files == now().map(|m| m.files).unwrap_or_default()
     {
         return GptkSource::Cuvee {
             release: manifest.release.unwrap_or_default(),
@@ -169,7 +231,7 @@ pub(crate) fn source(
     }
     if dlls.is_empty() {
         return GptkSource::Unrecognised {
-            reason: format!("it holds no Windows DLLs in {WINE}/{WINDOWS_DIR}"),
+            reason: format!("it holds no Windows DLLs in {WINE}"),
         };
     }
     match dlls.iter().find(|dll| dll.state != SignatureState::Others) {
@@ -205,6 +267,24 @@ fn kept_manifest(paths: &Paths, install: &CrossOverInstall) -> PathBuf {
     paths
         .originals(&install.name, &install.version)
         .join(KEPT_MANIFEST)
+}
+
+/// Whether CrossOver's own CrossArchitecture is kept for `install`'s
+/// version.
+pub(crate) fn cross_kept(paths: &Paths, install: &CrossOverInstall) -> bool {
+    kept_cross_dir(paths, install).is_dir()
+}
+
+fn kept_cross_dir(paths: &Paths, install: &CrossOverInstall) -> PathBuf {
+    paths
+        .originals(&install.name, &install.version)
+        .join(KEPT_CROSS_DIR)
+}
+
+fn kept_cross_manifest(paths: &Paths, install: &CrossOverInstall) -> PathBuf {
+    paths
+        .originals(&install.name, &install.version)
+        .join(KEPT_CROSS_MANIFEST)
 }
 
 /// The record of a tree Cuvee installed: every file but those the identity
@@ -277,17 +357,73 @@ impl Work<'_> {
     }
 
     fn repair(&self, dir: &Path) -> Result<(), Stop> {
-        for line in tree::repair(dir).map_err(Stop::Failed)? {
+        for line in tree::repair_all(&[dir, &cross_dir(dir)]).map_err(Stop::Failed)? {
             (self.log)(&line);
         }
         Ok(())
     }
 }
 
+/// What an install does to the `apple_crossarchitecture` beside
+/// `apple_gptk`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cross {
+    /// Leaves it as it is.
+    Leave,
+    /// Puts in the payload's CrossArchitecture, first keeping CrossOver's
+    /// own when `keep`.
+    Payload { keep: bool },
+    /// Puts back CrossOver's own, kept when Cuvee's went in, since the
+    /// release being installed carries none.
+    Kept,
+}
+
+/// What installing `payload` does to `cross`, logging why when it leaves
+/// a folder it might have changed.
+fn cross_plan(work: &Work, payload: &Payload, cross: &Path, root: &Certificate) -> Cross {
+    let kept = cross_kept(work.paths, work.install);
+    if payload.arm {
+        if !cross.is_dir() {
+            (work.log)(&format!(
+                "CrossArchitecture: not installed, since {} has no lib/{CROSS_DIR} to read it from",
+                work.install.name
+            ));
+            return Cross::Leave;
+        }
+        let source = cross_source(work.paths, work.install, cross, Some(root));
+        if let GptkSource::Unrecognised { reason } = &source {
+            (work.log)(&format!(
+                "{}: replaced without being kept, since it is not CrossOver's own: {reason}",
+                cross.display()
+            ));
+        }
+        return Cross::Payload {
+            keep: source == GptkSource::CodeWeavers && !kept,
+        };
+    }
+    if !cross.is_dir()
+        || !matches!(
+            cross_source(work.paths, work.install, cross, Some(root)),
+            GptkSource::Cuvee { .. }
+        )
+    {
+        return Cross::Leave;
+    }
+    if kept {
+        return Cross::Kept;
+    }
+    (work.log)(&format!(
+        "{}: Cuvee's CrossArchitecture stays, since CrossOver's own was never kept",
+        cross.display()
+    ));
+    Cross::Leave
+}
+
 /// Installs `payload`, Apple's release `version`, into the `apple_gptk` of
-/// `work.install`, signing its DLLs with `chain`. The record names the
-/// release by its version as the listing writes it, such as `4.0 beta 3`,
-/// which is what the app compares with the listing.
+/// `work.install`, and its CrossArchitecture into `apple_crossarchitecture`
+/// as [`cross_plan`] decides, signing their DLLs with `chain`. The record
+/// names the release by its version as the listing writes it, such as
+/// `4.0 beta 3`, which is what the app compares with the listing.
 pub(crate) fn install(
     work: &Work,
     payload: &Payload,
@@ -299,6 +435,8 @@ pub(crate) fn install(
     let release = release.as_str();
     let dir = work.dir()?;
     work.repair(&dir)?;
+    let cross = cross_dir(&dir);
+    let cross_plan = cross_plan(work, payload, &cross, chain.root());
     let before = dlls(&dir, Some(chain.root()));
     let source = source(work.paths, work.install, &dir, &before);
     let target = work.d3dmetal(&dir)?;
@@ -338,6 +476,9 @@ pub(crate) fn install(
     if keep {
         keep_tree(work, &dir, &kept, original.as_ref())?;
     }
+    if cross_plan == (Cross::Payload { keep: true }) {
+        keep_cross(work, &cross)?;
+    }
     if retire {
         let why = if kept_holds_it {
             KEPT_TREE_HOLDS_IT
@@ -348,6 +489,8 @@ pub(crate) fn install(
     }
     let keep_existed = target.keep.binary.exists();
     let incoming = tree::incoming(&dir);
+    let incoming_cross = tree::incoming(&cross);
+    let incomings = [incoming.as_path(), incoming_cross.as_path()];
     let staged = stage(
         work,
         payload,
@@ -356,6 +499,11 @@ pub(crate) fn install(
         chain,
         &target.moved(&dir, &incoming),
     )
+    .and_then(|()| match cross_plan {
+        Cross::Leave => Ok(()),
+        Cross::Payload { .. } => stage_cross(work, payload, &incoming_cross, verifier, chain),
+        Cross::Kept => stage_kept_cross(work, &incoming_cross),
+    })
     .and_then(|()| ours(&incoming).map_err(Stop::Failed));
     let manifest = match staged {
         Ok(mut manifest) => {
@@ -364,7 +512,7 @@ pub(crate) fn install(
         }
         Err(stop) => {
             return Err(abandon(
-                &incoming,
+                &incomings,
                 &target,
                 keep_existed,
                 &work.paths.keep_root,
@@ -372,7 +520,11 @@ pub(crate) fn install(
             ));
         }
     };
-    match tree::swap(&dir) {
+    let swapped = match cross_plan {
+        Cross::Leave => tree::swap(&dir),
+        Cross::Payload { .. } | Cross::Kept => tree::swap_all(&[&dir, &cross]),
+    };
+    match swapped {
         Ok(note) => {
             if let Some(note) = note {
                 (work.log)(&note);
@@ -381,7 +533,7 @@ pub(crate) fn install(
         Err(why) => {
             let stop = Stop::Failed(why);
             return Err(abandon(
-                &incoming,
+                &incomings,
                 &target,
                 keep_existed,
                 &work.paths.keep_root,
@@ -395,6 +547,21 @@ pub(crate) fn install(
     if let Err(why) = manifest.write(&record) {
         (work.log)(&format!(
             "the record of what was installed could not be written ({why}); the folder will read as unrecognised"
+        ));
+    }
+    let cross_record = work
+        .paths
+        .installed_cross_architecture(&work.install.name, &work.install.version);
+    let recorded = match cross_plan {
+        Cross::Leave => Ok(()),
+        Cross::Payload { .. } => Manifest::of_tree(&cross, Some(release.to_owned()))
+            .and_then(|manifest| manifest.write(&cross_record)),
+        Cross::Kept => fsx::remove_if_present(&cross_record),
+    };
+    if let Err(why) = recorded {
+        (work.log)(&format!(
+            "the record of the CrossArchitecture installed could not be written ({why}); {} will read as unrecognised",
+            cross.display()
         ));
     }
     Ok(Done::Changed)
@@ -463,6 +630,103 @@ fn keep_tree(work: &Work, dir: &Path, kept: &Path, original: Option<&Vec<u8>>) -
     }
 }
 
+/// Keeps CrossOver's own CrossArchitecture at `cross`, whole or not at
+/// all, with a record of what it holds.
+fn keep_cross(work: &Work, cross: &Path) -> Result<(), Stop> {
+    let kept = kept_cross_dir(work.paths, work.install);
+    let record = kept_cross_manifest(work.paths, work.install);
+    let building = tree::incoming(&kept);
+    let _ = fs::remove_dir_all(&building);
+    let result = (|| {
+        if let Some(parent) = kept.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("{} could not be created: {e}", parent.display()))?;
+        }
+        tree::copy(cross, &building)?;
+        let manifest = Manifest::of_tree(&building, None)?;
+        if !manifest.matches(cross)? {
+            return Err("the copy differs from the folder".to_owned());
+        }
+        manifest.write(&record)?;
+        fs::rename(&building, &kept)
+            .map_err(|e| format!("{} could not be created: {e}", kept.display()))
+    })();
+    match result {
+        Ok(()) => {
+            (work.log)(&format!(
+                "kept CrossOver's own CrossArchitecture in {}",
+                kept.display()
+            ));
+            Ok(())
+        }
+        Err(why) => {
+            let _ = fs::remove_dir_all(&building);
+            let _ = fs::remove_file(&record);
+            Err(Stop::Failed(format!(
+                "CrossOver's own CrossArchitecture could not be kept: {why}"
+            )))
+        }
+    }
+}
+
+/// Copies the kept CrossArchitecture to `incoming`, refusing a kept copy
+/// that changed since it was kept.
+fn stage_kept_cross(work: &Work, incoming: &Path) -> Result<(), Stop> {
+    let kept = kept_cross_dir(work.paths, work.install);
+    let manifest = match Manifest::read(&kept_cross_manifest(work.paths, work.install)) {
+        Ok(Some(manifest)) => manifest,
+        Ok(None) => {
+            return Err(Stop::Refused(format!(
+                "The kept copy of CrossOver's own CrossArchitecture in {} has no record, so neither folder was changed.",
+                kept.display()
+            )));
+        }
+        Err(why) => return Err(Stop::Failed(why)),
+    };
+    if !manifest.matches(&kept).map_err(Stop::Failed)? {
+        return Err(Stop::Refused(format!(
+            "The kept copy of CrossOver's own CrossArchitecture in {} has changed since it was kept, so neither folder was changed.",
+            kept.display()
+        )));
+    }
+    tree::copy(&kept, incoming)
+        .and_then(|()| {
+            if manifest.matches(incoming)? {
+                Ok(())
+            } else {
+                Err("the copy differs from the kept tree".into())
+            }
+        })
+        .map_err(|why| {
+            Stop::Failed(format!(
+                "CrossOver's own CrossArchitecture could not be copied: {why}"
+            ))
+        })
+}
+
+/// Builds the new CrossArchitecture at `incoming` from `payload`: its
+/// DLL signed with Cuvee's chain, the framework checked for Apple's
+/// signature again.
+fn stage_cross(
+    work: &Work,
+    payload: &Payload,
+    incoming: &Path,
+    verifier: &dyn Verifier,
+    chain: &SigningIdentity,
+) -> Result<(), Stop> {
+    payload
+        .copy_cross_to(incoming)
+        .map_err(|e| Stop::Failed(e.to_string()))?;
+    sign_dlls(work, incoming, chain)?;
+    verifier
+        .verify_apple(&incoming.join(EXTERNAL).join(CROSS_FRAMEWORK))
+        .map_err(|why| {
+            Stop::Refused(format!(
+                "CrossArchitecture does not carry Apple's signature after the copy ({why}), so it was not installed."
+            ))
+        })
+}
+
 /// Copies the kept original files of D3DMetal over their patched copies in
 /// `copy`, a copy of `dir`.
 fn put_original(target: &Target, files: &Files, dir: &Path, copy: &Path) -> Result<(), String> {
@@ -516,7 +780,12 @@ fn stage(
     payload
         .copy_to(incoming)
         .map_err(|e| Stop::Failed(e.to_string()))?;
-    for (folder, extension) in [(WINDOWS_DIR, DLL), (UNIX_DIR, SO)] {
+    for (folder, extension) in [
+        (WINDOWS_DIR, DLL),
+        (UNIX_DIR, SO),
+        (ARM_WINDOWS_DIR, DLL),
+        (ARM_UNIX_DIR, SO),
+    ] {
         let folder = incoming.join(WINE).join(folder);
         let from = folder.join(format!("{NVNGX_ON_METALFX}.{extension}"));
         if from.exists() {
@@ -524,6 +793,32 @@ fn stage(
                 .map_err(|e| Stop::Failed(e.to_string()))?;
         }
     }
+    sign_dlls(work, incoming, chain)?;
+    verifier
+        .verify_apple(&incoming.join(EXTERNAL).join(FRAMEWORK))
+        .map_err(|why| {
+            Stop::Refused(format!(
+                "D3DMetal does not carry Apple's signature after the copy ({why}), so it was not installed."
+            ))
+        })?;
+    let report = patch::apply(staged, work.signer);
+    match (&report.before, &report.outcome) {
+        (_, Outcome::Patched | Outcome::Unchanged | Outcome::Resigned) => Ok(()),
+        (FileState::Unrecognised { reason }, Outcome::Refused { .. }) => {
+            (work.log)(&format!(
+                "D3DMetal: installed without the identity, since {reason}"
+            ));
+            Ok(())
+        }
+        (_, Outcome::Refused { reason }) => Err(Stop::Refused(reason.clone())),
+        (_, Outcome::Failed { reason }) => Err(Stop::Failed(reason.clone())),
+        (_, other) => Err(Stop::Failed(format!("D3DMetal: unexpected {other:?}"))),
+    }
+}
+
+/// Signs every unsigned Windows DLL of the new tree at `incoming` with
+/// Cuvee's chain, refusing one whose signature is broken.
+fn sign_dlls(work: &Work, incoming: &Path, chain: &SigningIdentity) -> Result<(), Stop> {
     for dll in dlls(incoming, Some(chain.root())) {
         match dll.state {
             SignatureState::Unsigned => {
@@ -552,39 +847,22 @@ fn stage(
             dll.label, dll.state
         )));
     }
-    verifier
-        .verify_apple(&incoming.join(EXTERNAL).join(FRAMEWORK))
-        .map_err(|why| {
-            Stop::Refused(format!(
-                "D3DMetal does not carry Apple's signature after the copy ({why}), so it was not installed."
-            ))
-        })?;
-    let report = patch::apply(staged, work.signer);
-    match (&report.before, &report.outcome) {
-        (_, Outcome::Patched | Outcome::Unchanged | Outcome::Resigned) => Ok(()),
-        (FileState::Unrecognised { reason }, Outcome::Refused { .. }) => {
-            (work.log)(&format!(
-                "D3DMetal: installed without the identity, since {reason}"
-            ));
-            Ok(())
-        }
-        (_, Outcome::Refused { reason }) => Err(Stop::Refused(reason.clone())),
-        (_, Outcome::Failed { reason }) => Err(Stop::Failed(reason.clone())),
-        (_, other) => Err(Stop::Failed(format!("D3DMetal: unexpected {other:?}"))),
-    }
+    Ok(())
 }
 
-/// Undoes what building the new tree left: the tree, and D3DMetal's
+/// Undoes what building the new trees left: the trees, and D3DMetal's
 /// identity original if this install kept it, with the folders made for
 /// it under `keep_root` once empty.
 fn abandon(
-    incoming: &Path,
+    incomings: &[&Path],
     target: &Target,
     keep_existed: bool,
     keep_root: &Path,
     stop: Stop,
 ) -> Stop {
-    let _ = fs::remove_dir_all(incoming);
+    for incoming in incomings {
+        let _ = fs::remove_dir_all(incoming);
+    }
     if !keep_existed {
         for file in std::iter::once(&target.keep.binary).chain(&target.keep.companions) {
             let _ = fsx::remove_if_present(file);
@@ -599,7 +877,8 @@ fn abandon(
     stop
 }
 
-/// Puts back CrossOver's own tree kept for this version.
+/// Puts back CrossOver's own trees kept for this version: its GPTK, and
+/// its CrossArchitecture where that was kept, in one swap.
 pub(crate) fn restore(work: &Work) -> Result<Done, Stop> {
     let dir = work.dir()?;
     work.repair(&dir)?;
@@ -620,7 +899,17 @@ pub(crate) fn restore(work: &Work) -> Result<Done, Stop> {
             kept.display()
         )));
     }
-    if manifest.matches(&dir).unwrap_or(false) {
+    let cross = cross_dir(&dir);
+    let cross_manifest = if cross_kept(work.paths, work.install) {
+        Manifest::read(&kept_cross_manifest(work.paths, work.install)).map_err(Stop::Failed)?
+    } else {
+        None
+    };
+    let gptk_back = !manifest.matches(&dir).unwrap_or(false);
+    let cross_back = cross_manifest
+        .as_ref()
+        .is_some_and(|manifest| !manifest.matches(&cross).unwrap_or(false));
+    if !gptk_back && !cross_back {
         return Ok(Done::Unchanged(
             "it already holds CrossOver's own GPTK".into(),
         ));
@@ -628,30 +917,56 @@ pub(crate) fn restore(work: &Work) -> Result<Done, Stop> {
     let target = work.d3dmetal(&dir)?;
     let replaced = current_original(&target, &dir).ok().flatten();
     let incoming = tree::incoming(&dir);
-    let staged = tree::copy(&kept, &incoming).and_then(|()| {
-        if manifest.matches(&incoming)? {
-            Ok(())
-        } else {
-            Err("the copy differs from the kept tree".into())
+    let incoming_cross = tree::incoming(&cross);
+    let discard = || {
+        let _ = fs::remove_dir_all(&incoming);
+        let _ = fs::remove_dir_all(&incoming_cross);
+    };
+    if gptk_back {
+        let staged = tree::copy(&kept, &incoming).and_then(|()| {
+            if manifest.matches(&incoming)? {
+                Ok(())
+            } else {
+                Err("the copy differs from the kept tree".into())
+            }
+        });
+        if let Err(why) = staged {
+            discard();
+            return Err(Stop::Failed(format!(
+                "CrossOver's own GPTK could not be copied: {why}"
+            )));
         }
-    });
-    if let Err(why) = staged {
-        let _ = fs::remove_dir_all(&incoming);
-        return Err(Stop::Failed(format!(
-            "CrossOver's own GPTK could not be copied: {why}"
-        )));
     }
-    if let Some(note) = tree::swap(&dir).map_err(|why| {
-        let _ = fs::remove_dir_all(&incoming);
+    if cross_back && let Err(stop) = stage_kept_cross(work, &incoming_cross) {
+        discard();
+        return Err(stop);
+    }
+    let changed: Vec<&Path> = [(gptk_back, dir.as_path()), (cross_back, cross.as_path())]
+        .into_iter()
+        .filter_map(|(back, dir)| back.then_some(dir))
+        .collect();
+    if let Some(note) = tree::swap_all(&changed).map_err(|why| {
+        discard();
         Stop::Failed(why)
     })? {
         (work.log)(&note);
     }
-    let record = work
-        .paths
-        .installed_gptk(&work.install.name, &work.install.version);
-    if let Err(why) = fsx::remove_if_present(&record) {
-        (work.log)(&why);
+    let records = [
+        (
+            true,
+            work.paths
+                .installed_gptk(&work.install.name, &work.install.version),
+        ),
+        (
+            cross_back,
+            work.paths
+                .installed_cross_architecture(&work.install.name, &work.install.version),
+        ),
+    ];
+    for (_, record) in records.iter().filter(|(back, _)| *back) {
+        if let Err(why) = fsx::remove_if_present(record) {
+            (work.log)(&why);
+        }
     }
     // D3DMetal's identity original kept for the build just removed would
     // stop the identity from being applied to the build put back; that
@@ -689,7 +1004,10 @@ pub(crate) mod testing {
 
     use super::{DLL, SO};
     use crate::authenticode::{self, testing::dll};
-    use crate::gptk::payload::{EXTERNAL, FRAMEWORK, UNIX_DIR, WINDOWS_DIR, WINE};
+    use crate::gptk::payload::{
+        ARM_UNIX_DIR, ARM_WINDOWS_DIR, CROSS_FRAMEWORK, CROSS_MODULE, EXTERNAL, FRAMEWORK,
+        UNIX_DIR, WINDOWS_DIR, WINE,
+    };
     use crate::macho::testing::image;
     use crate::signing::SigningIdentity;
     use crate::signing::testing::foreign_identity;
@@ -703,6 +1021,8 @@ pub(crate) mod testing {
     pub(crate) const MODULES: [&str; 6] =
         ["d3d10", "d3d11", "d3d12", "d3d12core", "dxgi", "nvapi64"];
     pub(crate) const DLSS_IN_IMAGE: &str = "nvngx-on-metalfx";
+    /// Tells an Arm DLL from its x86_64 twin in a made-up tree.
+    const ARM_VARIANT: u8 = 0x40;
     pub(crate) const DLSS: &str = "nvngx";
 
     /// D3DMetal with `site` at its identity site; `build` changes a byte
@@ -777,13 +1097,28 @@ pub(crate) mod testing {
                 [self.variant],
             )
             .unwrap();
-            for (folder, extension) in [(WINDOWS_DIR, DLL), (UNIX_DIR, SO)] {
+            self.write_wine(dir, [WINDOWS_DIR, UNIX_DIR], self.variant);
+        }
+
+        /// Writes the tree's Arm half under `dir` too: `wine`'s aarch64
+        /// folders, and with `cross` CrossArchitecture's parts, as Apple's
+        /// image holds them.
+        pub(crate) fn write_arm(&self, dir: &Path, cross: bool) {
+            let variant = self.variant ^ ARM_VARIANT;
+            self.write_wine(dir, [ARM_WINDOWS_DIR, ARM_UNIX_DIR], variant);
+            if cross {
+                write_cross(dir, self.modules, self.variant);
+            }
+        }
+
+        fn write_wine(&self, dir: &Path, [windows, unix]: [&str; 2], variant: u8) {
+            for (folder, extension) in [(windows, DLL), (unix, SO)] {
                 let folder = dir.join(WINE).join(folder);
                 fs::create_dir_all(&folder).unwrap();
                 for module in MODULES.iter().chain([&self.dlss]) {
                     let path = folder.join(format!("{module}.{extension}"));
                     if extension == SO {
-                        fs::write(path, [self.variant]).unwrap();
+                        fs::write(path, [variant]).unwrap();
                         continue;
                     }
                     let by = if *module == self.dlss {
@@ -791,8 +1126,28 @@ pub(crate) mod testing {
                     } else {
                         self.modules
                     };
-                    fs::write(path, signed_dll(by, self.variant)).unwrap();
+                    fs::write(path, signed_dll(by, variant)).unwrap();
                 }
+            }
+        }
+    }
+
+    /// CrossArchitecture's parts under `dir`, as CrossOver's
+    /// `apple_crossarchitecture` and Apple's image hold them: its DLL
+    /// signed by `by` or unsigned, `variant` telling builds apart.
+    pub(crate) fn write_cross(dir: &Path, by: Option<&SigningIdentity>, variant: u8) {
+        let framework = dir.join(EXTERNAL).join(CROSS_FRAMEWORK);
+        fs::create_dir_all(framework.join("Versions/A")).unwrap();
+        fs::write(framework.join("Versions/A/CrossArchitecture"), [variant]).unwrap();
+        symlink("A", framework.join("Versions/Current")).unwrap();
+        for (folder, extension) in [(ARM_WINDOWS_DIR, DLL), (ARM_UNIX_DIR, SO)] {
+            let folder = dir.join(WINE).join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            let path = folder.join(format!("{CROSS_MODULE}.{extension}"));
+            if extension == SO {
+                fs::write(path, [variant]).unwrap();
+            } else {
+                fs::write(path, signed_dll(by, variant)).unwrap();
             }
         }
     }

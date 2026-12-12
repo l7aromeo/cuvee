@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use super::*;
 use crate::digest;
 use crate::gptk::install::testing::signed_dll;
+use crate::runner::Arch;
 use crate::signing::testing::{foreign_identity, identity};
 use crate::testing::tempdir;
 
@@ -33,7 +34,7 @@ impl Bottle {
 
     /// Puts `data` in GPTK's folder as `dll`, returning its path.
     fn source(&self, dll: &str, data: &[u8]) -> PathBuf {
-        let path = source(&self.gptk(), dll);
+        let path = source(&self.gptk(), dll, Arch::Intel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, data).unwrap();
         path
@@ -175,7 +176,7 @@ fn a_dll_whose_signature_does_not_hold_is_refused() {
 #[test]
 fn a_dll_gptk_does_not_have_is_refused() {
     let bottle = Bottle::new();
-    let report = bottle.mirror(NVAPI, &source(&bottle.gptk(), NVAPI));
+    let report = bottle.mirror(NVAPI, &source(&bottle.gptk(), NVAPI, Arch::Intel));
     assert_eq!(
         report.outcome,
         Outcome::Refused {
@@ -189,7 +190,7 @@ fn a_dll_gptk_does_not_have_is_refused() {
 fn a_source_that_cannot_be_read_fails() {
     let bottle = Bottle::new();
     // A folder where the DLL should be.
-    let source = source(&bottle.gptk(), NVAPI);
+    let source = source(&bottle.gptk(), NVAPI, Arch::Intel);
     fs::create_dir_all(&source).unwrap();
     let report = bottle.mirror(NVAPI, &source);
     assert!(

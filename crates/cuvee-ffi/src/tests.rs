@@ -217,6 +217,7 @@ fn runners_are_listed_with_what_the_engine_read() {
     assert!(runner.gptk.is_empty());
     assert!(!runner.dxmt_present);
     assert!(!runner.arm_bottles);
+    assert!(!runner.d3dmetal_in_arm);
     assert_eq!(runner.render_backend, None);
     assert_eq!(
         runner.wineloader.as_ref().map(|r| r.summary.clone()),
@@ -681,6 +682,12 @@ fn a_gptk_folder_carries_its_kind_source_kept_original_and_dll_signatures() {
                 why: "the file changed after it was signed".into(),
             },
         }],
+        serves_arm: true,
+        cross_architecture: Some(core::CrossArchitectureView {
+            dir: dir.with_file_name("apple_crossarchitecture"),
+            source: core::GptkSource::CodeWeavers,
+            original_kept: true,
+        }),
     };
     let folder = GptkFolder::from(view);
     assert_eq!(folder.dir, text(&dir));
@@ -702,6 +709,15 @@ fn a_gptk_folder_carries_its_kind_source_kept_original_and_dll_signatures() {
                 why: "the file changed after it was signed".into()
             },
         }]
+    );
+    assert!(folder.serves_arm);
+    assert_eq!(
+        folder.cross_architecture,
+        Some(CrossArchitectureFolder {
+            dir: text(&dir.with_file_name("apple_crossarchitecture")),
+            source: GptkSource::CodeWeavers,
+            original_kept: true,
+        })
     );
 }
 
@@ -2457,14 +2473,14 @@ fn a_sample_engine_checks_a_gptk_install_as_its_engine_does() {
         .collect();
     // The disk's made-up Wine leftovers run from the D3DMetal bottle, so
     // a run would not start on it.
-    let blocked = engine.check_gptk(vec![preview.clone()], bottles.clone());
+    let blocked = engine.check_gptk(vec![preview.clone()], bottles.clone(), None);
     assert!(
         matches!(&blocked, Err(EngineError::Blocked { blockers, .. })
             if blockers.iter().all(|b| b.kind == BlockerKind::Running && b.path == bottles[0])),
         "{blocked:?}"
     );
     let checked = engine
-        .check_gptk(vec![preview], vec![bottles[1].clone()])
+        .check_gptk(vec![preview], vec![bottles[1].clone()], None)
         .unwrap();
     assert_eq!(checked.len(), 1);
     assert!(
@@ -2474,7 +2490,7 @@ fn a_sample_engine_checks_a_gptk_install_as_its_engine_does() {
         "{checked:?}"
     );
     assert!(matches!(
-        engine.check_gptk(Vec::new(), Vec::new()),
+        engine.check_gptk(Vec::new(), Vec::new(), None),
         Err(EngineError::NothingNamed { .. })
     ));
 }

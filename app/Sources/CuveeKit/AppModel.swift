@@ -1071,9 +1071,9 @@ public final class AppModel {
             case .ownValues, .partial, .notSet: return .available
             }
         case .gptk:
-            // CrossOver offers no D3DMetal to Arm bottles, and the engine
-            // leaves them alone.
-            if bottle.arch == .arm { return .unavailable(Self.gptkNotInArm) }
+            // The engine leaves an Arm bottle alone unless its page's
+            // CrossOver loads D3DMetal there, read from its arm64 Wine.
+            if bottle.arch == .arm, page?.d3dmetalInArm != true { return .unavailable(Self.gptkNotInArm) }
             // The engine leaves a bottle alone when its page's CrossOver
             // ends the job without Cuvee's GPTK, so the row says so before
             // a run.
@@ -1081,6 +1081,11 @@ public final class AppModel {
             if !hasOrGetsCuveesGPTK(source) {
                 return .unavailable(
                     putBackLine(of: bottle, in: section, on: source) ?? Self.gptkOnThisCrossOverFirst(source.name))
+            }
+            // A release picked for the CrossOver may bring Arm DLLs; the
+            // engine says so at run time if it does not.
+            if bottle.arch == .arm, !source.gptkServesArm, !isSelected(source.path, in: .gptk) {
+                return .unavailable(Self.gptkNoArmFiles(source.name))
             }
             switch bottle.gptkFiles {
             case nil: return componentEligibility(bottle.gptk, wanted: bottleGPTKVersion(from: source))
@@ -2216,8 +2221,14 @@ public final class AppModel {
     public static func dxmtNoArmFiles(_ crossOver: String) -> String {
         "This is an Arm bottle, and \(crossOver)'s DXMT has no Arm files, so DXMT leaves it alone."
     }
-    /// What an Arm bottle's GPTK row says: CrossOver offers no D3DMetal there.
+    /// What an Arm bottle's GPTK row says where its CrossOver's arm64 Wine
+    /// does not load D3DMetal.
     public static let gptkNotInArm = "D3DMetal does not run in Arm bottles, so GPTK leaves this bottle alone."
+    /// What it says where it does, but Cuvee's GPTK there has no Arm DLLs.
+    public static func gptkNoArmFiles(_ crossOver: String) -> String {
+        "This is an Arm bottle, and Cuvee's GPTK in \(crossOver) has no Arm files, so GPTK leaves it alone. "
+            + "Install 4.0 beta 4 or later in \(crossOver)'s GPTK row to give it them."
+    }
 
     /// What a CrossOver's GPTK install waits on without an Apple session:
     /// the download needs one.

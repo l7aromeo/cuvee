@@ -11,6 +11,8 @@ use super::*;
 use crate::crossover::testing::with_arm64_wine;
 use crate::dxmt::payload::AARCH64_WINDOWS;
 use crate::dxmt::payload::testing::write_arm64;
+use crate::gptk::install::CROSS_DIR;
+use crate::gptk::install::testing::write_cross;
 use crate::jobs::DxmtBottles;
 
 /// The bottles, named for their processor and backend.
@@ -27,6 +29,7 @@ const ARM_WINE_ARCH: &str = "arm64";
 pub(super) fn arm_bottles(disk: &Disk) {
     let crossover = shipped_crossover(disk, CROSSOVER);
     with_arm64_wine(&crossover);
+    d3dmetal_in_arm(&crossover);
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
     with_arm64_wine(&preview);
     disk.vendor_dxmt_arm64(&CrossOverAt(&preview).lib().join("dxmt"));
@@ -58,6 +61,17 @@ pub(super) fn arm_bottles(disk: &Disk) {
         )
         .unwrap();
     record.done("DXMT into the Intel bottle");
+}
+
+/// Makes the CrossOver at `app` load D3DMetal in Arm bottles, as
+/// CrossOver 27.0.0.41428 does: its arm64 Wine names GPTK, its GPTK
+/// folder holds Arm DLLs, and CrossArchitecture is beside it, all as
+/// CodeWeavers ships them.
+fn d3dmetal_in_arm(app: &Path) {
+    crate::testing::arm_wine(app, true);
+    let lib = CrossOverAt(app).lib();
+    shipped_gptk(&D3dmetal::Known(D3dmetalBuild::V4b3)).write_arm(&lib.join(APPLE_GPTK), false);
+    write_cross(&lib.join(CROSS_DIR), Some(foreign_identity()), 1);
 }
 
 impl Disk {

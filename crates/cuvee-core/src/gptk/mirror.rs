@@ -27,11 +27,12 @@ use std::path::{Path, PathBuf};
 
 use x509_cert::Certificate;
 
-use super::payload::{WINDOWS_DIR, WINE};
+use super::payload::{ARM_WINDOWS_DIR, WINDOWS_DIR, WINE};
 use crate::authenticode::{self, SignatureState};
 use crate::digest;
 use crate::fsx;
 use crate::report::{FileReport, FileState, Outcome, WRITTEN_AGAIN_UNCHANGED};
+use crate::runner::Arch;
 
 /// Who put a copy in `system32`. Both write the same names, so a bottle
 /// that changes backend has one replace the other's copy.
@@ -150,9 +151,20 @@ pub(crate) fn in_bottle(bottle: &Path, dll: &str) -> PathBuf {
     bottle.join(SYSTEM32).join(dll)
 }
 
-/// Where `dll` is in the GPTK folder `gptk`.
-pub(crate) fn source(gptk: &Path, dll: &str) -> PathBuf {
-    gptk.join(WINE).join(WINDOWS_DIR).join(dll)
+/// Where `dll` for bottles of `arch` is in the GPTK folder `gptk`.
+pub(crate) fn source(gptk: &Path, dll: &str, arch: Arch) -> PathBuf {
+    let folder = match arch {
+        Arch::Intel => WINDOWS_DIR,
+        Arch::Arm => ARM_WINDOWS_DIR,
+    };
+    gptk.join(WINE).join(folder).join(dll)
+}
+
+/// Whether the GPTK folder `gptk` holds what Arm bottles take from it.
+pub(crate) fn serves_arm(gptk: &Path) -> bool {
+    MIRRORED
+        .iter()
+        .all(|dll| source(gptk, dll, Arch::Arm).is_file())
 }
 
 impl Mirror {

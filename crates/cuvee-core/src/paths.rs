@@ -193,6 +193,17 @@ impl Paths {
             .join(name)
     }
 
+    /// Cuvee's record of the CrossArchitecture it installed into one
+    /// bundle version, beside the record of its GPTK.
+    pub(crate) fn installed_cross_architecture(&self, bundle_name: &str, version: &str) -> PathBuf {
+        let mut name = version_dir(version).to_owned();
+        name.push_str(".crossarchitecture.json");
+        self.keep_root
+            .join("Installed")
+            .join(bundle_name)
+            .join(name)
+    }
+
     /// Cuvee's record of the DXMT it installed into one runner build: a
     /// CrossOver bundle version, or a Yaagl folder's DXMT version.
     pub(crate) fn installed_dxmt(&self, runner_name: &str, version: &str) -> PathBuf {

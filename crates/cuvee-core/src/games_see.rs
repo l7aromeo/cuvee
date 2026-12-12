@@ -156,9 +156,12 @@ const DXMT_PER_BOTTLE: &str =
 const NVAPI_OFF: &str = "NVAPI finds no NVIDIA GPU, because DXMT's NVIDIA mode is off.";
 const NO_D3DMETAL: &str = "This CrossOver has no D3DMetal.";
 const NO_DXMT: &str = "This runner has no DXMT.";
-/// Why an Arm bottle's D3DMetal rows are not read: CrossOver ships D3DMetal
-/// for Intel Wine alone.
+/// Why an Arm bottle's D3DMetal rows are not read where its CrossOver's Arm
+/// Wine does not load D3DMetal.
 const NO_D3DMETAL_ARM: &str = "D3DMetal does not run in Arm bottles.";
+/// Why they are not read where it does, but its GPTK has no Arm DLLs.
+const NO_D3DMETAL_ARM_FILES: &str =
+    "This CrossOver's GPTK has no Arm files, so D3DMetal does not run in Arm bottles.";
 /// Why an Arm bottle's DXMT NVAPI is not read when its CrossOver's DXMT
 /// folder has no `aarch64-windows`.
 const NO_DXMT_ARM: &str = "This CrossOver's DXMT has no Arm files.";
@@ -727,10 +730,12 @@ fn read_d3dmetal(
         .d3dmetal_target(paths, gptk, own)
         .map_err(|e| D3dmetalMiss::Unknown(None, e.to_string()))?;
     let binary = target.installed.binary;
-    // 4.0b3, which earlier tools patched, then 3.0, which none did.
-    let builds: [Build; 2] = [
+    // 4.0b3, which earlier tools patched, then 3.0 and 4.0b4, which none
+    // did, in the order of [`CrossOverInstall::d3dmetal_target`].
+    let builds: [Build; 3] = [
         (sites::d3dmetal, CROSSOVER_EARLIER),
         (sites::d3dmetal_3, &[]),
+        (sites::d3dmetal_4b4, &[]),
     ];
     let read = seen(&binary, &builds, own);
     let (nvapi, judged) = match (read.seen, read.judged) {
@@ -1708,12 +1713,12 @@ fn bottle_dxgi(
     let backend = Some(settings.backend.clone());
     let mut per_vendor = false;
     let rows = match &settings.backend {
-        Backend::D3DMetal if settings.arch == Arch::Arm => vec![LayerReport::unknown(
-            Layer::Dxgi,
-            backend,
-            None,
-            NO_D3DMETAL_ARM,
-        )],
+        Backend::D3DMetal if let Some(why) = no_d3dmetal_for(install, settings.arch) => {
+            vec![LayerReport::unknown(Layer::Dxgi, backend, None, why)]
+        }
+        // An Arm bottle runs the arm64 slice of the same D3DMetal, whose
+        // vendor table the identity writes alike; it is read from the
+        // x86_64 slice for both.
         Backend::D3DMetal => {
             let rows: Vec<LayerReport> = current_gptk(install)
                 .map(|gptk| {
@@ -1766,6 +1771,20 @@ fn bottle_dxgi(
     (rows, per_vendor)
 }
 
+/// Why bottles of `arch` run no D3DMetal under `install`, if they do not:
+/// an Arm bottle needs a CrossOver whose Arm Wine loads it and a GPTK with
+/// Arm DLLs.
+fn no_d3dmetal_for(install: &CrossOverInstall, arch: Arch) -> Option<&'static str> {
+    if arch == Arch::Intel {
+        return None;
+    }
+    if !install.d3dmetal_in_arm() {
+        return Some(NO_D3DMETAL_ARM);
+    }
+    let serves = current_gptk(install).is_some_and(|gptk| gptk_mirror::serves_arm(&gptk.dir));
+    (!serves).then_some(NO_D3DMETAL_ARM_FILES)
+}
+
 /// The install's current GPTK folder, the one a D3DMetal bottle runs.
 fn current_gptk(install: &CrossOverInstall) -> Option<&GptkDir> {
     let current = gptk_install::current_dir(install)?;
@@ -1801,12 +1820,9 @@ fn bottle_nvapi(
     let placeholder = gptk_mirror::is_wine_placeholder(&data);
     let nvidia = Some(Ok(settings.nvidia_extension));
     match &settings.backend {
-        Backend::D3DMetal if settings.arch == Arch::Arm => vec![LayerReport::unknown(
-            Layer::Nvapi,
-            backend,
-            None,
-            NO_D3DMETAL_ARM,
-        )],
+        Backend::D3DMetal if let Some(why) = no_d3dmetal_for(install, settings.arch) => {
+            vec![LayerReport::unknown(Layer::Nvapi, backend, None, why)]
+        }
         Backend::D3DMetal => {
             let nvapi = |gptk: &GptkDir| {
                 let [_, row] = d3dmetal(paths, install, gptk, runner_d3dmetal_dxgi);
@@ -1819,7 +1835,7 @@ fn bottle_nvapi(
                     .gptk
                     .iter()
                     .filter(|gptk| {
-                        fs::read(gptk_mirror::source(&gptk.dir, NVAPI_DLL))
+                        fs::read(gptk_mirror::source(&gptk.dir, NVAPI_DLL, settings.arch))
                             .is_ok_and(|own| own == data)
                     })
                     .map(nvapi)

@@ -82,6 +82,10 @@ pub(crate) enum Locator {
         section: &'static str,
         copies: Copies,
     },
+    /// As `within`, in the thin binary built for `cpu`: the file itself
+    /// when it is that binary, else that slice of the universal file.
+    /// A site found this way is at its offset in the whole file.
+    InSlice { cpu: u32, within: Box<Locator> },
 }
 
 /// How many times a [`Locator::Utf16Name`] is in its file.
@@ -168,12 +172,21 @@ impl Inspection {
             Ok(image) => image,
             Err(reason) => return Inspection::unrecognised(data, reason),
         };
+        if let Err(reason) = image.covered_by(sites) {
+            return Inspection::unrecognised(data, reason);
+        }
         let mut located = Vec::with_capacity(sites.len());
         for site in sites {
             match locate(&data, &image, site) {
                 Ok(found) => located.push(found),
                 Err(reason) => {
-                    return Inspection::unrecognised(data, format!("{}: {reason}", site.label));
+                    let place = match &site.locator {
+                        Locator::InSlice { cpu, .. } => {
+                            format!("{} in its {} slice", site.label, macho::cpu_name(*cpu))
+                        }
+                        _ => site.label.to_owned(),
+                    };
+                    return Inspection::unrecognised(data, format!("{place}: {reason}"));
                 }
             }
         }
@@ -295,15 +308,64 @@ fn judge(located: &[Located], earlier_count: usize) -> FileState {
 /// A binary's layout, by its format.
 enum Parsed {
     MachO(Image),
+    /// A universal file's thin binaries, each with where it is.
+    Universal(Vec<(macho::Slice, Image)>),
     Pe(pe::Image),
 }
 
 impl Parsed {
     fn of(data: &[u8]) -> Result<Parsed, String> {
         if pe::looks_like_pe(data) {
-            pe::Image::parse(data).map(Parsed::Pe)
-        } else {
-            Image::parse(data).map(Parsed::MachO)
+            return pe::Image::parse(data).map(Parsed::Pe);
+        }
+        if !macho::is_universal(data) {
+            return Image::parse(data).map(Parsed::MachO);
+        }
+        macho::slices(data)?
+            .into_iter()
+            .map(|slice| Ok((slice.clone(), Image::parse(&data[slice.range])?)))
+            .collect::<Result<_, String>>()
+            .map(Parsed::Universal)
+    }
+
+    /// Why `sites` cannot be a universal file's whole set: each slice the
+    /// file holds needs sites of its own, so that a set made for some of
+    /// its slices never judges the file by those alone.
+    fn covered_by(&self, sites: &[Site]) -> Result<(), String> {
+        let Parsed::Universal(slices) = self else {
+            return Ok(());
+        };
+        let named = |cpu: u32| {
+            sites
+                .iter()
+                .any(|s| matches!(s.locator, Locator::InSlice { cpu: c, .. } if c == cpu))
+        };
+        match slices.iter().find(|(slice, _)| !named(slice.cpu)) {
+            Some((slice, _)) => Err(format!(
+                "its {} slice has no sites in this build",
+                macho::cpu_name(slice.cpu)
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The thin binary built for `cpu`, with where it is in the file.
+    fn slice(&self, data: &[u8], cpu: u32) -> Result<(Range<usize>, Parsed), String> {
+        let missing = || format!("the file has no {} binary", macho::cpu_name(cpu));
+        match self {
+            Parsed::MachO(image) => {
+                if macho::slices(data)?.first().map(|s| s.cpu) == Some(cpu) {
+                    Ok((0..data.len(), Parsed::MachO(image.clone())))
+                } else {
+                    Err(missing())
+                }
+            }
+            Parsed::Universal(slices) => slices
+                .iter()
+                .find(|(slice, _)| slice.cpu == cpu)
+                .map(|(slice, image)| (slice.range.clone(), Parsed::MachO(image.clone())))
+                .ok_or_else(missing),
+            Parsed::Pe(_) => Err("the file is not a Mach-O binary".into()),
         }
     }
 }
@@ -330,7 +392,32 @@ fn forms(site: &Site) -> impl Iterator<Item = Pattern> + '_ {
 
 fn locate(data: &[u8], image: &Parsed, site: &Site) -> Result<Located, String> {
     let len = site.len();
-    let offset = match &site.locator {
+    let offset = find(data, image, &site.locator, site)?;
+    let bytes = data.get(offset..offset + len).unwrap_or_default();
+    let original = site.original.matches_at(data, offset);
+    let found = Located {
+        offset,
+        original,
+        current: bytes == site.current.as_slice(),
+        earlier: site
+            .earlier
+            .iter()
+            .map(|form| form.as_ref().map_or(original, |e| bytes == e.as_slice()))
+            .collect(),
+    };
+    if found.original || found.current || found.earlier.iter().any(|&e| e) {
+        Ok(found)
+    } else {
+        Err(format!(
+            "the bytes at {offset:#x} are neither the original nor a known patch"
+        ))
+    }
+}
+
+/// Where `locator` finds `site` in `data`, as an offset into it.
+fn find(data: &[u8], image: &Parsed, locator: &Locator, site: &Site) -> Result<usize, String> {
+    let len = site.len();
+    Ok(match locator {
         Locator::Unique => {
             let hits: BTreeSet<usize> = forms(site).flat_map(|f| f.find_all(data)).collect();
             match hits.len() {
@@ -345,8 +432,14 @@ fn locate(data: &[u8], image: &Parsed, site: &Site) -> Result<Located, String> {
             before,
             after,
         } => {
-            let Parsed::MachO(image) = image else {
-                return Err("the file is not a Mach-O binary".into());
+            let image = match image {
+                Parsed::MachO(image) => image,
+                Parsed::Universal(_) => {
+                    return Err(
+                        "the file is a universal binary, which this build does not have".into(),
+                    );
+                }
+                Parsed::Pe(_) => return Err("the file is not a Mach-O binary".into()),
             };
             let range = image
                 .section(segment, section)
@@ -370,26 +463,12 @@ fn locate(data: &[u8], image: &Parsed, site: &Site) -> Result<Located, String> {
             }
         }
         Locator::Utf16Name { section, copies } => locate_name(data, image, site, section, *copies)?,
-    };
-    let bytes = data.get(offset..offset + len).unwrap_or_default();
-    let original = site.original.matches_at(data, offset);
-    let found = Located {
-        offset,
-        original,
-        current: bytes == site.current.as_slice(),
-        earlier: site
-            .earlier
-            .iter()
-            .map(|form| form.as_ref().map_or(original, |e| bytes == e.as_slice()))
-            .collect(),
-    };
-    if found.original || found.current || found.earlier.iter().any(|&e| e) {
-        Ok(found)
-    } else {
-        Err(format!(
-            "the bytes at {offset:#x} are neither the original nor a known patch"
-        ))
-    }
+        Locator::InSlice { cpu, within } => {
+            let (range, thin) = image.slice(data, *cpu)?;
+            let slice = data.get(range.clone()).unwrap_or_default();
+            range.start + find(slice, &thin, within, site)?
+        }
+    })
 }
 
 /// Where a [`Locator::Utf16Name`] site is, or why it cannot be told.
@@ -856,12 +935,14 @@ fn same_build(a: &Inspection, b: &Inspection) -> Result<(), String> {
     if a.layout != b.layout {
         return Err(OTHER_LAYOUT.into());
     }
-    let mut masked = a.site_ranges();
-    masked.extend(b.site_ranges());
     if pe::looks_like_pe(&a.data) {
+        let mut masked = a.site_ranges();
+        masked.extend(b.site_ranges());
         pe::same_build(&a.data, &b.data, &masked)
     } else {
-        macho::same_build(&a.data, &b.data, &masked)
+        // Signing may move a universal file's slices, and the sites with
+        // them, so each file's sites are masked where that file has them.
+        macho::same_build_masked(&a.data, &b.data, &a.site_ranges(), &b.site_ranges())
     }
 }
 

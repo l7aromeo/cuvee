@@ -73,8 +73,9 @@ use crate::report::{FileReport, FileState};
 use crate::runner::{Arch, RunnerKind};
 use crate::signing::{self, SigningError};
 
-/// Bytes one GPTK tree takes, with room to grow: 4.0 beta 3's measures
-/// 71 MB.
+/// Bytes one GPTK tree takes, with room to grow: 4.0 beta 4's, whose
+/// D3DMetal is universal, measures 139 MB with the CrossArchitecture tree
+/// beside it, which is under 1 MB and on the same volume.
 const TREE_BYTES: u64 = 200_000_000;
 /// Bytes Apple's image takes. It holds one tree, compressed, so a tree's
 /// room is enough.
@@ -252,7 +253,7 @@ impl Engine {
         let bottles_done = match &source {
             Some(source) => {
                 let gptk = self.serving_gptk(source, Some(chain.root()));
-                self.install_gptk_bottles(&bottles, gptk, Some(chain.root()), sink, cancel)
+                self.install_gptk_bottles(&bottles, source, gptk, Some(chain.root()), sink, cancel)
             }
             None => Vec::new(),
         };
@@ -278,7 +279,8 @@ impl Engine {
         }
         let root = signing::kept_root(&self.paths.signing());
         let gptk = self.serving_gptk(&source, root.as_ref());
-        let bottles = self.install_gptk_bottles(&bottles, gptk, root.as_ref(), sink, cancel);
+        let bottles =
+            self.install_gptk_bottles(&bottles, &source, gptk, root.as_ref(), sink, cancel);
         finished(Vec::new(), bottles, false, cancel)
     }
 
@@ -310,16 +312,19 @@ impl Engine {
             .ok_or_else(|| words::install_into_first(&source.name))
     }
 
-    /// Puts the GPTK in `gptk`, a CrossOver's GPTK folder, into each of
-    /// `bottles`, or says why not.
+    /// Puts the GPTK in `gptk`, the GPTK folder of `source`, into each of
+    /// `bottles`, or says why not. An Arm bottle takes the Arm DLLs, and
+    /// only from a CrossOver that loads D3DMetal in Arm bottles.
     fn install_gptk_bottles(
         &self,
         bottles: &[Bottle],
+        source: &CrossOverInstall,
         gptk: std::result::Result<PathBuf, String>,
         root: Option<&Certificate>,
         sink: &dyn JobSink,
         cancel: &CancelToken,
     ) -> Vec<GptkBottleResult> {
+        let arm = source.d3dmetal_in_arm();
         bottles
             .iter()
             .map(|bottle| {
@@ -327,12 +332,20 @@ impl Engine {
                     Err(TargetOutcome::Cancelled {
                         reason: words::CANCELLED_BEFORE_BOTTLE.into(),
                     })
-                } else if let Some(reason) = left_alone(bottle) {
+                } else if let Some(reason) = left_alone(bottle, arm) {
                     Err(TargetOutcome::refused(reason))
                 } else {
                     match (&gptk, root) {
                         (Err(reason), _) => Err(TargetOutcome::refused(reason.clone())),
                         (Ok(_), None) => Err(TargetOutcome::refused(NO_ROOT)),
+                        (Ok(gptk), Some(_))
+                            if bottle.arch == Arch::Arm && !mirror::serves_arm(gptk) =>
+                        {
+                            Err(TargetOutcome::refused(words::no_arm_files(
+                                &bottle.name,
+                                &source.name,
+                            )))
+                        }
                         (Ok(gptk), Some(root)) => Ok((gptk, root)),
                     }
                 };
@@ -359,7 +372,8 @@ impl Engine {
                         });
                         for dll in MIRRORED {
                             files.push(if trusts {
-                                mirror.mirror(dll, &mirror::source(gptk, dll), root, Copier::Gptk)
+                                let from = mirror::source(gptk, dll, bottle.arch);
+                                mirror.mirror(dll, &from, root, Copier::Gptk)
                             } else {
                                 untouched(mirror.status(dll), NOT_TRUSTED)
                             });
@@ -473,7 +487,10 @@ impl Engine {
         let bottles = bottles
             .iter()
             .map(|bottle| {
-                let gate = left_alone(bottle).map_or(Ok(()), |r| Err(TargetOutcome::refused(r)));
+                // An Arm bottle may hold what a CrossOver that loads
+                // D3DMetal there put in, and its CrossOver may be gone.
+                let gate =
+                    left_alone(bottle, true).map_or(Ok(()), |r| Err(TargetOutcome::refused(r)));
                 let step = words::putting_back_into(&bottle.name);
                 self.gptk_bottle_step(
                     bottle,
@@ -513,9 +530,15 @@ impl Engine {
     /// run refuses to start on, as it refuses, else for each bottle the
     /// reason the run would leave it alone, if any. App Management is not
     /// probed: macOS shows it only by refusing a real write, so only a run
-    /// finds it.
-    pub fn check_gptk(&self, apps: &[PathBuf], bottles: &[PathBuf]) -> Result<Vec<Option<String>>> {
-        self.check_gptk_with(apps, bottles, free_space)
+    /// finds it. `source` is the CrossOver the bottles take GPTK from,
+    /// which decides whether Arm bottles may; without one they may not.
+    pub fn check_gptk(
+        &self,
+        apps: &[PathBuf],
+        bottles: &[PathBuf],
+        source: Option<&Path>,
+    ) -> Result<Vec<Option<String>>> {
+        self.check_gptk_with(apps, bottles, source, free_space)
     }
 
     /// [`Engine::check_gptk`], with each volume's free space read by
@@ -524,13 +547,21 @@ impl Engine {
         &self,
         apps: &[PathBuf],
         bottles: &[PathBuf],
+        source: Option<&Path>,
         volume: impl Fn(&Path) -> Option<(u64, u64)>,
     ) -> Result<Vec<Option<String>>> {
         if apps.is_empty() && bottles.is_empty() {
             return Err(Error::NothingNamed);
         }
+        let arm = source
+            .map(|path| self.gptk_source(path))
+            .transpose()?
+            .is_some_and(|source| source.d3dmetal_in_arm());
         let (_, bottles) = self.preflight_gptk(apps, bottles, !apps.is_empty(), volume)?;
-        Ok(bottles.iter().map(left_alone).collect())
+        Ok(bottles
+            .iter()
+            .map(|bottle| left_alone(bottle, arm))
+            .collect())
     }
 
     /// Checks every app and bottle named and what a job on them needs,
@@ -597,12 +628,28 @@ impl Engine {
             };
             let originals = self.paths.originals(&install.name, &install.version);
             let record = self.paths.installed_gptk(&install.name, &install.version);
+            // CrossArchitecture's folder changes with GPTK's where there is one.
+            let cross = install::cross_dir(&dir);
+            let cross_record = self
+                .paths
+                .installed_cross_architecture(&install.name, &install.version);
             reasons.extend(crossover::not_writable(
-                std::slice::from_ref(&dir),
-                &[tree::incoming(&dir), originals, record],
+                &[dir.clone(), cross.clone()],
+                &[
+                    tree::incoming(&dir),
+                    originals,
+                    record,
+                    tree::incoming(&cross),
+                    cross_record,
+                ],
             ));
         }
-        let changing: Vec<&Bottle> = bottles.iter().filter(|b| left_alone(b).is_none()).collect();
+        // Arm bottles count as changing: the CrossOver they take GPTK from
+        // decides at run time whether they do.
+        let changing: Vec<&Bottle> = bottles
+            .iter()
+            .filter(|b| left_alone(b, true).is_none())
+            .collect();
         if !changing.is_empty() {
             reasons.extend(self.others_running(&installs));
         }
@@ -876,9 +923,11 @@ fn finished(
     Ok(GptkJobReport { installs, bottles })
 }
 
-/// Why a GPTK job leaves `bottle` alone whole, if it does.
-pub(super) fn left_alone(bottle: &Bottle) -> Option<String> {
-    if bottle.arch == Arch::Arm {
+/// Why a GPTK job leaves `bottle` alone whole, if it does: an Arm bottle
+/// unless `arm`, its CrossOver loading D3DMetal in Arm bottles; a DXMT
+/// bottle always.
+pub(super) fn left_alone(bottle: &Bottle, arm: bool) -> Option<String> {
+    if bottle.arch == Arch::Arm && !arm {
         return Some(format!(
             "The bottle “{}” is an Arm bottle, and D3DMetal does not run in Arm bottles, so GPTK \
              leaves it alone.",

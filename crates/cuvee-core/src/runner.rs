@@ -119,6 +119,23 @@ pub struct GptkView {
     pub original_kept: bool,
     /// Whose signature each Windows DLL carries.
     pub dlls: Vec<DllSignature>,
+    /// Whether it holds the DLLs Arm bottles take.
+    pub serves_arm: bool,
+    /// The CrossArchitecture folder beside the folder Cuvee installs into,
+    /// which an install changes with it; `None` for another GPTK folder
+    /// and where CrossOver has none.
+    pub cross_architecture: Option<CrossArchitectureView>,
+}
+
+/// CrossOver's `apple_crossarchitecture`, as found on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrossArchitectureView {
+    pub dir: PathBuf,
+    /// Whose it is, judged as a GPTK folder is.
+    pub source: GptkSource,
+    /// Whether CrossOver's own is kept for this version, so Restore can
+    /// put it back.
+    pub original_kept: bool,
 }
 
 /// Everything the window shows about one runner.
@@ -149,6 +166,9 @@ pub struct Runner {
     /// Whether the runner runs Arm bottles beside Intel ones: CrossOver 27
     /// with its arm64 Wine.
     pub arm_bottles: bool,
+    /// Whether its Arm bottles may run D3DMetal: its arm64 Wine loads it,
+    /// read from disk.
+    pub d3dmetal_in_arm: bool,
     /// The backend the runner runs every game with, where the runner
     /// chooses one: Yaagl's launcher does, per Wine build. Only under DXMT
     /// do games see the identity in DXGI and NVAPI; under another backend

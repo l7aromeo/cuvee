@@ -86,8 +86,13 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
   Cuvee leaves the list alone and names those games in the Log; with DLSS on
   and the bottle's card applied, they are told the card like every game.
 - A bottle ticked on a CrossOver's page takes that CrossOver's GPTK.
-- D3DMetal does not run in Arm bottles, as CrossOver's Graphics menu shows,
-  so GPTK leaves them alone.
+- From 4.0 beta 4, D3DMetal holds Intel and Arm code; both are given the
+  card.
+- Arm bottles get GPTK's Arm DLLs where their CrossOver's Arm Wine loads
+  D3DMetal, with Apple's CrossArchitecture beside it. Restore puts back
+  CrossOver's own copy of both.
+- Elsewhere D3DMetal does not run in Arm bottles, as CrossOver's Graphics
+  menu shows, so GPTK leaves them alone.
 
 ### DXMT
 
@@ -242,7 +247,7 @@ tested with:
 
 - CrossOver 26 and CrossOver Preview 27, its Intel and Arm bottles alike.
 - Yaagl's Wine.
-- GPTK 3 and the GPTK 4 beta.
+- GPTK 3 and the GPTK 4 betas 3 and 4.
 - DXMT as CrossOver ships it, and the builds Cuvee installs.
 
 A part Cuvee does not recognise is left as it is, and the runner's page says

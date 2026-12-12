@@ -393,10 +393,6 @@ pub(crate) mod fs {
         std::fs::hard_link(original, link)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the engine makes folders with their parents")
-    )]
     pub(crate) fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
         may_write(path.as_ref())?;
         std::fs::create_dir(path)

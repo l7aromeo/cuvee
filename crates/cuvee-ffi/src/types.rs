@@ -397,6 +397,31 @@ pub struct GptkFolder {
     /// put it back.
     pub original_kept: bool,
     pub dlls: Vec<DllSignature>,
+    /// Whether it holds the DLLs Arm bottles take.
+    pub serves_arm: bool,
+    /// The CrossArchitecture folder an install into this folder changes
+    /// with it, where CrossOver has one.
+    pub cross_architecture: Option<CrossArchitectureFolder>,
+}
+
+/// CrossOver's `apple_crossarchitecture`, as found on disk.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CrossArchitectureFolder {
+    pub dir: String,
+    pub source: GptkSource,
+    /// Whether CrossOver's own is kept for this version, so Restore can
+    /// put it back.
+    pub original_kept: bool,
+}
+
+impl From<core::CrossArchitectureView> for CrossArchitectureFolder {
+    fn from(view: core::CrossArchitectureView) -> Self {
+        CrossArchitectureFolder {
+            dir: text(&view.dir),
+            source: view.source.into(),
+            original_kept: view.original_kept,
+        }
+    }
 }
 
 impl From<core::GptkView> for GptkFolder {
@@ -410,6 +435,8 @@ impl From<core::GptkView> for GptkFolder {
             source: view.source.into(),
             original_kept: view.original_kept,
             dlls: view.dlls.into_iter().map(Into::into).collect(),
+            serves_arm: view.serves_arm,
+            cross_architecture: view.cross_architecture.map(Into::into),
         }
     }
 }
@@ -434,6 +461,8 @@ pub struct Runner {
     pub dxmt_present: bool,
     /// Whether the runner runs Arm bottles beside Intel ones.
     pub arm_bottles: bool,
+    /// Whether its Arm bottles may run D3DMetal: its arm64 Wine loads it.
+    pub d3dmetal_in_arm: bool,
     /// The backend the runner runs every game with, where the runner and
     /// not a bottle chooses it; absent for CrossOver and when it cannot be
     /// read.
@@ -461,6 +490,7 @@ impl From<core::Runner> for Runner {
             gptk: runner.gptk.into_iter().map(Into::into).collect(),
             dxmt_present: runner.dxmt_present,
             arm_bottles: runner.arm_bottles,
+            d3dmetal_in_arm: runner.d3dmetal_in_arm,
             render_backend: runner.render_backend.map(Into::into),
             wineloader: runner.wineloader.map(Into::into),
             launcher_env: runner.launcher_env.map(Into::into),

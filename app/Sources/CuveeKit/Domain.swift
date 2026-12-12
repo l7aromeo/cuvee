@@ -238,8 +238,6 @@ public enum ComponentState: Sendable, Hashable {
     case unknown
 }
 
-/// A GPTK folder inside a runner, as the engine found it: CrossOver 27 has
-/// apple_gptk and the older apple_gptk3.
 /// A card a runner can be made to report, as the engine offers them: each
 /// value cited, each name fitting every place it is written.
 public enum Card: String, Sendable, Hashable, CaseIterable, Codable {
@@ -271,6 +269,8 @@ public enum Card: String, Sendable, Hashable, CaseIterable, Codable {
     public var fullName: String { "NVIDIA GeForce \(title)" }
 }
 
+/// A GPTK folder inside a runner, as the engine found it: CrossOver 27 has
+/// apple_gptk and the older apple_gptk3.
 public struct GPTKFolder: Sendable, Hashable {
     /// Folder name, for example "apple_gptk3".
     public var name: String
@@ -286,6 +286,30 @@ public struct GPTKFolder: Sendable, Hashable {
         self.version = version
         self.identity = identity
         self.card = card
+    }
+}
+
+/// CrossOver's lib/apple_crossarchitecture beside lib/apple_gptk, as the
+/// engine found it. Installing a GPTK release that carries CrossArchitecture
+/// changes it together with lib/apple_gptk.
+public struct CrossArchitecture: Sendable, Hashable {
+    /// Whose it is.
+    public enum Source: Sendable, Hashable {
+        /// As CrossOver shipped it.
+        case crossOver
+        /// Put in by Cuvee with the GPTK release named.
+        case cuvee(release: String)
+        /// Neither, so Cuvee does not keep it.
+        case other
+    }
+
+    public var source: Source
+    /// Whether CrossOver's own is kept, so Restore can put it back.
+    public var originalKept: Bool
+
+    public init(source: Source, originalKept: Bool) {
+        self.source = source
+        self.originalKept = originalKept
     }
 }
 
@@ -322,6 +346,9 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// The engine's GPTK view reports this (`original_kept`); the bridge
     /// (GPTK pull request 7) may bring it with the install's source.
     public var gptkOriginalKept: Bool?
+    /// The CrossArchitecture folder a GPTK install changes with GPTK's,
+    /// where CrossOver has one.
+    public var gptkCrossArchitecture: CrossArchitecture?
     /// The card Wine reports when every file holds one of Cuvee's; `wine`
     /// is judged against it, or against the default card without one.
     public var card: Card?
@@ -343,6 +370,11 @@ public struct Runner: Identifiable, Sendable, Hashable {
     public var dxmtRestorable: Bool
     /// Whether it runs Arm bottles beside Intel ones: CrossOver 27.
     public var armBottles: Bool
+    /// Whether its Arm bottles may run D3DMetal: its arm64 Wine loads it,
+    /// as the engine read from disk.
+    public var d3dmetalInArm: Bool
+    /// Whether the GPTK folder it uses holds the DLLs Arm bottles take.
+    public var gptkServesArm: Bool
     /// What its DXMT folder gives Arm bottles; nil where it has no Arm
     /// files.
     public var dxmtArm: DXMTArmSide?
@@ -370,6 +402,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         gptk: ComponentState = .notApplicable,
         gptkFolders: [GPTKFolder] = [],
         gptkOriginalKept: Bool? = nil,
+        gptkCrossArchitecture: CrossArchitecture? = nil,
         card: Card? = nil,
         earlierCard: Card? = nil,
         dxmt: ComponentState = .notApplicable,
@@ -378,6 +411,8 @@ public struct Runner: Identifiable, Sendable, Hashable {
         dxmtHasD3D12: Bool = false,
         dxmtRestorable: Bool = true,
         armBottles: Bool = false,
+        d3dmetalInArm: Bool = false,
+        gptkServesArm: Bool = false,
         dxmtArm: DXMTArmSide? = nil,
         wineloader: PatchState? = nil,
         launcherEnv: PatchState? = nil,
@@ -395,6 +430,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.gptk = gptk
         self.gptkFolders = gptkFolders
         self.gptkOriginalKept = gptkOriginalKept
+        self.gptkCrossArchitecture = gptkCrossArchitecture
         self.card = card
         self.earlierCard = earlierCard
         self.dxmt = dxmt
@@ -403,6 +439,8 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.dxmtHasD3D12 = dxmtHasD3D12
         self.dxmtRestorable = dxmtRestorable
         self.armBottles = armBottles
+        self.d3dmetalInArm = d3dmetalInArm
+        self.gptkServesArm = gptkServesArm
         self.dxmtArm = dxmtArm
         self.wineloader = wineloader
         self.launcherEnv = launcherEnv
@@ -812,5 +850,20 @@ public struct HeldBackDXMTBuild: Sendable, Equatable {
     /// hash.
     public var mirrorName: String {
         DXMTBuild.mirrorName(of: sha)
+    }
+}
+
+extension Runner {
+    /// What lib/apple_crossarchitecture holds, for the GPTK row's details.
+    public var gptkCrossArchitectureNote: String? {
+        guard let cross = gptkCrossArchitecture else { return nil }
+        let holds =
+            switch cross.source {
+            case .crossOver: "CrossOver's own CrossArchitecture"
+            case .cuvee(let release): "Apple's CrossArchitecture from GPTK \(release), put in by Cuvee"
+            case .other: "a CrossArchitecture that is not CrossOver's own"
+            }
+        return "lib/apple_crossarchitecture holds \(holds). A GPTK release that carries CrossArchitecture "
+            + "changes it together with lib/apple_gptk."
     }
 }

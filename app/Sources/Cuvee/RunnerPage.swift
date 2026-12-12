@@ -260,7 +260,10 @@ private struct ComponentRow: View {
         case .wine:
             runner.wineDetails + [BottleIdentityText.summary(model, runner.kind)].compactMap { $0 }
         case .gptk:
-            [RunnerText.gptkOriginalNote(runner), RunnerText.gptkFoldersNote(runner.gptkFolders)].compactMap { $0 }
+            [
+                RunnerText.gptkOriginalNote(runner), RunnerText.gptkFoldersNote(runner.gptkFolders),
+                runner.gptkCrossArchitectureNote,
+            ].compactMap { $0 }
         case .dxmt:
             runner.dxmtNotes
         case .wineloader, .launcherEnv:

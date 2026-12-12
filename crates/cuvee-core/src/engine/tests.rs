@@ -523,7 +523,7 @@ fn a_sample_engine_judges_no_runner_or_bottle_off_its_disk() {
     );
     off_the_disk(engine.dxmt_view(&app), &app, "dxmt_view");
     off_the_disk(
-        engine.check_gptk(&[], std::slice::from_ref(&bottle)),
+        engine.check_gptk(&[], std::slice::from_ref(&bottle), None),
         &bottle,
         "check_gptk",
     );

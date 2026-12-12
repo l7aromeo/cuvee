@@ -309,7 +309,7 @@ public actor SampleWorld: PatchEngine {
     ) async throws {
         if !bottles.isEmpty, source == nil { throw EngineError.failed(BackendEngine.noGPTKSource) }
         guard let session else { throw EngineError.appleSessionExpired(AppModel.signInForGPTK) }
-        let leftAlone = try await engine.checkGPTK(runners: runners, bottles: bottles)
+        let leftAlone = try await engine.checkGPTK(runners: runners, bottles: bottles, source: source)
         if cancellation.isCancelled { throw EngineError.cancelled(Self.words.cancelled) }
         try await step(Self.words.keychainStep, emit: emit)
         emit(.cookies(returnedAfterDownload(session)))
@@ -359,7 +359,7 @@ public actor SampleWorld: PatchEngine {
             return try await forward(job, cancellation: cancellation, emit: emit)
         }
         let served = try await servedGPTK(from: source)
-        let leftAlone = try await engine.checkGPTK(runners: [], bottles: bottles)
+        let leftAlone = try await engine.checkGPTK(runners: [], bottles: bottles, source: source)
         if cancellation.isCancelled { throw EngineError.cancelled(Self.words.cancelled) }
         try await putGPTK(served, into: bottles, leftAlone: leftAlone, cancellation: cancellation, emit: emit)
     }
@@ -600,9 +600,10 @@ extension SampleWorld {
 protocol SampleDisk: PatchEngine {
     func setSampleRunning(_ running: Bool, _ url: URL) async throws
     /// What would stop the engine installing GPTK into `runners` and
-    /// `bottles`, read without writing: throws the engine's blocker, else
-    /// the reason the engine would leave each bottle alone, or nil.
-    func checkGPTK(runners: [URL], bottles: [URL]) async throws -> [String?]
+    /// `bottles` from the CrossOver at `source`, read without writing:
+    /// throws the engine's blocker, else the reason the engine would leave
+    /// each bottle alone, or nil.
+    func checkGPTK(runners: [URL], bottles: [URL], source: URL?) async throws -> [String?]
 }
 
 extension BackendEngine: SampleDisk {}

@@ -1,5 +1,6 @@
-//! Just enough of the Mach-O format to find sections in a file and to
-//! tell whether two files are the same build.
+//! Just enough of the Mach-O format to find sections in a file, to find
+//! the thin binaries a universal file holds, and to tell whether two files
+//! are the same build.
 
 use std::ops::Range;
 
@@ -7,6 +8,23 @@ use std::ops::Range;
 pub(crate) const MH_MAGIC_64: u32 = 0xFEED_FACF;
 /// Universal ("fat") files, read big-endian, in either byte order.
 const FAT_MAGICS: [u32; 2] = [0xCAFE_BABE, 0xBEBA_FECA];
+/// A universal file as `lipo` writes it: a big-endian header, then one
+/// 20-byte `fat_arch` per slice (cputype, cpusubtype, offset, size, align).
+const FAT_MAGIC: u32 = 0xCAFE_BABE;
+/// The universal layout with 64-bit offsets, for slices past 4 GiB, which
+/// no binary the engine patches comes near.
+const FAT_MAGIC_64: u32 = 0xCAFE_BABF;
+const FAT_HEADER_LEN: usize = 8;
+const FAT_ARCH_LEN: usize = 20;
+/// Where a `fat_arch` keeps its offset and size. What comes before them,
+/// the processor, must match between two files of one build; where a slice
+/// is, how long and how aligned are not, as codesign grows a slice, moves
+/// the ones after it and may align them anew.
+const FAT_ARCH_OFFSET: usize = 8;
+const FAT_ARCH_SIZE: usize = 12;
+/// Most slices a universal file is read with: one per processor the engine
+/// reads, as `lipo` refuses two of one processor. More is a hostile file.
+const MAX_SLICES: usize = CPU_TYPES.len();
 pub(crate) const CPU_TYPE_X86_64: u32 = 0x0100_0007;
 /// Wine's arm64 Unix side, such as CrossOver 27's `aarch64-unix/ntdll.so`.
 pub(crate) const CPU_TYPE_ARM64: u32 = 0x0100_000C;
@@ -132,12 +150,166 @@ impl Image {
 
 const TRUNCATED: &str = "the Mach-O load commands are truncated";
 
-/// Whether `a` and `b` are the same build, one possibly patched and
-/// re-signed. The header must be identical; load commands identical except
-/// [`SIGNING_FIELDS`]; every section outside __LINKEDIT byte-identical
-/// except inside `masked` (the patch sites, as file offsets, which are the
-/// same in both once the load commands agree). Returns why not.
+/// One thin binary of a file: the processor it is built for and where its
+/// bytes are in the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Slice {
+    pub cpu: u32,
+    pub range: Range<usize>,
+}
+
+/// The name of the processor `cpu`, as `lipo` writes it.
+pub(crate) fn cpu_name(cpu: u32) -> &'static str {
+    match cpu {
+        CPU_TYPE_X86_64 => "x86_64",
+        CPU_TYPE_ARM64 => "arm64",
+        _ => "unknown",
+    }
+}
+
+/// Every thin binary in `data`: the file itself when it is thin, else each
+/// slice of the universal file, in the order its header lists them. Each
+/// must be a thin binary [`Image::parse`] reads, lie inside the file apart
+/// from the others, and be for a processor no other slice is for.
+pub(crate) fn slices(data: &[u8]) -> Result<Vec<Slice>, String> {
+    let magic = data
+        .get(..4)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u32::from_be_bytes)
+        .ok_or("the file is too short to be a Mach-O binary")?;
+    if magic == FAT_MAGIC_64 {
+        return Err("the file is a universal binary with 64-bit offsets, which is not read".into());
+    }
+    if magic != FAT_MAGIC {
+        Image::parse(data)?;
+        let cpu = read_u32(data, 4).ok_or(TRUNCATED)?;
+        return Ok(vec![Slice {
+            cpu,
+            range: 0..data.len(),
+        }]);
+    }
+    let count = read_be(data, 4).ok_or(FAT_TRUNCATED)? as usize;
+    if count == 0 || count > MAX_SLICES {
+        return Err(format!(
+            "the universal file lists {count} slices, where the engine reads 1 to {MAX_SLICES}"
+        ));
+    }
+    let header_end = FAT_HEADER_LEN + count * FAT_ARCH_LEN;
+    let mut found: Vec<Slice> = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = FAT_HEADER_LEN + i * FAT_ARCH_LEN;
+        let cpu = read_be(data, at).ok_or(FAT_TRUNCATED)?;
+        let offset = read_be(data, at + FAT_ARCH_OFFSET).ok_or(FAT_TRUNCATED)? as usize;
+        let size = read_be(data, at + FAT_ARCH_SIZE).ok_or(FAT_TRUNCATED)? as usize;
+        let range = offset..offset.checked_add(size).ok_or(FAT_TRUNCATED)?;
+        let name = cpu_name(cpu);
+        if range.start < header_end || range.end > data.len() {
+            return Err(format!(
+                "the universal file's {name} slice lies outside the file"
+            ));
+        }
+        if found.iter().any(|s| s.cpu == cpu) {
+            return Err(format!("the universal file holds two {name} slices"));
+        }
+        if found
+            .iter()
+            .any(|s| s.range.start < range.end && range.start < s.range.end)
+        {
+            return Err(format!(
+                "the universal file's {name} slice overlaps another"
+            ));
+        }
+        Image::parse(&data[range.clone()])
+            .map_err(|why| format!("the universal file's {name} slice: {why}"))?;
+        if read_u32(&data[range.clone()], 4) != Some(cpu) {
+            return Err(format!(
+                "the universal file's {name} slice is built for another processor"
+            ));
+        }
+        found.push(Slice { cpu, range });
+    }
+    Ok(found)
+}
+
+const FAT_TRUNCATED: &str = "the universal file's header is truncated";
+
+/// Whether `data` starts as a universal file [`slices`] reads.
+pub(crate) fn is_universal(data: &[u8]) -> bool {
+    read_be(data, 0) == Some(FAT_MAGIC)
+}
+
+fn read_be(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// Whether `a` and `b` are the same build, as [`same_build_masked`] with
+/// the same sites masked in both: the tests' shorthand.
+#[cfg(test)]
 pub(crate) fn same_build(a: &[u8], b: &[u8], masked: &[Range<usize>]) -> Result<(), String> {
+    same_build_masked(a, b, masked, masked)
+}
+
+/// Whether `a` and `b` are the same build, one possibly patched and
+/// re-signed, with `in_a` and `in_b` the patch sites of each as file
+/// offsets. Both must hold the same slices, for the same processors in the
+/// same order; a universal file's header must match but for where each
+/// slice is, how long and how aligned, which signing changes. Each pair of slices is
+/// compared as [`same_thin_build`] compares thin files, with the sites of
+/// both masked. Returns why not.
+pub(crate) fn same_build_masked(
+    a: &[u8],
+    b: &[u8],
+    in_a: &[Range<usize>],
+    in_b: &[Range<usize>],
+) -> Result<(), String> {
+    let (of_a, of_b) = (slices(a)?, slices(b)?);
+    let cpus = |slices: &[Slice]| slices.iter().map(|s| s.cpu).collect::<Vec<_>>();
+    if cpus(&of_a) != cpus(&of_b) {
+        return Err("the files hold binaries for different processors".into());
+    }
+    let universal = is_universal(a);
+    if universal != is_universal(b) {
+        return Err("one file is universal and the other thin".into());
+    }
+    if universal {
+        for i in 0..of_a.len() {
+            let at = FAT_HEADER_LEN + i * FAT_ARCH_LEN;
+            let processor = at..at + FAT_ARCH_OFFSET;
+            if a.get(processor.clone()) != b.get(processor) {
+                return Err("the universal headers differ".into());
+            }
+        }
+    }
+    for (x, y) in of_a.iter().zip(&of_b) {
+        let mut masked = within(in_a, &x.range);
+        masked.extend(within(in_b, &y.range));
+        same_thin_build(&a[x.range.clone()], &b[y.range.clone()], &masked).map_err(|why| {
+            if universal {
+                format!("its {} slice: {why}", cpu_name(x.cpu))
+            } else {
+                why
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// The ranges of `ranges` that lie in `slice`, as offsets into it.
+fn within(ranges: &[Range<usize>], slice: &Range<usize>) -> Vec<Range<usize>> {
+    ranges
+        .iter()
+        .filter(|r| r.start >= slice.start && r.end <= slice.end)
+        .map(|r| r.start - slice.start..r.end - slice.start)
+        .collect()
+}
+
+/// Whether thin binaries `a` and `b` are the same build, one possibly
+/// patched and re-signed. The header must be identical; load commands
+/// identical except [`SIGNING_FIELDS`]; every section outside __LINKEDIT
+/// byte-identical except inside `masked` (the patch sites, as file
+/// offsets, which are the same in both once the load commands agree).
+/// Returns why not.
+fn same_thin_build(a: &[u8], b: &[u8], masked: &[Range<usize>]) -> Result<(), String> {
     let image_a = Image::parse(a)?;
     let image_b = Image::parse(b)?;
     if a.get(..HEADER_LEN) != b.get(..HEADER_LEN) {
@@ -425,6 +597,47 @@ pub(crate) mod testing {
         data
     }
 
+    /// Where [`universal`] aligns each slice, as `lipo` aligns them to a
+    /// page; small, to keep made-up files small.
+    pub(crate) const SLICE_ALIGN: usize = 0x1000;
+    /// `log2` of [`SLICE_ALIGN`], as a `fat_arch` writes alignment.
+    const SLICE_ALIGN_LOG2: u32 = SLICE_ALIGN.trailing_zeros();
+
+    /// A universal file of `thin`, each a thin image built here, in that
+    /// order, each at the next multiple of [`SLICE_ALIGN`].
+    pub(crate) fn universal(thin: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend(FAT_MAGIC.to_be_bytes());
+        out.extend((thin.len() as u32).to_be_bytes());
+        // The fat header and the few entries made here fit in the first
+        // page, so the first slice starts at the second.
+        let mut at = SLICE_ALIGN;
+        let mut placed = Vec::new();
+        for slice in thin {
+            let cpu = read_u32(slice, 4).unwrap();
+            for field in [cpu, 3, at as u32, slice.len() as u32, SLICE_ALIGN_LOG2] {
+                out.extend(field.to_be_bytes());
+            }
+            placed.push(at);
+            at = (at + slice.len()).next_multiple_of(SLICE_ALIGN);
+        }
+        for (slice, at) in thin.iter().zip(placed) {
+            out.resize(at, 0);
+            out.extend(slice);
+        }
+        out
+    }
+
+    /// Where the slice for `cpu` is in `data`, a universal file built here.
+    pub(crate) fn slice_of(data: &[u8], cpu: u32) -> Range<usize> {
+        super::slices(data)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.cpu == cpu)
+            .unwrap()
+            .range
+    }
+
     /// One section of a segment command: `(name, addr, size, offset, flags)`.
     pub(crate) type SectionSpec<'a> = (&'a [u8], u64, u64, u32, u32);
 
@@ -705,6 +918,205 @@ mod tests {
         assert_eq!(read_u32(&data, 16), Some(4));
         let one = testing::image_of(&[("__TEXT", "__text", &[0x90; 4])]);
         assert_eq!(read_u32(&one, 16), Some(3));
+    }
+
+    fn arm64_image(text: &[u8]) -> Vec<u8> {
+        super::testing::for_cpu(image(text, &[0xAA; 16]), CPU_TYPE_ARM64)
+    }
+
+    #[test]
+    fn a_thin_file_is_its_own_one_slice() {
+        let data = image(&[0x90; 16], &[]);
+        assert_eq!(
+            slices(&data),
+            Ok(vec![Slice {
+                cpu: CPU_TYPE_X86_64,
+                range: 0..data.len()
+            }])
+        );
+        assert!(slices(b"not a mach-o file").is_err());
+    }
+
+    #[test]
+    fn a_universal_file_s_slices_are_read_in_the_order_its_header_lists() {
+        let (intel, arm) = (image(&[0x90; 16], &[0xAA; 8]), arm64_image(&[0x1F; 16]));
+        let data = super::testing::universal(&[intel.clone(), arm.clone()]);
+        let found = slices(&data).unwrap();
+        assert_eq!(
+            found.iter().map(|s| s.cpu).collect::<Vec<_>>(),
+            vec![CPU_TYPE_X86_64, CPU_TYPE_ARM64]
+        );
+        assert_eq!(&data[found[0].range.clone()], &intel[..]);
+        assert_eq!(&data[found[1].range.clone()], &arm[..]);
+        assert_eq!(
+            Image::parse(&data).unwrap_err(),
+            "the file is a universal binary, not a thin one"
+        );
+    }
+
+    /// Sets field `field` of `fat_arch` number `arch` in a universal file.
+    fn set_arch_field(data: &mut [u8], arch: usize, field: usize, value: u32) {
+        let at = FAT_HEADER_LEN + arch * FAT_ARCH_LEN + field;
+        data[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+
+    #[test]
+    fn a_universal_file_that_does_not_hold_its_slices_is_refused() {
+        let (intel, arm) = (image(&[0x90; 16], &[]), arm64_image(&[0x1F; 16]));
+        let data = super::testing::universal(&[intel.clone(), arm]);
+        let arm_at = super::testing::slice_of(&data, CPU_TYPE_ARM64).start as u32;
+        let refused = |change: &dyn Fn(&mut Vec<u8>), why: &str| {
+            let mut bad = data.clone();
+            change(&mut bad);
+            let error = slices(&bad).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        refused(
+            &|d| set_arch_field(d, 1, 0, CPU_TYPE_X86_64),
+            "two x86_64 slices",
+        );
+        refused(
+            &|d| d.truncate(arm_at as usize + 8),
+            "arm64 slice lies outside",
+        );
+        refused(
+            &|d| set_arch_field(d, 1, FAT_ARCH_OFFSET, 4),
+            "arm64 slice lies outside",
+        );
+        refused(
+            &|d| set_arch_field(d, 1, FAT_ARCH_SIZE, arm_at + 0x100),
+            "lies outside",
+        );
+        refused(
+            &|d| set_arch_field(d, 0, FAT_ARCH_SIZE, arm_at),
+            "x86_64 slice lies outside",
+        );
+        refused(
+            &|d| set_arch_field(d, 1, FAT_ARCH_OFFSET, super::testing::SLICE_ALIGN as u32),
+            "arm64 slice overlaps another",
+        );
+        refused(
+            &|d| d[arm_at as usize + 4] = 0x07,
+            "arm64 slice is built for another",
+        );
+        refused(
+            &|d| d[arm_at as usize] = 0,
+            "arm64 slice: the file is not a 64-bit",
+        );
+        refused(&|d| d[7] = 0, "lists 0 slices");
+        refused(&|d| d[7] = 3, "lists 3 slices");
+        refused(&|d| d[3] = 0xBF, "64-bit offsets");
+        refused(&|d| d.truncate(20), "header is truncated");
+        // One slice alone is a universal file too.
+        let one = super::testing::universal(&[intel]);
+        assert_eq!(slices(&one).unwrap().len(), 1);
+    }
+
+    /// A universal file of `thin` with no gaps: the first slice right after
+    /// the header, each other right after the one before.
+    fn packed(thin: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = [FAT_MAGIC.to_be_bytes(), (thin.len() as u32).to_be_bytes()].concat();
+        let mut at = FAT_HEADER_LEN + thin.len() * FAT_ARCH_LEN;
+        for slice in thin {
+            let cpu = read_u32(slice, 4).unwrap();
+            for field in [cpu, 3, at as u32, slice.len() as u32, 0] {
+                out.extend(field.to_be_bytes());
+            }
+            at += slice.len();
+        }
+        out.extend(thin.concat());
+        out
+    }
+
+    #[test]
+    fn slices_may_start_right_after_the_header_and_touch_each_other() {
+        let (intel, arm) = (image(&[0x90; 16], &[]), arm64_image(&[0x1F; 16]));
+        let data = packed(&[intel.clone(), arm.clone()]);
+        let header_end = FAT_HEADER_LEN + 2 * FAT_ARCH_LEN;
+        let found = slices(&data).unwrap();
+        assert_eq!(found[0].range, header_end..header_end + intel.len());
+        assert_eq!(found[1].range, found[0].range.end..data.len());
+        // Listed in another order than they lie in the file.
+        let mut swapped = packed(&[arm.clone(), intel.clone()]);
+        let entries = FAT_HEADER_LEN..header_end;
+        let header = swapped[entries.clone()].to_vec();
+        let (first, second) = header.split_at(FAT_ARCH_LEN);
+        swapped[entries].copy_from_slice(&[second, first].concat());
+        let found = slices(&swapped).unwrap();
+        assert_eq!(found[1].range.end, found[0].range.start);
+        let mut early = data.clone();
+        set_arch_field(&mut early, 0, FAT_ARCH_OFFSET, header_end as u32 - 1);
+        let error = slices(&early).unwrap_err();
+        assert!(error.contains("x86_64 slice lies outside"), "{error}");
+    }
+
+    #[test]
+    fn universal_files_are_one_build_slice_by_slice() {
+        let (intel, arm) = (image(&[1; 32], &[0xAA; 16]), arm64_image(&[2; 32]));
+        let a = super::testing::universal(&[intel.clone(), arm.clone()]);
+        // Re-signed: each slice's signature is longer, which moves the
+        // second slice.
+        let b = super::testing::universal(&[
+            image(&[1; 32], &[0xBB; 24]),
+            super::testing::for_cpu(image(&[2; 32], &[0xCC; 0x1100]), CPU_TYPE_ARM64),
+        ]);
+        assert_ne!(
+            super::testing::slice_of(&a, CPU_TYPE_ARM64),
+            super::testing::slice_of(&b, CPU_TYPE_ARM64)
+        );
+        assert_eq!(same_build(&a, &b, &[]), Ok(()));
+        // A site in the arm64 slice, at its own place in each file.
+        let site = TEXT_OFFSET + 4..TEXT_OFFSET + 6;
+        let at = |data: &[u8]| {
+            let start = super::testing::slice_of(data, CPU_TYPE_ARM64).start;
+            start + site.start..start + site.end
+        };
+        let mut patched = b.clone();
+        patched[at(&b).start] = 9;
+        let error = same_build(&a, &patched, &[]).unwrap_err();
+        assert!(error.starts_with("its arm64 slice: section"), "{error}");
+        assert_eq!(
+            same_build_masked(&a, &patched, &[at(&a)], &[at(&b)]),
+            Ok(())
+        );
+        // The x86_64 slice's site masks nothing in the arm64 slice.
+        let in_intel = TEXT_OFFSET + 4 + super::testing::slice_of(&b, CPU_TYPE_X86_64).start;
+        let intel_site = in_intel..in_intel + 2;
+        assert!(same_build_masked(&a, &patched, &[], std::slice::from_ref(&intel_site)).is_err());
+    }
+
+    #[test]
+    fn universal_files_differing_but_for_where_slices_are_are_other_builds() {
+        let (intel, arm) = (image(&[1; 32], &[]), arm64_image(&[2; 32]));
+        let a = super::testing::universal(&[intel.clone(), arm.clone()]);
+        let reversed = super::testing::universal(&[arm.clone(), intel.clone()]);
+        assert!(same_build(&a, &reversed, &[]).is_err(), "slice order");
+        assert!(same_build(&a, &intel, &[]).is_err(), "universal and thin");
+        let one = super::testing::universal(std::slice::from_ref(&intel));
+        assert_eq!(
+            same_build(&one, &intel, &[]).unwrap_err(),
+            "one file is universal and the other thin"
+        );
+        for arch in [0, 1] {
+            let mut other = a.clone();
+            set_arch_field(&mut other, arch, 4, 7);
+            assert_eq!(
+                same_build(&a, &other, &[]).unwrap_err(),
+                "the universal headers differ",
+                "slice {arch}'s cpusubtype"
+            );
+        }
+        // codesign may align slices anew: no other build for that.
+        let mut realigned = a.clone();
+        set_arch_field(&mut realigned, 1, FAT_ARCH_LEN - 4, 14);
+        assert_eq!(same_build(&a, &realigned, &[]), Ok(()));
+    }
+
+    #[test]
+    fn processors_are_named_as_lipo_names_them() {
+        assert_eq!(cpu_name(CPU_TYPE_X86_64), "x86_64");
+        assert_eq!(cpu_name(CPU_TYPE_ARM64), "arm64");
+        assert_eq!(cpu_name(CPU_TYPE_I386), "unknown");
     }
 
     #[test]

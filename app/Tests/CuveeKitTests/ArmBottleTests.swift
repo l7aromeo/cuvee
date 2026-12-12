@@ -94,11 +94,60 @@ private func source(_ model: AppModel) throws -> CuveeKit.Runner {
     #expect(model.eligibility(of: arm, in: .dxmt, on: try source(model)) == .available)
 }
 
+/// A CrossOver whose arm64 Wine names no GPTK, as 27.0.0.41303's.
 @Test @MainActor func anArmBottleOnD3DMetalSaysGPTKDoesNotRunThere() async {
     let arm = bottle(.arm, .d3dmetal)
     let model = await model(.sameBuild, arm)
     #expect(model.eligibility(of: arm, in: .gptk) == .unavailable(AppModel.gptkNotInArm))
     #expect(AppModel.gptkNotInArm == "D3DMetal does not run in Arm bottles, so GPTK leaves this bottle alone.")
+}
+
+extension PreviewEngine {
+    /// Makes the first CrossOver's arm64 Wine load D3DMetal, as
+    /// 27.0.0.41428's does, with Cuvee's GPTK whose folder holds Arm DLLs
+    /// when `armFiles`.
+    fileprivate func armD3DMetal(armFiles: Bool) {
+        if let index = runners.firstIndex(where: { $0.kind == .crossover }) {
+            runners[index].d3dmetalInArm = true
+            runners[index].gptk = .installed(version: "4.0b4")
+            runners[index].gptkServesArm = armFiles
+        }
+    }
+}
+
+@MainActor
+private func armD3DMetalModel(armFiles: Bool, _ bottles: CuveeKit.Bottle...) async -> AppModel {
+    let engine = PreviewEngine(scenario: .typical, stepDelay: .zero)
+    await engine.armCrossOver(.sameBuild, bottles: bottles)
+    await engine.armD3DMetal(armFiles: armFiles)
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    return model
+}
+
+@Test @MainActor func anArmBottleTakesGPTKFromACrossOverThatLoadsD3DMetalThere() async throws {
+    let arm = bottle(.arm, .d3dmetal)
+    let model = await armD3DMetalModel(armFiles: true, arm)
+    let crossOver = try source(model)
+    #expect(crossOver.d3dmetalInArm && crossOver.gptkServesArm)
+    let eligibility = model.eligibility(of: arm, in: .gptk, on: crossOver)
+    #expect(eligibility.canTick, "\(eligibility)")
+}
+
+@Test @MainActor func anArmBottleSaysCuveesGPTKHasNoArmFilesUntilARunBringsThem() async throws {
+    let arm = bottle(.arm, .d3dmetal)
+    let model = await armD3DMetalModel(armFiles: false, arm)
+    let crossOver = try source(model)
+    #expect(
+        model.eligibility(of: arm, in: .gptk, on: crossOver)
+            == .unavailable(AppModel.gptkNoArmFiles(crossOver.name)))
+    #expect(
+        AppModel.gptkNoArmFiles("CrossOver Preview")
+            == "This is an Arm bottle, and Cuvee's GPTK in CrossOver Preview has no Arm files, so GPTK leaves it "
+            + "alone. Install 4.0 beta 4 or later in CrossOver Preview's GPTK row to give it them.")
+    // Ticking the CrossOver's GPTK row picks a release that may bring them.
+    model.setSelected(true, crossOver.path, in: .gptk)
+    #expect(model.eligibility(of: arm, in: .gptk, on: crossOver).canTick)
 }
 
 /// The processor shows only where the runner runs both kinds of bottle.

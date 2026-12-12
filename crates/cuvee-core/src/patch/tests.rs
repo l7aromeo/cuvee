@@ -881,3 +881,116 @@ fn restore_never_puts_a_kept_original_of_another_layout_back() {
     );
     assert_eq!(s.installed(), installed);
 }
+
+/// 4.0b4's D3DMetal made up as Apple ships it: a universal file of an
+/// x86_64 and an arm64 binary, signed, as codesign takes no made-up
+/// signature to sign again.
+fn universal_d3dmetal() -> Vec<u8> {
+    use crate::macho::testing::{universal, unsigned};
+    use crate::sites::testing::{
+        D3dmetalBuild, d3dmetal_arm64_image, d3dmetal_arm64_text, d3dmetal_x86_64_image,
+    };
+    let dir = tempdir();
+    let path = dir.path().join("D3DMetal");
+    let data = universal(&[
+        unsigned(&d3dmetal_x86_64_image(D3dmetalBuild::V4b4, 0, 0)),
+        unsigned(&d3dmetal_arm64_image(&d3dmetal_arm64_text(0, 0), 0)),
+    ]);
+    fs::write(&path, data).unwrap();
+    Codesign.sign(&path, None).unwrap();
+    fs::read(&path).unwrap()
+}
+
+#[test]
+fn a_universal_file_is_patched_signed_and_restored_slice_by_slice() {
+    use crate::identity::GpuIdentity;
+    use crate::macho::{CPU_TYPE_ARM64, testing::slice_of};
+    let original = universal_d3dmetal();
+    let s = Setup::plain(&original);
+    let mut target = s.target.clone();
+    let first = crate::identity::EarlierIdentity {
+        identity: GpuIdentity::CROSSOVER,
+        untouched: &[],
+    };
+    let layout = |id: &GpuIdentity| {
+        vec![crate::sites::d3dmetal_4b4(id, std::slice::from_ref(&first)).unwrap()]
+    };
+    target.layouts = layout(&GpuIdentity::CROSSOVER);
+
+    let report = apply(&target, &Codesign);
+    assert_eq!(report.before, FileState::Original);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(report.after, FileState::Patched);
+    assert_eq!(s.kept(), Some(original.clone()));
+    let patched = s.installed();
+    // Signing grew the x86_64 slice, which moved the arm64 one.
+    assert_ne!(
+        slice_of(&patched, CPU_TYPE_ARM64),
+        slice_of(&original, CPU_TYPE_ARM64)
+    );
+    Codesign.verify(&target.installed.binary).unwrap();
+
+    // Another card is written from the kept original, onto the same build.
+    let mut other = GpuIdentity::CROSSOVER;
+    other.nvapi_name = "RTX 4090";
+    target.layouts = layout(&other);
+    let again = apply(&target, &Codesign);
+    assert_eq!(again.before, FileState::PatchedEarlierIdentity, "{again:?}");
+    assert_eq!(again.outcome, Outcome::Patched);
+    assert_eq!(again.after, FileState::Patched);
+
+    let restored = restore(&target, &Codesign);
+    assert_eq!(
+        restored.outcome,
+        Outcome::Restored {
+            signature_verified: true
+        },
+        "{restored:?}"
+    );
+    assert_eq!(s.installed(), original);
+}
+
+#[test]
+fn a_universal_kept_original_is_refused_for_a_file_another_slice_differs_in() {
+    /// A string of the made-up D3DMetal's data, in both slices.
+    const AMD_PROVIDER: &[u8] = b"Advanced Micro Devices";
+    use crate::identity::GpuIdentity;
+    use crate::macho::{CPU_TYPE_ARM64, testing::slice_of};
+    let original = universal_d3dmetal();
+    let s = Setup::plain(&original);
+    let mut target = s.target.clone();
+    target.layouts = vec![crate::sites::d3dmetal_4b4(&GpuIdentity::CROSSOVER, &[]).unwrap()];
+    assert_eq!(apply(&target, &Codesign).after, FileState::Patched);
+    // A string of the arm64 slice no site or context holds: another build.
+    let mut other = s.installed();
+    let arm = slice_of(&other, CPU_TYPE_ARM64);
+    let amd = arm.start
+        + other[arm]
+            .windows(AMD_PROVIDER.len())
+            .position(|w| w == AMD_PROVIDER)
+            .unwrap();
+    other[amd] = b'a';
+    fs::write(&target.installed.binary, &other).unwrap();
+    let Outcome::Refused { reason } = restore(&target, &Codesign).outcome else {
+        panic!("restored onto another build");
+    };
+    assert!(reason.contains("not this build's original"), "{reason}");
+}
+
+#[test]
+fn a_universal_file_whose_sites_miss_a_slice_is_not_judged_by_the_others() {
+    use crate::identity::GpuIdentity;
+    use crate::macho::CPU_TYPE_X86_64;
+    let intel_only: Vec<Site> = crate::sites::d3dmetal_4b4(&GpuIdentity::CROSSOVER, &[])
+        .unwrap()
+        .into_iter()
+        .filter(|s| matches!(s.locator, Locator::InSlice { cpu, .. } if cpu == CPU_TYPE_X86_64))
+        .collect();
+    assert!(!intel_only.is_empty());
+    assert_eq!(
+        Inspection::of(universal_d3dmetal(), &intel_only).state,
+        FileState::Unrecognised {
+            reason: "its arm64 slice has no sites in this build".into()
+        }
+    );
+}

@@ -30,6 +30,12 @@ const WINE_UNIX: &str = "wine/x86_64-unix";
 /// Wine's arm64 Unix-side libraries, which CrossOver 27's arm64 bottles
 /// run; an install without them runs Intel bottles only.
 const WINE_ARM64_UNIX: &str = "wine/aarch64-unix";
+/// The variable CrossOver's Wine reads the path of GPTK's libd3dshared
+/// from, named in the library that loads D3DMetal for a bottle.
+pub(crate) const GPTK_HOOK: &[u8] = b"CX_APPLEGPTK_LIBD3DSHARED_PATH";
+/// The library of the arm64 Wine that loads D3DMetal for Arm bottles, in
+/// CrossOver builds that do; others name no GPTK there.
+pub(crate) const ARM_GPTK_HOOK_LIBRARY: &str = "cxcompatdb.so";
 /// Wine's folders of one build each, inside `lib/wine`: the Unix side for
 /// x86_64, whose ntdll.so every install has, then for arm64, which
 /// CrossOver 27 adds.
@@ -177,6 +183,15 @@ fn bundle_name(app: &Path) -> String {
 }
 
 impl CrossOverInstall {
+    /// Whether this CrossOver loads D3DMetal in Arm bottles, read from
+    /// disk: its arm64 Wine's library names GPTK's variable.
+    pub(crate) fn d3dmetal_in_arm(&self) -> bool {
+        self.wine_arm64_unix_dir
+            .as_ref()
+            .and_then(|dir| fs::read(dir.join(ARM_GPTK_HOOK_LIBRARY)).ok())
+            .is_some_and(|data| data.windows(GPTK_HOOK.len()).any(|w| w == GPTK_HOOK))
+    }
+
     /// Where a file inside this bundle is kept: per bundle name and version,
     /// mirroring its path in the bundle so two files never share a kept copy.
     fn kept(&self, paths: &Paths, file: &Path) -> PathBuf {
@@ -350,11 +365,14 @@ impl CrossOverInstall {
             companions: vec![version_a.join(CODE_RESOURCES)],
         };
         let kind = RunnerKind::CrossOver;
-        // 4.0b3, then 3.0. No earlier tool is known to have patched 3.0, so
-        // its layout takes only Cuvee's other cards as earlier forms.
+        // 4.0b3, then 3.0, then 4.0b4. No earlier tool is known to have
+        // patched 3.0 or 4.0b4, so their layouts take only Cuvee's other
+        // cards as earlier forms.
+        let own = kind.earlier_own(identity);
         let layouts = vec![
             sites::d3dmetal(identity, &kind.earlier(identity))?,
-            sites::d3dmetal_3(identity, &kind.earlier_own(identity))?,
+            sites::d3dmetal_3(identity, &own)?,
+            sites::d3dmetal_4b4(identity, &own)?,
         ];
         Ok(self.target(paths, "D3DMetal", installed, framework, layouts))
     }
