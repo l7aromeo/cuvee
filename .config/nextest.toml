@@ -44,10 +44,21 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 # they drive hdiutil or build whole sample disks, joins by its path; a slow
 # test in a fast module by its name. `ci` and `default` keep the order of
 # names.
+#
+# They are ended after three minutes rather than one. cargo-mutants counts
+# a suite that times out as a catch, so one of them ended only for being
+# slow would make a mutant no test notices read as caught. With four
+# mutants' suites at once they took up to 70 s on a 14-core Mac; the rest is
+# margin for the mutants' builds beside them and for CI's two jobs on three
+# cores. A mutant that hangs one of them is still ended; the fast tests keep
+# one minute.
 [[profile.mutants.overrides]]
 filter = '''
 test(/^engine::gptk_jobs::/) | test(/^dmg::/)
 | test(=apple::http::tests::a_download_that_stalls_fails_after_the_stall_timeout_and_leaves_nothing_behind)
+| test(=gptk::payload::tests::a_payload_is_opened_and_copied_from_an_attached_image)
+| test(=gptk::payload::tests::copying_from_an_image_ejected_since_it_was_opened_says_so)
+| test(=gptk::payload::tests::copying_cross_architecture_from_an_image_ejected_since_it_was_opened_says_so)
 | test(/^testing::sample::put_back::/) | test(/^testing::sample::variants::/)
 | test(/^testing::sample::dxmt_unlisted::/)
 | test(=testing::sample::tests::all_states_has_every_state_side_by_side)
@@ -71,3 +82,4 @@ test(/^engine::gptk_jobs::/) | test(/^dmg::/)
 ))
 '''
 priority = -100
+slow-timeout = { period = "60s", terminate-after = 3 }
