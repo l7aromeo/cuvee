@@ -92,6 +92,10 @@ pub enum PayloadError {
     Read(String),
     #[error("the GPTK files could not be copied: {0}")]
     Copy(String),
+    /// The image went away during a copy, ejected by macOS or another app:
+    /// what the copying tool says then is only that a file is missing.
+    #[error("the GPTK image was ejected while its files were being copied; try again")]
+    Ejected,
 }
 
 /// The recognised contents of a mounted GPTK image.
@@ -152,7 +156,7 @@ impl Payload {
             )));
         }
         for (from, name) in [(self.external(), EXTERNAL), (self.wine(), WINE)] {
-            super::tree::copy(&from, &to.join(name)).map_err(PayloadError::Copy)?;
+            super::tree::copy(&from, &to.join(name)).map_err(|why| self.copy_failed(why))?;
         }
         if self.arm {
             let framework = to.join(EXTERNAL).join(CROSS_FRAMEWORK);
@@ -178,11 +182,21 @@ impl Payload {
         }
         let framework = Path::new(EXTERNAL).join(CROSS_FRAMEWORK);
         super::tree::copy(&self.lib.join(&framework), &to.join(&framework))
-            .map_err(PayloadError::Copy)?;
+            .map_err(|why| self.copy_failed(why))?;
         for (from, into) in cross_modules(&self.lib).into_iter().zip(cross_modules(to)) {
-            super::tree::copy(&from, &into).map_err(PayloadError::Copy)?;
+            super::tree::copy(&from, &into).map_err(|why| self.copy_failed(why))?;
         }
         Ok(())
+    }
+
+    /// Why a copy out of the image failed with `why`: the image ejected
+    /// when its `lib` folder is gone, which no image still mounted lacks.
+    fn copy_failed(&self, why: String) -> PayloadError {
+        if self.lib.is_dir() {
+            PayloadError::Copy(why)
+        } else {
+            PayloadError::Ejected
+        }
     }
 }
 
