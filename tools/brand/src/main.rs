@@ -165,6 +165,22 @@ mod tests {
 
     /// Where `just brand` writes, from this crate.
     const COMMITTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/brand");
+    /// The folder in the system's temporary folder that holds every test's
+    /// scratch folder, as `cuvee_core::testing::tempdir` names it.
+    const TEST_ROOT: &str = "cuvee-tests";
+
+    /// A scratch folder, `$TMPDIR/cuvee-tests/<pid>-brand`. This crate is
+    /// outside the workspace and cannot use `cuvee_core::testing::tempdir`,
+    /// so it names its folder the same way: what a stopped run leaves is
+    /// removed by the next workspace test run's sweep.
+    fn scratch() -> std::path::PathBuf {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "names the folder as cuvee_core::testing::tempdir does"
+        )]
+        let root = std::env::temp_dir().join(TEST_ROOT);
+        root.join(format!("{}-brand", std::process::id()))
+    }
 
     /// Every file is compared byte for byte: the fonts are bundled and the
     /// encoders are deterministic, so a change to the drawing fails here
@@ -182,7 +198,7 @@ mod tests {
 
     #[test]
     fn writes_every_file_into_the_folder_it_is_given() {
-        let folder = std::env::temp_dir().join(format!("cuvee-brand-{}", std::process::id()));
+        let folder = scratch();
         run(&[folder.display().to_string()]).unwrap();
         let mut written: Vec<String> = walk(&folder)
             .iter()
