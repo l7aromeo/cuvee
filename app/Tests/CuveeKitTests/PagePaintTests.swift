@@ -58,19 +58,45 @@ private let darkPage = CGColor(red: 0.12, green: 0.12, blue: 0.12, alpha: 1)
     #expect(!PagePaint.hasContent(image(background: white, marks: [CGRect(x: 16, y: 640, width: 20, height: 24)])))
 }
 
-/// A page that stays blank, then draws a form from script after a delay, the
-/// way Apple's sign-in widget does, loaded from a string: no network. The
-/// window stays off screen and never becomes key, so it cannot take typing.
+/// How long the test waits for the page to load, and then to show its form.
+/// Far beyond the second or two either takes, so a machine busy with other
+/// work (mutation testing runs several builds at once) only slows the test;
+/// it fails only when the page never loads or never draws.
+private let patience: Duration = .seconds(60)
+/// How often the test asks again while it waits.
+private let pollInterval: Duration = .milliseconds(150)
+
+/// Whether `condition` holds within ``patience``, asked every
+/// ``pollInterval``.
+@MainActor private func eventually(_ condition: () async -> Bool) async throws -> Bool {
+    let started = ContinuousClock.now
+    while ContinuousClock.now - started < patience {
+        if await condition() { return true }
+        try await Task.sleep(for: pollInterval)
+    }
+    return false
+}
+
+/// What `webView` shows now, or nil while WebKit cannot take a snapshot.
+@MainActor private func snapshot(of webView: WKWebView) async -> CGImage? {
+    let image = try? await webView.takeSnapshot(configuration: nil)
+    return image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+}
+
+/// A page that stays blank until its script draws a form, the way Apple's
+/// sign-in widget does, loaded from a string: no network. The test runs that
+/// script itself once it has seen the page blank, rather than on a timer, so
+/// every snapshot before it must read as blank and one after it as drawn,
+/// however slow the machine. The window stays off screen and never becomes
+/// key, so it cannot take typing.
 @Test @MainActor func aPageThatDrawsLateCountsOnlyOnceDrawn() async throws {
-    let delayMilliseconds = 1500
     let html = """
         <html><body style="margin:0;background:#fff">
         <script>
-        setTimeout(() => { document.body.innerHTML =
+        function draw() { document.body.innerHTML =
           '<h1 style="font:40px sans-serif;margin:80px 40px">Sign in</h1>' +
           '<div style="margin:40px;height:40px;border:2px solid #000"></div>' +
-          '<p style="font:16px sans-serif;margin:40px">Some text under the field, as long as a line.</p>'; },
-          \(delayMilliseconds));
+          '<p style="font:16px sans-serif;margin:40px">Some text under the field, as long as a line.</p>'; }
         </script></body></html>
         """
     let webView = WKWebView(
@@ -88,23 +114,24 @@ private let darkPage = CGColor(red: 0.12, green: 0.12, blue: 0.12, alpha: 1)
     defer { window.orderOut(nil) }
 
     webView.loadHTMLString(html, baseURL: nil)
-    let started = ContinuousClock.now
-    var sawBlank = false
-    var drawnAfter: Duration?
-    while ContinuousClock.now - started < .seconds(10) {
-        try await Task.sleep(for: .milliseconds(150))
-        guard let snapshot = try? await webView.takeSnapshot(configuration: nil),
-            let cgImage = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { continue }
-        if PagePaint.hasContent(cgImage) {
-            drawnAfter = ContinuousClock.now - started
-            break
-        }
-        sawBlank = true
+    // Loaded once its script has run and defined draw().
+    let loaded = try await eventually {
+        (try? await webView.evaluateJavaScript("typeof draw")) as? String == "function"
     }
-    #expect(sawBlank, "the page was never seen blank")
-    let drawn = try #require(drawnAfter, "the page was never seen drawn")
-    #expect(drawn >= .milliseconds(delayMilliseconds - 200))
+    try #require(loaded, "the page never loaded")
+    var blank: CGImage?
+    let snapped = try await eventually {
+        blank = await snapshot(of: webView)
+        return blank != nil
+    }
+    try #require(snapped, "no snapshot of the page could be taken")
+    #expect(!PagePaint.hasContent(try #require(blank)), "the page counted as drawn before it drew")
+
+    _ = try await webView.evaluateJavaScript("draw()")
+    let drawn = try await eventually {
+        await snapshot(of: webView).map(PagePaint.hasContent) == true
+    }
+    #expect(drawn, "the page was never seen drawn")
     #expect(!window.isKeyWindow)
 }
 

@@ -613,6 +613,39 @@ fn a_payload_is_opened_and_copied_from_an_attached_image() {
     );
 }
 
+/// A payload with the Arm half opened from an image in `dir`, which is then
+/// ejected elsewhere, as macOS or another app may while Cuvee copies.
+fn opened_then_ejected(dir: &Path) -> Payload {
+    let image = make_image(dir, "GPTK", |source| {
+        arm_payload_tree(source, NVNGX_ON_METALFX);
+    });
+    let attached = Attached::attach(&image, &dir.join("mounts")).unwrap();
+    let payload = Payload::open(attached.mount_point(), &Accept).unwrap();
+    assert!(payload.arm);
+    attached.detach().unwrap();
+    payload
+}
+
+#[test]
+fn copying_from_an_image_ejected_since_it_was_opened_says_so() {
+    let dir = tempdir();
+    let payload = opened_then_ejected(dir.path());
+    assert_eq!(
+        payload.copy_to(&dir.path().join("staging")),
+        Err(PayloadError::Ejected)
+    );
+}
+
+#[test]
+fn copying_cross_architecture_from_an_image_ejected_since_it_was_opened_says_so() {
+    let dir = tempdir();
+    let payload = opened_then_ejected(dir.path());
+    assert_eq!(
+        payload.copy_cross_to(&dir.path().join("cross")),
+        Err(PayloadError::Ejected)
+    );
+}
+
 #[test]
 fn codesign_accepts_what_apple_signed_and_nothing_re_signed() {
     let dir = tempdir();
