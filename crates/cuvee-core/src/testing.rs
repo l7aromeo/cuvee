@@ -26,8 +26,10 @@ use crate::gptk::install::testing::{Gptk, ORIGINAL_SITE};
 const IMAGE_LIB: &str = "redist/lib";
 /// The volume name of the made-up image.
 const IMAGE_NAME: &str = "GPTK";
-/// The made-up image's file among what a test run shares.
+/// The made-up images' files among what a test run shares: without the
+/// Arm half, and with it.
 const IMAGE_FILE: &str = "gptk.dmg";
+const ARM_IMAGE_FILE: &str = "gptk-arm.dmg";
 /// Tells the made-up image's DLLs from CrossOver's own.
 const IMAGE_BUILD: u8 = 2;
 /// The made-up D3DMetal build in a CrossOver bundle's GPTK folders: the
@@ -54,16 +56,45 @@ impl Verifier for AcceptApple {
 pub fn gptk_image() -> Vec<u8> {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE
-        .get_or_init(|| {
-            scratch::shared(IMAGE_FILE, |path| {
-                let dir = tempdir();
-                let image = compressed(dir.path(), IMAGE_NAME, |source| {
-                    Gptk::image(ORIGINAL_SITE, IMAGE_BUILD).write(&source.join(IMAGE_LIB));
-                });
-                std::fs::rename(image, path).unwrap();
-            })
-        })
+        .get_or_init(|| made_up_image(IMAGE_FILE, false))
         .clone()
+}
+
+/// [`gptk_image`] with the Arm half, CrossArchitecture included, as from
+/// 4.0 beta 4.
+pub fn gptk_arm_image() -> Vec<u8> {
+    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| made_up_image(ARM_IMAGE_FILE, true))
+        .clone()
+}
+
+fn made_up_image(file: &str, arm: bool) -> Vec<u8> {
+    scratch::shared(file, |path| {
+        let dir = tempdir();
+        let image = compressed(dir.path(), IMAGE_NAME, |source| {
+            let lib = source.join(IMAGE_LIB);
+            let gptk = Gptk::image(ORIGINAL_SITE, IMAGE_BUILD);
+            gptk.write(&lib);
+            if arm {
+                gptk.write_arm(&lib, true);
+            }
+        });
+        std::fs::rename(image, path).unwrap();
+    })
+}
+
+/// Gives the made-up CrossOver at `app` an arm64 Wine, whose library loads
+/// D3DMetal in Arm bottles when `hooked`, as from CrossOver 27.0.0.41428,
+/// and does not otherwise, as in 27.0.0.41303.
+pub fn arm_wine(app: &Path, hooked: bool) {
+    let wine = app.join(BUNDLE_LIB).join("wine/aarch64-unix");
+    std::fs::create_dir_all(&wine).unwrap();
+    let mut library = b"made-up arm64 Wine library, naming none of GPTK's variables ".to_vec();
+    if hooked {
+        library.extend_from_slice(crate::crossover::GPTK_HOOK);
+    }
+    std::fs::write(wine.join(crate::crossover::ARM_GPTK_HOOK_LIBRARY), library).unwrap();
 }
 
 /// A made-up CrossOver bundle, `<dir>/Applications/<name>.app` of

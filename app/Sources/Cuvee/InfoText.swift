@@ -62,8 +62,10 @@ enum InfoText {
     static let gptkInstall = """
         Installs Apple's Game Porting Toolkit into this CrossOver app: downloads the chosen toolkit from \
         Apple, checks that Apple signed it, and replaces the D3DMetal files inside the app \
-        (lib/apple_gptk) with it, signing its Windows DLLs. The last two toolkits downloaded are kept, \
-        checked again before each use, so installing one again downloads nothing.
+        (lib/apple_gptk) with it, signing its Windows DLLs. A toolkit that carries CrossArchitecture \
+        replaces CrossOver's own in lib/apple_crossarchitecture too, where CrossOver has that folder; \
+        the two change together or not at all. The last two toolkits downloaded are kept, checked again \
+        before each use, so installing one again downloads nothing.
 
         Before the first install, CrossOver's own copy is kept in ~/Library/Application Support/Cuvee. \
         Restore puts it back. A copy another tool had already replaced is not CrossOver's own and is \

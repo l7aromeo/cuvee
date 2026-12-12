@@ -84,7 +84,7 @@ actor StandInDisk: SampleDisk {
     func leaveAlone(_ bottle: URL, because reason: String) { leftAlone[bottle] = reason }
     func block(with error: EngineError) { blocking = error }
 
-    func checkGPTK(runners: [URL], bottles: [URL]) async throws -> [String?] {
+    func checkGPTK(runners: [URL], bottles: [URL], source: URL?) async throws -> [String?] {
         checkedRunners.append(runners)
         checkedBottles.append(bottles)
         if let blocking { throw blocking }

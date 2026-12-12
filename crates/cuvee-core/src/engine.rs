@@ -26,7 +26,7 @@ use crate::launcher_env;
 use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
 use crate::report::{FileReport, Outcome, Report, Summary};
-use crate::runner::{self, GptkView, Runner, RunnerKind};
+use crate::runner::{self, CrossArchitectureView, GptkView, Runner, RunnerKind};
 use crate::script::{Checker, PerlCheck};
 use crate::signing::{self, KeyStore, MemoryKeyStore};
 use crate::wineloader;
@@ -385,8 +385,8 @@ impl Engine {
                 || switches.iter().any(|s| s.removed_by(step))
         };
         // GPTK's Restore leaves a bottle alone where its step does.
-        let gptk =
-            gptk_jobs::left_alone(&bottle).is_none() && has_work(Copier::Gptk, SwitchStep::Gptk);
+        let gptk = gptk_jobs::left_alone(&bottle, true).is_none()
+            && has_work(Copier::Gptk, SwitchStep::Gptk);
         let dxmt = has_work(Copier::Dxmt, SwitchStep::Dxmt);
         bottle.restorable = [(gptk, Copier::Gptk), (dxmt, Copier::Dxmt)]
             .into_iter()
@@ -680,6 +680,7 @@ impl Engine {
                 .collect(),
             dxmt_present: install.dxmt_dir.is_some(),
             arm_bottles: install.wine_arm64_unix_dir.is_some(),
+            d3dmetal_in_arm: install.d3dmetal_in_arm(),
             render_backend: None,
             wineloader: Some(self.wineloader_status(install)),
             launcher_env: Some(self.launcher_env_status(install)),
@@ -695,6 +696,13 @@ impl Engine {
         let root = signing::kept_root(&self.paths.signing());
         let dlls = gptk::install::dlls(&gptk.dir, root.as_ref());
         let kind = gptk::install::kind(&gptk.dir);
+        let cross = gptk::install::cross_dir(&gptk.dir);
+        let cross_architecture =
+            (kind == gptk::GptkKind::Current && cross.is_dir()).then(|| CrossArchitectureView {
+                source: gptk::install::cross_source(&self.paths, install, &cross, root.as_ref()),
+                original_kept: gptk::install::cross_kept(&self.paths, install),
+                dir: cross,
+            });
         GptkView {
             dir: gptk.dir.clone(),
             d3dmetal_version: gptk.d3dmetal_version.clone(),
@@ -704,7 +712,9 @@ impl Engine {
             source: gptk::install::source(&self.paths, install, &gptk.dir, &dlls),
             original_kept: kind == gptk::GptkKind::Current
                 && gptk::install::original_kept(&self.paths, install),
+            serves_arm: gptk::mirror::serves_arm(&gptk.dir),
             dlls,
+            cross_architecture,
         }
     }
 
@@ -729,6 +739,7 @@ impl Engine {
             gptk: Vec::new(),
             dxmt_present: install.dxmt_dir.is_some(),
             arm_bottles: false,
+            d3dmetal_in_arm: false,
             render_backend: install.render_backend(&self.paths),
             wineloader: None,
             launcher_env: None,

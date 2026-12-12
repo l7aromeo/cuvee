@@ -2730,6 +2730,62 @@ fn an_arm_bottle_reads_the_arm_wine_and_dxmt_s_arm_nvapi() {
     );
 }
 
+/// GPTK's Arm DLLs in a made-up GPTK folder, unlike its x86_64 ones.
+const GPTK_ARM_NVAPI: &[u8] = b"GPTK arm64 nvapi64 forwarder";
+const GPTK_ARM_NVNGX: &[u8] = b"GPTK arm64 nvngx";
+
+impl Bottle {
+    /// An Arm D3DMetal bottle whose CrossOver's Arm Wine loads D3DMetal,
+    /// as CrossOver 27.0.0.41428's does, its GPTK with Arm DLLs when
+    /// `arm_files`.
+    fn arm_d3dmetal(arm_files: bool) -> Bottle {
+        let b = Bottle::arm(D3DMETAL_ENV);
+        crate::testing::arm_wine(&b.c.app, true);
+        if arm_files {
+            let folder = b.c.lib().join("apple_gptk/wine/aarch64-windows");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("nvapi64.dll"), GPTK_ARM_NVAPI).unwrap();
+            fs::write(folder.join("nvngx.dll"), GPTK_ARM_NVNGX).unwrap();
+        }
+        b
+    }
+}
+
+#[test]
+fn an_arm_bottle_reads_d3dmetal_where_its_crossover_loads_it_there() {
+    let b = Bottle::arm_d3dmetal(true);
+    let layers = b.see();
+    let runner = b.c.see();
+    let dxgi = row(&layers, Layer::Dxgi, D3DMETAL);
+    assert_eq!(dxgi.why_unknown, None);
+    assert_eq!(dxgi.source, runner[1].source, "DXGI is D3DMetal's own");
+    // The placeholder loads GPTK's NVAPI; a copy of its Arm DLL reads the
+    // same, and one of its x86_64 DLL does not.
+    let placeholder = row(&layers, Layer::Nvapi, D3DMETAL);
+    assert_eq!(placeholder.why_unknown, None);
+    b.nvapi(Some(GPTK_ARM_NVAPI));
+    assert_eq!(row(&b.see(), Layer::Nvapi, D3DMETAL).card, placeholder.card);
+    assert_eq!(row(&b.see(), Layer::Nvapi, D3DMETAL).why_unknown, None);
+    b.nvapi(Some(GPTK_NVAPI));
+    assert_eq!(
+        row(&b.see(), Layer::Nvapi, D3DMETAL).why_unknown.as_deref(),
+        Some(NOT_GPTK_NVAPI)
+    );
+}
+
+#[test]
+fn an_arm_bottle_whose_crossover_s_gptk_has_no_arm_files_says_so() {
+    let b = Bottle::arm_d3dmetal(false);
+    let layers = b.see();
+    for layer in [Layer::Dxgi, Layer::Nvapi] {
+        assert_eq!(
+            row(&layers, layer, D3DMETAL),
+            LayerReport::unknown(layer, D3DMETAL, None, NO_D3DMETAL_ARM_FILES)
+        );
+    }
+}
+
+/// Its CrossOver's Arm Wine names no GPTK, as 27.0.0.41303's does not.
 #[test]
 fn an_arm_bottle_on_d3dmetal_says_d3dmetal_does_not_run_there() {
     let b = Bottle::arm(D3DMETAL_ENV);

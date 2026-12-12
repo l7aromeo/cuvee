@@ -8,7 +8,9 @@
 //! - `CUVEE_CROSSOVER_APP`: that CrossOver install, for its D3DMetal
 //!   framework and its files as the first patch scripts left them, for
 //!   its arm64 Wine (`lib/wine/aarch64-unix`), copied, and for what games
-//!   see in it, read in place;
+//!   see in it, read in place. The GPTK 4.0 beta 4 test takes any
+//!   CrossOver 27 build as it ships, copying its `lib/apple_gptk` and, from
+//!   27.0.0.41428 on, its `lib/apple_crossarchitecture`;
 //! - `CUVEE_YAAGL_WINEMAC`: Yaagl's winemac.so, in its data folder, which
 //!   what games see is read from in place;
 //! - `CUVEE_YAAGL_APP`: Yaagl's launcher app, whose Wine build list is
@@ -25,7 +27,10 @@
 //!   it is patched in memory only;
 //! - `CUVEE_CROSSOVER_26_APP`: a CrossOver 26.3.0.39832 install (Wine 11.0,
 //!   DXMT v0.72), whose Wine and DXMT files are read in place and patched in
-//!   memory only, and whose `lib64/apple_gptk` (D3DMetal 3.0) is copied.
+//!   memory only, and whose `lib64/apple_gptk` (D3DMetal 3.0, as CrossOver
+//!   ships it) is copied;
+//! - `CUVEE_GPTK_IMAGE`: the `redist/lib` folder of Apple's mounted GPTK
+//!   4.0 beta 4 image, read in place, which the GPTK test installs from.
 //!
 //! The files that hide WINELOADER, and the launcher the launcher
 //! variables go in, are read in place from both CrossOver installs, and
@@ -1161,6 +1166,163 @@ fn gptk_3_goes_into_crossover_26_and_restore_puts_crossover_s_own_back() {
     assert_eq!(Manifest::of_tree(&dir, None).unwrap(), shipped);
 }
 
+/// Apple's GPTK image's `redist/lib`, read in place.
+fn gptk_image() -> PathBuf {
+    input("CUVEE_GPTK_IMAGE")
+}
+
+/// Where a CrossOver 27 keeps the GPTK folder its Wine loads.
+const CROSSOVER_27_GPTK: &str = "Contents/SharedSupport/CrossOver/lib/apple_gptk";
+
+/// A CrossOver bundle of the build at `app` holding copies of its GPTK
+/// folder at `gptk` and of the CrossArchitecture folder beside it, if any,
+/// found by an engine that sees only this bundle.
+struct GptkCopy {
+    _dir: TempDir,
+    engine: Engine,
+    install: CrossOverInstall,
+    gptk: PathBuf,
+}
+
+impl GptkCopy {
+    fn new(app: &Path, gptk: &str) -> GptkCopy {
+        let dir = tempdir();
+        let copy = dir.path().join(app.file_name().unwrap());
+        fs::create_dir_all(copy.join("Contents")).unwrap();
+        fs::copy(
+            app.join("Contents/Info.plist"),
+            copy.join("Contents/Info.plist"),
+        )
+        .unwrap();
+        let real = app.join(gptk);
+        ditto(&real, &copy.join(gptk));
+        let cross = crate::gptk::install::cross_dir(&real);
+        if cross.is_dir() {
+            ditto(&cross, &crate::gptk::install::cross_dir(&copy.join(gptk)));
+        }
+        let mut paths = Paths::under_home(&dir.path().join("home"));
+        paths.legacy_keep_roots = vec![dir.path().join("legacy")];
+        paths.applications = vec![dir.path().to_path_buf()];
+        paths.bottle_dir = dir.path().join("Bottles");
+        let engine = Engine::new(paths).with_process_probe(Box::new(Idle));
+        let install = engine.inspect_crossover(&copy).unwrap();
+        GptkCopy {
+            _dir: dir,
+            engine,
+            gptk: copy.join(gptk),
+            install,
+        }
+    }
+}
+
+/// Installs GPTK 4.0 beta 4 from Apple's image into a copy of the GPTK
+/// folder at `gptk` in the CrossOver at `app`, checks what went in, and
+/// restores, checking CrossOver's own folders are back whole.
+fn gptk_4b4_into(test: &str, app: &Path, gptk: &str) {
+    use crate::authenticode::SignatureState;
+    use crate::gptk::install::{self as gptk_install, Done, Work, cross_dir};
+    use crate::gptk::tree::Manifest;
+    use crate::gptk::{GptkVersion, Payload};
+    use crate::patch::Codesign;
+
+    let image = gptk_image();
+    if !have(test, &[app.join(gptk), image.clone()]) {
+        return;
+    }
+    let Some(volume) = image
+        .ancestors()
+        .nth(2)
+        .filter(|v| v.join("redist/lib") == image)
+    else {
+        println!("SKIPPED {test}: CUVEE_GPTK_IMAGE is not an image's redist/lib");
+        return;
+    };
+    let t = GptkCopy::new(app, gptk);
+    let cross = cross_dir(&t.gptk);
+    let had_cross = cross.is_dir();
+    let shipped = Manifest::of_tree(&t.gptk, None).unwrap();
+    let shipped_cross = had_cross.then(|| Manifest::of_tree(&cross, None).unwrap());
+    let payload = Payload::open(volume, &Codesign).unwrap();
+    assert!(payload.arm, "beta 4 carries the Arm half");
+
+    let chain = crate::signing::testing::identity();
+    let d3dmetal = |dir: &Path| gptk_install::d3dmetal_of(t.engine.paths(), &t.install, &ID, dir);
+    let work = Work {
+        paths: t.engine.paths(),
+        install: &t.install,
+        d3dmetal: &d3dmetal,
+        signer: &Codesign,
+        log: &|line: &str| println!("{test}: {line}"),
+    };
+    let version = GptkVersion::parse("4.0 beta 4").unwrap();
+    let done = gptk_install::install(&work, &payload, &version, &Codesign, chain).unwrap();
+    assert_eq!(done, Done::Changed);
+
+    // D3DMetal is universal, each slice's sites found once and patched,
+    // and the framework is signed.
+    let target = d3dmetal(&t.gptk).unwrap();
+    let data = fs::read(&target.installed.binary).unwrap();
+    let slices: Vec<_> = macho::slices(&data)
+        .unwrap()
+        .iter()
+        .map(|s| s.cpu)
+        .collect();
+    let inspection = Inspection::of_layouts(data, &target.layouts);
+    println!(
+        "{test}: D3DMetal slices {slices:x?}, {:?}, {} sites",
+        inspection.state,
+        inspection.site_ranges().len()
+    );
+    assert_eq!(inspection.state, FileState::Patched);
+    assert_eq!(slices.len(), 2);
+    assert!(verifies(&t.gptk.join("external/D3DMetal.framework")));
+    // Both halves' DLLs went in, signed by Cuvee where Apple left them
+    // unsigned.
+    let dlls = gptk_install::dlls(&t.gptk, Some(chain.root()));
+    let labels: Vec<_> = dlls.iter().map(|d| d.label.as_str()).collect();
+    println!("{test}: DLLs {labels:?}");
+    assert!(
+        labels.iter().any(|l| l.starts_with("aarch64-windows/")),
+        "{labels:?}"
+    );
+    assert!(
+        dlls.iter()
+            .all(|d| matches!(d.state, SignatureState::Ours | SignatureState::Others)),
+        "{dlls:?}"
+    );
+    // CrossArchitecture goes in only beside CrossOver's own.
+    assert_eq!(cross.is_dir(), had_cross);
+    if let Some(shipped_cross) = &shipped_cross {
+        assert_ne!(&Manifest::of_tree(&cross, None).unwrap(), shipped_cross);
+        assert!(verifies(
+            &cross.join("external/CrossArchitecture.framework")
+        ));
+    }
+    println!(
+        "{test}: installed; CrossArchitecture {}",
+        if had_cross { "replaced" } else { "left absent" }
+    );
+
+    let done = gptk_install::restore(&work).unwrap();
+    assert_eq!(done, Done::Changed);
+    assert_eq!(Manifest::of_tree(&t.gptk, None).unwrap(), shipped);
+    assert_eq!(
+        had_cross.then(|| Manifest::of_tree(&cross, None).unwrap()),
+        shipped_cross
+    );
+    println!("{test}: restored; CrossOver's own folders are back whole");
+}
+
+#[test]
+fn gptk_4b4_goes_into_crossover_26_and_restore_puts_crossover_s_own_back() {
+    gptk_4b4_into("gptk_4b4_into_26", &crossover_26_app(), CROSSOVER_26_GPTK);
+}
+
+#[test]
+fn gptk_4b4_goes_into_crossover_27_and_restore_puts_crossover_s_own_back() {
+    gptk_4b4_into("gptk_4b4_into_27", &real_app(), CROSSOVER_27_GPTK);
+}
+
 fn yaagl_win32u() -> PathBuf {
     yaagl_winemac().with_file_name("win32u.so")
 }
@@ -1853,10 +2015,24 @@ fn games_see_on_crossover() {
                 .clone()
         };
         // Counted in the disassembly: the loop over each build's list runs
-        // 0xD80 / 0x40 times in 4.0b3 and 0xCA8 / 0x48 times in 3.0.
-        let v4b3 = dxgi("apple_gptk");
-        assert_eq!(v4b3.named_games.map(|games| games.len()), Some(54));
-        assert_eq!(v4b3.device_id, None, "4.0b3's device depends on the bottle");
+        // 0xD80 / 0x40 times in 4.0b3, which 27.0.0.41303 ships, 0x930 /
+        // 0x38 times in 4.0b4, which 27.0.0.41428 ships, and 0xCA8 / 0x48
+        // times in 3.0.
+        let version = crate::crossover::inspect(&real_app()).unwrap().version;
+        let named = match version.as_str() {
+            "27.0.0.41303" => 54,
+            "27.0.0.41428" => 42,
+            other => {
+                println!("SKIPPED games_see_on_crossover: no count of named games for {other}");
+                return;
+            }
+        };
+        let current = dxgi("apple_gptk");
+        assert_eq!(current.named_games.map(|games| games.len()), Some(named));
+        assert_eq!(
+            current.device_id, None,
+            "4.0's device depends on the bottle"
+        );
         let v3 = dxgi("apple_gptk3");
         assert_eq!(v3.named_games.map(|games| games.len()), Some(45));
         assert_eq!(v3.device_id, Some(0x66AF), "3.0's one device, unpatched");

@@ -35,4 +35,18 @@ exclude_re = [
     # The test key stores that record reads or refuse them are read by
     # their tests and never saved to; KeyStore needs a save all the same.
     ': replace testing::<impl super::KeyStore for (SequencedStore|DeniedStore)>::save -> Result<\(\), String> with Ok\(\(\)\)$',
+    # These build or match an instruction from fields that share no bits:
+    # an x86 ModRM's register beside its mode and opcode bits, and an arm64
+    # word's offset, immediate or register beside its opcode. Or-ing such
+    # fields and xor-ing them give the same byte or word. This skips every
+    # `|` in these functions, so each must join fields that share no bits:
+    # a `|` that doesn't must not be added to them.
+    ': replace \| with \^ in (named_list|vendor_at|testing::named_loop_in|testing::d3dmetal_arm64_text|a64::move_wide)$',
+    # sites::testing::d3dmetal_arm64_image points the arm64 vendor table at
+    # its strings, but nothing in Cuvee follows those pointers: what games
+    # are told is read from the x86_64 slice only.
+    ': replace \+ with (-|\*) in testing::d3dmetal_arm64_image$',
+    # The made-up GPTK trees' variants, 1 and 2, lack ARM_VARIANT's bit, so
+    # setting that bit and flipping it give the same Arm variant.
+    ''': replace \^ with \| in testing::Gptk<'_>::write_arm$''',
 ]

@@ -75,11 +75,12 @@ public struct BackendEngine: PatchEngine {
     }
 
     /// The engine's read-only check of a GPTK install into `runners` and
-    /// `bottles`; see ``SampleDisk/checkGPTK(runners:bottles:)``.
-    func checkGPTK(runners: [URL], bottles: [URL]) async throws -> [String?] {
+    /// `bottles`; see ``SampleDisk/checkGPTK(runners:bottles:source:)``.
+    func checkGPTK(runners: [URL], bottles: [URL], source: URL?) async throws -> [String?] {
         let apps = runners.map(Self.path(of:))
         let bottles = bottles.map(Self.path(of:))
-        return try await call { engine in try engine.checkGptk(apps: apps, bottles: bottles) }
+        let source = source.map(Self.path(of:))
+        return try await call { engine in try engine.checkGptk(apps: apps, bottles: bottles, source: source) }
     }
 
     public func inspectBottle(at url: URL) async throws -> Bottle {
@@ -642,6 +643,7 @@ extension BackendEngine {
                     identity: state(folder.identity.summary), card: folder.card.map(card))
             },
             gptkOriginalKept: runner.gptk.first { $0.kind == .current }?.originalKept,
+            gptkCrossArchitecture: runner.gptk.first { $0.kind == .current }?.crossArchitecture.map(crossArchitecture),
             card: runner.card.map(card),
             earlierCard: runner.earlierCard.map(card),
             dxmt: dxmt(view),
@@ -652,6 +654,8 @@ extension BackendEngine {
             dxmtHasD3D12: (try? view?.get())?.d3d12 ?? false,
             dxmtRestorable: (try? view?.get()).map(dxmtRestorable) ?? true,
             armBottles: runner.armBottles,
+            d3dmetalInArm: runner.d3dmetalInArm,
+            gptkServesArm: runner.gptk.first { $0.kind == .current }?.servesArm ?? false,
             dxmtArm: (try? view?.get())?.arm64.map { $0.crossoverSOwn ? .crossOversOwn : .sameBuild },
             wineloader: runner.wineloader.map { state($0.summary) },
             launcherEnv: runner.launcherEnv.map { state($0.summary) },
@@ -672,6 +676,18 @@ extension BackendEngine {
         case .earlierTool: return .present(version: current.d3dmetalVersion.map(GPTKVersion.applesForm))
         case .unrecognised(let reason): return .unsupported(reason: reason)
         }
+    }
+
+    /// CrossOver's CrossArchitecture folder, whose source reads as a GPTK
+    /// folder's does.
+    static func crossArchitecture(_ folder: CuveeBackend.CrossArchitectureFolder) -> CrossArchitecture {
+        let source: CrossArchitecture.Source =
+            switch folder.source {
+            case .codeWeavers: .crossOver
+            case .cuvee(let release): .cuvee(release: release)
+            case .earlierTool, .unrecognised: .other
+            }
+        return CrossArchitecture(source: source, originalKept: folder.originalKept)
     }
 
     /// DXMT as the runner's folder holds it. No folder means no place for

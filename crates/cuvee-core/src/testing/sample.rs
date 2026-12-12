@@ -149,6 +149,7 @@ const LATER_WINE: &str = "11.24";
 const YAAGL_WINE: &str = "11.8";
 /// D3DMetal's versions, as its framework's Info.plist states them.
 const D3DMETAL_4B3: &str = "4.0b3";
+const D3DMETAL_4B4: &str = "4.0b4";
 const D3DMETAL_3: &str = "3.0";
 /// D3DMetal's framework in a GPTK folder, its binary's name, and what its
 /// Info.plist says of it.
@@ -380,12 +381,7 @@ impl Disk {
     /// A GPTK folder as CrossOver ships it, its D3DMetal `d3dmetal` in a
     /// framework codesign signs as a bundle, as the engine does.
     fn gptk(&self, dir: &Path, d3dmetal: &D3dmetal) {
-        let tree = Gptk {
-            modules: Some(foreign_identity()),
-            d3dmetal: d3dmetal.bytes(),
-            dlss: DLSS,
-            variant: 1,
-        };
+        let tree = shipped_gptk(d3dmetal);
         std::fs::create_dir_all(dir).unwrap();
         tree.write(dir);
         let framework = dir.join(D3DMETAL_FRAMEWORK);
@@ -748,6 +744,7 @@ impl D3dmetal {
     fn version(self) -> &'static str {
         match self {
             D3dmetal::Known(D3dmetalBuild::V4b3) => D3DMETAL_4B3,
+            D3dmetal::Known(D3dmetalBuild::V4b4) => D3DMETAL_4B4,
             D3dmetal::Known(D3dmetalBuild::V3) | D3dmetal::Unknown => D3DMETAL_3,
         }
     }
@@ -1007,6 +1004,16 @@ fn shipped_crossover(disk: &Disk, name: &str) -> PathBuf {
         ],
         dxmt: Some(Dll::shipped()),
     })
+}
+
+/// The made-up GPTK tree CrossOver ships, holding `d3dmetal`.
+fn shipped_gptk(d3dmetal: &D3dmetal) -> Gptk<'static> {
+    Gptk {
+        modules: Some(foreign_identity()),
+        d3dmetal: d3dmetal.bytes(),
+        dlss: DLSS,
+        variant: 1,
+    }
 }
 
 /// The scenario most tests run: CrossOver Preview patched by the earlier

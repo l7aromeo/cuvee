@@ -67,3 +67,12 @@ fn the_steps_and_reasons_read_as_the_window_shows_them() {
     assert_eq!(left_alone("it runs DXMT"), "left alone: it runs DXMT");
     assert_eq!(install_into_first("A"), "Install GPTK into A first.");
 }
+
+#[test]
+fn an_arm_bottle_left_alone_for_want_of_arm_files_names_it_and_its_crossover() {
+    assert_eq!(
+        no_arm_files("Arm", "CrossOver"),
+        "The bottle “Arm” is an Arm bottle, and Cuvee's GPTK in CrossOver has no Arm files, so \
+         GPTK leaves it alone. A release that carries them, from 4.0 beta 4 on, brings them."
+    );
+}

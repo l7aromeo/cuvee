@@ -526,6 +526,26 @@ pub(crate) mod testing {
     pub(crate) enum D3dmetalBuild {
         V4b3,
         V3,
+        /// Universal: 4.0b3's x86_64 code and data with 4.0b4's driver
+        /// number, and an arm64 slice.
+        V4b4,
+    }
+
+    impl D3dmetalBuild {
+        /// Whether its data is laid out as 4.0's: a vendor table, and
+        /// 0x40-byte named entries.
+        fn has_vendor_table(self) -> bool {
+            self != D3dmetalBuild::V3
+        }
+
+        /// Its NVAPI driver number.
+        pub(crate) fn driver(self) -> u32 {
+            match self {
+                D3dmetalBuild::V4b3 => d3dmetal_original::DRIVER,
+                D3dmetalBuild::V3 => d3dmetal_3_original::DRIVER,
+                D3dmetalBuild::V4b4 => d3dmetal_4b4_original::DRIVER,
+            }
+        }
     }
 
     /// Fills code between functions.
@@ -535,17 +555,14 @@ pub(crate) mod testing {
     /// bytes, with `fill` in every byte a context masks.
     pub(crate) fn d3dmetal_text(build: D3dmetalBuild, pad: usize, fill: u8) -> Vec<u8> {
         use d3dmetal_shape as s;
-        let (driver, branch, name) = match build {
-            D3dmetalBuild::V4b3 => (
-                d3dmetal_original::DRIVER,
-                d3dmetal_original::BRANCH,
-                d3dmetal_original::NVAPI_NAME,
-            ),
-            D3dmetalBuild::V3 => (
-                d3dmetal_3_original::DRIVER,
+        let driver = build.driver();
+        let (branch, name) = if build.has_vendor_table() {
+            (d3dmetal_original::BRANCH, d3dmetal_original::NVAPI_NAME)
+        } else {
+            (
                 d3dmetal_3_original::BRANCH_HEAD,
                 d3dmetal_3_original::NVAPI_NAME,
-            ),
+            )
         };
         let tail = |t: &mut Vec<u8>, displacement: u8| {
             if build == D3dmetalBuild::V3 {
@@ -609,7 +626,7 @@ pub(crate) mod testing {
     fn d3dmetal_cstrings(build: D3dmetalBuild) -> Vec<u8> {
         use d3dmetal_shape as s;
         let mut strings = match build {
-            D3dmetalBuild::V4b3 => [
+            D3dmetalBuild::V4b3 | D3dmetalBuild::V4b4 => [
                 AMD_PROVIDER,
                 AMD_DRIVER,
                 COMPATIBILITY_MODE,
@@ -662,6 +679,9 @@ pub(crate) mod testing {
     /// 4.0b3's named entries: 0x40 bytes, the vendor at 0x38.
     const NAMED_LEN_V4B3: usize = 0x40;
     const NAMED_VENDOR_V4B3: usize = 0x38;
+    /// 4.0b4's: 0x38 bytes, the vendor at 0x30.
+    const NAMED_LEN_V4B4: usize = 0x38;
+    const NAMED_VENDOR_V4B4: usize = 0x30;
     /// 3.0's named entries are laid out as its _UnknownApp record: the
     /// vendor at 0x30, the device at 0x38, the description pointer at 0x40.
     const NAMED_LEN_V3: usize = 0x48;
@@ -677,14 +697,21 @@ pub(crate) mod testing {
     const FIXUP_META_SHIFT: u32 = 56;
 
     /// D3DMDetectApplication's loop over the named games:
-    /// `xorl %r13d, %r13d; leaq list(%rip), %r14`, a body, then
-    /// `addq $stride, %r13; cmpq $size, %r13; jne` back to the body.
-    const XORL_R13D: [u8; 3] = [0x45, 0x31, 0xED];
-    const LEAQ_RIP_R14: [u8; 3] = [0x4C, 0x8D, 0x35];
-    /// `movq %r14, %rdi; nop`
-    const LOOP_BODY: [u8; 4] = [0x4C, 0x89, 0xF7, 0x90];
-    const ADDQ_R13: [u8; 3] = [0x49, 0x83, 0xC5];
-    const CMPQ_R13: [u8; 3] = [0x49, 0x81, 0xFD];
+    /// `xorl %rNd, %rNd; leaq list(%rip), %r12`, a body, then
+    /// `addq $stride, %rN; cmpq $size, %rN; jne` back to the body, its
+    /// counter %r13 in 3.0 and 4.0b3 and %r14 in 4.0b4.
+    const LEAQ_RIP_R12: [u8; 3] = [0x4C, 0x8D, 0x25];
+    /// `movq %r12, %rdi; nop`
+    const LOOP_BODY: [u8; 4] = [0x4C, 0x89, 0xE7, 0x90];
+    /// The counters' low three bits: %r13's and %r14's.
+    pub(crate) const R13: u8 = 5;
+    pub(crate) const R14: u8 = 6;
+    /// `cmpl $12, 0x14(%rbx); jne +8`, then `movq $0x106b, vendor(%rbx)`
+    /// with the vendor's offset after its first three bytes: how D3DMetal
+    /// gives a named game of Apple's kind Apple's vendor.
+    const APPLE_KIND_CHECK: [u8; 6] = [0x83, 0x7B, 0x14, 0x0C, 0x75, 0x08];
+    const APPLE_VENDOR_STORE: [u8; 3] = [0x48, 0xC7, 0x43];
+    const APPLE_VENDOR_ID: [u8; 4] = [0x6B, 0x10, 0, 0];
 
     /// Where each part of a [`named_loop`] starts: the `xorl`, the `leaq`'s
     /// REX prefix and its end, the `addq`, the `cmpq`, the list's size and
@@ -697,19 +724,34 @@ pub(crate) mod testing {
     pub(crate) const NAMED_LOOP_SIZE: usize = 21;
     pub(crate) const NAMED_LOOP_JNE: usize = 25;
 
-    /// The loop over `count` named entries of `stride` bytes, whose list
-    /// sits `displacement` bytes past the end of its `leaq`.
+    /// The loop over `count` named entries of `stride` bytes, counting in
+    /// %r13, whose list sits `displacement` bytes past the end of its
+    /// `leaq`.
     pub(crate) fn named_loop(stride: usize, count: usize, displacement: i32) -> Vec<u8> {
+        named_loop_in(R13, stride, count, displacement)
+    }
+
+    /// [`named_loop`] counting in the register whose low three bits are
+    /// `counter`, of %r8 to %r15.
+    pub(crate) fn named_loop_in(
+        counter: u8,
+        stride: usize,
+        count: usize,
+        displacement: i32,
+    ) -> Vec<u8> {
         use d3dmetal_shape as s;
-        let back = LOOP_BODY.len() + ADDQ_R13.len() + 1 + CMPQ_R13.len() + 4 + 2;
+        let xorl = [0x45, 0x31, 0xC0 | counter << 3 | counter];
+        let addq = [0x49, 0x83, 0xC0 | counter];
+        let cmpq = [0x49, 0x81, 0xF8 | counter];
+        let back = LOOP_BODY.len() + addq.len() + 1 + cmpq.len() + 4 + 2;
         [
-            &XORL_R13D[..],
-            &LEAQ_RIP_R14,
+            &xorl[..],
+            &LEAQ_RIP_R12,
             &displacement.to_le_bytes(),
             &LOOP_BODY,
-            &ADDQ_R13,
+            &addq,
             &[u8::try_from(stride).expect("a stride fits a byte")],
-            &CMPQ_R13,
+            &cmpq,
             &u32::try_from(stride * count)
                 .expect("a list fits 32 bits")
                 .to_le_bytes(),
@@ -731,8 +773,9 @@ pub(crate) mod testing {
             .expect("the fixture holds the string")
     }
 
-    /// 4.0b3's vendor table, its pointers made by `ptr`.
-    fn d3dmetal_vendor_table(ptr: &dyn Fn(&[u8]) -> [u8; 8]) -> Vec<u8> {
+    /// 4.0's vendor table with NVAPI driver number `driver`, its pointers
+    /// made by `ptr`.
+    fn d3dmetal_vendor_table(driver: u32, ptr: &dyn Fn(&[u8]) -> [u8; 8]) -> Vec<u8> {
         use d3dmetal_shape as s;
         let none = [0; s::POINTER];
         let entry = |vendor: [u8; 8],
@@ -768,7 +811,7 @@ pub(crate) mod testing {
                 s::NVIDIA_VENDOR,
                 s::NVIDIA_PROVIDER,
                 d3dmetal_original::DRIVER_STRING,
-                u64::from(d3dmetal_original::DRIVER),
+                u64::from(driver),
                 ptr(NVIDIA_BRANCH),
                 d3dmetal_original::TABLE_DEVICE_ID,
                 COMPATIBILITY_MODE,
@@ -807,10 +850,8 @@ pub(crate) mod testing {
         for (i, exe) in NAMED_EXES.iter().enumerate() {
             let apple_kind = i == 1;
             let name = [exe.as_bytes(), b"\0"].concat();
-            let mut entry = match build {
-                D3dmetalBuild::V4b3 => vec![0; NAMED_LEN_V4B3],
-                D3dmetalBuild::V3 => vec![0; NAMED_LEN_V3],
-            };
+            let (len, vendor_at, _) = named_layout(build);
+            let mut entry = vec![0; len];
             entry[..s::POINTER].copy_from_slice(&ptr(&name));
             entry[NAME_LEN_AT..NAME_LEN_AT + 8].copy_from_slice(&(exe.len() as u64).to_le_bytes());
             if apple_kind {
@@ -822,8 +863,8 @@ pub(crate) mod testing {
                 (s::NVIDIA_VENDOR, u64::from(NAMED_NVIDIA_DEVICE))
             };
             match build {
-                D3dmetalBuild::V4b3 => {
-                    entry[NAMED_VENDOR_V4B3..].copy_from_slice(&vendor);
+                D3dmetalBuild::V4b3 | D3dmetalBuild::V4b4 => {
+                    entry[vendor_at..].copy_from_slice(&vendor);
                 }
                 D3dmetalBuild::V3 => {
                     entry[NAMED_VENDOR_V3..NAMED_DEVICE_V3].copy_from_slice(&vendor);
@@ -840,22 +881,76 @@ pub(crate) mod testing {
     /// A D3DMetal image of `build`, as Apple ships it, its code after `pad`
     /// bytes and `fill` in every byte a context masks.
     pub(crate) fn d3dmetal_image(build: D3dmetalBuild, pad: usize, fill: u8) -> Vec<u8> {
-        d3dmetal_image_with(build, &d3dmetal_text(build, pad, fill), fill)
+        let thin = d3dmetal_x86_64_image(build, pad, fill);
+        match build {
+            // Its arm64 code moves by as much, in whole instructions.
+            D3dmetalBuild::V4b4 => crate::macho::testing::universal(&[
+                thin,
+                d3dmetal_arm64_image(&d3dmetal_arm64_text(pad / ARM64_WORD, fill), fill),
+            ]),
+            D3dmetalBuild::V4b3 | D3dmetalBuild::V3 => thin,
+        }
     }
 
-    /// A D3DMetal image of `build` whose code is `text`, followed by the
-    /// loop over the games it names and a loop of the same shape over its
-    /// vendor table or record, whose entries name no game.
+    /// The x86_64 binary of `build`, alone; for 4.0b4, its x86_64 slice.
+    pub(crate) fn d3dmetal_x86_64_image(build: D3dmetalBuild, pad: usize, fill: u8) -> Vec<u8> {
+        d3dmetal_thin_image(build, &d3dmetal_text(build, pad, fill), fill)
+    }
+
+    /// The size of an arm64 instruction.
+    const ARM64_WORD: usize = 4;
+
+    /// A D3DMetal image of `build` whose x86_64 code is `text`, followed by
+    /// the loop over the games it names and a loop of the same shape over
+    /// its vendor table or record, whose entries name no game. 4.0b4's is
+    /// a universal file of that and [`d3dmetal_arm64_image`].
     pub(crate) fn d3dmetal_image_with(build: D3dmetalBuild, text: &[u8], fill: u8) -> Vec<u8> {
-        let (stride, record_len, place) = match build {
-            D3dmetalBuild::V4b3 => (NAMED_LEN_V4B3, VENDOR_TABLE_LEN, DATA_CONST),
-            D3dmetalBuild::V3 => (NAMED_LEN_V3, UNKNOWN_APP_LEN, DATA),
+        let thin = d3dmetal_thin_image(build, text, fill);
+        match build {
+            D3dmetalBuild::V4b4 => crate::macho::testing::universal(&[
+                thin,
+                d3dmetal_arm64_image(&d3dmetal_arm64_text(0, fill), fill),
+            ]),
+            D3dmetalBuild::V4b3 | D3dmetalBuild::V3 => thin,
+        }
+    }
+
+    /// The layout of `build`'s named games: the entries' size, where they
+    /// keep their vendor, and the loop's counter.
+    pub(crate) fn named_layout(build: D3dmetalBuild) -> (usize, usize, u8) {
+        match build {
+            D3dmetalBuild::V3 => (NAMED_LEN_V3, NAMED_VENDOR_V3, R13),
+            D3dmetalBuild::V4b3 => (NAMED_LEN_V4B3, NAMED_VENDOR_V4B3, R13),
+            D3dmetalBuild::V4b4 => (NAMED_LEN_V4B4, NAMED_VENDOR_V4B4, R14),
+        }
+    }
+
+    /// D3DMetal's check of a named game's kind and its store of Apple's
+    /// vendor at `vendor` in it.
+    pub(crate) fn apple_vendor_store(vendor: usize) -> Vec<u8> {
+        [
+            &APPLE_KIND_CHECK[..],
+            &APPLE_VENDOR_STORE,
+            &[u8::try_from(vendor).expect("an offset fits a byte")],
+            &APPLE_VENDOR_ID,
+        ]
+        .concat()
+    }
+
+    /// [`d3dmetal_image_with`]'s x86_64 binary alone; 4.0b4's slice.
+    pub(crate) fn d3dmetal_thin_image(build: D3dmetalBuild, text: &[u8], fill: u8) -> Vec<u8> {
+        let (stride, vendor, counter) = named_layout(build);
+        let (record_len, place) = if build.has_vendor_table() {
+            (VENDOR_TABLE_LEN, DATA_CONST)
+        } else {
+            (UNKNOWN_APP_LEN, DATA)
         };
         let mut code = text.to_vec();
-        let leaq_end = code.len() + XORL_R13D.len() + LEAQ_RIP_R14.len() + 4;
-        code.extend(named_loop(stride, NAMED_EXES.len(), 0));
-        let other_leaq_end = code.len() + XORL_R13D.len() + LEAQ_RIP_R14.len() + 4;
+        let leaq_end = code.len() + NAMED_LOOP_LEAQ_END;
+        code.extend(named_loop_in(counter, stride, NAMED_EXES.len(), 0));
+        let other_leaq_end = code.len() + NAMED_LOOP_LEAQ_END;
         code.extend(named_loop(record_len, 1, 0));
+        code.extend(apple_vendor_store(vendor));
         code.extend([INT3; 16]);
         let strings = d3dmetal_cstrings(build);
         let data_len = record_len + stride * NAMED_EXES.len();
@@ -870,9 +965,10 @@ pub(crate) mod testing {
             );
         }
         let ptr = |s: &[u8]| fixup(strings_at + position(&strings, s), fill);
-        let mut data = match build {
-            D3dmetalBuild::V4b3 => d3dmetal_vendor_table(&ptr),
-            D3dmetalBuild::V3 => d3dmetal_unknown_app(&ptr),
+        let mut data = if build.has_vendor_table() {
+            d3dmetal_vendor_table(build.driver(), &ptr)
+        } else {
+            d3dmetal_unknown_app(&ptr)
         };
         assert_eq!(data.len(), record_len, "the record has its size");
         data.extend(d3dmetal_named(build, &ptr));
@@ -881,6 +977,82 @@ pub(crate) mod testing {
             (CSTRING.0, CSTRING.1, &strings),
             (place.0, place.1, &data),
         ])
+    }
+
+    /// `nop`, which fills arm64 code between functions.
+    const ARM64_NOP: u32 = 0xD503_201F;
+    /// Where the free bits of a conditional branch's offset, an `adrp`'s
+    /// page and an `ldr`'s offset start: `fill` goes there.
+    const B_COND_OFFSET_SHIFT: u32 = 5;
+    const ADRP_PAGE_SHIFT: u32 = 5;
+    const LDR_OFFSET_SHIFT: u32 = 10;
+
+    /// 4.0b4's arm64 NVAPI functions, after `pad` words of `nop`, with
+    /// `fill` in the free bits of every word a context or site masks.
+    pub(crate) fn d3dmetal_arm64_text(pad: usize, fill: u8) -> Vec<u8> {
+        use a64::*;
+        let fill = u32::from(fill);
+        let b_ne = B_NE | fill << B_COND_OFFSET_SHIFT;
+        let load = [
+            ADRP_X8 | fill << ADRP_PAGE_SHIFT,
+            LDR_D0_X8 | fill << LDR_OFFSET_SHIFT,
+            STUR_D0_X1_4,
+        ];
+        let words = [
+            &vec![ARM64_NOP; pad][..],
+            // The end of the function before.
+            &[RET],
+            // NvAPI_GetDisplayDriverVersion
+            &[
+                LDR_W8_X1,
+                SUB_W8_0X10000,
+                CMP_W8_0X8C,
+                b_ne,
+                STR_X18_PRE,
+                MOV_W0_0,
+            ],
+            &load,
+            &arm64_original_branch(),
+            &[STUR_X8_X1_C],
+            &ADAPTER,
+            &[STUR_X8_X1_4C, LDR_X18_POST, RET, MOV_W0_MINUS_1, RET],
+            // NvAPI_SYS_GetDriverAndBranchVersion
+            &arm64_original_sys(),
+            &[RET],
+            // NvAPI_GPU_GetArchInfo
+            &ARCH_INFO_CHECK,
+            &[b_ne, STR_X18_PRE, MOV_W0_0],
+            &load,
+            &REVISION,
+            &[LDR_X18_POST, RET, MOV_W0_MINUS_1, RET],
+            &[ARM64_NOP; 4],
+        ]
+        .concat();
+        bytes(&words)
+    }
+
+    /// 4.0b4's arm64 slice with code `text`: its strings, with the name
+    /// NvAPI_GPU_GetFullName copies, and its vendor table.
+    pub(crate) fn d3dmetal_arm64_image(text: &[u8], fill: u8) -> Vec<u8> {
+        let strings = [
+            &d3dmetal_cstrings(D3dmetalBuild::V4b4)[..],
+            d3dmetal_shape::BEFORE_ARM64_NAME,
+            d3dmetal_original::NVAPI_NAME,
+            b"\0",
+        ]
+        .concat();
+        let at =
+            crate::macho::testing::section_offsets(&[text.len(), strings.len(), VENDOR_TABLE_LEN]);
+        let ptr = |s: &[u8]| fixup(at[1] + position(&strings, s), fill);
+        let table = d3dmetal_vendor_table(d3dmetal_4b4_original::DRIVER, &ptr);
+        crate::macho::testing::for_cpu(
+            crate::macho::testing::image_of(&[
+                (TEXT.0, TEXT.1, text),
+                (CSTRING.0, CSTRING.1, &strings),
+                (DATA_CONST.0, DATA_CONST.1, &table),
+            ]),
+            crate::macho::CPU_TYPE_ARM64,
+        )
     }
 }
 
@@ -982,6 +1154,10 @@ mod d3dmetal_shape {
     pub(super) const NVIDIA_PROVIDER: &[u8] = b"NVIDIA\0";
     pub(super) const AFTER_NVIDIA_DRIVER: &[u8] = b"r616_41\0Apple\0";
 
+    /// 4.0b4's arm64 strings before the "RTX 4090" NvAPI_GPU_GetFullName
+    /// copies: the last NVAPI entry point's name.
+    pub(super) const BEFORE_ARM64_NAME: &[u8] = b"NvAPI_Dummy\0";
+
     /// 3.0's strings around its one driver string: the registry value
     /// names it is written under, and the next.
     pub(super) const DRIVER_VERSION_VALUE: &[u8] = b"DriverVersion\0";
@@ -1040,10 +1216,46 @@ type Form = fn(&GpuIdentity) -> Result<Vec<u8>>;
 /// bytes, and form.
 type Spec = (&'static str, Option<Field>, Locator, Vec<u8>, Form);
 
+/// A [`Spec`] whose original bytes may have bits free.
+type MaskedSpec = (&'static str, Option<Field>, Locator, Pattern, Form);
+
+fn masked_spec((label, field, locator, original, form): Spec) -> MaskedSpec {
+    (label, field, locator, Pattern::exact(&original), form)
+}
+
+/// `specs`, each found in the slice of a universal file built for `cpu`.
+fn in_slice(cpu: u32, specs: impl IntoIterator<Item = MaskedSpec>) -> Vec<MaskedSpec> {
+    specs
+        .into_iter()
+        .map(|(label, field, locator, original, form)| {
+            let within = Box::new(locator);
+            (
+                label,
+                field,
+                Locator::InSlice { cpu, within },
+                original,
+                form,
+            )
+        })
+        .collect()
+}
+
 fn sites_of(
     identity: &GpuIdentity,
     earlier: &[EarlierIdentity],
     specs: Vec<Spec>,
+) -> Result<Vec<Site>> {
+    masked_sites_of(
+        identity,
+        earlier,
+        specs.into_iter().map(masked_spec).collect(),
+    )
+}
+
+fn masked_sites_of(
+    identity: &GpuIdentity,
+    earlier: &[EarlierIdentity],
+    specs: Vec<MaskedSpec>,
 ) -> Result<Vec<Site>> {
     specs
         .into_iter()
@@ -1051,7 +1263,7 @@ fn sites_of(
             Ok(Site::new(
                 label,
                 locator,
-                Pattern::exact(&original),
+                original,
                 form(identity)?,
                 earlier_forms(earlier, field, form)?,
             ))
@@ -1205,7 +1417,6 @@ fn d3dmetal_sys(driver: u32, branch: &[u8; 8], end: &[u8]) -> Vec<Spec> {
 /// found in the code that reads the table (DXGIFactory reads the provider
 /// name and driver string, DXGIAdapter the device id and the field after it).
 pub(crate) fn d3dmetal(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> Result<Vec<Site>> {
-    use Run::{Any, Is};
     use d3dmetal_original as og;
     use d3dmetal_shape as s;
 
@@ -1216,6 +1427,18 @@ pub(crate) fn d3dmetal(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> R
         og::NVAPI_NAME,
     );
     specs.extend(d3dmetal_sys(og::DRIVER, og::BRANCH, &s::RETURN_OK));
+    specs.extend(d3dmetal_4_table(og::DRIVER));
+    sites_of(identity, earlier, specs)
+}
+
+/// 4.0's vendor table, for a build whose NVAPI driver number is `driver`:
+/// NVIDIA's driver number, driver string and device id. The rest of 4.0b3
+/// and 4.0b4's original values are the same.
+fn d3dmetal_4_table(driver: u32) -> [Spec; 3] {
+    use Run::{Any, Is};
+    use d3dmetal_original as og;
+    use d3dmetal_shape as s;
+
     // The table entries before NVIDIA's NVAPI driver number: all of AMD's,
     // then NVIDIA's vendor id and its two string pointers.
     let to_nvidia_version = [
@@ -1227,12 +1450,12 @@ pub(crate) fn d3dmetal(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> R
         Is(&s::NVIDIA_VENDOR),
         Any(2 * s::POINTER),
     ];
-    specs.extend::<[Spec; 3]>([
+    [
         (
             "vendor table driver version",
             None,
             between(DATA_CONST, &to_nvidia_version, &[]),
-            u64::from(og::DRIVER).to_le_bytes().to_vec(),
+            u64::from(driver).to_le_bytes().to_vec(),
             |id| Ok(u64::from(id.driver.nvapi()).to_le_bytes().to_vec()),
         ),
         (
@@ -1259,8 +1482,330 @@ pub(crate) fn d3dmetal(identity: &GpuIdentity, earlier: &[EarlierIdentity]) -> R
             og::TABLE_DEVICE_ID.to_le_bytes().to_vec(),
             |id| Ok(u64::from(id.device_id).to_le_bytes().to_vec()),
         ),
-    ]);
-    sites_of(identity, earlier, specs)
+    ]
+}
+
+/// What D3DMetal 4.0b4 ships with where it differs from 4.0b3: the NVAPI
+/// driver number, which both of its slices hold. Its name, branch, chip
+/// family, driver string and device id are 4.0b3's.
+pub(crate) mod d3dmetal_4b4_original {
+    pub(crate) const DRIVER: u32 = 61_656;
+}
+
+/// The arm64 instructions D3DMetal 4.0b4's arm64 sites are read and
+/// written with, as `as -arch arm64` encodes them.
+mod a64 {
+    /// The register the sites build their values in.
+    pub(super) const X8: u32 = 8;
+
+    const MOVZ_X: u32 = 0xD280_0000;
+    const MOVK_X: u32 = 0xF280_0000;
+    const MOVZ_W: u32 = 0x5280_0000;
+    const MOVK_W: u32 = 0x7280_0000;
+    /// Where a move-wide instruction keeps its shift (in 16-bit steps) and
+    /// its 16-bit immediate.
+    const HW_SHIFT: u32 = 21;
+    const IMM16_SHIFT: u32 = 5;
+    /// A move-wide instruction's opcode, shift and register: everything
+    /// but its immediate.
+    pub(super) const MOVE_WIDE_KEEP: u32 = 0xFFE0_001F;
+
+    /// The 16-bit piece `hw` of `value`.
+    fn piece(value: u64, hw: u32) -> u32 {
+        ((value >> (16 * hw)) & 0xFFFF) as u32
+    }
+
+    fn move_wide(op: u32, rd: u32, value: u64, hw: u32) -> u32 {
+        op | (hw << HW_SHIFT) | (piece(value, hw) << IMM16_SHIFT) | rd
+    }
+
+    /// `movz xd, #piece0; movk xd, #piece1, lsl #16; …` for the pieces
+    /// `hws` of `value`, the first a movz.
+    pub(super) fn mov_x(rd: u32, value: u64, hws: &[u32]) -> Vec<u32> {
+        hws.iter()
+            .enumerate()
+            .map(|(i, &hw)| move_wide(if i == 0 { MOVZ_X } else { MOVK_X }, rd, value, hw))
+            .collect()
+    }
+
+    /// `movz wd, #value`, for a value below 0x10000.
+    pub(super) fn movz_w(rd: u32, value: u16) -> u32 {
+        move_wide(MOVZ_W, rd, u64::from(value), 0)
+    }
+
+    /// `movz wd, #lo; movk wd, #hi, lsl #16`: any 32-bit value.
+    pub(super) fn mov_w32(rd: u32, value: u32) -> [u32; 2] {
+        [
+            move_wide(MOVZ_W, rd, u64::from(value), 0),
+            move_wide(MOVK_W, rd, u64::from(value), 1),
+        ]
+    }
+
+    /// `ldr w8, [x1]`: a structure's version.
+    pub(super) const LDR_W8_X1: u32 = 0xB940_0028;
+    /// `sub w8, w8, #0x10, lsl #12; cmp w8, #0x8c`: is it 0x1008c,
+    /// NV_DISPLAY_DRIVER_VERSION's?
+    pub(super) const SUB_W8_0X10000: u32 = 0x5140_4108;
+    pub(super) const CMP_W8_0X8C: u32 = 0x7102_311F;
+    /// `b.ne`, with its offset free.
+    pub(super) const B_NE: u32 = 0x5400_0001;
+    pub(super) const B_COND_KEEP: u32 = 0xFF00_001F;
+    /// `str x18, [sp, #-0x10]!` and `ldr x18, [sp], #0x10`: D3DMetal's
+    /// NVAPI functions keep the platform register over their body.
+    pub(super) const STR_X18_PRE: u32 = 0xF81F_0FF2;
+    pub(super) const LDR_X18_POST: u32 = 0xF841_07F2;
+    /// `stp x18, xzr, [sp, #-0x10]!` and `ldp x18, x0, [sp], #0x10`: the
+    /// same, with the frame's unused second word holding zero and read
+    /// back into x0 as the return value.
+    pub(super) const STP_X18_XZR_PRE: u32 = 0xA9BF_7FF2;
+    pub(super) const LDP_X18_X0_POST: u32 = 0xA8C1_03F2;
+    /// `mov w0, #0`: NVAPI_OK, and `mov w0, #-1`: an error.
+    pub(super) const MOV_W0_0: u32 = 0x5280_0000;
+    pub(super) const MOV_W0_MINUS_1: u32 = 0x1280_0000;
+    pub(super) const RET: u32 = 0xD65F_03C0;
+    /// `adrp x8, page`, with the page free.
+    pub(super) const ADRP_X8: u32 = 0x9000_0008;
+    pub(super) const ADRP_KEEP: u32 = 0x9F00_001F;
+    /// `ldr d0, [x8, #off]`, with the offset free.
+    pub(super) const LDR_D0_X8: u32 = 0xFD40_0100;
+    pub(super) const LDR_OFFSET_KEEP: u32 = 0xFFC0_03FF;
+    /// `stur d0, [x1, #0x4]` and `stur x8, [x1, #0x4]`.
+    pub(super) const STUR_D0_X1_4: u32 = 0xFC00_4020;
+    pub(super) const STUR_X8_X1_4: u32 = 0xF800_4028;
+    /// `stur x8, [x1, #0xc]`: the branch of NV_DISPLAY_DRIVER_VERSION, and
+    /// `stur x8, [x1, #0x4c]`: its adapter string.
+    pub(super) const STUR_X8_X1_C: u32 = 0xF800_C028;
+    pub(super) const STUR_X8_X1_4C: u32 = 0xF804_C028;
+    /// `str w8, [x0]` and `str x8, [x1]`: NvAPI_SYS_GetDriverAndBranchVersion's
+    /// stores of the driver number and the branch.
+    pub(super) const STR_W8_X0: u32 = 0xB900_0008;
+    pub(super) const STR_X8_X1: u32 = 0xF900_0028;
+    /// NvAPI_GPU_GetArchInfo's check of NV_GPU_ARCH_INFO's versions 2 and
+    /// 1: `mov w8, #0x10; movk w8, #2, lsl #16; ldr w9, [x1]; cmp w9, w8;
+    /// mov w8, #0x10; movk w8, #1, lsl #16; ccmp w9, w8, #4, ne`.
+    pub(super) const ARCH_INFO_CHECK: [u32; 7] = [
+        0x5280_0208,
+        0x72A0_0048,
+        0xB940_0029,
+        0x6B08_013F,
+        0x5280_0208,
+        0x72A0_0028,
+        0x7A48_1124,
+    ];
+    /// `mov w8, #0xa1; str w8, [x1, #0xc]`: the chip revision, which no
+    /// site changes.
+    pub(super) const REVISION: [u32; 2] = [0x5280_1428, 0xB900_0C28];
+    /// The adapter string NvAPI_GetDisplayDriverVersion writes, "Adapter",
+    /// built in x8.
+    pub(super) const ADAPTER: [u32; 4] = [0xD28C_8828, 0xF2AE_0C28, 0xF2CC_AE88, 0xF2E0_0E48];
+
+    /// Each of `words` exactly.
+    pub(super) fn exact(words: &[u32]) -> Vec<(u32, u32)> {
+        words.iter().map(|&w| (w, u32::MAX)).collect()
+    }
+
+    pub(super) fn bytes(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+}
+
+/// The 16-bit pieces of a 64-bit value: all four.
+const ALL_PIECES: [u32; 4] = [0, 1, 2, 3];
+/// The pieces of an 8-byte value made of two 32-bit halves, each below
+/// 0x10000: the low piece of each half.
+const LOW_PIECE_OF_EACH_HALF: [u32; 2] = [0, 2];
+
+/// `id`'s branch built in x8, as four instructions.
+fn arm64_branch(id: &GpuIdentity) -> Result<Vec<u32>> {
+    Ok(a64::mov_x(
+        a64::X8,
+        u64::from_le_bytes(id.branch_bytes()?),
+        &ALL_PIECES,
+    ))
+}
+
+/// 4.0b4's branch built in x8, as NvAPI_GetDisplayDriverVersion and
+/// NvAPI_SYS_GetDriverAndBranchVersion build it in its arm64 slice.
+fn arm64_original_branch() -> Vec<u32> {
+    a64::mov_x(
+        a64::X8,
+        u64::from_le_bytes(*d3dmetal_original::BRANCH),
+        &ALL_PIECES,
+    )
+}
+
+/// The body of 4.0b4's arm64 NvAPI_SYS_GetDriverAndBranchVersion, from
+/// keeping x18 to taking it back: its driver number fits one
+/// `mov w8, #imm16`.
+fn arm64_original_sys() -> Vec<u32> {
+    use a64::*;
+    const B4_SYS_DRIVER: u16 = d3dmetal_4b4_original::DRIVER as u16;
+    [
+        &[STR_X18_PRE, movz_w(X8, B4_SYS_DRIVER), STR_W8_X0][..],
+        &arm64_original_branch(),
+        &[STR_X8_X1, MOV_W0_0, LDR_X18_POST],
+    ]
+    .concat()
+}
+
+/// D3DMetal 4.0b4: a universal file whose x86_64 slice has 4.0b3's code
+/// and data with 4.0b4's driver number, and whose arm64 slice has the same
+/// data and NVAPI functions of its own. Each slice's sites are found in
+/// that slice; a file missing either slice is no 4.0b4.
+///
+/// In the arm64 slice, NvAPI_GetDisplayDriverVersion and
+/// NvAPI_GPU_GetArchInfo load their 8-byte answers from a constant each
+/// (`adrp; ldr d0; stur d0`); the site replaces the load with the value
+/// built in x8 (`movz; movk; stur x8`), so no constant another function
+/// may read changes. NvAPI_SYS_GetDriverAndBranchVersion builds the driver
+/// in one `mov w8, #imm16`, which holds no five-digit driver above 655.35:
+/// the site is its whole body, which keeps x18 over the body as before but
+/// stores and reloads the frame's unused second word as the zero it
+/// returns, so the `mov w0, #0` makes room for a two-instruction driver.
+/// The name is the "RTX 4090" string NvAPI_GPU_GetFullName copies, which
+/// no other code reads.
+pub(crate) fn d3dmetal_4b4(
+    identity: &GpuIdentity,
+    earlier: &[EarlierIdentity],
+) -> Result<Vec<Site>> {
+    use crate::macho::{CPU_TYPE_ARM64, CPU_TYPE_X86_64};
+    use d3dmetal_4b4_original as b4;
+    use d3dmetal_original as og;
+    use d3dmetal_shape as s;
+
+    let mut x86 = d3dmetal_nvapi(
+        b4::DRIVER,
+        og::BRANCH,
+        (og::ARCHITECTURE, og::IMPLEMENTATION),
+        og::NVAPI_NAME,
+    );
+    x86.extend(d3dmetal_sys(b4::DRIVER, og::BRANCH, &s::RETURN_OK));
+    x86.extend(d3dmetal_4_table(b4::DRIVER));
+    let mut arm = d3dmetal_arm64_nvapi();
+    arm.extend(d3dmetal_4_table(b4::DRIVER).map(masked_spec));
+    let mut specs = in_slice(CPU_TYPE_X86_64, x86.into_iter().map(masked_spec));
+    specs.extend(in_slice(CPU_TYPE_ARM64, arm));
+    masked_sites_of(identity, earlier, specs)
+}
+
+/// D3DMetal 4.0b4's arm64 NVAPI sites.
+fn d3dmetal_arm64_nvapi() -> Vec<MaskedSpec> {
+    use a64::*;
+    use d3dmetal_original as og;
+
+    let any_word = (0, 0);
+    let move_wide = |word: u32| (word, MOVE_WIDE_KEEP);
+    let display_check = [
+        (LDR_W8_X1, u32::MAX),
+        (SUB_W8_0X10000, u32::MAX),
+        (CMP_W8_0X8C, u32::MAX),
+        (B_NE, B_COND_KEEP),
+        (STR_X18_PRE, u32::MAX),
+        (MOV_W0_0, u32::MAX),
+    ];
+    let constant_load = [
+        (ADRP_X8, ADRP_KEEP),
+        (LDR_D0_X8, LDR_OFFSET_KEEP),
+        (STUR_D0_X1_4, u32::MAX),
+    ];
+    let og_branch = arm64_original_branch();
+    let og_sys = arm64_original_sys();
+    let code = |before: Vec<(u32, u32)>, after: Vec<(u32, u32)>| Locator::Context {
+        segment: TEXT.0,
+        section: TEXT.1,
+        before: Pattern::arm64(&before),
+        after: Pattern::arm64(&after),
+    };
+    vec![
+        (
+            "NVAPI display driver version",
+            None,
+            code(
+                display_check.to_vec(),
+                [
+                    og_branch.iter().map(|&w| move_wide(w)).collect(),
+                    exact(&[STUR_X8_X1_C]),
+                ]
+                .concat(),
+            ),
+            Pattern::arm64(&constant_load),
+            // The 8 bytes stored are drvVersion and bldChangeListNum; Apple's
+            // constant holds 0 in the second, as x86_64's sign-extended
+            // `movq $driver` does, so a movz/movk of the low half keeps it.
+            |id| {
+                let driver = mov_x(X8, u64::from(id.driver.nvapi()), &[0, 1]);
+                Ok(bytes(&[&driver[..], &[STUR_X8_X1_4]].concat()))
+            },
+        ),
+        (
+            "NVAPI display driver branch",
+            Some(Field::D3DMetalBranch),
+            code(
+                [&display_check[..], &[any_word; 3]].concat(),
+                exact(&[&[STUR_X8_X1_C][..], &ADAPTER, &[STUR_X8_X1_4C]].concat()),
+            ),
+            Pattern::exact(&bytes(&og_branch)),
+            |id| Ok(bytes(&arm64_branch(id)?)),
+        ),
+        (
+            "NVAPI driver version and branch",
+            None,
+            // It follows NvAPI_GetDisplayDriverVersion's error return.
+            code(exact(&[MOV_W0_MINUS_1, RET]), exact(&[RET])),
+            Pattern::exact(&bytes(&og_sys)),
+            |id| {
+                Ok(bytes(
+                    &[
+                        &[STP_X18_XZR_PRE][..],
+                        &mov_w32(X8, id.driver.nvapi()),
+                        &[STR_W8_X0],
+                        &arm64_branch(id)?,
+                        &[STR_X8_X1, LDP_X18_X0_POST],
+                    ]
+                    .concat(),
+                ))
+            },
+        ),
+        (
+            "NVAPI chip family",
+            None,
+            code(
+                [
+                    exact(&ARCH_INFO_CHECK),
+                    vec![(B_NE, B_COND_KEEP)],
+                    exact(&[STR_X18_PRE, MOV_W0_0]),
+                ]
+                .concat(),
+                exact(&[&REVISION[..], &[LDR_X18_POST, RET]].concat()),
+            ),
+            Pattern::arm64(&constant_load),
+            |id| {
+                let fits = |v: u32| u16::try_from(v).is_ok();
+                if !fits(id.architecture) || !fits(id.implementation) {
+                    return Err(crate::error::Error::Identity {
+                        why: format!(
+                            "chip family {:#x}/{:#x} does not fit D3DMetal's arm64 code",
+                            id.architecture, id.implementation
+                        ),
+                    });
+                }
+                let family = u64::from(id.architecture) | (u64::from(id.implementation) << 32);
+                let built = mov_x(X8, family, &LOW_PIECE_OF_EACH_HALF);
+                Ok(bytes(&[&built[..], &[STUR_X8_X1_4]].concat()))
+            },
+        ),
+        (
+            "NVAPI name",
+            None,
+            between(
+                CSTRING,
+                &[Run::Is(d3dmetal_shape::BEFORE_ARM64_NAME)],
+                &[Run::Is(&[0])],
+            ),
+            Pattern::exact(og::NVAPI_NAME),
+            |id| Ok(id.nvapi_name_bytes()?.to_vec()),
+        ),
+    ]
 }
 
 /// What D3DMetal 3.0 ships with, as CrossOver 26.3 and CrossOver Preview
@@ -1389,10 +1934,11 @@ mod tests {
     use testing::{D3dmetalBuild, d3dmetal_image, d3dmetal_image_with, d3dmetal_text};
 
     /// Each D3DMetal build with its sites.
-    fn d3dmetal_builds() -> [(D3dmetalBuild, Vec<Site>); 2] {
+    fn d3dmetal_builds() -> [(D3dmetalBuild, Vec<Site>); 3] {
         [
             (D3dmetalBuild::V4b3, d3dmetal(&ID, &[]).unwrap()),
             (D3dmetalBuild::V3, d3dmetal_3(&ID, &[]).unwrap()),
+            (D3dmetalBuild::V4b4, d3dmetal_4b4(&ID, &[]).unwrap()),
         ]
     }
 
@@ -1459,18 +2005,202 @@ mod tests {
         let layouts: Vec<Vec<Site>> = d3dmetal_builds().into_iter().map(|(_, s)| s).collect();
         for (index, (build, sites)) in d3dmetal_builds().into_iter().enumerate() {
             let image = d3dmetal_image(build, 0, 0);
-            let other = &layouts[1 - index];
-            assert!(
-                matches!(
-                    Inspection::of(image.clone(), other).state,
-                    FileState::Unrecognised { .. }
-                ),
-                "{build:?} fits the other build's sites"
-            );
+            for (other, other_sites) in layouts.iter().enumerate().filter(|(i, _)| *i != index) {
+                assert!(
+                    matches!(
+                        Inspection::of(image.clone(), other_sites).state,
+                        FileState::Unrecognised { .. }
+                    ),
+                    "{build:?} fits layout {other}'s sites"
+                );
+            }
             let inspection = Inspection::of_layouts(image, &layouts);
             assert_eq!(inspection.layout, index, "{build:?}");
             assert_eq!(inspection.site_ranges().len(), sites.len());
         }
+    }
+
+    /// The arm64 forms of [`GpuIdentity::CROSSOVER`] (RTX 5090, 999.99,
+    /// r999_99, GB200/GB202), as `as -arch arm64` assembles them.
+    const ARM64_DISPLAY_DRIVER: [u32; 3] = [
+        0xD290_D3E8, // movz x8, #0x869f
+        0xF2A0_0028, // movk x8, #0x1, lsl #16
+        0xF800_4028, // stur x8, [x1, #0x4]
+    ];
+    const ARM64_BRANCH: [u32; 4] = [
+        0xD287_2E48, // movz x8, #0x3972 ("r9")
+        0xF2A7_2728, // movk x8, #0x3939, lsl #16 ("99")
+        0xF2C7_2BE8, // movk x8, #0x395f, lsl #32 ("_9")
+        0xF2E0_0728, // movk x8, #0x39, lsl #48 ("9\0")
+    ];
+    const ARM64_SYS: [u32; 10] = [
+        0xA9BF_7FF2, // stp x18, xzr, [sp, #-0x10]!
+        0x5290_D3E8, // movz w8, #0x869f
+        0x72A0_0028, // movk w8, #0x1, lsl #16
+        0xB900_0008, // str w8, [x0]
+        0xD287_2E48, // movz x8, #0x3972
+        0xF2A7_2728, // movk x8, #0x3939, lsl #16
+        0xF2C7_2BE8, // movk x8, #0x395f, lsl #32
+        0xF2E0_0728, // movk x8, #0x39, lsl #48
+        0xF900_0028, // str x8, [x1]
+        0xA8C1_03F2, // ldp x18, x0, [sp], #0x10
+    ];
+    const ARM64_CHIP_FAMILY: [u32; 3] = [
+        0xD280_3608, // movz x8, #0x1b0
+        0xF2C0_0048, // movk x8, #0x2, lsl #32
+        0xF800_4028, // stur x8, [x1, #0x4]
+    ];
+
+    /// The sites of 4.0b4's slice for `cpu`.
+    fn slice_sites(sites: &[Site], cpu: u32) -> Vec<&Site> {
+        sites
+            .iter()
+            .filter(|s| matches!(s.locator, Locator::InSlice { cpu: c, .. } if c == cpu))
+            .collect()
+    }
+
+    #[test]
+    fn d3dmetal_4b4_writes_arm64_code_as_the_assembler_does() {
+        let sites = d3dmetal_4b4(&ID, &[]).unwrap();
+        let arm = slice_sites(&sites, crate::macho::CPU_TYPE_ARM64);
+        let form = |label: &str| {
+            arm.iter()
+                .find(|s| s.label == label)
+                .unwrap()
+                .current
+                .clone()
+        };
+        assert_eq!(
+            form("NVAPI display driver version"),
+            a64::bytes(&ARM64_DISPLAY_DRIVER)
+        );
+        assert_eq!(
+            form("NVAPI display driver branch"),
+            a64::bytes(&ARM64_BRANCH)
+        );
+        assert_eq!(
+            form("NVAPI driver version and branch"),
+            a64::bytes(&ARM64_SYS)
+        );
+        assert_eq!(form("NVAPI chip family"), a64::bytes(&ARM64_CHIP_FAMILY));
+        assert_eq!(form("NVAPI name"), b"RTX 5090");
+        // The arm64 slice holds the same data as the x86_64 one.
+        assert_eq!(
+            form("vendor table driver version"),
+            99_999u64.to_le_bytes().to_vec()
+        );
+        assert_eq!(form("vendor table driver string"), b"32.0.19.9999\0");
+        assert_eq!(
+            form(D3DMETAL_TABLE_DEVICE),
+            0x2B85u64.to_le_bytes().to_vec()
+        );
+        let x86 = slice_sites(&sites, crate::macho::CPU_TYPE_X86_64);
+        assert_eq!((x86.len(), arm.len()), (9, 8));
+    }
+
+    #[test]
+    fn d3dmetal_4b4_s_original_arm64_code_is_what_its_slice_holds() {
+        // The SYS body as 4.0b4 ships it: the driver in one mov.
+        assert_eq!(
+            arm64_original_sys(),
+            [
+                0xF81F_0FF2, // str x18, [sp, #-0x10]!
+                0x529E_1B08, // mov w8, #0xf0d8
+                0xB900_0008, // str w8, [x0]
+                0xD286_CE48, // mov x8, #0x3672 ("r6")
+                0xF2A6_C628, // movk x8, #0x3631, lsl #16 ("16")
+                0xF2C6_8BE8, // movk x8, #0x345f, lsl #32 ("_4")
+                0xF2E0_0628, // movk x8, #0x31, lsl #48 ("1\0")
+                0xF900_0028, // str x8, [x1]
+                0x5280_0000, // mov w0, #0
+                0xF841_07F2, // ldr x18, [sp], #0x10
+            ]
+        );
+    }
+
+    #[test]
+    fn d3dmetal_4b4_needs_both_slices() {
+        use crate::macho::testing::universal;
+        let sites = d3dmetal_4b4(&ID, &[]).unwrap();
+        let x86 = testing::d3dmetal_image(D3dmetalBuild::V4b3, 0, 0);
+        let b4_x86 = testing::d3dmetal_x86_64_image(D3dmetalBuild::V4b4, 0, 0);
+        let arm = testing::d3dmetal_arm64_image(&testing::d3dmetal_arm64_text(0, 0), 0);
+        for (what, data, why) in [
+            ("x86_64 alone", b4_x86.clone(), "has no arm64 binary"),
+            ("arm64 alone", arm.clone(), "has no x86_64 binary"),
+            (
+                "universal x86_64",
+                universal(&[b4_x86]),
+                "has no arm64 binary",
+            ),
+            (
+                "4.0b3 beside arm64",
+                universal(&[x86, arm]),
+                "neither the original",
+            ),
+        ] {
+            let FileState::Unrecognised { reason } = Inspection::of(data, &sites).state else {
+                panic!("{what} was taken for 4.0b4");
+            };
+            assert!(reason.contains(why), "{what}: {reason}");
+        }
+    }
+
+    #[test]
+    fn the_made_up_arm64_code_fills_every_field_its_sites_leave_free() {
+        let words = |fill| {
+            testing::d3dmetal_arm64_text(0, fill)
+                .chunks(4)
+                .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+                .collect::<Vec<_>>()
+        };
+        let (plain, filled) = (words(0), words(0xFF));
+        let changed: Vec<u32> = plain
+            .iter()
+            .zip(&filled)
+            .filter(|(a, b)| a != b)
+            .map(|(a, _)| *a)
+            .collect();
+        // In each of the two functions that load a value: its check's
+        // branch, then the adrp and ldr of the load.
+        let one = [a64::B_NE, a64::ADRP_X8, a64::LDR_D0_X8];
+        assert_eq!(changed, [one, one].concat());
+    }
+
+    #[test]
+    fn d3dmetal_4b4_s_arm64_code_found_twice_is_refused() {
+        let sites = d3dmetal_4b4(&ID, &[]).unwrap();
+        let text = testing::d3dmetal_arm64_text(0, 0);
+        let data = crate::macho::testing::universal(&[
+            testing::d3dmetal_x86_64_image(D3dmetalBuild::V4b4, 0, 0),
+            testing::d3dmetal_arm64_image(&[text.clone(), text].concat(), 0),
+        ]);
+        let FileState::Unrecognised { reason } = Inspection::of(data, &sites).state else {
+            panic!("arm64 code found twice was accepted");
+        };
+        assert!(reason.contains("in its arm64 slice"), "{reason}");
+        assert!(reason.contains("found 2 times"), "{reason}");
+    }
+
+    #[test]
+    fn d3dmetal_4b4_refuses_a_chip_family_its_arm64_code_cannot_hold() {
+        for (architecture, implementation) in [(0x1_0000, 0x2), (0x190, 0x1_0000)] {
+            let id = GpuIdentity {
+                architecture,
+                implementation,
+                ..ID
+            };
+            assert!(
+                d3dmetal_4b4(&id, &[]).is_err(),
+                "{architecture:#x}/{implementation:#x}"
+            );
+        }
+        let fits = GpuIdentity {
+            architecture: 0xFFFF,
+            implementation: 0xFFFF,
+            ..ID
+        };
+        assert!(d3dmetal_4b4(&fits, &[]).is_ok());
     }
 
     #[test]

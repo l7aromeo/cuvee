@@ -1,11 +1,12 @@
 //! Whole GPTK folders: copying one with what its signature needs, recording
-//! what it holds, and putting a new one in place of the old without ever
-//! leaving neither.
+//! what it holds, and putting new ones in place of the old, all together,
+//! without ever leaving neither or a mix.
 //!
 //! std offers no atomic exchange of two folders (`renamex_np` with
 //! `RENAME_SWAP` would need `unsafe`, which core forbids), so a swap is two
-//! renames through a `.cuvee-previous` folder, and [`repair`] finishes or
-//! undoes a swap a crash interrupted.
+//! renames per folder through a `.cuvee-previous` folder, every old tree
+//! aside before any new one goes in, and [`repair_all`] finishes or undoes
+//! a swap a crash interrupted.
 
 use crate::fsx::fs;
 use std::collections::BTreeMap;
@@ -19,6 +20,13 @@ use crate::digest;
 /// new tree being built, and the old one between the two renames.
 const INCOMING: &str = ".cuvee-incoming";
 const PREVIOUS: &str = ".cuvee-previous";
+/// The file that alone fills the folder moved aside for a folder that had
+/// no tree, so that undoing the swap leaves none again.
+const NONE: &str = ".cuvee-none";
+/// Suffix of the folder that marker is put in before it becomes the
+/// folder moved aside, in one rename, so a crash never leaves that folder
+/// without it.
+const MARKING: &str = ".cuvee-marking";
 /// Keys of a manifest file.
 const RELEASE_KEY: &str = "release";
 const FILES_KEY: &str = "files";
@@ -52,64 +60,170 @@ fn previous(dir: &Path) -> PathBuf {
     beside(dir, PREVIOUS)
 }
 
+fn marking(dir: &Path) -> PathBuf {
+    beside(dir, MARKING)
+}
+
 fn beside(dir: &Path, suffix: &str) -> PathBuf {
     let mut name = dir.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     dir.with_file_name(name)
 }
 
-/// Puts `dir`'s incoming tree in its place: the old tree goes aside, the new
-/// one in, and the old one is deleted. When the new one cannot go in, the
-/// old one goes back. Returns a note when the old tree could not be
-/// deleted; [`repair`] deletes it later.
+/// Puts `dir`'s incoming tree in its place, as [`swap_all`] does for one.
 pub(crate) fn swap(dir: &Path) -> Result<Option<String>, String> {
-    let incoming = incoming(dir);
-    let previous = previous(dir);
-    let had_one = dir.exists();
-    if had_one {
-        fs::rename(dir, &previous)
-            .map_err(|e| format!("{} could not be moved aside: {e}", dir.display()))?;
-    }
-    if let Err(e) = fs::rename(&incoming, dir) {
-        let back = if had_one {
-            fs::rename(&previous, dir).err()
-        } else {
-            None
-        };
-        return Err(match back {
-            None => format!("the new tree could not be put in place ({e}); the old one is back"),
-            Some(back) => format!(
-                "the new tree could not be put in place ({e}) and the old one could not be put back ({back}); it is at {}",
-                previous.display()
-            ),
-        });
-    }
-    if !had_one {
-        return Ok(None);
-    }
-    Ok(fs::remove_dir_all(&previous).err().map(|e| {
-        format!(
-            "{} could not be deleted ({e}); it goes on the next run",
-            previous.display()
-        )
-    }))
+    swap_all(&[dir])
 }
 
-/// Finishes or undoes what a crash left beside `dir`: an old tree moved
-/// aside with no new one in place goes back; one beside a tree in place is
-/// deleted, as is an incoming tree, which never got in. Returns a line for
-/// the log per repair.
-pub(crate) fn repair(dir: &Path) -> Result<Vec<String>, String> {
-    let mut done = Vec::new();
+/// Puts each of `dirs`' incoming trees in its place, all or none: every
+/// old tree goes aside first (a folder that had none is marked so), then
+/// every new one goes in, then the old ones are deleted. When one cannot
+/// go aside or in, every new tree goes back to being incoming and every
+/// old one back in place. Returns a note when an old tree could not be
+/// deleted; [`repair_all`] deletes it later.
+pub(crate) fn swap_all(dirs: &[&Path]) -> Result<Option<String>, String> {
+    let mut aside: Vec<&Path> = Vec::new();
+    for &dir in dirs {
+        if let Err(e) = move_aside(dir) {
+            let back = undo(&aside, &[]);
+            return Err(with_back(
+                format!("{} could not be moved aside: {e}", dir.display()),
+                back,
+            ));
+        }
+        aside.push(dir);
+    }
+    let mut placed: Vec<&Path> = Vec::new();
+    for &dir in dirs {
+        if let Err(e) = fs::rename(incoming(dir), dir) {
+            let back = undo(dirs, &placed);
+            let old = if dirs.len() == 1 {
+                "the old one is"
+            } else {
+                "the old ones are"
+            };
+            return Err(match back {
+                None => format!("the new tree could not be put in place ({e}); {old} back"),
+                Some(back) => format!("the new tree could not be put in place ({e}) and {back}"),
+            });
+        }
+        placed.push(dir);
+    }
+    let notes: Vec<String> = dirs
+        .iter()
+        .filter_map(|dir| {
+            let previous = previous(dir);
+            fs::remove_dir_all(&previous).err().map(|e| {
+                format!(
+                    "{} could not be deleted ({e}); it goes on the next run",
+                    previous.display()
+                )
+            })
+        })
+        .collect();
+    Ok((!notes.is_empty()).then(|| notes.join("; ")))
+}
+
+/// Moves `dir` aside, or marks that it had no tree: the marker is made
+/// under its own name, then renamed, so the folder moved aside is never
+/// there without it.
+fn move_aside(dir: &Path) -> std::io::Result<()> {
+    if dir.exists() {
+        return fs::rename(dir, previous(dir));
+    }
+    let marking = marking(dir);
+    let marked = fs::create_dir(&marking)
+        .and_then(|()| fs::write(marking.join(NONE), b""))
+        .and_then(|()| fs::rename(&marking, previous(dir)));
+    if marked.is_err() {
+        let _ = fs::remove_dir_all(&marking);
+    }
+    marked
+}
+
+/// Whether the tree moved aside for `dir` marks that it had none.
+fn had_none(dir: &Path) -> bool {
     let previous = previous(dir);
-    if previous.exists() {
-        if dir.exists() {
+    previous.join(NONE).exists()
+        && fs::read_dir(&previous).is_ok_and(|entries| entries.count() == 1)
+}
+
+/// Undoes a swap of `aside`, the folders moved aside, whose new trees at
+/// `placed` went in: each new tree becomes incoming again and each old
+/// one goes back. Says what could not be put back.
+fn undo(aside: &[&Path], placed: &[&Path]) -> Option<String> {
+    let mut failed = Vec::new();
+    for &dir in placed {
+        if let Err(e) = fs::rename(dir, incoming(dir)) {
+            failed.push(format!("{} could not be moved back ({e})", dir.display()));
+        }
+    }
+    for &dir in aside {
+        let previous = previous(dir);
+        let back = if had_none(dir) {
+            fs::remove_dir_all(&previous)
+        } else {
+            fs::rename(&previous, dir)
+        };
+        if let Err(e) = back {
+            failed.push(format!(
+                "the old one could not be put back ({e}); it is at {}",
+                previous.display()
+            ));
+        }
+    }
+    (!failed.is_empty()).then(|| failed.join("; "))
+}
+
+fn with_back(error: String, back: Option<String>) -> String {
+    match back {
+        None => error,
+        Some(back) => format!("{error}, and {back}"),
+    }
+}
+
+/// Finishes or undoes what a crash left beside `dir`, as [`repair_all`]
+/// does for one.
+pub(crate) fn repair(dir: &Path) -> Result<Vec<String>, String> {
+    repair_all(&[dir])
+}
+
+/// Finishes or undoes what a crash left beside `dirs`, the folders one
+/// swap changes together. A swap that put every new tree in is finished:
+/// the old trees are deleted. One that did not is undone: each new tree
+/// that went in is deleted and each old one goes back. An incoming tree,
+/// which never got in, is deleted, and so is a marker of a folder with no
+/// tree that never got its name. Returns a line for the log per repair.
+pub(crate) fn repair_all(dirs: &[&Path]) -> Result<Vec<String>, String> {
+    let mut done = Vec::new();
+    let aside: Vec<&Path> = dirs
+        .iter()
+        .copied()
+        .filter(|dir| previous(dir).exists())
+        .collect();
+    let finished = aside.iter().all(|dir| dir.exists());
+    for &dir in &aside {
+        let previous = previous(dir);
+        if finished {
             fs::remove_dir_all(&previous)
                 .map_err(|e| format!("{} could not be deleted: {e}", previous.display()))?;
             done.push(format!(
                 "{}: deleted the old tree an interrupted install left",
                 previous.display()
             ));
+            continue;
+        }
+        if dir.exists() {
+            fs::remove_dir_all(dir)
+                .map_err(|e| format!("{} could not be deleted: {e}", dir.display()))?;
+            done.push(format!(
+                "{}: deleted the new tree an interrupted install put in before the others",
+                dir.display()
+            ));
+        }
+        if had_none(dir) {
+            fs::remove_dir_all(&previous)
+                .map_err(|e| format!("{} could not be deleted: {e}", previous.display()))?;
         } else {
             fs::rename(&previous, dir)
                 .map_err(|e| format!("{} could not be put back: {e}", previous.display()))?;
@@ -119,14 +233,25 @@ pub(crate) fn repair(dir: &Path) -> Result<Vec<String>, String> {
             ));
         }
     }
-    let incoming = incoming(dir);
-    if incoming.exists() {
-        fs::remove_dir_all(&incoming)
-            .map_err(|e| format!("{} could not be deleted: {e}", incoming.display()))?;
-        done.push(format!(
-            "{}: deleted the tree an interrupted install was building",
-            incoming.display()
-        ));
+    for &dir in dirs {
+        let marking = marking(dir);
+        if marking.exists() {
+            fs::remove_dir_all(&marking)
+                .map_err(|e| format!("{} could not be deleted: {e}", marking.display()))?;
+            done.push(format!(
+                "{}: deleted the marker an interrupted install was making",
+                marking.display()
+            ));
+        }
+        let incoming = incoming(dir);
+        if incoming.exists() {
+            fs::remove_dir_all(&incoming)
+                .map_err(|e| format!("{} could not be deleted: {e}", incoming.display()))?;
+            done.push(format!(
+                "{}: deleted the tree an interrupted install was building",
+                incoming.display()
+            ));
+        }
     }
     Ok(done)
 }

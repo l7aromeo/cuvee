@@ -11,7 +11,7 @@ use super::testing::*;
 use super::*;
 use crate::patch::{Locator, Site};
 use crate::pattern::Pattern;
-use crate::signing::testing::identity;
+use crate::signing::testing::{foreign_identity, identity};
 use crate::testing::tempdir;
 
 const VERSION: &str = "27.0.0.1";
@@ -557,7 +557,7 @@ fn a_folder_s_kind_dlls_and_source_are_read_from_disk() {
     assert_eq!(
         f.source(),
         GptkSource::Unrecognised {
-            reason: "it holds no Windows DLLs in wine/x86_64-windows".into()
+            reason: "it holds no Windows DLLs in wine".into()
         }
     );
     f.existing(&Gptk::crossover(ORIGINAL_SITE, 1));
@@ -736,4 +736,386 @@ fn putting_crossover_s_tree_back_says_why_apple_s_original_goes() {
             .any(|l| l.ends_with(&format!("no longer kept apart, {}", "since it is the original of the Apple GPTK being replaced, which comes again with its download"))),
         "{log:?}"
     );
+}
+
+/// A verifier that refuses only CrossArchitecture.
+struct RefuseCross;
+
+impl Verifier for RefuseCross {
+    fn verify_apple(&self, framework: &Path) -> Result<(), String> {
+        if framework.ends_with(CROSS_FRAMEWORK) {
+            Err("made-up refusal".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// The variants the made-up trees are told apart by.
+const CROSSOVER_VARIANT: u8 = 1;
+const IMAGE_VARIANT: u8 = 2;
+
+impl Fixture {
+    fn cross(&self) -> PathBuf {
+        cross_dir(&self.dir())
+    }
+
+    /// CrossOver 27's own GPTK with its Arm half, and its own
+    /// CrossArchitecture beside it.
+    fn existing_arm(&self) -> &Self {
+        let gptk = Gptk::crossover(ORIGINAL_SITE, 1);
+        gptk.write(&self.dir());
+        gptk.write_arm(&self.dir(), false);
+        write_cross(&self.cross(), Some(foreign_identity()), CROSSOVER_VARIANT);
+        self
+    }
+
+    /// Apple's image with the Arm half, CrossArchitecture included.
+    fn arm_payload(&self) -> Payload {
+        let lib = self.image.join("redist/lib");
+        let _ = fs::remove_dir_all(&self.image);
+        let gptk = Gptk::image(ORIGINAL_SITE, 2);
+        gptk.write(&lib);
+        gptk.write_arm(&lib, true);
+        let payload = Payload::open(&self.image, &Apple(true)).unwrap();
+        assert!(payload.arm);
+        payload
+    }
+
+    fn cross_source(&self) -> GptkSource {
+        cross_source(
+            &self.paths,
+            &self.install,
+            &self.cross(),
+            Some(identity().root()),
+        )
+    }
+
+    fn cross_record(&self) -> PathBuf {
+        self.paths
+            .installed_cross_architecture(&self.install.name, &self.install.version)
+    }
+
+    /// The two folders, as they are.
+    fn both(&self) -> [Manifest; 2] {
+        [self.dir(), self.cross()].map(|dir| Manifest::of_tree(&dir, None).unwrap())
+    }
+
+    /// Nothing is left beside the two folders.
+    fn nothing_beside(&self) {
+        let lib = self.dir().parent().unwrap().to_path_buf();
+        let mut names: Vec<String> = fs::read_dir(&lib)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, [CROSS_DIR, CURRENT_DIR, "wine"]);
+    }
+}
+
+#[test]
+fn crossover_s_crossarchitecture_is_kept_once_and_apple_s_goes_in_with_the_arm_half() {
+    let f = fixture();
+    f.existing_arm();
+    let [_, cross_before] = f.both();
+    assert_eq!(f.cross_source(), GptkSource::CodeWeavers);
+    let arm_so = || fs::read(f.dir().join(WINE).join(ARM_UNIX_DIR).join("d3d12.so")).unwrap();
+    let crossover_s_arm = arm_so();
+    let payload = f.arm_payload();
+    let (done, log) = f.install(&payload, RELEASE);
+    assert_eq!(done, Ok(Done::Changed), "{log:?}");
+
+    // apple_gptk: the Arm half, signed, DLSS renamed, CrossArchitecture
+    // left out.
+    let dir = f.dir();
+    let mut expected: Vec<(String, SignatureState)> = MODULES
+        .iter()
+        .flat_map(|m| {
+            [
+                (format!("{m}.dll"), SignatureState::Ours),
+                (format!("{ARM_WINDOWS_DIR}/{m}.dll"), SignatureState::Ours),
+            ]
+        })
+        .chain([
+            ("nvngx.dll".into(), SignatureState::Others),
+            (
+                format!("{ARM_WINDOWS_DIR}/nvngx.dll"),
+                SignatureState::Others,
+            ),
+        ])
+        .collect();
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(states(&dir), expected);
+    assert!(dir.join(WINE).join(ARM_UNIX_DIR).join("nvngx.so").exists());
+    // The Arm half is the release's, not CrossOver's left in place.
+    assert_ne!(arm_so(), crossover_s_arm);
+    assert!(!dir.join(EXTERNAL).join(CROSS_FRAMEWORK).exists());
+    for module in crate::gptk::payload::cross_modules(&dir) {
+        assert!(!module.exists(), "{}", module.display());
+    }
+
+    // apple_crossarchitecture: Apple's, its DLL signed by Cuvee.
+    let cross = f.cross();
+    assert_eq!(
+        fs::read(
+            cross
+                .join(EXTERNAL)
+                .join(CROSS_FRAMEWORK)
+                .join("Versions/A/CrossArchitecture")
+        )
+        .unwrap(),
+        [IMAGE_VARIANT]
+    );
+    assert_eq!(
+        states(&cross),
+        [(
+            format!("{ARM_WINDOWS_DIR}/libcrossarchitecture.dll"),
+            SignatureState::Ours
+        )]
+    );
+    assert_eq!(
+        f.cross_source(),
+        GptkSource::Cuvee {
+            release: RELEASE.into()
+        }
+    );
+
+    // CrossOver's own, kept once with its record.
+    let kept = kept_cross_dir(&f.paths, &f.install);
+    assert!(cross_before.matches(&kept).unwrap());
+    let record = Manifest::read(&kept_cross_manifest(&f.paths, &f.install))
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.files, cross_before.files);
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("kept CrossOver's own CrossArchitecture")),
+        "{log:?}"
+    );
+    f.nothing_beside();
+
+    // A second install keeps the first original as it is.
+    let again = f.arm_payload();
+    assert_eq!(f.install(&again, OTHER_RELEASE).0, Ok(Done::Changed));
+    assert!(cross_before.matches(&kept).unwrap());
+    assert_eq!(
+        f.cross_source(),
+        GptkSource::Cuvee {
+            release: OTHER_RELEASE.into()
+        }
+    );
+}
+
+#[test]
+fn a_crossover_without_a_crossarchitecture_folder_gets_none() {
+    let f = fixture();
+    f.existing(&Gptk::crossover(ORIGINAL_SITE, 1));
+    let payload = f.arm_payload();
+    let (done, log) = f.install(&payload, RELEASE);
+    assert_eq!(done, Ok(Done::Changed), "{log:?}");
+    assert!(!f.cross().exists());
+    assert!(!tree::incoming(&f.cross()).exists());
+    assert!(!kept_cross_dir(&f.paths, &f.install).exists());
+    assert!(!f.cross_record().exists());
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("CrossArchitecture: not installed")),
+        "{log:?}"
+    );
+    assert!(
+        f.dir()
+            .join(WINE)
+            .join(ARM_WINDOWS_DIR)
+            .join("dxgi.dll")
+            .exists()
+    );
+}
+
+#[test]
+fn when_the_second_folder_cannot_be_swapped_both_roll_back() {
+    let f = fixture();
+    f.existing_arm();
+    let before = f.both();
+    let payload = f.arm_payload();
+    let lock = |flag: &str| {
+        let status = std::process::Command::new("chflags")
+            .arg(flag)
+            .arg(f.cross())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    lock("uchg");
+    let (done, log) = f.install(&payload, RELEASE);
+    lock("nouchg");
+    match done {
+        Err(Stop::Failed(why)) => assert!(why.contains("could not be moved aside"), "{why}"),
+        other => panic!("{other:?} {log:?}"),
+    }
+    assert_eq!(f.both(), before);
+    assert_eq!(f.source(), GptkSource::CodeWeavers);
+    assert_eq!(f.cross_source(), GptkSource::CodeWeavers);
+    assert!(!f.cross_record().exists());
+    f.nothing_beside();
+}
+
+#[test]
+fn a_crossarchitecture_apple_did_not_sign_leaves_both_folders_as_they_were() {
+    let f = fixture();
+    f.existing_arm();
+    let before = f.both();
+    let payload = f.arm_payload();
+    let (done, log) = f.run(&Codesigner(true), |work| {
+        install(work, &payload, &version(RELEASE), &RefuseCross, identity())
+    });
+    match done {
+        Err(Stop::Refused(why)) => {
+            assert!(
+                why.starts_with("CrossArchitecture does not carry Apple's signature"),
+                "{why}"
+            )
+        }
+        other => panic!("{other:?} {log:?}"),
+    }
+    assert_eq!(f.both(), before);
+    f.nothing_beside();
+}
+
+#[test]
+fn a_release_without_the_arm_half_puts_crossover_s_crossarchitecture_back() {
+    let f = fixture();
+    f.existing_arm();
+    let [_, cross_before] = f.both();
+    assert_eq!(f.install(&f.arm_payload(), RELEASE).0, Ok(Done::Changed));
+    let x86_only = f.payload(&Gptk::image(ORIGINAL_SITE, 2));
+    assert!(!x86_only.arm);
+    let (done, log) = f.install(&x86_only, OTHER_RELEASE);
+    assert_eq!(done, Ok(Done::Changed), "{log:?}");
+    assert!(cross_before.matches(&f.cross()).unwrap());
+    assert_eq!(f.cross_source(), GptkSource::CodeWeavers);
+    assert!(!f.cross_record().exists());
+    f.nothing_beside();
+}
+
+#[test]
+fn a_release_without_the_arm_half_leaves_crossover_s_own_crossarchitecture() {
+    let f = fixture();
+    f.existing_arm();
+    let [_, cross_before] = f.both();
+    let (done, log) = f.install(&f.payload(&Gptk::image(ORIGINAL_SITE, 2)), RELEASE);
+    assert_eq!(done, Ok(Done::Changed));
+    assert!(cross_before.matches(&f.cross()).unwrap());
+    assert!(!kept_cross_dir(&f.paths, &f.install).exists());
+    assert!(
+        !log.iter().any(|l| l.contains("CrossArchitecture")),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn a_crossarchitecture_that_is_not_crossover_s_own_is_replaced_without_keeping_it() {
+    let f = fixture();
+    f.existing_arm();
+    fs::remove_dir_all(f.cross()).unwrap();
+    write_cross(&f.cross(), None, CROSSOVER_VARIANT);
+    assert!(matches!(f.cross_source(), GptkSource::Unrecognised { .. }));
+    let (done, log) = f.install(&f.arm_payload(), RELEASE);
+    assert_eq!(done, Ok(Done::Changed), "{log:?}");
+    assert!(!kept_cross_dir(&f.paths, &f.install).exists());
+    assert!(
+        log.iter()
+            .any(|l| l.contains("replaced without being kept, since it is not CrossOver's own")),
+        "{log:?}"
+    );
+    assert_eq!(
+        f.cross_source(),
+        GptkSource::Cuvee {
+            release: RELEASE.into()
+        }
+    );
+}
+
+#[test]
+fn a_kept_crossarchitecture_that_changed_is_not_put_back_and_nothing_changes() {
+    let f = fixture();
+    f.existing_arm();
+    assert_eq!(f.install(&f.arm_payload(), RELEASE).0, Ok(Done::Changed));
+    let kept = kept_cross_dir(&f.paths, &f.install);
+    fs::write(kept.join("made-up.txt"), b"changed").unwrap();
+    let before = f.both();
+    let (done, _) = f.install(&f.payload(&Gptk::image(ORIGINAL_SITE, 2)), OTHER_RELEASE);
+    match done {
+        Err(Stop::Refused(why)) => assert!(why.contains("has changed since it was kept"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.both(), before);
+    let (restored, _) = f.restore();
+    match restored {
+        Err(Stop::Refused(why)) => assert!(why.contains("has changed since it was kept"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.both(), before);
+    f.nothing_beside();
+}
+
+#[test]
+fn restore_puts_both_folders_back_in_one_swap() {
+    let f = fixture();
+    f.existing_arm();
+    let before = f.both();
+    assert_eq!(f.install(&f.arm_payload(), RELEASE).0, Ok(Done::Changed));
+    let (done, log) = f.restore();
+    assert_eq!(done, Ok(Done::Changed), "{log:?}");
+    assert_eq!(f.both(), before);
+    assert!(!f.cross_record().exists());
+    assert!(!f.paths.installed_gptk(&f.install.name, VERSION).exists());
+    f.nothing_beside();
+    assert_eq!(
+        f.restore().0,
+        Ok(Done::Unchanged(
+            "it already holds CrossOver's own GPTK".into()
+        ))
+    );
+}
+
+#[test]
+fn restore_puts_back_crossarchitecture_alone_when_gptk_is_crossover_s_already() {
+    let f = fixture();
+    f.existing_arm();
+    let before = f.both();
+    assert_eq!(f.install(&f.arm_payload(), RELEASE).0, Ok(Done::Changed));
+    // GPTK back by hand, CrossArchitecture still Apple's.
+    fs::remove_dir_all(f.dir()).unwrap();
+    tree::copy(&f.kept_tree(), &f.dir()).unwrap();
+    let (done, log) = f.restore();
+    assert_eq!(done, Ok(Done::Changed), "{log:?}");
+    assert_eq!(f.both(), before);
+    f.nothing_beside();
+}
+
+#[test]
+fn a_crash_between_the_two_folders_is_undone_on_the_next_run() {
+    let f = fixture();
+    f.existing_arm();
+    let before = f.both();
+    // The new apple_gptk went in; the old CrossArchitecture went aside but
+    // the new one never got in.
+    let dir = f.dir();
+    let cross = f.cross();
+    let aside = |d: &Path| {
+        let mut name = d.file_name().unwrap().to_os_string();
+        name.push(".cuvee-previous");
+        d.with_file_name(name)
+    };
+    fs::rename(&dir, aside(&dir)).unwrap();
+    Gptk::image(ORIGINAL_SITE, 3).write(&dir);
+    fs::rename(&cross, aside(&cross)).unwrap();
+    write_cross(&tree::incoming(&cross), None, 3);
+    let (done, log) = f.restore();
+    assert!(
+        log.iter().any(|l| l.contains("before the others")),
+        "{done:?} {log:?}"
+    );
+    assert_eq!(f.both(), before);
+    f.nothing_beside();
 }

@@ -1,9 +1,14 @@
 //! What Apple's GPTK image carries for CrossOver: a `lib` folder with
 //! `external` (D3DMetal.framework and libd3dshared.dylib) and `wine` (the
-//! Windows DLLs and their Unix sides). It is found by content, as the
-//! scripts find it, recognised by its file names as one whole release's
-//! set, and accepted only while D3DMetal carries Apple's own signature. Anything else is refused, so a
-//! new layout is looked at before it is installed.
+//! Windows DLLs and their Unix sides, for x86_64). From 4.0 beta 4 it also
+//! carries the Arm half: CrossArchitecture.framework in `external`, and
+//! `wine`'s aarch64 folders, which hold the same modules and
+//! libcrossarchitecture. It is found by content, as the scripts find it,
+//! recognised by its file names as one whole release's set, the Arm half
+//! whole or not at all, and accepted only while D3DMetal, and
+//! CrossArchitecture where there is one, carry Apple's own signature.
+//! Anything else is refused, so a new layout is looked at before it is
+//! installed.
 
 use crate::fsx::fs;
 use std::path::{Path, PathBuf};
@@ -20,9 +25,18 @@ const MAX_DEPTH: usize = 8;
 /// What `external` holds, and nothing else.
 pub(super) const FRAMEWORK: &str = "D3DMetal.framework";
 const SHARED_LIBRARY: &str = "libd3dshared.dylib";
+/// The framework the Arm half's D3DMetal runs x86_64 shader tools through,
+/// beside D3DMetal in `external`.
+pub(crate) const CROSS_FRAMEWORK: &str = "CrossArchitecture.framework";
 /// The two folders of `wine`: the DLLs and their Unix sides.
 pub(super) const WINDOWS_DIR: &str = "x86_64-windows";
 pub(super) const UNIX_DIR: &str = "x86_64-unix";
+/// The same for Arm bottles.
+pub(crate) const ARM_WINDOWS_DIR: &str = "aarch64-windows";
+pub(crate) const ARM_UNIX_DIR: &str = "aarch64-unix";
+/// The module the Arm half holds besides the release's, as `.dll` and
+/// `.so`: CrossArchitecture's side in Wine.
+pub(crate) const CROSS_MODULE: &str = "libcrossarchitecture";
 /// The Wine modules of each GPTK release Cuvee knows, besides DLSS, held
 /// as `.dll` and `.so`. An image holds one whole set, never a mix.
 /// GPTK 4.0 (4.0 beta 3):
@@ -67,8 +81,13 @@ pub enum PayloadError {
     Lacks { folder: String, name: String },
     #[error("the GPTK image's {folder} holds no one GPTK release's files that Cuvee knows")]
     NoKnownSet { folder: String },
-    #[error("the GPTK image's D3DMetal is not signed by Apple: {0}")]
-    NotApple(String),
+    #[error("the GPTK image holds {present} but not {absent}, which come together")]
+    HalfArm { present: String, absent: String },
+    #[error("the GPTK image's {framework} is not signed by Apple: {why}")]
+    NotApple {
+        framework: &'static str,
+        why: String,
+    },
     #[error("the GPTK image could not be read: {0}")]
     Read(String),
     #[error("the GPTK files could not be copied: {0}")]
@@ -81,6 +100,8 @@ pub struct Payload {
     lib: PathBuf,
     /// Whether DLSS ships under its MetalFX name and must be renamed.
     pub nvngx_on_metalfx: bool,
+    /// Whether it carries the Arm half.
+    pub arm: bool,
 }
 
 impl Payload {
@@ -92,13 +113,22 @@ impl Payload {
         if wine.parent() != Some(lib.as_path()) {
             return Err(PayloadError::Apart);
         }
+        let (nvngx_on_metalfx, arm) = recognise(&lib)?;
         let payload = Payload {
-            nvngx_on_metalfx: recognise(&lib)?,
+            nvngx_on_metalfx,
+            arm,
             lib,
         };
-        verifier
-            .verify_apple(&payload.external().join(FRAMEWORK))
-            .map_err(PayloadError::NotApple)?;
+        let frameworks = if arm {
+            &[FRAMEWORK, CROSS_FRAMEWORK][..]
+        } else {
+            &[FRAMEWORK]
+        };
+        for framework in frameworks {
+            verifier
+                .verify_apple(&payload.external().join(framework))
+                .map_err(|why| PayloadError::NotApple { framework, why })?;
+        }
         Ok(payload)
     }
 
@@ -111,7 +141,9 @@ impl Payload {
     }
 
     /// Copies `external` and `wine` into `to`, which must not exist yet,
-    /// keeping links, modes and extended attributes.
+    /// keeping links, modes and extended attributes: everything but
+    /// CrossArchitecture's parts, which CrossOver reads from a folder of
+    /// their own ([`Payload::copy_cross_to`]).
     pub fn copy_to(&self, to: &Path) -> Result<(), PayloadError> {
         if to.exists() {
             return Err(PayloadError::Copy(format!(
@@ -121,6 +153,34 @@ impl Payload {
         }
         for (from, name) in [(self.external(), EXTERNAL), (self.wine(), WINE)] {
             super::tree::copy(&from, &to.join(name)).map_err(PayloadError::Copy)?;
+        }
+        if self.arm {
+            let framework = to.join(EXTERNAL).join(CROSS_FRAMEWORK);
+            fs::remove_dir_all(&framework).map_err(|e| {
+                PayloadError::Copy(format!("{} could not be removed: {e}", framework.display()))
+            })?;
+            for module in cross_modules(to) {
+                crate::fsx::remove_if_present(&module).map_err(PayloadError::Copy)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copies CrossArchitecture's parts into `to`, which must not exist
+    /// yet, in the layout CrossOver reads them from: the framework in
+    /// `external`, and its Wine module in `wine`'s aarch64 folders.
+    pub fn copy_cross_to(&self, to: &Path) -> Result<(), PayloadError> {
+        if to.exists() {
+            return Err(PayloadError::Copy(format!(
+                "{} already exists",
+                to.display()
+            )));
+        }
+        let framework = Path::new(EXTERNAL).join(CROSS_FRAMEWORK);
+        super::tree::copy(&self.lib.join(&framework), &to.join(&framework))
+            .map_err(PayloadError::Copy)?;
+        for (from, into) in cross_modules(&self.lib).into_iter().zip(cross_modules(to)) {
+            super::tree::copy(&from, &into).map_err(PayloadError::Copy)?;
         }
         Ok(())
     }
@@ -175,22 +235,74 @@ fn read_dir(dir: &Path) -> Result<Vec<fs::DirEntry>, PayloadError> {
         .map_err(|e| PayloadError::Read(format!("{}: {e}", dir.display())))
 }
 
+/// CrossArchitecture's Wine module, both sides, in the GPTK or
+/// CrossArchitecture folder `dir`.
+pub(crate) fn cross_modules(dir: &Path) -> [PathBuf; 2] {
+    let wine = dir.join(WINE);
+    [
+        wine.join(ARM_WINDOWS_DIR)
+            .join(format!("{CROSS_MODULE}.dll")),
+        wine.join(ARM_UNIX_DIR).join(format!("{CROSS_MODULE}.so")),
+    ]
+}
+
 /// Checks every name in `lib`'s `external` and `wine` against the known
-/// ones and that none is missing; true when DLSS has its MetalFX name.
-/// The DLLs pick the release whose modules they are; their Unix sides
-/// must be that release's too.
-fn recognise(lib: &Path) -> Result<bool, PayloadError> {
-    exactly(
+/// ones and that none is missing: whether DLSS has its MetalFX name, and
+/// whether the Arm half is there. The x86_64 DLLs pick the release whose
+/// modules they are; their Unix sides, and the Arm half's folders, must
+/// be that release's too.
+fn recognise(lib: &Path) -> Result<(bool, bool), PayloadError> {
+    let external = exactly(
         &lib.join(EXTERNAL),
         &[FRAMEWORK, SHARED_LIBRARY],
-        &[],
+        &[CROSS_FRAMEWORK],
         "external",
     )?;
-    exactly(&lib.join(WINE), &[WINDOWS_DIR, UNIX_DIR], &[], "wine")?;
+    let wine = exactly(
+        &lib.join(WINE),
+        &[WINDOWS_DIR, UNIX_DIR],
+        &[ARM_WINDOWS_DIR, ARM_UNIX_DIR],
+        "wine",
+    )?;
+    let arm_parts = [
+        (
+            "external",
+            CROSS_FRAMEWORK,
+            external.iter().any(|n| n == CROSS_FRAMEWORK),
+        ),
+        (
+            "wine",
+            ARM_WINDOWS_DIR,
+            wine.iter().any(|n| n == ARM_WINDOWS_DIR),
+        ),
+        ("wine", ARM_UNIX_DIR, wine.iter().any(|n| n == ARM_UNIX_DIR)),
+    ];
+    let arm = arm_parts.iter().all(|(.., there)| *there);
+    if !arm && let Some(present) = arm_parts.iter().find(|(.., there)| *there) {
+        let absent = arm_parts
+            .iter()
+            .find(|(.., there)| !*there)
+            .map_or_else(String::new, |a| format!("{}/{}", a.0, a.1));
+        return Err(PayloadError::HalfArm {
+            present: format!("{}/{}", present.0, present.1),
+            absent,
+        });
+    }
     let modules = module_set(&lib.join(WINE).join(WINDOWS_DIR))?;
+    let mut folders = vec![(WINDOWS_DIR, "dll", None), (UNIX_DIR, "so", None)];
+    if arm {
+        folders.extend([
+            (ARM_WINDOWS_DIR, "dll", Some(CROSS_MODULE)),
+            (ARM_UNIX_DIR, "so", Some(CROSS_MODULE)),
+        ]);
+    }
     let mut metalfx = None;
-    for (dir, extension) in [(WINDOWS_DIR, "dll"), (UNIX_DIR, "so")] {
-        let required: Vec<String> = modules.iter().map(|m| format!("{m}.{extension}")).collect();
+    for (dir, extension, extra) in folders {
+        let required: Vec<String> = modules
+            .iter()
+            .chain(extra.as_ref())
+            .map(|m| format!("{m}.{extension}"))
+            .collect();
         let dlss = [NVNGX, NVNGX_ON_METALFX].map(|m| format!("{m}.{extension}"));
         let folder = format!("wine/{dir}");
         let present = exactly(
@@ -217,7 +329,7 @@ fn recognise(lib: &Path) -> Result<bool, PayloadError> {
         }
         metalfx = Some(on_metalfx);
     }
-    Ok(metalfx.unwrap_or_default())
+    Ok((metalfx.unwrap_or_default(), arm))
 }
 
 /// The one known module set the DLLs in `dir` belong to: an unknown DLL

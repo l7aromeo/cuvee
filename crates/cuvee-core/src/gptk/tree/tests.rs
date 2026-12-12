@@ -177,6 +177,187 @@ fn what_cannot_be_repaired_is_an_error_naming_it() {
     assert!(building.unwrap_err().contains("could not be deleted"));
 }
 
+/// Two folders side by side, as apple_gptk and apple_crossarchitecture.
+fn pair(tmp: &Path) -> (PathBuf, PathBuf) {
+    (tmp.join("apple_gptk"), tmp.join("apple_crossarchitecture"))
+}
+
+#[test]
+fn a_set_s_incoming_trees_take_the_place_of_the_old_ones_together() {
+    let tmp = tempdir();
+    let (gptk, cross) = pair(tmp.path());
+    for dir in [&gptk, &cross] {
+        tree(dir, "old");
+        tree(&incoming(dir), "new");
+    }
+    assert_eq!(swap_all(&[&gptk, &cross]).unwrap(), None);
+    for dir in [&gptk, &cross] {
+        assert_eq!(text(dir), "new");
+        assert!(!incoming(dir).exists());
+        assert!(!previous(dir).exists());
+    }
+}
+
+#[test]
+fn when_the_second_new_tree_cannot_go_in_both_old_ones_go_back() {
+    let tmp = tempdir();
+    let (gptk, cross) = pair(tmp.path());
+    tree(&gptk, "old");
+    tree(&cross, "old");
+    tree(&incoming(&gptk), "new");
+    let error = swap_all(&[&gptk, &cross]).unwrap_err();
+    assert!(error.contains("the old ones are back"), "{error}");
+    assert_eq!(text(&gptk), "old");
+    assert_eq!(text(&cross), "old");
+    assert_eq!(text(&incoming(&gptk)), "new");
+    assert!(!previous(&gptk).exists());
+    assert!(!previous(&cross).exists());
+}
+
+#[test]
+fn a_folder_holding_one_file_goes_back_as_a_tree_not_as_none() {
+    let tmp = tempdir();
+    let (gptk, cross) = pair(tmp.path());
+    fs::create_dir(&gptk).unwrap();
+    fs::write(gptk.join("top.txt"), "old").unwrap();
+    tree(&cross, "old");
+    tree(&incoming(&gptk), "new");
+    let error = swap_all(&[&gptk, &cross]).unwrap_err();
+    assert!(error.contains("the old ones are back"), "{error}");
+    assert_eq!(text(&gptk), "old");
+    assert!(!previous(&gptk).exists());
+}
+
+#[test]
+fn when_the_second_old_tree_cannot_go_aside_the_first_goes_back() {
+    let tmp = tempdir();
+    let gptk = tmp.path().join("apple_gptk");
+    let parent = tmp.path().join("locked");
+    let cross = parent.join("apple_crossarchitecture");
+    for dir in [&gptk, &cross] {
+        tree(dir, "old");
+        tree(&incoming(dir), "new");
+    }
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = swap_all(&[&gptk, &cross]);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    let error = result.unwrap_err();
+    assert!(error.contains("could not be moved aside"), "{error}");
+    assert_eq!(text(&gptk), "old");
+    assert_eq!(text(&cross), "old");
+    assert!(!previous(&gptk).exists());
+}
+
+#[test]
+fn a_folder_that_had_no_tree_has_none_again_when_the_set_goes_back() {
+    let tmp = tempdir();
+    let (gptk, cross) = pair(tmp.path());
+    tree(&incoming(&gptk), "new");
+    let error = swap_all(&[&gptk, &cross]).unwrap_err();
+    assert!(error.contains("the old ones are back"), "{error}");
+    assert!(!gptk.exists());
+    assert!(!previous(&gptk).exists());
+    assert_eq!(text(&incoming(&gptk)), "new");
+    // And one that goes in where there was none stays.
+    tree(&incoming(&cross), "new");
+    assert_eq!(swap_all(&[&gptk, &cross]).unwrap(), None);
+    assert_eq!(text(&gptk), "new");
+    assert!(!previous(&gptk).exists());
+}
+
+#[test]
+fn a_crash_after_one_of_a_set_went_in_is_undone_for_both() {
+    let tmp = tempdir();
+    let (gptk, cross) = pair(tmp.path());
+    tree(&gptk, "new");
+    tree(&previous(&gptk), "old");
+    tree(&previous(&cross), "old");
+    tree(&incoming(&cross), "new");
+    let lines = repair_all(&[&gptk, &cross]).unwrap();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(lines[0].contains("before the others"), "{lines:?}");
+    assert_eq!(text(&gptk), "old");
+    assert_eq!(text(&cross), "old");
+    for dir in [&gptk, &cross] {
+        assert!(!previous(dir).exists());
+        assert!(!incoming(dir).exists());
+    }
+}
+
+#[test]
+fn a_crash_after_a_set_went_in_is_finished_for_both() {
+    let tmp = tempdir();
+    let (gptk, cross) = pair(tmp.path());
+    for dir in [&gptk, &cross] {
+        tree(dir, "new");
+        tree(&previous(dir), "old");
+    }
+    let lines = repair_all(&[&gptk, &cross]).unwrap();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for dir in [&gptk, &cross] {
+        assert_eq!(text(dir), "new");
+        assert!(!previous(dir).exists());
+    }
+}
+
+#[test]
+fn a_crash_while_a_set_moved_aside_a_folder_with_none_leaves_none() {
+    let tmp = tempdir();
+    let (gptk, cross) = pair(tmp.path());
+    // apple_gptk had no tree; its marker was set aside, then the crash.
+    fs::create_dir(previous(&gptk)).unwrap();
+    fs::write(previous(&gptk).join(NONE), b"").unwrap();
+    tree(&previous(&cross), "old");
+    tree(&incoming(&gptk), "new");
+    repair_all(&[&gptk, &cross]).unwrap();
+    assert!(!gptk.exists());
+    assert!(!previous(&gptk).exists());
+    assert_eq!(text(&cross), "old");
+}
+
+#[test]
+fn a_crash_while_marking_a_folder_that_had_none_leaves_none() {
+    let marker = |dir: &Path| fs::write(dir.join(NONE), b"").unwrap();
+    // Before the marker was written, and after it but before the rename.
+    for marked in [false, true] {
+        let tmp = tempdir();
+        let (gptk, cross) = pair(tmp.path());
+        tree(&previous(&gptk), "old");
+        tree(&incoming(&gptk), "new");
+        tree(&incoming(&cross), "new");
+        fs::create_dir(marking(&cross)).unwrap();
+        if marked {
+            marker(&marking(&cross));
+        }
+        repair_all(&[&gptk, &cross]).unwrap();
+        assert_eq!(text(&gptk), "old", "marked: {marked}");
+        for path in [
+            cross.clone(),
+            marking(&cross),
+            previous(&cross),
+            incoming(&cross),
+        ] {
+            assert!(!path.exists(), "{} (marked: {marked})", path.display());
+        }
+    }
+}
+
+#[test]
+fn a_marker_that_cannot_take_its_name_is_deleted_and_the_set_goes_back() {
+    let tmp = tempdir();
+    let (gptk, cross) = pair(tmp.path());
+    tree(&gptk, "old");
+    tree(&incoming(&gptk), "new");
+    tree(&incoming(&cross), "new");
+    // A folder in the way of the rename.
+    tree(&previous(&cross), "in the way");
+    let error = swap_all(&[&gptk, &cross]).unwrap_err();
+    assert!(error.contains("could not be moved aside"), "{error}");
+    assert_eq!(text(&gptk), "old");
+    assert!(!marking(&cross).exists());
+    assert!(!cross.exists());
+}
+
 #[test]
 fn a_manifest_records_contents_and_links_and_matches_only_the_same_tree() {
     let tmp = tempdir();

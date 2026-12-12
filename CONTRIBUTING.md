@@ -161,8 +161,9 @@ binaries, only where a variable names them, and skip, saying so, when it is
 not set: `CUVEE_ORIGINALS` and `CUVEE_CROSSOVER_APP` for CrossOver
 Preview, `CUVEE_CROSSOVER_26_APP` for CrossOver 26.3,
 `CUVEE_YAAGL_WINEMAC` and `CUVEE_YAAGL_APP` for Yaagl, `CUVEE_USER_REG` for a
-bottle's `user.reg`, `CUVEE_BOTTLE` for a CrossOver bottle and
-`CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll`. The
+bottle's `user.reg`, `CUVEE_BOTTLE` for a CrossOver bottle,
+`CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll` and `CUVEE_GPTK_IMAGE` for the
+`redist/lib` folder of Apple's mounted GPTK image. The
 `real` module in `cuvee-core` says what each must hold. Nextest shows each
 `SKIPPED` line even though the test passes.
 

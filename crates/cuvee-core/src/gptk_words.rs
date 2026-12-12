@@ -28,6 +28,15 @@ pub fn install_into_first(crossover: &str) -> String {
     format!("Install GPTK into {crossover} first.")
 }
 
+/// Why the Arm bottle `bottle` is left alone when Cuvee's GPTK in
+/// `crossover`, the CrossOver it takes GPTK from, has no Arm files.
+pub fn no_arm_files(bottle: &str, crossover: &str) -> String {
+    format!(
+        "The bottle “{bottle}” is an Arm bottle, and Cuvee's GPTK in {crossover} has no Arm files, so GPTK \
+         leaves it alone. A release that carries them, from 4.0 beta 4 on, brings them."
+    )
+}
+
 /// The step that installs GPTK into the CrossOver named `crossover`.
 pub fn installing_into(crossover: &str) -> String {
     format!("Installing GPTK into {crossover}")

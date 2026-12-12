@@ -12,12 +12,179 @@ use crate::testing::tempdir;
 /// A verifier that accepts every framework, or refuses every one.
 struct Accept;
 struct Refuse;
+/// A verifier that refuses only CrossArchitecture.
+struct RefuseCross;
 
 impl Verifier for Accept {
     fn verify_apple(&self, framework: &Path) -> Result<(), String> {
-        assert!(framework.ends_with(Path::new(EXTERNAL).join(FRAMEWORK)));
+        assert!(
+            [FRAMEWORK, CROSS_FRAMEWORK]
+                .iter()
+                .any(|name| framework.ends_with(Path::new(EXTERNAL).join(name)))
+        );
         Ok(())
     }
+}
+
+impl Verifier for RefuseCross {
+    fn verify_apple(&self, framework: &Path) -> Result<(), String> {
+        if framework.ends_with(CROSS_FRAMEWORK) {
+            Err("made-up refusal".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// A GPTK 4.0 beta 4 payload under `root/x/lib`, with the Arm half.
+fn arm_payload_tree(root: &Path, dlss: &str) -> PathBuf {
+    let lib = payload_tree(root, "x", dlss);
+    let cross = lib.join(EXTERNAL).join(CROSS_FRAMEWORK);
+    fs::create_dir_all(cross.join("Versions/A")).unwrap();
+    fs::write(cross.join("Versions/A/CrossArchitecture"), b"made-up code").unwrap();
+    for (dir, extension) in [(ARM_WINDOWS_DIR, "dll"), (ARM_UNIX_DIR, "so")] {
+        let folder = lib.join(WINE).join(dir);
+        fs::create_dir_all(&folder).unwrap();
+        for module in GPTK_4_MODULES.iter().chain([&dlss, &CROSS_MODULE]) {
+            fs::write(
+                folder.join(format!("{module}.{extension}")),
+                module.as_bytes(),
+            )
+            .unwrap();
+        }
+    }
+    lib
+}
+
+/// Records the frameworks it is asked about.
+#[derive(Default)]
+struct Asked(std::sync::Mutex<Vec<PathBuf>>);
+
+impl Verifier for Asked {
+    fn verify_apple(&self, framework: &Path) -> Result<(), String> {
+        self.0.lock().unwrap().push(framework.to_path_buf());
+        Ok(())
+    }
+}
+
+#[test]
+fn the_arm_half_is_recognised_whole_and_both_frameworks_checked() {
+    let dir = tempdir();
+    let lib = arm_payload_tree(dir.path(), NVNGX_ON_METALFX);
+    let asked = Asked::default();
+    let payload = Payload::open(dir.path(), &asked).unwrap();
+    assert!(payload.arm && payload.nvngx_on_metalfx);
+    assert_eq!(
+        *asked.0.lock().unwrap(),
+        [
+            lib.join(EXTERNAL).join(FRAMEWORK),
+            lib.join(EXTERNAL).join(CROSS_FRAMEWORK)
+        ]
+    );
+    // Without it, only D3DMetal is asked about.
+    let dir = tempdir();
+    payload_tree(dir.path(), "x", NVNGX);
+    let asked = Asked::default();
+    assert!(!Payload::open(dir.path(), &asked).unwrap().arm);
+    assert_eq!(asked.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_cross_architecture_apple_did_not_sign_is_refused() {
+    let dir = tempdir();
+    arm_payload_tree(dir.path(), NVNGX);
+    assert_eq!(
+        Payload::open(dir.path(), &RefuseCross).unwrap_err(),
+        PayloadError::NotApple {
+            framework: CROSS_FRAMEWORK,
+            why: "made-up refusal".into()
+        }
+    );
+}
+
+#[test]
+fn half_an_arm_half_is_refused() {
+    for (gone, present, absent) in [
+        (
+            format!("{EXTERNAL}/{CROSS_FRAMEWORK}"),
+            "wine/aarch64-windows",
+            "external/CrossArchitecture.framework",
+        ),
+        (
+            format!("{WINE}/{ARM_WINDOWS_DIR}"),
+            "external/CrossArchitecture.framework",
+            "wine/aarch64-windows",
+        ),
+        (
+            format!("{WINE}/{ARM_UNIX_DIR}"),
+            "external/CrossArchitecture.framework",
+            "wine/aarch64-unix",
+        ),
+    ] {
+        let error = refused(|root| {
+            let lib = arm_payload_tree(root, NVNGX);
+            fs::remove_dir_all(lib.join(&gone)).unwrap();
+        });
+        assert_eq!(
+            error,
+            PayloadError::HalfArm {
+                present: present.into(),
+                absent: absent.into()
+            },
+            "{gone}"
+        );
+    }
+}
+
+#[test]
+fn an_arm_folder_unlike_its_release_is_refused() {
+    let lacks = refused(|root| {
+        let lib = arm_payload_tree(root, NVNGX);
+        fs::remove_file(
+            lib.join(WINE)
+                .join(ARM_UNIX_DIR)
+                .join("libcrossarchitecture.so"),
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        lacks,
+        PayloadError::Lacks {
+            folder: "wine/aarch64-unix".into(),
+            name: "libcrossarchitecture.so".into()
+        }
+    );
+    let unknown = refused(|root| {
+        let lib = arm_payload_tree(root, NVNGX);
+        fs::write(
+            lib.join(WINE).join(ARM_WINDOWS_DIR).join("atidxx64.dll"),
+            b"x",
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        unknown,
+        PayloadError::Unknown {
+            folder: "wine/aarch64-windows".into(),
+            name: "atidxx64.dll".into()
+        }
+    );
+    let dlss = refused(|root| {
+        let lib = arm_payload_tree(root, NVNGX);
+        let folder = lib.join(WINE).join(ARM_WINDOWS_DIR);
+        fs::rename(
+            folder.join("nvngx.dll"),
+            folder.join("nvngx-on-metalfx.dll"),
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        dlss,
+        PayloadError::Lacks {
+            folder: "wine/aarch64-windows".into(),
+            name: "DLSS under the same name as its other side".into()
+        }
+    );
 }
 
 impl Verifier for Refuse {
@@ -103,7 +270,10 @@ fn a_framework_apple_did_not_sign_is_refused() {
     payload_tree(dir.path(), "x", NVNGX);
     assert_eq!(
         Payload::open(dir.path(), &Refuse).unwrap_err(),
-        PayloadError::NotApple("made-up refusal".into())
+        PayloadError::NotApple {
+            framework: FRAMEWORK,
+            why: "made-up refusal".into()
+        }
     );
 }
 

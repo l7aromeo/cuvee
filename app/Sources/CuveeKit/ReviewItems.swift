@@ -33,8 +33,11 @@ extension AppModel {
         case .gptk:
             return ReviewItem(
                 key: key, title: section.title, target: runner.name, does: componentDoes(runner, in: section),
-                downloads: downloadLine(for: key), replaces: Self.gptkReplaces(runner.gptk),
-                keeps: Self.gptkKeeps(runner), cannotKeep: Self.gptkCannotKeep(runner))
+                downloads: downloadLine(for: key),
+                replaces: Self.joined(Self.gptkReplaces(runner.gptk), Self.crossReplaces(runner.gptkCrossArchitecture)),
+                keeps: Self.joined(Self.gptkKeeps(runner), Self.crossKeeps(runner.gptkCrossArchitecture)),
+                cannotKeep: Self.joined(Self.gptkCannotKeep(runner), Self.crossCannotKeep(runner.gptkCrossArchitecture))
+            )
         case .dxmt:
             return ReviewItem(
                 key: key, title: section.title, target: runner.name, does: componentDoes(runner, in: section),
@@ -153,6 +156,43 @@ extension AppModel {
                 + "CrossOver to get it back."
         default: nil
         }
+    }
+
+    /// What a GPTK install does to lib/apple_crossarchitecture: only a
+    /// release that carries CrossArchitecture replaces it, and one that
+    /// carries none puts CrossOver's own back over Cuvee's.
+    private static func crossReplaces(_ cross: CrossArchitecture?) -> String? {
+        guard let cross else { return nil }
+        return switch cross.source {
+        case .crossOver:
+            "Where the release carries CrossArchitecture, also replaces CrossOver's own in lib/apple_crossarchitecture."
+        case .cuvee(let release) where cross.originalKept:
+            "Replaces Cuvee's CrossArchitecture from GPTK \(release) in lib/apple_crossarchitecture: with the "
+                + "release's, or with CrossOver's own where the release carries none."
+        case .cuvee(let release):
+            "Where the release carries CrossArchitecture, also replaces Cuvee's from GPTK \(release) in "
+                + "lib/apple_crossarchitecture."
+        case .other:
+            "Where the release carries CrossArchitecture, also replaces the one in lib/apple_crossarchitecture, "
+                + "which is not CrossOver's own."
+        }
+    }
+
+    private static func crossKeeps(_ cross: CrossArchitecture?) -> String? {
+        guard let cross, cross.source == .crossOver, !cross.originalKept else { return nil }
+        return "If CrossArchitecture is replaced, CrossOver's own is kept in \(keptFolder) for Restore."
+    }
+
+    private static func crossCannotKeep(_ cross: CrossArchitecture?) -> String? {
+        guard cross?.source == .other else { return nil }
+        return
+            "The CrossArchitecture in place is not CrossOver's own: it is not kept, and Restore cannot bring it back."
+    }
+
+    /// Sentences side by side, or nil when there are none.
+    private static func joined(_ sentences: String?...) -> String? {
+        let present = sentences.compactMap { $0 }
+        return present.isEmpty ? nil : present.joined(separator: " ")
     }
 
     private static func dxmtReplaces(_ runner: Runner) -> String? {

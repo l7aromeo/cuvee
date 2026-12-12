@@ -25,15 +25,15 @@ pub use error::{EngineError, KeyStoreError};
 pub use handles::{CancelToken, CookieJar, KeyStore};
 pub use types::{
     AppleCookie, Arch, Backend, Blocker, BlockerKind, Bottle, BottleChange, BottleIdentity,
-    BottleResult, Card, Copier, DllSignature, DxmtArmView, DxmtBottleResult, DxmtBottles,
-    DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport, DxmtRelease, DxmtReleaseAsset,
-    DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView, FileOutcome, FileReport, FileState,
-    GamesSee, GptkBottleResult, GptkBottles, GptkFolder, GptkInstallResult, GptkJobReport,
-    GptkKind, GptkRelease, GptkResult, GptkSource, IntelOnlyBuild, JobReport, Layer, LayerReport,
-    ListingDate, MirroredDll, NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places,
-    QuitOutcome, QuitResult, Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning,
-    SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess, WithheldBuild,
-    WithheldRelease,
+    BottleResult, Card, Copier, CrossArchitectureFolder, DllSignature, DxmtArmView,
+    DxmtBottleResult, DxmtBottles, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport,
+    DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
+    FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkBottles, GptkFolder,
+    GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource,
+    IntelOnlyBuild, JobReport, Layer, LayerReport, ListingDate, MirroredDll, NamedGame,
+    NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner,
+    RunnerCard, RunnerKind, RunnerResult, RunnerRunning, SignatureState, TargetOutcome,
+    Unsupported, Verdict, WineProcess, WithheldBuild, WithheldRelease,
 };
 
 pub use words::{
@@ -315,15 +315,18 @@ impl CuveeEngine {
     /// at `bottles` would meet, read without changing anything: what a run
     /// refuses to start on, as it refuses, else for each bottle in order
     /// the reason a run would leave it alone, if any. App Management is
-    /// not probed; only a run's write finds it.
+    /// not probed; only a run's write finds it. `source` is the CrossOver
+    /// the bottles take GPTK from, which decides whether Arm bottles may.
     pub fn check_gptk(
         &self,
         apps: Vec<String>,
         bottles: Vec<String>,
+        source: Option<String>,
     ) -> Result<Vec<Option<String>>, EngineError> {
+        let source = source.map(PathBuf::from);
         Ok(self
             .engine
-            .check_gptk(&path_bufs(apps), &path_bufs(bottles))?)
+            .check_gptk(&path_bufs(apps), &path_bufs(bottles), source.as_deref())?)
     }
 
     /// Asks CrossOver again where it keeps its bottles, after its

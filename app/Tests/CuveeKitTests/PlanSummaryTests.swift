@@ -493,3 +493,74 @@ private func commit(x64: UInt64, x86: UInt64, arm64: UInt64? = nil) -> DxmtCommi
         item.does
             == "Copies GPTK's nvapi64.dll and nvngx.dll into its system32 and makes it trust Cuvee's certificate.")
 }
+
+@Test @MainActor func aGPTKInstallNamesCrossOversCrossArchitectureAndKeepsIt() async throws {
+    let model = await loaded { runner in
+        guard runner.path == Sample.crossOverPreview else { return }
+        runner.gptk = .stock(version: "4.0 beta 4")
+        runner.gptkOriginalKept = nil
+        runner.gptkCrossArchitecture = CrossArchitecture(source: .crossOver, originalKept: false)
+    }
+    model.setSelected(true, preview, in: .gptk)
+    let item = try #require(model.reviewItems.first)
+    #expect(
+        item.replaces
+            == "Replaces CrossOver's own D3DMetal 4.0 beta 4 in lib/apple_gptk. Where the release carries "
+            + "CrossArchitecture, also replaces CrossOver's own in lib/apple_crossarchitecture.")
+    #expect(
+        item.keeps
+            == "Keeps CrossOver's own GPTK in ~/Library/Application Support/Cuvee for Restore. If "
+            + "CrossArchitecture is replaced, CrossOver's own is kept in ~/Library/Application Support/Cuvee for "
+            + "Restore.")
+    #expect(item.cannotKeep == nil)
+}
+
+@Test @MainActor func aGPTKInstallOverCuveesCrossArchitectureSaysWhatGoesThere() async throws {
+    let model = await loaded { runner in
+        guard runner.path == Sample.crossOverPreview else { return }
+        runner.gptkOriginalKept = true
+        runner.gptkCrossArchitecture = CrossArchitecture(source: .cuvee(release: "4.0 beta 4"), originalKept: true)
+    }
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: try runner(model, preview))
+    let item = try #require(model.reviewItems.first)
+    #expect(
+        item.replaces?.hasSuffix(
+            "Replaces Cuvee's CrossArchitecture from GPTK 4.0 beta 4 in lib/apple_crossarchitecture: with the "
+                + "release's, or with CrossOver's own where the release carries none.") == true)
+    #expect(item.keeps?.contains("CrossArchitecture") != true)
+    #expect(item.cannotKeep == nil)
+}
+
+@Test @MainActor func aGPTKInstallOverAnotherCrossArchitectureCannotKeepIt() async throws {
+    let model = await loaded { runner in
+        guard runner.path == Sample.crossOverPreview else { return }
+        runner.gptk = .stock(version: "4.0 beta 4")
+        runner.gptkCrossArchitecture = CrossArchitecture(source: .other, originalKept: false)
+    }
+    model.setSelected(true, preview, in: .gptk)
+    let item = try #require(model.reviewItems.first)
+    #expect(item.replaces?.hasSuffix("lib/apple_crossarchitecture, which is not CrossOver's own.") == true)
+    #expect(item.keeps?.contains("CrossArchitecture") != true)
+    #expect(
+        item.cannotKeep
+            == "The CrossArchitecture in place is not CrossOver's own: it is not kept, and Restore cannot bring it "
+            + "back.")
+}
+
+@Test func theGPTKRowSaysWhatCrossArchitectureFolderHolds() {
+    var runner = Runner(
+        kind: .crossover, name: "CrossOver", path: URL(filePath: "/Apps/CrossOver.app"), version: nil,
+        wine: .original)
+    #expect(runner.gptkCrossArchitectureNote == nil)
+    for (source, holds) in [
+        (CrossArchitecture.Source.crossOver, "CrossOver's own CrossArchitecture"),
+        (.cuvee(release: "4.0 beta 4"), "Apple's CrossArchitecture from GPTK 4.0 beta 4, put in by Cuvee"),
+        (.other, "a CrossArchitecture that is not CrossOver's own"),
+    ] {
+        runner.gptkCrossArchitecture = CrossArchitecture(source: source, originalKept: false)
+        #expect(
+            runner.gptkCrossArchitectureNote
+                == "lib/apple_crossarchitecture holds \(holds). A GPTK release that carries CrossArchitecture "
+                + "changes it together with lib/apple_gptk.")
+    }
+}
