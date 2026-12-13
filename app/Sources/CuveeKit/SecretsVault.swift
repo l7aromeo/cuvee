@@ -213,7 +213,7 @@ private func systemFlock(_ descriptor: Int32, _ operation: Int32) -> Int32 {
 /// Every write reads the file again, changes one field and renames a new
 /// file over it, holding a lock that every Cuvee process takes, so two
 /// processes never tear the file or undo each other's other field.
-final class SecretsVault: Sendable {
+public final class SecretsVault: Sendable {
     let file: URL
     let kind: BuildKind
     private let key: VaultKeyItem
@@ -254,7 +254,7 @@ final class SecretsVault: Sendable {
     }
 
     /// The vault of a build of `kind` for this Mac user.
-    convenience init(for kind: BuildKind) {
+    public convenience init(for kind: BuildKind) {
         self.init(folder: AppIdentity.secretsFolder(), kind: kind, keychain: .system)
     }
 
@@ -276,6 +276,10 @@ final class SecretsVault: Sendable {
     }
 
     var folder: URL { file.deletingLastPathComponent() }
+
+    /// The Keychain the vault's key is kept in, where the signing key's
+    /// copy is kept too.
+    var keychain: KeychainCalls { key.keychain }
 
     /// The status of the vault, read if it was not yet.
     var status: Status {

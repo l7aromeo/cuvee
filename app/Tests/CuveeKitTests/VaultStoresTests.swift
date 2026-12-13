@@ -19,8 +19,8 @@ private final class Setup {
 
     deinit { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
 
-    func vault() -> SecretsVault {
-        SecretsVault(folder: folder, kind: .release, keychain: keychain.keychain)
+    func vault(_ kind: BuildKind = .release) -> SecretsVault {
+        SecretsVault(folder: folder, kind: kind, keychain: keychain.keychain)
     }
 
     var copy: KeychainSigningKeyStore { KeychainSigningKeyStore(keychain: keychain.keychain) }
@@ -172,4 +172,120 @@ private final class Setup {
     #expect(try VaultSessionStore(setup.vault()).load() == session)
     try store.delete()
     #expect(try VaultSessionStore(setup.vault()).load() == nil)
+}
+
+// MARK: - A vault that cannot be read, as the session store tells it
+
+private let madeUpSession = AppleSession(
+    cookies: [SessionCookie(name: "myacinfo", value: "made-up", domain: ".apple.com")],
+    signedInAt: Date(timeIntervalSince1970: 1_000))
+
+/// Changes the byte at `index` of the release's vault file, or its last
+/// byte when nil.
+private func spoil(_ setup: Setup, at index: Int? = nil, to value: UInt8? = nil) throws {
+    let file = setup.folder.appending(path: "release.vault")
+    var bytes = try Data(contentsOf: file)
+    let at = index ?? bytes.count - 1
+    bytes[at] = value ?? bytes[at] ^ 1
+    try bytes.write(to: file)
+}
+
+@Test func aSessionInAVaultWhoseKeyIsLostSaysWhy() throws {
+    let setup = Setup()
+    try setup.vault().saveSession(madeUpSession)
+    setup.keychain.remove(service: AppIdentity.vaultKeyService(for: .release))
+    #expect(throws: VaultError.keyLost) { try VaultSessionStore(setup.vault()).load() }
+}
+
+@Test func aSessionInADamagedVaultSaysWhy() throws {
+    let setup = Setup()
+    try setup.vault().saveSession(madeUpSession)
+    try spoil(setup)
+    #expect(throws: VaultError.damaged) { try VaultSessionStore(setup.vault()).load() }
+}
+
+@Test func aSessionInAVaultFromANewerCuveeSaysWhy() throws {
+    let setup = Setup()
+    try setup.vault().saveSession(madeUpSession)
+    try spoil(setup, at: VaultFormat.magic.count, to: VaultFormat.version + 1)
+    #expect(throws: VaultError.newer(version: VaultFormat.version + 1)) {
+        try VaultSessionStore(setup.vault()).load()
+    }
+}
+
+@Test func aSignInAfterAnUnreadableVaultIsKept() throws {
+    let setup = Setup()
+    try setup.vault().saveSession(madeUpSession)
+    try spoil(setup)
+    let store = VaultSessionStore(setup.vault())
+    _ = try? store.load()
+    let later = AppleSession(cookies: madeUpSession.cookies, signedInAt: Date(timeIntervalSince1970: 2_000))
+    try store.save(later)
+    #expect(try VaultSessionStore(setup.vault()).load() == later)
+}
+
+// MARK: - The key store each build signs with
+
+@Test func aReleaseSignsWithTheKeyInItsVault() throws {
+    let setup = Setup()
+    try setup.vault().saveSigningKey(key)
+    setup.keepCopy(otherKey)
+    #expect(try setup.vault().signingKeyStore(chainKept: { true }).load() == key)
+}
+
+@Test func aDevelopmentBuildSignsWithTheReleasesCopy() throws {
+    let setup = Setup()
+    try setup.vault(.development).saveSigningKey(otherKey)
+    setup.keepCopy(key)
+    #expect(try setup.vault(.development).signingKeyStore(chainKept: { false }).load() == key)
+}
+
+@Test func aDevelopmentBuildsKeyStoreAsksWhetherAChainIsKept() {
+    let setup = Setup()
+    #expect(throws: VaultSigningKeyStore.failure(.sharedKeyMissing)) {
+        try setup.vault(.development).signingKeyStore(chainKept: { true }).load()
+    }
+}
+
+// MARK: - The engine and its key store
+
+/// A made-up root certificate, its own and no vendor's: what a kept chain
+/// leaves in the keep folder, read without its key.
+private let madeUpRoot = Data(
+    base64Encoded: """
+        MIIBazCCARKgAwIBAgIUf7jAiudeE5MheYynzpsie0dJnR0wCgYIKoZIzj0EAwIwHDEaMBgGA1UEAwwRTWFkZS11cCB0ZXN0IHJv\
+        b3QwHhcNMjYxMjEzMTYzNjM3WhcNMjYxMjE0MTYzNjM3WjAcMRowGAYDVQQDDBFNYWRlLXVwIHRlc3Qgcm9vdDBZMBMGByqGSM49\
+        AgEGCCqGSM49AwEHA0IABDIKp32LDG7WQ21dSlQz8ej8r5Jxr5iCoe/wPZIZZtx623IwM6mR8pdIg/SF5VJrrBcZqtrSD1BhjFwh\
+        f4jiOOejMjAwMB0GA1UdDgQWBBSHpRrGc1KsANt2mdarMBE6Xx0eATAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0cAMEQC\
+        IFymFKncipJcG9/A/ocE7BdAnftj+0sNIEVpONa6BM9PAiAm5rR93MJWnkD2sEbYHiQ6+lYYVnEdjYFgcXILFopX8A==
+        """)!
+
+@Test func aDevelopmentEngineTellsItsKeyStoreWhetherAChainIsKept() throws {
+    let setup = Setup()
+    let world = try MadeUpWorld()
+    var made: (any KeyStore)?
+    let engine = BackendEngine(vault: setup.vault(.development)) { store in
+        made = store
+        return CuveeEngine.inFolders(
+            home: BackendEngine.path(of: world.home), applications: [BackendEngine.path(of: world.applications)],
+            keyStore: store)
+    }
+    let store = try #require(made)
+    try withExtendedLifetime(engine) {
+        #expect(try store.load() == nil)
+        let signing = world.home.appending(path: "Library/Application Support/Cuvee/Signing")
+        try FileManager.default.createDirectory(at: signing, withIntermediateDirectories: true)
+        try madeUpRoot.write(to: signing.appending(path: "root.cer"))
+        #expect(throws: VaultSigningKeyStore.failure(.sharedKeyMissing)) { try store.load() }
+    }
+}
+
+private struct MadeUpRefusal: LocalizedError {
+    var errorDescription: String? { "made-up refusal" }
+}
+
+@Test func anEngineThatCannotStartThrowsItsReasonOnEveryCall() async throws {
+    let setup = Setup()
+    let engine = BackendEngine(vault: setup.vault()) { _ in throw MadeUpRefusal() }
+    await #expect(throws: CuveeKit.EngineError.failed("made-up refusal")) { try await engine.listRunners() }
 }

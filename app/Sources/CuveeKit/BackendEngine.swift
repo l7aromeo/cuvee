@@ -13,11 +13,20 @@ public struct BackendEngine: PatchEngine {
     private let engine: Result<CuveeEngine, EngineError>
 
     /// The engine for the signed-in Mac user: their home folder and the
-    /// usual Applications folders, with the signing key in their Keychain.
-    /// If it cannot start, every call throws the reason.
-    public init() {
+    /// usual Applications folders, with the signing key this build keeps
+    /// (``SecretsVault/signingKeyStore(chainKept:)``). If it cannot start,
+    /// every call throws the reason.
+    public init(vault: SecretsVault) {
+        self.init(vault: vault, making: { try CuveeEngine.forCurrentUser(keyStore: $0) })
+    }
+
+    /// The engine `make` builds around the key store of `vault`'s build.
+    init(vault: SecretsVault, making make: (any KeyStore) throws -> CuveeEngine) {
+        let link = EngineLink()
         do {
-            engine = .success(try CuveeEngine.forCurrentUser(keyStore: KeychainSigningKeyStore()))
+            let made = try make(vault.signingKeyStore(chainKept: { link.engine?.hasSigningChain() ?? false }))
+            link.engine = made
+            engine = .success(made)
         } catch {
             engine = .failure(Self.translate(error))
         }
@@ -451,6 +460,18 @@ final class StreamListener: JobListener, Sendable {
         guard due else { return }
         let total = total.map { Int64(clamping: $0) }
         continuation.yield(.progress(DownloadProgress(received: Int64(clamping: done), total: total)))
+    }
+}
+
+/// The engine as its own key store reaches it, to ask whether a signing
+/// chain is kept. Held weakly, since the engine holds the store.
+final class EngineLink: Sendable {
+    private struct Weak { weak var engine: CuveeEngine? }
+    private let held = Mutex(Weak())
+
+    var engine: CuveeEngine? {
+        get { held.withLock { $0.engine } }
+        set { held.withLock { $0.engine = newValue } }
     }
 }
 

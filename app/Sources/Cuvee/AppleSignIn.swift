@@ -81,7 +81,7 @@ struct AppleSignInSheet: View {
             }
             Divider()
             Label(
-                "This is Apple's page. Your password goes only to Apple; Cuvee keeps only the sign-in cookies, in your Keychain.",
+                "This is Apple's page. Your password goes only to Apple; Cuvee keeps only the sign-in cookies, sealed with a key that only your Keychain holds.",
                 systemImage: "hand.raised.fill"
             )
             .font(.caption)

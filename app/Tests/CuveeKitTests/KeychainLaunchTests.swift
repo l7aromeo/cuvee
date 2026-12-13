@@ -151,3 +151,19 @@ private func eventually(within limit: Duration = .seconds(5), _ condition: () ->
     #expect(values != PreviewEngine.madeUpSession.cookies.map(\.value))
     #expect(model.log.contains { $0.text.hasPrefix("Signed in to Apple Developer") })
 }
+
+/// A store whose kept session cannot be read, as a damaged vault's.
+private struct UnreadableSessionStore: SessionStore {
+    func load() throws -> AppleSession? { throw VaultError.damaged }
+    func save(_ session: AppleSession) throws {}
+    func delete() throws {}
+}
+
+@Test @MainActor func aSessionThatCannotBeReadIsSignedOutWithTheReasonInTheLog() async {
+    let model = model(UnreadableSessionStore())
+    await model.sessionLoaded()
+    #expect(model.accountStatus == "Signed out")
+    #expect(
+        model.log.map(\.text).contains(
+            "Not signed in to Apple Developer: Cuvee's secrets file is damaged and can't be read."))
+}

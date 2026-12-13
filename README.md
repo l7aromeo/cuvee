@@ -216,7 +216,10 @@ Cuvee ships no part of CrossOver, Yaagl, the Game Porting Toolkit or DXMT.
 - The Game Porting Toolkit is downloaded from Apple under Apple's terms, with
   the account you sign in with on Apple's page. Cuvee never sees your
   password; it keeps the sign-in cookies in its secrets file, sealed with a
-  key that only your Keychain holds.
+  key that only your Keychain holds. When that file can't be read, Cuvee
+  shows you signed out and the Log says why. Signing in again starts a new
+  file and keeps the old one beside it; a file from a newer Cuvee is left
+  untouched, and the sign-in lasts until Cuvee quits.
 - Each GPTK build carries Apple's licence in its disk image. Before the
   first install of a build, Cuvee downloads the image and shows the licence
   with Agree and Cancel. Cancel installs nothing and keeps the image, so

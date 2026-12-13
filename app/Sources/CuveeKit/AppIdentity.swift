@@ -7,7 +7,8 @@ public enum AppIdentity {
     /// The app's bundle identifier, chosen by the owner.
     public static let bundleIdentifier = "com.cuvee"
 
-    /// Keychain service of the release's Apple Developer session item.
+    /// Keychain service of the item the release kept its Apple Developer
+    /// session in before its secrets vault, which carries it over.
     public static let keychainService = bundleIdentifier + ".apple-developer-session"
 
     /// Added to ``keychainService`` for a development build's own item. Such
@@ -17,8 +18,8 @@ public enum AppIdentity {
     /// and Allow would hand it that session, which it could then delete.
     static let developmentServiceSuffix = ".development"
 
-    /// Keychain service of the Apple session item a build of `kind` reads,
-    /// writes and deletes.
+    /// Keychain service of the Apple session item a build of `kind` kept
+    /// before its secrets vault, which reads it once and deletes it.
     public static func keychainService(for kind: BuildKind) -> String {
         switch kind {
         case .release: keychainService

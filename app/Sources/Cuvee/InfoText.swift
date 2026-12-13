@@ -55,8 +55,9 @@ enum InfoText {
         You sign in on Apple's own page, shown inside Cuvee. Your password goes only to Apple: Cuvee \
         never sees or stores it.
 
-        After you sign in, Cuvee keeps the cookies Apple sets, in your Keychain, and uses them only to \
-        list and download the toolkit. Sign Out deletes them.
+        After you sign in, Cuvee keeps the cookies Apple sets in its secrets file, sealed with a key \
+        that only your Keychain holds, and uses them only to list and download the toolkit. Sign Out \
+        deletes them.
         """
 
     static let gptkInstall = """

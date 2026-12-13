@@ -2,16 +2,38 @@ import CuveeBackend
 import Foundation
 
 /// The Apple session in a build's secrets vault.
-struct VaultSessionStore: SessionStore {
+public struct VaultSessionStore: SessionStore {
     let vault: SecretsVault
 
-    init(_ vault: SecretsVault) {
+    public init(_ vault: SecretsVault) {
         self.vault = vault
     }
 
-    func load() throws -> AppleSession? { try vault.session() }
-    func save(_ session: AppleSession) throws { try vault.saveSession(session) }
-    func delete() throws { try vault.deleteSession() }
+    /// The session kept, or nil when none is. A vault that cannot be read
+    /// throws its reason, so the window can say why it is signed out; a
+    /// sign-in still keeps a new session.
+    public func load() throws -> AppleSession? {
+        if let session = try vault.session() { return session }
+        if let reason = try vault.status.error { throw reason }
+        return nil
+    }
+
+    public func save(_ session: AppleSession) throws { try vault.saveSession(session) }
+    public func delete() throws { try vault.deleteSession() }
+}
+
+extension SecretsVault {
+    /// The key store a build of this vault's kind signs with: the release
+    /// keeps its key in the vault, a development build reads the release's
+    /// copy (``SharedSigningKeyStore``), in the vault's Keychain.
+    /// `chainKept` tells whether a chain is kept on this Mac.
+    func signingKeyStore(chainKept: @escaping @Sendable () -> Bool) -> any KeyStore {
+        let copy = KeychainSigningKeyStore(keychain: keychain)
+        return switch kind {
+        case .release: VaultSigningKeyStore(vault: self, copy: copy)
+        case .development: SharedSigningKeyStore(copy: copy, chainKept: chainKept)
+        }
+    }
 }
 
 /// The release's signing key: kept in its secrets vault, with a copy in the
@@ -26,7 +48,7 @@ final class VaultSigningKeyStore: KeyStore {
     private let vault: SecretsVault
     private let copy: KeychainSigningKeyStore
 
-    init(vault: SecretsVault, copy: KeychainSigningKeyStore = KeychainSigningKeyStore()) {
+    init(vault: SecretsVault, copy: KeychainSigningKeyStore) {
         self.vault = vault
         self.copy = copy
     }
@@ -78,7 +100,7 @@ final class SharedSigningKeyStore: KeyStore {
 
     /// `chainKept` tells whether a signing chain is kept on this Mac; while
     /// one is, this build makes none of its own.
-    init(copy: KeychainSigningKeyStore = KeychainSigningKeyStore(), chainKept: @escaping @Sendable () -> Bool) {
+    init(copy: KeychainSigningKeyStore, chainKept: @escaping @Sendable () -> Bool) {
         self.copy = copy
         self.chainKept = chainKept
     }

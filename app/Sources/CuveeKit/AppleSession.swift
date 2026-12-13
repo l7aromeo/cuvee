@@ -236,31 +236,22 @@ final class MemorySessionStore: SessionStore, @unchecked Sendable {
 /// The session as one generic password item in the user's Keychain, where
 /// Cuvee kept it before its secrets vault. The vault reads it once, to
 /// carry it over, then deletes it (``SecretsVault``).
-public struct KeychainSessionStore: SessionStore {
+struct KeychainSessionStore: SessionStore {
     /// Keychain service the item is filed under.
-    public let service: String
+    let service: String
     /// Keychain account of the item; one session per Mac user.
-    public let account: String
+    let account: String
     private let keychain: KeychainCalls
 
-    public init(service: String, account: String = "developer.apple.com") {
-        self.init(service: service, account: account, keychain: .system)
-    }
-
-    init(service: String, account: String = "developer.apple.com", keychain: KeychainCalls) {
+    init(service: String, account: String = "developer.apple.com", keychain: KeychainCalls = .system) {
         self.service = service
         self.account = account
         self.keychain = keychain
     }
 
-    /// The store a build of `kind` keeps its session in.
-    public init(for kind: BuildKind) {
-        self.init(service: AppIdentity.keychainService(for: kind))
-    }
-
-    public struct KeychainError: Error, LocalizedError, Equatable {
-        public let status: OSStatus
-        public var errorDescription: String? { keychainWords(status) }
+    struct KeychainError: Error, LocalizedError, Equatable {
+        let status: OSStatus
+        var errorDescription: String? { keychainWords(status) }
     }
 
     private var query: [String: Any] {
@@ -271,7 +262,7 @@ public struct KeychainSessionStore: SessionStore {
         ]
     }
 
-    public func load() throws -> AppleSession? {
+    func load() throws -> AppleSession? {
         var search = query
         search[kSecReturnData as String] = true
         search[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -281,7 +272,7 @@ public struct KeychainSessionStore: SessionStore {
         return try JSONDecoder().decode(AppleSession.self, from: data)
     }
 
-    public func save(_ session: AppleSession) throws {
+    func save(_ session: AppleSession) throws {
         let data = try JSONEncoder().encode(session)
         let update = keychain.update(query, [kSecValueData as String: data])
         if update == errSecSuccess { return }
@@ -293,7 +284,7 @@ public struct KeychainSessionStore: SessionStore {
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
-    public func delete() throws {
+    func delete() throws {
         let status = keychain.delete(query)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
     }
