@@ -436,7 +436,7 @@ struct RunnerSwitch: View {
     private var key: ResultKey { ResultKey(section, runner.path) }
     private var isQueued: Bool { model.isSelected(runner.path, in: section) }
     private var hint: String? { model.switchHint(section, for: runner) }
-    private var badge: StateBadge { StateBadge.wine(model.switchState(section, of: runner) ?? .missing) }
+    private var badge: StateBadge { StateBadge.gameSwitch(model.switchState(section, of: runner) ?? .missing) }
 
     private var info: String {
         section == .launcherEnv ? InfoText.launcherEnv : InfoText.wineloader

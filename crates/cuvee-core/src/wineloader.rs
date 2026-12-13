@@ -56,6 +56,7 @@ pub(crate) const LAUNCHER_EDIT: Edit = Edit {
     anchor_name: "the line that starts Wine",
     side: Side::Before,
     lines: &["delete $ENV{WINELOADER};"],
+    earlier: &[],
 };
 
 /// The entry in `ntdll.so`, between its neighbours in `__TEXT,__cstring`.

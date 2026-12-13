@@ -94,6 +94,14 @@ extension AppModel {
         }
     }
 
+    /// What a switch's badge says where Wine's words do not fit: a patch an
+    /// earlier version of Cuvee wrote carries no identity, so it reads as an
+    /// earlier version. Nil where the badge says what Wine's would.
+    nonisolated public static func switchBadgeWords(_ state: PatchState) -> String? {
+        state == .patchedEarlierIdentity ? switchEarlierVersion : nil
+    }
+
+    nonisolated public static let switchEarlierVersion = "Earlier version"
     nonisolated public static let wineloaderCrossOverOnly = "Only CrossOver's Wine can hide WINELOADER."
     nonisolated public static let wineloaderNotFound = "Its ntdll.so and launcher were not found."
     nonisolated public static let launcherEnvCrossOverOnly = "Only CrossOver has launcher apps."

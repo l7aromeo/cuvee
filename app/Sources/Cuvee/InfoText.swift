@@ -118,7 +118,9 @@ enum InfoText {
         launcher app, so they are not affected.
 
         Until a change is queued, the switch shows what the launcher holds now. Turning it off puts \
-        CrossOver's own launcher back, as Restore Originals does, keeping WINELOADER hidden if it is.
+        CrossOver's own launcher back, as Restore Originals does, keeping WINELOADER hidden if it is. \
+        Earlier version means the block Cuvee 0.3.0 wrote, which missed Arm bottles' launcher apps: \
+        turning the switch on writes the current one.
         """
 
     static let dxmtD3D12 = """

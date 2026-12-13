@@ -34,8 +34,9 @@ public enum PatchState: Sendable, Hashable {
     case original
     /// Every file carries the current identity.
     case patched
-    /// Patched by the earlier scripts, with their identity (driver 621.24).
-    /// Applying moves it to the current one.
+    /// Patched by the earlier scripts, with their identity (driver 621.24),
+    /// or, for a switch, by an earlier version of Cuvee. Applying moves it
+    /// to the current one.
     case patchedEarlierIdentity
     /// Some files are patched and others not; applying finishes the job.
     case partlyPatched

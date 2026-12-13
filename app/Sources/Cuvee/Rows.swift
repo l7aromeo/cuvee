@@ -75,6 +75,16 @@ struct StateBadge: View {
         }
     }
 
+    /// A Game compatibility switch's badge: as ``wine(_:as:)`` says it,
+    /// except that a patch an earlier version of Cuvee wrote reads as that,
+    /// since a switch's patch carries no identity.
+    static func gameSwitch(_ state: PatchState) -> StateBadge {
+        guard let words = AppModel.switchBadgeWords(state) else { return wine(state) }
+        // Only an earlier version's patch has words of its own, in the look
+        // of Wine's earlier identity.
+        return StateBadge(text: words, symbol: "arrow.triangle.2.circlepath", tint: .orange)
+    }
+
     /// `version` says how an installed version stands beside the chosen
     /// one.
     /// A GPTK or DXMT badge: `text` is the model's words for `state`, and

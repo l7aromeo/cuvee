@@ -16,6 +16,7 @@ const REOPEN: Edit = Edit {
     anchor_name: "the line that sets the bottle's variables",
     side: Side::After,
     lines: &["# reopen", "reopen_launcher();"],
+    earlier: &[&["# reopen", "reopen_launcher_as_before();"]],
 };
 
 const HIDE: &Edit = &crate::wineloader::LAUNCHER_EDIT;
@@ -34,6 +35,14 @@ fn reopened() -> String {
     SCRIPT.replace(
         "variables\");\n",
         "variables\");\n# reopen\nreopen_launcher();\n",
+    )
+}
+
+/// [`SCRIPT`] with [`REOPEN`]'s earlier form, as an earlier version wrote it.
+fn reopened_before() -> String {
+    SCRIPT.replace(
+        "variables\");\n",
+        "variables\");\n# reopen\nreopen_launcher_as_before();\n",
     )
 }
 
@@ -103,20 +112,20 @@ fn refusal(report: &FileReport) -> &str {
     }
 }
 
-fn render_with(edits: &[&Edit], wanted: &[bool]) -> String {
+fn render_with(edits: &[&Edit], wanted: &[Option<Form>]) -> String {
     String::from_utf8(render(SCRIPT.as_bytes(), edits, wanted).unwrap()).unwrap()
 }
 
 #[test]
 fn a_script_reads_as_its_original_and_the_edits_it_holds() {
     for (text, present) in [
-        (SCRIPT.to_owned(), vec![false, false]),
-        (hidden(), vec![true, false]),
-        (reopened(), vec![false, true]),
-        (both(), vec![true, true]),
+        (SCRIPT.to_owned(), vec![None, None]),
+        (hidden(), vec![Some(Form::Current), None]),
+        (reopened(), vec![None, Some(Form::Current)]),
+        (both(), vec![Some(Form::Current), Some(Form::Current)]),
     ] {
         let reading = read(text.as_bytes(), &edits()).unwrap();
-        assert_eq!(reading.present, present, "{text}");
+        assert_eq!(reading.held, present, "{text}");
         assert_eq!(reading.original, SCRIPT.as_bytes(), "{text}");
     }
 }
@@ -137,7 +146,7 @@ fn an_anchor_missing_or_found_twice_leaves_its_edit_unplaced_and_reads_the_other
             "{text}: {reading:?}"
         );
         assert_eq!(reading.unplaced[1], None, "{text}");
-        assert_eq!(reading.present, [false, true], "{text}");
+        assert_eq!(reading.held, [None, Some(Form::Current)], "{text}");
     }
 }
 
@@ -194,7 +203,7 @@ fn an_edit_at_the_top_of_the_file_has_no_room_and_is_no_edit() {
         ..crate::wineloader::LAUNCHER_EDIT
     };
     let reading = read(SCRIPT.as_bytes(), &[&top]).unwrap();
-    assert_eq!(reading.present, [false]);
+    assert_eq!(reading.held, [None]);
 }
 
 #[test]
@@ -211,17 +220,18 @@ fn what_is_not_unix_utf8_text_is_refused() {
 #[test]
 fn each_edit_is_written_at_its_anchor_whatever_the_others() {
     let all = edits();
-    assert_eq!(render_with(&all, &[false, false]), SCRIPT);
-    assert_eq!(render_with(&all, &[true, false]), hidden());
-    assert_eq!(render_with(&all, &[false, true]), reopened());
-    assert_eq!(render_with(&all, &[true, true]), both());
+    let on = Some(Form::Current);
+    assert_eq!(render_with(&all, &[None, None]), SCRIPT);
+    assert_eq!(render_with(&all, &[on, None]), hidden());
+    assert_eq!(render_with(&all, &[None, on]), reopened());
+    assert_eq!(render_with(&all, &[on, on]), both());
     // The order edits are listed in does not change where they go.
-    assert_eq!(render_with(&[&REOPEN, HIDE], &[true, true]), both());
+    assert_eq!(render_with(&[&REOPEN, HIDE], &[on, on]), both());
 }
 
 #[test]
 fn writing_from_a_file_that_holds_an_edit_is_refused() {
-    let error = render(hidden().as_bytes(), &edits(), &[true, false]).unwrap_err();
+    let error = render(hidden().as_bytes(), &edits(), &[Some(Form::Current), None]).unwrap_err();
     assert!(error.contains("holds an edit already"), "{error}");
 }
 
@@ -434,6 +444,113 @@ fn perl_check_tells_a_script_that_compiles_from_one_that_does_not() {
     assert_eq!(PerlCheck.check(&good), Ok(()));
     let error = PerlCheck.check(&bad).unwrap_err();
     assert!(error.contains("Missing right curly"), "{error}");
+}
+
+#[test]
+fn an_earlier_form_reads_as_patched_by_an_earlier_version_over_the_original() {
+    let reading = read(reopened_before().as_bytes(), &edits()).unwrap();
+    assert_eq!(reading.held, [None, Some(Form::Earlier(0))]);
+    assert_eq!(reading.original, SCRIPT.as_bytes());
+    let setup = Setup::new(&reopened_before());
+    assert_eq!(
+        status(&setup.script, &edits(), 1).after,
+        FileState::PatchedEarlierIdentity
+    );
+}
+
+#[test]
+fn turning_an_earlier_form_on_writes_the_current_one() {
+    let setup = Setup::new(&reopened_before());
+    let report = setup.set(1, true);
+    assert_eq!(report.outcome, Outcome::Patched);
+    assert_eq!(
+        (report.before, report.after),
+        (FileState::PatchedEarlierIdentity, FileState::Patched)
+    );
+    assert_eq!(setup.installed(), reopened());
+    // A file holding an edit in any form is no original.
+    assert_eq!(setup.kept(), None);
+}
+
+#[test]
+fn turning_an_earlier_form_off_puts_the_original_back() {
+    let setup = Setup::new(&reopened_before());
+    setup.put_kept(SCRIPT);
+    let report = setup.set(1, false);
+    assert_eq!(report.outcome, Outcome::Removed);
+    assert_eq!(report.after, FileState::Original);
+    assert_eq!(setup.installed(), SCRIPT);
+}
+
+#[test]
+fn turning_one_edit_leaves_the_others_earlier_form_as_found() {
+    let setup = Setup::new(&reopened_before());
+    setup.put_kept(SCRIPT);
+    assert_eq!(setup.set(0, true).outcome, Outcome::Patched);
+    let with_hidden = reopened_before().replace("exec $cmd", &format!("{HIDDEN_LINE}\nexec $cmd"));
+    assert_eq!(setup.installed(), with_hidden);
+    assert_eq!(setup.set(0, false).outcome, Outcome::Removed);
+    assert_eq!(setup.installed(), reopened_before());
+}
+
+#[test]
+fn an_earlier_forms_line_anywhere_else_is_refused() {
+    for text in [
+        SCRIPT.replace("my $cmd", "reopen_launcher_as_before();\nmy $cmd"),
+        // Beside the current form, which takes the anchor's place.
+        reopened().replace("my $cmd", "reopen_launcher_as_before();\nmy $cmd"),
+    ] {
+        let error = read(text.as_bytes(), &edits()).unwrap_err();
+        assert!(
+            error.contains("reopen_launcher_as_before();") && error.contains("away from where"),
+            "{text}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_kept_file_holding_an_earlier_form_is_no_original() {
+    let setup = Setup::new(SCRIPT);
+    setup.put_kept(&reopened_before());
+    let told = keep_refusal(&setup.script, &edits(), 1);
+    assert!(
+        told.as_deref()
+            .is_some_and(|r| r.contains("holds a changed copy")),
+        "{told:?}"
+    );
+    let report = setup.set(1, true);
+    assert!(
+        refusal(&report).contains("holds a changed copy"),
+        "{report:?}"
+    );
+    assert_eq!(setup.installed(), SCRIPT);
+    assert_eq!(setup.kept(), Some(reopened_before()));
+    let setup = Setup::new(&reopened_before());
+    setup.put_kept(&reopened_before());
+    let report = setup.set(1, false);
+    assert!(
+        refusal(&report).contains("not this build's original"),
+        "{report:?}"
+    );
+    assert_eq!(setup.installed(), reopened_before());
+}
+
+/// Writing the current form over an earlier one goes through the same
+/// check of the kept file as writing it anew, so a kept file that stops
+/// the one stops the other, and is told before anything is written.
+#[test]
+fn a_kept_file_that_stops_the_edit_stops_writing_over_an_earlier_form() {
+    let setup = Setup::new(&reopened_before());
+    setup.put_kept("#!/usr/bin/perl\n");
+    let told = keep_refusal(&setup.script, &edits(), 1);
+    assert!(
+        told.as_deref()
+            .is_some_and(|r| r.contains("must not be lost")),
+        "{told:?}"
+    );
+    let report = setup.set(1, true);
+    assert!(refusal(&report).contains("must not be lost"), "{report:?}");
+    assert_eq!(setup.installed(), reopened_before());
 }
 
 #[test]

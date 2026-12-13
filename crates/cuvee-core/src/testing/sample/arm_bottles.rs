@@ -6,7 +6,9 @@
 //! Cuvee's DXMT while its Arm bottles keep CrossOver's own, which tells
 //! games another card. The bottles: an Intel and an Arm one on DXMT, an Arm
 //! one on D3DMetal, and one on DXVK, which no component changes, so a
-//! runner's page gives it no row.
+//! runner's page gives it no row. CrossOver Preview's launcher holds the
+//! launcher variables' block as Cuvee 0.3.0 wrote it, which knew only the
+//! Intel launcher apps' helper.
 
 use super::*;
 use crate::crossover::testing::with_arm64_wine;
@@ -53,6 +55,8 @@ pub(super) fn arm_bottles(disk: &Disk) {
     }
     let build = disk.keep_dxmt(&engine, &Dll::shipped());
     install_dxmt(&engine, &build, &preview, Card::Rtx5090);
+    start_with_variables(&engine, &preview);
+    as_0_3_0_left_it(disk, &preview);
     let record = Record::default();
     engine
         .install_dxmt(
@@ -68,6 +72,24 @@ pub(super) fn arm_bottles(disk: &Disk) {
         )
         .unwrap();
     record.done("DXMT into the Intel bottle");
+}
+
+/// Puts the launcher variables' block Cuvee 0.3.0 wrote in place of the
+/// current one in the launcher of the CrossOver at `app`, whose original
+/// is kept, as a launcher 0.3.0 patched reads.
+fn as_0_3_0_left_it(disk: &Disk, app: &Path) {
+    let launcher = app
+        .join(crate::crossover::SHARED_SUPPORT_DIR)
+        .join(crate::crossover::LAUNCHER_FILE);
+    let edit = &crate::launcher_env::LAUNCHER_EDIT;
+    let text = crate::fsx::fs::read_to_string(&launcher).unwrap();
+    let current = edit.lines.join("\n");
+    assert_eq!(text.matches(&current).count(), 1, "{}", launcher.display());
+    disk.write(
+        &launcher,
+        text.replace(&current, &edit.earlier[0].join("\n"))
+            .as_bytes(),
+    );
 }
 
 /// Makes the CrossOver at `app` load D3DMetal in Arm bottles, as

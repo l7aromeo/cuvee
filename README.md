@@ -155,8 +155,12 @@ its own; turning one off and applying puts CrossOver's own files back.
   as `ROSETTA_ADVERTISE_AVX`, is lost. Run with Options and Run Command are
   not affected.
   - The switch adds a block to `bin/wine` that starts the launcher app again,
-    once, with all of the bottle's variables.
+    once, with all of the bottle's variables. It works in Intel and Arm
+    bottles alike.
   - It is off on a launcher without the line the block goes after.
+  - A launcher Cuvee 0.3.0 patched, whose block missed Arm bottles' launcher
+    apps, reads Earlier version. Turning the switch on writes the current
+    block; Restore Originals puts CrossOver's own launcher back.
 
 ## What it changes on your Mac
 
