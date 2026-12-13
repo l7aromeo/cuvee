@@ -215,6 +215,12 @@ enum EngineError: Error, Sendable, Equatable, LocalizedError {
     /// macOS refused to let Cuvee change a runner's bundle because Cuvee
     /// does not have App Management; nothing was changed.
     case needsAppManagement(String)
+    /// The GPTK image carries a licence the user has not agreed to, so
+    /// nothing of it was installed.
+    case gptkLicenceNotAgreed(String)
+    /// The GPTK image carries a licence that cannot be read, so the user
+    /// cannot be asked to agree to it.
+    case gptkLicenceUnreadable(String)
     /// The engine does not offer this call yet.
     case notImplemented(String)
     /// Anything else, with the engine's own message: an unexpected listing,
@@ -224,11 +230,26 @@ enum EngineError: Error, Sendable, Equatable, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .appleSessionExpired(let message), .gptkNotEntitled(let message), .noGPTKListed(let message),
-            .cancelled(let message), .needsAppManagement(let message), .failed(let message):
+            .cancelled(let message), .needsAppManagement(let message), .gptkLicenceNotAgreed(let message),
+            .gptkLicenceUnreadable(let message), .failed(let message):
             message
         case .notImplemented(let call): "The engine does not support \(call) yet."
         }
     }
+}
+
+/// Where a GPTK build stands with the licence Apple's disk image carries.
+public enum GPTKLicence: Sendable, Equatable {
+    /// The image is not kept, so its licence is unknown until it is
+    /// downloaded.
+    case notKept
+    /// The image carries no licence.
+    case unlicensed
+    /// The user agreed to this build's licence.
+    case agreed
+    /// A licence the user has not agreed to: `build`, the image's SHA-256,
+    /// which agreeing names, and the licence as an RTF document.
+    case asks(build: String, rtf: Data)
 }
 
 /// Everything the app asks of the patching engine. The app only ever talks to
@@ -303,6 +324,20 @@ public protocol PatchEngine: Sendable {
     /// Whether `build`'s archives are kept for reuse as listed, so
     /// installing it downloads nothing. A look that changes nothing.
     func isKept(_ build: DXMTBuild) async -> Bool
+    /// Where `version`'s build stands with its licence, read from the kept
+    /// image without attaching it. A look that changes nothing. Throws
+    /// ``EngineError/gptkLicenceUnreadable(_:)`` for a licence that cannot
+    /// be read.
+    func gptkLicence(_ version: GPTKVersion) async throws -> GPTKLicence
+    /// Records that the user agreed to the licence of `version`'s build
+    /// `build`. Called only on the user's own answer.
+    func agreeGPTKLicence(_ version: GPTKVersion, build: String) async throws
+    /// Downloads `version`'s image with `session` and keeps it, without
+    /// attaching it, so its licence can be shown before any install. Sends
+    /// steps, progress and cookies as a job does; a kept image downloads
+    /// nothing.
+    func fetchGPTK(_ version: GPTKVersion, session: AppleSession, cancellation: Cancellation)
+        -> AsyncThrowingStream<JobEvent, any Error>
     /// Sections this engine cannot serve yet, each with the sentence the
     /// window shows for it. Empty when every section works.
     var unavailableSections: [PatchSection: String] { get }
@@ -358,6 +393,17 @@ extension PatchEngine {
     public func clearKeptDownloads() async throws -> UInt64 { 0 }
 
     public func isKept(_ version: GPTKVersion) async -> Bool { false }
+
+    /// By default an engine's images carry no licence.
+    public func gptkLicence(_ version: GPTKVersion) async throws -> GPTKLicence { .unlicensed }
+
+    public func agreeGPTKLicence(_ version: GPTKVersion, build: String) async throws {}
+
+    public func fetchGPTK(_ version: GPTKVersion, session: AppleSession, cancellation: Cancellation)
+        -> AsyncThrowingStream<JobEvent, any Error>
+    {
+        AsyncThrowingStream { $0.finish() }
+    }
 
     public func isKept(_ build: DXMTBuild) async -> Bool { false }
 

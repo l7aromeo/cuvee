@@ -79,6 +79,13 @@ pub fn gptk_left_alone(reason: String) -> String {
     words::left_alone(&reason)
 }
 
+/// The sentence of a GPTK install of `version` that stopped because the
+/// user has not agreed to the licence its image carries.
+#[uniffi::export]
+pub fn gptk_licence_not_agreed_sentence(version: String) -> String {
+    core::Error::LicenceNotAgreed { version }.to_string()
+}
+
 /// The sentence of a job macOS refuses for want of App Management to
 /// change the app at `app`.
 #[uniffi::export]

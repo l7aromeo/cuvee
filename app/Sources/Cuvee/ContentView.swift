@@ -119,6 +119,15 @@ struct ContentView: View {
                 Task { await model.answerGPTKTerms(accepted: accepted) }
             }
         }
+        .sheet(item: Binding(get: { model.gptkLicenceQuestion.map(LicenceSheetItem.init) }, set: { _ in })) {
+            item in
+            GPTKLicenceSheet(question: item.question) { agreed in
+                Task { await model.answerGPTKLicence(agreed: agreed, to: item.question) }
+            }
+            // A sheet closed without an answer leaves its build out; one
+            // already answered is ignored.
+            .onDisappear { Task { await model.answerGPTKLicence(agreed: false, to: item.question) } }
+        }
         .alert(
             model.notice ?? "",
             isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })

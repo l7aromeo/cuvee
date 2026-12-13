@@ -21,6 +21,8 @@ use crate::signing::testing::{DeniedStore, KEY_READ, Sequence, identity, kept};
 use crate::testing::{Immutable, tempdir};
 use crate::testing::{Server, answer, redirect};
 
+mod licence;
+
 /// A bottle's user.reg before anything trusts Cuvee's root.
 const BOTTLE_USER_REG: &str = "WINE REGISTRY Version 2
 ;; All keys relative to REGISTRY\\\\User\\\\S-1-5-21-0-0-0-1000

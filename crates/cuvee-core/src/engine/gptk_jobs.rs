@@ -45,6 +45,12 @@
 //!    takes out Cuvee's roots once no DLL in the bottle is Cuvee's copy.
 //!    It takes out each DLSS switch this step added once no other step
 //!    relies on it; a value the bottle sets itself stays.
+//! 8. An image that carries a licence is attached only once the user has
+//!    agreed to that build's licence (see [`crate::gptk::licence`]); the
+//!    licence is read from the image's resources, never by attaching it.
+//!    One not agreed to ends the job before anything changes, and a
+//!    downloaded one is kept first, so the app shows its licence without
+//!    downloading it again.
 
 use crate::fsx::fs;
 use std::ops::ControlFlow;
@@ -53,14 +59,16 @@ use std::path::{Path, PathBuf};
 use x509_cert::Certificate;
 
 use super::{Engine, log_files, unsupported};
-use crate::apple::{AppleCookies, GptkRelease, is_udif};
+use crate::apple::{AppleCookies, GptkRelease};
 use crate::bottle::{self, Backend, Bottle, METALFX, NVIDIA_EXTENSION, Switch, SwitchStep};
 use crate::certstore::RootTrust;
 use crate::crossover::{self, CrossOverInstall, GptkDir};
+use crate::digest;
 use crate::dmg::{self, Attached};
 use crate::downloads::{Found, Kind, Shelf};
-use crate::error::{Blocker, Error, Result};
+use crate::error::{Blocker, Error, Result, io_at};
 use crate::gptk::install::{self, Done, GptkKind, GptkSource, Stop, Work};
+use crate::gptk::licence::{Agreements, GptkLicence};
 use crate::gptk::mirror::{self, Copier, MIRRORED, Mirror};
 use crate::gptk::{Payload, PayloadError, tree};
 use crate::gptk_words as words;
@@ -74,6 +82,7 @@ use crate::paths::Paths;
 use crate::report::{FileReport, FileState};
 use crate::runner::{Arch, RunnerKind};
 use crate::signing::{self, SigningError};
+use crate::udif::{self, UdifError, is_udif};
 
 /// Bytes one GPTK tree takes, with room to grow: 4.0 beta 4's, whose
 /// D3DMetal is universal, measures 139 MB with the CrossArchitecture tree
@@ -118,6 +127,14 @@ const DLSS_MACOS_UNKNOWN: &str =
 pub(super) const NVEXT_RECORD: &str = "nvext.added";
 pub(super) const METALFX_RECORD: &str = "metalfx.added";
 
+/// The error of an install of `release` whose licence the user has not
+/// agreed to.
+fn not_agreed(release: &GptkRelease) -> Error {
+    Error::LicenceNotAgreed {
+        version: release.version.to_string(),
+    }
+}
+
 /// The name `release`'s image is kept under: its file's name on Apple's
 /// host without the extension. `None` for a file named like a hidden one,
 /// whose folder the shelf would take for an unfinished keep.
@@ -148,6 +165,89 @@ impl Engine {
     pub fn is_gptk_kept(&self, release: &GptkRelease) -> bool {
         kept_name(release)
             .is_some_and(|name| Shelf::new(&self.paths, Kind::Gptk).holds(&name, None))
+    }
+
+    /// Where `release`'s build stands with its licence, read from the kept
+    /// image's resources without attaching it. A look that changes nothing:
+    /// the image is taken to be the checksum recorded when it was kept,
+    /// which an install checks before it uses it. A kept file that is no
+    /// disk image reads as not kept: an install or a fetch downloads it
+    /// again, as rule 3 says.
+    pub fn gptk_licence(&self, release: &GptkRelease) -> Result<GptkLicence> {
+        let shelf = Shelf::new(&self.paths, Kind::Gptk);
+        let kept = kept_name(release)
+            .filter(|name| shelf.holds(name, None))
+            .and_then(|name| shelf.recorded(&name, IMAGE_NAME));
+        match kept {
+            Some((image, build)) => match self.licence_of(&image, build) {
+                Err(Error::Udif(UdifError::NotImage { .. })) => Ok(GptkLicence::NotKept),
+                read => read,
+            },
+            None => Ok(GptkLicence::NotKept),
+        }
+    }
+
+    /// Records that the user agreed to the licence of `release`'s build
+    /// `build`, the SHA-256 [`Engine::gptk_licence`] gave with it. Only the
+    /// user's own answer may call this.
+    pub fn agree_gptk_licence(&self, release: &GptkRelease, build: &str) -> Result<()> {
+        Agreements::new(&self.paths).agree(build, &release.version.to_string())
+    }
+
+    /// Downloads `release`'s image with `cookies` and keeps it, without
+    /// attaching it, so its licence can be shown before any install; then
+    /// where its build stands, as [`Engine::gptk_licence`] says. An image
+    /// kept already is not downloaded again. `cookies` come back as Apple
+    /// left them.
+    pub fn fetch_gptk(
+        &self,
+        release: &GptkRelease,
+        cookies: &mut AppleCookies,
+        sink: &dyn JobSink,
+        cancel: &CancelToken,
+    ) -> Result<GptkLicence> {
+        self.fetch_gptk_with(release, cookies, sink, cancel, free_space)
+    }
+
+    /// [`Engine::fetch_gptk`], with each volume's free space read by
+    /// `volume`.
+    fn fetch_gptk_with(
+        &self,
+        release: &GptkRelease,
+        cookies: &mut AppleCookies,
+        sink: &dyn JobSink,
+        cancel: &CancelToken,
+        volume: impl Fn(&Path) -> Option<(u64, u64)>,
+    ) -> Result<GptkLicence> {
+        let name = kept_name(release).ok_or_else(|| {
+            io_at(Path::new(&release.remote_path))(std::io::Error::other(words::NO_KEPT_NAME))
+        })?;
+        match self.gptk_licence(release)? {
+            GptkLicence::NotKept => {}
+            known => return Ok(known),
+        }
+        let reasons = space_blockers(&[(self.paths.downloads(), IMAGE_BYTES)], volume);
+        if !reasons.is_empty() {
+            return Err(Error::Blocked { reasons });
+        }
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let image = Image(self.paths.downloads().join(IMAGE_NAME));
+        self.download_image(release, cookies, &image.0, sink, cancel)?;
+        // Replaces a kept file that was no disk image.
+        Shelf::new(&self.paths, Kind::Gptk).keep(&name, &[(&image.0, IMAGE_NAME)])?;
+        self.gptk_licence(release)
+    }
+
+    /// Where the build `build` of the image at `image` stands with its
+    /// licence.
+    fn licence_of(&self, image: &Path, build: String) -> Result<GptkLicence> {
+        Ok(match udif::licence(image)? {
+            None => GptkLicence::Unlicensed,
+            Some(_) if Agreements::new(&self.paths).has(&build) => GptkLicence::Agreed,
+            Some(licence) => GptkLicence::Asks { build, licence },
+        })
     }
 
     /// Downloads Apple's `release` with `cookies` and installs it into each
@@ -193,16 +293,31 @@ impl Engine {
         let shelf = Shelf::new(&self.paths, Kind::Gptk);
         let entry = kept_name(release);
         let image = Image(self.paths.downloads().join(IMAGE_NAME));
-        let kept = entry
-            .as_deref()
-            .map(|name| self.kept_image(&shelf, name, release, &mounts, sink))
-            .transpose()?
-            .flatten();
+        let kept = match entry.as_deref() {
+            Some(name) => self.kept_image(&shelf, name, release, &mounts, sink)?,
+            None => None,
+        };
         let fresh = kept.is_none();
         let (attached, payload) = match kept {
             Some(opened) => opened,
             None => {
                 self.download_image(release, cookies, &image.0, sink, cancel)?;
+                if udif::licence(&image.0)?.is_some() {
+                    let build = digest::sha256_file_hex(&image.0).map_err(io_at(&image.0))?;
+                    if !Agreements::new(&self.paths).has(&build) {
+                        // Kept, so the licence is shown without a second
+                        // download; reuse checks it again first.
+                        if let Some(name) = &entry
+                            && let Err(error) = shelf.keep(name, &[(&image.0, IMAGE_NAME)])
+                        {
+                            sink.log(&words::not_kept(
+                                &release.version.to_string(),
+                                &error.to_string(),
+                            ));
+                        }
+                        return Err(not_agreed(release));
+                    }
+                }
                 sink.step(words::CHECKING);
                 let attached = Attached::attach(&image.0, &mounts)?;
                 let payload = Payload::open_attached(&attached, self.verifier.as_ref())?;
@@ -423,7 +538,8 @@ impl Engine {
     /// was kept, the UDIF trailer, hdiutil's checksums and the payload's
     /// signatures. One that fails is removed, saying why. One ejected while
     /// it is checked stays kept and stops the job, as nothing is wrong with
-    /// it.
+    /// it. One whose licence the user has not agreed to, or whose licence
+    /// cannot be read, is an error before it is attached, and stays kept.
     fn kept_image(
         &self,
         shelf: &Shelf,
@@ -444,9 +560,29 @@ impl Engine {
             Found::Ready(entry) => entry,
         };
         sink.step(words::CHECKING);
-        let image = entry.join(IMAGE_NAME);
-        let opened = match is_udif(&image) {
-            Ok(true) => match Attached::attach(&image, mounts) {
+        let checked = match (
+            is_udif(&entry.join(IMAGE_NAME)),
+            shelf.recorded(name, IMAGE_NAME),
+        ) {
+            (Ok(true), Some(kept)) => Ok(kept),
+            (Ok(true), None) => Err(format!("its record does not list {IMAGE_NAME}")),
+            (Ok(false), _) => Err(format!("{IMAGE_NAME} is not a disk image")),
+            (Err(error), _) => Err(format!("{IMAGE_NAME} could not be read: {error}")),
+        };
+        let checked = match checked {
+            Ok((image, build)) => match self.licence_of(&image, build) {
+                Ok(GptkLicence::Asks { .. }) => return Err(not_agreed(release)),
+                Ok(_) => Ok(image),
+                // Damaged, as hdiutil would find it: downloaded again.
+                Err(Error::Udif(UdifError::NotImage { why, .. })) => {
+                    Err(format!("{IMAGE_NAME} is not a disk image: {why}"))
+                }
+                Err(error) => return Err(error),
+            },
+            Err(why) => Err(why),
+        };
+        let opened = match checked {
+            Ok(image) => match Attached::attach(&image, mounts) {
                 Ok(attached) => match Payload::open_attached(&attached, self.verifier.as_ref()) {
                     Ok(payload) => Ok((attached, payload)),
                     Err(PayloadError::Ejected) => return Err(PayloadError::Ejected.into()),
@@ -454,8 +590,7 @@ impl Engine {
                 },
                 Err(error) => Err(error.to_string()),
             },
-            Ok(false) => Err(format!("{IMAGE_NAME} is not a disk image")),
-            Err(error) => Err(format!("{IMAGE_NAME} could not be read: {error}")),
+            Err(why) => Err(why),
         };
         match opened {
             Ok(opened) => {
@@ -1045,9 +1180,7 @@ impl Engine {
     /// downloads nothing. For the sample disks, which are built offline.
     pub(crate) fn keep_gptk(&self, release: &GptkRelease, image: &Path) -> Result<()> {
         let name = kept_name(release).ok_or_else(|| {
-            crate::error::io_at(Path::new(&release.remote_path))(std::io::Error::other(
-                "the release names no file to keep it under",
-            ))
+            io_at(Path::new(&release.remote_path))(std::io::Error::other(words::NO_KEPT_NAME))
         })?;
         let shelf = Shelf::new(&self.paths, Kind::Gptk);
         shelf.keep(&name, &[(image, IMAGE_NAME)])?;
