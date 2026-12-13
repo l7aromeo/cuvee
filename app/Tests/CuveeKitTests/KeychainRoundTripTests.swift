@@ -92,3 +92,21 @@ func anItemsAttributesAreReadWithoutAskingTheUser() throws {
     let copy = KeychainSigningKeyStore(service: probe, account: "signing-root")
     #expect(try copy.fingerprint() == Data())
 }
+
+@Test(.enabled(if: onCI, Comment(rawValue: skipped)), .timeLimit(.minutes(1)))
+func theSessionStoreKeepsChangesAndDeletesOnARealKeychain() throws {
+    let store = KeychainSessionStore(service: service("session"))
+    defer { forget(store.service) }
+    let signedIn = AppleSession(
+        cookies: [SessionCookie(name: "myacinfo", value: "made-up", domain: ".apple.com")],
+        signedInAt: Date(timeIntervalSince1970: 1_000))
+    #expect(try store.load() == nil)
+    try store.save(signedIn)
+    #expect(try store.load() == signedIn)
+    let changed = AppleSession(cookies: [], signedInAt: .distantFuture)
+    try store.save(changed)
+    #expect(try store.load() == changed)
+    try store.delete()
+    #expect(try store.load() == nil)
+    #expect(throws: Never.self) { try store.delete() }
+}
