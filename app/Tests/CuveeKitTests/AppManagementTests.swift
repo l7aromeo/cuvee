@@ -1,11 +1,13 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CuveeKit
 
 // macOS's App Management: a job macOS stops because Cuvee may not change
 // another app's bundle says so plainly, sends the user to the exact pane of
-// System Settings, and checks again once they are back.
+// System Settings, and checks again whenever Cuvee comes back to the front,
+// however the user went to turn it on.
 
 private let preview = Sample.crossOverPreview
 private let zzz = Sample.yaaglZZZ
@@ -247,7 +249,6 @@ private func pickOnCrossOver(_ model: AppModel) async throws {
     await applyToCrossOver(model)
     model.openAppManagementSettings()
     #expect(settings.opened == [.appManagement])
-    #expect(model.openedAppManagementSettings)
     #expect(model.log.last?.text == "Opened System Settings › Privacy & Security › App Management.")
 }
 
@@ -258,15 +259,111 @@ private func pickOnCrossOver(_ model: AppModel) async throws {
     await engine.grantAppManagement()
     await model.becameActive()
     #expect(!model.needsAppManagement)
-    #expect(!model.openedAppManagementSettings)
 }
 
-@Test @MainActor func comingBackWithoutVisitingSettingsChecksNothing() async {
+/// macOS's own notification has a Manage button that opens the pane, and
+/// System Settings can be opened by hand: neither goes through Cuvee.
+@Test @MainActor func comingBackAfterTurningItOnElsewhereChecksAgain() async {
     let (model, engine) = await loaded()
     await applyToCrossOver(model)
     await engine.grantAppManagement()
     await model.becameActive()
+    #expect(!model.needsAppManagement)
+    // What the refused run said of each row was true then.
+    #expect(model.results.isEmpty)
+    #expect(model.run == .idle)
+    await applyToCrossOver(model)
+    #expect(model.results[ResultKey(.wine, preview)] == .done)
+}
+
+/// The sample's engine, counting how often runners are listed: every check
+/// of the disk lists them, so the count tells whether one ran.
+private final class CountedListing: PatchEngine, Sendable {
+    let inner: PreviewEngine
+    let listings = Mutex(0)
+
+    init(_ inner: PreviewEngine) { self.inner = inner }
+
+    func listRunners() async throws -> [Runner] {
+        listings.withLock { $0 += 1 }
+        return try await inner.listRunners()
+    }
+    func inspectRunner(at url: URL) async throws -> Runner { try await inner.inspectRunner(at: url) }
+    func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
+    func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        await inner.listGPTKVersions(session: session)
+    }
+    func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { inner.run(job) }
+    func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
+        inner.run(job, cancellation: cancellation)
+    }
+}
+
+@MainActor
+private func counted(
+    deniesAppManagement: Bool = true, stepDelay: Duration = .zero
+) async -> (AppModel, PreviewEngine, CountedListing) {
+    let engine = PreviewEngine(scenario: .typical, stepDelay: stepDelay, deniesAppManagement: deniesAppManagement)
+    let listing = CountedListing(engine)
+    let model = AppModel(engine: listing, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    return (model, engine, listing)
+}
+
+/// Lets the model's tasks run until `condition` holds, waiting at most
+/// `limit` in all.
+@MainActor
+private func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
+    let end = ContinuousClock.now + limit
+    while ContinuousClock.now < end {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+    return condition()
+}
+
+@Test @MainActor func comingBackWithoutNeedingItChecksNothing() async {
+    let (model, _, listing) = await counted(deniesAppManagement: false)
+    let before = listing.listings.withLock { $0 }
+    await model.becameActive()
+    #expect(listing.listings.withLock { $0 } == before)
+}
+
+@Test @MainActor func comingBackStillWithoutItLeavesTheWindowAsItWas() async throws {
+    let (model, _, listing) = await counted()
+    await applyToCrossOver(model)
+    let runner = try #require(model.runners.first { $0.path == preview })
+    let notes = model.notes(of: runner)
+    let results = model.results
+    let run = model.run
+    let before = listing.listings.withLock { $0 }
+    // Whether Cuvee's own button opened the pane or not.
+    model.openAppManagementSettings()
+    await model.becameActive()
+    await model.becameActive()
+    #expect(listing.listings.withLock { $0 } == before + 2)
     #expect(model.needsAppManagement)
+    #expect(model.notes(of: try #require(model.runners.first { $0.path == preview })) == notes)
+    #expect(model.results == results)
+    #expect(model.run == run)
+}
+
+@Test @MainActor func comingBackDuringARunChecksNothing() async {
+    let (model, _, listing) = await counted(stepDelay: .milliseconds(200))
+    await applyToCrossOver(model)
+    #expect(model.needsAppManagement)
+    // The refused tick stays queued and holds Apply; Yaagl's bundle is not
+    // another app's, so its run goes, step by step.
+    model.setSelected(false, preview, in: .wine)
+    model.setSelected(true, zzz, in: .wine)
+    let applying = Task { await model.apply() }
+    #expect(await eventually { model.run.isRunning })
+    let before = listing.listings.withLock { $0 }
+    await model.becameActive()
+    #expect(listing.listings.withLock { $0 } == before)
+    await applying.value
 }
 
 @Test @MainActor func checkAgainAfterTheGrantClearsIt() async {
