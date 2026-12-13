@@ -2,9 +2,10 @@
 
 Cuvee rewrites binaries of other apps on your Mac and re-signs them. It
 adds its own root certificate to CrossOver bottles and signs the DLLs it
-puts there with a key kept in your Keychain. It downloads software, holds
-an Apple Developer sign-in, updates itself at every launch and can end
-leftover Wine processes. A flaw in any of those matters.
+puts there with a key sealed in its secrets file, whose own key only your
+Keychain holds. It downloads software, holds an Apple Developer sign-in,
+updates itself at every launch and can end leftover Wine processes. A flaw
+in any of those matters.
 
 ## Report a vulnerability
 
@@ -36,11 +37,12 @@ Fixes go into the next release. Only the latest release is supported.
   program other than that launcher app, pass variables other than the
   bottle's, or open it again and again.
 - The Apple sign-in: anything that lets the password reach Cuvee, lets the
-  sign-in page load from a host that is not Apple's, or puts the session
-  cookies anywhere but the Keychain, including a log.
+  sign-in page load from a host that is not Apple's, puts the session
+  cookies anywhere but the sealed secrets file, including a log, or lets
+  that file be read without the key the Keychain holds.
 - Cuvee's signing chain: anything that makes Cuvee sign a file it did not
-  install, gets its signing key out of the Keychain, or has a bottle trust
-  a root that is not Cuvee's.
+  install, gets its signing key out of the secrets file or its Keychain
+  copy, or has a bottle trust a root that is not Cuvee's.
 - Downloads: anything that lets a download be replaced on the way, a kept
   download be reused after it changed, or either be installed without the
   check it should pass, including DXMT's builds from

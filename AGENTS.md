@@ -81,9 +81,12 @@ its own issue first.
 
 - The password is typed into Apple's own page and never reaches Cuvee. The
   sign-in view loads Apple's hosts only.
-- Only the resulting cookies are kept, in the Keychain, never in a plain
-  file. A cookie's value is never logged, printed or put in an error
-  message.
+- Only the resulting cookies are kept, sealed in Cuvee's secrets file with
+  a key held only in the Keychain, never readable from the file alone. A
+  cookie's value is never logged, printed or put in an error message.
+- Cuvee's signing key is kept the same way, and a development build
+  reaches it only through its own Keychain copy, never through the
+  release's secrets.
 
 ## Nothing private
 

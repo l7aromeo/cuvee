@@ -178,8 +178,10 @@ Cuvee changes files inside software you installed. Read this before using it.
   `DXMT_ENABLE_NVEXT`), adds Cuvee's root certificate to `user.reg`, and puts
   DLLs into `system32`. Restore takes out only what Cuvee added.
 - **Signing.** Those DLLs are signed by Cuvee's own certificate chain. Its
-  key is made on this Mac when first needed and kept in your Keychain, never
-  synced or written to a file.
+  key is made on this Mac when first needed and kept in Cuvee's secrets
+  file, sealed with a key that only your Keychain holds, never synced.
+  If that key is lost, as after a Keychain reset, the next Apply makes a
+  new chain and moves every bottle that trusted the earlier one to it.
 - **Unknown files.** Anything it does not recognise exactly is left
   untouched and reported as unsupported.
 - **When it waits.** It does not start while the runner, or a Windows
@@ -210,7 +212,8 @@ Cuvee ships no part of CrossOver, Yaagl, the Game Porting Toolkit or DXMT.
 
 - The Game Porting Toolkit is downloaded from Apple under Apple's terms, with
   the account you sign in with on Apple's page. Cuvee never sees your
-  password; it keeps the sign-in cookies in your Keychain.
+  password; it keeps the sign-in cookies in its secrets file, sealed with a
+  key that only your Keychain holds.
 - DXMT's releases come from DXMT's repository, and its recent builds from
   [l7aromeo/dxmt-builds](https://github.com/l7aromeo/dxmt-builds), which
   republishes DXMT's CI builds, so no GitHub sign-in is needed.
@@ -228,9 +231,10 @@ Cuvee ships no part of CrossOver, Yaagl, the Game Porting Toolkit or DXMT.
 - A copy still marked as downloaded runs from a read-only temporary copy.
   Cuvee checks the copy in your folder holds the same code, removes its
   download mark, and opens again from there.
-- After each update macOS asks, once per Keychain item, whether the new
-  version may use the Apple sign-in and the DLL signing key. Enter your login
-  password and choose Always Allow.
+- After each update macOS asks once whether the new version may use the
+  key to Cuvee's secrets. Enter your login password and choose Always
+  Allow. The first version with the secrets file asks up to twice more,
+  once for each Keychain item it moves into the file.
 - The question returns with every update, because Cuvee is not signed by a
   developer Apple has identified.
 
