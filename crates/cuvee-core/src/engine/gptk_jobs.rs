@@ -460,8 +460,7 @@ impl Engine {
                 Ok(Some(opened))
             }
             Err(why) => {
-                let _ = fs::remove_dir_all(&entry);
-                refused(&why);
+                refused(&crate::downloads::discard(&entry, why));
                 Ok(None)
             }
         }

@@ -1623,6 +1623,68 @@ fn a_kept_image_that_is_not_a_disk_image_or_fails_hdiutil_is_downloaded_again() 
     }
 }
 
+/// The owner's immutable flag on a file, cleared when dropped, so a test
+/// that fails still leaves a folder the sweep can remove.
+struct Immutable(PathBuf);
+
+impl Immutable {
+    fn set(path: &Path) -> Immutable {
+        chflags("uchg", path);
+        Immutable(path.to_path_buf())
+    }
+}
+
+impl Drop for Immutable {
+    fn drop(&mut self) {
+        chflags("nouchg", &self.0);
+    }
+}
+
+fn chflags(flag: &str, path: &Path) {
+    let status = std::process::Command::new("chflags")
+        .arg(flag)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "chflags {flag} {}", path.display());
+}
+
+#[test]
+fn a_refused_kept_image_that_cannot_be_removed_says_so() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let engine = f.engine();
+    f.install(
+        &engine,
+        std::slice::from_ref(&app),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    fs::write(kept_image(&f), b"not a disk image").unwrap();
+    record_as_is(&kept_image(&f));
+    let _locked = Immutable::set(&kept_image(&f));
+
+    let sink = Recorder::default();
+    let report = f
+        .install(&engine, &[app], &sink, &CancelToken::new())
+        .unwrap();
+    // The fresh image cannot take the stuck entry's place either, which
+    // the log says too; the install itself goes ahead.
+    assert_eq!(outcomes(&report), [TargetOutcome::Done], "{:?}", sink.lines);
+    assert_eq!(image_downloads(&f), 2);
+    let lines = sink.lines.borrow();
+    let refused = lines
+        .iter()
+        .find(|line| line.starts_with("GPTK 9.0 kept in Downloads was not reused: "))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(
+        refused.contains("GPTK.dmg is not a disk image, and it could not be removed: "),
+        "{refused}"
+    );
+    assert!(refused.ends_with(". It is downloaded again."), "{refused}");
+}
+
 #[test]
 fn an_image_that_is_not_a_disk_image_is_not_kept() {
     let server = apple(b"not a disk image".to_vec());

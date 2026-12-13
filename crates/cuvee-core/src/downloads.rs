@@ -117,10 +117,7 @@ impl Shelf {
                 self.prune();
                 Found::Ready(entry)
             }
-            Err(why) => Found::Refused(match fs::remove_dir_all(&entry) {
-                Ok(()) => why,
-                Err(error) => format!("{why}, and it could not be removed: {error}"),
-            }),
+            Err(why) => Found::Refused(discard(&entry, why)),
         }
     }
 
@@ -214,6 +211,17 @@ fn fill(staging: &Path, files: &[(&Path, &str)]) -> Result<()> {
 }
 
 /// The files an entry's record lists, or why it cannot be read.
+/// Removes `entry`, refused for `why`, and says why it was refused, adding
+/// that it could not be removed when it could not: an entry left there is
+/// found and refused again at every use, and only the log says what to
+/// clear by hand.
+pub(crate) fn discard(entry: &Path, why: String) -> String {
+    match fs::remove_dir_all(entry) {
+        Ok(()) => why,
+        Err(error) => format!("{why}, and it could not be removed: {error}"),
+    }
+}
+
 fn read_record(entry: &Path) -> std::result::Result<Vec<Expected>, String> {
     let text = fs::read_to_string(entry.join(RECORD))
         .map_err(|error| format!("its record could not be read: {error}"))?;
