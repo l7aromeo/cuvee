@@ -124,7 +124,10 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
 }
 
 @Test @MainActor func aCancelledChangeReadsCancelledAndStaysQueued() async throws {
-    let engine = PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60))
+    // The identity's job waits for the cancel, so its runner meets it.
+    let engine = HeldUntilCancelled(inner: PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60))) {
+        if case .applyWineIdentity = $0 { true } else { false }
+    }
     let model = AppModel(
         engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
         isSampleData: true)
@@ -250,7 +253,9 @@ private let longFailure =
 }
 
 @Test @MainActor func aCancelKeepsQueuedOnlyWhatWasTicked() async throws {
-    let engine = PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60))
+    // The Wine job waits for the cancel, so every target meets it.
+    let engine = HeldUntilCancelled(
+        inner: PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60)), holds: { _ in true })
     let model = AppModel(
         engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
         cardStore: MemoryCardStore(previewOnDXMTsCard), isSampleData: true)
@@ -264,4 +269,47 @@ private let longFailure =
     // stays queued.
     #expect(model.results.values.filter { $0 == .cancelled }.count > 1)
     #expect(model.queuedSummary == "1 change queued for CrossOver Preview")
+}
+
+/// The sample engine with each job `holds` picks held until the run is
+/// cancelled, then run: every target of it meets the cancel. Without the
+/// hold, a cancel the main actor sends late on a busy Mac lands after the
+/// engine has done a target, which a test would read as the cancel failing.
+private struct HeldUntilCancelled: PatchEngine {
+    let inner: PreviewEngine
+    let holds: @Sendable (Job) -> Bool
+
+    /// The longest a job waits for its cancel before it runs anyway, so a
+    /// test that never cancels fails rather than hangs.
+    private static let longestHold: Duration = .seconds(10)
+    /// How often the hold looks at the cancel.
+    private static let look: Duration = .milliseconds(2)
+
+    func listRunners() async throws -> [Runner] { try await inner.listRunners() }
+    func inspectRunner(at url: URL) async throws -> Runner { try await inner.inspectRunner(at: url) }
+    func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
+    func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        await inner.listGPTKVersions(session: session)
+    }
+    func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> { inner.run(job) }
+
+    func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                let end = ContinuousClock.now + Self.longestHold
+                while holds(job), !cancellation.isCancelled, ContinuousClock.now < end {
+                    try? await Task.sleep(for: Self.look)
+                }
+                do {
+                    for try await event in inner.run(job, cancellation: cancellation) { continuation.yield(event) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }
