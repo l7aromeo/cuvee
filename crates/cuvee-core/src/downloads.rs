@@ -237,7 +237,6 @@ fn fill(staging: &Path, files: &[(&Path, &str)]) -> Result<()> {
     fs::write(&path, record).map_err(io_at(&path))
 }
 
-/// The files an entry's record lists, or why it cannot be read.
 /// Removes `entry`, refused for `why`, and says why it was refused, adding
 /// that it could not be removed when it could not: an entry left there is
 /// found and refused again at every use, and only the log says what to
@@ -264,6 +263,7 @@ fn not_removed(why: &str, error: &io::Error) -> String {
     format!("{why}, and it could not be removed: {error}")
 }
 
+/// The files an entry's record lists, or why it cannot be read.
 fn read_record(entry: &Path) -> std::result::Result<Vec<Expected>, String> {
     let text = fs::read_to_string(entry.join(RECORD))
         .map_err(|error| format!("its record could not be read: {error}"))?;
