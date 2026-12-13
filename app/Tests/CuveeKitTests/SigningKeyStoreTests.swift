@@ -33,8 +33,8 @@ private final class FakeKeychain: Sendable {
                 self.record("find", query)
                 return self.answers.withLock { $0.find }
             },
-            update: { query, data in
-                self.record("update", query.merging([kSecValueData as String: data]) { old, _ in old })
+            update: { query, changes in
+                self.record("update", query.merging(changes) { old, _ in old })
                 return self.answers.withLock { $0.update }
             },
             add: { attributes in
@@ -50,6 +50,7 @@ private final class FakeKeychain: Sendable {
 }
 
 private let key = Data("made-up-key".utf8)
+private let fingerprint = KeychainSigningKeyStore.fingerprint(of: key)
 
 private func store(_ keychain: FakeKeychain) -> KeychainSigningKeyStore {
     KeychainSigningKeyStore(service: "test.service", account: "test.account", keychain: keychain.keychain)
@@ -93,7 +94,11 @@ func aKeychainThatCannotGiveTheKeyFailsWithItsOwnWords(_ status: OSStatus, _ dat
     let keychain = FakeKeychain(.init(update: errSecSuccess))
     try store(keychain).save(key: key)
     #expect(keychain.calls.map(\.call) == ["update"])
-    #expect(keychain.calls.first?.attributes == item.merging([kSecValueData as String: "\(key)"]) { old, _ in old })
+    #expect(
+        keychain.calls.first?.attributes
+            == item.merging([kSecValueData as String: "\(key)", kSecAttrGeneric as String: "\(fingerprint)"]) {
+                old, _ in old
+            })
 }
 
 @Test func aFirstKeyIsAddedForThisMacOnly() throws {
@@ -104,6 +109,7 @@ func aKeychainThatCannotGiveTheKeyFailsWithItsOwnWords(_ status: OSStatus, _ dat
         keychain.calls.last?.attributes
             == item.merging([
                 kSecValueData as String: "\(key)",
+                kSecAttrGeneric as String: "\(fingerprint)",
                 kSecAttrLabel as String: "test.service",
                 kSecAttrAccessible as String: "\(kSecAttrAccessibleWhenUnlockedThisDeviceOnly)",
             ]) { old, _ in old })

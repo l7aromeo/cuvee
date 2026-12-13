@@ -233,17 +233,24 @@ final class MemorySessionStore: SessionStore, @unchecked Sendable {
     }
 }
 
-/// Keeps the session in the user's Keychain as one generic password item,
-/// so the cookies are never written to a plain file.
+/// The session as one generic password item in the user's Keychain, where
+/// Cuvee kept it before its secrets vault. The vault reads it once, to
+/// carry it over, then deletes it (``SecretsVault``).
 public struct KeychainSessionStore: SessionStore {
     /// Keychain service the item is filed under.
     public let service: String
     /// Keychain account of the item; one session per Mac user.
     public let account: String
+    private let keychain: KeychainCalls
 
     public init(service: String, account: String = "developer.apple.com") {
+        self.init(service: service, account: account, keychain: .system)
+    }
+
+    init(service: String, account: String = "developer.apple.com", keychain: KeychainCalls) {
         self.service = service
         self.account = account
+        self.keychain = keychain
     }
 
     /// The store a build of `kind` keeps its session in.
@@ -253,10 +260,7 @@ public struct KeychainSessionStore: SessionStore {
 
     public struct KeychainError: Error, LocalizedError, Equatable {
         public let status: OSStatus
-        public var errorDescription: String? {
-            let message = SecCopyErrorMessageString(status, nil) as String? ?? "unknown error"
-            return "Keychain: \(message) (\(status))"
-        }
+        public var errorDescription: String? { keychainWords(status) }
     }
 
     private var query: [String: Any] {
@@ -268,30 +272,29 @@ public struct KeychainSessionStore: SessionStore {
     }
 
     public func load() throws -> AppleSession? {
-        var item: CFTypeRef?
         var search = query
         search[kSecReturnData as String] = true
         search[kSecMatchLimit as String] = kSecMatchLimitOne
-        let status = SecItemCopyMatching(search as CFDictionary, &item)
+        let (status, data) = keychain.find(search)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = item as? Data else { throw KeychainError(status: status) }
+        guard status == errSecSuccess, let data else { throw KeychainError(status: status) }
         return try JSONDecoder().decode(AppleSession.self, from: data)
     }
 
     public func save(_ session: AppleSession) throws {
         let data = try JSONEncoder().encode(session)
-        let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        let update = keychain.update(query, [kSecValueData as String: data])
         if update == errSecSuccess { return }
         guard update == errSecItemNotFound else { throw KeychainError(status: update) }
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrLabel as String] = service
-        let status = SecItemAdd(add as CFDictionary, nil)
+        let status = keychain.add(add)
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
     public func delete() throws {
-        let status = SecItemDelete(query as CFDictionary)
+        let status = keychain.delete(query)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
     }
 }
