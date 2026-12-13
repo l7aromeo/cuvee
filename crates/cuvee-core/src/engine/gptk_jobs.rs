@@ -285,7 +285,7 @@ impl Engine {
             return Err(Error::Cancelled);
         }
         sink.step(words::KEYCHAIN_STEP);
-        let (chain, _) = signing::load_or_create(&self.paths.signing(), store)?;
+        let chain = self.signing_chain(store, sink)?;
         let mounts = self.paths.mounts();
         for mount in dmg::sweep(&mounts)? {
             sink.log(&words::detached_left_over(&mount.display().to_string()));

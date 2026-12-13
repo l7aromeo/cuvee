@@ -158,6 +158,26 @@ impl RootTrust {
         })
     }
 
+    /// True when the prefix still trusts a root this engine added other
+    /// than `root`: one whose key is named in the record and still holds
+    /// the certificate it names. Such a prefix trusts a chain Cuvee no
+    /// longer signs with.
+    pub(crate) fn trusts_earlier(&self, root: &Certificate) -> Result<bool, String> {
+        let current = thumbprint(root)?;
+        let earlier: Vec<String> = self
+            .added()?
+            .into_iter()
+            .filter(|t| *t != current)
+            .collect();
+        if earlier.is_empty() {
+            return Ok(false);
+        }
+        let Some(mut file) = RegFile::read(&self.user_reg)? else {
+            return Ok(false);
+        };
+        Ok(earlier.iter().any(|t| remove_held(&mut file, t)))
+    }
+
     pub(crate) fn status(&self, root: &Certificate) -> FileReport {
         let state = self.state(root);
         self.report(state.clone(), state, Outcome::Unchanged)

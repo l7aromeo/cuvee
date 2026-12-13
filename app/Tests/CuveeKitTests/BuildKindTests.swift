@@ -173,16 +173,14 @@ func aBuiltAppReadsAsTheKindItsCertificateMakesIt() throws {
     #expect("\(kind)" == signedAppKind)
 }
 
-// MARK: - Where each kind keeps its Apple session
+// MARK: - Where each kind kept its Apple session before the vault
 
 @Test func aReleaseKeepsItsAppleSessionUnderTheAppsService() {
     #expect(AppIdentity.keychainService(for: .release) == "com.cuvee.apple-developer-session")
-    #expect(KeychainSessionStore(for: .release).service == AppIdentity.keychainService)
 }
 
 @Test func aDevelopmentBuildKeepsItsAppleSessionApart() {
     #expect(AppIdentity.keychainService(for: .development) == "com.cuvee.apple-developer-session.development")
-    #expect(KeychainSessionStore(for: .development).service == AppIdentity.keychainService(for: .development))
 }
 
 @Test func everyBuildSharesTheSigningKey() {

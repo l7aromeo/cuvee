@@ -217,15 +217,35 @@ pub(crate) fn find(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Vec<Bottle>>
             });
         }
     };
-    // A folder with a cxbottle.conf of any kind is a bottle; one whose file
-    // cannot be read is listed with the reason rather than left out.
-    let mut bottles: Vec<Bottle> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| fs::symlink_metadata(p.join(CONFIG_FILE)).is_ok())
+    // One whose file cannot be read is listed with the reason rather than
+    // left out.
+    let mut bottles: Vec<Bottle> = bottle_dirs(entries)
         .map(|p| inspect(&p, family).unwrap_or_else(|e| unreadable(&p, &e)))
         .collect();
     bottles.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(bottles)
+}
+
+/// The bottle folders in `dir`, without reading their settings; none when
+/// `dir` is missing.
+pub(crate) fn dirs(dir: &Path) -> Result<Vec<PathBuf>> {
+    match fs::read_dir(dir) {
+        Ok(entries) => Ok(bottle_dirs(entries).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) => Err(Error::Io {
+            path: dir.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// The folders among `entries` with a cxbottle.conf of any kind: bottles.
+fn bottle_dirs(
+    entries: impl Iterator<Item = std::io::Result<fs::DirEntry>>,
+) -> impl Iterator<Item = PathBuf> {
+    entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| fs::symlink_metadata(p.join(CONFIG_FILE)).is_ok())
 }
 
 /// The bottle at `dir` whose settings could not be read, known by its

@@ -1601,24 +1601,33 @@ public final class AppModel {
 
     // MARK: - GPTK and Apple sign-in
 
-    /// Asks the window for Apple's sign-in sheet.
+    /// What the read of the kept session gave.
+    private typealias SessionRead = Result<AppleSession?, any Error>
+
     /// Reads the kept session on a background queue, since the Keychain
     /// call blocks until any prompt is answered. A session signed in while
-    /// it read is newer and stays.
+    /// it read is newer and stays. One that cannot be read leaves the
+    /// window signed out, with the reason in the Log.
     private func loadSession(from store: any SessionStore, patience: Duration) async {
         // Says it waits only if the read has not ended by then.
         Task {
             try? await Task.sleep(for: patience)
             if sessionCheck == .checking { sessionCheck = .waitingForKeychain }
         }
-        let kept = await withCheckedContinuation { (read: CheckedContinuation<AppleSession?, Never>) in
-            DispatchQueue.global(qos: .userInitiated).async { read.resume(returning: try? store.load()) }
+        let read = await withCheckedContinuation { (done: CheckedContinuation<SessionRead, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: Result { try store.load() }) }
         }
-        if appleSession == nil { appleSession = kept }
+        switch read {
+        case .success(let kept):
+            if appleSession == nil { appleSession = kept }
+        case .failure(let error):
+            appendLog("\(Self.sessionNotRead) \(error.localizedDescription)")
+        }
         sessionCheck = .done
         sayGPTKListOffline()
     }
 
+    /// Asks the window for Apple's sign-in sheet.
     public func requestSignIn() {
         // Until the Keychain answers, the user may already be signed in.
         guard sessionCheck == .done else { return }
@@ -2551,6 +2560,11 @@ public final class AppModel {
     /// What a CrossOver's GPTK install waits on without an Apple session:
     /// the download needs one.
     nonisolated public static let signInForGPTK = "Sign in with Apple to install GPTK."
+
+    /// The Log's line when the kept session could not be read at launch,
+    /// before the reason: the window reads as signed out, and a sign-in
+    /// keeps a new session.
+    nonisolated static let sessionNotRead = "Not signed in to Apple Developer:"
 
     /// Why a bottle's GPTK row cannot be ticked while no CrossOver has
     /// Cuvee's GPTK or is ticked to get it: a CrossOver's own GPTK does not

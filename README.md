@@ -178,8 +178,10 @@ Cuvee changes files inside software you installed. Read this before using it.
   `DXMT_ENABLE_NVEXT`), adds Cuvee's root certificate to `user.reg`, and puts
   DLLs into `system32`. Restore takes out only what Cuvee added.
 - **Signing.** Those DLLs are signed by Cuvee's own certificate chain. Its
-  key is made on this Mac when first needed and kept in your Keychain, never
-  synced or written to a file.
+  key is made on this Mac when first needed and kept in Cuvee's secrets
+  file, sealed with a key that only your Keychain holds, never synced.
+  If that key is lost, as after a Keychain reset, the next Apply makes a
+  new chain and moves every bottle that trusted the earlier one to it.
 - **Unknown files.** Anything it does not recognise exactly is left
   untouched and reported as unsupported.
 - **When it waits.** It does not start while the runner, or a Windows
@@ -213,7 +215,11 @@ Cuvee ships no part of CrossOver, Yaagl, the Game Porting Toolkit or DXMT.
 
 - The Game Porting Toolkit is downloaded from Apple under Apple's terms, with
   the account you sign in with on Apple's page. Cuvee never sees your
-  password; it keeps the sign-in cookies in your Keychain.
+  password; it keeps the sign-in cookies in its secrets file, sealed with a
+  key that only your Keychain holds. When that file can't be read, Cuvee
+  shows you signed out and the Log says why. Signing in again starts a new
+  file and keeps the old one beside it; a file from a newer Cuvee is left
+  untouched, and the sign-in lasts until Cuvee quits.
 - Each GPTK build carries Apple's licence in its disk image. Before the
   first install of a build, Cuvee downloads the image and shows the licence
   with Agree and Cancel. Cancel installs nothing and keeps the image, so
@@ -236,9 +242,10 @@ Cuvee ships no part of CrossOver, Yaagl, the Game Porting Toolkit or DXMT.
 - A copy still marked as downloaded runs from a read-only temporary copy.
   Cuvee checks the copy in your folder holds the same code, removes its
   download mark, and opens again from there.
-- After each update macOS asks, once per Keychain item, whether the new
-  version may use the Apple sign-in and the DLL signing key. Enter your login
-  password and choose Always Allow.
+- After each update macOS asks once whether the new version may use the
+  key to Cuvee's secrets. Enter your login password and choose Always
+  Allow. The first version with the secrets file asks up to twice more,
+  once for each Keychain item it moves into the file.
 - The question returns with every update, because Cuvee is not signed by a
   developer Apple has identified.
 

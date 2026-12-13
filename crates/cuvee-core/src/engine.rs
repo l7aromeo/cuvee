@@ -1285,6 +1285,7 @@ impl Engine {
 
 mod dxmt_jobs;
 mod gptk_jobs;
+mod signing_chain;
 
 /// The folders `targets` write into: where each binary and its companions
 /// are replaced. A folder may come more than once; the probe tries each

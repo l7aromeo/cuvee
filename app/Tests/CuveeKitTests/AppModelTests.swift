@@ -612,11 +612,10 @@ private struct CommitsFirstEngine: PatchEngine {
     #expect(session.trustCookies.map(\.domain) == ["idmsa.apple.com"])
 }
 
-/// Writes to the login Keychain under a service name of its own and deletes
-/// it again, to show the store works from this process.
+/// Over a Keychain in memory; KeychainRoundTripTests runs the same on a
+/// real one, in CI only.
 @Test func keychainStoreRoundTrips() throws {
-    let store = KeychainSessionStore(service: "Cuvee test \(UUID().uuidString)", account: "test")
-    defer { try? store.delete() }
+    let store = KeychainSessionStore(service: "com.cuvee.test", account: "test", keychain: ItemKeychain().keychain)
     #expect(try store.load() == nil)
     try store.save(signedIn)
     #expect(try store.load() == signedIn)
@@ -628,6 +627,6 @@ private struct CommitsFirstEngine: PatchEngine {
 }
 
 @Test func deletingASessionThatIsNotStoredSucceeds() {
-    let store = KeychainSessionStore(service: "Cuvee test \(UUID().uuidString)", account: "test")
+    let store = KeychainSessionStore(service: "com.cuvee.test", account: "test", keychain: ItemKeychain().keychain)
     #expect(throws: Never.self) { try store.delete() }
 }

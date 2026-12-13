@@ -128,6 +128,13 @@ pub fn arm_wine(app: &Path, hooked: bool) {
     std::fs::write(wine.join(crate::crossover::ARM_GPTK_HOOK_LIBRARY), library).unwrap();
 }
 
+/// Leaves a throwaway signing chain's root where an engine with `home` as
+/// its home folder keeps its chain.
+pub fn keep_signing_chain(home: &Path) {
+    let paths = crate::Paths::under_home(home);
+    crate::signing::testing::keep_root(&paths.signing(), crate::signing::testing::identity());
+}
+
 /// A made-up CrossOver bundle, `<dir>/Applications/<name>.app` of
 /// `version`, holding CrossOver's own GPTK and its D3DMetal 3 fallback.
 pub fn crossover_bundle(dir: &Path, name: &str, version: &str) -> PathBuf {

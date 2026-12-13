@@ -1,9 +1,10 @@
 import Foundation
 
-/// Where the read of the Apple session kept in the Keychain stands. The
-/// read starts at launch and may wait on a Keychain prompt for as long as
-/// the user takes, so it never holds the window: until it ends, the session
-/// is neither signed in nor signed out, and nothing that needs it acts.
+/// Where the read of the Apple session kept in Cuvee's secrets vault
+/// stands. The read starts at launch and may wait on a Keychain prompt for
+/// the vault's key for as long as the user takes, so it never holds the
+/// window: until it ends, the session is neither signed in nor signed out,
+/// and nothing that needs it acts.
 public enum SessionCheck: Sendable, Equatable {
     /// Reading, for less than ``AppModel/keychainPatience`` so far.
     case checking

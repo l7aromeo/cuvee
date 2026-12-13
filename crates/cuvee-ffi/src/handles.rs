@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cuvee_core as core;
 
+use crate::CuveeEngine;
 use crate::error::{EngineError, KeyStoreError};
 use crate::types::AppleCookie;
 
@@ -64,6 +65,16 @@ impl core::KeyStore for ForeignKeyStore {
     }
 }
 
+#[uniffi::export]
+impl CuveeEngine {
+    /// True when the engine keeps a signing chain. A development build signs
+    /// with the release's key, so it makes no chain of its own while one is
+    /// kept.
+    pub fn has_signing_chain(&self) -> bool {
+        self.engine.has_signing_chain()
+    }
+}
+
 /// Asks a running job to stop. The job stops between steps, never inside
 /// one, so nothing is left half done.
 #[derive(Debug, Default, uniffi::Object)]
@@ -84,3 +95,6 @@ impl CancelToken {
         self.0.is_cancelled()
     }
 }
+
+#[cfg(test)]
+mod tests;

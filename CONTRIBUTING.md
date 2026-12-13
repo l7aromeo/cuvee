@@ -63,7 +63,8 @@ It runs the real engine on a made-up disk: `just sample-disk <scenario>`
 builds one in `$TMPDIR/cuvee-tests/sample/<scenario>`, with runners,
 bottles, GitHub's answers about DXMT and made-up running processes, and
 the engine reads and writes nothing outside it, lists no process of your
-Mac and keeps its signing key in memory, never in the Keychain. Each launch
+Mac and keeps its signing key in memory, never in the Keychain or a
+secrets file. Each launch
 runs on its own copy of the disk, `<pid>-<scenario>` beside it, so it starts
 from the scenario as built whatever an earlier launch applied; a launch
 removes the copies of launches that have ended. Add runner and the bottle
@@ -100,11 +101,14 @@ identity are, and one signed with another certificate, such as
 `just test-signing-certificate`'s. The app tells a release by comparing
 the certificate it is signed with against `signing_certificate_sha1`,
 which `just bundle` writes into its Info.plist. A development build keeps
-its Apple sign-in in a Keychain item of its own, so it starts signed out
-and never reads or deletes the release app's session. It shares the
-signing key with the release, since bottles trust one root. A build signed
-ad hoc is a new app to the Keychain after each rebuild, so the first GPTK
-or DXMT install after a rebuild asks for that key again.
+its Apple sign-in in a secrets file of its own, sealed with a Keychain key
+of its own, so it starts signed out and never reads or deletes the release
+app's session. It signs with the release's key, since bottles trust one
+root, reading it from the copy the release keeps in the Keychain, and
+makes no chain of its own while the release keeps one. A build signed ad
+hoc is a new app to the Keychain after each rebuild, so the first launch
+after a rebuild asks for its secrets key, and the first GPTK or DXMT
+install asks for the signing key's copy.
 
 ## Check a change
 
@@ -191,6 +195,12 @@ keychain trusts, which only CI's throwaway runner makes and trusts:
 `CUVEE_SYSTEM_TRUSTED_ROOT` names that root's folder, and without it the
 test skips, saying so. Never trust a made-up root on a Mac someone uses.
 
+The secrets vault's tests run over a Keychain in memory. The few that use
+the real one write to the login keychain, so they run only where
+`CUVEE_KEYCHAIN_ROUND_TRIP=1`, which CI's Check job sets on its throwaway
+runner; elsewhere they skip, saying so. A local `just check` writes
+nothing to your Keychain.
+
 The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the
 signatures with its `verify`; without it that check is skipped.
@@ -274,10 +284,11 @@ passes with nothing run. CI always runs the whole suite.
 A local `just bundle` or `just dmg` signs the app ad hoc. A release is
 signed with Cuvee's own self-signed certificate, so every version has the
 same designated requirement, the one each Keychain item Cuvee makes trusts.
-The Keychain still asks once per version for each item: an app without an
-Apple Team ID has its items partitioned by its code hash (`cdhash:…`),
-which every build changes, and Always Allow on that prompt lets the new
-version in. Only a Team ID, which an Apple Developer ID brings, avoids it.
+Cuvee keeps its secrets in one file sealed with a key in a single Keychain
+item, and the Keychain still asks once per version for that item: an app
+without an Apple Team ID has its items partitioned by its code hash
+(`cdhash:…`), which every build changes, and Always Allow on that prompt
+lets the new version in. Only a Team ID, which an Apple Developer ID brings, avoids it.
 
 `just signing-keychain <p12> <folder>`, with the `.p12` file's password in
 `CUVEE_SIGNING_P12_PASSWORD`, opens the certificate in a new keychain file,

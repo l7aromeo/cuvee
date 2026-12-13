@@ -106,8 +106,11 @@ extension LaunchArguments {
                 exit(Self.usageExitCode)
             }
         }
+        // One vault for the session and a release's signing key: the read
+        // of the session at launch opens it, so Apply asks nothing more.
+        let vault = SecretsVault(for: .ofThisProcess())
         return AppModel(
-            engine: BackendEngine(), sessionStore: KeychainSessionStore(for: .ofThisProcess()),
+            engine: BackendEngine(vault: vault), sessionStore: VaultSessionStore(vault),
             termsStore: DefaultsTermsStore(),
             cardStore: DefaultsCardStore(), runStore: FileRunStore.inCaches, settings: MacSettings(),
             isSampleData: false)

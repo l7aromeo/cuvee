@@ -73,6 +73,10 @@ jobs:
         env:
           # Every failing test reported, none retried (.config/nextest.toml).
           NEXTEST_PROFILE: ci
+          # The secrets vault's tests on a real Keychain: the runner's login
+          # keychain, which a throwaway runner may write and a contributor's
+          # Mac never does (KeychainRoundTripTests).
+          CUVEE_KEYCHAIN_ROUND_TRIP: "1"
         run: just check
       # Which Rust tests failed, and what each printed.
       - name: Keep the Rust test results
