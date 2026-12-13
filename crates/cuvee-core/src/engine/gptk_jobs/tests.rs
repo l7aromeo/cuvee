@@ -18,7 +18,7 @@ use crate::patch::testing::FakeSigner;
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState, Outcome};
 use crate::signing::testing::{DeniedStore, KEY_READ, Sequence, identity, kept};
-use crate::testing::tempdir;
+use crate::testing::{Immutable, tempdir};
 use crate::testing::{Server, answer, redirect};
 
 /// A bottle's user.reg before anything trusts Cuvee's root.
@@ -1624,6 +1624,42 @@ fn a_kept_image_that_is_not_a_disk_image_or_fails_hdiutil_is_downloaded_again() 
 }
 
 #[test]
+fn a_refused_kept_image_that_cannot_be_removed_says_so() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let engine = f.engine();
+    f.install(
+        &engine,
+        std::slice::from_ref(&app),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    fs::write(kept_image(&f), b"not a disk image").unwrap();
+    record_as_is(&kept_image(&f));
+    let _locked = Immutable::set(&kept_image(&f));
+
+    let sink = Recorder::default();
+    let report = f
+        .install(&engine, &[app], &sink, &CancelToken::new())
+        .unwrap();
+    // The fresh image cannot take the stuck entry's place either, which
+    // the log says too; the install itself goes ahead.
+    assert_eq!(outcomes(&report), [TargetOutcome::Done], "{:?}", sink.lines);
+    assert_eq!(image_downloads(&f), 2);
+    let lines = sink.lines.borrow();
+    let refused = lines
+        .iter()
+        .find(|line| line.starts_with("GPTK 9.0 kept in Downloads was not reused: "))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(
+        refused.contains("GPTK.dmg is not a disk image, and it could not be removed: "),
+        "{refused}"
+    );
+    assert!(refused.ends_with(". It is downloaded again."), "{refused}");
+}
+
+#[test]
 fn an_image_that_is_not_a_disk_image_is_not_kept() {
     let server = apple(b"not a disk image".to_vec());
     let mut f = fixture();
@@ -1665,6 +1701,43 @@ fn only_the_last_two_images_are_kept() {
         .collect();
     kept.sort();
     assert_eq!(kept, ["Second", "Third"]);
+}
+
+#[test]
+fn an_old_image_that_cannot_be_removed_past_the_last_two_says_so() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let engine = f.engine();
+    let install = |name: &str, sink: &Recorder| {
+        engine
+            .install_gptk(
+                &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
+                None,
+                &release_at(&format!("/Developer_Tools/{name}/{name}.dmg")),
+                &mut Fixture::cookies(),
+                sink,
+                &CancelToken::new(),
+            )
+            .unwrap()
+    };
+    install("First", &Recorder::default());
+    install("Second", &Recorder::default());
+    let first = crate::downloads::kept_dir(&f.paths).join("GPTK/First");
+    let _locked = Immutable::set(&first.join(IMAGE_NAME));
+
+    let sink = Recorder::default();
+    let report = install("Third", &sink);
+    assert_eq!(outcomes(&report), [TargetOutcome::Done], "{:?}", sink.lines);
+    assert!(first.exists());
+    let lines = sink.lines.borrow();
+    let left = lines
+        .iter()
+        .find(|line| line.starts_with("GPTK First kept in Downloads "))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(
+        left.contains("is past the last 2 kept, and it could not be removed: "),
+        "{left}"
+    );
 }
 
 #[test]

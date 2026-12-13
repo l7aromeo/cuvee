@@ -17,7 +17,7 @@ use crate::jobs::TargetOutcome;
 use crate::patch::testing::FakeSigner;
 use crate::paths::Paths;
 use crate::signing::testing::{KEY_READ, Sequence, identity, kept};
-use crate::testing::tempdir;
+use crate::testing::{Immutable, tempdir};
 use crate::testing::{Server, answer};
 use crate::{digest, dxmt};
 
@@ -731,6 +731,53 @@ fn a_second_prepare_reuses_the_kept_archive_and_says_so() {
         .join(kept_release(&setup.archive))
         .join(ARCHIVE);
     assert_eq!(fs::read(kept).unwrap(), setup.archive);
+}
+
+#[test]
+fn an_old_build_that_cannot_be_removed_past_the_last_two_says_so() {
+    let setup = Setup::release();
+    let shelf = crate::downloads::kept_dir(&setup.paths).join("DXMT");
+    // Two builds kept before, the older one stuck.
+    let now = std::time::SystemTime::now();
+    for (name, age) in [("v0.70-old", 2), ("v0.72-older", 1)] {
+        let entry = shelf.join(name);
+        fs::create_dir_all(&entry).unwrap();
+        fs::write(entry.join(ARCHIVE), b"archive").unwrap();
+        let record = entry.join("record");
+        fs::write(&record, "").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&record)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(60 * age))
+            .unwrap();
+    }
+    let stuck = shelf.join("v0.70-old");
+    let _locked = Immutable::set(&stuck.join(ARCHIVE));
+
+    let sink = Recorder::new(None);
+    setup
+        .engine()
+        .prepare_dxmt(
+            &DxmtBuild::Release(release(&setup.archive)),
+            &sink,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(stuck.exists());
+    let lines = sink.lines.borrow();
+    let left = lines
+        .iter()
+        .find(|line| line.starts_with("DXMT v0.70-old kept in Downloads "))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(
+        left.contains("is past the last 2 kept, and it could not be removed: "),
+        "{left}"
+    );
+    assert!(
+        left.ends_with(&format!(" Remove {} by hand.", stuck.display())),
+        "{left}"
+    );
 }
 
 #[test]
