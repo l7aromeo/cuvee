@@ -234,6 +234,13 @@ UI tests turn it on without asking, as CI's image does, and
 back. A pull request that changes the window adds UI tests for what it
 changes, and CI runs them all.
 
+While working on one part of the window, run only its tests by naming
+them: a class, as in `just ui-test WindowTests`, or one test, as in
+`just ui-test WindowTests/testName`, and as many as you like in one call.
+Each name goes to xcodebuild as `-only-testing:CuveeUITests/<name>`. A
+name that matches no test fails before any test runs, so a typo never
+passes with nothing run. CI always runs the whole suite.
+
 ## What a change includes
 
 - **Tests.** New behaviour comes with a test, and a fix with a test that
