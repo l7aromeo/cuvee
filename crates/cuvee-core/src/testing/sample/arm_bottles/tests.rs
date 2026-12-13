@@ -2,8 +2,9 @@ use super::*;
 use crate::bottle::Backend;
 use crate::dxmt::{DxmtSource, NvapiIdentity};
 use crate::games_see::{Layer, Verdict};
+use crate::report::Summary;
 use crate::runner::Arch;
-use crate::testing::sample::tests::{built, names, runner};
+use crate::testing::sample::tests::{built, launcher_env, names, runner};
 
 #[test]
 fn arm_bottles_has_one_crossover_running_arm_bottles_with_arm_dxmt_and_one_running_none() {
@@ -136,4 +137,15 @@ fn arm_bottles_has_a_crossover_preview_that_loads_d3dmetal_in_arm_bottles() {
         .unwrap();
     let dxgi = seen.layers.iter().find(|r| r.layer == Layer::Dxgi).unwrap();
     assert_eq!(dxgi.why_unknown, None, "{dxgi:?}");
+}
+
+#[test]
+fn arm_bottles_has_crossover_preview_s_launcher_as_cuvee_0_3_0_left_it() {
+    let (_dir, engine) = built("armBottles");
+    let runners = engine.runners();
+    assert_eq!(
+        launcher_env(runner(&runners, CROSSOVER_PREVIEW)),
+        Summary::PatchedEarlierIdentity
+    );
+    assert_eq!(launcher_env(runner(&runners, CROSSOVER)), Summary::Original);
 }

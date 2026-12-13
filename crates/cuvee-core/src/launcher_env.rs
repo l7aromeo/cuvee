@@ -1,9 +1,10 @@
 //! Starting CrossOver's launcher apps with the bottle's variables.
 //!
 //! A game double-clicked in CrossOver, or opened from its launcher app in
-//! `~/Applications/CrossOver`, starts through that app, whose `Menu
-//! Helper` runs `bin/wine` with `--enable-alt-loader`: Wine then runs the
-//! game inside that `Menu Helper` process, so it keeps one Dock icon. macOS
+//! `~/Applications/CrossOver`, starts through that app, whose helper runs
+//! `bin/wine` with `--enable-alt-loader`: Wine then runs the game inside
+//! that helper's process, so it keeps one Dock icon. The helper is `Menu
+//! Helper`, or `Menu Helper arm64` in an Arm bottle's launcher app. macOS
 //! started the process without the bottle's `[EnvironmentVariables]`, so a
 //! variable read only when a process starts, such as Rosetta's
 //! `ROSETTA_ADVERTISE_AVX`, is lost. Run with Options and Run Command go
@@ -11,7 +12,7 @@
 //!
 //! The patch adds a block to `bin/wine` right after it sets the bottle's
 //! variables. On an alt-loader launch from a bottle that sets any, whose
-//! parent is a launcher app's `Menu Helper`, it reads the environment that
+//! parent is a launcher app's helper, it reads the environment that
 //! parent started with. When a variable is missing there or differs, it
 //! opens a new instance of the app with every variable set (`open -n
 //! --env`) and exits; the new instance runs `bin/wine` again, which then
@@ -28,6 +29,13 @@
 //!    sets, so it cannot loop.
 //! 3. Each variable is passed with the value `bin/wine` gave it, exactly,
 //!    whatever it holds.
+//! 4. The parent is a launcher app's helper only as exactly `Menu Helper`
+//!    or `Menu Helper arm64` in its `Contents/MacOS`; any other name
+//!    carries on as shipped.
+//! 5. A launcher holding the block Cuvee 0.3.0 wrote, which knew only
+//!    `Menu Helper`, reads as patched by an earlier version: turning the
+//!    patch on writes the current block, and turning it off puts the
+//!    original back.
 
 use std::path::PathBuf;
 
@@ -43,7 +51,7 @@ macro_rules! marker {
 
 /// The variable every reopen sets, and the sign a launcher app was
 /// reopened already: a reopen whose variables still read as missing or
-/// different never reopens again. `Menu Helper` hands the game only the
+/// different never reopens again. The helper hands the game only the
 /// variables Wine sends it, so the game never sees this one.
 #[cfg_attr(
     not(test),
@@ -59,6 +67,71 @@ pub(crate) const MARKER: &str = marker!();
 const LAUNCHER_ANCHOR: &str =
     "    CXBottle::set_environment($cxconfig, \"Bottle environment variables\");";
 
+/// The block's lines, with `$helper` the regular expression the launcher
+/// app's helper must match, after `Contents/MacOS/`. Every version's block
+/// is this one with its own `$helper`, so they differ in that alone.
+macro_rules! block {
+    ($helper:literal) => {
+        &[
+            "    # Cuvee: a game double-clicked in CrossOver runs inside its launcher app, which macOS started without",
+            "    # Cuvee: the bottle's variables, so those read only at start, such as ROSETTA_ADVERTISE_AVX, are lost.",
+            "    # Cuvee: the app is opened again with them, once; Menu Helper never passes the marker on to the game.",
+            "    $cuvee::open //= \"/usr/bin/open\"; # Cuvee",
+            "    $cuvee::read_process //= \\&cuvee::read_process; # Cuvee",
+            "    if ($opt_enable_alt_loader) { # Cuvee",
+            "        my $section = $cxconfig->get_section(\"EnvironmentVariables\"); # Cuvee",
+            "        my @names = defined $section ? @{$section->get_field_list()} : (); # Cuvee",
+            "        my ($path, $env) = $cuvee::read_process->(getppid()); # Cuvee",
+            concat!(
+                "        if (@names and $env and @$env and $path =~ m%^(.+\\.app)/Contents/MacOS/",
+                $helper,
+                "$%) { # Cuvee"
+            ),
+            "            my $app = $1; # Cuvee",
+            "            my %had = map { /^([^=]*)=(.*)$/s ? (\"$1\", \"$2\") : () } @$env; # Cuvee",
+            concat!(
+                "            if (!exists $had{",
+                marker!(),
+                "} and grep { !exists $had{$_} or $had{$_} ne ($ENV{$_} // \"\") } @names) { # Cuvee"
+            ),
+            "                my @set = map { (\"--env\", \"$_=\" . ($ENV{$_} // \"\")) } @names; # Cuvee",
+            concat!(
+                "                exit 0 if system($cuvee::open, \"-n\", @set, \"--env\", \"",
+                marker!(),
+                "=1\", $app) == 0; # Cuvee"
+            ),
+            "            } # Cuvee",
+            "        } # Cuvee",
+            "    } # Cuvee",
+            "    sub cuvee::read_process { # Cuvee",
+            "        my ($pid) = @_; # Cuvee",
+            "        my $sys_sysctl = 202; # Cuvee: SYS___sysctl, in macOS's sys/syscall.h",
+            "        my $ctl_kern = 1; # Cuvee: CTL_KERN, in sys/sysctl.h",
+            "        my $kern_procargs2 = 49; # Cuvee: KERN_PROCARGS2: argc, then the path, arguments and environment a process started with",
+            "        my $mib = pack(\"i3\", $ctl_kern, $kern_procargs2, $pid); # Cuvee",
+            "        my $size = pack(\"Q\", 0); # Cuvee",
+            "        return if syscall($sys_sysctl, $mib, 3, 0, $size, 0, 0) != 0; # Cuvee",
+            "        my $buffer = \"\\0\" x unpack(\"Q\", $size); # Cuvee",
+            "        return if syscall($sys_sysctl, $mib, 3, $buffer, $size, 0, 0) != 0; # Cuvee",
+            "        return cuvee::parse_process(substr($buffer, 0, unpack(\"Q\", $size))); # Cuvee",
+            "    } # Cuvee",
+            "    sub cuvee::parse_process { # Cuvee",
+            "        my ($buffer) = @_; # Cuvee",
+            "        return if length($buffer) < 4; # Cuvee",
+            "        my $argc = unpack(\"i\", $buffer); # Cuvee",
+            "        return unless substr($buffer, 4) =~ /^([^\\0]+)\\0+(.*)$/s; # Cuvee",
+            "        my ($path, $rest) = ($1, $2); # Cuvee",
+            "        my @strings = split(/\\0/, $rest, -1); # Cuvee",
+            "        return if $argc < 0 or @strings < $argc; # Cuvee",
+            "        splice @strings, 0, $argc; # Cuvee",
+            "        my @env; # Cuvee",
+            "        for (@strings) { last if $_ eq \"\"; push @env, $_; } # Cuvee",
+            "        return ($path, \\@env); # Cuvee",
+            "    } # Cuvee",
+        ]
+    };
+}
+
 /// The block `bin/wine` gets. Every line carries `# Cuvee` or starts with
 /// it, so none is a line of the vendor's.
 ///
@@ -67,65 +140,20 @@ const LAUNCHER_ANCHOR: &str =
 /// tests set them first to fakes. The reader uses `sysctl(2)` through
 /// Perl's `syscall`, which reads the environment a process started with
 /// exactly; `ps -E` escapes some values and can be fooled by others.
+///
+/// The helper is `Menu Helper`, or `Menu Helper arm64` in an Arm bottle's
+/// launcher app, which holds no other.
 pub(crate) const LAUNCHER_EDIT: Edit = Edit {
     label: "launcher variables",
     anchor: LAUNCHER_ANCHOR,
     anchor_name: "the line that sets the bottle's variables",
     side: Side::After,
-    lines: &[
-        "    # Cuvee: a game double-clicked in CrossOver runs inside its launcher app, which macOS started without",
-        "    # Cuvee: the bottle's variables, so those read only at start, such as ROSETTA_ADVERTISE_AVX, are lost.",
-        "    # Cuvee: the app is opened again with them, once; Menu Helper never passes the marker on to the game.",
-        "    $cuvee::open //= \"/usr/bin/open\"; # Cuvee",
-        "    $cuvee::read_process //= \\&cuvee::read_process; # Cuvee",
-        "    if ($opt_enable_alt_loader) { # Cuvee",
-        "        my $section = $cxconfig->get_section(\"EnvironmentVariables\"); # Cuvee",
-        "        my @names = defined $section ? @{$section->get_field_list()} : (); # Cuvee",
-        "        my ($path, $env) = $cuvee::read_process->(getppid()); # Cuvee",
-        "        if (@names and $env and @$env and $path =~ m%^(.+\\.app)/Contents/MacOS/Menu Helper$%) { # Cuvee",
-        "            my $app = $1; # Cuvee",
-        "            my %had = map { /^([^=]*)=(.*)$/s ? (\"$1\", \"$2\") : () } @$env; # Cuvee",
-        concat!(
-            "            if (!exists $had{",
-            marker!(),
-            "} and grep { !exists $had{$_} or $had{$_} ne ($ENV{$_} // \"\") } @names) { # Cuvee"
-        ),
-        "                my @set = map { (\"--env\", \"$_=\" . ($ENV{$_} // \"\")) } @names; # Cuvee",
-        concat!(
-            "                exit 0 if system($cuvee::open, \"-n\", @set, \"--env\", \"",
-            marker!(),
-            "=1\", $app) == 0; # Cuvee"
-        ),
-        "            } # Cuvee",
-        "        } # Cuvee",
-        "    } # Cuvee",
-        "    sub cuvee::read_process { # Cuvee",
-        "        my ($pid) = @_; # Cuvee",
-        "        my $sys_sysctl = 202; # Cuvee: SYS___sysctl, in macOS's sys/syscall.h",
-        "        my $ctl_kern = 1; # Cuvee: CTL_KERN, in sys/sysctl.h",
-        "        my $kern_procargs2 = 49; # Cuvee: KERN_PROCARGS2: argc, then the path, arguments and environment a process started with",
-        "        my $mib = pack(\"i3\", $ctl_kern, $kern_procargs2, $pid); # Cuvee",
-        "        my $size = pack(\"Q\", 0); # Cuvee",
-        "        return if syscall($sys_sysctl, $mib, 3, 0, $size, 0, 0) != 0; # Cuvee",
-        "        my $buffer = \"\\0\" x unpack(\"Q\", $size); # Cuvee",
-        "        return if syscall($sys_sysctl, $mib, 3, $buffer, $size, 0, 0) != 0; # Cuvee",
-        "        return cuvee::parse_process(substr($buffer, 0, unpack(\"Q\", $size))); # Cuvee",
-        "    } # Cuvee",
-        "    sub cuvee::parse_process { # Cuvee",
-        "        my ($buffer) = @_; # Cuvee",
-        "        return if length($buffer) < 4; # Cuvee",
-        "        my $argc = unpack(\"i\", $buffer); # Cuvee",
-        "        return unless substr($buffer, 4) =~ /^([^\\0]+)\\0+(.*)$/s; # Cuvee",
-        "        my ($path, $rest) = ($1, $2); # Cuvee",
-        "        my @strings = split(/\\0/, $rest, -1); # Cuvee",
-        "        return if $argc < 0 or @strings < $argc; # Cuvee",
-        "        splice @strings, 0, $argc; # Cuvee",
-        "        my @env; # Cuvee",
-        "        for (@strings) { last if $_ eq \"\"; push @env, $_; } # Cuvee",
-        "        return ($path, \\@env); # Cuvee",
-        "    } # Cuvee",
-    ],
+    lines: block!("Menu Helper(?: arm64)?"),
+    earlier: &[BLOCK_0_3_0],
 };
+
+/// The block Cuvee 0.3.0 wrote, which knew only `Menu Helper`.
+const BLOCK_0_3_0: &[&str] = block!("Menu Helper");
 
 /// The launcher script of one CrossOver install.
 #[derive(Debug, Clone)]
@@ -177,9 +205,11 @@ pub(crate) fn set(files: &Files, on: bool, checker: &dyn Checker) -> Report {
             script::LAUNCHER_ENV_EDIT_INDEX,
         )
         .map(|reason| format!("{reason} Nothing was changed.")),
-        (FileState::Patched, false) => script::restorable(&files.script, script::EDITS)
-            .err()
-            .map(|reason| format!("{reason} Nothing was changed.")),
+        (FileState::Patched | FileState::PatchedEarlierIdentity, false) => {
+            script::restorable(&files.script, script::EDITS)
+                .err()
+                .map(|reason| format!("{reason} Nothing was changed."))
+        }
         (_, false) => None,
     };
     if let Some(reason) = refusal {

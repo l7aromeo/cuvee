@@ -16,7 +16,8 @@ pub enum FileState {
     /// refuses to load the file. Apply signs it.
     PatchedUnsigned,
     /// Patched by an earlier tool with an identity that is no longer
-    /// current; apply moves it to the current one.
+    /// current, or, for a script edit, holding the lines an earlier version
+    /// of Cuvee wrote; apply moves it to the current one.
     PatchedEarlierIdentity,
     /// Some sites are patched, some are original.
     PartlyPatched,

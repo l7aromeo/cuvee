@@ -2,9 +2,11 @@
 //! that more than one of Cuvee's patches changes.
 //!
 //! Each patch is an [`Edit`]: lines it writes right before or after an
-//! anchor line, found by its exact text exactly once. The file is read as
-//! its original plus the edits found at their anchors; anything else of
-//! theirs in it makes it a build the engine does not know. One original is
+//! anchor line, found by its exact text exactly once, and the lines earlier
+//! versions of Cuvee wrote there instead. The file is read as its original
+//! plus the edits found at their anchors, each in its current or an earlier
+//! form; anything else of theirs in it makes it a build the engine does not
+//! know. One original is
 //! kept for every edit, and every write builds the file again from it with
 //! each wanted edit at its own anchor, so turning one patch on or off never
 //! touches another's lines.
@@ -14,16 +16,22 @@
 //! 1. The file is UTF-8 with Unix line endings. An edit whose anchor is
 //!    not in it exactly once cannot be placed: that edit is unsupported in
 //!    this build, and the others are read and written as usual.
-//! 2. An edit is there only as its exact lines on its side of its anchor.
-//!    Any line of it found elsewhere, even within another line, makes the
-//!    file unknown, and an unknown file is never written or kept.
-//! 3. The original is the file without the edits found. It is kept only
-//!    from a file holding none, and a kept original that differs from the
-//!    installed file's original is never replaced: the change is refused.
-//! 4. Turning an edit off needs the kept original of this file; without
+//! 2. An edit is there only as the exact lines of one of its forms on its
+//!    side of its anchor. Any line of any form found elsewhere, even within
+//!    another line, makes the file unknown, and an unknown file is never
+//!    written or kept.
+//! 3. An edit in an earlier form reads as patched by an earlier version.
+//!    Turning it on writes the current form; turning it off puts the
+//!    original back.
+//! 4. The original is the file without the edits found, in whatever form.
+//!    It is kept only from a file holding none, and a kept original that
+//!    differs from the installed file's original is never replaced: the
+//!    change is refused.
+//! 5. Turning an edit off needs the kept original of this file; without
 //!    it, the change is refused.
-//! 5. A changed copy is written beside the file, compiled by `perl -c`, and
-//!    renamed over it only if it compiles.
+//! 6. A changed copy is written beside the file, compiled by `perl -c`, and
+//!    renamed over it only if it compiles. Every edit not turned keeps the
+//!    form it was found in.
 
 use crate::fsx::fs;
 use std::path::{Path, PathBuf};
@@ -52,6 +60,39 @@ pub(crate) struct Edit {
     pub anchor_name: &'static str,
     pub side: Side,
     pub lines: &'static [&'static str],
+    /// The lines earlier versions of Cuvee wrote at the same anchor and
+    /// side in place of [`Edit::lines`], so a file holding one reads as
+    /// patched by an earlier version rather than as unknown.
+    pub earlier: &'static [&'static [&'static str]],
+}
+
+impl Edit {
+    /// The lines of `form`; none for an earlier form the edit lacks.
+    fn lines_of(&self, form: Form) -> Option<&'static [&'static str]> {
+        match form {
+            Form::Current => Some(self.lines),
+            Form::Earlier(at) => self.earlier.get(at).copied(),
+        }
+    }
+
+    /// Every form's lines, the current first.
+    fn forms(&self) -> impl Iterator<Item = (Form, &'static [&'static str])> {
+        std::iter::once((Form::Current, self.lines)).chain(
+            self.earlier
+                .iter()
+                .enumerate()
+                .map(|(at, lines)| (Form::Earlier(at), *lines)),
+        )
+    }
+}
+
+/// Which of an edit's forms a script holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// [`Edit::lines`], as this version writes it.
+    Current,
+    /// The entry of [`Edit::earlier`] at this index.
+    Earlier(usize),
 }
 
 /// Every edit the engine writes to `bin/wine`, so each is read apart from
@@ -70,8 +111,9 @@ pub(crate) const LAUNCHER_ENV_EDIT_INDEX: usize = 1;
 pub(crate) struct Reading {
     /// The file without the edits found in it.
     pub original: Vec<u8>,
-    /// For each edit, in the order given, whether the file holds it.
-    pub present: Vec<bool>,
+    /// For each edit, in the order given, the form the file holds it in;
+    /// `None` when it holds none.
+    pub held: Vec<Option<Form>>,
     /// For each edit, in the order given, why it cannot be placed in this
     /// build: its anchor is missing or found more than once.
     pub unplaced: Vec<Option<String>>,
@@ -86,26 +128,26 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
     }
     let lines: Vec<&str> = text.split('\n').collect();
     let mut removed = vec![false; lines.len()];
-    let mut present = Vec::with_capacity(edits.len());
+    let mut held = Vec::with_capacity(edits.len());
     let mut unplaced = Vec::with_capacity(edits.len());
     for edit in edits {
         let anchor = match only_line(&lines, edit) {
             Ok(anchor) => anchor,
             Err(reason) => {
-                present.push(false);
+                held.push(None);
                 unplaced.push(Some(reason));
                 continue;
             }
         };
         unplaced.push(None);
-        let block = block_at(anchor, edit);
-        let held = block
-            .clone()
-            .is_some_and(|block| lines.get(block) == Some(edit.lines));
-        if let (true, Some(block)) = (held, block) {
-            removed[block].fill(true);
+        let found = edit.forms().find_map(|(form, form_lines)| {
+            let block = block_at(anchor, edit.side, form_lines.len())?;
+            (lines.get(block.clone()) == Some(form_lines)).then_some((form, block))
+        });
+        if let Some((_, block)) = &found {
+            removed[block.clone()].fill(true);
         }
-        present.push(held);
+        held.push(found.map(|(form, _)| form));
     }
     let kept: Vec<&str> = lines
         .iter()
@@ -114,7 +156,7 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
         .map(|(line, _)| *line)
         .collect();
     for edit in edits {
-        for line in edit.lines {
+        for line in edit.forms().flat_map(|(_, lines)| lines) {
             if kept.iter().any(|kept| kept.contains(line.trim())) {
                 return Err(format!(
                     "it holds `{}` away from where Cuvee writes it",
@@ -125,7 +167,7 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
     }
     Ok(Reading {
         original: kept.join("\n").into_bytes(),
-        present,
+        held,
         unplaced,
     })
 }
@@ -143,38 +185,46 @@ fn only_line(lines: &[&str], edit: &Edit) -> Result<usize, String> {
     }
 }
 
-/// Where `edit`'s lines sit around the anchor at `anchor`, when the file
-/// has room for them there.
-fn block_at(anchor: usize, edit: &Edit) -> Option<std::ops::Range<usize>> {
-    let len = edit.lines.len();
-    match edit.side {
+/// Where `len` lines on `side` of the anchor at `anchor` sit, when the
+/// file has room for them there.
+fn block_at(anchor: usize, side: Side, len: usize) -> Option<std::ops::Range<usize>> {
+    match side {
         Side::Before => anchor.checked_sub(len).map(|start| start..anchor),
         Side::After => Some(anchor + 1..anchor + 1 + len),
     }
 }
 
-/// `original`, a script holding no edit, with each edit whose entry in
-/// `wanted` is true written at its anchor.
-pub(crate) fn render(original: &[u8], edits: &[&Edit], wanted: &[bool]) -> Result<Vec<u8>, String> {
+/// `original`, a script holding no edit, with each edit written at its
+/// anchor in the form its entry in `wanted` names, and left out where that
+/// is `None`.
+pub(crate) fn render(
+    original: &[u8],
+    edits: &[&Edit],
+    wanted: &[Option<Form>],
+) -> Result<Vec<u8>, String> {
     let reading = read(original, edits)?;
-    if reading.present.iter().any(|&p| p) {
+    if reading.held.iter().any(Option::is_some) {
         return Err("the file to write from holds an edit already".into());
     }
     let text = String::from_utf8(original.to_vec()).map_err(|e| e.to_string())?;
     let mut lines: Vec<&str> = text.split('\n').collect();
-    let mut inserts: Vec<(usize, &Edit)> = Vec::new();
-    for (edit, _) in edits.iter().zip(wanted).filter(|(_, want)| **want) {
+    let mut inserts: Vec<(usize, &[&str])> = Vec::new();
+    for (edit, form) in edits.iter().zip(wanted) {
+        let Some(form) = *form else { continue };
+        let form_lines = edit
+            .lines_of(form)
+            .ok_or_else(|| format!("{} has no form {form:?}", edit.label))?;
         let anchor = only_line(&lines, edit)?;
         let at = match edit.side {
             Side::Before => anchor,
             Side::After => anchor + 1,
         };
-        inserts.push((at, edit));
+        inserts.push((at, form_lines));
     }
     // From the end, so each insert leaves the places of those before it.
     inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    for (at, edit) in inserts {
-        lines.splice(at..at, edit.lines.iter().copied());
+    for (at, form_lines) in inserts {
+        lines.splice(at..at, form_lines.iter().copied());
     }
     Ok(lines.join("\n").into_bytes())
 }
@@ -236,10 +286,10 @@ fn held(reading: &Reading, index: usize) -> FileState {
             reason: reason.clone(),
         };
     }
-    if reading.present.get(index).copied().unwrap_or(false) {
-        FileState::Patched
-    } else {
-        FileState::Original
+    match reading.held.get(index).copied().flatten() {
+        Some(Form::Current) => FileState::Patched,
+        Some(Form::Earlier(_)) => FileState::PatchedEarlierIdentity,
+        None => FileState::Original,
     }
 }
 
@@ -281,7 +331,7 @@ enum Kept {
     Same(Vec<u8>),
     /// An original, but of another build.
     Other,
-    /// A script the engine reads, holding an edit: no original.
+    /// A script the engine reads, holding an edit in any form: no original.
     Edited,
     /// No script the engine reads, for the reason given: perhaps another
     /// build's original, whose anchors the edits do not fit.
@@ -291,7 +341,7 @@ enum Kept {
 fn kept(script: &Script, edits: &[&Edit], original: &[u8]) -> Result<Kept, String> {
     Ok(match load(&script.keep, edits)? {
         None => Kept::None,
-        Some((data, Ok(reading))) if reading.present.iter().all(|&p| !p) => {
+        Some((data, Ok(reading))) if reading.held.iter().all(Option::is_none) => {
             if data == original {
                 Kept::Same(data)
             } else {
@@ -326,13 +376,15 @@ fn kept_refusal(script: &Script, kept: &Kept) -> Option<String> {
 
 /// Why turning `edits[index]` on would be refused for the kept file, told
 /// before anything is written; `None` when it would not, or when the
-/// installed script is missing, unread or holds the edit already.
+/// installed script is missing, unread or holds the edit already in its
+/// current form. An earlier form is written over, so the kept file is
+/// judged as for a script without the edit.
 pub(crate) fn keep_refusal(script: &Script, edits: &[&Edit], index: usize) -> Option<String> {
     let Ok(Some((_, Ok(reading)))) = load(&script.installed, edits) else {
         return None;
     };
     // Held already, or unplaceable, which the file's state tells.
-    if reading.present.get(index).copied() == Some(true)
+    if reading.held.get(index).copied().flatten() == Some(Form::Current)
         || reading.unplaced.get(index).is_some_and(Option::is_some)
     {
         return None;
@@ -398,7 +450,10 @@ fn change(
             });
         }
     };
-    if reading.present.get(index).copied() == Some(on) {
+    // Only the current form is as wanted when turning on; any form is
+    // taken out when turning off.
+    let held = reading.held.get(index).copied().flatten();
+    if held == on.then_some(Form::Current) {
         return Ok(Outcome::Unchanged);
     }
     if let Some(Some(reason)) = reading.unplaced.get(index) {
@@ -433,9 +488,9 @@ fn change(
             });
         }
     };
-    let mut wanted = reading.present.clone();
+    let mut wanted = reading.held.clone();
     if let Some(want) = wanted.get_mut(index) {
-        *want = on;
+        *want = on.then_some(Form::Current);
     }
     let bytes = render(&from, edits, &wanted).map_err(failed)?;
     if bytes == data {

@@ -526,7 +526,10 @@ fn launcher(block: bool, hidden: bool) -> String {
     script::render(
         testing::LAUNCHER.as_bytes(),
         script::EDITS,
-        &[hidden, block],
+        &[
+            hidden.then_some(script::Form::Current),
+            block.then_some(script::Form::Current),
+        ],
     )
     .map(|bytes| String::from_utf8(bytes).unwrap())
     .unwrap()
@@ -673,6 +676,55 @@ fn the_launcher_with_the_block_compiles() {
     let path = dir.path().join("wine");
     fs::write(&path, launcher(true, true)).unwrap();
     assert_eq!(PerlCheck.check(&path), Ok(()));
+}
+
+/// [`testing::LAUNCHER`] as Cuvee 0.3.0 wrote it with the block on,
+/// rendered by 0.3.0's own code.
+const WRITTEN_BY_0_3_0: &str = include_str!("written_by_0_3_0.pl");
+
+#[test]
+fn the_earlier_block_is_what_0_3_0_wrote_byte_for_byte() {
+    let rendered = script::render(
+        testing::LAUNCHER.as_bytes(),
+        script::EDITS,
+        &[None, Some(script::Form::Earlier(0))],
+    )
+    .unwrap();
+    assert_eq!(String::from_utf8(rendered).unwrap(), WRITTEN_BY_0_3_0);
+}
+
+#[test]
+fn a_launcher_holding_0_3_0_s_block_reads_patched_by_an_earlier_version() {
+    let setup = Setup::new(WRITTEN_BY_0_3_0);
+    let report = status(&setup.files);
+    assert_eq!(
+        report.files[0].after,
+        FileState::PatchedEarlierIdentity,
+        "{report:?}"
+    );
+}
+
+#[test]
+fn turning_it_on_over_0_3_0_s_block_writes_the_current_one() {
+    let setup = Setup::new(WRITTEN_BY_0_3_0);
+    let report = setup.set(true);
+    assert_eq!(report.outcome, Outcome::Patched, "{report:?}");
+    assert_eq!(setup.installed(), launcher(true, false));
+}
+
+#[test]
+fn turning_it_off_over_0_3_0_s_block_puts_the_original_back() {
+    let setup = Setup::new(WRITTEN_BY_0_3_0);
+    // Without the original, it is refused before the launcher is read for
+    // writing, as for the current block.
+    let reason = refusal(&setup.set(false)).to_owned();
+    assert!(reason.contains("no original of it was kept"), "{reason}");
+    assert!(reason.ends_with("Nothing was changed."), "{reason}");
+    fs::create_dir_all(setup.files.script.keep.parent().unwrap()).unwrap();
+    fs::write(&setup.files.script.keep, testing::LAUNCHER).unwrap();
+    let report = setup.set(false);
+    assert_eq!(report.outcome, Outcome::Removed, "{report:?}");
+    assert_eq!(setup.installed(), testing::LAUNCHER);
 }
 
 #[test]
