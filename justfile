@@ -340,14 +340,38 @@ ui-test-build: (ffi "release")
 # Drives build/Cuvee.app on sample data through its window, as a user does,
 # with the UI tests in app/UITests. They take over the mouse and keyboard
 # while they run, and macOS asks once for the password that allows UI
-# automation, unless it was turned on without one (CONTRIBUTING.md).
-[doc("Drives the app's window on sample data; takes over the screen.")]
-ui-test: bundle ui-test-build sample-disks
+# automation, unless it was turned on without one (CONTRIBUTING.md). With no
+# names it runs every test, as CI does; with names, only those: a class,
+# such as `just ui-test WindowTests`, or one test, as
+# `WindowTests/testName`.
+[doc("Drives the app's window on sample data; takes over the screen. Names pick the tests.")]
+[positional-arguments]
+ui-test *names: bundle ui-test-build sample-disks
     #!/usr/bin/env bash
     set -euo pipefail
+    only=()
+    for name in "$@"; do only+=("-only-testing:CuveeUITests/$name"); done
+    # xcodebuild runs nothing and succeeds for a name that matches no test,
+    # so each name must match one of the tests the names enable first.
+    if (($# > 0)); then
+        listed={{ui_test_build}}/named-tests.json
+        # xcodebuild refuses to write over an earlier list.
+        rm -f "$listed"
+        xcodebuild test-without-building -project {{ui_test_project}} -scheme CuveeUITests -destination '{{ui_test_destination}}' -derivedDataPath {{ui_test_build}} -enumerate-tests -test-enumeration-format json -test-enumeration-style flat -test-enumeration-output-path "$listed" -quiet "${only[@]}"
+        unknown=0
+        for name in "$@"; do
+            if ! jq -e --arg id "CuveeUITests/$name" '[.values[].enabledTests[].identifier] | any(. == $id or . == $id + "()" or startswith($id + "/"))' "$listed" > /dev/null; then
+                echo "No UI test is named $name." >&2
+                unknown=1
+            fi
+        done
+        ((unknown == 0)) || exit 1
+    fi
     rm -rf {{ui_test_build}}/results.xcresult
-    # xcodebuild passes TEST_RUNNER_ variables to the tests, without the prefix.
-    TEST_RUNNER_CUVEE_APP="$PWD/build/Cuvee.app" xcodebuild test-without-building -project {{ui_test_project}} -scheme CuveeUITests -destination '{{ui_test_destination}}' -derivedDataPath {{ui_test_build}} -resultBundlePath {{ui_test_build}}/results.xcresult
+    # xcodebuild passes TEST_RUNNER_ variables to the tests, without the
+    # prefix. bash 3.2, macOS's own, calls an empty array unbound under
+    # set -u, hence the ${only[@]+…} form.
+    TEST_RUNNER_CUVEE_APP="$PWD/build/Cuvee.app" xcodebuild test-without-building -project {{ui_test_project}} -scheme CuveeUITests -destination '{{ui_test_destination}}' -derivedDataPath {{ui_test_build}} -resultBundlePath {{ui_test_build}}/results.xcresult ${only[@]+"${only[@]}"}
 
 # Redraws Cuvee's artwork into assets/brand with meo-canvas: the app icon's
 # Icon Composer document, the animated icon and the README banners.
