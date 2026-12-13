@@ -185,6 +185,12 @@ the made-up GPTK image, is made once per run in
 test's folder once that process has ended. A run whose tests all end leaves
 only that folder there, until the next run removes it.
 
+One download test checks that a root macOS trusts on top of its own list,
+as one added to the Keychain is, is trusted. It needs a root the System
+keychain trusts, which only CI's throwaway runner makes and trusts:
+`CUVEE_SYSTEM_TRUSTED_ROOT` names that root's folder, and without it the
+test skips, saying so. Never trust a made-up root on a Mac someone uses.
+
 The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the
 signatures with its `verify`; without it that check is skipped.

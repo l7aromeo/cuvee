@@ -32,6 +32,27 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The tools `just check` needs, shared with the release job.
       - uses: ./.github/actions/check-tools
+      # Downloads must trust a root that macOS trusts on top of its own list,
+      # such as one an employer adds to the Keychain. A test checks that with
+      # a root made here and trusted system-wide (CUVEE_SYSTEM_TRUSTED_ROOT),
+      # which only a throwaway runner may do: the key never leaves the job.
+      # The named curve, not explicit parameters, is what macOS accepts, and
+      # a subject key identifier lets it link the test's leaf to the root.
+      # Two days outlast the job.
+      - name: Trust a made-up root system-wide for the trust test
+        run: |
+          root="$RUNNER_TEMP/system-trusted-root"
+          mkdir "$root"
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+            -pkeyopt ec_param_enc:named_curve -out "$root/root.key"
+          openssl req -x509 -new -key "$root/root.key" -out "$root/root.pem" -days 2 \
+            -subj "/CN=Made-up root for Cuvee's CI" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" \
+            -addext "subjectKeyIdentifier=hash"
+          sudo security add-trusted-cert -d -r trustRoot \
+            -k /Library/Keychains/System.keychain "$root/root.pem"
+          echo "CUVEE_SYSTEM_TRUSTED_ROOT=$root" >> "$GITHUB_ENV"
       - name: Lint, Rust tests, Swift tests, changelog
         env:
           # Every failing test reported, none retried (.config/nextest.toml).

@@ -1,15 +1,17 @@
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose, SanType,
+    Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use rustls::crypto::aws_lc_rs;
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::Acceptor;
 use rustls::{NamedGroup, ServerConfig, ServerConnection, StreamOwned};
@@ -35,6 +37,14 @@ const CHUNKED_FIRST_PART: usize = 1;
 /// How long the server waits between parts of an answer, or the client
 /// between requests: long enough for the part before to arrive alone.
 const PAUSE: Duration = Duration::from_millis(200);
+/// Names a folder holding a root the System keychain trusts, as
+/// [`ROOT_CERTIFICATE`] and [`ROOT_KEY`]. CI's Check job makes and trusts
+/// one; on a Mac someone uses it stays unset, since trusting a root there
+/// would change that Mac.
+const SYSTEM_TRUSTED_ROOT: &str = "CUVEE_SYSTEM_TRUSTED_ROOT";
+/// The root's certificate and its key, PEM, in that folder.
+const ROOT_CERTIFICATE: &str = "root.pem";
+const ROOT_KEY: &str = "root.key";
 /// How long the made-up certificates stay valid: macOS refuses a TLS
 /// certificate valid for longer than 825 days.
 const VALIDITY: time::Duration = time::Duration::days(30);
@@ -46,6 +56,7 @@ struct Chain {
     key: PrivatePkcs8KeyDer<'static>,
 }
 
+/// A made-up root and a certificate it issued.
 fn chain() -> Chain {
     let now = OffsetDateTime::now_utc();
     let mut root = CertificateParams::default();
@@ -56,7 +67,21 @@ fn chain() -> Chain {
     root.not_before = now - time::Duration::DAY;
     root.not_after = now + VALIDITY;
     let root = CertifiedIssuer::self_signed(root, KeyPair::generate().unwrap()).unwrap();
+    issued_by(root.der().clone(), &root)
+}
 
+/// The root CI made in `dir` and the System keychain trusts, and a
+/// certificate it issued.
+fn chain_from(dir: &Path) -> Chain {
+    let pem = std::fs::read_to_string(dir.join(ROOT_CERTIFICATE)).unwrap();
+    let key = KeyPair::from_pem(&std::fs::read_to_string(dir.join(ROOT_KEY)).unwrap()).unwrap();
+    let root = CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+    issued_by(root, &Issuer::from_ca_cert_pem(&pem, key).unwrap())
+}
+
+/// `root` and a certificate for 127.0.0.1 that `issuer`, its key, signed.
+fn issued_by(root: CertificateDer<'static>, issuer: &Issuer<'_, KeyPair>) -> Chain {
+    let now = OffsetDateTime::now_utc();
     let key = KeyPair::generate().unwrap();
     let mut leaf = CertificateParams::default();
     leaf.subject_alt_names = vec![SanType::IpAddress(Ipv4Addr::LOCALHOST.into())];
@@ -64,9 +89,9 @@ fn chain() -> Chain {
     leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     leaf.not_before = now - time::Duration::DAY;
     leaf.not_after = now + VALIDITY;
-    let leaf = leaf.signed_by(&key, &root).unwrap();
+    let leaf = leaf.signed_by(&key, issuer).unwrap();
     Chain {
-        root: root.der().clone(),
+        root,
         leaf: leaf.der().clone(),
         key: PrivatePkcs8KeyDer::from(key.serialize_der()),
     }
@@ -455,4 +480,22 @@ fn a_response_closed_in_its_head_fails_as_cut_off() {
         matches!(&error, ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof),
         "{error:?}"
     );
+}
+
+#[test]
+fn a_root_only_macos_trust_supplies_is_trusted() {
+    let Some(dir) = std::env::var_os(SYSTEM_TRUSTED_ROOT) else {
+        eprintln!(
+            "SKIPPED a_root_only_macos_trust_supplies_is_trusted: {SYSTEM_TRUSTED_ROOT} is not set (CI sets it)"
+        );
+        return;
+    };
+    let chain = chain_from(Path::new(&dir));
+    let server = TlsServer::start(&[POST_QUANTUM], OnMlKem::Answer, &chain);
+    // The production verifier, given no root: only macOS's trust has it.
+    let agent = agent_with(Handshake::new(socket()), CONNECT, STALL);
+    let (body, lines) = fetch(&agent, &server.url());
+    assert_eq!(body.unwrap(), BODY);
+    assert_eq!(server.agreed(), [POST_QUANTUM]);
+    assert!(lines.is_empty(), "{lines:?}");
 }
