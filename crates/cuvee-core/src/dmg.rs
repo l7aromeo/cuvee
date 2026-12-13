@@ -326,11 +326,43 @@ pub(crate) mod testing {
         let output = command.output().unwrap();
         assert!(
             output.status.success(),
-            "{command:?} failed ({}): {} {}",
+            "{command:?} failed ({}): {} {}{}",
             output.status,
             String::from_utf8_lossy(&output.stdout).trim(),
-            String::from_utf8_lossy(&output.stderr).trim()
+            String::from_utf8_lossy(&output.stderr).trim(),
+            paths_when_failed(&command)
         );
+    }
+
+    /// Which of the absolute paths among `command`'s arguments are gone,
+    /// each from its highest missing folder on, or that none is: hdiutil
+    /// fails with "No such file or directory" and names no path. Read
+    /// right after the failure, so a folder another process removed shows
+    /// as gone, and one the tool merely could not reach does not. Empty
+    /// when the command names no path.
+    fn paths_when_failed(command: &Command) -> String {
+        let paths: Vec<&Path> = command
+            .get_args()
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .collect();
+        if paths.is_empty() {
+            return String::new();
+        }
+        let gone: Vec<String> = paths
+            .iter()
+            .filter_map(|path| {
+                // A link counts as there even when what it leads to is not.
+                let missing = |path: &&Path| std::fs::symlink_metadata(path).is_err();
+                let highest = path.ancestors().take_while(missing).last()?;
+                Some(format!("{}, from {} on", path.display(), highest.display()))
+            })
+            .collect();
+        if gone.is_empty() {
+            "\nEvery path it was given was there when it failed.".to_owned()
+        } else {
+            format!("\nGone when it failed: {}.", gone.join("; "))
+        }
     }
 
     /// An HFS+ image of the folder `build` fills, in `dir`. Apple's GPTK

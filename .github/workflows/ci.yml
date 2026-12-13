@@ -109,16 +109,17 @@ jobs:
       - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
           tool: just
-      # Records what mounts and unmounts disk images, kept only if the job
-      # fails (#251).
+      # Records what mounts and unmounts disk images and what removes or
+      # renames files, kept only if the job fails (#251).
       - name: Watch disk events
         run: tools/ci/watch-disks.sh start "$RUNNER_TEMP/disk-events"
       - name: Pack the DMG and check it
         run: just dmg && just check-dmg
       - name: Drive the window on sample data (UI tests)
         run: just ui-test
-      # What detached a disk image, when one vanished (#251): only when the
-      # job failed, and kept one day, as the artifact is public.
+      # What detached a disk image or removed a file, when one vanished
+      # (#251): only when the job failed, and kept one day, as the artifact
+      # is public.
       - name: Keep the disk events
         if: failure()
         run: tools/ci/watch-disks.sh stop "$RUNNER_TEMP/disk-events"

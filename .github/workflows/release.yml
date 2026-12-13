@@ -55,8 +55,8 @@ jobs:
             echo "::error::signing_certificate_sha1 in the justfile is empty; the release could not be checked against Cuvee's certificate."
             exit 1
           fi
-      # Records what mounts and unmounts disk images, kept only if the job
-      # fails (#251).
+      # Records what mounts and unmounts disk images and what removes or
+      # renames files, kept only if the job fails (#251).
       - name: Watch disk events
         run: tools/ci/watch-disks.sh start "$RUNNER_TEMP/disk-events"
       - name: Lint, Rust tests, Swift tests, changelog
@@ -86,8 +86,9 @@ jobs:
           gh release create "${TAG}" --draft --verify-tag \
             --title "Cuvee ${version}" --notes-file "${RUNNER_TEMP}/notes.md" \
             "build/Cuvee-${version}.dmg" "build/Cuvee-${version}.dmg.sha256" build/appcast.xml
-      # What detached a disk image, when one vanished (#251): only when the
-      # job failed, and kept one day, as the artifact is public.
+      # What detached a disk image or removed a file, when one vanished
+      # (#251): only when the job failed, and kept one day, as the artifact
+      # is public.
       - name: Keep the disk events
         if: failure()
         run: tools/ci/watch-disks.sh stop "$RUNNER_TEMP/disk-events"
