@@ -1,0 +1,6 @@
+[env]
+# aws-lc-sys links an AWS-LC it finds installed on the build machine
+# (OPENSSL_DIR, pkg-config) rather than building its own. That library
+# would be a dylib outside the app bundle, so every build compiles AWS-LC
+# from source and links it into the engine.
+AWS_LC_SYS_USE_SYSTEM = "0"

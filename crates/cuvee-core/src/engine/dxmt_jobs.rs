@@ -86,7 +86,7 @@ use crate::jobs::{
     self, CancelToken, DxmtBottleResult, DxmtBottles, DxmtJobReport, DxmtRunnerResult, JobSink,
     TargetOutcome,
 };
-use crate::net::{Download, DownloadProgress};
+use crate::net::{self, Download, DownloadProgress};
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState};
 use crate::runner::{Arch, RunnerKind};
@@ -803,7 +803,7 @@ impl Engine {
                 ControlFlow::Continue(())
             }
         };
-        let download = match build {
+        let download = net::logging(&|line| sink.log(line), || match build {
             DxmtBuild::Release(release) => {
                 self.github
                     .download_release(release, &work.archives[0].0, &mut progress)
@@ -815,7 +815,7 @@ impl Engine {
                 work.archives.get(2).map(|(arm64, _, _)| arm64.as_path()),
                 &mut progress,
             ),
-        }
+        })
         .map_err(|error: GithubError| DxmtError::from(error))?;
         if download == Download::Cancelled {
             return Err(Error::Cancelled);

@@ -67,7 +67,7 @@ use crate::jobs::{
     self, CancelToken, GptkBottleResult, GptkBottles, GptkInstallResult, GptkJobReport, JobSink,
     TargetOutcome,
 };
-use crate::net::Download;
+use crate::net::{self, Download};
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState};
 use crate::runner::{Arch, RunnerKind};
@@ -395,13 +395,15 @@ impl Engine {
         cancel: &CancelToken,
     ) -> Result<()> {
         sink.step(words::DOWNLOADING);
-        let download = self.apple.download(cookies, release, to, &mut |progress| {
-            sink.progress(progress.received, progress.total);
-            if cancel.is_cancelled() {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
+        let download = net::logging(&|line| sink.log(line), || {
+            self.apple.download(cookies, release, to, &mut |progress| {
+                sink.progress(progress.received, progress.total);
+                if cancel.is_cancelled() {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
         })?;
         if download == Download::Cancelled {
             return Err(Error::Cancelled);
