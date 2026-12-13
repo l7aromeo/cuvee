@@ -54,8 +54,11 @@ final class GPTKLicenceTests: UITestCase {
         XCTAssertTrue(reason.waitForExistence(timeout: Self.timeout), "no reason GPTK was left out")
         XCTAssertEqual(box.value as? Int, 1, "the GPTK row was unticked")
 
-        // Apply shows it again, from the image kept, and Agree goes on.
+        // Apply shows it again, from the image kept, and Return agrees
+        // there even once the licence's text is clicked into, as a user
+        // does to scroll or select it.
         sheet = applyToTheLicence(in: app, acceptingTerms: false)
+        sheet.textViews.firstMatch.click()
         app.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(sheet.waitForNonExistence(timeout: Self.timeout))
         XCTAssertTrue(reason.waitForNonExistence(timeout: Self.timeout), "GPTK is still left out")

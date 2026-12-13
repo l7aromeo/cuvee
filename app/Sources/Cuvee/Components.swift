@@ -294,6 +294,7 @@ struct LicenceSheetItem: Identifiable {
 }
 
 /// A licence's text, read-only and selectable, scrolling inside its frame.
+/// Return and Esc answer the sheet even once the text is clicked into.
 struct LicenceTextView: NSViewRepresentable {
     let text: NSAttributedString
 
@@ -301,7 +302,7 @@ struct LicenceTextView: NSViewRepresentable {
     private static let inset = NSSize(width: 10, height: 10)
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = SheetTextView.scrollableTextView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         if let view = scroll.documentView as? NSTextView {

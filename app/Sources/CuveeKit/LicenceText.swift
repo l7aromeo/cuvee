@@ -33,3 +33,22 @@ public enum LicenceText {
         return NSFont(descriptor: descriptor, size: size) ?? system
     }
 }
+
+/// The text view a sheet shows long text in, such as Apple's licence:
+/// read-only, and passing Return, Enter and Esc to the sheet's buttons.
+/// A plain read-only text view clicked into takes Return for itself and
+/// drops the focus, so the default button would not answer it.
+public final class SheetTextView: NSTextView {
+    /// The keys a sheet's default and cancel buttons answer: Return, the
+    /// keypad's Enter and Esc.
+    static let buttonKeys: Set<String> = ["\r", "\u{3}", "\u{1b}"]
+
+    public override func keyDown(with event: NSEvent) {
+        if let key = event.charactersIgnoringModifiers, Self.buttonKeys.contains(key),
+            window?.performKeyEquivalent(with: event) == true
+        {
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
