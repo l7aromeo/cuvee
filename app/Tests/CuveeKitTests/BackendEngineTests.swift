@@ -1029,3 +1029,25 @@ func whetherArmBottlesRunD3DMetalComesAcrossFromTheEngine(hooked: Bool, servesAr
     #expect(mapped.d3dmetalInArm == hooked)
     #expect(mapped.gptkServesArm == servesArm)
 }
+
+/// Whether an Arm bottle keeps CrossOver's own DXMT Arm files or takes the
+/// same build comes from the engine's read of the folder's arm64 files;
+/// a folder without them gives the window no Arm side.
+@Test(arguments: [
+    (
+        DxmtArmView?.some(DxmtArmView(nvapi: .asShipped(why: "made up"), d3d12: false, crossoverSOwn: true)),
+        DXMTArmSide?.some(.crossOversOwn)
+    ),
+    (DxmtArmView(nvapi: .asShipped(why: "made up"), d3d12: false, crossoverSOwn: false), .sameBuild),
+    (nil, nil),
+])
+func aDXMTBuildsArmSideComesAcrossFromTheEngine(arm64: DxmtArmView?, expected: DXMTArmSide?) {
+    let runner = CuveeBackend.Runner(
+        kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: nil,
+        wine: report(.original), card: nil, earlierCard: nil, gptk: [], dxmtPresent: true, armBottles: true,
+        d3dmetalInArm: false, renderBackend: nil, wineloader: nil, launcherEnv: nil, blockers: [])
+    let dxmt = DxmtView(
+        dir: "/Apps/CrossOver.app/lib/dxmt", source: .vendor, nvapi: .asShipped(why: "made up"), d3d12: false,
+        originalKept: false, arm64: arm64, dlls: [])
+    #expect(BackendEngine.runner(runner, dxmt: .success(dxmt)).dxmtArm == expected)
+}
