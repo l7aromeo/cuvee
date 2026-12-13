@@ -1484,6 +1484,65 @@ fn a_release_is_kept_once_an_install_keeps_its_image() {
     assert!(kept_image(&f).exists());
 }
 
+/// Ejects every image mounted under its folder, as macOS or another app
+/// may while one is checked, and then fails as `codesign` does on files gone.
+struct EjectsImages(PathBuf);
+
+impl Verifier for EjectsImages {
+    fn verify_apple(&self, _framework: &Path) -> std::result::Result<(), String> {
+        for mount in dmg::testing::mounts_under(&self.0) {
+            dmg::detach(&mount).unwrap();
+        }
+        Err("made-up: no such file".into())
+    }
+}
+
+#[test]
+fn an_image_ejected_while_it_is_checked_stops_the_job_saying_so() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let engine = f
+        .engine()
+        .with_verifier(Box::new(EjectsImages(f.paths.mounts())));
+    let error = f
+        .install(&engine, &[app], &Recorder::default(), &CancelToken::new())
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Payload(PayloadError::Ejected)),
+        "{error:?}"
+    );
+    assert_eq!(
+        dmg::testing::mounts_under(&f.paths.mounts()),
+        Vec::<PathBuf>::new()
+    );
+}
+
+#[test]
+fn a_kept_image_ejected_while_it_is_checked_stops_the_job_and_stays_kept() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    f.install(
+        &f.engine(),
+        std::slice::from_ref(&app),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let engine = f
+        .engine()
+        .with_verifier(Box::new(EjectsImages(f.paths.mounts())));
+    let sink = Recorder::default();
+    let error = f
+        .install(&engine, &[app], &sink, &CancelToken::new())
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Payload(PayloadError::Ejected)),
+        "{error:?}"
+    );
+    assert_eq!(fs::read(kept_image(&f)).unwrap(), image());
+    assert_eq!(image_downloads(&f), 1, "{:?}", sink.lines);
+}
+
 #[test]
 fn a_kept_image_changed_since_is_refused_and_downloaded_again() {
     let f = fixture();

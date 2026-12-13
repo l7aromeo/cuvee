@@ -98,6 +98,15 @@ impl Attached {
         &self.mount_point
     }
 
+    /// Whether the image is still mounted where it was attached, told by
+    /// its folder's device differing from its parent's as in [`sweep`].
+    /// macOS or another app may eject it at any time.
+    pub(crate) fn is_mounted(&self) -> bool {
+        let device = |path: &Path| fs::metadata(path).map(|m| m.dev()).ok();
+        let own = device(&self.mount_point);
+        own.is_some() && own != self.mount_point.parent().and_then(device)
+    }
+
     /// Detaches the image, reporting a failure the drop would only try.
     pub(crate) fn detach(mut self) -> Result<(), DmgError> {
         self.attached = false;

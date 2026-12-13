@@ -627,6 +627,34 @@ fn opened_then_ejected(dir: &Path) -> Payload {
 }
 
 #[test]
+fn opening_an_image_ejected_since_it_was_attached_says_so() {
+    let dir = tempdir();
+    let image = make_image(dir.path(), "GPTK", |source| {
+        arm_payload_tree(source, NVNGX_ON_METALFX);
+    });
+    let attached = Attached::attach(&image, &dir.path().join("mounts")).unwrap();
+    crate::dmg::detach(attached.mount_point()).unwrap();
+    assert_eq!(
+        Payload::open_attached(&attached, &Accept),
+        Err(PayloadError::Ejected)
+    );
+}
+
+#[test]
+fn an_image_still_attached_is_refused_for_what_it_holds() {
+    let dir = tempdir();
+    let image = make_image(dir.path(), "GPTK", |source| {
+        fs::create_dir_all(source.join("lib")).unwrap();
+    });
+    let attached = Attached::attach(&image, &dir.path().join("mounts")).unwrap();
+    assert_eq!(
+        Payload::open_attached(&attached, &Accept),
+        Err(PayloadError::Missing(EXTERNAL))
+    );
+    attached.detach().unwrap();
+}
+
+#[test]
 fn copying_from_an_image_ejected_since_it_was_opened_says_so() {
     let dir = tempdir();
     let payload = opened_then_ejected(dir.path());

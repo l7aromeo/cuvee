@@ -104,6 +104,16 @@ fn an_image_with_a_file_open_in_it_is_still_detached() {
 }
 
 #[test]
+fn an_image_ejected_elsewhere_is_no_longer_mounted() {
+    let dir = tempdir();
+    let image = make_image(dir.path(), "Ejected", note);
+    let attached = Attached::attach(&image, &dir.path().join("mounts")).unwrap();
+    assert!(attached.is_mounted());
+    detach(attached.mount_point()).unwrap();
+    assert!(!attached.is_mounted());
+}
+
+#[test]
 fn detaching_an_image_ejected_elsewhere_reports_the_failure() {
     let dir = tempdir();
     let image = make_image(dir.path(), "Ejected", note);
