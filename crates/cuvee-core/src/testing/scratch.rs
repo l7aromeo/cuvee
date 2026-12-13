@@ -244,10 +244,10 @@ fn remove(root: &Path, folder: &Path, own: u32) {
 /// `-force` too), as claiming does, so the volume is unmounted by its mount
 /// point first and its image ejected by device after. The image is ejected
 /// only once that unmount succeeded: until it is ejected, the image keeps
-/// the device, so it cannot name another disk by then. The sweep detaches on its own rather
-/// than through [`dmg::detach`], the code under test, so that what a broken
-/// build of that leaves, such as a mutant's, the next build's sweep still
-/// clears.
+/// the device, so it cannot name another disk by then. The sweep detaches
+/// on its own rather than through [`dmg::detach`], the code under test, so
+/// that what a broken build of that leaves, such as a mutant's, the next
+/// build's sweep still clears.
 fn detach(volume: &Volume) {
     let unmounted = Command::new(UMOUNT)
         .arg(FORCE)

@@ -198,8 +198,8 @@ The disk image tests make small HFS+ images of made-up files with
 `hdiutil`, as Apple's GPTK image is (`diskutil image` makes no HFS+), and
 compress them with `diskutil image create`. They attach them side by side,
 each under its own temporary folder, with `hdiutil`, which checks an image's
-checksums, and eject them with `diskutil`. They detach every image they attach; one left behind by an
-interrupted run is detached by the next run.
+checksums, and eject them with `diskutil`. They detach every image they
+attach; one left behind by an interrupted run is detached by the next run.
 
 `just ax-probe` presses the sample window's sidebar rows through the
 accessibility API, as VoiceOver does, and fails on one that ignores the
