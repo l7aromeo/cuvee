@@ -1,13 +1,21 @@
-//! The HTTP transport every client of the engine uses: macOS's own TLS and
-//! trust store, redirects left to the client so it can check every hop,
-//! and statuses returned as answers rather than errors.
+//! The HTTP transport every client of the engine uses: TLS that agrees
+//! keys with ML-KEM and trusts what macOS trusts ([`tls`]), redirects left
+//! to the client so it can check every hop, and statuses returned as
+//! answers rather than errors.
+
+mod tls;
+
+pub(crate) use tls::logging;
 
 use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ureq::middleware::MiddlewareNext;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::transport::{
+    ChainedConnector, ConnectProxyConnector, Connector, TcpConnector,
+};
 use ureq::{Agent, Body, SendBody};
 
 /// Time to connect, and to receive a response's head. The body of a large
@@ -59,23 +67,33 @@ impl Drop for Part {
     }
 }
 
+/// How a connection reaches the server before TLS: through the proxy the
+/// environment names, if any, else directly, as ureq's own default does.
+type Socket = ChainedConnector<(), ConnectProxyConnector, TcpConnector>;
+
+fn socket() -> Socket {
+    ConnectProxyConnector::default().chain(TcpConnector::default())
+}
+
 /// An agent giving up on any one read after `stall`.
 pub(crate) fn agent(stall: Duration) -> Agent {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
+    agent_with(tls::Handshake::new(socket()), CONNECT_TIMEOUT, stall)
+}
+
+/// An agent making its TLS connections with `handshake`, giving up on a
+/// connection after `connect`, each handshake included, and on any one
+/// read after `stall`.
+fn agent_with(handshake: tls::Handshake<Socket>, connect: Duration, stall: Duration) -> Agent {
     let config = Agent::config_builder()
-        .tls_config(tls)
         .max_redirects(0)
         .http_status_as_error(false)
         .user_agent(USER_AGENT)
-        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_connect(Some(connect))
         .timeout_recv_response(Some(RESPONSE_TIMEOUT))
         .timeout_per_read(Some(stall))
         .middleware(offline_on_a_sample_disk)
         .build();
-    Agent::new_with_config(config)
+    Agent::with_parts(config, handshake, DefaultResolver::default())
 }
 
 /// Sends `request` on, unless writes are kept in a sample disk: sample

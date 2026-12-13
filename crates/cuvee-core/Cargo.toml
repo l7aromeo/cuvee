@@ -29,12 +29,24 @@ sha1 = "0.11"
 sha2 = "0.11"
 tempfile = { version = "3", optional = true }
 thiserror = { workspace = true }
-ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default", "gzip"] }
+# TLS is Cuvee's own connector (net::tls) over rustls, so ureq brings none.
+ureq = { version = "3.6.0", default-features = false, features = ["gzip"] }
+# aws-lc-rs is the provider with the hybrid group X25519MLKEM768;
+# `prefer-post-quantum` offers it first. TLS 1.2 stays for servers that
+# offer nothing newer.
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+# Trust as macOS decides it, roots added to the Keychain included.
+rustls-platform-verifier = "0.7.1"
 x509-cert = { version = "0.2", features = ["builder"] }
 xattr = "1"
 
 [dev-dependencies]
 flate2 = "1"
+# Certificates for the local TLS servers the transport tests talk to, some
+# issued by a root CI makes with openssl and hands over as PEM.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto", "pem", "x509-parser"] }
+# Their validity, from the current time, as macOS limits how long one may be.
+time = { version = "0.3", default-features = false, features = ["std"] }
 rustix = { version = "1", features = ["fs", "process"] }
 tempfile = "3"
 

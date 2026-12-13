@@ -241,6 +241,13 @@ Cuvee ships no part of CrossOver, Yaagl, the Game Porting Toolkit or DXMT.
 
 Nothing else: no analytics and no account of Cuvee's own.
 
+Listing and downloading GPTK and DXMT agree TLS keys with the post-quantum
+group X25519MLKEM768 where the server offers it, and with X25519 where it
+does not. macOS checks the certificates, so a root you or your organisation
+added to the Keychain is trusted. When a firewall or proxy drops the larger
+first message, Cuvee connects once more without ML-KEM and says so in the
+Log.
+
 ## Supported runners
 
 Cuvee finds each place it patches by the code around it, not by a version

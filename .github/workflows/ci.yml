@@ -32,6 +32,43 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The tools `just check` needs, shared with the release job.
       - uses: ./.github/actions/check-tools
+      # Downloads must trust a root that macOS trusts on top of its own list,
+      # such as one an employer adds to the Keychain. A test checks that with
+      # a root made here and trusted system-wide (CUVEE_SYSTEM_TRUSTED_ROOT),
+      # which only a throwaway runner may do: the key never leaves the job.
+      # The named curve, not explicit parameters, is what macOS accepts, and
+      # a subject key identifier lets it link the test's leaf to the root.
+      # The extensions come from this config alone, not mixed with openssl's
+      # own CA defaults, so the root is the same whatever openssl the image
+      # ships. 40 days cover the test's 30-day leaf. A leaf like the test's
+      # is checked here against the System trust, so a root macOS refuses
+      # fails this step, with macOS's reason.
+      - name: Trust a made-up root system-wide for the trust test
+        run: |
+          root="$RUNNER_TEMP/system-trusted-root"
+          mkdir "$root"
+          openssl version
+          printf '%s\n' '[req]' 'distinguished_name = subject' 'x509_extensions = root' \
+            'prompt = no' '[subject]' 'CN = Made-up root for Cuvee CI' '[root]' \
+            'basicConstraints = critical,CA:TRUE' 'keyUsage = critical,keyCertSign,cRLSign' \
+            'subjectKeyIdentifier = hash' > "$root/root.cnf"
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+            -pkeyopt ec_param_enc:named_curve -out "$root/root.key"
+          openssl req -x509 -new -config "$root/root.cnf" -key "$root/root.key" \
+            -out "$root/root.pem" -days 40
+          openssl x509 -in "$root/root.pem" -noout -text
+          sudo security add-trusted-cert -d -r trustRoot \
+            -k /Library/Keychains/System.keychain "$root/root.pem"
+          probe="$RUNNER_TEMP/system-trusted-probe"
+          mkdir "$probe"
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$probe/leaf.key"
+          openssl req -new -key "$probe/leaf.key" -subj "/CN=Probe" -out "$probe/leaf.csr"
+          printf '%s\n' 'subjectAltName = IP:127.0.0.1' 'extendedKeyUsage = serverAuth' \
+            'keyUsage = critical,digitalSignature' > "$probe/leaf.ext"
+          openssl x509 -req -in "$probe/leaf.csr" -CA "$root/root.pem" -CAkey "$root/root.key" \
+            -days 30 -extfile "$probe/leaf.ext" -out "$probe/leaf.pem"
+          security verify-cert -c "$probe/leaf.pem" -p ssl -s 127.0.0.1 -L
+          echo "CUVEE_SYSTEM_TRUSTED_ROOT=$root" >> "$GITHUB_ENV"
       - name: Lint, Rust tests, Swift tests, changelog
         env:
           # Every failing test reported, none retried (.config/nextest.toml).
