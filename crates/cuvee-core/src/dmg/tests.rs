@@ -5,7 +5,7 @@ use std::mem;
 
 use super::testing::{
     DATA_FILE, attach_unchecked, compressed_image, eject as eject_unchecked, make_image,
-    mounts_under, volumes_under,
+    mounts_under, run as run_checked, volumes_under,
 };
 use super::*;
 use crate::fsx::{DISKUTIL, HDIUTIL};
@@ -14,6 +14,52 @@ use crate::testing::tempdir;
 /// An exit status of 1, as hdiutil and diskutil fail with.
 fn failed() -> ExitStatus {
     std::os::unix::process::ExitStatusExt::from_raw(1 << 8)
+}
+
+/// What `run_checked` panics with when `command` fails.
+fn failure_of(command: std::process::Command) -> String {
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_checked(command)))
+        .unwrap_err();
+    failure.downcast_ref::<String>().unwrap().clone()
+}
+
+#[test]
+fn a_failed_tool_names_each_path_it_was_given_that_is_gone() {
+    let dir = tempdir();
+    let gone = dir.path().join("gone");
+    let deeper = gone.join("deeper").join("file");
+    let mut command = std::process::Command::new("/bin/ls");
+    command.arg("-d").arg(dir.path()).arg(&deeper);
+    let message = failure_of(command);
+    assert!(
+        message.ends_with(&format!(
+            "\nGone when it failed: {}, from {} on.",
+            deeper.display(),
+            gone.display()
+        )),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_failed_tool_whose_paths_are_all_there_says_so() {
+    let dir = tempdir();
+    let mut command = std::process::Command::new("/usr/bin/false");
+    command.arg("-d").arg(dir.path());
+    let message = failure_of(command);
+    assert!(
+        message.ends_with("\nEvery path it was given was there when it failed."),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_failed_tool_given_no_path_adds_nothing() {
+    let message = failure_of(std::process::Command::new("/usr/bin/false"));
+    assert!(
+        message.ends_with("failed (exit status: 1):  "),
+        "{message:?}"
+    );
 }
 
 /// The note newer hdiutils print on every attach and detach, in its shape.
