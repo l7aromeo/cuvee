@@ -4,6 +4,32 @@ What changed in each release of Cuvee, newest first. Entries are written in
 pull requests, as fragments in [changelog.d](changelog.d/README.md), and
 gathered here when a release is prepared.
 
+## [v0.4.0] - 2026-12-14
+
+### Security
+
+- **GPTK and DXMT downloads use post-quantum key exchange (X25519MLKEM768) where the server offers it.** ([#258](https://github.com/l7aromeo/cuvee/pull/258), [#243](https://github.com/l7aromeo/cuvee/issues/243))
+
+### Fixed
+
+- **A kept GPTK image that could not be reused and cannot be removed says so in the Log, so you know what to clear by hand.** ([#276](https://github.com/l7aromeo/cuvee/pull/276), [#272](https://github.com/l7aromeo/cuvee/issues/272))
+- **An older kept GPTK image or DXMT build that cannot be removed to keep only the last two says so in the Log, naming the folder to remove by hand.** ([#276](https://github.com/l7aromeo/cuvee/pull/276), [#274](https://github.com/l7aromeo/cuvee/issues/274))
+- **Cuvee checks App Management again whenever you come back to it, also after turning it on from macOS's notification or System Settings.** ([#268](https://github.com/l7aromeo/cuvee/pull/268), [#266](https://github.com/l7aromeo/cuvee/issues/266))
+- **When macOS ejects the GPTK image during an install, Cuvee says so instead of reporting a failed copy, and a kept image is no longer deleted for it.** ([#252](https://github.com/l7aromeo/cuvee/pull/252), [#261](https://github.com/l7aromeo/cuvee/pull/261), [#251](https://github.com/l7aromeo/cuvee/issues/251))
+- **Launcher apps of Arm bottles start with the bottle's variables.** ([#260](https://github.com/l7aromeo/cuvee/pull/260), [#259](https://github.com/l7aromeo/cuvee/issues/259))
+- **A launcher that Cuvee 0.3.0 patched shows “Earlier version”, and turning the switch on updates it.** ([#260](https://github.com/l7aromeo/cuvee/pull/260), [#259](https://github.com/l7aromeo/cuvee/issues/259))
+
+### Added
+
+- **Before the first install of a GPTK build, Cuvee shows Apple's licence from its disk image, with Agree and Cancel; agreeing is kept for that build, and Cancel installs nothing.** ([#269](https://github.com/l7aromeo/cuvee/pull/269), [#255](https://github.com/l7aromeo/cuvee/issues/255))
+
+### Changed
+
+- **An update asks the Keychain once, for the key to Cuvee's secrets, instead of once for the Apple sign-in and once for the signing key.** ([#273](https://github.com/l7aromeo/cuvee/pull/273), [#257](https://github.com/l7aromeo/cuvee/issues/257))
+- **After a Keychain reset, the next Apply makes a new signing key and moves every bottle that trusted the earlier one to it.** ([#273](https://github.com/l7aromeo/cuvee/pull/273), [#257](https://github.com/l7aromeo/cuvee/issues/257))
+- **When Cuvee's secrets can't be read, the Log says why, and the Apple account shows as signed out.** ([#273](https://github.com/l7aromeo/cuvee/pull/273), [#257](https://github.com/l7aromeo/cuvee/issues/257))
+- **A GPTK image that cannot be ejected after an install says why in the Log, in diskutil's words.** ([#256](https://github.com/l7aromeo/cuvee/pull/256), [#254](https://github.com/l7aromeo/cuvee/issues/254))
+
 ## [v0.3.0] - 2026-12-12
 
 ### Fixed
