@@ -3,7 +3,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Output};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::{SHARED, build_key, remove, root, shared, shared_in, sweep, sweep_with, tempdir};
@@ -370,6 +370,13 @@ fn an_image_left_mounted_in_a_folder_renamed_since_is_detached() {
 /// macOS's tool that prints the I/O Registry, where the kernel keeps each
 /// attached disk image above the disks it provides.
 const IOREG: &str = "/usr/sbin/ioreg";
+/// How many times one class's entries are read before ioreg's failure is
+/// believed. ioreg exits 1, "can't obtain child.", when an entry goes away
+/// while it walks the registry, as a parallel test's image does when it is
+/// detached. With six images attaching and detaching around it, about one
+/// walk in 600 failed that way, so failing every time means something else
+/// is wrong.
+const IOREG_ATTEMPTS: usize = 5;
 /// The registry classes of an attached disk image, each with the property
 /// naming its file: hdiutil's, and the one an image the Finder attached
 /// shows as, whose property is a `file://` URL.
@@ -414,16 +421,16 @@ fn assert_ejected(image: &Path, device: &Path) {
 fn image_holding(device: &Path) -> Option<PathBuf> {
     let name = device.file_name()?.to_str()?;
     IMAGE_CLASSES.iter().find_map(|(class, key)| {
-        let output = Command::new(IOREG)
-            .args(["-a", "-l", "-r", "-c", class])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{IOREG} failed: {}", output.status);
+        let entries = registry(|| {
+            Command::new(IOREG)
+                .args(["-a", "-l", "-r", "-c", class])
+                .output()
+        });
         // No image of the class: ioreg prints nothing.
-        if output.stdout.is_empty() {
+        if entries.is_empty() {
             return None;
         }
-        let images = plist::Value::from_reader_xml(output.stdout.as_slice()).unwrap();
+        let images = plist::Value::from_reader_xml(entries.as_slice()).unwrap();
         images
             .as_array()?
             .iter()
@@ -431,6 +438,26 @@ fn image_holding(device: &Path) -> Option<PathBuf> {
             .find(|image| provides(image, name))
             .and_then(|image| image_file(image.get(key)?))
     })
+}
+
+/// What the first successful run of `ioreg` prints, each failed one run
+/// again up to [`IOREG_ATTEMPTS`] times; panics with the last failure's
+/// stderr when none succeeds.
+fn registry(mut ioreg: impl FnMut() -> std::io::Result<Output>) -> Vec<u8> {
+    let mut failed = None;
+    for _ in 0..IOREG_ATTEMPTS {
+        let output = ioreg().unwrap();
+        if output.status.success() {
+            return output.stdout;
+        }
+        failed = Some(output);
+    }
+    let failed = failed.unwrap();
+    panic!(
+        "{IOREG} failed {IOREG_ATTEMPTS} times, last with {}: {}",
+        failed.status,
+        String::from_utf8_lossy(&failed.stderr).trim()
+    )
 }
 
 /// Whether the registry entry `entry`, or one below it, is the disk whose
@@ -495,6 +522,52 @@ fn a_disk_image_s_file_is_read_from_its_registry_entry() {
         );
     }
     assert_eq!(image_file(&plist::Value::Boolean(true)), None);
+}
+
+/// What ioreg prints when an entry goes away while it walks the registry.
+const CHILD_GONE: &str = "ioreg: error: can't obtain child.\n";
+
+/// A finished run that exited with `code` and printed `stdout` and `stderr`.
+fn ran(code: i32, stdout: &str, stderr: &str) -> std::io::Result<Output> {
+    use std::os::unix::process::ExitStatusExt;
+    Ok(Output {
+        status: ExitStatus::from_raw(code << 8),
+        stdout: stdout.into(),
+        stderr: stderr.into(),
+    })
+}
+
+#[test]
+fn a_registry_walk_failed_by_an_entry_going_is_walked_again() {
+    let mut runs = 0;
+    let entries = registry(|| {
+        runs += 1;
+        if runs == 1 {
+            ran(1, "", CHILD_GONE)
+        } else {
+            ran(0, "<plist/>", "")
+        }
+    });
+    assert_eq!(entries, b"<plist/>");
+    assert_eq!(runs, 2);
+}
+
+#[test]
+fn a_registry_walk_that_keeps_failing_says_what_ioreg_said() {
+    let mut runs = 0;
+    let failure = catch_unwind(AssertUnwindSafe(|| {
+        registry(|| {
+            runs += 1;
+            ran(1, "", CHILD_GONE)
+        })
+    }))
+    .unwrap_err();
+    let message = failure.downcast_ref::<String>().unwrap();
+    assert!(
+        message.ends_with("last with exit status: 1: ioreg: error: can't obtain child."),
+        "{message}"
+    );
+    assert_eq!(runs, IOREG_ATTEMPTS);
 }
 
 #[test]
