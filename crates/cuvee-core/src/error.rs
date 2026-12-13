@@ -141,11 +141,19 @@ pub enum Error {
     #[error(transparent)]
     Dmg(#[from] crate::dmg::DmgError),
     #[error(transparent)]
+    Udif(#[from] crate::udif::UdifError),
+    #[error(transparent)]
     Payload(#[from] crate::gptk::PayloadError),
     #[error(transparent)]
     Signing(#[from] crate::signing::SigningError),
     #[error(transparent)]
     Dxmt(#[from] crate::dxmt::DxmtError),
+    /// The GPTK image carries a licence the user has not agreed to, so
+    /// nothing of it was installed.
+    #[error(
+        "GPTK {version} was not installed: Apple's licence for it was not agreed to. Apply shows it again."
+    )]
+    LicenceNotAgreed { version: String },
     /// The job was cancelled before it changed anything.
     #[error("Cancelled. Nothing was changed.")]
     Cancelled,

@@ -19,6 +19,37 @@ pub use scratch::{sample_tempdir, tempdir};
 pub use server::{Route, Seen, Server, answer, redirect};
 
 use crate::dmg::testing::compressed;
+
+/// The owner's immutable flag on a file, which no one may then remove,
+/// cleared when dropped, so a test that fails still leaves a folder the
+/// sweep can remove.
+#[cfg(test)]
+pub(crate) struct Immutable(PathBuf);
+
+#[cfg(test)]
+impl Immutable {
+    pub(crate) fn set(path: &Path) -> Immutable {
+        chflags("uchg", path);
+        Immutable(path.to_path_buf())
+    }
+}
+
+#[cfg(test)]
+impl Drop for Immutable {
+    fn drop(&mut self) {
+        chflags("nouchg", &self.0);
+    }
+}
+
+#[cfg(test)]
+fn chflags(flag: &str, path: &Path) {
+    let status = std::process::Command::new("chflags")
+        .arg(flag)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "chflags {flag} {}", path.display());
+}
 use crate::gptk::Verifier;
 use crate::gptk::install::testing::{Gptk, ORIGINAL_SITE};
 

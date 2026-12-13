@@ -147,6 +147,15 @@ public struct RunningDownload: Sendable, Equatable {
     public let progress: DownloadProgress
 }
 
+/// The licence of a GPTK build the window asks the user to agree to.
+public struct GPTKLicenceQuestion: Sendable, Equatable {
+    public let version: GPTKVersion
+    /// The image's SHA-256, which agreeing names.
+    public let build: String
+    /// The licence as an RTF document.
+    public let rtf: Data
+}
+
 /// One bottle as one CrossOver runs it. Every CrossOver runs every bottle,
 /// and each tells games what its own Wine and backends do, so a bottle has
 /// a reading per CrossOver page.
@@ -367,6 +376,25 @@ public final class AppModel {
     public private(set) var isAskingForGPTKTerms = false
     /// True after the user declined Apple's terms, until Apply asks again.
     private var declinedGPTKTerms = false
+    /// The licence of a GPTK build the window asks the user to agree to
+    /// before Apply installs it; nil while it asks nothing.
+    public private(set) var gptkLicenceQuestion: GPTKLicenceQuestion?
+    /// The GPTK versions the last Apply left out for their licence, by id,
+    /// each with why, until Apply starts again.
+    private var licenceLeftOut: [String: String] = [:]
+    /// The GPTK versions whose licence the running Apply found agreed to or
+    /// absent, by id, so it asks for each once.
+    private var licenceSettled: Set<String> = []
+    /// What goes on once the licences are answered.
+    private var afterLicences: AfterLicences = .apply
+
+    /// What waits for the answers to the GPTK licences.
+    private enum AfterLicences {
+        /// Apply, with every row ticked.
+        case apply
+        /// The GPTK installs a sign-in stopped.
+        case installs([GPTKInstall])
+    }
     /// The GPTK version picked for each runner whose pick is not its
     /// default, by path. Kept for this launch only: each launch starts
     /// every runner from what it has.
@@ -489,9 +517,9 @@ public final class AppModel {
     /// permission were there until it has refused a write, so the refusal
     /// is kept here rather than read again.
     private var refusedForAppManagement = false
-    /// True after the user opened App Management's pane, until Cuvee checks
-    /// again: coming back to Cuvee then checks by itself.
-    public private(set) var openedAppManagementSettings = false
+    /// The rows of the last run's GPTK installs the engine refused for a
+    /// licence not yet agreed to: still to do, and asked about next Apply.
+    private var awaitingLicence: Set<ResultKey> = []
 
     /// `termsStore`, `cardStore` and `runStore` default to ones that forget
     /// at quit, as tests and the sample-data mode want; the app passes
@@ -1402,7 +1430,15 @@ public final class AppModel {
             run.isRunning
             ? []
             : runners.filter { isSelected($0.path, in: .wine) }.flatMap(identityLeftOut) + dxmtKeepsEarlierCard
-        return [gptkLeftOutReason ?? gptkTermsReason, dxmtLeftOutReason].compactMap { $0 } + identity
+        return [gptkLeftOutReason ?? gptkTermsReason, dxmtLeftOutReason].compactMap { $0 } + gptkLicenceReasons
+            + identity
+    }
+
+    /// Why ticked GPTK rows were left out for their build's licence, by
+    /// version; none while a run goes or once Apply asks again.
+    private var gptkLicenceReasons: [String] {
+        guard !run.isRunning, !selection[.gptk, default: []].isEmpty else { return [] }
+        return licenceLeftOut.sorted { $0.key < $1.key }.map(\.value)
     }
 
     /// Why the ticked GPTK rows were left out when the user declined
@@ -1473,14 +1509,18 @@ public final class AppModel {
     /// kept from earlier is let go, and the check says what is there now.
     public func checkAgain() async {
         guard canCheckAgain else { return }
+        letGoOfLastRun()
+        await refresh()
+    }
+
+    /// Lets go of what a refused job kept and of what the last run said of
+    /// each row: that was true then, a check says what is there now, and
+    /// Activity keeps the run.
+    private func letGoOfLastRun() {
         refusedForAppManagement = false
-        openedAppManagementSettings = false
-        // What the last run said of each row was true then; the check says
-        // what is there now, and Activity keeps the run.
         results = [:]
         resultNotes = [:]
         if case .finished = run { run = .idle }
-        await refresh()
     }
 
     // MARK: - App Management
@@ -1505,15 +1545,25 @@ public final class AppModel {
     /// Opens Privacy & Security › App Management in System Settings.
     public func openAppManagementSettings() {
         settings.open(.appManagement)
-        openedAppManagementSettings = true
         appendLog("Opened System Settings › Privacy & Security › App Management.")
     }
 
-    /// Cuvee is in front again. After the user went to App Management's
-    /// pane, that is when the permission may have changed, so Cuvee checks.
+    /// Cuvee is in front again. While it needs App Management, that is when
+    /// the permission may have changed, however the user went to turn it
+    /// on: Cuvee's button, macOS's notification or System Settings itself.
+    /// macOS sends no event when it changes, so Cuvee lists the runners
+    /// again then, quietly, as a read the user did not ask for. The listing
+    /// asks `access(2)` and writes nothing, so coming back never makes macOS
+    /// refuse a write and show its notification again. One that still finds
+    /// the refusal leaves the window as it was; only one that no longer
+    /// does lets go of the refusal and of what the refused run said.
     public func becameActive() async {
-        guard openedAppManagementSettings else { return }
-        await checkAgain()
+        guard needsAppManagement, canReadAgain else { return }
+        await relist()
+        // A run may have started while the runners were listed.
+        guard canReadAgain, !runners.contains(where: { $0.blockers.contains { $0.kind == .needsAppManagement } })
+        else { return }
+        letGoOfLastRun()
     }
 
     /// Number of rows ticked across all sections.
@@ -1606,15 +1656,41 @@ public final class AppModel {
     /// nothing else runs; a sign-in during Apply waits for Apply to end. A
     /// listing needs nothing more: signing in lists the downloads anyway.
     private func retryIfSignedIn() async {
-        guard !run.isRunning, let retry = retryAfterSignIn, let session = appleSession else { return }
+        guard !run.isRunning, let retry = retryAfterSignIn, appleSession != nil else { return }
         retryAfterSignIn = nil
         if case .installs(let installs) = retry {
-            let jobs = installs.map {
-                Job.installGPTK(
-                    version: $0.version, session: session, runners: $0.runners, bottles: $0.bottles,
-                    source: $0.source, cards: cards(of: $0.runners))
+            licenceLeftOut = [:]
+            licenceSettled = []
+            await retryPastLicences(installs)
+        }
+    }
+
+    /// Makes `installs` again once the licence of each build is answered,
+    /// as Apply asks for them, leaving out the builds not agreed to.
+    private func retryPastLicences(_ installs: [GPTKInstall]) async {
+        afterLicences = .installs(installs)
+        guard await askedLicences(of: installJobs(installs)), appleSession != nil else { return }
+        // The run the sign-in stopped unticked its rows; a build left out
+        // is still to do, so its rows are ticked again, saying why.
+        for install in installs where licenceLeftOut[install.version.id] != nil {
+            selection[.gptk, default: []].formUnion(install.runners + install.bottles)
+            if let source = install.source {
+                for bottle in install.bottles { bottlePages[.gptk, default: [:]][bottle] = source }
             }
-            await perform(jobs, labels: jobs.map { _ in .gptk }, asksForSignIn: false, continuing: lastRunKeys)
+        }
+        // Made after the licences: a download may have renewed Apple's
+        // cookies.
+        let jobs = installJobs(installs).filter { !isLeftOutForLicence($0) }
+        guard !jobs.isEmpty else { return }
+        await perform(jobs, labels: jobs.map { _ in .gptk }, asksForSignIn: false, continuing: lastRunKeys)
+    }
+
+    /// The jobs that make `installs`, with the session there is now.
+    private func installJobs(_ installs: [GPTKInstall]) -> [Job] {
+        installs.map {
+            Job.installGPTK(
+                version: $0.version, session: appleSession, runners: $0.runners, bottles: $0.bottles,
+                source: $0.source, cards: cards(of: $0.runners))
         }
     }
 
@@ -1742,6 +1818,156 @@ public final class AppModel {
         termsStore.acceptGPTKTerms()
         appendLog("Accepted Apple's GPTK terms")
         await apply()
+    }
+
+    // MARK: - Apple's GPTK licence
+
+    /// The sheet's title for the licence of GPTK `version`.
+    public static func gptkLicenceTitle(_ version: String) -> String {
+        "Apple's licence for GPTK \(version)"
+    }
+    /// The sheet's line under its title.
+    public static let gptkLicenceLine =
+        "Cuvee installs this build only once you agree. Your answer is kept for this build; another build asks again."
+    /// Why GPTK `version`'s rows were left out when the user did not agree.
+    public static func gptkLicenceDeclined(_ version: String) -> String {
+        "GPTK is left out: Apple's licence for \(version) was not agreed to. Apply shows it again."
+    }
+    /// Why GPTK `version`'s rows were left out when its licence cannot be
+    /// read, and so cannot be shown.
+    public static func gptkLicenceUnreadable(_ version: String) -> String {
+        "GPTK \(version) is left out: its licence could not be read, so Cuvee cannot ask you to agree to it."
+    }
+    /// Why they were left out when the agreement could not be kept.
+    static func gptkAgreementNotKept(_ version: String, _ why: String) -> String {
+        "GPTK \(version) is left out: your agreement to Apple's licence could not be kept (\(why))."
+    }
+
+    /// Where Apply goes after asking about one build's licence.
+    private enum LicenceStep {
+        /// Agreed to before, or no licence: the build installs.
+        case settled
+        /// The user is to be asked.
+        case asks(build: String, rtf: Data)
+        /// The build is left out, with why.
+        case leftOut(String)
+        /// Apply ends here: its download was cancelled.
+        case stop
+    }
+
+    /// Where `version`'s build stands with its licence, downloading its
+    /// image first when it is not kept. A download that fails for another
+    /// reason than a cancel leaves the build to its install, which meets
+    /// the same failure where the window already handles it, and which the
+    /// engine refuses for a licence not agreed to.
+    private func licenceStep(of version: GPTKVersion, rows: [URL]) async -> LicenceStep {
+        do {
+            var licence = try await engine.gptkLicence(version)
+            if licence == .notKept {
+                guard let session = liveSession() else { return .settled }
+                switch await fetch(version, session: session, rows: rows) {
+                case .kept: licence = try await engine.gptkLicence(version)
+                case .cancelled: return .stop
+                case .failed: return .settled
+                }
+            }
+            switch licence {
+            case .unlicensed, .agreed, .notKept: return .settled
+            case .asks(let build, let rtf):
+                // Text the engine takes for RTF that AppKit cannot lay out
+                // would leave the sheet nothing to agree to.
+                guard LicenceText.styled(rtf) != nil else {
+                    let reason = Self.gptkLicenceUnreadable(version.version)
+                    appendLog(reason)
+                    return .leftOut(reason)
+                }
+                return .asks(build: build, rtf: rtf)
+            }
+        } catch EngineError.gptkLicenceUnreadable(let message) {
+            appendLog(message)
+            return .leftOut(Self.gptkLicenceUnreadable(version.version))
+        } catch {
+            appendLog("Failed: \(error.localizedDescription)")
+            return .settled
+        }
+    }
+
+    /// How a download for a licence ended.
+    private enum FetchEnd {
+        case kept, cancelled, failed
+    }
+
+    /// Downloads `version`'s image so its licence can be shown, as a run
+    /// shows a download: one GPTK line with the engine's steps, the bar on
+    /// `rows`, and Cancel. The window's run state comes back as it was.
+    private func fetch(_ version: GPTKVersion, session: AppleSession, rows: [URL]) async -> FetchEnd {
+        let before = (run, runJobs)
+        let cancellation = Cancellation()
+        self.cancellation = cancellation
+        runJobs = [JobProgress(id: 0, section: .gptk, isRestore: false, targets: owners(of: rows), state: .running)]
+        run = .running(step: "Starting")
+        defer {
+            self.cancellation = nil
+            isCancelling = false
+            download = nil
+            (run, runJobs) = before
+        }
+        do {
+            for try await event in engine.fetchGPTK(version, session: session, cancellation: cancellation) {
+                switch event {
+                case .step(let step):
+                    run = .running(step: step)
+                    runJobs[0].steps.append(step)
+                    download = nil
+                case .log(let line):
+                    appendLog(line)
+                case .progress(let now):
+                    download = RunningDownload(section: .gptk, targets: rows, progress: now)
+                case .cookies(let returned):
+                    keepReturned(returned)
+                case .finished, .notes:
+                    break
+                }
+            }
+            return .kept
+        } catch EngineError.cancelled(let message) {
+            appendLog(message)
+            return .cancelled
+        } catch EngineError.appleSessionExpired {
+            // The install meets it too, and asks for the sign-in, saying
+            // why, with the install to make again after it.
+            return .failed
+        } catch {
+            appendLog("Failed: \(error.localizedDescription)")
+            return .failed
+        }
+    }
+
+    /// The user's answer to a build's licence. Agreeing is kept for that
+    /// build and Apply goes on; not agreeing leaves that build's rows out,
+    /// ticked, and runs the rest. Only the first answer to the question
+    /// asked counts: a sheet that closes answers "no" again, which must not
+    /// answer the next build's question.
+    public func answerGPTKLicence(agreed: Bool, to question: GPTKLicenceQuestion) async {
+        guard gptkLicenceQuestion == question else { return }
+        gptkLicenceQuestion = nil
+        let version = question.version
+        if agreed {
+            do {
+                try await engine.agreeGPTKLicence(version, build: question.build)
+                appendLog("Agreed to Apple's licence for GPTK \(version.version)")
+            } catch {
+                appendLog("Failed: \(error.localizedDescription)")
+                licenceLeftOut[version.id] = Self.gptkAgreementNotKept(version.version, error.localizedDescription)
+            }
+        } else {
+            appendLog("Apple's licence for GPTK \(version.version) was not agreed to; it was left out")
+            licenceLeftOut[version.id] = Self.gptkLicenceDeclined(version.version)
+        }
+        switch afterLicences {
+        case .apply: await applyPastQuestions()
+        case .installs(let installs): await retryPastLicences(installs)
+        }
     }
 
     /// Hosts the sign-in page loaded frames from, in this launch.
@@ -1901,15 +2127,49 @@ public final class AppModel {
     ///
     /// Before the first GPTK download, Apple's terms are asked for instead,
     /// and nothing runs until the user answers; declining runs the rest.
+    /// Then each GPTK build's licence is asked for, once its image is kept,
+    /// before anything runs: a build not agreed to is left out, ticked.
     public func apply() async {
         guard applyBlockedReason == nil else { return }
         declinedGPTKTerms = false
-        let jobs = plannedJobs()
-        if !termsStore.acceptedGPTKTerms, jobs.contains(where: Self.downloadsGPTK) {
+        licenceLeftOut = [:]
+        licenceSettled = []
+        await applyPastQuestions()
+    }
+
+    /// Apply past the questions answered so far: Apple's terms, then each
+    /// GPTK build's licence, then the jobs.
+    private func applyPastQuestions() async {
+        afterLicences = .apply
+        if !termsStore.acceptedGPTKTerms, plannedJobs().contains(where: Self.downloadsGPTK) {
             isAskingForGPTKTerms = true
             return
         }
-        await applyJobs(jobs)
+        guard await askedLicences(of: plannedJobs()) else { return }
+        // Planned again: a download may have renewed Apple's cookies.
+        await applyJobs(plannedJobs().filter { !isLeftOutForLicence($0) })
+    }
+
+    /// Asks for the licence of each build `jobs` download that is not yet
+    /// settled, downloading its image first when needed. True once every
+    /// one is agreed to, unlicensed or left out; false while the window
+    /// asks, or when a download was cancelled.
+    private func askedLicences(of jobs: [Job]) async -> Bool {
+        for (version, rows) in Self.downloadedVersions(jobs)
+        where licenceLeftOut[version.id] == nil && !licenceSettled.contains(version.id) {
+            switch await licenceStep(of: version, rows: rows) {
+            case .settled:
+                licenceSettled.insert(version.id)
+            case .asks(let build, let rtf):
+                gptkLicenceQuestion = GPTKLicenceQuestion(version: version, build: build, rtf: rtf)
+                return false
+            case .leftOut(let reason):
+                licenceLeftOut[version.id] = reason
+            case .stop:
+                return false
+            }
+        }
+        return true
     }
 
     /// Runs `jobs` as Apply, keeping ticked the rows it leaves out.
@@ -1917,8 +2177,12 @@ public final class AppModel {
         guard !jobs.isEmpty else { return }
         var leftOut: [PatchSection: Set<URL>] = [:]
         if gptkLeftOutReason != nil || declinedGPTKTerms { leftOut[.gptk] = selection[.gptk] }
+        for job in plannedJobs() where isLeftOutForLicence(job) {
+            leftOut[.gptk, default: []].formUnion(job.targets.filter { isSelected($0, in: .gptk) })
+        }
         if dxmtLeftOutReason != nil { leftOut[.dxmt] = selection[.dxmt] }
         let ticked = selection
+        awaitingLicence = []
         // Settled as soon as the jobs end, before the check of the disk that
         // follows, so the footer never shows a run's outcome beside the
         // changes it just made as still queued.
@@ -1927,7 +2191,9 @@ public final class AppModel {
             // running is still to do, picks and all. Only rows the user
             // ticked stay ticked: a Wine job's bottles follow its row.
             for (key, outcome) in results
-            where Self.leftToDo(outcome) && ticked[key.section, default: []].contains(key.target) {
+            where (Self.leftToDo(outcome) || awaitingLicence.contains(key))
+                && ticked[key.section, default: []].contains(key.target)
+            {
                 leftOut[key.section, default: []].insert(key.target)
             }
             selection = leftOut
@@ -1945,6 +2211,27 @@ public final class AppModel {
     private static func downloadsGPTK(_ job: Job) -> Bool {
         if case .installGPTK(_?, _, _, _, _, _) = job { return true }
         return false
+    }
+
+    /// Each GPTK version `jobs` download, once, in their order, with the
+    /// rows of its jobs, which show its download.
+    static func downloadedVersions(_ jobs: [Job]) -> [(GPTKVersion, [URL])] {
+        var versions: [(GPTKVersion, [URL])] = []
+        for job in jobs {
+            guard case .installGPTK(let version?, _, _, _, _, _) = job else { continue }
+            if let index = versions.firstIndex(where: { $0.0.id == version.id }) {
+                versions[index].1 += job.targets
+            } else {
+                versions.append((version, job.targets))
+            }
+        }
+        return versions
+    }
+
+    /// Whether Apply leaves `job` out for its build's licence.
+    private func isLeftOutForLicence(_ job: Job) -> Bool {
+        guard case .installGPTK(let version?, _, _, _, _, _) = job else { return false }
+        return licenceLeftOut[version.id] != nil
     }
 
     /// Asks the running Apply to stop. The engine still reports every
@@ -2140,6 +2427,18 @@ public final class AppModel {
                     results[rowKey(section, target, of: job, restoredOn: page)] = .refused(Self.waitsForAppManagement)
                     reported.insert(target)
                     reportedRows.append(rowKey(section, target, of: job, restoredOn: page))
+                }
+            } catch EngineError.gptkLicenceNotAgreed(let message) {
+                // Refused before the image was opened, and the image kept:
+                // the install is still to do, and Apply asks for the
+                // licence next time, as when a download for it failed.
+                appendLog(message)
+                for target in job.targets where !reported.contains(target) {
+                    let key = rowKey(section, target, of: job, restoredOn: page)
+                    results[key] = .refused(message)
+                    awaitingLicence.insert(key)
+                    reported.insert(target)
+                    reportedRows.append(key)
                 }
             } catch EngineError.cancelled(let message) {
                 // Cancelled before anything changed: every target the engine

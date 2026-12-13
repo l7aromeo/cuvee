@@ -245,6 +245,11 @@ impl Paths {
         self.keep_root.join("Downloads")
     }
 
+    /// Where Cuvee records the licences the user agreed to.
+    pub(crate) fn licences(&self) -> PathBuf {
+        self.keep_root.join("Licences")
+    }
+
     /// Where disk images are attached.
     pub(crate) fn mounts(&self) -> PathBuf {
         self.keep_root.join("Mounts")

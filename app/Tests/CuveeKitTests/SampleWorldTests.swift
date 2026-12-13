@@ -3,6 +3,7 @@ import Synchronization
 import Testing
 
 import func CuveeBackend.gptkInstallIntoFirst
+import func CuveeBackend.gptkLicenceNotAgreedSentence
 import func CuveeBackend.ioFailureSentence
 
 @testable import CuveeKit
@@ -374,6 +375,80 @@ private let yearsLater = Date(timeIntervalSince1970: 2_000_000_000)
     #expect(await world.isKept(versions[0]))
     #expect(!(await world.isKept(versions[1])))
     #expect(await world.isKept(versions[2]))
+}
+
+// MARK: - The licence sample
+
+@Test func withoutTheLicenceSampleAKeptImageCarriesNone() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh))
+    let version = SampleWorld.gptkVersions[0]
+    #expect(try await world.gptkLicence(version) == .notKept)
+    _ = try await events(world.fetchGPTK(version, session: session, cancellation: Cancellation()))
+    #expect(try await world.gptkLicence(version) == .unlicensed)
+}
+
+@Test func theLicenceSamplesImageAsksUntilAgreedAndAnotherBuildAsksAgain() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh), servesLicence: true)
+    let version = SampleWorld.gptkVersions[0]
+    #expect(try await world.gptkLicence(version) == .notKept)
+    let heard = try await events(world.fetchGPTK(version, session: session, cancellation: Cancellation()))
+    #expect(heard.contains { if case .progress = $0 { true } else { false } })
+    #expect(await world.isKept(version))
+    let build = SampleWorld.build(of: version)
+    #expect(try await world.gptkLicence(version) == .asks(build: build, rtf: SampleWorld.madeUpLicence(version)))
+
+    try await world.agreeGPTKLicence(version, build: build)
+    #expect(try await world.gptkLicence(version) == .agreed)
+    let other = SampleWorld.gptkVersions[1]
+    _ = try await events(world.fetchGPTK(other, session: session, cancellation: Cancellation()))
+    #expect(
+        try await world.gptkLicence(other)
+            == .asks(
+                build: SampleWorld.build(of: other),
+                rtf: SampleWorld.madeUpLicence(other)))
+}
+
+@Test func theLicenceSamplesInstallRefusesABuildNotAgreedToAndKeepsItsImage() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh), servesLicence: true)
+    let version = SampleWorld.gptkVersions[0]
+    let job = Job.installGPTK(version: version, session: session, runners: [Sample.crossOverPreview], bottles: [])
+    await #expect(throws: EngineError.gptkLicenceNotAgreed(gptkLicenceNotAgreedSentence(version: version.version))) {
+        _ = try await events(world.run(job))
+    }
+    #expect(await world.isKept(version))
+    #expect(try await world.inspectRunner(at: Sample.crossOverPreview).gptk != .installed(version: version.version))
+
+    try await world.agreeGPTKLicence(version, build: SampleWorld.build(of: version))
+    #expect(outcomes(try await events(world.run(job))) == [Sample.crossOverPreview: .done])
+}
+
+@Test func aKeptImageIsNotFetchedAgain() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh), servesLicence: true)
+    let version = SampleWorld.gptkVersions[0]
+    _ = try await events(world.fetchGPTK(version, session: session, cancellation: Cancellation()))
+    #expect(try await events(world.fetchGPTK(version, session: session, cancellation: Cancellation())).isEmpty)
+}
+
+@Test func aCancelledFetchKeepsNothing() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh), servesLicence: true)
+    let version = SampleWorld.gptkVersions[0]
+    let cancellation = Cancellation()
+    cancellation.cancel()
+    await #expect(throws: EngineError.cancelled(SampleWorld.words.cancelled)) {
+        _ = try await events(world.fetchGPTK(version, session: session, cancellation: cancellation))
+    }
+    #expect(!(await world.isKept(version)))
+}
+
+@Test func aFetchMeetsTheSessionAppleEnds() async throws {
+    let world = SampleWorld(disk: StandInDisk(.fresh), endsSessionAtDownload: true, servesLicence: true)
+    let version = SampleWorld.gptkVersions[0]
+    await #expect(throws: SampleWorld.signInNeeded) {
+        _ = try await events(world.fetchGPTK(version, session: session, cancellation: Cancellation()))
+    }
+    #expect(!(await world.isKept(version)))
+    _ = try await events(world.fetchGPTK(version, session: session, cancellation: Cancellation()))
+    #expect(await world.isKept(version))
 }
 
 @Test func aGPTKDownloadReportsHowFarItCame() async throws {

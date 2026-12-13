@@ -76,6 +76,9 @@ func everyUpdateAnswerIsAccepted(_ answer: SampleUpdater.Answer) throws {
     #expect(signedIn.startsSignedIn && !signedIn.endsSessionAtDownload && signedIn.slowDownload)
     let ending = try parse("--sample", "--sample-session-ends")
     #expect(ending.startsSignedIn && ending.endsSessionAtDownload && !ending.slowDownload)
+    #expect(!ending.servesLicence)
+    let licensed = try parse("--sample", "--sample-licence")
+    #expect(licensed.startsSignedIn && licensed.servesLicence && !licensed.endsSessionAtDownload)
 }
 
 @Test func theSamplesMacOSMayRefuseAppManagement() throws {
@@ -146,6 +149,7 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
               --sample-sign-in[=unreachable]
               --sample-signed-in
               --sample-session-ends
+              --sample-licence
               --sample-slow-download
               --sample-hand-picked
               --sample-recheck=fails
@@ -191,7 +195,7 @@ func anOptionMissingItsValueIsRefused(_ argument: String) {
 
 @Test(arguments: [
     "--sample-apply=yes", "--sample-hand-picked=1", "--sample-signed-in=no", "--sample-session-ends=now",
-    "--sample-slow-download=2", "--sample-no-app-management=yes", "--sample-live=fast",
+    "--sample-slow-download=2", "--sample-no-app-management=yes", "--sample-live=fast", "--sample-licence=on",
     "--sample-saved-runs-unreadable=yes",
 ])
 func aValueForAnOptionThatTakesNoneIsRefused(_ argument: String) {
@@ -231,7 +235,7 @@ func aGlassTintOutsideZeroToOneIsRefused(_ tint: String) {
 @Test(arguments: [
     "--sample-apply", "--sample-sign-in", "--sample-update=found", "--sample-recheck=fails", "--sample-signed-in",
     "--sample-session-ends", "--sample-slow-download", "--sample-no-app-management", "--sample-live",
-    "--sample-saved-runs-unreadable", "--sample-window=minimum",
+    "--sample-saved-runs-unreadable", "--sample-window=minimum", "--sample-licence",
 ])
 func aSampleOptionWithoutSampleIsRefused(_ argument: String) {
     #expect(refusal(argument) == "\(argument) works only with --sample.")

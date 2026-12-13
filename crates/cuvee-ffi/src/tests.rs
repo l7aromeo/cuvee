@@ -2536,6 +2536,13 @@ fn gptk_s_words_are_the_engine_s() {
         words::reusing_kept("4.0")
     );
     assert_eq!(
+        crate::gptk_licence_not_agreed_sentence(named("4.0")),
+        core::Error::LicenceNotAgreed {
+            version: "4.0".into()
+        }
+        .to_string()
+    );
+    assert_eq!(
         crate::gptk_crossover_line(named("X"), named("done")),
         words::crossover_line("X", "done")
     );
@@ -2615,4 +2622,108 @@ fn starting_launcher_apps_with_variables_in_yaagl_is_refused_before_the_listener
     );
     assert!(heard.steps.lock().unwrap().is_empty());
     assert!(heard.finished.lock().unwrap().is_empty());
+}
+
+#[test]
+fn each_way_a_build_stands_with_its_licence_crosses_as_it_is() {
+    let rtf = b"{\\rtf1\\ansi A made-up licence.\\par}".to_vec();
+    let cases = [
+        (core::GptkLicence::NotKept, GptkLicence::NotKept),
+        (core::GptkLicence::Unlicensed, GptkLicence::Unlicensed),
+        (core::GptkLicence::Agreed, GptkLicence::Agreed),
+        (
+            core::GptkLicence::Asks {
+                build: "0f".repeat(32),
+                licence: core::Licence { rtf: rtf.clone() },
+            },
+            GptkLicence::Asks {
+                build: "0f".repeat(32),
+                rtf,
+            },
+        ),
+    ];
+    for (engine, app) in cases {
+        assert_eq!(GptkLicence::from(engine), app);
+    }
+}
+
+#[test]
+fn a_licence_not_agreed_to_or_unreadable_reaches_the_app_as_its_own_case() {
+    let not_agreed = core::Error::LicenceNotAgreed {
+        version: "4.0 beta 4".into(),
+    };
+    let message = not_agreed.to_string();
+    assert_eq!(
+        EngineError::from(not_agreed),
+        EngineError::GptkLicenceNotAgreed {
+            version: "4.0 beta 4".into(),
+            message,
+        }
+    );
+    let path = PathBuf::from("/made/up/GPTK.dmg");
+    let error = core::Error::Udif(core::UdifError::Licence {
+        path: path.clone(),
+        why: "made-up reason".into(),
+    });
+    let message = error.to_string();
+    assert_eq!(
+        EngineError::from(error),
+        EngineError::GptkLicenceUnreadable { message }
+    );
+    // A file that is no disk image, or could not be read, is a failure
+    // like any other: there is no licence to ask about.
+    for failed in [
+        core::UdifError::NotImage {
+            path: path.clone(),
+            why: "made-up reason".into(),
+        },
+        core::UdifError::Io {
+            path,
+            source: std::io::Error::other("made-up reason"),
+        },
+    ] {
+        let error = core::Error::Udif(failed);
+        let message = error.to_string();
+        assert_eq!(EngineError::from(error), EngineError::Failed { message });
+    }
+}
+
+#[test]
+fn a_release_never_downloaded_has_no_licence_known_and_a_cancelled_fetch_asks_apple_nothing() {
+    let world = World::new();
+    let apple = unreachable_apple();
+    let engine = world.gptk_engine(Arc::new(Keys::default()), &apple);
+    assert_eq!(
+        engine.gptk_licence(made_up_release()).unwrap(),
+        GptkLicence::NotKept
+    );
+    let heard = Arc::new(Heard::default());
+    let jar = CookieJar::new(made_up_cookies()).unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let result = engine.fetch_gptk(made_up_release(), jar.clone(), heard.clone(), cancel);
+    assert!(
+        matches!(result, Err(EngineError::Cancelled { .. })),
+        "{result:?}"
+    );
+    assert!(heard.heard_nothing());
+    assert_eq!(jar.cookies(), made_up_cookies());
+    assert!(apple.seen().is_empty(), "{:?}", apple.seen());
+}
+
+#[test]
+fn an_agreement_reaches_the_engine_s_record_of_agreed_builds() {
+    let world = World::new();
+    let apple = unreachable_apple();
+    let engine = world.gptk_engine(Arc::new(Keys::default()), &apple);
+    let build = "0f".repeat(32);
+    engine
+        .agree_gptk_licence(made_up_release(), build.clone())
+        .unwrap();
+    let record = world
+        .home()
+        .join("Library/Application Support/Cuvee/Licences/gptk.json");
+    let record = fs::read_to_string(&record).unwrap();
+    assert!(record.contains(&build), "{record}");
+    assert!(apple.seen().is_empty(), "{:?}", apple.seen());
 }

@@ -773,6 +773,9 @@ impl Engine {
                 ));
             }
         }
+        for line in shelf.left_behind() {
+            sink.log(&line);
+        }
         // The archives and the unpacked folders are never needed again; the
         // build only when it is complete.
         for path in work.all() {
@@ -1066,8 +1069,9 @@ impl Engine {
             crate::fsx::write_atomically(archive, bytes, None)?;
             files.push((archive.as_path(), file_name(archive)));
         }
-        Shelf::new(&self.paths, Kind::Dxmt).keep(&name, &files)?;
-        Ok(())
+        let shelf = Shelf::new(&self.paths, Kind::Dxmt);
+        shelf.keep(&name, &files)?;
+        crate::downloads::nothing_left_behind(&shelf)
     }
 }
 

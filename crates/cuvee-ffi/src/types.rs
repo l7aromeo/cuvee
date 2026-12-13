@@ -338,6 +338,35 @@ impl From<core::GptkSource> for GptkSource {
     }
 }
 
+/// Where a GPTK build stands with the licence its image carries.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum GptkLicence {
+    /// The image is not kept, so its licence is unknown until it is
+    /// downloaded.
+    NotKept,
+    /// The image carries no licence.
+    Unlicensed,
+    /// The user agreed to this build's licence.
+    Agreed,
+    /// A licence the user has not agreed to: `build`, the image's SHA-256,
+    /// which agreeing names, and the licence as an RTF document.
+    Asks { build: String, rtf: Vec<u8> },
+}
+
+impl From<core::GptkLicence> for GptkLicence {
+    fn from(licence: core::GptkLicence) -> Self {
+        match licence {
+            core::GptkLicence::NotKept => GptkLicence::NotKept,
+            core::GptkLicence::Unlicensed => GptkLicence::Unlicensed,
+            core::GptkLicence::Agreed => GptkLicence::Agreed,
+            core::GptkLicence::Asks { build, licence } => GptkLicence::Asks {
+                build,
+                rtf: licence.rtf,
+            },
+        }
+    }
+}
+
 /// Whose Authenticode signature a Windows DLL carries.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum SignatureState {

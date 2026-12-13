@@ -24,6 +24,9 @@ import Foundation
 ///   can be ticked without Apple's page.
 /// - `--sample-session-ends` starts signed in, and the sample's Apple ends
 ///   the session at the first GPTK download.
+/// - `--sample-licence` starts signed in, and the sample's Apple serves
+///   GPTK images that carry a made-up licence, which Apply asks the user to
+///   agree to before it installs each build.
 /// - `--sample-slow-download` makes the sample's GPTK download take
 ///   seconds, long enough to cancel it. DXMT's come off the disk at once.
 /// - `--sample-hand-picked` adds a Yaagl edition by hand at launch, one the
@@ -66,6 +69,7 @@ public struct LaunchArguments: Equatable, Sendable {
     public var startsSignedIn = false
     public var endsSessionAtDownload = false
     public var slowDownload = false
+    public var servesLicence = false
     public var addsHandPicked = false
     public var failsRechecks = false
     public var deniesAppManagement = false
@@ -150,6 +154,10 @@ public struct LaunchArguments: Equatable, Sendable {
             try Self.none(value, of: option, in: argument)
             startsSignedIn = true
             endsSessionAtDownload = true
+        case .sampleLicence:
+            try Self.none(value, of: option, in: argument)
+            startsSignedIn = true
+            servesLicence = true
         case .sampleSlowDownload:
             try Self.none(value, of: option, in: argument)
             slowDownload = true
@@ -229,6 +237,7 @@ public struct LaunchArguments: Equatable, Sendable {
         case sampleSignIn = "--sample-sign-in"
         case sampleSignedIn = "--sample-signed-in"
         case sampleSessionEnds = "--sample-session-ends"
+        case sampleLicence = "--sample-licence"
         case sampleSlowDownload = "--sample-slow-download"
         case sampleHandPicked = "--sample-hand-picked"
         case sampleRecheck = "--sample-recheck"
@@ -254,7 +263,8 @@ public struct LaunchArguments: Equatable, Sendable {
             switch self {
             case .sample: "[=scenario]"
             case .sampleSignIn: "[=\(LaunchArguments.unreachable)]"
-            case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload, .sampleHandPicked,
+            case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleLicence, .sampleSlowDownload,
+                .sampleHandPicked,
                 .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
                 ""
             default: "=" + acceptedValues.joined(separator: "|")
@@ -266,7 +276,8 @@ public struct LaunchArguments: Equatable, Sendable {
             switch self {
             case .sample: "no value or the scenario of a disk `just sample-disk` built"
             case .sampleSignIn: "no value or \(LaunchArguments.unreachable)"
-            case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload, .sampleHandPicked,
+            case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleLicence, .sampleSlowDownload,
+                .sampleHandPicked,
                 .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
                 "no value"
             default: acceptedValues.joined(separator: ", ")
@@ -281,7 +292,8 @@ public struct LaunchArguments: Equatable, Sendable {
             case .sampleWindow: [LaunchArguments.minimum]
             case .appearance: choices(LaunchArguments.Appearance.self)
             case .glassTint: ["a number from 0 to 1"]
-            case .sample, .sampleSignIn, .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleSlowDownload,
+            case .sample, .sampleSignIn, .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleLicence,
+                .sampleSlowDownload,
                 .sampleHandPicked, .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
                 []
             }

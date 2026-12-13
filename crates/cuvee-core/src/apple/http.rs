@@ -11,8 +11,8 @@
 //! is asked for uncompressed, so its Content-Length is its size and progress
 //! has a total; one a server compresses anyway is still decoded.
 
-use crate::fsx::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use crate::fsx::fs;
+use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -27,6 +27,7 @@ use super::error::{Answer, AppleRefusal, shown};
 use super::listing::is_disk_image_path;
 use super::{AppleCookies, AppleError, GptkRelease, ListingError, gptk_releases};
 use crate::net::{self, CHUNK, Download, DownloadProgress, Part};
+use crate::udif::is_udif;
 
 /// Apple's developer site, where the listing and the download start.
 const ORIGIN: &str = "https://developer.apple.com";
@@ -52,9 +53,6 @@ const LISTING_LIMIT: u64 = 10_485_760;
 /// Longest wait for any one read from the connection. A stalled body fails
 /// after it, since a cancel is only seen between reads.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
-/// A UDIF disk image ends in a 512-byte trailer starting with `koly`.
-const UDIF_TRAILER: u64 = 512;
-const UDIF_MAGIC: &[u8; 4] = b"koly";
 
 /// The addresses a hop may go to: a scheme, a port, and a domain the host
 /// must be or be under.
@@ -421,19 +419,6 @@ fn now() -> i64 {
         .map_or(0, |since| {
             i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
         })
-}
-
-/// Whether the file ends in a UDIF trailer.
-pub(crate) fn is_udif(path: &Path) -> std::io::Result<bool> {
-    let mut file = File::open(path)?;
-    let length = file.metadata()?.len();
-    if length < UDIF_TRAILER {
-        return Ok(false);
-    }
-    file.seek(SeekFrom::Start(length - UDIF_TRAILER))?;
-    let mut magic = [0; UDIF_MAGIC.len()];
-    file.read_exact(&mut magic)?;
-    Ok(&magic == UDIF_MAGIC)
 }
 
 #[cfg(test)]

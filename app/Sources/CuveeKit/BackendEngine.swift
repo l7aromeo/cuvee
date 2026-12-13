@@ -170,6 +170,60 @@ public struct BackendEngine: PatchEngine {
         return (try? await call { engine in engine.isDxmtKept(build: record) }) ?? false
     }
 
+    public func gptkLicence(_ version: GPTKVersion) async throws -> GPTKLicence {
+        let release = try Self.release(of: version)
+        return try await call { engine in Self.licence(try engine.gptkLicence(release: release)) }
+    }
+
+    public func agreeGPTKLicence(_ version: GPTKVersion, build: String) async throws {
+        let release = try Self.release(of: version)
+        try await call { engine in try engine.agreeGptkLicence(release: release, build: build) }
+    }
+
+    public func fetchGPTK(_ version: GPTKVersion, session: AppleSession, cancellation: Cancellation)
+        -> AsyncThrowingStream<JobEvent, any Error>
+    {
+        AsyncThrowingStream { continuation in
+            let engine: CuveeEngine
+            let release: GptkRelease
+            let jar: CookieJar
+            do {
+                engine = try self.engine.get()
+                release = try Self.release(of: version)
+                jar = try Self.jar(session)
+            } catch {
+                continuation.finish(throwing: Self.translate(error))
+                return
+            }
+            let listener = StreamListener(continuation)
+            let token = CancelToken()
+            cancellation.onCancel { token.cancel() }
+            DispatchQueue.global(qos: .userInitiated).async {
+                // Apple may renew the session on a failed call too, so the
+                // jar goes back either way, before the stream ends.
+                let failure: (any Error)?
+                do {
+                    _ = try engine.fetchGptk(release: release, jar: jar, listener: listener, cancel: token)
+                    failure = nil
+                } catch {
+                    failure = Self.translate(error)
+                }
+                continuation.yield(.cookies(Self.returned(jar)))
+                continuation.finish(throwing: failure)
+            }
+        }
+    }
+
+    /// The engine's answer on a build's licence, the RTF as bytes.
+    static func licence(_ licence: CuveeBackend.GptkLicence) -> GPTKLicence {
+        switch licence {
+        case .notKept: .notKept
+        case .unlicensed: .unlicensed
+        case .agreed: .agreed
+        case .asks(let build, let rtf): .asks(build: build, rtf: rtf)
+        }
+    }
+
     /// The engine's sentence is kept for every outcome but Quit, which the
     /// window shows by the note going.
     static func quitResult(_ result: QuitResult) -> ForceQuitResult {
@@ -412,6 +466,8 @@ extension BackendEngine {
         case .GptkNotEntitled(let message): return .gptkNotEntitled(message)
         case .NoGptkListed(let message): return .noGPTKListed(message)
         case .Cancelled(let message): return .cancelled(message)
+        case .GptkLicenceNotAgreed(_, let message): return .gptkLicenceNotAgreed(message)
+        case .GptkLicenceUnreadable(let message): return .gptkLicenceUnreadable(message)
         case .Blocked(let blockers, let message) where blockers.contains { $0.kind == .needsAppManagement }:
             return .needsAppManagement(message)
         case .NotRunner(_, let message), .NotSupported(_, let message), .NotBottle(_, let message),

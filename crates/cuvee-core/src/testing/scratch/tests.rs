@@ -278,6 +278,28 @@ fn an_ended_process_s_folder_goes_only_when_both_checks_say_it_ended() {
     assert_eq!(names(root.path()), Vec::<String>::new());
 }
 
+/// The sample disks' build lock is a plain file in the folder the sweep
+/// of sample folders reads: a plain file named after an ended process would
+/// fail that sweep, and this one must not.
+#[test]
+fn the_sample_disks_build_lock_stays_through_a_sweep() {
+    let root = tempdir();
+    fs::write(root.path().join(crate::testing::sample::BUILD_LOCK), "").unwrap();
+    leftover(root.path(), &format!("{ENDED}-stopped"));
+    sweep_with(root.path(), own(), gone, gone);
+    assert_eq!(names(root.path()), [crate::testing::sample::BUILD_LOCK]);
+}
+
+/// Every checkout builds its sample disks in the one folder, so the lock
+/// that keeps two builds apart is there too.
+#[test]
+fn the_sample_disks_build_lock_is_among_the_disks() {
+    assert_eq!(
+        crate::testing::sample::build_lock(),
+        crate::paths::sample_disks().join(crate::testing::sample::BUILD_LOCK)
+    );
+}
+
 #[test]
 fn folders_not_named_after_a_process_stay() {
     let root = tempdir();
