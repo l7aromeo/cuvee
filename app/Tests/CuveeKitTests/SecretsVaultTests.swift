@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Security
+import Synchronization
 import Testing
 
 @testable import CuveeKit
@@ -515,4 +516,148 @@ func aKeychainThatRefusesTheKeyChangesNothingAndIsAskedAgain(_ status: OSStatus)
     for text in shown + errors.map({ $0.localizedDescription }) {
         #expect(!text.contains("made-up"), "\(text)")
     }
+}
+
+// MARK: - System calls that fail
+
+/// The system's own calls, with one made to fail as a test asks, and a
+/// count of what reached the system.
+private final class Files: Sendable {
+    private struct State {
+        var failNewFileSync: Int32?
+        var failRename: Int32?
+        var failFolderOpen: Int32?
+        var interruptLock = 0
+        var failLock: Int32?
+        var newFile: Int32?
+        var folder: Int32?
+        var folderSyncs = 0
+        var badSyncs = 0
+    }
+
+    private let state = Mutex(State())
+
+    var folderSyncs: Int { state.withLock { $0.folderSyncs } }
+    var badSyncs: Int { state.withLock { $0.badSyncs } }
+
+    func failNewFileSync(_ code: Int32) { state.withLock { $0.failNewFileSync = code } }
+    func failRename(_ code: Int32) { state.withLock { $0.failRename = code } }
+    func failFolderOpen(_ code: Int32) { state.withLock { $0.failFolderOpen = code } }
+    func interruptLock(times: Int) { state.withLock { $0.interruptLock = times } }
+    func failLock(_ code: Int32) { state.withLock { $0.failLock = code } }
+
+    var calls: VaultFileCalls {
+        var calls = VaultFileCalls.system
+        calls.open = { path, flags, mode in
+            let folder = flags & O_CREAT == 0
+            if folder, let code = self.state.withLock({ $0.failFolderOpen }) {
+                errno = code
+                return -1
+            }
+            let descriptor = Darwin.open(path, flags, mode)
+            self.state.withLock {
+                if folder { $0.folder = descriptor }
+                if path.hasSuffix(".tmp") { $0.newFile = descriptor }
+            }
+            return descriptor
+        }
+        calls.fsync = { descriptor in
+            let code: Int32? = self.state.withLock {
+                if descriptor < 0 { $0.badSyncs += 1 }
+                if descriptor == $0.folder { $0.folderSyncs += 1 }
+                return descriptor == $0.newFile ? $0.failNewFileSync : nil
+            }
+            if let code {
+                errno = code
+                return -1
+            }
+            return Darwin.fsync(descriptor)
+        }
+        calls.rename = { from, to in
+            if let code = self.state.withLock({ $0.failRename }) {
+                errno = code
+                return -1
+            }
+            return Darwin.rename(from, to)
+        }
+        calls.flock = { descriptor, operation in
+            let code: Int32? = self.state.withLock {
+                guard operation == LOCK_EX else { return nil }
+                if $0.interruptLock > 0 {
+                    $0.interruptLock -= 1
+                    return EINTR
+                }
+                return $0.failLock
+            }
+            if let code {
+                errno = code
+                return -1
+            }
+            return flock(descriptor, operation)
+        }
+        return calls
+    }
+}
+
+extension Mac {
+    fileprivate func vault(files: Files) -> SecretsVault {
+        SecretsVault(folder: folder, kind: .release, keychain: keychain.keychain, files: files.calls)
+    }
+}
+
+private func words(_ code: Int32) -> String { String(cString: strerror(code)) }
+
+@Test func aNewFileThatCannotBeSyncedIsNeverPutInPlace() throws {
+    let mac = Mac()
+    try mac.vault().saveSession(first)
+    let before = try #require(mac.bytes)
+    let files = Files()
+    files.failNewFileSync(EIO)
+    #expect(throws: VaultError.file(words(EIO))) { try mac.vault(files: files).saveSession(later) }
+    #expect(mac.bytes == before)
+    #expect(mac.others.isEmpty, "\(mac.others)")
+}
+
+@Test func aNewFileThatCannotBeRenamedIsRemovedAndTheRenameSaysWhy() throws {
+    let mac = Mac()
+    try mac.vault().saveSession(first)
+    let before = try #require(mac.bytes)
+    let files = Files()
+    files.failRename(EXDEV)
+    #expect(throws: VaultError.file(words(EXDEV))) { try mac.vault(files: files).saveSession(later) }
+    #expect(mac.bytes == before)
+    #expect(mac.others.isEmpty, "\(mac.others)")
+}
+
+@Test func eachWriteSyncsTheFolderOnce() throws {
+    let mac = Mac()
+    let files = Files()
+    try mac.vault(files: files).saveSession(first)
+    #expect(files.folderSyncs == 1)
+    #expect(files.badSyncs == 0)
+}
+
+@Test func aFolderThatCannotBeOpenedToSyncLeavesTheWriteDone() throws {
+    let mac = Mac()
+    let files = Files()
+    files.failFolderOpen(EACCES)
+    try mac.vault(files: files).saveSession(first)
+    #expect(files.badSyncs == 0)
+    #expect(try mac.vault().session() == first)
+}
+
+@Test func aWaitForTheLockThatIsInterruptedWaitsAgain() throws {
+    let mac = Mac()
+    let files = Files()
+    files.interruptLock(times: 2)
+    try mac.vault(files: files).saveSession(first)
+    #expect(try mac.vault().session() == first)
+}
+
+@Test func aLockThatCannotBeTakenWritesNothing() throws {
+    let mac = Mac()
+    let files = Files()
+    files.failLock(ENOLCK)
+    #expect(throws: VaultError.file(words(ENOLCK))) { try mac.vault(files: files).saveSession(first) }
+    #expect(mac.bytes == nil)
 }

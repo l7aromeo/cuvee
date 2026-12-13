@@ -184,6 +184,27 @@ struct VaultKeyItem: Sendable {
     }
 }
 
+/// The system calls the vault writes its folder through. Tests make one
+/// fail, as a full disk or an interrupted wait would; the app uses
+/// ``system``.
+struct VaultFileCalls: Sendable {
+    var open: @Sendable (_ path: String, _ flags: Int32, _ mode: mode_t) -> Int32 = { Darwin.open($0, $1, $2) }
+    var write: @Sendable (_ descriptor: Int32, _ bytes: UnsafeRawPointer, _ count: Int) -> Int = {
+        Darwin.write($0, $1, $2)
+    }
+    var fsync: @Sendable (_ descriptor: Int32) -> Int32 = { Darwin.fsync($0) }
+    var rename: @Sendable (_ from: String, _ to: String) -> Int32 = { Darwin.rename($0, $1) }
+    var flock: @Sendable (_ descriptor: Int32, _ operation: Int32) -> Int32 = systemFlock
+
+    static let system = VaultFileCalls()
+}
+
+/// flock(2); inside ``VaultFileCalls`` its name means the property, and
+/// `Darwin.flock` the struct.
+private func systemFlock(_ descriptor: Int32, _ operation: Int32) -> Int32 {
+    flock(descriptor, operation)
+}
+
 /// A build's secrets in one file sealed with a key that only the Keychain
 /// holds: the Apple session and the signing key. It is opened once, at the
 /// first read, and kept in memory until quit, so a launch after an update
@@ -198,6 +219,7 @@ final class SecretsVault: Sendable {
     private let key: VaultKeyItem
     private let legacy: KeychainSessionStore
     private let now: @Sendable () -> Date
+    private let files: VaultFileCalls
     private let state = Mutex<Loaded?>(nil)
 
     /// How the vault stood when it was last read.
@@ -241,7 +263,7 @@ final class SecretsVault: Sendable {
     /// app's own for a test on a real Keychain.
     init(
         folder: URL, kind: BuildKind, keychain: KeychainCalls, services: (key: String, legacy: String)? = nil,
-        now: @escaping @Sendable () -> Date = { .now }
+        files: VaultFileCalls = .system, now: @escaping @Sendable () -> Date = { .now }
     ) {
         file = folder.appending(path: AppIdentity.vaultFileName(for: kind))
         self.kind = kind
@@ -250,6 +272,7 @@ final class SecretsVault: Sendable {
         key = VaultKeyItem(service: services.key, account: AppIdentity.vaultKeyAccount, keychain: keychain)
         legacy = KeychainSessionStore(service: services.legacy, keychain: keychain)
         self.now = now
+        self.files = files
     }
 
     var folder: URL { file.deletingLastPathComponent() }
@@ -531,23 +554,23 @@ final class SecretsVault: Sendable {
         try ensureFolder()
         removeLeftovers()
         let temporary = folder.appending(path: ".\(file.lastPathComponent).\(UUID().uuidString).tmp")
-        let descriptor = Darwin.open(
+        let descriptor = files.open(
             temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, Self.fileMode)
         guard descriptor >= 0 else { throw VaultError.file(Self.systemWords()) }
         let written = sealed.withUnsafeBytes { bytes in
             guard let base = bytes.baseAddress else { return false }
             var offset = 0
             while offset < bytes.count {
-                let count = Darwin.write(descriptor, base + offset, bytes.count - offset)
+                let count = files.write(descriptor, base + offset, bytes.count - offset)
                 guard count > 0 else { return false }
                 offset += count
             }
             return true
         }
-        let synced = written && fsync(descriptor) == 0
+        let synced = written && files.fsync(descriptor) == 0
         let words = Self.systemWords()
         close(descriptor)
-        guard synced, rename(temporary.path, file.path) == 0 else {
+        guard synced, files.rename(temporary.path, file.path) == 0 else {
             let failure = synced ? Self.systemWords() : words
             unlink(temporary.path)
             throw VaultError.file(failure)
@@ -576,9 +599,9 @@ final class SecretsVault: Sendable {
     }
 
     private func syncFolder() {
-        let descriptor = Darwin.open(folder.path, O_RDONLY | O_CLOEXEC)
+        let descriptor = files.open(folder.path, O_RDONLY | O_CLOEXEC, 0)
         guard descriptor >= 0 else { return }
-        fsync(descriptor)
+        _ = files.fsync(descriptor)
         close(descriptor)
     }
 
@@ -587,13 +610,13 @@ final class SecretsVault: Sendable {
     private func withFileLock<T>(_ body: () throws -> T) throws -> T {
         try ensureFolder()
         let lock = folder.appending(path: ".\(file.lastPathComponent).lock").path
-        let descriptor = Darwin.open(lock, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, Self.fileMode)
+        let descriptor = files.open(lock, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, Self.fileMode)
         guard descriptor >= 0 else { throw VaultError.file(Self.systemWords()) }
         defer { close(descriptor) }
-        while flock(descriptor, LOCK_EX) != 0 {
+        while files.flock(descriptor, LOCK_EX) != 0 {
             guard errno == EINTR else { throw VaultError.file(Self.systemWords()) }
         }
-        defer { flock(descriptor, LOCK_UN) }
+        defer { _ = files.flock(descriptor, LOCK_UN) }
         return try body()
     }
 
