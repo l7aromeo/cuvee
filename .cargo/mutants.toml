@@ -49,4 +49,10 @@ exclude_re = [
     # The made-up GPTK trees' variants, 1 and 2, lack ARM_VARIANT's bit, so
     # setting that bit and flipping it give the same Arm variant.
     ''': replace \^ with \| in testing::Gptk<'_>::write_arm$''',
+    # dmg::testing::compressed_image needs data that does not compress, and
+    # its checksum test fails on data that does. With either left shift of
+    # its xorshift turned right, the data still does not compress: zlib
+    # leaves the 4 MiB the same size and all 256 byte values appear, as
+    # they do unmutated.
+    ': replace << with >> in testing::compressed_image$',
 ]

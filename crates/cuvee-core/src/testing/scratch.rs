@@ -239,15 +239,15 @@ fn remove(root: &Path, folder: &Path, own: u32) {
 }
 
 /// Detaches `volume`, a disk image a test left mounted in a folder this
-/// sweep has claimed. hdiutil cannot detach a volume whose mount point was
-/// renamed after it was mounted (it answers "Resource busy", with `-force`
-/// too), as claiming does, so the volume is unmounted by its mount point
-/// first and its device detached after. The device is detached only once
-/// that unmount succeeded: until it is detached, the image keeps it, so it
-/// cannot name another disk by then. The sweep detaches on its own rather
-/// than through [`dmg::detach`], the code under test, so that what a broken
-/// build of that leaves, such as a mutant's, the next build's sweep still
-/// clears.
+/// sweep has claimed. Disk tools cannot unmount a volume whose mount point
+/// was renamed after it was mounted (hdiutil answers "Resource busy", with
+/// `-force` too), as claiming does, so the volume is unmounted by its mount
+/// point first and its image ejected by device after. The image is ejected
+/// only once that unmount succeeded: until it is ejected, the image keeps
+/// the device, so it cannot name another disk by then. The sweep detaches
+/// on its own rather than through [`dmg::detach`], the code under test, so
+/// that what a broken build of that leaves, such as a mutant's, the next
+/// build's sweep still clears.
 fn detach(volume: &Volume) {
     let unmounted = Command::new(UMOUNT)
         .arg(FORCE)
@@ -255,8 +255,8 @@ fn detach(volume: &Volume) {
         .output()
         .is_ok_and(|output| output.status.success());
     if unmounted {
-        let _ = Command::new(crate::fsx::HDIUTIL)
-            .arg("detach")
+        let _ = Command::new(crate::fsx::DISKUTIL)
+            .arg("eject")
             .arg(&volume.device)
             .output();
     }
@@ -285,7 +285,7 @@ fn stuck(path: &Path, error: &io::Error) -> String {
     format!(
         "test leftovers in {path} cannot be removed: {error}. Clear them by hand: \
          for each volume `mount | grep cuvee-tests` lists, run `umount -f <mount>` \
-         and `hdiutil detach <device>`, then run `chflags -R nouchg {path}`, \
+         and `diskutil eject <device>`, then run `chflags -R nouchg {path}`, \
          `chmod -R u+rwx {path}` and `rm -rf {path}`."
     )
 }

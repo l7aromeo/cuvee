@@ -50,9 +50,9 @@ impl Verifier for AcceptApple {
 }
 
 /// Apple's GPTK image as a test serves it: a compressed disk image of a
-/// made-up GPTK, its DLLs unsigned but DLSS, as Apple ships them. hdiutil
-/// takes about a second to make it, so a test run makes it once and every
-/// test of the run reads that.
+/// made-up GPTK, its DLLs unsigned but DLSS, as Apple ships them. Making
+/// it takes about a second, so a test run makes it once and every test of
+/// the run reads that.
 pub fn gptk_image() -> Vec<u8> {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE

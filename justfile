@@ -674,9 +674,10 @@ dmg identity="" keychain="": (bundle identity keychain)
 
 # Checks build/Cuvee-<version>.dmg as someone who downloads it gets it: its
 # SHA-256 file, the image's own checksum, which Finder verifies before it
-# opens the image (`diskutil image` has no verify), then, mounted read-only,
-# the volume's name, the Applications link, an app identical to
-# build/Cuvee.app with the same permissions, and its signature.
+# opens the image (`diskutil image` has no verify, and its attach checks
+# none), then, mounted read-only, the volume's name, the Applications link,
+# an app identical to build/Cuvee.app with the same permissions, and its
+# signature.
 [doc("Checks build/Cuvee-<version>.dmg against build/Cuvee.app.")]
 check-dmg:
     #!/usr/bin/env bash
