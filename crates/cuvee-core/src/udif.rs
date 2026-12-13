@@ -25,6 +25,14 @@ const XML_LENGTH_AT: usize = 224;
 /// 43 KB, nearly all of it the table of its blocks, which grows with the
 /// image; a list far past this is a damaged trailer, not a bigger image.
 const MAX_XML_LEN: u64 = 64 * 1024 * 1024;
+/// The deepest the property list's arrays and dictionaries may nest. A
+/// UDIF image's nests four deep (the list, its resources, a type's array,
+/// a resource); the parser recurses once per level, and a list nested some
+/// thousands deep overflows the 512 KiB stack of the threads the engine
+/// runs on, so a far deeper list is a crafted one, refused before parsing.
+const MAX_DEPTH: usize = 32;
+/// The containers that nest in a property list.
+const CONTAINERS: [&[u8]; 2] = [b"array", b"dict"];
 /// The property list's key for the image's resources, and the resource
 /// types the licence is in.
 const RESOURCE_FORK: &str = "resource-fork";
@@ -38,9 +46,13 @@ const BASE_ID: i64 = 5000;
 /// The `LPic` header's length: a default language and the count of
 /// languages, each a big-endian u16.
 const LANGUAGES_HEADER: usize = 4;
+/// Where in the header the count of languages is.
+const LANGUAGE_COUNT_AT: usize = 2;
 /// Each language's entry: its region code, its offset from [`BASE_ID`]
 /// and whether its text is two-byte, each a big-endian u16.
 const LANGUAGE_ENTRY: usize = 6;
+/// Where in an entry its offset from [`BASE_ID`] is, after its region code.
+const ENTRY_ID_AT: usize = 2;
 /// The region codes of English: the United States, then Britain. Cuvee's
 /// own words are English, so the licence shown is English where the image
 /// holds it, whatever language the table names as its default; failing
@@ -86,9 +98,9 @@ pub(crate) fn is_udif(path: &Path) -> std::io::Result<bool> {
 }
 
 /// The licence of the image at `path`, in English where it holds English,
-/// else in the first language it lists; `None` for an image without one. An image that holds a licence but no
-/// text of it Cuvee can show is an error, so no caller takes it for one
-/// without a licence.
+/// else in the first language it lists; `None` for an image without one.
+/// An image that holds a licence but no text of it Cuvee can show is an
+/// error, so no caller takes it for one without a licence.
 pub(crate) fn licence(path: &Path) -> Result<Option<Licence>, UdifError> {
     let resources = resources(path)?;
     let Some(languages) = resources.get(LANGUAGES) else {
@@ -159,6 +171,11 @@ fn resources(path: &Path) -> Result<plist::Dictionary, UdifError> {
     let mut xml = Vec::new();
     file.seek(SeekFrom::Start(offset)).map_err(io)?;
     file.take(xml_len).read_to_end(&mut xml).map_err(io)?;
+    if nests_deeper_than(&xml, MAX_DEPTH) {
+        return Err(not_image(format!(
+            "its property list nests deeper than {MAX_DEPTH} levels"
+        )));
+    }
     let list = plist::Value::from_reader_xml(xml.as_slice())
         .map_err(|e| not_image(format!("its property list could not be read: {e}")))?;
     Ok(list
@@ -166,6 +183,35 @@ fn resources(path: &Path) -> Result<plist::Dictionary, UdifError> {
         .and_then(|mut list| list.remove(RESOURCE_FORK))
         .and_then(plist::Value::into_dictionary)
         .unwrap_or_default())
+}
+
+/// Whether the arrays and dictionaries of the XML property list `xml` nest
+/// deeper than `most`, read from its tags alone, before anything parses
+/// it. A tag inside a comment or CDATA counts too, which can only refuse a
+/// list, never let a deeper one through.
+fn nests_deeper_than(xml: &[u8], most: usize) -> bool {
+    let mut depth = 0_usize;
+    for tag in xml.split(|&byte| byte == b'<').skip(1) {
+        let tag = tag.split(|&byte| byte == b'>').next().unwrap_or_default();
+        if let Some(name) = tag.strip_prefix(b"/") {
+            if is_container(name) {
+                depth = depth.saturating_sub(1);
+            }
+        } else if is_container(tag) {
+            depth += 1;
+            if depth > most {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether `name`, a tag's text between `<` or `</` and `>`, opens or
+/// closes an array or a dictionary. A self-closing `<array/>` holds
+/// nothing and does not match.
+fn is_container(name: &[u8]) -> bool {
+    CONTAINERS.contains(&name.trim_ascii())
 }
 
 /// The big-endian u64 at `at` in the trailer.
@@ -201,14 +247,14 @@ fn language_ids(table: &[u8]) -> Option<Vec<i64>> {
     if table.len() < LANGUAGES_HEADER {
         return None;
     }
-    let count = usize::from(short(2));
+    let count = usize::from(short(LANGUAGE_COUNT_AT));
     if table.len() < LANGUAGES_HEADER + count * LANGUAGE_ENTRY {
         return None;
     }
     let entries: Vec<(u16, i64)> = (0..count)
         .map(|n| {
             let at = LANGUAGES_HEADER + n * LANGUAGE_ENTRY;
-            (short(at), BASE_ID + i64::from(short(at + 2)))
+            (short(at), BASE_ID + i64::from(short(at + ENTRY_ID_AT)))
         })
         .collect();
     let english = ENGLISH_REGIONS

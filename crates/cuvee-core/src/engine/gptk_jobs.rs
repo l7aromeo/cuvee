@@ -25,12 +25,6 @@
 //!    fails is removed and downloaded again, saying so. An image ejected
 //!    while it is checked stops the job, saying so, and a kept one stays
 //!    kept.
-//! 8. An image that carries a licence is attached only once the user has
-//!    agreed to that build's licence (see [`crate::gptk::licence`]); the
-//!    licence is read from the image's resources, never by attaching it.
-//!    One not agreed to ends the job before anything changes, and a
-//!    downloaded one is kept first, so the app shows its licence without
-//!    downloading it again.
 //! 4. Each install and each bottle gets one outcome and is read again from
 //!    disk after.
 //! 5. A bottle gets Cuvee's root, then GPTK's NVIDIA DLLs, from the
@@ -51,6 +45,12 @@
 //!    takes out Cuvee's roots once no DLL in the bottle is Cuvee's copy.
 //!    It takes out each DLSS switch this step added once no other step
 //!    relies on it; a value the bottle sets itself stays.
+//! 8. An image that carries a licence is attached only once the user has
+//!    agreed to that build's licence (see [`crate::gptk::licence`]); the
+//!    licence is read from the image's resources, never by attaching it.
+//!    One not agreed to ends the job before anything changes, and a
+//!    downloaded one is kept first, so the app shows its licence without
+//!    downloading it again.
 
 use crate::fsx::fs;
 use std::ops::ControlFlow;

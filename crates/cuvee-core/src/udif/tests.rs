@@ -274,6 +274,68 @@ fn a_property_list_that_cannot_be_read_is_refused() {
     assert_eq!(xml_len, xml_at(&broken).1);
 }
 
+/// The stack GCD's global queues give each thread, the threads the app
+/// runs the engine's calls on.
+const ENGINE_STACK: usize = 512 * 1024;
+/// Far deeper than that stack lets the parser recurse.
+const CRAFTED_DEPTH: usize = 100_000;
+
+/// An image whose property list is `xml`, with no data before it.
+fn with_xml(xml: &str) -> Vec<u8> {
+    let mut trailer = vec![0; usize::try_from(TRAILER_LEN).unwrap()];
+    trailer[..MAGIC.len()].copy_from_slice(MAGIC);
+    let image = [xml.as_bytes(), &trailer].concat();
+    pointing(&image, 0, u64::try_from(xml.len()).unwrap())
+}
+
+/// A property list of arrays nested `depth` deep, each holding a string
+/// before the next, and `inner` in the deepest.
+fn nested(depth: usize, inner: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\">{}{inner}{}</plist>",
+        "<array><string>x</string>".repeat(depth),
+        "</array>".repeat(depth)
+    )
+}
+
+#[test]
+fn a_property_list_nested_deeper_than_its_parser_can_go_is_refused_before_it_is_read() {
+    let image = with_xml(&nested(CRAFTED_DEPTH, ""));
+    // Without the check the parser overflows this stack and the process
+    // aborts, rather than the test failing.
+    let why = std::thread::Builder::new()
+        .stack_size(ENGINE_STACK)
+        .spawn(move || refusal(&image))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        why,
+        format!("its property list nests deeper than {MAX_DEPTH} levels")
+    );
+}
+
+#[test]
+fn a_property_list_nested_one_deeper_than_allowed_is_refused() {
+    let why = refusal(&with_xml(&nested(MAX_DEPTH + 1, "")));
+    assert!(why.contains("nests deeper than"), "{why}");
+}
+
+#[test]
+fn a_property_list_nested_as_deep_as_allowed_is_read_and_empty_lists_add_no_depth() {
+    assert!(
+        read(&with_xml(&nested(MAX_DEPTH, "<array/><dict/>")))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn lists_side_by_side_add_no_depth() {
+    let siblings = "<array></array><dict></dict>".repeat(MAX_DEPTH);
+    assert!(read(&with_xml(&nested(1, &siblings))).unwrap().is_none());
+}
+
 #[test]
 fn every_image_is_a_udif_image_and_nothing_else_is() {
     let dir = tempdir();

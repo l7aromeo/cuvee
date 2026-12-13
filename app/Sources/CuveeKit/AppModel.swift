@@ -517,6 +517,9 @@ public final class AppModel {
     /// permission were there until it has refused a write, so the refusal
     /// is kept here rather than read again.
     private var refusedForAppManagement = false
+    /// The rows of the last run's GPTK installs the engine refused for a
+    /// licence not yet agreed to: still to do, and asked about next Apply.
+    private var awaitingLicence: Set<ResultKey> = []
 
     /// `termsStore`, `cardStore` and `runStore` default to ones that forget
     /// at quit, as tests and the sample-data mode want; the app passes
@@ -1870,7 +1873,15 @@ public final class AppModel {
             }
             switch licence {
             case .unlicensed, .agreed, .notKept: return .settled
-            case .asks(let build, let rtf): return .asks(build: build, rtf: rtf)
+            case .asks(let build, let rtf):
+                // Text the engine takes for RTF that AppKit cannot lay out
+                // would leave the sheet nothing to agree to.
+                guard LicenceText.styled(rtf) != nil else {
+                    let reason = Self.gptkLicenceUnreadable(version.version)
+                    appendLog(reason)
+                    return .leftOut(reason)
+                }
+                return .asks(build: build, rtf: rtf)
             }
         } catch EngineError.gptkLicenceUnreadable(let message) {
             appendLog(message)
@@ -2171,6 +2182,7 @@ public final class AppModel {
         }
         if dxmtLeftOutReason != nil { leftOut[.dxmt] = selection[.dxmt] }
         let ticked = selection
+        awaitingLicence = []
         // Settled as soon as the jobs end, before the check of the disk that
         // follows, so the footer never shows a run's outcome beside the
         // changes it just made as still queued.
@@ -2179,7 +2191,9 @@ public final class AppModel {
             // running is still to do, picks and all. Only rows the user
             // ticked stay ticked: a Wine job's bottles follow its row.
             for (key, outcome) in results
-            where Self.leftToDo(outcome) && ticked[key.section, default: []].contains(key.target) {
+            where (Self.leftToDo(outcome) || awaitingLicence.contains(key))
+                && ticked[key.section, default: []].contains(key.target)
+            {
                 leftOut[key.section, default: []].insert(key.target)
             }
             selection = leftOut
@@ -2413,6 +2427,18 @@ public final class AppModel {
                     results[rowKey(section, target, of: job, restoredOn: page)] = .refused(Self.waitsForAppManagement)
                     reported.insert(target)
                     reportedRows.append(rowKey(section, target, of: job, restoredOn: page))
+                }
+            } catch EngineError.gptkLicenceNotAgreed(let message) {
+                // Refused before the image was opened, and the image kept:
+                // the install is still to do, and Apply asks for the
+                // licence next time, as when a download for it failed.
+                appendLog(message)
+                for target in job.targets where !reported.contains(target) {
+                    let key = rowKey(section, target, of: job, restoredOn: page)
+                    results[key] = .refused(message)
+                    awaitingLicence.insert(key)
+                    reported.insert(target)
+                    reportedRows.append(key)
                 }
             } catch EngineError.cancelled(let message) {
                 // Cancelled before anything changed: every target the engine

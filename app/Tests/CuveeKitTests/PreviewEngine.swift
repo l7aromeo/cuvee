@@ -69,10 +69,16 @@ public actor PreviewEngine: PatchEngine {
         case asks
         /// A licence the engine cannot read.
         case unreadable
+        /// A licence the engine reads as RTF that AppKit cannot lay out.
+        case unrenderable
     }
 
     /// The made-up licence the images carry: RTF the sheet can show.
     static let licenceRTF = Data(#"{\rtf1\ansi{\fonttbl\f0 Times;}\f0\fs24 Made-up licence\par}"#.utf8)
+    /// RTF with nothing in it to lay out.
+    static let emptyRTF = Data(#"{\rtf1\ansi \par}"#.utf8)
+    /// Why a failing fetch fails.
+    static let fetchFailure = "The network connection was lost."
     /// The engine's sentence for a licence it cannot read.
     static let unreadableLicence = "GPTK.dmg: its text is not RTF."
 
@@ -137,6 +143,9 @@ public actor PreviewEngine: PatchEngine {
     private(set) var fetches = 0
     /// True while a fetch's download should wait for a cancel.
     private let fetchWaitsForCancel: Bool
+    /// True when a fetch fails as a network does, while an install's own
+    /// download still works.
+    private let fetchFails: Bool
 
     /// The version of Cuvee's GPTK in the CrossOver at `source`, the one
     /// a job's bottles copy from.
@@ -161,11 +170,13 @@ public actor PreviewEngine: PatchEngine {
         checksBeforeFailing: Int? = nil,
         deniesAppManagement: Bool = false,
         licence: LicenceAnswer = .none,
-        fetchWaitsForCancel: Bool = false
+        fetchWaitsForCancel: Bool = false,
+        fetchFails: Bool = false
     ) {
         let sample = Sample.make(scenario)
         self.licence = licence
         self.fetchWaitsForCancel = fetchWaitsForCancel
+        self.fetchFails = fetchFails
         runners = sample.runners
         bottles = sample.bottles
         // The developer Mac's own case, the same with no CrossOver left to
@@ -421,9 +432,10 @@ public actor PreviewEngine: PatchEngine {
         switch licence {
         case .none: return .unlicensed
         case .unreadable: throw EngineError.gptkLicenceUnreadable(Self.unreadableLicence)
-        case .asks:
+        case .asks, .unrenderable:
             let build = Self.build(of: version)
-            return agreed.contains(build) ? .agreed : .asks(build: build, rtf: Self.licenceRTF)
+            let rtf = licence == .asks ? Self.licenceRTF : Self.emptyRTF
+            return agreed.contains(build) ? .agreed : .asks(build: build, rtf: rtf)
         }
     }
 
@@ -457,6 +469,7 @@ public actor PreviewEngine: PatchEngine {
         emit(.cookies(Sample.returnedAfterDownload(session)))
         guard acceptsSession else { throw Sample.signInNeeded }
         emit(.step(Sample.keychainStep))
+        if fetchFails { throw EngineError.failed(Self.fetchFailure) }
         fetches += 1
         let name = Self.keptName(of: version)
         if fetchWaitsForCancel {

@@ -185,6 +185,48 @@ private func gptk(of model: AppModel, _ runner: URL = preview) -> ComponentState
     #expect(gptk(of: model) == .stock(version: "3.0"))
 }
 
+@Test func theEmptyLicenceCannotBeLaidOut() {
+    #expect(LicenceText.styled(PreviewEngine.emptyRTF) == nil)
+}
+
+/// RTF the engine accepts and AppKit cannot lay out is unreadable too:
+/// no sheet without Agree, and no reason saying it was not agreed to.
+@Test @MainActor func aLicenceThatCannotBeLaidOutLeavesTheBuildOutAsUnreadable() async {
+    let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero, licence: .unrenderable)
+    let model = await tickedModel(engine)
+    await model.apply()
+    let reason = AppModel.gptkLicenceUnreadable(latest.version)
+    #expect(model.gptkLicenceQuestion == nil)
+    #expect(model.leftOutReasons.contains(reason))
+    #expect(!model.leftOutReasons.contains(AppModel.gptkLicenceDeclined(latest.version)))
+    #expect(model.log.contains { $0.text == reason })
+    #expect(model.isSelected(preview, in: .gptk))
+    #expect(gptk(of: model) == .stock(version: "3.0"))
+}
+
+/// A download for the licence that fails leaves the build to its install,
+/// which the engine refuses: the row stays queued, and Apply then asks.
+@Test @MainActor func anInstallRefusedForItsLicenceStaysQueuedAndTheNextApplyAsks() async throws {
+    let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero, licence: .asks, fetchFails: true)
+    let model = await tickedModel(engine)
+    await model.apply()
+    #expect(model.gptkLicenceQuestion == nil)
+    guard case .refused = model.results[ResultKey(.gptk, preview)] else {
+        Issue.record("expected a refusal, got \(String(describing: model.results[ResultKey(.gptk, preview)]))")
+        return
+    }
+    #expect(model.isSelected(preview, in: .gptk))
+    #expect(gptk(of: model) == .stock(version: "3.0"))
+    guard case .finished(let tally) = model.run else {
+        Issue.record("The run is \(model.run)")
+        return
+    }
+    #expect(tally == Tally(refused: 1))
+
+    await model.apply()
+    #expect(try #require(model.gptkLicenceQuestion).build == PreviewEngine.build(of: latest))
+}
+
 @Test @MainActor func twoBuildsAreAskedAboutInTurn() async throws {
     let crossOver = Sample.crossOver
     let older = Sample.gptkVersions[1]
