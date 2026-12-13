@@ -233,7 +233,7 @@ private struct ComponentRow: View {
     private var badge: StateBadge {
         switch section {
         case .wine: StateBadge.wine(runner.wine, as: model.patchedOtherCard(of: runner))
-        case .wineloader, .launcherEnv: StateBadge.wine(model.switchState(section, of: runner) ?? .missing)
+        case .wineloader, .launcherEnv: StateBadge.gameSwitch(model.switchState(section, of: runner) ?? .missing)
         case .gptk, .dxmt:
             StateBadge.component(
                 section == .gptk ? runner.gptk : runner.dxmt, in: section, of: runner.path, model: model)

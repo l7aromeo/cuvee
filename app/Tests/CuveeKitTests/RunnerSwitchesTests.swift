@@ -151,6 +151,7 @@ private func other(_ section: PatchSection) -> PatchSection {
 
 @Test(arguments: [
     (PatchState.original, true, "Queued to start launcher apps with the bottle's variables."),
+    (.patchedEarlierIdentity, true, "Queued to start launcher apps with the bottle's variables."),
     (.patched, false, "Queued to start launcher apps as CrossOver ships them, putting back its own launcher."),
 ])
 @MainActor func turningTheLauncherSwitchQueuesItsChangeAndTurningItBackDropsIt(
@@ -362,4 +363,22 @@ private func other(_ section: PatchSection) -> PatchSection {
 private enum ReviewItems {
     static let hides = true
     static let shows = false
+}
+
+@Test @MainActor func aLauncherAnEarlierVersionPatchedCountsForRestoreOriginals() async throws {
+    let model = await loaded(.launcherEnv, .patchedEarlierIdentity)
+    #expect(model.hasRestore(runner: try runner(model), in: .launcherEnv))
+}
+
+@Test(arguments: [
+    (PatchState.patchedEarlierIdentity, "Earlier version" as String?),
+    (.patched, nil),
+    (.original, nil),
+    (.partlyPatched, nil),
+    (.patchedUnsigned, nil),
+    (.missing, nil),
+    (.unsupported(reason: "bin/wine: not found"), nil),
+])
+func aSwitchAnEarlierVersionPatchedSaysSoAndTheRestSayWhatWinesWould(_ state: PatchState, _ words: String?) {
+    #expect(AppModel.switchBadgeWords(state) == words)
 }

@@ -39,6 +39,8 @@ final class GameCompatibilityTests: UITestCase {
     static let preview = "CrossOver Preview"
     /// The runners the allStates sample lists.
     static let allStatesRunners = [crossOver, preview, "Yaagl OS"]
+    /// The runners the armBottles sample lists.
+    static let armBottlesRunners = [crossOver, preview, "Yaagl OS"]
     /// The runners the twoCrossOvers sample lists.
     static let twoCrossOversRunners = [crossOver, preview, "Yaagl OS", "Yaagl ZZZ OS"]
     /// How a finished run's line reads when the engine noted nothing.
@@ -64,6 +66,16 @@ final class GameCompatibilityTests: UITestCase {
         try expect(Self.wineloader, in: crossOver, of: Self.crossOver, on: false, badge: "Not signed")
         let preview = try openRow(of: Self.preview, in: app)
         try expect(Self.wineloader, in: preview, of: Self.preview, on: false, badge: "Partly patched")
+    }
+
+    /// CrossOver Preview's launcher in armBottles holds the block Cuvee 0.3.0
+    /// wrote: the switch reads off, says the patch is an earlier version's,
+    /// and turns on to write the current block.
+    func testTheLauncherSwitchIsOffWhereAnEarlierVersionPatchedIt() throws {
+        let app = try launchListed(["--sample=armBottles"], runners: Self.armBottlesRunners)
+        let row = try openRow(of: Self.preview, in: app)
+        let toggle = try expect(Self.launcherEnv, in: row, of: Self.preview, on: false, badge: "Earlier version")
+        XCTAssertTrue(toggle.isEnabled, "the launcher switch cannot be turned over an earlier version's block")
     }
 
     /// CrossOver Preview's launcher in allStates lacks the line the
