@@ -402,6 +402,12 @@ pub(crate) mod testing {
         })
     }
 
+    /// Writes `identity`'s root to `dir`, as a kept chain leaves it.
+    pub(crate) fn keep_root(dir: &std::path::Path, identity: &SigningIdentity) {
+        crate::fsx::fs::create_dir_all(dir).unwrap();
+        super::write_certificate(&dir.join(super::ROOT_FILE), &identity.root).unwrap();
+    }
+
     /// A key store holding `identity`'s key, with its certificates written
     /// to `dir`, so [`super::load_or_create`] loads it rather than making
     /// a chain of full-size keys.

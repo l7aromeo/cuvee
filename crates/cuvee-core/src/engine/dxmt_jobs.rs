@@ -751,7 +751,7 @@ impl Engine {
             remove(leftover)?;
         }
         sink.step(signing::KEYCHAIN_STEP);
-        let (chain, _) = signing::load_or_create(&self.paths.signing(), store)?;
+        let chain = self.signing_chain(store, sink)?;
         let shelf = Shelf::new(&self.paths, Kind::Dxmt);
         let entry = kept_entry(build, &work);
         let reused = entry
