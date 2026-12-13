@@ -341,9 +341,160 @@ fn an_image_left_mounted_in_a_folder_renamed_since_is_detached() {
     let [volume] = volumes_under(&root).try_into().unwrap();
     sweep(&root, own());
     assert_eq!(mounts_under(&root), Vec::<PathBuf>::new());
-    // Ejected, not only unmounted: the image no longer holds its device.
-    assert!(!volume.device.exists(), "{}", volume.device.display());
+    assert_ejected(&image, &volume.device);
     assert_eq!(names(&root), Vec::<String>::new());
+}
+
+/// macOS's tool that prints the I/O Registry, where the kernel keeps each
+/// attached disk image above the disks it provides.
+const IOREG: &str = "/usr/sbin/ioreg";
+/// The registry classes of an attached disk image, each with the property
+/// naming its file: hdiutil's, and the one an image the Finder attached
+/// shows as, whose property is a `file://` URL.
+const IMAGE_CLASSES: [(&str, &str); 2] = [
+    ("IOHDIXHDDriveOutKernel", "image-path"),
+    ("AppleDiskImageDevice", "DiskImageURL"),
+];
+/// The registry properties of a disk's BSD name, such as `disk4s2`, and of
+/// an entry's children.
+const BSD_NAME: &str = "BSD Name";
+const CHILDREN: &str = "IORegistryEntryChildren";
+/// How a registry entry's URL to a file starts.
+const FILE_URL: &str = "file://";
+
+/// Asserts that `image` was ejected, not only unmounted: it no longer
+/// holds `device`. macOS gives a freed disk number to the next image
+/// attached anywhere on the Mac, a parallel test's say, so the node may be
+/// back, held by another image. The registry is read rather than
+/// `hdiutil info`, which leaves out images while another is being attached
+/// or detached.
+fn assert_ejected(image: &Path, device: &Path) {
+    let image = image.canonicalize().unwrap();
+    if !device.exists() {
+        return;
+    }
+    match image_holding(device) {
+        Some(holder) => assert_ne!(
+            holder,
+            image,
+            "{} still holds {}",
+            image.display(),
+            device.display()
+        ),
+        // Freed again since it was seen, or held by no disk image at all.
+        None => assert!(!device.exists(), "no disk image holds {}", device.display()),
+    }
+}
+
+/// The file of the disk image that provides `device`, such as
+/// `/dev/disk4s2`, as the I/O Registry names it; `None` when no attached
+/// image provides it.
+fn image_holding(device: &Path) -> Option<PathBuf> {
+    let name = device.file_name()?.to_str()?;
+    IMAGE_CLASSES.iter().find_map(|(class, key)| {
+        let output = Command::new(IOREG)
+            .args(["-a", "-l", "-r", "-c", class])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{IOREG} failed: {}", output.status);
+        // No image of the class: ioreg prints nothing.
+        if output.stdout.is_empty() {
+            return None;
+        }
+        let images = plist::Value::from_reader_xml(output.stdout.as_slice()).unwrap();
+        images
+            .as_array()?
+            .iter()
+            .filter_map(plist::Value::as_dictionary)
+            .find(|image| provides(image, name))
+            .and_then(|image| image_file(image.get(key)?))
+    })
+}
+
+/// Whether the registry entry `entry`, or one below it, is the disk whose
+/// BSD name is `name`.
+fn provides(entry: &plist::Dictionary, name: &str) -> bool {
+    entry.get(BSD_NAME).and_then(plist::Value::as_string) == Some(name)
+        || entry
+            .get(CHILDREN)
+            .and_then(plist::Value::as_array)
+            .is_some_and(|children| {
+                children
+                    .iter()
+                    .filter_map(plist::Value::as_dictionary)
+                    .any(|child| provides(child, name))
+            })
+}
+
+/// An image's file as its registry entry names it: a path as bytes, or a
+/// `file://` URL with its bytes percent-encoded.
+fn image_file(value: &plist::Value) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = match value {
+        plist::Value::Data(path) => path.clone(),
+        plist::Value::String(url) => percent_decoded(url.strip_prefix(FILE_URL)?)?,
+        _ => return None,
+    };
+    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+}
+
+/// `text` with each `%XX` turned back into its byte.
+fn percent_decoded(text: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = std::str::from_utf8(after.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = &after[2..];
+        } else {
+            bytes.push(byte);
+            rest = after;
+        }
+    }
+    Some(bytes)
+}
+
+#[test]
+fn a_disk_image_s_file_is_read_from_its_registry_entry() {
+    assert_eq!(
+        image_file(&plist::Value::Data(b"/tmp/a b.dmg".to_vec())),
+        Some(PathBuf::from("/tmp/a b.dmg"))
+    );
+    assert_eq!(
+        image_file(&plist::Value::String("file:///tmp/a%20b%C3%A9.dmg".into())),
+        Some(PathBuf::from("/tmp/a bé.dmg"))
+    );
+    for broken in ["/tmp/a.dmg", "file:///tmp/a%2", "file:///tmp/a%zz.dmg"] {
+        assert_eq!(
+            image_file(&plist::Value::String(broken.into())),
+            None,
+            "{broken}"
+        );
+    }
+    assert_eq!(image_file(&plist::Value::Boolean(true)), None);
+}
+
+#[test]
+fn an_attached_image_is_found_holding_its_disks_and_a_detached_one_is_not() {
+    let dir = tempdir();
+    let image = make_image(dir.path(), "Held", |source| {
+        fs::write(source.join("data"), "made up").unwrap();
+    });
+    let attached = Attached::attach(&image, &dir.path().join("mounts")).unwrap();
+    let [volume] = volumes_under(dir.path()).try_into().unwrap();
+    assert_eq!(
+        image_holding(&volume.device),
+        Some(image.canonicalize().unwrap())
+    );
+    let whole = PathBuf::from(volume.device.to_str().unwrap().rsplit_once('s').unwrap().0);
+    assert_eq!(image_holding(&whole), Some(image.canonicalize().unwrap()));
+    attached.detach().unwrap();
+    assert_ne!(
+        image_holding(&volume.device),
+        Some(image.canonicalize().unwrap())
+    );
+    assert_eq!(image_holding(Path::new("/dev/no-such-disk")), None);
 }
 
 #[test]
