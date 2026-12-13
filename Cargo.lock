@@ -491,6 +491,7 @@ dependencies = [
  "flate2",
  "object",
  "plist",
+ "quick-xml",
  "rcgen",
  "rsa",
  "rustix",

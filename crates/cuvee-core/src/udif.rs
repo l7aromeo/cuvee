@@ -31,8 +31,9 @@ const MAX_XML_LEN: u64 = 64 * 1024 * 1024;
 /// thousands deep overflows the 512 KiB stack of the threads the engine
 /// runs on, so a far deeper list is a crafted one, refused before parsing.
 const MAX_DEPTH: usize = 32;
-/// The containers that nest in a property list.
-const CONTAINERS: [&[u8]; 2] = [b"array", b"dict"];
+/// The containers that nest in a property list, by the local names plist
+/// matches them by.
+const CONTAINERS: [&str; 2] = ["array", "dict"];
 /// The property list's key for the image's resources, and the resource
 /// types the licence is in.
 const RESOURCE_FORK: &str = "resource-fork";
@@ -171,7 +172,9 @@ fn resources(path: &Path) -> Result<plist::Dictionary, UdifError> {
     let mut xml = Vec::new();
     file.seek(SeekFrom::Start(offset)).map_err(io)?;
     file.take(xml_len).read_to_end(&mut xml).map_err(io)?;
-    if nests_deeper_than(&xml, MAX_DEPTH) {
+    let unreadable =
+        |e: quick_xml::Error| not_image(format!("its property list could not be read: {e}"));
+    if nests_deeper_than(&xml, MAX_DEPTH).map_err(unreadable)? {
         return Err(not_image(format!(
             "its property list nests deeper than {MAX_DEPTH} levels"
         )));
@@ -186,32 +189,37 @@ fn resources(path: &Path) -> Result<plist::Dictionary, UdifError> {
 }
 
 /// Whether the arrays and dictionaries of the XML property list `xml` nest
-/// deeper than `most`, read from its tags alone, before anything parses
-/// it. A tag inside a comment or CDATA counts too, which can only refuse a
-/// list, never let a deeper one through.
-fn nests_deeper_than(xml: &[u8], most: usize) -> bool {
+/// deeper than `most`, read with the XML reader and settings plist parses
+/// with, so the two agree on every tag: comments, CDATA, attributes and
+/// namespace prefixes alike. The reader is iterative and takes no stack
+/// per level.
+fn nests_deeper_than(xml: &[u8], most: usize) -> Result<bool, quick_xml::Error> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_reader(xml);
+    let config = reader.config_mut();
+    config.trim_text(false);
+    config.check_end_names = true;
     let mut depth = 0_usize;
-    for tag in xml.split(|&byte| byte == b'<').skip(1) {
-        let tag = tag.split(|&byte| byte == b'>').next().unwrap_or_default();
-        if let Some(name) = tag.strip_prefix(b"/") {
-            if is_container(name) {
+    loop {
+        match reader.read_event()? {
+            Event::Start(tag) if is_container(tag.local_name().as_ref()) => {
+                depth += 1;
+                if depth > most {
+                    return Ok(true);
+                }
+            }
+            Event::End(tag) if is_container(tag.local_name().as_ref()) => {
                 depth = depth.saturating_sub(1);
             }
-        } else if is_container(tag) {
-            depth += 1;
-            if depth > most {
-                return true;
-            }
+            Event::Eof => return Ok(false),
+            _ => {}
         }
     }
-    false
 }
 
-/// Whether `name`, a tag's text between `<` or `</` and `>`, opens or
-/// closes an array or a dictionary. A self-closing `<array/>` holds
-/// nothing and does not match.
-fn is_container(name: &[u8]) -> bool {
-    CONTAINERS.contains(&name.trim_ascii())
+/// Whether `name`, a tag's local name, is an array's or a dictionary's.
+fn is_container(name: &str) -> bool {
+    CONTAINERS.contains(&name)
 }
 
 /// The big-endian u64 at `at` in the trailer.

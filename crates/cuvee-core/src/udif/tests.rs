@@ -291,18 +291,25 @@ fn with_xml(xml: &str) -> Vec<u8> {
 /// A property list of arrays nested `depth` deep, each holding a string
 /// before the next, and `inner` in the deepest.
 fn nested(depth: usize, inner: &str) -> String {
+    nested_with("<array><string>x</string>", "</array>", depth, inner)
+}
+
+/// A property list of `open`, each an array's opening tag and what
+/// follows it, `depth` times, then `inner` and as many `close`.
+fn nested_with(open: &str, close: &str, depth: usize, inner: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\">{}{inner}{}</plist>",
-        "<array><string>x</string>".repeat(depth),
-        "</array>".repeat(depth)
+        open.repeat(depth),
+        close.repeat(depth)
     )
 }
 
-#[test]
-fn a_property_list_nested_deeper_than_its_parser_can_go_is_refused_before_it_is_read() {
-    let image = with_xml(&nested(CRAFTED_DEPTH, ""));
-    // Without the check the parser overflows this stack and the process
-    // aborts, rather than the test failing.
+/// Asserts that the image whose property list is `open` and `close`
+/// nested [`CRAFTED_DEPTH`] deep is refused for its depth, read on a
+/// thread with the engine's stack. Were it parsed, the parser would
+/// overflow that stack and the process abort, rather than the test fail.
+fn assert_refused_on_the_engine_s_stack(open: &str, close: &str) {
+    let image = with_xml(&nested_with(open, close, CRAFTED_DEPTH, ""));
     let why = std::thread::Builder::new()
         .stack_size(ENGINE_STACK)
         .spawn(move || refusal(&image))
@@ -312,6 +319,48 @@ fn a_property_list_nested_deeper_than_its_parser_can_go_is_refused_before_it_is_
     assert_eq!(
         why,
         format!("its property list nests deeper than {MAX_DEPTH} levels")
+    );
+}
+
+#[test]
+fn a_property_list_nested_deeper_than_its_parser_can_go_is_refused_before_it_is_read() {
+    assert_refused_on_the_engine_s_stack("<array><string>x</string>", "</array>");
+}
+
+#[test]
+fn closing_tags_in_comments_do_not_hide_the_depth() {
+    assert_refused_on_the_engine_s_stack("<array><!-- </array> -->", "</array>");
+}
+
+#[test]
+fn closing_tags_in_cdata_do_not_hide_the_depth() {
+    assert_refused_on_the_engine_s_stack(
+        "<array><string><![CDATA[</array>]]></string>",
+        "</array>",
+    );
+}
+
+#[test]
+fn opening_tags_with_attributes_count_toward_the_depth() {
+    assert_refused_on_the_engine_s_stack("<array x=\"\">", "</array>");
+}
+
+#[test]
+fn opening_tags_with_a_namespace_prefix_count_toward_the_depth() {
+    assert_refused_on_the_engine_s_stack("<p:array>", "</p:array>");
+}
+
+#[test]
+fn opening_tags_split_by_whitespace_count_toward_the_depth() {
+    assert_refused_on_the_engine_s_stack("<array\n>", "</array>");
+}
+
+#[test]
+fn a_property_list_the_xml_reader_refuses_is_refused_before_its_depth_is_known() {
+    let why = refusal(&with_xml(&nested_with("<array>", "</dict>", 1, "")));
+    assert!(
+        why.starts_with("its property list could not be read: "),
+        "{why}"
     );
 }
 
