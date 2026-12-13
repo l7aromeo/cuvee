@@ -22,7 +22,9 @@
 //!    once it is the size and SHA-256 recorded when it was kept, ends in a
 //!    UDIF trailer, attaches with hdiutil's checksums checked and its
 //!    payload passes the signature checks a downloaded one does; one that
-//!    fails is removed and downloaded again, saying so.
+//!    fails is removed and downloaded again, saying so. An image ejected
+//!    while it is checked stops the job, saying so, and a kept one stays
+//!    kept.
 //! 4. Each install and each bottle gets one outcome and is read again from
 //!    disk after.
 //! 5. A bottle gets Cuvee's root, then GPTK's NVIDIA DLLs, from the
@@ -60,7 +62,7 @@ use crate::downloads::{Found, Kind, Shelf};
 use crate::error::{Blocker, Error, Result};
 use crate::gptk::install::{self, Done, GptkKind, GptkSource, Stop, Work};
 use crate::gptk::mirror::{self, Copier, MIRRORED, Mirror};
-use crate::gptk::{Payload, tree};
+use crate::gptk::{Payload, PayloadError, tree};
 use crate::gptk_words as words;
 use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{
@@ -193,7 +195,9 @@ impl Engine {
         let image = Image(self.paths.downloads().join(IMAGE_NAME));
         let kept = entry
             .as_deref()
-            .and_then(|name| self.kept_image(&shelf, name, release, &mounts, sink));
+            .map(|name| self.kept_image(&shelf, name, release, &mounts, sink))
+            .transpose()?
+            .flatten();
         let fresh = kept.is_none();
         let (attached, payload) = match kept {
             Some(opened) => opened,
@@ -201,7 +205,7 @@ impl Engine {
                 self.download_image(release, cookies, &image.0, sink, cancel)?;
                 sink.step(words::CHECKING);
                 let attached = Attached::attach(&image.0, &mounts)?;
-                let payload = Payload::open(attached.mount_point(), self.verifier.as_ref())?;
+                let payload = Payload::open_attached(&attached, self.verifier.as_ref())?;
                 (attached, payload)
             }
         };
@@ -414,7 +418,9 @@ impl Engine {
     /// The image kept as `name`, attached and opened, when it passes every
     /// check a downloaded one does: the size and SHA-256 recorded when it
     /// was kept, the UDIF trailer, hdiutil's checksums and the payload's
-    /// signatures. One that fails is removed, saying why.
+    /// signatures. One that fails is removed, saying why. One ejected while
+    /// it is checked stays kept and stops the job, as nothing is wrong with
+    /// it.
     fn kept_image(
         &self,
         shelf: &Shelf,
@@ -422,40 +428,41 @@ impl Engine {
         release: &GptkRelease,
         mounts: &Path,
         sink: &dyn JobSink,
-    ) -> Option<(Attached, Payload)> {
+    ) -> Result<Option<(Attached, Payload)>> {
         let refused = |why: &str| {
             sink.log(&words::not_reused(&release.version.to_string(), why));
         };
         let entry = match shelf.find(name, None) {
-            Found::Missing => return None,
+            Found::Missing => return Ok(None),
             Found::Refused(why) => {
                 refused(&why);
-                return None;
+                return Ok(None);
             }
             Found::Ready(entry) => entry,
         };
         sink.step(words::CHECKING);
         let image = entry.join(IMAGE_NAME);
         let opened = match is_udif(&image) {
-            Ok(true) => Attached::attach(&image, mounts)
-                .map_err(|error| error.to_string())
-                .and_then(|attached| {
-                    let payload = Payload::open(attached.mount_point(), self.verifier.as_ref())
-                        .map_err(|error| error.to_string())?;
-                    Ok((attached, payload))
-                }),
+            Ok(true) => match Attached::attach(&image, mounts) {
+                Ok(attached) => match Payload::open_attached(&attached, self.verifier.as_ref()) {
+                    Ok(payload) => Ok((attached, payload)),
+                    Err(PayloadError::Ejected) => return Err(PayloadError::Ejected.into()),
+                    Err(error) => Err(error.to_string()),
+                },
+                Err(error) => Err(error.to_string()),
+            },
             Ok(false) => Err(format!("{IMAGE_NAME} is not a disk image")),
             Err(error) => Err(format!("{IMAGE_NAME} could not be read: {error}")),
         };
         match opened {
             Ok(opened) => {
                 sink.log(&words::reusing_kept(&release.version.to_string()));
-                Some(opened)
+                Ok(Some(opened))
             }
             Err(why) => {
                 let _ = fs::remove_dir_all(&entry);
                 refused(&why);
-                None
+                Ok(None)
             }
         }
     }

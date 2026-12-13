@@ -92,9 +92,10 @@ pub enum PayloadError {
     Read(String),
     #[error("the GPTK files could not be copied: {0}")]
     Copy(String),
-    /// The image went away during a copy, ejected by macOS or another app:
-    /// what the copying tool says then is only that a file is missing.
-    #[error("the GPTK image was ejected while its files were being copied; try again")]
+    /// The image went away while it was read or copied, ejected by macOS
+    /// or another app: what the failing step says then is only that a file
+    /// is missing.
+    #[error("the GPTK image was ejected while Cuvee was reading it; try again")]
     Ejected,
 }
 
@@ -134,6 +135,22 @@ impl Payload {
                 .map_err(|why| PayloadError::NotApple { framework, why })?;
         }
         Ok(payload)
+    }
+
+    /// Finds, recognises and verifies the payload of the image `attached`.
+    /// A step that fails once the image is no longer mounted failed because
+    /// it was ejected, whatever that step says.
+    pub(crate) fn open_attached(
+        attached: &crate::dmg::Attached,
+        verifier: &dyn Verifier,
+    ) -> Result<Payload, PayloadError> {
+        Payload::open(attached.mount_point(), verifier).map_err(|error| {
+            if attached.is_mounted() {
+                error
+            } else {
+                PayloadError::Ejected
+            }
+        })
     }
 
     pub fn external(&self) -> PathBuf {
