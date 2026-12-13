@@ -383,8 +383,11 @@ pub(crate) mod testing {
 
     /// Attaches `image` at `mount` without checking its checksums, as
     /// `diskutil image attach` does, for tests that show what only the
-    /// checksums catch.
+    /// checksums catch. The folder `mount` is made first: diskutil makes a
+    /// missing one on macOS 27 but refuses it on macOS 15 ("Mount point …
+    /// doesn't exist"), and uses an existing empty one on both.
     pub(crate) fn attach_unchecked(image: &Path, mount: &Path) {
+        crate::fsx::fs::create_dir_all(mount).unwrap();
         let mut command = Command::new(crate::fsx::DISKUTIL);
         command
             .args([
