@@ -94,8 +94,9 @@ enum Answer {
     Close,
     /// With [`BODY`], then closing the connection without saying so.
     Vanish,
-    /// With [`BODY`] chunked, in two parts sent apart, the first ending
-    /// inside the chunk's size line, so nothing can be read from it alone.
+    /// With [`BODY`] chunked, the head and two parts of the body sent apart,
+    /// the first ending inside the chunk's size line, so nothing can be read
+    /// from it alone.
     ChunkedInTwo,
     /// With the first line of a response, then closing the connection as
     /// TLS does, with close_notify.
@@ -256,11 +257,14 @@ fn answer(
                 let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
                 let body = format!("{:x}\r\n{BODY}\r\n0\r\n\r\n", BODY.len());
                 let (first, rest) = body.split_at(CHUNKED_FIRST_PART);
-                tls.write_all(head.as_bytes())
-                    .and_then(|()| tls.write_all(first.as_bytes()))
-                    .and_then(|()| tls.flush())
-                    .map(|()| thread::sleep(PAUSE))
-                    .and_then(|()| tls.write_all(rest.as_bytes()))
+                // Each part alone: a part arriving with the one before is
+                // read from what is already buffered, without waiting.
+                [head, first, rest].iter().try_for_each(|part| {
+                    tls.write_all(part.as_bytes())?;
+                    tls.flush()?;
+                    thread::sleep(PAUSE);
+                    Ok(())
+                })
             }
             Answer::CutHead => {
                 let _ = tls.write_all(b"HTTP/1.1 200 OK\r\n");
