@@ -489,9 +489,6 @@ public final class AppModel {
     /// permission were there until it has refused a write, so the refusal
     /// is kept here rather than read again.
     private var refusedForAppManagement = false
-    /// True after the user opened App Management's pane, until Cuvee checks
-    /// again: coming back to Cuvee then checks by itself.
-    public private(set) var openedAppManagementSettings = false
 
     /// `termsStore`, `cardStore` and `runStore` default to ones that forget
     /// at quit, as tests and the sample-data mode want; the app passes
@@ -1473,14 +1470,18 @@ public final class AppModel {
     /// kept from earlier is let go, and the check says what is there now.
     public func checkAgain() async {
         guard canCheckAgain else { return }
+        letGoOfLastRun()
+        await refresh()
+    }
+
+    /// Lets go of what a refused job kept and of what the last run said of
+    /// each row: that was true then, a check says what is there now, and
+    /// Activity keeps the run.
+    private func letGoOfLastRun() {
         refusedForAppManagement = false
-        openedAppManagementSettings = false
-        // What the last run said of each row was true then; the check says
-        // what is there now, and Activity keeps the run.
         results = [:]
         resultNotes = [:]
         if case .finished = run { run = .idle }
-        await refresh()
     }
 
     // MARK: - App Management
@@ -1505,15 +1506,25 @@ public final class AppModel {
     /// Opens Privacy & Security › App Management in System Settings.
     public func openAppManagementSettings() {
         settings.open(.appManagement)
-        openedAppManagementSettings = true
         appendLog("Opened System Settings › Privacy & Security › App Management.")
     }
 
-    /// Cuvee is in front again. After the user went to App Management's
-    /// pane, that is when the permission may have changed, so Cuvee checks.
+    /// Cuvee is in front again. While it needs App Management, that is when
+    /// the permission may have changed, however the user went to turn it
+    /// on: Cuvee's button, macOS's notification or System Settings itself.
+    /// macOS sends no event when it changes, so Cuvee lists the runners
+    /// again then, quietly, as a read the user did not ask for. The listing
+    /// asks `access(2)` and writes nothing, so coming back never makes macOS
+    /// refuse a write and show its notification again. One that still finds
+    /// the refusal leaves the window as it was; only one that no longer
+    /// does lets go of the refusal and of what the refused run said.
     public func becameActive() async {
-        guard openedAppManagementSettings else { return }
-        await checkAgain()
+        guard needsAppManagement, canReadAgain else { return }
+        await relist()
+        // A run may have started while the runners were listed.
+        guard canReadAgain, !runners.contains(where: { $0.blockers.contains { $0.kind == .needsAppManagement } })
+        else { return }
+        letGoOfLastRun()
     }
 
     /// Number of rows ticked across all sections.
