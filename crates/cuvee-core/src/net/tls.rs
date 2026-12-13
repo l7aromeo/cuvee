@@ -68,6 +68,7 @@ pub(crate) fn retried(host: &str, error: &io::Error) -> String {
 
 /// The two client configurations: the one every connection starts with,
 /// and the one a retry uses.
+#[derive(Debug)]
 struct Configs {
     preferred: Arc<ClientConfig>,
     without_ml_kem: Arc<ClientConfig>,
@@ -104,6 +105,7 @@ fn config(
 }
 
 /// Wraps what `socket` connects in TLS when the URL asks for it.
+#[derive(Debug)]
 pub(crate) struct Handshake<S> {
     socket: S,
     /// Kept as built: an error is each connection's answer.
@@ -143,14 +145,6 @@ impl<S> Handshake<S> {
         self.without_ml_kem
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl<S: fmt::Debug> fmt::Debug for Handshake<S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Handshake")
-            .field("socket", &self.socket)
-            .finish_non_exhaustive()
     }
 }
 

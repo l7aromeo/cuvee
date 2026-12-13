@@ -10,6 +10,10 @@ test_tool = "nextest"
 # nothing of ours in it to test.
 exclude_globs = ["crates/uniffi-bindgen/**"]
 exclude_re = [
+    # net::tls::Tls has a Debug only because ureq's Transport requires one.
+    # ureq prints it in its own debug logging alone, which Cuvee never turns
+    # on, so an empty one cannot be told apart.
+    ': replace <impl fmt::Debug for Tls<T>>::fmt -> fmt::Result with Ok\(Default::default\(\)\)$',
     # A program's `main` only runs as a process; what it does is in
     # functions the tests call.
     "replace main -> ExitCode",

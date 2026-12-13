@@ -29,6 +29,12 @@ const BODY: &str = "ok";
 /// A fatal TLS alert, handshake_failure (40), in a TLS 1.2 record: how a
 /// server or a box on the way refuses a ClientHello.
 const HANDSHAKE_FAILURE: [u8; 7] = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
+/// Bytes of the chunked body sent first: the chunk's size, without the
+/// line end that completes it.
+const CHUNKED_FIRST_PART: usize = 1;
+/// How long the server waits between parts of an answer, or the client
+/// between requests: long enough for the part before to arrive alone.
+const PAUSE: Duration = Duration::from_millis(200);
 /// How long the made-up certificates stay valid: macOS refuses a TLS
 /// certificate valid for longer than 825 days.
 const VALIDITY: time::Duration = time::Duration::days(30);
@@ -79,11 +85,21 @@ enum OnMlKem {
     Refuse,
 }
 
-/// Whether the server keeps a connection open for the next request.
+/// How the server answers each request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Connection {
+enum Answer {
+    /// With [`BODY`], keeping the connection for the next request.
     KeepAlive,
+    /// With [`BODY`], saying it closes the connection, and closing it.
     Close,
+    /// With [`BODY`], then closing the connection without saying so.
+    Vanish,
+    /// With [`BODY`] chunked, in two parts sent apart, the first ending
+    /// inside the chunk's size line, so nothing can be read from it alone.
+    ChunkedInTwo,
+    /// With the first line of a response, then closing the connection as
+    /// TLS does, with close_notify.
+    CutHead,
 }
 
 /// A TLS server on this Mac answering every request with [`BODY`].
@@ -97,13 +113,13 @@ struct TlsServer {
 
 impl TlsServer {
     fn start(groups: &[NamedGroup], on_ml_kem: OnMlKem, chain: &Chain) -> TlsServer {
-        TlsServer::start_with(groups, on_ml_kem, Connection::KeepAlive, chain)
+        TlsServer::start_with(groups, on_ml_kem, Answer::KeepAlive, chain)
     }
 
     fn start_with(
         groups: &[NamedGroup],
         on_ml_kem: OnMlKem,
-        connection: Connection,
+        how: Answer,
         chain: &Chain,
     ) -> TlsServer {
         let mut provider = aws_lc_rs::default_provider();
@@ -128,7 +144,7 @@ impl TlsServer {
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (config, seen, done) = (config.clone(), seen.clone(), done.clone());
-                thread::spawn(move || serve(stream, &config, on_ml_kem, connection, &seen, &done));
+                thread::spawn(move || serve(stream, &config, on_ml_kem, how, &seen, &done));
             }
         });
         TlsServer {
@@ -155,7 +171,7 @@ fn serve(
     mut stream: TcpStream,
     config: &Arc<ServerConfig>,
     on_ml_kem: OnMlKem,
-    connection: Connection,
+    how: Answer,
     hellos: &Mutex<Vec<Vec<NamedGroup>>>,
     agreed: &Mutex<Vec<NamedGroup>>,
 ) {
@@ -194,13 +210,13 @@ fn serve(
     let Ok(conn) = accepted.into_connection(config.clone()) else {
         return;
     };
-    answer(StreamOwned::new(conn, stream), connection, agreed);
+    answer(StreamOwned::new(conn, stream), how, agreed);
 }
 
 /// Answers each request on the connection until the client closes it.
 fn answer(
     tls: StreamOwned<ServerConnection, TcpStream>,
-    connection: Connection,
+    how: Answer,
     agreed: &Mutex<Vec<NamedGroup>>,
 ) {
     let mut reader = BufReader::new(tls);
@@ -223,16 +239,37 @@ fn answer(
             }
             recorded = true;
         }
-        let close = if connection == Connection::Close {
-            "Connection: close\r\n"
-        } else {
-            ""
+        let sent = match how {
+            Answer::KeepAlive | Answer::Close | Answer::Vanish => {
+                let close = if how == Answer::Close {
+                    "Connection: close\r\n"
+                } else {
+                    ""
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\n{close}Content-Length: {}\r\n\r\n{BODY}",
+                    BODY.len()
+                );
+                tls.write_all(response.as_bytes())
+            }
+            Answer::ChunkedInTwo => {
+                let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+                let body = format!("{:x}\r\n{BODY}\r\n0\r\n\r\n", BODY.len());
+                let (first, rest) = body.split_at(CHUNKED_FIRST_PART);
+                tls.write_all(head.as_bytes())
+                    .and_then(|()| tls.write_all(first.as_bytes()))
+                    .and_then(|()| tls.flush())
+                    .map(|()| thread::sleep(PAUSE))
+                    .and_then(|()| tls.write_all(rest.as_bytes()))
+            }
+            Answer::CutHead => {
+                let _ = tls.write_all(b"HTTP/1.1 200 OK\r\n");
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+                return;
+            }
         };
-        let response = format!(
-            "HTTP/1.1 200 OK\r\n{close}Content-Length: {}\r\n\r\n{BODY}",
-            BODY.len()
-        );
-        if tls.write_all(response.as_bytes()).is_err() || connection == Connection::Close {
+        if sent.is_err() || matches!(how, Answer::Close | Answer::Vanish) {
             return;
         }
     }
@@ -369,7 +406,7 @@ fn one_connection_serves_requests_one_after_another() {
 fn a_host_that_needed_the_retry_is_connected_without_ml_kem_from_then_on() {
     let chain = chain();
     let groups = [NamedGroup::X25519];
-    let server = TlsServer::start_with(&groups, OnMlKem::Cut, Connection::Close, &chain);
+    let server = TlsServer::start_with(&groups, OnMlKem::Cut, Answer::Close, &chain);
     let agent = client(&chain);
     let (body, first) = fetch(&agent, &server.url());
     assert_eq!(body.unwrap(), BODY);
@@ -380,4 +417,38 @@ fn a_host_that_needed_the_retry_is_connected_without_ml_kem_from_then_on() {
     let hellos = server.hellos();
     assert_eq!(hellos.len(), 3, "{hellos:?}");
     assert!(!hellos[2].contains(&POST_QUANTUM), "{hellos:?}");
+}
+
+#[test]
+fn a_kept_connection_the_server_has_closed_is_not_used_again() {
+    let chain = chain();
+    let server = TlsServer::start_with(&[POST_QUANTUM], OnMlKem::Answer, Answer::Vanish, &chain);
+    let agent = client(&chain);
+    assert_eq!(fetch(&agent, &server.url()).0.unwrap(), BODY);
+    thread::sleep(PAUSE);
+    assert_eq!(fetch(&agent, &server.url()).0.unwrap(), BODY);
+    assert_eq!(server.hellos().len(), 2, "a new connection");
+}
+
+#[test]
+fn a_body_arriving_in_parts_too_short_to_read_is_read_whole() {
+    let chain = chain();
+    let server = TlsServer::start_with(
+        &[POST_QUANTUM],
+        OnMlKem::Answer,
+        Answer::ChunkedInTwo,
+        &chain,
+    );
+    assert_eq!(fetch(&client(&chain), &server.url()).0.unwrap(), BODY);
+}
+
+#[test]
+fn a_response_closed_in_its_head_fails_as_cut_off() {
+    let chain = chain();
+    let server = TlsServer::start_with(&[POST_QUANTUM], OnMlKem::Answer, Answer::CutHead, &chain);
+    let error = fetch(&client(&chain), &server.url()).0.unwrap_err();
+    assert!(
+        matches!(&error, ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof),
+        "{error:?}"
+    );
 }
