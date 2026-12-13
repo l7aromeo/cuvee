@@ -251,6 +251,9 @@ impl Engine {
                 &error.to_string(),
             ));
         }
+        for line in shelf.left_behind() {
+            sink.log(&line);
+        }
         // Read again from disk: a source left with Cuvee's GPTK of an
         // earlier run serves as well as one that took it now. Bottles always
         // come with their source.
@@ -1046,8 +1049,9 @@ impl Engine {
                 "the release names no file to keep it under",
             ))
         })?;
-        Shelf::new(&self.paths, Kind::Gptk).keep(&name, &[(image, IMAGE_NAME)])?;
-        Ok(())
+        let shelf = Shelf::new(&self.paths, Kind::Gptk);
+        shelf.keep(&name, &[(image, IMAGE_NAME)])?;
+        crate::downloads::nothing_left_behind(&shelf)
     }
 }
 

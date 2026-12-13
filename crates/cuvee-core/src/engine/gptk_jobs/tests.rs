@@ -18,7 +18,7 @@ use crate::patch::testing::FakeSigner;
 use crate::paths::Paths;
 use crate::report::{FileReport, FileState, Outcome};
 use crate::signing::testing::{DeniedStore, KEY_READ, Sequence, identity, kept};
-use crate::testing::tempdir;
+use crate::testing::{Immutable, tempdir};
 use crate::testing::{Server, answer, redirect};
 
 /// A bottle's user.reg before anything trusts Cuvee's root.
@@ -1623,32 +1623,6 @@ fn a_kept_image_that_is_not_a_disk_image_or_fails_hdiutil_is_downloaded_again() 
     }
 }
 
-/// The owner's immutable flag on a file, cleared when dropped, so a test
-/// that fails still leaves a folder the sweep can remove.
-struct Immutable(PathBuf);
-
-impl Immutable {
-    fn set(path: &Path) -> Immutable {
-        chflags("uchg", path);
-        Immutable(path.to_path_buf())
-    }
-}
-
-impl Drop for Immutable {
-    fn drop(&mut self) {
-        chflags("nouchg", &self.0);
-    }
-}
-
-fn chflags(flag: &str, path: &Path) {
-    let status = std::process::Command::new("chflags")
-        .arg(flag)
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(status.success(), "chflags {flag} {}", path.display());
-}
-
 #[test]
 fn a_refused_kept_image_that_cannot_be_removed_says_so() {
     let f = fixture();
@@ -1727,6 +1701,43 @@ fn only_the_last_two_images_are_kept() {
         .collect();
     kept.sort();
     assert_eq!(kept, ["Second", "Third"]);
+}
+
+#[test]
+fn an_old_image_that_cannot_be_removed_past_the_last_two_says_so() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let engine = f.engine();
+    let install = |name: &str, sink: &Recorder| {
+        engine
+            .install_gptk(
+                &crate::identity::testing::legacy_cards(std::slice::from_ref(&app)),
+                None,
+                &release_at(&format!("/Developer_Tools/{name}/{name}.dmg")),
+                &mut Fixture::cookies(),
+                sink,
+                &CancelToken::new(),
+            )
+            .unwrap()
+    };
+    install("First", &Recorder::default());
+    install("Second", &Recorder::default());
+    let first = crate::downloads::kept_dir(&f.paths).join("GPTK/First");
+    let _locked = Immutable::set(&first.join(IMAGE_NAME));
+
+    let sink = Recorder::default();
+    let report = install("Third", &sink);
+    assert_eq!(outcomes(&report), [TargetOutcome::Done], "{:?}", sink.lines);
+    assert!(first.exists());
+    let lines = sink.lines.borrow();
+    let left = lines
+        .iter()
+        .find(|line| line.starts_with("GPTK First kept in Downloads "))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(
+        left.contains("is past the last 2 kept, and it could not be removed: "),
+        "{left}"
+    );
 }
 
 #[test]

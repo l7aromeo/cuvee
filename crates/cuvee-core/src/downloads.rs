@@ -13,7 +13,8 @@
 //!    SHA-256 it names: the listing's for DXMT, the record's for GPTK. An
 //!    entry that fails, or has no readable record, is removed, saying why.
 //! 3. Keeping or reusing an entry makes it the most recent of its kind;
-//!    only the [`KEPT_PER_KIND`] most recent are kept.
+//!    only the [`KEPT_PER_KIND`] most recent are kept. One that cannot be
+//!    removed is named in a sentence for the caller's log.
 //! 4. Clearing removes every entry of every kind. The space reported is
 //!    every byte under the kept folder.
 //! 5. Asking whether an entry is kept changes nothing: no entry becomes
@@ -22,6 +23,7 @@
 //!    since reading a whole disk image to answer would take seconds.
 
 use crate::fsx::fs::{self};
+use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -85,6 +87,9 @@ pub(crate) enum Found {
 /// The kept entries of one kind.
 pub(crate) struct Shelf {
     dir: PathBuf,
+    kind: Kind,
+    /// What [`Shelf::left_behind`] hands over.
+    left: RefCell<Vec<String>>,
 }
 
 /// The folder every kind's entries are under.
@@ -96,7 +101,16 @@ impl Shelf {
     pub(crate) fn new(paths: &Paths, kind: Kind) -> Shelf {
         Shelf {
             dir: kept_dir(paths).join(kind.folder()),
+            kind,
+            left: RefCell::new(Vec::new()),
         }
+    }
+
+    /// A sentence for each entry pruning could not remove since the last
+    /// call, for the caller's log: the shelf has none of its own, and an
+    /// entry left there takes space for good until it is cleared by hand.
+    pub(crate) fn left_behind(&self) -> Vec<String> {
+        self.left.take()
     }
 
     /// The entry named `name`, checked against `wanted`, or against its
@@ -158,8 +172,8 @@ impl Shelf {
     }
 
     /// Removes every entry but the [`KEPT_PER_KIND`] most recent, and any
-    /// without a record. Nothing to report to: an entry left is removed
-    /// by the next prune or by clearing.
+    /// without a record. One that cannot be removed is named for
+    /// [`Shelf::left_behind`].
     fn prune(&self) {
         let Ok(listed) = fs::read_dir(&self.dir) else {
             return;
@@ -172,8 +186,21 @@ impl Shelf {
         // Newest first; an entry without a record sorts last.
         entries.sort_by_key(|(when, _)| std::cmp::Reverse(*when));
         for (index, (when, path)) in entries.iter().enumerate() {
-            if index >= KEPT_PER_KIND || when.is_none() {
-                let _ = fs::remove_dir_all(path);
+            let why = if when.is_none() {
+                "has no record".to_owned()
+            } else if index >= KEPT_PER_KIND {
+                format!("is past the last {KEPT_PER_KIND} kept")
+            } else {
+                continue;
+            };
+            if let Err(error) = fs::remove_dir_all(path) {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.left.borrow_mut().push(format!(
+                    "{} {name} kept in Downloads {}. Remove {} by hand.",
+                    self.kind.folder(),
+                    not_removed(&why, &error),
+                    path.display()
+                ));
             }
         }
     }
@@ -218,8 +245,23 @@ fn fill(staging: &Path, files: &[(&Path, &str)]) -> Result<()> {
 pub(crate) fn discard(entry: &Path, why: String) -> String {
     match fs::remove_dir_all(entry) {
         Ok(()) => why,
-        Err(error) => format!("{why}, and it could not be removed: {error}"),
+        Err(error) => not_removed(&why, &error),
     }
+}
+
+/// Fails with the first of `shelf`'s [`Shelf::left_behind`] lines, for a
+/// keep that has no log to say it in.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn nothing_left_behind(shelf: &Shelf) -> Result<()> {
+    match shelf.left_behind().into_iter().next() {
+        None => Ok(()),
+        Some(line) => Err(io_at(&shelf.dir)(io::Error::other(line))),
+    }
+}
+
+/// `why` an entry was to go, and that removing it failed with `error`.
+fn not_removed(why: &str, error: &io::Error) -> String {
+    format!("{why}, and it could not be removed: {error}")
 }
 
 fn read_record(entry: &Path) -> std::result::Result<Vec<Expected>, String> {

@@ -200,8 +200,9 @@ Cuvee keeps its files in `~/Library/Application Support/Cuvee`:
   it replaced. `Installed/`: what it installed. `Signing/`: its public
   certificates.
 - `Downloads/`: downloads. The last two GPTK images and DXMT builds stay in
-  `Downloads/Kept` for reuse, checked again first. Activity shows their size,
-  with Clear Downloads.
+  `Downloads/Kept` for reuse, checked again first; one Cuvee cannot remove
+  is named in the Log, to remove by hand. Activity shows their size, with
+  Clear Downloads.
 - Activity's Runs, each with its own log, are kept in
   `~/Library/Caches/com.cuvee/Runs.json`: the last 50, each log cut to 1,000
   lines. Clear Runs deletes them. The full Log is gone when Cuvee quits.

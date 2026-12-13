@@ -1,7 +1,7 @@
 //! The shelf on temporary folders: keeping, checking, pruning and clearing.
 
 use super::*;
-use crate::testing::tempdir;
+use crate::testing::{Immutable, tempdir};
 
 struct Setup {
     tmp: tempfile::TempDir,
@@ -258,6 +258,37 @@ fn an_entry_without_a_record_goes_at_the_next_prune() {
     fs::create_dir_all(&stray).unwrap();
     s.keep(Kind::Dxmt, "v0.80", "a", b"1");
     assert_eq!(s.entries(Kind::Dxmt), ["v0.80"]);
+}
+
+#[test]
+fn an_entry_a_prune_cannot_remove_is_named_once_for_the_log() {
+    let s = setup();
+    let stray = kept_dir(&s.paths).join("DXMT").join("stray");
+    fs::create_dir_all(&stray).unwrap();
+    fs::write(stray.join("a"), b"1").unwrap();
+    let _locked = Immutable::set(&stray.join("a"));
+    let shelf = s.shelf(Kind::Dxmt);
+    let from = s.file("a", b"2");
+    shelf.keep("v0.80", &[(&from, "a")]).unwrap();
+    let left = shelf.left_behind();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(
+        left[0].starts_with(
+            "DXMT stray kept in Downloads has no record, and it could not be removed: "
+        ),
+        "{}",
+        left[0]
+    );
+    assert!(
+        left[0].ends_with(&format!(" Remove {} by hand.", stray.display())),
+        "{}",
+        left[0]
+    );
+    assert!(shelf.left_behind().is_empty());
+    assert!(nothing_left_behind(&shelf).is_ok());
+    // A later prune finds it again, and a keep with no log fails on it.
+    shelf.find("v0.80", None);
+    assert!(nothing_left_behind(&shelf).is_err());
 }
 
 // MARK: rule 4, space and clearing
