@@ -61,6 +61,17 @@ pub const SCENARIOS: [&str; 19] = [
     "armBottles",
 ];
 
+/// The file among the sample disks that a build of them holds an
+/// exclusive lock on, from removing a disk to the end of its build, so two
+/// builds never work on the disks at once. Its name starts with no process
+/// id, so the tests' sweep of that folder leaves it alone.
+pub const BUILD_LOCK: &str = ".build.lock";
+
+/// Where [`BUILD_LOCK`] is: `$TMPDIR/cuvee-tests/sample/.build.lock`.
+pub fn build_lock() -> PathBuf {
+    crate::paths::sample_disks().join(BUILD_LOCK)
+}
+
 /// Builds the disk of `scenario` at `root`, a folder in
 /// `$TMPDIR/cuvee-tests/sample` that does not exist yet or is empty.
 /// Confines this process's writes to `root` for good, as sample mode does:

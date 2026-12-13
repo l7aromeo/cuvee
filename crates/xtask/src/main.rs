@@ -2,7 +2,7 @@
 
 mod changelog;
 
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -15,6 +15,11 @@ const FRAGMENTS_DIR: &str = "changelog.d";
 const FRAGMENTS_README: &str = "README.md";
 const CHANGELOG: &str = "CHANGELOG.md";
 const CARGO_TOML: &str = "Cargo.toml";
+/// Set by `xtask sample-disks` in each `sample-disk` it starts, to its own
+/// process id: it holds the sample disks' build lock for all of them, so a
+/// child whose parent has that id builds without taking the lock again,
+/// which it would wait on for good.
+const LOCK_HELD_BY: &str = "CUVEE_SAMPLE_LOCK_HELD_BY";
 
 const USAGE: &str = "usage:
   xtask changelog check                      check every fragment in changelog.d
@@ -142,8 +147,18 @@ fn notes(root: &Path, version: &str) -> Result<String, String> {
 /// of the one built before. A folder there that is no sample disk is left
 /// alone and refuses the build, as does a scenario there is none of. This
 /// process writes nowhere else after.
+///
+/// Holds the sample disks' build lock from removing the old disk to the
+/// end of the build, so another build waits, unless the `sample-disks`
+/// that started this process holds it already.
 fn sample_disk(scenario: &str) -> Result<String, String> {
     let root = cuvee_core::sample_disk(scenario).map_err(|e| e.to_string())?;
+    let held = std::env::var(LOCK_HELD_BY).ok();
+    let _lock = if held_by_parent(held.as_deref(), std::os::unix::process::parent_id()) {
+        None
+    } else {
+        Some(lock_sample_disks()?)
+    };
     if root.exists() {
         sample::remove(&root)?;
     }
@@ -156,12 +171,13 @@ fn sample_disk(scenario: &str) -> Result<String, String> {
 
 /// Builds every scenario's disk, each by a process of its own: a process
 /// that builds a disk writes nowhere else after, so one cannot build two.
+/// Holds the build lock for all of them, so another build waits for the
+/// whole set rather than finding some disks of each.
 fn sample_disks() -> Result<String, String> {
     let xtask = std::env::current_exe().map_err(|e| format!("xtask cannot find itself: {e}"))?;
+    let _lock = lock_sample_disks()?;
     sample_disks_with(&|scenario| {
-        std::process::Command::new(&xtask)
-            .args(["sample-disk", scenario])
-            .stdout(std::process::Stdio::null())
+        child_build(&xtask, scenario)
             .status()
             .map_err(|e| format!("sample-disk {scenario} could not start: {e}"))
             .and_then(|status| {
@@ -171,6 +187,53 @@ fn sample_disks() -> Result<String, String> {
                     .ok_or_else(|| format!("sample-disk {scenario} failed ({status})"))
             })
     })
+}
+
+/// The `sample-disk` process `xtask sample-disks` starts for `scenario`,
+/// told that its parent holds the build lock.
+fn child_build(xtask: &Path, scenario: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(xtask);
+    command
+        .args(["sample-disk", scenario])
+        .env(LOCK_HELD_BY, std::process::id().to_string())
+        .stdout(std::process::Stdio::null());
+    command
+}
+
+/// Whether the parent of this process, `parent`, holds the sample disks'
+/// build lock, as `held`, the value of [`LOCK_HELD_BY`], says.
+fn held_by_parent(held: Option<&str>, parent: u32) -> bool {
+    held == Some(parent.to_string().as_str())
+}
+
+/// Takes the sample disks' build lock, waiting, and saying so, while
+/// another build holds it. Two builds at once would each delete the disk
+/// the other is building. The lock goes when the file returned is dropped,
+/// or when the process ends however it ends.
+fn lock_sample_disks() -> Result<File, String> {
+    let path = sample::build_lock();
+    let at = |e: std::io::Error| format!("{}: {e}", path.display());
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).map_err(at)?;
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(at)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            eprintln!(
+                "Another build of the sample disks holds {}: waiting for it to end.",
+                path.display()
+            );
+            file.lock().map_err(at)?;
+        }
+        Err(TryLockError::Error(e)) => return Err(at(e)),
+    }
+    Ok(file)
 }
 
 /// Builds each scenario's disk with `build`, in order, stopping at the
@@ -367,6 +430,27 @@ mod tests {
         .unwrap();
         assert_eq!(asked.into_inner(), sample::SCENARIOS);
         assert!(said.ends_with(&sample::SCENARIOS.join(", ")), "{said}");
+    }
+
+    #[test]
+    fn a_build_started_by_sample_disks_is_told_its_parent_holds_the_lock() {
+        let command = child_build(Path::new("xtask"), "typical");
+        let own = std::process::id().to_string();
+        let told = command
+            .get_envs()
+            .find(|(name, _)| *name == LOCK_HELD_BY)
+            .and_then(|(_, value)| value);
+        assert_eq!(told, Some(std::ffi::OsStr::new(&own)));
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["sample-disk", "typical"]);
+    }
+
+    #[test]
+    fn only_the_parent_named_holds_the_lock() {
+        assert!(held_by_parent(Some("4242"), 4242));
+        assert!(!held_by_parent(Some("4243"), 4242));
+        assert!(!held_by_parent(None, 4242));
+        assert!(!held_by_parent(Some(""), 4242));
     }
 
     #[test]

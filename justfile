@@ -105,7 +105,9 @@ changelog-notes version:
 
 # Builds a scenario's made-up disk, the runners and bottles sample mode's
 # engine reads, in $TMPDIR/cuvee-tests/sample/<scenario>, replacing the one
-# built before. Nothing outside that folder is written.
+# built before. Nothing outside that folder is written. The disks are
+# shared by every checkout on the Mac, so a build that finds another under
+# way, from this checkout or another, waits for it to end, saying so.
 [doc("Builds a scenario's made-up disk for sample mode.")]
 sample-disk scenario:
     cargo run -q -p xtask -- sample-disk {{scenario}}
