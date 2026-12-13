@@ -8,6 +8,7 @@ import Foundation
 /// Wine and DXMT jobs run for real on the disk's copies.
 ///
 /// What is made up: Apple's GPTK listing, its session and its downloads,
+/// with, when asked, a licence in each image written for the sample,
 /// with a GPTK install into a CrossOver that writes nothing (the release
 /// app never trusts a D3DMetal Apple did not sign, so none can be installed
 /// on the disk); the pace of a download; macOS refusing App Management; and
@@ -55,6 +56,10 @@ public actor SampleWorld: PatchEngine {
     private var gptkInstalled: [URL: String] = [:]
     /// The GPTK images the made-up downloads keep, the most recent last.
     private var keptGPTK: [String] = []
+    /// True when the sample's GPTK images carry a made-up licence.
+    private let servesLicence: Bool
+    /// The builds whose made-up licence the user agreed to.
+    private var agreedBuilds: Set<String> = []
     /// The sample's clock, which its Apple dates renewed cookies from.
     private let now: @Sendable () -> Date
 
@@ -67,12 +72,14 @@ public actor SampleWorld: PatchEngine {
         downloadPause: Duration = SampleWorld.downloadPause,
         stepDelay: Duration = SampleWorld.stepDelay,
         checksBeforeFailing: Int? = nil,
-        deniesAppManagement: Bool = false
+        deniesAppManagement: Bool = false,
+        servesLicence: Bool = false
     ) throws {
         self.init(
             disk: try BackendEngine(sample: scenario), appleAnswer: appleAnswer,
             endsSessionAtDownload: endsSessionAtDownload, downloadPause: downloadPause, stepDelay: stepDelay,
-            checksBeforeFailing: checksBeforeFailing, deniesAppManagement: deniesAppManagement)
+            checksBeforeFailing: checksBeforeFailing, deniesAppManagement: deniesAppManagement,
+            servesLicence: servesLicence)
     }
 
     /// Starts on `disk`: the engine on a sample disk, or a stand-in in
@@ -86,9 +93,11 @@ public actor SampleWorld: PatchEngine {
         stepDelay: Duration = .zero,
         checksBeforeFailing: Int? = nil,
         deniesAppManagement: Bool = false,
+        servesLicence: Bool = false,
         now: @escaping @Sendable () -> Date = { .now }
     ) {
         engine = disk
+        self.servesLicence = servesLicence
         self.now = now
         self.appleAnswer = appleAnswer
         self.endsSessionAtDownload = endsSessionAtDownload
@@ -203,6 +212,60 @@ public actor SampleWorld: PatchEngine {
 
     public func isKept(_ build: DXMTBuild) async -> Bool {
         await engine.isKept(build)
+    }
+
+    public func gptkLicence(_ version: GPTKVersion) async throws -> GPTKLicence {
+        guard keptGPTK.contains(version.id) else { return .notKept }
+        guard servesLicence else { return .unlicensed }
+        let build = Self.build(of: version)
+        return agreedBuilds.contains(build) ? .agreed : .asks(build: build, rtf: Self.madeUpLicence(version))
+    }
+
+    public func agreeGPTKLicence(_ version: GPTKVersion, build: String) async throws {
+        agreedBuilds.insert(build)
+    }
+
+    public nonisolated func fetchGPTK(_ version: GPTKVersion, session: AppleSession, cancellation: Cancellation)
+        -> AsyncThrowingStream<JobEvent, any Error>
+    {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    try await self.fetch(version, session: session, cancellation: cancellation) {
+                        continuation.yield($0)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// A made-up download of `version`'s image, kept as the engine keeps it,
+    /// attached nowhere; a kept one downloads nothing.
+    private func fetch(
+        _ version: GPTKVersion, session: AppleSession, cancellation: Cancellation,
+        emit: @Sendable (JobEvent) -> Void
+    ) async throws {
+        guard !keptGPTK.contains(version.id) else { return }
+        emit(.cookies(returnedAfterDownload(session)))
+        guard acceptsSession else { throw Self.signInNeeded }
+        if endsSessionAtDownload {
+            endsSessionAtDownload = false
+            throw Self.signInNeeded
+        }
+        guard try await download(cancellation: cancellation, emit: emit) else {
+            throw EngineError.cancelled(Self.words.cancelled)
+        }
+        keep(version)
+    }
+
+    /// Keeps `version`'s image as the most recent, as the engine keeps
+    /// the last ``keptPerKind``.
+    private func keep(_ version: GPTKVersion) {
+        keptGPTK = Array((keptGPTK.filter { $0 != version.id } + [version.id]).suffix(Self.keptPerKind))
     }
 
     /// A runner as the engine read it, with a made-up GPTK install and
@@ -322,13 +385,17 @@ public actor SampleWorld: PatchEngine {
         if !kept, try await !download(cancellation: cancellation, emit: emit) {
             throw EngineError.cancelled(Self.words.cancelled)
         }
+        // As the engine does, an image whose licence the user has not
+        // agreed to is kept and never opened.
+        if servesLicence, !agreedBuilds.contains(Self.build(of: version)) {
+            keep(version)
+            throw EngineError.gptkLicenceNotAgreed(gptkLicenceNotAgreedSentence(version: version.version))
+        }
         try await step(Self.words.checking, emit: emit)
         if kept { emit(.log(gptkReusingKept(version: version.version))) }
         // Kept, as the engine keeps it, once whole and checked before any
         // cancel; reused, it counts as the most recent.
-        if kept || !cancellation.isCancelled {
-            keptGPTK = Array((keptGPTK.filter { $0 != version.id } + [version.id]).suffix(Self.keptPerKind))
-        }
+        if kept || !cancellation.isCancelled { keep(version) }
         let names = try await runnerNames()
         for runner in runners {
             let name = names[runner] ?? runner.deletingPathExtension().lastPathComponent
@@ -571,6 +638,38 @@ extension SampleWorld {
     /// What a GPTK job says, in the engine's words.
     static let words = gptkWords()
 
+    /// The made-up build of `version`, which agreeing to its licence names:
+    /// one build per version, as the sample's Apple serves each once.
+    static func build(of version: GPTKVersion) -> String {
+        "sample build of GPTK \(version.version)"
+    }
+
+    /// The licence in the sample's image of `version`: written for Cuvee's
+    /// sample mode, long enough to scroll, with headings and emphasis so
+    /// its formatting shows. Nothing in it is Apple's.
+    static func madeUpLicence(_ version: GPTKVersion) -> Data {
+        let sections = [
+            ("Made up for the sample", "This text is invented for Cuvee's sample mode. It is not Apple's licence."),
+            ("What it stands for", "Apple's own image of GPTK \(version.version) carries a licence in this place."),
+            ("What Cuvee does", "Cuvee shows the licence before it installs a build and installs only once you agree."),
+            (
+                "Your answer",
+                "Agreeing is kept for this build. Another build, or this version served again, asks again."
+            ),
+            ("Cancel", "Cancel installs nothing. The image stays kept, so Apply shows the licence without a download."),
+            ("Formatting", "Words in \\b bold\\b0  and in \\i italics\\i0  show the formatting is kept."),
+            ("Scrolling", "The text is long enough to scroll, as Apple's is, so the sheet shows how it reads."),
+            ("The end", "Nothing more follows."),
+        ]
+        let body = sections.enumerated().map { index, section in
+            "{\\b \\fs28 \(index + 1). \(section.0)}\\par\n\(section.1)\\par\\par\n"
+        }.joined()
+        let rtf =
+            "{\\rtf1\\ansi{\\fonttbl\\f0\\fswiss Helvetica;}\\f0\\fs24\n"
+            + "{\\b \\fs32 Sample licence for GPTK \(version.version)}\\par\\par\n" + body + "}"
+        return Data(rtf.utf8)
+    }
+
     /// The GPTK versions the sample's Apple lists, newest first.
     static let gptkVersions: [GPTKVersion] = [
         GPTKVersion(
@@ -619,7 +718,7 @@ extension LaunchArguments {
             world: try SampleWorld(
                 scenario: scenario, appleAnswer: appleAnswer, endsSessionAtDownload: endsSessionAtDownload,
                 downloadPause: sampleDownloadPause, checksBeforeFailing: sampleChecksBeforeFailing,
-                deniesAppManagement: deniesAppManagement))
+                deniesAppManagement: deniesAppManagement, servesLicence: servesLicence))
     }
 
     /// How long the sample's download pauses between parts, as asked.

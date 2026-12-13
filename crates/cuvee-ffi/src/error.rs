@@ -48,6 +48,14 @@ pub enum EngineError {
     /// The job was cancelled before anything changed.
     #[error("{message}")]
     Cancelled { message: String },
+    /// The GPTK image carries a licence the user has not agreed to, so
+    /// nothing of it was installed. The app asks, then runs again.
+    #[error("{message}")]
+    GptkLicenceNotAgreed { version: String, message: String },
+    /// The GPTK image carries a licence that could not be read, so Cuvee
+    /// cannot ask the user to agree to it and installs nothing of it.
+    #[error("{message}")]
+    GptkLicenceUnreadable { message: String },
     /// Anything else: a file that could not be read or written, a bottle's
     /// settings that could not be edited, a download, disk image or signing
     /// step that failed.
@@ -92,6 +100,12 @@ impl From<core::Error> for EngineError {
                 EngineError::NoGptkListed { message }
             }
             core::Error::Cancelled => EngineError::Cancelled { message },
+            core::Error::LicenceNotAgreed { version } => {
+                EngineError::GptkLicenceNotAgreed { version, message }
+            }
+            core::Error::Udif(core::UdifError::Licence { .. }) => {
+                EngineError::GptkLicenceUnreadable { message }
+            }
             core::Error::NothingNamed => EngineError::NothingNamed { message },
             core::Error::Io { .. }
             | core::Error::BottleConfig { .. }
@@ -101,6 +115,9 @@ impl From<core::Error> for EngineError {
             | core::Error::OffSampleDisk { .. }
             | core::Error::Apple(_)
             | core::Error::Dmg(_)
+            // An image that is no disk image is a failed download, not a
+            // licence to ask about.
+            | core::Error::Udif(core::UdifError::Io { .. } | core::UdifError::NotImage { .. })
             | core::Error::Payload(_)
             | core::Error::Signing(_)
             | core::Error::Dxmt(_) => EngineError::Failed { message },

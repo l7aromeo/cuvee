@@ -1,3 +1,4 @@
+import AppKit
 import CuveeIdentifiers
 import CuveeKit
 import SwiftUI
@@ -241,6 +242,82 @@ struct GPTKTermsSheet: View {
         }
         .padding(20)
         .frame(width: 440)
+    }
+}
+
+/// Apple's licence for one GPTK build, shown before Apply installs it.
+/// Agree installs the build and is kept for it; Cancel leaves it out.
+struct GPTKLicenceSheet: View {
+    let question: GPTKLicenceQuestion
+    let answer: (Bool) -> Void
+
+    /// The text's area: tall enough to read a page of the licence at once.
+    private static let textHeight: CGFloat = 340
+    /// Wide enough for the licence's lines to read as a document.
+    private static let width: CGFloat = 560
+
+    var body: some View {
+        let licence = LicenceText.styled(question.rtf)
+        VStack(alignment: .leading, spacing: 12) {
+            Text(AppModel.gptkLicenceTitle(question.version.version)).font(.headline)
+            if let licence {
+                Text(AppModel.gptkLicenceLine).fixedSize(horizontal: false, vertical: true)
+                LicenceTextView(text: licence)
+                    .frame(height: Self.textHeight)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else {
+                // The sheet cannot show what the user would agree to, so it
+                // offers no Agree.
+                Text(AppModel.gptkLicenceUnreadable(question.version.version))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { answer(false) }
+                    .keyboardShortcut(.cancelAction)
+                if licence != nil {
+                    Button("Agree") { answer(true) }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: Self.width)
+    }
+}
+
+/// The licence question as a sheet's item: one sheet per build asked
+/// about.
+struct LicenceSheetItem: Identifiable {
+    let question: GPTKLicenceQuestion
+    var id: String { question.build }
+}
+
+/// A licence's text, read-only and selectable, scrolling inside its frame.
+struct LicenceTextView: NSViewRepresentable {
+    let text: NSAttributedString
+
+    /// Room between the text and the edge of its area.
+    private static let inset = NSSize(width: 10, height: 10)
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        if let view = scroll.documentView as? NSTextView {
+            view.isEditable = false
+            view.isSelectable = true
+            view.drawsBackground = true
+            view.backgroundColor = .textBackgroundColor
+            view.textContainerInset = Self.inset
+            view.textStorage?.setAttributedString(text)
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? NSTextView, view.attributedString() != text else { return }
+        view.textStorage?.setAttributedString(text)
     }
 }
 

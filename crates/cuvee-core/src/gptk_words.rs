@@ -14,6 +14,9 @@ pub use crate::signing::KEYCHAIN_STEP;
 pub const DOWNLOADING: &str = "Downloading GPTK";
 /// The step while the image is opened and its files' signatures checked.
 pub const CHECKING: &str = "Checking GPTK";
+/// Why a release's image cannot be kept: its file on Apple's host has no
+/// name a kept folder may take.
+pub const NO_KEPT_NAME: &str = "the release names no file to keep it under";
 /// The log line of a target the job changed.
 pub const DONE: &str = "done";
 /// Why a CrossOver was left alone when the job was cancelled before it.

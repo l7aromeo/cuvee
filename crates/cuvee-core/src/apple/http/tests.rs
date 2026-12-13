@@ -12,6 +12,7 @@ use crate::apple::cookies::session;
 use crate::testing::server::read_request;
 use crate::testing::tempdir;
 use crate::testing::{Seen, Server, answer, redirect};
+use crate::udif::{MAGIC as UDIF_MAGIC, TRAILER_LEN as UDIF_TRAILER};
 
 /// A made-up cookie value that must never show in a message.
 const SECRET: &str = "made-up-secret-7f3a";

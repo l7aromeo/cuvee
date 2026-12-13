@@ -149,6 +149,17 @@ impl Shelf {
             })
     }
 
+    /// Where the file `file` of the entry `name` is, with the SHA-256 the
+    /// entry's record gives it; `None` when the entry, its record or the
+    /// file's line is missing. A look that reads only the record, as rule
+    /// 5 asks: after [`Shelf::find`] the file is that checksum.
+    pub(crate) fn recorded(&self, name: &str, file: &str) -> Option<(PathBuf, String)> {
+        let entry = self.dir.join(name);
+        let record = read_record(&entry).ok()?;
+        let line = record.into_iter().find(|kept| kept.name == file)?;
+        Some((entry.join(file), line.sha256))
+    }
+
     /// Moves each file of `files` into the entry `name`, under the name
     /// given with it, records them and makes the entry the most recent.
     /// An entry of that name kept before is replaced. On a failure nothing

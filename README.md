@@ -203,6 +203,8 @@ Cuvee keeps its files in `~/Library/Application Support/Cuvee`:
   `Downloads/Kept` for reuse, checked again first; one Cuvee cannot remove
   is named in the Log, to remove by hand. Activity shows their size, with
   Clear Downloads.
+- `Licences/gptk.json`: the GPTK builds whose licence you agreed to, each
+  by its disk image's SHA-256 and version.
 - Activity's Runs, each with its own log, are kept in
   `~/Library/Caches/com.cuvee/Runs.json`: the last 50, each log cut to 1,000
   lines. Clear Runs deletes them. The full Log is gone when Cuvee quits.
@@ -212,6 +214,11 @@ Cuvee ships no part of CrossOver, Yaagl, the Game Porting Toolkit or DXMT.
 - The Game Porting Toolkit is downloaded from Apple under Apple's terms, with
   the account you sign in with on Apple's page. Cuvee never sees your
   password; it keeps the sign-in cookies in your Keychain.
+- Each GPTK build carries Apple's licence in its disk image. Before the
+  first install of a build, Cuvee downloads the image and shows the licence
+  with Agree and Cancel. Cancel installs nothing and keeps the image, so
+  Apply shows the licence again without a download. Agreeing is kept for
+  that build only; another build asks again.
 - DXMT's releases come from DXMT's repository, and its recent builds from
   [l7aromeo/dxmt-builds](https://github.com/l7aromeo/dxmt-builds), which
   republishes DXMT's CI builds, so no GitHub sign-in is needed.

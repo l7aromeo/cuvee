@@ -61,6 +61,21 @@ public actor PreviewEngine: PatchEngine {
     /// How Apple answers the GPTK listing, as sample mode makes it up.
     public typealias AppleAnswer = SampleWorld.AppleAnswer
 
+    /// What the sample's GPTK images carry.
+    public enum LicenceAnswer: Sendable {
+        /// No licence.
+        case none
+        /// A made-up licence to agree to, per version.
+        case asks
+        /// A licence the engine cannot read.
+        case unreadable
+    }
+
+    /// The made-up licence the images carry: RTF the sheet can show.
+    static let licenceRTF = Data(#"{\rtf1\ansi{\fonttbl\f0 Times;}\f0\fs24 Made-up licence\par}"#.utf8)
+    /// The engine's sentence for a licence it cannot read.
+    static let unreadableLicence = "GPTK.dmg: its text is not RTF."
+
     var runners: [Runner]
     var bottles: [Bottle]
     /// Windows processes a removed CrossOver left running.
@@ -115,6 +130,13 @@ public actor PreviewEngine: PatchEngine {
     /// The downloads the sample keeps for reuse, by kind, the most recent
     /// last: like the engine, the last ``keptPerKind`` of each.
     private var kept: [PatchSection: [(name: String, bytes: Int64)]] = [:]
+    private let licence: LicenceAnswer
+    /// The builds whose licence the user agreed to.
+    private(set) var agreed: Set<String> = []
+    /// How many images ``fetchGPTK(_:session:cancellation:)`` downloaded.
+    private(set) var fetches = 0
+    /// True while a fetch's download should wait for a cancel.
+    private let fetchWaitsForCancel: Bool
 
     /// The version of Cuvee's GPTK in the CrossOver at `source`, the one
     /// a job's bottles copy from.
@@ -137,9 +159,13 @@ public actor PreviewEngine: PatchEngine {
         endsSessionAtDownload: Bool = false,
         downloadPause: Duration? = nil,
         checksBeforeFailing: Int? = nil,
-        deniesAppManagement: Bool = false
+        deniesAppManagement: Bool = false,
+        licence: LicenceAnswer = .none,
+        fetchWaitsForCancel: Bool = false
     ) {
         let sample = Sample.make(scenario)
+        self.licence = licence
+        self.fetchWaitsForCancel = fetchWaitsForCancel
         runners = sample.runners
         bottles = sample.bottles
         // The developer Mac's own case, the same with no CrossOver left to
@@ -382,6 +408,70 @@ public actor PreviewEngine: PatchEngine {
         kept[.dxmt]?.contains { $0.name == Self.keptName(of: build) } ?? false
     }
 
+    /// Keeps `version`'s image, as an earlier download would have.
+    func keepImage(of version: GPTKVersion) {
+        keep(Self.keptName(of: version), bytes: Self.diskImageSize, in: .gptk)
+    }
+
+    /// The made-up build of `version`'s image.
+    static func build(of version: GPTKVersion) -> String { "build of \(version.version)" }
+
+    public func gptkLicence(_ version: GPTKVersion) async throws -> GPTKLicence {
+        guard await isKept(version) else { return .notKept }
+        switch licence {
+        case .none: return .unlicensed
+        case .unreadable: throw EngineError.gptkLicenceUnreadable(Self.unreadableLicence)
+        case .asks:
+            let build = Self.build(of: version)
+            return agreed.contains(build) ? .agreed : .asks(build: build, rtf: Self.licenceRTF)
+        }
+    }
+
+    public func agreeGPTKLicence(_ version: GPTKVersion, build: String) async throws {
+        agreed.insert(build)
+    }
+
+    public nonisolated func fetchGPTK(_ version: GPTKVersion, session: AppleSession, cancellation: Cancellation)
+        -> AsyncThrowingStream<JobEvent, any Error>
+    {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    try await self.fetch(version, session: session, cancellation: cancellation) {
+                        continuation.yield($0)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func fetch(
+        _ version: GPTKVersion, session: AppleSession, cancellation: Cancellation,
+        emit: @Sendable (JobEvent) -> Void
+    ) async throws {
+        guard await !isKept(version) else { return }
+        emit(.cookies(Sample.returnedAfterDownload(session)))
+        guard acceptsSession else { throw Sample.signInNeeded }
+        emit(.step(Sample.keychainStep))
+        fetches += 1
+        let name = Self.keptName(of: version)
+        if fetchWaitsForCancel {
+            emit(.step("Downloading \(name)"))
+            emit(.progress(DownloadProgress(received: 1, total: Self.diskImageSize)))
+            while !cancellation.isCancelled { await Task.yield() }
+        }
+        guard
+            try await download(
+                name, size: Self.diskImageSize, total: Self.diskImageSize,
+                cancellation: cancellation, emit: emit)
+        else { throw EngineError.cancelled("Download cancelled; the partial file was removed.") }
+        keep(name, bytes: Self.diskImageSize, in: .gptk)
+    }
+
     /// The names downloads are kept and reused under, as the log says them.
     static func keptName(of version: GPTKVersion) -> String { "GPTK \(version.version)" }
     static func keptName(of build: DXMTBuild) -> String { "DXMT \(build.shortName)" }
@@ -441,6 +531,12 @@ public actor PreviewEngine: PatchEngine {
                 downloaded = try await download(
                     name, size: size, total: diskImageSize, cancellation: cancellation, emit: emit)
                 if downloaded { keep(name, bytes: size, in: .gptk) }
+            }
+            // As the engine does, an image whose licence was not agreed to
+            // is never opened.
+            if downloaded, licence != .none, !agreed.contains(Self.build(of: version)) {
+                throw EngineError.gptkLicenceNotAgreed(
+                    "GPTK \(version.version) was not installed: Apple's licence for it was not agreed to.")
             }
         case .installDXMT(let build?, let d3d12, _, _, _, _):
             emit(.step(Sample.keychainStep))

@@ -38,6 +38,7 @@ mod sample_launch;
 mod script;
 mod signing;
 mod sites;
+mod udif;
 /// Found by `just check-release-lib` in an engine library built with test
 /// support, whichever part of that support the library still holds:
 /// `#[used]` keeps it whether anything reads it or not.
@@ -74,7 +75,7 @@ pub use github::{
     ReleaseAsset, RunArtifact, WithheldBuild, WithheldRelease,
 };
 pub use gptk::mirror::{Copier, MirroredDll};
-pub use gptk::{DllSignature, GptkKind, GptkSource, GptkVersion, Payload};
+pub use gptk::{DllSignature, GptkKind, GptkLicence, GptkSource, GptkVersion, Payload};
 pub use identity::{Card, GpuIdentity};
 pub use jobs::{
     BottleResult, CancelToken, DxmtBottleResult, DxmtBottles, DxmtJobReport, DxmtRunnerResult,
@@ -86,6 +87,7 @@ pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{Arch, CrossArchitectureView, GptkView, Runner, RunnerKind};
 pub use sample_launch::sample_launch;
 pub use signing::{KeyStore, SigningError};
+pub use udif::{Licence, UdifError};
 
 /// Version of the patching engine; the app's tests check the bindings reach it.
 pub fn version() -> &'static str {

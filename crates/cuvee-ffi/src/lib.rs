@@ -29,7 +29,7 @@ pub use types::{
     DxmtBottleResult, DxmtBottles, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport,
     DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
     FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkBottles, GptkFolder,
-    GptkInstallResult, GptkJobReport, GptkKind, GptkRelease, GptkResult, GptkSource,
+    GptkInstallResult, GptkJobReport, GptkKind, GptkLicence, GptkRelease, GptkResult, GptkSource,
     IntelOnlyBuild, JobReport, Layer, LayerReport, ListingDate, MirroredDll, NamedGame,
     NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner,
     RunnerCard, RunnerKind, RunnerResult, RunnerRunning, SignatureState, TargetOutcome,
@@ -39,8 +39,8 @@ pub use types::{
 pub use words::{
     AppleSentences, GptkWords, apple_listing_not_json_sentence, apple_listing_with_file_sentence,
     apple_sentences, backend_title, gptk_bottle_line, gptk_crossover_line, gptk_install_into_first,
-    gptk_installing_into, gptk_left_alone, gptk_putting_back_in, gptk_putting_back_into,
-    gptk_putting_into, gptk_reusing_kept, gptk_words, io_failure_sentence,
+    gptk_installing_into, gptk_left_alone, gptk_licence_not_agreed_sentence, gptk_putting_back_in,
+    gptk_putting_back_into, gptk_putting_into, gptk_reusing_kept, gptk_words, io_failure_sentence,
     needs_app_management_sentence, nvapi_as_shipped_why,
 };
 
@@ -395,6 +395,46 @@ impl CuveeEngine {
         Ok(self
             .engine
             .is_gptk_kept(&core::GptkRelease::try_from(release)?))
+    }
+
+    /// Where `release`'s build stands with the licence its kept image
+    /// carries, read without attaching the image. Changes nothing on disk.
+    pub fn gptk_licence(&self, release: GptkRelease) -> Result<GptkLicence, EngineError> {
+        Ok(self
+            .engine
+            .gptk_licence(&core::GptkRelease::try_from(release)?)?
+            .into())
+    }
+
+    /// Records that the user agreed to the licence of `release`'s build
+    /// `build`, as [`Self::gptk_licence`] gave it. Called only on the
+    /// user's own answer.
+    pub fn agree_gptk_licence(
+        &self,
+        release: GptkRelease,
+        build: String,
+    ) -> Result<(), EngineError> {
+        Ok(self
+            .engine
+            .agree_gptk_licence(&core::GptkRelease::try_from(release)?, &build)?)
+    }
+
+    /// Downloads `release` with `jar`'s cookies and keeps it, without
+    /// attaching it, then says where its build stands with its licence, as
+    /// [`Self::gptk_licence`] does. A kept image is not downloaded again.
+    /// `jar` is left as Apple left it; `cancel` stops the download.
+    pub fn fetch_gptk(
+        &self,
+        release: GptkRelease,
+        jar: Arc<CookieJar>,
+        listener: Arc<dyn JobListener>,
+        cancel: Arc<CancelToken>,
+    ) -> Result<GptkLicence, EngineError> {
+        let release = core::GptkRelease::try_from(release)?;
+        Ok(self
+            .engine
+            .fetch_gptk(&release, &mut jar.held(), &Listening(listener), &cancel.0)?
+            .into())
     }
 
     /// Whether `build`'s archives are kept for reuse as listed, so

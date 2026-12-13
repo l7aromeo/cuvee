@@ -465,7 +465,8 @@ func everyEngineErrorKeepsItsSentence(_ error: CuveeBackend.EngineError) {
             message
         // Not among the arguments: the window acts on each, so each has its
         // own case below.
-        case .AppleSignInNeeded, .GptkNotEntitled, .NoGptkListed, .Cancelled:
+        case .AppleSignInNeeded, .GptkNotEntitled, .NoGptkListed, .Cancelled, .GptkLicenceNotAgreed,
+            .GptkLicenceUnreadable:
             ""
         }
     #expect(BackendEngine.translate(error) == .failed(message))
@@ -487,6 +488,14 @@ func everyEngineErrorKeepsItsSentence(_ error: CuveeBackend.EngineError) {
     (
         .Cancelled(message: "The install was cancelled before anything changed."),
         .cancelled("The install was cancelled before anything changed.")
+    ),
+    (
+        .GptkLicenceNotAgreed(version: "4.0", message: "GPTK 4.0 was not installed."),
+        .gptkLicenceNotAgreed("GPTK 4.0 was not installed.")
+    ),
+    (
+        .GptkLicenceUnreadable(message: "GPTK.dmg: its text is not RTF."),
+        .gptkLicenceUnreadable("GPTK.dmg: its text is not RTF.")
     ),
 ])
 func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
@@ -614,6 +623,23 @@ private let lockedKeychain = "The Keychain is locked."
     let job = Job.installGPTK(version: madeUpVersion, session: madeUpSession, runners: [world.crossOver], bottles: [])
     let (events, error) = await drain(
         world.engine(keys: MemoryKeys(failure: lockedKeychain)).run(job, cancellation: cancellation))
+
+    let ended = try #require(error as? CuveeKit.EngineError)
+    guard case .cancelled = ended else {
+        Issue.record("expected a cancel, got \(ended)")
+        return
+    }
+    #expect(events == [.cookies(madeUpReturned)])
+}
+
+@Test func aGPTKFetchCancelledBeforeItStartsEndsCancelledAndHandsTheCookiesBack() async throws {
+    let world = try MadeUpWorld()
+    let cancellation = Cancellation()
+    cancellation.cancel()
+
+    let (events, error) = await drain(
+        world.engine(keys: MemoryKeys(failure: lockedKeychain)).fetchGPTK(
+            madeUpVersion, session: madeUpSession, cancellation: cancellation))
 
     let ended = try #require(error as? CuveeKit.EngineError)
     guard case .cancelled = ended else {
@@ -1050,4 +1076,12 @@ func aDXMTBuildsArmSideComesAcrossFromTheEngine(arm64: DxmtArmView?, expected: D
         dir: "/Apps/CrossOver.app/lib/dxmt", source: .vendor, nvapi: .asShipped(why: "made up"), d3d12: false,
         originalKept: false, arm64: arm64, dlls: [])
     #expect(BackendEngine.runner(runner, dxmt: .success(dxmt)).dxmtArm == expected)
+}
+
+@Test func everyLicenceStateKeepsItsCaseAndTheLicencesBytes() {
+    let rtf = Data("{\\rtf1 made up}".utf8)
+    #expect(BackendEngine.licence(.notKept) == .notKept)
+    #expect(BackendEngine.licence(.unlicensed) == .unlicensed)
+    #expect(BackendEngine.licence(.agreed) == .agreed)
+    #expect(BackendEngine.licence(.asks(build: "ab", rtf: rtf)) == .asks(build: "ab", rtf: rtf))
 }
