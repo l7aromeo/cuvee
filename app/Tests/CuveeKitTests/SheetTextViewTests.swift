@@ -51,13 +51,18 @@ private let buttonKeys: [(key: String, keyCode: UInt16)] = [("\r", 36), ("\u{3}"
     #expect(window.firstResponder === text)
 }
 
-/// Another key stays with the text, where a button answering it is not
-/// pressed.
+/// The right arrow key, as AppKit names its character.
+private let rightArrow = String(UnicodeScalar(UInt16(NSRightArrowFunctionKey))!)
+
+/// Another key stays with the text, which handles it as any text view
+/// does, and a button answering it is not pressed.
 @Test @MainActor func otherKeysStayWithTheText() throws {
     let text = SheetTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
-    let (window, presses) = sheet(with: text, buttonKey: "a")
-    try press("a", keyCode: 0, in: text, of: window)
+    let (window, presses) = sheet(with: text, buttonKey: rightArrow)
+    text.setSelectedRange(NSRange(location: 0, length: 0))
+    try press(rightArrow, keyCode: 124, in: text, of: window)
     #expect(presses.count == 0)
+    #expect(text.selectedRange() == NSRange(location: 1, length: 0))
 }
 
 /// The sheet's text is one: what makes Return answer the sheet.
