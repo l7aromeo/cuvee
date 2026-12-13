@@ -12,7 +12,11 @@ use std::process::Command;
 /// A launcher app's `Menu Helper`, as the parent of `bin/wine`.
 const HELPER: &str =
     "/Users/someone/Applications/CrossOver/Some Game.app/Contents/MacOS/Menu Helper";
-/// The app the block opens again for [`HELPER`].
+/// The same launcher app's helper in an Arm bottle, where CrossOver names
+/// it after the architecture.
+const HELPER_ARM64: &str =
+    "/Users/someone/Applications/CrossOver/Some Game.app/Contents/MacOS/Menu Helper arm64";
+/// The app the block opens again for [`HELPER`] and [`HELPER_ARM64`].
 const APP: &str = "/Users/someone/Applications/CrossOver/Some Game.app";
 
 /// Perl's single-quoted form of `text`.
@@ -178,6 +182,18 @@ fn a_parent_that_lacks_a_variable_is_opened_again_with_every_one() {
 }
 
 #[test]
+fn a_launcher_app_of_an_arm_bottle_is_opened_again() {
+    if skip_without_perl() {
+        return;
+    }
+    let ran = run(&Case {
+        parent: Some((HELPER_ARM64, vec!["HOME=/Users/someone".into()])),
+        ..Case::default()
+    });
+    assert_eq!(ran, reopened_with(&[("ROSETTA_ADVERTISE_AVX", "1")]));
+}
+
+#[test]
 fn a_parent_whose_value_differs_is_opened_again() {
     if skip_without_perl() {
         return;
@@ -255,6 +271,9 @@ fn a_parent_that_is_no_launcher_apps_menu_helper_carries_on() {
         "/Applications/CrossOver.app/Contents/MacOS/CrossOver",
         "/Users/someone/Menu Helper",
         "/Users/someone/Some Game.app/Contents/MacOS/Menu Helper2",
+        "/Users/someone/Some Game.app/Contents/MacOS/Menu Helper arm64e",
+        "/Users/someone/Some Game.app/Contents/MacOS/Menu Helper x86_64",
+        "/Users/someone/Some Game.app/Contents/MacOS/Menu Helperarm64",
     ] {
         let ran = run(&Case {
             parent: Some((path, Vec::new())),
