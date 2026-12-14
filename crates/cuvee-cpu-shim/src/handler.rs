@@ -363,6 +363,10 @@ fn finish(slot: &state::Slot, outcome: Outcome, teb: usize, mc: &mut MachineCont
     }
     let mut state = state::lock();
     if let Some(page) = outcome.open {
+        // The page is open to every thread until this one's instruction ends,
+        // so another thread touching it meanwhile is not caught. Closing that
+        // window would mean stopping every other thread for each stepped
+        // instruction, which can deadlock one stopped inside Rosetta.
         state.open(page);
     }
     for &page in outcome.close.as_slice() {
