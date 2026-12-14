@@ -50,4 +50,11 @@ public enum AccessibilityID {
     public static let launcherEnvBadge = "runner-page.launcher-env-badge"
     /// The line under that switch.
     public static let launcherEnvLine = "runner-page.launcher-env-line"
+    /// A CrossOver's switch that fills in the CPU features Rosetta lacks,
+    /// in its Game compatibility row.
+    public static let cpuFeaturesSwitch = "runner-page.cpu-features"
+    /// That switch's badge: what the engine read from disk.
+    public static let cpuFeaturesBadge = "runner-page.cpu-features-badge"
+    /// The line under that switch.
+    public static let cpuFeaturesLine = "runner-page.cpu-features-line"
 }

@@ -2,15 +2,16 @@ import Foundation
 import Observation
 
 /// The groups of patches the window offers: three component rows, and
-/// the Game compatibility row's switches, which hide WINELOADER and start
-/// launcher apps with the bottle's variables, and queue and report as a
-/// row does.
+/// the Game compatibility row's switches, which hide WINELOADER, start
+/// launcher apps with the bottle's variables and fill in the CPU features
+/// Rosetta lacks, and queue and report as a row does.
 public enum PatchSection: String, Sendable, Hashable, CaseIterable {
     case wine
     case gptk
     case dxmt
     case wineloader
     case launcherEnv
+    case cpuFeatures
 
     /// The section's name, as its rows and the log say it.
     public var title: String {
@@ -20,6 +21,7 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
         case .dxmt: "DXMT"
         case .wineloader: "Hide WINELOADER from games"
         case .launcherEnv: "Start launcher apps with the bottle's variables"
+        case .cpuFeatures: "Fill in CPU features Rosetta lacks"
         }
     }
 
@@ -29,7 +31,7 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
         switch self {
         case .gptk: .gptk
         case .dxmt: .dxmt
-        case .wine, .wineloader, .launcherEnv: nil
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures: nil
         }
     }
 }
@@ -989,12 +991,13 @@ public final class AppModel {
             case .dxmt: [runner.dxmt, runner.dxmtHasD3D12]
             case .wineloader: [runner.wineloader]
             case .launcherEnv: [runner.launcherEnv]
+            case .cpuFeatures: [runner.cpuFeatures]
             }
         }
         if let bottle = bottles.first(where: { $0.path == key.target }) {
             let copier: DLLCopier? =
                 switch key.section {
-                case .wine, .wineloader, .launcherEnv: nil
+                case .wine, .wineloader, .launcherEnv, .cpuFeatures: nil
                 case .gptk: .gptk
                 case .dxmt: .dxmt
                 }
@@ -1017,6 +1020,7 @@ public final class AppModel {
         case .dxmt: runners.filter { $0.dxmt != .notApplicable }
         case .wineloader: runners.filter { $0.wineloader != nil }
         case .launcherEnv: runners.filter { $0.launcherEnv != nil }
+        case .cpuFeatures: runners.filter { $0.cpuFeatures != nil }
         }
     }
 
@@ -1026,7 +1030,7 @@ public final class AppModel {
     /// change no bottle.
     public func bottles(in section: PatchSection) -> [Bottle] {
         switch section {
-        case .wine, .wineloader, .launcherEnv: []
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures: []
         case .gptk: bottles.filter { $0.backend == .d3dmetal || $0.pickedByHand }
         case .dxmt: bottles.filter { $0.backend == .dxmt || $0.pickedByHand }
         }
@@ -1061,7 +1065,7 @@ public final class AppModel {
             if case .redo = build, let change = d3d12Change(of: runner) { return .change(change) }
             if case .redo = build, let change = nvapiCardChange(of: runner) { return .change(change) }
             return build
-        case .wineloader, .launcherEnv: return switchEligibility(section, of: runner)
+        case .wineloader, .launcherEnv, .cpuFeatures: return switchEligibility(section, of: runner)
         }
     }
 
@@ -1092,6 +1096,7 @@ public final class AppModel {
         switch section {
         case .wineloader: return .unavailable(Self.wineloaderNoBottles)
         case .launcherEnv: return .unavailable(Self.launcherEnvNoBottles)
+        case .cpuFeatures: return .unavailable(Self.cpuFeaturesNoBottles)
         case .wine:
             switch bottle.identity {
             case .set: return .redo("Identity already set. Ticking it sets it again.")
@@ -1212,7 +1217,7 @@ public final class AppModel {
             }
         case .gptk: return Self.isCuveeInstall(runner.gptk) && runner.gptkOriginalKept != false
         case .dxmt: return Self.isCuveeInstall(runner.dxmt)
-        case .wineloader, .launcherEnv: return switchRestorable(section, runner)
+        case .wineloader, .launcherEnv, .cpuFeatures: return switchRestorable(section, runner)
         }
     }
 
@@ -1224,7 +1229,7 @@ public final class AppModel {
         // window never offers one that would change nothing.
         case .gptk: return bottle.restorable.contains(.gptk)
         case .dxmt: return bottle.restorable.contains(.dxmt)
-        case .wineloader, .launcherEnv: return false
+        case .wineloader, .launcherEnv, .cpuFeatures: return false
         }
     }
 
@@ -2035,6 +2040,10 @@ public final class AppModel {
     /// launcher changes.
     public static let launcherEnvNoBottles =
         "Starting launcher apps with the bottle's variables changes CrossOver's launcher, not a bottle."
+    /// Why no bottle takes the CPU switch: only CrossOver's ntdll.so
+    /// changes, which every Intel bottle of the runner then loads.
+    public static let cpuFeaturesNoBottles =
+        "Filling in CPU features changes CrossOver's own ntdll.so, not a bottle."
 
     /// Why a runner's GPTK or DXMT would not be used yet and how to change
     /// that, or nil. It never blocks the install: it is valid ahead of time.
@@ -2285,7 +2294,7 @@ public final class AppModel {
             return .restoreGPTK(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
         case .dxmt:
             return .restoreDXMT(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
-        case .wineloader, .launcherEnv:
+        case .wineloader, .launcherEnv, .cpuFeatures:
             return isRunner ? Self.switchOff(section, of: target) : nil
         }
     }
@@ -2331,6 +2340,7 @@ public final class AppModel {
         case .installDXMT, .restoreDXMT: .dxmt
         case .setWineloaderHidden: .wineloader
         case .setLauncherEnv: .launcherEnv
+        case .setCPUFeatures: .cpuFeatures
         }
     }
 
@@ -2593,7 +2603,7 @@ public final class AppModel {
         let copier: DLLCopier
         let hasOrGets: Bool
         switch section {
-        case .wine, .wineloader, .launcherEnv: return nil
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures: return nil
         case .gptk: (copier, hasOrGets) = (.gptk, page.map(hasOrGetsCuveesGPTK) ?? false)
         case .dxmt: (copier, hasOrGets) = (.dxmt, page.map(hasOrGetsCuveesDXMT) ?? false)
         }

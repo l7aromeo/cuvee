@@ -393,6 +393,12 @@ public struct BackendEngine: PatchEngine {
                     let report = try engine.setLauncherEnv(runner: runner, on: on, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
+            case .setCPUFeatures(let runner, let on):
+                let runner = Self.path(of: runner)
+                work = {
+                    let report = try engine.setCpuFeatures(runner: runner, on: on, listener: listener)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
@@ -736,6 +742,7 @@ extension BackendEngine {
             dxmtArm: (try? view?.get())?.arm64.map { $0.crossoverSOwn ? .crossOversOwn : .sameBuild },
             wineloader: runner.wineloader.map { state($0.summary) },
             launcherEnv: runner.launcherEnv.map { state($0.summary) },
+            cpuFeatures: runner.cpuFeatures.map(cpuFeatures),
             blockers: runner.blockers.map(blocker)
         )
     }
@@ -965,6 +972,21 @@ extension BackendEngine {
         case .crossOver: .crossover
         case .yaagl: .yaagl
         }
+    }
+
+    /// The CPU switch's state, as the other switches' is, except that a
+    /// file of a build Cuvee does not know reads as the one line an
+    /// unsupported part has, its file named and the engine's reason after
+    /// it.
+    static func cpuFeatures(_ report: PatchReport) -> PatchState {
+        guard case .unsupported = report.summary else { return state(report.summary) }
+        for file in report.files {
+            if case .unrecognised(let reason) = file.after {
+                let name = URL(filePath: file.path).lastPathComponent
+                return .unsupported(reason: UnsupportedPart.leftAsShipped(name, because: reason))
+            }
+        }
+        return state(report.summary)
     }
 
     static func state(_ summary: PatchSummary) -> PatchState {

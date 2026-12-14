@@ -3,19 +3,22 @@ import Testing
 
 @testable import CuveeKit
 
-// The Game compatibility switches, which hide WINELOADER and start launcher
-// apps with the bottle's variables: what the disk holds until a change is
-// queued, on only when the patch is whole, each its own job, neither
-// touching the other, and Restore Originals covering both.
+// The Game compatibility switches, which hide WINELOADER, start launcher
+// apps with the bottle's variables and fill in the CPU features Rosetta
+// lacks: what the disk holds until a change is queued, on only when the
+// patch is whole, each its own job, none touching another, and Restore
+// Originals covering all.
 
 private let preview = Sample.crossOverPreview
 
-/// The sample engine with CrossOver Preview's WINELOADER files and launcher
-/// as the test sets them, until a job changes them, and its blockers.
+/// The sample engine with CrossOver Preview's WINELOADER files, launcher
+/// and ntdll.so load command as the test sets them, until a job changes
+/// them, and its blockers.
 private struct Hiding: PatchEngine {
     let inner: PreviewEngine
     let state: PatchState
     var launcherEnv: PatchState = .original
+    var cpuFeatures: PatchState = .original
     var blockers: [Blocker] = []
 
     func listRunners() async throws -> [Runner] {
@@ -36,6 +39,7 @@ private struct Hiding: PatchEngine {
         // The sample has no such files; a job's change wins over the test's.
         if runner.wineloader == nil { runner.wineloader = state }
         if runner.launcherEnv == nil { runner.launcherEnv = launcherEnv }
+        if runner.cpuFeatures == nil { runner.cpuFeatures = cpuFeatures }
         runner.blockers = blockers
         return runner
     }
@@ -43,11 +47,12 @@ private struct Hiding: PatchEngine {
 
 @MainActor
 private func loaded(
-    _ state: PatchState, launcherEnv: PatchState = .original, blockers: [Blocker] = []
+    _ state: PatchState, launcherEnv: PatchState = .original, cpuFeatures: PatchState = .original,
+    blockers: [Blocker] = []
 ) async -> AppModel {
     let engine = Hiding(
         inner: PreviewEngine(scenario: .typical, stepDelay: .zero), state: state, launcherEnv: launcherEnv,
-        blockers: blockers)
+        cpuFeatures: cpuFeatures, blockers: blockers)
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     return model
@@ -66,18 +71,20 @@ private func switchJobs(_ model: AppModel, _ section: PatchSection) -> [Job] {
     model.plannedJobs().filter { AppModel.section(of: $0) == section }
 }
 
-/// Loads the sample with `state` in `section`'s patch, the other's as
-/// CrossOver ships it.
+/// Loads the sample with `state` in `section`'s patch, the others' as
+/// CrossOver ships them.
 @MainActor
 private func loaded(_ section: PatchSection, _ state: PatchState, blockers: [Blocker] = []) async -> AppModel {
-    section == .launcherEnv
-        ? await loaded(.original, launcherEnv: state, blockers: blockers)
-        : await loaded(state, blockers: blockers)
+    switch section {
+    case .launcherEnv: await loaded(.original, launcherEnv: state, blockers: blockers)
+    case .cpuFeatures: await loaded(.original, cpuFeatures: state, blockers: blockers)
+    case .wineloader, .wine, .gptk, .dxmt: await loaded(state, blockers: blockers)
+    }
 }
 
-/// The other switch than `section`.
-private func other(_ section: PatchSection) -> PatchSection {
-    section == .launcherEnv ? .wineloader : .launcherEnv
+/// Every switch but `section`.
+private func others(_ section: PatchSection) -> [PatchSection] {
+    AppModel.switchSections.filter { $0 != section }
 }
 
 @Test(arguments: [
@@ -208,52 +215,56 @@ private func other(_ section: PatchSection) -> PatchSection {
     #expect(switchJobs(model, .launcherEnv).isEmpty)
 }
 
-@Test(arguments: [PatchSection.wineloader, .launcherEnv])
+@Test(arguments: AppModel.switchSections)
 @MainActor func eachSwitchQueuesOnlyItsOwnJob(_ section: PatchSection) async throws {
     let model = await loaded(.original)
     model.setSwitchShown(true, section, for: try runner(model))
     #expect(switchJobs(model, section).count == 1)
-    #expect(switchJobs(model, other(section)).isEmpty)
-    #expect(!model.switchShown(other(section), for: try runner(model)))
-    #expect(model.queuedNote(of: preview, in: other(section)) == nil)
+    for other in others(section) {
+        #expect(switchJobs(model, other).isEmpty)
+        #expect(!model.switchShown(other, for: try runner(model)))
+        #expect(model.queuedNote(of: preview, in: other) == nil)
+    }
 }
 
-@Test @MainActor func bothSwitchesQueueTogetherAndApplySaysDoneOnEach() async throws {
+@Test @MainActor func everySwitchQueuesTogetherAndApplySaysDoneOnEach() async throws {
     let model = await loaded(.original)
-    model.setSwitchShown(true, .wineloader, for: try runner(model))
-    model.setSwitchShown(true, .launcherEnv, for: try runner(model))
+    for section in AppModel.switchSections { model.setSwitchShown(true, section, for: try runner(model)) }
     #expect(
         model.plannedJobs().filter { AppModel.switchSections.contains(AppModel.section(of: $0)) } == [
             .setWineloaderHidden(runner: preview, hidden: true), .setLauncherEnv(runner: preview, on: true),
+            .setCPUFeatures(runner: preview, on: true),
         ])
-    #expect(model.queuedNote(of: preview, in: .wineloader) != nil)
-    #expect(model.queuedNote(of: preview, in: .launcherEnv) != nil)
     await model.apply()
-    #expect(model.results[ResultKey(.wineloader, preview)] == .done)
-    #expect(model.results[ResultKey(.launcherEnv, preview)] == .done)
-    #expect(try runner(model).wineloader == .patched)
-    #expect(try runner(model).launcherEnv == .patched)
+    for section in AppModel.switchSections {
+        #expect(model.results[ResultKey(section, preview)] == .done)
+        #expect(model.switchState(section, of: try runner(model)) == .patched)
+    }
 }
 
-@Test(arguments: [PatchSection.wineloader, .launcherEnv])
+@Test(arguments: AppModel.switchSections)
 @MainActor func applySaysDoneOnlyOnTheSwitchThatChanged(_ section: PatchSection) async throws {
     let model = await loaded(.original)
     model.setSwitchShown(true, section, for: try runner(model))
     await model.apply()
     #expect(model.results[ResultKey(section, preview)] == .done)
-    #expect(model.results[ResultKey(other(section), preview)] == nil)
     #expect(model.switchShown(section, for: try runner(model)))
-    #expect(!model.switchShown(other(section), for: try runner(model)))
+    for other in others(section) {
+        #expect(model.results[ResultKey(other, preview)] == nil)
+        #expect(!model.switchShown(other, for: try runner(model)))
+    }
 }
 
-@Test(arguments: [PatchSection.wineloader, .launcherEnv])
-@MainActor func turningOneOffLeavesTheOtherOn(_ section: PatchSection) async throws {
-    let model = await loaded(.patched, launcherEnv: .patched)
+@Test(arguments: AppModel.switchSections)
+@MainActor func turningOneOffLeavesTheOthersOn(_ section: PatchSection) async throws {
+    let model = await loaded(.patched, launcherEnv: .patched, cpuFeatures: .patched)
     model.setSwitchShown(false, section, for: try runner(model))
     await model.apply()
     #expect(model.switchState(section, of: try runner(model)) == .original)
-    #expect(model.switchState(other(section), of: try runner(model)) == .patched)
-    #expect(model.results[ResultKey(other(section), preview)] == nil)
+    for other in others(section) {
+        #expect(model.switchState(other, of: try runner(model)) == .patched)
+        #expect(model.results[ResultKey(other, preview)] == nil)
+    }
 }
 
 @Test @MainActor func applyStartsLauncherAppsWithVariablesAndSaysSo() async throws {
@@ -381,4 +392,162 @@ private enum ReviewItems {
 ])
 func aSwitchAnEarlierVersionPatchedSaysSoAndTheRestSayWhatWinesWould(_ state: PatchState, _ words: String?) {
     #expect(AppModel.switchBadgeWords(state) == words)
+}
+
+// MARK: - Fill in CPU features Rosetta lacks
+
+/// How the CPU switch's line reads when ntdll.so has no room, as the
+/// engine's reason makes it.
+private let noRoom = "ntdll.so: not supported yet, left as shipped. It has no room for the library's load command."
+
+@Test(arguments: [
+    (PatchState.patched, true),
+    (.original, false),
+    (.partlyPatched, false),
+    (.patchedUnsigned, false),
+    (.patchedEarlierIdentity, false),
+])
+@MainActor func theCPUSwitchReadsOnOnlyWhenItsPatchIsWhole(_ state: PatchState, _ on: Bool) async throws {
+    let model = await loaded(.cpuFeatures, state)
+    #expect(model.switchShown(.cpuFeatures, for: try runner(model)) == on)
+    #expect(switchJobs(model, .cpuFeatures).isEmpty)
+}
+
+@Test(arguments: [
+    (PatchState.original, true, "Queued to fill in the CPU features Rosetta lacks."),
+    (.partlyPatched, true, "Queued to fill in the CPU features Rosetta lacks."),
+    (.patchedUnsigned, true, "Queued to fill in the CPU features Rosetta lacks."),
+    (.patchedEarlierIdentity, true, "Queued to fill in the CPU features Rosetta lacks."),
+    (.patched, false, "Queued to stop filling in CPU features, putting back CrossOver's own ntdll.so."),
+])
+@MainActor func turningTheCPUSwitchQueuesItsChangeAndTurningItBackDropsIt(
+    _ state: PatchState, _ on: Bool, _ queued: String
+) async throws {
+    let model = await loaded(.cpuFeatures, state)
+    let crossOver = try runner(model)
+    model.setSwitchShown(on, .cpuFeatures, for: crossOver)
+    #expect(model.switchShown(.cpuFeatures, for: crossOver) == on)
+    #expect(switchJobs(model, .cpuFeatures) == [.setCPUFeatures(runner: preview, on: on)])
+    #expect(model.queuedNote(of: preview, in: .cpuFeatures) == queued)
+    model.setSwitchShown(!on, .cpuFeatures, for: crossOver)
+    #expect(switchJobs(model, .cpuFeatures).isEmpty)
+    #expect(model.queuedNote(of: preview, in: .cpuFeatures) == nil)
+}
+
+@Test(arguments: [
+    (PatchState.unsupported(reason: noRoom), noRoom),
+    (.missing, "Its Intel ntdll.so was not found."),
+])
+@MainActor func anNtdllTheEngineCannotChangeHoldsOnlyTheCPUSwitch(_ state: PatchState, _ reason: String) async throws {
+    let model = await loaded(.cpuFeatures, state)
+    let crossOver = try runner(model)
+    #expect(model.switchHint(.cpuFeatures, for: crossOver) == reason)
+    #expect(model.eligibility(of: crossOver, in: .cpuFeatures) == .unavailable(reason))
+    model.setSwitchShown(true, .cpuFeatures, for: crossOver)
+    #expect(!model.switchShown(.cpuFeatures, for: crossOver))
+    #expect(switchJobs(model, .cpuFeatures).isEmpty)
+    for other in others(.cpuFeatures) {
+        #expect(model.switchHint(other, for: crossOver) == nil)
+        model.setSwitchShown(true, other, for: crossOver)
+        #expect(switchJobs(model, other).count == 1)
+    }
+}
+
+@Test @MainActor func aRunningCrossOverHoldsTheCPUSwitchToo() async throws {
+    let running = Blocker(.running, "CrossOver Preview is running. Quit it and try again.")
+    let model = await loaded(.cpuFeatures, .original, blockers: [running])
+    let crossOver = try runner(model)
+    #expect(model.switchHint(.cpuFeatures, for: crossOver) == running.message)
+    model.setSwitchShown(true, .cpuFeatures, for: crossOver)
+    #expect(switchJobs(model, .cpuFeatures).isEmpty)
+}
+
+@Test @MainActor func aQueuedCPUChangeCanBeDroppedWhileItsCrossOverRuns() async throws {
+    let model = await loaded(.cpuFeatures, .original)
+    model.setSwitchShown(true, .cpuFeatures, for: try runner(model))
+    #expect(switchJobs(model, .cpuFeatures).count == 1)
+    var held = try runner(model)
+    held.blockers = [Blocker(.running, "CrossOver Preview is running. Quit it and try again.")]
+    model.setSwitchShown(false, .cpuFeatures, for: held)
+    #expect(switchJobs(model, .cpuFeatures).isEmpty)
+}
+
+@Test @MainActor func yaaglHasNoCPUSwitch() async throws {
+    let model = await loaded(.original)
+    let yaagl = try runner(model, Sample.yaagl)
+    #expect(!model.runners(in: .cpuFeatures).contains { $0.path == Sample.yaagl })
+    #expect(model.switchState(.cpuFeatures, of: yaagl) == nil)
+    #expect(model.eligibility(of: yaagl, in: .cpuFeatures) == .unavailable(AppModel.cpuFeaturesCrossOverOnly))
+    model.setSwitchShown(true, .cpuFeatures, for: yaagl)
+    #expect(switchJobs(model, .cpuFeatures).isEmpty)
+}
+
+@Test @MainActor func noBottleTakesTheCPUSwitch() async throws {
+    let model = await loaded(.original)
+    #expect(model.bottles(in: .cpuFeatures).isEmpty)
+    let bottle = try #require(model.bottles.first)
+    #expect(
+        model.eligibility(of: bottle, in: .cpuFeatures, on: try runner(model))
+            == .unavailable(AppModel.cpuFeaturesNoBottles))
+    #expect(!model.canRestore(bottle: bottle, in: .cpuFeatures))
+}
+
+@Test @MainActor func applyFillsInCPUFeaturesAndSaysSo() async throws {
+    let model = await loaded(.original)
+    model.setSwitchShown(true, .cpuFeatures, for: try runner(model))
+    await model.apply()
+    #expect(model.results[ResultKey(.cpuFeatures, preview)] == .done)
+    #expect(try runner(model).cpuFeatures == .patched)
+    #expect(!model.isSelected(preview, in: .cpuFeatures))
+    #expect(model.switchShown(.cpuFeatures, for: try runner(model)))
+    #expect(model.history.last?.jobs.map(\.title) == ["Fill in CPU features Rosetta lacks"])
+}
+
+@Test(arguments: [PatchState.patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity])
+@MainActor func restoreOriginalsTakesOutTheCPUPatch(_ state: PatchState) async throws {
+    let model = await loaded(.cpuFeatures, state)
+    let crossOver = try runner(model)
+    #expect(model.hasRestore(runner: crossOver, in: .cpuFeatures))
+    await model.restoreAll(of: crossOver)
+    #expect(model.results[ResultKey(.cpuFeatures, preview)] == .done)
+    #expect(model.history.last?.jobs.map(\.title).contains("Stop filling in CPU features Rosetta lacks") == true)
+    #expect(try runner(model).cpuFeatures == .original)
+}
+
+@Test(arguments: [PatchState.original, .unsupported(reason: noRoom), .missing])
+@MainActor func restoreOriginalsLeavesAnUntouchedNtdllAlone(_ state: PatchState) async throws {
+    let model = await loaded(.cpuFeatures, state)
+    let crossOver = try runner(model)
+    #expect(!model.hasRestore(runner: crossOver, in: .cpuFeatures))
+    await model.restoreAll(of: crossOver)
+    #expect(model.results[ResultKey(.cpuFeatures, preview)] == nil)
+}
+
+@Test(arguments: [true, false])
+@MainActor func theReviewSaysWhatTheCPUSwitchChanges(_ on: Bool) async throws {
+    let model = await loaded(.cpuFeatures, on ? .original : .patched)
+    model.setSwitchShown(on, .cpuFeatures, for: try runner(model))
+    let item = try #require(model.reviewItems.first { $0.key == ResultKey(.cpuFeatures, preview) })
+    #expect(item.title == "Fill in CPU features Rosetta lacks")
+    #expect(item.target == "CrossOver Preview")
+    #expect(item.does == (on ? AppModel.cpuFeaturesFills : AppModel.cpuFeaturesLeaves))
+    #expect(item.replaces == (on ? AppModel.cpuFeaturesChanges : AppModel.cpuFeaturesPutsBack))
+    #expect((item.keeps != nil) == on)
+}
+
+@Test @MainActor func turningTheCPUSwitchOffIsARestore() {
+    #expect(AppModel.isRestore(.setCPUFeatures(runner: preview, on: false)))
+    #expect(!AppModel.isRestore(.setCPUFeatures(runner: preview, on: true)))
+    #expect(AppModel.section(of: .setCPUFeatures(runner: preview, on: true)) == .cpuFeatures)
+    #expect(Job.setCPUFeatures(runner: preview, on: true).targets == [preview])
+    #expect(Job.setCPUFeatures(runner: preview, on: true).bottles.isEmpty)
+    #expect(Job.setCPUFeatures(runner: preview, on: true).card(for: preview) == .default)
+}
+
+@Test @MainActor func theCPUSwitchSitsInTheGameCompatibilityRow() async throws {
+    let model = await loaded(.original)
+    let crossOver = try runner(model)
+    #expect(AppModel.switchSections.last == .cpuFeatures)
+    #expect(model.sections(of: crossOver).contains(.cpuFeatures))
+    #expect(model.componentRows(of: crossOver) == [.wine, .wineloader, .gptk, .dxmt])
 }

@@ -517,13 +517,22 @@ struct RunnerSwitch: View {
     private var badge: StateBadge { StateBadge.gameSwitch(model.switchState(section, of: runner) ?? .missing) }
 
     private var info: String {
-        section == .launcherEnv ? InfoText.launcherEnv : InfoText.wineloader
+        switch section {
+        case .launcherEnv: InfoText.launcherEnv
+        case .cpuFeatures: InfoText.cpuFeatures
+        case .wineloader, .wine, .gptk, .dxmt: InfoText.wineloader
+        }
     }
 
     private var ids: (toggle: String, badge: String, line: String) {
-        section == .launcherEnv
-            ? (AccessibilityID.launcherEnvSwitch, AccessibilityID.launcherEnvBadge, AccessibilityID.launcherEnvLine)
-            : (AccessibilityID.wineloaderSwitch, AccessibilityID.wineloaderBadge, AccessibilityID.wineloaderLine)
+        switch section {
+        case .launcherEnv:
+            (AccessibilityID.launcherEnvSwitch, AccessibilityID.launcherEnvBadge, AccessibilityID.launcherEnvLine)
+        case .cpuFeatures:
+            (AccessibilityID.cpuFeaturesSwitch, AccessibilityID.cpuFeaturesBadge, AccessibilityID.cpuFeaturesLine)
+        case .wineloader, .wine, .gptk, .dxmt:
+            (AccessibilityID.wineloaderSwitch, AccessibilityID.wineloaderBadge, AccessibilityID.wineloaderLine)
+        }
     }
 
     var body: some View {

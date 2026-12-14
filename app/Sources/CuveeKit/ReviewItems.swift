@@ -57,6 +57,13 @@ extension AppModel {
                 does: adds ? Self.launcherEnvAdds : Self.launcherEnvTakesOut, downloads: nil,
                 replaces: adds ? Self.launcherEnvChanges : Self.launcherEnvPutsBack,
                 keeps: adds ? Self.switchKeeps : nil, cannotKeep: nil)
+        case .cpuFeatures:
+            let fills = !switchOnDisk(.cpuFeatures, runner)
+            return ReviewItem(
+                key: key, title: section.title, target: runner.name,
+                does: fills ? Self.cpuFeaturesFills : Self.cpuFeaturesLeaves, downloads: nil,
+                replaces: fills ? Self.cpuFeaturesChanges : Self.cpuFeaturesPutsBack,
+                keeps: fills ? Self.switchKeeps : nil, cannotKeep: nil)
         }
     }
 
@@ -77,6 +84,15 @@ extension AppModel {
     static let launcherEnvChanges =
         "Adds a block to CrossOver's launcher, bin/wine, right after it sets the bottle's variables."
     static let launcherEnvPutsBack = "Puts back CrossOver's own launcher, keeping any other change Cuvee made to it."
+    static let cpuFeaturesFills =
+        "Has every Intel bottle's programs see and run the CPU features Rosetta lacks, "
+        + "so copy protection that checks the CPU starts."
+    static let cpuFeaturesLeaves = "Leaves the CPU as Rosetta shows it again."
+    static let cpuFeaturesChanges =
+        "Adds a load command for Cuvee's library to CrossOver's Intel ntdll.so, signed again, "
+        + "and puts the library beside it."
+    static let cpuFeaturesPutsBack =
+        "Puts back CrossOver's own ntdll.so, keeping WINELOADER hidden if it is, and removes Cuvee's library."
 
     private func wineDoes(_ runner: Runner) -> String {
         let card = card(for: runner).title

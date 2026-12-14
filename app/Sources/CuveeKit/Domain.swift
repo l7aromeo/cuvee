@@ -386,6 +386,10 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// bottle's variables: Patched means its launcher holds it. Nil where
     /// Cuvee offers no such patch: Yaagl.
     public var launcherEnv: PatchState?
+    /// State of the patch that fills in the CPU features Rosetta lacks:
+    /// Patched means CrossOver's x86_64 ntdll.so loads Cuvee's library and
+    /// the library is there. Nil where Cuvee offers no such patch: Yaagl.
+    public var cpuFeatures: PatchState?
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
     /// True when the user picked it by hand rather than it being found.
@@ -417,6 +421,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         dxmtArm: DXMTArmSide? = nil,
         wineloader: PatchState? = nil,
         launcherEnv: PatchState? = nil,
+        cpuFeatures: PatchState? = nil,
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
     ) {
@@ -445,6 +450,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.dxmtArm = dxmtArm
         self.wineloader = wineloader
         self.launcherEnv = launcherEnv
+        self.cpuFeatures = cpuFeatures
         self.blockers = blockers
         self.pickedByHand = pickedByHand
     }

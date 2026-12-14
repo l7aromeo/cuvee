@@ -10,8 +10,9 @@ A macOS app that manages the Game Porting Toolkit and DXMT, and patches the
 Wine-based game runners [CrossOver](https://www.codeweavers.com/crossover)
 and [Yaagl](https://github.com/yaagl/yet-another-anime-game-launcher). On
 CrossOver it installs and updates the Game Porting Toolkit (D3DMetal) and
-DXMT, and patches CrossOver so games do not see `WINELOADER` and launcher
-apps keep the bottle's variables. On Yaagl it installs and updates DXMT.
+DXMT, and patches CrossOver so games do not see `WINELOADER`, launcher
+apps keep the bottle's variables, and Intel bottles get the CPU features
+Rosetta lacks. On Yaagl it installs and updates DXMT.
 On both it can make every layer report the same NVIDIA card, so games
 offer features such as DLSS. It changes the runner, never a game.
 
@@ -37,6 +38,8 @@ see [Build from source](#build-from-source).
   features off when they see Wine.
 - **Start launcher apps with the bottle's variables** in CrossOver, so a game
   double-clicked in CrossOver keeps settings such as `ROSETTA_ADVERTISE_AVX`.
+- **Fill in CPU features Rosetta lacks** in CrossOver's Intel bottles, for
+  copy protection that checks the CPU against real hardware.
 - **Show what games are told**, layer by layer, for each runner and bottle,
   with what is left to do.
 
@@ -138,7 +141,7 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 
 ### Game compatibility
 
-CrossOver only. Two switches in the Game compatibility row, below GPU
+CrossOver only. Three switches in the Game compatibility row, below GPU
 identity, each with its own badge and status line. Each turns on and off on
 its own; turning one off and applying puts CrossOver's own files back.
 
@@ -161,6 +164,20 @@ its own; turning one off and applying puts CrossOver's own files back.
   - A launcher Cuvee 0.3.0 patched, whose block missed Arm bottles' launcher
     apps, reads Earlier version. Turning the switch on writes the current
     block; Restore Originals puts CrossOver's own launcher back.
+- *Fill in CPU features Rosetta lacks.* Rosetta does not announce some CPU
+  features it has, stops a program at a few instructions a real CPU runs,
+  reports some faults differently and never fires hardware breakpoints.
+  Copy protection that checks the CPU then refuses to start or crashes.
+  - The switch adds a load command for Cuvee's library to CrossOver's Intel
+    `ntdll.so` and puts the library beside it. The library announces
+    CLFLUSHOPT, PREFETCHW, CLWB and RDPID, runs the instructions Rosetta
+    lacks, reports faults as Windows does and makes hardware breakpoints
+    fire.
+  - Each instruction it runs costs about 18 µs, and a breakpoint makes the
+    code on its page slow. Arm bottles are not affected.
+  - It is off on an `ntdll.so` with no room for the load command. Turning it
+    off puts CrossOver's own `ntdll.so` back, keeping WINELOADER hidden if it
+    is, and removes the library.
 
 ## What it changes on your Mac
 
@@ -171,6 +188,9 @@ Cuvee changes files inside software you installed. Read this before using it.
   runner's own signature no longer covers them.
 - **`dbghelp.dll`.** A Windows `dbghelp.dll` Cuvee changes loses
   CodeWeavers' signature, which no longer matches it.
+- **CrossOver's Intel `ntdll.so`** gets a load command for Cuvee's own
+  library, `cuvee.dylib`, which goes beside it, so every Wine program of an
+  Intel bottle runs it.
 - **CrossOver's launcher** (`bin/wine`) gets one line to hide WINELOADER and
   a block that starts launcher apps again, through `/usr/bin/open`, with the
   bottle's variables. The block reads which variables the app started with.
