@@ -14,7 +14,7 @@ let package = Package(
     name: "CuveeXcodeGen",
     platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/yonaskolb/XcodeGen", exact: "2.49.0"),
+        .package(url: "https://github.com/yonaskolb/XcodeGen", exact: "2.49.1"),
         .package(url: "https://github.com/kylef/PathKit.git", from: "1.0.1"),
         .package(url: "https://github.com/mxcl/Version", from: "2.0.0"),
     ],
