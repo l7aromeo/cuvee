@@ -113,6 +113,7 @@ private let waitLimit = TimeLimitTrait.timeLimit(.minutes(1))
     // Nothing that needs the session acts, and no state is assumed.
     #expect(model.appleSession == nil)
     #expect(model.gptkVersions == .idle)
+    // Asked before the Keychain answers, a sign-in opens nothing.
     model.requestSignIn()
     #expect(!model.isSignInRequested)
     #expect(!store.hasAnswered)
