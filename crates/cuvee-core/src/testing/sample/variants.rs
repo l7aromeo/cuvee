@@ -83,6 +83,7 @@ pub(super) fn two_crossovers(disk: &Disk) {
     install_dxmt(&engine, &build, &typical.preview, Card::Rtx5090);
     hide_wineloader(&engine, &typical.preview);
     start_with_variables(&engine, &typical.preview);
+    fill_in_cpu_features(&engine, &typical.preview);
     let release = keep_gptk(disk, &engine);
     let record = Record::default();
     engine

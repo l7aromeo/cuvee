@@ -29,14 +29,14 @@ use crate::github::{DxmtBuild, DxmtCommitBuild, DxmtRelease, ReleaseAsset, RunAr
 use crate::gptk::install::testing::{DLSS, Gptk};
 use crate::jobs::{CancelToken, JobSink, TargetOutcome};
 use crate::macho::testing::{image, unsigned};
-use crate::macho::{CPU_TYPE_ARM64, CPU_TYPE_X86_64, MH_MAGIC_64};
+use crate::macho::{CPU_TYPE_ARM64, MH_MAGIC_64};
 use crate::patch::testing::VENDOR;
 use crate::patch::{Codesign, Signer};
 use crate::paths::{Paths, SAMPLE_MARK, SAMPLE_MARKER};
 use crate::sample_launch::SAMPLE_LOCKS;
 use crate::signing::testing::foreign_identity;
 use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_text};
-use crate::{Card, Engine, RunnerKind, digest, launcher_env, sites, wineloader};
+use crate::{Card, Engine, RunnerKind, digest, launcher_env, rosetta_cpu, sites, wineloader};
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
 pub const SCENARIOS: [&str; 19] = [
@@ -313,6 +313,10 @@ impl Disk {
         }
         std::fs::write(root.join(SAMPLE_MARKER), SAMPLE_MARK)
             .map_err(|e| format!("{}: {e}", root.display()))?;
+        let library = root.join(crate::engine::SAMPLE_CPU_LIBRARY);
+        std::fs::create_dir_all(library.parent().unwrap_or(root))
+            .and_then(|()| std::fs::write(&library, rosetta_cpu::testing::current()))
+            .map_err(|e| format!("{}: {e}", library.display()))?;
         let paths = Paths::sample(root).map_err(|e| e.to_string())?;
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let scratch = root.join(".building");
@@ -378,7 +382,15 @@ impl Disk {
         } else {
             LATER_LOADER_ENTRY
         };
-        self.write(&at.unix("ntdll.so"), &crossover_ntdll(spec.wine, entry));
+        let code = if spec.known_wine {
+            rosetta_cpu::sites::testing::text(&crate::ntdll::testing::layout_27())
+        } else {
+            UNKNOWN_CODE.to_vec()
+        };
+        self.write(
+            &at.unix("ntdll.so"),
+            &crossover_ntdll(spec.wine, entry, &code),
+        );
         launcher_env::testing::put_launcher(&app);
         for (folder, d3dmetal) in spec.gptk {
             self.gptk(&at.lib().join(folder), d3dmetal);
@@ -781,15 +793,19 @@ fn ntdll(version: &str) -> Vec<u8> {
     image(format!("wine-{version}\0").as_bytes(), VENDOR)
 }
 
-/// CrossOver's ntdll.so of Wine `version`: Wine's build id beside the
-/// names `add_dynamic_environment` sets, with `entry` among them.
-fn crossover_ntdll(version: &str, entry: &[u8]) -> Vec<u8> {
+/// CrossOver's ntdll.so of Wine `version`: `code`, and Wine's build id
+/// beside the names `add_dynamic_environment` sets, with `entry` among
+/// them.
+fn crossover_ntdll(version: &str, entry: &[u8], code: &[u8]) -> Vec<u8> {
     let cstrings = [
         wineloader::testing::cstrings(entry),
         format!("wine-{version}\0").into_bytes(),
     ]
     .concat();
-    wineloader::testing::ntdll_of(&cstrings, CPU_TYPE_X86_64)
+    crate::macho::testing::image_of(&[
+        ("__TEXT", "__text", code),
+        ("__TEXT", "__cstring", &cstrings),
+    ])
 }
 
 /// Hides WINELOADER in the CrossOver at `runner`, as the switch does.
@@ -805,6 +821,14 @@ fn start_with_variables(engine: &Engine, runner: &Path) {
     let record = Record::default();
     engine.set_launcher_env(runner, true, &record).unwrap();
     record.done("starting launcher apps with the bottle's variables");
+}
+
+/// Fills in the CPU features for the CrossOver at `runner`, as the switch
+/// does.
+fn fill_in_cpu_features(engine: &Engine, runner: &Path) {
+    let record = Record::default();
+    engine.set_cpu_features(runner, true, &record).unwrap();
+    record.done("filling in CPU features");
 }
 
 /// winemetal.so: a Mach-O codesign signs.
@@ -1144,13 +1168,18 @@ fn all_states(disk: &Disk) {
     apply_identity(&engine, &yaagl, Card::Rtx4090);
     let build = disk.keep_dxmt(&engine, &Dll::shipped());
     install_dxmt(&engine, &build, &preview, Card::Rtx4090);
-    // WINELOADER hidden, then CrossOver's ntdll.so left unsigned and
-    // CrossOver Preview's launcher put back as an older build shipped it.
+    // WINELOADER hidden and CPU features filled in, then CrossOver's
+    // ntdll.so left unsigned, CrossOver Preview's launcher put back as an
+    // older build shipped it and its library one an earlier Cuvee wrote.
     hide_wineloader(&engine, &crossover);
+    fill_in_cpu_features(&engine, &crossover);
     let ntdll = CrossOverAt(&crossover).unix("ntdll.so");
     std::fs::write(&ntdll, unsigned(&std::fs::read(&ntdll).unwrap())).unwrap();
     hide_wineloader(&engine, &preview);
     wineloader::testing::put_launcher(&preview);
+    fill_in_cpu_features(&engine, &preview);
+    let library = CrossOverAt(&preview).unix("cuvee.dylib");
+    std::fs::write(&library, rosetta_cpu::testing::earlier()).unwrap();
     disk.lock(&locked.join(BOTTLE_CONF), READ_ONLY_FILE);
     disk.lock(&locked, READ_ONLY_DIR);
     disk.lock(&broken.join(BOTTLE_CONF), UNREADABLE_FILE);

@@ -42,6 +42,16 @@ pub(super) fn launcher_env(runner: &Runner) -> Summary {
         .clone()
 }
 
+/// What the engine read of a CrossOver's files for the CPU switch.
+pub(super) fn cpu_features(runner: &Runner) -> Summary {
+    runner
+        .cpu_features
+        .as_ref()
+        .unwrap_or_else(|| panic!("{} has no CPU switch", runner.name))
+        .summary
+        .clone()
+}
+
 /// What the engine read of a CrossOver's WINELOADER files.
 pub(super) fn wineloader(runner: &Runner) -> Summary {
     runner
@@ -221,6 +231,12 @@ fn fresh_has_two_crossovers_as_shipped_one_never_opened() {
             "{}",
             crossover.name
         );
+        assert_eq!(
+            cpu_features(crossover),
+            Summary::Original,
+            "{}",
+            crossover.name
+        );
     }
     let crossover = runner(&runners, CROSSOVER);
     assert!(
@@ -256,6 +272,11 @@ fn all_states_has_every_state_side_by_side() {
         Summary::PatchedUnsigned
     );
     assert_eq!(wineloader(preview), Summary::PartlyPatched);
+    assert_eq!(
+        cpu_features(runner(&runners, CROSSOVER)),
+        Summary::PatchedUnsigned
+    );
+    assert_eq!(cpu_features(preview), Summary::PatchedEarlierIdentity);
     assert!(
         matches!(&launcher_env(preview), Summary::Unsupported { reason } if reason.contains("was not found")),
         "{:?}",
@@ -263,6 +284,7 @@ fn all_states_has_every_state_side_by_side() {
     );
     let yaagl = runner(&runners, YAAGL_OS);
     assert_eq!(yaagl.wineloader, None);
+    assert_eq!(yaagl.cpu_features, None);
     assert_eq!(yaagl.launcher_env, None);
     assert_eq!(yaagl.render_backend, Some(crate::Backend::D3DMetal));
     assert!(!yaagl.dxmt_present);
@@ -358,6 +380,12 @@ fn unsupported_build_has_a_wine_a_d3dmetal_and_an_nvapi_cuvee_does_not_know() {
         matches!(&wineloader(crossover), Summary::Unsupported { reason } if reason.contains("not found")),
         "{:?}",
         wineloader(crossover)
+    );
+    assert_eq!(
+        cpu_features(crossover),
+        Summary::Unsupported {
+            reason: format!("ntdll.so (x86_64): {}", crate::ntdll::UNKNOWN_CONTEXT_CODE)
+        }
     );
 }
 

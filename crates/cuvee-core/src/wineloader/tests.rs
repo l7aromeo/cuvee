@@ -8,6 +8,7 @@ use super::testing::{LAUNCHER, cstrings, ntdll, ntdll_of};
 use super::*;
 use crate::authenticode::{self, sign_pe};
 use crate::macho::{CPU_TYPE_ARM64, CPU_TYPE_X86_64};
+use crate::ntdll::Ntdll;
 use crate::patch::testing::FakeSigner;
 use crate::patch::{Files as Binary, Target};
 use crate::pe::testing::{AMD64, ARM64, I386, dll, wide as utf16};
@@ -301,12 +302,14 @@ impl Install {
     /// One of each file, all as shipped.
     fn new() -> Install {
         let dir = tempdir();
-        let binaries = vec![
-            target(dir.path(), "ntdll.so", vec![super::ntdll()]),
-            target(dir.path(), "dbghelp.dll", layouts()),
-        ];
-        put(&binaries[0].installed.binary, &ntdll(NAME));
-        put(&binaries[1].installed.binary, &dbghelp(AMD64));
+        let ntdll_so = Ntdll {
+            label: "ntdll.so".into(),
+            installed: dir.path().join("app/ntdll.so"),
+            keep: dir.path().join("keep/ntdll.so"),
+        };
+        let binaries = vec![target(dir.path(), "dbghelp.dll", layouts())];
+        put(&ntdll_so.installed, &ntdll(NAME));
+        put(&binaries[0].installed.binary, &dbghelp(AMD64));
         let script = Script {
             installed: dir.path().join("app/bin/wine"),
             keep: dir.path().join("keep/bin/wine"),
@@ -314,7 +317,11 @@ impl Install {
         put(&script.installed, LAUNCHER.as_bytes());
         Install {
             _dir: dir,
-            files: Files { binaries, script },
+            files: Files {
+                ntdll: ntdll_so,
+                binaries,
+                script,
+            },
             signer: FakeSigner::default(),
         }
     }
@@ -352,7 +359,8 @@ fn hiding_changes_every_file_and_showing_puts_each_back() {
     let report = install.set(false);
     assert_eq!(report.summary, Summary::Original, "{report:#?}");
     let now = install.snapshot();
-    let installed = install.files.binaries.len() + 1;
+    // ntdll.so, the other binaries and the launcher.
+    let installed = install.files.binaries.len() + 2;
     assert_eq!(now[..installed], shipped[..installed]);
 }
 
@@ -360,7 +368,7 @@ fn hiding_changes_every_file_and_showing_puts_each_back() {
 fn hiding_changes_nothing_when_one_file_is_unknown() {
     let install = Install::new();
     let other = dbghelp_of(AMD64, &["CX_WINELOADER"], false);
-    put(&install.files.binaries[1].installed.binary, &other);
+    put(&install.files.binaries[0].installed.binary, &other);
     let before = install.snapshot();
     let report = install.set(true);
     assert_eq!(install.snapshot(), before);
@@ -393,7 +401,8 @@ fn showing_changes_nothing_when_a_hidden_file_has_no_original_kept() {
         let install = Install::new();
         install.set(true);
         let keep = match lost {
-            0 | 1 => &install.files.binaries[lost].keep.binary,
+            0 => &install.files.ntdll.keep,
+            1 => &install.files.binaries[0].keep.binary,
             _ => &install.files.script.keep,
         };
         fs::remove_file(keep).unwrap();
@@ -436,13 +445,13 @@ fn hiding_changes_nothing_when_a_kept_file_must_not_be_lost() {
     for (case, kept) in [0, 1, 2, 0].into_iter().enumerate() {
         let install = Install::new();
         match case {
-            0 => put(&install.files.binaries[0].keep.binary, &other_ntdll),
-            1 => put(&install.files.binaries[1].keep.binary, &dbghelp(I386)),
+            0 => put(&install.files.ntdll.keep, &other_ntdll),
+            1 => put(&install.files.binaries[0].keep.binary, &dbghelp(I386)),
             2 => put(
                 &install.files.script.keep,
                 b"#!/usr/bin/perl\nexec \"wine\", @ARGV\n",
             ),
-            _ => put(&install.files.binaries[0].keep.binary, b"no library"),
+            _ => put(&install.files.ntdll.keep, b"no library"),
         }
         let before = install.snapshot();
         let report = install.set(true);
@@ -478,11 +487,10 @@ fn crossover_files_are_found_by_build_the_optional_ones_when_present() {
         |files: &Files| -> Vec<String> { files.binaries.iter().map(|t| t.label.clone()).collect() };
     let install = inspect(&app).unwrap();
     let files = install.wineloader_files(&paths);
-    assert_eq!(labels(&files), ["ntdll.so (x86_64)"]);
-    assert_eq!(
-        files.binaries[0].installed.binary,
-        wine.join("x86_64-unix/ntdll.so")
-    );
+    assert_eq!(files.ntdll.label, "ntdll.so (x86_64)");
+    assert_eq!(files.ntdll.installed, wine.join("x86_64-unix/ntdll.so"));
+    assert!(files.ntdll.keep.starts_with(&paths.keep_root));
+    assert!(labels(&files).is_empty());
     assert_eq!(
         files.script.installed,
         app.join("Contents/SharedSupport/CrossOver/bin/wine")
@@ -500,11 +508,31 @@ fn crossover_files_are_found_by_build_the_optional_ones_when_present() {
     assert_eq!(
         labels(&files),
         [
+            "ntdll.so (arm64)",
+            "dbghelp.dll (i386)",
+            "dbghelp.dll (x86_64)",
+            "dbghelp.dll (arm64)",
+        ]
+    );
+    // Where Cuvee 0.4.0 kept the x86_64 ntdll.so, so its originals stay
+    // valid.
+    assert_eq!(
+        files.ntdll.keep,
+        paths
+            .originals(&install.name, &install.version)
+            .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/ntdll.so")
+    );
+    let report = status(&files, &FakeSigner::default());
+    let seen: Vec<&str> = report.files.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(
+        seen,
+        [
             "ntdll.so (x86_64)",
             "ntdll.so (arm64)",
             "dbghelp.dll (i386)",
             "dbghelp.dll (x86_64)",
             "dbghelp.dll (arm64)",
+            "bin/wine (WINELOADER)",
         ]
     );
     assert!(files.binaries.iter().all(|t| t.legacy.is_empty()));
@@ -513,5 +541,24 @@ fn crossover_files_are_found_by_build_the_optional_ones_when_present() {
             .binaries
             .iter()
             .all(|t| t.keep.binary.starts_with(&paths.keep_root))
+    );
+}
+
+#[test]
+fn an_ntdll_so_cuvee_0_4_hid_reads_as_hidden_and_shows_again() {
+    let install = Install::new();
+    // As 0.4.0 left it: the entry renamed and signed ad hoc, the shipped
+    // file kept.
+    let hidden = ntdll(b"XINELOADER");
+    put(&install.files.ntdll.installed, &hidden);
+    put(&install.files.ntdll.keep, &ntdll(NAME));
+    install.signer.contents.lock().unwrap().push(hidden);
+    let now = status(&install.files, &install.signer);
+    assert_eq!(now.files[0].after, FileState::Patched, "{now:#?}");
+    let shown = install.set(false);
+    assert_eq!(shown.files[0].after, FileState::Original, "{shown:#?}");
+    assert_eq!(
+        fs::read(&install.files.ntdll.installed).unwrap(),
+        ntdll(NAME)
     );
 }

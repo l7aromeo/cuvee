@@ -46,6 +46,9 @@ const WINDOWS_DIRS: [(&str, &str); 3] = [
     ("x86_64-windows", "x86_64"),
     ("aarch64-windows", "arm64"),
 ];
+/// Wine's Unix-side library both CrossOver switches of the Game
+/// compatibility row edit.
+const NTDLL: &str = "ntdll.so";
 /// What names a file of Wine's arm64 build apart from its x86_64 twin.
 pub(crate) const ARM64_LABEL: &str = " (arm64)";
 /// CrossOver's launcher script, relative to its shared support folder.
@@ -281,17 +284,36 @@ impl CrossOverInstall {
         Ok(targets)
     }
 
+    /// Wine's folder of builds, `lib/wine` (or `lib64/wine`).
+    fn wine_dir(&self) -> PathBuf {
+        self.wine_unix_dir
+            .as_deref()
+            .and_then(Path::parent)
+            .map_or_else(
+                || self.app.join(SHARED_SUPPORT).join("lib").join("wine"),
+                Path::to_path_buf,
+            )
+    }
+
+    /// Wine's x86_64 ntdll.so, which the WINELOADER and CPU switches both
+    /// edit, with where its original is kept.
+    fn x86_64_ntdll(&self, paths: &Paths) -> crate::ntdll::Ntdll {
+        let (dir, arch) = NTDLL_DIRS[0];
+        let installed = self.wine_dir().join(dir).join(NTDLL);
+        crate::ntdll::Ntdll {
+            label: format!("{NTDLL} ({arch})"),
+            keep: self.kept(paths, &installed),
+            installed,
+        }
+    }
+
     /// The files that hide WINELOADER from games: ntdll.so of each Unix
     /// build and dbghelp.dll of each Windows build, the x86_64 ntdll.so
     /// always and the others when present, and the launcher script. No
     /// earlier tool kept originals of them, so only Cuvee's own count.
     pub(crate) fn wineloader_files(&self, paths: &Paths) -> crate::wineloader::Files {
         let shared = self.app.join(SHARED_SUPPORT);
-        let wine = self
-            .wine_unix_dir
-            .as_deref()
-            .and_then(Path::parent)
-            .map_or_else(|| shared.join("lib").join("wine"), Path::to_path_buf);
+        let wine = self.wine_dir();
         let mut binaries = Vec::new();
         let mut add = |dir: &str, arch: &str, name: &str, layouts: Vec<Vec<Site>>, always: bool| {
             let binary = wine.join(dir).join(name);
@@ -310,14 +332,9 @@ impl CrossOverInstall {
                 binaries.push(target);
             }
         };
-        for (index, (dir, arch)) in NTDLL_DIRS.iter().enumerate() {
-            add(
-                dir,
-                arch,
-                "ntdll.so",
-                vec![crate::wineloader::ntdll()],
-                index == 0,
-            );
+        // The x86_64 one is shared with the CPU switch, apart from these.
+        for (dir, arch) in NTDLL_DIRS.iter().skip(1) {
+            add(dir, arch, NTDLL, vec![crate::wineloader::ntdll()], false);
         }
         for (dir, arch) in WINDOWS_DIRS {
             add(
@@ -330,11 +347,27 @@ impl CrossOverInstall {
         }
         let installed = shared.join(LAUNCHER);
         crate::wineloader::Files {
+            ntdll: self.x86_64_ntdll(paths),
             binaries,
             script: crate::script::Script {
                 keep: self.kept(paths, &installed),
                 installed,
             },
+        }
+    }
+
+    /// The files the CPU switch writes: the x86_64 ntdll.so and Cuvee's
+    /// library beside it, installed from `bundled`, the app's own copy.
+    pub(crate) fn cpu_files(
+        &self,
+        paths: &Paths,
+        bundled: Option<PathBuf>,
+    ) -> crate::rosetta_cpu::Files {
+        let ntdll = self.x86_64_ntdll(paths);
+        crate::rosetta_cpu::Files {
+            library: crate::rosetta_cpu::library_beside(&ntdll.installed),
+            ntdll,
+            bundled,
         }
     }
 

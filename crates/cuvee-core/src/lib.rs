@@ -26,6 +26,7 @@ mod jobs;
 mod macho;
 mod macos;
 mod net;
+mod ntdll;
 mod patch;
 mod paths;
 mod pattern;
@@ -33,6 +34,7 @@ mod pe;
 #[cfg(test)]
 mod real;
 mod report;
+mod rosetta_cpu;
 mod runner;
 mod sample_launch;
 mod script;

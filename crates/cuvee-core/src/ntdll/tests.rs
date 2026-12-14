@@ -1,0 +1,674 @@
+//! Reading and writing ntdll.so with both switches, on made-up files in
+//! temporary folders.
+
+use std::fs;
+use std::sync::atomic::Ordering;
+
+use super::testing::{
+    copies_26_call, layout_27, ntdll_with, shipped, shipped_26, shipped_26_with_teb,
+};
+use super::*;
+use crate::macho::testing::other;
+use crate::patch::testing::FakeSigner;
+use crate::rosetta_cpu::sites::testing::{text, text_of};
+use crate::testing::tempdir;
+use tempfile::TempDir;
+
+/// A load command type the engine never reads, to fill header room.
+const LC_FILLER: u32 = 0x99;
+
+thread_local! {
+    /// The test's signer: what it signed verifies for the rest of the test.
+    static SIGNER: FakeSigner = FakeSigner::default();
+}
+
+/// Takes `data` as signed, as the WINELOADER switch would have left it.
+fn signed(data: &[u8]) -> Vec<u8> {
+    SIGNER.with(|s| s.contents.lock().unwrap().push(data.to_vec()));
+    data.to_vec()
+}
+
+fn ntdll(dir: &TempDir) -> Ntdll {
+    Ntdll {
+        label: "ntdll.so (x86_64)".into(),
+        installed: dir.path().join("app/ntdll.so"),
+        keep: dir.path().join("keep/ntdll.so"),
+    }
+}
+
+fn put(path: &Path, data: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, data).unwrap();
+}
+
+/// A folder with `data` installed.
+fn with(data: &[u8]) -> (TempDir, Ntdll) {
+    let dir = tempdir();
+    let n = ntdll(&dir);
+    put(&n.installed, data);
+    (dir, n)
+}
+
+fn state(n: &Ntdll, part: Part) -> FileState {
+    SIGNER.with(|s| n.status(part, s).after)
+}
+
+fn reason(state: FileState) -> String {
+    match state {
+        FileState::Unrecognised { reason } => reason,
+        other => panic!("expected an unsupported build, got {other:?}"),
+    }
+}
+
+/// `data` with a filler command after its last load command, so `room`
+/// bytes are left before the first section.
+fn with_room(data: &[u8], room: usize) -> Vec<u8> {
+    let (count, size) = counts(data);
+    let end = HEADER_LEN + size as usize;
+    let first = Image::parse(data)
+        .unwrap()
+        .sections
+        .iter()
+        .map(|s| s.offset as usize)
+        .min()
+        .unwrap();
+    let filler = first - end - room;
+    let mut out = data.to_vec();
+    out[end..end + filler].copy_from_slice(&other(LC_FILLER, filler as u32));
+    set_counts(&mut out, count + 1, size + filler as u32);
+    out
+}
+
+/// What the file holds with each part on or off, from `original`.
+fn expected(original: &[u8], wineloader: bool, cpu: bool) -> Vec<u8> {
+    if !wineloader && !cpu {
+        return original.to_vec();
+    }
+    let reading = Reading::of(original.to_vec()).unwrap();
+    reading.render(original, wineloader, cpu).unwrap()
+}
+
+fn set(n: &Ntdll, part: Part, on: bool) -> FileReport {
+    SIGNER.with(|s| n.set(part, on, s))
+}
+
+/// Where `data`'s load commands end.
+fn commands_end(data: &[u8]) -> usize {
+    HEADER_LEN + counts(data).1 as usize
+}
+
+#[test]
+fn a_shipped_file_holds_neither_part() {
+    let (_dir, n) = with(&shipped());
+    assert_eq!(state(&n, Part::Wineloader), FileState::Original);
+    assert_eq!(state(&n, Part::CpuFeatures), FileState::Original);
+}
+
+#[test]
+fn cpu_features_add_a_weak_load_last_and_rewrite_both_sites() {
+    let (_dir, n) = with(&shipped());
+    let signer = FakeSigner::default();
+    let report = n.set(Part::CpuFeatures, true, &signer);
+    assert_eq!(report.outcome, Outcome::Patched, "{report:?}");
+    assert_eq!(report.after, FileState::Patched);
+    assert_eq!(signer.signed.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *signer.identifiers.lock().unwrap(),
+        [Some("ntdll".to_owned())]
+    );
+    let data = fs::read(&n.installed).unwrap();
+    let before = shipped();
+    let (count, size) = counts(&before);
+    assert_eq!(counts(&data), (count + 1, size + 56));
+    let at = commands_end(&before);
+    let mut command = Vec::new();
+    for value in [0x8000_0018_u32, 56, 24, 2, 0, 0] {
+        command.extend(value.to_le_bytes());
+    }
+    command.extend(b"@loader_path/cuvee.dylib");
+    command.resize(56, 0);
+    assert_eq!(data[at..at + 56], command);
+    let text_at = Image::parse(&data).unwrap().sections[0].offset as usize;
+    let found = layout_27().find(&data[text_at..], text_at).unwrap();
+    assert!(found.iter().all(|f| f.patched));
+    assert_eq!(fs::read(&n.keep).unwrap(), before);
+    assert_eq!(state(&n, Part::Wineloader), FileState::Original);
+}
+
+/// Every order of turning both switches on and off: each step leaves the
+/// other part as it was, the kept original is the shipped file throughout,
+/// and the last step puts the shipped file back byte for byte.
+#[test]
+fn both_switches_compose_in_every_order() {
+    use Part::{CpuFeatures as C, Wineloader as W};
+    let orders: [[(Part, bool); 4]; 4] = [
+        [(W, true), (C, true), (W, false), (C, false)],
+        [(W, true), (C, true), (C, false), (W, false)],
+        [(C, true), (W, true), (W, false), (C, false)],
+        [(C, true), (W, true), (C, false), (W, false)],
+    ];
+    let original = shipped();
+    for order in orders {
+        let (_dir, n) = with(&original);
+        let (mut w, mut c) = (false, false);
+        for (part, on) in order {
+            let report = set(&n, part, on);
+            match part {
+                W => w = on,
+                C => c = on,
+            }
+            let want = if on {
+                Outcome::Patched
+            } else {
+                // The edit left is signed ad hoc again; with none left the
+                // shipped file is back with its own signature, which the
+                // made-up files do not carry.
+                Outcome::Restored {
+                    signature_verified: w || c,
+                }
+            };
+            assert_eq!(report.outcome, want, "{order:?} {part:?} {on}");
+            assert_eq!(
+                fs::read(&n.installed).unwrap(),
+                expected(&original, w, c),
+                "{order:?} after {part:?} {on}"
+            );
+            let held = |on| {
+                if on {
+                    FileState::Patched
+                } else {
+                    FileState::Original
+                }
+            };
+            assert_eq!(state(&n, W), held(w), "{order:?} after {part:?} {on}");
+            assert_eq!(state(&n, C), held(c), "{order:?} after {part:?} {on}");
+            assert_eq!(fs::read(&n.keep).unwrap(), original, "{order:?}");
+        }
+        assert_eq!(fs::read(&n.installed).unwrap(), original, "{order:?}");
+    }
+}
+
+#[test]
+fn turning_a_part_on_twice_or_off_twice_writes_nothing() {
+    let (_dir, n) = with(&shipped());
+    set(&n, Part::CpuFeatures, true);
+    let signer = FakeSigner::default();
+    signer
+        .contents
+        .lock()
+        .unwrap()
+        .push(fs::read(&n.installed).unwrap());
+    let again = n.set(Part::CpuFeatures, true, &signer);
+    assert_eq!(again.outcome, Outcome::Unchanged);
+    assert_eq!(signer.signed.load(Ordering::SeqCst), 0);
+    let off = n.set(Part::Wineloader, false, &signer);
+    assert_eq!(off.outcome, Outcome::Unchanged);
+    assert_eq!(signer.signed.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_file_hidden_before_both_switches_shared_it_takes_the_cpu_part_too() {
+    // As the WINELOADER switch left it: the entry renamed, the shipped
+    // file kept where both switches keep it.
+    let original = shipped();
+    let hidden = signed(&expected(&original, true, false));
+    let (_dir, n) = with(&hidden);
+    put(&n.keep, &original);
+    assert_eq!(state(&n, Part::Wineloader), FileState::Patched);
+    let on = set(&n, Part::CpuFeatures, true);
+    assert_eq!(on.outcome, Outcome::Patched, "{on:?}");
+    assert_eq!(on.note, None);
+    assert_eq!(
+        fs::read(&n.installed).unwrap(),
+        expected(&original, true, true)
+    );
+    set(&n, Part::CpuFeatures, false);
+    assert_eq!(fs::read(&n.installed).unwrap(), hidden);
+    set(&n, Part::Wineloader, false);
+    assert_eq!(fs::read(&n.installed).unwrap(), original);
+}
+
+#[test]
+fn a_file_edited_with_no_original_kept_takes_no_further_edit() {
+    // Changed some other way than by Cuvee, which keeps the original first:
+    // a switch turned on here could never be turned off.
+    let original = shipped();
+    for (data, part) in [
+        (signed(&expected(&original, true, false)), Part::CpuFeatures),
+        (signed(&expected(&original, false, true)), Part::Wineloader),
+    ] {
+        let (_dir, n) = with(&data);
+        assert_eq!(reason(state(&n, part)), NOT_KEPT, "{part:?}");
+        let report = set(&n, part, true);
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused {
+                reason: format!(
+                    "{NOT_KEPT}. This build is not supported, so it was left untouched."
+                )
+            },
+            "{part:?}"
+        );
+        assert_eq!(fs::read(&n.installed).unwrap(), data);
+        assert!(!n.keep.exists(), "an edited file is never kept");
+        // The edit there reads as it is and cannot be undone either.
+        let other = match part {
+            Part::CpuFeatures => Part::Wineloader,
+            Part::Wineloader => Part::CpuFeatures,
+        };
+        assert_eq!(state(&n, other), FileState::Patched);
+        let off = set(&n, other, false);
+        let Outcome::Refused { reason } = off.outcome else {
+            panic!("{off:?}")
+        };
+        assert!(
+            reason.starts_with("No original of this file was kept"),
+            "{reason}"
+        );
+        assert_eq!(fs::read(&n.installed).unwrap(), data);
+    }
+}
+
+#[test]
+fn an_unsigned_edit_with_no_original_kept_is_signed_again() {
+    let original = shipped();
+    let data = expected(&original, true, false);
+    let (_dir, n) = with(&data);
+    assert_eq!(state(&n, Part::Wineloader), FileState::PatchedUnsigned);
+    let report = set(&n, Part::Wineloader, true);
+    assert_eq!(report.outcome, Outcome::Patched, "{report:?}");
+    assert_eq!(report.note.as_deref(), Some(REDONE_FROM_INSTALLED));
+    assert_eq!(fs::read(&n.installed).unwrap(), data);
+    assert!(!n.keep.exists(), "an edited file is never kept");
+}
+
+#[test]
+fn a_kept_file_of_another_build_is_never_replaced() {
+    let (_dir, n) = with(&shipped());
+    let other_build = ntdll_with(crate::wineloader::NAME, &text_of(&[vec![0x90; 8]]));
+    put(&n.keep, &other_build);
+    let report = set(&n, Part::CpuFeatures, true);
+    let Outcome::Refused { reason } = report.outcome else {
+        panic!("{report:?}")
+    };
+    assert!(
+        reason.contains("holds the original of another build"),
+        "{reason}"
+    );
+    assert_eq!(fs::read(&n.keep).unwrap(), other_build);
+    assert_eq!(fs::read(&n.installed).unwrap(), shipped());
+    assert_eq!(
+        n.refusal(Part::CpuFeatures, true, &FakeSigner::default()),
+        Some(reason)
+    );
+}
+
+#[test]
+fn a_kept_file_no_build_cuvee_knows_is_never_replaced() {
+    let (_dir, n) = with(&shipped());
+    put(&n.keep, b"not a binary");
+    let report = set(&n, Part::Wineloader, true);
+    let Outcome::Refused { reason } = report.outcome else {
+        panic!("{report:?}")
+    };
+    assert!(reason.contains("is no build Cuvee knows"), "{reason}");
+    assert_eq!(fs::read(&n.keep).unwrap(), b"not a binary");
+}
+
+#[test]
+fn a_kept_file_holding_edits_gives_way_to_this_builds_original() {
+    let original = shipped();
+    let (_dir, n) = with(&original);
+    put(&n.keep, &expected(&original, true, false));
+    let report = set(&n, Part::CpuFeatures, true);
+    assert_eq!(report.outcome, Outcome::Patched, "{report:?}");
+    assert_eq!(fs::read(&n.keep).unwrap(), original);
+}
+
+#[test]
+fn a_build_without_room_for_the_load_command_cannot_take_the_cpu_part() {
+    for room in [0, 48, 55] {
+        let original = with_room(&shipped(), room);
+        let (_dir, n) = with(&original);
+        let status = n.status(Part::CpuFeatures, &FakeSigner::default());
+        assert_eq!(reason(status.after.clone()), NO_ROOM, "{room}");
+        assert_eq!(
+            status.note,
+            Some(format!(
+                "the command needs 56 bytes after the load commands, and there are {room}"
+            ))
+        );
+        let report = set(&n, Part::CpuFeatures, true);
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused {
+                reason: format!(
+                    "{NO_ROOM}. This build is not supported, so it was left untouched."
+                )
+            }
+        );
+        assert_eq!(fs::read(&n.installed).unwrap(), original);
+        // WINELOADER still goes both ways on it.
+        assert_eq!(set(&n, Part::Wineloader, true).outcome, Outcome::Patched);
+        set(&n, Part::Wineloader, false);
+        assert_eq!(fs::read(&n.installed).unwrap(), original);
+    }
+    let (_dir, n) = with(&with_room(&shipped(), 56));
+    assert_eq!(set(&n, Part::CpuFeatures, true).outcome, Outcome::Patched);
+}
+
+#[test]
+fn room_that_is_not_zero_is_no_room() {
+    let mut original = shipped();
+    let end = commands_end(&original);
+    original[end + 60] = 1;
+    let (_dir, n) = with(&original);
+    let status = n.status(Part::CpuFeatures, &FakeSigner::default());
+    assert_eq!(reason(status.after), NO_ROOM);
+    assert!(status.note.unwrap().ends_with("are not all zero"));
+}
+
+#[test]
+fn a_file_without_a_signature_cannot_take_the_cpu_part() {
+    let original = crate::macho::testing::unsigned(&shipped());
+    let (_dir, n) = with(&original);
+    assert_eq!(reason(state(&n, Part::CpuFeatures)), NOT_SIGNED);
+}
+
+#[test]
+fn an_unknown_get_context_thread_leaves_wineloader_working() {
+    let original = ntdll_with(crate::wineloader::NAME, &text_of(&[vec![0x90; 32]]));
+    let (_dir, n) = with(&original);
+    let status = n.status(Part::CpuFeatures, &FakeSigner::default());
+    assert_eq!(reason(status.after), UNKNOWN_CONTEXT_CODE);
+    let note = status.note.unwrap();
+    assert!(
+        note.contains("CrossOver 27: the thread's own registers was not found"),
+        "{note}"
+    );
+    assert!(note.contains("CrossOver 26:"), "{note}");
+    assert_eq!(set(&n, Part::Wineloader, true).outcome, Outcome::Patched);
+    assert_eq!(set(&n, Part::Wineloader, false).after, FileState::Original);
+    assert_eq!(fs::read(&n.installed).unwrap(), original);
+}
+
+#[test]
+fn an_unknown_wineloader_entry_leaves_the_cpu_part_working() {
+    let original = ntdll_with(b"WINELOADERX", &text(&layout_27()));
+    let (_dir, n) = with(&original);
+    reason(state(&n, Part::Wineloader));
+    assert_eq!(set(&n, Part::CpuFeatures, true).outcome, Outcome::Patched);
+    set(&n, Part::CpuFeatures, false);
+    assert_eq!(fs::read(&n.installed).unwrap(), original);
+}
+
+#[test]
+fn crossover_26s_shape_goes_both_ways_too() {
+    let original = shipped_26();
+    let (_dir, n) = with(&original);
+    assert_eq!(set(&n, Part::CpuFeatures, true).outcome, Outcome::Patched);
+    assert_eq!(set(&n, Part::Wineloader, true).outcome, Outcome::Patched);
+    assert_eq!(
+        fs::read(&n.installed).unwrap(),
+        expected(&original, true, true)
+    );
+    set(&n, Part::CpuFeatures, false);
+    set(&n, Part::Wineloader, false);
+    assert_eq!(fs::read(&n.installed).unwrap(), original);
+}
+
+#[test]
+fn only_part_of_the_cpu_edits_reads_as_partly_patched() {
+    let original = shipped();
+    let full = expected(&original, false, true);
+    let end = commands_end(&original);
+    // The load command without the sites, then the sites without it.
+    let mut command_only = original.clone();
+    command_only[..end + 56].copy_from_slice(&full[..end + 56]);
+    let mut sites_only = full.clone();
+    sites_only[..HEADER_LEN].copy_from_slice(&original[..HEADER_LEN]);
+    sites_only[end..end + 56].fill(0);
+    for partly in [command_only, sites_only] {
+        let (_dir, n) = with(&partly);
+        put(&n.keep, &original);
+        assert_eq!(state(&n, Part::CpuFeatures), FileState::PartlyPatched);
+        let w = set(&n, Part::Wineloader, true);
+        let Outcome::Refused { reason } = w.outcome else {
+            panic!("{w:?}")
+        };
+        assert!(
+            reason.contains("holds only part of filling in CPU features"),
+            "{reason}"
+        );
+        assert_eq!(set(&n, Part::CpuFeatures, true).after, FileState::Patched);
+        assert_eq!(fs::read(&n.installed).unwrap(), full);
+    }
+}
+
+#[test]
+fn a_load_of_the_library_cuvee_never_writes_makes_the_file_unknown() {
+    let original = shipped();
+    let full = expected(&original, false, true);
+    let end = commands_end(&original);
+    // A strong load where Cuvee writes a weak one.
+    let mut strong = full.clone();
+    strong[end..end + 4].copy_from_slice(&LC_LOAD_DYLIB.to_le_bytes());
+    // Cuvee's load, with another command after it.
+    let not_last = with_room(&full, 0);
+    // Cuvee's load with other versions asked of the library.
+    let mut versioned = full.clone();
+    versioned[end + 16] = 1;
+    for data in [strong, not_last, versioned] {
+        let (_dir, n) = with(&data);
+        for part in [Part::Wineloader, Part::CpuFeatures] {
+            assert_eq!(
+                reason(state(&n, part)),
+                "it loads cuvee.dylib in a way Cuvee never writes"
+            );
+        }
+        let report = set(&n, Part::Wineloader, true);
+        assert!(
+            matches!(report.outcome, Outcome::Refused { .. }),
+            "{report:?}"
+        );
+        assert_eq!(fs::read(&n.installed).unwrap(), data);
+    }
+}
+
+#[test]
+fn a_failed_signature_leaves_the_file_as_it_was() {
+    let (dir, n) = with(&shipped());
+    let signer = FakeSigner {
+        fail: true,
+        ..FakeSigner::default()
+    };
+    let report = n.set(Part::CpuFeatures, true, &signer);
+    let Outcome::Failed { reason } = report.outcome else {
+        panic!("{report:?}")
+    };
+    assert!(
+        reason.starts_with("it could not be signed (signing refused)"),
+        "{reason}"
+    );
+    assert_eq!(fs::read(&n.installed).unwrap(), shipped());
+    let left = fs::read_dir(dir.path().join("app")).unwrap().count();
+    assert_eq!(left, 1, "no copy is left beside it");
+}
+
+#[test]
+fn edits_whose_signature_fails_read_as_unsigned_and_are_signed_again() {
+    let original = shipped();
+    let (_dir, n) = with(&expected(&original, false, true));
+    put(&n.keep, &original);
+    assert_eq!(state(&n, Part::CpuFeatures), FileState::PatchedUnsigned);
+    let report = set(&n, Part::CpuFeatures, true);
+    assert_eq!(report.before, FileState::PatchedUnsigned);
+    assert_eq!(report.after, FileState::Patched, "{report:?}");
+}
+
+#[test]
+fn a_missing_file_is_missing_and_left_alone() {
+    let dir = tempdir();
+    let n = ntdll(&dir);
+    assert_eq!(state(&n, Part::CpuFeatures), FileState::Missing);
+    assert_eq!(set(&n, Part::CpuFeatures, true).outcome, Outcome::Unchanged);
+    assert!(!n.installed.exists());
+}
+
+#[test]
+fn crossover_26s_copies_must_call_nt_current_teb() {
+    let without = ntdll_with(crate::wineloader::NAME, &text(&super::testing::layout_26()));
+    for (data, why) in [
+        (
+            shipped_26_with_teb(copies_26_call() + 16),
+            "the debug register copies calls something other than NtCurrentTeb",
+        ),
+        (
+            shipped_26_with_teb(copies_26_call() - 1),
+            "the debug register copies calls something other than NtCurrentTeb",
+        ),
+        (
+            without,
+            "the file defines no NtCurrentTeb for its calls to reach",
+        ),
+    ] {
+        let (_dir, n) = with(&data);
+        let status = n.status(Part::CpuFeatures, &FakeSigner::default());
+        assert_eq!(reason(status.after), UNKNOWN_CONTEXT_CODE);
+        let note = status.note.unwrap();
+        assert!(note.contains(&format!("CrossOver 26: {why}")), "{note}");
+        assert!(matches!(
+            set(&n, Part::CpuFeatures, true).outcome,
+            Outcome::Refused { .. }
+        ));
+        assert_eq!(fs::read(&n.installed).unwrap(), data);
+    }
+}
+
+#[test]
+fn crossover_26s_patched_call_still_reaches_nt_current_teb() {
+    let original = shipped_26();
+    let (_dir, n) = with(&original);
+    set(&n, Part::CpuFeatures, true);
+    // Read again from the patched bytes alone, with no kept original.
+    let (_other, m) = with(&fs::read(&n.installed).unwrap());
+    SIGNER.with(|s| {
+        s.contents
+            .lock()
+            .unwrap()
+            .push(fs::read(&m.installed).unwrap())
+    });
+    assert_eq!(state(&m, Part::CpuFeatures), FileState::Patched);
+}
+
+/// Restore Originals turns each switch off: from every state the two parts
+/// can be in, the shipped file comes back byte for byte.
+#[test]
+fn turning_both_off_from_every_state_puts_the_shipped_file_back() {
+    let original = shipped();
+    let partly = {
+        let mut out = expected(&original, false, true);
+        let end = commands_end(&original);
+        out[..HEADER_LEN].copy_from_slice(&original[..HEADER_LEN]);
+        out[end..end + 56].fill(0);
+        out
+    };
+    let states: [(&str, Vec<u8>); 5] = [
+        (
+            "WINELOADER hidden",
+            signed(&expected(&original, true, false)),
+        ),
+        ("CPU features on", signed(&expected(&original, false, true))),
+        ("both on", signed(&expected(&original, true, true))),
+        ("both on, unsigned", expected(&original, true, true)),
+        ("CPU features partly on", partly),
+    ];
+    for (name, data) in states {
+        for order in [
+            [Part::CpuFeatures, Part::Wineloader],
+            [Part::Wineloader, Part::CpuFeatures],
+        ] {
+            let (_dir, n) = with(&data);
+            put(&n.keep, &original);
+            for part in order {
+                let report = set(&n, part, false);
+                assert!(
+                    !matches!(
+                        report.outcome,
+                        Outcome::Refused { .. } | Outcome::Failed { .. }
+                    ),
+                    "{name}, {order:?}: {report:?}"
+                );
+            }
+            assert_eq!(
+                fs::read(&n.installed).unwrap(),
+                original,
+                "{name}, {order:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn loads_of_other_libraries_are_left_to_the_vendor() {
+    // Wine's own loads, as a real ntdll.so has them, the last one weak.
+    let original = shipped();
+    let mut data = original.clone();
+    for (cmd, name) in [
+        (LC_LOAD_DYLIB, "/usr/lib/libSystem.B.dylib"),
+        (LC_LOAD_WEAK_DYLIB, "@rpath/libother.dylib"),
+    ] {
+        let command = dylib_command(cmd, name);
+        let (count, size) = counts(&data);
+        let end = HEADER_LEN + size as usize;
+        data[end..end + command.len()].copy_from_slice(&command);
+        set_counts(&mut data, count + 1, size + command.len() as u32);
+    }
+    let (_dir, n) = with(&data);
+    assert_eq!(state(&n, Part::Wineloader), FileState::Original);
+    assert_eq!(state(&n, Part::CpuFeatures), FileState::Original);
+    assert_eq!(set(&n, Part::CpuFeatures, true).outcome, Outcome::Patched);
+    set(&n, Part::CpuFeatures, false);
+    assert_eq!(fs::read(&n.installed).unwrap(), data);
+}
+
+#[test]
+fn an_edit_whose_signature_was_removed_goes_back_to_the_kept_original() {
+    // As `codesign --remove-signature` leaves a file: no signature command.
+    let original = shipped();
+    let removed = |data: &[u8]| crate::macho::testing::unsigned(data);
+    for (name, data, held) in [
+        (
+            "CPU features on",
+            removed(&expected(&original, false, true)),
+            [Part::CpuFeatures].as_slice(),
+        ),
+        (
+            "both on",
+            removed(&expected(&original, true, true)),
+            [Part::Wineloader, Part::CpuFeatures].as_slice(),
+        ),
+    ] {
+        let (_dir, n) = with(&data);
+        put(&n.keep, &original);
+        for part in [Part::Wineloader, Part::CpuFeatures] {
+            let want = if held.contains(&part) {
+                FileState::PatchedUnsigned
+            } else {
+                FileState::Original
+            };
+            assert_eq!(state(&n, part), want, "{name}, {part:?}");
+        }
+        let report = set(&n, Part::CpuFeatures, true);
+        assert_eq!(report.after, FileState::Patched, "{name}: {report:?}");
+        for part in [Part::CpuFeatures, Part::Wineloader] {
+            let report = set(&n, part, false);
+            assert_eq!(
+                report.after,
+                FileState::Original,
+                "{name}, {part:?}: {report:?}"
+            );
+        }
+        assert_eq!(fs::read(&n.installed).unwrap(), original, "{name}");
+    }
+}

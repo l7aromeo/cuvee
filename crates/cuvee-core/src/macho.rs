@@ -30,7 +30,7 @@ pub(crate) const CPU_TYPE_X86_64: u32 = 0x0100_0007;
 pub(crate) const CPU_TYPE_ARM64: u32 = 0x0100_000C;
 /// The processors whose thin binaries the engine reads.
 const CPU_TYPES: [u32; 2] = [CPU_TYPE_X86_64, CPU_TYPE_ARM64];
-const HEADER_LEN: usize = 32;
+pub(crate) const HEADER_LEN: usize = 32;
 /// Where a mach_header_64 holds `ncmds`, the number of load commands.
 const NCMDS: usize = 16;
 /// Where a mach_header_64 holds `sizeofcmds`, the load commands' length.
@@ -38,7 +38,7 @@ const SIZEOFCMDS: usize = 20;
 /// The smallest load command: its `cmd` and `cmdsize` fields alone.
 const MIN_COMMAND_LEN: usize = 8;
 const LC_SEGMENT_64: u32 = 0x19;
-const LC_CODE_SIGNATURE: u32 = 0x1D;
+pub(crate) const LC_CODE_SIGNATURE: u32 = 0x1D;
 const SEGMENT_COMMAND_LEN: usize = 72;
 const SECTION_LEN: usize = 80;
 /// Section types with no bytes in the file (S_ZEROFILL, S_GB_ZEROFILL,
@@ -158,6 +158,55 @@ impl Image {
 }
 
 const TRUNCATED: &str = "the Mach-O load commands are truncated";
+
+/// The load command that says where the symbol table is.
+const LC_SYMTAB: u32 = 0x2;
+/// Bytes of one 64-bit symbol table entry, an `nlist_64`.
+const NLIST_LEN: usize = 16;
+/// `n_type` bits that mark a debugging entry rather than a symbol.
+const N_STAB: u8 = 0xe0;
+/// `n_type` bits that say what kind of symbol it is.
+const N_TYPE: u8 = 0x0e;
+/// The kind of a symbol defined in a section of the file.
+const N_SECT: u8 = 0x0e;
+
+/// The address of `name`, as the symbol table spells it, defined in a
+/// section of thin `data`; `None` when the file defines no such symbol.
+pub(crate) fn symbol_address(data: &[u8], name: &str) -> Result<Option<u64>, String> {
+    let truncated = || "the symbol table is truncated".to_owned();
+    let ncmds = read_u32(data, 16).ok_or(TRUNCATED)?;
+    let mut at = HEADER_LEN;
+    let mut symtab = None;
+    for _ in 0..ncmds {
+        let cmd = read_u32(data, at).ok_or(TRUNCATED)?;
+        let size = read_u32(data, at + 4).ok_or(TRUNCATED)? as usize;
+        if size < 8 {
+            return Err(TRUNCATED.into());
+        }
+        if cmd == LC_SYMTAB {
+            let field = |i: usize| read_u32(data, at + 8 + 4 * i).ok_or(TRUNCATED);
+            symtab = Some((field(0)? as usize, field(1)? as usize, field(2)? as usize));
+        }
+        at += size;
+    }
+    let Some((symoff, nsyms, stroff)) = symtab else {
+        return Ok(None);
+    };
+    let wanted = [name.as_bytes(), &[0]].concat();
+    for i in 0..nsyms {
+        let entry = symoff + i * NLIST_LEN;
+        let strx = read_u32(data, entry).ok_or_else(truncated)? as usize;
+        let kind = *data.get(entry + 4).ok_or_else(truncated)?;
+        if kind & N_STAB != 0 || kind & N_TYPE != N_SECT {
+            continue;
+        }
+        let start = stroff + strx;
+        if data.get(start..start + wanted.len()) == Some(wanted.as_slice()) {
+            return read_u64(data, entry + 8).ok_or_else(truncated).map(Some);
+        }
+    }
+    Ok(None)
+}
 
 /// One thin binary of a file: the processor it is built for and where its
 /// bytes are in the file.
@@ -581,6 +630,51 @@ pub(crate) mod testing {
         out
     }
 
+    /// `data`, an image built here, with a symbol table defining each of
+    /// `symbols` at its address: the table's command after the last load
+    /// command, its entries and names after the end of the file.
+    pub(crate) fn with_symbols(data: &[u8], symbols: &[(&str, u64)]) -> Vec<u8> {
+        let entries: Vec<(&str, u8, u64)> = symbols
+            .iter()
+            .map(|&(name, addr)| (name, N_SECT, addr))
+            .collect();
+        with_symbol_entries(data, &entries)
+    }
+
+    /// [`with_symbols`] with each entry's `n_type` given.
+    pub(crate) fn with_symbol_entries(data: &[u8], symbols: &[(&str, u8, u64)]) -> Vec<u8> {
+        let ncmds = read_u32(data, 16).unwrap();
+        let sizeofcmds = read_u32(data, 20).unwrap();
+        let symoff = data.len();
+        let stroff = symoff + symbols.len() * NLIST_LEN;
+        let mut table = Vec::new();
+        // The string table starts with a byte no symbol names.
+        let mut strings = vec![b' '];
+        for (name, kind, addr) in symbols {
+            table.extend(u32s(&[strings.len() as u32]));
+            table.extend([*kind, 1, 0, 0]);
+            table.extend(u64s(&[*addr]));
+            strings.extend(name.as_bytes());
+            strings.push(0);
+        }
+        let mut out = data.to_vec();
+        let end = HEADER_LEN + sizeofcmds as usize;
+        let command = u32s(&[
+            LC_SYMTAB,
+            24,
+            symoff as u32,
+            symbols.len() as u32,
+            stroff as u32,
+            strings.len() as u32,
+        ]);
+        out[end..end + command.len()].copy_from_slice(&command);
+        out[16..20].copy_from_slice(&(ncmds + 1).to_le_bytes());
+        out[20..24].copy_from_slice(&(sizeofcmds + 24).to_le_bytes());
+        out.extend(table);
+        out.extend(strings);
+        out
+    }
+
     /// A header and exactly these load commands, then `trailing` bytes
     /// counted in sizeofcmds, and nothing after.
     pub(crate) fn raw(commands: &[Vec<u8>], trailing: &[u8]) -> Vec<u8> {
@@ -749,6 +843,41 @@ mod tests {
 
     /// CPU_TYPE_I386, a processor whose binaries the engine never reads.
     const CPU_TYPE_I386: u32 = 0x0000_0007;
+
+    #[test]
+    fn a_symbol_is_found_by_name_among_others_defined_in_a_section() {
+        let data = super::testing::with_symbol_entries(
+            &image(b"code", &[]),
+            &[
+                ("_Other", N_SECT, 0x10),
+                // Undefined here, a debugging entry, and an undefined
+                // external, all of the name, come before the definition.
+                ("_Wanted", 0x00, 0x20),
+                ("_Wanted", 0xee, 0x30),
+                ("_Wanted", 0x01, 0x40),
+                ("_Wanted", N_SECT | 0x01, 0x50),
+                ("_WantedToo", N_SECT, 0x60),
+            ],
+        );
+        assert_eq!(symbol_address(&data, "_Wanted"), Ok(Some(0x50)));
+        assert_eq!(symbol_address(&data, "_WantedToo"), Ok(Some(0x60)));
+        assert_eq!(symbol_address(&data, "_Want"), Ok(None));
+        assert_eq!(symbol_address(&image(b"code", &[]), "_Wanted"), Ok(None));
+    }
+
+    #[test]
+    fn a_load_command_too_short_to_be_one_stops_the_symbol_search() {
+        for size in [0, 4, 7] {
+            let data = raw(&[u32s_le(&[0x99, size])], &[0; 8]);
+            assert!(symbol_address(&data, "_Wanted").is_err(), "{size}");
+        }
+        let data = raw(&[u32s_le(&[0x99, 8])], &[]);
+        assert_eq!(symbol_address(&data, "_Wanted"), Ok(None));
+    }
+
+    fn u32s_le(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
 
     #[test]
     fn x86_64_and_arm64_binaries_are_read_and_others_refused() {

@@ -26,6 +26,7 @@ use crate::launcher_env;
 use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
 use crate::report::{FileReport, Outcome, Report, Summary};
+use crate::rosetta_cpu;
 use crate::runner::{self, CrossArchitectureView, GptkView, Runner, RunnerKind};
 use crate::script::{Checker, PerlCheck};
 use crate::signing::{self, KeyStore, MemoryKeyStore};
@@ -157,7 +158,15 @@ pub struct Engine {
     /// A sample disk's made-up processes, which `processes` lists; None
     /// on a real Mac.
     sample_processes: Option<Arc<SampleProcesses>>,
+    /// The app's own `cuvee.dylib`, which the CPU switch installs beside
+    /// Wine's ntdll.so; None when the app holds none.
+    cpu_library: Option<PathBuf>,
 }
+
+/// Where a sample disk holds the app's library for the CPU switch, laid
+/// out as in the app, so sample mode installs the disk's made-up one and
+/// never the app's own.
+pub(crate) const SAMPLE_CPU_LIBRARY: &str = "Cuvee.app/Contents/Frameworks/cuvee.dylib";
 
 impl Engine {
     /// An engine signing with codesign, listing processes with ps and
@@ -176,6 +185,7 @@ impl Engine {
             verifier: Box::new(Codesign),
             macos_major: crate::macos::major(),
             sample_processes: None,
+            cpu_library: None,
         }
     }
 
@@ -199,6 +209,7 @@ impl Engine {
         crate::sample_launch::apply_locks(&disk)?;
         let processes = SampleProcesses::of_sample_disk(&disk)?;
         Ok(Engine {
+            cpu_library: Some(disk.join(SAMPLE_CPU_LIBRARY)),
             sample_processes: Some(Arc::clone(&processes)),
             key_store: Some(Box::new(MemoryKeyStore::default())),
             processes: Box::new(processes),
@@ -225,6 +236,13 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn with_macos_major(mut self, major: Option<u32>) -> Engine {
         self.macos_major = major;
+        self
+    }
+
+    /// Installs `library`, the app's own `cuvee.dylib`, when the CPU
+    /// switch turns on; without it the switch cannot turn on.
+    pub fn with_cpu_library(mut self, library: PathBuf) -> Engine {
+        self.cpu_library = Some(library);
         self
     }
 
@@ -468,6 +486,39 @@ impl Engine {
         Ok(finished(sink, &install, report))
     }
 
+    /// What the files that fill in the CPU features Rosetta lacks hold in
+    /// `install`.
+    pub fn cpu_features_status(&self, install: &CrossOverInstall) -> Report {
+        rosetta_cpu::status(&self.cpu_files(install), self.signer.as_ref())
+    }
+
+    /// Fills in the CPU features Rosetta lacks for the Intel bottles of the
+    /// CrossOver at `runner`, or takes that out again. Refused on the
+    /// conditions any patch of the install is, and for Yaagl.
+    pub fn set_cpu_features(
+        &self,
+        runner: &Path,
+        on: bool,
+        sink: &dyn JobSink,
+    ) -> Result<JobReport> {
+        let install =
+            self.crossover_only(runner, "filling in CPU features is for CrossOver only")?;
+        let files = self.cpu_files(&install);
+        let (existing, created) = files.paths();
+        self.may_write(&install, &existing, &created)?;
+        sink.step(if on {
+            "Filling in the CPU features Rosetta lacks"
+        } else {
+            "Leaving the CPU features as Rosetta has them"
+        });
+        let report = rosetta_cpu::set(&files, on, self.signer.as_ref());
+        Ok(finished(sink, &install, report))
+    }
+
+    fn cpu_files(&self, install: &CrossOverInstall) -> rosetta_cpu::Files {
+        install.cpu_files(&self.paths, self.cpu_library.clone())
+    }
+
     /// The CrossOver at `runner`, admitted for a patch only CrossOver
     /// takes; `yaagl` says why Yaagl does not.
     fn crossover_only(&self, runner: &Path, yaagl: &str) -> Result<CrossOverInstall> {
@@ -684,6 +735,7 @@ impl Engine {
             render_backend: None,
             wineloader: Some(self.wineloader_status(install)),
             launcher_env: Some(self.launcher_env_status(install)),
+            cpu_features: Some(self.cpu_features_status(install)),
             blockers: self.preflight(install, kind.identity(Card::DEFAULT)),
         }
     }
@@ -743,6 +795,7 @@ impl Engine {
             render_backend: install.render_backend(&self.paths),
             wineloader: None,
             launcher_env: None,
+            cpu_features: None,
             blockers: self.yaagl_preflight(install, kind.identity(Card::DEFAULT)),
         }
     }

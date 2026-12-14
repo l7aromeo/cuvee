@@ -32,9 +32,9 @@
 //! - `CUVEE_GPTK_IMAGE`: the `redist/lib` folder of Apple's mounted GPTK
 //!   4.0 beta 4 image, read in place, which the GPTK test installs from.
 //!
-//! The files that hide WINELOADER, and the launcher the launcher
-//! variables go in, are read in place from both CrossOver installs, and
-//! changed and put back on copies.
+//! The files that hide WINELOADER, the launcher the launcher variables go
+//! in, and the x86_64 ntdll.so the CPU switch edits are read in place from
+//! both CrossOver installs, and changed and put back on copies.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes.
@@ -2102,6 +2102,23 @@ fn copied(target: &crate::patch::Target, app: &Path, root: &Path) -> crate::patc
     }
 }
 
+/// A copy of `ntdll`, of the CrossOver at `app`, under `root`, with its
+/// kept original to be under `root` too.
+fn copied_ntdll(ntdll: &crate::ntdll::Ntdll, app: &Path, root: &Path) -> crate::ntdll::Ntdll {
+    let place = |base: &str| {
+        root.join(base)
+            .join(ntdll.installed.strip_prefix(app).unwrap())
+    };
+    let installed = place("copy");
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    fs::copy(&ntdll.installed, &installed).unwrap();
+    crate::ntdll::Ntdll {
+        label: ntdll.label.clone(),
+        installed,
+        keep: place("keep"),
+    }
+}
+
 /// A copy of `script`, the launcher of the CrossOver at `app`, under
 /// `dir`, with its kept original to be under `dir` too. The launcher
 /// compiles only beside the files its BEGIN block loads: cxmenu, and Perl
@@ -2217,17 +2234,28 @@ fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
             .map(|t| copied(t, &app, dir.path()))
             .collect();
         let copies = Files {
+            ntdll: copied_ntdll(&real.ntdll, &app, dir.path()),
             binaries,
             script: launcher_copy(&real.script, &app, dir.path()),
         };
-        let before: Vec<Vec<u8>> = copies
-            .binaries
-            .iter()
-            .map(|t| fs::read(&t.installed.binary).unwrap())
-            .chain([fs::read(&copies.script.installed).unwrap()])
-            .collect();
+        let read_all = |copies: &Files| -> Vec<Vec<u8>> {
+            std::iter::once(fs::read(&copies.ntdll.installed).unwrap())
+                .chain(
+                    copies
+                        .binaries
+                        .iter()
+                        .map(|t| fs::read(&t.installed.binary).unwrap()),
+                )
+                .chain([fs::read(&copies.script.installed).unwrap()])
+                .collect()
+        };
+        let before = read_all(&copies);
         let hidden = wineloader::set(&copies, true, &crate::patch::Codesign, &PerlCheck);
         assert_eq!(hidden.summary, Summary::Patched, "{hidden:#?}");
+        let ntdll = fs::read(&copies.ntdll.installed).unwrap();
+        assert_eq!(count(&ntdll, b"\0WINELOADER\0"), 0);
+        assert_eq!(count(&ntdll, b"\0XINELOADER\0"), 1);
+        assert!(verifies(&copies.ntdll.installed));
         for target in &copies.binaries {
             let data = fs::read(&target.installed.binary).unwrap();
             let utf16 =
@@ -2252,12 +2280,7 @@ fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
         );
         let shown = wineloader::set(&copies, false, &crate::patch::Codesign, &PerlCheck);
         assert_eq!(shown.summary, Summary::Original, "{shown:#?}");
-        let after: Vec<Vec<u8>> = copies
-            .binaries
-            .iter()
-            .map(|t| fs::read(&t.installed.binary).unwrap())
-            .chain([fs::read(&copies.script.installed).unwrap()])
-            .collect();
+        let after = read_all(&copies);
         assert!(
             before == after,
             "{}: showing did not give back the shipped files",
@@ -2337,4 +2360,95 @@ fn a_dxmt_release_gathers_its_arm64_builds_when_it_has_them() {
         "dxmt_release: {} DLLs gathered and signed, arm64 half: {arm64}",
         payload.dlls().len()
     );
+}
+
+/// Reads each real CrossOver's x86_64 ntdll.so in place and writes only
+/// copies of it, in a temporary folder whose originals start empty. A
+/// copy of a file Cuvee already edited has no original kept there, so the
+/// switch is refused on it; any other goes on and off again.
+#[test]
+fn cpu_features_are_filled_in_and_taken_out_on_copies_of_each_real_crossover() {
+    use crate::ntdll::{NOT_KEPT, Part};
+    use crate::patch::Codesign;
+    use crate::rosetta_cpu::{self, Files};
+    for app in [real_app(), crossover_26_app()] {
+        if !have(
+            "CPU features on a real CrossOver",
+            std::slice::from_ref(&app),
+        ) {
+            continue;
+        }
+        let install = crate::crossover::inspect(&app).unwrap();
+        let dir = tempdir();
+        let paths = Paths::under_home(&dir.path().join("home"));
+        let real = install.cpu_files(&paths, None);
+        let real_bytes = fs::read(&real.ntdll.installed).unwrap();
+        let bundled = dir.path().join("Cuvee.app/Contents/Frameworks/cuvee.dylib");
+        fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        // As the linker leaves it: no signature for codesign to replace.
+        fs::write(
+            &bundled,
+            crate::macho::testing::unsigned(&rosetta_cpu::testing::current()),
+        )
+        .unwrap();
+        let ntdll = copied_ntdll(&real.ntdll, &app, dir.path());
+        assert!(ntdll.installed.starts_with(dir.path()));
+        assert!(ntdll.keep.starts_with(dir.path()));
+        let copies = Files {
+            library: rosetta_cpu::library_beside(&ntdll.installed),
+            ntdll,
+            bundled: Some(bundled),
+        };
+        let before = fs::read(&copies.ntdll.installed).unwrap();
+        let hidden =
+            copies.ntdll.status(Part::Wineloader, &Codesign).after == crate::FileState::Patched;
+        let shipped = rosetta_cpu::status(&copies, &Codesign);
+        if hidden {
+            assert_eq!(
+                shipped.summary,
+                Summary::Unsupported {
+                    reason: format!("ntdll.so (x86_64): {NOT_KEPT}")
+                },
+                "{}: {shipped:#?}",
+                app.display()
+            );
+            let on = rosetta_cpu::set(&copies, true, &Codesign);
+            assert!(
+                matches!(&on.files[0].outcome, Outcome::Refused { reason } if reason.starts_with(NOT_KEPT)),
+                "{}: {on:#?}",
+                app.display()
+            );
+            assert_eq!(fs::read(&copies.ntdll.installed).unwrap(), before);
+            assert!(!copies.library.exists());
+        } else {
+            assert_eq!(
+                shipped.summary,
+                Summary::Original,
+                "{}: {shipped:#?}",
+                app.display()
+            );
+            let on = rosetta_cpu::set(&copies, true, &Codesign);
+            assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+            assert!(verifies(&copies.ntdll.installed));
+            assert!(verifies(&copies.library));
+            let patched = fs::read(&copies.ntdll.installed).unwrap();
+            assert_eq!(count(&patched, b"@loader_path/cuvee.dylib\0"), 1);
+            assert_eq!(
+                rosetta_cpu::status(&copies, &Codesign).summary,
+                Summary::Patched
+            );
+            let off = rosetta_cpu::set(&copies, false, &Codesign);
+            assert_eq!(
+                off.summary,
+                Summary::Original,
+                "{}: {off:#?}",
+                app.display()
+            );
+            assert_eq!(fs::read(&copies.ntdll.installed).unwrap(), before);
+            assert!(!copies.library.exists());
+        }
+        // The install itself is as it was, with nothing beside it.
+        assert_eq!(fs::read(&real.ntdll.installed).unwrap(), real_bytes);
+        assert!(!real.library.exists());
+    }
 }
