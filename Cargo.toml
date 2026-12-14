@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cuvee-core", "crates/cuvee-ffi", "crates/uniffi-bindgen", "crates/xtask"]
+members = ["crates/cuvee-core", "crates/cuvee-cpu", "crates/cuvee-ffi", "crates/uniffi-bindgen", "crates/xtask"]
 
 [workspace.package]
 version = "0.4.0"
