@@ -30,9 +30,15 @@ understanding, reviewing, and maintaining the change.
 
 ## Where things live
 
-- `crates/cuvee-core` holds all logic, as plain Rust that knows nothing of
-  the app. `crates/cuvee-ffi` is the thin surface Swift sees, through
-  UniFFI; it shapes types and maps errors and decides nothing.
+- `crates/cuvee-core` holds all of the engine's logic, as plain Rust that
+  knows nothing of the app. `crates/cuvee-ffi` is the thin surface Swift
+  sees, through UniFFI; it shapes types and maps errors and decides nothing.
+- `crates/cuvee-cpu` and `crates/cuvee-cpu-shim` build `cuvee.dylib`, the
+  library the CPU switch loads into Wine under Rosetta. `cuvee-cpu` holds
+  its decoding and decisions as safe Rust. `cuvee-cpu-shim` is the thin
+  layer around it, with `unsafe` only at the boundaries: the library's
+  constructor, the signal handler's entry and registers, and the pointers
+  and memory it changes in the Wine process.
 - `app` is a Swift package: `Cuvee` is the SwiftUI app, `CuveeKit` holds its
   model and everything testable without a window, and `CuveeBackend` holds
   the generated bindings. `just ffi` writes the bindings and the static
@@ -102,8 +108,10 @@ messages, issues or pull requests. Sample data is invented.
 - Rust: edition 2024; a module is `foo.rs` beside `foo/`, never `mod.rs`.
   A failure that can happen is a `Result`; a panic is for a broken
   invariant only, and `unwrap` and `expect` stay in tests (clippy denies
-  them elsewhere). `unsafe` is forbidden outside `cuvee-ffi`, where only
-  UniFFI's generated code uses it.
+  them elsewhere). `unsafe` is forbidden outside `cuvee-ffi` and
+  `cuvee-cpu-shim`. In `cuvee-ffi` only UniFFI's generated code uses it. In
+  `cuvee-cpu-shim` each `unsafe` block carries a comment saying why it is
+  sound, and every decision stays in safe code.
 - Swift: Swift 6 with strict concurrency. Every engine call may block and
   runs off the main thread.
 - No magic values: a literal that means something is a named constant with
