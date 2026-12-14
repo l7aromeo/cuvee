@@ -1,6 +1,7 @@
 //! The scenarios that are typical with one thing changed: no bottles, no
 //! DXMT bottle, no answer from GitHub, a main build of DXMT in CrossOver
-//! Preview with or without Direct3D 12, and a second CrossOver beside it.
+//! Preview with or without Direct3D 12, a second CrossOver beside it, and
+//! CrossOver Preview's CPU features filled in but no longer signed.
 
 use super::put_back::keep_gptk;
 use super::*;
@@ -18,6 +19,16 @@ pub(super) fn no_bottles(disk: &Disk) {
 /// typical with its D3DMetal bottle alone.
 pub(super) fn no_dxmt_bottle(disk: &Disk) {
     typical_with(disk, &TYPICAL_BOTTLES[..1]);
+}
+
+/// typical, with CrossOver Preview's CPU features filled in and its
+/// ntdll.so then left unsigned, on a runner that is not running, so the
+/// switch can be turned on again to sign it.
+pub(super) fn cpu_not_signed(disk: &Disk) {
+    let preview = typical_preview(disk);
+    fill_in_cpu_features(&disk.engine(), &preview);
+    let ntdll = CrossOverAt(&preview).unix("ntdll.so");
+    std::fs::write(&ntdll, unsigned(&std::fs::read(&ntdll).unwrap())).unwrap();
 }
 
 /// typical, where GitHub answers nothing, as when offline.

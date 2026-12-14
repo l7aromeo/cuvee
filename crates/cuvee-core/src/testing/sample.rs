@@ -39,7 +39,7 @@ use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_
 use crate::{Card, Engine, RunnerKind, digest, launcher_env, rosetta_cpu, sites, wineloader};
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 19] = [
+pub const SCENARIOS: [&str; 20] = [
     "typical",
     "fresh",
     "allStates",
@@ -59,6 +59,7 @@ pub const SCENARIOS: [&str; 19] = [
     "dxmtFromMain",
     "twoCrossOvers",
     "armBottles",
+    "cpuNotSigned",
 ];
 
 /// The file among the sample disks that a build of them holds an
@@ -97,6 +98,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "dxmtFromMain" => variants::dxmt_from_main,
         "twoCrossOvers" => variants::two_crossovers,
         "armBottles" => arm_bottles::arm_bottles,
+        "cpuNotSigned" => variants::cpu_not_signed,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",
@@ -1055,12 +1057,18 @@ fn shipped_gptk(d3dmetal: &D3dmetal) -> Gptk<'static> {
 /// scripts with Cuvee's DXMT, one Yaagl edition patched by Cuvee and one
 /// as shipped, and a D3DMetal and a DXMT bottle.
 fn typical(disk: &Disk) {
+    typical_preview(disk);
+}
+
+/// [`typical`], giving CrossOver Preview's app.
+fn typical_preview(disk: &Disk) -> PathBuf {
     let typical = Typical::write(disk, TYPICAL_BOTTLES);
     let engine = disk.engine();
     typical.patch(&engine);
     let build = disk.keep_dxmt(&engine, &Dll::shipped());
     install_dxmt(&engine, &build, &typical.preview, Card::Rtx5090);
     leftover_drivers(disk);
+    typical.preview
 }
 
 /// A bottle by its name and the lines of its environment.
