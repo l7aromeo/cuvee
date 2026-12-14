@@ -32,7 +32,10 @@ You need a Mac with:
 
 - Xcode 26 or later: the app's code needs Swift 6.2, although
   `app/Package.swift` declares tools version 6.0;
-- a current stable Rust through [rustup](https://rustup.rs/);
+- a current stable Rust through [rustup](https://rustup.rs/), with the
+  x86_64 macOS target (`rustup target add x86_64-apple-darwin`): the
+  library the CPU switch installs runs inside CrossOver's x86_64 Wine
+  (`just cpu-dylib`);
 - [just](https://github.com/casey/just), the task runner. `just` alone lists
   every recipe, and the `justfile` is the authority on each;
 - [cargo-nextest](https://nexte.st/), which runs the Rust tests
@@ -302,8 +305,8 @@ off library validation: a self-signed certificate has no Apple team, and
 without it the app could not load the Sparkle it carries.
 
 Nothing in a shipped app may name the machine it was built on. A release
-build of the engine renames the Cargo and rustup homes and the checkout to
-`/cargo`, `/rustup` and `/cuvee`, `just bundle` strips the executable's
+build of the engine, and every build of `cuvee.dylib`, renames the Cargo
+and rustup homes and the checkout to `/cargo`, `/rustup` and `/cuvee`, `just bundle` strips the executable's
 debug map, and `just dmg` refuses a bundle in which
 `just check-bundle-paths` still finds a home folder.
 

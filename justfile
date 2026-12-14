@@ -37,6 +37,7 @@ lint:
     just _periphery
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p cuvee-core -p cuvee-ffi --lib -- -D warnings
+    cargo clippy -p cuvee-cpu-shim --target {{cpu_dylib_target}} --all-targets -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items
     cargo machete
 
@@ -57,7 +58,7 @@ _periphery: ffi
     cd app && periphery scan
 
 # Everything a pull request must pass; CI runs exactly this.
-check: check-workflow-tools lint test app-test check-changelog
+check: check-workflow-tools lint test app-test check-changelog cpu-dylib
 
 # The action that installs the tools `just check` needs beyond the runner
 # image, which CI's Check job and the release job both use.
@@ -118,9 +119,10 @@ sample-disk scenario:
 sample-disks:
     cargo run -q -p xtask -- sample-disks
 
-# Rewrites THIRD_PARTY_NOTICES.txt from what the app links. Run after any
-# change to Cargo.lock or the app's Swift packages. Needs cargo-about.
-[doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links.")]
+# Rewrites THIRD_PARTY_NOTICES.txt from what the app links and cuvee.dylib
+# holds. Run after any change to Cargo.lock or the app's Swift packages.
+# Needs cargo-about.
+[doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links and cuvee.dylib holds.")]
 notices: (_notices "THIRD_PARTY_NOTICES.txt")
 
 # The Swift packages the app links, as SwiftPM pins them.
@@ -185,6 +187,9 @@ _notices output:
             printf '\n'
         } >> "{{output}}"
     done
+    # cuvee.dylib, built apart from the engine, ships in the app too, and
+    # its own section comes last.
+    cargo about generate --locked --fail -c about.toml -m crates/cuvee-cpu-shim/Cargo.toml about-cpu-dylib.hbs | tr -d '\r' >> "{{output}}"
 
 # How many mutants `just mutants` tests at a time: CARGO_MUTANTS_JOBS when it
 # is set, else 4. cargo-mutants takes `-j`/`--jobs` over the variable, so
@@ -229,6 +234,40 @@ ffi profile="debug":
     rmdir {{generated}}/bindings
     xcodebuild -create-xcframework -library target/{{profile}}/libcuvee_ffi.a -headers {{generated}}/include -output {{generated}}/CuveeFFI.xcframework
 
+# The target cuvee.dylib is built for: CrossOver's Wine runs x86_64 code
+# under Rosetta, and the library loads into it.
+cpu_dylib_target := "x86_64-apple-darwin"
+
+# Where `just cpu-dylib` leaves cuvee.dylib.
+cpu_dylib := "target/" + cpu_dylib_target + "/shim/cuvee.dylib"
+
+# Builds cuvee.dylib, the library the CPU switch installs beside CrossOver's
+# ntdll.so, which loads it by the name `@loader_path/cuvee.dylib`; the build
+# fails when the library names itself otherwise. The `shim` profile aborts
+# on a panic, which must not unwind through Wine. It ships in the app, so
+# the paths rustc writes are renamed as in `_build-ffi`.
+[doc("Builds cuvee.dylib, the library the CPU switch installs.")]
+cpu-dylib:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    remap() { printf -- '--remap-path-prefix=%s=%s' "$1" "$2"; }
+    flags="$(remap "${CARGO_HOME:-$HOME/.cargo}" /cargo)"$'\x1f'"$(remap "${RUSTUP_HOME:-$HOME/.rustup}" /rustup)"$'\x1f'"$(remap "{{justfile_directory()}}" /cuvee)"
+    CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p cuvee-cpu-shim --profile shim --target {{cpu_dylib_target}}
+    cp target/{{cpu_dylib_target}}/shim/libcuvee_cpu_shim.dylib {{cpu_dylib}}
+    name="$(otool -l {{cpu_dylib}} | awk '/cmd LC_ID_DYLIB/ { getline; getline; print $2 }')"
+    if [ "$name" != "@loader_path/cuvee.dylib" ]; then echo "{{cpu_dylib}} names itself $name, not @loader_path/cuvee.dylib" >&2; exit 1; fi
+    echo "{{cpu_dylib}} names itself $name"
+
+# Puts cuvee.dylib where the engine of a `swift build` or `swift run` app
+# looks for it: Frameworks beside the folder holding the executable, as in
+# an app's Contents. `configuration` is SwiftPM's debug or release.
+_place-cpu-dylib configuration="debug": cpu-dylib
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$(swift build --package-path app -c {{configuration}} --show-bin-path)"
+    mkdir -p "$bin/../Frameworks"
+    cp {{cpu_dylib}} "$bin/../Frameworks/cuvee.dylib"
+
 # Builds the engine library. A release build ships, so the paths rustc writes
 # into it, such as panic locations, are renamed: the Cargo and rustup homes
 # and this checkout become /cargo, /rustup and /cuvee, and the app names no
@@ -249,8 +288,9 @@ _build-ffi profile:
         *) echo "profile is debug or release" >&2; exit 1 ;;
     esac
 
-# Builds the Swift app against a fresh Rust build.
-app: ffi
+# Builds the Swift app against a fresh Rust build, with cuvee.dylib where
+# its engine looks.
+app: ffi _place-cpu-dylib
     swift build --package-path app
 
 # Runs the Swift tests, which call into Rust, some on the sample disks. A
@@ -262,7 +302,7 @@ app-test: ffi sample-disks
 # Builds and opens the app. It drives the real engine: Apply changes the
 # real runners and bottles, so work on the window with `just sample`.
 [doc("Builds and opens the app on the real engine.")]
-run: ffi
+run: ffi _place-cpu-dylib
     swift run --package-path app Cuvee
 
 # Builds build/Cuvee.app with `just bundle`, the optimised build a user
@@ -298,7 +338,7 @@ run-release *args:
 # know, listing them.
 [doc("Opens the app on a scenario's made-up disk; no real runner or bottle changes.")]
 [positional-arguments]
-sample *args: ffi
+sample *args: ffi _place-cpu-dylib
     #!/usr/bin/env bash
     set -euo pipefail
     scenario=typical
@@ -486,7 +526,7 @@ _version:
 # keychain file holding it (`just signing-keychain`). Either way macOS asks
 # the user to allow the first open, as the certificate is not Apple's.
 [doc("Builds build/Cuvee.app, signed ad hoc or with a given identity.")]
-bundle identity="" keychain="": (ffi "release")
+bundle identity="" keychain="": (ffi "release") cpu-dylib
     #!/usr/bin/env bash
     set -euo pipefail
     just check-release-lib
@@ -507,6 +547,10 @@ bundle identity="" keychain="": (ffi "release")
             ditto "$framework" "build/staging/Cuvee.app/Contents/Frameworks/$(basename "$framework")"
         fi
     done
+    # cuvee.dylib, which the engine installs into a runner when its CPU
+    # switch turns on, sits there too; nothing links it.
+    mkdir -p build/staging/Cuvee.app/Contents/Frameworks
+    cp {{cpu_dylib}} build/staging/Cuvee.app/Contents/Frameworks/cuvee.dylib
     # The executable looks for them there. SwiftPM's search paths outside
     # the system point into the build machine's toolchains, which name the
     # builder's home folder and which an installed app has no use for, so
@@ -575,8 +619,9 @@ bundle identity="" keychain="": (ffi "release")
 # Code inside the app is signed first, innermost first, because a signature
 # seals the signatures of the code it contains: each framework's helpers
 # (Sparkle's XPC services, Updater.app and Autoupdate), then the framework,
-# then the app. A helper keeps the entitlements it was built with, such as
-# the downloader's sandbox. The app gets Cuvee's own entitlements.
+# then loose libraries such as cuvee.dylib, then the app. A helper keeps the
+# entitlements it was built with, such as the downloader's sandbox. The app
+# gets Cuvee's own entitlements.
 _sign app identity keychain:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -595,6 +640,9 @@ _sign app identity keychain:
             if [ -e "$helper" ]; then sign --preserve-metadata=entitlements "$helper"; fi
         done
         sign "$framework"
+    done
+    for library in "{{app}}"/Contents/Frameworks/*.dylib; do
+        if [ -e "$library" ]; then sign "$library"; fi
     done
     sign --entitlements "{{app_entitlements}}" "{{app}}"
     codesign --verify --deep --strict "{{app}}"

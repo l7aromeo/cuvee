@@ -1,0 +1,32 @@
+[package]
+name = "cuvee-cpu-shim"
+description = "cuvee.dylib: loaded into CrossOver's x86_64 ntdll.so, it runs what cuvee-cpu decides."
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+# Built for x86_64-apple-darwin and installed as cuvee.dylib (`just cpu-dylib`).
+crate-type = ["cdylib"]
+
+# The library does something only on x86_64 macOS, where Rosetta runs Wine;
+# elsewhere it builds empty.
+[target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
+cuvee-cpu = { path = "../cuvee-cpu" }
+libc = "0.2"
+mach2 = "0.8.1"
+
+# The workspace forbids unsafe code; this crate is the one place allowed it
+# (AGENTS.md), so it lists the workspace's lints itself with that one change,
+# and requires a SAFETY comment on every unsafe block.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"

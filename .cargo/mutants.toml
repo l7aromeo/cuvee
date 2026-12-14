@@ -7,8 +7,10 @@ test_tool = "nextest"
 # sets it, and the justfile says how to change it.
 
 # uniffi-bindgen is UniFFI's generator behind a two-line main; there is
-# nothing of ours in it to test.
-exclude_globs = ["crates/uniffi-bindgen/**"]
+# nothing of ours in it to test. cuvee-cpu-shim only reads and writes the
+# process it is loaded into, inside Wine under Rosetta, where no test runs:
+# every decision it carries out is cuvee-cpu's, which is mutation-tested.
+exclude_globs = ["crates/uniffi-bindgen/**", "crates/cuvee-cpu-shim/**"]
 exclude_re = [
     # net::tls::Tls has a Debug only because ureq's Transport requires one.
     # ureq prints it in its own debug logging alone, which Cuvee never turns
