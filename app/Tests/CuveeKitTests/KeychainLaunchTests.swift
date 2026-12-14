@@ -108,6 +108,7 @@ private let waitLimit = TimeLimitTrait.timeLimit(.minutes(1))
     #expect(store.wasReadOnMain == false)
 
     let check = Task { await model.refresh() }
+    // refresh() lists the runners and marks detection loaded in one step.
     await until { model.detection.value != nil && !model.runners.isEmpty }
     // Nothing that needs the session acts, and no state is assumed.
     #expect(model.appleSession == nil)
