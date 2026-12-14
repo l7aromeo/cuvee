@@ -18,9 +18,10 @@ cuvee-cpu = { path = "../cuvee-cpu" }
 libc = "0.2"
 mach2 = "0.8.1"
 
-# The workspace forbids unsafe code; this crate is the one place allowed it
-# (AGENTS.md), so it lists the workspace's lints itself with that one change,
-# and requires a SAFETY comment on every unsafe block.
+# The workspace forbids unsafe code; AGENTS.md allows it here, at the
+# boundaries with the Wine process, so this crate lists the workspace's lints
+# itself with that one change, and requires a SAFETY comment on every unsafe
+# block.
 [lints.rust]
 unsafe_code = "allow"
 unsafe_op_in_unsafe_fn = "deny"
