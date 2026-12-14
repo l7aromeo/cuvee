@@ -243,13 +243,18 @@ cpu_dylib := "target/" + cpu_dylib_target + "/shim/cuvee.dylib"
 
 # Builds cuvee.dylib, the library the CPU switch installs beside CrossOver's
 # ntdll.so, which loads it by the name `@loader_path/cuvee.dylib`; the build
-# fails when the library names itself otherwise. The `shim` profile aborts
-# on a panic, which must not unwind through Wine. It ships in the app, so
-# the paths rustc writes are renamed as in `_build-ffi`.
+# fails when the library names itself otherwise, or, with a hint, when Rust
+# lacks the target. The `shim` profile aborts on a panic, which must not
+# unwind through Wine. It ships in the app, so the paths rustc writes are
+# renamed as in `_build-ffi`.
 [doc("Builds cuvee.dylib, the library the CPU switch installs.")]
 cpu-dylib:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [ ! -d "$(rustc --print sysroot)/lib/rustlib/{{cpu_dylib_target}}" ]; then
+        echo "cuvee.dylib needs Rust's {{cpu_dylib_target}} target: rustup target add {{cpu_dylib_target}}" >&2
+        exit 1
+    fi
     remap() { printf -- '--remap-path-prefix=%s=%s' "$1" "$2"; }
     flags="$(remap "${CARGO_HOME:-$HOME/.cargo}" /cargo)"$'\x1f'"$(remap "${RUSTUP_HOME:-$HOME/.rustup}" /rustup)"$'\x1f'"$(remap "{{justfile_directory()}}" /cuvee)"
     CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p cuvee-cpu-shim --profile shim --target {{cpu_dylib_target}}

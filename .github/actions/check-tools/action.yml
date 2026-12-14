@@ -6,11 +6,6 @@ description: >-
 runs:
   using: composite
   steps:
-    # cuvee.dylib is built for x86_64 macOS, where CrossOver's Wine runs
-    # under Rosetta (`just cpu-dylib`), and linted for it (`just lint`).
-    - name: Add the x86_64 macOS Rust target
-      shell: bash
-      run: rustup target add x86_64-apple-darwin
     - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
       with:
         tool: just,cargo-nextest,cargo-about,cargo-machete
