@@ -43,7 +43,7 @@ use crate::{
 };
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 20] = [
+pub const SCENARIOS: [&str; 21] = [
     "typical",
     "fresh",
     "allStates",
@@ -64,6 +64,7 @@ pub const SCENARIOS: [&str; 20] = [
     "twoCrossOvers",
     "armBottles",
     "cpuNotSigned",
+    "videoNotSigned",
 ];
 
 /// The file among the sample disks that a build of them holds an
@@ -103,6 +104,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "twoCrossOvers" => variants::two_crossovers,
         "armBottles" => arm_bottles::arm_bottles,
         "cpuNotSigned" => variants::cpu_not_signed,
+        "videoNotSigned" => variants::video_not_signed,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",

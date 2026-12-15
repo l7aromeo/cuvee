@@ -154,6 +154,17 @@ final class GameCompatibilityTests: UITestCase {
         XCTAssertFalse(held.isEnabled, "the video switch of a running CrossOver can be turned")
     }
 
+    /// videoNotSigned leaves CrossOver Preview's 64-bit decoder under a
+    /// signature that no longer fits, with nothing running: the video switch
+    /// reads off and turns on to finish it.
+    func testTheVideoSwitchIsOffAndTurnsOnWhereItsDecoderIsUnsigned() throws {
+        let app = try launchListed(["--sample=videoNotSigned"])
+        let row = try openRow(of: Self.preview, in: app)
+        let unsigned = try expect(Self.videoDecoder, in: row, of: Self.preview, on: false, badge: "Not signed")
+        XCTAssertTrue(unsigned.isEnabled, "the video switch cannot be turned over an unsigned decoder")
+        try expectQueued(Self.videoDecoder, in: row, app: app)
+    }
+
     /// allStates fixes CrossOver Preview's 64-bit decoder alone: the video
     /// switch reads off and turns on to change the 32-bit one too.
     func testTheVideoSwitchIsOffAndTurnsOnWhereOneDecoderIsLeft() throws {
