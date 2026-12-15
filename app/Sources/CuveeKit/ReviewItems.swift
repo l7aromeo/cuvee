@@ -64,6 +64,13 @@ extension AppModel {
                 does: fills ? Self.cpuFeaturesFills : Self.cpuFeaturesLeaves, downloads: nil,
                 replaces: fills ? Self.cpuFeaturesChanges : Self.cpuFeaturesPutsBack,
                 keeps: fills ? Self.switchKeeps : nil, cannotKeep: nil)
+        case .videoDecoder:
+            let fixes = !switchOnDisk(.videoDecoder, runner)
+            return ReviewItem(
+                key: key, title: section.title, target: runner.name,
+                does: fixes ? Self.videoDecoderFixes : Self.videoDecoderLeaves, downloads: nil,
+                replaces: fixes ? Self.videoDecoderChanges : Self.videoDecoderPutsBack,
+                keeps: fixes ? Self.switchKeeps : nil, cannotKeep: nil)
         }
     }
 
@@ -93,6 +100,13 @@ extension AppModel {
         + "and puts the library beside it."
     static let cpuFeaturesPutsBack =
         "Puts back CrossOver's own ntdll.so, keeping WINELOADER hidden if it is, and removes Cuvee's library."
+    static let videoDecoderFixes =
+        "Has CrossOver's video decoder list the video format games' own players need and decode in memory "
+        + "instead of Direct3D, for every Intel bottle."
+    static let videoDecoderLeaves = "Leaves the video decoder as CrossOver ships it again."
+    static let videoDecoderChanges =
+        "Changes each build of CrossOver's winegstreamer.dll that Cuvee supports, which is left unsigned."
+    static let videoDecoderPutsBack = "Puts back CrossOver's own winegstreamer.dll, with CodeWeavers' signature."
 
     private func wineDoes(_ runner: Runner) -> String {
         let card = card(for: runner).title

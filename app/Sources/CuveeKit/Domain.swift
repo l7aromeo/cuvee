@@ -390,6 +390,15 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// Patched means CrossOver's x86_64 ntdll.so loads Cuvee's library and
     /// the library is there. Nil where Cuvee offers no such patch: Yaagl.
     public var cpuFeatures: PatchState?
+    /// State of the patch that fixes black in-game videos, summed up from
+    /// the builds of CrossOver's video decoder it is for: a build Cuvee does
+    /// not know beside a known x86_64 one is left out, and only
+    /// ``videoDecoderParts`` says it. Nil where Cuvee offers no such patch:
+    /// Yaagl.
+    public var videoDecoder: PatchState?
+    /// Each build of CrossOver's video decoder as the engine found it, the
+    /// x86_64 one first.
+    public var videoDecoderParts: [WinePart]
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
     /// True when the user picked it by hand rather than it being found.
@@ -422,6 +431,8 @@ public struct Runner: Identifiable, Sendable, Hashable {
         wineloader: PatchState? = nil,
         launcherEnv: PatchState? = nil,
         cpuFeatures: PatchState? = nil,
+        videoDecoder: PatchState? = nil,
+        videoDecoderParts: [WinePart] = [],
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
     ) {
@@ -451,6 +462,8 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.wineloader = wineloader
         self.launcherEnv = launcherEnv
         self.cpuFeatures = cpuFeatures
+        self.videoDecoder = videoDecoder
+        self.videoDecoderParts = videoDecoderParts
         self.blockers = blockers
         self.pickedByHand = pickedByHand
     }

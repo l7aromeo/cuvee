@@ -44,7 +44,8 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
                 wineVersion: nil, wine: .missing,
                 wineParts: [WinePart("winemac.so", .missing), WinePart("win32u.so", .missing)],
                 gptk: .notApplicable, gptkFolders: [], dxmt: .absent, wineloader: .missing, launcherEnv: .missing,
-                cpuFeatures: .missing, blockers: [])
+                cpuFeatures: .missing, videoDecoder: .missing,
+                videoDecoderParts: [WinePart("winegstreamer.dll (x86_64)", .missing)], blockers: [])
         ])
 
     let bottles = try await world.engine.listBottles()
@@ -1155,10 +1156,105 @@ func theCPUJobReachesTheEngineAsQueued(_ on: Bool, _ step: String) async throws 
 
 /// A CrossOver whose CPU patch is `cpu`, its other switches as it ships
 /// them; nil `cpu` stands for Yaagl's, which has none.
-private func cpuRunner(_ cpu: PatchReport?) -> CuveeBackend.Runner {
+private func cpuRunner(_ cpu: PatchReport?) -> CuveeBackend.Runner { switchRunner(cpu: cpu, video: nil) }
+
+/// A CrossOver whose CPU patch is `cpu` and whose video decoder is
+/// `video`, its other switches as it ships them.
+private func switchRunner(cpu: PatchReport?, video: PatchReport?) -> CuveeBackend.Runner {
     CuveeBackend.Runner(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "26.3.0.1", wineVersion: "11.0",
         wine: report(.original), card: nil, earlierCard: nil, gptk: [], dxmtPresent: false, armBottles: false,
         d3dmetalInArm: false, renderBackend: nil, wineloader: report(.original), launcherEnv: report(.original),
-        cpuFeatures: cpu, videoDecoder: nil, blockers: [])
+        cpuFeatures: cpu, videoDecoder: video, blockers: [])
+}
+
+// MARK: - The video decoder
+
+private let decoderUnknown = FileState.unrecognised(reason: "the engine knows no build of this file")
+
+/// The report of one build of CrossOver's video decoder in `state`.
+private func decoder(_ build: String, _ state: FileState) -> FileReport {
+    FileReport(
+        label: "winegstreamer.dll (\(build))", path: "/Apps/CrossOver.app/\(build)/winegstreamer.dll",
+        before: state, after: state, outcome: .unchanged)
+}
+
+@Test(arguments: [
+    (PatchSummary.patched, PatchState.patched),
+    (.partlyPatched, .partlyPatched),
+    (.patchedUnsigned, .patchedUnsigned),
+    (.patchedEarlierIdentity, .patchedEarlierIdentity),
+    (.original, .original),
+    (.missing, .missing),
+])
+func theVideoDecodersStateComesAcrossAsTheEngineSummedItUp(_ summary: PatchSummary, _ state: PatchState) {
+    let mapped = BackendEngine.runner(switchRunner(cpu: report(.original), video: report(summary)))
+    #expect(mapped.videoDecoder == state)
+    #expect(mapped.cpuFeatures == .original)
+}
+
+@Test func yaaglComesAcrossWithNoVideoSwitch() {
+    let mapped = BackendEngine.runner(switchRunner(cpu: nil, video: nil))
+    #expect(mapped.videoDecoder == nil)
+    #expect(mapped.videoDecoderParts.isEmpty)
+}
+
+@Test func aDecoderBuildCuveeDoesNotKnowBesideAKnownOneLeavesTheStateAlone() {
+    let files = [decoder("x86_64", .patched), decoder("i386", .original), decoder("arm64", decoderUnknown)]
+    let mapped = BackendEngine.runner(switchRunner(cpu: nil, video: report(.partlyPatched, files: files)))
+    #expect(mapped.videoDecoder == .partlyPatched)
+    #expect(
+        mapped.videoDecoderParts == [
+            WinePart("winegstreamer.dll (x86_64)", .patched), WinePart("winegstreamer.dll (i386)", .original),
+            WinePart(
+                "winegstreamer.dll (arm64)", .unrecognised(reason: "the engine knows no build of this file")),
+        ])
+}
+
+@Test func anX86DecoderCuveeDoesNotKnowReadsAsOnePlainLine() {
+    let files = [decoder("x86_64", decoderUnknown), decoder("arm64", decoderUnknown)]
+    let summary = PatchSummary.unsupported(reason: "winegstreamer.dll (x86_64): not found in the file")
+    let mapped = BackendEngine.runner(switchRunner(cpu: nil, video: report(summary, files: files)))
+    #expect(
+        mapped.videoDecoder
+            == .unsupported(reason: "winegstreamer.dll (x86_64): not supported yet, left as shipped."))
+}
+
+/// An x86_64 decoder that is gone is what holds the switch, not the arm64
+/// one Cuvee does not know beside it.
+@Test func aMissingX86DecoderBesideAnUnknownOneKeepsTheEnginesWords() {
+    let files = [decoder("x86_64", .missing), decoder("i386", .original), decoder("arm64", decoderUnknown)]
+    let reason = "winegstreamer.dll (x86_64) was not found at /Apps/CrossOver.app/winegstreamer.dll"
+    let mapped = BackendEngine.runner(
+        switchRunner(cpu: nil, video: report(.unsupported(reason: reason), files: files)))
+    #expect(mapped.videoDecoder == .unsupported(reason: reason))
+}
+
+@Test(arguments: [
+    (true, "Fixing black in-game videos"),
+    (false, "Putting CrossOver's video decoder back"),
+])
+func theVideoJobReachesTheEngineAsQueued(_ on: Bool, _ step: String) async throws {
+    let world = try MadeUpWorld()
+    try world.addCrossOver()
+    let (events, error) = await drain(world.engine.run(.setVideoDecoder(runner: world.crossOver, on: on)))
+    #expect(error == nil)
+    #expect(events.first == .step(step))
+    #expect(events.contains { if case .finished(world.crossOver, _) = $0 { true } else { false } })
+}
+
+/// The row always names a build left as shipped, so a run's own line does
+/// not say it again.
+@Test func aRunDoesNotRepeatWhichDecoderIsLeftAsShipped() async throws {
+    let world = try MadeUpWorld()
+    try world.addCrossOver()
+    let folder = world.crossOver.appending(path: "Contents/SharedSupport/CrossOver/lib/wine/aarch64-windows")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data("made up".utf8).write(to: folder.appending(path: "winegstreamer.dll"))
+    let read = try #require(try await world.engine.listRunners().first)
+    #expect(read.videoDecoderParts.contains { $0.sentence.contains("(arm64): not supported yet") })
+
+    let (events, error) = await drain(world.engine.run(.setVideoDecoder(runner: world.crossOver, on: true)))
+    #expect(error == nil)
+    #expect(!events.contains { if case .notes = $0 { true } else { false } })
 }

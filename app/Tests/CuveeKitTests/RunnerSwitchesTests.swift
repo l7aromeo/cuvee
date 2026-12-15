@@ -4,21 +4,23 @@ import Testing
 @testable import CuveeKit
 
 // The Game compatibility switches, which hide WINELOADER, start launcher
-// apps with the bottle's variables and fill in the CPU features Rosetta
-// lacks: what the disk holds until a change is queued, on only when the
+// apps with the bottle's variables, fill in the CPU features Rosetta lacks
+// and fix black in-game videos: what the disk holds until a change is queued, on only when the
 // patch is whole, each its own job, none touching another, and Restore
 // Originals covering all.
 
 private let preview = Sample.crossOverPreview
 
-/// The sample engine with CrossOver Preview's WINELOADER files, launcher
-/// and ntdll.so load command as the test sets them, until a job changes
-/// them, and its blockers.
+/// The sample engine with CrossOver Preview's WINELOADER files, launcher,
+/// ntdll.so load command and video decoder as the test sets them, until a
+/// job changes them, and its blockers.
 private struct Hiding: PatchEngine {
     let inner: PreviewEngine
     let state: PatchState
     var launcherEnv: PatchState = .original
     var cpuFeatures: PatchState = .original
+    var videoDecoder: PatchState = .original
+    var videoDecoderParts: [WinePart] = []
     var blockers: [Blocker] = []
 
     func listRunners() async throws -> [Runner] {
@@ -40,6 +42,8 @@ private struct Hiding: PatchEngine {
         if runner.wineloader == nil { runner.wineloader = state }
         if runner.launcherEnv == nil { runner.launcherEnv = launcherEnv }
         if runner.cpuFeatures == nil { runner.cpuFeatures = cpuFeatures }
+        if runner.videoDecoder == nil { runner.videoDecoder = videoDecoder }
+        runner.videoDecoderParts = videoDecoderParts
         runner.blockers = blockers
         return runner
     }
@@ -48,11 +52,11 @@ private struct Hiding: PatchEngine {
 @MainActor
 private func loaded(
     _ state: PatchState, launcherEnv: PatchState = .original, cpuFeatures: PatchState = .original,
-    blockers: [Blocker] = []
+    videoDecoder: PatchState = .original, videoDecoderParts: [WinePart] = [], blockers: [Blocker] = []
 ) async -> AppModel {
     let engine = Hiding(
         inner: PreviewEngine(scenario: .typical, stepDelay: .zero), state: state, launcherEnv: launcherEnv,
-        cpuFeatures: cpuFeatures, blockers: blockers)
+        cpuFeatures: cpuFeatures, videoDecoder: videoDecoder, videoDecoderParts: videoDecoderParts, blockers: blockers)
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     return model
@@ -78,6 +82,7 @@ private func loaded(_ section: PatchSection, _ state: PatchState, blockers: [Blo
     switch section {
     case .launcherEnv: await loaded(.original, launcherEnv: state, blockers: blockers)
     case .cpuFeatures: await loaded(.original, cpuFeatures: state, blockers: blockers)
+    case .videoDecoder: await loaded(.original, videoDecoder: state, blockers: blockers)
     case .wineloader, .wine, .gptk, .dxmt: await loaded(state, blockers: blockers)
     }
 }
@@ -233,7 +238,7 @@ private func others(_ section: PatchSection) -> [PatchSection] {
     #expect(
         model.plannedJobs().filter { AppModel.switchSections.contains(AppModel.section(of: $0)) } == [
             .setWineloaderHidden(runner: preview, hidden: true), .setLauncherEnv(runner: preview, on: true),
-            .setCPUFeatures(runner: preview, on: true),
+            .setCPUFeatures(runner: preview, on: true), .setVideoDecoder(runner: preview, on: true),
         ])
     await model.apply()
     for section in AppModel.switchSections {
@@ -257,7 +262,7 @@ private func others(_ section: PatchSection) -> [PatchSection] {
 
 @Test(arguments: AppModel.switchSections)
 @MainActor func turningOneOffLeavesTheOthersOn(_ section: PatchSection) async throws {
-    let model = await loaded(.patched, launcherEnv: .patched, cpuFeatures: .patched)
+    let model = await loaded(.patched, launcherEnv: .patched, cpuFeatures: .patched, videoDecoder: .patched)
     model.setSwitchShown(false, section, for: try runner(model))
     await model.apply()
     #expect(model.switchState(section, of: try runner(model)) == .original)
@@ -547,7 +552,206 @@ private let noRoom = "ntdll.so: not supported yet, left as shipped. It has no ro
 @Test @MainActor func theCPUSwitchSitsInTheGameCompatibilityRow() async throws {
     let model = await loaded(.original)
     let crossOver = try runner(model)
-    #expect(AppModel.switchSections.last == .cpuFeatures)
+    #expect(AppModel.switchSections == [.wineloader, .launcherEnv, .cpuFeatures, .videoDecoder])
     #expect(model.sections(of: crossOver).contains(.cpuFeatures))
     #expect(model.componentRows(of: crossOver) == [.wine, .wineloader, .gptk, .dxmt])
+}
+
+// MARK: - Fix black in-game videos
+
+private let unknownDecoder = "winegstreamer.dll (x86_64): not supported yet, left as shipped."
+private let arm64Left = "winegstreamer.dll (arm64): not supported yet, left as shipped."
+
+/// The decoder's builds as CrossOver 27 has them, the arm64 one unknown.
+private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePart] {
+    [
+        WinePart("winegstreamer.dll (x86_64)", x86), WinePart("winegstreamer.dll (i386)", i386),
+        WinePart("winegstreamer.dll (arm64)", .unrecognised(reason: "the engine knows no build of this file")),
+    ]
+}
+
+@Test(arguments: [
+    (PatchState.patched, true),
+    (.original, false),
+    (.partlyPatched, false),
+    (.patchedUnsigned, false),
+    (.patchedEarlierIdentity, false),
+])
+@MainActor func theVideoSwitchReadsOnOnlyWhenItsPatchIsWhole(_ state: PatchState, _ on: Bool) async throws {
+    let model = await loaded(.videoDecoder, state)
+    #expect(model.switchShown(.videoDecoder, for: try runner(model)) == on)
+    #expect(switchJobs(model, .videoDecoder).isEmpty)
+}
+
+@Test(arguments: [
+    (PatchState.original, true, "Queued to fix black in-game videos."),
+    (.partlyPatched, true, "Queued to fix black in-game videos."),
+    (.patchedUnsigned, true, "Queued to fix black in-game videos."),
+    (.patchedEarlierIdentity, true, "Queued to fix black in-game videos."),
+    (
+        .patched, false,
+        "Queued to stop fixing black in-game videos, putting back CrossOver's own video decoder."
+    ),
+])
+@MainActor func turningTheVideoSwitchQueuesItsChangeAndTurningItBackDropsIt(
+    _ state: PatchState, _ on: Bool, _ queued: String
+) async throws {
+    let model = await loaded(.videoDecoder, state)
+    let crossOver = try runner(model)
+    model.setSwitchShown(on, .videoDecoder, for: crossOver)
+    #expect(model.switchShown(.videoDecoder, for: crossOver) == on)
+    #expect(switchJobs(model, .videoDecoder) == [.setVideoDecoder(runner: preview, on: on)])
+    #expect(model.queuedNote(of: preview, in: .videoDecoder) == queued)
+    model.setSwitchShown(!on, .videoDecoder, for: crossOver)
+    #expect(switchJobs(model, .videoDecoder).isEmpty)
+    #expect(model.queuedNote(of: preview, in: .videoDecoder) == nil)
+}
+
+@Test(arguments: [
+    (PatchState.unsupported(reason: unknownDecoder), unknownDecoder),
+    (.missing, "Its video decoder, winegstreamer.dll, was not found."),
+])
+@MainActor func aDecoderTheEngineCannotChangeHoldsOnlyTheVideoSwitch(
+    _ state: PatchState, _ reason: String
+) async throws {
+    let model = await loaded(.videoDecoder, state)
+    let crossOver = try runner(model)
+    #expect(model.switchHint(.videoDecoder, for: crossOver) == reason)
+    #expect(model.eligibility(of: crossOver, in: .videoDecoder) == .unavailable(reason))
+    model.setSwitchShown(true, .videoDecoder, for: crossOver)
+    #expect(!model.switchShown(.videoDecoder, for: crossOver))
+    #expect(switchJobs(model, .videoDecoder).isEmpty)
+    for other in others(.videoDecoder) {
+        #expect(model.switchHint(other, for: crossOver) == nil)
+        model.setSwitchShown(true, other, for: crossOver)
+        #expect(switchJobs(model, other).count == 1)
+    }
+}
+
+@Test(arguments: [
+    (PatchState.original, decoders(.original, .original)),
+    (.partlyPatched, decoders(.patched, .original)),
+    (.patchedUnsigned, decoders(.patchedUnsigned, .patched)),
+    (.patchedEarlierIdentity, decoders(.patchedEarlierIdentity, .patched)),
+    (.patched, decoders(.patched, .patched)),
+])
+@MainActor func aDecoderBuildLeftAsShippedIsNamedWhileTheSwitchStillTurns(
+    _ state: PatchState, _ parts: [WinePart]
+) async throws {
+    let model = await loaded(.original, videoDecoder: state, videoDecoderParts: parts)
+    let crossOver = try runner(model)
+    #expect(model.switchLeftAsShipped(.videoDecoder, of: crossOver) == [arm64Left])
+    for other in others(.videoDecoder) { #expect(model.switchLeftAsShipped(other, of: crossOver).isEmpty) }
+    #expect(model.switchHint(.videoDecoder, for: crossOver) == nil)
+    let on = state != .patched
+    model.setSwitchShown(on, .videoDecoder, for: crossOver)
+    #expect(switchJobs(model, .videoDecoder) == [.setVideoDecoder(runner: preview, on: on)])
+}
+
+@Test(arguments: [
+    (PatchState.unsupported(reason: unknownDecoder), decoders(.unrecognised(reason: "not found"), .original)),
+    (.missing, decoders(.missing, .missing)),
+])
+@MainActor func aVideoSwitchWithNothingToChangeNamesNoOtherBuild(
+    _ state: PatchState, _ parts: [WinePart]
+) async throws {
+    let model = await loaded(.original, videoDecoder: state, videoDecoderParts: parts)
+    #expect(model.switchLeftAsShipped(.videoDecoder, of: try runner(model)).isEmpty)
+}
+
+@Test @MainActor func everyDecoderBuildCuveeKnowsLeavesNoLine() async throws {
+    let parts = Array(decoders(.patched, .patched).dropLast())
+    let model = await loaded(.original, videoDecoder: .patched, videoDecoderParts: parts)
+    #expect(model.switchLeftAsShipped(.videoDecoder, of: try runner(model)).isEmpty)
+}
+
+@Test @MainActor func theLogSaysWhyADecoderBuildIsLeftAsShipped() async throws {
+    let model = await loaded(
+        .original, videoDecoder: .patched, videoDecoderParts: decoders(.patched, .patched))
+    let name = try runner(model).nameWithRelease
+    #expect(
+        model.log.map(\.text).filter { $0.contains("winegstreamer.dll") } == [
+            "\(name)'s winegstreamer.dll (arm64) is not supported yet: the engine knows no build of this file"
+        ])
+}
+
+@Test @MainActor func aRunningCrossOverHoldsTheVideoSwitchToo() async throws {
+    let running = Blocker(.running, "CrossOver Preview is running. Quit it and try again.")
+    let model = await loaded(.videoDecoder, .original, blockers: [running])
+    let crossOver = try runner(model)
+    #expect(model.switchHint(.videoDecoder, for: crossOver) == running.message)
+    model.setSwitchShown(true, .videoDecoder, for: crossOver)
+    #expect(switchJobs(model, .videoDecoder).isEmpty)
+}
+
+@Test @MainActor func yaaglHasNoVideoSwitch() async throws {
+    let model = await loaded(.original)
+    let yaagl = try runner(model, Sample.yaagl)
+    #expect(!model.runners(in: .videoDecoder).contains { $0.path == Sample.yaagl })
+    #expect(model.switchState(.videoDecoder, of: yaagl) == nil)
+    #expect(model.eligibility(of: yaagl, in: .videoDecoder) == .unavailable(AppModel.videoDecoderCrossOverOnly))
+    model.setSwitchShown(true, .videoDecoder, for: yaagl)
+    #expect(switchJobs(model, .videoDecoder).isEmpty)
+}
+
+@Test @MainActor func noBottleTakesTheVideoSwitch() async throws {
+    let model = await loaded(.original)
+    #expect(model.bottles(in: .videoDecoder).isEmpty)
+    let bottle = try #require(model.bottles.first)
+    #expect(
+        model.eligibility(of: bottle, in: .videoDecoder, on: try runner(model))
+            == .unavailable(AppModel.videoDecoderNoBottles))
+    #expect(!model.canRestore(bottle: bottle, in: .videoDecoder))
+}
+
+@Test @MainActor func applyFixesBlackVideosAndSaysSo() async throws {
+    let model = await loaded(.original)
+    model.setSwitchShown(true, .videoDecoder, for: try runner(model))
+    await model.apply()
+    #expect(model.results[ResultKey(.videoDecoder, preview)] == .done)
+    #expect(try runner(model).videoDecoder == .patched)
+    #expect(!model.isSelected(preview, in: .videoDecoder))
+    #expect(model.switchShown(.videoDecoder, for: try runner(model)))
+    #expect(model.history.last?.jobs.map(\.title) == ["Fix black in-game videos"])
+}
+
+@Test(arguments: [PatchState.patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity])
+@MainActor func restoreOriginalsPutsCrossOversVideoDecoderBack(_ state: PatchState) async throws {
+    let model = await loaded(.videoDecoder, state)
+    let crossOver = try runner(model)
+    #expect(model.hasRestore(runner: crossOver, in: .videoDecoder))
+    await model.restoreAll(of: crossOver)
+    #expect(model.results[ResultKey(.videoDecoder, preview)] == .done)
+    #expect(model.history.last?.jobs.map(\.title).contains("Put CrossOver's video decoder back") == true)
+    #expect(try runner(model).videoDecoder == .original)
+}
+
+@Test(arguments: [PatchState.original, .unsupported(reason: unknownDecoder), .missing])
+@MainActor func restoreOriginalsLeavesAnUntouchedDecoderAlone(_ state: PatchState) async throws {
+    let model = await loaded(.videoDecoder, state)
+    let crossOver = try runner(model)
+    #expect(!model.hasRestore(runner: crossOver, in: .videoDecoder))
+    await model.restoreAll(of: crossOver)
+    #expect(model.results[ResultKey(.videoDecoder, preview)] == nil)
+}
+
+@Test(arguments: [true, false])
+@MainActor func theReviewSaysWhatTheVideoSwitchChanges(_ on: Bool) async throws {
+    let model = await loaded(.videoDecoder, on ? .original : .patched)
+    model.setSwitchShown(on, .videoDecoder, for: try runner(model))
+    let item = try #require(model.reviewItems.first { $0.key == ResultKey(.videoDecoder, preview) })
+    #expect(item.title == "Fix black in-game videos")
+    #expect(item.target == "CrossOver Preview")
+    #expect(item.does == (on ? AppModel.videoDecoderFixes : AppModel.videoDecoderLeaves))
+    #expect(item.replaces == (on ? AppModel.videoDecoderChanges : AppModel.videoDecoderPutsBack))
+    #expect((item.keeps != nil) == on)
+}
+
+@Test @MainActor func turningTheVideoSwitchOffIsARestore() {
+    #expect(AppModel.isRestore(.setVideoDecoder(runner: preview, on: false)))
+    #expect(!AppModel.isRestore(.setVideoDecoder(runner: preview, on: true)))
+    #expect(AppModel.section(of: .setVideoDecoder(runner: preview, on: true)) == .videoDecoder)
+    #expect(Job.setVideoDecoder(runner: preview, on: true).targets == [preview])
+    #expect(Job.setVideoDecoder(runner: preview, on: true).bottles.isEmpty)
+    #expect(Job.setVideoDecoder(runner: preview, on: true).card(for: preview) == .default)
 }

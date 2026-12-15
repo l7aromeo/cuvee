@@ -177,8 +177,8 @@ extension AppModel {
         return Self.componentOrder.filter(sections.contains)
     }
 
-    /// The Components card's order of rows. The launcher variables and CPU
-    /// switches sit in the Game compatibility row, which `.wineloader`
+    /// The Components card's order of rows. The launcher variables, CPU and
+    /// video switches sit in the Game compatibility row, which `.wineloader`
     /// stands for.
     static let componentOrder: [PatchSection] = [.wine, .wineloader, .gptk, .dxmt]
 

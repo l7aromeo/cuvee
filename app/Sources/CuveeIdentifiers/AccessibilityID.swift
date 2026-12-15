@@ -57,4 +57,14 @@ public enum AccessibilityID {
     public static let cpuFeaturesBadge = "runner-page.cpu-features-badge"
     /// The line under that switch.
     public static let cpuFeaturesLine = "runner-page.cpu-features-line"
+    /// A CrossOver's switch that fixes black in-game videos, in its Game
+    /// compatibility row.
+    public static let videoDecoderSwitch = "runner-page.video-decoder"
+    /// That switch's badge: what the engine read from disk.
+    public static let videoDecoderBadge = "runner-page.video-decoder-badge"
+    /// The line under that switch.
+    public static let videoDecoderLine = "runner-page.video-decoder-line"
+    /// The line under a Game compatibility switch naming a file of a build
+    /// Cuvee does not support, which the switch leaves as shipped.
+    public static let switchLeftAsShipped = "runner-page.switch-left-as-shipped"
 }

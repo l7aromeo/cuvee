@@ -2,15 +2,17 @@ import Foundation
 
 /// The switches of a CrossOver's Game compatibility row, each a patch of
 /// CrossOver's own files: hiding WINELOADER from games, starting launcher
-/// apps with the bottle's variables, and filling in the CPU features
-/// Rosetta lacks. A switch reads on only when
-/// its patch is whole (its badge reads Patched); turning it away from what
-/// the disk holds queues the change as a row is ticked, and turning it back
+/// apps with the bottle's variables, filling in the CPU features Rosetta
+/// lacks, and fixing black in-game videos. A switch reads on only when its
+/// patch is whole (its badge reads Patched); turning it away from what the
+/// disk holds queues the change as a row is ticked, and turning it back
 /// drops it. Partly patched and Not signed read off, so turning it on
 /// completes or signs again.
 extension AppModel {
     /// The sections the Game compatibility row shows as switches, in order.
-    nonisolated public static let switchSections: [PatchSection] = [.wineloader, .launcherEnv, .cpuFeatures]
+    nonisolated public static let switchSections: [PatchSection] = [
+        .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder,
+    ]
 
     /// What the disk holds of `section`'s patch in `runner`; nil where the
     /// patch is not offered, as for Yaagl, or `section` is no switch.
@@ -19,8 +21,23 @@ extension AppModel {
         case .wineloader: runner.wineloader
         case .launcherEnv: runner.launcherEnv
         case .cpuFeatures: runner.cpuFeatures
+        case .videoDecoder: runner.videoDecoder
         case .wine, .gptk, .dxmt: nil
         }
+    }
+
+    /// The files of `section`'s patch the switch leaves as shipped, as
+    /// builds Cuvee does not support yet, while it changes the rest, each in
+    /// one plain line. None where the switch itself has nothing to change,
+    /// which its own line says.
+    public func switchLeftAsShipped(_ section: PatchSection, of runner: Runner) -> [String] {
+        guard section == .videoDecoder else { return [] }
+        switch runner.videoDecoder {
+        case .unsupported?, .missing?, nil: return []
+        case .original?, .patched?, .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: break
+        }
+        return runner.videoDecoderParts.filter { if case .unrecognised = $0.state { true } else { false } }
+            .map(\.sentence)
     }
 
     /// Whether `section`'s patch is whole in `runner` now.
@@ -74,6 +91,7 @@ extension AppModel {
         case .wineloader: .setWineloaderHidden(runner: runner.path, hidden: on)
         case .launcherEnv: .setLauncherEnv(runner: runner.path, on: on)
         case .cpuFeatures: .setCPUFeatures(runner: runner.path, on: on)
+        case .videoDecoder: .setVideoDecoder(runner: runner.path, on: on)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -85,6 +103,7 @@ extension AppModel {
         case .wineloader: .setWineloaderHidden(runner: runner, hidden: false)
         case .launcherEnv: .setLauncherEnv(runner: runner, on: false)
         case .cpuFeatures: .setCPUFeatures(runner: runner, on: false)
+        case .videoDecoder: .setVideoDecoder(runner: runner, on: false)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -112,6 +131,8 @@ extension AppModel {
     nonisolated public static let launcherEnvNotFound = "Its launcher, bin/wine, was not found."
     nonisolated public static let cpuFeaturesCrossOverOnly = "Only CrossOver's Intel bottles can load Cuvee's library."
     nonisolated public static let cpuFeaturesNotFound = "Its Intel ntdll.so was not found."
+    nonisolated public static let videoDecoderCrossOverOnly = "Only CrossOver's video decoder can be changed."
+    nonisolated public static let videoDecoderNotFound = "Its video decoder, winegstreamer.dll, was not found."
 }
 
 /// What a switch's lines say, by section.
@@ -132,6 +153,12 @@ private struct SwitchWords {
             complete = turnOn
             crossOverOnly = AppModel.cpuFeaturesCrossOverOnly
             notFound = AppModel.cpuFeaturesNotFound
+        case .videoDecoder:
+            turnOn = "fix black in-game videos"
+            turnOff = "stop fixing black in-game videos, putting back CrossOver's own video decoder"
+            complete = turnOn
+            crossOverOnly = AppModel.videoDecoderCrossOverOnly
+            notFound = AppModel.videoDecoderNotFound
         case .wineloader, .wine, .gptk, .dxmt:
             turnOn = "hide WINELOADER from games"
             turnOff = "show WINELOADER to games again, putting back CrossOver's own files"

@@ -141,6 +141,23 @@ enum InfoText {
         CrossOver's own ntdll.so back, keeping WINELOADER hidden if it is, and removes the library.
         """
 
+    static let videoDecoder = """
+        Some games play their videos with a player of their own, which hands the video to Windows' \
+        H.264 decoder. CrossOver's decoder, in winegstreamer.dll, does not list NV12, the video \
+        format such players need, when it runs on a Mac, and says it can give its frames to \
+        Direct3D, in a kind of texture D3DMetal and DXMT cannot make. The video then stays black.
+
+        With Fix black in-game videos turned on, Cuvee changes winegstreamer.dll so the decoder lists \
+        NV12 and decodes in memory instead of Direct3D, for every Intel bottle of this CrossOver. \
+        Under DXVK and WineD3D that costs one more copy of each frame. A DLL Cuvee changes is left \
+        without CodeWeavers' signature, which no longer covers it. A build Cuvee does not support \
+        yet is left as shipped, and a line under the switch names it.
+
+        Until a change is queued, the switch shows what the files hold now, and reads on only when \
+        every build Cuvee supports has the change. Turning it off puts CrossOver's own files back, as \
+        Restore Originals does.
+        """
+
     static let dxmtD3D12 = """
         Also installs the build's d3d12.dll, DXMT's Direct3D 12 support, so Direct3D 12 games in DXMT \
         bottles use it. Only some builds include it; for the others this switch is off. DXMT builds it \

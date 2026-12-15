@@ -41,6 +41,9 @@ public enum Job: Sendable, Equatable {
     /// Have a CrossOver's Intel bottles load Cuvee's library, which fills
     /// in the CPU features Rosetta lacks, or take it out again.
     case setCPUFeatures(runner: URL, on: Bool)
+    /// Have a CrossOver's video decoder list the format games' own players
+    /// need and decode in memory, or put the one it shipped back.
+    case setVideoDecoder(runner: URL, on: Bool)
 
     /// Every install and bottle the job writes to, runners first.
     public var targets: [URL] { runners + bottles }
@@ -50,7 +53,7 @@ public enum Job: Sendable, Equatable {
         switch self {
         case .applyWineIdentity(let runner, _, _), .restoreWineIdentity(let runner, _),
             .setWineloaderHidden(let runner, _), .setLauncherEnv(let runner, _),
-            .setCPUFeatures(let runner, _):
+            .setCPUFeatures(let runner, _), .setVideoDecoder(let runner, _):
             [runner]
         case .installGPTK(_, _, let runners, _, _, _), .restoreGPTK(let runners, _),
             .installDXMT(_, _, let runners, _, _, _), .restoreDXMT(let runners, _):
@@ -65,7 +68,7 @@ public enum Job: Sendable, Equatable {
         case .installGPTK(_, _, _, let bottles, _, _), .restoreGPTK(_, let bottles),
             .installDXMT(_, _, _, let bottles, _, _), .restoreDXMT(_, let bottles):
             bottles
-        case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures: []
+        case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder: []
         }
     }
 
@@ -76,7 +79,7 @@ public enum Job: Sendable, Equatable {
         case .installGPTK(_, _, _, _, _, let cards), .installDXMT(_, _, _, _, _, let cards):
             cards[runner] ?? .default
         case .restoreWineIdentity, .restoreGPTK, .restoreDXMT, .setWineloaderHidden, .setLauncherEnv,
-            .setCPUFeatures:
+            .setCPUFeatures, .setVideoDecoder:
             .default
         }
     }

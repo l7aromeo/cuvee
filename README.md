@@ -11,8 +11,9 @@ Wine-based game runners [CrossOver](https://www.codeweavers.com/crossover)
 and [Yaagl](https://github.com/yaagl/yet-another-anime-game-launcher). On
 CrossOver it installs and updates the Game Porting Toolkit (D3DMetal) and
 DXMT, and patches CrossOver so games do not see `WINELOADER`, launcher
-apps keep the bottle's variables, and Intel bottles get the CPU features
-Rosetta lacks. On Yaagl it installs and updates DXMT.
+apps keep the bottle's variables, Intel bottles get the CPU features
+Rosetta lacks, and its video decoder gives games' own video players a
+format they take. On Yaagl it installs and updates DXMT.
 On both it can make every layer report the same NVIDIA card, so games
 offer features such as DLSS. It changes the runner, never a game.
 
@@ -40,6 +41,8 @@ see [Build from source](#build-from-source).
   double-clicked in CrossOver keeps settings such as `ROSETTA_ADVERTISE_AVX`.
 - **Fill in CPU features Rosetta lacks** in CrossOver's Intel bottles, for
   copy protection that checks the CPU against real hardware.
+- **Fix black in-game videos** in CrossOver's Intel bottles, for games that
+  play their videos with a player of their own.
 - **Show what games are told**, layer by layer, for each runner and bottle,
   with what is left to do.
 
@@ -141,7 +144,7 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 
 ### Game compatibility
 
-CrossOver only. Three switches in the Game compatibility row, below GPU
+CrossOver only. Four switches in the Game compatibility row, below GPU
 identity, each with its own badge and status line. Each turns on and off on
 its own; turning one off and applying puts CrossOver's own files back.
 
@@ -178,6 +181,18 @@ its own; turning one off and applying puts CrossOver's own files back.
   - It is off on an `ntdll.so` with no room for the load command. Turning it
     off puts CrossOver's own `ntdll.so` back, keeping WINELOADER hidden if it
     is, and removes the library.
+- *Fix black in-game videos.* Some games play their videos with a player of
+  their own, which hands them to Windows' H.264 decoder. CrossOver's decoder
+  does not list NV12, the video format such players need, when it runs on a
+  Mac, and says it can give its frames to Direct3D, in a kind of texture
+  D3DMetal and DXMT cannot make. The video then stays black.
+  - The switch changes CrossOver's `winegstreamer.dll` so the decoder lists
+    NV12 and decodes in memory instead of Direct3D, for every Intel bottle
+    of that CrossOver.
+  - Under DXVK and WineD3D that costs one more copy of each frame.
+  - It is off when Cuvee does not know the 64-bit Intel build of the DLL.
+    Another build Cuvee does not know, as CrossOver 27's Arm one, is left as
+    shipped, and a line under the switch names it.
 
 ## What it changes on your Mac
 

@@ -503,8 +503,8 @@ struct GameCompatibilityRow: View {
 
 /// One switch of the Game compatibility row: what the disk holds until a
 /// change is queued, then that change; its badge says what the disk holds,
-/// and its line under it the queued change, how the last run ended or why
-/// it cannot be turned.
+/// its line under it the queued change, how the last run ended or why it
+/// cannot be turned, and a last line each file it leaves as shipped.
 struct RunnerSwitch: View {
     @Bindable var model: AppModel
     let runner: Runner
@@ -520,6 +520,7 @@ struct RunnerSwitch: View {
         switch section {
         case .launcherEnv: InfoText.launcherEnv
         case .cpuFeatures: InfoText.cpuFeatures
+        case .videoDecoder: InfoText.videoDecoder
         case .wineloader, .wine, .gptk, .dxmt: InfoText.wineloader
         }
     }
@@ -530,6 +531,8 @@ struct RunnerSwitch: View {
             (AccessibilityID.launcherEnvSwitch, AccessibilityID.launcherEnvBadge, AccessibilityID.launcherEnvLine)
         case .cpuFeatures:
             (AccessibilityID.cpuFeaturesSwitch, AccessibilityID.cpuFeaturesBadge, AccessibilityID.cpuFeaturesLine)
+        case .videoDecoder:
+            (AccessibilityID.videoDecoderSwitch, AccessibilityID.videoDecoderBadge, AccessibilityID.videoDecoderLine)
         case .wineloader, .wine, .gptk, .dxmt:
             (AccessibilityID.wineloaderSwitch, AccessibilityID.wineloaderBadge, AccessibilityID.wineloaderLine)
         }
@@ -562,6 +565,11 @@ struct RunnerSwitch: View {
                 line.padding(.leading, -22)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(ids.line)
+            }
+            ForEach(model.switchLeftAsShipped(section, of: runner), id: \.self) { left in
+                Note(text: left, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(AccessibilityID.switchLeftAsShipped)
             }
         }
     }
