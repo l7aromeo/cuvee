@@ -31,6 +31,12 @@ pub(crate) const CPU_TYPE_ARM64: u32 = 0x0100_000C;
 /// The processors whose thin binaries the engine reads.
 const CPU_TYPES: [u32; 2] = [CPU_TYPE_X86_64, CPU_TYPE_ARM64];
 const HEADER_LEN: usize = 32;
+/// Where a mach_header_64 holds `ncmds`, the number of load commands.
+const NCMDS: usize = 16;
+/// Where a mach_header_64 holds `sizeofcmds`, the load commands' length.
+const SIZEOFCMDS: usize = 20;
+/// The smallest load command: its `cmd` and `cmdsize` fields alone.
+const MIN_COMMAND_LEN: usize = 8;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_CODE_SIGNATURE: u32 = 0x1D;
 const SEGMENT_COMMAND_LEN: usize = 72;
@@ -47,7 +53,10 @@ const LINKEDIT: &str = "__LINKEDIT";
 /// 32..40 and filesize at 48..56; in a linkedit_data_command datasize sits
 /// at 12..16. Nothing else outside __LINKEDIT's contents differs between an
 /// original and the same file signed ad hoc (checked on CrossOver Preview
-/// 27.0.0.41303's winemac.so and win32u.so and on D3DMetal 4.0b3).
+/// 27.0.0.41303's winemac.so and win32u.so and on D3DMetal 4.0b3). A
+/// signature command that comes last, as codesign writes it, is left out
+/// whole ([`without_signature_command`]); its datasize here is for one that
+/// does not.
 const SIGNING_FIELDS: [(u32, &str, Range<usize>); 3] = [
     (LC_SEGMENT_64, LINKEDIT, 32..40),
     (LC_SEGMENT_64, LINKEDIT, 48..56),
@@ -304,12 +313,14 @@ fn within(ranges: &[Range<usize>], slice: &Range<usize>) -> Vec<Range<usize>> {
 }
 
 /// Whether thin binaries `a` and `b` are the same build, one possibly
-/// patched and re-signed. The header must be identical; load commands
-/// identical except [`SIGNING_FIELDS`]; every section outside __LINKEDIT
-/// byte-identical except inside `masked` (the patch sites, as file
-/// offsets, which are the same in both once the load commands agree).
+/// patched, re-signed or with its signature removed. Both are compared
+/// [`without_signature_command`]; then the header must be identical; load
+/// commands identical except [`SIGNING_FIELDS`]; every section outside
+/// __LINKEDIT byte-identical except inside `masked` (the patch sites, as
+/// file offsets, which are the same in both once the load commands agree).
 /// Returns why not.
 fn same_thin_build(a: &[u8], b: &[u8], masked: &[Range<usize>]) -> Result<(), String> {
+    let (a, b) = (&without_signature_command(a), &without_signature_command(b));
     let image_a = Image::parse(a)?;
     let image_b = Image::parse(b)?;
     if a.get(..HEADER_LEN) != b.get(..HEADER_LEN) {
@@ -352,6 +363,52 @@ fn same_thin_build(a: &[u8], b: &[u8], masked: &[Range<usize>]) -> Result<(), St
         }
     }
     Ok(())
+}
+
+/// `data`, a thin image, as it was before codesign first signed it:
+/// without a last LC_CODE_SIGNATURE command, which signing adds to a file
+/// that has none and `codesign --remove-signature` takes off. The command's
+/// room is zeroed, as the linker leaves it, and the header counts one
+/// command fewer. Anything else, including a signature command that runs
+/// past the end of the file, is returned as it is.
+pub(crate) fn without_signature_command(data: &[u8]) -> Vec<u8> {
+    let mut out = data.to_vec();
+    let Some((at, LC_CODE_SIGNATURE, size)) = last_command(data) else {
+        return out;
+    };
+    // last_command read past the header and stepped past this command, so
+    // the counts are there and `at + size` does not overflow.
+    let (Some(ncmds), Some(sizeofcmds)) = (read_u32(data, NCMDS), read_u32(data, SIZEOFCMDS))
+    else {
+        return out;
+    };
+    if at + size > data.len() {
+        return out;
+    }
+    out[at..at + size].fill(0);
+    out[NCMDS..NCMDS + 4].copy_from_slice(&(ncmds - 1).to_le_bytes());
+    let sizeofcmds = sizeofcmds.saturating_sub(size as u32);
+    out[SIZEOFCMDS..SIZEOFCMDS + 4].copy_from_slice(&sizeofcmds.to_le_bytes());
+    out
+}
+
+/// The last load command of `data`: where it starts, its type and size.
+/// None when the header or a command cannot be read, or a command is
+/// shorter than [`MIN_COMMAND_LEN`].
+fn last_command(data: &[u8]) -> Option<(usize, u32, usize)> {
+    let ncmds = read_u32(data, NCMDS)?;
+    let mut at = HEADER_LEN;
+    let mut last = None;
+    for _ in 0..ncmds {
+        let cmd = read_u32(data, at)?;
+        let size = read_u32(data, at.checked_add(4)?)? as usize;
+        if size < MIN_COMMAND_LEN {
+            return None;
+        }
+        last = Some((at, cmd, size));
+        at = at.checked_add(size)?;
+    }
+    last
 }
 
 fn equal_except(a: &[u8], b: &[u8], range: Range<usize>, masked: &[Range<usize>]) -> bool {
@@ -847,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn only_linkedit_s_and_the_signature_s_sizes_may_differ() {
+    fn only_linkedit_s_sizes_and_the_signature_command_may_differ() {
         let a = image(&[1; 32], &[0xAA; 16]);
         for (at, what) in [
             (HEADER_LEN + 32, "__TEXT vmsize"),
@@ -855,7 +912,6 @@ mod tests {
             (LINKEDIT_CMD + 24, "__LINKEDIT vmaddr"),
             (LINKEDIT_CMD + 40, "__LINKEDIT fileoff"),
             (LINKEDIT_CMD + 56, "__LINKEDIT maxprot"),
-            (SIGNATURE_CMD + 8, "signature dataoff"),
         ] {
             let mut b = a.clone();
             b[at] ^= 1;
@@ -864,6 +920,8 @@ mod tests {
         for (at, what) in [
             (LINKEDIT_CMD + 32, "__LINKEDIT vmsize"),
             (LINKEDIT_CMD + 48, "__LINKEDIT filesize"),
+            // The signature's command is the signature's, and left out.
+            (SIGNATURE_CMD + 8, "signature dataoff"),
             (SIGNATURE_CMD + 12, "signature datasize"),
         ] {
             let mut b = a.clone();
@@ -1129,6 +1187,65 @@ mod tests {
     fn refuses_truncated_load_commands() {
         let data = image(&[0; 8], &[]);
         assert!(Image::parse(&data[..100]).is_err());
+    }
+
+    #[test]
+    fn a_signature_command_is_taken_off_only_when_it_is_last_and_whole() {
+        let signed = image(&[1; 32], &[0xAA; 16]);
+        let ncmds = read_u32(&signed, NCMDS).unwrap();
+        let sizeofcmds = read_u32(&signed, SIZEOFCMDS).unwrap();
+        let end = HEADER_LEN + sizeofcmds as usize;
+        let taken = without_signature_command(&signed);
+        assert_eq!(read_u32(&taken, NCMDS), Some(ncmds - 1));
+        assert_eq!(read_u32(&taken, SIZEOFCMDS), Some(sizeofcmds - 16));
+        assert!(taken[end - 16..end].iter().all(|&b| b == 0));
+        assert_eq!(taken[..NCMDS], signed[..NCMDS]);
+        assert_eq!(
+            taken[SIZEOFCMDS + 4..end - 16],
+            signed[SIZEOFCMDS + 4..end - 16]
+        );
+        assert_eq!(taken[end..], signed[end..]);
+        // A last command of another kind stays.
+        let other_last = raw(&[other(0x32, 16)], &[]);
+        assert_eq!(without_signature_command(&other_last), other_last);
+        // One that ends the file, after a command of the smallest size, is
+        // taken off.
+        let whole = raw(&[other(0x32, 8), other(LC_CODE_SIGNATURE, 16)], &[]);
+        let taken = without_signature_command(&whole);
+        assert_eq!(read_u32(&taken, NCMDS), Some(1));
+        assert_eq!(read_u32(&taken, SIZEOFCMDS), Some(8));
+        // One running past the end of the file stays.
+        let cut = whole[..whole.len() - 4].to_vec();
+        assert_eq!(without_signature_command(&cut), cut);
+        // And one too short to be a load command.
+        let short = raw(&[other(LC_CODE_SIGNATURE, 4)], &[]);
+        assert_eq!(without_signature_command(&short), short);
+    }
+
+    #[test]
+    fn a_copy_whose_signature_was_removed_is_the_same_build() {
+        let signed = image(&[1; 32], &[0xAA; 16]);
+        let removed = super::testing::unsigned(&signed);
+        assert_eq!(same_build(&signed, &removed, &[]), Ok(()));
+        assert_eq!(same_build(&removed, &signed, &[]), Ok(()));
+    }
+
+    #[test]
+    fn a_copy_whose_signature_was_removed_still_differs_anywhere_else() {
+        let signed = image(&[1; 32], &[0xAA; 16]);
+        let mut text = super::testing::unsigned(&signed);
+        text[TEXT_OFFSET + 4] = 9;
+        assert_eq!(
+            same_build(&signed, &text, &[]),
+            Err("section __TEXT,__text differs outside the patch sites".into())
+        );
+        // The header's other fields are compared still: here its flags.
+        let mut flags = super::testing::unsigned(&signed);
+        flags[SIZEOFCMDS + 4] ^= 1;
+        assert_eq!(
+            same_build(&signed, &flags, &[]),
+            Err("the Mach-O headers differ".into())
+        );
     }
 
     #[test]
