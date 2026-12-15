@@ -1,0 +1,19 @@
+
+
+===============================================================================
+In cuvee.dylib
+
+cuvee.dylib, the library Cuvee installs into CrossOver when a runner's CPU
+switch is on, includes the open-source components below.
+{{#each licenses}}
+
+-------------------------------------------------------------------------------
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{{text}}}
+{{/each}}
