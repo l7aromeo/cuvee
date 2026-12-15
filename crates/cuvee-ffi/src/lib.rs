@@ -238,6 +238,21 @@ impl CuveeEngine {
         Ok(report.into())
     }
 
+    /// Fills in the CPU features Rosetta lacks for the Intel bottles of the
+    /// CrossOver at `runner`, with the library this app holds, or takes
+    /// that out again.
+    pub fn set_cpu_features(
+        &self,
+        runner: String,
+        on: bool,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<JobReport, EngineError> {
+        let report = self
+            .engine
+            .set_cpu_features(Path::new(&runner), on, &Listening(listener))?;
+        Ok(report.into())
+    }
+
     /// The GPTK releases Apple offers the signed-in Apple ID, newest first.
     /// `jar` is left as Apple left it, whether the call succeeds or not.
     pub fn list_gptk_releases(&self, jar: Arc<CookieJar>) -> Result<Vec<GptkRelease>, EngineError> {
@@ -547,8 +562,34 @@ impl CuveeEngine {
 impl CuveeEngine {
     fn with(paths: core::Paths, key_store: Arc<dyn KeyStore>) -> Arc<Self> {
         Arc::new(CuveeEngine {
-            engine: core::Engine::new(paths).with_key_store(Box::new(ForeignKeyStore(key_store))),
+            engine: with_cpu_library(
+                core::Engine::new(paths).with_key_store(Box::new(ForeignKeyStore(key_store))),
+            ),
         })
+    }
+}
+
+/// Where the app keeps the library the CPU switch installs, in its
+/// `Contents` folder, which holds the executable's `MacOS` folder too.
+const LIBRARY_IN_CONTENTS: &str = "Frameworks/cuvee.dylib";
+
+/// The library in the bundle whose executable is at `exe`, when there is
+/// one.
+fn bundled_library(exe: &Path) -> Option<PathBuf> {
+    let library = exe.parent()?.parent()?.join(LIBRARY_IN_CONTENTS);
+    library.is_file().then_some(library)
+}
+
+/// `engine`, installing the app's own library when the CPU switch turns
+/// on; one with no library in its app refuses to.
+fn with_cpu_library(engine: core::Engine) -> core::Engine {
+    match std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(bundled_library)
+    {
+        Some(library) => engine.with_cpu_library(library),
+        None => engine,
     }
 }
 

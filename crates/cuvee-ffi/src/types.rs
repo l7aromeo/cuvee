@@ -502,6 +502,10 @@ pub struct Runner {
     /// State of the launcher's patch that starts launcher apps with the
     /// bottle's variables; absent for Yaagl.
     pub launcher_env: Option<PatchReport>,
+    /// State of ntdll.so and Cuvee's library beside it, which fill in the
+    /// CPU features Rosetta lacks for Intel bottles: "ntdll.so (x86_64)"
+    /// then "cuvee.dylib"; absent for Yaagl.
+    pub cpu_features: Option<PatchReport>,
     pub blockers: Vec<Blocker>,
 }
 
@@ -523,6 +527,7 @@ impl From<core::Runner> for Runner {
             render_backend: runner.render_backend.map(Into::into),
             wineloader: runner.wineloader.map(Into::into),
             launcher_env: runner.launcher_env.map(Into::into),
+            cpu_features: runner.cpu_features.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
         }
     }

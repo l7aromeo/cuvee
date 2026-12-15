@@ -5,7 +5,7 @@ use crate::github::GithubError;
 use crate::gptk::GptkSource;
 use crate::report::Summary;
 use crate::testing::sample::tests::{
-    bottles, built, cuvee_build, dxmt, launcher_env, names, runner, wineloader,
+    bottles, built, cpu_features, cuvee_build, dxmt, launcher_env, names, runner, wineloader,
 };
 
 /// The main build's source, as the engine names one by its short commit.
@@ -126,4 +126,32 @@ fn two_crossovers_has_one_with_cuvee_s_gptk_and_one_with_cuvee_s_identity() {
     assert_eq!(wineloader(preview), Summary::Patched);
     assert_eq!(launcher_env(preview), Summary::Patched);
     assert_eq!(launcher_env(crossover), Summary::Original);
+    assert_eq!(cpu_features(preview), Summary::Patched);
+    assert_eq!(cpu_features(crossover), Summary::Original);
+}
+
+#[test]
+fn cpu_not_signed_has_crossover_preview_s_cpu_features_unsigned_and_idle() {
+    let (_dir, engine) = built("cpuNotSigned");
+    let runners = engine.runners();
+    assert_eq!(names(&runners), [CROSSOVER_PREVIEW, YAAGL_OS, YAAGL_ZZZ]);
+    let preview = runner(&runners, CROSSOVER_PREVIEW);
+    assert_eq!(cpu_features(preview), Summary::PatchedUnsigned);
+    assert_eq!(wineloader(preview), Summary::Original);
+    assert_eq!(launcher_env(preview), Summary::Original);
+    let path = preview.path.clone();
+    // Nothing of it runs, so nothing holds its switches.
+    assert_eq!(
+        engine.running(std::slice::from_ref(&path)),
+        [(path.clone(), Some(vec![]))]
+    );
+    // Turning the switch on signs the file again.
+    let record = Record::default();
+    engine.set_cpu_features(&path, true, &record).unwrap();
+    record.done("signing the CPU features again");
+    let runners = engine.runners();
+    assert_eq!(
+        cpu_features(runner(&runners, CROSSOVER_PREVIEW)),
+        Summary::Patched
+    );
 }

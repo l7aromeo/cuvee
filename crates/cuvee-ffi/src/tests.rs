@@ -227,6 +227,10 @@ fn runners_are_listed_with_what_the_engine_read() {
         runner.launcher_env.as_ref().map(|r| r.summary.clone()),
         Some(PatchSummary::Missing)
     );
+    assert_eq!(
+        runner.cpu_features.as_ref().map(|r| r.summary.clone()),
+        Some(PatchSummary::Missing)
+    );
     assert_eq!(runner.blockers, []);
     assert_eq!(
         world.engine().inspect_runner(text(&world.app())),
@@ -246,6 +250,7 @@ fn a_yaagl_folder_is_a_runner_with_the_backend_its_launcher_chose() {
     assert_eq!(runner.render_backend, Some(Backend::Dxmt));
     assert_eq!(runner.wineloader, None);
     assert_eq!(runner.launcher_env, None);
+    assert_eq!(runner.cpu_features, None);
     assert!(runner.gptk.is_empty());
     assert_eq!(
         world.engine().inspect_runner(text(&world.yaagl())),
@@ -2622,6 +2627,39 @@ fn starting_launcher_apps_with_variables_in_yaagl_is_refused_before_the_listener
     );
     assert!(heard.steps.lock().unwrap().is_empty());
     assert!(heard.finished.lock().unwrap().is_empty());
+}
+
+#[test]
+fn filling_in_cpu_features_in_yaagl_is_refused_before_the_listener_hears_anything() {
+    let world = World::new().with_yaagl();
+    let heard = Arc::new(Heard::default());
+    let result = world
+        .engine()
+        .set_cpu_features(text(&world.yaagl()), true, heard.clone());
+    assert!(
+        matches!(&result, Err(EngineError::NotRunner { message, .. }) if message.contains("CrossOver only")),
+        "{result:?}"
+    );
+    assert!(heard.steps.lock().unwrap().is_empty());
+    assert!(heard.finished.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_library_is_found_in_frameworks_beside_the_executable_only_when_there() {
+    let dir = tempdir();
+    let exe = dir.path().join("Cuvee.app/Contents/MacOS/Cuvee");
+    assert_eq!(crate::bundled_library(&exe), None);
+    let library = dir.path().join("Cuvee.app/Contents/Frameworks/cuvee.dylib");
+    std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+    std::fs::write(&library, b"library").unwrap();
+    assert_eq!(crate::bundled_library(&exe), Some(library));
+    // A folder by that name is no library.
+    let other = dir.path().join("Other.app/Contents/Frameworks/cuvee.dylib");
+    std::fs::create_dir_all(&other).unwrap();
+    assert_eq!(
+        crate::bundled_library(&dir.path().join("Other.app/Contents/MacOS/Other")),
+        None
+    );
 }
 
 #[test]

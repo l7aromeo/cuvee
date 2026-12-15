@@ -7,7 +7,9 @@
 //!
 //! - Wine's `ntdll.so` adds it in `add_dynamic_environment`, from a table
 //!   of names, in every process. The entry is renamed `XINELOADER`, which
-//!   is the same length, so no code moves; the file is signed ad hoc.
+//!   is the same length, so no code moves; the file is signed ad hoc. The
+//!   x86_64 one is shared with the CPU switch and written through `ntdll`,
+//!   which keeps either switch's edits when the other turns.
 //! - CrossOver's launcher `bin/wine` sets it in the Mac environment, which
 //!   Wine copies into Windows. One line deletes it just before Wine
 //!   starts; `bin/wine` has read it by then, and keeps its own copy in
@@ -29,13 +31,14 @@
 
 use std::path::PathBuf;
 
+use crate::ntdll::{Ntdll, Part};
 use crate::patch::{self, Copies, Locator, Signer, Site, Target};
 use crate::pattern::Pattern;
 use crate::report::{FileReport, FileState, Outcome, Report};
 use crate::script::{self, Checker, Edit, Script, Side};
 
 /// The variable, as `ntdll.so` names it.
-const NAME: &[u8; 10] = b"WINELOADER";
+pub(crate) const NAME: &[u8; 10] = b"WINELOADER";
 /// The same-length name it is renamed to, which no program reads for the
 /// loader's path.
 const HIDDEN: &[u8; 10] = b"XINELOADER";
@@ -126,7 +129,9 @@ pub(crate) fn dbghelp_layouts() -> Vec<Vec<Site>> {
 /// The files of one CrossOver install that hide the variable.
 #[derive(Debug, Clone)]
 pub(crate) struct Files {
-    /// `ntdll.so` and `dbghelp.dll` of each build.
+    /// The x86_64 `ntdll.so`, which the CPU switch edits too.
+    pub ntdll: Ntdll,
+    /// The arm64 `ntdll.so` and `dbghelp.dll` of each build present.
     pub binaries: Vec<Target>,
     pub script: Script,
 }
@@ -135,29 +140,25 @@ impl Files {
     /// Every file written and every kept original, for the checks that
     /// they may be.
     pub(crate) fn paths(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let mut existing: Vec<PathBuf> = self
-            .binaries
-            .iter()
-            .map(|t| t.installed.binary.clone())
+        let mut existing: Vec<PathBuf> = std::iter::once(self.ntdll.installed.clone())
+            .chain(self.binaries.iter().map(|t| t.installed.binary.clone()))
             .collect();
         existing.push(self.script.installed.clone());
-        let mut created: Vec<PathBuf> = self
-            .binaries
-            .iter()
-            .map(|t| t.keep.binary.clone())
+        let mut created: Vec<PathBuf> = std::iter::once(self.ntdll.keep.clone())
+            .chain(self.binaries.iter().map(|t| t.keep.binary.clone()))
             .collect();
         created.push(self.script.keep.clone());
         (existing, created)
     }
 }
 
-/// What each file holds now.
+/// What each file holds now: the x86_64 `ntdll.so`, the other binaries,
+/// then the launcher.
 pub(crate) fn status(files: &Files, signer: &dyn Signer) -> Report {
-    let mut reports: Vec<FileReport> = files
-        .binaries
-        .iter()
-        .map(|t| patch::status(t, signer))
-        .collect();
+    let mut reports: Vec<FileReport> =
+        std::iter::once(files.ntdll.status(Part::Wineloader, signer))
+            .chain(files.binaries.iter().map(|t| patch::status(t, signer)))
+            .collect();
     reports.push(script::status(
         &files.script,
         script::EDITS,
@@ -178,25 +179,24 @@ pub(crate) fn set(
     let now = status(files, signer);
     let refusals = if hidden {
         let mut refusals = unknown(&now.files);
-        refusals.extend(cannot_keep(files));
+        refusals.extend(cannot_keep(files, signer));
         refusals
     } else {
-        cannot_put_back(files, &now.files)
+        cannot_put_back(files, &now.files, signer)
     };
     if !refusals.is_empty() {
         return refused(now.files, &refusals);
     }
-    let mut reports: Vec<FileReport> = files
-        .binaries
-        .iter()
-        .map(|t| {
-            if hidden {
-                patch::apply(t, signer)
-            } else {
-                patch::restore(t, signer)
-            }
-        })
-        .collect();
+    let mut reports: Vec<FileReport> =
+        std::iter::once(files.ntdll.set(Part::Wineloader, hidden, signer))
+            .chain(files.binaries.iter().map(|t| {
+                if hidden {
+                    patch::apply(t, signer)
+                } else {
+                    patch::restore(t, signer)
+                }
+            }))
+            .collect();
     reports.push(script::set(
         &files.script,
         script::EDITS,
@@ -231,33 +231,52 @@ fn unknown(files: &[FileReport]) -> Vec<(usize, String)> {
 }
 
 /// Why each file whose original cannot be kept stops the hide, by its
-/// index: a kept file that must not be lost is in the way.
-fn cannot_keep(files: &Files) -> Vec<(usize, String)> {
+/// index: a kept file that must not be lost is in the way. `ntdll.so`
+/// says why in a whole sentence of its own.
+fn cannot_keep(files: &Files, signer: &dyn Signer) -> Vec<(usize, String)> {
     let mut refusals: Vec<(usize, String)> = files
         .binaries
         .iter()
         .enumerate()
         .filter_map(|(i, target)| {
             let data = crate::fsx::fs::read(&target.installed.binary).ok()?;
-            patch::keep_refusal(target, data).map(|reason| (i, reason))
+            patch::keep_refusal(target, data).map(|reason| (i + 1, reason))
         })
         .collect();
     if let Some(reason) =
         script::keep_refusal(&files.script, script::EDITS, script::LAUNCHER_EDIT_INDEX)
     {
-        refusals.push((files.binaries.len(), reason));
+        refusals.push((files.binaries.len() + 1, reason));
     }
-    refusals
+    let mut refusals: Vec<(usize, String)> = refusals
         .into_iter()
         .map(|(i, reason)| (i, format!("{reason} Nothing was changed.")))
-        .collect()
+        .collect();
+    if let Some(reason) = files.ntdll.refusal(Part::Wineloader, true, signer) {
+        refusals.insert(0, (0, reason));
+    }
+    refusals
 }
 
 /// Why each hidden file that cannot be put back stops the undo, by its
 /// index: it has no kept original of its build.
-fn cannot_put_back(files: &Files, now: &[FileReport]) -> Vec<(usize, String)> {
+fn cannot_put_back(files: &Files, now: &[FileReport], signer: &dyn Signer) -> Vec<(usize, String)> {
     let mut refusals = Vec::new();
-    for (i, (target, report)) in files.binaries.iter().zip(now).enumerate() {
+    let shown = |report: Option<&FileReport>| {
+        report.is_none_or(|r| {
+            matches!(
+                r.before,
+                FileState::Original | FileState::Missing | FileState::Unrecognised { .. }
+            )
+        })
+    };
+    if !shown(now.first())
+        && let Some(reason) = files.ntdll.refusal(Part::Wineloader, false, signer)
+    {
+        refusals.push((0, reason));
+    }
+    for (i, (target, report)) in files.binaries.iter().zip(now.iter().skip(1)).enumerate() {
+        let i = i + 1;
         if matches!(
             report.before,
             FileState::Original | FileState::Missing | FileState::Unrecognised { .. }
@@ -269,7 +288,7 @@ fn cannot_put_back(files: &Files, now: &[FileReport]) -> Vec<(usize, String)> {
             refusals.push((i, format!("{reason} Nothing was changed.")));
         }
     }
-    let i = files.binaries.len();
+    let i = files.binaries.len() + 1;
     if let Some(report) = now.get(i)
         && report.before == FileState::Patched
         && let Err(reason) = script::restorable(&files.script, script::EDITS)

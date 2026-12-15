@@ -182,6 +182,9 @@ pub struct Runner {
     /// The launcher script's patch that starts launcher apps with the
     /// bottle's variables; absent for Yaagl, which has no launcher apps.
     pub launcher_env: Option<Report>,
+    /// Wine's ntdll.so and Cuvee's library beside it, which fill in the CPU
+    /// features Rosetta lacks for Intel bottles; absent for Yaagl.
+    pub cpu_features: Option<Report>,
     /// Reasons a job on this runner would be refused right now.
     pub blockers: Vec<Blocker>,
 }
