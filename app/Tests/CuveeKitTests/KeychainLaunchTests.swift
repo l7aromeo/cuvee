@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 
 @testable import CuveeKit
@@ -21,6 +22,7 @@ final class HeldSessionStore: SessionStore, @unchecked Sendable {
     private let lock = NSLock()
     private var readOnMain: Bool?
     private var answered = false
+    private var waitingForRead: [CheckedContinuation<Void, Never>] = []
 
     init(_ session: AppleSession?, limit: Duration = .seconds(2)) {
         self.session = session
@@ -34,9 +36,26 @@ final class HeldSessionStore: SessionStore, @unchecked Sendable {
 
     func letThrough() { gate.signal() }
 
+    /// Returns once the read has started, however long that takes.
+    func readStarted() async {
+        await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+            let already = lock.withLock {
+                if readOnMain != nil { return true }
+                waitingForRead.append(started)
+                return false
+            }
+            if already { started.resume() }
+        }
+    }
+
     func load() throws -> AppleSession? {
         let onMain = Thread.isMainThread
-        lock.withLock { readOnMain = onMain }
+        let waiting = lock.withLock {
+            readOnMain = onMain
+            defer { waitingForRead = [] }
+            return waitingForRead
+        }
+        for started in waiting { started.resume() }
         if onMain {
             let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
             _ = gate.wait(timeout: .now() + seconds)
@@ -58,30 +77,43 @@ private func model(_ store: any SessionStore, patience: Duration = AppModel.keyc
         termsStore: MemoryTermsStore(accepted: true), isSampleData: true, keychainPatience: patience)
 }
 
+/// Returns once `condition` holds, checking it again each time a model
+/// property it reads changes. A background task that is slow only makes it
+/// wait longer; a state that never comes is caught by the test's
+/// `waitLimit`.
 @MainActor
-private func eventually(within limit: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
-    let end = ContinuousClock.now + limit
+private func until(_ condition: @escaping @MainActor () -> Bool) async {
     while !condition() {
-        if ContinuousClock.now > end { return false }
-        try? await Task.sleep(for: .milliseconds(5))
+        await withCheckedContinuation { (changed: CheckedContinuation<Void, Never>) in
+            withObservationTracking {
+                _ = condition()
+            } onChange: {
+                changed.resume()
+            }
+        }
     }
-    return true
 }
 
-@Test @MainActor func theWindowIsUsableWhileTheKeychainHoldsTheSession() async throws {
+/// How long a test may wait for a state before it fails: far beyond any
+/// machine's slowness, short enough to end a run whose state never comes.
+private let waitLimit = TimeLimitTrait.timeLimit(.minutes(1))
+
+@Test(waitLimit) @MainActor func theWindowIsUsableWhileTheKeychainHoldsTheSession() async throws {
     let store = HeldSessionStore(PreviewEngine.madeUpSession)
     let model = model(store)
     // Made without waiting for the read, which runs off the main thread.
     #expect(!store.hasAnswered)
     #expect(model.sessionCheck == .checking)
-    #expect(await eventually { store.wasReadOnMain != nil })
+    await store.readStarted()
     #expect(store.wasReadOnMain == false)
 
     let check = Task { await model.refresh() }
-    #expect(await eventually { model.detection.value != nil && !model.runners.isEmpty })
+    // refresh() lists the runners and marks detection loaded in one step.
+    await until { model.detection.value != nil && !model.runners.isEmpty }
     // Nothing that needs the session acts, and no state is assumed.
     #expect(model.appleSession == nil)
     #expect(model.gptkVersions == .idle)
+    // Asked before the Keychain answers, a sign-in opens nothing.
     model.requestSignIn()
     #expect(!model.isSignInRequested)
     #expect(!store.hasAnswered)
@@ -95,11 +127,11 @@ private func eventually(within limit: Duration = .seconds(5), _ condition: () ->
     #expect(model.gptkVersions.value != nil)
 }
 
-@Test @MainActor func aKeychainSlowerThanAMomentIsSaidToBeWaited() async {
+@Test(waitLimit) @MainActor func aKeychainSlowerThanAMomentIsSaidToBeWaited() async {
     let store = HeldSessionStore(nil)
     let model = model(store, patience: .milliseconds(20))
     #expect(model.accountStatus == nil)
-    #expect(await eventually { model.sessionCheck == .waitingForKeychain })
+    await until { model.sessionCheck == .waitingForKeychain }
     #expect(model.accountStatus == "Waiting for Keychain access…")
     store.letThrough()
     await model.sessionLoaded()
@@ -118,14 +150,14 @@ private func eventually(within limit: Duration = .seconds(5), _ condition: () ->
     #expect(model.accountStatus == "Signed in")
 }
 
-@Test @MainActor func signedOutShowsOnlyOnceTheKeychainSaysSo() async {
+@Test(waitLimit) @MainActor func signedOutShowsOnlyOnceTheKeychainSaysSo() async {
     let store = HeldSessionStore(nil)
     let model = model(store)
     #expect(model.accountStatus == nil)
     // The runners load while the Keychain still holds the read, so the
     // ticked CrossOver is one GPTK's install would ask Apple for.
     let check = Task { await model.refresh() }
-    #expect(await eventually { !model.runners.isEmpty })
+    await until { !model.runners.isEmpty }
     model.setSelected(true, Sample.crossOverPreview, in: .gptk)
     #expect(model.applyBlockedReason == AppModel.waitingForKeychain)
     store.letThrough()
