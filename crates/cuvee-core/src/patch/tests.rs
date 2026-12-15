@@ -994,3 +994,69 @@ fn a_universal_file_whose_sites_miss_a_slice_is_not_judged_by_the_others() {
         }
     );
 }
+
+/// Takes the signature off `path`, as `codesign --remove-signature` does.
+fn remove_signature(path: &Path) {
+    let status = std::process::Command::new(crate::fsx::CODESIGN)
+        .arg("--remove-signature")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "codesign --remove-signature failed");
+}
+
+#[test]
+fn a_patched_file_whose_signature_was_removed_is_restored() {
+    let s = Setup::plain(&original());
+    let signer = FakeSigner::default();
+    assert_eq!(apply(&s.target, &signer).after, FileState::Patched);
+    let removed = crate::macho::testing::unsigned(&s.installed());
+    fs::write(&s.target.installed.binary, &removed).unwrap();
+    let report = restore(&s.target, &signer);
+    assert_eq!(report.before, FileState::PatchedUnsigned, "{report:?}");
+    assert_eq!(
+        report.outcome,
+        Outcome::Restored {
+            signature_verified: true
+        },
+        "{report:?}"
+    );
+    assert_eq!(s.installed(), original());
+}
+
+#[test]
+fn a_universal_file_whose_signature_was_removed_is_restored() {
+    use crate::identity::GpuIdentity;
+    let original = universal_d3dmetal();
+    let s = Setup::plain(&original);
+    let mut target = s.target.clone();
+    target.layouts = vec![crate::sites::d3dmetal_4b4(&GpuIdentity::CROSSOVER, &[]).unwrap()];
+    assert_eq!(apply(&target, &Codesign).after, FileState::Patched);
+    remove_signature(&target.installed.binary);
+    let report = restore(&target, &Codesign);
+    assert_eq!(report.before, FileState::PatchedUnsigned, "{report:?}");
+    assert_eq!(
+        report.outcome,
+        Outcome::Restored {
+            signature_verified: true
+        },
+        "{report:?}"
+    );
+    assert_eq!(s.installed(), original);
+    Codesign.verify(&target.installed.binary).unwrap();
+}
+
+#[test]
+fn a_file_whose_signature_was_removed_and_that_differs_elsewhere_is_refused() {
+    let installed = crate::macho::testing::unsigned(&build(&CURR_A, b"CURR", 1, b"adhoc"));
+    let s = Setup::plain(&installed);
+    s.put_kept(&s.target.keep, &original());
+    let Outcome::Refused { reason } = restore(&s.target, &FakeSigner::default()).outcome else {
+        panic!("restored onto another build");
+    };
+    assert!(
+        reason.contains("section __TEXT,__text differs outside the patch sites"),
+        "{reason}"
+    );
+    assert_eq!(s.installed(), installed);
+}
