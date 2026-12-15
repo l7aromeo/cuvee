@@ -1,15 +1,16 @@
 import Foundation
 
 /// The switches of a CrossOver's Game compatibility row, each a patch of
-/// CrossOver's own files: hiding WINELOADER from games, and starting
-/// launcher apps with the bottle's variables. A switch reads on only when
+/// CrossOver's own files: hiding WINELOADER from games, starting launcher
+/// apps with the bottle's variables, and filling in the CPU features
+/// Rosetta lacks. A switch reads on only when
 /// its patch is whole (its badge reads Patched); turning it away from what
 /// the disk holds queues the change as a row is ticked, and turning it back
 /// drops it. Partly patched and Not signed read off, so turning it on
 /// completes or signs again.
 extension AppModel {
     /// The sections the Game compatibility row shows as switches, in order.
-    public static let switchSections: [PatchSection] = [.wineloader, .launcherEnv]
+    nonisolated public static let switchSections: [PatchSection] = [.wineloader, .launcherEnv, .cpuFeatures]
 
     /// What the disk holds of `section`'s patch in `runner`; nil where the
     /// patch is not offered, as for Yaagl, or `section` is no switch.
@@ -17,6 +18,7 @@ extension AppModel {
         switch section {
         case .wineloader: runner.wineloader
         case .launcherEnv: runner.launcherEnv
+        case .cpuFeatures: runner.cpuFeatures
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -71,6 +73,7 @@ extension AppModel {
         return switch section {
         case .wineloader: .setWineloaderHidden(runner: runner.path, hidden: on)
         case .launcherEnv: .setLauncherEnv(runner: runner.path, on: on)
+        case .cpuFeatures: .setCPUFeatures(runner: runner.path, on: on)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -81,6 +84,7 @@ extension AppModel {
         switch section {
         case .wineloader: .setWineloaderHidden(runner: runner, hidden: false)
         case .launcherEnv: .setLauncherEnv(runner: runner, on: false)
+        case .cpuFeatures: .setCPUFeatures(runner: runner, on: false)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -106,6 +110,8 @@ extension AppModel {
     nonisolated public static let wineloaderNotFound = "Its ntdll.so and launcher were not found."
     nonisolated public static let launcherEnvCrossOverOnly = "Only CrossOver has launcher apps."
     nonisolated public static let launcherEnvNotFound = "Its launcher, bin/wine, was not found."
+    nonisolated public static let cpuFeaturesCrossOverOnly = "Only CrossOver's Intel bottles can load Cuvee's library."
+    nonisolated public static let cpuFeaturesNotFound = "Its Intel ntdll.so was not found."
 }
 
 /// What a switch's lines say, by section.
@@ -120,6 +126,12 @@ private struct SwitchWords {
             complete = turnOn
             crossOverOnly = AppModel.launcherEnvCrossOverOnly
             notFound = AppModel.launcherEnvNotFound
+        case .cpuFeatures:
+            turnOn = "fill in the CPU features Rosetta lacks"
+            turnOff = "stop filling in CPU features, putting back CrossOver's own ntdll.so"
+            complete = turnOn
+            crossOverOnly = AppModel.cpuFeaturesCrossOverOnly
+            notFound = AppModel.cpuFeaturesNotFound
         case .wineloader, .wine, .gptk, .dxmt:
             turnOn = "hide WINELOADER from games"
             turnOff = "show WINELOADER to games again, putting back CrossOver's own files"

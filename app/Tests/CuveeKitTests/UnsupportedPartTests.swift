@@ -77,6 +77,20 @@ private let installedNVAPILine = "DXMT's NVAPI: not supported yet, installed as 
             == "CrossOver 26.3's Wine: not supported yet, left as shipped. It tells games the Apple GPU.")
 }
 
+@Test(arguments: [
+    (
+        "it has no room for the library's load command",
+        "ntdll.so: not supported yet, left as shipped. It has no room for the library's load command."
+    ),
+    (
+        "its NtGetContextThread is not one Cuvee knows",
+        "ntdll.so: not supported yet, left as shipped. Its NtGetContextThread is not one Cuvee knows."
+    ),
+])
+func aSwitchsFileTakesTheEnginesReasonAsItsSecondSentence(_ reason: String, _ line: String) {
+    #expect(UnsupportedPart.leftAsShipped("ntdll.so", because: reason) == line)
+}
+
 @Test func aPartIsNamedByItsRunnersReleaseOrItsGPTKFolder() {
     let crossOver = Runner(
         kind: .crossover, name: "CrossOver", path: Sample.crossOver, version: "26.3.0.41562", wine: .original)

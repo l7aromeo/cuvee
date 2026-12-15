@@ -57,6 +57,13 @@ public struct UnsupportedPart: Sendable, Hashable {
         file.map { "\(part) is not supported yet: \($0.file): \($0.detail)" }
     }
 
+    /// The line for `file`, which a switch would change in a build Cuvee
+    /// does not know, with the engine's `reason`, a clause such as "it has
+    /// no room for the library's load command", as its second sentence.
+    public static func leftAsShipped(_ file: String, because reason: String) -> String {
+        "\(file): \(leftAsShipped) \(reason.prefix(1).uppercased())\(reason.dropFirst())."
+    }
+
     /// The Wine of `runner`, named with its release, as in "CrossOver
     /// 26.3's Wine".
     public static func wine(of runner: Runner) -> String {

@@ -52,7 +52,7 @@ extension AppModel {
         let dated: [(version: String, date: Date?)]
         let chosen: String?
         switch section {
-        case .wine, .wineloader, .launcherEnv:
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures:
             return .chosen(installed)
         case .gptk:
             dated = (gptkVersions.value ?? []).map { ($0.version, $0.published) }

@@ -204,7 +204,7 @@ private struct ComponentRow: View {
             if model.unavailableReason(.dxmt) == nil {
                 DXMTControls(model: model, runner: runner).padding(.leading, 22)
             }
-        case .wineloader, .launcherEnv:
+        case .wineloader, .launcherEnv, .cpuFeatures:
             EmptyView()
         }
     }
@@ -216,7 +216,7 @@ private struct ComponentRow: View {
         case .wine: "The graphics card games see"
         case .gptk: "D3DMetal for DirectX 11 and 12"
         case .dxmt: "DirectX 10 and 11 on Metal"
-        case .wineloader, .launcherEnv: GameCompatibilityRow.summary
+        case .wineloader, .launcherEnv, .cpuFeatures: GameCompatibilityRow.summary
         }
     }
 
@@ -227,13 +227,15 @@ private struct ComponentRow: View {
         case .dxmt: InfoText.dxmtInstall(restorable: runner.dxmtRestorable)
         case .wineloader: InfoText.wineloader
         case .launcherEnv: InfoText.launcherEnv
+        case .cpuFeatures: InfoText.cpuFeatures
         }
     }
 
     private var badge: StateBadge {
         switch section {
         case .wine: StateBadge.wine(runner.wine, as: model.patchedOtherCard(of: runner))
-        case .wineloader, .launcherEnv: StateBadge.gameSwitch(model.switchState(section, of: runner) ?? .missing)
+        case .wineloader, .launcherEnv, .cpuFeatures:
+            StateBadge.gameSwitch(model.switchState(section, of: runner) ?? .missing)
         case .gptk, .dxmt:
             StateBadge.component(
                 section == .gptk ? runner.gptk : runner.dxmt, in: section, of: runner.path, model: model)
@@ -250,7 +252,7 @@ private struct ComponentRow: View {
                 [BottleIdentityText.problem(model, runner) ?? model.wineNote(of: runner)].compactMap { $0 }
                 + model.identityLeftOut(of: runner)
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
-        case .gptk, .dxmt, .wineloader, .launcherEnv: return model.usageNote(of: runner, in: section)
+        case .gptk, .dxmt, .wineloader, .launcherEnv, .cpuFeatures: return model.usageNote(of: runner, in: section)
         }
     }
 
@@ -266,7 +268,7 @@ private struct ComponentRow: View {
             ].compactMap { $0 }
         case .dxmt:
             runner.dxmtNotes
-        case .wineloader, .launcherEnv:
+        case .wineloader, .launcherEnv, .cpuFeatures:
             []
         }
     }

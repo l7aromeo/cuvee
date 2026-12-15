@@ -44,7 +44,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
                 wineVersion: nil, wine: .missing,
                 wineParts: [WinePart("winemac.so", .missing), WinePart("win32u.so", .missing)],
                 gptk: .notApplicable, gptkFolders: [], dxmt: .absent, wineloader: .missing, launcherEnv: .missing,
-                blockers: [])
+                cpuFeatures: .missing, blockers: [])
         ])
 
     let bottles = try await world.engine.listBottles()
@@ -1084,4 +1084,80 @@ func aDXMTBuildsArmSideComesAcrossFromTheEngine(arm64: DxmtArmView?, expected: D
     #expect(BackendEngine.licence(.unlicensed) == .unlicensed)
     #expect(BackendEngine.licence(.agreed) == .agreed)
     #expect(BackendEngine.licence(.asks(build: "ab", rtf: rtf)) == .asks(build: "ab", rtf: rtf))
+}
+
+@Test(arguments: [
+    (PatchSummary.patched, PatchState.patched),
+    (.partlyPatched, .partlyPatched),
+    (.patchedUnsigned, .patchedUnsigned),
+    (.patchedEarlierIdentity, .patchedEarlierIdentity),
+    (.original, .original),
+    (.missing, .missing),
+])
+func theCPUStateComesAcrossAsTheEngineSummedItUp(_ summary: PatchSummary, _ state: PatchState) {
+    let mapped = BackendEngine.runner(cpuRunner(report(summary)))
+    #expect(mapped.cpuFeatures == state)
+    #expect(mapped.wineloader == .original)
+    #expect(mapped.launcherEnv == .original)
+}
+
+@Test func yaaglComesAcrossWithNoCPUSwitch() {
+    #expect(BackendEngine.runner(cpuRunner(nil)).cpuFeatures == nil)
+}
+
+/// The engine's summary of an ntdll.so it does not know names its label
+/// and reason; the switch's line names the file and gives the reason as
+/// a sentence of its own.
+@Test(arguments: [
+    (
+        "it has no room for the library's load command",
+        "ntdll.so: not supported yet, left as shipped. It has no room for the library's load command."
+    ),
+    (
+        "it was changed without its original being kept, so this switch could not be turned off again",
+        "ntdll.so: not supported yet, left as shipped. It was changed without its original being kept, "
+            + "so this switch could not be turned off again."
+    ),
+])
+func anNtdllTheEngineDoesNotKnowReadsAsTheLineOfAnUnsupportedPart(_ reason: String, _ line: String) {
+    let ntdll = FileReport(
+        label: "ntdll.so (x86_64)", path: "/Apps/CrossOver.app/Contents/SharedSupport/lib/wine/x86_64-unix/ntdll.so",
+        before: .unrecognised(reason: reason), after: .unrecognised(reason: reason), outcome: .unchanged)
+    let library = FileReport(
+        label: "cuvee.dylib", path: "/Apps/CrossOver.app/Contents/SharedSupport/lib/wine/x86_64-unix/cuvee.dylib",
+        before: .missing, after: .missing, outcome: .unchanged)
+    let summary = PatchSummary.unsupported(reason: "ntdll.so (x86_64): \(reason)")
+    let mapped = BackendEngine.runner(cpuRunner(report(summary, files: [ntdll, library])))
+    #expect(mapped.cpuFeatures == .unsupported(reason: line))
+}
+
+/// An unsupported summary with no file the engine did not know, as when
+/// one of its files is gone, keeps the engine's own words.
+@Test func anUnsupportedCPUSummaryWithNoUnknownFileKeepsTheEnginesWords() {
+    let reason = "cuvee.dylib was not found at /Apps/CrossOver.app/cuvee.dylib"
+    let mapped = BackendEngine.runner(cpuRunner(report(.unsupported(reason: reason))))
+    #expect(mapped.cpuFeatures == .unsupported(reason: reason))
+}
+
+@Test(arguments: [
+    (true, "Filling in the CPU features Rosetta lacks"),
+    (false, "Leaving the CPU features as Rosetta has them"),
+])
+func theCPUJobReachesTheEngineAsQueued(_ on: Bool, _ step: String) async throws {
+    let world = try MadeUpWorld()
+    try world.addCrossOver()
+    let (events, error) = await drain(world.engine.run(.setCPUFeatures(runner: world.crossOver, on: on)))
+    #expect(error == nil)
+    #expect(events.first == .step(step))
+    #expect(events.contains { if case .finished(world.crossOver, _) = $0 { true } else { false } })
+}
+
+/// A CrossOver whose CPU patch is `cpu`, its other switches as it ships
+/// them; nil `cpu` stands for Yaagl's, which has none.
+private func cpuRunner(_ cpu: PatchReport?) -> CuveeBackend.Runner {
+    CuveeBackend.Runner(
+        kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "26.3.0.1", wineVersion: "11.0",
+        wine: report(.original), card: nil, earlierCard: nil, gptk: [], dxmtPresent: false, armBottles: false,
+        d3dmetalInArm: false, renderBackend: nil, wineloader: report(.original), launcherEnv: report(.original),
+        cpuFeatures: cpu, blockers: [])
 }

@@ -3,7 +3,8 @@ import XCTest
 
 /// A CrossOver's Game compatibility row sits right below GPU identity, its
 /// title alone at the rows' left edge. Each of its switches, which hide
-/// WINELOADER and start launcher apps with the bottle's variables, carries
+/// WINELOADER, start launcher apps with the bottle's variables and fill in
+/// the CPU features Rosetta lacks, carries
 /// its own name, reads on only where its patch is whole, has its own badge
 /// saying what the engine read in each state a sample disk holds, and its
 /// own line. Why a held switch cannot be turned comes from the model, whose
@@ -26,6 +27,12 @@ final class GameCompatibilityTests: UITestCase {
         name: "Start launcher apps with the bottle's variables", toggle: AccessibilityID.launcherEnvSwitch,
         badge: AccessibilityID.launcherEnvBadge, line: AccessibilityID.launcherEnvLine,
         queued: "Queued to start launcher apps with the bottle's variables.")
+    static let cpuFeatures = Switch(
+        name: "Fill in CPU features Rosetta lacks", toggle: AccessibilityID.cpuFeaturesSwitch,
+        badge: AccessibilityID.cpuFeaturesBadge, line: AccessibilityID.cpuFeaturesLine,
+        queued: "Queued to fill in the CPU features Rosetta lacks.")
+    /// Every switch, in the row's order.
+    static let all = [wineloader, launcherEnv, cpuFeatures]
 
     static let crossOver = "CrossOver"
     /// The titles of the rows around Game compatibility.
@@ -46,26 +53,51 @@ final class GameCompatibilityTests: UITestCase {
     /// How a finished run's line reads when the engine noted nothing.
     static let done = "Done"
 
-    func testBothAreOffAndNotPatchedWhereCrossOverShipsThem() throws {
+    func testAllAreOffAndNotPatchedWhereCrossOverShipsThem() throws {
         let app = try launchListed()
         let row = try openRow(of: Self.preview, in: app)
-        try expect(Self.wineloader, in: row, of: Self.preview, on: false, badge: "Not patched")
-        try expect(Self.launcherEnv, in: row, of: Self.preview, on: false, badge: "Not patched")
+        for item in Self.all {
+            let toggle = try expect(item, in: row, of: Self.preview, on: false, badge: "Not patched")
+            XCTAssertTrue(toggle.isEnabled, "\(item.name) cannot be turned where CrossOver ships its files")
+        }
+        // The switches sit one under another, in the row's order.
+        let tops = Self.all.map { row.descendants(matching: .any).identified($0.toggle).frame.minY }
+        XCTAssertEqual(tops, tops.sorted(), "the switches are not in the row's order")
     }
 
-    func testBothAreOnAndPatchedWhereCuveeChangedThem() throws {
+    func testAllAreOnAndPatchedWhereCuveeChangedThem() throws {
         let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
         let row = try openRow(of: Self.preview, in: app)
-        try expect(Self.wineloader, in: row, of: Self.preview, on: true, badge: "Patched")
-        try expect(Self.launcherEnv, in: row, of: Self.preview, on: true, badge: "Patched")
+        for item in Self.all { try expect(item, in: row, of: Self.preview, on: true, badge: "Patched") }
     }
 
-    func testWineloaderIsOffWhereAFileIsUnsignedOrStillShowsIt() throws {
+    /// allStates runs CrossOver: its CPU switch, whose ntdll.so is left
+    /// unsigned there, reads off and waits until CrossOver quits.
+    func testARunningCrossOverHoldsItsCPUSwitch() throws {
         let app = try launchListed(["--sample=allStates"], runners: Self.allStatesRunners)
-        let crossOver = try openRow(of: Self.crossOver, in: app)
-        try expect(Self.wineloader, in: crossOver, of: Self.crossOver, on: false, badge: "Not signed")
-        let preview = try openRow(of: Self.preview, in: app)
-        try expect(Self.wineloader, in: preview, of: Self.preview, on: false, badge: "Partly patched")
+        let row = try openRow(of: Self.crossOver, in: app)
+        let held = try expect(Self.cpuFeatures, in: row, of: Self.crossOver, on: false, badge: "Not signed")
+        XCTAssertFalse(held.isEnabled, "the CPU switch of a running CrossOver can be turned")
+    }
+
+    /// cpuNotSigned leaves CrossOver Preview's ntdll.so unsigned with nothing
+    /// running: the CPU switch reads off and turns on to sign it again.
+    func testTheCPUSwitchIsOffAndTurnsOnWhereItsNtdllIsUnsigned() throws {
+        let app = try launchListed(["--sample=cpuNotSigned"])
+        let row = try openRow(of: Self.preview, in: app)
+        let unsigned = try expect(Self.cpuFeatures, in: row, of: Self.preview, on: false, badge: "Not signed")
+        XCTAssertTrue(unsigned.isEnabled, "the CPU switch cannot be turned over an unsigned ntdll.so")
+        try expectQueued(Self.cpuFeatures, in: row, app: app)
+    }
+
+    /// allStates gives CrossOver Preview a library an earlier Cuvee wrote:
+    /// the CPU switch reads off and turns on to write the current one.
+    func testTheCPUSwitchIsOffAndTurnsOnWhereItsLibraryIsAnEarlierOne() throws {
+        let app = try launchListed(["--sample=allStates"], runners: Self.allStatesRunners)
+        let row = try openRow(of: Self.preview, in: app)
+        let earlier = try expect(Self.cpuFeatures, in: row, of: Self.preview, on: false, badge: "Earlier version")
+        XCTAssertTrue(earlier.isEnabled, "the CPU switch cannot be turned over an earlier library")
+        try expectQueued(Self.cpuFeatures, in: row, app: app)
     }
 
     /// CrossOver Preview's launcher in armBottles holds the block Cuvee 0.3.0
@@ -92,6 +124,23 @@ final class GameCompatibilityTests: UITestCase {
         XCTAssertTrue(free.isEnabled, "the WINELOADER switch is held by the launcher's")
     }
 
+    /// unsupportedBuild's ntdll.so has an NtGetContextThread Cuvee does not
+    /// know: the CPU switch cannot be turned and its line says why, in the
+    /// words an unsupported part has.
+    func testTheCPUSwitchSaysWhyItCannotBeTurnedOnAnNtdllCuveeDoesNotKnow() throws {
+        let app = try launchListed(["--sample=unsupportedBuild"], runners: [Self.crossOver])
+        let row = try openRow(of: Self.crossOver, in: app)
+        let toggle = try expect(
+            Self.cpuFeatures, in: row, of: Self.crossOver, on: false, badge: "Build not supported")
+        XCTAssertFalse(toggle.isEnabled, "the CPU switch can be turned on an ntdll.so Cuvee does not know")
+        let line = row.descendants(matching: .any).identified(Self.cpuFeatures.line)
+        XCTAssertTrue(
+            line.staticTexts.showing(
+                "ntdll.so: not supported yet, left as shipped. Its NtGetContextThread is not one Cuvee knows."
+            ).waitForExistence(timeout: Self.timeout),
+            "the held CPU switch does not say why")
+    }
+
     func testNeitherCanBeTurnedOnABuildCuveeDoesNotKnowWhereItsFilesAreUnknown() throws {
         let app = try launchListed(["--sample=unsupportedBuild"], runners: [Self.crossOver])
         let row = try openRow(of: Self.crossOver, in: app)
@@ -102,13 +151,13 @@ final class GameCompatibilityTests: UITestCase {
         XCTAssertTrue(launcher.isEnabled, "the launcher switch is held by an unknown Wine")
     }
 
-    func testTurningBothQueuesALineUnderEach() throws {
+    func testTurningEachQueuesALineUnderEach() throws {
         let app = try launchListed()
         let row = try openRow(of: Self.preview, in: app)
-        for item in [Self.wineloader, Self.launcherEnv] {
+        for item in Self.all {
             clickInView(row.descendants(matching: .any).identified(item.toggle), in: app)
         }
-        for item in [Self.wineloader, Self.launcherEnv] {
+        for item in Self.all {
             let line = row.descendants(matching: .any).identified(item.line)
             XCTAssertTrue(line.waitForExistence(timeout: Self.timeout), "no line under \(item.name)")
             XCTAssertTrue(line.staticTexts.showing(item.queued).exists, "\(item.name)'s line")
@@ -118,21 +167,51 @@ final class GameCompatibilityTests: UITestCase {
     }
 
     func testApplySaysDoneOnlyUnderTheSwitchThatChanged() throws {
+        try applyOnly(Self.launcherEnv)
+    }
+
+    /// The CPU switch's Apply runs the engine on the disk's copy of
+    /// CrossOver Preview, with the sample's made-up library.
+    func testApplyFillsInCPUFeaturesAndSaysDoneOnlyThere() throws {
+        try applyOnly(Self.cpuFeatures)
+    }
+
+    /// Turns `item` alone on CrossOver Preview as it ships and applies:
+    /// Done under it and its badge reads Patched; the others keep no line
+    /// and read Not patched.
+    private func applyOnly(_ item: Switch, line: UInt = #line) throws {
         let app = try launchListed()
         let row = try openRow(of: Self.preview, in: app)
-        clickInView(row.descendants(matching: .any).identified(Self.launcherEnv.toggle), in: app)
+        clickInView(row.descendants(matching: .any).identified(item.toggle), in: app)
         app.buttons.labeled("Apply").click()
-        let line = row.descendants(matching: .any).identified(Self.launcherEnv.line)
+        let note = row.descendants(matching: .any).identified(item.line)
         XCTAssertTrue(
-            line.staticTexts.showing(Self.done).waitForExistence(timeout: Self.timeout),
-            "no Done under the launcher switch")
-        let badge = row.descendants(matching: .any).identified(Self.launcherEnv.badge)
-        XCTAssertTrue(wait { badge.value as? String == "Patched" }, "the launcher badge does not read the disk again")
-        XCTAssertFalse(
-            row.descendants(matching: .any).identified(Self.wineloader.line).exists,
-            "the WINELOADER switch, which did not change, has a line")
+            note.staticTexts.showing(Self.done).waitForExistence(timeout: Self.timeout),
+            "no Done under \(item.name)", line: line)
+        let badge = row.descendants(matching: .any).identified(item.badge)
+        XCTAssertTrue(
+            wait { badge.value as? String == "Patched" }, "\(item.name)'s badge does not read the disk again",
+            line: line)
+        for other in Self.all where other.toggle != item.toggle {
+            XCTAssertFalse(
+                row.descendants(matching: .any).identified(other.line).exists,
+                "\(other.name), which did not change, has a line", line: line)
+            XCTAssertEqual(
+                row.descendants(matching: .any).identified(other.badge).value as? String, "Not patched",
+                "\(other.name)'s badge", line: line)
+        }
+    }
+
+    /// Turns `item` on and checks its queued line and position.
+    private func expectQueued(_ item: Switch, in row: XCUIElement, app: XCUIApplication, line: UInt = #line) throws {
+        clickInView(row.descendants(matching: .any).identified(item.toggle), in: app)
+        let note = row.descendants(matching: .any).identified(item.line)
+        XCTAssertTrue(
+            note.staticTexts.showing(item.queued).waitForExistence(timeout: Self.timeout),
+            "\(item.name) queues no line", line: line)
         XCTAssertEqual(
-            row.descendants(matching: .any).identified(Self.wineloader.badge).value as? String, "Not patched")
+            row.descendants(matching: .any).identified(item.toggle).value as? Int, 1,
+            "\(item.name) does not show its queued change", line: line)
     }
 
     /// Opens `runner`'s page and returns its Game compatibility row, after

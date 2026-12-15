@@ -124,6 +124,23 @@ enum InfoText {
         turning the switch on writes the current one.
         """
 
+    static let cpuFeatures = """
+        Rosetta runs an Intel bottle's programs on a CPU no real Intel or AMD one matches: it does not \
+        announce some features it has, stops a program at a few instructions a real CPU runs, reports \
+        some faults differently, and never fires a hardware breakpoint. Copy protection that checks \
+        the CPU against real hardware then refuses to start or crashes.
+
+        With Fill in CPU features Rosetta lacks turned on, Cuvee adds a load command for its own \
+        library to CrossOver's Intel ntdll.so, signed again, so every Wine program of an Intel bottle \
+        loads it. The library announces CLFLUSHOPT, PREFETCHW, CLWB and RDPID, runs the few \
+        instructions Rosetta lacks, reports faults as Windows does and makes hardware breakpoints \
+        fire. Each instruction it runs costs about 18 µs, and a breakpoint makes the code on its \
+        page slow. Arm bottles are not affected.
+
+        Until a change is queued, the switch shows what ntdll.so holds now. Turning it off puts \
+        CrossOver's own ntdll.so back, keeping WINELOADER hidden if it is, and removes the library.
+        """
+
     static let dxmtD3D12 = """
         Also installs the build's d3d12.dll, DXMT's Direct3D 12 support, so Direct3D 12 games in DXMT \
         bottles use it. Only some builds include it; for the others this switch is off. DXMT builds it \
