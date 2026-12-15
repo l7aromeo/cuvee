@@ -1389,11 +1389,6 @@ fn written_dirs(targets: &[Target]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The report against the card whose identity every file of `kind` holds,
-/// with that card, by `report` against one identity; the report against the
-/// default card when no card is held. Other cards are forms the default
-/// card's targets know, so only a file patched as another card is read
-/// again.
 /// The report of a runner patch's job on `install`, told to `sink`.
 fn finished(sink: &dyn JobSink, install: &CrossOverInstall, report: Report) -> JobReport {
     log_files(sink, "", &report.files);
@@ -1411,6 +1406,11 @@ fn finished(sink: &dyn JobSink, install: &CrossOverInstall, report: Report) -> J
     }
 }
 
+/// The report against the card whose identity every file of `kind` holds,
+/// with that card, by `report` against one identity; the report against the
+/// default card when no card is held. Other cards are forms the default
+/// card's targets know, so only a file patched as another card is read
+/// again.
 fn by_card(
     kind: RunnerKind,
     report: impl Fn(&GpuIdentity) -> Result<Report>,
