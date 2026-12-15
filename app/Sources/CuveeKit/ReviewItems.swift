@@ -86,7 +86,7 @@ extension AppModel {
     static let launcherEnvPutsBack = "Puts back CrossOver's own launcher, keeping any other change Cuvee made to it."
     static let cpuFeaturesFills =
         "Has every Intel bottle's programs see and run the CPU features Rosetta lacks, "
-        + "so copy protection that checks the CPU starts."
+        + "as copy protection that checks the CPU expects."
     static let cpuFeaturesLeaves = "Leaves the CPU as Rosetta shows it again."
     static let cpuFeaturesChanges =
         "Adds a load command for Cuvee's library to CrossOver's Intel ntdll.so, signed again, "
