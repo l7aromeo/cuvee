@@ -149,3 +149,40 @@ fn arm_bottles_has_crossover_preview_s_launcher_as_cuvee_0_3_0_left_it() {
     );
     assert_eq!(launcher_env(runner(&runners, CROSSOVER)), Summary::Original);
 }
+
+#[test]
+fn arm_bottles_has_black_videos_fixed_beside_an_arm64_decoder_left_as_shipped() {
+    let (_dir, engine) = built("armBottles");
+    let runners = engine.runners();
+    let files = |name: &str| {
+        let report = runner(&runners, name).video_decoder.clone().unwrap();
+        let notes: Vec<_> = report
+            .files
+            .into_iter()
+            .map(|f| (f.label, f.note))
+            .collect();
+        (report.summary, notes)
+    };
+    let left = Some("Not supported yet, left as shipped.".into());
+    assert_eq!(
+        files(CROSSOVER_PREVIEW),
+        (
+            Summary::Patched,
+            vec![
+                ("winegstreamer.dll (x86_64)".into(), None),
+                ("winegstreamer.dll (i386)".into(), None),
+                ("winegstreamer.dll (arm64)".into(), left),
+            ]
+        )
+    );
+    assert_eq!(
+        files(CROSSOVER),
+        (
+            Summary::Original,
+            vec![
+                ("winegstreamer.dll (x86_64)".into(), None),
+                ("winegstreamer.dll (i386)".into(), None),
+            ]
+        )
+    );
+}

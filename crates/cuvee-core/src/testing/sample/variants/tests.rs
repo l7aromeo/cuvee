@@ -5,7 +5,8 @@ use crate::github::GithubError;
 use crate::gptk::GptkSource;
 use crate::report::Summary;
 use crate::testing::sample::tests::{
-    bottles, built, cpu_features, cuvee_build, dxmt, launcher_env, names, runner, wineloader,
+    bottles, built, cpu_features, cuvee_build, dxmt, launcher_env, names, runner, video_decoder,
+    wineloader,
 };
 
 /// The main build's source, as the engine names one by its short commit.
@@ -128,6 +129,8 @@ fn two_crossovers_has_one_with_cuvee_s_gptk_and_one_with_cuvee_s_identity() {
     assert_eq!(launcher_env(crossover), Summary::Original);
     assert_eq!(cpu_features(preview), Summary::Patched);
     assert_eq!(cpu_features(crossover), Summary::Original);
+    assert_eq!(video_decoder(preview), Summary::Patched);
+    assert_eq!(video_decoder(crossover), Summary::Original);
 }
 
 #[test]

@@ -186,8 +186,8 @@ Cuvee changes files inside software you installed. Read this before using it.
 - **Runner files.** It patches binaries in the runner's app bundle and
   re-signs them ad hoc, and replaces its D3DMetal and DXMT folders. The
   runner's own signature no longer covers them.
-- **`dbghelp.dll`.** A Windows `dbghelp.dll` Cuvee changes loses
-  CodeWeavers' signature, which no longer matches it.
+- **`dbghelp.dll` and `winegstreamer.dll`.** Either Windows DLL, once Cuvee
+  changes it, loses CodeWeavers' signature, which no longer matches it.
 - **CrossOver's Intel `ntdll.so`** gets a load command for Cuvee's own
   library, `cuvee.dylib`, which goes beside it, so every Wine program of an
   Intel bottle runs it.

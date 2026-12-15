@@ -55,6 +55,7 @@ mod launcher_env;
     reason = "test support: a panic is the test's failure"
 )]
 pub mod testing;
+mod video_decoder;
 mod wineloader;
 mod winereg;
 mod yaagl;

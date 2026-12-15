@@ -10,6 +10,10 @@ pub(crate) struct Pattern(Vec<(u8, u8)>);
 /// A mask that keeps every bit of a byte.
 const WHOLE_BYTE: u8 = 0xFF;
 
+/// A byte of a [`Pattern::shape`] that may hold anything: no byte has this
+/// value.
+pub(crate) const ANY: u16 = 0x100;
+
 /// `want` with the bits `keep` frees cleared, so two patterns that match
 /// the same bytes are equal.
 fn held(want: u8, keep: u8) -> (u8, u8) {
@@ -31,6 +35,17 @@ impl Pattern {
                     let free = wildcards.iter().any(|w| w.contains(&i));
                     held(b, if free { 0 } else { WHOLE_BYTE })
                 })
+                .collect(),
+        )
+    }
+
+    /// Code as its bytes, with [`ANY`] where a build may hold another: the
+    /// displacements of calls, jumps and data.
+    pub(crate) fn shape(bytes: &[u16]) -> Self {
+        Pattern(
+            bytes
+                .iter()
+                .map(|&b| u8::try_from(b).map_or(held(0, 0), |b| held(b, WHOLE_BYTE)))
                 .collect(),
         )
     }
@@ -101,6 +116,15 @@ mod tests {
         assert!(p.matches_at(&[0xAA, 7, 9, 0xBB], 0));
         assert!(!p.matches_at(&[0xAA, 7, 9, 0xBC], 0));
         assert!(!p.matches_at(&[0xAB, 7, 9, 0xBB], 0));
+    }
+
+    #[test]
+    fn a_shape_holds_every_byte_but_the_ones_that_may_be_anything() {
+        let shape = Pattern::shape(&[0xFF, ANY, 0x00]);
+        assert_eq!(shape, Pattern::masked(&[0xFF, 0x12, 0x00], &wildcard(1..2)));
+        assert!(shape.matches_at(&[0xFF, 0x34, 0x00], 0));
+        assert!(!shape.matches_at(&[0xFE, 0x34, 0x00], 0));
+        assert!(!shape.matches_at(&[0xFF, 0x34, 0x01], 0));
     }
 
     #[test]

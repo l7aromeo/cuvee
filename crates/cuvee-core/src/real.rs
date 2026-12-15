@@ -33,8 +33,9 @@
 //!   4.0 beta 4 image, read in place, which the GPTK test installs from.
 //!
 //! The files that hide WINELOADER, the launcher the launcher variables go
-//! in, and the x86_64 ntdll.so the CPU switch edits are read in place from
-//! both CrossOver installs, and changed and put back on copies.
+//! in, the x86_64 ntdll.so the CPU switch edits and the winegstreamer.dll
+//! builds that fix black in-game videos are read in place from both
+//! CrossOver installs, and changed and put back on copies.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes.
@@ -2450,5 +2451,92 @@ fn cpu_features_are_filled_in_and_taken_out_on_copies_of_each_real_crossover() {
         // The install itself is as it was, with nothing beside it.
         assert_eq!(fs::read(&real.ntdll.installed).unwrap(), real_bytes);
         assert!(!real.library.exists());
+    }
+}
+
+/// Reads each real CrossOver's winegstreamer.dll builds in place and
+/// writes only copies of them, in a temporary folder: the x86 builds take
+/// the switch, change nowhere but at its sites and come back as shipped,
+/// and the arm64 one is left alone.
+#[test]
+fn black_in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover() {
+    use crate::patch::Codesign;
+    use crate::pe::same_build;
+    use crate::video_decoder::{self, Files};
+    for app in [real_app(), crossover_26_app()] {
+        if !have(
+            "video decoder on a real CrossOver",
+            std::slice::from_ref(&app),
+        ) {
+            continue;
+        }
+        let install = crate::crossover::inspect(&app).unwrap();
+        let dir = tempdir();
+        let paths = Paths::under_home(&dir.path().join("home"));
+        let real = install.video_decoder_files(&paths);
+        let shipped = video_decoder::status(&real, &Codesign);
+        if matches!(
+            shipped.summary,
+            Summary::Patched | Summary::PatchedUnsigned | Summary::PartlyPatched
+        ) {
+            eprintln!(
+                "SKIPPED video decoder: {} is changed already; name a CrossOver as shipped",
+                app.display()
+            );
+            continue;
+        }
+        assert_eq!(
+            shipped.summary,
+            Summary::Original,
+            "{}: {shipped:#?}",
+            app.display()
+        );
+        let copies = Files {
+            x86_64: copied(&real.x86_64, &app, dir.path()),
+            others: real
+                .others
+                .iter()
+                .map(|t| copied(t, &app, dir.path()))
+                .collect(),
+        };
+        let targets: Vec<_> = std::iter::once(&copies.x86_64)
+            .chain(&copies.others)
+            .collect();
+        let read_all = || -> Vec<Vec<u8>> {
+            targets
+                .iter()
+                .map(|t| fs::read(&t.installed.binary).unwrap())
+                .collect()
+        };
+        let before = read_all();
+        let on = video_decoder::set(&copies, true, &Codesign);
+        assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+        for ((target, original), now) in targets.iter().zip(&before).zip(read_all()) {
+            if target.layouts.is_empty() {
+                assert!(now == *original, "{} was changed", target.label);
+                continue;
+            }
+            assert!(!crate::authenticode::is_signed(&now), "{}", target.label);
+            let sites = Inspection::of_layouts(now.clone(), &target.layouts).site_ranges();
+            assert_eq!(sites.len(), 4, "{}", target.label);
+            assert_eq!(same_build(original, &now, &sites), Ok(()));
+            // Each site changed: leaving any one out shows a difference.
+            for i in 0..sites.len() {
+                let mut rest = sites.clone();
+                rest.remove(i);
+                assert!(
+                    same_build(original, &now, &rest).is_err(),
+                    "{}",
+                    target.label
+                );
+            }
+        }
+        let off = video_decoder::set(&copies, false, &Codesign);
+        assert_eq!(off.summary, Summary::Original, "{off:#?}");
+        assert!(
+            read_all() == before,
+            "{}: turning it off did not give back the shipped files",
+            app.display()
+        );
     }
 }

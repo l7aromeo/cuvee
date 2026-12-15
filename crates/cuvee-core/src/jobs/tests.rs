@@ -1420,3 +1420,120 @@ fn filling_in_cpu_features_is_for_crossover_only() {
         "{error:?}"
     );
 }
+
+/// Each build of winegstreamer.dll CrossOver 27 ships in `app`: x86_64,
+/// i386 and arm64.
+fn video_decoders(app: &Path) -> [Vec<u8>; 3] {
+    ["x86_64", "i386", "aarch64"].map(|arch| {
+        let dir = format!("Contents/SharedSupport/CrossOver/lib/wine/{arch}-windows");
+        fs::read(app.join(dir).join("winegstreamer.dll")).unwrap()
+    })
+}
+
+#[test]
+fn fixing_black_videos_changes_the_decoder_and_turning_it_off_puts_it_back() {
+    let job = Job::new();
+    crate::video_decoder::testing::put_in(&job.app, true);
+    let shipped = video_decoders(&job.app);
+    let engine = job.engine(vec![]);
+    let state = || {
+        engine
+            .inspect_runner(&job.app)
+            .unwrap()
+            .video_decoder
+            .unwrap()
+            .summary
+    };
+    assert_eq!(state(), crate::Summary::Original);
+    let heard = Heard::default();
+    let report = engine.set_video_decoder(&job.app, true, &heard).unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+    assert!(report.bottles.is_empty());
+    assert_eq!(*heard.steps.borrow(), ["Fixing black in-game videos"]);
+    assert_eq!(
+        *heard.logs.borrow(),
+        [
+            "winegstreamer.dll (x86_64): patched",
+            "winegstreamer.dll (i386): patched",
+            "winegstreamer.dll (arm64): unchanged. Not supported yet, left as shipped.",
+        ]
+    );
+    assert_eq!(
+        *heard.finished.borrow(),
+        [(job.app.clone(), TargetOutcome::Done)]
+    );
+    assert_eq!(state(), crate::Summary::Patched);
+    let heard = Heard::default();
+    let report = engine.set_video_decoder(&job.app, false, &heard).unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+    assert_eq!(
+        *heard.steps.borrow(),
+        ["Putting CrossOver's video decoder back"]
+    );
+    assert_eq!(video_decoders(&job.app), shipped);
+    assert_eq!(state(), crate::Summary::Original);
+}
+
+#[test]
+fn fixing_black_videos_is_blocked_while_crossover_runs() {
+    let job = Job::new();
+    crate::video_decoder::testing::put_in(&job.app, true);
+    let shipped = video_decoders(&job.app);
+    let engine = job.engine(vec![job.app.join("Contents/MacOS/CrossOver")]);
+    let heard = Heard::default();
+    let Err(Error::Blocked { reasons }) = engine.set_video_decoder(&job.app, true, &heard) else {
+        panic!("winegstreamer.dll was changed while CrossOver runs");
+    };
+    assert_eq!(
+        reasons,
+        vec![Blocker::Running {
+            app: job.app.clone()
+        }]
+    );
+    assert!(heard.steps.borrow().is_empty());
+    assert_eq!(video_decoders(&job.app), shipped);
+}
+
+#[test]
+fn fixing_black_videos_is_blocked_when_a_decoder_s_folder_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let job = Job::new();
+    crate::video_decoder::testing::put_in(&job.app, true);
+    let shipped = video_decoders(&job.app);
+    let i386 = job
+        .app
+        .join("Contents/SharedSupport/CrossOver/lib/wine/i386-windows");
+    fs::set_permissions(&i386, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = job
+        .engine(vec![])
+        .set_video_decoder(&job.app, true, &Heard::default());
+    fs::set_permissions(&i386, fs::Permissions::from_mode(0o755)).unwrap();
+    let Err(Error::Blocked { reasons }) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(reasons, vec![Blocker::NotWritable { path: i386 }]);
+    assert_eq!(video_decoders(&job.app), shipped);
+}
+
+#[test]
+fn fixing_black_videos_is_for_crossover_only() {
+    let job = Job::new();
+    let mut paths = job.engine(vec![]).paths().clone();
+    paths.application_support = job.dir.path().join("support");
+    let yaagl = paths.application_support.join("Yaagl OS");
+    fs::create_dir_all(yaagl.join("wine")).unwrap();
+    let engine = Engine::new(paths);
+    let runner = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.kind == crate::RunnerKind::Yaagl)
+        .unwrap();
+    assert_eq!(runner.video_decoder, None);
+    let error = engine
+        .set_video_decoder(&runner.path, true, &Heard::default())
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::NotRunner { why, .. } if why.contains("CrossOver only")),
+        "{error:?}"
+    );
+}

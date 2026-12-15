@@ -8,7 +8,8 @@
 //! one on D3DMetal, and one on DXVK, which no component changes, so a
 //! runner's page gives it no row. CrossOver Preview's launcher holds the
 //! launcher variables' block as Cuvee 0.3.0 wrote it, which knew only the
-//! Intel launcher apps' helper.
+//! Intel launcher apps' helper. Black in-game videos are fixed for its
+//! Intel bottles; its arm64 video decoder is one Cuvee does not know yet.
 
 use super::*;
 use crate::crossover::testing::with_arm64_wine;
@@ -41,6 +42,7 @@ pub(super) fn arm_bottles(disk: &Disk) {
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
     with_arm64_wine(&preview);
     d3dmetal_in_arm(&preview);
+    video_decoder::testing::put_in(&preview, true);
     disk.vendor_dxmt_arm64(&CrossOverAt(&preview).lib().join("dxmt"));
     let intel = disk.crossover_bottle(INTEL_DXMT, &[DXMT_ENV, NVEXT_ENV].concat());
     let arm = disk.crossover_bottle_on(ARM_WINE_ARCH, ARM_DXMT, &[DXMT_ENV, NVEXT_ENV].concat());
@@ -56,6 +58,7 @@ pub(super) fn arm_bottles(disk: &Disk) {
     let build = disk.keep_dxmt(&engine, &Dll::shipped());
     install_dxmt(&engine, &build, &preview, Card::Rtx5090);
     start_with_variables(&engine, &preview);
+    fix_black_videos(&engine, &preview);
     as_0_3_0_left_it(disk, &preview);
     let record = Record::default();
     engine

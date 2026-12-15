@@ -78,8 +78,8 @@ pub(super) fn dxmt_d3d12(disk: &Disk) {
 
 /// typical with two CrossOvers, only one of them patched: CrossOver with
 /// its own Wine and Cuvee's GPTK, CrossOver Preview with Cuvee's identity
-/// and DXMT, WINELOADER hidden and its launcher apps started with the
-/// bottle's variables. The bottles both share then tell games
+/// and DXMT, WINELOADER hidden, its launcher apps started with the
+/// bottle's variables and black in-game videos fixed. The bottles both share then tell games
 /// something different under each.
 pub(super) fn two_crossovers(disk: &Disk) {
     let crossover = shipped_crossover(disk, CROSSOVER);
@@ -95,6 +95,7 @@ pub(super) fn two_crossovers(disk: &Disk) {
     hide_wineloader(&engine, &typical.preview);
     start_with_variables(&engine, &typical.preview);
     fill_in_cpu_features(&engine, &typical.preview);
+    fix_black_videos(&engine, &typical.preview);
     let release = keep_gptk(disk, &engine);
     let record = Record::default();
     engine

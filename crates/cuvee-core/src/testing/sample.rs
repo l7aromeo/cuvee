@@ -18,7 +18,9 @@ use std::sync::Mutex;
 use crate::crossover::{PROCESSES_FILE, Running, WineProcess, sample_testing};
 use crate::dxmt::nvapi::testing::Dll;
 use crate::dxmt::payload::testing::{write_32, write_64, write_arm64};
-use crate::dxmt::payload::{AARCH64_UNIX, AARCH64_WINDOWS, X86_64_UNIX, X86_64_WINDOWS};
+use crate::dxmt::payload::{
+    AARCH64_UNIX, AARCH64_WINDOWS, I386_WINDOWS, X86_64_UNIX, X86_64_WINDOWS,
+};
 use crate::games_see::testing::{
     CrossOverAt, crossover_sites, last_other, placeholder, put, put_some, system32, unknown_build,
 };
@@ -36,7 +38,9 @@ use crate::paths::{Paths, SAMPLE_MARK, SAMPLE_MARKER};
 use crate::sample_launch::SAMPLE_LOCKS;
 use crate::signing::testing::foreign_identity;
 use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_text};
-use crate::{Card, Engine, RunnerKind, digest, launcher_env, rosetta_cpu, sites, wineloader};
+use crate::{
+    Card, Engine, RunnerKind, digest, launcher_env, rosetta_cpu, sites, video_decoder, wineloader,
+};
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
 pub const SCENARIOS: [&str; 20] = [
@@ -393,6 +397,12 @@ impl Disk {
             &at.unix("ntdll.so"),
             &crossover_ntdll(spec.wine, entry, &code),
         );
+        if spec.known_wine {
+            video_decoder::testing::put_in(&app, false);
+        } else {
+            let unknown = video_decoder::testing::unknown(crate::pe::testing::AMD64);
+            video_decoder::testing::put(&app, X86_64_WINDOWS, &unknown);
+        }
         launcher_env::testing::put_launcher(&app);
         for (folder, d3dmetal) in spec.gptk {
             self.gptk(&at.lib().join(folder), d3dmetal);
@@ -833,6 +843,14 @@ fn fill_in_cpu_features(engine: &Engine, runner: &Path) {
     record.done("filling in CPU features");
 }
 
+/// Fixes black in-game videos for the CrossOver at `runner`, as the switch
+/// does.
+fn fix_black_videos(engine: &Engine, runner: &Path) {
+    let record = Record::default();
+    engine.set_video_decoder(runner, true, &record).unwrap();
+    record.done("fixing black in-game videos");
+}
+
 /// winemetal.so: a Mach-O codesign signs.
 fn winemetal() -> Vec<u8> {
     unsigned(&image(b"winemetal", VENDOR))
@@ -1148,7 +1166,9 @@ fn fresh(disk: &Disk) {
 /// Every state a runner and a bottle can be in, side by side: WINELOADER
 /// hidden in CrossOver's ntdll.so, now unsigned, and in CrossOver
 /// Preview's ntdll.so but not its launcher, which is an older one without
-/// the line the launcher variables go after.
+/// the line the launcher variables go after. Black in-game videos are fixed
+/// in CrossOver, the x86_64 DLL under a signature that no longer fits, and in CrossOver
+/// Preview for 64-bit games alone.
 fn all_states(disk: &Disk) {
     let crossover = with_earlier_identity(disk, CROSSOVER);
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
@@ -1188,6 +1208,12 @@ fn all_states(disk: &Disk) {
     fill_in_cpu_features(&engine, &preview);
     let library = CrossOverAt(&preview).unix("cuvee.dylib");
     std::fs::write(&library, rosetta_cpu::testing::earlier()).unwrap();
+    fix_black_videos(&engine, &crossover);
+    let unsigned = video_decoder::testing::x86_64_changed_in_place();
+    video_decoder::testing::put(&crossover, X86_64_WINDOWS, &unsigned);
+    fix_black_videos(&engine, &preview);
+    let i386 = video_decoder::testing::i386();
+    video_decoder::testing::put(&preview, I386_WINDOWS, &i386);
     disk.lock(&locked.join(BOTTLE_CONF), READ_ONLY_FILE);
     disk.lock(&locked, READ_ONLY_DIR);
     disk.lock(&broken.join(BOTTLE_CONF), UNREADABLE_FILE);
@@ -1231,8 +1257,8 @@ fn nvapi_no_card(disk: &Disk) {
     disk.sign_vendor_files();
 }
 
-/// A later CrossOver whose winemac.so, fallback D3DMetal and DXMT's NVAPI
-/// Cuvee does not know, so it leaves them as shipped.
+/// A later CrossOver whose winemac.so, fallback D3DMetal, video decoder and
+/// DXMT's NVAPI Cuvee does not know, so it leaves them as shipped.
 fn unsupported_build(disk: &Disk) {
     disk.crossover(&CrossOverSpec {
         name: CROSSOVER,

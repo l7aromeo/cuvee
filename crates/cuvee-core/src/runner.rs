@@ -185,6 +185,11 @@ pub struct Runner {
     /// Wine's ntdll.so and Cuvee's library beside it, which fill in the CPU
     /// features Rosetta lacks for Intel bottles; absent for Yaagl.
     pub cpu_features: Option<Report>,
+    /// Each build of Wine's winegstreamer.dll, whose changes fix black
+    /// in-game videos; absent for Yaagl. A build Cuvee does not know yet
+    /// beside the x86_64 one reads as unrecognised, and the summary leaves
+    /// it out.
+    pub video_decoder: Option<Report>,
     /// Reasons a job on this runner would be refused right now.
     pub blockers: Vec<Blocker>,
 }

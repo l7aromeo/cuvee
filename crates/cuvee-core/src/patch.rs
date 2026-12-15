@@ -74,6 +74,12 @@ pub(crate) enum Locator {
         before: Pattern,
         after: Pattern,
     },
+    /// As [`Locator::Context`], in `section` of a Windows DLL.
+    DllContext {
+        section: &'static str,
+        before: Pattern,
+        after: Pattern,
+    },
     /// A UTF-16 string of a Windows DLL, terminator included, in `section`:
     /// a whole name, not the end of a longer one (the unit before it is no
     /// capital, digit or underscore) and at an even offset, as wide
@@ -445,22 +451,17 @@ fn find(data: &[u8], image: &Parsed, locator: &Locator, site: &Site) -> Result<u
                 .section(segment, section)
                 .ok_or_else(|| format!("the file has no {segment},{section} section"))?
                 .file_range();
-            let haystack = data.get(range.clone()).unwrap_or_default();
-            let hits: Vec<usize> = before
-                .find_all(haystack)
-                .into_iter()
-                .filter(|&at| after.matches_at(haystack, at + before.len() + len))
-                .collect();
-            match hits.as_slice() {
-                [at] => range.start + at + before.len(),
-                [] => return Err("the code around it was not found".into()),
-                many => {
-                    return Err(format!(
-                        "the code around it was found {} times, so which one to patch is unknown",
-                        many.len()
-                    ));
-                }
-            }
+            between(data, range, before, after, len)?
+        }
+        Locator::DllContext {
+            section,
+            before,
+            after,
+        } => {
+            let Parsed::Pe(image) = image else {
+                return Err(NOT_A_DLL.into());
+            };
+            between(data, dll_section(image, section)?, before, after, len)?
         }
         Locator::Utf16Name { section, copies } => locate_name(data, image, site, section, *copies)?,
         Locator::InSlice { cpu, within } => {
@@ -469,6 +470,42 @@ fn find(data: &[u8], image: &Parsed, locator: &Locator, site: &Site) -> Result<u
             range.start + find(slice, &thin, within, site)?
         }
     })
+}
+
+/// Why a file that is no DLL has no site of one.
+const NOT_A_DLL: &str = "the file is not a Windows DLL";
+
+/// Where the one section of `image` called `section` is in the file.
+fn dll_section(image: &pe::Image, section: &str) -> Result<Range<usize>, String> {
+    image
+        .section(section)
+        .map(|s| s.file.clone())
+        .ok_or_else(|| format!("the file has no one {section} section"))
+}
+
+/// Where the one site of `len` bytes between `before` and `after` in the
+/// part `range` of `data` is, as an offset into `data`.
+fn between(
+    data: &[u8],
+    range: Range<usize>,
+    before: &Pattern,
+    after: &Pattern,
+    len: usize,
+) -> Result<usize, String> {
+    let haystack = data.get(range.clone()).unwrap_or_default();
+    let hits: Vec<usize> = before
+        .find_all(haystack)
+        .into_iter()
+        .filter(|&at| after.matches_at(haystack, at + before.len() + len))
+        .collect();
+    match hits.as_slice() {
+        [at] => Ok(range.start + at + before.len()),
+        [] => Err("the code around it was not found".into()),
+        many => Err(format!(
+            "the code around it was found {} times, so which one to patch is unknown",
+            many.len()
+        )),
+    }
 }
 
 /// Where a [`Locator::Utf16Name`] site is, or why it cannot be told.
@@ -480,13 +517,9 @@ fn locate_name(
     copies: Copies,
 ) -> Result<usize, String> {
     let Parsed::Pe(image) = image else {
-        return Err("the file is not a Windows DLL".into());
+        return Err(NOT_A_DLL.into());
     };
-    let range = image
-        .section(section)
-        .ok_or_else(|| format!("the file has no one {section} section"))?
-        .file
-        .clone();
+    let range = dll_section(image, section)?;
     let haystack = data.get(range.clone()).unwrap_or_default();
     let hits: Vec<usize> = forms(site)
         .flat_map(|f| f.find_all(haystack))
