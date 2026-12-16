@@ -31,18 +31,6 @@ private func tickedModel(_ engine: PreviewEngine) async -> AppModel {
     return model
 }
 
-/// How many turns `eventually` lets other tasks run before it gives up.
-private let turns = 10_000
-
-@MainActor
-private func eventually(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<turns {
-        if condition() { return true }
-        await Task.yield()
-    }
-    return condition()
-}
-
 @MainActor
 private func gptk(of model: AppModel, _ runner: URL = preview) -> ComponentState? {
     model.runners.first { $0.path == runner }?.gptk
@@ -273,12 +261,12 @@ private func gptk(of model: AppModel, _ runner: URL = preview) -> ComponentState
 
 // MARK: - The download before the question
 
-@Test @MainActor func theDownloadShowsAsARunAndCancellingItRunsNothing() async {
+@Test(waitLimit) @MainActor func theDownloadShowsAsARunAndCancellingItRunsNothing() async throws {
     let engine = PreviewEngine(scenario: .fresh, stepDelay: .zero, licence: .asks, fetchWaitsForCancel: true)
     let model = await tickedModel(engine)
     let before = model.run
     let apply = Task { await model.apply() }
-    #expect(await eventually { model.download != nil })
+    try await until { model.download != nil }
     #expect(model.run.isRunning)
     #expect(model.runJobs.count == 1)
     #expect(model.runJobs.first?.section == .gptk)

@@ -44,19 +44,7 @@ private final class HeldEngine: PatchEngine {
     }
 }
 
-/// Lets the model's tasks run until `condition` holds, waiting at most
-/// `limit` in all.
-@MainActor
-private func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
-    let end = ContinuousClock.now + limit
-    while ContinuousClock.now < end {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(2))
-    }
-    return condition()
-}
-
-@Test @MainActor func theIdentitysLeftOutPartsWaitForARunToEnd() async throws {
+@Test(waitLimit) @MainActor func theIdentitysLeftOutPartsWaitForARunToEnd() async throws {
     let engine = HeldEngine()
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
@@ -67,7 +55,7 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
 
     // A Restore of the same runner's Wine keeps the identity row ticked.
     let restore = Task { await model.restore(crossOver, in: .wine) }
-    #expect(await eventually { model.run.isRunning })
+    try await until { model.run.isRunning }
     #expect(model.leftOutReasons.isEmpty)
 
     engine.released.withLock { $0 = true }

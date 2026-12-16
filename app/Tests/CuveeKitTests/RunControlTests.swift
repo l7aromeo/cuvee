@@ -57,18 +57,6 @@ private func loaded(
     return model
 }
 
-/// Lets the model's tasks run until `condition` holds, waiting at most
-/// `limit` in all.
-@MainActor
-private func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
-    let end = ContinuousClock.now + limit
-    while ContinuousClock.now < end {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(2))
-    }
-    return condition()
-}
-
 @MainActor private func finishedLines(_ model: AppModel) -> [String] {
     model.log.map(\.text).filter { $0.hasPrefix("Finished:") }
 }
@@ -94,40 +82,40 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     #expect(Set(model.results.keys.filter { $0.target == preview }.map(\.section)) == Set(restorable))
 }
 
-@Test @MainActor func cancellingRestoreOriginalsEndsAllOfIt() async throws {
+@Test(waitLimit) @MainActor func cancellingRestoreOriginalsEndsAllOfIt() async throws {
     let model = await loaded(PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60)))
     let runner = try #require(model.runners.first { $0.path == preview })
     let restorable = model.sections(of: runner).filter { model.canRestore(runner: runner, in: $0) }
     let last = try #require(restorable.last)
     let all = Task { await model.restoreAll(of: runner) }
-    #expect(await eventually { model.run.isRunning })
+    try await until { model.run.isRunning }
     model.cancelRun()
     await all.value
     #expect(finishedLines(model).count == 1)
     #expect(model.results[ResultKey(last, preview)] == .cancelled)
 }
 
-@Test @MainActor func restoreOriginalsWaitsForTheRunningApply() async throws {
+@Test(waitLimit) @MainActor func restoreOriginalsWaitsForTheRunningApply() async throws {
     let engine = RecordingEngine(PreviewEngine(scenario: .typical, stepDelay: .milliseconds(200)))
     let model = await loaded(engine)
     let runner = try #require(model.runners.first { $0.path == preview })
     model.setSelected(true, zzz, in: .wine)
     let apply = Task { await model.apply() }
-    #expect(await eventually { model.run.isRunning })
+    try await until { model.run.isRunning }
     await model.restoreAll(of: runner)
     #expect(finishedLines(model).isEmpty)
     await apply.value
     #expect(await engine.jobs.count == 1)
 }
 
-@Test @MainActor func aCancelledApplyAsksForNoFurtherJob() async throws {
+@Test(waitLimit) @MainActor func aCancelledApplyAsksForNoFurtherJob() async throws {
     let engine = RecordingEngine(PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60)))
     let model = await loaded(engine)
     model.setSelected(true, zzz, in: .wine)
     model.setSelected(true, preview, in: .dxmt)
     #expect(model.plannedJobs().count == 2)
     let apply = Task { await model.apply() }
-    #expect(await eventually { model.run.isRunning })
+    try await until { model.run.isRunning }
     model.cancelRun()
     await apply.value
     #expect(await engine.jobs.count == 1)
@@ -145,7 +133,7 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
 
 // MARK: - A session that ends mid-run
 
-@Test @MainActor func aSessionEndedMidRunAsksForTheSheetOnlyWhenTheRunEnds() async throws {
+@Test(waitLimit) @MainActor func aSessionEndedMidRunAsksForTheSheetOnlyWhenTheRunEnds() async throws {
     let engine = PreviewEngine(scenario: .typical, stepDelay: .milliseconds(30), endsSessionAtDownload: true)
     let model = await loaded(engine, signedIn: true)
     // DXMT's job runs after GPTK's, so the run goes on once Apple ends the
@@ -153,7 +141,7 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     model.setSelected(true, preview, in: .gptk)
     model.setSelected(true, preview, in: .dxmt)
     let apply = Task { await model.apply() }
-    #expect(await eventually { model.waitsForSignIn })
+    try await until { model.waitsForSignIn }
     #expect(model.run.isRunning)
     #expect(!model.isSignInRequested)
     await apply.value
@@ -170,18 +158,18 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
 
 // MARK: - Busy pages
 
-@Test @MainActor func everyPageSaysWhatCuveeIsWorkingOn() async throws {
+@Test(waitLimit) @MainActor func everyPageSaysWhatCuveeIsWorkingOn() async throws {
     let model = await loaded(PreviewEngine(scenario: .typical, stepDelay: .milliseconds(30)))
     #expect(model.busyNote == nil)
     model.setSelected(true, zzz, in: .wine)
     let apply = Task { await model.apply() }
-    #expect(await eventually { model.run.isRunning })
+    try await until { model.run.isRunning }
     #expect(model.busyNote == "Cuvee is working on Yaagl ZZZ OS. Changes wait until it is done.")
     await apply.value
     #expect(model.busyNote == nil)
 }
 
-@Test @MainActor func theBusyNoteNamesEveryRunnerAndBottleOnce() async throws {
+@Test(waitLimit) @MainActor func theBusyNoteNamesEveryRunnerAndBottleOnce() async throws {
     let engine = PreviewEngine(scenario: .typical, stepDelay: .milliseconds(30))
     // A bottle whose name is not its folder's, as CrossOver allows.
     let bottle = Bottle(
@@ -193,7 +181,7 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     model.setSelected(true, preview, in: .dxmt)
     model.setSelected(true, preview, in: .wine)
     let apply = Task { await model.apply() }
-    #expect(await eventually { model.run.isRunning })
+    try await until { model.run.isRunning }
     let note = try #require(model.busyNote)
     #expect(note.components(separatedBy: "CrossOver Preview").count == 2)
     #expect(note.contains("Yaagl ZZZ OS"))

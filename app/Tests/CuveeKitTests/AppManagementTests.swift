@@ -312,18 +312,6 @@ private func counted(
     return (model, engine, listing)
 }
 
-/// Lets the model's tasks run until `condition` holds, waiting at most
-/// `limit` in all.
-@MainActor
-private func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
-    let end = ContinuousClock.now + limit
-    while ContinuousClock.now < end {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(2))
-    }
-    return condition()
-}
-
 @Test @MainActor func comingBackWithoutNeedingItChecksNothing() async {
     let (model, _, listing) = await counted(deniesAppManagement: false)
     let before = listing.listings.withLock { $0 }
@@ -350,7 +338,7 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     #expect(model.run == run)
 }
 
-@Test @MainActor func comingBackDuringARunChecksNothing() async {
+@Test(waitLimit) @MainActor func comingBackDuringARunChecksNothing() async throws {
     let (model, _, listing) = await counted(stepDelay: .milliseconds(200))
     await applyToCrossOver(model)
     #expect(model.needsAppManagement)
@@ -359,7 +347,7 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     model.setSelected(false, preview, in: .wine)
     model.setSelected(true, zzz, in: .wine)
     let applying = Task { await model.apply() }
-    #expect(await eventually { model.run.isRunning })
+    try await until { model.run.isRunning }
     let before = listing.listings.withLock { $0 }
     await model.becameActive()
     #expect(listing.listings.withLock { $0 } == before)

@@ -111,19 +111,7 @@ private func steps(of job: Job, on engine: PreviewEngine) async throws -> [Strin
 
 // MARK: - Cancel
 
-/// Lets the model's tasks run until `condition` holds, waiting at most
-/// `limit` in all.
-@MainActor
-private func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
-    let end = ContinuousClock.now + limit
-    while ContinuousClock.now < end {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(2))
-    }
-    return condition()
-}
-
-@Test @MainActor func aCancelledChangeReadsCancelledAndStaysQueued() async throws {
+@Test(waitLimit) @MainActor func aCancelledChangeReadsCancelledAndStaysQueued() async throws {
     // The identity's job waits for the cancel, so its runner meets it.
     let engine = HeldUntilCancelled(inner: PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60))) {
         if case .applyWineIdentity = $0 { true } else { false }
@@ -136,7 +124,7 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     model.setSelected(true, preview, in: .dxmt)
     let apply = Task { await model.apply() }
     // Cancelled once the DXMT job is done, before the identity's ends.
-    #expect(await eventually { model.results[ResultKey(.dxmt, preview)] != nil })
+    try await until { model.results[ResultKey(.dxmt, preview)] != nil }
     model.cancelRun()
     await apply.value
     #expect(model.results[ResultKey(.dxmt, preview)] == .done)
@@ -252,7 +240,7 @@ private let longFailure =
     #expect(model.queuedSummary == "2 changes queued for CrossOver Preview and 1 bottle")
 }
 
-@Test @MainActor func aCancelKeepsQueuedOnlyWhatWasTicked() async throws {
+@Test(waitLimit) @MainActor func aCancelKeepsQueuedOnlyWhatWasTicked() async throws {
     // The Wine job waits for the cancel, so every target meets it.
     let engine = HeldUntilCancelled(
         inner: PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60)), holds: { _ in true })
@@ -262,7 +250,7 @@ private let longFailure =
     await model.refresh()
     model.setSelected(true, preview, in: .wine)
     let apply = Task { await model.apply() }
-    #expect(await eventually { model.run.isRunning })
+    try await until { model.run.isRunning }
     model.cancelRun()
     await apply.value
     // The Wine job reaches the runner's bottles too; only the row ticked
@@ -280,8 +268,9 @@ private struct HeldUntilCancelled: PatchEngine {
     let holds: @Sendable (Job) -> Bool
 
     /// The longest a job waits for its cancel before it runs anyway, so a
-    /// test that never cancels fails rather than hangs.
-    private static let longestHold: Duration = .seconds(10)
+    /// test that never cancels fails rather than hangs: as long as
+    /// `waitLimit`, far beyond any machine's slowness.
+    private static let longestHold: Duration = .seconds(60)
     /// How often the hold looks at the cancel.
     private static let look: Duration = .milliseconds(2)
 

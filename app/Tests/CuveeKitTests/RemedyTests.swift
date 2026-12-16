@@ -308,7 +308,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
 
 // MARK: - While a run goes
 
-@Test @MainActor func aFixWaitsWhileARunGoesAndThePageSaysWhyOnce() async throws {
+@Test(waitLimit) @MainActor func aFixWaitsWhileARunGoesAndThePageSaysWhyOnce() async throws {
     let model = AppModel(
         engine: PreviewEngine(scenario: .nvapiLeftAsIs, stepDelay: .milliseconds(60)),
         sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
@@ -318,7 +318,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     let card = model.card(for: runner)
     model.setSelected(true, Sample.yaaglZZZ, in: .wine)
     let apply = Task { await model.apply() }
-    while !model.run.isRunning { await Task.yield() }
+    try await until { model.run.isRunning }
     let busy = try #require(model.busyNote)
     for remedy: CuveeKit.Remedy in [.gpuIdentity, .dxmt, .card(.rtx4090), .otherDXMTBuild] {
         #expect(model.eligibility(of: remedy, on: runner) == .unavailable(busy))
