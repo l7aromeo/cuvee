@@ -34,6 +34,12 @@ fn the_check_programs_answer_is_read_from_how_it_ends() {
             "{does}"
         );
     }
+    assert_eq!(
+        answers("exit 2", Arch::Intel),
+        Limit::NotChecked(
+            "the program that looks for the shader limit did not run as Intel code".into()
+        )
+    );
 }
 
 #[test]

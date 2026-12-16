@@ -402,6 +402,19 @@ fn only_a_program_known_to_read_is_started_to_read() {
 }
 
 #[test]
+fn only_cuvee_s_own_check_program_is_run_and_as_the_code_asked_for() {
+    let dir = tempdir();
+    let program = dir.path().join(METAL_CHECK);
+    for (arch, flag) in [(Arch::Intel, "-x86_64"), (Arch::Arm, "-arm64")] {
+        let Program(command) = metal_check(&program, arch).unwrap();
+        assert_eq!(command.get_program(), ARCH);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, [OsStr::new(flag), program.as_os_str()]);
+    }
+    refused(metal_check(Path::new("/bin/rm"), Arch::Arm));
+}
+
+#[test]
 fn a_test_s_stand_in_reads_only_from_among_the_test_folders() {
     let dir = tempdir();
     let stand_in = dir.path().join("defaults");
