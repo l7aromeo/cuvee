@@ -156,9 +156,9 @@ struct Judged {
 
 impl Judged {
     fn of(folder: &Folder, limits: &Limits, signer: &dyn Signer) -> Judged {
-        let seen = folder.seen(signer);
+        let seen = folder.seen(Part::Library, signer);
         let on = seen.wine && seen.shader_claims();
-        let cover = cover(folder, &seen, limits, signer);
+        let cover = cover(folder, &seen, limits);
         let states = match &cover {
             _ if on => states_on(folder, &seen, signer),
             Cover::Absent => [const { FileState::Missing }; 3],
@@ -196,7 +196,7 @@ impl Judged {
 }
 
 /// Whether `folder`'s bottles can get the bigger limit.
-fn cover(folder: &Folder, seen: &Seen, limits: &Limits, signer: &dyn Signer) -> Cover {
+fn cover(folder: &Folder, seen: &Seen, limits: &Limits) -> Cover {
     if !seen.wine {
         return Cover::Absent;
     }
@@ -207,11 +207,11 @@ fn cover(folder: &Folder, seen: &Seen, limits: &Limits, signer: &dyn Signer) -> 
         })
     };
     let [ntdll, library, settings] = folder.labels();
-    match folder.ntdll.status(Part::Library, signer).after {
+    match &seen.ntdll.state {
         FileState::Unrecognised { reason } if reason == NO_ROOM => {
             return Cover::LeftOut(LeftOut::NoRoom);
         }
-        FileState::Unrecognised { reason } => return unknown(ntdll, &reason),
+        FileState::Unrecognised { reason } => return unknown(ntdll, reason),
         _ => {}
     }
     if let FileState::Unrecognised { reason } = &seen.library {
@@ -235,7 +235,7 @@ const NOT_BUNDLED: &str = "Cuvee's library is not in this copy of the app";
 
 /// What each file of a folder the switch is on in holds of it.
 fn states_on(folder: &Folder, seen: &Seen, signer: &dyn Signer) -> [FileState; 3] {
-    let ntdll = match folder.ntdll.status(Part::Library, signer).after {
+    let ntdll = match &seen.ntdll.state {
         // It does not load the library, so there is nothing in it to take
         // out, and the files beside it still come out.
         FileState::Unrecognised { .. }
@@ -246,7 +246,7 @@ fn states_on(folder: &Folder, seen: &Seen, signer: &dyn Signer) -> [FileState; 3
         {
             FileState::Original
         }
-        state => state,
+        state => state.clone(),
     };
     let settings = match &seen.settings {
         Written::AsCuvee(Settings {
@@ -294,7 +294,6 @@ pub(crate) fn view(
         &now,
         now.each_ref().map(|j| j.states.clone()),
         [Done::NOTHING, Done::NOTHING],
-        signer,
     );
     let [intel, arm] = now.map(|j| j.cover);
     ShaderCacheView {
@@ -313,7 +312,6 @@ fn report(
     now: &[Judged; 2],
     before: [[FileState; 3]; 2],
     done: [Done; 2],
-    signer: &dyn Signer,
 ) -> Report {
     let mut listed: Vec<FileReport> = Vec::new();
     let mut counted: Vec<FileReport> = Vec::new();
@@ -324,7 +322,12 @@ fn report(
         if folder.arch() == Arch::Arm && judged.cover == Cover::Absent {
             continue;
         }
-        let reports = folder.reports(Part::Library, signer, before, judged.states.clone(), done);
+        let reports = folder.reports(
+            judged.seen.ntdll.note.clone(),
+            before,
+            judged.states.clone(),
+            done,
+        );
         if judged.counts() || judged.cover == Cover::Absent {
             counted.extend(reports.clone());
         }
@@ -364,7 +367,7 @@ pub(crate) fn set(
         };
     }
     let before = judged.map(|j| j.states);
-    report(files, &judge(files, limits, signer), before, done, signer)
+    report(files, &judge(files, limits, signer), before, done)
 }
 
 /// The refusal to turn on where no kind of bottle is covered, on

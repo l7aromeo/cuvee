@@ -98,3 +98,22 @@ fn a_file_that_is_not_there_is_absent_and_a_folder_cannot_be_read() {
         Written::Unreadable(why) if why.starts_with("it could not be read: ")
     ));
 }
+
+/// The library reads the file with its own parser, which turns a part off
+/// where a line is not exactly as it expects.
+#[test]
+fn the_library_reads_what_the_engine_writes() {
+    use cuvee_cpu::settings::{FILE, Settings as Library};
+    use cuvee_cpu::shader_cache::{Limit, MIB};
+    assert_eq!(FILE, crate::library::SETTINGS_FILE);
+    let sizes = ShaderCacheSize::ALL.map(Some);
+    for size in sizes.into_iter().chain([None]) {
+        for cpu_features in [true, false] {
+            let written = settings(cpu_features, size.map(ShaderCache::Size)).text();
+            let read = Library::parse(written.as_bytes());
+            assert_eq!(read.cpu_features, cpu_features, "{written}");
+            let limit = size.map(|s| Limit::new(u64::from(s.mib()) * MIB).unwrap());
+            assert_eq!(read.shader_cache, limit, "{written}");
+        }
+    }
+}

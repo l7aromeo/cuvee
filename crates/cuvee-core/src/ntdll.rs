@@ -640,7 +640,22 @@ impl Ntdll {
     }
 
     fn state(&self, part: Part, signer: &dyn Signer) -> (FileState, Option<String>) {
-        match self.read(&self.installed) {
+        let look = self.look(part, signer);
+        (look.state, look.note)
+    }
+
+    /// What the file holds of `part`, and of the library and the CPU sites
+    /// whatever `part` is: all of it from one read, as the file is large.
+    pub(crate) fn look(&self, part: Part, signer: &dyn Signer) -> Look {
+        let reading = self.read(&self.installed);
+        let (loads, cpu_sites) = match &reading {
+            Ok(Some(reading)) => (
+                reading.loads,
+                matches!(reading.sites, Held::Present | Held::Mixed),
+            ),
+            _ => (false, false),
+        };
+        let (state, note) = match reading {
             Ok(None) => (FileState::Missing, None),
             Ok(Some(reading)) => match reading.held(part) {
                 Held::Absent if reading.edited() && !self.has_original(&reading) => (
@@ -667,6 +682,12 @@ impl Ntdll {
                 ),
             },
             Err(reason) => (FileState::Unrecognised { reason }, None),
+        };
+        Look {
+            state,
+            note,
+            loads,
+            cpu_sites,
         }
     }
 
@@ -682,19 +703,6 @@ impl Ntdll {
             note,
             ..self.report(state.clone(), state, Outcome::Unchanged)
         }
-    }
-
-    /// Whether the file loads Cuvee's library.
-    pub(crate) fn loads_library(&self) -> bool {
-        matches!(self.read(&self.installed), Ok(Some(reading)) if reading.loads)
-    }
-
-    /// Whether either CPU site is rewritten.
-    pub(crate) fn rewrites_cpu_sites(&self) -> bool {
-        matches!(
-            self.read(&self.installed),
-            Ok(Some(reading)) if matches!(reading.sites, Held::Present | Held::Mixed)
-        )
     }
 
     /// Why making `changes` would be refused, as a sentence; `None` when
@@ -882,6 +890,19 @@ impl Ntdll {
         }
         fsx::write_atomically(&self.keep, data, Some(permissions)).map_err(|e| e.to_string())
     }
+}
+
+/// What one read of the file says of it.
+#[derive(Debug, Clone)]
+pub(crate) struct Look {
+    /// What it holds of the part asked about.
+    pub state: FileState,
+    /// What was found where it cannot take that part.
+    pub note: Option<String>,
+    /// Whether it loads Cuvee's library.
+    pub loads: bool,
+    /// Whether either CPU site is rewritten.
+    pub cpu_sites: bool,
 }
 
 /// What a change comes to before anything is written.

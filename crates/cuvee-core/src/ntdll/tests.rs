@@ -433,7 +433,7 @@ fn one_cpu_site_without_the_other_stops_the_other_switches_until_it_is_set() {
         let (_dir, n) = with(&partly);
         put(&n.keep, &original);
         assert_eq!(state(&n, Part::CpuFeatures), FileState::PartlyPatched);
-        assert!(n.rewrites_cpu_sites());
+        assert!(n.look(Part::CpuFeatures, &FakeSigner::default()).cpu_sites);
         for part in [Part::Wineloader, Part::Library] {
             let Outcome::Refused { reason } = set(&n, part, part == Part::Wineloader).outcome
             else {
@@ -462,7 +462,8 @@ fn cpu_sites_without_the_library_are_partly_patched_and_kept_by_the_other_switch
     let (_dir, n) = with(&sites_only);
     put(&n.keep, &original);
     assert_eq!(state(&n, Part::CpuFeatures), FileState::PartlyPatched);
-    assert!(n.rewrites_cpu_sites() && !n.loads_library());
+    let look = n.look(Part::CpuFeatures, &FakeSigner::default());
+    assert!(look.cpu_sites && !look.loads);
     set(&n, Part::Wineloader, true);
     set(&n, Part::Wineloader, false);
     assert_eq!(fs::read(&n.installed).unwrap(), sites_only);
@@ -476,7 +477,8 @@ fn the_library_without_the_cpu_sites_leaves_the_cpu_part_off() {
     let original = shipped();
     let (_dir, n) = with(&original);
     assert_eq!(set(&n, Part::Library, true).outcome, Outcome::Patched);
-    assert!(n.loads_library() && !n.rewrites_cpu_sites());
+    let look = n.look(Part::CpuFeatures, &FakeSigner::default());
+    assert!(look.loads && !look.cpu_sites);
     assert_eq!(state(&n, Part::Library), FileState::Patched);
     assert_eq!(state(&n, Part::CpuFeatures), FileState::Original);
     let end = commands_end(&original);

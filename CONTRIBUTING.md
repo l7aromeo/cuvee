@@ -168,10 +168,11 @@ not set: `CUVEE_ORIGINALS` and `CUVEE_CROSSOVER_APP` for CrossOver
 Preview, `CUVEE_CROSSOVER_26_APP` for CrossOver 26.3,
 `CUVEE_YAAGL_WINEMAC` and `CUVEE_YAAGL_APP` for Yaagl, `CUVEE_USER_REG` for a
 bottle's `user.reg`, `CUVEE_BOTTLE` for a CrossOver bottle,
-`CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll` and `CUVEE_GPTK_IMAGE` for the
-`redist/lib` folder of Apple's mounted GPTK image. The
-`real` module in `cuvee-core` says what each must hold. Nextest shows each
-`SKIPPED` line even though the test passes.
+`CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll`, `CUVEE_GPTK_IMAGE` for the
+`redist/lib` folder of Apple's mounted GPTK image and `CUVEE_LIBRARIES` for
+the folder `just cpu-dylib` builds Cuvee's own libraries in. The `real`
+module in `cuvee-core` says what each must hold. Nextest shows each `SKIPPED`
+line even though the test passes.
 
 Every folder a test makes goes in `$TMPDIR/cuvee-tests/`, named after the
 test's process, `<pid>-…`, and is removed when the test ends. Rust tests

@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 use crate::fsx::{self, fs};
 use crate::macho::{self, HEADER_LEN, read_u32};
-use crate::ntdll::{Change, Ntdll, Part, cpu_type, library_name};
+use crate::ntdll::{Change, Look, Ntdll, Part, cpu_type, library_name};
 use crate::patch::Signer;
 use crate::report::{FileReport, FileState, Outcome};
 use crate::runner::Arch;
@@ -80,15 +80,13 @@ pub(crate) struct Folder {
     pub bundled: Option<PathBuf>,
 }
 
-/// What a folder holds, apart from any one switch.
+/// What a folder holds, read for one switch.
 #[derive(Debug, Clone)]
 pub(crate) struct Seen {
     /// `ntdll.so` is there at all.
     pub wine: bool,
-    /// `ntdll.so` loads the library.
-    pub loads: bool,
-    /// `ntdll.so` has a place rewritten for the CPU switch.
-    pub cpu_sites: bool,
+    /// `ntdll.so`, judged for the part the switch makes.
+    pub ntdll: Look,
     pub library: FileState,
     pub settings: Written,
 }
@@ -96,7 +94,7 @@ pub(crate) struct Seen {
 impl Seen {
     /// Whether the CPU switch has anything here of its own.
     pub(crate) fn cpu_claims(&self) -> bool {
-        self.cpu_sites || self.settings.settings().cpu_features
+        self.ntdll.cpu_sites || self.settings.settings().cpu_features
     }
 
     /// Whether the shader switch has anything here: its own line, or the
@@ -105,7 +103,7 @@ impl Seen {
     /// settings file going missing, and one switch must show it for it to
     /// be taken out.
     pub(crate) fn shader_claims(&self) -> bool {
-        let left = self.loads
+        let left = self.ntdll.loads
             || self.settings != Written::Absent
             || matches!(
                 self.library,
@@ -193,32 +191,27 @@ impl Folder {
         )
     }
 
-    /// What the folder holds now.
-    pub(crate) fn seen(&self, signer: &dyn Signer) -> Seen {
+    /// What the folder holds now, for the switch that makes `part`.
+    pub(crate) fn seen(&self, part: Part, signer: &dyn Signer) -> Seen {
         Seen {
             wine: self.ntdll.installed.exists(),
-            loads: self.ntdll.loads_library(),
-            cpu_sites: self.ntdll.rewrites_cpu_sites(),
+            ntdll: self.ntdll.look(part, signer),
             library: self.library_state(signer),
             settings: settings::read(&self.settings, self.arch()),
         }
     }
 
-    /// The report of the three files for the switch that makes `part`:
-    /// `before` and `after` each hold the state of `ntdll.so`, the library
-    /// and the settings. An `ntdll.so` that cannot take the part says what
-    /// was found there.
+    /// The report of the three files: `before` and `after` each hold the
+    /// state of `ntdll.so`, the library and the settings, and `note` is
+    /// what `ntdll.so` says of itself when `done` says nothing of it.
     pub(crate) fn reports(
         &self,
-        part: Part,
-        signer: &dyn Signer,
+        note: Option<String>,
         before: [FileState; 3],
         after: [FileState; 3],
         done: Done,
     ) -> Vec<FileReport> {
-        let note = done
-            .ntdll_note
-            .or_else(|| self.ntdll.status(part, signer).note);
+        let note = done.ntdll_note.or(note);
         let files = [
             (&self.ntdll.installed, done.ntdll, note),
             (&self.library, done.library, None),

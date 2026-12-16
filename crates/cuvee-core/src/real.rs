@@ -30,12 +30,15 @@
 //!   memory only, and whose `lib64/apple_gptk` (D3DMetal 3.0, as CrossOver
 //!   ships it) is copied;
 //! - `CUVEE_GPTK_IMAGE`: the `redist/lib` folder of Apple's mounted GPTK
-//!   4.0 beta 4 image, read in place, which the GPTK test installs from.
+//!   4.0 beta 4 image, read in place, which the GPTK test installs from;
+//! - `CUVEE_LIBRARIES`: the folder `just cpu-dylib` leaves Cuvee's libraries
+//!   in (`target/shim`), installed into a copy of the arm64 Wine of the
+//!   CrossOver `CUVEE_CROSSOVER_APP` names, which is started for its version.
 //!
 //! The files that hide WINELOADER, the launcher the launcher variables go
-//! in, the x86_64 ntdll.so the CPU switch edits and the winegstreamer.dll
-//! builds that fix black in-game videos are read in place from both
-//! CrossOver installs, and changed and put back on copies.
+//! in, the ntdll.so files the CPU and shader switches edit and the
+//! winegstreamer.dll builds that fix black in-game videos are read in place
+//! from both CrossOver installs, and changed and put back on copies.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes.
@@ -2455,6 +2458,88 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
             app.display()
         );
     }
+}
+
+/// The libraries `just cpu-dylib` builds, in a copy of the arm64 Wine: the
+/// engine installs its own there, the copied Wine starts with it loaded,
+/// and starts as before once it is taken out.
+#[test]
+fn a_copied_arm_wine_starts_with_the_library_it_is_given() {
+    use crate::library::Folder;
+    use crate::patch::{Codesign, Signer};
+    use crate::shader_cache::probe::{Declared, Limits};
+    use crate::shader_cache::{self, Files, ShaderCacheSize};
+    use crate::{Arch, rosetta_cpu};
+    let test = "Cuvee's library in a copied Arm Wine";
+    let (app, built) = (real_app(), input("CUVEE_LIBRARIES"));
+    let libraries = [built.join("cuvee.dylib"), built.join("cuvee-arm64.dylib")];
+    let mut needed = vec![app.join(ARM64_UNIX)];
+    needed.extend(libraries.clone());
+    if !have(test, &needed) {
+        return;
+    }
+    let dir = tempdir();
+    let install = crate::crossover::inspect(&app).unwrap();
+    let paths = Paths::under_home(&dir.path().join("home"));
+    let wine = dir.path().join("copy").join(ARM64_UNIX);
+    fs::create_dir_all(wine.parent().unwrap()).unwrap();
+    // Cloned rather than copied, which takes no space and no time.
+    let cloned = Command::new("/bin/cp")
+        .arg("-Rc")
+        .arg(app.join(ARM64_UNIX))
+        .arg(&wine)
+        .status()
+        .unwrap();
+    assert!(cloned.success());
+    let [intel, arm] = Arch::ALL.map(|arch| {
+        let ntdll = install.library_folder(&paths, arch, None).ntdll;
+        let bundled = libraries[usize::from(arch == Arch::Arm)].clone();
+        Folder::of(copied_ntdll(&ntdll, &app, dir.path()), Some(bundled))
+    });
+    assert_eq!(arm.ntdll.installed, wine.join("ntdll.so"));
+    // Undoing an edit leaves a signature that no longer fits.
+    Codesign.sign(&arm.ntdll.installed, Some("ntdll")).unwrap();
+    let files = Files { intel, arm };
+    let mac = Declared::default();
+    let limits = Limits::new(&mac);
+    let shader = |size| shader_cache::set(&files, size, &limits, &Codesign);
+    // The copied Wine as CodeWeavers signed it, and one signed here, whose
+    // runtime is not hardened, so dyld says which libraries it loads.
+    let hardened = wine.join("wine.app/Contents/MacOS/wine");
+    let open = hardened.with_file_name("wine-open");
+    fs::copy(&hardened, &open).unwrap();
+    Codesign.sign(&open, Some("wine")).unwrap();
+    let start = |program: &Path| {
+        let ran = Command::new(program)
+            .arg("--version")
+            .env("DYLD_PRINT_LIBRARIES", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(ran.status.success() && said.contains("wine-"), "{ran:?}");
+        said + &String::from_utf8_lossy(&ran.stderr)
+    };
+    // The libraries a start for the version loads.
+    let loaded = || {
+        start(&hardened);
+        start(&open)
+    };
+    let library = files.arm.library.display().to_string();
+    let before = loaded();
+    assert!(before.contains("aarch64-unix/ntdll.so"), "{before}");
+    assert!(!before.contains(&library), "{before}");
+    assert_eq!(
+        shader(Some(ShaderCacheSize::DEFAULT)).summary,
+        Summary::Patched
+    );
+    assert_eq!(
+        rosetta_cpu::set(&files.intel, true, &Codesign).summary,
+        Summary::Patched
+    );
+    let with = loaded();
+    assert!(with.contains(&library), "{with}");
+    assert_eq!(shader(None).summary, Summary::Original);
+    assert!(!loaded().contains(&library));
 }
 
 /// Reads each real CrossOver's winegstreamer.dll builds in place and

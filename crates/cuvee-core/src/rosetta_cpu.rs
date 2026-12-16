@@ -30,32 +30,31 @@ use crate::report::{FileState, Report};
 /// What the switch's files hold: `ntdll.so`'s edits, the library, then its
 /// settings.
 pub(crate) fn status(folder: &Folder, signer: &dyn Signer) -> Report {
-    let now = states(folder, signer);
-    Report::new(folder.reports(Part::CpuFeatures, signer, now.clone(), now, Done::NOTHING))
+    let seen = folder.seen(Part::CpuFeatures, signer);
+    let now = states(&seen);
+    Report::new(folder.reports(seen.ntdll.note, now.clone(), now, Done::NOTHING))
 }
 
 /// What each file holds of the switch. With no `ntdll.so` there is no Wine
 /// to put the others beside, so absent ones are missing too, and the
 /// switch reads as missing as the others do.
-fn states(folder: &Folder, signer: &dyn Signer) -> [FileState; 3] {
-    let seen = folder.seen(signer);
+fn states(seen: &Seen) -> [FileState; 3] {
     let absent = if seen.wine {
         FileState::Original
     } else {
         FileState::Missing
     };
-    let ntdll = folder.ntdll.status(Part::CpuFeatures, signer).after;
     let library = match seen.library.clone() {
         FileState::Original => absent.clone(),
         unknown @ FileState::Unrecognised { .. } => unknown,
         state if seen.cpu_claims() => state,
         _ => absent.clone(),
     };
-    let settings = match settings_state(&seen) {
+    let settings = match settings_state(seen) {
         FileState::Original => absent,
         state => state,
     };
-    [ntdll, library, settings]
+    [seen.ntdll.state.clone(), library, settings]
 }
 
 /// What the settings file holds of the switch.
@@ -66,7 +65,9 @@ fn settings_state(seen: &Seen) -> FileState {
         Written::Unreadable(reason) => FileState::Unrecognised {
             reason: reason.clone(),
         },
-        Written::Absent if seen.cpu_sites && seen.library == FileState::PatchedEarlierIdentity => {
+        Written::Absent
+            if seen.ntdll.cpu_sites && seen.library == FileState::PatchedEarlierIdentity =>
+        {
             FileState::PatchedEarlierIdentity
         }
         _ => FileState::Original,
@@ -76,19 +77,18 @@ fn settings_state(seen: &Seen) -> FileState {
 /// Turns the switch on or off. Nothing is written unless every file can
 /// take the change.
 pub(crate) fn set(folder: &Folder, on: bool, signer: &dyn Signer) -> Report {
-    let before = states(folder, signer);
-    let done = change(folder, on, signer);
+    let before = folder.seen(Part::CpuFeatures, signer);
+    let done = change(folder, &before, on, signer);
+    let after = folder.seen(Part::CpuFeatures, signer);
     Report::new(folder.reports(
-        Part::CpuFeatures,
-        signer,
-        before,
-        states(folder, signer),
+        after.ntdll.note.clone(),
+        states(&before),
+        states(&after),
         done,
     ))
 }
 
-fn change(folder: &Folder, on: bool, signer: &dyn Signer) -> Done {
-    let seen = folder.seen(signer);
+fn change(folder: &Folder, seen: &Seen, on: bool, signer: &dyn Signer) -> Done {
     if !seen.wine {
         return Refusal::Ntdll(format!(
             "it was not found at {}, so nothing was changed.",
