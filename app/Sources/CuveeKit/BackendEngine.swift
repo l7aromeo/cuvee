@@ -751,11 +751,11 @@ extension BackendEngine {
             d3dmetalInArm: runner.d3dmetalInArm,
             gptkServesArm: runner.gptk.first { $0.kind == .current }?.servesArm ?? false,
             dxmtArm: (try? view?.get())?.arm64.map { $0.crossoverSOwn ? .crossOversOwn : .sameBuild },
-            wineloader: runner.wineloader.map { state($0.summary) },
-            launcherEnv: runner.launcherEnv.map { state($0.summary) },
+            wineloader: runner.wineloader.map(olderSwitch), launcherEnv: runner.launcherEnv.map(olderSwitch),
             cpuFeatures: runner.cpuFeatures.map(cpuFeatures),
             videoDecoder: runner.videoDecoder.map(videoDecoder),
             videoDecoderParts: runner.videoDecoder?.files.map { WinePart($0.label, part($0.after)) } ?? [],
+            unknownSwitchFiles: [runner.wineloader, runner.launcherEnv].flatMap { unknownFiles($0?.files ?? []) },
             blockers: runner.blockers.map(blocker)
         )
     }
@@ -985,6 +985,34 @@ extension BackendEngine {
         case .crossOver: .crossover
         case .yaagl: .yaagl
         }
+    }
+
+    /// The engine's name for CrossOver's launcher, which it gives with the
+    /// edit it looked for in parentheses.
+    private static let launcher = "bin/wine"
+    /// What the engine starts a reason with when it tells of the shape of
+    /// the code around WINELOADER, which is for the Log.
+    private static let wineloaderShape = "WINELOADER: "
+    /// The same in plain words, as the CPU switch's reason has them.
+    private static let wineloaderUnknown = "its WINELOADER entry is not one Cuvee knows"
+
+    /// The state of the WINELOADER or launcher switch. A file of a build
+    /// Cuvee does not know reads as the one line an unsupported part has,
+    /// its file named and the reason after it in plain words.
+    static func olderSwitch(_ report: PatchReport) -> PatchState {
+        guard case .unsupported = report.summary, let file = unknownFiles(report.files).first,
+            case .unrecognised(let reason) = file.state
+        else { return state(report.summary) }
+        return .unsupported(
+            reason: UnsupportedPart.leftAsShipped(
+                file.label.hasPrefix(launcher) ? launcher : file.label,
+                because: reason.hasPrefix(wineloaderShape) ? wineloaderUnknown : reason))
+    }
+
+    /// The files of a build the engine does not know, with its reasons.
+    private static func unknownFiles(_ files: [FileReport]) -> [WinePart] {
+        files.filter { if case .unrecognised = $0.after { true } else { false } }
+            .map { WinePart($0.label, part($0.after)) }
     }
 
     /// The CPU switch's state, as the other switches' is, except that a

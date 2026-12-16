@@ -1168,6 +1168,95 @@ private func switchRunner(cpu: PatchReport?, video: PatchReport?) -> CuveeBacken
         cpuFeatures: cpu, videoDecoder: video, blockers: [])
 }
 
+// MARK: - The WINELOADER and launcher switches
+
+/// CrossOver with `files` behind the WINELOADER switch, or the launcher one,
+/// summed up as the engine does: by the first file it does not know.
+private func olderSwitchRunner(wineloader: [FileReport] = [], launcherEnv: [FileReport] = []) -> CuveeBackend.Runner {
+    func summed(_ files: [FileReport]) -> PatchReport {
+        for file in files {
+            if case .unrecognised(let reason) = file.after {
+                return report(.unsupported(reason: "\(file.label): \(reason)"), files: files)
+            }
+        }
+        return report(.original, files: files)
+    }
+    var runner = switchRunner(cpu: nil, video: nil)
+    runner.wineloader = summed(wineloader)
+    runner.launcherEnv = summed(launcherEnv)
+    return runner
+}
+
+private func switchFile(_ label: String, unknown reason: String?) -> FileReport {
+    let state = reason.map { FileState.unrecognised(reason: $0) } ?? .original
+    return FileReport(
+        label: label, path: "/Apps/CrossOver.app/file", before: state, after: state, outcome: .unchanged)
+}
+
+/// The line names the file as the other parts do. A reason about the shape
+/// of the code gets plain words; one that is a sentence already stays.
+@Test(arguments: [
+    (
+        "ntdll.so (x86_64)", "WINELOADER: not found in the file",
+        "ntdll.so (x86_64): not supported yet, left as shipped. Its WINELOADER entry is not one Cuvee knows."
+    ),
+    (
+        "dbghelp.dll (arm64)", "WINELOADER: found 3 times, so which one to patch is unknown",
+        "dbghelp.dll (arm64): not supported yet, left as shipped. Its WINELOADER entry is not one Cuvee knows."
+    ),
+    (
+        "ntdll.so (x86_64)", "it loads cuvee.dylib in a way Cuvee never writes",
+        "ntdll.so (x86_64): not supported yet, left as shipped. It loads cuvee.dylib in a way Cuvee never writes."
+    ),
+    (
+        "bin/wine (WINELOADER)", "the line that starts Wine was not found",
+        "bin/wine: not supported yet, left as shipped. The line that starts Wine was not found."
+    ),
+])
+func aFileTheWineloaderSwitchDoesNotKnowReadsAsAnUnsupportedPart(_ label: String, _ reason: String, _ line: String) {
+    let files = [switchFile("ntdll.so (arm64)", unknown: nil), switchFile(label, unknown: reason)]
+    let mapped = BackendEngine.runner(olderSwitchRunner(wineloader: files))
+    #expect(mapped.wineloader == .unsupported(reason: line))
+    #expect(mapped.launcherEnv == .original)
+    // The Log gets the engine's own words.
+    #expect(mapped.unknownSwitchFiles == [WinePart(label, .unrecognised(reason: reason))])
+}
+
+@Test func aLauncherWithoutItsLineReadsAsAnUnsupportedPart() {
+    let reason = "the line that sets the bottle's variables was not found"
+    let file = switchFile("bin/wine (launcher variables)", unknown: reason)
+    let mapped = BackendEngine.runner(olderSwitchRunner(launcherEnv: [file]))
+    #expect(
+        mapped.launcherEnv
+            == .unsupported(
+                reason: "bin/wine: not supported yet, left as shipped. "
+                    + "The line that sets the bottle's variables was not found."))
+    #expect(mapped.wineloader == .original)
+    #expect(mapped.unknownSwitchFiles == [WinePart(file.label, .unrecognised(reason: reason))])
+}
+
+/// The window names the first file, as the engine's summary does; the Log
+/// has every one, of both switches.
+@Test func everyUnknownFileOfBothSwitchesReachesTheLog() {
+    let files = [switchFile("ntdll.so (x86_64)", unknown: "a"), switchFile("bin/wine (WINELOADER)", unknown: "b")]
+    let launcher = switchFile("bin/wine (launcher variables)", unknown: "c")
+    let mapped = BackendEngine.runner(olderSwitchRunner(wineloader: files, launcherEnv: [launcher]))
+    #expect(mapped.wineloader == .unsupported(reason: "ntdll.so (x86_64): not supported yet, left as shipped. A."))
+    #expect(mapped.unknownSwitchFiles.map(\.label) == (files + [launcher]).map(\.label))
+}
+
+/// A file that is gone is no unknown build: the engine's words say which.
+@Test func anUnsupportedSwitchWithNoUnknownFileKeepsTheEnginesWords() {
+    let reason = "bin/wine (WINELOADER) was not found at /Apps/CrossOver.app/wine"
+    var runner = olderSwitchRunner()
+    runner.wineloader = report(.unsupported(reason: reason))
+    runner.launcherEnv = report(.unsupported(reason: reason))
+    let mapped = BackendEngine.runner(runner)
+    #expect(mapped.wineloader == .unsupported(reason: reason))
+    #expect(mapped.launcherEnv == .unsupported(reason: reason))
+    #expect(mapped.unknownSwitchFiles.isEmpty)
+}
+
 // MARK: - The video decoder
 
 private let decoderUnknown = FileState.unrecognised(reason: "the engine knows no build of this file")

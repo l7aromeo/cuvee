@@ -21,6 +21,7 @@ private struct Hiding: PatchEngine {
     var cpuFeatures: PatchState = .original
     var videoDecoder: PatchState = .original
     var videoDecoderParts: [WinePart] = []
+    var unknownSwitchFiles: [WinePart] = []
     var blockers: [Blocker] = []
 
     func listRunners() async throws -> [Runner] {
@@ -44,6 +45,7 @@ private struct Hiding: PatchEngine {
         if runner.cpuFeatures == nil { runner.cpuFeatures = cpuFeatures }
         if runner.videoDecoder == nil { runner.videoDecoder = videoDecoder }
         runner.videoDecoderParts = videoDecoderParts
+        runner.unknownSwitchFiles = unknownSwitchFiles
         runner.blockers = blockers
         return runner
     }
@@ -128,8 +130,8 @@ private func others(_ section: PatchSection) -> [PatchSection] {
 
 @Test(arguments: [
     (
-        PatchState.unsupported(reason: "ntdll.so (x86_64): not found in the file"),
-        "ntdll.so (x86_64): not found in the file"
+        PatchState.unsupported(reason: "ntdll.so (x86_64): not supported yet, left as shipped."),
+        "ntdll.so (x86_64): not supported yet, left as shipped."
     ),
     (.missing, "Its ntdll.so and launcher were not found."),
 ])
@@ -183,8 +185,8 @@ private func others(_ section: PatchSection) -> [PatchSection] {
 
 @Test(arguments: [
     (
-        PatchState.unsupported(reason: "bin/wine: the line it goes after was not found"),
-        "bin/wine: the line it goes after was not found"
+        PatchState.unsupported(reason: "bin/wine: not supported yet, left as shipped."),
+        "bin/wine: not supported yet, left as shipped."
     ),
     (.missing, "Its launcher, bin/wine, was not found."),
 ])
@@ -663,6 +665,21 @@ private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePar
     let parts = Array(decoders(.patched, .patched).dropLast())
     let model = await loaded(.original, videoDecoder: .patched, videoDecoderParts: parts)
     #expect(model.switchLeftAsShipped(.videoDecoder, of: try runner(model)).isEmpty)
+}
+
+/// Once, in the engine's words, however often the disk is read.
+@Test @MainActor func theLogSaysWhyAnOlderSwitchesFileIsLeftAsShipped() async throws {
+    let engine = Hiding(
+        inner: PreviewEngine(scenario: .typical, stepDelay: .zero), state: .original,
+        unknownSwitchFiles: [WinePart("ntdll.so (x86_64)", .unrecognised(reason: "WINELOADER: not found in the file"))])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await model.refresh()
+    let name = try runner(model).nameWithRelease
+    #expect(
+        model.log.map(\.text).filter { $0.contains("ntdll.so") } == [
+            "\(name)'s ntdll.so (x86_64) is not supported yet: WINELOADER: not found in the file"
+        ])
 }
 
 @Test @MainActor func theLogSaysWhyADecoderBuildIsLeftAsShipped() async throws {

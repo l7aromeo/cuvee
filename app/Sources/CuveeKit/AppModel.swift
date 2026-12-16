@@ -664,7 +664,7 @@ public final class AppModel {
                     lines.append("\(wine) is not supported yet: \(part.label): \(reason)")
                 }
             }
-            for part in runner.videoDecoderParts {
+            for part in runner.unknownSwitchFiles + runner.videoDecoderParts {
                 if case .unrecognised(let reason) = part.state {
                     lines.append("\(runner.nameWithRelease)'s \(part.label) is not supported yet: \(reason)")
                 }

@@ -138,7 +138,11 @@ final class GameCompatibilityTests: UITestCase {
         let held = try expect(Self.launcherEnv, in: row, of: Self.preview, on: false, badge: "Build not supported")
         XCTAssertFalse(held.isEnabled, "the launcher switch can be turned on a launcher Cuvee does not know")
         let line = row.descendants(matching: .any).identified(Self.launcherEnv.line)
-        XCTAssertTrue(line.staticTexts.containing("was not found").exists, "the held switch does not say why")
+        XCTAssertTrue(
+            line.staticTexts.showing(
+                "bin/wine: not supported yet, left as shipped. The line that sets the bottle's variables was not found."
+            ).waitForExistence(timeout: Self.timeout),
+            "the held switch does not say why")
         let free = try expect(Self.wineloader, in: row, of: Self.preview, on: false, badge: "Partly patched")
         XCTAssertTrue(free.isEnabled, "the WINELOADER switch is held by the launcher's")
     }
@@ -233,6 +237,12 @@ final class GameCompatibilityTests: UITestCase {
         let row = try openRow(of: Self.crossOver, in: app)
         let toggle = try expect(Self.wineloader, in: row, of: Self.crossOver, on: false, badge: "Build not supported")
         XCTAssertFalse(toggle.isEnabled, "the switch can be turned on a build Cuvee does not know")
+        let line = row.descendants(matching: .any).identified(Self.wineloader.line)
+        XCTAssertTrue(
+            line.staticTexts.showing(
+                "ntdll.so (x86_64): not supported yet, left as shipped. Its WINELOADER entry is not one Cuvee knows."
+            ).waitForExistence(timeout: Self.timeout),
+            "the held switch does not say why")
         // Its launcher is one Cuvee knows, so that switch still turns.
         let launcher = try expect(Self.launcherEnv, in: row, of: Self.crossOver, on: false, badge: "Not patched")
         XCTAssertTrue(launcher.isEnabled, "the launcher switch is held by an unknown Wine")
