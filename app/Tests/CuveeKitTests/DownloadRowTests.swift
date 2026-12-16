@@ -29,6 +29,8 @@ private final class HeldEngine: PatchEngine, @unchecked Sendable {
     let inner = PreviewEngine(scenario: .fresh, stepDelay: .zero)
     private let lock = NSLock()
     private var held: [(Job, AsyncThrowingStream<JobEvent, any Error>.Continuation)] = []
+    /// The jobs started.
+    let started = Calls()
 
     var jobs: [Job] { lock.withLock { held.map(\.0) } }
     var latest: AsyncThrowingStream<JobEvent, any Error>.Continuation? { lock.withLock { held.last?.1 } }
@@ -45,21 +47,9 @@ private final class HeldEngine: PatchEngine, @unchecked Sendable {
     func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: JobEvent.self, throwing: (any Error).self)
         lock.withLock { held.append((job, continuation)) }
+        started.add()
         return stream
     }
-}
-
-/// How many times `eventually` lets other tasks run before it gives up:
-/// counted in turns, not time, so a busy machine cannot make it flaky.
-private let turns = 10_000
-
-@MainActor
-private func eventually(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<turns {
-        if condition() { return true }
-        await Task.yield()
-    }
-    return condition()
 }
 
 /// A signed-in model over `engine` with `ticked` rows selected, and its
@@ -92,57 +82,57 @@ private func finish(_ engine: HeldEngine) {
     engine.latest?.finish()
 }
 
-@Test @MainActor func aGPTKDownloadShowsUnderTheGPTKRow() async throws {
+@Test(waitLimit) @MainActor func aGPTKDownloadShowsUnderTheGPTKRow() async throws {
     let engine = HeldEngine()
     let (model, apply) = await applying([(preview, .gptk)], on: engine)
-    #expect(await eventually { engine.latest != nil })
+    try await engine.started.reach(1)
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download?.progress == half })
+    try await until { model.download?.progress == half }
     #expect(model.downloadRow(onPageOf: try page(model, preview)) == ResultKey(.gptk, preview))
     finish(engine)
     await apply.value
 }
 
-@Test @MainActor func aDXMTDownloadAfterGPTKsShowsUnderTheDXMTRow() async throws {
+@Test(waitLimit) @MainActor func aDXMTDownloadAfterGPTKsShowsUnderTheDXMTRow() async throws {
     let engine = HeldEngine()
     let (model, apply) = await applying([(preview, .gptk), (preview, .dxmt)], on: engine)
-    #expect(await eventually { engine.jobs.count == 1 })
+    try await engine.started.reach(1)
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download != nil })
+    try await until { model.download != nil }
     finish(engine)
-    #expect(await eventually { engine.jobs.count == 2 })
+    try await engine.started.reach(2)
     guard case .installDXMT = engine.jobs.last else {
         Issue.record("The second job is not DXMT's: \(engine.jobs)")
         return
     }
     engine.latest?.yield(.step("Downloading DXMT v0.80"))
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download?.progress == half })
+    try await until { model.download?.progress == half }
     #expect(model.downloadRow(onPageOf: try page(model, preview)) == ResultKey(.dxmt, preview))
     finish(engine)
     await apply.value
 }
 
-@Test @MainActor func aDownloadEndsWithItsJob() async throws {
+@Test(waitLimit) @MainActor func aDownloadEndsWithItsJob() async throws {
     let engine = HeldEngine()
     let (model, apply) = await applying([(preview, .gptk), (preview, .dxmt)], on: engine)
-    #expect(await eventually { engine.jobs.count == 1 })
+    try await engine.started.reach(1)
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download != nil })
+    try await until { model.download != nil }
     finish(engine)
     // The next job has started and said nothing yet.
-    #expect(await eventually { engine.jobs.count == 2 })
+    try await engine.started.reach(2)
     #expect(model.download == nil)
     finish(engine)
     await apply.value
 }
 
-@Test @MainActor func aRunnerTheDownloadIsNotForShowsNoBar() async throws {
+@Test(waitLimit) @MainActor func aRunnerTheDownloadIsNotForShowsNoBar() async throws {
     let engine = HeldEngine()
     let (model, apply) = await applying([(preview, .gptk)], on: engine)
-    #expect(await eventually { engine.latest != nil })
+    try await engine.started.reach(1)
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download?.progress == half })
+    try await until { model.download?.progress == half }
     #expect(model.downloadRow(onPageOf: try page(model, otherCrossOver)) == nil)
     finish(engine)
     await apply.value
@@ -151,13 +141,13 @@ private func finish(_ engine: HeldEngine) {
 /// A bottle takes the GPTK of the page it was ticked on, whose own row
 /// shows the download; another CrossOver's page does not, as its row of the
 /// bottle is not in the job.
-@Test @MainActor func aGPTKDownloadForARunnerAndABottleShowsOnlyOnThatRunnersPage() async throws {
+@Test(waitLimit) @MainActor func aGPTKDownloadForARunnerAndABottleShowsOnlyOnThatRunnersPage() async throws {
     let engine = HeldEngine()
     let (model, apply) = await applying([(preview, .gptk), (steam, .gptk)], on: engine)
-    #expect(await eventually { engine.latest != nil })
+    try await engine.started.reach(1)
     #expect(engine.jobs.last?.targets == [preview, steam])
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download?.progress == half })
+    try await until { model.download?.progress == half }
     #expect(model.downloadRow(onPageOf: try page(model, preview)) == ResultKey(.gptk, preview))
     #expect(model.downloadRow(onPageOf: try page(model, otherCrossOver)) == nil)
     finish(engine)
@@ -167,27 +157,27 @@ private func finish(_ engine: HeldEngine) {
 /// A bottle takes the DXMT of the page it was ticked on, whose own row
 /// shows the download; another CrossOver's page does not, as its row of the
 /// bottle is not in the job.
-@Test @MainActor func aDXMTDownloadForARunnerAndABottleShowsOnlyOnThatRunnersPage() async throws {
+@Test(waitLimit) @MainActor func aDXMTDownloadForARunnerAndABottleShowsOnlyOnThatRunnersPage() async throws {
     let engine = HeldEngine()
     let dxmtBottle = Bottle(
         name: "DXMT", path: Sample.bottleRoot.appending(path: "DXMT"), runner: .crossover, backend: .dxmt,
         identity: .notSet)
     await engine.inner.add(dxmtBottle)
     let (model, apply) = await applying([(preview, .dxmt), (dxmtBottle.path, .dxmt)], on: engine)
-    #expect(await eventually { engine.latest != nil })
+    try await engine.started.reach(1)
     #expect(engine.jobs.last?.targets == [preview, dxmtBottle.path])
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download?.progress == half })
+    try await until { model.download?.progress == half }
     #expect(model.downloadRow(onPageOf: try page(model, preview)) == ResultKey(.dxmt, preview))
     #expect(model.downloadRow(onPageOf: try page(model, otherCrossOver)) == nil)
     finish(engine)
     await apply.value
 }
 
-@Test @MainActor func noRowShowsABarWhenNothingDownloads() async throws {
+@Test(waitLimit) @MainActor func noRowShowsABarWhenNothingDownloads() async throws {
     let engine = HeldEngine()
     let (model, apply) = await applying([(preview, .gptk)], on: engine)
-    #expect(await eventually { engine.latest != nil })
+    try await engine.started.reach(1)
     #expect(model.downloadRow(onPageOf: try page(model, preview)) == nil)
     finish(engine)
     await apply.value

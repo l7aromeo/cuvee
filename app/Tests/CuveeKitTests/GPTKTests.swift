@@ -22,6 +22,8 @@ private final class SteppedEngine: PatchEngine, @unchecked Sendable {
     let inner: PreviewEngine
     private let lock = NSLock()
     private var recorded: [(Job, AsyncThrowingStream<JobEvent, any Error>.Continuation, Cancellation)] = []
+    /// The jobs started.
+    let started = Calls()
 
     /// False to list without handing Apple's cookies back, so a session's
     /// dates stay as the test set them.
@@ -55,23 +57,9 @@ private final class SteppedEngine: PatchEngine, @unchecked Sendable {
     func run(_ job: Job, cancellation: Cancellation) -> AsyncThrowingStream<JobEvent, any Error> {
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: JobEvent.self, throwing: (any Error).self)
         lock.withLock { recorded.append((job, continuation, cancellation)) }
+        started.add()
         return stream
     }
-}
-
-/// How many times `eventually` lets other tasks run before it gives up:
-/// counted in turns, not time, so a busy machine cannot make it flaky.
-private let turns = 10_000
-
-/// Lets the model's tasks run until `condition` holds, and says whether it
-/// did.
-@MainActor
-private func eventually(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<turns {
-        if condition() { return true }
-        await Task.yield()
-    }
-    return condition()
 }
 
 @MainActor
@@ -267,18 +255,18 @@ private func tickGPTK(_ model: AppModel) async {
     #expect(model.runners.first { $0.path == preview }?.gptk == .installed(version: "4.0 beta 3"))
 }
 
-@Test @MainActor func anInstallMadeAgainThatNeedsSignInAgainStops() async {
+@Test(waitLimit) @MainActor func anInstallMadeAgainThatNeedsSignInAgainStops() async throws {
     let engine = SteppedEngine()
     let (model, _) = signedInModel(engine)
     await tickGPTK(model)
     let apply = Task { await model.apply() }
-    #expect(await eventually { engine.jobs.count == 1 })
+    try await engine.started.reach(1)
     engine.latest?.finish(throwing: Sample.signInNeeded)
     await apply.value
 
     // The listing after the sign-in passes; the install made again does not.
     let signIn = Task { await model.signedIn(with: newCookies) }
-    #expect(await eventually { engine.jobs.count == 2 })
+    try await engine.started.reach(2)
     engine.latest?.finish(throwing: Sample.signInNeeded)
     await signIn.value
     #expect(model.results[ResultKey(.gptk, preview)] == .failed(Sample.signInNeededSentence))
@@ -301,16 +289,16 @@ private func tickGPTK(_ model: AppModel) async {
     #expect(model.runners.first { $0.path == preview }?.gptk == .stock(version: "3.0"))
 }
 
-@Test @MainActor func aSignInDuringApplyWaitsForApplyToEndBeforeInstallingAgain() async throws {
+@Test(waitLimit) @MainActor func aSignInDuringApplyWaitsForApplyToEndBeforeInstallingAgain() async throws {
     let engine = SteppedEngine()
     let (model, _) = signedInModel(engine)
     await tickGPTK(model)
     model.setSelected(true, preview, in: .dxmt)
     let apply = Task { await model.apply() }
 
-    #expect(await eventually { engine.jobs.count == 1 })
+    try await engine.started.reach(1)
     engine.latest?.finish(throwing: Sample.signInNeeded)
-    #expect(await eventually { engine.jobs.count == 2 })
+    try await engine.started.reach(2)
     // The sheet waits for the run, so it never covers a job still running.
     #expect(model.waitsForSignIn)
     #expect(!model.isSignInRequested)
@@ -321,7 +309,7 @@ private func tickGPTK(_ model: AppModel) async {
     // The install is made again in the same Apply, once its last job ends.
     engine.latest?.yield(.finished(target: preview, .done))
     engine.latest?.finish()
-    #expect(await eventually { engine.jobs.count == 3 })
+    try await engine.started.reach(3)
     engine.latest?.yield(.finished(target: preview, .done))
     engine.latest?.finish()
     await apply.value
@@ -396,34 +384,34 @@ private func tickGPTK(_ model: AppModel) async {
 
 // MARK: - Download progress and cancel
 
-@Test @MainActor func progressShowsWhileDownloadingAndEndsWithTheStep() async {
+@Test(waitLimit) @MainActor func progressShowsWhileDownloadingAndEndsWithTheStep() async throws {
     let engine = SteppedEngine()
     let (model, _) = signedInModel(engine)
     await tickGPTK(model)
     let apply = Task { await model.apply() }
-    #expect(await eventually { engine.latest != nil })
+    try await engine.started.reach(1)
 
     let half = DownloadProgress(received: 50, total: 100)
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download?.progress == half })
+    try await until { model.download?.progress == half }
     engine.latest?.yield(.step("Opening the disk image"))
-    #expect(await eventually { model.run == .running(step: "Opening the disk image") })
+    try await until { model.run == .running(step: "Opening the disk image") }
     #expect(model.download == nil)
 
     engine.latest?.yield(.progress(half))
-    #expect(await eventually { model.download?.progress == half })
+    try await until { model.download?.progress == half }
     engine.latest?.yield(.finished(target: preview, .done))
     engine.latest?.finish()
     await apply.value
     #expect(model.download == nil)
 }
 
-@Test @MainActor func cancellingAsksTheEngineAndKeepsEveryTargetReported() async {
+@Test(waitLimit) @MainActor func cancellingAsksTheEngineAndKeepsEveryTargetReported() async throws {
     let engine = SteppedEngine()
     let (model, _) = signedInModel(engine)
     await tickGPTK(model)
     let apply = Task { await model.apply() }
-    #expect(await eventually { engine.latest != nil })
+    try await engine.started.reach(1)
 
     model.cancelRun()
     model.cancelRun()
@@ -439,12 +427,12 @@ private func tickGPTK(_ model: AppModel) async {
     #expect(model.run == .finished(Tally(unchanged: 1)))
 }
 
-@Test @MainActor func aJobTheEngineEndsAsCancelledLeavesItsTargetsToDo() async {
+@Test(waitLimit) @MainActor func aJobTheEngineEndsAsCancelledLeavesItsTargetsToDo() async throws {
     let engine = SteppedEngine()
     let (model, _) = signedInModel(engine)
     await tickGPTK(model)
     let apply = Task { await model.apply() }
-    #expect(await eventually { engine.latest != nil })
+    try await engine.started.reach(1)
     model.cancelRun()
 
     let sentence = "The install was cancelled before anything changed."
@@ -480,13 +468,13 @@ private func tickGPTK(_ model: AppModel) async {
     #expect(model.log.isEmpty)
 }
 
-@Test @MainActor func oneCancelStopsEveryJobOfTheApply() async {
+@Test(waitLimit) @MainActor func oneCancelStopsEveryJobOfTheApply() async throws {
     let engine = SteppedEngine()
     let (model, _) = signedInModel(engine)
     await tickGPTK(model)
     model.setSelected(true, preview, in: .dxmt)
     let apply = Task { await model.apply() }
-    #expect(await eventually { engine.jobs.count == 1 })
+    try await engine.started.reach(1)
     model.cancelRun()
     #expect(engine.latestCancellation?.isCancelled == true)
     engine.latest?.yield(.finished(target: preview, .unchanged))
@@ -780,12 +768,12 @@ func aCookieExpiredByNowIsDropped(_ expires: Date?, _ kept: Bool) {
     #expect(try store.load()?.cookies.first { $0.name == "myacinfo" }?.value == Sample.renewedAccountValue)
 }
 
-@Test @MainActor func anInstallsReturnedCookiesAreSavedEvenWhenItFails() async throws {
+@Test(waitLimit) @MainActor func anInstallsReturnedCookiesAreSavedEvenWhenItFails() async throws {
     let engine = SteppedEngine()
     let (model, store) = cookieModel(engine)
     await tickGPTK(model)
     let apply = Task { await model.apply() }
-    #expect(await eventually { engine.jobs.count == 1 })
+    try await engine.started.reach(1)
     engine.latest?.yield(
         .cookies([
             ReturnedCookie(name: "myacinfo", value: "after-install", domain: ".apple.com", expires: clock + 3 * day),
@@ -798,7 +786,7 @@ func aCookieExpiredByNowIsDropped(_ expires: Date?, _ kept: Bool) {
     #expect(account.expires == clock + 3 * day)
 }
 
-@Test @MainActor func anInstallWithAnExpiredAccountCookieWaitsForASignIn() async throws {
+@Test(waitLimit) @MainActor func anInstallWithAnExpiredAccountCookieWaitsForASignIn() async throws {
     let engine = SteppedEngine(handsCookiesBack: false)
     let time = TestClock()
     let (model, _) = cookieModel(engine, clock: time)
@@ -812,7 +800,7 @@ func aCookieExpiredByNowIsDropped(_ expires: Date?, _ kept: Bool) {
     #expect(model.isSignInRequested)
 
     let signIn = Task { await model.signedIn(with: [cookie("myacinfo", "fresh", expires: nil)]) }
-    #expect(await eventually { engine.jobs.count == 1 })
+    try await engine.started.reach(1)
     engine.latest?.yield(.finished(target: preview, .done))
     engine.latest?.finish()
     await signIn.value

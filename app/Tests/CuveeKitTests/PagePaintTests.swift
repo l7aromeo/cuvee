@@ -67,7 +67,8 @@ private let patience: Duration = .seconds(60)
 private let pollInterval: Duration = .milliseconds(150)
 
 /// Whether `condition` holds within ``patience``, asked every
-/// ``pollInterval``.
+/// ``pollInterval``. A bounded wait, unlike `until`: what a web page has run
+/// or drawn can only be asked for, and nothing tells when it changes.
 @MainActor private func eventually(_ condition: () async -> Bool) async throws -> Bool {
     let started = ContinuousClock.now
     while ContinuousClock.now - started < patience {

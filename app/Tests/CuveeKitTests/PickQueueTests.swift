@@ -149,7 +149,7 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     #expect(model.tickedCount == 0)
 }
 
-@Test @MainActor func picksWaitWhileARunGoes() async throws {
+@Test(waitLimit) @MainActor func picksWaitWhileARunGoes() async throws {
     let engine = PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60))
     let model = AppModel(
         engine: engine, sessionStore: MemorySessionStore(session), termsStore: MemoryTermsStore(accepted: true),
@@ -158,7 +158,7 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     let page = try runner(model, preview)
     model.setSelected(true, Sample.yaaglZZZ, in: .wine)
     let apply = Task { await model.apply() }
-    while !model.run.isRunning { await Task.yield() }
+    try await until { model.run.isRunning }
     model.pickGPTKVersion(Sample.gptkVersions[1].id, for: page)
     #expect(model.gptkPicks.isEmpty)
     #expect(!model.isSelected(preview, in: .gptk))
@@ -317,7 +317,7 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     #expect(!model.canPickDXMTD3D12(for: page))
 }
 
-@Test @MainActor func aSwitchHeldByARunHintsWhatCuveeIsWorkingOn() async throws {
+@Test(waitLimit) @MainActor func aSwitchHeldByARunHintsWhatCuveeIsWorkingOn() async throws {
     let engine = PreviewEngine(scenario: .dxmtFromMain, stepDelay: .milliseconds(60))
     let model = AppModel(
         engine: engine, sessionStore: MemorySessionStore(session), termsStore: MemoryTermsStore(accepted: true),
@@ -326,7 +326,7 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     let page = try runner(model, preview)
     model.setSelected(true, Sample.yaaglZZZ, in: .wine)
     let apply = Task { await model.apply() }
-    while !model.run.isRunning { await Task.yield() }
+    try await until { model.run.isRunning }
     #expect(model.dxmtD3D12Hint(for: page) == "Cuvee is working on Yaagl ZZZ OS. Changes wait until it is done.")
     #expect(!model.canPickDXMTD3D12(for: page))
     model.cancelRun()

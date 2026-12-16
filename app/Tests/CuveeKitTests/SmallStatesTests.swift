@@ -27,18 +27,6 @@ private func loaded(stepDelay: Duration = .zero) async -> (AppModel, PreviewEngi
     model.log.map(\.text).filter { $0.contains("no longer found") }
 }
 
-/// Lets the model's tasks run until `condition` holds, waiting at most
-/// `limit` in all.
-@MainActor
-private func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
-    let end = ContinuousClock.now + limit
-    while ContinuousClock.now < end {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(1))
-    }
-    return condition()
-}
-
 // MARK: - Dropped ticks
 
 @Test @MainActor func aTickedRunnerThatIsGoneIsNamedWithItsDroppedChange() async {
@@ -85,21 +73,21 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
 
 // MARK: - Checking again
 
-@Test @MainActor func theDiskCanBeCheckedAgainOnlyWhenNoCheckIsOn() async {
+@Test(waitLimit) @MainActor func theDiskCanBeCheckedAgainOnlyWhenNoCheckIsOn() async throws {
     let (model, _) = await loaded(stepDelay: .milliseconds(200))
     #expect(model.canCheckAgain)
     let check = Task { await model.refresh() }
-    #expect(await eventually { model.detection.isLoading })
+    try await until { model.detection.isLoading }
     #expect(!model.canCheckAgain)
     await check.value
     #expect(model.canCheckAgain)
 }
 
-@Test @MainActor func theDiskCannotBeCheckedAgainWhileARunIsOn() async {
+@Test(waitLimit) @MainActor func theDiskCannotBeCheckedAgainWhileARunIsOn() async throws {
     let (model, _) = await loaded(stepDelay: .milliseconds(30))
     model.setSelected(true, zzz, in: .wine)
     let apply = Task { await model.apply() }
-    #expect(await eventually { model.run.isRunning })
+    try await until { model.run.isRunning }
     #expect(!model.canCheckAgain)
     await apply.value
 }
