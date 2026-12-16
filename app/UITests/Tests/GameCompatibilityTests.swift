@@ -3,11 +3,11 @@ import XCTest
 
 /// A CrossOver's Game compatibility row sits right below GPU identity, its
 /// title alone at the rows' left edge. Each of its switches, which hide
-/// WINELOADER, start launcher apps with the bottle's variables and fill in
-/// the CPU features Rosetta lacks, carries
-/// its own name, reads on only where its patch is whole, has its own badge
-/// saying what the engine read in each state a sample disk holds, and its
-/// own line. Why a held switch cannot be turned comes from the model, whose
+/// WINELOADER, start launcher apps with the bottle's variables, fill in the
+/// CPU features Rosetta lacks and fix black in-game videos, carries its own
+/// name, reads on only where its patch is whole, has its own badge saying
+/// what the engine read in each state a sample disk holds, and its own
+/// line. Why a held switch cannot be turned comes from the model, whose
 /// tests check it.
 final class GameCompatibilityTests: UITestCase {
     /// A switch's name, its identifiers and how its queued line reads.
@@ -31,8 +31,12 @@ final class GameCompatibilityTests: UITestCase {
         name: "Fill in CPU features Rosetta lacks", toggle: AccessibilityID.cpuFeaturesSwitch,
         badge: AccessibilityID.cpuFeaturesBadge, line: AccessibilityID.cpuFeaturesLine,
         queued: "Queued to fill in the CPU features Rosetta lacks.")
+    static let videoDecoder = Switch(
+        name: "Fix black in-game videos", toggle: AccessibilityID.videoDecoderSwitch,
+        badge: AccessibilityID.videoDecoderBadge, line: AccessibilityID.videoDecoderLine,
+        queued: "Queued to fix black in-game videos.")
     /// Every switch, in the row's order.
-    static let all = [wineloader, launcherEnv, cpuFeatures]
+    static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder]
 
     static let crossOver = "CrossOver"
     /// The titles of the rows around Game compatibility.
@@ -141,6 +145,74 @@ final class GameCompatibilityTests: UITestCase {
             "the held CPU switch does not say why")
     }
 
+    /// allStates runs CrossOver: its video switch, whose decoder is left
+    /// unsigned there, reads off and waits until CrossOver quits.
+    func testARunningCrossOverHoldsItsVideoSwitch() throws {
+        let app = try launchListed(["--sample=allStates"], runners: Self.allStatesRunners)
+        let row = try openRow(of: Self.crossOver, in: app)
+        let held = try expect(Self.videoDecoder, in: row, of: Self.crossOver, on: false, badge: "Not signed")
+        XCTAssertFalse(held.isEnabled, "the video switch of a running CrossOver can be turned")
+    }
+
+    /// videoNotSigned leaves CrossOver Preview's 64-bit decoder under a
+    /// signature that no longer fits, with nothing running: the video switch
+    /// reads off and turns on to finish it.
+    func testTheVideoSwitchIsOffAndTurnsOnWhereItsDecoderIsUnsigned() throws {
+        let app = try launchListed(["--sample=videoNotSigned"])
+        let row = try openRow(of: Self.preview, in: app)
+        let unsigned = try expect(Self.videoDecoder, in: row, of: Self.preview, on: false, badge: "Not signed")
+        XCTAssertTrue(unsigned.isEnabled, "the video switch cannot be turned over an unsigned decoder")
+        try expectQueued(Self.videoDecoder, in: row, app: app)
+    }
+
+    /// allStates fixes CrossOver Preview's 64-bit decoder alone: the video
+    /// switch reads off and turns on to change the 32-bit one too.
+    func testTheVideoSwitchIsOffAndTurnsOnWhereOneDecoderIsLeft() throws {
+        let app = try launchListed(["--sample=allStates"], runners: Self.allStatesRunners)
+        let row = try openRow(of: Self.preview, in: app)
+        let partly = try expect(Self.videoDecoder, in: row, of: Self.preview, on: false, badge: "Partly patched")
+        XCTAssertTrue(partly.isEnabled, "the video switch cannot be turned to complete its patch")
+        try expectQueued(Self.videoDecoder, in: row, app: app)
+    }
+
+    /// unsupportedBuild's 64-bit decoder is one Cuvee does not know: the
+    /// video switch cannot be turned and its line says so plainly.
+    func testTheVideoSwitchSaysWhyItCannotBeTurnedOnADecoderCuveeDoesNotKnow() throws {
+        let app = try launchListed(["--sample=unsupportedBuild"], runners: [Self.crossOver])
+        let row = try openRow(of: Self.crossOver, in: app)
+        let toggle = try expect(
+            Self.videoDecoder, in: row, of: Self.crossOver, on: false, badge: "Build not supported")
+        XCTAssertFalse(toggle.isEnabled, "the video switch can be turned on a decoder Cuvee does not know")
+        let line = row.descendants(matching: .any).identified(Self.videoDecoder.line)
+        XCTAssertTrue(
+            line.staticTexts.showing("winegstreamer.dll (x86_64): not supported yet, left as shipped.")
+                .waitForExistence(timeout: Self.timeout),
+            "the held video switch does not say why")
+        XCTAssertFalse(
+            row.descendants(matching: .any).identified(AccessibilityID.switchLeftAsShipped).exists,
+            "the video switch says twice that its build is left as shipped")
+    }
+
+    /// CrossOver Preview in armBottles has an arm64 decoder Cuvee does not
+    /// know beside two it changed: the video switch reads on, a line names
+    /// the one left as shipped, and it still turns off.
+    func testADecoderLeftAsShippedIsNamedWhileTheVideoSwitchStillTurns() throws {
+        let app = try launchListed(["--sample=armBottles"], runners: Self.armBottlesRunners)
+        let row = try openRow(of: Self.preview, in: app)
+        let toggle = try expect(Self.videoDecoder, in: row, of: Self.preview, on: true, badge: "Patched")
+        XCTAssertTrue(toggle.isEnabled, "the arm64 decoder Cuvee does not know holds the video switch")
+        let left = row.descendants(matching: .any).identified(AccessibilityID.switchLeftAsShipped)
+        let words = "winegstreamer.dll (arm64): not supported yet, left as shipped."
+        XCTAssertTrue(
+            left.staticTexts.showing(words).waitForExistence(timeout: Self.timeout),
+            "no line names the decoder left as shipped")
+        clickInView(toggle, in: app)
+        let queued = row.descendants(matching: .any).identified(Self.videoDecoder.line).staticTexts.showing(
+            "Queued to stop fixing black in-game videos, putting back CrossOver's own video decoder.")
+        XCTAssertTrue(queued.waitForExistence(timeout: Self.timeout), "turning the video switch off queues no line")
+        XCTAssertTrue(left.staticTexts.showing(words).exists, "the queued line replaces the one left as shipped")
+    }
+
     func testNeitherCanBeTurnedOnABuildCuveeDoesNotKnowWhereItsFilesAreUnknown() throws {
         let app = try launchListed(["--sample=unsupportedBuild"], runners: [Self.crossOver])
         let row = try openRow(of: Self.crossOver, in: app)
@@ -174,6 +246,12 @@ final class GameCompatibilityTests: UITestCase {
     /// CrossOver Preview, with the sample's made-up library.
     func testApplyFillsInCPUFeaturesAndSaysDoneOnlyThere() throws {
         try applyOnly(Self.cpuFeatures)
+    }
+
+    /// The video switch's Apply runs the engine on the disk's copy of
+    /// CrossOver Preview, whose decoders are made up.
+    func testApplyFixesBlackVideosAndSaysDoneOnlyThere() throws {
+        try applyOnly(Self.videoDecoder)
     }
 
     /// Turns `item` alone on CrossOver Preview as it ships and applies:

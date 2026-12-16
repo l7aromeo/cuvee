@@ -506,6 +506,12 @@ pub struct Runner {
     /// CPU features Rosetta lacks for Intel bottles: "ntdll.so (x86_64)"
     /// then "cuvee.dylib"; absent for Yaagl.
     pub cpu_features: Option<PatchReport>,
+    /// State of Wine's video decoder, whose changes fix black in-game
+    /// videos: "winegstreamer.dll (x86_64)", then "(i386)" and "(arm64)"
+    /// when present. One of those two that Cuvee does not know yet is left
+    /// as shipped: it reads as unrecognised with a note saying so, and the
+    /// summary leaves it out. Absent for Yaagl.
+    pub video_decoder: Option<PatchReport>,
     pub blockers: Vec<Blocker>,
 }
 
@@ -528,6 +534,7 @@ impl From<core::Runner> for Runner {
             wineloader: runner.wineloader.map(Into::into),
             launcher_env: runner.launcher_env.map(Into::into),
             cpu_features: runner.cpu_features.map(Into::into),
+            video_decoder: runner.video_decoder.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
         }
     }

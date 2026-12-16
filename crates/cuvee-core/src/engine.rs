@@ -30,6 +30,7 @@ use crate::rosetta_cpu;
 use crate::runner::{self, CrossArchitectureView, GptkView, Runner, RunnerKind};
 use crate::script::{Checker, PerlCheck};
 use crate::signing::{self, KeyStore, MemoryKeyStore};
+use crate::video_decoder;
 use crate::wineloader;
 use crate::yaagl::{self, YaaglInstall};
 
@@ -519,6 +520,39 @@ impl Engine {
         install.cpu_files(&self.paths, self.cpu_library.clone())
     }
 
+    /// What the builds of winegstreamer.dll that fix black in-game videos
+    /// hold in `install`.
+    pub fn video_decoder_status(&self, install: &CrossOverInstall) -> Report {
+        video_decoder::status(
+            &install.video_decoder_files(&self.paths),
+            self.signer.as_ref(),
+        )
+    }
+
+    /// Fixes black in-game videos for the games of the CrossOver at
+    /// `runner`, or puts its own video decoder back from the kept
+    /// originals. Refused on the conditions any patch of the install is,
+    /// and for Yaagl.
+    pub fn set_video_decoder(
+        &self,
+        runner: &Path,
+        on: bool,
+        sink: &dyn JobSink,
+    ) -> Result<JobReport> {
+        let install =
+            self.crossover_only(runner, "fixing black in-game videos is for CrossOver only")?;
+        let files = install.video_decoder_files(&self.paths);
+        let (existing, created) = files.paths();
+        self.may_write(&install, &existing, &created)?;
+        sink.step(if on {
+            "Fixing black in-game videos"
+        } else {
+            "Putting CrossOver's video decoder back"
+        });
+        let report = video_decoder::set(&files, on, self.signer.as_ref());
+        Ok(finished(sink, &install, report))
+    }
+
     /// The CrossOver at `runner`, admitted for a patch only CrossOver
     /// takes; `yaagl` says why Yaagl does not.
     fn crossover_only(&self, runner: &Path, yaagl: &str) -> Result<CrossOverInstall> {
@@ -736,6 +770,7 @@ impl Engine {
             wineloader: Some(self.wineloader_status(install)),
             launcher_env: Some(self.launcher_env_status(install)),
             cpu_features: Some(self.cpu_features_status(install)),
+            video_decoder: Some(self.video_decoder_status(install)),
             blockers: self.preflight(install, kind.identity(Card::DEFAULT)),
         }
     }
@@ -796,6 +831,7 @@ impl Engine {
             wineloader: None,
             launcher_env: None,
             cpu_features: None,
+            video_decoder: None,
             blockers: self.yaagl_preflight(install, kind.identity(Card::DEFAULT)),
         }
     }
@@ -1353,11 +1389,6 @@ fn written_dirs(targets: &[Target]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The report against the card whose identity every file of `kind` holds,
-/// with that card, by `report` against one identity; the report against the
-/// default card when no card is held. Other cards are forms the default
-/// card's targets know, so only a file patched as another card is read
-/// again.
 /// The report of a runner patch's job on `install`, told to `sink`.
 fn finished(sink: &dyn JobSink, install: &CrossOverInstall, report: Report) -> JobReport {
     log_files(sink, "", &report.files);
@@ -1375,6 +1406,11 @@ fn finished(sink: &dyn JobSink, install: &CrossOverInstall, report: Report) -> J
     }
 }
 
+/// The report against the card whose identity every file of `kind` holds,
+/// with that card, by `report` against one identity; the report against the
+/// default card when no card is held. Other cards are forms the default
+/// card's targets know, so only a file patched as another card is read
+/// again.
 fn by_card(
     kind: RunnerKind,
     report: impl Fn(&GpuIdentity) -> Result<Report>,

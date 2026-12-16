@@ -231,6 +231,10 @@ fn runners_are_listed_with_what_the_engine_read() {
         runner.cpu_features.as_ref().map(|r| r.summary.clone()),
         Some(PatchSummary::Missing)
     );
+    assert_eq!(
+        runner.video_decoder.as_ref().map(|r| r.summary.clone()),
+        Some(PatchSummary::Missing)
+    );
     assert_eq!(runner.blockers, []);
     assert_eq!(
         world.engine().inspect_runner(text(&world.app())),
@@ -251,6 +255,7 @@ fn a_yaagl_folder_is_a_runner_with_the_backend_its_launcher_chose() {
     assert_eq!(runner.wineloader, None);
     assert_eq!(runner.launcher_env, None);
     assert_eq!(runner.cpu_features, None);
+    assert_eq!(runner.video_decoder, None);
     assert!(runner.gptk.is_empty());
     assert_eq!(
         world.engine().inspect_runner(text(&world.yaagl())),
@@ -2636,6 +2641,21 @@ fn filling_in_cpu_features_in_yaagl_is_refused_before_the_listener_hears_anythin
     let result = world
         .engine()
         .set_cpu_features(text(&world.yaagl()), true, heard.clone());
+    assert!(
+        matches!(&result, Err(EngineError::NotRunner { message, .. }) if message.contains("CrossOver only")),
+        "{result:?}"
+    );
+    assert!(heard.steps.lock().unwrap().is_empty());
+    assert!(heard.finished.lock().unwrap().is_empty());
+}
+
+#[test]
+fn fixing_black_videos_in_yaagl_is_refused_before_the_listener_hears_anything() {
+    let world = World::new().with_yaagl();
+    let heard = Arc::new(Heard::default());
+    let result = world
+        .engine()
+        .set_video_decoder(text(&world.yaagl()), true, heard.clone());
     assert!(
         matches!(&result, Err(EngineError::NotRunner { message, .. }) if message.contains("CrossOver only")),
         "{result:?}"

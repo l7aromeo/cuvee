@@ -40,7 +40,8 @@ pub(crate) const ARM_GPTK_HOOK_LIBRARY: &str = "cxcompatdb.so";
 /// x86_64, whose ntdll.so every install has, then for arm64, which
 /// CrossOver 27 adds.
 const NTDLL_DIRS: [(&str, &str); 2] = [("x86_64-unix", "x86_64"), ("aarch64-unix", "arm64")];
-/// The Windows side of each build, holding dbghelp.dll.
+/// The Windows side of each build, holding dbghelp.dll and
+/// winegstreamer.dll.
 const WINDOWS_DIRS: [(&str, &str); 3] = [
     ("i386-windows", "i386"),
     ("x86_64-windows", "x86_64"),
@@ -368,6 +369,34 @@ impl CrossOverInstall {
             library: crate::rosetta_cpu::library_beside(&ntdll.installed),
             ntdll,
             bundled,
+        }
+    }
+
+    /// The builds of winegstreamer.dll the switch that fixes black in-game
+    /// videos changes: the x86_64 one always, the others when present. No
+    /// earlier tool kept originals of them, so only Cuvee's own count.
+    pub(crate) fn video_decoder_files(&self, paths: &Paths) -> crate::video_decoder::Files {
+        use crate::video_decoder::{DLL, Files as Decoder, sites};
+        let target = |(dir, arch): (&str, &str), layouts| {
+            let binary = self.wine_dir().join(dir).join(DLL);
+            let files = Files {
+                binary: binary.clone(),
+                companions: vec![],
+            };
+            Target {
+                legacy: vec![],
+                ..self.target(paths, &format!("{DLL} ({arch})"), files, binary, layouts)
+            }
+        };
+        let [i386, x86_64, arm64] = WINDOWS_DIRS;
+        // The arm64 DLL holds the code twice, in shapes not read yet.
+        let others = [target(i386, sites::i386()), target(arm64, Vec::new())];
+        Decoder {
+            x86_64: target(x86_64, sites::x86_64()),
+            others: others
+                .into_iter()
+                .filter(|t| t.installed.binary.exists())
+                .collect(),
         }
     }
 

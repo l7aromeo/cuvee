@@ -719,6 +719,8 @@ public actor PreviewEngine: PatchEngine {
         case .setLauncherEnv(_, false): ["Starting launcher apps as CrossOver ships"]
         case .setCPUFeatures(_, true): ["Filling in CPU features Rosetta lacks"]
         case .setCPUFeatures(_, false): ["Putting CrossOver's own ntdll.so back"]
+        case .setVideoDecoder(_, true): ["Fixing black in-game videos"]
+        case .setVideoDecoder(_, false): ["Putting CrossOver's video decoder back"]
         }
     }
 
@@ -773,6 +775,8 @@ public actor PreviewEngine: PatchEngine {
                 runners[index].launcherEnv = on ? .patched : .original
             case .setCPUFeatures(_, let on):
                 runners[index].cpuFeatures = on ? .patched : .original
+            case .setVideoDecoder(_, let on):
+                runners[index].videoDecoder = on ? .patched : .original
             }
         }
         if let index = bottles.firstIndex(where: { $0.path == target }) {
@@ -801,7 +805,7 @@ public actor PreviewEngine: PatchEngine {
                     bottles[index].nvidiaExtension = true
                     bottles[index].nvidiaExtensionAdded = true
                 }
-            case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures:
+            case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder:
                 break
             case .restoreDXMT:
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: nil)

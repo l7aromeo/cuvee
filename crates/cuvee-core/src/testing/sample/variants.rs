@@ -1,7 +1,8 @@
 //! The scenarios that are typical with one thing changed: no bottles, no
 //! DXMT bottle, no answer from GitHub, a main build of DXMT in CrossOver
 //! Preview with or without Direct3D 12, a second CrossOver beside it, and
-//! CrossOver Preview's CPU features filled in but no longer signed.
+//! CrossOver Preview's CPU features filled in, or its black in-game videos
+//! fixed, but no longer signed.
 
 use super::put_back::keep_gptk;
 use super::*;
@@ -29,6 +30,17 @@ pub(super) fn cpu_not_signed(disk: &Disk) {
     fill_in_cpu_features(&disk.engine(), &preview);
     let ntdll = CrossOverAt(&preview).unix("ntdll.so");
     std::fs::write(&ntdll, unsigned(&std::fs::read(&ntdll).unwrap())).unwrap();
+}
+
+/// typical, with black in-game videos fixed in CrossOver Preview and its
+/// x86_64 decoder then left under a signature that no longer fits, on a
+/// runner that is not running, so the switch can be turned on again to
+/// finish it.
+pub(super) fn video_not_signed(disk: &Disk) {
+    let preview = typical_preview(disk);
+    fix_black_videos(&disk.engine(), &preview);
+    let unsigned = video_decoder::testing::x86_64_changed_in_place();
+    video_decoder::testing::put(&preview, X86_64_WINDOWS, &unsigned);
 }
 
 /// typical, where GitHub answers nothing, as when offline.
@@ -78,8 +90,8 @@ pub(super) fn dxmt_d3d12(disk: &Disk) {
 
 /// typical with two CrossOvers, only one of them patched: CrossOver with
 /// its own Wine and Cuvee's GPTK, CrossOver Preview with Cuvee's identity
-/// and DXMT, WINELOADER hidden and its launcher apps started with the
-/// bottle's variables. The bottles both share then tell games
+/// and DXMT, WINELOADER hidden, its launcher apps started with the
+/// bottle's variables and black in-game videos fixed. The bottles both share then tell games
 /// something different under each.
 pub(super) fn two_crossovers(disk: &Disk) {
     let crossover = shipped_crossover(disk, CROSSOVER);
@@ -95,6 +107,7 @@ pub(super) fn two_crossovers(disk: &Disk) {
     hide_wineloader(&engine, &typical.preview);
     start_with_variables(&engine, &typical.preview);
     fill_in_cpu_features(&engine, &typical.preview);
+    fix_black_videos(&engine, &typical.preview);
     let release = keep_gptk(disk, &engine);
     let record = Record::default();
     engine

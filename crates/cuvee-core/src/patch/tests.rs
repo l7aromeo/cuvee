@@ -1060,3 +1060,47 @@ fn a_file_whose_signature_was_removed_and_that_differs_elsewhere_is_refused() {
     );
     assert_eq!(s.installed(), installed);
 }
+
+/// A site of a DLL's `.text` between two bytes.
+fn dll_site() -> Vec<Site> {
+    vec![Site::new(
+        "in a DLL",
+        Locator::DllContext {
+            section: ".text",
+            before: Pattern::exact(&[0xa1]),
+            after: Pattern::exact(&[0xa2]),
+        },
+        Pattern::exact(&[1]),
+        vec![2],
+        Vec::new(),
+    )]
+}
+
+#[test]
+fn a_dll_s_code_is_found_in_its_section_alone() {
+    use crate::pe::testing::{AMD64, dll};
+    let code = [0x90, 0xa1, 1, 0xa2];
+    let both = dll(AMD64, &[(".rdata", &code), (".text", &code)]);
+    let found = Inspection::of(both, &dll_site());
+    assert_eq!(found.state, FileState::Original);
+    // The second section starts one file alignment after the first.
+    let first = Inspection::of(dll(AMD64, &[(".text", &code)]), &dll_site()).site_ranges()[0].start;
+    assert!(found.site_ranges()[0].start > first);
+    let other = Inspection::of(dll(AMD64, &[(".rdata", &code)]), &dll_site());
+    assert_eq!(
+        other.state,
+        FileState::Unrecognised {
+            reason: "in a DLL: the file has no one .text section".into()
+        }
+    );
+}
+
+#[test]
+fn a_mach_o_holds_no_site_of_a_dll() {
+    assert_eq!(
+        Inspection::of(image(&[0xa1, 1, 0xa2], VENDOR), &dll_site()).state,
+        FileState::Unrecognised {
+            reason: "in a DLL: the file is not a Windows DLL".into()
+        }
+    );
+}

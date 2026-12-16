@@ -30,6 +30,7 @@ public struct JobProgress: Sendable, Equatable, Identifiable {
         case (.wineloader, true): Self.showWineloader
         case (.launcherEnv, true): Self.launcherEnvAsShipped
         case (.cpuFeatures, true): Self.cpuFeaturesOff
+        case (.videoDecoder, true): Self.videoDecoderAsShipped
         case (_, true): "Restore \(section.title)"
         case (_, false): section.title
         }
@@ -38,6 +39,7 @@ public struct JobProgress: Sendable, Equatable, Identifiable {
     static let showWineloader = "Show WINELOADER to games"
     static let launcherEnvAsShipped = "Start launcher apps as CrossOver ships them"
     static let cpuFeaturesOff = "Stop filling in CPU features Rosetta lacks"
+    static let videoDecoderAsShipped = "Put CrossOver's video decoder back"
 }
 
 /// One finished run, as Activity lists it, with the log lines written
@@ -106,7 +108,7 @@ extension AppModel {
         case .restoreWineIdentity, .restoreGPTK, .restoreDXMT: true
         case .applyWineIdentity, .installGPTK, .installDXMT: false
         case .setWineloaderHidden(_, let hidden): !hidden
-        case .setLauncherEnv(_, let on), .setCPUFeatures(_, let on): !on
+        case .setLauncherEnv(_, let on), .setCPUFeatures(_, let on), .setVideoDecoder(_, let on): !on
         }
     }
 }

@@ -399,6 +399,17 @@ public struct BackendEngine: PatchEngine {
                     let report = try engine.setCpuFeatures(runner: runner, on: on, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
+            case .setVideoDecoder(let runner, let on):
+                let runner = Self.path(of: runner)
+                work = {
+                    var report = try engine.setVideoDecoder(runner: runner, on: on, listener: listener)
+                    // The row always says which builds are left as shipped,
+                    // so the run's own line does not repeat it.
+                    report.runner.wine.files.removeAll {
+                        if case .unrecognised = $0.after { true } else { false }
+                    }
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
@@ -743,6 +754,8 @@ extension BackendEngine {
             wineloader: runner.wineloader.map { state($0.summary) },
             launcherEnv: runner.launcherEnv.map { state($0.summary) },
             cpuFeatures: runner.cpuFeatures.map(cpuFeatures),
+            videoDecoder: runner.videoDecoder.map(videoDecoder),
+            videoDecoderParts: runner.videoDecoder?.files.map { WinePart($0.label, part($0.after)) } ?? [],
             blockers: runner.blockers.map(blocker)
         )
     }
@@ -987,6 +1000,15 @@ extension BackendEngine {
             }
         }
         return state(report.summary)
+    }
+
+    /// The video switch's state, as the other switches' is, except that an
+    /// x86_64 decoder, the report's first file, of a build Cuvee does not
+    /// know reads as the one plain line an unsupported part has. The
+    /// engine's reason names code shapes, so it goes to the Log.
+    static func videoDecoder(_ report: PatchReport) -> PatchState {
+        guard let x86 = report.files.first, case .unrecognised = x86.after else { return state(report.summary) }
+        return .unsupported(reason: "\(x86.label): \(UnsupportedPart.leftAsShipped)")
     }
 
     static func state(_ summary: PatchSummary) -> PatchState {

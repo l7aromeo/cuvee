@@ -5,7 +5,8 @@ use crate::github::GithubError;
 use crate::gptk::GptkSource;
 use crate::report::Summary;
 use crate::testing::sample::tests::{
-    bottles, built, cpu_features, cuvee_build, dxmt, launcher_env, names, runner, wineloader,
+    bottles, built, cpu_features, cuvee_build, dxmt, launcher_env, names, runner, video_decoder,
+    wineloader,
 };
 
 /// The main build's source, as the engine names one by its short commit.
@@ -128,6 +129,8 @@ fn two_crossovers_has_one_with_cuvee_s_gptk_and_one_with_cuvee_s_identity() {
     assert_eq!(launcher_env(crossover), Summary::Original);
     assert_eq!(cpu_features(preview), Summary::Patched);
     assert_eq!(cpu_features(crossover), Summary::Original);
+    assert_eq!(video_decoder(preview), Summary::Patched);
+    assert_eq!(video_decoder(crossover), Summary::Original);
 }
 
 #[test]
@@ -152,6 +155,33 @@ fn cpu_not_signed_has_crossover_preview_s_cpu_features_unsigned_and_idle() {
     let runners = engine.runners();
     assert_eq!(
         cpu_features(runner(&runners, CROSSOVER_PREVIEW)),
+        Summary::Patched
+    );
+}
+
+#[test]
+fn video_not_signed_has_crossover_preview_s_decoder_unsigned_and_idle() {
+    let (_dir, engine) = built("videoNotSigned");
+    let runners = engine.runners();
+    assert_eq!(names(&runners), [CROSSOVER_PREVIEW, YAAGL_OS, YAAGL_ZZZ]);
+    let preview = runner(&runners, CROSSOVER_PREVIEW);
+    assert_eq!(video_decoder(preview), Summary::PatchedUnsigned);
+    assert_eq!(cpu_features(preview), Summary::Original);
+    assert_eq!(wineloader(preview), Summary::Original);
+    assert_eq!(launcher_env(preview), Summary::Original);
+    let path = preview.path.clone();
+    // Nothing of it runs, so nothing holds its switches.
+    assert_eq!(
+        engine.running(std::slice::from_ref(&path)),
+        [(path.clone(), Some(vec![]))]
+    );
+    // Turning the switch on takes the signature that no longer fits off.
+    let record = Record::default();
+    engine.set_video_decoder(&path, true, &record).unwrap();
+    record.done("finishing the video decoder");
+    let runners = engine.runners();
+    assert_eq!(
+        video_decoder(runner(&runners, CROSSOVER_PREVIEW)),
         Summary::Patched
     );
 }

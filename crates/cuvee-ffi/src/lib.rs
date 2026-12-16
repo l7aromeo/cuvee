@@ -253,6 +253,21 @@ impl CuveeEngine {
         Ok(report.into())
     }
 
+    /// Fixes black in-game videos for the games of the CrossOver at
+    /// `runner`, by changing its Wine's video decoder, or puts the decoder
+    /// it shipped back.
+    pub fn set_video_decoder(
+        &self,
+        runner: String,
+        on: bool,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<JobReport, EngineError> {
+        let report = self
+            .engine
+            .set_video_decoder(Path::new(&runner), on, &Listening(listener))?;
+        Ok(report.into())
+    }
+
     /// The GPTK releases Apple offers the signed-in Apple ID, newest first.
     /// `jar` is left as Apple left it, whether the call succeeds or not.
     pub fn list_gptk_releases(&self, jar: Arc<CookieJar>) -> Result<Vec<GptkRelease>, EngineError> {
