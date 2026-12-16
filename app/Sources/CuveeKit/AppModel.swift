@@ -319,8 +319,10 @@ public final class AppModel {
     public internal(set) var bottles: [Bottle] = []
 
     public var selection: [PatchSection: Set<URL>] = [:] {
-        // A page belongs to a bottle's tick and goes with it.
+        // A page belongs to a bottle's tick and goes with it, as a switch's
+        // choice does with its runner's.
         didSet {
+            switchChoices = switchChoices.filter { selection[$0.key.section, default: []].contains($0.key.target) }
             for section in Self.pagedSections {
                 let ticked = selection[section, default: []]
                 bottlePages[section] = bottlePages[section]?.filter { ticked.contains($0.key) }
@@ -413,6 +415,9 @@ public final class AppModel {
     /// while a DXMT change is queued for it; without one, the switch
     /// follows the runner's disk.
     var d3d12Choices: [URL: Bool] = [:]
+    /// What each queued Game compatibility switch is to be, by its row. See
+    /// RunnerSwitches.swift.
+    var switchChoices: [ResultKey: SwitchChoice] = [:]
 
     public private(set) var run: RunState = .idle
     /// The jobs of the running or last run, with the steps each reported.
@@ -595,9 +600,7 @@ public final class AppModel {
             detection = .failed(error.localizedDescription)
         }
         sayWhatWasDropped(namedAs: before)
-        pruneSelection()
-        forgetD3D12ChoiceUnlessQueued()
-        settlePickTicks()
+        settleQueue()
         await loadGamesSee()
         await loadLeftovers()
         await loadKeptDownloads()
@@ -1270,6 +1273,10 @@ public final class AppModel {
         pickTicks[ResultKey(section, target)] = nil
         if selected {
             selection[section, default: []].insert(target)
+            if Self.switchSections.contains(section), let runner = runners.first(where: { $0.path == target }) {
+                // What the tick means now, whatever the disk holds later.
+                switchChoices[ResultKey(section, target)] = switchTarget(section, of: runner)
+            }
             if section == .wine, let runner = runners.first(where: { $0.path == target }) {
                 queueDXMTForIdentity(of: runner)
             }
@@ -1302,9 +1309,20 @@ public final class AppModel {
         notice = line
     }
 
+    /// Settles what is queued after a read of the disk, whole or of one
+    /// runner or bottle: drops what can no longer be done and what the disk
+    /// already holds, and each pick that went with it.
+    func settleQueue() {
+        pruneSelection()
+        forgetD3D12ChoiceUnlessQueued()
+        settlePickTicks()
+    }
+
     /// Drops ticks on rows that can no longer be patched, so Apply never acts
-    /// on a row whose checkbox the user cannot see ticked.
+    /// on a row whose checkbox the user cannot see ticked, and on switches
+    /// the disk already holds as queued.
     func pruneSelection() {
+        dropSwitchChoicesOnDisk()
         for section in PatchSection.allCases {
             let allowed = Set(
                 runners(in: section).filter { eligibility(of: $0, in: section).canTick || isHeld($0, in: section) }

@@ -1,5 +1,10 @@
 import Foundation
 
+/// What a Game compatibility switch is to be.
+enum SwitchChoice: Sendable, Hashable {
+    case off, on
+}
+
 /// The switches of a CrossOver's Game compatibility row, each a patch of
 /// CrossOver's own files: hiding WINELOADER from games, starting launcher
 /// apps with the bottle's variables, filling in the CPU features Rosetta
@@ -8,6 +13,11 @@ import Foundation
 /// disk holds queues the change as a row is ticked, and turning it back
 /// drops it. Partly patched and Not signed read off, so turning it on
 /// completes or signs again.
+///
+/// A queued change is the very choice to make, never "the other way than
+/// the disk", so a disk that changes before Apply cannot turn it into its
+/// opposite. The choice goes with the tick that queues it, which goes once
+/// the disk holds the choice.
 extension AppModel {
     /// The sections the Game compatibility row shows as switches, in order.
     nonisolated public static let switchSections: [PatchSection] = [
@@ -40,16 +50,24 @@ extension AppModel {
             .map(\.sentence)
     }
 
-    /// Whether `section`'s patch is whole in `runner` now.
-    func switchOnDisk(_ section: PatchSection, _ runner: Runner) -> Bool {
-        switchState(section, of: runner) == .patched
+    /// What the disk holds of `section`'s switch: on only where its patch is
+    /// whole.
+    func switchOnDisk(_ section: PatchSection, _ runner: Runner) -> SwitchChoice {
+        switchState(section, of: runner) == .patched ? .on : .off
+    }
+
+    /// What the change to `runner` makes: the queued choice, or the one
+    /// turning the switch would queue.
+    func switchTarget(_ section: PatchSection, of runner: Runner) -> SwitchChoice {
+        switchChoices[ResultKey(section, runner.path)]
+            ?? (switchOnDisk(section, runner) == .off ? .on : .off)
     }
 
     /// The switch's position: the queued change while one is, otherwise
     /// what the disk holds.
     public func switchShown(_ section: PatchSection, for runner: Runner) -> Bool {
-        let onDisk = switchOnDisk(section, runner)
-        return isSelected(runner.path, in: section) ? !onDisk : onDisk
+        (isSelected(runner.path, in: section) ? switchTarget(section, of: runner) : switchOnDisk(section, runner))
+            != .off
     }
 
     /// Why the switch cannot be turned now; nil when it can.
@@ -59,15 +77,28 @@ extension AppModel {
         return nil
     }
 
+    /// True when the switch can be turned now. A queued change can always
+    /// be turned back, as a ticked row can be unticked while its runner is
+    /// held.
+    public func canChangeSwitch(_ section: PatchSection, for runner: Runner) -> Bool {
+        isSelected(runner.path, in: section) ? !run.isRunning : switchHint(section, for: runner) == nil
+    }
+
     /// Turns the switch to `on`: a change from the disk is queued, and a
     /// turn back to the disk drops it.
     public func setSwitchShown(_ on: Bool, _ section: PatchSection, for runner: Runner) {
-        guard on != switchShown(section, for: runner) else { return }
-        let queues = on != switchOnDisk(section, runner)
-        // A queued change can always be dropped, as a ticked row can be
-        // unticked while its runner is held.
-        guard !run.isRunning, !queues || switchHint(section, for: runner) == nil else { return }
-        setSelected(queues, runner.path, in: section)
+        guard on != switchShown(section, for: runner), canChangeSwitch(section, for: runner) else { return }
+        setSelected(on != (switchOnDisk(section, runner) != .off), runner.path, in: section)
+    }
+
+    /// Drops each queued change whose choice the disk meanwhile holds.
+    func dropSwitchChoicesOnDisk() {
+        for runner in runners {
+            for section in Self.switchSections
+            where switchChoices[ResultKey(section, runner.path)] == switchOnDisk(section, runner) {
+                selection[section]?.remove(runner.path)
+            }
+        }
     }
 
     /// What turning the switch does to `runner`, as its queued line says
@@ -86,7 +117,7 @@ extension AppModel {
 
     /// The job the queued switch runs on `runner`.
     func switchJob(_ section: PatchSection, of runner: Runner) -> Job? {
-        let on = !switchOnDisk(section, runner)
+        let on = switchTarget(section, of: runner) != .off
         return switch section {
         case .wineloader: .setWineloaderHidden(runner: runner.path, hidden: on)
         case .launcherEnv: .setLauncherEnv(runner: runner.path, on: on)

@@ -508,7 +508,6 @@ struct RunnerSwitch: View {
 
     private var title: String { section.title }
     private var key: ResultKey { ResultKey(section, runner.path) }
-    private var isQueued: Bool { model.isSelected(runner.path, in: section) }
     private var hint: String? { model.switchHint(section, for: runner) }
     private var badge: StateBadge { StateBadge.gameSwitch(model.switchState(section, of: runner) ?? .missing) }
 
@@ -540,8 +539,7 @@ struct RunnerSwitch: View {
             isOn: Binding(
                 get: { model.switchShown(section, for: runner) },
                 set: { model.setSwitchShown($0, section, for: runner) }),
-            // A queued change can always be turned back.
-            isHeld: isQueued ? model.run.isRunning : hint != nil, hint: hint, identifier: ids.toggle
+            isHeld: !model.canChangeSwitch(section, for: runner), hint: hint, identifier: ids.toggle
         ) {
             badge.accessibilityIdentifier(ids.badge)
         } lines: {

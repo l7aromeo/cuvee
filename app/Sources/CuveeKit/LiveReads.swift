@@ -33,7 +33,7 @@ extension AppModel {
             runners[index].blockers = blockers + runners[index].blockers.filter { !$0.kind.isAboutRunning }
             if wasRunning, !runners[index].isRunning { stopped.insert(found.runner) }
         }
-        pruneSelection()
+        settleQueue()
         if gone { await relist() }
         if !leftoverProcesses.isEmpty { await loadLeftovers() }
         return stopped
@@ -48,7 +48,7 @@ extension AppModel {
             runner.pickedByHand = before.pickedByHand
             guard canReadAgain, let index = runners.firstIndex(where: { $0.path == url }) else { return }
             runners[index] = runner
-            pruneSelection()
+            settleQueue()
             await loadGamesSee()
         } catch {
             await relist()
@@ -64,7 +64,7 @@ extension AppModel {
             bottle.pickedByHand = before.pickedByHand
             guard canReadAgain, let index = bottles.firstIndex(where: { $0.path == url }) else { return }
             bottles[index] = bottle
-            pruneSelection()
+            settleQueue()
             await loadGamesSee()
         } catch {
             await relist()

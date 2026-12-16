@@ -44,28 +44,28 @@ extension AppModel {
                 downloads: downloadLine(for: key), replaces: Self.dxmtReplaces(runner),
                 keeps: Self.dxmtKeeps(runner), cannotKeep: Self.dxmtCannotKeep(runner))
         case .wineloader:
-            let hides = !switchOnDisk(.wineloader, runner)
+            let hides = switchTarget(.wineloader, of: runner) != .off
             return ReviewItem(
                 key: key, title: section.title, target: runner.name,
                 does: hides ? Self.wineloaderHides : Self.wineloaderShows, downloads: nil,
                 replaces: hides ? Self.wineloaderReplaces : Self.wineloaderPutsBack,
                 keeps: hides ? Self.switchKeeps : nil, cannotKeep: nil)
         case .launcherEnv:
-            let adds = !switchOnDisk(.launcherEnv, runner)
+            let adds = switchTarget(.launcherEnv, of: runner) != .off
             return ReviewItem(
                 key: key, title: section.title, target: runner.name,
                 does: adds ? Self.launcherEnvAdds : Self.launcherEnvTakesOut, downloads: nil,
                 replaces: adds ? Self.launcherEnvChanges : Self.launcherEnvPutsBack,
                 keeps: adds ? Self.switchKeeps : nil, cannotKeep: nil)
         case .cpuFeatures:
-            let fills = !switchOnDisk(.cpuFeatures, runner)
+            let fills = switchTarget(.cpuFeatures, of: runner) != .off
             return ReviewItem(
                 key: key, title: section.title, target: runner.name,
                 does: fills ? Self.cpuFeaturesFills : Self.cpuFeaturesLeaves, downloads: nil,
                 replaces: fills ? Self.cpuFeaturesChanges : Self.cpuFeaturesPutsBack,
                 keeps: fills ? Self.switchKeeps : nil, cannotKeep: nil)
         case .videoDecoder:
-            let fixes = !switchOnDisk(.videoDecoder, runner)
+            let fixes = switchTarget(.videoDecoder, of: runner) != .off
             return ReviewItem(
                 key: key, title: section.title, target: runner.name,
                 does: fixes ? Self.videoDecoderFixes : Self.videoDecoderLeaves, downloads: nil,
