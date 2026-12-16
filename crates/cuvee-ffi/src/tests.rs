@@ -235,11 +235,17 @@ fn runners_are_listed_with_what_the_engine_read() {
         runner.video_decoder.as_ref().map(|r| r.summary.clone()),
         Some(PatchSummary::Missing)
     );
-    assert_eq!(runner.blockers, []);
+    let shaders = runner.shader_cache.as_ref().unwrap();
+    assert_eq!(shaders.report.summary, PatchSummary::Missing);
     assert_eq!(
-        world.engine().inspect_runner(text(&world.app())),
-        Ok(runner.clone())
+        (&shaders.intel, &shaders.arm),
+        (&ShaderCacheCover::Absent, &ShaderCacheCover::Absent)
     );
+    assert_eq!(runner.blockers, []);
+    let mut again = world.engine().inspect_runner(text(&world.app())).unwrap();
+    // The Mac's free space may change between two reads.
+    again.shader_cache.as_mut().unwrap().free_bytes = shaders.free_bytes;
+    assert_eq!(again, *runner);
 }
 
 #[test]
@@ -255,6 +261,7 @@ fn a_yaagl_folder_is_a_runner_with_the_backend_its_launcher_chose() {
     assert_eq!(runner.wineloader, None);
     assert_eq!(runner.launcher_env, None);
     assert_eq!(runner.cpu_features, None);
+    assert_eq!(runner.shader_cache, None);
     assert_eq!(runner.video_decoder, None);
     assert!(runner.gptk.is_empty());
     assert_eq!(
@@ -2665,21 +2672,104 @@ fn fixing_black_videos_in_yaagl_is_refused_before_the_listener_hears_anything() 
 }
 
 #[test]
-fn the_library_is_found_in_frameworks_beside_the_executable_only_when_there() {
-    let dir = tempdir();
-    let exe = dir.path().join("Cuvee.app/Contents/MacOS/Cuvee");
-    assert_eq!(crate::bundled_library(&exe), None);
-    let library = dir.path().join("Cuvee.app/Contents/Frameworks/cuvee.dylib");
-    std::fs::create_dir_all(library.parent().unwrap()).unwrap();
-    std::fs::write(&library, b"library").unwrap();
-    assert_eq!(crate::bundled_library(&exe), Some(library));
-    // A folder by that name is no library.
-    let other = dir.path().join("Other.app/Contents/Frameworks/cuvee.dylib");
-    std::fs::create_dir_all(&other).unwrap();
-    assert_eq!(
-        crate::bundled_library(&dir.path().join("Other.app/Contents/MacOS/Other")),
-        None
-    );
+fn keeping_more_shaders_in_yaagl_is_refused_before_the_listener_hears_anything() {
+    let world = World::new().with_yaagl();
+    for size in [Some(crate::shader_cache_default_mib()), None] {
+        let heard = Arc::new(Heard::default());
+        let result = world
+            .engine()
+            .set_shader_cache(text(&world.yaagl()), size, heard.clone());
+        assert!(
+            matches!(&result, Err(EngineError::NotRunner { message, .. }) if message.contains("CrossOver only")),
+            "{result:?}"
+        );
+        assert!(heard.steps.lock().unwrap().is_empty());
+        assert!(heard.finished.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn the_sizes_offered_are_taken_and_any_other_is_refused_by_name() {
+    assert_eq!(crate::shader_cache_sizes_mib(), [5120, 10240, 20480]);
+    assert_eq!(crate::shader_cache_default_mib(), 10240);
+    let world = World::new();
+    let heard = Arc::new(Heard::default());
+    let result = world
+        .engine()
+        .set_shader_cache(text(&world.app()), Some(7000), heard.clone());
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("7000"), "{message}");
+    assert!(heard.steps.lock().unwrap().is_empty());
+}
+
+#[test]
+fn whom_the_shader_switch_covers_crosses_as_it_is() {
+    use ::cuvee_core::ShaderCacheLeftOut as Why;
+    let reason = || "why".to_owned();
+    let left_out = |why| ShaderCacheCover::LeftOut { why };
+    let cases = [
+        (core::ShaderCacheCover::Covered, ShaderCacheCover::Covered),
+        (core::ShaderCacheCover::Absent, ShaderCacheCover::Absent),
+        (
+            core::ShaderCacheCover::LeftOut(Why::NoRoom),
+            left_out(ShaderCacheLeftOut::NoRoom),
+        ),
+        (
+            core::ShaderCacheCover::LeftOut(Why::UnknownFile {
+                file: "cv".into(),
+                reason: reason(),
+            }),
+            left_out(ShaderCacheLeftOut::UnknownFile {
+                file: "cv".into(),
+                reason: reason(),
+            }),
+        ),
+        (
+            core::ShaderCacheCover::LeftOut(Why::LimitNotFound { reason: reason() }),
+            left_out(ShaderCacheLeftOut::LimitNotFound { reason: reason() }),
+        ),
+        (
+            core::ShaderCacheCover::LeftOut(Why::NotChecked { reason: reason() }),
+            left_out(ShaderCacheLeftOut::NotChecked { reason: reason() }),
+        ),
+    ];
+    for (cover, crossed) in cases {
+        let view = core::ShaderCacheView {
+            report: core::Report {
+                files: vec![],
+                summary: core::Summary::Patched,
+            },
+            size: Some(core::ShaderCacheSize::Gb20),
+            intel: cover,
+            arm: core::ShaderCacheCover::Absent,
+            free_bytes: Some(8),
+        };
+        let shaders = ShaderCache::from(view);
+        assert_eq!(shaders.intel, crossed);
+        assert_eq!(shaders.arm, ShaderCacheCover::Absent);
+        assert_eq!(shaders.size_mib, Some(20480));
+        assert_eq!(shaders.free_bytes, Some(8));
+    }
+}
+
+#[test]
+fn a_part_of_the_app_is_found_in_its_contents_only_when_there() {
+    for place in [crate::INTEL_LIBRARY, crate::ARM_LIBRARY, crate::METAL_CHECK] {
+        let dir = tempdir();
+        let exe = dir.path().join("Cuvee.app/Contents/MacOS/Cuvee");
+        assert_eq!(crate::bundled(&exe, place), None);
+        let part = dir.path().join("Cuvee.app/Contents").join(place);
+        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        std::fs::write(&part, b"part").unwrap();
+        assert_eq!(crate::bundled(&exe, place), Some(part));
+        // A folder by that name is no part.
+        let other = dir.path().join("Other.app/Contents").join(place);
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(
+            crate::bundled(&dir.path().join("Other.app/Contents/MacOS/Other"), place),
+            None
+        );
+    }
 }
 
 #[test]

@@ -11,6 +11,7 @@ use crate::identity::{
     CROSSOVER_EARLIER, CROSSOVER_IDENTITIES, Card, EarlierIdentity, GpuIdentity, YAAGL_IDENTITIES,
 };
 use crate::report::Report;
+use crate::shader_cache::ShaderCacheView;
 
 /// What a bottle runs Windows programs as. An Intel bottle runs x86_64
 /// Wine, and 32-bit programs on its i386 side. An Arm bottle runs arm64
@@ -182,9 +183,13 @@ pub struct Runner {
     /// The launcher script's patch that starts launcher apps with the
     /// bottle's variables; absent for Yaagl, which has no launcher apps.
     pub launcher_env: Option<Report>,
-    /// Wine's ntdll.so and Cuvee's library beside it, which fill in the CPU
-    /// features Rosetta lacks for Intel bottles; absent for Yaagl.
+    /// Wine's ntdll.so with Cuvee's library and its settings beside it,
+    /// which fill in the CPU features Rosetta lacks for Intel bottles;
+    /// absent for Yaagl.
     pub cpu_features: Option<Report>,
+    /// The same files for each kind of bottle, as they have Metal keep
+    /// more compiled shaders; absent for Yaagl.
+    pub shader_cache: Option<ShaderCacheView>,
     /// Each build of Wine's winegstreamer.dll, whose changes fix black
     /// in-game videos; absent for Yaagl. A build Cuvee does not know yet
     /// beside the x86_64 one reads as unrecognised, and the summary leaves

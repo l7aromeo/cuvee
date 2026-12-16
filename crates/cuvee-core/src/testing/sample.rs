@@ -39,11 +39,12 @@ use crate::sample_launch::SAMPLE_LOCKS;
 use crate::signing::testing::foreign_identity;
 use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_text};
 use crate::{
-    Card, Engine, RunnerKind, digest, launcher_env, rosetta_cpu, sites, video_decoder, wineloader,
+    Arch, Card, Engine, RunnerKind, ShaderCacheSize, digest, launcher_env, library, rosetta_cpu,
+    sites, video_decoder, wineloader,
 };
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 21] = [
+pub const SCENARIOS: [&str; 26] = [
     "typical",
     "fresh",
     "allStates",
@@ -65,6 +66,11 @@ pub const SCENARIOS: [&str; 21] = [
     "armBottles",
     "cpuNotSigned",
     "videoNotSigned",
+    "shaderLimitGone",
+    "shaderIntelOnly",
+    "shaderNotInArm",
+    "shaderNoRosetta",
+    "shaderLowSpace",
 ];
 
 /// The file among the sample disks that a build of them holds an
@@ -105,6 +111,11 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "armBottles" => arm_bottles::arm_bottles,
         "cpuNotSigned" => variants::cpu_not_signed,
         "videoNotSigned" => variants::video_not_signed,
+        "shaderLimitGone" => shaders::limit_gone,
+        "shaderIntelOnly" => shaders::intel_only,
+        "shaderNotInArm" => shaders::not_in_arm,
+        "shaderNoRosetta" => shaders::no_rosetta,
+        "shaderLowSpace" => shaders::low_space,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",
@@ -226,6 +237,8 @@ const UNKNOWN_CODE: [u8; 128] = [0x90; 128];
 /// The entry a later Wine's ntdll.so holds where CrossOver's names
 /// WINELOADER: a build whose table Cuvee does not know.
 const LATER_LOADER_ENTRY: &[u8] = b"WINELOADERPATH";
+/// What someone else left where Cuvee's library would go.
+const NOT_A_LIBRARY: &[u8] = b"not Cuvee's library\n";
 /// What a folder is given back before the disk is taken away.
 const UNLOCKED_DIR: u32 = 0o755;
 /// Read and search only, so writing into a folder fails.
@@ -321,10 +334,12 @@ impl Disk {
         }
         std::fs::write(root.join(SAMPLE_MARKER), SAMPLE_MARK)
             .map_err(|e| format!("{}: {e}", root.display()))?;
-        let library = root.join(crate::engine::SAMPLE_CPU_LIBRARY);
-        std::fs::create_dir_all(library.parent().unwrap_or(root))
-            .and_then(|()| std::fs::write(&library, rosetta_cpu::testing::current()))
-            .map_err(|e| format!("{}: {e}", library.display()))?;
+        for arch in Arch::ALL {
+            let library = root.join(crate::engine::sample_library(arch));
+            std::fs::create_dir_all(library.parent().unwrap_or(root))
+                .and_then(|()| std::fs::write(&library, library::testing::current(arch)))
+                .map_err(|e| format!("{}: {e}", library.display()))?;
+        }
         let paths = Paths::sample(root).map_err(|e| e.to_string())?;
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let scratch = root.join(".building");
@@ -413,6 +428,21 @@ impl Disk {
             self.vendor_dxmt(&at.lib().join("dxmt"), nvapi);
         }
         app
+    }
+
+    /// Gives the CrossOver at `app` CrossOver 27's arm64 Wine, its ntdll.so
+    /// with `room` bytes for load commands, or with plenty.
+    fn arm_wine(&self, app: &Path, room: Option<usize>) {
+        let unix = crate::crossover::testing::with_arm64_wine(app);
+        let ntdll = crate::macho::testing::for_cpu(
+            crossover_ntdll(PREVIEW_WINE, wineloader::testing::SHIPPED, &UNKNOWN_CODE),
+            CPU_TYPE_ARM64,
+        );
+        let ntdll = match room {
+            Some(room) => crate::ntdll::testing::with_room(&ntdll, room),
+            None => ntdll,
+        };
+        self.write(&unix.join("ntdll.so"), &ntdll);
     }
 
     /// A GPTK folder as CrossOver ships it, its D3DMetal `d3dmetal` in a
@@ -845,6 +875,16 @@ fn fill_in_cpu_features(engine: &Engine, runner: &Path) {
     record.done("filling in CPU features");
 }
 
+/// Has the games of the CrossOver at `runner` keep `size` of compiled
+/// shaders, as the switch does.
+fn keep_more_shaders(engine: &Engine, runner: &Path, size: ShaderCacheSize) {
+    let record = Record::default();
+    engine
+        .set_shader_cache(runner, Some(size), &record)
+        .unwrap();
+    record.done("keeping more compiled shaders");
+}
+
 /// Fixes black in-game videos for the CrossOver at `runner`, as the switch
 /// does.
 fn fix_black_videos(engine: &Engine, runner: &Path) {
@@ -1209,7 +1249,7 @@ fn all_states(disk: &Disk) {
     wineloader::testing::put_launcher(&preview);
     fill_in_cpu_features(&engine, &preview);
     let library = CrossOverAt(&preview).unix("cuvee.dylib");
-    std::fs::write(&library, rosetta_cpu::testing::earlier()).unwrap();
+    std::fs::write(&library, library::testing::earlier(Arch::Intel)).unwrap();
     fix_black_videos(&engine, &crossover);
     let unsigned = video_decoder::testing::x86_64_changed_in_place();
     video_decoder::testing::put(&crossover, X86_64_WINDOWS, &unsigned);
@@ -1260,9 +1300,10 @@ fn nvapi_no_card(disk: &Disk) {
 }
 
 /// A later CrossOver whose winemac.so, fallback D3DMetal, video decoder and
-/// DXMT's NVAPI Cuvee does not know, so it leaves them as shipped.
+/// DXMT's NVAPI Cuvee does not know, so it leaves them as shipped, as it
+/// does a file of someone else's where Cuvee's library would go.
 fn unsupported_build(disk: &Disk) {
-    disk.crossover(&CrossOverSpec {
+    let app = disk.crossover(&CrossOverSpec {
         name: CROSSOVER,
         version: LATER_VERSION,
         wine: LATER_WINE,
@@ -1273,6 +1314,7 @@ fn unsupported_build(disk: &Disk) {
         ],
         dxmt: Some(Dll::names_card_twice(b"RTX 4090")),
     });
+    disk.write(&CrossOverAt(&app).unix("cuvee.dylib"), NOT_A_LIBRARY);
     disk.crossover_bottle("D3DMetal", D3DMETAL_ENV);
     disk.crossover_bottle("DXMT", &format!("{DXMT_ENV}{NVEXT_ENV}"));
     disk.sign_vendor_files();
@@ -1282,6 +1324,7 @@ mod arm_bottles;
 mod bottles_waiting;
 mod dxmt_unlisted;
 mod put_back;
+mod shaders;
 mod variants;
 mod without_crossover;
 

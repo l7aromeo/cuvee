@@ -1,0 +1,100 @@
+use super::*;
+use crate::testing::tempdir;
+use std::path::PathBuf;
+
+/// The file holding `text`, read in the folder of `arch`.
+fn read_as(text: &[u8], arch: Arch) -> Written {
+    let dir = tempdir();
+    let path: PathBuf = dir.path().join("cuvee.conf");
+    std::fs::write(&path, text).unwrap();
+    read(&path, arch)
+}
+
+fn settings(cpu_features: bool, shader_cache: Option<ShaderCache>) -> Settings {
+    Settings {
+        cpu_features,
+        shader_cache,
+    }
+}
+
+#[test]
+fn each_way_cuvee_writes_the_file_reads_back_as_written() {
+    for (cpu, shader, text) in [
+        (true, None, "cpu_features=on\n"),
+        (
+            false,
+            Some(ShaderCacheSize::Gb10),
+            "shader_cache_mib=10240\n",
+        ),
+        (
+            true,
+            Some(ShaderCacheSize::Gb5),
+            "cpu_features=on\nshader_cache_mib=5120\n",
+        ),
+    ] {
+        let settings = settings(cpu, shader.map(ShaderCache::Size));
+        assert_eq!(settings.text(), text);
+        assert_eq!(
+            read_as(text.as_bytes(), Arch::Intel),
+            Written::AsCuvee(settings)
+        );
+    }
+}
+
+#[test]
+fn anything_else_is_not_as_cuvee_writes_it_and_keeps_what_it_says() {
+    let size = |size| Some(ShaderCache::Size(size));
+    let other = |value: &str| Some(ShaderCache::Other(value.into()));
+    for (text, cpu, shader) in [
+        ("", false, None),
+        ("a note\n", false, None),
+        ("cpu_features=off\n", false, None),
+        ("cpu_features=on", true, None),
+        ("cpu_features=on\nlog=1\n", true, None),
+        (
+            "shader_cache_mib=5120\ncpu_features=on\n",
+            true,
+            size(ShaderCacheSize::Gb5),
+        ),
+        (
+            "shader_cache_mib=020480\n",
+            false,
+            size(ShaderCacheSize::Gb20),
+        ),
+    ] {
+        assert_eq!(
+            read_as(text.as_bytes(), Arch::Intel),
+            Written::Otherwise(settings(cpu, shader)),
+            "{text:?}"
+        );
+    }
+    // A size Cuvee never writes is kept as the line says it.
+    for value in ["7000", "", "lots", "99999999999"] {
+        let text = format!("shader_cache_mib={value}\n");
+        assert_eq!(
+            read_as(text.as_bytes(), Arch::Intel).settings(),
+            settings(false, other(value))
+        );
+    }
+}
+
+#[test]
+fn the_arm_folder_has_no_cpu_line() {
+    assert_eq!(
+        read_as(b"cpu_features=on\n", Arch::Arm),
+        Written::Otherwise(Settings::default())
+    );
+}
+
+#[test]
+fn a_file_that_is_not_there_is_absent_and_a_folder_cannot_be_read() {
+    let dir = tempdir();
+    assert_eq!(
+        read(&dir.path().join("cuvee.conf"), Arch::Intel),
+        Written::Absent
+    );
+    assert!(matches!(
+        read(dir.path(), Arch::Intel),
+        Written::Unreadable(why) if why.starts_with("it could not be read: ")
+    ));
+}

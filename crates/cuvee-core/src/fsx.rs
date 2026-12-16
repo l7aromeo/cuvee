@@ -20,6 +20,7 @@ use std::process::{Command, Output};
 use std::sync::OnceLock;
 
 use crate::error::{Result, io_at};
+use crate::runner::Arch;
 
 /// Suffix of the temporary file a write goes through before it is renamed
 /// over the target, so a crash leaves either the old or the new file.
@@ -123,6 +124,10 @@ const APPLE_REQUIREMENT: &str = "-R=anchor apple";
 pub(crate) const DITTO: &str = "/usr/bin/ditto";
 /// The Perl CrossOver's launcher `bin/wine` names on its first line.
 pub(crate) const PERL: &str = "/usr/bin/perl";
+/// macOS's tool that runs a program as one of the kinds of code it holds.
+pub(crate) const ARCH: &str = "/usr/bin/arch";
+/// The name of the app's program that looks for the shader limit.
+pub(crate) const METAL_CHECK: &str = "cuvee-metal-check";
 /// macOS's bsdtar, which refuses `..` and absolute names unless told
 /// otherwise.
 pub(crate) const TAR: &str = "/usr/bin/tar";
@@ -200,6 +205,23 @@ pub(crate) fn codesign_verify_apple(path: &Path) -> io::Result<Program> {
 pub(crate) fn perl_check(path: &Path) -> io::Result<Program> {
     let mut command = Command::new(PERL);
     command.arg("-c").arg(whole(path)?);
+    Ok(Program(command))
+}
+
+/// Cuvee's own `cuvee-metal-check` at `program`, run as `arch`'s code: it
+/// looks for the shader limit in the Metal of its own process and changes
+/// nothing. Refused for any other program.
+pub(crate) fn metal_check(program: &Path, arch: Arch) -> io::Result<Program> {
+    if whole(program)?.file_name() != Some(OsStr::new(METAL_CHECK)) {
+        return Err(not_one(program, METAL_CHECK));
+    }
+    let mut command = Command::new(ARCH);
+    command
+        .arg(match arch {
+            Arch::Intel => "-x86_64",
+            Arch::Arm => "-arm64",
+        })
+        .arg(program);
     Ok(Program(command))
 }
 

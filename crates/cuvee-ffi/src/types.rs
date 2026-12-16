@@ -470,6 +470,87 @@ impl From<core::GptkView> for GptkFolder {
     }
 }
 
+/// The switch that has games keep more compiled shaders, on one CrossOver.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShaderCache {
+    /// State of the files for Intel bottles, "ntdll.so (x86_64)",
+    /// "cuvee.dylib" and "cuvee.conf", then of those for Arm ones where the
+    /// runner has any: "ntdll.so (arm64)", "cv" and "cuvee.conf (arm64)".
+    /// The files of a kind that is left out and not on read as
+    /// unrecognised, and the summary leaves them out unless no kind is
+    /// covered or on: only then is it unsupported for being left out.
+    pub report: PatchReport,
+    /// The size on disk in MiB; absent when the switch is off, the two
+    /// kinds hold different sizes, or one holds a size Cuvee never writes.
+    pub size_mib: Option<u32>,
+    pub intel: ShaderCacheCover,
+    pub arm: ShaderCacheCover,
+    /// Bytes free on the volume macOS keeps compiled shaders on; absent
+    /// when it cannot be read.
+    pub free_bytes: Option<u64>,
+}
+
+/// Whether one kind of bottle can get the bigger limit, whether or not the
+/// switch is on.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ShaderCacheCover {
+    Covered,
+    /// The runner runs no such bottles.
+    Absent,
+    LeftOut {
+        why: ShaderCacheLeftOut,
+    },
+}
+
+/// Why one kind of bottle cannot get the bigger limit. Each reason is a
+/// clause.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ShaderCacheLeftOut {
+    /// Its ntdll.so has no room to load Cuvee's library.
+    NoRoom,
+    /// The switch would write `file`, which is not one Cuvee knows.
+    UnknownFile { file: String, reason: String },
+    /// The limit was not found in this Mac's Metal. Where the switch is on
+    /// already, it has no effect.
+    LimitNotFound { reason: String },
+    /// This Mac's Metal could not be looked at.
+    NotChecked { reason: String },
+}
+
+impl From<core::ShaderCacheView> for ShaderCache {
+    fn from(view: core::ShaderCacheView) -> Self {
+        ShaderCache {
+            report: view.report.into(),
+            size_mib: view.size.map(core::ShaderCacheSize::mib),
+            intel: view.intel.into(),
+            arm: view.arm.into(),
+            free_bytes: view.free_bytes,
+        }
+    }
+}
+
+impl From<core::ShaderCacheCover> for ShaderCacheCover {
+    fn from(cover: core::ShaderCacheCover) -> Self {
+        match cover {
+            core::ShaderCacheCover::Covered => ShaderCacheCover::Covered,
+            core::ShaderCacheCover::Absent => ShaderCacheCover::Absent,
+            core::ShaderCacheCover::LeftOut(why) => ShaderCacheCover::LeftOut { why: why.into() },
+        }
+    }
+}
+
+impl From<core::ShaderCacheLeftOut> for ShaderCacheLeftOut {
+    fn from(why: core::ShaderCacheLeftOut) -> Self {
+        use core::ShaderCacheLeftOut as Why;
+        match why {
+            Why::NoRoom => ShaderCacheLeftOut::NoRoom,
+            Why::UnknownFile { file, reason } => ShaderCacheLeftOut::UnknownFile { file, reason },
+            Why::LimitNotFound { reason } => ShaderCacheLeftOut::LimitNotFound { reason },
+            Why::NotChecked { reason } => ShaderCacheLeftOut::NotChecked { reason },
+        }
+    }
+}
+
 /// One runner with everything the window shows about it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Runner {
@@ -502,10 +583,14 @@ pub struct Runner {
     /// State of the launcher's patch that starts launcher apps with the
     /// bottle's variables; absent for Yaagl.
     pub launcher_env: Option<PatchReport>,
-    /// State of ntdll.so and Cuvee's library beside it, which fill in the
-    /// CPU features Rosetta lacks for Intel bottles: "ntdll.so (x86_64)"
-    /// then "cuvee.dylib"; absent for Yaagl.
+    /// State of ntdll.so with Cuvee's library and its settings beside it,
+    /// which fill in the CPU features Rosetta lacks for Intel bottles:
+    /// "ntdll.so (x86_64)", "cuvee.dylib", then "cuvee.conf"; absent for
+    /// Yaagl.
     pub cpu_features: Option<PatchReport>,
+    /// Whether games may keep more compiled shaders than macOS lets them;
+    /// absent for Yaagl.
+    pub shader_cache: Option<ShaderCache>,
     /// State of Wine's video decoder, whose changes fix black in-game
     /// videos: "winegstreamer.dll (x86_64)", then "(i386)" and "(arm64)"
     /// when present. One of those two that Cuvee does not know yet is left
@@ -534,6 +619,7 @@ impl From<core::Runner> for Runner {
             wineloader: runner.wineloader.map(Into::into),
             launcher_env: runner.launcher_env.map(Into::into),
             cpu_features: runner.cpu_features.map(Into::into),
+            shader_cache: runner.shader_cache.map(Into::into),
             video_decoder: runner.video_decoder.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
         }

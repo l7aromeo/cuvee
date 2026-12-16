@@ -10,9 +10,10 @@
 //! launcher variables' block as Cuvee 0.3.0 wrote it, which knew only the
 //! Intel launcher apps' helper. Black in-game videos are fixed for its
 //! Intel bottles; its arm64 video decoder is one Cuvee does not know yet.
+//! The games of both kinds of its bottles keep up to 10 GB of compiled
+//! shaders.
 
 use super::*;
-use crate::crossover::testing::with_arm64_wine;
 use crate::dxmt::payload::AARCH64_WINDOWS;
 use crate::dxmt::payload::testing::write_arm64;
 use crate::gptk::install::CROSS_DIR;
@@ -40,7 +41,7 @@ pub(super) fn arm_bottles(disk: &Disk) {
         dxmt: Some(Dll::shipped()),
     });
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
-    with_arm64_wine(&preview);
+    disk.arm_wine(&preview, None);
     d3dmetal_in_arm(&preview);
     video_decoder::testing::put_in(&preview, true);
     disk.vendor_dxmt_arm64(&CrossOverAt(&preview).lib().join("dxmt"));
@@ -59,6 +60,7 @@ pub(super) fn arm_bottles(disk: &Disk) {
     install_dxmt(&engine, &build, &preview, Card::Rtx5090);
     start_with_variables(&engine, &preview);
     fix_black_videos(&engine, &preview);
+    keep_more_shaders(&engine, &preview, ShaderCacheSize::Gb10);
     as_0_3_0_left_it(disk, &preview);
     let record = Record::default();
     engine

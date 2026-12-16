@@ -4,7 +4,7 @@ use crate::dxmt::{DxmtSource, NvapiIdentity};
 use crate::games_see::{Layer, Verdict};
 use crate::report::Summary;
 use crate::runner::Arch;
-use crate::testing::sample::tests::{built, launcher_env, names, runner};
+use crate::testing::sample::tests::{built, launcher_env, names, runner, shader_cache};
 
 #[test]
 fn arm_bottles_has_one_crossover_running_arm_bottles_with_arm_dxmt_and_one_running_none() {
@@ -54,6 +54,19 @@ fn arm_bottles_has_an_intel_and_arm_bottles_on_each_backend() {
             (INTEL_DXMT.into(), Arch::Intel, Backend::Dxmt),
         ]
     );
+}
+
+#[test]
+fn arm_bottles_keep_more_shaders_as_the_intel_ones_do() {
+    let (_dir, engine) = built("armBottles");
+    let runners = engine.runners();
+    let preview = shader_cache(runner(&runners, CROSSOVER_PREVIEW));
+    assert_eq!(preview.report.summary, Summary::Patched);
+    assert_eq!(preview.report.files.len(), 6);
+    assert_eq!(preview.size, Some(ShaderCacheSize::Gb10));
+    let crossover = shader_cache(runner(&runners, CROSSOVER));
+    assert_eq!(crossover.report.summary, Summary::Original);
+    assert_eq!(crossover.report.files.len(), 3);
 }
 
 /// Intel bottles are told the RTX 5090 by Cuvee's DXMT; Arm bottles the

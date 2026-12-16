@@ -23,12 +23,15 @@ use crate::gptk::{self, Verifier};
 use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{self, BottleResult, GptkResult, JobReport, JobSink, RunnerResult};
 use crate::launcher_env;
+use crate::library::Folder;
 use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
 use crate::report::{FileReport, Outcome, Report, Summary};
 use crate::rosetta_cpu;
-use crate::runner::{self, CrossArchitectureView, GptkView, Runner, RunnerKind};
+use crate::runner::{self, Arch, CrossArchitectureView, GptkView, Runner, RunnerKind};
 use crate::script::{Checker, PerlCheck};
+use crate::shader_cache::probe::{Declared, Limits, Probe, ThisMac};
+use crate::shader_cache::{self, ShaderCacheSize};
 use crate::signing::{self, KeyStore, MemoryKeyStore};
 use crate::video_decoder;
 use crate::wineloader;
@@ -159,15 +162,23 @@ pub struct Engine {
     /// A sample disk's made-up processes, which `processes` lists; None
     /// on a real Mac.
     sample_processes: Option<Arc<SampleProcesses>>,
-    /// The app's own `cuvee.dylib`, which the CPU switch installs beside
-    /// Wine's ntdll.so; None when the app holds none.
-    cpu_library: Option<PathBuf>,
+    /// The app's own libraries, which the CPU and shader switches install
+    /// beside Wine's ntdll.so: the Intel one, then the Arm one; None where
+    /// the app holds none.
+    libraries: [Option<PathBuf>; 2],
+    /// What tells whether Metal's shader limit can be raised.
+    shader_probe: Box<dyn Probe>,
 }
 
-/// Where a sample disk holds the app's library for the CPU switch, laid
-/// out as in the app, so sample mode installs the disk's made-up one and
-/// never the app's own.
-pub(crate) const SAMPLE_CPU_LIBRARY: &str = "Cuvee.app/Contents/Frameworks/cuvee.dylib";
+/// Where a sample disk holds the app's library for `arch`, laid out as in
+/// the app, so sample mode installs the disk's made-up one and never the
+/// app's own.
+pub(crate) fn sample_library(arch: Arch) -> &'static str {
+    match arch {
+        Arch::Intel => "Cuvee.app/Contents/Frameworks/cuvee.dylib",
+        Arch::Arm => "Cuvee.app/Contents/Frameworks/cuvee-arm64.dylib",
+    }
+}
 
 impl Engine {
     /// An engine signing with codesign, listing processes with ps and
@@ -186,7 +197,8 @@ impl Engine {
             verifier: Box::new(Codesign),
             macos_major: crate::macos::major(),
             sample_processes: None,
-            cpu_library: None,
+            libraries: [None, None],
+            shader_probe: Box::new(ThisMac::default()),
         }
     }
 
@@ -210,7 +222,8 @@ impl Engine {
         crate::sample_launch::apply_locks(&disk)?;
         let processes = SampleProcesses::of_sample_disk(&disk)?;
         Ok(Engine {
-            cpu_library: Some(disk.join(SAMPLE_CPU_LIBRARY)),
+            libraries: Arch::ALL.map(|arch| Some(disk.join(sample_library(arch)))),
+            shader_probe: Box::new(Declared::of_sample_disk(&disk)?),
             sample_processes: Some(Arc::clone(&processes)),
             key_store: Some(Box::new(MemoryKeyStore::default())),
             processes: Box::new(processes),
@@ -240,10 +253,30 @@ impl Engine {
         self
     }
 
-    /// Installs `library`, the app's own `cuvee.dylib`, when the CPU
-    /// switch turns on; without it the switch cannot turn on.
-    pub fn with_cpu_library(mut self, library: PathBuf) -> Engine {
-        self.cpu_library = Some(library);
+    /// Installs `library`, the app's own for `arch`, when the CPU or the
+    /// shader switch turns on; without it neither can for such bottles.
+    pub fn with_library(mut self, arch: Arch, library: PathBuf) -> Engine {
+        match arch {
+            Arch::Intel => self.libraries[0] = Some(library),
+            Arch::Arm => self.libraries[1] = Some(library),
+        }
+        self
+    }
+
+    /// Looks for Metal's shader limit with `program`, the app's own
+    /// `cuvee-metal-check`; without it the shader switch cannot turn on.
+    pub fn with_metal_check(mut self, program: PathBuf) -> Engine {
+        self.shader_probe = Box::new(ThisMac {
+            program: Some(program),
+        });
+        self
+    }
+
+    /// Takes what `probe` says of Metal and the free space, so a test can
+    /// make it up. Never in a release: it decides what is offered.
+    #[cfg(test)]
+    pub(crate) fn with_shader_probe(mut self, probe: Box<dyn Probe>) -> Engine {
+        self.shader_probe = probe;
         self
     }
 
@@ -490,7 +523,8 @@ impl Engine {
     /// What the files that fill in the CPU features Rosetta lacks hold in
     /// `install`.
     pub fn cpu_features_status(&self, install: &CrossOverInstall) -> Report {
-        rosetta_cpu::status(&self.cpu_files(install), self.signer.as_ref())
+        let folder = self.library_folder(install, Arch::Intel);
+        rosetta_cpu::status(&folder, self.signer.as_ref())
     }
 
     /// Fills in the CPU features Rosetta lacks for the Intel bottles of the
@@ -504,20 +538,61 @@ impl Engine {
     ) -> Result<JobReport> {
         let install =
             self.crossover_only(runner, "filling in CPU features is for CrossOver only")?;
-        let files = self.cpu_files(&install);
-        let (existing, created) = files.paths();
+        let folder = self.library_folder(&install, Arch::Intel);
+        let (existing, created) = folder.paths();
         self.may_write(&install, &existing, &created)?;
         sink.step(if on {
             "Filling in the CPU features Rosetta lacks"
         } else {
             "Leaving the CPU features as Rosetta has them"
         });
-        let report = rosetta_cpu::set(&files, on, self.signer.as_ref());
+        let report = rosetta_cpu::set(&folder, on, self.signer.as_ref());
         Ok(finished(sink, &install, report))
     }
 
-    fn cpu_files(&self, install: &CrossOverInstall) -> rosetta_cpu::Files {
-        install.cpu_files(&self.paths, self.cpu_library.clone())
+    /// The folder of `arch`'s Wine the switches that load Cuvee's library
+    /// write.
+    fn library_folder(&self, install: &CrossOverInstall, arch: Arch) -> Folder {
+        let [intel, arm] = &self.libraries;
+        let bundled = match arch {
+            Arch::Intel => intel,
+            Arch::Arm => arm,
+        };
+        install.library_folder(&self.paths, arch, bundled.clone())
+    }
+
+    fn shader_cache_files(&self, install: &CrossOverInstall) -> shader_cache::Files {
+        shader_cache::Files {
+            intel: self.library_folder(install, Arch::Intel),
+            arm: self.library_folder(install, Arch::Arm),
+        }
+    }
+
+    /// Has Metal keep `size` of compiled shaders for each game of the
+    /// CrossOver at `runner`, in every kind of bottle it can, or with no
+    /// size leaves macOS's own limit again. Refused on the conditions any
+    /// patch of the install is, and for Yaagl.
+    pub fn set_shader_cache(
+        &self,
+        runner: &Path,
+        size: Option<ShaderCacheSize>,
+        sink: &dyn JobSink,
+    ) -> Result<JobReport> {
+        let install = self.crossover_only(
+            runner,
+            "keeping more compiled shaders is for CrossOver only",
+        )?;
+        let files = self.shader_cache_files(&install);
+        let (existing, created) = files.paths();
+        self.may_write(&install, &existing, &created)?;
+        sink.step(if size.is_some() {
+            "Keeping more compiled shaders"
+        } else {
+            "Leaving the shader limit as macOS has it"
+        });
+        let limits = Limits::new(self.shader_probe.as_ref());
+        let report = shader_cache::set(&files, size, &limits, self.signer.as_ref());
+        Ok(finished(sink, &install, report))
     }
 
     /// What the builds of winegstreamer.dll that fix black in-game videos
@@ -700,10 +775,11 @@ impl Engine {
     /// Every runner found: CrossOver installs in the applications folders,
     /// then Yaagl folders.
     pub fn runners(&self) -> Vec<Runner> {
+        let limits = Limits::new(self.shader_probe.as_ref());
         let mut found: Vec<Runner> = self
             .find_crossover()
             .iter()
-            .map(|i| self.crossover_view(i))
+            .map(|i| self.crossover_view(i, &limits))
             .collect();
         found.extend(self.find_yaagl().iter().map(|y| self.yaagl_view(y)));
         found
@@ -715,7 +791,8 @@ impl Engine {
         if let Some(yaagl) = yaagl::inspect(path) {
             return Ok(self.yaagl_view(&yaagl));
         }
-        Ok(self.crossover_view(&crossover_runner(path)?))
+        let limits = Limits::new(self.shader_probe.as_ref());
+        Ok(self.crossover_view(&crossover_runner(path)?, &limits))
     }
 
     /// Bottles of the CrossOver family, judged against its identity.
@@ -740,7 +817,9 @@ impl Engine {
             .try_for_each(|path| self.paths.admits_pick(path))
     }
 
-    fn crossover_view(&self, install: &CrossOverInstall) -> Runner {
+    /// `install` as the window shows it, with what `limits`, shared by every
+    /// runner of one read, says of Metal.
+    fn crossover_view(&self, install: &CrossOverInstall, limits: &Limits) -> Runner {
         let kind = RunnerKind::CrossOver;
         let (wine, card) = by_card(kind, |identity| {
             self.wine_identity_status(install, identity)
@@ -770,6 +849,12 @@ impl Engine {
             wineloader: Some(self.wineloader_status(install)),
             launcher_env: Some(self.launcher_env_status(install)),
             cpu_features: Some(self.cpu_features_status(install)),
+            shader_cache: Some(shader_cache::view(
+                &self.shader_cache_files(install),
+                limits,
+                self.shader_probe.free_bytes(),
+                self.signer.as_ref(),
+            )),
             video_decoder: Some(self.video_decoder_status(install)),
             blockers: self.preflight(install, kind.identity(Card::DEFAULT)),
         }
@@ -831,6 +916,7 @@ impl Engine {
             wineloader: None,
             launcher_env: None,
             cpu_features: None,
+            shader_cache: None,
             video_decoder: None,
             blockers: self.yaagl_preflight(install, kind.identity(Card::DEFAULT)),
         }

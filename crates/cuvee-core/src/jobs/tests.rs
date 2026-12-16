@@ -6,8 +6,9 @@ use crate::crossover::ProcessProbe;
 use crate::crossover::testing::crossover_bundle;
 use crate::error::{Blocker, Error};
 use crate::report::FileState;
+use crate::shader_cache::probe::{Declared, Limit, Probe};
 use crate::testing::tempdir;
-use crate::{Engine, Paths};
+use crate::{Arch, Engine, Paths};
 use std::cell::RefCell;
 use std::fs;
 use tempfile::TempDir;
@@ -270,6 +271,7 @@ impl Job {
         Engine::new(paths)
             .with_signer(Box::new(crate::patch::testing::FakeSigner::default()))
             .with_process_probe(probe)
+            .with_shader_probe(Box::new(Declared::default()))
     }
 
     fn confs(&self) -> Vec<String> {
@@ -1307,11 +1309,11 @@ fn starting_launcher_apps_with_variables_is_for_crossover_only() {
 #[test]
 fn filling_in_cpu_features_installs_the_library_and_turning_it_off_takes_both_out() {
     let job = Job::new();
-    let bundled = crate::rosetta_cpu::testing::put_in(&job.app, job.dir.path());
+    let bundled = crate::library::testing::put_in(&job.app, job.dir.path(), Arch::Intel);
     let unix = job
         .app
         .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix");
-    let engine = job.engine(vec![]).with_cpu_library(bundled);
+    let engine = job.engine(vec![]).with_library(Arch::Intel, bundled);
     let state = |engine: &Engine| {
         engine
             .inspect_runner(&job.app)
@@ -1324,7 +1326,7 @@ fn filling_in_cpu_features_installs_the_library_and_turning_it_off_takes_both_ou
     let heard = Heard::default();
     let report = engine.set_cpu_features(&job.app, true, &heard).unwrap();
     assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
-    assert_eq!(report.runner.wine.files.len(), 2);
+    assert_eq!(report.runner.wine.files.len(), 3);
     assert!(report.bottles.is_empty());
     assert_eq!(
         *heard.steps.borrow(),
@@ -1354,9 +1356,9 @@ fn filling_in_cpu_features_installs_the_library_and_turning_it_off_takes_both_ou
 #[test]
 fn filling_in_cpu_features_is_blocked_while_crossover_runs() {
     let job = Job::new();
-    let bundled = crate::rosetta_cpu::testing::put_in(&job.app, job.dir.path());
+    let bundled = crate::library::testing::put_in(&job.app, job.dir.path(), Arch::Intel);
     let exe = job.app.join("Contents/MacOS/CrossOver");
-    let engine = job.engine(vec![exe]).with_cpu_library(bundled);
+    let engine = job.engine(vec![exe]).with_library(Arch::Intel, bundled);
     let heard = Heard::default();
     let Err(Error::Blocked { reasons }) = engine.set_cpu_features(&job.app, true, &heard) else {
         panic!("ntdll.so was changed while CrossOver runs");
@@ -1382,14 +1384,14 @@ fn filling_in_cpu_features_is_blocked_while_crossover_runs() {
 fn filling_in_cpu_features_is_blocked_when_wines_folder_cannot_be_written() {
     use std::os::unix::fs::PermissionsExt;
     let job = Job::new();
-    let bundled = crate::rosetta_cpu::testing::put_in(&job.app, job.dir.path());
+    let bundled = crate::library::testing::put_in(&job.app, job.dir.path(), Arch::Intel);
     let unix = job
         .app
         .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix");
     fs::set_permissions(&unix, fs::Permissions::from_mode(0o555)).unwrap();
     let result = job
         .engine(vec![])
-        .with_cpu_library(bundled)
+        .with_library(Arch::Intel, bundled)
         .set_cpu_features(&job.app, true, &Heard::default());
     fs::set_permissions(&unix, fs::Permissions::from_mode(0o755)).unwrap();
     let Err(Error::Blocked { reasons }) = result else {
@@ -1414,6 +1416,140 @@ fn filling_in_cpu_features_is_for_crossover_only() {
     assert_eq!(runner.cpu_features, None);
     let error = engine
         .set_cpu_features(&runner.path, true, &Heard::default())
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::NotRunner { why, .. } if why.contains("CrossOver only")),
+        "{error:?}"
+    );
+}
+
+/// A Mac whose Metal holds no limit Cuvee knows.
+struct NoLimit;
+
+impl Probe for NoLimit {
+    fn limit(&self, _: Arch) -> Limit {
+        Limit::NotFound("no limit".into())
+    }
+    fn free_bytes(&self) -> Option<u64> {
+        Some(7)
+    }
+}
+
+#[test]
+fn keeping_more_shaders_covers_both_kinds_and_turning_it_off_takes_all_out() {
+    use crate::{ShaderCacheSize, Summary};
+    let job = Job::new();
+    let engine = Arch::ALL.into_iter().fold(job.engine(vec![]), |e, arch| {
+        let bundled = crate::library::testing::put_in(&job.app, job.dir.path(), arch);
+        e.with_library(arch, bundled)
+    });
+    let engine = engine.with_shader_probe(Box::new(Declared {
+        free_bytes: 9,
+        ..Default::default()
+    }));
+    let wine = job.app.join("Contents/SharedSupport/CrossOver/lib/wine");
+    let state = || {
+        let view = engine.inspect_runner(&job.app).unwrap().shader_cache;
+        view.unwrap()
+    };
+    assert_eq!(state().report.summary, Summary::Original);
+    assert_eq!(state().free_bytes, Some(9));
+    let heard = Heard::default();
+    let report = engine
+        .set_shader_cache(&job.app, Some(ShaderCacheSize::Gb20), &heard)
+        .unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+    assert_eq!(report.runner.wine.files.len(), 6);
+    assert!(report.bottles.is_empty());
+    assert_eq!(
+        *heard.finished.borrow(),
+        [(job.app.clone(), TargetOutcome::Done)]
+    );
+    let steps = heard.steps.borrow().clone();
+    assert_eq!(steps, ["Keeping more compiled shaders"]);
+    assert!(wine.join("x86_64-unix/cuvee.dylib").exists());
+    assert!(wine.join("aarch64-unix/cv").exists());
+    assert_eq!(state().size, Some(ShaderCacheSize::Gb20));
+    let heard = Heard::default();
+    let report = engine.set_shader_cache(&job.app, None, &heard).unwrap();
+    assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+    let steps = heard.steps.borrow().clone();
+    assert_eq!(steps, ["Leaving the shader limit as macOS has it"]);
+    assert_eq!(state().report.summary, Summary::Original);
+    for (arch, dir) in Arch::ALL.into_iter().zip(["x86_64-unix", "aarch64-unix"]) {
+        assert_eq!(
+            fs::read(wine.join(dir).join("ntdll.so")).unwrap(),
+            crate::ntdll::testing::shipped_for(arch)
+        );
+    }
+}
+
+#[test]
+fn keeping_more_shaders_is_blocked_while_crossover_runs_or_arms_folder_is_locked() {
+    use crate::ShaderCacheSize;
+    use std::os::unix::fs::PermissionsExt;
+    let job = Job::new();
+    let libraries =
+        Arch::ALL.map(|arch| crate::library::testing::put_in(&job.app, job.dir.path(), arch));
+    let with = |engine: Engine| {
+        Arch::ALL
+            .into_iter()
+            .zip(libraries.clone())
+            .fold(engine, |e, (arch, library)| e.with_library(arch, library))
+    };
+    let size = Some(ShaderCacheSize::Gb5);
+    let running = with(job.engine(vec![job.app.join("Contents/MacOS/CrossOver")]));
+    assert!(matches!(
+        running.set_shader_cache(&job.app, size, &Heard::default()),
+        Err(Error::Blocked { reasons }) if reasons == [Blocker::Running { app: job.app.clone() }]
+    ));
+    let arm = job
+        .app
+        .join("Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix");
+    fs::set_permissions(&arm, fs::Permissions::from_mode(0o555)).unwrap();
+    let locked = with(job.engine(vec![])).set_shader_cache(&job.app, size, &Heard::default());
+    fs::set_permissions(&arm, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(
+        locked,
+        Err(Error::Blocked { reasons }) if reasons == [Blocker::NotWritable { path: arm.clone() }]
+    ));
+    assert!(!arm.join("cv").exists());
+}
+
+#[test]
+fn keeping_more_shaders_where_no_limit_is_found_is_refused_with_the_reason() {
+    let job = Job::new();
+    let bundled = crate::library::testing::put_in(&job.app, job.dir.path(), Arch::Intel);
+    let engine = job
+        .engine(vec![])
+        .with_library(Arch::Intel, bundled)
+        .with_shader_probe(Box::new(NoLimit));
+    let size = Some(crate::ShaderCacheSize::Gb5);
+    let report = engine
+        .set_shader_cache(&job.app, size, &Heard::default())
+        .unwrap();
+    assert!(
+        matches!(&report.runner.outcome, TargetOutcome::Refused { reason } if reason.contains("no limit")),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn keeping_more_shaders_is_for_crossover_only() {
+    let job = Job::new();
+    let mut paths = job.engine(vec![]).paths().clone();
+    paths.application_support = job.dir.path().join("support");
+    let yaagl = paths.application_support.join("Yaagl OS");
+    fs::create_dir_all(yaagl.join("wine")).unwrap();
+    let engine = Engine::new(paths);
+    let runners = engine.runners();
+    let runner = runners
+        .iter()
+        .find(|r| r.kind == crate::RunnerKind::Yaagl)
+        .unwrap();
+    assert_eq!(runner.shader_cache, None);
+    let error = engine
+        .set_shader_cache(&runner.path, None, &Heard::default())
         .unwrap_err();
     assert!(
         matches!(&error, Error::NotRunner { why, .. } if why.contains("CrossOver only")),

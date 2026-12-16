@@ -1,21 +1,18 @@
-//! Reading and writing ntdll.so with both switches, on made-up files in
-//! temporary folders.
+//! Reading and writing ntdll.so with every switch that edits it, on
+//! made-up files in temporary folders.
 
 use std::fs;
 use std::sync::atomic::Ordering;
 
 use super::testing::{
-    copies_26_call, layout_27, ntdll_with, shipped, shipped_26, shipped_26_with_teb,
+    copies_26_call, layout_27, ntdll_with, shipped, shipped_26, shipped_26_with_teb, shipped_arm,
+    with_room,
 };
 use super::*;
-use crate::macho::testing::other;
 use crate::patch::testing::FakeSigner;
 use crate::rosetta_cpu::sites::testing::{text, text_of};
 use crate::testing::tempdir;
 use tempfile::TempDir;
-
-/// A load command type the engine never reads, to fill header room.
-const LC_FILLER: u32 = 0x99;
 
 thread_local! {
     /// The test's signer: what it signed verifies for the rest of the test.
@@ -30,6 +27,7 @@ fn signed(data: &[u8]) -> Vec<u8> {
 
 fn ntdll(dir: &TempDir) -> Ntdll {
     Ntdll {
+        arch: Arch::Intel,
         label: "ntdll.so (x86_64)".into(),
         installed: dir.path().join("app/ntdll.so"),
         keep: dir.path().join("keep/ntdll.so"),
@@ -60,36 +58,33 @@ fn reason(state: FileState) -> String {
     }
 }
 
-/// `data` with a filler command after its last load command, so `room`
-/// bytes are left before the first section.
-fn with_room(data: &[u8], room: usize) -> Vec<u8> {
-    let (count, size) = counts(data);
-    let end = HEADER_LEN + size as usize;
-    let first = Image::parse(data)
-        .unwrap()
-        .sections
-        .iter()
-        .map(|s| s.offset as usize)
-        .min()
-        .unwrap();
-    let filler = first - end - room;
-    let mut out = data.to_vec();
-    out[end..end + filler].copy_from_slice(&other(LC_FILLER, filler as u32));
-    set_counts(&mut out, count + 1, size + filler as u32);
-    out
+/// What the file holds with each of the WINELOADER and CPU switches on or
+/// off, from `original`.
+fn expected(original: &[u8], wineloader: bool, cpu: bool) -> Vec<u8> {
+    let edits = Edits {
+        wineloader,
+        library: cpu,
+        cpu,
+    };
+    let reading = Reading::of(original.to_vec(), Arch::Intel).unwrap();
+    reading.render(original, edits).unwrap()
 }
 
-/// What the file holds with each part on or off, from `original`.
-fn expected(original: &[u8], wineloader: bool, cpu: bool) -> Vec<u8> {
-    if !wineloader && !cpu {
-        return original.to_vec();
+/// What turning `part` on or off asks for: the CPU part with the library
+/// it needs, as the CPU switch does with the shader switch off.
+fn changes(part: Part, on: bool) -> Vec<Change> {
+    match part {
+        Part::CpuFeatures => vec![(Part::Library, on), (part, on)],
+        part => vec![(part, on)],
     }
-    let reading = Reading::of(original.to_vec()).unwrap();
-    reading.render(original, wineloader, cpu).unwrap()
+}
+
+fn set_with(n: &Ntdll, part: Part, on: bool, signer: &FakeSigner) -> FileReport {
+    n.set(part, &changes(part, on), signer)
 }
 
 fn set(n: &Ntdll, part: Part, on: bool) -> FileReport {
-    SIGNER.with(|s| n.set(part, on, s))
+    SIGNER.with(|s| set_with(n, part, on, s))
 }
 
 /// Where `data`'s load commands end.
@@ -108,7 +103,7 @@ fn a_shipped_file_holds_neither_part() {
 fn cpu_features_add_a_weak_load_last_and_rewrite_both_sites() {
     let (_dir, n) = with(&shipped());
     let signer = FakeSigner::default();
-    let report = n.set(Part::CpuFeatures, true, &signer);
+    let report = set_with(&n, Part::CpuFeatures, true, &signer);
     assert_eq!(report.outcome, Outcome::Patched, "{report:?}");
     assert_eq!(report.after, FileState::Patched);
     assert_eq!(signer.signed.load(Ordering::SeqCst), 1);
@@ -156,6 +151,7 @@ fn both_switches_compose_in_every_order() {
             match part {
                 W => w = on,
                 C => c = on,
+                Part::Library => unreachable!("not a switch"),
             }
             let want = if on {
                 Outcome::Patched
@@ -198,10 +194,10 @@ fn turning_a_part_on_twice_or_off_twice_writes_nothing() {
         .lock()
         .unwrap()
         .push(fs::read(&n.installed).unwrap());
-    let again = n.set(Part::CpuFeatures, true, &signer);
+    let again = set_with(&n, Part::CpuFeatures, true, &signer);
     assert_eq!(again.outcome, Outcome::Unchanged);
     assert_eq!(signer.signed.load(Ordering::SeqCst), 0);
-    let off = n.set(Part::Wineloader, false, &signer);
+    let off = set_with(&n, Part::Wineloader, false, &signer);
     assert_eq!(off.outcome, Outcome::Unchanged);
     assert_eq!(signer.signed.load(Ordering::SeqCst), 0);
 }
@@ -254,7 +250,7 @@ fn a_file_edited_with_no_original_kept_takes_no_further_edit() {
         // The edit there reads as it is and cannot be undone either.
         let other = match part {
             Part::CpuFeatures => Part::Wineloader,
-            Part::Wineloader => Part::CpuFeatures,
+            Part::Wineloader | Part::Library => Part::CpuFeatures,
         };
         assert_eq!(state(&n, other), FileState::Patched);
         let off = set(&n, other, false);
@@ -298,7 +294,7 @@ fn a_kept_file_of_another_build_is_never_replaced() {
     assert_eq!(fs::read(&n.keep).unwrap(), other_build);
     assert_eq!(fs::read(&n.installed).unwrap(), shipped());
     assert_eq!(
-        n.refusal(Part::CpuFeatures, true, &FakeSigner::default()),
+        n.refusal(&changes(Part::CpuFeatures, true), &FakeSigner::default()),
         Some(reason)
     );
 }
@@ -417,31 +413,120 @@ fn crossover_26s_shape_goes_both_ways_too() {
     assert_eq!(fs::read(&n.installed).unwrap(), original);
 }
 
+/// `data`, with the first CPU site alone put back as shipped.
+fn one_site_of(full: &[u8], original: &[u8]) -> Vec<u8> {
+    let text_at = Image::parse(original).unwrap().sections[0].offset as usize;
+    let layout = layout_27();
+    let found = layout.find(&original[text_at..], text_at).unwrap();
+    let mut out = full.to_vec();
+    let range = found[0].offset..found[0].offset + layout.sites[0].len();
+    out[range.clone()].copy_from_slice(&original[range]);
+    out
+}
+
 #[test]
-fn only_part_of_the_cpu_edits_reads_as_partly_patched() {
+fn one_cpu_site_without_the_other_stops_the_other_switches_until_it_is_set() {
     let original = shipped();
     let full = expected(&original, false, true);
-    let end = commands_end(&original);
-    // The load command without the sites, then the sites without it.
-    let mut command_only = original.clone();
-    command_only[..end + 56].copy_from_slice(&full[..end + 56]);
-    let mut sites_only = full.clone();
-    sites_only[..HEADER_LEN].copy_from_slice(&original[..HEADER_LEN]);
-    sites_only[end..end + 56].fill(0);
-    for partly in [command_only, sites_only] {
+    let partly = one_site_of(&full, &original);
+    for on in [true, false] {
         let (_dir, n) = with(&partly);
         put(&n.keep, &original);
         assert_eq!(state(&n, Part::CpuFeatures), FileState::PartlyPatched);
-        let w = set(&n, Part::Wineloader, true);
-        let Outcome::Refused { reason } = w.outcome else {
-            panic!("{w:?}")
-        };
-        assert!(
-            reason.contains("holds only part of filling in CPU features"),
-            "{reason}"
-        );
-        assert_eq!(set(&n, Part::CpuFeatures, true).after, FileState::Patched);
-        assert_eq!(fs::read(&n.installed).unwrap(), full);
+        assert!(n.rewrites_cpu_sites());
+        for part in [Part::Wineloader, Part::Library] {
+            let Outcome::Refused { reason } = set(&n, part, part == Part::Wineloader).outcome
+            else {
+                panic!("{part:?} was set")
+            };
+            assert!(
+                reason.contains("holds only part of filling in CPU features"),
+                "{reason}"
+            );
+        }
+        assert_eq!(fs::read(&n.installed).unwrap(), partly);
+        set(&n, Part::CpuFeatures, on);
+        let want = if on { &full } else { &original };
+        assert_eq!(&fs::read(&n.installed).unwrap(), want, "{on}");
+    }
+}
+
+#[test]
+fn cpu_sites_without_the_library_are_partly_patched_and_kept_by_the_other_switches() {
+    let original = shipped();
+    let full = expected(&original, false, true);
+    let end = commands_end(&original);
+    let mut sites_only = full.clone();
+    sites_only[..HEADER_LEN].copy_from_slice(&original[..HEADER_LEN]);
+    sites_only[end..end + 56].fill(0);
+    let (_dir, n) = with(&sites_only);
+    put(&n.keep, &original);
+    assert_eq!(state(&n, Part::CpuFeatures), FileState::PartlyPatched);
+    assert!(n.rewrites_cpu_sites() && !n.loads_library());
+    set(&n, Part::Wineloader, true);
+    set(&n, Part::Wineloader, false);
+    assert_eq!(fs::read(&n.installed).unwrap(), sites_only);
+    set(&n, Part::Library, true);
+    assert_eq!(fs::read(&n.installed).unwrap(), full);
+    assert_eq!(state(&n, Part::CpuFeatures), FileState::Patched);
+}
+
+#[test]
+fn the_library_without_the_cpu_sites_leaves_the_cpu_part_off() {
+    let original = shipped();
+    let (_dir, n) = with(&original);
+    assert_eq!(set(&n, Part::Library, true).outcome, Outcome::Patched);
+    assert!(n.loads_library() && !n.rewrites_cpu_sites());
+    assert_eq!(state(&n, Part::Library), FileState::Patched);
+    assert_eq!(state(&n, Part::CpuFeatures), FileState::Original);
+    let end = commands_end(&original);
+    let mut want = expected(&original, false, true)[..end + 56].to_vec();
+    want.extend(&original[end + 56..]);
+    assert_eq!(fs::read(&n.installed).unwrap(), want);
+}
+
+#[test]
+fn an_arm64_file_takes_the_short_name_and_no_cpu_part() {
+    // The room CrossOver 27.0.0.41428 leaves in its arm64 ntdll.so.
+    let original = with_room(&shipped_arm(), 40);
+    let (_dir, mut n) = with(&original);
+    n.arch = Arch::Arm;
+    assert_eq!(reason(state(&n, Part::CpuFeatures)), NOT_UNDER_ROSETTA);
+    let refused = set(&n, Part::CpuFeatures, true);
+    assert!(
+        matches!(refused.outcome, Outcome::Refused { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(set(&n, Part::Library, true).outcome, Outcome::Patched);
+    let data = fs::read(&n.installed).unwrap();
+    let at = commands_end(&original);
+    let mut command = Vec::new();
+    for value in [0x8000_0018_u32, 40, 24, 2, 0, 0] {
+        command.extend(value.to_le_bytes());
+    }
+    command.extend(b"@loader_path/cv\0");
+    assert_eq!(data[at..at + 40], command);
+    assert_eq!(set(&n, Part::Wineloader, true).outcome, Outcome::Patched);
+    set(&n, Part::Library, false);
+    set(&n, Part::Wineloader, false);
+    assert_eq!(fs::read(&n.installed).unwrap(), original);
+    // One byte less, and it does not fit.
+    let (_dir, mut n) = with(&with_room(&shipped_arm(), 39));
+    n.arch = Arch::Arm;
+    assert_eq!(reason(state(&n, Part::Library)), NO_ROOM);
+}
+
+#[test]
+fn a_file_for_the_other_processor_is_unknown() {
+    for (data, arch, why) in [
+        (shipped(), Arch::Arm, "it is not an arm64 binary"),
+        (shipped_arm(), Arch::Intel, "it is not an x86_64 binary"),
+    ] {
+        let (_dir, mut n) = with(&data);
+        n.arch = arch;
+        for part in [Part::Wineloader, Part::Library, Part::CpuFeatures] {
+            assert_eq!(reason(state(&n, part)), why);
+        }
     }
 }
 
@@ -463,7 +548,7 @@ fn a_load_of_the_library_cuvee_never_writes_makes_the_file_unknown() {
         for part in [Part::Wineloader, Part::CpuFeatures] {
             assert_eq!(
                 reason(state(&n, part)),
-                "it loads cuvee.dylib in a way Cuvee never writes"
+                "it loads Cuvee's library in a way Cuvee never writes"
             );
         }
         let report = set(&n, Part::Wineloader, true);
@@ -482,7 +567,7 @@ fn a_failed_signature_leaves_the_file_as_it_was() {
         fail: true,
         ..FakeSigner::default()
     };
-    let report = n.set(Part::CpuFeatures, true, &signer);
+    let report = set_with(&n, Part::CpuFeatures, true, &signer);
     let Outcome::Failed { reason } = report.outcome else {
         panic!("{report:?}")
     };

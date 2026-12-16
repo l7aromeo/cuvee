@@ -11,7 +11,7 @@ use crate::error::{Blocker, Error, Result};
 use crate::identity::GpuIdentity;
 use crate::patch::{Files, Site, Target};
 use crate::paths::Paths;
-use crate::runner::RunnerKind;
+use crate::runner::{Arch, RunnerKind};
 use crate::sites;
 
 /// Bundle identifier of CrossOver and CrossOver Preview alike.
@@ -36,10 +36,15 @@ pub(crate) const GPTK_HOOK: &[u8] = b"CX_APPLEGPTK_LIBD3DSHARED_PATH";
 /// The library of the arm64 Wine that loads D3DMetal for Arm bottles, in
 /// CrossOver builds that do; others name no GPTK there.
 pub(crate) const ARM_GPTK_HOOK_LIBRARY: &str = "cxcompatdb.so";
-/// Wine's folders of one build each, inside `lib/wine`: the Unix side for
-/// x86_64, whose ntdll.so every install has, then for arm64, which
-/// CrossOver 27 adds.
-const NTDLL_DIRS: [(&str, &str); 2] = [("x86_64-unix", "x86_64"), ("aarch64-unix", "arm64")];
+/// Wine's folder of one build's Unix side, inside `lib/wine`, with the
+/// name of its processor: x86_64, whose ntdll.so every install has, or
+/// arm64, which CrossOver 27 adds.
+const fn unix_dir(arch: Arch) -> (&'static str, &'static str) {
+    match arch {
+        Arch::Intel => ("x86_64-unix", "x86_64"),
+        Arch::Arm => ("aarch64-unix", "arm64"),
+    }
+}
 /// The Windows side of each build, holding dbghelp.dll and
 /// winegstreamer.dll.
 const WINDOWS_DIRS: [(&str, &str); 3] = [
@@ -47,9 +52,11 @@ const WINDOWS_DIRS: [(&str, &str); 3] = [
     ("x86_64-windows", "x86_64"),
     ("aarch64-windows", "arm64"),
 ];
-/// Wine's Unix-side library both CrossOver switches of the Game
-/// compatibility row edit.
+/// Wine's Unix-side library three switches of the Game compatibility row
+/// edit.
 const NTDLL: &str = "ntdll.so";
+/// The Windows-side library that reads the loader's path for debuggers.
+const DBGHELP: &str = "dbghelp.dll";
 /// What names a file of Wine's arm64 build apart from its x86_64 twin.
 pub(crate) const ARM64_LABEL: &str = " (arm64)";
 /// CrossOver's launcher script, relative to its shared support folder.
@@ -296,13 +303,14 @@ impl CrossOverInstall {
             )
     }
 
-    /// Wine's x86_64 ntdll.so, which the WINELOADER and CPU switches both
-    /// edit, with where its original is kept.
-    fn x86_64_ntdll(&self, paths: &Paths) -> crate::ntdll::Ntdll {
-        let (dir, arch) = NTDLL_DIRS[0];
+    /// Wine's ntdll.so for `arch`, which several switches edit, with where
+    /// its original is kept.
+    fn ntdll(&self, paths: &Paths, arch: Arch) -> crate::ntdll::Ntdll {
+        let (dir, name) = unix_dir(arch);
         let installed = self.wine_dir().join(dir).join(NTDLL);
         crate::ntdll::Ntdll {
-            label: format!("{NTDLL} ({arch})"),
+            arch,
+            label: format!("{NTDLL} ({name})"),
             keep: self.kept(paths, &installed),
             installed,
         }
@@ -315,40 +323,29 @@ impl CrossOverInstall {
     pub(crate) fn wineloader_files(&self, paths: &Paths) -> crate::wineloader::Files {
         let shared = self.app.join(SHARED_SUPPORT);
         let wine = self.wine_dir();
-        let mut binaries = Vec::new();
-        let mut add = |dir: &str, arch: &str, name: &str, layouts: Vec<Vec<Site>>, always: bool| {
-            let binary = wine.join(dir).join(name);
-            if always || binary.exists() {
-                let mut target = self.target(
+        let mut ntdlls = vec![self.ntdll(paths, Arch::Intel)];
+        ntdlls.extend(Some(self.ntdll(paths, Arch::Arm)).filter(|n| n.installed.exists()));
+        let binaries = WINDOWS_DIRS
+            .into_iter()
+            .map(|(dir, arch)| (wine.join(dir).join(DBGHELP), arch))
+            .filter(|(binary, _)| binary.exists())
+            .map(|(binary, arch)| Target {
+                legacy: vec![],
+                ..self.target(
                     paths,
-                    &format!("{name} ({arch})"),
+                    &format!("{DBGHELP} ({arch})"),
                     Files {
                         binary: binary.clone(),
                         companions: vec![],
                     },
                     binary,
-                    layouts,
-                );
-                target.legacy.clear();
-                binaries.push(target);
-            }
-        };
-        // The x86_64 one is shared with the CPU switch, apart from these.
-        for (dir, arch) in NTDLL_DIRS.iter().skip(1) {
-            add(dir, arch, NTDLL, vec![crate::wineloader::ntdll()], false);
-        }
-        for (dir, arch) in WINDOWS_DIRS {
-            add(
-                dir,
-                arch,
-                "dbghelp.dll",
-                crate::wineloader::dbghelp_layouts(),
-                false,
-            );
-        }
+                    crate::wineloader::dbghelp_layouts(),
+                )
+            })
+            .collect();
         let installed = shared.join(LAUNCHER);
         crate::wineloader::Files {
-            ntdll: self.x86_64_ntdll(paths),
+            ntdlls,
             binaries,
             script: crate::script::Script {
                 keep: self.kept(paths, &installed),
@@ -357,19 +354,16 @@ impl CrossOverInstall {
         }
     }
 
-    /// The files the CPU switch writes: the x86_64 ntdll.so and Cuvee's
-    /// library beside it, installed from `bundled`, the app's own copy.
-    pub(crate) fn cpu_files(
+    /// The folder of Wine's Unix side for `arch`, where the switches that
+    /// load Cuvee's library write, installed from `bundled`, the app's own
+    /// copy.
+    pub(crate) fn library_folder(
         &self,
         paths: &Paths,
+        arch: Arch,
         bundled: Option<PathBuf>,
-    ) -> crate::rosetta_cpu::Files {
-        let ntdll = self.x86_64_ntdll(paths);
-        crate::rosetta_cpu::Files {
-            library: crate::rosetta_cpu::library_beside(&ntdll.installed),
-            ntdll,
-            bundled,
-        }
+    ) -> crate::library::Folder {
+        crate::library::Folder::of(self.ntdll(paths, arch), bundled)
     }
 
     /// The builds of winegstreamer.dll the switch that fixes black in-game

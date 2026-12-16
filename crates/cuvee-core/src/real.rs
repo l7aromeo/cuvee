@@ -2104,7 +2104,7 @@ fn copied(target: &crate::patch::Target, app: &Path, root: &Path) -> crate::patc
 }
 
 /// A copy of `ntdll`, of the CrossOver at `app`, under `root`, with its
-/// kept original to be under `root` too.
+/// kept original to be under `root` too and with every edit undone.
 fn copied_ntdll(ntdll: &crate::ntdll::Ntdll, app: &Path, root: &Path) -> crate::ntdll::Ntdll {
     let place = |base: &str| {
         root.join(base)
@@ -2112,8 +2112,10 @@ fn copied_ntdll(ntdll: &crate::ntdll::Ntdll, app: &Path, root: &Path) -> crate::
     };
     let installed = place("copy");
     fs::create_dir_all(installed.parent().unwrap()).unwrap();
-    fs::copy(&ntdll.installed, &installed).unwrap();
+    let data = fs::read(&ntdll.installed).unwrap();
+    fs::write(&installed, crate::ntdll::testing::undone(data, ntdll.arch)).unwrap();
     crate::ntdll::Ntdll {
+        arch: ntdll.arch,
         label: ntdll.label.clone(),
         installed,
         keep: place("keep"),
@@ -2235,12 +2237,19 @@ fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
             .map(|t| copied(t, &app, dir.path()))
             .collect();
         let copies = Files {
-            ntdll: copied_ntdll(&real.ntdll, &app, dir.path()),
+            ntdlls: real
+                .ntdlls
+                .iter()
+                .map(|n| copied_ntdll(n, &app, dir.path()))
+                .collect(),
             binaries,
             script: launcher_copy(&real.script, &app, dir.path()),
         };
         let read_all = |copies: &Files| -> Vec<Vec<u8>> {
-            std::iter::once(fs::read(&copies.ntdll.installed).unwrap())
+            copies
+                .ntdlls
+                .iter()
+                .map(|n| fs::read(&n.installed).unwrap())
                 .chain(
                     copies
                         .binaries
@@ -2253,24 +2262,22 @@ fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
         let before = read_all(&copies);
         let hidden = wineloader::set(&copies, true, &crate::patch::Codesign, &PerlCheck);
         assert_eq!(hidden.summary, Summary::Patched, "{hidden:#?}");
-        let ntdll = fs::read(&copies.ntdll.installed).unwrap();
-        assert_eq!(count(&ntdll, b"\0WINELOADER\0"), 0);
-        assert_eq!(count(&ntdll, b"\0XINELOADER\0"), 1);
-        assert!(verifies(&copies.ntdll.installed));
+        for copy in &copies.ntdlls {
+            let ntdll = fs::read(&copy.installed).unwrap();
+            assert_eq!(count(&ntdll, b"\0WINELOADER\0"), 0, "{}", copy.label);
+            assert_eq!(count(&ntdll, b"\0XINELOADER\0"), 1, "{}", copy.label);
+            assert!(verifies(&copy.installed), "{}", copy.label);
+        }
         for target in &copies.binaries {
             let data = fs::read(&target.installed.binary).unwrap();
             let utf16 =
                 |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
-            let (name, hidden_name) = if target.label.starts_with("dbghelp") {
-                (utf16("WINELOADER\0"), utf16("XINELOADER\0"))
-            } else {
-                (b"\0WINELOADER\0".to_vec(), b"\0XINELOADER\0".to_vec())
-            };
-            assert_eq!(count(&data, &name), 0, "{}", target.label);
-            assert!(count(&data, &hidden_name) >= 1, "{}", target.label);
-            if target.label.starts_with("ntdll") {
-                assert!(verifies(&target.installed.binary), "{}", target.label);
-            }
+            assert_eq!(count(&data, &utf16("WINELOADER\0")), 0, "{}", target.label);
+            assert!(
+                count(&data, &utf16("XINELOADER\0")) >= 1,
+                "{}",
+                target.label
+            );
         }
         let script = fs::read_to_string(&copies.script.installed).unwrap();
         assert_eq!(
@@ -2363,18 +2370,20 @@ fn a_dxmt_release_gathers_its_arm64_builds_when_it_has_them() {
     );
 }
 
-/// Reads each real CrossOver's x86_64 ntdll.so in place and writes only
-/// copies of it, in a temporary folder whose originals start empty. A
-/// copy of a file Cuvee already edited has no original kept there, so the
-/// switch is refused on it; any other goes on and off again.
+/// Reads each real CrossOver's ntdll.so files in place and writes only
+/// copies of them, in a temporary folder, any edit of Cuvee's undone
+/// first: the CPU and shader switches go on and off there for each kind of
+/// bottle the CrossOver has Wine for, signed as on a Mac.
 #[test]
-fn cpu_features_are_filled_in_and_taken_out_on_copies_of_each_real_crossover() {
-    use crate::ntdll::{NOT_KEPT, Part};
+fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
+    use crate::library::{Folder, testing::current};
     use crate::patch::Codesign;
-    use crate::rosetta_cpu::{self, Files};
+    use crate::shader_cache::probe::{Declared, Limits};
+    use crate::shader_cache::{self, Cover, Files, ShaderCacheSize};
+    use crate::{Arch, rosetta_cpu};
     for app in [real_app(), crossover_26_app()] {
         if !have(
-            "CPU features on a real CrossOver",
+            "Cuvee's library in a real CrossOver",
             std::slice::from_ref(&app),
         ) {
             continue;
@@ -2382,75 +2391,69 @@ fn cpu_features_are_filled_in_and_taken_out_on_copies_of_each_real_crossover() {
         let install = crate::crossover::inspect(&app).unwrap();
         let dir = tempdir();
         let paths = Paths::under_home(&dir.path().join("home"));
-        let real = install.cpu_files(&paths, None);
-        let real_bytes = fs::read(&real.ntdll.installed).unwrap();
-        let bundled = dir.path().join("Cuvee.app/Contents/Frameworks/cuvee.dylib");
-        fs::create_dir_all(bundled.parent().unwrap()).unwrap();
-        // As the linker leaves it: no signature for codesign to replace.
-        fs::write(
-            &bundled,
-            crate::macho::testing::unsigned(&rosetta_cpu::testing::current()),
-        )
-        .unwrap();
-        let ntdll = copied_ntdll(&real.ntdll, &app, dir.path());
-        assert!(ntdll.installed.starts_with(dir.path()));
-        assert!(ntdll.keep.starts_with(dir.path()));
-        let copies = Files {
-            library: rosetta_cpu::library_beside(&ntdll.installed),
-            ntdll,
-            bundled: Some(bundled),
-        };
-        let before = fs::read(&copies.ntdll.installed).unwrap();
-        let hidden =
-            copies.ntdll.status(Part::Wineloader, &Codesign).after == crate::FileState::Patched;
-        let shipped = rosetta_cpu::status(&copies, &Codesign);
-        if hidden {
-            assert_eq!(
-                shipped.summary,
-                Summary::Unsupported {
-                    reason: format!("ntdll.so (x86_64): {NOT_KEPT}")
-                },
-                "{}: {shipped:#?}",
-                app.display()
-            );
-            let on = rosetta_cpu::set(&copies, true, &Codesign);
-            assert!(
-                matches!(&on.files[0].outcome, Outcome::Refused { reason } if reason.starts_with(NOT_KEPT)),
-                "{}: {on:#?}",
-                app.display()
-            );
-            assert_eq!(fs::read(&copies.ntdll.installed).unwrap(), before);
-            assert!(!copies.library.exists());
-        } else {
-            assert_eq!(
-                shipped.summary,
-                Summary::Original,
-                "{}: {shipped:#?}",
-                app.display()
-            );
-            let on = rosetta_cpu::set(&copies, true, &Codesign);
-            assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
-            assert!(verifies(&copies.ntdll.installed));
-            assert!(verifies(&copies.library));
-            let patched = fs::read(&copies.ntdll.installed).unwrap();
-            assert_eq!(count(&patched, b"@loader_path/cuvee.dylib\0"), 1);
-            assert_eq!(
-                rosetta_cpu::status(&copies, &Codesign).summary,
-                Summary::Patched
-            );
-            let off = rosetta_cpu::set(&copies, false, &Codesign);
-            assert_eq!(
-                off.summary,
-                Summary::Original,
-                "{}: {off:#?}",
-                app.display()
-            );
-            assert_eq!(fs::read(&copies.ntdll.installed).unwrap(), before);
-            assert!(!copies.library.exists());
+        let mut real_bytes = Vec::new();
+        let [intel, arm] = Arch::ALL.map(|arch| {
+            let real = install.library_folder(&paths, arch, None).ntdll;
+            let bundled = dir.path().join(crate::engine::sample_library(arch));
+            fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+            // As the linker leaves it: no signature for codesign to replace.
+            fs::write(&bundled, crate::macho::testing::unsigned(&current(arch))).unwrap();
+            let ntdll = if real.installed.exists() {
+                real_bytes.push((real.installed.clone(), fs::read(&real.installed).unwrap()));
+                copied_ntdll(&real, &app, dir.path())
+            } else {
+                crate::ntdll::Ntdll {
+                    installed: dir.path().join("none/ntdll.so"),
+                    ..real
+                }
+            };
+            assert!(ntdll.installed.starts_with(dir.path()));
+            assert!(ntdll.keep.starts_with(dir.path()));
+            Folder::of(ntdll, Some(bundled))
+        });
+        let files = Files { intel, arm };
+        let there: Vec<&Folder> = [&files.intel, &files.arm]
+            .into_iter()
+            .filter(|f| f.ntdll.installed.exists())
+            .collect();
+        let read = |folder: &Folder| fs::read(&folder.ntdll.installed).unwrap();
+        let before: Vec<Vec<u8>> = there.iter().map(|f| read(f)).collect();
+        let mac = Declared::default();
+        let limits = Limits::new(&mac);
+        let shader = |size| shader_cache::set(&files, size, &limits, &Codesign);
+        let cpu = |on| rosetta_cpu::set(&files.intel, on, &Codesign);
+
+        let shown = shader_cache::view(&files, &limits, None, &Codesign);
+        assert_eq!(shown.intel, Cover::Covered, "{}", app.display());
+        let on = shader(Some(ShaderCacheSize::DEFAULT));
+        assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+        let on = cpu(true);
+        assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+        for folder in &there {
+            assert!(verifies(&folder.ntdll.installed));
+            assert!(verifies(&folder.library));
+            let name = [crate::ntdll::library_name(folder.arch()).as_bytes(), b"\0"].concat();
+            assert_eq!(count(&read(folder), &name), 1);
         }
-        // The install itself is as it was, with nothing beside it.
-        assert_eq!(fs::read(&real.ntdll.installed).unwrap(), real_bytes);
-        assert!(!real.library.exists());
+        assert_eq!(shader(None).summary, Summary::Original);
+        assert_eq!(
+            rosetta_cpu::status(&files.intel, &Codesign).summary,
+            Summary::Patched
+        );
+        assert_eq!(cpu(false).summary, Summary::Original);
+        for (folder, before) in there.iter().zip(before) {
+            assert_eq!(read(folder), before, "{}", app.display());
+            assert!(!folder.library.exists() && !folder.settings.exists());
+        }
+        // The install itself is as it was.
+        for (path, bytes) in real_bytes {
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        eprintln!(
+            "library: {} kinds of Wine in {}",
+            there.len(),
+            app.display()
+        );
     }
 }
 

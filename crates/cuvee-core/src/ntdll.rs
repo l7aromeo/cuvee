@@ -1,7 +1,9 @@
-//! Wine's x86_64 `ntdll.so` in CrossOver, which two switches edit. Hiding
-//! WINELOADER renames one string (see `wineloader`); filling in CPU
-//! features (see `rosetta_cpu`) adds a load command for Cuvee's library
-//! and rewrites two places in `NtGetContextThread`.
+//! Wine's `ntdll.so` in CrossOver, the x86_64 one Intel bottles run and the
+//! arm64 one Arm bottles run, which three switches edit. Hiding WINELOADER
+//! renames one string (see `wineloader`). Filling in CPU features (see
+//! `rosetta_cpu`) and keeping more compiled shaders (see `shader_cache`)
+//! share a load command for Cuvee's library, and the first also rewrites
+//! two places in the x86_64 file's `NtGetContextThread`.
 //!
 //! As with the launcher script (see `script`), the file is read as its
 //! original plus the edits found, and every write builds it again from one
@@ -11,8 +13,9 @@
 //! The rules, each tested in `ntdll::tests`:
 //!
 //! 1. Each edit is judged on its own. One the engine cannot place in this
-//!    build is unsupported there, and the other is read and written as
-//!    usual.
+//!    build is unsupported there, and the others are read and written as
+//!    usual. The load command alone is whole: which switch asked for it is
+//!    in the settings file beside the library, not here.
 //! 2. The original is the file with every edit found undone. It is kept
 //!    only from a file holding no edit, and a kept file is used only when
 //!    it is that original, its signature aside.
@@ -31,10 +34,33 @@ use crate::macho::{self, HEADER_LEN, Image, LC_CODE_SIGNATURE, read_u32};
 use crate::patch::{Inspection, REDONE_FROM_INSTALLED, Signer};
 use crate::report::{FileReport, FileState, Outcome};
 use crate::rosetta_cpu::sites::{self, Found, Layout};
+use crate::runner::Arch;
 
-/// The library's name in the load command: beside `ntdll.so`, wherever the
-/// runner is.
-pub(crate) const LIBRARY: &str = "@loader_path/cuvee.dylib";
+/// The library's name in the x86_64 file's load command: beside `ntdll.so`,
+/// wherever the runner is.
+const INTEL_LIBRARY: &str = "@loader_path/cuvee.dylib";
+/// The library's name in the arm64 file's. CrossOver 27.0.0.41428 leaves
+/// 40 bytes after that file's load commands, which a name of more than 15
+/// characters would not fit.
+const ARM_LIBRARY: &str = "@loader_path/cv";
+
+/// The name `ntdll.so` of `arch` loads Cuvee's library by, which is also
+/// the library's own.
+pub(crate) fn library_name(arch: Arch) -> &'static str {
+    match arch {
+        Arch::Intel => INTEL_LIBRARY,
+        Arch::Arm => ARM_LIBRARY,
+    }
+}
+
+/// The processor a Mach-O header names for `arch`.
+pub(crate) fn cpu_type(arch: Arch) -> u32 {
+    match arch {
+        Arch::Intel => macho::CPU_TYPE_X86_64,
+        Arch::Arm => macho::CPU_TYPE_ARM64,
+    }
+}
+
 /// A weak load: dyld starts Wine without the library when it is missing,
 /// so a removed `cuvee.dylib` costs its features, never every bottle.
 const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
@@ -63,7 +89,9 @@ pub(crate) const NO_ROOM: &str = "it has no room for the library's load command"
 /// The reason a build whose `NtGetContextThread` holds no known shape is
 /// unsupported, as a clause.
 pub(crate) const UNKNOWN_CONTEXT_CODE: &str = "its NtGetContextThread is not one Cuvee knows";
-/// The reason a switch cannot turn on in a file that holds the other's
+/// The reason an arm64 file has no CPU part, as a clause.
+const NOT_UNDER_ROSETTA: &str = "only Intel bottles run under Rosetta";
+/// The reason a switch cannot turn on in a file that holds another's
 /// edit with no original kept: it could never turn off again, since that
 /// needs the original. Cuvee keeps one before any edit of its own, so such
 /// a file was changed some other way.
@@ -78,14 +106,40 @@ const NOT_SIGNED: &str = "it is not signed, so signing it again would need room 
 pub(crate) enum Part {
     /// `WINELOADER` renamed `XINELOADER`.
     Wineloader,
-    /// The library's load command and the two `NtGetContextThread` sites.
+    /// The load command for Cuvee's library.
+    Library,
+    /// The two `NtGetContextThread` sites, which need the library loaded.
     CpuFeatures,
 }
 
+/// One part to have on or off.
+pub(crate) type Change = (Part, bool);
+
+/// Which parts a file is to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Edits {
+    wineloader: bool,
+    library: bool,
+    cpu: bool,
+}
+
+impl Edits {
+    fn with(mut self, (part, on): Change) -> Edits {
+        match part {
+            Part::Wineloader => self.wineloader = on,
+            Part::Library => self.library = on,
+            Part::CpuFeatures => self.cpu = on,
+        }
+        self
+    }
+}
+
 /// The file in one install, with where its original is kept: one place
-/// for both switches, where a WINELOADER switch of any version keeps it.
+/// for every switch, where a WINELOADER switch of any version keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ntdll {
+    /// The bottles whose Wine it is part of.
+    pub arch: Arch,
     pub label: String,
     pub installed: PathBuf,
     pub keep: PathBuf,
@@ -106,34 +160,42 @@ enum Held {
     },
 }
 
-/// A file read against both parts.
+/// A file read against every part.
 #[derive(Debug, Clone)]
 struct Reading {
+    arch: Arch,
     data: Vec<u8>,
     /// `data` with every edit found undone.
     original: Vec<u8>,
     wineloader: Held,
     /// Where the WINELOADER entry is, when found.
     wineloader_at: Option<usize>,
-    cpu: Held,
+    /// Whether it loads Cuvee's library.
+    loads: bool,
+    /// Whether it can take the load command, or holds it.
+    library: Held,
+    /// The CPU sites alone, whether or not the library is loaded.
+    sites: Held,
     /// The CPU sites, when one layout holds them, with that layout.
     cpu_sites: Option<(Layout, Vec<Found>)>,
 }
 
 impl Reading {
-    fn of(data: Vec<u8>) -> Result<Reading, String> {
+    fn of(data: Vec<u8>, arch: Arch) -> Result<Reading, String> {
         Image::parse(&data)?;
-        if read_u32(&data, 4) != Some(macho::CPU_TYPE_X86_64) {
-            return Err("it is not an x86_64 binary".into());
+        if read_u32(&data, 4) != Some(cpu_type(arch)) {
+            return Err(format!(
+                "it is not an {} binary",
+                macho::cpu_name(cpu_type(arch))
+            ));
         }
         let commands = commands(&data)?;
+        let name = library_name(arch);
         let ours: Vec<&Command> = commands
             .iter()
-            .filter(|c| {
-                matches!(c.cmd, LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB) && c.names(&data, LIBRARY)
-            })
+            .filter(|c| matches!(c.cmd, LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB) && c.names(&data, name))
             .collect();
-        let command = library_command();
+        let command = library_command(arch);
         let (mut original, loads) = match ours.as_slice() {
             [] => (data.clone(), false),
             [one]
@@ -142,7 +204,7 @@ impl Reading {
             {
                 (without_last_command(&data, one), true)
             }
-            _ => return Err("it loads cuvee.dylib in a way Cuvee never writes".into()),
+            _ => return Err("it loads Cuvee's library in a way Cuvee never writes".into()),
         };
 
         let wineloader_sites = crate::wineloader::ntdll();
@@ -170,77 +232,79 @@ impl Reading {
             undo_rename(&mut original, at, site);
         }
 
-        let (cpu, cpu_sites) = match find_cpu_sites(&original) {
-            Ok((layout, found)) => {
-                let patched = found.iter().filter(|f| f.patched).count();
-                let held = if patched == 0 && !loads {
-                    Held::Absent
-                } else if patched == found.len() && loads {
-                    Held::Present
-                } else {
-                    Held::Mixed
-                };
-                for (site, f) in layout.sites.iter().zip(&found) {
-                    let range = f.offset..f.offset + site.len();
-                    if let Some(bytes) = original.get(range.clone())
-                        && f.patched
-                        && let Some(back) = site.form.unpatch(bytes)
-                    {
-                        original[range].copy_from_slice(&back);
-                    }
-                }
-                (held, Some((layout, found)))
-            }
-            Err(detail) => (
+        let (sites, cpu_sites) = match arch {
+            Arch::Intel => read_cpu_sites(&mut original),
+            Arch::Arm => (
                 Held::Unknown {
-                    reason: UNKNOWN_CONTEXT_CODE.into(),
-                    detail,
+                    reason: NOT_UNDER_ROSETTA.into(),
+                    detail: String::new(),
                 },
                 None,
             ),
         };
-        // A build that cannot take the load command does not support the
-        // part, though its code is known.
-        let cpu = match cpu {
-            Held::Absent => match room_refusal(&original) {
+        let library = if loads {
+            Held::Present
+        } else {
+            match room_refusal(&original, arch) {
                 Some((reason, detail)) => Held::Unknown { reason, detail },
                 None => Held::Absent,
-            },
-            held => held,
+            }
         };
         Ok(Reading {
+            arch,
             data,
             original,
             wineloader,
             wineloader_at,
-            cpu,
+            loads,
+            library,
+            sites,
             cpu_sites,
         })
     }
 
-    fn held(&self, part: Part) -> &Held {
+    /// What the file holds of `part`. The CPU part is its sites with the
+    /// library loaded: without it they are only some of the edits, and a
+    /// build that cannot take the load command does not support the part,
+    /// though its code is known.
+    fn held(&self, part: Part) -> Held {
         match part {
-            Part::Wineloader => &self.wineloader,
-            Part::CpuFeatures => &self.cpu,
+            Part::Wineloader => self.wineloader.clone(),
+            Part::Library => self.library.clone(),
+            Part::CpuFeatures => match (&self.sites, &self.library) {
+                (Held::Present, library) if *library != Held::Present => Held::Mixed,
+                (Held::Absent, Held::Unknown { .. }) => self.library.clone(),
+                (sites, _) => sites.clone(),
+            },
         }
     }
 
-    /// Whether the file holds any edit of either part.
+    /// Whether the file holds any edit.
     fn edited(&self) -> bool {
         self.data != self.original
     }
 
-    /// `base`, this build's original, with the parts `wanted` names.
-    fn render(&self, base: &[u8], wineloader: bool, cpu: bool) -> Result<Vec<u8>, String> {
+    /// The parts the file holds; `None` with only one of the CPU sites
+    /// rewritten, which no choice of parts writes.
+    fn edits(&self) -> Option<Edits> {
+        (self.sites != Held::Mixed).then(|| Edits {
+            wineloader: self.wineloader == Held::Present,
+            library: self.loads,
+            cpu: self.sites == Held::Present,
+        })
+    }
+
+    /// `base`, this build's original, with the parts `edits` names.
+    fn render(&self, base: &[u8], edits: Edits) -> Result<Vec<u8>, String> {
         let mut out = base.to_vec();
-        if wineloader {
+        if edits.wineloader {
             let site = crate::wineloader::ntdll();
             let (Some(at), Some(site)) = (self.wineloader_at, site.first()) else {
                 return Err("the WINELOADER entry was not found".into());
             };
             out[at..at + site.current.len()].copy_from_slice(&site.current);
         }
-        if cpu {
+        if edits.cpu {
             let Some((layout, found)) = &self.cpu_sites else {
                 return Err(UNKNOWN_CONTEXT_CODE.into());
             };
@@ -252,10 +316,47 @@ impl Reading {
                     .ok_or("a site no longer holds its original bytes")?;
                 out[range].copy_from_slice(&patched);
             }
-            out = with_library(&out)?;
+        }
+        if edits.library {
+            out = with_library(&out, self.arch)?;
         }
         Ok(out)
     }
+}
+
+/// What `original`, a file with no load of the library, holds of the CPU
+/// sites, each rewritten one put back in it.
+fn read_cpu_sites(original: &mut [u8]) -> (Held, Option<(Layout, Vec<Found>)>) {
+    let (layout, found) = match find_cpu_sites(original) {
+        Ok(found) => found,
+        Err(detail) => {
+            return (
+                Held::Unknown {
+                    reason: UNKNOWN_CONTEXT_CODE.into(),
+                    detail,
+                },
+                None,
+            );
+        }
+    };
+    let patched = found.iter().filter(|f| f.patched).count();
+    let held = if patched == 0 {
+        Held::Absent
+    } else if patched == found.len() {
+        Held::Present
+    } else {
+        Held::Mixed
+    };
+    for (site, f) in layout.sites.iter().zip(&found) {
+        let range = f.offset..f.offset + site.len();
+        if let Some(bytes) = original.get(range.clone())
+            && f.patched
+            && let Some(back) = site.form.unpatch(bytes)
+        {
+            original[range].copy_from_slice(&back);
+        }
+    }
+    (held, Some((layout, found)))
 }
 
 /// Puts the vendor's name back where the WINELOADER switch renamed it.
@@ -366,9 +467,9 @@ fn commands(data: &[u8]) -> Result<Vec<Command>, String> {
     Ok(out)
 }
 
-/// The weak load of the library, padded to its alignment.
-pub(crate) fn library_command() -> Vec<u8> {
-    dylib_command(LC_LOAD_WEAK_DYLIB, LIBRARY)
+/// The weak load of `arch`'s library, padded to its alignment.
+fn library_command(arch: Arch) -> Vec<u8> {
+    dylib_command(LC_LOAD_WEAK_DYLIB, library_name(arch))
 }
 
 /// A dylib command of type `cmd` naming `name`, as ld writes them: the
@@ -419,12 +520,13 @@ fn without_last_command(data: &[u8], last: &Command) -> Vec<u8> {
     out
 }
 
-/// `data`, an original, with the library's load command after its last.
-fn with_library(data: &[u8]) -> Result<Vec<u8>, String> {
-    if let Some((reason, detail)) = room_refusal(data) {
+/// `data`, which does not load it yet, with the load command of `arch`'s
+/// library after its last.
+fn with_library(data: &[u8], arch: Arch) -> Result<Vec<u8>, String> {
+    if let Some((reason, detail)) = room_refusal(data, arch) {
         return Err(format!("{reason} ({detail})"));
     }
-    let command = library_command();
+    let command = library_command(arch);
     let (count, size) = counts(data);
     let end = HEADER_LEN + size as usize;
     let mut out = data.to_vec();
@@ -434,9 +536,9 @@ fn with_library(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Why `data`, an original, cannot take the load command, as a clause and
-/// what was found; `None` when it can.
-fn room_refusal(data: &[u8]) -> Option<(String, String)> {
+/// Why `data`, an original, cannot take the load command of `arch`'s
+/// library, as a clause and what was found; `None` when it can.
+fn room_refusal(data: &[u8], arch: Arch) -> Option<(String, String)> {
     let image = Image::parse(data).ok()?;
     let commands = commands(data).ok()?;
     if !commands.iter().any(|c| c.cmd == LC_CODE_SIGNATURE) {
@@ -452,7 +554,7 @@ fn room_refusal(data: &[u8]) -> Option<(String, String)> {
         .map(|r| r.start)
         .min()
         .unwrap_or(data.len());
-    let need = library_command().len();
+    let need = library_command(arch).len();
     let room = first.saturating_sub(end);
     let zero = data
         .get(end..first)
@@ -491,7 +593,7 @@ impl Ntdll {
         }
         let data =
             fs::read(path).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
-        Reading::of(data).map(Some)
+        Reading::of(data, self.arch).map(Some)
     }
 
     fn kept(&self, installed: &Reading) -> Result<Kept, String> {
@@ -505,7 +607,7 @@ impl Ntdll {
             return Ok(Kept::Nothing);
         }
         let data = fs::read(&self.keep).map_err(|e| format!("{path} could not be read: {e}"))?;
-        let kept = match Reading::of(data) {
+        let kept = match Reading::of(data, self.arch) {
             Ok(kept) => kept,
             Err(reason) => {
                 return Ok(in_the_way(&format!(
@@ -582,60 +684,79 @@ impl Ntdll {
         }
     }
 
-    /// Why turning `part` on or off would be refused, as a sentence; `None`
-    /// when it would go ahead or has nothing to do.
-    pub(crate) fn refusal(&self, part: Part, on: bool, signer: &dyn Signer) -> Option<String> {
-        match self.plan(part, on, signer) {
+    /// Whether the file loads Cuvee's library.
+    pub(crate) fn loads_library(&self) -> bool {
+        matches!(self.read(&self.installed), Ok(Some(reading)) if reading.loads)
+    }
+
+    /// Whether either CPU site is rewritten.
+    pub(crate) fn rewrites_cpu_sites(&self) -> bool {
+        matches!(
+            self.read(&self.installed),
+            Ok(Some(reading)) if matches!(reading.sites, Held::Present | Held::Mixed)
+        )
+    }
+
+    /// Why making `changes` would be refused, as a sentence; `None` when
+    /// it would go ahead or has nothing to do.
+    pub(crate) fn refusal(&self, changes: &[Change], signer: &dyn Signer) -> Option<String> {
+        match self.plan(changes, signer) {
             Plan::Refuse(reason) => Some(reason),
             Plan::Nothing | Plan::Write { .. } | Plan::Failed(_) => None,
         }
     }
 
-    fn plan(&self, part: Part, on: bool, signer: &dyn Signer) -> Plan {
+    fn plan(&self, changes: &[Change], signer: &dyn Signer) -> Plan {
         let installed = match self.read(&self.installed) {
             Ok(Some(reading)) => reading,
             Ok(None) => return Plan::Nothing,
-            Err(reason) => {
+            Err(reason) => return Plan::unsupported(&reason),
+        };
+        // A part that cannot be placed here is off already.
+        let unplaced = changes
+            .iter()
+            .find_map(|&(part, on)| match installed.held(part) {
+                Held::Unknown { reason, .. } if on => Some(reason),
+                _ => None,
+            });
+        if let Some(reason) = unplaced {
+            return Plan::unsupported(&reason);
+        }
+        let due = |&(part, on): &Change| match installed.held(part) {
+            Held::Present => !on || signer.verify(&self.installed).is_err(),
+            Held::Absent => on,
+            Held::Mixed => true,
+            Held::Unknown { .. } => false,
+        };
+        if !changes.iter().any(due) {
+            return Plan::Nothing;
+        }
+        let now = match installed.edits() {
+            Some(edits) => edits,
+            // Setting the CPU part itself makes it whole either way.
+            None if changes.iter().any(|(part, _)| *part == Part::CpuFeatures) => Edits {
+                wineloader: installed.wineloader == Held::Present,
+                library: installed.loads,
+                cpu: false,
+            },
+            None => {
                 return Plan::Refuse(format!(
-                    "{reason}. This build is not supported, so it was left untouched."
+                    "{} holds only part of filling in CPU features. Turn that switch on or off first; nothing was changed.",
+                    self.label
                 ));
             }
         };
-        let held = installed.held(part).clone();
-        if let Held::Unknown { reason, .. } = &held {
-            return Plan::Refuse(format!(
-                "{reason}. This build is not supported, so it was left untouched."
-            ));
-        }
-        let signed = || signer.verify(&self.installed).is_ok();
-        match (&held, on) {
-            (Held::Present, true) if signed() => return Plan::Nothing,
-            (Held::Absent, false) => return Plan::Nothing,
-            _ => {}
-        }
-        let other = match part {
-            Part::Wineloader => (&installed.cpu, "filling in CPU features"),
-            Part::CpuFeatures => (&installed.wineloader, "hiding WINELOADER"),
-        };
-        let keep_other = match other.0 {
-            Held::Present => Some(true),
-            Held::Absent | Held::Unknown { .. } => Some(false),
-            Held::Mixed => None,
-        };
-        let Some(keep_other) = keep_other else {
-            return Plan::Refuse(format!(
-                "{} holds only part of {}. Turn that switch on or off first; nothing was changed.",
-                self.label, other.1
-            ));
-        };
-        let (wineloader, cpu) = match part {
-            Part::Wineloader => (on, keep_other),
-            Part::CpuFeatures => (keep_other, on),
-        };
+        let edits = changes.iter().copied().fold(now, Edits::with);
         let kept = match self.kept(&installed) {
             Ok(kept) => kept,
             Err(reason) => return Plan::Failed(reason),
         };
+        let removes = changes
+            .iter()
+            .any(|&(part, on)| !on && matches!(installed.held(part), Held::Present | Held::Mixed));
+        let adds = changes
+            .iter()
+            .any(|&(part, on)| on && installed.held(part) == Held::Absent);
         let (base, keep, note) = match kept {
             Kept::Original(data) => (data, false, None),
             Kept::InTheWay(reason) => {
@@ -644,32 +765,28 @@ impl Ntdll {
             Kept::Nothing | Kept::Edited if !installed.edited() => {
                 (installed.data.clone(), true, None)
             }
-            // Adding an edit to a file whose original is lost could never be
-            // undone; signing the same edits again changes nothing of that.
-            Kept::Nothing | Kept::Edited if on && held == Held::Absent => {
-                return Plan::Refuse(format!(
-                    "{NOT_KEPT}. This build is not supported, so it was left untouched."
-                ));
-            }
-            Kept::Nothing | Kept::Edited if on => (
-                installed.original.clone(),
-                false,
-                Some(REDONE_FROM_INSTALLED.to_owned()),
-            ),
-            Kept::Nothing | Kept::Edited => {
+            Kept::Nothing | Kept::Edited if removes => {
                 return Plan::Refuse(
                     "No original of this file was kept. Reinstalling the app brings it back. Nothing was changed."
                         .into(),
                 );
             }
+            // Adding an edit to a file whose original is lost could never be
+            // undone; signing the same edits again changes nothing of that.
+            Kept::Nothing | Kept::Edited if adds => return Plan::unsupported(NOT_KEPT),
+            Kept::Nothing | Kept::Edited => (
+                installed.original.clone(),
+                false,
+                Some(REDONE_FROM_INSTALLED.to_owned()),
+            ),
         };
-        let bytes = if wineloader || cpu {
-            match installed.render(&base, wineloader, cpu) {
+        let bytes = if edits == Edits::default() {
+            None
+        } else {
+            match installed.render(&base, edits) {
                 Ok(bytes) => Some(bytes),
                 Err(reason) => return Plan::Refuse(format!("{reason}; nothing was changed.")),
             }
-        } else {
-            None
         };
         Plan::Write {
             installed: Box::new(installed),
@@ -680,12 +797,13 @@ impl Ntdll {
         }
     }
 
-    /// Turns `part` on or off, writing the file again from its original
-    /// with the other part as it is.
-    pub(crate) fn set(&self, part: Part, on: bool, signer: &dyn Signer) -> FileReport {
+    /// Makes `changes` in one write, building the file again from its
+    /// original with every other part as it is. The report is about
+    /// `part`.
+    pub(crate) fn set(&self, part: Part, changes: &[Change], signer: &dyn Signer) -> FileReport {
         let (before, _) = self.state(part, signer);
         let mut note = None;
-        let outcome = match self.plan(part, on, signer) {
+        let outcome = match self.plan(changes, signer) {
             Plan::Nothing => Outcome::Unchanged,
             Plan::Refuse(reason) => Outcome::Refused { reason },
             Plan::Failed(reason) => Outcome::Failed { reason },
@@ -697,6 +815,7 @@ impl Ntdll {
                 note: written,
             } => {
                 note = written;
+                let on = changes.iter().any(|&(_, on)| on);
                 self.write(&installed, &base, keep, bytes, on, signer)
             }
         };
@@ -765,7 +884,7 @@ impl Ntdll {
     }
 }
 
-/// What a change to one part comes to before anything is written.
+/// What a change comes to before anything is written.
 enum Plan {
     Nothing,
     Refuse(String),
@@ -782,6 +901,15 @@ enum Plan {
     },
 }
 
+impl Plan {
+    /// The refusal to change a build for `reason`, a clause.
+    fn unsupported(reason: &str) -> Plan {
+        Plan::Refuse(format!(
+            "{reason}. This build is not supported, so it was left untouched."
+        ))
+    }
+}
+
 /// Made-up ntdll.so files, for tests and the sample disk: synthetic but
 /// for the strings and code the sites need.
 #[cfg(any(test, feature = "test-support"))]
@@ -795,8 +923,9 @@ enum Plan {
     allow(dead_code, reason = "some parts serve only core's own tests")
 )]
 pub(crate) mod testing {
-    use crate::macho::testing::image_of;
+    use crate::macho::testing::{for_cpu, image_of, other};
     use crate::rosetta_cpu::sites::{Layout, layouts, testing::text};
+    use crate::runner::Arch;
     use crate::wineloader::testing::cstrings;
 
     /// An x86_64 ntdll.so with `name` as its WINELOADER entry and `text`
@@ -846,10 +975,59 @@ pub(crate) mod testing {
         shipped_26_with_teb(copies_26_call())
     }
 
-    /// An x86_64 ntdll.so as CrossOver 27 ships it, as far as both
-    /// switches read it.
+    /// An x86_64 ntdll.so as CrossOver 27 ships it, as far as the switches
+    /// read it.
     pub(crate) fn shipped() -> Vec<u8> {
         ntdll_with(crate::wineloader::NAME, &text(&layout_27()))
+    }
+
+    /// `data` with every edit of the switches undone, for tests that start
+    /// from a copy of a file they may have edited already. A signature it
+    /// carries no longer fits where there was one.
+    pub(crate) fn undone(data: Vec<u8>, arch: Arch) -> Vec<u8> {
+        super::Reading::of(data, arch).unwrap().original
+    }
+
+    /// Code with nothing in it the switches look for: arm64 no-ops.
+    const ARM_CODE: [u8; 32] = [0xd5; 32];
+
+    /// An arm64 ntdll.so as CrossOver 27 ships it, as far as the switches
+    /// read it.
+    pub(crate) fn shipped_arm() -> Vec<u8> {
+        for_cpu(
+            ntdll_with(crate::wineloader::NAME, &ARM_CODE),
+            super::cpu_type(Arch::Arm),
+        )
+    }
+
+    /// The ntdll.so CrossOver 27 ships for `arch`.
+    pub(crate) fn shipped_for(arch: Arch) -> Vec<u8> {
+        match arch {
+            Arch::Intel => shipped(),
+            Arch::Arm => shipped_arm(),
+        }
+    }
+
+    /// A load command type the engine never reads, to fill header room.
+    const LC_FILLER: u32 = 0x99;
+
+    /// `data` with a filler command after its last load command, so `room`
+    /// bytes are left before the first section.
+    pub(crate) fn with_room(data: &[u8], room: usize) -> Vec<u8> {
+        let (count, size) = super::counts(data);
+        let end = crate::macho::HEADER_LEN + size as usize;
+        let first = crate::macho::Image::parse(data)
+            .unwrap()
+            .sections
+            .iter()
+            .map(|s| s.offset as usize)
+            .min()
+            .unwrap();
+        let filler = first - end - room;
+        let mut out = data.to_vec();
+        out[end..end + filler].copy_from_slice(&other(LC_FILLER, filler as u32));
+        super::set_counts(&mut out, count + 1, size + filler as u32);
+        out
     }
 }
 
