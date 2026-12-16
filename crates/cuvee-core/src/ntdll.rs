@@ -1021,6 +1021,29 @@ pub(crate) mod testing {
         )
     }
 
+    /// Hides WINELOADER in `ntdll` the way Cuvee 0.3.0 and 0.4.0 did each
+    /// file: as a binary no other switch edits, its original kept where it
+    /// still is.
+    #[cfg(test)]
+    pub(crate) fn hide_as_released(
+        ntdll: &super::Ntdll,
+        signer: &dyn crate::patch::Signer,
+    ) -> crate::FileReport {
+        let files = |binary: &std::path::Path| crate::patch::Files {
+            binary: binary.to_path_buf(),
+            companions: vec![],
+        };
+        let target = crate::patch::Target {
+            label: ntdll.label.clone(),
+            installed: files(&ntdll.installed),
+            sign_path: ntdll.installed.clone(),
+            layouts: vec![crate::wineloader::ntdll()],
+            keep: files(&ntdll.keep),
+            legacy: vec![],
+        };
+        crate::patch::apply(&target, signer)
+    }
+
     /// The ntdll.so CrossOver 27 ships for `arch`.
     pub(crate) fn shipped_for(arch: Arch) -> Vec<u8> {
         match arch {

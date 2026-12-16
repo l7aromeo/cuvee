@@ -2448,6 +2448,29 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
             assert_eq!(read(folder), before, "{}", app.display());
             assert!(!folder.library.exists() && !folder.settings.exists());
         }
+
+        // WINELOADER hidden by a released Cuvee, its ad hoc signature in
+        // place of the vendor's, takes the switch and goes back too.
+        let before: Vec<Vec<u8>> = there.iter().map(|f| read(f)).collect();
+        for folder in &there {
+            let hid = crate::ntdll::testing::hide_as_released(&folder.ntdll, &Codesign);
+            assert_eq!(hid.outcome, Outcome::Patched, "{hid:?}");
+        }
+        let on = shader(Some(ShaderCacheSize::DEFAULT));
+        assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+        for folder in &there {
+            assert!(verifies(&folder.ntdll.installed));
+            let shown = folder.ntdll.set(
+                crate::ntdll::Part::Wineloader,
+                &[(crate::ntdll::Part::Wineloader, false)],
+                &Codesign,
+            );
+            assert_eq!(shown.after, FileState::Original, "{shown:?}");
+        }
+        assert_eq!(shader(None).summary, Summary::Original);
+        for (folder, before) in there.iter().zip(before) {
+            assert_eq!(read(folder), before, "{}", app.display());
+        }
         // The install itself is as it was.
         for (path, bytes) in real_bytes {
             assert_eq!(fs::read(&path).unwrap(), bytes);

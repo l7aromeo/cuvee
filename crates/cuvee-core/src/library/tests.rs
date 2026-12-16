@@ -7,7 +7,7 @@ use super::harness::{Install, RefusesOne, put};
 use super::testing::{current, library, library_named};
 use super::*;
 use crate::macho::{HEADER_LEN, Image};
-use crate::ntdll::testing::{shipped_26, shipped_for};
+use crate::ntdll::testing::{hide_as_released, shipped_26, shipped_for};
 use crate::report::Summary;
 use crate::runner::Arch::{Arm, Intel};
 use crate::shader_cache::ShaderCacheSize;
@@ -165,6 +165,74 @@ fn the_three_switches_compose_in_every_order() {
             }
             assert_eq!(install.held(Intel), [Some(intel.clone()), None, None]);
             assert_eq!(install.held(Arm), [Some(shipped_for(Arm)), None, None]);
+        }
+    }
+}
+
+/// WINELOADER hidden by a released Cuvee, which wrote the arm64 file as
+/// one no other switch edits: it reads as hidden, shows again, and takes
+/// the shader switch, and both turn off in either order.
+#[test]
+fn files_a_released_cuvee_hid_take_every_switch_and_go_back() {
+    use Switch::{Shader, Wineloader};
+    let steps: [&[(Switch, bool)]; 3] = [
+        &[(Wineloader, false)],
+        &[(Shader, true), (Wineloader, false), (Shader, false)],
+        &[(Shader, true), (Shader, false), (Wineloader, false)],
+    ];
+    // Signing changes the signature's last byte, so the file differs from
+    // its kept original there too, as after codesign.
+    let unsigned = |data: &[u8]| data[..data.len() - 1].to_vec();
+    for steps in steps {
+        let mut install = Install::new();
+        install.signer.restamps = true;
+        let (mut hidden, mut shader) = (true, false);
+        for arch in [Intel, Arm] {
+            let ntdll = &install.folder(arch).ntdll;
+            let did = hide_as_released(ntdll, &install.signer);
+            assert_eq!(did.outcome, Outcome::Patched, "{did:?}");
+            assert_eq!(fs::read(&ntdll.keep).unwrap(), shipped_for(arch));
+            assert_ne!(
+                fs::read(&ntdll.installed).unwrap(),
+                built(&shipped_for(arch), arch, true, false, false),
+                "signing left the file as it was"
+            );
+        }
+        for step in std::iter::once(None).chain(steps.iter().map(Some)) {
+            match step {
+                None => {}
+                Some(&(Wineloader, on)) => {
+                    hidden = on;
+                    install.set_hidden(Intel, on);
+                    install.set_hidden(Arm, on);
+                }
+                Some(&(_, on)) => {
+                    shader = on;
+                    install.set_shader(on.then_some(ShaderCacheSize::Gb20));
+                }
+            }
+            let at = format!("{steps:?} after {step:?}");
+            for arch in [Intel, Arm] {
+                let ntdll = &install.folder(arch).ntdll;
+                let original = shipped_for(arch);
+                assert_eq!(
+                    unsigned(&fs::read(&ntdll.installed).unwrap()),
+                    unsigned(&built(&original, arch, hidden, false, shader)),
+                    "{at}, {arch:?}"
+                );
+                assert_eq!(fs::read(&ntdll.keep).unwrap(), original, "{at}");
+                let state = ntdll.status(Part::Wineloader, &install.signer).after;
+                let reads = match hidden {
+                    true => FileState::Patched,
+                    false => FileState::Original,
+                };
+                assert_eq!(state, reads, "{at}, {arch:?}");
+            }
+            assert_eq!(install.shader().report.summary, reads(shader), "{at}");
+        }
+        for arch in [Intel, Arm] {
+            let held = install.held(arch);
+            assert_eq!(held, [Some(shipped_for(arch)), None, None], "{steps:?}");
         }
     }
 }
