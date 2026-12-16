@@ -1,0 +1,75 @@
+//! What runs when Wine's `ntdll.so` loads the library: it reads `cuvee.conf`
+//! beside the library and starts the parts the file turns on, and no other.
+
+use std::ffi::{CStr, OsStr, c_void};
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use cuvee_cpu::settings::{self, Settings};
+
+use crate::shader_cache;
+
+/// `CUVEE_TRACE` set: each part says what it did.
+static TRACE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the parts say what they did.
+pub(crate) fn tracing() -> bool {
+    TRACE.load(Ordering::Relaxed)
+}
+
+/// The constructor dyld runs once `ntdll.so` and this library are bound,
+/// before `ntdll.so`'s own initialisers.
+#[used]
+// SAFETY: __mod_init_func holds pointers to `extern "C" fn()` that dyld calls
+// once at load; this is one.
+#[unsafe(link_section = "__DATA,__mod_init_func")]
+static CONSTRUCTOR: extern "C" fn() = constructor;
+
+extern "C" fn constructor() {
+    let settings = settings();
+    if settings == Settings::default() {
+        return;
+    }
+    // A panic must not print from inside Wine; with panic = "abort" the
+    // process then ends.
+    std::panic::set_hook(Box::new(|_| {}));
+    TRACE.store(std::env::var_os("CUVEE_TRACE").is_some(), Ordering::Relaxed);
+    #[cfg(target_arch = "x86_64")]
+    if settings.cpu_features {
+        crate::install::install();
+    }
+    if let Some(limit) = settings.shader_cache {
+        shader_cache::raise_to(limit);
+    }
+}
+
+/// What the file beside the library says; nothing is on without one that can
+/// be read.
+fn settings() -> Settings {
+    library()
+        .and_then(|library| std::fs::read(library.with_file_name(settings::FILE)).ok())
+        .map(|file| Settings::parse(&file))
+        .unwrap_or_default()
+}
+
+/// The file this library was loaded from.
+fn library() -> Option<PathBuf> {
+    let mut info = MaybeUninit::<libc::Dl_info>::uninit();
+    let inside = constructor as *const c_void;
+    // SAFETY: dladdr writes `info` when it answers other than 0, for an
+    // address in a loaded image; the name is a NUL-terminated string that
+    // stays with the image, which is this library itself.
+    let path = unsafe {
+        if libc::dladdr(inside, info.as_mut_ptr()) == 0 {
+            return None;
+        }
+        let name = info.assume_init().dli_fname;
+        if name.is_null() {
+            return None;
+        }
+        CStr::from_ptr(name)
+    };
+    Some(Path::new(OsStr::from_bytes(path.to_bytes())).to_path_buf())
+}
