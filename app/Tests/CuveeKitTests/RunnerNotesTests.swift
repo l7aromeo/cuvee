@@ -31,16 +31,6 @@ private func runner(_ model: AppModel, _ path: URL) throws -> Runner {
     try #require(model.runners.first { $0.path == path })
 }
 
-@MainActor
-private func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
-    let end = ContinuousClock.now + limit
-    while ContinuousClock.now < end {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(2))
-    }
-    return condition()
-}
-
 @Test @MainActor func aRunnerWithNothingToSayHasNoNotes() async throws {
     let model = await model()
     #expect(model.notes(of: try runner(model, zzz)).isEmpty)
@@ -68,13 +58,13 @@ private func eventually(within limit: Duration = .seconds(10), _ condition: () -
     #expect(!model.notes(of: try runner(model, zzz)).contains { if case .appManagement = $0 { true } else { false } })
 }
 
-@Test @MainActor func aFailedCheckComesFirstAndARunGoingOnNext() async throws {
+@Test(waitLimit) @MainActor func aFailedCheckComesFirstAndARunGoingOnNext() async throws {
     let model = await model(stepDelay: .milliseconds(300), checksBeforeFailing: 1)
     await model.refresh()
     let failed = try #require(model.checkFailedNote)
     model.setSelected(true, zzz, in: .wine)
     let run = Task { await model.apply() }
-    #expect(await eventually { model.busyNote != nil })
+    try await until { model.busyNote != nil }
     let busy = try #require(model.busyNote)
     let notes = model.notes(of: try runner(model, zzz))
     #expect(notes == [.checkFailed(failed), .busy(busy)])

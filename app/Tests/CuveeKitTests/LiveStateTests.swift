@@ -431,7 +431,7 @@ extension PreviewEngine {
     #expect(await live.calls("inspectBottle") == 1)
 }
 
-@Test @MainActor func aRunsOwnWritesAreNotRead() async {
+@Test(waitLimit) @MainActor func aRunsOwnWritesAreNotRead() async throws {
     let engine = PreviewEngine(scenario: .typical, stepDelay: .milliseconds(30))
     let counting = Counting(engine)
     let model = AppModel(
@@ -443,7 +443,7 @@ extension PreviewEngine {
     await live.start()
     model.setSelected(true, preview, in: .dxmt)
     let apply = Task { await model.apply() }
-    while !model.run.isRunning { await Task.yield() }
+    try await until { model.run.isRunning }
     await live.handle(.filesChanged([file(preview, "Contents/SharedSupport/CrossOver/lib/dxmt/d3d11.dll")]))
     await live.handle(.filesChanged([file(keepRoot, "Originals/CrossOver Preview/x")]))
     await apply.value
@@ -452,7 +452,7 @@ extension PreviewEngine {
     #expect(await counting.count("listRunners") == 2)
 }
 
-@Test @MainActor func whatChangesElsewhereDuringARunIsReadOnceItEnds() async throws {
+@Test(waitLimit) @MainActor func whatChangesElsewhereDuringARunIsReadOnceItEnds() async throws {
     let engine = PreviewEngine(scenario: .typical, stepDelay: .milliseconds(30))
     let counting = Counting(engine)
     let model = AppModel(
@@ -467,7 +467,7 @@ extension PreviewEngine {
     made.path = bottleRoot.appending(path: "New Games", directoryHint: .isDirectory)
     model.setSelected(true, preview, in: .dxmt)
     let apply = Task { await model.apply() }
-    while !model.run.isRunning { await Task.yield() }
+    try await until { model.run.isRunning }
     await engine.addBottle(made)
     await live.handle(.filesChanged([file(yaagl, "wine/lib/wine/x86_64-unix/winemac.so"), made.path]))
     // Due while the run goes, so they wait for it.
@@ -626,7 +626,7 @@ private let movedBottles = Sample.home.appending(path: "Games/Bottles", director
     #expect(await live.calls("rereadBottleFolder") == 0)
 }
 
-@Test @MainActor func aBottleFolderMovedDuringARunIsReadOnceItEnds() async {
+@Test(waitLimit) @MainActor func aBottleFolderMovedDuringARunIsReadOnceItEnds() async throws {
     let engine = PreviewEngine(scenario: .typical, stepDelay: .milliseconds(30))
     let counting = Counting(engine)
     let model = AppModel(
@@ -639,7 +639,7 @@ private let movedBottles = Sample.home.appending(path: "Games/Bottles", director
     await counting.setBottleFolder(movedBottles)
     model.setSelected(true, preview, in: .dxmt)
     let apply = Task { await model.apply() }
-    while !model.run.isRunning { await Task.yield() }
+    try await until { model.run.isRunning }
     await live.handle(.filesChanged([preferences]))
     await scheduler.runDue()
     #expect(await counting.count("rereadBottleFolder") == 0)

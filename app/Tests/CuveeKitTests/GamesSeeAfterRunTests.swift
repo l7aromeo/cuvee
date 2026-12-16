@@ -18,8 +18,8 @@ private final class HeldReadsEngine: PatchEngine {
     private let state = Mutex<(holding: Bool, runner: URL?, waiting: [CheckedContinuation<Void, Never>])>(
         (false, nil, []))
 
-    /// Reads waiting now.
-    var held: Int { state.withLock { $0.waiting.count } }
+    /// The reads that were made to wait.
+    let heldReads = Calls()
 
     /// Holds every read from now on, or only those for `runner`.
     func hold(at runner: URL? = nil) { state.withLock { $0 = (true, runner, $0.waiting) } }
@@ -43,7 +43,7 @@ private final class HeldReadsEngine: PatchEngine {
                 if waits { state.waiting.append(read) }
                 return !waits
             }
-            if goes { read.resume() }
+            if goes { read.resume() } else { heldReads.add() }
         }
     }
 
@@ -69,25 +69,12 @@ private final class HeldReadsEngine: PatchEngine {
     }
 }
 
-/// How many times `eventually` lets other tasks run before it gives up:
-/// counted in turns, not time, so a busy machine cannot make it flaky.
-private let turns = 10_000
-
-@MainActor
-private func eventually(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<turns {
-        if condition() { return true }
-        await Task.yield()
-    }
-    return condition()
-}
-
 /// The NVAPI card DXMT's row tells in `seen`.
 private func dxmtNVAPICard(_ seen: Loadable<GamesSee>?) -> String? {
     seen?.value?.readings.first { $0.layer == .nvapi && $0.backend == .dxmt }?.card
 }
 
-@Test @MainActor func aRunShowsWhatGamesSawBeforeItAsBeingReadAgain() async throws {
+@Test(waitLimit) @MainActor func aRunShowsWhatGamesSawBeforeItAsBeingReadAgain() async throws {
     let engine = HeldReadsEngine()
     let model = AppModel(
         engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
@@ -107,7 +94,7 @@ private func dxmtNVAPICard(_ seen: Loadable<GamesSee>?) -> String? {
     engine.hold()
     let apply = Task { await model.apply() }
     // The run is over and the check after it is reading what games see.
-    #expect(await eventually { engine.held > 0 })
+    try await engine.heldReads.reach(1)
     #expect(model.run != .idle && !model.run.isRunning)
     // The runner's row already shows the DXMT the run installed.
     let installed = try #require(model.runners.first { $0.path == preview })
@@ -121,7 +108,7 @@ private func dxmtNVAPICard(_ seen: Loadable<GamesSee>?) -> String? {
     #expect(dxmtNVAPICard(model.gamesSee(of: bottle, on: runner)) == "RTX 5090")
 }
 
-@Test @MainActor func aCardPickedWhileACheckReadsIsWhatGamesSeeIsJudgedAgainst() async throws {
+@Test(waitLimit) @MainActor func aCardPickedWhileACheckReadsIsWhatGamesSeeIsJudgedAgainst() async throws {
     let engine = HeldReadsEngine()
     let model = AppModel(
         engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
@@ -135,7 +122,7 @@ private func dxmtNVAPICard(_ seen: Loadable<GamesSee>?) -> String? {
     // held at its first read while the RTX 5090 is picked and read.
     engine.hold()
     let check = Task { await model.refresh() }
-    #expect(await eventually { engine.held > 0 })
+    try await engine.heldReads.reach(1)
     engine.letNewReadsThrough()
     await model.pick(.rtx4090, for: runner)
     #expect(model.gamesSee[preview]?.value == onPick)
@@ -150,7 +137,7 @@ private func dxmtNVAPICard(_ seen: Loadable<GamesSee>?) -> String? {
 /// and held at its read of what games see on the last runner it lists, after
 /// every bottle it read; new reads go through.
 @MainActor
-private func checkHeld(on engine: HeldReadsEngine) async -> (AppModel, Task<Void, Never>) {
+private func checkHeld(on engine: HeldReadsEngine) async throws -> (AppModel, Task<Void, Never>) {
     let model = AppModel(
         engine: engine, sessionStore: MemorySessionStore(), termsStore: MemoryTermsStore(accepted: true),
         isSampleData: true)
@@ -159,14 +146,14 @@ private func checkHeld(on engine: HeldReadsEngine) async -> (AppModel, Task<Void
     #expect(model.runners.last?.kind.hasBottles == false)
     engine.hold(at: model.runners.last?.path)
     let check = Task { await model.refresh() }
-    #expect(await eventually { engine.held > 0 })
+    try await engine.heldReads.reach(1)
     engine.letNewReadsThrough()
     return (model, check)
 }
 
-@Test @MainActor func aRunnerAddedWhileACheckReadsKeepsWhatGamesSee() async {
+@Test(waitLimit) @MainActor func aRunnerAddedWhileACheckReadsKeepsWhatGamesSee() async throws {
     let engine = HeldReadsEngine()
-    let (model, check) = await checkHeld(on: engine)
+    let (model, check) = try await checkHeld(on: engine)
     let edition = PreviewEngine.handPickedEdition
     await model.addRunner(at: edition)
     #expect(model.gamesSee[edition]?.value != nil)
@@ -176,9 +163,9 @@ private func checkHeld(on engine: HeldReadsEngine) async -> (AppModel, Task<Void
     #expect(model.gamesSee[edition]?.value != nil)
 }
 
-@Test @MainActor func aBottleAddedWhileACheckReadsKeepsWhatGamesSee() async throws {
+@Test(waitLimit) @MainActor func aBottleAddedWhileACheckReadsKeepsWhatGamesSee() async throws {
     let engine = HeldReadsEngine()
-    let (model, check) = await checkHeld(on: engine)
+    let (model, check) = try await checkHeld(on: engine)
     let path = URL(filePath: "/Users/sample/Elsewhere/Picked", directoryHint: .isDirectory)
     await model.addBottle(at: path)
     let bottle = try #require(model.bottles.first { $0.path == path })

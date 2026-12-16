@@ -19,18 +19,6 @@ private func model(stepDelay: Duration = .zero) async -> AppModel {
     return model
 }
 
-/// Lets the model's tasks run until `condition` holds, waiting at most
-/// `limit` in all.
-@MainActor
-private func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
-    let end = ContinuousClock.now + limit
-    while ContinuousClock.now < end {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(2))
-    }
-    return condition()
-}
-
 /// The steps the sample engine reports for `job`, in order.
 private func steps(of job: Job) async throws -> [String] {
     var steps: [String] = []
@@ -70,24 +58,24 @@ private func steps(of job: Job) async throws -> [String] {
     #expect(model.runJobs.map(\.targets) == ["CrossOver Preview and \(bottles) bottles", "Yaagl ZZZ OS"])
 }
 
-@Test @MainActor func aJobWaitsWhileAnEarlierOneRuns() async throws {
+@Test(waitLimit) @MainActor func aJobWaitsWhileAnEarlierOneRuns() async throws {
     let model = await model(stepDelay: .milliseconds(40))
     model.setSelected(true, zzz, in: .wine)
     model.setSelected(true, preview, in: .dxmt)
     let apply = Task { await model.apply() }
-    #expect(await eventually { model.runJobs.first?.state == .running })
+    try await until { model.runJobs.first?.state == .running }
     #expect(model.runJobs.last?.state == .waiting)
-    #expect(await eventually { model.runJobs.first?.steps.isEmpty == false })
+    try await until { model.runJobs.first?.steps.isEmpty == false }
     model.cancelRun()
     await apply.value
 }
 
-@Test @MainActor func aJobCancelBeforeItStartedEndsCancelled() async throws {
+@Test(waitLimit) @MainActor func aJobCancelBeforeItStartedEndsCancelled() async throws {
     let model = await model(stepDelay: .milliseconds(40))
     model.setSelected(true, zzz, in: .wine)
     model.setSelected(true, preview, in: .dxmt)
     let apply = Task { await model.apply() }
-    #expect(await eventually { model.runJobs.first?.state == .running })
+    try await until { model.runJobs.first?.state == .running }
     model.cancelRun()
     await apply.value
     #expect(model.runJobs.last?.state == .finished(Tally(cancelled: 1)))
