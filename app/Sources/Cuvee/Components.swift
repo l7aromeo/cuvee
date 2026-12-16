@@ -497,6 +497,35 @@ struct GameCompatibilityRow: View {
     }
 }
 
+/// How much each game may keep, under the shader cache switch while it is
+/// on. It shows the queued size, otherwise the one on disk.
+struct ShaderCacheSizePicker: View {
+    @Bindable var model: AppModel
+    let runner: Runner
+    let shown: ShaderCacheSize
+
+    private static let name = "Size for each game"
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Up to")
+            Picker(
+                Self.name,
+                selection: Binding(get: { shown }, set: { model.pickShaderCacheSize($0, for: runner) })
+            ) {
+                ForEach(ShaderCacheSize.all, id: \.self) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .disabled(!model.canPickShaderCacheSize(for: runner))
+            .accessibilityLabel(Self.name)
+            .accessibilityIdentifier(AccessibilityID.shaderCacheSize)
+            Text("for each game")
+        }
+        .foregroundStyle(Palette.secondaryInk)
+    }
+}
+
 /// One switch of the Game compatibility row: what the disk holds until a
 /// change is queued, then that change; its badge says what the disk holds,
 /// its line under it the queued change, how the last run ended or why it
@@ -509,13 +538,17 @@ struct RunnerSwitch: View {
     private var title: String { section.title }
     private var key: ResultKey { ResultKey(section, runner.path) }
     private var hint: String? { model.switchHint(section, for: runner) }
-    private var badge: StateBadge { StateBadge.gameSwitch(model.switchState(section, of: runner) ?? .missing) }
+    private var badge: StateBadge {
+        StateBadge.gameSwitch(
+            model.switchState(section, of: runner) ?? .missing, size: model.switchSizeOnDisk(section, of: runner))
+    }
 
     private var info: String {
         switch section {
         case .launcherEnv: InfoText.launcherEnv
         case .cpuFeatures: InfoText.cpuFeatures
         case .videoDecoder: InfoText.videoDecoder
+        case .shaderCache: InfoText.shaderCache
         case .wineloader, .wine, .gptk, .dxmt: InfoText.wineloader
         }
     }
@@ -528,6 +561,8 @@ struct RunnerSwitch: View {
             (AccessibilityID.cpuFeaturesSwitch, AccessibilityID.cpuFeaturesBadge, AccessibilityID.cpuFeaturesLine)
         case .videoDecoder:
             (AccessibilityID.videoDecoderSwitch, AccessibilityID.videoDecoderBadge, AccessibilityID.videoDecoderLine)
+        case .shaderCache:
+            (AccessibilityID.shaderCacheSwitch, AccessibilityID.shaderCacheBadge, AccessibilityID.shaderCacheLine)
         case .wineloader, .wine, .gptk, .dxmt:
             (AccessibilityID.wineloaderSwitch, AccessibilityID.wineloaderBadge, AccessibilityID.wineloaderLine)
         }
@@ -543,12 +578,22 @@ struct RunnerSwitch: View {
         ) {
             badge.accessibilityIdentifier(ids.badge)
         } lines: {
+            if section == .shaderCache, let size = model.shaderCacheSizeShown(for: runner) {
+                ShaderCacheSizePicker(model: model, runner: runner, shown: size)
+            }
             // A note insets its symbol past a checkbox; here the symbol
             // lines up with the title.
             if let line {
                 line.padding(.leading, -22)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(ids.line)
+            }
+            if section == .shaderCache {
+                ForEach(model.shaderCacheWarnings(for: runner), id: \.self) { warning in
+                    Note(text: warning, symbol: "exclamationmark.triangle", tint: .orange).padding(.leading, -22)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier(AccessibilityID.shaderCacheWarning)
+                }
             }
             ForEach(model.switchLeftAsShipped(section, of: runner), id: \.self) { left in
                 Note(text: left, symbol: "info.circle", tint: .secondary).padding(.leading, -22)

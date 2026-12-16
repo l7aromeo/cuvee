@@ -36,7 +36,10 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     try world.addCrossOver()
     try world.addBottle("Games")
 
-    let runners = try await world.engine.listRunners()
+    var runners = try await world.engine.listRunners()
+    // The free space is the Mac's own, and differs from read to read.
+    #expect(runners.first?.shaderCache?.freeBytes != nil)
+    runners[0].shaderCache?.freeBytes = nil
     #expect(
         runners == [
             CuveeKit.Runner(
@@ -45,7 +48,8 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
                 wineParts: [WinePart("winemac.so", .missing), WinePart("win32u.so", .missing)],
                 gptk: .notApplicable, gptkFolders: [], dxmt: .absent, wineloader: .missing, launcherEnv: .missing,
                 cpuFeatures: .missing, videoDecoder: .missing,
-                videoDecoderParts: [WinePart("winegstreamer.dll (x86_64)", .missing)], blockers: [])
+                videoDecoderParts: [WinePart("winegstreamer.dll (x86_64)", .missing)],
+                shaderCache: CuveeKit.ShaderCache(state: .missing, intel: .absent, arm: .absent), blockers: [])
         ])
 
     let bottles = try await world.engine.listBottles()
@@ -251,7 +255,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
         kind: .yaagl, name: "Yaagl OS", path: "/Library/Yaagl OS", version: nil, wineVersion: "11.8",
         wine: report(.unsupported(reason: reason)), card: nil, earlierCard: nil, gptk: [], dxmtPresent: false,
         armBottles: false, d3dmetalInArm: false,
-        renderBackend: nil, wineloader: nil, launcherEnv: nil, cpuFeatures: nil, videoDecoder: nil,
+        renderBackend: nil, wineloader: nil, launcherEnv: nil, cpuFeatures: nil, shaderCache: nil, videoDecoder: nil,
         blockers: [])
 
     #expect(
@@ -267,7 +271,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: "11.0",
         wine: report(.patchedEarlierIdentity), card: nil, earlierCard: .rtx5090, gptk: [], dxmtPresent: false,
         armBottles: false, d3dmetalInArm: false,
-        renderBackend: nil, wineloader: nil, launcherEnv: nil, cpuFeatures: nil, videoDecoder: nil, blockers: [])
+        renderBackend: nil, wineloader: nil, launcherEnv: nil, cpuFeatures: nil, shaderCache: nil, videoDecoder: nil,
+        blockers: [])
     let mapped = BackendEngine.runner(runner)
     #expect(mapped.wine == .patchedEarlierIdentity)
     #expect(mapped.earlierCard == .rtx5090)
@@ -298,7 +303,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
                 servesArm: false, crossArchitecture: nil),
         ],
         dxmtPresent: true, armBottles: false, d3dmetalInArm: false, renderBackend: nil, wineloader: nil,
-        launcherEnv: nil, cpuFeatures: nil, videoDecoder: nil, blockers: blockers)
+        launcherEnv: nil, cpuFeatures: nil, shaderCache: nil, videoDecoder: nil, blockers: blockers)
 
     let dxmt = DxmtView(
         dir: "/Apps/CrossOver.app/lib/dxmt", source: .vendor, nvapi: .asShipped(why: "not patched yet"), d3d12: false,
@@ -552,7 +557,7 @@ func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
             ]),
         card: nil, earlierCard: nil, gptk: [], dxmtPresent: true, armBottles: false, d3dmetalInArm: false,
         renderBackend: .other(name: "wined3d"),
-        wineloader: nil, launcherEnv: nil, cpuFeatures: nil, videoDecoder: nil, blockers: [])
+        wineloader: nil, launcherEnv: nil, cpuFeatures: nil, shaderCache: nil, videoDecoder: nil, blockers: [])
 
     let mapped = BackendEngine.runner(runner)
 
@@ -855,7 +860,7 @@ func anOriginalCountsAsKeptForTheFolderCrossOverUses(_ folders: [GptkFolder], _ 
         wine: report(.original), card: nil, earlierCard: nil, gptk: folders, dxmtPresent: false, armBottles: false,
         d3dmetalInArm: false,
         renderBackend: nil,
-        wineloader: nil, launcherEnv: nil, cpuFeatures: nil, videoDecoder: nil,
+        wineloader: nil, launcherEnv: nil, cpuFeatures: nil, shaderCache: nil, videoDecoder: nil,
         blockers: [])
     #expect(BackendEngine.runner(runner).gptkOriginalKept == kept)
 }
@@ -919,7 +924,7 @@ private struct StampedEngine: PatchEngine {
         wine: report(.original), card: nil, earlierCard: nil,
         gptk: [folder(.current, .cuvee(release: "4.0 beta 3"), kept: true)],
         dxmtPresent: false, armBottles: false, d3dmetalInArm: false, renderBackend: nil, wineloader: nil,
-        launcherEnv: nil, cpuFeatures: nil, videoDecoder: nil, blockers: [])
+        launcherEnv: nil, cpuFeatures: nil, shaderCache: nil, videoDecoder: nil, blockers: [])
     let model = AppModel(
         engine: StampedEngine(runner: BackendEngine.runner(stamped)), sessionStore: MemorySessionStore(madeUpSession),
         termsStore: MemoryTermsStore(accepted: true), isSampleData: false)
@@ -954,7 +959,7 @@ private func current(_ source: GptkSource, version: String?) -> GptkFolder {
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "26.3.0", wineVersion: "11.0",
         wine: report(.original), card: nil, earlierCard: nil, gptk: [current(.codeWeavers, version: "4.0b3")],
         dxmtPresent: false, armBottles: false, d3dmetalInArm: false, renderBackend: nil, wineloader: nil,
-        launcherEnv: nil, cpuFeatures: nil, videoDecoder: nil, blockers: [])
+        launcherEnv: nil, cpuFeatures: nil, shaderCache: nil, videoDecoder: nil, blockers: [])
     #expect(BackendEngine.runner(runner).gptkFolders.map(\.version) == ["4.0 beta 3"])
 }
 
@@ -970,7 +975,8 @@ func theWineloaderStateComesAcrossAsTheEngineSummedItUp(_ summary: PatchSummary,
         wine: report(.original), card: nil, earlierCard: nil, gptk: [], dxmtPresent: false, armBottles: false,
         d3dmetalInArm: false,
         renderBackend: nil,
-        wineloader: report(summary), launcherEnv: nil, cpuFeatures: nil, videoDecoder: nil, blockers: [])
+        wineloader: report(summary), launcherEnv: nil, cpuFeatures: nil, shaderCache: nil, videoDecoder: nil,
+        blockers: [])
     #expect(BackendEngine.runner(runner).wineloader == state)
 }
 
@@ -985,7 +991,8 @@ func theLauncherVariablesStateComesAcrossAsTheEngineSummedItUp(_ summary: PatchS
         wine: report(.original), card: nil, earlierCard: nil, gptk: [], dxmtPresent: false, armBottles: false,
         d3dmetalInArm: false,
         renderBackend: nil,
-        wineloader: report(.original), launcherEnv: report(summary), cpuFeatures: nil, videoDecoder: nil, blockers: [])
+        wineloader: report(.original), launcherEnv: report(summary), cpuFeatures: nil, shaderCache: nil,
+        videoDecoder: nil, blockers: [])
     #expect(BackendEngine.runner(runner).launcherEnv == state)
     #expect(BackendEngine.runner(runner).wineloader == .original)
 }
@@ -1030,7 +1037,7 @@ func crossOversCrossArchitectureFolderComesAcrossWithTheCurrentGPTKFolder(
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: nil,
         wine: report(.original), card: nil, earlierCard: nil, gptk: [folder(.fallback, .codeWeavers), gptk],
         dxmtPresent: false, armBottles: true, d3dmetalInArm: false, renderBackend: nil, wineloader: nil,
-        launcherEnv: nil, cpuFeatures: nil, videoDecoder: nil, blockers: [])
+        launcherEnv: nil, cpuFeatures: nil, shaderCache: nil, videoDecoder: nil, blockers: [])
     #expect(
         BackendEngine.runner(runner).gptkCrossArchitecture
             == CrossArchitecture(source: expected, originalKept: true))
@@ -1051,7 +1058,7 @@ func whetherArmBottlesRunD3DMetalComesAcrossFromTheEngine(hooked: Bool, servesAr
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: nil,
         wine: report(.original), card: nil, earlierCard: nil, gptk: [fallback, current],
         dxmtPresent: false, armBottles: true, d3dmetalInArm: hooked, renderBackend: nil, wineloader: nil,
-        launcherEnv: nil, cpuFeatures: nil, videoDecoder: nil, blockers: [])
+        launcherEnv: nil, cpuFeatures: nil, shaderCache: nil, videoDecoder: nil, blockers: [])
     let mapped = BackendEngine.runner(runner)
     #expect(mapped.d3dmetalInArm == hooked)
     #expect(mapped.gptkServesArm == servesArm)
@@ -1073,7 +1080,7 @@ func aDXMTBuildsArmSideComesAcrossFromTheEngine(arm64: DxmtArmView?, expected: D
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "27.0.0.1", wineVersion: nil,
         wine: report(.original), card: nil, earlierCard: nil, gptk: [], dxmtPresent: true, armBottles: true,
         d3dmetalInArm: false, renderBackend: nil, wineloader: nil, launcherEnv: nil, cpuFeatures: nil,
-        videoDecoder: nil, blockers: [])
+        shaderCache: nil, videoDecoder: nil, blockers: [])
     let dxmt = DxmtView(
         dir: "/Apps/CrossOver.app/lib/dxmt", source: .vendor, nvapi: .asShipped(why: "made up"), d3d12: false,
         originalKept: false, arm64: arm64, dlls: [])
@@ -1165,7 +1172,7 @@ private func switchRunner(cpu: PatchReport?, video: PatchReport?) -> CuveeBacken
         kind: .crossOver, name: "CrossOver", path: "/Apps/CrossOver.app", version: "26.3.0.1", wineVersion: "11.0",
         wine: report(.original), card: nil, earlierCard: nil, gptk: [], dxmtPresent: false, armBottles: false,
         d3dmetalInArm: false, renderBackend: nil, wineloader: report(.original), launcherEnv: report(.original),
-        cpuFeatures: cpu, videoDecoder: video, blockers: [])
+        cpuFeatures: cpu, shaderCache: nil, videoDecoder: video, blockers: [])
 }
 
 // MARK: - The WINELOADER and launcher switches
@@ -1255,6 +1262,109 @@ func aFileTheWineloaderSwitchDoesNotKnowReadsAsAnUnsupportedPart(_ label: String
     #expect(mapped.wineloader == .unsupported(reason: reason))
     #expect(mapped.launcherEnv == .unsupported(reason: reason))
     #expect(mapped.unknownSwitchFiles.isEmpty)
+}
+
+// MARK: - The shader cache
+
+private func shaderRunner(_ cache: CuveeBackend.ShaderCache?) -> CuveeBackend.Runner {
+    var runner = switchRunner(cpu: nil, video: nil)
+    runner.shaderCache = cache
+    return runner
+}
+
+private func shaderCache(
+    _ summary: PatchSummary, sizeMib: UInt32? = nil, intel: ShaderCacheCover = .covered,
+    arm: ShaderCacheCover = .covered, freeBytes: UInt64? = nil
+) -> CuveeBackend.ShaderCache {
+    CuveeBackend.ShaderCache(
+        report: report(summary), sizeMib: sizeMib, intel: intel, arm: arm, freeBytes: freeBytes)
+}
+
+@Test func theShaderCachesStateSizeAndFreeSpaceComeAcross() {
+    let mapped = BackendEngine.runner(
+        shaderRunner(shaderCache(.patched, sizeMib: 20480, freeBytes: 38_000_000_000)))
+    #expect(
+        mapped.shaderCache
+            == CuveeKit.ShaderCache(
+                state: .patched, size: ShaderCacheSize(mebibytes: 20480), intel: .covered, arm: .covered,
+                freeBytes: 38_000_000_000))
+}
+
+@Test func aShaderCacheWithoutASizeHasNone() {
+    let mapped = BackendEngine.runner(shaderRunner(shaderCache(.partlyPatched)))
+    #expect(mapped.shaderCache?.state == .partlyPatched)
+    #expect(mapped.shaderCache?.size == nil)
+    #expect(mapped.shaderCache?.freeBytes == nil)
+}
+
+private let goneLimit = ShaderCacheCover.leftOut(why: .limitNotFound(reason: "no call to it"))
+private let uncheckedLimit = ShaderCacheCover.leftOut(why: .notChecked(reason: "no Rosetta"))
+
+/// Where only this Mac's Metal is in the way, CrossOver's files are as it
+/// ships them and its build is no less supported; the switch's line says why
+/// it cannot be turned.
+@Test(arguments: [(goneLimit, goneLimit), (goneLimit, .absent), (uncheckedLimit, goneLimit)])
+func aLimitOutOfReachIsNotTheCrossOversFault(_ intel: ShaderCacheCover, _ arm: ShaderCacheCover) {
+    let found = shaderCache(.unsupported(reason: "no call to it"), intel: intel, arm: arm)
+    let mapped = BackendEngine.runner(shaderRunner(found)).shaderCache
+    #expect(mapped?.state == .original)
+    #expect(mapped?.unavailable != nil)
+}
+
+/// A file of CrossOver's Cuvee does not know is: the state says which.
+@Test(arguments: [ShaderCacheCover.absent, goneLimit])
+func anUnknownFileMakesTheBuildUnsupported(_ arm: ShaderCacheCover) {
+    let found = shaderCache(.unsupported(reason: "why"), intel: .leftOut(why: .noRoom), arm: arm)
+    let mapped = BackendEngine.runner(shaderRunner(found)).shaderCache
+    #expect(mapped?.unavailable != nil)
+    #expect(mapped?.state == mapped?.unavailable.map { .unsupported(reason: $0) })
+}
+
+@Test func aRunnerWithoutAShaderCacheHasNone() {
+    #expect(BackendEngine.runner(shaderRunner(nil)).shaderCache == nil)
+}
+
+/// Each kind of bottle keeps its own reason, not the other's.
+@Test(arguments: [
+    (ShaderCacheCover.covered, CuveeKit.ShaderCache.Cover.covered), (.absent, .absent),
+    (.leftOut(why: .noRoom), .leftOut(.noRoom)),
+    (
+        .leftOut(why: .unknownFile(file: "ntdll.so", reason: "no known code")),
+        .leftOut(.unknownFile(file: "ntdll.so", reason: "no known code"))
+    ),
+    (.leftOut(why: .limitNotFound(reason: "no call to it")), .leftOut(.limitNotFound(reason: "no call to it"))),
+    (.leftOut(why: .notChecked(reason: "no Rosetta")), .leftOut(.notChecked(reason: "no Rosetta"))),
+])
+func whyAKindOfBottleIsLeftOutComesAcross(_ engine: ShaderCacheCover, _ app: CuveeKit.ShaderCache.Cover) {
+    let intel = BackendEngine.runner(shaderRunner(shaderCache(.original, intel: engine, arm: .absent)))
+    #expect(intel.shaderCache?.intel == app)
+    #expect(intel.shaderCache?.arm == .absent)
+    let arm = BackendEngine.runner(shaderRunner(shaderCache(.original, intel: .absent, arm: engine)))
+    #expect(arm.shaderCache?.arm == app)
+    #expect(arm.shaderCache?.intel == .absent)
+}
+
+@Test(arguments: [
+    (ShaderCacheSize(mebibytes: 5120), "Keeping more compiled shaders"),
+    (nil, "Leaving the shader limit as macOS has it"),
+])
+func theShaderCacheJobReachesTheEngineAsQueued(_ size: ShaderCacheSize?, _ step: String) async throws {
+    let world = try MadeUpWorld()
+    try world.addCrossOver()
+    let (events, error) = await drain(world.engine.run(.setShaderCache(runner: world.crossOver, size: size)))
+    #expect(error == nil)
+    #expect(events.first == .step(step))
+    #expect(events.contains { if case .finished(world.crossOver, _) = $0 { true } else { false } })
+}
+
+/// The engine offers only its own sizes, so a size gone astray is refused
+/// rather than written.
+@Test func aSizeTheEngineDoesNotOfferIsRefused() async throws {
+    let world = try MadeUpWorld()
+    try world.addCrossOver()
+    let (_, error) = await drain(
+        world.engine.run(.setShaderCache(runner: world.crossOver, size: ShaderCacheSize(mebibytes: 7000))))
+    #expect(error != nil)
 }
 
 // MARK: - The video decoder

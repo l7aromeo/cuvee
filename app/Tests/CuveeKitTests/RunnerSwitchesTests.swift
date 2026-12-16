@@ -4,16 +4,17 @@ import Testing
 @testable import CuveeKit
 
 // The Game compatibility switches, which hide WINELOADER, start launcher
-// apps with the bottle's variables, fill in the CPU features Rosetta lacks
-// and fix black in-game videos: what the disk holds until a change is queued, on only when the
-// patch is whole, each its own job, none touching another, and Restore
-// Originals covering all.
+// apps with the bottle's variables, fill in the CPU features Rosetta lacks,
+// fix black in-game videos and keep more compiled shaders: what the disk
+// holds until a change is queued, on only when the patch is whole, each its
+// own job, none touching another, and Restore Originals covering all. The
+// shader cache's sizes are in ShaderCacheSwitchTests.swift.
 
 private let preview = Sample.crossOverPreview
 
 /// The sample engine with CrossOver Preview's WINELOADER files, launcher,
-/// ntdll.so load command and video decoder as the test sets them, until a
-/// job changes them, and its blockers.
+/// ntdll.so load command, video decoder and shader cache as the test sets
+/// them, until a job changes them, and its blockers.
 private struct Hiding: PatchEngine {
     let inner: PreviewEngine
     let state: PatchState
@@ -22,6 +23,7 @@ private struct Hiding: PatchEngine {
     var videoDecoder: PatchState = .original
     var videoDecoderParts: [WinePart] = []
     var unknownSwitchFiles: [WinePart] = []
+    var shaderCache = ShaderCache(state: .original)
     var blockers: [Blocker] = []
 
     func listRunners() async throws -> [Runner] {
@@ -46,6 +48,7 @@ private struct Hiding: PatchEngine {
         if runner.videoDecoder == nil { runner.videoDecoder = videoDecoder }
         runner.videoDecoderParts = videoDecoderParts
         runner.unknownSwitchFiles = unknownSwitchFiles
+        if runner.shaderCache == nil { runner.shaderCache = shaderCache }
         runner.blockers = blockers
         return runner
     }
@@ -54,11 +57,13 @@ private struct Hiding: PatchEngine {
 @MainActor
 private func loaded(
     _ state: PatchState, launcherEnv: PatchState = .original, cpuFeatures: PatchState = .original,
-    videoDecoder: PatchState = .original, videoDecoderParts: [WinePart] = [], blockers: [Blocker] = []
+    videoDecoder: PatchState = .original, videoDecoderParts: [WinePart] = [],
+    shaderCache: ShaderCache = ShaderCache(state: .original), blockers: [Blocker] = []
 ) async -> AppModel {
     let engine = Hiding(
         inner: PreviewEngine(scenario: .typical, stepDelay: .zero), state: state, launcherEnv: launcherEnv,
-        cpuFeatures: cpuFeatures, videoDecoder: videoDecoder, videoDecoderParts: videoDecoderParts, blockers: blockers)
+        cpuFeatures: cpuFeatures, videoDecoder: videoDecoder, videoDecoderParts: videoDecoderParts,
+        shaderCache: shaderCache, blockers: blockers)
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     return model
@@ -85,6 +90,10 @@ private func loaded(_ section: PatchSection, _ state: PatchState, blockers: [Blo
     case .launcherEnv: await loaded(.original, launcherEnv: state, blockers: blockers)
     case .cpuFeatures: await loaded(.original, cpuFeatures: state, blockers: blockers)
     case .videoDecoder: await loaded(.original, videoDecoder: state, blockers: blockers)
+    case .shaderCache:
+        await loaded(
+            .original, shaderCache: ShaderCache(state: state, size: state == .patched ? .standard : nil),
+            blockers: blockers)
     case .wineloader, .wine, .gptk, .dxmt: await loaded(state, blockers: blockers)
     }
 }
@@ -241,6 +250,7 @@ private func others(_ section: PatchSection) -> [PatchSection] {
         model.plannedJobs().filter { AppModel.switchSections.contains(AppModel.section(of: $0)) } == [
             .setWineloaderHidden(runner: preview, hidden: true), .setLauncherEnv(runner: preview, on: true),
             .setCPUFeatures(runner: preview, on: true), .setVideoDecoder(runner: preview, on: true),
+            .setShaderCache(runner: preview, size: .standard),
         ])
     await model.apply()
     for section in AppModel.switchSections {
@@ -264,7 +274,9 @@ private func others(_ section: PatchSection) -> [PatchSection] {
 
 @Test(arguments: AppModel.switchSections)
 @MainActor func turningOneOffLeavesTheOthersOn(_ section: PatchSection) async throws {
-    let model = await loaded(.patched, launcherEnv: .patched, cpuFeatures: .patched, videoDecoder: .patched)
+    let model = await loaded(
+        .patched, launcherEnv: .patched, cpuFeatures: .patched, videoDecoder: .patched,
+        shaderCache: ShaderCache(state: .patched, size: .standard))
     model.setSwitchShown(false, section, for: try runner(model))
     await model.apply()
     #expect(model.switchState(section, of: try runner(model)) == .original)
@@ -425,7 +437,7 @@ private let noRoom = "ntdll.so: not supported yet, left as shipped. It has no ro
     (.partlyPatched, true, "Queued to fill in the CPU features Rosetta lacks."),
     (.patchedUnsigned, true, "Queued to fill in the CPU features Rosetta lacks."),
     (.patchedEarlierIdentity, true, "Queued to fill in the CPU features Rosetta lacks."),
-    (.patched, false, "Queued to stop filling in CPU features, putting back CrossOver's own ntdll.so."),
+    (.patched, false, "Queued to stop filling in CPU features."),
 ])
 @MainActor func turningTheCPUSwitchQueuesItsChangeAndTurningItBackDropsIt(
     _ state: PatchState, _ on: Bool, _ queued: String
@@ -554,7 +566,7 @@ private let noRoom = "ntdll.so: not supported yet, left as shipped. It has no ro
 @Test @MainActor func theCPUSwitchSitsInTheGameCompatibilityRow() async throws {
     let model = await loaded(.original)
     let crossOver = try runner(model)
-    #expect(AppModel.switchSections == [.wineloader, .launcherEnv, .cpuFeatures, .videoDecoder])
+    #expect(AppModel.switchSections == [.wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache])
     #expect(model.sections(of: crossOver).contains(.cpuFeatures))
     #expect(model.componentRows(of: crossOver) == [.wine, .wineloader, .gptk, .dxmt])
 }

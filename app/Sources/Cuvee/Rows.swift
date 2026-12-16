@@ -128,8 +128,13 @@ struct StateBadge: View {
     /// A Game compatibility switch's badge: as ``wine(_:as:)`` says it,
     /// except that a patch an earlier version of Cuvee wrote reads as that,
     /// since a switch's patch carries no identity.
-    static func gameSwitch(_ state: PatchState) -> StateBadge {
-        guard let words = AppModel.switchBadgeWords(state) else { return wine(state) }
+    /// `size` is the one a whole patch holds, where its switch has sizes.
+    static func gameSwitch(_ state: PatchState, size: String? = nil) -> StateBadge {
+        guard let words = AppModel.switchBadgeWords(state) else {
+            let badge = wine(state)
+            guard let size else { return badge }
+            return StateBadge(text: "\(badge.text), \(size)", symbol: badge.symbol, tint: badge.tint)
+        }
         // Only an earlier version's patch has words of its own, in the look
         // of Wine's earlier identity.
         return StateBadge(text: words, symbol: "arrow.triangle.2.circlepath", tint: .orange)

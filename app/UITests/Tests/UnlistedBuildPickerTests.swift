@@ -50,7 +50,7 @@ final class UnlistedBuildPickerTests: UITestCase {
 
     /// Opens `picker` and chooses the item whose title starts with `title`.
     private func choose(_ title: String, in picker: XCUIElement, of app: XCUIApplication) {
-        picker.click()
+        clickInView(picker, in: app)
         let item = app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", title)).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: Self.timeout), "the Build menu has no \(title)")
         item.click()

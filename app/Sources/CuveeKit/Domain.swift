@@ -403,6 +403,9 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// know, with its reason, for the Log; a switch's own state says the
     /// first in plain words.
     public var unknownSwitchFiles: [WinePart]
+    /// The larger cache of compiled shaders, as the engine found it. Nil
+    /// where Cuvee offers no such patch: Yaagl.
+    public var shaderCache: ShaderCache?
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
     /// True when the user picked it by hand rather than it being found.
@@ -438,6 +441,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         videoDecoder: PatchState? = nil,
         videoDecoderParts: [WinePart] = [],
         unknownSwitchFiles: [WinePart] = [],
+        shaderCache: ShaderCache? = nil,
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
     ) {
@@ -470,6 +474,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.videoDecoder = videoDecoder
         self.videoDecoderParts = videoDecoderParts
         self.unknownSwitchFiles = unknownSwitchFiles
+        self.shaderCache = shaderCache
         self.blockers = blockers
         self.pickedByHand = pickedByHand
     }

@@ -137,8 +137,25 @@ enum InfoText {
         fire. Each instruction it runs costs about 18 µs, and a breakpoint makes the code on its \
         page slow. Arm bottles are not affected.
 
-        Until a change is queued, the switch shows what ntdll.so holds now. Turning it off puts \
-        CrossOver's own ntdll.so back, keeping WINELOADER hidden if it is, and removes the library.
+        Until a change is queued, the switch shows what ntdll.so holds now. Turning it off takes its \
+        changes out of ntdll.so and keeps what the other switches changed there. The library goes \
+        too, unless Keep more compiled shaders still uses it.
+        """
+
+    static let shaderCache = """
+        macOS keeps at most 1 GB of compiled shaders for each game. A game that needs more compiles \
+        the rest again on every launch, which can take minutes. A game that needs less gains nothing.
+
+        With Keep more compiled shaders turned on, each game in this CrossOver's bottles, Intel and \
+        Arm, can keep up to the size picked here. That is a limit, not space taken up front, but \
+        games then use more of your disk. The first launch still compiles everything.
+
+        Cuvee adds a load command for its own library to CrossOver's ntdll.so, signed again. The \
+        library raises the limit inside the running game; no file of macOS changes. Anti-cheat may \
+        object to a setting changed in the running game.
+
+        Until a change is queued, the switch and the size show what the files hold now. Turning it \
+        off brings back macOS's own 1 GB, and larger caches are cut down to it.
         """
 
     static let videoDecoder = """

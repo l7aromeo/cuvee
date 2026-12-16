@@ -1,14 +1,21 @@
 import Foundation
 
-/// What a Game compatibility switch is to be.
+/// What a Game compatibility switch is to be. The shader cache is on up to
+/// a size, the others just on.
 enum SwitchChoice: Sendable, Hashable {
     case off, on
+    case upTo(ShaderCacheSize)
+
+    var size: ShaderCacheSize? {
+        if case .upTo(let size) = self { size } else { nil }
+    }
 }
 
 /// The switches of a CrossOver's Game compatibility row, each a patch of
 /// CrossOver's own files: hiding WINELOADER from games, starting launcher
 /// apps with the bottle's variables, filling in the CPU features Rosetta
-/// lacks, and fixing black in-game videos. A switch reads on only when its
+/// lacks, fixing black in-game videos, and keeping more compiled shaders,
+/// whose size is in ShaderCacheSwitch.swift. A switch reads on only when its
 /// patch is whole (its badge reads Patched); turning it away from what the
 /// disk holds queues the change as a row is ticked, and turning it back
 /// drops it. Partly patched and Not signed read off, so turning it on
@@ -21,7 +28,7 @@ enum SwitchChoice: Sendable, Hashable {
 extension AppModel {
     /// The sections the Game compatibility row shows as switches, in order.
     nonisolated public static let switchSections: [PatchSection] = [
-        .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder,
+        .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache,
     ]
 
     /// What the disk holds of `section`'s patch in `runner`; nil where the
@@ -32,15 +39,18 @@ extension AppModel {
         case .launcherEnv: runner.launcherEnv
         case .cpuFeatures: runner.cpuFeatures
         case .videoDecoder: runner.videoDecoder
+        case .shaderCache: runner.shaderCache?.state
         case .wine, .gptk, .dxmt: nil
         }
     }
 
-    /// The files of `section`'s patch the switch leaves as shipped, as
-    /// builds Cuvee does not support yet, while it changes the rest, each in
-    /// one plain line. None where the switch itself has nothing to change,
-    /// which its own line says.
+    /// What `section`'s switch leaves as shipped while it changes the rest,
+    /// each in one plain line: a file of a build Cuvee does not support yet,
+    /// or a kind of bottle the larger shader cache does not reach. None
+    /// where the switch itself has nothing to change, which its own line
+    /// says.
     public func switchLeftAsShipped(_ section: PatchSection, of runner: Runner) -> [String] {
+        if section == .shaderCache { return runner.shaderCache?.leftOutLines ?? [] }
         guard section == .videoDecoder else { return [] }
         switch runner.videoDecoder {
         case .unsupported?, .missing?, nil: return []
@@ -53,21 +63,32 @@ extension AppModel {
     /// What the disk holds of `section`'s switch: on only where its patch is
     /// whole.
     func switchOnDisk(_ section: PatchSection, _ runner: Runner) -> SwitchChoice {
-        switchState(section, of: runner) == .patched ? .on : .off
+        if section == .shaderCache { return shaderCacheOnDisk(runner) }
+        return switchState(section, of: runner) == .patched ? .on : .off
+    }
+
+    /// What turning the switch to `on` asks for.
+    func switchChoice(on: Bool, _ section: PatchSection, for runner: Runner) -> SwitchChoice {
+        guard on else { return .off }
+        return section == .shaderCache ? .upTo(shaderCacheSizeToQueue(for: runner)) : .on
     }
 
     /// What the change to `runner` makes: the queued choice, or the one
     /// turning the switch would queue.
     func switchTarget(_ section: PatchSection, of runner: Runner) -> SwitchChoice {
         switchChoices[ResultKey(section, runner.path)]
-            ?? (switchOnDisk(section, runner) == .off ? .on : .off)
+            ?? switchChoice(on: switchOnDisk(section, runner) == .off, section, for: runner)
     }
 
-    /// The switch's position: the queued change while one is, otherwise
+    /// What the window shows: the queued change while one is, otherwise
     /// what the disk holds.
+    func switchChoiceShown(_ section: PatchSection, for runner: Runner) -> SwitchChoice {
+        isSelected(runner.path, in: section) ? switchTarget(section, of: runner) : switchOnDisk(section, runner)
+    }
+
+    /// The switch's position.
     public func switchShown(_ section: PatchSection, for runner: Runner) -> Bool {
-        (isSelected(runner.path, in: section) ? switchTarget(section, of: runner) : switchOnDisk(section, runner))
-            != .off
+        switchChoiceShown(section, for: runner) != .off
     }
 
     /// Why the switch cannot be turned now; nil when it can.
@@ -88,7 +109,15 @@ extension AppModel {
     /// turn back to the disk drops it.
     public func setSwitchShown(_ on: Bool, _ section: PatchSection, for runner: Runner) {
         guard on != switchShown(section, for: runner), canChangeSwitch(section, for: runner) else { return }
-        setSelected(on != (switchOnDisk(section, runner) != .off), runner.path, in: section)
+        choose(switchChoice(on: on, section, for: runner), section, for: runner)
+    }
+
+    /// Queues `choice` on `runner`, or drops its change where the disk
+    /// already holds it.
+    func choose(_ choice: SwitchChoice, _ section: PatchSection, for runner: Runner) {
+        let queues = choice != switchOnDisk(section, runner)
+        setSelected(queues, runner.path, in: section)
+        if queues { switchChoices[ResultKey(section, runner.path)] = choice }
     }
 
     /// Drops each queued change whose choice the disk meanwhile holds.
@@ -104,6 +133,7 @@ extension AppModel {
     /// What turning the switch does to `runner`, as its queued line says
     /// it; unavailable, with why, where the switch cannot be turned.
     func switchEligibility(_ section: PatchSection, of runner: Runner) -> Eligibility {
+        if section == .shaderCache { return shaderCacheEligibility(of: runner) }
         let words = SwitchWords(section)
         switch switchState(section, of: runner) {
         case nil: return .unavailable(words.crossOverOnly)
@@ -117,12 +147,14 @@ extension AppModel {
 
     /// The job the queued switch runs on `runner`.
     func switchJob(_ section: PatchSection, of runner: Runner) -> Job? {
-        let on = switchTarget(section, of: runner) != .off
+        let target = switchTarget(section, of: runner)
+        let on = target != .off
         return switch section {
         case .wineloader: .setWineloaderHidden(runner: runner.path, hidden: on)
         case .launcherEnv: .setLauncherEnv(runner: runner.path, on: on)
         case .cpuFeatures: .setCPUFeatures(runner: runner.path, on: on)
         case .videoDecoder: .setVideoDecoder(runner: runner.path, on: on)
+        case .shaderCache: .setShaderCache(runner: runner.path, size: target.size)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -135,6 +167,7 @@ extension AppModel {
         case .launcherEnv: .setLauncherEnv(runner: runner, on: false)
         case .cpuFeatures: .setCPUFeatures(runner: runner, on: false)
         case .videoDecoder: .setVideoDecoder(runner: runner, on: false)
+        case .shaderCache: .setShaderCache(runner: runner, size: nil)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -146,6 +179,12 @@ extension AppModel {
         case .patched?, .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: true
         case .original?, .unsupported?, .missing?, nil: false
         }
+    }
+
+    /// The size a whole patch holds, which its badge says beside its state;
+    /// nil for a switch without one.
+    public func switchSizeOnDisk(_ section: PatchSection, of runner: Runner) -> String? {
+        section == .shaderCache ? switchOnDisk(section, runner).size?.title : nil
     }
 
     /// What a switch's badge says where Wine's words do not fit: a patch an
@@ -166,7 +205,8 @@ extension AppModel {
     nonisolated public static let videoDecoderNotFound = "Its video decoder, winegstreamer.dll, was not found."
 }
 
-/// What a switch's lines say, by section.
+/// What a switch's lines say, by section. The shader cache's lines name
+/// sizes, so they are made in ShaderCacheSwitch.swift.
 private struct SwitchWords {
     let turnOn, turnOff, complete, crossOverOnly, notFound: String
 
@@ -180,7 +220,7 @@ private struct SwitchWords {
             notFound = AppModel.launcherEnvNotFound
         case .cpuFeatures:
             turnOn = "fill in the CPU features Rosetta lacks"
-            turnOff = "stop filling in CPU features, putting back CrossOver's own ntdll.so"
+            turnOff = "stop filling in CPU features"
             complete = turnOn
             crossOverOnly = AppModel.cpuFeaturesCrossOverOnly
             notFound = AppModel.cpuFeaturesNotFound
@@ -190,7 +230,7 @@ private struct SwitchWords {
             complete = turnOn
             crossOverOnly = AppModel.videoDecoderCrossOverOnly
             notFound = AppModel.videoDecoderNotFound
-        case .wineloader, .wine, .gptk, .dxmt:
+        case .wineloader, .shaderCache, .wine, .gptk, .dxmt:
             turnOn = "hide WINELOADER from games"
             turnOff = "show WINELOADER to games again, putting back CrossOver's own files"
             complete = "hide WINELOADER from games in every file"

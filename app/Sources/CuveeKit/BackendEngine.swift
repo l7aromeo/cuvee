@@ -410,6 +410,18 @@ public struct BackendEngine: PatchEngine {
                     }
                     Self.yieldNotes(of: report, to: continuation)
                 }
+            case .setShaderCache(let runner, let size):
+                let runner = Self.path(of: runner)
+                work = {
+                    var report = try engine.setShaderCache(
+                        runner: runner, sizeMib: size.map { UInt32($0.mebibytes) }, listener: listener)
+                    // The row always says which kind of bottle is left out,
+                    // so the run's own line does not repeat it.
+                    report.runner.wine.files.removeAll {
+                        if case .unrecognised = $0.after { true } else { false }
+                    }
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
@@ -756,6 +768,7 @@ extension BackendEngine {
             videoDecoder: runner.videoDecoder.map(videoDecoder),
             videoDecoderParts: runner.videoDecoder?.files.map { WinePart($0.label, part($0.after)) } ?? [],
             unknownSwitchFiles: [runner.wineloader, runner.launcherEnv].flatMap { unknownFiles($0?.files ?? []) },
+            shaderCache: runner.shaderCache.map(shaderCache),
             blockers: runner.blockers.map(blocker)
         )
     }
@@ -1037,6 +1050,33 @@ extension BackendEngine {
     static func videoDecoder(_ report: PatchReport) -> PatchState {
         guard let x86 = report.files.first, case .unrecognised = x86.after else { return state(report.summary) }
         return .unsupported(reason: "\(x86.label): \(UnsupportedPart.leftAsShipped)")
+    }
+
+    /// The larger shader cache. Where a file of CrossOver's keeps every
+    /// bottle from it, its state reads as the one line that says why; where
+    /// only this Mac's Metal does, CrossOver's files are still its own.
+    static func shaderCache(_ found: CuveeBackend.ShaderCache) -> ShaderCache {
+        var cache = ShaderCache(
+            state: state(found.report.summary), size: found.sizeMib.map { ShaderCacheSize(mebibytes: Int($0)) },
+            intel: cover(found.intel), arm: cover(found.arm), freeBytes: found.freeBytes)
+        if case .unsupported = cache.state, let why = cache.unavailable {
+            cache.state = cache.onlyMetalIsInTheWay ? .original : .unsupported(reason: why)
+        }
+        return cache
+    }
+
+    private static func cover(_ cover: ShaderCacheCover) -> ShaderCache.Cover {
+        switch cover {
+        case .covered: .covered
+        case .absent: .absent
+        case .leftOut(let why):
+            switch why {
+            case .noRoom: .leftOut(.noRoom)
+            case .unknownFile(let file, let reason): .leftOut(.unknownFile(file: file, reason: reason))
+            case .limitNotFound(let reason): .leftOut(.limitNotFound(reason: reason))
+            case .notChecked(let reason): .leftOut(.notChecked(reason: reason))
+            }
+        }
     }
 
     static func state(_ summary: PatchSummary) -> PatchState {

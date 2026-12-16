@@ -64,6 +64,17 @@ public enum AccessibilityID {
     public static let videoDecoderBadge = "runner-page.video-decoder-badge"
     /// The line under that switch.
     public static let videoDecoderLine = "runner-page.video-decoder-line"
+    /// A CrossOver's switch that keeps more compiled shaders, in its Game
+    /// compatibility row.
+    public static let shaderCacheSwitch = "runner-page.shader-cache"
+    /// That switch's badge: what the engine read from disk.
+    public static let shaderCacheBadge = "runner-page.shader-cache-badge"
+    /// The line under that switch.
+    public static let shaderCacheLine = "runner-page.shader-cache-line"
+    /// The size under that switch, shown while it is on.
+    public static let shaderCacheSize = "runner-page.shader-cache-size"
+    /// A warning under that switch: no effect any more, or little space.
+    public static let shaderCacheWarning = "runner-page.shader-cache-warning"
     /// The line under a Game compatibility switch naming a file of a build
     /// Cuvee does not support, which the switch leaves as shipped.
     public static let switchLeftAsShipped = "runner-page.switch-left-as-shipped"
