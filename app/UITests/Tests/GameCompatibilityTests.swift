@@ -69,6 +69,21 @@ final class GameCompatibilityTests: UITestCase {
         XCTAssertEqual(tops, tops.sorted(), "the switches are not in the row's order")
     }
 
+    /// Each switch stands before its text, so they share one left edge
+    /// however long their texts are, and DXMT's Direct3D 12 shares it too.
+    func testEverySwitchStartsAtTheSameEdge() throws {
+        let app = try launchListed()
+        let row = try openRow(of: Self.preview, in: app)
+        let direct3D12 = app.descendants(matching: .any).identified(AccessibilityID.dxmtD3D12Switch)
+        XCTAssertTrue(direct3D12.waitForExistence(timeout: Self.timeout), "no Direct3D 12 switch")
+        let edge = direct3D12.frame.minX
+        for item in Self.all {
+            let toggle = row.descendants(matching: .any).identified(item.toggle)
+            XCTAssertEqual(
+                toggle.frame.minX, edge, accuracy: Self.edgeSlack, "\(item.name) starts at an edge of its own")
+        }
+    }
+
     func testAllAreOnAndPatchedWhereCuveeChangedThem() throws {
         let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
         let row = try openRow(of: Self.preview, in: app)

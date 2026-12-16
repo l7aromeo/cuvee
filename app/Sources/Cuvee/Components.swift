@@ -345,31 +345,27 @@ struct DXMTControls: View {
     /// what that change does. Turning it away from the disk queues DXMT on
     /// this page's runner. When the chosen build cannot take it, why and
     /// the way to a build that can.
-    @ViewBuilder private var d3d12: some View {
-        HStack(spacing: 8) {
-            Toggle(
-                "Direct3D 12",
-                isOn: Binding(
-                    get: { model.dxmtD3D12Shown(for: runner) }, set: { model.pickDXMTD3D12($0, for: runner) })
-            )
-            .toggleStyle(.switch)
-            .disabled(!model.canPickDXMTD3D12(for: runner))
-            // Named outright: a switch's title is a separate text, which
-            // VoiceOver finds but the switch itself does not carry.
-            .accessibilityLabel("Direct3D 12")
-            .accessibilityHint(model.dxmtD3D12Hint(for: runner) ?? "")
-            .accessibilityIdentifier(AccessibilityID.dxmtD3D12Switch)
-            InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
-        }
-        if case .unavailable(let reason) = model.dxmtD3D12Eligibility(for: runner) {
-            HStack(alignment: .firstTextBaseline) {
-                Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
-                Spacer()
-                if let build = model.dxmtD3D12Build(for: runner) {
-                    Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build(for: runner) }
-                        .controlSize(.small)
-                        .disabled(model.run.isRunning)
-                        .help("Choose \(build.shortName), the newest build of main with Direct3D 12, and turn it on.")
+    private var d3d12: some View {
+        SwitchRow(
+            title: "Direct3D 12", info: InfoText.dxmtD3D12,
+            isOn: Binding(
+                get: { model.dxmtD3D12Shown(for: runner) }, set: { model.pickDXMTD3D12($0, for: runner) }),
+            isHeld: !model.canPickDXMTD3D12(for: runner), hint: model.dxmtD3D12Hint(for: runner),
+            identifier: AccessibilityID.dxmtD3D12Switch
+        ) {
+        } lines: {
+            if case .unavailable(let reason) = model.dxmtD3D12Eligibility(for: runner) {
+                HStack(alignment: .firstTextBaseline) {
+                    Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                    Spacer()
+                    if let build = model.dxmtD3D12Build(for: runner) {
+                        Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build(for: runner) }
+                            .controlSize(.small)
+                            .disabled(model.run.isRunning)
+                            .help(
+                                "Choose \(build.shortName), the newest build of main with Direct3D 12, and turn it on."
+                            )
+                    }
                 }
             }
         }
@@ -539,28 +535,18 @@ struct RunnerSwitch: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Toggle(
-                    title,
-                    isOn: Binding(
-                        get: { model.switchShown(section, for: runner) },
-                        set: { model.setSwitchShown($0, section, for: runner) })
-                )
-                .toggleStyle(.switch)
-                // A queued change can always be turned back.
-                .disabled(isQueued ? model.run.isRunning : hint != nil)
-                // Named outright: a switch's title is a separate text, which
-                // VoiceOver finds but the switch itself does not carry.
-                .accessibilityLabel(title)
-                .accessibilityHint(hint ?? "")
-                .accessibilityIdentifier(ids.toggle)
-                InfoButton(subject: title, text: info)
-                Spacer(minLength: 12)
-                badge.accessibilityIdentifier(ids.badge)
-            }
+        SwitchRow(
+            title: title, info: info,
+            isOn: Binding(
+                get: { model.switchShown(section, for: runner) },
+                set: { model.setSwitchShown($0, section, for: runner) }),
+            // A queued change can always be turned back.
+            isHeld: isQueued ? model.run.isRunning : hint != nil, hint: hint, identifier: ids.toggle
+        ) {
+            badge.accessibilityIdentifier(ids.badge)
+        } lines: {
             // A note insets its symbol past a checkbox; here the symbol
-            // lines up with the switch.
+            // lines up with the title.
             if let line {
                 line.padding(.leading, -22)
                     .accessibilityElement(children: .contain)
