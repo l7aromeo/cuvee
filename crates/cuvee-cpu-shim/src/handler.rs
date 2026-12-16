@@ -13,8 +13,11 @@ use cuvee_cpu::fault::{self, Illegal, trap};
 use cuvee_cpu::insn::{self, Accesses, FaultingAccess, MAX_INSTRUCTION_LEN, Registers};
 use cuvee_cpu::memory::{PAGE_SIZE, Protection, page_of};
 
-use crate::darwin::{self, MachineContext};
-use crate::state;
+use crate::{darwin, state};
+
+/// The machine context a SA_SIGINFO handler gets: exception state, thread
+/// state, float state.
+type MachineContext = libc::__darwin_mcontext64;
 
 /// The signals the handler sits in front of.
 const SIGNALS: [i32; 4] = [libc::SIGILL, libc::SIGSEGV, libc::SIGBUS, libc::SIGTRAP];
@@ -49,7 +52,7 @@ pub(crate) static REAL_MPROTECT: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static REAL_MMAP: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static REAL_MUNMAP: AtomicUsize = AtomicUsize::new(0);
 
-/// Counts for `CUVEE_CPU_TRACE`.
+/// Counts for `CUVEE_TRACE`.
 pub(crate) static RAN: AtomicU64 = AtomicU64::new(0);
 pub(crate) static HITS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static STEPS: AtomicU64 = AtomicU64::new(0);

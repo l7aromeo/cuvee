@@ -58,7 +58,7 @@ _periphery: ffi
     cd app && periphery scan
 
 # Everything a pull request must pass; CI runs exactly this.
-check: check-workflow-tools lint test app-test check-changelog cpu-dylib
+check: check-workflow-tools lint test app-test check-changelog check-cpu-dylib
 
 # The action that installs the tools `just check` needs beyond the runner
 # image, which CI's Check job and the release job both use.
@@ -119,10 +119,10 @@ sample-disk scenario:
 sample-disks:
     cargo run -q -p xtask -- sample-disks
 
-# Rewrites THIRD_PARTY_NOTICES.txt from what the app links and cuvee.dylib
-# holds. Run after any change to Cargo.lock or the app's Swift packages.
+# Rewrites THIRD_PARTY_NOTICES.txt from what the app links and what the
+# programs `just cpu-dylib` builds hold. Run after any change to Cargo.lock or the app's Swift packages.
 # Needs cargo-about.
-[doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links and cuvee.dylib holds.")]
+[doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links and carries.")]
 notices: (_notices "THIRD_PARTY_NOTICES.txt")
 
 # The Swift packages the app links, as SwiftPM pins them.
@@ -187,8 +187,8 @@ _notices output:
             printf '\n'
         } >> "{{output}}"
     done
-    # cuvee.dylib, built apart from the engine, ships in the app too, and
-    # its own section comes last.
+    # What `just cpu-dylib` builds, apart from the engine, ships in the app
+    # too, and its own section comes last.
     cargo about generate --locked --fail -c about.toml -m crates/cuvee-cpu-shim/Cargo.toml about-cpu-dylib.hbs | tr -d '\r' >> "{{output}}"
 
 # How many mutants `just mutants` tests at a time: CARGO_MUTANTS_JOBS when it
@@ -238,40 +238,115 @@ ffi profile="debug":
 # under Rosetta, and the library loads into it.
 cpu_dylib_target := "x86_64-apple-darwin"
 
-# Where `just cpu-dylib` leaves cuvee.dylib.
-cpu_dylib := "target/" + cpu_dylib_target + "/shim/cuvee.dylib"
+# The target of the same library for CrossOver's arm64 Wine.
+arm_dylib_target := "aarch64-apple-darwin"
 
-# Builds cuvee.dylib, the library the CPU switch installs beside CrossOver's
-# ntdll.so, which loads it by the name `@loader_path/cuvee.dylib`; the build
-# fails when the library names itself otherwise, or, with a hint, when Rust
-# lacks the target. The `shim` profile aborts on a panic, which must not
-# unwind through Wine. It ships in the app, so the paths rustc writes are
-# renamed as in `_build-ffi`.
-[doc("Builds cuvee.dylib, the library the CPU switch installs.")]
+# Where `just cpu-dylib` leaves what it builds, by the names the app carries.
+cpu_dylib := "target/shim/cuvee.dylib"
+arm_dylib := "target/shim/cuvee-arm64.dylib"
+metal_check := "target/shim/cuvee-metal-check"
+
+# Builds what the app carries for CrossOver's Wine:
+# - cuvee.dylib, the library the engine installs beside the x86_64 ntdll.so,
+#   which loads it by the name `@loader_path/cuvee.dylib`;
+# - cuvee-arm64.dylib, which it installs beside the arm64 ntdll.so as `cv`,
+#   loaded as `@loader_path/cv`: that ntdll.so has room for a short name only;
+# - cuvee-metal-check, for both processors, which says whether Metal's shader
+#   cache can be made larger on this Mac.
+#
+# The build fails when a library names itself otherwise, or, with a hint,
+# when Rust lacks a target. The `shim` profile aborts on a panic, which must
+# not unwind through Wine. They ship in the app, so the paths rustc writes
+# are renamed as in `_build-ffi`.
+[doc("Builds the libraries the engine installs into Wine, and the Metal check.")]
 cpu-dylib:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ ! -d "$(rustc --print sysroot)/lib/rustlib/{{cpu_dylib_target}}" ]; then
-        echo "cuvee.dylib needs Rust's {{cpu_dylib_target}} target: rustup target add {{cpu_dylib_target}}" >&2
-        exit 1
-    fi
     remap() { printf -- '--remap-path-prefix=%s=%s' "$1" "$2"; }
     flags="$(remap "${CARGO_HOME:-$HOME/.cargo}" /cargo)"$'\x1f'"$(remap "${RUSTUP_HOME:-$HOME/.rustup}" /rustup)"$'\x1f'"$(remap "{{justfile_directory()}}" /cuvee)"
-    CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p cuvee-cpu-shim --profile shim --target {{cpu_dylib_target}}
-    cp target/{{cpu_dylib_target}}/shim/libcuvee_cpu_shim.dylib {{cpu_dylib}}
-    name="$(otool -l {{cpu_dylib}} | awk '/cmd LC_ID_DYLIB/ { getline; getline; print $2 }')"
-    if [ "$name" != "@loader_path/cuvee.dylib" ]; then echo "{{cpu_dylib}} names itself $name, not @loader_path/cuvee.dylib" >&2; exit 1; fi
-    echo "{{cpu_dylib}} names itself $name"
+    mkdir -p target/shim
+    # The library built for target $1 goes to $2 and must name itself $3.
+    build() {
+        if [ ! -d "$(rustc --print sysroot)/lib/rustlib/$1" ]; then
+            echo "$2 needs Rust's $1 target: rustup target add $1" >&2
+            exit 1
+        fi
+        CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p cuvee-cpu-shim --profile shim --target "$1"
+        cp "target/$1/shim/libcuvee_cpu_shim.dylib" "$2"
+        name="$(otool -l "$2" | awk '/cmd LC_ID_DYLIB/ { getline; getline; print $2 }')"
+        if [ "$name" != "$3" ]; then echo "$2 names itself $name, not $3" >&2; exit 1; fi
+        echo "$2 names itself $name"
+    }
+    build {{cpu_dylib_target}} {{cpu_dylib}} @loader_path/cuvee.dylib
+    build {{arm_dylib_target}} {{arm_dylib}} @loader_path/cv
+    lipo -create -output {{metal_check}} \
+        target/{{cpu_dylib_target}}/shim/cuvee-metal-check target/{{arm_dylib_target}}/shim/cuvee-metal-check
 
-# Puts cuvee.dylib where the engine of a `swift build` or `swift run` app
-# looks for it: Frameworks beside the folder holding the executable, as in
-# an app's Contents. `configuration` is SwiftPM's debug or release.
+# Checks on the built libraries that each part runs only when cuvee.conf names
+# it. Each library is loaded into cuvee-metal-check, beside a cuvee.conf of
+# each kind. The program finds Metal's pointer (exit 0) unless the shader part
+# has put its own function there (exit 1), and the CPU part says under
+# CUVEE_TRACE that it ran. Where the program cannot find the pointer even
+# without a library, or the Mac cannot run x86_64 code, what that leaves
+# unchecked is said.
+[doc("Checks that each part of the built libraries runs only when asked to.")]
+check-cpu-dylib: cpu-dylib
+    #!/usr/bin/env bash
+    set -euo pipefail
+    folder="$(mktemp -d)"
+    trap 'rm -rf "$folder"' EXIT
+    problems=0
+    # Runs the check program as processor $1 with the library beside a
+    # cuvee.conf that says $2, or none when it is "none". The program must
+    # exit $3, and the CPU part must have run when $4 is "cpu".
+    expect() {
+        rm -f "$folder/cuvee.conf"
+        if [ "$2" != none ]; then printf "$2" > "$folder/cuvee.conf"; fi
+        status=0
+        /usr/bin/arch "-$1" /usr/bin/env CUVEE_TRACE=1 DYLD_INSERT_LIBRARIES="$folder/library" \
+            {{metal_check}} > "$folder/out" 2> "$folder/err" || status=$?
+        ran=none
+        if grep -q '^cuvee: features' "$folder/err"; then ran=cpu; fi
+        if [ "$status" != "$3" ] || [ "$ran" != "$4" ]; then
+            echo "$1, cuvee.conf $2: exit $status and CPU part $ran, not $3 and $4" >&2
+            cat "$folder/out" "$folder/err" >&2
+            problems=1
+        else
+            echo "$1, cuvee.conf $2: exit $status, CPU part $ran"
+        fi
+    }
+    for processor in x86_64 arm64; do
+        if ! /usr/bin/arch "-$processor" /usr/bin/true 2> /dev/null; then
+            echo "$processor: skipped, this Mac cannot run it"
+            continue
+        fi
+        # What the program exits with while the shader part is off.
+        off=0
+        reason="$(/usr/bin/arch "-$processor" {{metal_check}})" || off=$?
+        if [ "$off" != 0 ]; then echo "$processor: the shader part is not checked, as it cannot work here: $reason"; fi
+        # The arm64 library has no CPU part to turn on.
+        if [ "$processor" = x86_64 ]; then library={{cpu_dylib}}; cpu=cpu; else library={{arm_dylib}}; cpu=none; fi
+        cp "$library" "$folder/library"
+        expect "$processor" none "$off" none
+        expect "$processor" 'another=on\n' "$off" none
+        expect "$processor" 'shader_cache_mib=1024\n' "$off" none
+        expect "$processor" 'shader_cache_mib=10240\n' 1 none
+        expect "$processor" 'cpu_features=on\n' "$off" "$cpu"
+        expect "$processor" 'cpu_features=on\nshader_cache_mib=10240\n' 1 "$cpu"
+    done
+    exit "$problems"
+
+# Puts what `just cpu-dylib` builds where the engine of a `swift build` or
+# `swift run` app looks for it: Frameworks and Helpers beside the folder
+# holding the executable, as in an app's Contents. `configuration` is
+# SwiftPM's debug or release.
 _place-cpu-dylib configuration="debug": cpu-dylib
     #!/usr/bin/env bash
     set -euo pipefail
-    bin="$(swift build --package-path app -c {{configuration}} --show-bin-path)"
-    mkdir -p "$bin/../Frameworks"
-    cp {{cpu_dylib}} "$bin/../Frameworks/cuvee.dylib"
+    contents="$(swift build --package-path app -c {{configuration}} --show-bin-path)/.."
+    mkdir -p "$contents/Frameworks" "$contents/Helpers"
+    cp {{cpu_dylib}} {{arm_dylib}} "$contents/Frameworks/"
+    cp {{metal_check}} "$contents/Helpers/"
 
 # Builds the engine library. A release build ships, so the paths rustc writes
 # into it, such as panic locations, are renamed: the Cargo and rustup homes
@@ -293,8 +368,8 @@ _build-ffi profile:
         *) echo "profile is debug or release" >&2; exit 1 ;;
     esac
 
-# Builds the Swift app against a fresh Rust build, with cuvee.dylib where
-# its engine looks.
+# Builds the Swift app against a fresh Rust build, with the libraries for
+# Wine where its engine looks.
 app: ffi _place-cpu-dylib
     swift build --package-path app
 
@@ -552,10 +627,11 @@ bundle identity="" keychain="": (ffi "release") cpu-dylib
             ditto "$framework" "build/staging/Cuvee.app/Contents/Frameworks/$(basename "$framework")"
         fi
     done
-    # cuvee.dylib, which the engine installs into a runner when its CPU
-    # switch turns on, sits there too; nothing links it.
-    mkdir -p build/staging/Cuvee.app/Contents/Frameworks
-    cp {{cpu_dylib}} build/staging/Cuvee.app/Contents/Frameworks/cuvee.dylib
+    # The libraries the engine installs into a runner sit there too; nothing
+    # links them. The program that checks Metal for it is a helper.
+    mkdir -p build/staging/Cuvee.app/Contents/Frameworks build/staging/Cuvee.app/Contents/Helpers
+    cp {{cpu_dylib}} {{arm_dylib}} build/staging/Cuvee.app/Contents/Frameworks/
+    cp {{metal_check}} build/staging/Cuvee.app/Contents/Helpers/
     # The executable looks for them there. SwiftPM's search paths outside
     # the system point into the build machine's toolchains, which name the
     # builder's home folder and which an installed app has no use for, so
@@ -624,9 +700,10 @@ bundle identity="" keychain="": (ffi "release") cpu-dylib
 # Code inside the app is signed first, innermost first, because a signature
 # seals the signatures of the code it contains: each framework's helpers
 # (Sparkle's XPC services, Updater.app and Autoupdate), then the framework,
-# then loose libraries such as cuvee.dylib, then the app. A helper keeps the
-# entitlements it was built with, such as the downloader's sandbox. The app
-# gets Cuvee's own entitlements.
+# then loose libraries such as cuvee.dylib and Cuvee's own helper programs,
+# then the app. A framework's helper keeps the entitlements it was built
+# with, such as the downloader's sandbox. The app gets Cuvee's own
+# entitlements.
 _sign app identity keychain:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -646,8 +723,8 @@ _sign app identity keychain:
         done
         sign "$framework"
     done
-    for library in "{{app}}"/Contents/Frameworks/*.dylib; do
-        if [ -e "$library" ]; then sign "$library"; fi
+    for code in "{{app}}"/Contents/Frameworks/*.dylib "{{app}}"/Contents/Helpers/*; do
+        if [ -e "$code" ]; then sign "$code"; fi
     done
     sign --entitlements "{{app_entitlements}}" "{{app}}"
     codesign --verify --deep --strict "{{app}}"

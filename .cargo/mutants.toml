@@ -8,8 +8,9 @@ test_tool = "nextest"
 
 # uniffi-bindgen is UniFFI's generator behind a two-line main; there is
 # nothing of ours in it to test. cuvee-cpu-shim only reads and writes the
-# process it is loaded into, inside Wine under Rosetta, where no test runs:
-# every decision it carries out is cuvee-cpu's, which is mutation-tested.
+# process it is loaded into, inside Wine, where no test runs: every decision
+# it carries out is cuvee-cpu's, which is mutation-tested. `just
+# check-cpu-dylib` checks on the built libraries which parts run.
 exclude_globs = ["crates/uniffi-bindgen/**", "crates/cuvee-cpu-shim/**"]
 exclude_re = [
     # net::tls::Tls has a Debug only because ureq's Transport requires one.

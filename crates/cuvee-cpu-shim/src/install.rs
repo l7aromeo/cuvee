@@ -1,15 +1,15 @@
-//! What the library does when `ntdll.so` loads it, before Wine's own code
-//! runs: announce the features, put the handler and the hooks in place.
+//! Starts the CPU part, before Wine's own code runs: announces the features
+//! and puts the handler and the hooks in place.
 
 use std::ffi::{CStr, c_char};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cuvee_cpu::cpuid::{self, IDENTIFYING_LEAVES, Row, TABLE_BYTES, TABLE_COUNT};
 use cuvee_cpu::memory::{PAGE_SIZE, Protection};
 use cuvee_cpu::service::{self, THUNK_LEN};
 
-use crate::darwin::{self, LoadCommand, Nlist, Section, SegmentCommand};
-use crate::{handler, hooks, state};
+use crate::image::{Image, LC_SEGMENT_64, SegmentCommand};
+use crate::{darwin, handler, hooks, start, state};
 
 /// The kernel's page size on Apple silicon. Rosetta's tables sit in its
 /// runtime's text, whose pages can be made writable only whole.
@@ -21,35 +21,19 @@ const ROSETTA_RUNTIME: &[u8] = b"/libRosettaRuntime";
 /// The library `cuvee.dylib` is loaded by.
 const NTDLL: &[u8] = b"/ntdll.so";
 
-/// `CUVEE_CPU_TRACE` set: say what was installed, and the counts at exit.
-static TRACE: AtomicBool = AtomicBool::new(false);
-
-/// The constructor dyld runs once `ntdll.so` and this library are bound,
-/// before `ntdll.so`'s own initialisers.
-#[used]
-// SAFETY: __mod_init_func holds pointers to `extern "C" fn()` that dyld calls
-// once at load; this is one.
-#[unsafe(link_section = "__DATA,__mod_init_func")]
-static CONSTRUCTOR: extern "C" fn() = constructor;
-
-extern "C" fn constructor() {
-    // A panic must not print from inside Wine; with panic = "abort" the
-    // process then ends.
-    std::panic::set_hook(Box::new(|_| {}));
-    TRACE.store(
-        std::env::var_os("CUVEE_CPU_TRACE").is_some(),
-        Ordering::Relaxed,
-    );
+/// Puts the CPU part in place. Called once, from the library's constructor,
+/// while the process has one thread.
+pub(crate) fn install() {
     cuvee_cpu::insn::prepare();
     state::keep_spare_slots();
     state::reserve_for_threads();
     let features = announce_features();
     let ntdll = find_ntdll();
     let (imports, services) = match ntdll {
-        Some(image) => (rebind_imports(image), hook_services(image)),
+        Some((image, name)) => (rebind_imports(image), hook_services(name)),
         None => (0, 0),
     };
-    if TRACE.load(Ordering::Relaxed) {
+    if start::tracing() {
         eprintln!(
             "cuvee: features {features}, ntdll.so {}, imports rebound {imports}, system calls hooked {services}",
             if ntdll.is_some() {
@@ -196,45 +180,80 @@ fn write_pointer(slot: *mut usize, value: usize) -> bool {
     }
 }
 
-/// An image loaded in the process.
-#[derive(Clone, Copy)]
-struct Image {
-    header: *const mach2::loader::mach_header_64,
-    slide: isize,
-    name: *const c_char,
-}
-
-/// The `ntdll.so` that loaded this library.
-fn find_ntdll() -> Option<Image> {
+/// The `ntdll.so` that loaded this library, and the name dyld has for it.
+fn find_ntdll() -> Option<(Image, *const c_char)> {
     // SAFETY: dyld's image list; each index below the count has a header,
-    // a slide and a NUL-terminated name.
+    // a slide and a NUL-terminated name. Wine never unloads `ntdll.so`.
     unsafe {
         (0..mach2::dyld::_dyld_image_count()).find_map(|i| {
             let name = mach2::dyld::_dyld_get_image_name(i);
             let ends = !name.is_null() && CStr::from_ptr(name).to_bytes().ends_with(NTDLL);
-            ends.then(|| Image {
-                header: mach2::dyld::_dyld_get_image_header(i).cast(),
-                slide: mach2::dyld::_dyld_get_image_vmaddr_slide(i),
-                name,
+            ends.then(|| {
+                let header = mach2::dyld::_dyld_get_image_header(i).cast();
+                let slide = mach2::dyld::_dyld_get_image_vmaddr_slide(i);
+                (Image::new(header, slide), name)
             })
         })
     }
 }
 
-/// The load commands of an image.
-fn load_commands(image: Image) -> impl Iterator<Item = *const LoadCommand> {
-    // SAFETY: dyld gave the header of a mapped image; its load commands
-    // follow it and `ncmds` counts them.
-    let count = unsafe { (*image.header).ncmds };
-    // SAFETY: as above.
-    let mut command = unsafe { image.header.add(1) }.cast::<LoadCommand>();
-    (0..count).map(move |_| {
-        let current = command;
-        // SAFETY: each command's `cmdsize` leads to the next.
-        command = unsafe { command.cast::<u8>().add((*command).cmdsize as usize) }.cast();
-        current
-    })
+/// `struct symtab_command` (`<mach-o/loader.h>`).
+#[repr(C)]
+struct SymtabCommand {
+    cmd: u32,
+    cmdsize: u32,
+    symoff: u32,
+    nsyms: u32,
+    stroff: u32,
+    strsize: u32,
 }
+
+/// `struct dysymtab_command`.
+#[repr(C)]
+struct DysymtabCommand {
+    cmd: u32,
+    cmdsize: u32,
+    ilocalsym: u32,
+    nlocalsym: u32,
+    iextdefsym: u32,
+    nextdefsym: u32,
+    iundefsym: u32,
+    nundefsym: u32,
+    tocoff: u32,
+    ntoc: u32,
+    modtaboff: u32,
+    nmodtab: u32,
+    extrefsymoff: u32,
+    nextrefsyms: u32,
+    indirectsymoff: u32,
+    nindirectsyms: u32,
+    extreloff: u32,
+    nextrel: u32,
+    locreloff: u32,
+    nlocrel: u32,
+}
+
+/// `struct nlist_64`.
+#[repr(C)]
+struct Nlist {
+    n_strx: u32,
+    n_type: u8,
+    n_sect: u8,
+    n_desc: u16,
+    n_value: u64,
+}
+
+/// Load command types.
+const LC_SYMTAB: u32 = 0x2;
+const LC_DYSYMTAB: u32 = 0xb;
+/// A section's type is its flags' low byte.
+const SECTION_TYPE: u32 = 0xff;
+const S_NON_LAZY_SYMBOL_POINTERS: u32 = 0x6;
+const S_LAZY_SYMBOL_POINTERS: u32 = 0x7;
+/// Indirect-table entries for local or absolute symbols carry these bits
+/// instead of a symbol number.
+const INDIRECT_SYMBOL_LOCAL: u32 = 0x8000_0000;
+const INDIRECT_SYMBOL_ABS: u32 = 0x4000_0000;
 
 /// Points `ntdll.so`'s imports of `sigaction`, `mprotect`, `mmap` and
 /// `munmap` at the shim's, eager or lazy, found by name through the
@@ -278,14 +297,14 @@ fn rebind_imports(image: Image) -> usize {
     let mut symtab = None;
     let mut dysymtab = None;
     let mut linkedit = None;
-    for command in load_commands(image) {
+    for command in image.load_commands() {
         // SAFETY: a load command from the image's header, of the type its
         // `cmd` names.
         unsafe {
             match (*command).cmd {
-                darwin::LC_SYMTAB => symtab = Some(command.cast::<darwin::SymtabCommand>()),
-                darwin::LC_DYSYMTAB => dysymtab = Some(command.cast::<darwin::DysymtabCommand>()),
-                darwin::LC_SEGMENT_64 => {
+                LC_SYMTAB => symtab = Some(command.cast::<SymtabCommand>()),
+                LC_DYSYMTAB => dysymtab = Some(command.cast::<DysymtabCommand>()),
+                LC_SEGMENT_64 => {
                     let segment = command.cast::<SegmentCommand>();
                     if (*segment).segname.starts_with(b"__LINKEDIT\0") {
                         linkedit = Some(segment);
@@ -302,8 +321,7 @@ fn rebind_imports(image: Image) -> usize {
     // at its address plus the slide, and the symbol, string and indirect
     // tables lie in it at their file offsets.
     let (symbols, strings, indirect) = unsafe {
-        let base =
-            ((*linkedit).vmaddr as isize + image.slide - (*linkedit).fileoff as isize) as *const u8;
+        let base = (image.at((*linkedit).vmaddr) - (*linkedit).fileoff) as *const u8;
         (
             base.add((*symtab).symoff as usize).cast::<Nlist>(),
             base.add((*symtab).stroff as usize).cast::<c_char>(),
@@ -311,58 +329,45 @@ fn rebind_imports(image: Image) -> usize {
         )
     };
     let mut rebound = 0;
-    for command in load_commands(image) {
-        // SAFETY: as above.
-        if unsafe { (*command).cmd } != darwin::LC_SEGMENT_64 {
+    for section in image.sections() {
+        let kind = section.flags & SECTION_TYPE;
+        if kind != S_LAZY_SYMBOL_POINTERS && kind != S_NON_LAZY_SYMBOL_POINTERS {
             continue;
         }
-        let segment = command.cast::<SegmentCommand>();
-        // SAFETY: the sections follow their segment command.
-        let sections = unsafe { segment.add(1) }.cast::<Section>();
-        // SAFETY: `nsects` counts them.
-        for s in 0..unsafe { (*segment).nsects } as usize {
-            // SAFETY: as above.
-            let section = unsafe { &*sections.add(s) };
-            let kind = section.flags & darwin::SECTION_TYPE;
-            if kind != darwin::S_LAZY_SYMBOL_POINTERS && kind != darwin::S_NON_LAZY_SYMBOL_POINTERS
-            {
+        for k in 0..(section.size / 8) as usize {
+            // SAFETY: a pointer section's `reserved1` is its first entry in
+            // the indirect table, which holds one entry per pointer.
+            let symbol = unsafe { indirect.add(section.reserved1 as usize + k).read() };
+            if symbol & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) != 0 {
                 continue;
             }
-            for k in 0..(section.size / 8) as usize {
-                // SAFETY: a pointer section's `reserved1` is its first entry in
-                // the indirect table, which holds one entry per pointer.
-                let symbol = unsafe { indirect.add(section.reserved1 as usize + k).read() };
-                if symbol & (darwin::INDIRECT_SYMBOL_LOCAL | darwin::INDIRECT_SYMBOL_ABS) != 0 {
-                    continue;
-                }
-                // SAFETY: an indirect entry is a symbol index, whose name is a
-                // NUL-terminated string in the string table.
-                let name = unsafe {
-                    CStr::from_ptr(strings.add((*symbols.add(symbol as usize)).n_strx as usize))
-                };
-                let Some(name) = name.to_bytes().strip_prefix(b"_") else {
-                    continue;
-                };
-                let Some((_, _, ours)) = wanted.iter().find(|(w, _, _)| w.to_bytes() == name)
-                else {
-                    continue;
-                };
-                let slot = (section.addr as isize + image.slide) as *mut usize;
-                // SAFETY: k is within the section's pointers.
-                if write_pointer(unsafe { slot.add(k) }, *ours) {
-                    rebound += 1;
-                }
+            // SAFETY: an indirect entry is a symbol index, whose name is a
+            // NUL-terminated string in the string table.
+            let name = unsafe {
+                CStr::from_ptr(strings.add((*symbols.add(symbol as usize)).n_strx as usize))
+            };
+            let Some(name) = name.to_bytes().strip_prefix(b"_") else {
+                continue;
+            };
+            let Some((_, _, ours)) = wanted.iter().find(|(w, _, _)| w.to_bytes() == name) else {
+                continue;
+            };
+            let slot = image.at(section.addr) as *mut usize;
+            // SAFETY: k is within the section's pointers.
+            if write_pointer(unsafe { slot.add(k) }, *ours) {
+                rebound += 1;
             }
         }
     }
     rebound
 }
 
-/// Replaces five entries of Wine's system-call table. Returns how many.
-fn hook_services(image: Image) -> usize {
+/// Replaces five entries of Wine's system-call table, in the `ntdll.so` dyld
+/// has as `name`. Returns how many.
+fn hook_services(name: *const c_char) -> usize {
     // SAFETY: the image's own name, NUL-terminated; RTLD_NOLOAD only finds
     // the loaded image.
-    let handle = unsafe { libc::dlopen(image.name, libc::RTLD_NOLOAD | libc::RTLD_LAZY) };
+    let handle = unsafe { libc::dlopen(name, libc::RTLD_NOLOAD | libc::RTLD_LAZY) };
     if handle.is_null() {
         return 0;
     }

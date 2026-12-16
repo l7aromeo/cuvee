@@ -5667,10 +5667,11 @@ POSSIBILITY OF SUCH DAMAGE.
 
 
 ===============================================================================
-In cuvee.dylib
+In cuvee.dylib, cuvee-arm64.dylib and cuvee-metal-check
 
-cuvee.dylib, the library Cuvee installs into CrossOver when a runner's CPU
-switch is on, includes the open-source components below.
+The libraries Cuvee installs into CrossOver's Wine, and the program that checks
+whether Metal's shader cache can be made larger, include the open-source
+components below.
 
 -------------------------------------------------------------------------------
 Apache License 2.0

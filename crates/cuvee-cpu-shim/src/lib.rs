@@ -1,7 +1,11 @@
-//! `cuvee.dylib`: Cuvee's library for Windows programs under Rosetta.
+//! The library Cuvee loads into Wine: `cuvee.dylib` in CrossOver's x86_64
+//! Wine, which Rosetta runs, and `cv` in its arm64 Wine.
 //!
-//! CrossOver's x86_64 `ntdll.so` loads it, by a load command Cuvee adds,
-//! before Wine's own code runs. It then
+//! Wine's `ntdll.so` loads it, by a load command Cuvee adds, before Wine's
+//! own code runs. It reads `cuvee.conf` beside it and runs the parts that
+//! file turns on; without the file it does nothing.
+//!
+//! The CPU part, in the x86_64 library only:
 //! - announces CLFLUSHOPT, PREFETCHW, CLWB and RDPID in Rosetta's CPUID
 //!   tables;
 //! - puts a signal handler in front of Wine's that runs CLWB, RDPID and
@@ -10,18 +14,30 @@
 //! - sees the system calls that set, read and continue with a thread's
 //!   context, and those that end a thread.
 //!
+//! The shader part, in both: once Metal loads, has it open its shader cache
+//! with the limit the file gives.
+//!
 //! Every choice is made by `cuvee-cpu`; this crate reads and writes the
-//! process. It is the one crate allowed `unsafe` (AGENTS.md); each block
-//! says why it is sound. It builds for x86_64 macOS only and is empty
+//! process. `unsafe` is allowed here (AGENTS.md); each block says why it is
+//! sound. The crate also builds `cuvee-metal-check`, which says whether the
+//! shader part works on this Mac. All of it is for macOS and is empty
 //! elsewhere.
 
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+#[cfg(target_os = "macos")]
 mod darwin;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 mod handler;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 mod hooks;
+#[cfg(target_os = "macos")]
+mod image;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 mod install;
+#[cfg(target_os = "macos")]
+mod metal;
+#[cfg(target_os = "macos")]
+mod shader_cache;
+#[cfg(target_os = "macos")]
+mod start;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 mod state;

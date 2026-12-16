@@ -1,6 +1,6 @@
 [package]
 name = "cuvee-cpu"
-description = "What Cuvee's Rosetta library decides: instruction decoding, faults, CPUID bits and debug registers, as plain safe Rust."
+description = "What the library Cuvee loads into Wine decides: its settings, the CPU features Rosetta lacks and the shader cache's limit, as plain safe Rust."
 license.workspace = true
 repository.workspace = true
 version.workspace = true
