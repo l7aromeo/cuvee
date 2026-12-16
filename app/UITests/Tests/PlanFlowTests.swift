@@ -284,7 +284,7 @@ final class PlanFlowTests: UITestCase {
         XCTAssertEqual(fix.count, 1, "Cuvee's DXMT is not offered once")
 
         // The DXMT row says why in its popover.
-        app.buttons.labeled("About DXMT").click()
+        clickInView(app.buttons.labeled("About DXMT"), in: app)
         XCTAssertTrue(
             app.staticTexts.showing("Its NVAPI names no card, so games take it from DXGI.").waitForExistence(
                 timeout: Self.timeout))

@@ -31,6 +31,7 @@ public struct JobProgress: Sendable, Equatable, Identifiable {
         case (.launcherEnv, true): Self.launcherEnvAsShipped
         case (.cpuFeatures, true): Self.cpuFeaturesOff
         case (.videoDecoder, true): Self.videoDecoderAsShipped
+        case (.shaderCache, true): Self.shaderCacheOff
         case (_, true): "Restore \(section.title)"
         case (_, false): section.title
         }
@@ -40,6 +41,7 @@ public struct JobProgress: Sendable, Equatable, Identifiable {
     static let launcherEnvAsShipped = "Start launcher apps as CrossOver ships them"
     static let cpuFeaturesOff = "Stop filling in CPU features Rosetta lacks"
     static let videoDecoderAsShipped = "Put CrossOver's video decoder back"
+    static let shaderCacheOff = "Keep macOS's own 1 GB of compiled shaders"
 }
 
 /// One finished run, as Activity lists it, with the log lines written
@@ -109,6 +111,7 @@ extension AppModel {
         case .applyWineIdentity, .installGPTK, .installDXMT: false
         case .setWineloaderHidden(_, let hidden): !hidden
         case .setLauncherEnv(_, let on), .setCPUFeatures(_, let on), .setVideoDecoder(_, let on): !on
+        case .setShaderCache(_, let size): size == nil
         }
     }
 }

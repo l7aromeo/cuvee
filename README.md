@@ -144,9 +144,10 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 
 ### Game compatibility
 
-CrossOver only. Four switches in the Game compatibility row, below GPU
+CrossOver only. Five switches in the Game compatibility row, below GPU
 identity, each with its own badge and status line. Each turns on and off on
-its own; turning one off and applying puts CrossOver's own files back.
+its own; turning one off and applying takes only its own changes out, and a
+file no switch changes any more is CrossOver's own again.
 
 - *Hide WINELOADER from games.* Some games read Wine's `WINELOADER` variable
   as a sign of Wine and turn NVIDIA features off: Horizon Forbidden West then
@@ -179,8 +180,9 @@ its own; turning one off and applying puts CrossOver's own files back.
   - Each instruction it runs costs about 18 µs, and a breakpoint makes the
     code on its page slow. Arm bottles are not affected.
   - It is off on an `ntdll.so` with no room for the load command. Turning it
-    off puts CrossOver's own `ntdll.so` back, keeping WINELOADER hidden if it
-    is, and removes the library.
+    off takes its changes out of `ntdll.so`, keeping what the other switches
+    changed there, and removes the library unless *Keep more compiled
+    shaders* uses it.
 - *Fix black in-game videos.* Some games play their videos with a player of
   their own, which hands them to Windows' H.264 decoder. CrossOver's decoder
   does not list NV12, the video format such players need, when it runs on a
@@ -193,6 +195,22 @@ its own; turning one off and applying puts CrossOver's own files back.
   - It is off when Cuvee does not know the 64-bit Intel build of the DLL.
     Another build Cuvee does not know, as CrossOver 27's Arm one, is left as
     shipped, and a line under the switch names it.
+- *Keep more compiled shaders.* macOS keeps at most 1 GB of compiled shaders
+  for each game. A game that needs more compiles the rest again on every
+  launch. The switch raises that limit to 5, 10 or 20 GB for each game in
+  that CrossOver's bottles, Intel and Arm.
+  - The size is a limit, not space taken up front. A line warns when the
+    disk has less free than the size picked.
+  - The first launch still compiles everything, and a game that needs less
+    than 1 GB gains nothing.
+  - The switch adds a load command for Cuvee's library to CrossOver's
+    `ntdll.so` and puts the library and its settings beside it. The library
+    raises the limit inside the running game; no file of macOS changes.
+  - Cuvee looks for the limit in Metal's code each time it reads a
+    CrossOver. Where it doesn't find it, the switch is off and says why.
+    Where only one kind of bottle can have it, a line names the other.
+  - Turning it off brings back macOS's own 1 GB, and Metal cuts larger
+    caches down to it.
 
 ## What it changes on your Mac
 
@@ -203,9 +221,12 @@ Cuvee changes files inside software you installed. Read this before using it.
   runner's own signature no longer covers them.
 - **`dbghelp.dll` and `winegstreamer.dll`.** Either Windows DLL, once Cuvee
   changes it, loses CodeWeavers' signature, which no longer matches it.
-- **CrossOver's Intel `ntdll.so`** gets a load command for Cuvee's own
-  library, `cuvee.dylib`, which goes beside it, so every Wine program of an
-  Intel bottle runs it.
+- **CrossOver's `ntdll.so`** gets a load command for Cuvee's own library,
+  which goes beside it with its settings file, `cuvee.conf`, so every Wine
+  program of the bottle runs it. The Intel one is `cuvee.dylib`; the Arm one,
+  for compiled shaders only, is `cv`.
+- **The shader cache.** In a running game the library raises how much Metal
+  keeps on disk. The cache itself stays Metal's own file.
 - **CrossOver's launcher** (`bin/wine`) gets one line to hide WINELOADER and
   a block that starts launcher apps again, through `/usr/bin/open`, with the
   bottle's variables. The block reads which variables the app started with.
