@@ -63,9 +63,6 @@ pub(crate) const DLL: &str = "winegstreamer.dll";
 const LEFT_AS_SHIPPED: &str = "Not supported yet, left as shipped.";
 /// The plugin row's label.
 const PLUGIN_LABEL: &str = "WMV and WMA decoder";
-/// The note on the plugin while the runner's launcher does not name it:
-/// another runner's line may, so it is not this runner's to judge.
-const SHARED: &str = "Shared by the runners that use it.";
 /// The note on the plugin when turning off leaves it for other runners.
 const KEPT_FOR_OTHERS: &str = "Another CrossOver still uses it, so it stays.";
 
@@ -158,13 +155,14 @@ impl PluginPart {
         self.script_alone.as_deref().or(self.file_alone.as_deref())
     }
 
+    /// The plugin's row and its line's. Where the part is left alone, the
+    /// row of what is in the way says why, and only that one.
     fn rows(&self, files: &Files) -> [FileReport; 2] {
-        let note = |shared: bool| match self.alone() {
-            Some(reason) => Some(format!("Left as it is: {reason}.")),
-            None if shared && !holds(&self.line) && files.plugin.installed.exists() => {
-                Some(SHARED.to_owned())
-            }
-            None => None,
+        let left = |reason: &String| format!("Left as it is, as {reason}.");
+        let line_note = self.script_alone.as_ref().map(left);
+        let file_note = match &self.script_alone {
+            Some(_) => None,
+            None => self.file_alone.as_ref().map(left),
         };
         [
             FileReport {
@@ -173,10 +171,10 @@ impl PluginPart {
                 before: self.file.clone(),
                 after: self.file.clone(),
                 outcome: Outcome::Unchanged,
-                note: note(true),
+                note: file_note,
             },
             FileReport {
-                note: note(false),
+                note: line_note,
                 ..script::status(&files.script, EDITS, GST_PLUGIN_EDIT_INDEX)
             },
         ]

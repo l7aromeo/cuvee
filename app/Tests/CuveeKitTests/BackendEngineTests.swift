@@ -1502,7 +1502,7 @@ func theVideoDecodersStateComesAcrossAsTheEngineSummedItUp(_ summary: PatchSumma
 }
 
 @Test(arguments: [
-    (true, "Fixing black in-game videos"),
+    (true, "Fixing in-game videos"),
     (false, "Putting CrossOver's video decoder back"),
 ])
 func theVideoJobReachesTheEngineAsQueued(_ on: Bool, _ step: String) async throws {

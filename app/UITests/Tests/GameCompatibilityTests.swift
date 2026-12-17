@@ -4,7 +4,7 @@ import XCTest
 /// A CrossOver's Game compatibility row sits right below GPU identity, its
 /// title alone at the rows' left edge. Each of its switches, which hide
 /// WINELOADER, start launcher apps with the bottle's variables, fill in the
-/// CPU features Rosetta lacks, fix black in-game videos, keep more compiled
+/// CPU features Rosetta lacks, fix in-game videos, keep more compiled
 /// shaders and fix ray tracing crashes, carries its own name, reads on only
 /// where its patch is whole, has its own badge saying what the engine read
 /// in each state a sample disk holds, and its own line. Why a held switch
@@ -34,9 +34,9 @@ final class GameCompatibilityTests: UITestCase {
         badge: AccessibilityID.cpuFeaturesBadge, line: AccessibilityID.cpuFeaturesLine,
         queued: "Queued to fill in the CPU features Rosetta lacks.")
     static let videoDecoder = Switch(
-        name: "Fix black in-game videos", toggle: AccessibilityID.videoDecoderSwitch,
+        name: "Fix in-game videos", toggle: AccessibilityID.videoDecoderSwitch,
         badge: AccessibilityID.videoDecoderBadge, line: AccessibilityID.videoDecoderLine,
-        queued: "Queued to fix black in-game videos.")
+        queued: "Queued to fix in-game videos.")
     static let shaderCache = Switch(
         name: "Keep more compiled shaders", toggle: AccessibilityID.shaderCacheSwitch,
         badge: AccessibilityID.shaderCacheBadge, line: AccessibilityID.shaderCacheLine,
@@ -197,6 +197,17 @@ final class GameCompatibilityTests: UITestCase {
         try expectQueued(Self.videoDecoder, in: row, app: app)
     }
 
+    /// videoEarlier has CrossOver Preview's videos fixed by a Cuvee without
+    /// the WMV and WMA decoder: the video switch reads off as an earlier
+    /// version's and turns on to add it.
+    func testTheVideoSwitchReadsAsAnEarlierVersionsUntilTheDecoderIsAdded() throws {
+        let app = try launchListed(["--sample=videoEarlier"])
+        let row = try openRow(of: Self.preview, in: app)
+        let earlier = try expect(Self.videoDecoder, in: row, of: Self.preview, on: false, badge: "Earlier version")
+        XCTAssertTrue(earlier.isEnabled, "the video switch cannot be turned to add the WMV and WMA decoder")
+        try expectQueued(Self.videoDecoder, in: row, app: app)
+    }
+
     /// allStates fixes CrossOver Preview's 64-bit decoder alone: the video
     /// switch reads off and turns on to change the 32-bit one too.
     func testTheVideoSwitchIsOffAndTurnsOnWhereOneDecoderIsLeft() throws {
@@ -240,7 +251,7 @@ final class GameCompatibilityTests: UITestCase {
             "no line names the decoder left as shipped")
         clickInView(toggle, in: app)
         let queued = row.descendants(matching: .any).identified(Self.videoDecoder.line).staticTexts.showing(
-            "Queued to stop fixing black in-game videos, putting back CrossOver's own video decoder.")
+            "Queued to stop fixing in-game videos, putting back CrossOver's own video decoder.")
         XCTAssertTrue(queued.waitForExistence(timeout: Self.timeout), "turning the video switch off queues no line")
         XCTAssertTrue(left.staticTexts.showing(words).exists, "the queued line replaces the one left as shipped")
     }

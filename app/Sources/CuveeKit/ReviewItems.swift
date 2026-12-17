@@ -119,11 +119,14 @@ extension AppModel {
         + "Cuvee's library goes too, unless another switch uses it."
     static let videoDecoderFixes =
         "Has CrossOver's video decoder list the video format games' own players need and decode in memory "
-        + "instead of Direct3D, for every Intel bottle."
-    static let videoDecoderLeaves = "Leaves the video decoder as CrossOver ships it again."
+        + "instead of Direct3D, for every Intel bottle, and adds Cuvee's WMV and WMA decoder."
+    static let videoDecoderLeaves = "Leaves the video decoders as CrossOver ships them again."
     static let videoDecoderChanges =
-        "Changes each build of CrossOver's winegstreamer.dll that Cuvee supports, which is left unsigned."
-    static let videoDecoderPutsBack = "Puts back CrossOver's own winegstreamer.dll, with CodeWeavers' signature."
+        "Changes each build of CrossOver's winegstreamer.dll that Cuvee supports, which is left unsigned, "
+        + "and adds a line to CrossOver's bin/wine that loads the WMV and WMA decoder from Cuvee's folder."
+    static let videoDecoderPutsBack =
+        "Puts back CrossOver's own winegstreamer.dll, with CodeWeavers' signature, and bin/wine. "
+        + "The WMV and WMA decoder goes too, unless another CrossOver uses it."
 
     static func shaderCacheKeeps(_ size: ShaderCacheSize) -> String {
         "Has Metal keep up to \(size.title) of compiled shaders for each game instead of 1 GB, "

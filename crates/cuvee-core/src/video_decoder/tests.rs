@@ -639,7 +639,7 @@ fn a_plugin_another_runner_installed_counts_for_nothing_here_without_the_line() 
     let report = status(&files, &signer);
     assert_eq!(report.summary, Summary::Original);
     assert_eq!(report.files[3].after, FileState::Original);
-    assert_eq!(notes(&report)[3], Some(SHARED));
+    assert_eq!(notes(&report)[3..], [None, None]);
 }
 
 #[test]
@@ -651,8 +651,13 @@ fn a_launcher_with_no_place_for_the_line_leaves_the_plugin_part_alone_and_says_s
     let signer = FakeSigner::default();
     let before = status(&files, &signer);
     assert_eq!(before.summary, Summary::Original);
+    // The launcher is in the way, so its row alone says so.
+    assert_eq!(notes(&before)[3], None);
     let note = notes(&before)[4].unwrap();
-    assert!(note.starts_with("Left as it is: "), "{note}");
+    assert_eq!(
+        note,
+        "Left as it is, as the line that sets GStreamer's own plugin folder was not found."
+    );
 
     let on = switch(&files, true, &signer);
     assert_eq!(on.summary, Summary::Patched, "{on:#?}");
@@ -686,6 +691,9 @@ fn a_plugin_cuvee_did_not_write_is_never_replaced_or_removed() {
         crate::gst_plugin::testing::foreign(),
     )
     .unwrap();
+    let read = status(&files, &signer);
+    let note = format!("Left as it is, as {}.", crate::gst_plugin::NOT_OURS);
+    assert_eq!(notes(&read)[3..], [Some(note.as_str()), None]);
 
     let on = switch(&files, true, &signer);
     assert_eq!(on.summary, Summary::Patched, "{on:#?}");

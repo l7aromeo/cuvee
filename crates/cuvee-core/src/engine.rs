@@ -722,8 +722,6 @@ impl Engine {
         Ok(finished(sink, &install, report))
     }
 
-    /// What the builds of winegstreamer.dll that fix black in-game videos
-    /// hold in `install`.
     /// What the switch that fixes in-game videos holds in `install`: its
     /// builds of winegstreamer.dll, the decoder plugin and its line.
     pub fn video_decoder_status(&self, install: &CrossOverInstall) -> Report {
