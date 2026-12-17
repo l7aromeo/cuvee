@@ -794,7 +794,8 @@ extension BackendEngine {
             wineloader: runner.wineloader.map(olderSwitch), launcherEnv: runner.launcherEnv.map(olderSwitch),
             cpuFeatures: runner.cpuFeatures.map(cpuFeatures),
             videoDecoder: runner.videoDecoder.map(videoDecoder),
-            videoDecoderParts: runner.videoDecoder?.files.map { WinePart($0.label, part($0.after)) } ?? [],
+            videoDecoderParts: runner.videoDecoder?.files.map { WinePart($0.label, part($0.after), note: $0.note) }
+                ?? [],
             unknownSwitchFiles: [runner.wineloader, runner.launcherEnv].flatMap { unknownFiles($0?.files ?? []) },
             shaderCache: runner.shaderCache.map(shaderCache), rayTracing: runner.rayTracing.map(rayTracing),
             blockers: runner.blockers.map(blocker)

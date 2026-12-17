@@ -34,14 +34,18 @@
 //! - `CUVEE_GPTK_4B3`: the `apple_gptk` folder of a CrossOver with D3DMetal
 //!   4.0 beta 3, such as the one Cuvee keeps of CrossOver Preview
 //!   27.0.0.41303, read in place;
+//! - `CUVEE_GST_PLUGIN`: the WMV and WMA decoder plugin `just gst-plugin`
+//!   builds (`target/gst-plugin/libgstlibav.dylib`), installed into a
+//!   temporary home while the video switch is tested on copies of each
+//!   CrossOver's files;
 //! - `CUVEE_LIBRARIES`: the folder `just cpu-dylib` leaves Cuvee's libraries
 //!   in (`target/shim`), installed into a copy of the arm64 Wine of the
 //!   CrossOver `CUVEE_CROSSOVER_APP` names, which is started for its version.
 //!
 //! The files that hide WINELOADER, the launcher the launcher variables go
 //! in, the ntdll.so files the switches that load Cuvee's library edit and
-//! the winegstreamer.dll builds that fix black in-game videos are read in
-//! place from both CrossOver installs, and changed and put back on copies.
+//! the winegstreamer.dll builds that fix in-game videos are read in place
+//! from both CrossOver installs, and changed and put back on copies.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes. So does one that needs a file as its maker shipped it and finds
@@ -2166,6 +2170,56 @@ fn launcher_copy(script: &crate::script::Script, app: &Path, dir: &Path) -> crat
     }
 }
 
+/// Takes every edit Cuvee knows out of the launcher copy `script`, as the
+/// engine reads them, so a real launcher an earlier run changed is tested
+/// as its maker shipped it.
+fn shipped_launcher(script: &crate::script::Script) {
+    let data = fs::read(&script.installed).unwrap();
+    let reading = crate::script::read(&data, crate::script::EDITS).unwrap();
+    fs::write(&script.installed, reading.original).unwrap();
+}
+
+/// On a copy of each CrossOver's launcher, as shipped, the decoder plugin's
+/// line goes in once, right after GStreamer's own plugin folder is set,
+/// `perl -c` accepts the result, and taking it out gives the shipped bytes
+/// back.
+#[test]
+fn the_decoder_line_goes_in_and_out_on_copies_of_each_real_launcher() {
+    use crate::script::{self, PerlCheck};
+    for app in [real_app(), crossover_26_app()] {
+        if !have(
+            "decoder line on a real CrossOver",
+            std::slice::from_ref(&app),
+        ) {
+            continue;
+        }
+        let install = crate::crossover::inspect(&app).unwrap();
+        let dir = tempdir();
+        let paths = Paths::under_home(&dir.path().join("home"));
+        let real = install.launcher_env_files(&paths).script;
+        let copy = launcher_copy(&real, &app, dir.path());
+        shipped_launcher(&copy);
+        let before = fs::read(&copy.installed).unwrap();
+        let index = script::GST_PLUGIN_EDIT_INDEX;
+        let on = script::set(&copy, script::EDITS, index, true, &PerlCheck);
+        assert_eq!(on.outcome, Outcome::Patched, "{}: {on:#?}", app.display());
+        let text = fs::read_to_string(&copy.installed).unwrap();
+        let placed = format!(
+            "{}\n{}\n",
+            crate::gst_plugin::ANCHOR,
+            crate::gst_plugin::LAUNCHER_EDIT.lines[0]
+        );
+        assert_eq!(text.matches(&placed).count(), 1, "{}", app.display());
+        let off = script::set(&copy, script::EDITS, index, false, &PerlCheck);
+        assert_eq!(off.outcome, Outcome::Removed, "{off:#?}");
+        assert!(
+            fs::read(&copy.installed).unwrap() == before,
+            "{}: taking the line out did not give back the shipped launcher",
+            app.display()
+        );
+    }
+}
+
 /// Each CrossOver named has the line the launcher variables go after,
 /// read in place; on a copy of its launcher, the block goes in right after
 /// it, beside the WINELOADER line too, `perl -c` accepts the result, and
@@ -2629,14 +2683,17 @@ fn a_copied_arm_wine_starts_with_the_library_it_is_given() {
     assert!(!loaded().contains(&library));
 }
 
-/// Reads each real CrossOver's winegstreamer.dll builds in place and
-/// writes only copies of them, in a temporary folder: the x86 builds take
-/// the switch, change nowhere but at its sites and come back as shipped,
-/// and the arm64 one is left alone.
+/// Reads each real CrossOver's winegstreamer.dll builds and launcher in
+/// place and writes only copies of them, in a temporary folder: the x86
+/// builds take the switch, change nowhere but at its sites and come back as
+/// shipped, and the arm64 one is left alone. With a built plugin, the
+/// launcher's copy takes its line, which `perl -c` accepts, and gives it
+/// back, and the plugin comes and goes in the temporary home.
 #[test]
-fn black_in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover() {
+fn in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover() {
     use crate::patch::Codesign;
     use crate::pe::same_build;
+    use crate::script::Checker;
     use crate::video_decoder::{self, Files};
     for app in [real_app(), crossover_26_app()] {
         if !have(
@@ -2648,7 +2705,7 @@ fn black_in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover(
         let install = crate::crossover::inspect(&app).unwrap();
         let dir = tempdir();
         let paths = Paths::under_home(&dir.path().join("home"));
-        let real = install.video_decoder_files(&paths);
+        let real = install.video_decoder_files(&paths, None);
         let shipped = video_decoder::status(&real, &Codesign);
         if matches!(
             shipped.summary,
@@ -2666,6 +2723,14 @@ fn black_in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover(
             "{}: {shipped:#?}",
             app.display()
         );
+        // With the plugin, the line goes into a copy of the real launcher
+        // and the plugin into the temporary home, as for a user.
+        let plugin = Some(input("CUVEE_GST_PLUGIN")).filter(|p| p.is_absolute() && p.exists());
+        if plugin.is_none() {
+            eprintln!(
+                "video decoder: CUVEE_GST_PLUGIN names no plugin, so only the DLLs are changed"
+            );
+        }
         let copies = Files {
             x86_64: copied(&real.x86_64, &app, dir.path()),
             others: real
@@ -2673,7 +2738,13 @@ fn black_in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover(
                 .iter()
                 .map(|t| copied(t, &app, dir.path()))
                 .collect(),
+            script: launcher_copy(&real.script, &app, dir.path()),
+            plugin: crate::gst_plugin::Plugin::under(&paths.home, plugin.clone()),
         };
+        shipped_launcher(&copies.script);
+        let launcher = fs::read(&copies.script.installed).unwrap();
+        let checker = crate::script::PerlCheck;
+        let none_hold = || Ok(false);
         let targets: Vec<_> = std::iter::once(&copies.x86_64)
             .chain(&copies.others)
             .collect();
@@ -2684,8 +2755,13 @@ fn black_in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover(
                 .collect()
         };
         let before = read_all();
-        let on = video_decoder::set(&copies, true, &Codesign);
+        let on = video_decoder::set(&copies, true, &Codesign, &checker, &none_hold);
         assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+        if plugin.is_some() {
+            assert!(crate::gst_plugin::holds_line(&copies.script).unwrap());
+            assert_eq!(copies.plugin.state(&Codesign), FileState::Patched);
+            checker.check(&copies.script.installed).unwrap();
+        }
         for ((target, original), now) in targets.iter().zip(&before).zip(read_all()) {
             if target.layouts.is_empty() {
                 assert!(now == *original, "{} was changed", target.label);
@@ -2706,8 +2782,10 @@ fn black_in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover(
                 );
             }
         }
-        let off = video_decoder::set(&copies, false, &Codesign);
+        let off = video_decoder::set(&copies, false, &Codesign, &checker, &none_hold);
         assert_eq!(off.summary, Summary::Original, "{off:#?}");
+        assert_eq!(fs::read(&copies.script.installed).unwrap(), launcher);
+        assert!(!copies.plugin.installed.exists());
         assert!(
             read_all() == before,
             "{}: turning it off did not give back the shipped files",

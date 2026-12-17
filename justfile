@@ -120,7 +120,8 @@ sample-disks:
     cargo run -q -p xtask -- sample-disks
 
 # Rewrites THIRD_PARTY_NOTICES.txt from what the app links and what the
-# programs `just cpu-dylib` builds hold. Run after any change to Cargo.lock or the app's Swift packages.
+# programs `just cpu-dylib` and `just gst-plugin` build hold. Run after any
+# change to Cargo.lock, the app's Swift packages or tools/gst-plugin/sources.txt.
 # Needs cargo-about.
 [doc("Rewrites THIRD_PARTY_NOTICES.txt from what the app links and carries.")]
 notices: (_notices "THIRD_PARTY_NOTICES.txt")
@@ -133,8 +134,8 @@ app_resolved := "app/Package.resolved"
 # was taken from, which must be the pinned one.
 app_licenses := "tools/release/licenses"
 
-# Fails when THIRD_PARTY_NOTICES.txt no longer matches Cargo.lock and the
-# app's Swift packages.
+# Fails when THIRD_PARTY_NOTICES.txt no longer matches Cargo.lock, the app's
+# Swift packages and the plugin's pins.
 check-notices:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -191,6 +192,13 @@ _notices output:
     # too, and its own sections come last.
     cargo about generate --locked --fail -c about.toml -m crates/cuvee-cpu-shim/Cargo.toml about-cpu-dylib.hbs | tr -d '\r' >> "{{output}}"
     cargo about generate --locked --fail -c about.toml -m crates/cuvee-d3dmetal-shim/Cargo.toml about-d3dmetal-dylib.hbs | tr -d '\r' >> "{{output}}"
+    # Then the GStreamer plugin's, with the versions it is built from and the
+    # LGPL's text.
+    version() { sed -nE "s/^$1-([0-9.]+)\.tar\.xz .*/\1/p" tools/gst-plugin/sources.txt; }
+    sed -e "s/@GST_LIBAV@/$(version gst-libav)/" -e "s/@FFMPEG@/$(version ffmpeg)/" \
+        -e "s/@GLIB@/$(version glib)/" -e "s/@GSTREAMER@/$(version gstreamer)/" \
+        tools/gst-plugin/notice.txt >> "{{output}}"
+    cat tools/gst-plugin/LGPL-2.1.txt >> "{{output}}"
 
 # How many mutants `just mutants` tests at a time: CARGO_MUTANTS_JOBS when it
 # is set, else 4. cargo-mutants takes `-j`/`--jobs` over the variable, so
@@ -474,6 +482,79 @@ check-cpu-dylib: cpu-dylib
     done
     exit "$problems"
 
+# Where `just gst-plugin` leaves the plugin, one file for both processors,
+# and what checking it needs. Its work folder keeps the tarballs it is built
+# from.
+gst_plugin := "target/gst-plugin"
+gst_plugin_work := "target/gst-plugin-build"
+
+# Builds the GStreamer plugin the engine installs so that Wine can decode WMV
+# video and WMA sound (tools/gst-plugin/README.md), and checks it. The
+# tarballs it is built from are fetched once and held to the hashes in
+# tools/gst-plugin/sources.txt; it is rebuilt only when its pins, patches or
+# script change. Needs meson, ninja, pkgconf, nasm, gettext and pcre2 from Homebrew.
+[doc("Builds and checks the WMV and WMA decoder plugin for Wine's GStreamer.")]
+gst-plugin:
+    tools/gst-plugin/build.sh "{{justfile_directory()}}/{{gst_plugin_work}}" "{{justfile_directory()}}/{{gst_plugin}}" {{macos_minimum}}
+
+# Checks the plugin as `just gst-plugin` does after a build: it names no
+# library but libSystem, binds every symbol at load from libSystem and the
+# libraries winegstreamer.so loads, exports only its descriptor, and fits the
+# size budget (tools/gst-plugin/check.sh).
+[doc("Checks the built WMV and WMA decoder plugin.")]
+check-gst-plugin: gst-plugin
+    tools/gst-plugin/check.sh "{{gst_plugin}}" {{macos_minimum}}
+
+# Puts in `folder` the source a release attaches for the plugin, as its
+# licence asks: the tarballs it is built from, checked against their pins,
+# and tools/gst-plugin with the patches and scripts that build it.
+[doc("Collects the plugin's source and build scripts for a release.")]
+gst-plugin-sources folder: gst-plugin
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "{{folder}}"
+    while read -r file sha256 address; do
+        case "$file" in '' | '#'*) continue ;; esac
+        cp "{{gst_plugin_work}}/downloads/$file" "{{folder}}/$file"
+        echo "$sha256  {{folder}}/$file" | shasum -a 256 -c --status -
+    done < tools/gst-plugin/sources.txt
+    tar -czf "{{folder}}/cuvee-gst-plugin-build-$(just _version).tar.gz" -C tools gst-plugin
+    ls -l "{{folder}}"
+
+# Lists the commits on FFmpeg's release branch since the pinned release that
+# touch a file the plugin is built from, each with those files, through
+# GitHub's mirror of FFmpeg. Run before each release of Cuvee: any commit it
+# lists is a reason to move the pin to the newest release of that branch,
+# then `just notices`. Needs gh, signed in.
+[doc("Lists FFmpeg fixes since the plugin's pin that touch what it is built from.")]
+gst-plugin-advisories: gst-plugin
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(sed -nE 's/^ffmpeg-([0-9.]+)\.tar\.xz .*/\1/p' tools/gst-plugin/sources.txt)"
+    branch="release/${version%.*}"
+    LC_ALL=C sort -u {{gst_plugin}}/ffmpeg-files-*.txt > "{{gst_plugin}}/ffmpeg-files.txt"
+    found=0
+    while read -r sha subject; do
+        hits="$(gh api "repos/FFmpeg/FFmpeg/commits/$sha" --jq '.files[].filename' | LC_ALL=C sort -u \
+            | LC_ALL=C comm -12 - "{{gst_plugin}}/ffmpeg-files.txt")"
+        if [ -n "$hits" ]; then
+            found=1
+            echo "$sha $subject"
+            echo "$hits" | sed 's/^/    /'
+        fi
+    done < <(gh api "repos/FFmpeg/FFmpeg/compare/n$version...$branch" --paginate \
+        --jq '.commits[] | .sha + " " + (.commit.message | split("\n")[0])')
+    if [ "$found" = 0 ]; then echo "No commit on $branch since n$version touches a file the plugin is built from."; fi
+
+# Puts what `just gst-plugin` builds where the engine of a `swift build` app
+# looks for it, as `_place-cpu-dylib` does for the libraries.
+_place-gst-plugin configuration="debug": gst-plugin
+    #!/usr/bin/env bash
+    set -euo pipefail
+    contents="$(swift build --package-path app -c {{configuration}} --show-bin-path)/.."
+    mkdir -p "$contents/Frameworks"
+    cp {{gst_plugin}}/libgstlibav.dylib "$contents/Frameworks/"
+
 # Puts what `just cpu-dylib` builds where the engine of a `swift build` or
 # `swift run` app looks for it: Frameworks and Helpers beside the folder
 # holding the executable, as in an app's Contents. `configuration` is
@@ -520,7 +601,7 @@ app-test: ffi sample-disks
 # Builds and opens the app. It drives the real engine: Apply changes the
 # real runners and bottles, so work on the window with `just sample`.
 [doc("Builds and opens the app on the real engine.")]
-run: ffi _place-cpu-dylib
+run: ffi _place-cpu-dylib _place-gst-plugin
     swift run --package-path app Cuvee
 
 # Builds build/Cuvee.app with `just bundle`, the optimised build a user
@@ -556,7 +637,7 @@ run-release *args:
 # know, listing them.
 [doc("Opens the app on a scenario's made-up disk; no real runner or bottle changes.")]
 [positional-arguments]
-sample *args: ffi _place-cpu-dylib
+sample *args: ffi _place-cpu-dylib _place-gst-plugin
     #!/usr/bin/env bash
     set -euo pipefail
     scenario=typical
@@ -744,7 +825,7 @@ _version:
 # keychain file holding it (`just signing-keychain`). Either way macOS asks
 # the user to allow the first open, as the certificate is not Apple's.
 [doc("Builds build/Cuvee.app, signed ad hoc or with a given identity.")]
-bundle identity="" keychain="": (ffi "release") cpu-dylib
+bundle identity="" keychain="": (ffi "release") cpu-dylib gst-plugin
     #!/usr/bin/env bash
     set -euo pipefail
     just check-release-lib
@@ -770,6 +851,8 @@ bundle identity="" keychain="": (ffi "release") cpu-dylib
     mkdir -p build/staging/Cuvee.app/Contents/Frameworks build/staging/Cuvee.app/Contents/Helpers
     cp {{cpu_dylib}} {{arm_dylib}} {{d3dmetal_dylib}} build/staging/Cuvee.app/Contents/Frameworks/
     cp {{metal_check}} build/staging/Cuvee.app/Contents/Helpers/
+    # So does the GStreamer plugin it installs.
+    cp {{gst_plugin}}/libgstlibav.dylib build/staging/Cuvee.app/Contents/Frameworks/
     # The executable looks for them there. SwiftPM's search paths outside
     # the system point into the build machine's toolchains, which name the
     # builder's home folder and which an installed app has no use for, so
@@ -838,8 +921,8 @@ bundle identity="" keychain="": (ffi "release") cpu-dylib
 # Code inside the app is signed first, innermost first, because a signature
 # seals the signatures of the code it contains: each framework's helpers
 # (Sparkle's XPC services, Updater.app and Autoupdate), then the framework,
-# then loose libraries such as cuvee.dylib and Cuvee's own helper programs,
-# then the app. A framework's helper keeps the entitlements it was built
+# then loose libraries such as cuvee.dylib and the GStreamer plugins, and
+# Cuvee's own helper programs, then the app. A framework's helper keeps the entitlements it was built
 # with, such as the downloader's sandbox. The app gets Cuvee's own
 # entitlements.
 _sign app identity keychain:

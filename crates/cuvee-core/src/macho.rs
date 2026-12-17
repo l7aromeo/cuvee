@@ -935,7 +935,14 @@ pub(crate) mod testing {
         let mut placed = Vec::new();
         for slice in thin {
             let cpu = read_u32(slice, 4).unwrap();
-            for field in [cpu, 3, at as u32, slice.len() as u32, SLICE_ALIGN_LOG2] {
+            let subtype = read_u32(slice, 8).unwrap();
+            for field in [
+                cpu,
+                subtype,
+                at as u32,
+                slice.len() as u32,
+                SLICE_ALIGN_LOG2,
+            ] {
                 out.extend(field.to_be_bytes());
             }
             placed.push(at);

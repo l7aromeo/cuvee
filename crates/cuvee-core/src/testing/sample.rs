@@ -39,12 +39,12 @@ use crate::sample_launch::SAMPLE_LOCKS;
 use crate::signing::testing::foreign_identity;
 use crate::sites::testing::{D3dmetalBuild, d3dmetal_image, win32u_data, winemac_text};
 use crate::{
-    Arch, Card, Engine, RunnerKind, ShaderCacheSize, digest, launcher_env, library, rosetta_cpu,
-    sites, video_decoder, wineloader,
+    Arch, Card, Engine, RunnerKind, ShaderCacheSize, digest, library, rosetta_cpu, sites,
+    video_decoder, wineloader,
 };
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 30] = [
+pub const SCENARIOS: [&str; 31] = [
     "typical",
     "fresh",
     "allStates",
@@ -66,6 +66,7 @@ pub const SCENARIOS: [&str; 30] = [
     "armBottles",
     "cpuNotSigned",
     "videoNotSigned",
+    "videoEarlier",
     "shaderLimitGone",
     "shaderIntelOnly",
     "shaderNotInArm",
@@ -115,6 +116,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "armBottles" => arm_bottles::arm_bottles,
         "cpuNotSigned" => variants::cpu_not_signed,
         "videoNotSigned" => variants::video_not_signed,
+        "videoEarlier" => variants::video_earlier,
         "shaderLimitGone" => shaders::limit_gone,
         "shaderIntelOnly" => shaders::intel_only,
         "shaderNotInArm" => shaders::not_in_arm,
@@ -353,15 +355,21 @@ impl Disk {
                 )
             })
             .into_iter()
-            .chain([(
-                crate::engine::SAMPLE_D3DMETAL_LIBRARY,
-                unsigned(&library::testing::d3dmetal()),
-            )]);
+            .chain([
+                (
+                    crate::engine::SAMPLE_D3DMETAL_LIBRARY,
+                    unsigned(&library::testing::d3dmetal()),
+                ),
+                (
+                    crate::engine::SAMPLE_GST_PLUGIN,
+                    crate::gst_plugin::testing::current(),
+                ),
+            ]);
         for (place, data) in libraries {
-            let library = root.join(place);
-            std::fs::create_dir_all(library.parent().unwrap_or(root))
-                .and_then(|()| std::fs::write(&library, data))
-                .map_err(|e| format!("{}: {e}", library.display()))?;
+            let file = root.join(place);
+            std::fs::create_dir_all(file.parent().unwrap_or(root))
+                .and_then(|()| std::fs::write(&file, data))
+                .map_err(|e| format!("{}: {e}", file.display()))?;
         }
         let paths = Paths::sample(root).map_err(|e| e.to_string())?;
         let root = root.canonicalize().map_err(|e| e.to_string())?;
@@ -443,7 +451,7 @@ impl Disk {
             let unknown = video_decoder::testing::unknown(crate::pe::testing::AMD64);
             video_decoder::testing::put(&app, X86_64_WINDOWS, &unknown);
         }
-        launcher_env::testing::put_launcher(&app);
+        crate::gst_plugin::testing::put_launcher(&app);
         for (folder, d3dmetal) in spec.gptk {
             self.gptk(&at.lib().join(folder), d3dmetal);
         }
@@ -928,12 +936,11 @@ fn fix_ray_tracing(engine: &Engine, runner: &Path) {
     record.done("fixing ray tracing crashes");
 }
 
-/// Fixes black in-game videos for the CrossOver at `runner`, as the switch
-/// does.
-fn fix_black_videos(engine: &Engine, runner: &Path) {
+/// Fixes in-game videos for the CrossOver at `runner`, as the switch does.
+fn fix_videos(engine: &Engine, runner: &Path) {
     let record = Record::default();
     engine.set_video_decoder(runner, true, &record).unwrap();
-    record.done("fixing black in-game videos");
+    record.done("fixing in-game videos");
 }
 
 /// winemetal.so: a Mach-O codesign signs.
@@ -1267,10 +1274,12 @@ fn fresh(disk: &Disk) {
 /// Every state a runner and a bottle can be in, side by side: WINELOADER
 /// hidden in CrossOver's ntdll.so, now unsigned, and in CrossOver
 /// Preview's ntdll.so but not its launcher, which is an older one without
-/// the line the launcher variables go after. Black in-game videos are fixed
-/// in CrossOver, the x86_64 DLL under a signature that no longer fits, and in CrossOver
-/// Preview for 64-bit games alone. CrossOver runs beside a closed game's
-/// crash handler, and a removed CrossOver left two processes running.
+/// the line the launcher variables go after, nor the lines Cuvee's WMV and
+/// WMA decoder goes after. In-game videos are fixed in CrossOver, the
+/// x86_64 DLL under a signature that no longer fits, and in CrossOver
+/// Preview for 64-bit games alone, before its launcher was put back.
+/// CrossOver runs beside a closed game's crash handler, and a removed
+/// CrossOver left two processes running.
 fn all_states(disk: &Disk) {
     let crossover = with_earlier_identity(disk, CROSSOVER);
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
@@ -1306,16 +1315,16 @@ fn all_states(disk: &Disk) {
     let ntdll = CrossOverAt(&crossover).unix("ntdll.so");
     std::fs::write(&ntdll, unsigned(&std::fs::read(&ntdll).unwrap())).unwrap();
     hide_wineloader(&engine, &preview);
+    fix_videos(&engine, &preview);
+    let i386 = video_decoder::testing::i386();
+    video_decoder::testing::put(&preview, I386_WINDOWS, &i386);
     wineloader::testing::put_launcher(&preview);
     fill_in_cpu_features(&engine, &preview);
     let library = CrossOverAt(&preview).unix("cuvee.dylib");
     std::fs::write(&library, library::testing::earlier(Arch::Intel)).unwrap();
-    fix_black_videos(&engine, &crossover);
+    fix_videos(&engine, &crossover);
     let unsigned = video_decoder::testing::x86_64_changed_in_place();
     video_decoder::testing::put(&crossover, X86_64_WINDOWS, &unsigned);
-    fix_black_videos(&engine, &preview);
-    let i386 = video_decoder::testing::i386();
-    video_decoder::testing::put(&preview, I386_WINDOWS, &i386);
     disk.lock(&locked.join(BOTTLE_CONF), READ_ONLY_FILE);
     disk.lock(&locked, READ_ONLY_DIR);
     disk.lock(&broken.join(BOTTLE_CONF), UNREADABLE_FILE);

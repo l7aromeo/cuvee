@@ -42,7 +42,8 @@ public enum Job: Sendable, Equatable {
     /// in the CPU features Rosetta lacks, or take it out again.
     case setCPUFeatures(runner: URL, on: Bool)
     /// Have a CrossOver's video decoder list the format games' own players
-    /// need and decode in memory, or put the one it shipped back.
+    /// need and decode in memory, and add Cuvee's WMV and WMA decoder, or
+    /// put back what it shipped.
     case setVideoDecoder(runner: URL, on: Bool)
     /// Have Metal keep up to `size` of compiled shaders for each game in a
     /// CrossOver's bottles, or, without one, macOS's own 1 GB again.

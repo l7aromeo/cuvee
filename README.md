@@ -13,7 +13,8 @@ CrossOver it installs and updates the Game Porting Toolkit (D3DMetal) and
 DXMT, and patches CrossOver so games do not see `WINELOADER`, launcher
 apps keep the bottle's variables, Intel bottles get the CPU features
 Rosetta lacks, and its video decoder gives games' own video players a
-format they take. On Yaagl it installs and updates DXMT.
+format they take and plays WMV and WMA. On Yaagl it installs and updates
+DXMT.
 On both it can make every layer report the same NVIDIA card, so games
 offer features such as DLSS. It changes the runner, never a game.
 
@@ -41,8 +42,9 @@ see [Build from source](#build-from-source).
   double-clicked in CrossOver keeps settings such as `ROSETTA_ADVERTISE_AVX`.
 - **Fill in CPU features Rosetta lacks** in CrossOver's Intel bottles, for
   copy protection that checks the CPU against real hardware.
-- **Fix black in-game videos** in CrossOver's Intel bottles, for games that
-  play their videos with a player of their own.
+- **Fix in-game videos** in CrossOver: black MP4 videos in Intel bottles,
+  for games that play their videos with a player of their own, and WMV
+  videos and sound that don't play.
 - **Show what games are told**, layer by layer, for each runner and bottle,
   with what is left to do.
 
@@ -188,11 +190,12 @@ file no switch changes any more is CrossOver's own again.
   - It is off on an `ntdll.so` with no room for the load command. Turning it
     off takes its changes out of `ntdll.so`, keeping what the other switches
     changed there, and removes the library unless another switch uses it.
-- *Fix black in-game videos.* Some games play their videos with a player of
+- *Fix in-game videos.* Some games play their videos with a player of
   their own, which hands them to Windows' H.264 decoder. CrossOver's decoder
   does not list NV12, the video format such players need, when it runs on a
   Mac, and says it can give its frames to Direct3D, in a kind of texture
-  D3DMetal and DXMT cannot make. The video then stays black.
+  D3DMetal and DXMT cannot make. The video then stays black. Other games'
+  videos or sound are WMV or WMA, which CrossOver has no decoder for.
   - The switch changes CrossOver's `winegstreamer.dll` so the decoder lists
     NV12 and decodes in memory instead of Direct3D, for every Intel bottle
     of that CrossOver.
@@ -200,6 +203,14 @@ file no switch changes any more is CrossOver's own again.
   - It is off when Cuvee does not know the 64-bit Intel build of the DLL.
     Another build Cuvee does not know, as CrossOver 27's Arm one, is left as
     shipped, and a line under the switch names it.
+  - It also adds Cuvee's own WMV and WMA decoder, gst-libav with FFmpeg's
+    WMV and WMA decoders (`tools/gst-plugin`). One copy, in
+    `~/Library/Application Support/Cuvee/GStreamer`, serves every CrossOver
+    with the switch on; a line in each one's `bin/wine` has its GStreamer
+    look there. A file Cuvee did not write in that place is left alone.
+  - Turning it off takes the line out, and the decoder too once no other
+    CrossOver's `bin/wine` holds the line. After an update of Cuvee's
+    decoder the switch reads *Earlier version* until Apply.
 - *Keep more compiled shaders.* macOS keeps at most 1 GB of compiled shaders
   for each game. A game that needs more compiles the rest again on every
   launch. The switch raises that limit to 5, 10 or 20 GB for each game in
