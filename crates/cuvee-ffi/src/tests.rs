@@ -2905,8 +2905,8 @@ fn whom_the_ray_tracing_switch_covers_crosses_as_it_is() {
             left_out(RayTracingLeftOut::NoD3dMetal),
         ),
         (
-            core::RayTracingCover::LeftOut(Why::CannotOpen),
-            left_out(RayTracingLeftOut::CannotOpen),
+            core::RayTracingCover::LeftOut(Why::TooOld),
+            left_out(RayTracingLeftOut::TooOld),
         ),
         (
             core::RayTracingCover::LeftOut(Why::UnknownD3dMetal {

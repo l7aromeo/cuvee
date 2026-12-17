@@ -18,7 +18,9 @@ const SHARED: &str = "external/libd3dshared.dylib";
 const D3DMETAL: &str = "external/D3DMetal.framework/Versions/A/D3DMetal";
 
 /// The variable through which `libd3dshared.dylib` takes the file to open,
-/// and the one through which D3DMetal keeps GPU work from overlapping.
+/// and the one through which D3DMetal keeps GPU work from overlapping. GPTK
+/// 4.0 beta 4 is the first whose two files know both: beta 3's D3DMetal
+/// lacks the second, and GPTK 3 both.
 const OPENED: &str = "D3DMETAL_FRAMEWORK_PATH";
 const OVERLAP: &str = "MPL_ALLOW_ENCODERS_OVERLAP";
 
@@ -32,8 +34,8 @@ pub(crate) enum D3dMetal {
     Opens,
     /// The runner has none.
     Missing,
-    /// It is one that opens no other library.
-    CannotOpen,
+    /// It is older than what the fix needs.
+    TooOld,
     /// `file` is not built as Cuvee knows it; the reason is a clause.
     Unknown { file: String, reason: String },
 }
@@ -45,16 +47,21 @@ pub(crate) fn look(dir: &Path, arch: Arch) -> D3dMetal {
     if !shared.exists() || !d3dmetal.exists() {
         return D3dMetal::Missing;
     }
-    match asks(&shared, OPENED, arch) {
-        Ok(true) => {}
-        Ok(false) => return D3dMetal::CannotOpen,
-        Err(reason) => return unknown(&shared, reason),
+    let files = [(shared, OPENED), (d3dmetal, OVERLAP)];
+    // Its age comes first: an older one may lack a processor too.
+    for (file, variable) in &files {
+        match known(file, variable) {
+            Ok(true) => {}
+            Ok(false) => return D3dMetal::TooOld,
+            Err(reason) => return unknown(file, reason),
+        }
     }
-    match asks(&d3dmetal, OVERLAP, arch) {
-        Ok(true) => D3dMetal::Opens,
-        Ok(false) => unknown(&d3dmetal, format!("it does not know {OVERLAP}")),
-        Err(reason) => unknown(&d3dmetal, reason),
+    for (file, variable) in &files {
+        if let Err(reason) = asks(file, variable, arch) {
+            return unknown(file, reason);
+        }
     }
+    D3dMetal::Opens
 }
 
 fn unknown(file: &Path, reason: String) -> D3dMetal {
@@ -68,34 +75,41 @@ fn unknown(file: &Path, reason: String) -> D3dMetal {
     }
 }
 
-/// Whether the file at `path` knows `variable`, for any processor, and then
-/// asks `getenv` through one pointer on `arch`'s. An error, a clause, when
-/// it does not, or cannot be read.
-fn asks(path: &Path, variable: &str, arch: Arch) -> Result<bool, String> {
-    let data = fs::read(path).map_err(|e| format!("it could not be read: {e}"))?;
-    let slices = macho::slices(&data)?;
-    let mut known = false;
-    for slice in &slices {
-        known |= knows(&data[slice.range.clone()], variable)?;
+/// Whether the file at `path` knows `variable` in any processor's code. An
+/// error, a clause, when it cannot be read.
+fn known(path: &Path, variable: &str) -> Result<bool, String> {
+    let data = read(path)?;
+    for slice in macho::slices(&data)? {
+        if knows(&data[slice.range], variable)? {
+            return Ok(true);
+        }
     }
-    if !known {
-        return Ok(false);
-    }
+    Ok(false)
+}
+
+/// Whether the file at `path` asks for `variable` through one pointer to
+/// `getenv` in `arch`'s code. An error, a clause, says why not.
+fn asks(path: &Path, variable: &str, arch: Arch) -> Result<(), String> {
+    let data = read(path)?;
     let cpu = cpu_type(arch);
     let name = cpu_name(cpu);
-    let Some(slice) = slices.iter().find(|s| s.cpu == cpu) else {
+    let Some(slice) = macho::slices(&data)?.into_iter().find(|s| s.cpu == cpu) else {
         return Err(format!("it has no {name} code"));
     };
-    let part = &data[slice.range.clone()];
+    let part = &data[slice.range];
     if !knows(part, variable)? {
         return Err(format!("its {name} code does not know {variable}"));
     }
     match macho::pointers_to(part, GETENV)? {
-        1 => Ok(true),
+        1 => Ok(()),
         count => Err(format!(
             "its {name} code has {count} pointers to getenv, not one"
         )),
     }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|e| format!("it could not be read: {e}"))
 }
 
 /// Whether thin `data` holds the C string `text`.

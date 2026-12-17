@@ -53,8 +53,8 @@ pub(super) fn cpu_features(runner: &Runner) -> Summary {
         .clone()
 }
 
-/// What the engine read of a CrossOver's files for the switch that keeps
-/// more compiled shaders.
+/// What the engine read of a CrossOver's files for the switch that fixes
+/// ray tracing crashes.
 pub(super) fn ray_tracing(runner: &Runner) -> &crate::RayTracingView {
     runner
         .ray_tracing
@@ -62,6 +62,8 @@ pub(super) fn ray_tracing(runner: &Runner) -> &crate::RayTracingView {
         .expect("a CrossOver has the ray tracing switch")
 }
 
+/// What the engine read of a CrossOver's files for the switch that keeps
+/// more compiled shaders.
 pub(super) fn shader_cache(runner: &Runner) -> &ShaderCacheView {
     runner
         .shader_cache
@@ -148,7 +150,10 @@ fn typical_has_the_earlier_scripts_preview_one_yaagl_patched_and_set_bottles() {
     let preview = runner(&runners, CROSSOVER_PREVIEW);
     assert_eq!(preview.wine.summary, Summary::PatchedEarlierIdentity);
     assert_eq!(preview.earlier_card, Some(Card::Rtx5090));
-    assert_eq!(preview.version.as_deref(), Some(PREVIEW_VERSION));
+    assert_eq!(preview.version.as_deref(), Some(PREVIEW_4B4_VERSION));
+    let fix = ray_tracing(preview);
+    assert_eq!(fix.report.summary, Summary::Original);
+    assert_eq!(fix.intel, crate::RayTracingCover::Covered);
     assert_eq!(preview.wine_version.as_deref(), Some(PREVIEW_WINE));
     assert_eq!(
         dxmt(&engine, preview),

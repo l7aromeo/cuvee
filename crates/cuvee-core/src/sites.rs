@@ -635,8 +635,6 @@ pub(crate) mod testing {
                 d3dmetal_original::DRIVER_STRING,
                 s::AFTER_NVIDIA_DRIVER,
                 APPLE_DRIVER,
-                D3DMETAL_ASKS.0.as_bytes(),
-                b"\0",
             ]
             .concat(),
             D3dmetalBuild::V3 => [
@@ -650,8 +648,9 @@ pub(crate) mod testing {
             ]
             .concat(),
         };
-        for exe in NAMED_EXES {
-            strings.extend(exe.as_bytes());
+        let asked = (build == D3dmetalBuild::V4b4).then_some(D3DMETAL_ASKS.0);
+        for string in NAMED_EXES.into_iter().chain(asked) {
+            strings.extend(string.as_bytes());
             strings.push(0);
         }
         strings
@@ -981,13 +980,13 @@ pub(crate) mod testing {
             (place.0, place.1, &data),
         ];
         match build {
-            D3dmetalBuild::V4b3 | D3dmetalBuild::V4b4 => asking_d3dmetal(&sections),
-            D3dmetalBuild::V3 => crate::macho::testing::image_of(&sections),
+            D3dmetalBuild::V4b4 => asking_d3dmetal(&sections),
+            D3dmetalBuild::V4b3 | D3dmetalBuild::V3 => crate::macho::testing::image_of(&sections),
         }
     }
 
     /// An image of `sections` that asks for its variable through one
-    /// pointer, as GPTK 4's D3DMetal does.
+    /// pointer, as GPTK 4.0 beta 4's D3DMetal does.
     fn asking_d3dmetal(sections: &[(&str, &str, &[u8])]) -> Vec<u8> {
         use crate::macho::testing::{POINTERS, empty_pointers, image_of, with_pointers};
         let pointers = empty_pointers(1);

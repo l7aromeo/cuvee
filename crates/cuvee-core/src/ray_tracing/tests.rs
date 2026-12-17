@@ -257,8 +257,8 @@ fn with_a_d3dmetal_that_cannot_take_it_the_switch_stays_off_with_the_reason() {
         ),
         (
             Some((apple::both(&[], &[]), overlap.clone())),
-            LeftOut::CannotOpen,
-            "this CrossOver's D3DMetal cannot be opened through another library".into(),
+            LeftOut::TooOld,
+            "this CrossOver's D3DMetal is too old for this fix".into(),
         ),
         (
             Some((twice("D3DMETAL_FRAMEWORK_PATH"), overlap)),
@@ -344,7 +344,7 @@ fn what_is_on_can_be_taken_out_though_d3dmetal_no_longer_takes_it() {
     );
     let view = install.ray_tracing();
     assert_eq!(view.report.summary, Summary::Patched);
-    let cannot = Cover::LeftOut(LeftOut::CannotOpen);
+    let cannot = Cover::LeftOut(LeftOut::TooOld);
     assert_eq!((view.intel, view.arm), (cannot.clone(), cannot));
     install.set_ray_tracing(false);
     assert!(is_as_shipped(&install, Intel) && is_as_shipped(&install, Arm));

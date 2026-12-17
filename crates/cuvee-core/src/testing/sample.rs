@@ -174,10 +174,11 @@ fn unlock(path: &Path) {
 /// The CrossOver bundles a Mac has, by the names the engine looks for.
 const CROSSOVER: &str = "CrossOver";
 const CROSSOVER_PREVIEW: &str = "CrossOver Preview";
-/// CrossOver versions as their Info.plist states them: the Preview the
-/// owner's Mac carries, the release Cuvee supports, and a later build
-/// whose Wine Cuvee does not know.
+/// CrossOver versions as their Info.plist states them: the Preview that
+/// ships D3DMetal 4.0b3, the one that ships 4.0b4, the release Cuvee
+/// supports, and a later build whose Wine Cuvee does not know.
 const PREVIEW_VERSION: &str = "27.0.0.41303";
+const PREVIEW_4B4_VERSION: &str = "27.0.0.41428";
 const RELEASE_VERSION: &str = "26.3.0.39832";
 const LATER_VERSION: &str = "27.1.0.41720";
 /// Wine's versions in those builds, and in Yaagl's.
@@ -833,6 +834,14 @@ impl D3dmetal {
         }
     }
 
+    /// Whether the `libd3dshared.dylib` beside it opens another library.
+    fn opens_another(self) -> bool {
+        match self {
+            D3dmetal::Known(D3dmetalBuild::V4b3 | D3dmetalBuild::V4b4) => true,
+            D3dmetal::Known(D3dmetalBuild::V3) | D3dmetal::Unknown => false,
+        }
+    }
+
     fn version(self) -> &'static str {
         match self {
             D3dmetal::Known(D3dmetalBuild::V4b3) => D3DMETAL_4B3,
@@ -842,8 +851,8 @@ impl D3dmetal {
     }
 }
 
-/// Signs every Mach-O below `dir`, thin or universal, ad hoc, once without the made-up
-/// signature codesign refuses.
+/// Signs every Mach-O below `dir`, thin or universal, ad hoc, once without
+/// the made-up signature codesign refuses.
 fn sign_below(dir: &Path) {
     for file in files(dir) {
         let data = std::fs::read(&file).unwrap();
@@ -1088,22 +1097,32 @@ fn install_dxmt_untold(engine: &Engine, build: &DxmtBuild, runner: &Path, card: 
     );
 }
 
-/// A CrossOver as the owner's Mac has its Preview: Wine and the current
-/// D3DMetal holding the earlier scripts' identity, which kept no
-/// original, and the fallback D3DMetal as shipped.
+/// A CrossOver whose Wine holds the earlier scripts' identity, which kept no
+/// original. They knew no D3DMetal 4.0b4, so its GPTK folders are as
+/// shipped.
+fn with_earlier_wine(disk: &Disk, name: &str) -> PathBuf {
+    let app = shipped_crossover_with(disk, name, D3dmetalBuild::V4b4);
+    put_earlier_wine(&app);
+    app
+}
+
+/// [`with_earlier_wine`] with D3DMetal 4.0b3 as the current one, which holds
+/// the scripts' identity too.
 fn with_earlier_identity(disk: &Disk, name: &str) -> PathBuf {
-    let app = disk.crossover(&CrossOverSpec {
-        name,
-        version: PREVIEW_VERSION,
-        wine: PREVIEW_WINE,
-        known_wine: true,
-        gptk: &[
-            (APPLE_GPTK, D3dmetal::Known(D3dmetalBuild::V4b3)),
-            (APPLE_GPTK3, D3dmetal::Known(D3dmetalBuild::V3)),
-        ],
-        dxmt: Some(Dll::shipped()),
-    });
-    let at = CrossOverAt(&app);
+    let app = shipped_crossover(disk, name);
+    put_earlier_wine(&app);
+    put(
+        &CrossOverAt(&app).d3dmetal(APPLE_GPTK),
+        &crossover_sites(sites::d3dmetal),
+        last_other,
+    );
+    app
+}
+
+/// Puts the earlier scripts' identity into the Wine of the CrossOver at
+/// `app`.
+fn put_earlier_wine(app: &Path) {
+    let at = CrossOverAt(app);
     put(
         &at.unix("winemac.so"),
         &crossover_sites(sites::winemac),
@@ -1114,25 +1133,24 @@ fn with_earlier_identity(disk: &Disk, name: &str) -> PathBuf {
         &crossover_sites(sites::win32u),
         last_other,
     );
-    put(
-        &at.d3dmetal(APPLE_GPTK),
-        &crossover_sites(sites::d3dmetal),
-        last_other,
-    );
-    app
 }
 
-/// CrossOver as shipped, with both GPTK folders and DXMT.
+/// CrossOver as shipped, with both GPTK folders and DXMT. Its current
+/// D3DMetal, 4.0b3, is too old for the fix of ray tracing crashes.
 fn shipped_crossover(disk: &Disk, name: &str) -> PathBuf {
     shipped_crossover_with(disk, name, D3dmetalBuild::V4b3)
 }
 
-/// [`shipped_crossover`] with `d3dmetal` as its current D3DMetal: 4.0b4,
-/// as CrossOver 27.0.0.41428 has it, holds code for Arm bottles too.
+/// [`shipped_crossover`] with `d3dmetal` as its current D3DMetal, in the
+/// version that ships it: 4.0b4 takes the fix, and holds code for Arm
+/// bottles too.
 fn shipped_crossover_with(disk: &Disk, name: &str, d3dmetal: D3dmetalBuild) -> PathBuf {
     disk.crossover(&CrossOverSpec {
         name,
-        version: PREVIEW_VERSION,
+        version: match d3dmetal {
+            D3dmetalBuild::V4b4 => PREVIEW_4B4_VERSION,
+            D3dmetalBuild::V4b3 | D3dmetalBuild::V3 => PREVIEW_VERSION,
+        },
         wine: PREVIEW_WINE,
         known_wine: true,
         gptk: &[
@@ -1148,14 +1166,15 @@ fn shipped_gptk(d3dmetal: &D3dmetal) -> Gptk<'static> {
     Gptk {
         modules: Some(foreign_identity()),
         d3dmetal: d3dmetal.bytes(),
+        opens_another: d3dmetal.opens_another(),
         dlss: DLSS,
         variant: 1,
     }
 }
 
-/// The scenario most tests run: CrossOver Preview patched by the earlier
-/// scripts with Cuvee's DXMT, one Yaagl edition patched by Cuvee and one
-/// as shipped, and a D3DMetal and a DXMT bottle.
+/// The scenario most tests run: CrossOver Preview, its Wine patched by the
+/// earlier scripts, with Cuvee's DXMT, one Yaagl edition patched by Cuvee
+/// and one as shipped, and a D3DMetal and a DXMT bottle.
 fn typical(disk: &Disk) {
     typical_preview(disk);
 }
@@ -1181,8 +1200,8 @@ const TYPICAL_BOTTLES: &[BottleSpec] = &[
 ];
 
 /// typical's vendor files, which scenarios like it share: CrossOver
-/// Preview with the earlier scripts' identity, two Yaagl editions and
-/// `bottles`, all signed.
+/// Preview with the earlier scripts' identity in its Wine, two Yaagl
+/// editions and `bottles`, all signed.
 struct Typical {
     preview: PathBuf,
     /// The Yaagl edition Cuvee patches.
@@ -1192,7 +1211,7 @@ struct Typical {
 
 impl Typical {
     fn write(disk: &Disk, bottles: &[BottleSpec]) -> Typical {
-        let preview = with_earlier_identity(disk, CROSSOVER_PREVIEW);
+        let preview = with_earlier_wine(disk, CROSSOVER_PREVIEW);
         let typical = Typical::beside(disk, preview, bottles);
         disk.sign_vendor_files();
         typical
@@ -1322,7 +1341,7 @@ fn all_states(disk: &Disk) {
 /// build of Cuvee's whose NVAPI names the card twice, which Cuvee leaves
 /// as it is.
 fn nvapi_left_as_is(disk: &Disk) {
-    let preview = with_earlier_identity(disk, CROSSOVER_PREVIEW);
+    let preview = with_earlier_wine(disk, CROSSOVER_PREVIEW);
     let patched = disk.yaagl_edition(YAAGL_OS, true);
     disk.yaagl_edition(YAAGL_ZZZ, true);
     disk.crossover_bottle("D3DMetal", D3DMETAL_ENV);

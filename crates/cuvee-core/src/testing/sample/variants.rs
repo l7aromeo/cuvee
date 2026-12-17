@@ -75,7 +75,7 @@ pub(super) fn dxmt_from_main(disk: &Disk) {
 /// without Direct3D 12, the Preview the newest main build with it.
 pub(super) fn dxmt_d3d12(disk: &Disk) {
     let crossover = shipped_crossover(disk, CROSSOVER);
-    let preview = with_earlier_identity(disk, CROSSOVER_PREVIEW);
+    let preview = with_earlier_wine(disk, CROSSOVER_PREVIEW);
     let typical = Typical::beside(disk, preview, TYPICAL_BOTTLES);
     disk.sign_vendor_files();
     let engine = disk.engine();
@@ -96,7 +96,7 @@ pub(super) fn dxmt_d3d12(disk: &Disk) {
 /// 5 GB of compiled shaders under CrossOver and 20 GB under the Preview.
 pub(super) fn two_crossovers(disk: &Disk) {
     let crossover = shipped_crossover(disk, CROSSOVER);
-    let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
+    let preview = shipped_crossover_with(disk, CROSSOVER_PREVIEW, D3dmetalBuild::V4b4);
     let typical = Typical::beside(disk, preview, TYPICAL_BOTTLES);
     disk.sign_vendor_files();
     // The made-up D3DMetal carries no signature of Apple's to check.

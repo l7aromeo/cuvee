@@ -588,8 +588,9 @@ pub enum RayTracingLeftOut {
     UnknownFile { file: String, reason: String },
     /// The runner has no D3DMetal.
     NoD3dMetal,
-    /// Its D3DMetal opens no other library, as GPTK 3's does not.
-    CannotOpen,
+    /// Its D3DMetal is too old for the fix, as those before GPTK 4.0 beta 4
+    /// are.
+    TooOld,
     /// `file` of its D3DMetal is not built as Cuvee knows it.
     UnknownD3dMetal { file: String, reason: String },
 }
@@ -621,7 +622,7 @@ impl From<core::RayTracingLeftOut> for RayTracingLeftOut {
             Why::NoRoom => RayTracingLeftOut::NoRoom,
             Why::UnknownFile { file, reason } => RayTracingLeftOut::UnknownFile { file, reason },
             Why::NoD3dMetal => RayTracingLeftOut::NoD3dMetal,
-            Why::CannotOpen => RayTracingLeftOut::CannotOpen,
+            Why::TooOld => RayTracingLeftOut::TooOld,
             Why::UnknownD3dMetal { file, reason } => {
                 RayTracingLeftOut::UnknownD3dMetal { file, reason }
             }

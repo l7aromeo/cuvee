@@ -52,14 +52,14 @@ fn a_folder_without_either_file_has_no_d3dmetal() {
 }
 
 #[test]
-fn a_libd3dshared_without_the_variable_opens_no_other_library() {
+fn a_libd3dshared_without_its_variable_is_too_old() {
     // GPTK 3's has no pointer to getenv either, and a name that only starts
     // the same is another.
     for shared in [
         both(&["D3DMETAL_FRAMEWORK_PATHS"], &["_free"]),
         asking("OTHER"),
     ] {
-        assert_eq!(of(&shared, &asking(OVERLAP)), D3dMetal::CannotOpen);
+        assert_eq!(of(&shared, &asking(OVERLAP)), D3dMetal::TooOld);
     }
 }
 
@@ -112,10 +112,28 @@ fn each_kind_of_bottle_is_judged_by_its_own_processors_code() {
 }
 
 #[test]
-fn a_d3dmetal_without_the_overlap_setting_is_not_known() {
+fn a_d3dmetal_without_its_variable_is_too_old_beside_one_that_has_its_own() {
+    assert_eq!(of(&asking(OPENED), &asking("OTHER")), D3dMetal::TooOld);
+    // Both of GPTK 4.0 beta 3's hold x86_64 code alone.
+    let intel = |string| calling(CPU_TYPE_X86_64, &[string], &[GETENV]);
+    assert_eq!(of(&intel(OPENED), &intel("OTHER")), D3dMetal::TooOld);
+}
+
+#[test]
+fn a_d3dmetal_whose_variable_one_processors_code_lacks_is_not_known() {
+    let d3dmetal = universal(&[
+        calling(CPU_TYPE_X86_64, &[OVERLAP], &[GETENV]),
+        calling(CPU_TYPE_ARM64, &[], &[GETENV]),
+    ]);
     assert_eq!(
-        of(&asking(OPENED), &asking("OTHER")),
-        unknown_file("D3DMetal", "it does not know MPL_ALLOW_ENCODERS_OVERLAP")
+        each(&asking(OPENED), &d3dmetal),
+        [
+            D3dMetal::Opens,
+            unknown_file(
+                "D3DMetal",
+                "its arm64 code does not know MPL_ALLOW_ENCODERS_OVERLAP"
+            ),
+        ]
     );
 }
 

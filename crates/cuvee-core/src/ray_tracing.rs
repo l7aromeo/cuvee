@@ -48,8 +48,9 @@ pub enum LeftOut {
     UnknownFile { file: String, reason: String },
     /// This CrossOver has no D3DMetal.
     NoD3dMetal,
-    /// Its D3DMetal opens no other library, as GPTK 3's does not.
-    CannotOpen,
+    /// Its D3DMetal is too old for the fix, as those before GPTK 4.0 beta 4
+    /// are.
+    TooOld,
     /// `file` of its D3DMetal is not built as Cuvee knows it; the reason is
     /// a clause.
     UnknownD3dMetal { file: String, reason: String },
@@ -64,9 +65,7 @@ impl LeftOut {
                 format!("{file}: {reason}")
             }
             LeftOut::NoD3dMetal => "this CrossOver has no D3DMetal".into(),
-            LeftOut::CannotOpen => {
-                "this CrossOver's D3DMetal cannot be opened through another library".into()
-            }
+            LeftOut::TooOld => "this CrossOver's D3DMetal is too old for this fix".into(),
         }
     }
 }
@@ -175,7 +174,7 @@ fn cover(files: &Files, folder: &Folder, seen: &Seen) -> Cover {
     Cover::LeftOut(match d3dmetal {
         D3dMetal::Opens => return Cover::Covered,
         D3dMetal::Missing => LeftOut::NoD3dMetal,
-        D3dMetal::CannotOpen => LeftOut::CannotOpen,
+        D3dMetal::TooOld => LeftOut::TooOld,
         D3dMetal::Unknown { file, reason } => LeftOut::UnknownD3dMetal { file, reason },
     })
 }

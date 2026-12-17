@@ -180,10 +180,11 @@ Preview, `CUVEE_CROSSOVER_26_APP` for CrossOver 26.3,
 `CUVEE_YAAGL_WINEMAC` and `CUVEE_YAAGL_APP` for Yaagl, `CUVEE_USER_REG` for a
 bottle's `user.reg`, `CUVEE_BOTTLE` for a CrossOver bottle,
 `CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll`, `CUVEE_GPTK_IMAGE` for the
-`redist/lib` folder of Apple's mounted GPTK image and `CUVEE_LIBRARIES` for
-the folder `just cpu-dylib` builds Cuvee's own libraries in. The `real`
-module in `cuvee-core` says what each must hold. Nextest shows each `SKIPPED`
-line even though the test passes.
+`redist/lib` folder of Apple's mounted GPTK image, `CUVEE_GPTK_4B3` for the
+`apple_gptk` folder of a CrossOver with D3DMetal 4.0 beta 3 and
+`CUVEE_LIBRARIES` for the folder `just cpu-dylib` builds Cuvee's own
+libraries in. The `real` module in `cuvee-core` says what each must hold.
+Nextest shows each `SKIPPED` line even though the test passes.
 
 Name a CrossOver as shipped. A test that needs a file as its maker shipped
 it skips one that Cuvee changed, naming the file and the reason, and checks

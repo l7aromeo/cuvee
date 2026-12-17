@@ -5,17 +5,9 @@ use super::arm_bottles::d3dmetal_in_arm;
 use super::*;
 
 /// Off in both, as a newer GPTK would change: CrossOver Preview has no
-/// current D3DMetal, and CrossOver 26.3's, GPTK 3's, opens no other
-/// library.
+/// current D3DMetal, and CrossOver's, 4.0b3, is too old.
 pub(super) fn needs_gptk(disk: &Disk) {
-    disk.crossover(&CrossOverSpec {
-        name: CROSSOVER,
-        version: RELEASE_VERSION,
-        wine: RELEASE_WINE,
-        known_wine: true,
-        gptk: &[(APPLE_GPTK, D3dmetal::Known(D3dmetalBuild::V3))],
-        dxmt: Some(Dll::shipped()),
-    });
+    shipped_crossover(disk, CROSSOVER);
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
     std::fs::remove_dir_all(CrossOverAt(&preview).lib().join(APPLE_GPTK)).unwrap();
     disk.crossover_bottle("Steam", D3DMETAL_ENV);
@@ -24,7 +16,7 @@ pub(super) fn needs_gptk(disk: &Disk) {
 
 /// On in CrossOver Preview, whose D3DMetal GPTK 3's then took the place of.
 pub(super) fn d3dmetal_replaced(disk: &Disk) {
-    let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
+    let preview = shipped_crossover_with(disk, CROSSOVER_PREVIEW, D3dmetalBuild::V4b4);
     disk.crossover_bottle("Steam", D3DMETAL_ENV);
     disk.sign_vendor_files();
     fix_ray_tracing(&disk.engine(), &preview);

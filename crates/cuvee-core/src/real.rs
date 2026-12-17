@@ -31,14 +31,17 @@
 //!   ships it) is copied;
 //! - `CUVEE_GPTK_IMAGE`: the `redist/lib` folder of Apple's mounted GPTK
 //!   4.0 beta 4 image, read in place, which the GPTK test installs from;
+//! - `CUVEE_GPTK_4B3`: the `apple_gptk` folder of a CrossOver with D3DMetal
+//!   4.0 beta 3, such as the one Cuvee keeps of CrossOver Preview
+//!   27.0.0.41303, read in place;
 //! - `CUVEE_LIBRARIES`: the folder `just cpu-dylib` leaves Cuvee's libraries
 //!   in (`target/shim`), installed into a copy of the arm64 Wine of the
 //!   CrossOver `CUVEE_CROSSOVER_APP` names, which is started for its version.
 //!
 //! The files that hide WINELOADER, the launcher the launcher variables go
-//! in, the ntdll.so files the switches that load Cuvee's library edit and the
-//! winegstreamer.dll builds that fix black in-game videos are read in place
-//! from both CrossOver installs, and changed and put back on copies.
+//! in, the ntdll.so files the switches that load Cuvee's library edit and
+//! the winegstreamer.dll builds that fix black in-game videos are read in
+//! place from both CrossOver installs, and changed and put back on copies.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes. So does one that needs a file as its maker shipped it and finds
@@ -55,6 +58,7 @@ use crate::testing::tempdir;
 use crate::crossover::{CrossOverInstall, ProcessProbe};
 use crate::macho;
 use crate::patch::{Inspection, Site};
+use crate::ray_tracing::d3dmetal::{D3dMetal, look};
 use crate::{Engine, FileState, GpuIdentity, Outcome, Paths, Summary, sites};
 
 mod shipped;
@@ -2410,8 +2414,8 @@ fn unsigned_d3dmetal() -> Vec<u8> {
 
 /// Reads each real CrossOver's ntdll.so files in place and writes only
 /// copies of them, in a temporary folder, any edit of Cuvee's undone
-/// first: the switches that use the library go on and off there for each kind of
-/// bottle the CrossOver has Wine for, signed as on a Mac.
+/// first: the switches that use the library go on and off there for each
+/// kind of bottle the CrossOver has Wine for, signed as on a Mac.
 #[test]
 fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
     use crate::library::{Files, Folder, testing::current};
@@ -2712,21 +2716,33 @@ fn black_in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover(
     }
 }
 
-/// Apple's D3DMetal of GPTK 4 takes Cuvee's library in front of itself, and
-/// the one of GPTK 3, which CrossOver Preview ships beside it, does not.
+/// Apple's D3DMetal of GPTK 4.0 beta 4 takes Cuvee's library in front of
+/// itself, and GPTK 3's, which CrossOver Preview ships beside it, does not.
 #[test]
-fn gptk_4_s_d3dmetal_opens_another_library_and_gptk_3_s_does_not() {
+fn gptk_4b4_s_d3dmetal_takes_the_library_and_gptk_3_s_is_too_old() {
     let lib = real_app().join("Contents/SharedSupport/CrossOver/lib");
     let (current, older) = (lib.join("apple_gptk"), lib.join("apple_gptk3"));
     if !have(
-        "gptk_4_s_d3dmetal_opens_another_library",
+        "gptk_4b4_s_d3dmetal_takes_the_library",
         &[current.clone(), older.clone()],
     ) {
         return;
     }
-    use crate::ray_tracing::d3dmetal::{D3dMetal, look};
     for arch in crate::Arch::ALL {
         assert_eq!(look(&current, arch), D3dMetal::Opens, "{arch:?}");
-        assert_eq!(look(&older, arch), D3dMetal::CannotOpen, "{arch:?}");
+        assert_eq!(look(&older, arch), D3dMetal::TooOld, "{arch:?}");
+    }
+}
+
+/// GPTK 4.0 beta 3's opens another library too, but its D3DMetal lacks the
+/// setting the fix needs.
+#[test]
+fn gptk_4b3_s_d3dmetal_is_too_old_for_the_library() {
+    let dir = input("CUVEE_GPTK_4B3");
+    if !have("gptk_4b3_s_d3dmetal_is_too_old", std::slice::from_ref(&dir)) {
+        return;
+    }
+    for arch in crate::Arch::ALL {
+        assert_eq!(look(&dir, arch), D3dMetal::TooOld, "{arch:?}");
     }
 }
