@@ -301,9 +301,9 @@ impl CuveeEngine {
         Ok(report.into())
     }
 
-    /// Fixes black in-game videos for the games of the CrossOver at
-    /// `runner`, by changing its Wine's video decoder, or puts the decoder
-    /// it shipped back.
+    /// Fixes in-game videos for the games of the CrossOver at `runner`, by
+    /// changing its Wine's video decoder and adding Cuvee's WMV and WMA
+    /// decoder, or puts back what it shipped.
     pub fn set_video_decoder(
         &self,
         runner: String,
@@ -660,6 +660,8 @@ const ARM_LIBRARY: &str = "Frameworks/cuvee-arm64.dylib";
 const D3DMETAL_LIBRARY: &str = "Frameworks/cuvee-d3dmetal.dylib";
 /// Where it keeps the program that looks for the shader limit.
 const METAL_CHECK: &str = "Helpers/cuvee-metal-check";
+/// Where it keeps the WMV and WMA decoder plugin for Wine's GStreamer.
+const GST_PLUGIN: &str = "Frameworks/libgstlibav.dylib";
 
 /// The file at `place` in the `Contents` of the bundle whose executable is
 /// at `exe`, when there is one.
@@ -669,9 +671,13 @@ fn bundled(exe: &Path, place: &str) -> Option<PathBuf> {
 }
 
 /// `engine`, with what the app whose executable is at `exe` holds for the
-/// CPU, shader and ray tracing switches; the engine refuses what needs a
-/// missing part.
+/// CPU, shader, ray tracing and video switches; the engine refuses what
+/// needs a missing part.
 fn with_app_files(engine: core::Engine, exe: &Path) -> core::Engine {
+    let engine = match bundled(exe, GST_PLUGIN) {
+        Some(plugin) => engine.with_gst_plugin(plugin),
+        None => engine,
+    };
     let engine = match bundled(exe, INTEL_LIBRARY) {
         Some(library) => engine.with_library(core::Arch::Intel, library),
         None => engine,

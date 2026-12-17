@@ -195,10 +195,11 @@ pub struct Runner {
     /// opened through, as they keep ray tracing from stopping games; absent
     /// for Yaagl.
     pub ray_tracing: Option<RayTracingView>,
-    /// Each build of Wine's winegstreamer.dll, whose changes fix black
-    /// in-game videos; absent for Yaagl. A build Cuvee does not know yet
-    /// beside the x86_64 one reads as unrecognised, and the summary leaves
-    /// it out.
+    /// Each build of Wine's winegstreamer.dll, then Cuvee's WMV and WMA
+    /// decoder and its line in `bin/wine`, which together fix in-game
+    /// videos; absent for Yaagl. A build Cuvee does not know yet beside the
+    /// x86_64 one reads as unrecognised, and the summary leaves it out; so
+    /// does the decoder's part where it is left as it is, with a note.
     pub video_decoder: Option<Report>,
     /// Reasons a job on this runner would be refused right now.
     pub blockers: Vec<Blocker>,

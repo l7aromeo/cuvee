@@ -1,11 +1,12 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CuveeKit
 
 // The Game compatibility switches, which hide WINELOADER, start launcher
 // apps with the bottle's variables, fill in the CPU features Rosetta lacks,
-// fix black in-game videos, keep more compiled shaders and fix ray tracing
+// fix in-game videos, keep more compiled shaders and fix ray tracing
 // crashes: what the disk holds until a change is queued, on only when the
 // patch is whole, each its own job, none touching another, and Restore
 // Originals covering all. The shader cache's sizes are in
@@ -580,7 +581,7 @@ private let noRoom = "ntdll.so: not supported yet, left as shipped. It has no ro
     #expect(model.componentRows(of: crossOver) == [.wine, .wineloader, .gptk, .dxmt])
 }
 
-// MARK: - Fix black in-game videos
+// MARK: - Fix in-game videos
 
 private let unknownDecoder = "winegstreamer.dll (x86_64): not supported yet, left as shipped."
 private let arm64Left = "winegstreamer.dll (arm64): not supported yet, left as shipped."
@@ -607,13 +608,13 @@ private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePar
 }
 
 @Test(arguments: [
-    (PatchState.original, true, "Queued to fix black in-game videos."),
-    (.partlyPatched, true, "Queued to fix black in-game videos."),
-    (.patchedUnsigned, true, "Queued to fix black in-game videos."),
-    (.patchedEarlierIdentity, true, "Queued to fix black in-game videos."),
+    (PatchState.original, true, "Queued to fix in-game videos."),
+    (.partlyPatched, true, "Queued to fix in-game videos."),
+    (.patchedUnsigned, true, "Queued to fix in-game videos."),
+    (.patchedEarlierIdentity, true, "Queued to fix in-game videos."),
     (
         .patched, false,
-        "Queued to stop fixing black in-game videos, putting back CrossOver's own video decoder."
+        "Queued to stop fixing in-game videos, putting back CrossOver's own video decoder."
     ),
 ])
 @MainActor func turningTheVideoSwitchQueuesItsChangeAndTurningItBackDropsIt(
@@ -682,6 +683,49 @@ private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePar
     #expect(model.switchLeftAsShipped(.videoDecoder, of: try runner(model)).isEmpty)
 }
 
+/// The WMV and WMA decoder's rows after the builds, as the engine reads
+/// them where `in the way` is the row whose part keeps it from changing.
+private func withPlugin(_ parts: [WinePart], inTheWay: Int?, _ note: String) -> [WinePart] {
+    let rows = [
+        WinePart("WMV and WMA decoder", .unrecognised(reason: "a file Cuvee did not write is in its place")),
+        WinePart("bin/wine (WMV and WMA decoder)", .original),
+    ]
+    return parts
+        + rows.enumerated().map { index, row in
+            var row = row
+            if index == inTheWay { row.note = note }
+            return row
+        }
+}
+
+@Test @MainActor func aDecoderPluginLeftAsItIsSaysWhyUnderTheSwitchAndNotInTheLog() async throws {
+    let note = "Left as it is, as a file Cuvee did not write is in its place."
+    let parts = withPlugin(decoders(.patched, .patched), inTheWay: 0, note)
+    let model = await loaded(.original, videoDecoder: .patched, videoDecoderParts: parts)
+    let crossOver = try runner(model)
+    #expect(
+        model.switchLeftAsShipped(.videoDecoder, of: crossOver) == [
+            arm64Left, "WMV and WMA decoder: left as it is, as a file Cuvee did not write is in its place.",
+        ])
+    #expect(model.log.map(\.text).filter { $0.contains("WMV and WMA") }.isEmpty)
+}
+
+@Test @MainActor func aLauncherWithNoPlaceForTheDecoderLineSaysSoUnderTheSwitch() async throws {
+    let note = "Left as it is, as the line that sets GStreamer's own plugin folder was not found."
+    var parts = Array(decoders(.patched, .patched).dropLast())
+    parts += [
+        WinePart("WMV and WMA decoder", .original),
+        WinePart(
+            "bin/wine (WMV and WMA decoder)",
+            .unrecognised(reason: "the line that sets GStreamer's own plugin folder was not found"), note: note),
+    ]
+    let model = await loaded(.original, videoDecoder: .patched, videoDecoderParts: parts)
+    #expect(
+        model.switchLeftAsShipped(.videoDecoder, of: try runner(model)) == [
+            "bin/wine (WMV and WMA decoder): left as it is, as the line that sets GStreamer's own plugin folder was not found."
+        ])
+}
+
 @Test @MainActor func everyDecoderBuildCuveeKnowsLeavesNoLine() async throws {
     let parts = Array(decoders(.patched, .patched).dropLast())
     let model = await loaded(.original, videoDecoder: .patched, videoDecoderParts: parts)
@@ -742,7 +786,7 @@ private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePar
     #expect(!model.canRestore(bottle: bottle, in: .videoDecoder))
 }
 
-@Test @MainActor func applyFixesBlackVideosAndSaysSo() async throws {
+@Test @MainActor func applyFixesVideosAndSaysSo() async throws {
     let model = await loaded(.original)
     model.setSwitchShown(true, .videoDecoder, for: try runner(model))
     await model.apply()
@@ -750,7 +794,7 @@ private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePar
     #expect(try runner(model).videoDecoder == .patched)
     #expect(!model.isSelected(preview, in: .videoDecoder))
     #expect(model.switchShown(.videoDecoder, for: try runner(model)))
-    #expect(model.history.last?.jobs.map(\.title) == ["Fix black in-game videos"])
+    #expect(model.history.last?.jobs.map(\.title) == ["Fix in-game videos"])
 }
 
 @Test(arguments: [PatchState.patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity])
@@ -778,7 +822,7 @@ private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePar
     let model = await loaded(.videoDecoder, on ? .original : .patched)
     model.setSwitchShown(on, .videoDecoder, for: try runner(model))
     let item = try #require(model.reviewItems.first { $0.key == ResultKey(.videoDecoder, preview) })
-    #expect(item.title == "Fix black in-game videos")
+    #expect(item.title == "Fix in-game videos")
     #expect(item.target == "CrossOver Preview")
     #expect(item.does == (on ? AppModel.videoDecoderFixes : AppModel.videoDecoderLeaves))
     #expect(item.replaces == (on ? AppModel.videoDecoderChanges : AppModel.videoDecoderPutsBack))
@@ -792,4 +836,61 @@ private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePar
     #expect(Job.setVideoDecoder(runner: preview, on: true).targets == [preview])
     #expect(Job.setVideoDecoder(runner: preview, on: true).bottles.isEmpty)
     #expect(Job.setVideoDecoder(runner: preview, on: true).card(for: preview) == .default)
+}
+
+// MARK: - One Apply changes what other runners read
+
+/// The sample's two CrossOvers, whose video switches share Cuvee's WMV and
+/// WMA decoder: both read Earlier version, an earlier Cuvee's decoder being
+/// in place, until an Apply on either puts this one's there, which both
+/// then read.
+private final class SharedDecoder: PatchEngine, Sendable {
+    let inner: PreviewEngine
+    let applied = Mutex(false)
+
+    init(_ scenario: PreviewEngine.Scenario) {
+        inner = PreviewEngine(scenario: scenario, stepDelay: .zero)
+    }
+
+    func listRunners() async throws -> [Runner] { try await inner.listRunners().map(read) }
+    func inspectRunner(at url: URL) async throws -> Runner { read(try await inner.inspectRunner(at: url)) }
+    func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
+    func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
+    func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        await inner.listGPTKVersions(session: session)
+    }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
+        if case .setVideoDecoder(_, true) = job { applied.withLock { $0 = true } }
+        return inner.run(job)
+    }
+
+    private func read(_ runner: Runner) -> Runner {
+        guard runner.kind == .crossover else { return runner }
+        var runner = runner
+        runner.videoDecoder = applied.withLock { $0 } ? .patched : .patchedEarlierIdentity
+        runner.blockers = []
+        return runner
+    }
+}
+
+@Test @MainActor func anApplyOnOneCrossOverRereadsTheOtherOnesSharedDecoder() async throws {
+    let model = AppModel(engine: SharedDecoder(.twoCrossOvers), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    #expect(try runner(model, Sample.crossOver).videoDecoder == .patchedEarlierIdentity)
+    model.setSwitchShown(true, .videoDecoder, for: try runner(model))
+    await model.apply()
+    #expect(try runner(model).videoDecoder == .patched)
+    #expect(try runner(model, Sample.crossOver).videoDecoder == .patched)
+}
+
+@Test @MainActor func anApplyRereadsACrossOverPickedByHandToo() async throws {
+    let picked = URL(filePath: "/Volumes/Games/CrossOver.app", directoryHint: .isDirectory)
+    let model = AppModel(engine: SharedDecoder(.typical), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await model.addRunner(at: picked)
+    #expect(try runner(model, picked).videoDecoder == .patchedEarlierIdentity)
+    model.setSwitchShown(true, .videoDecoder, for: try runner(model))
+    await model.apply()
+    #expect(try runner(model, picked).videoDecoder == .patched)
 }

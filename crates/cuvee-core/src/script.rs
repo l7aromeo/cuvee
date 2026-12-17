@@ -100,11 +100,14 @@ pub(crate) enum Form {
 pub(crate) const EDITS: &[&Edit] = &[
     &crate::wineloader::LAUNCHER_EDIT,
     &crate::launcher_env::LAUNCHER_EDIT,
+    &crate::gst_plugin::LAUNCHER_EDIT,
 ];
 /// Where [`crate::wineloader::LAUNCHER_EDIT`] is in [`EDITS`].
 pub(crate) const LAUNCHER_EDIT_INDEX: usize = 0;
 /// Where [`crate::launcher_env::LAUNCHER_EDIT`] is in [`EDITS`].
 pub(crate) const LAUNCHER_ENV_EDIT_INDEX: usize = 1;
+/// Where [`crate::gst_plugin::LAUNCHER_EDIT`] is in [`EDITS`].
+pub(crate) const GST_PLUGIN_EDIT_INDEX: usize = 2;
 
 /// The script read: its original and which edits it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]

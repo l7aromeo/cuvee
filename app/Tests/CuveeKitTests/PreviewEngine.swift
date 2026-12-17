@@ -743,7 +743,7 @@ public actor PreviewEngine: PatchEngine {
         case .setLauncherEnv(_, false): ["Starting launcher apps as CrossOver ships"]
         case .setCPUFeatures(_, true): ["Filling in CPU features Rosetta lacks"]
         case .setCPUFeatures(_, false): ["Putting CrossOver's own ntdll.so back"]
-        case .setVideoDecoder(_, true): ["Fixing black in-game videos"]
+        case .setVideoDecoder(_, true): ["Fixing in-game videos"]
         case .setVideoDecoder(_, false): ["Putting CrossOver's video decoder back"]
         case .setShaderCache(_, .some): ["Raising the limit of compiled shaders"]
         case .setShaderCache(_, nil): ["Bringing macOS's own limit back"]

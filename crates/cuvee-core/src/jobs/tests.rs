@@ -1844,12 +1844,95 @@ fn video_decoders(app: &Path) -> [Vec<u8>; 3] {
     })
 }
 
+/// A CrossOver whose videos the switch can fix in full: its decoder DLLs,
+/// a launcher with GStreamer's lines, and the app's copy of the plugin.
+struct Videos {
+    job: Job,
+    bundled: PathBuf,
+}
+
+impl Videos {
+    fn new() -> Videos {
+        let job = Job::new();
+        crate::video_decoder::testing::put_in(&job.app, true);
+        crate::gst_plugin::testing::put_launcher(&job.app);
+        let bundled = job
+            .dir
+            .path()
+            .join("Cuvee.app/Contents/Frameworks/libgstlibav.dylib");
+        fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        fs::write(&bundled, crate::gst_plugin::testing::current()).unwrap();
+        Videos { job, bundled }
+    }
+
+    fn engine(&self) -> Engine {
+        self.job
+            .engine(vec![])
+            .with_checker(Box::new(AcceptScript))
+            .with_gst_plugin(self.bundled.clone())
+    }
+
+    fn plugin(&self) -> PathBuf {
+        self.job
+            .dir
+            .path()
+            .join("home/Library/Application Support/Cuvee/GStreamer/libgstlibav.dylib")
+    }
+
+    /// Another CrossOver at `app`, with the plugin's line when `holds`.
+    fn other(&self, app: &Path, holds: bool) {
+        crossover_bundle(app, false);
+        crate::gst_plugin::testing::put_launcher(app);
+        if holds {
+            let launcher = launcher_of(app);
+            let text = fs::read_to_string(&launcher).unwrap().replace(
+                crate::gst_plugin::ANCHOR,
+                &format!(
+                    "{}\n{}",
+                    crate::gst_plugin::ANCHOR,
+                    crate::gst_plugin::LAUNCHER_EDIT.lines[0]
+                ),
+            );
+            fs::write(launcher, text).unwrap();
+        }
+    }
+
+    /// Turns the switch on and then off; the plugin row's note when off.
+    fn on_and_off(&self, engine: &Engine) -> Option<String> {
+        let on = engine
+            .set_video_decoder(&self.job.app, true, &Heard::default())
+            .unwrap();
+        assert_eq!(on.runner.outcome, TargetOutcome::Done, "{on:#?}");
+        assert!(self.plugin().exists());
+        let off = engine
+            .set_video_decoder(&self.job.app, false, &Heard::default())
+            .unwrap();
+        assert_eq!(off.runner.outcome, TargetOutcome::Done, "{off:#?}");
+        assert_eq!(
+            fs::read_to_string(launcher_of(&self.job.app)).unwrap(),
+            crate::gst_plugin::testing::launcher()
+        );
+        off.runner
+            .wine
+            .files
+            .iter()
+            .find(|f| f.path == self.plugin())
+            .unwrap()
+            .note
+            .clone()
+    }
+}
+
+fn launcher_of(app: &Path) -> PathBuf {
+    app.join("Contents/SharedSupport/CrossOver/bin/wine")
+}
+
 #[test]
-fn fixing_black_videos_changes_the_decoder_and_turning_it_off_puts_it_back() {
-    let job = Job::new();
-    crate::video_decoder::testing::put_in(&job.app, true);
+fn fixing_videos_changes_the_decoder_adds_the_plugin_and_turning_it_off_puts_all_back() {
+    let videos = Videos::new();
+    let job = &videos.job;
     let shipped = video_decoders(&job.app);
-    let engine = job.engine(vec![]);
+    let engine = videos.engine();
     let state = || {
         engine
             .inspect_runner(&job.app)
@@ -1863,13 +1946,15 @@ fn fixing_black_videos_changes_the_decoder_and_turning_it_off_puts_it_back() {
     let report = engine.set_video_decoder(&job.app, true, &heard).unwrap();
     assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
     assert!(report.bottles.is_empty());
-    assert_eq!(*heard.steps.borrow(), ["Fixing black in-game videos"]);
+    assert_eq!(*heard.steps.borrow(), ["Fixing in-game videos"]);
     assert_eq!(
         *heard.logs.borrow(),
         [
             "winegstreamer.dll (x86_64): patched",
             "winegstreamer.dll (i386): patched",
             "winegstreamer.dll (arm64): unchanged. Not supported yet, left as shipped.",
+            "WMV and WMA decoder: patched",
+            "bin/wine (WMV and WMA decoder): patched",
         ]
     );
     assert_eq!(
@@ -1877,6 +1962,10 @@ fn fixing_black_videos_changes_the_decoder_and_turning_it_off_puts_it_back() {
         [(job.app.clone(), TargetOutcome::Done)]
     );
     assert_eq!(state(), crate::Summary::Patched);
+    assert_eq!(
+        fs::read(videos.plugin()).unwrap(),
+        crate::gst_plugin::testing::current()
+    );
     let heard = Heard::default();
     let report = engine.set_video_decoder(&job.app, false, &heard).unwrap();
     assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
@@ -1885,11 +1974,82 @@ fn fixing_black_videos_changes_the_decoder_and_turning_it_off_puts_it_back() {
         ["Putting CrossOver's video decoder back"]
     );
     assert_eq!(video_decoders(&job.app), shipped);
+    assert_eq!(
+        fs::read_to_string(launcher_of(&job.app)).unwrap(),
+        crate::gst_plugin::testing::launcher()
+    );
+    assert!(!videos.plugin().exists());
+    assert!(!videos.plugin().parent().unwrap().exists());
     assert_eq!(state(), crate::Summary::Original);
 }
 
 #[test]
-fn fixing_black_videos_is_blocked_while_crossover_runs() {
+fn turning_videos_off_keeps_the_plugin_another_crossover_found_there_uses() {
+    let videos = Videos::new();
+    videos.other(&videos.job.dir.path().join("CrossOver Preview.app"), true);
+    let note = videos.on_and_off(&videos.engine());
+    assert!(videos.plugin().exists());
+    assert_eq!(
+        note.as_deref(),
+        Some("Another CrossOver still uses it, so it stays.")
+    );
+}
+
+#[test]
+fn turning_videos_off_keeps_the_plugin_a_crossover_picked_by_hand_uses() {
+    let videos = Videos::new();
+    let elsewhere = videos.job.dir.path().join("Elsewhere/CrossOver 26.app");
+    videos.other(&elsewhere, true);
+    let engine = videos.engine();
+    engine.inspect_runner(&elsewhere).unwrap();
+    videos.on_and_off(&engine);
+    assert!(videos.plugin().exists());
+}
+
+#[test]
+fn turning_videos_off_removes_the_plugin_when_the_other_crossovers_lack_the_line_or_are_gone() {
+    let videos = Videos::new();
+    videos.other(&videos.job.dir.path().join("CrossOver Preview.app"), false);
+    let gone = videos.job.dir.path().join("Elsewhere/CrossOver 26.app");
+    videos.other(&gone, true);
+    let engine = videos.engine();
+    engine.inspect_runner(&gone).unwrap();
+    fs::remove_dir_all(&gone).unwrap();
+    assert_eq!(videos.on_and_off(&engine), None);
+    assert!(!videos.plugin().exists());
+}
+
+#[test]
+fn turning_videos_off_keeps_the_plugin_when_another_crossover_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let videos = Videos::new();
+    let other = videos.job.dir.path().join("CrossOver Preview.app");
+    videos.other(&other, false);
+    let launcher = launcher_of(&other);
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o000)).unwrap();
+    let note = videos.on_and_off(&videos.engine());
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(videos.plugin().exists());
+    let note = note.unwrap();
+    assert!(
+        note.starts_with("Kept, as ") && note.contains("could not be read"),
+        "{note}"
+    );
+}
+
+#[test]
+fn turning_videos_off_keeps_the_plugin_when_another_crossover_is_no_longer_crossover() {
+    let videos = Videos::new();
+    let other = videos.job.dir.path().join("CrossOver Preview.app");
+    videos.other(&other, true);
+    fs::remove_file(other.join("Contents/Info.plist")).unwrap();
+    let note = videos.on_and_off(&videos.engine()).unwrap();
+    assert!(videos.plugin().exists());
+    assert!(note.contains("Info.plist"), "{note}");
+}
+
+#[test]
+fn fixing_videos_is_blocked_while_crossover_runs() {
     let job = Job::new();
     crate::video_decoder::testing::put_in(&job.app, true);
     let shipped = video_decoders(&job.app);
@@ -1909,7 +2069,7 @@ fn fixing_black_videos_is_blocked_while_crossover_runs() {
 }
 
 #[test]
-fn fixing_black_videos_is_blocked_when_a_decoder_s_folder_cannot_be_written() {
+fn fixing_videos_is_blocked_when_a_decoder_s_folder_cannot_be_written() {
     use std::os::unix::fs::PermissionsExt;
     let job = Job::new();
     crate::video_decoder::testing::put_in(&job.app, true);
@@ -1930,7 +2090,7 @@ fn fixing_black_videos_is_blocked_when_a_decoder_s_folder_cannot_be_written() {
 }
 
 #[test]
-fn fixing_black_videos_is_for_crossover_only() {
+fn fixing_videos_is_for_crossover_only() {
     let job = Job::new();
     let mut paths = job.engine(vec![]).paths().clone();
     paths.application_support = job.dir.path().join("support");

@@ -1,0 +1,17 @@
+# The source tarballs the WMV and WMA decoder plugin is built from, one per
+# line: file, SHA-256, address. `just gst-plugin` refuses a tarball whose hash
+# differs. FFmpeg and gst-libav are built into the plugin; GLib, GStreamer and
+# gst-plugins-base are built only for their headers and pkg-config files, and
+# nothing of theirs ships.
+#
+# GLib stays at 2.78 and GStreamer at 1.24 because the oldest runner Cuvee
+# supports carries those: headers of a newer GLib make the plugin call
+# functions 2.78 lacks, and a plugin built for a newer GStreamer minor
+# version does not load in an older one. FFmpeg follows the 7.1 branch, which
+# gst-libav 1.24 builds against; `just gst-plugin-advisories` lists its fixes
+# since this pin that touch the files the plugin is built from.
+glib-2.78.6.tar.xz 244854654dd82c7ebcb2f8e246156d2a05eb9cd1ad07ed7a779659b4602c9fae https://download.gnome.org/sources/glib/2.78/glib-2.78.6.tar.xz
+gstreamer-1.24.13.tar.xz ed4678e1d0708db01a469ae5dd31c10cac73c0fb3f7c2c471b0d3cab0affc7d1 https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.24.13.tar.xz
+gst-plugins-base-1.24.13.tar.xz 31a4a34e02df0471274fd0e8016495475b670320d20a3349faf0634340166c42 https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.24.13.tar.xz
+gst-libav-1.24.13.tar.xz 150e2b70588fa32a1294f42665756f2175417ce4b5988e2c2081b683719aa6c1 https://gstreamer.freedesktop.org/src/gst-libav/gst-libav-1.24.13.tar.xz
+ffmpeg-7.1.6.tar.xz d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz

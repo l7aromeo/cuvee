@@ -1,0 +1,61 @@
+gst-libav: finish samples drained after the last input frame as a frame
+
+When a decoder still holds samples after every input frame has been
+finished, gst_ffmpegauddec_drain hands them to finish_subframe(), which
+GstAudioDecoder rejects with "Received decoded subframe, but no pending
+frame", so the stream ends in an error. WMA Voice does this at every end of
+stream. While draining, each buffer is finished as a frame of its own,
+which the base class accepts with none pending.
+
+Drop it once a gst-libav release that Cuvee builds fixes this.
+
+--- a/ext/libav/gstavauddec.h
++++ b/ext/libav/gstavauddec.h
+@@ -47,6 +47,9 @@
+   GstAudioInfo info;
+   GstAudioChannelPosition ffmpeg_layout[64];
+   gboolean needs_reorder;
++
++  /* set while the codec gives up the samples it still holds */
++  gboolean draining;
+ };
+ 
+ typedef struct _GstFFMpegAudDecClass GstFFMpegAudDecClass;
+--- a/ext/libav/gstavauddec.c
++++ b/ext/libav/gstavauddec.c
+@@ -568,9 +568,18 @@
+ 
+   if (outbuf) {
+     GST_LOG_OBJECT (ffmpegdec, "Decoded data, buffer %" GST_PTR_FORMAT, outbuf);
+-    *ret =
+-        gst_audio_decoder_finish_subframe (GST_AUDIO_DECODER_CAST (ffmpegdec),
+-        outbuf);
++    /* A drain can come after every input frame is finished, and the base
++     * class rejects a subframe with no pending frame as a decode error, so
++     * each drained buffer finishes one frame, which it may do with none
++     * pending. */
++    if (ffmpegdec->draining)
++      *ret =
++          gst_audio_decoder_finish_frame (GST_AUDIO_DECODER_CAST (ffmpegdec),
++          outbuf, 1);
++    else
++      *ret =
++          gst_audio_decoder_finish_subframe (GST_AUDIO_DECODER_CAST
++          (ffmpegdec), outbuf);
+   } else {
+     GST_DEBUG_OBJECT (ffmpegdec, "We didn't get a decoded buffer");
+   }
+@@ -602,11 +611,13 @@
+ 
+   /* FIXME: https://gitlab.freedesktop.org/gstreamer/gstreamer/-/issues/1474 */
+   if (!(ffmpegdec->context->flags2 & AV_CODEC_FLAG2_SKIP_MANUAL)) {
++    ffmpegdec->draining = TRUE;
+     do {
+       got_frame = gst_ffmpegauddec_frame (ffmpegdec, &ret, &need_more_data);
+       if (got_frame)
+         got_any_frames = TRUE;
+     } while (got_frame && !need_more_data);
++    ffmpegdec->draining = FALSE;
+   }
+   avcodec_flush_buffers (ffmpegdec->context);
+ 

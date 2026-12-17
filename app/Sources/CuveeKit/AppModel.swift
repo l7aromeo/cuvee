@@ -4,7 +4,7 @@ import Observation
 /// The groups of patches the window offers: three component rows, and
 /// the Game compatibility row's switches, which hide WINELOADER, start
 /// launcher apps with the bottle's variables, fill in the CPU features
-/// Rosetta lacks, fix black in-game videos, keep more compiled shaders and
+/// Rosetta lacks, fix in-game videos, keep more compiled shaders and
 /// fix ray tracing crashes, and queue and report as a row does.
 public enum PatchSection: String, Sendable, Hashable, CaseIterable {
     case wine
@@ -26,7 +26,7 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
         case .wineloader: "Hide WINELOADER from games"
         case .launcherEnv: "Start launcher apps with the bottle's variables"
         case .cpuFeatures: "Fill in CPU features Rosetta lacks"
-        case .videoDecoder: "Fix black in-game videos"
+        case .videoDecoder: "Fix in-game videos"
         case .shaderCache: "Keep more compiled shaders"
         case .rayTracing: "Fix ray tracing crashes"
         }
@@ -671,7 +671,8 @@ public final class AppModel {
                     lines.append("\(wine) is not supported yet: \(part.label): \(reason)")
                 }
             }
-            for part in runner.unknownSwitchFiles + runner.videoDecoderParts {
+            // A part left alone for another reason says it on its card.
+            for part in runner.unknownSwitchFiles + runner.videoDecoderParts where !part.leftAloneForAnotherReason {
                 if case .unrecognised(let reason) = part.state {
                     lines.append("\(runner.nameWithRelease)'s \(part.label) is not supported yet: \(reason)")
                 }
@@ -2101,7 +2102,7 @@ public final class AppModel {
     /// Why no bottle takes the video switch: only CrossOver's decoder
     /// changes, which every Intel bottle of the runner then uses.
     public static let videoDecoderNoBottles =
-        "Fixing black in-game videos changes CrossOver's own video decoder, not a bottle."
+        "Fixing in-game videos changes CrossOver's own files, not a bottle."
     /// Why no bottle takes the shader cache switch: only CrossOver's files
     /// change, which every bottle of the runner then uses.
     public static let shaderCacheNoBottles =

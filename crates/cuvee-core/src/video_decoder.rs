@@ -1,5 +1,6 @@
-//! Fixing black in-game videos, for a CrossOver runner's games that give
-//! H.264 video to the Windows decoder themselves.
+//! Fixing in-game videos, for a CrossOver runner's games that give H.264
+//! video to the Windows decoder themselves, and for those whose videos or
+//! sound are WMV or WMA, which CrossOver has no decoder for.
 //!
 //! Such a game's player, as Unreal Engine's Electra is, reads the MP4 on
 //! its own and gives its video to Media Foundation's H.264 decoder, which
@@ -29,27 +30,53 @@
 //! 3. Turning it on changes nothing unless the original of every file can
 //!    be kept; turning it off changes nothing unless every changed file can
 //!    be put back.
+//!
+//! For WMV and WMA the switch adds Cuvee's decoder plugin for Wine's
+//! GStreamer, which every runner shares, and a line in the runner's
+//! `bin/wine` that has GStreamer look in its folder ([`crate::gst_plugin`]).
+//!
+//! 4. The plugin goes in before the line, and the line comes out before the
+//!    plugin, so no launcher names a plugin that is not there.
+//! 5. A launcher with no place for the line, a plugin Cuvee did not write,
+//!    or an app without its plugin leaves this part as it is, with the
+//!    reason, and the DLLs are changed alone.
+//! 6. Turning it off takes the plugin out only when no other CrossOver's
+//!    launcher, read from disk then, holds the line; one that cannot be
+//!    read keeps it.
+//! 7. Where the DLLs are changed and the plugin part is not, an earlier
+//!    version turned the switch on: it reads as such until turned on again.
 
 pub(crate) mod sites;
 
 use std::path::PathBuf;
 
 use crate::fsx::fs;
+use crate::gst_plugin::Plugin;
 use crate::patch::{self, Signer, Target};
 use crate::report::{FileReport, FileState, Outcome, Report};
+use crate::script::{self, Checker, EDITS, GST_PLUGIN_EDIT_INDEX, Script};
 
 /// The DLL that holds Media Foundation's decoders in CrossOver's Wine.
 pub(crate) const DLL: &str = "winegstreamer.dll";
 
 /// The note on a build the switch leaves alone while it changes the rest.
 const LEFT_AS_SHIPPED: &str = "Not supported yet, left as shipped.";
+/// The plugin row's label.
+const PLUGIN_LABEL: &str = "WMV and WMA decoder";
+/// The note on the plugin when turning off leaves it for other runners.
+const KEPT_FOR_OTHERS: &str = "Another CrossOver still uses it, so it stays.";
 
-/// The builds of the DLL in one CrossOver install.
+/// The builds of the DLL in one CrossOver install, and what the switch
+/// adds for WMV and WMA.
 #[derive(Debug, Clone)]
 pub(crate) struct Files {
     pub x86_64: Target,
     /// The other builds present: i386, and arm64, which has no layout yet.
     pub others: Vec<Target>,
+    /// The runner's launcher, which gets the plugin's line.
+    pub script: Script,
+    /// The WMV and WMA decoder plugin, which every runner shares.
+    pub plugin: Plugin,
 }
 
 impl Files {
@@ -57,60 +84,183 @@ impl Files {
         std::iter::once(&self.x86_64).chain(&self.others)
     }
 
-    /// Every file written and every kept original, for the checks that
-    /// they may be. A build without a layout is never written.
+    /// Every file written and every kept original or new file, for the
+    /// checks that they may be. A build without a layout is never written.
     pub(crate) fn paths(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        self.targets()
+        let (mut existing, mut created): (Vec<PathBuf>, Vec<PathBuf>) = self
+            .targets()
             .filter(|t| !t.layouts.is_empty())
             .map(|t| (t.installed.binary.clone(), t.keep.binary.clone()))
-            .unzip()
+            .unzip();
+        existing.push(self.script.installed.clone());
+        created.push(self.script.keep.clone());
+        created.push(self.plugin.installed.clone());
+        (existing, created)
     }
 }
 
-/// Whether the file at `index` of a report is a build the switch leaves
-/// alone: one other than the x86_64 DLL that the engine did not know
-/// before it changed anything.
+/// Whether the file at `index` of the DLLs' reports is a build the switch
+/// leaves alone: one other than the x86_64 DLL that the engine did not
+/// know before it changed anything.
 fn left_alone(index: usize, file: &FileReport) -> bool {
     index > 0 && matches!(file.before, FileState::Unrecognised { .. })
 }
 
-/// The report of `files`, the x86_64 DLL first, summed up from the builds
-/// the switch is for.
-fn report(files: Vec<FileReport>) -> Report {
-    let counted = files
+/// What the runner holds of the plugin: its line, the shared file as this
+/// runner sees it, and why either is left alone.
+struct PluginPart {
+    line: FileState,
+    file: FileState,
+    /// Why the launcher is not written: a build whose line has no place.
+    script_alone: Option<String>,
+    /// Why the shared file is not written: not Cuvee's, or no copy of it
+    /// in the app.
+    file_alone: Option<String>,
+}
+
+impl PluginPart {
+    fn read(files: &Files, signer: &dyn Signer) -> PluginPart {
+        let line = script::status(&files.script, EDITS, GST_PLUGIN_EDIT_INDEX).after;
+        let raw = files.plugin.state(signer);
+        let script_alone = match &line {
+            FileState::Unrecognised { reason } => Some(reason.clone()),
+            FileState::Missing => Some(format!(
+                "it was not found at {}",
+                files.script.installed.display()
+            )),
+            _ => None,
+        };
+        let file_alone = match &raw {
+            FileState::Unrecognised { reason } => Some(reason.clone()),
+            _ if !files.plugin.in_app() => Some(crate::gst_plugin::NOT_IN_APP.to_owned()),
+            _ => None,
+        };
+        // Without the line this runner loads no plugin, whatever another
+        // runner put in the shared folder.
+        let file = if holds(&line) || file_alone.is_some() {
+            raw
+        } else {
+            FileState::Original
+        };
+        PluginPart {
+            line,
+            file,
+            script_alone,
+            file_alone,
+        }
+    }
+
+    /// Why the part is not counted in the switch's state; none when it is.
+    fn alone(&self) -> Option<&str> {
+        self.script_alone.as_deref().or(self.file_alone.as_deref())
+    }
+
+    /// The plugin's row and its line's. Where the part is left alone, the
+    /// row of what is in the way says why, and only that one.
+    fn rows(&self, files: &Files) -> [FileReport; 2] {
+        let left = |reason: &String| format!("Left as it is, as {reason}.");
+        let line_note = self.script_alone.as_ref().map(left);
+        let file_note = match &self.script_alone {
+            Some(_) => None,
+            None => self.file_alone.as_ref().map(left),
+        };
+        [
+            FileReport {
+                label: PLUGIN_LABEL.to_owned(),
+                path: files.plugin.installed.clone(),
+                before: self.file.clone(),
+                after: self.file.clone(),
+                outcome: Outcome::Unchanged,
+                note: file_note,
+            },
+            FileReport {
+                note: line_note,
+                ..script::status(&files.script, EDITS, GST_PLUGIN_EDIT_INDEX)
+            },
+        ]
+    }
+}
+
+/// Whether a launcher in `state` holds the plugin's line, in any form.
+fn holds(state: &FileState) -> bool {
+    matches!(
+        state,
+        FileState::Patched | FileState::PatchedEarlierIdentity
+    )
+}
+
+/// Whether a state counts as turned on.
+fn on_state(state: &FileState) -> bool {
+    matches!(
+        state,
+        FileState::Patched | FileState::PatchedUnsigned | FileState::PatchedEarlierIdentity
+    )
+}
+
+/// The report of `dlls`, the x86_64 DLL first, then the plugin's `rows`,
+/// summed up from the builds the switch is for and the plugin unless
+/// `part` leaves it alone. A plugin part missing where every DLL is
+/// changed was turned on by a version without it: an earlier version.
+fn report(dlls: Vec<FileReport>, rows: [FileReport; 2], part: &PluginPart) -> Report {
+    let mut counted: Vec<FileReport> = dlls
         .iter()
         .enumerate()
         .filter(|(i, f)| !left_alone(*i, f))
         .map(|(_, f)| f.clone())
         .collect();
+    if part.alone().is_none() {
+        let dlls_on = counted.iter().all(|f| on_state(&f.after));
+        counted.extend(rows.iter().map(|row| match row.after {
+            FileState::Original if dlls_on => FileReport {
+                after: FileState::PatchedEarlierIdentity,
+                ..row.clone()
+            },
+            _ => row.clone(),
+        }));
+    }
     Report {
         summary: Report::new(counted).summary,
-        files,
+        files: dlls.into_iter().chain(rows).collect(),
     }
 }
 
-/// What each build of the DLL holds now, the x86_64 one first.
+/// What each build of the DLL holds now, the x86_64 one first, then the
+/// plugin and its line.
 pub(crate) fn status(files: &Files, signer: &dyn Signer) -> Report {
-    report(
-        files
-            .targets()
-            .enumerate()
-            .map(|(i, target)| {
-                let file = patch::status(target, signer);
-                let note = left_alone(i, &file).then(|| LEFT_AS_SHIPPED.to_owned());
-                FileReport { note, ..file }
-            })
-            .collect(),
-    )
+    let dlls = dll_status(files, signer);
+    let part = PluginPart::read(files, signer);
+    let rows = part.rows(files);
+    report(dlls, rows, &part)
+}
+
+fn dll_status(files: &Files, signer: &dyn Signer) -> Vec<FileReport> {
+    files
+        .targets()
+        .enumerate()
+        .map(|(i, target)| {
+            let file = patch::status(target, signer);
+            let note = left_alone(i, &file).then(|| LEFT_AS_SHIPPED.to_owned());
+            FileReport { note, ..file }
+        })
+        .collect()
 }
 
 /// Turns the switch on or off. Nothing is written unless every build it is
-/// for can take the change.
-pub(crate) fn set(files: &Files, on: bool, signer: &dyn Signer) -> Report {
-    let now = status(files, signer);
-    let refusals: Vec<Option<String>> = files
+/// for, and the launcher, can take the change. `others_hold` says whether
+/// another CrossOver's launcher holds the plugin's line, read when the
+/// plugin would go; an error keeps it.
+pub(crate) fn set(
+    files: &Files,
+    on: bool,
+    signer: &dyn Signer,
+    checker: &dyn Checker,
+    others_hold: &dyn Fn() -> Result<bool, String>,
+) -> Report {
+    let dlls = dll_status(files, signer);
+    let part = PluginPart::read(files, signer);
+    let mut refusals: Vec<Option<String>> = files
         .targets()
-        .zip(&now.files)
+        .zip(&dlls)
         .enumerate()
         .map(|(i, (target, file))| {
             if left_alone(i, file) {
@@ -120,10 +270,12 @@ pub(crate) fn set(files: &Files, on: bool, signer: &dyn Signer) -> Report {
             }
         })
         .collect();
+    let line_refusal = line_refusal(files, &part, on);
+    refusals.push(line_refusal.clone());
     let stopped = refusals.iter().any(Option::is_some);
-    let changed = files
+    let changed: Vec<FileReport> = files
         .targets()
-        .zip(now.files)
+        .zip(dlls)
         .zip(refusals)
         .enumerate()
         .map(|(i, ((target, file), refusal))| {
@@ -142,7 +294,94 @@ pub(crate) fn set(files: &Files, on: bool, signer: &dyn Signer) -> Report {
             }
         })
         .collect();
-    report(changed)
+    let (file_outcome, line_outcome, file_note) = if stopped {
+        (
+            Outcome::Unchanged,
+            line_refusal.map_or(Outcome::Unchanged, |reason| Outcome::Refused { reason }),
+            None,
+        )
+    } else {
+        change_plugin(files, &part, on, signer, checker, others_hold)
+    };
+    let after = PluginPart::read(files, signer);
+    let [mut file_row, mut line_row] = after.rows(files);
+    // A run's rows say only what the run did: why a part is left alone is
+    // the status's to say, under the switch, and a refusal gives it already.
+    file_row.before = part.file.clone();
+    file_row.outcome = file_outcome;
+    file_row.note = file_note;
+    line_row.before = part.line.clone();
+    line_row.outcome = line_outcome;
+    line_row.note = None;
+    report(changed, [file_row, line_row], &after)
+}
+
+/// Why the launcher cannot take the change; `None` when it can, or when
+/// the switch leaves it alone.
+fn line_refusal(files: &Files, part: &PluginPart, on: bool) -> Option<String> {
+    if part.script_alone.is_some() {
+        return None;
+    }
+    if on {
+        if part.file_alone.is_some() {
+            return None;
+        }
+        script::keep_refusal(&files.script, EDITS, GST_PLUGIN_EDIT_INDEX)
+    } else if holds(&part.line) {
+        script::restorable(&files.script, EDITS).err()
+    } else {
+        None
+    }
+    .map(|reason| format!("{reason} Nothing was changed."))
+}
+
+/// Adds the plugin and then its line, or takes the line out and then the
+/// plugin when no other runner uses it. What came of the file, of the
+/// line, and a note on the file.
+fn change_plugin(
+    files: &Files,
+    part: &PluginPart,
+    on: bool,
+    signer: &dyn Signer,
+    checker: &dyn Checker,
+    others_hold: &dyn Fn() -> Result<bool, String>,
+) -> (Outcome, Outcome, Option<String>) {
+    // Turning on, a part left alone is one the person asked for and did not
+    // get, so it reads as refused; turning off, there is nothing to undo.
+    let left = |reason: &str| Outcome::Refused {
+        reason: format!("{reason}. It was left as it is."),
+    };
+    if let Some(reason) = &part.script_alone {
+        let line = if on { left(reason) } else { Outcome::Unchanged };
+        return (Outcome::Unchanged, line, None);
+    }
+    let set_line =
+        |on| script::set(&files.script, EDITS, GST_PLUGIN_EDIT_INDEX, on, checker).outcome;
+    if on {
+        if let Some(reason) = &part.file_alone {
+            return (left(reason), Outcome::Unchanged, None);
+        }
+        let file = if files.plugin.state(signer) == FileState::Patched {
+            Outcome::Unchanged
+        } else {
+            files.plugin.install(signer)
+        };
+        // A launcher naming a plugin that is not there would read as on.
+        let line = match file {
+            Outcome::Patched | Outcome::Unchanged => set_line(true),
+            _ => Outcome::Unchanged,
+        };
+        return (file, line, None);
+    }
+    let line = set_line(false);
+    if !matches!(line, Outcome::Removed | Outcome::Unchanged) || part.file_alone.is_some() {
+        return (Outcome::Unchanged, line, None);
+    }
+    match others_hold() {
+        Ok(false) => (files.plugin.remove(), line, None),
+        Ok(true) => (Outcome::Unchanged, line, Some(KEPT_FOR_OTHERS.to_owned())),
+        Err(why) => (Outcome::Unchanged, line, Some(format!("Kept, as {why}."))),
+    }
 }
 
 /// Why `target`, which reads as `file`, cannot take the change; `None`

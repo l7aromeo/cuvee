@@ -52,6 +52,7 @@ A few more tools are needed only for the checks named beside them:
 cargo install cargo-about --locked    # just notices, just check-notices
 cargo install cargo-mutants --locked  # just mutants
 brew install muter-mutation-testing/formulae/muter  # just mutants-app
+brew install meson ninja pkgconf nasm gettext pcre2  # just gst-plugin, which just run and just bundle need
 ```
 
 ## Try the window

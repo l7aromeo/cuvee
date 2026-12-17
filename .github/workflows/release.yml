@@ -2,9 +2,10 @@ name: Release
 
 # A version tag builds Cuvee, signs it with Cuvee's certificate, packs the
 # DMG, signs it with the update key and writes the update feed, then attaches
-# all of them to a draft release. The maintainer tries the DMG and publishes
-# the draft; only then does the feed's "latest" address lead to it, so no
-# installed copy sees a version before it is published.
+# all of them, with the source of the GStreamer plugin the app carries, to a
+# draft release. The maintainer tries the DMG and publishes the draft; only
+# then does the feed's "latest" address lead to it, so no installed copy sees
+# a version before it is published.
 on:
   push:
     tags: ['v*']
@@ -59,6 +60,11 @@ jobs:
       - uses: ./.github/actions/keep-simulator-disks-down
       - name: Lint, Rust tests, Swift tests, changelog
         run: just check
+      # The WMV and WMA decoder plugin the app carries, built from its pinned
+      # source with nothing kept from an earlier run.
+      - uses: ./.github/actions/gst-plugin
+        with:
+          cache: 'false'
       - name: Third-party notices match Cargo.lock and the Swift packages
         run: just check-notices
       # The same recipe the maintainer builds a local DMG with. It opens the
@@ -81,9 +87,12 @@ jobs:
         run: |
           version="$(just _version)"
           just changelog-notes "${version}" > "${RUNNER_TEMP}/notes.md"
+          # The plugin's source, as its licence asks of a release carrying it.
+          just gst-plugin-sources build/gst-plugin-sources
           gh release create "${TAG}" --draft --verify-tag \
             --title "Cuvee ${version}" --notes-file "${RUNNER_TEMP}/notes.md" \
-            "build/Cuvee-${version}.dmg" "build/Cuvee-${version}.dmg.sha256" build/appcast.xml
+            "build/Cuvee-${version}.dmg" "build/Cuvee-${version}.dmg.sha256" build/appcast.xml \
+            build/gst-plugin-sources/*
       # The .p12 holds the certificate's private key: gone whatever happened
       # above.
       - name: Delete the certificate

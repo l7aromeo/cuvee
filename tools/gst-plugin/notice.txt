@@ -1,0 +1,29 @@
+
+
+===============================================================================
+In libgstlibav.dylib
+
+The plugin Cuvee installs for Wine's GStreamer, so games can play WMV video and
+WMA sound, is built from these components, both under the GNU Lesser General
+Public License, version 2.1 or later, whose text follows:
+
+  gst-libav @GST_LIBAV@, https://gstreamer.freedesktop.org
+  Copyright (C) its authors, among them Erik Walthinsen, Ronald Bultje,
+  Edward Hervey, Collabora Ltd. and Intel Corporation.
+  Cuvee changes it with the patches in tools/gst-plugin/patches.
+
+  FFmpeg @FFMPEG@, https://ffmpeg.org
+  Copyright (C) the FFmpeg developers.
+  Built with only the WMV, VC-1 and WMA decoders, and none of FFmpeg's
+  GPL or non-free parts.
+
+The plugin is built against the headers of GLib @GLIB@ and GStreamer
+@GSTREAMER@ (LGPL 2.1 or later), and contains none of their code beyond what
+those headers define.
+
+The source of gst-libav and FFmpeg, Cuvee's changes to them and the scripts
+that build the plugin are attached to each release of Cuvee on GitHub that
+carries the plugin, and are in tools/gst-plugin in Cuvee's source. You may
+replace either file with one you build from them, changed as you wish.
+
+-------------------------------------------------------------------------------

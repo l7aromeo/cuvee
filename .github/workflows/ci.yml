@@ -119,6 +119,8 @@ jobs:
           tool: just
       # Before anything makes a disk image or wakes CoreSimulator.
       - uses: ./.github/actions/keep-simulator-disks-down
+      # The WMV and WMA decoder plugin the app carries.
+      - uses: ./.github/actions/gst-plugin
       - name: Pack the DMG and check it
         run: just dmg && just check-dmg
       - name: Drive the window on sample data (UI tests)

@@ -72,7 +72,7 @@ pub(super) fn shader_cache(runner: &Runner) -> &ShaderCacheView {
 }
 
 /// What the engine read of a CrossOver's files for the switch that fixes
-/// black in-game videos.
+/// in-game videos.
 pub(super) fn video_decoder(runner: &Runner) -> Summary {
     runner
         .video_decoder

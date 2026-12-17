@@ -186,6 +186,9 @@ public struct WinePart: Sendable, Hashable {
     /// For a mirrored DLL that reads reverted: CrossOver put Wine's own
     /// placeholder back over the copy when it updated the bottle.
     public var crossOverPutBack: Bool
+    /// The engine's sentence on a part its switch leaves as it is, such as
+    /// a build it does not support yet; nil where it says none.
+    public var note: String?
 
     public enum State: Sendable, Hashable {
         case missing
@@ -207,11 +210,33 @@ public struct WinePart: Sendable, Hashable {
         case reverted
     }
 
-    public init(_ label: String, _ state: State, copier: DLLCopier? = nil, crossOverPutBack: Bool = false) {
+    public init(
+        _ label: String, _ state: State, copier: DLLCopier? = nil, crossOverPutBack: Bool = false, note: String? = nil
+    ) {
         self.label = label
         self.state = state
         self.copier = copier
         self.crossOverPutBack = crossOverPutBack
+        self.note = note
+    }
+
+    /// The line under its switch for a part the switch leaves as it is:
+    /// the engine's note after the part's name, or, without one, the line
+    /// of a build Cuvee does not support yet. Nil for a part it changes.
+    var leftAloneLine: String? {
+        if let note, let first = note.first {
+            return "\(label): \(first.lowercased())\(note.dropFirst())"
+        }
+        if case .unrecognised = state { return sentence }
+        return nil
+    }
+
+    /// Whether the part is left alone for a reason other than its build:
+    /// the engine's note says something else than that it is not
+    /// supported yet.
+    var leftAloneForAnotherReason: Bool {
+        guard let line = leftAloneLine else { return false }
+        return !line.hasSuffix(UnsupportedPart.leftAsShipped)
     }
 
     /// True when the part says something its runner's summary does not.
@@ -412,14 +437,16 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// Patched means CrossOver's x86_64 ntdll.so loads Cuvee's library and
     /// the library is there. Nil where Cuvee offers no such patch: Yaagl.
     public var cpuFeatures: PatchState?
-    /// State of the patch that fixes black in-game videos, summed up from
-    /// the builds of CrossOver's video decoder it is for: a build Cuvee does
-    /// not know beside a known x86_64 one is left out, and only
-    /// ``videoDecoderParts`` says it. Nil where Cuvee offers no such patch:
-    /// Yaagl.
+    /// State of the patch that fixes in-game videos, summed up from the
+    /// builds of CrossOver's video decoder it is for and Cuvee's WMV and WMA
+    /// decoder: a build Cuvee does not know beside a known x86_64 one is
+    /// left out, as is the WMV and WMA decoder where the engine leaves it as
+    /// it is, and only ``videoDecoderParts`` says it. Nil where Cuvee offers
+    /// no such patch: Yaagl.
     public var videoDecoder: PatchState?
     /// Each build of CrossOver's video decoder as the engine found it, the
-    /// x86_64 one first.
+    /// x86_64 one first, then the WMV and WMA decoder and its line in
+    /// CrossOver's bin/wine.
     public var videoDecoderParts: [WinePart]
     /// Each file of the WINELOADER and launcher switches the engine does not
     /// know, with its reason, for the Log; a switch's own state says the
