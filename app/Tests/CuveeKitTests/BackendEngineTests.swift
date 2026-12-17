@@ -1282,7 +1282,8 @@ func aFileTheWineloaderSwitchDoesNotKnowReadsAsAnUnsupportedPart(_ label: String
     let line = "bin/wine: Lines of an edit in a form this version can't change."
     #expect(mapped.wineloader == .anotherVersion(reason: line))
     #expect(mapped.launcherEnv == .anotherVersion(reason: line))
-    #expect(mapped.unknownSwitchFiles.map(\.state) == [.anotherVersion(reason: reason), .anotherVersion(reason: reason)])
+    let unread = WinePart.State.anotherVersion(reason: reason)
+    #expect(mapped.unknownSwitchFiles.map(\.state) == [unread, unread])
 }
 
 /// The window names the first file, as the engine's summary does; the Log

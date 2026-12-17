@@ -160,12 +160,6 @@ impl std::fmt::Display for Unread {
     }
 }
 
-impl From<Unread> for String {
-    fn from(unread: Unread) -> String {
-        unread.reason().to_owned()
-    }
-}
-
 impl From<Unread> for FileState {
     fn from(unread: Unread) -> FileState {
         match unread {
@@ -302,7 +296,7 @@ pub(crate) fn render(
     edits: &[&Edit],
     wanted: &[Option<Form>],
 ) -> Result<Vec<u8>, String> {
-    let reading = read(original, edits)?;
+    let reading = read(original, edits).map_err(|unread| unread.to_string())?;
     if reading.held.iter().any(Option::is_some) {
         return Err("the file to write from holds an edit already".into());
     }
@@ -450,7 +444,7 @@ fn kept(script: &Script, edits: &[&Edit], original: &[u8]) -> Result<Kept, Strin
             }
         }
         Some((_, Ok(_))) => Kept::Edited,
-        Some((_, Err(unread))) => Kept::Unread(unread.into()),
+        Some((_, Err(unread))) => Kept::Unread(unread.to_string()),
     })
 }
 
@@ -500,7 +494,7 @@ pub(crate) fn keep_refusal(script: &Script, edits: &[&Edit], index: usize) -> Op
 /// put it back.
 pub(crate) fn restorable(script: &Script, edits: &[&Edit]) -> Result<(), String> {
     let installed = fs::read(&script.installed).map_err(|e| e.to_string())?;
-    let reading = read(&installed, edits)?;
+    let reading = read(&installed, edits).map_err(|unread| unread.to_string())?;
     match fs::read(&script.keep) {
         Ok(kept) if kept == reading.original => Ok(()),
         Ok(_) => Err(format!(

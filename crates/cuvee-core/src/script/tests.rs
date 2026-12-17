@@ -376,6 +376,19 @@ fn a_kept_file_holding_an_edit_is_no_original_and_never_replaced() {
 }
 
 #[test]
+fn a_kept_file_not_read_says_why() {
+    let crlf = SCRIPT.replace('\n', "\r\n");
+    let setup = Setup::new(SCRIPT);
+    setup.put_kept(&crlf);
+    let report = setup.set(0, true);
+    assert!(
+        refusal(&report).contains("no launcher Cuvee can read (it has Windows line endings)"),
+        "{report:?}"
+    );
+    assert_eq!(setup.kept().as_deref(), Some(crlf.as_str()));
+}
+
+#[test]
 fn a_kept_file_the_engine_cannot_read_is_never_replaced() {
     // Another build's launcher, without the anchor an edit needs.
     let other = "#!/usr/bin/perl\nexec \"wine\", @ARGV\n";
