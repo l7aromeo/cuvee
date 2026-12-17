@@ -39,9 +39,9 @@ understanding, reviewing, and maintaining the change.
   works on this Mac. `cuvee-cpu` holds their decoding and decisions as safe
   Rust. `cuvee-cpu-shim` is the thin layer around it, with `unsafe` only at
   the boundaries: the library's constructor, dyld's callback for loaded
-  images, the signal handler's entry and registers, the function Metal
-  calls in place of the system's, and the memory it reads and changes in
-  its own process.
+  images, the signal handler's entry and registers, the functions Metal
+  and Apple's D3DMetal files call in place of the system's, and the memory
+  it reads and changes in its own process.
 - `crates/cuvee-d3dmetal` and `crates/cuvee-d3dmetal-shim` build
   `cuvee-d3dmetal.dylib`, the library that stands in front of Apple's
   D3DMetal and answers the NVAPI calls D3DMetal cannot. `cuvee-d3dmetal`
