@@ -172,6 +172,23 @@ fn cpu_not_signed_has_crossover_preview_s_cpu_features_unsigned_and_idle() {
 }
 
 #[test]
+fn video_earlier_has_crossover_preview_s_videos_fixed_by_an_earlier_version() {
+    let (_dir, engine) = built("videoEarlier");
+    let runners = engine.runners();
+    let preview = runner(&runners, CROSSOVER_PREVIEW);
+    assert_eq!(video_decoder(preview), Summary::PatchedEarlierIdentity);
+    let path = preview.path.clone();
+    let record = Record::default();
+    engine.set_video_decoder(&path, true, &record).unwrap();
+    record.done("adding the WMV and WMA decoder");
+    let runners = engine.runners();
+    assert_eq!(
+        video_decoder(runner(&runners, CROSSOVER_PREVIEW)),
+        Summary::Patched
+    );
+}
+
+#[test]
 fn video_not_signed_has_crossover_preview_s_decoder_unsigned_and_idle() {
     let (_dir, engine) = built("videoNotSigned");
     let runners = engine.runners();

@@ -8,7 +8,7 @@
 //! one on D3DMetal, and one on DXVK, which no component changes, so a
 //! runner's page gives it no row. CrossOver Preview's launcher holds the
 //! launcher variables' block as Cuvee 0.3.0 wrote it, which knew only the
-//! Intel launcher apps' helper. Black in-game videos are fixed for its
+//! Intel launcher apps' helper. In-game videos are fixed for its
 //! Intel bottles; its arm64 video decoder is one Cuvee does not know yet.
 //! The games of both kinds of its bottles keep up to 10 GB of compiled
 //! shaders.
@@ -59,7 +59,7 @@ pub(super) fn arm_bottles(disk: &Disk) {
     let build = disk.keep_dxmt(&engine, &Dll::shipped());
     install_dxmt(&engine, &build, &preview, Card::Rtx5090);
     start_with_variables(&engine, &preview);
-    fix_black_videos(&engine, &preview);
+    fix_videos(&engine, &preview);
     keep_more_shaders(&engine, &preview, ShaderCacheSize::Gb10);
     as_0_3_0_left_it(disk, &preview);
     let record = Record::default();

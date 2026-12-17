@@ -164,7 +164,7 @@ fn arm_bottles_has_crossover_preview_s_launcher_as_cuvee_0_3_0_left_it() {
 }
 
 #[test]
-fn arm_bottles_has_black_videos_fixed_beside_an_arm64_decoder_left_as_shipped() {
+fn arm_bottles_has_videos_fixed_beside_an_arm64_decoder_left_as_shipped() {
     let (_dir, engine) = built("armBottles");
     let runners = engine.runners();
     let files = |name: &str| {
@@ -185,6 +185,8 @@ fn arm_bottles_has_black_videos_fixed_beside_an_arm64_decoder_left_as_shipped() 
                 ("winegstreamer.dll (x86_64)".into(), None),
                 ("winegstreamer.dll (i386)".into(), None),
                 ("winegstreamer.dll (arm64)".into(), left),
+                ("WMV and WMA decoder".into(), None),
+                ("bin/wine (WMV and WMA decoder)".into(), None),
             ]
         )
     );
@@ -195,6 +197,12 @@ fn arm_bottles_has_black_videos_fixed_beside_an_arm64_decoder_left_as_shipped() 
             vec![
                 ("winegstreamer.dll (x86_64)".into(), None),
                 ("winegstreamer.dll (i386)".into(), None),
+                // The Preview put it there; this one does not load it.
+                (
+                    "WMV and WMA decoder".into(),
+                    Some("Shared by the runners that use it.".into())
+                ),
+                ("bin/wine (WMV and WMA decoder)".into(), None),
             ]
         )
     );
