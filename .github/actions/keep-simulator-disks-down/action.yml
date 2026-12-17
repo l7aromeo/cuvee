@@ -1,0 +1,28 @@
+name: Keep CoreSimulator's disk service down
+description: >-
+  Keeps macOS from starting the service that mounts the simulator runtimes.
+  Cuvee is a Mac app and needs none of them. Once a build wakes it,
+  the service can eject a disk by a number it remembers, and by then that
+  number may be the disk image a build or a test just made (#251). For
+  throwaway runners only: it changes the system it runs on.
+runs:
+  using: composite
+  steps:
+    - name: Disable simdiskimaged
+      shell: bash
+      run: |
+        sudo launchctl disable system/com.apple.CoreSimulator.simdiskimaged
+        # launchctl accepts any name, so ask for the runtimes, which starts
+        # the service if it can start: the answer must be that it cannot.
+        if said="$(xcrun simctl runtime list 2>&1)" || pgrep -x simdiskimaged; then
+          echo "::error::simdiskimaged still runs, so it can eject the disk images this job makes (#251). simctl said: ${said}"
+          exit 1
+        fi
+        # simctl can also fail for a reason of its own, which proves nothing.
+        case "$said" in
+          *simdiskimaged*) echo "simdiskimaged stays down." ;;
+          *)
+            echo "::error::Cannot tell whether simdiskimaged stays down (#251). simctl said: ${said}"
+            exit 1
+            ;;
+        esac
