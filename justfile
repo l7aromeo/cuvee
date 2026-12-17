@@ -346,6 +346,12 @@ cpu-dylib:
 # The ray tracing part is checked with stand-ins that have the names of
 # Apple's two files and ask getenv (crates/cuvee-cpu-shim/check): what each is
 # told, and that the program and its environment never see it.
+#
+# The HUD part is checked with a stand-in for Wine's Mac driver, loaded after
+# Metal lists the GPUs and MTL_HUD_ENABLED is set, as in a launcher app, and in
+# the orders where Metal loads its HUD itself or loads none
+# (crates/cuvee-cpu-shim/check/hud.c). Where Metal loads no HUD even when the
+# variable is set at start, what that leaves unchecked is said.
 [doc("Checks that each part of the built libraries runs only when asked to.")]
 check-cpu-dylib: cpu-dylib
     #!/usr/bin/env bash
@@ -391,7 +397,27 @@ check-cpu-dylib: cpu-dylib
             echo "$processor, ray tracing, $case: $told"
         fi
     }
+    # Runs the HUD program as processor $1 in the order $2, beside a cuvee.conf
+    # that says $3, or none when it is "none". Metal's HUD must end loaded
+    # when $4 is 1, and the library must have loaded it when $5 is "library".
+    hud() {
+        rm -f "$folder/cuvee.conf"
+        if [ "$3" != none ]; then printf "$3" > "$folder/cuvee.conf"; fi
+        got="$(/usr/bin/arch "-$1" /usr/bin/env -u MTL_HUD_ENABLED CUVEE_TRACE=1 DYLD_INSERT_LIBRARIES="$folder/library" \
+            "$folder/hud" "$folder/winemac.so" "$2" 2> "$folder/err")" || got="exit $?"
+        by=metal
+        if grep -q "^cuvee: loading Metal's HUD from /" "$folder/err"; then by=library; fi
+        if [ "$got" != "hud:$4" ] || { [ "$4" = 1 ] && [ "$by" != "$5" ]; }; then
+            echo "$1, HUD, $2, cuvee.conf $3: $got by $by, not hud:$4 by $5" >&2
+            cat "$folder/err" >&2
+            problems=1
+        else
+            echo "$1, HUD, $2, cuvee.conf $3: $got${5:+ by $5}"
+        fi
+    }
     both=(-arch x86_64 -arch arm64 -Wall -Werror)
+    clang "${both[@]}" crates/cuvee-cpu-shim/check/hud.c -o "$folder/hud"
+    clang "${both[@]}" -dynamiclib crates/cuvee-cpu-shim/check/winemac.c -o "$folder/winemac.so"
     stand_in() { clang "${both[@]}" -dynamiclib crates/cuvee-cpu-shim/check/asker.c -install_name "$2" -o "$folder/$1" "${@:3}"; }
     clang "${both[@]}" crates/cuvee-cpu-shim/check/ask.c -o "$folder/ask"
     stand_in shared @rpath/libd3dshared.dylib
@@ -435,6 +461,17 @@ check-cpu-dylib: cpu-dylib
         asked "$processor" "a changed library" "shared d3dmetal other" "$nobody"
         rm "$front"
         asked "$processor" "no library" "shared d3dmetal other" "$nobody"
+        on='shader_cache_mib=10240\n'
+        if [ "$(/usr/bin/arch "-$processor" /usr/bin/env MTL_HUD_ENABLED=1 "$folder/hud" "$folder/winemac.so" at-start 2> /dev/null)" != hud:1 ]; then
+            echo "$processor: the HUD part is not checked, as Metal loads no HUD here"
+            continue
+        fi
+        hud "$processor" launcher "$on" 1 library
+        hud "$processor" launcher 'cpu_features=on\n' 1 library
+        hud "$processor" launcher none 0
+        hud "$processor" at-start "$on" 1 metal
+        hud "$processor" no-variable "$on" 0
+        hud "$processor" before-gpus "$on" 0
     done
     exit "$problems"
 

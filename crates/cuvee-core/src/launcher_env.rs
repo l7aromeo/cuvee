@@ -15,7 +15,7 @@
 //! parent is a launcher app's helper, it reads the environment that
 //! parent started with. When a variable is missing there or differs, it
 //! opens a new instance of the app with every variable set (`open -n
-//! --env`) and exits; the new instance runs `bin/wine` again, which then
+//! --env`), Metal's own aside, and exits; the new instance runs `bin/wine` again, which then
 //! carries on with the alt loader as shipped.
 //!
 //! The rules, each tested in `launcher_env::tests`:
@@ -33,9 +33,22 @@
 //!    or `Menu Helper arm64` in its `Contents/MacOS`; any other name
 //!    carries on as shipped.
 //! 5. A launcher holding the block Cuvee 0.3.0 wrote, which knew only
-//!    `Menu Helper`, reads as patched by an earlier version: turning the
-//!    patch on writes the current block, and turning it off puts the
-//!    original back.
+//!    `Menu Helper`, or the one 0.4.0 wrote, which passed the HUD's
+//!    variables, reads as patched by an earlier version: turning the patch
+//!    on writes the current block, and turning it off puts the original
+//!    back.
+//! 6. The HUD's variables, every name starting `MTL_HUD_`, are neither
+//!    compared nor passed, and `open` runs without them, since it passes
+//!    its own environment on to the app as well. Metal reads its variables
+//!    once, as the launcher app first lists the GPUs, before Wine sends it
+//!    the game's: the others must be there at start or are lost. With the
+//!    HUD's, the HUD opens Metal's shader cache then, before Cuvee's
+//!    library can raise its limit. The library starts the HUD itself later
+//!    instead, with the game's variables, which carry these. When `open`
+//!    fails, `bin/wine` carries on with them all. Frame capture's
+//!    `MTL_CAPTURE_ENABLED` opens the cache at start too, but is passed:
+//!    its layer works only when there from the start, so such a launch
+//!    keeps Metal's limit (#332).
 
 use std::path::PathBuf;
 
@@ -70,10 +83,13 @@ const LAUNCHER_ANCHOR: &str =
     "    CXBottle::set_environment($cxconfig, \"Bottle environment variables\");";
 
 /// The block's lines, with `$helper` the regular expression the launcher
-/// app's helper must match, after `Contents/MacOS/`. Every version's block
-/// is this one with its own `$helper`, so they differ in that alone.
+/// app's helper must match, after `Contents/MacOS/`, `$names` the lines
+/// that narrow which of the bottle's variables it compares and passes, and
+/// `$opening` the lines run right before `open`. Every version's block is
+/// this one with its own `$helper`, `$names` and `$opening`, so they differ
+/// in those alone.
 macro_rules! block {
-    ($helper:literal) => {
+    ($helper:literal $(, $names:literal)* $(; $($opening:literal),+)?) => {
         &[
             "    # Cuvee: a game double-clicked in CrossOver runs inside its launcher app, which macOS started without",
             "    # Cuvee: the bottle's variables, so those read only at start, such as ROSETTA_ADVERTISE_AVX, are lost.",
@@ -83,6 +99,7 @@ macro_rules! block {
             "    if ($opt_enable_alt_loader) { # Cuvee",
             "        my $section = $cxconfig->get_section(\"EnvironmentVariables\"); # Cuvee",
             "        my @names = defined $section ? @{$section->get_field_list()} : (); # Cuvee",
+            $($names,)*
             "        my ($path, $env) = $cuvee::read_process->(getppid()); # Cuvee",
             concat!(
                 "        if (@names and $env and @$env and $path =~ m%^(.+\\.app)/Contents/MacOS/",
@@ -97,6 +114,7 @@ macro_rules! block {
                 "} and grep { !exists $had{$_} or $had{$_} ne ($ENV{$_} // \"\") } @names) { # Cuvee"
             ),
             "                my @set = map { (\"--env\", \"$_=\" . ($ENV{$_} // \"\")) } @names; # Cuvee",
+            $($($opening,)+)?
             concat!(
                 "                exit 0 if system($cuvee::open, \"-n\", @set, \"--env\", \"",
                 marker!(),
@@ -145,17 +163,36 @@ macro_rules! block {
 ///
 /// The helper is `Menu Helper`, or `Menu Helper arm64` in an Arm bottle's
 /// launcher app, which holds no other.
+///
+/// The HUD's variables, every name starting `MTL_HUD_`, are left out of the
+/// reopen: out of the `--env` list, and out of the environment `open` runs
+/// with, which it passes on to the app too, until it returns. Metal reads
+/// its variables once, as the app first lists the GPUs, so the others are
+/// passed; with the HUD's, the HUD opens Metal's shader cache then, before
+/// Cuvee's library loads, and the cache keeps Metal's own limit. The game
+/// still gets them, as Menu Helper sets every variable Wine sends it, and
+/// Cuvee's library starts the HUD then.
 pub(crate) const LAUNCHER_EDIT: Edit = Edit {
     label: "launcher variables",
     anchor: LAUNCHER_ANCHOR,
     anchor_name: "the line that sets the bottle's variables",
     side: Side::After,
-    lines: block!("Menu Helper(?: arm64)?"),
-    earlier: &[BLOCK_0_3_0],
+    lines: block!(
+        "Menu Helper(?: arm64)?",
+        "        # Cuvee: Metal reads its MTL_ variables as the app starts; passed here, the HUD's open its shader cache",
+        "        # Cuvee: before Cuvee's library can raise its limit. The game still gets them, and the library starts the HUD then.",
+        "        @names = grep { !/^MTL_HUD_/ } @names; # Cuvee";
+        "                # Cuvee: open passes its own environment on to the app too, so they leave it until open returns.",
+        "                delete local @ENV{grep { /^MTL_HUD_/ } keys %ENV}; # Cuvee"
+    ),
+    earlier: &[BLOCK_0_3_0, BLOCK_0_4_0],
 };
 
 /// The block Cuvee 0.3.0 wrote, which knew only `Menu Helper`.
 const BLOCK_0_3_0: &[&str] = block!("Menu Helper");
+
+/// The block Cuvee 0.4.0 wrote, which passed the HUD's variables too.
+const BLOCK_0_4_0: &[&str] = block!("Menu Helper(?: arm64)?");
 
 /// The launcher script of one CrossOver install.
 #[derive(Debug, Clone)]
