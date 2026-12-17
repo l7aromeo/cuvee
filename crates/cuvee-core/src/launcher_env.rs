@@ -33,17 +33,19 @@
 //!    or `Menu Helper arm64` in its `Contents/MacOS`; any other name
 //!    carries on as shipped.
 //! 5. A launcher holding the block Cuvee 0.3.0 wrote, which knew only
-//!    `Menu Helper`, or the one 0.4.0 wrote, which passed Metal's own
+//!    `Menu Helper`, or the one 0.4.0 wrote, which passed the HUD's
 //!    variables, reads as patched by an earlier version: turning the patch
 //!    on writes the current block, and turning it off puts the original
 //!    back.
-//! 6. Metal's own variables, every name starting `MTL_`, are neither
+//! 6. The HUD's variables, every name starting `MTL_HUD_`, are neither
 //!    compared nor passed, and `open` runs without them, since it passes
-//!    its own environment on to the app as well: Metal reads them when it
-//!    first runs, not at exec, and with some, such as the HUD's, it opens
-//!    its shader cache as the app starts, before Cuvee's library can raise
-//!    its limit. When `open` fails, `bin/wine` carries on with them, and
-//!    the game gets them all the same.
+//!    its own environment on to the app as well. Metal reads its variables
+//!    once, as the launcher app first lists the GPUs, before Wine sends it
+//!    the game's: the others must be there at start or are lost. With the
+//!    HUD's, the HUD opens Metal's shader cache then, before Cuvee's
+//!    library can raise its limit. The library starts the HUD itself later
+//!    instead, with the game's variables, which carry these. When `open`
+//!    fails, `bin/wine` carries on with them all.
 
 use std::path::PathBuf;
 
@@ -157,13 +159,14 @@ macro_rules! block {
 /// The helper is `Menu Helper`, or `Menu Helper arm64` in an Arm bottle's
 /// launcher app, which holds no other.
 ///
-/// Metal's own variables, every name starting `MTL_`, are left out of the
+/// The HUD's variables, every name starting `MTL_HUD_`, are left out of the
 /// reopen: out of the `--env` list, and out of the environment `open` runs
 /// with, which it passes on to the app too, until it returns. Metal reads
-/// them when it first runs, not at exec; with the HUD's
-/// it opens its shader cache as the app starts, before Cuvee's library
-/// loads, so the cache keeps Metal's own limit. The game still gets them,
-/// as Menu Helper sets every variable Wine sends it before the game starts.
+/// its variables once, as the app first lists the GPUs, so the others are
+/// passed; with the HUD's, the HUD opens Metal's shader cache then, before
+/// Cuvee's library loads, and the cache keeps Metal's own limit. The game
+/// still gets them, as Menu Helper sets every variable Wine sends it, and
+/// Cuvee's library starts the HUD then.
 pub(crate) const LAUNCHER_EDIT: Edit = Edit {
     label: "launcher variables",
     anchor: LAUNCHER_ANCHOR,
@@ -171,11 +174,11 @@ pub(crate) const LAUNCHER_EDIT: Edit = Edit {
     side: Side::After,
     lines: block!(
         "Menu Helper(?: arm64)?",
-        "        # Cuvee: Metal reads its own MTL_ variables when it first runs; passed here, some open its shader cache",
-        "        # Cuvee: before Cuvee's library can raise its limit. The game still gets them, as Menu Helper sets every one Wine sends it.",
-        "        @names = grep { !/^MTL_/ } @names; # Cuvee";
+        "        # Cuvee: Metal reads its MTL_ variables as the app starts; passed here, the HUD's open its shader cache",
+        "        # Cuvee: before Cuvee's library can raise its limit. The game still gets them, and the library starts the HUD then.",
+        "        @names = grep { !/^MTL_HUD_/ } @names; # Cuvee";
         "                # Cuvee: open passes its own environment on to the app too, so they leave it until open returns.",
-        "                delete local @ENV{grep { /^MTL_/ } keys %ENV}; # Cuvee"
+        "                delete local @ENV{grep { /^MTL_HUD_/ } keys %ENV}; # Cuvee"
     ),
     earlier: &[BLOCK_0_3_0, BLOCK_0_4_0],
 };
@@ -183,7 +186,7 @@ pub(crate) const LAUNCHER_EDIT: Edit = Edit {
 /// The block Cuvee 0.3.0 wrote, which knew only `Menu Helper`.
 const BLOCK_0_3_0: &[&str] = block!("Menu Helper");
 
-/// The block Cuvee 0.4.0 wrote, which passed Metal's own variables too.
+/// The block Cuvee 0.4.0 wrote, which passed the HUD's variables too.
 const BLOCK_0_4_0: &[&str] = block!("Menu Helper(?: arm64)?");
 
 /// The launcher script of one CrossOver install.

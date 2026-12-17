@@ -392,26 +392,28 @@ fn every_value_is_passed_and_compared_exactly() {
     assert_eq!(ran, AS_SHIPPED);
 }
 
-/// A bottle with Metal's own settings, a HUD one and another, beside a
+/// A bottle with two of the HUD's settings and another of Metal's, beside a
 /// setting read at start, the ray tracing fix's (`MPL_`, one letter off) and
-/// one whose name holds `MTL_` past its start.
+/// one whose name holds `MTL_HUD_` past its start.
 const METAL_BOTTLE: &[(&str, &str)] = &[
     ("MTL_HUD_ENABLED", "1"),
     ("ROSETTA_ADVERTISE_AVX", "1"),
     ("MPL_ALLOW_ENCODERS_OVERLAP", "1"),
     ("MTL_DEBUG_LAYER", "1"),
-    ("GAME_MTL_SETTING", "on"),
+    ("MTL_HUD_ELEMENTS", "fps"),
+    ("GAME_MTL_HUD_X", "on"),
 ];
 
-/// What the reopen passes of [`METAL_BOTTLE`].
+/// What the reopen passes of [`METAL_BOTTLE`]: all but the HUD's.
 const PASSED: &[(&str, &str)] = &[
     ("ROSETTA_ADVERTISE_AVX", "1"),
     ("MPL_ALLOW_ENCODERS_OVERLAP", "1"),
-    ("GAME_MTL_SETTING", "on"),
+    ("MTL_DEBUG_LAYER", "1"),
+    ("GAME_MTL_HUD_X", "on"),
 ];
 
 #[test]
-fn the_reopen_leaves_out_metal_s_own_variables_and_passes_the_rest() {
+fn the_reopen_holds_back_the_hud_s_variables_and_passes_the_rest() {
     if skip_without_perl() {
         return;
     }
@@ -423,7 +425,7 @@ fn the_reopen_leaves_out_metal_s_own_variables_and_passes_the_rest() {
 }
 
 #[test]
-fn a_parent_that_lacks_only_metal_s_own_variables_carries_on() {
+fn a_parent_that_lacks_only_the_hud_s_variables_carries_on() {
     if skip_without_perl() {
         return;
     }
@@ -442,7 +444,27 @@ fn a_parent_that_lacks_only_metal_s_own_variables_carries_on() {
 }
 
 #[test]
-fn a_failed_reopen_leaves_metal_s_own_variables_to_the_game() {
+fn a_parent_that_lacks_another_of_metal_s_settings_is_opened_again() {
+    if skip_without_perl() {
+        return;
+    }
+    let ran = run(&Case {
+        bottle: Some(METAL_BOTTLE.to_vec()),
+        parent: Some((
+            HELPER,
+            PASSED
+                .iter()
+                .filter(|(name, _)| *name != "MTL_DEBUG_LAYER")
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect(),
+        )),
+        ..Case::default()
+    });
+    assert_eq!(ran, reopened_with(PASSED));
+}
+
+#[test]
+fn a_failed_reopen_leaves_the_hud_s_variables_to_the_game() {
     if skip_without_perl() {
         return;
     }

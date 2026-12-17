@@ -166,21 +166,22 @@ file no switch changes any more is CrossOver's own again.
   - The switch adds a block to `bin/wine` that starts the launcher app again,
     once, with all of the bottle's variables. It works in Intel and Arm
     bottles alike.
-  - Metal's own `MTL_` settings are left out of that start, both from the
-    variables it passes and from the environment `open` hands on to the app:
-    Metal reads them when it first runs, and with some, such as the HUD's, it
-    opens its shader cache before Cuvee can raise its limit. The game still
-    gets them.
+  - Metal reads its `MTL_` settings once, as the launcher app starts, so
+    they are passed too. The HUD's (`MTL_HUD_`) are the exception, left out
+    both from the variables the block passes and from the environment `open`
+    hands on to the app: given at start, the HUD opens Metal's shader cache
+    before Cuvee can raise its limit. The game still gets them.
   - With the switch on or off, a launcher app sets Metal up before it gets
-    the game's variables, so Metal would not show its HUD there. When the bottle turns the HUD on
-    (`MTL_HUD_ENABLED`), Cuvee's library starts it as the game starts. It
-    finds the HUD's library by its name in Metal's own data, and does nothing
-    where Metal shows the HUD itself or that name is not there exactly once.
-    This needs Cuvee's library, which Fill in CPU features Rosetta lacks,
-    Keep more compiled shaders or Fix ray tracing crashes puts in place.
+    the game's variables, so Metal would not show its HUD there. When the
+    bottle turns the HUD on (`MTL_HUD_ENABLED`), Cuvee's library starts it
+    as the game starts, with the bottle's HUD settings. It finds the HUD's
+    library by its name in Metal's own data, and does nothing where Metal
+    shows the HUD itself or that name is not there exactly once. This needs
+    Cuvee's library, which Fill in CPU features Rosetta lacks, Keep more
+    compiled shaders or Fix ray tracing crashes puts in place.
   - It is off on a launcher without the line the block goes after.
   - A launcher Cuvee 0.3.0 patched, whose block missed Arm bottles' launcher
-    apps, or 0.4.0 patched, whose block passed Metal's own settings too, reads
+    apps, or 0.4.0 patched, whose block passed the HUD's settings too, reads
     Earlier version. Turning the switch on writes the current
     block; Restore Originals puts CrossOver's own launcher back.
 - *Fill in CPU features Rosetta lacks.* Rosetta does not announce some CPU
