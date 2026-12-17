@@ -223,6 +223,12 @@ pub struct Engine {
     /// The open files of every process, as the last check of what runs
     /// listed them for a crash handler.
     open_files: Mutex<crash_handlers::Held>,
+    /// The app's own WMV and WMA decoder plugin, which the video switch
+    /// installs; None where the app holds none.
+    gst_plugin: Option<PathBuf>,
+    /// Every CrossOver this engine has read, found or picked by hand,
+    /// whose launchers decide whether the shared plugin is still used.
+    crossovers: Mutex<BTreeSet<PathBuf>>,
 }
 
 /// Where a sample disk holds the app's library for `arch`, laid out as in
@@ -239,6 +245,9 @@ pub(crate) fn sample_library(arch: Arch) -> &'static str {
 /// [`sample_library`].
 pub(crate) const SAMPLE_D3DMETAL_LIBRARY: &str =
     "Cuvee.app/Contents/Frameworks/cuvee-d3dmetal.dylib";
+/// Where a sample disk holds the app's decoder plugin, beside its
+/// libraries.
+pub(crate) const SAMPLE_GST_PLUGIN: &str = "Cuvee.app/Contents/Frameworks/libgstlibav.dylib";
 
 impl Engine {
     /// An engine signing with codesign, listing processes with ps and
@@ -261,6 +270,8 @@ impl Engine {
             libraries: [None, None],
             d3dmetal_library: None,
             shader_probe: Box::new(ThisMac::default()),
+            gst_plugin: None,
+            crossovers: Mutex::default(),
         }
     }
 
@@ -286,6 +297,7 @@ impl Engine {
         Ok(Engine {
             libraries: Arch::ALL.map(|arch| Some(disk.join(sample_library(arch)))),
             d3dmetal_library: Some(disk.join(SAMPLE_D3DMETAL_LIBRARY)),
+            gst_plugin: Some(disk.join(SAMPLE_GST_PLUGIN)),
             shader_probe: Box::new(Declared::of_sample_disk(&disk)?),
             sample_processes: Some(Arc::clone(&processes)),
             key_store: Some(Box::new(MemoryKeyStore::default())),
@@ -330,6 +342,13 @@ impl Engine {
     /// when the ray tracing switch turns on; without it that cannot.
     pub fn with_d3dmetal_library(mut self, library: PathBuf) -> Engine {
         self.d3dmetal_library = Some(library);
+        self
+    }
+
+    /// Installs `plugin`, the app's own WMV and WMA decoder, when the video
+    /// switch turns on; without it the switch changes the DLLs alone.
+    pub fn with_gst_plugin(mut self, plugin: PathBuf) -> Engine {
+        self.gst_plugin = Some(plugin);
         self
     }
 
@@ -703,36 +722,67 @@ impl Engine {
         Ok(finished(sink, &install, report))
     }
 
-    /// What the builds of winegstreamer.dll that fix black in-game videos
-    /// hold in `install`.
+    /// What the switch that fixes in-game videos holds in `install`: its
+    /// builds of winegstreamer.dll, the decoder plugin and its line.
     pub fn video_decoder_status(&self, install: &CrossOverInstall) -> Report {
-        video_decoder::status(
-            &install.video_decoder_files(&self.paths),
-            self.signer.as_ref(),
-        )
+        video_decoder::status(&self.video_decoder_files(install), self.signer.as_ref())
     }
 
-    /// Fixes black in-game videos for the games of the CrossOver at
-    /// `runner`, or puts its own video decoder back from the kept
-    /// originals. Refused on the conditions any patch of the install is,
-    /// and for Yaagl.
+    fn video_decoder_files(&self, install: &CrossOverInstall) -> video_decoder::Files {
+        install.video_decoder_files(&self.paths, self.gst_plugin.clone())
+    }
+
+    /// Whether a CrossOver other than `install` holds the decoder plugin's
+    /// line: each one in the usual places or read before, read from disk
+    /// now. One that is gone does not; one that cannot be read may, so it
+    /// says why instead.
+    fn others_hold_gst_line(
+        &self,
+        install: &CrossOverInstall,
+    ) -> std::result::Result<bool, String> {
+        let mut apps: BTreeSet<PathBuf> = self
+            .crossovers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        apps.extend(crossover::bundles(&self.paths));
+        apps.remove(&install.app);
+        for app in apps.iter().filter(|app| app.exists()) {
+            let other = crossover::inspect(app)
+                .map_err(|e| format!("{} could not be read ({e})", app.display()))?;
+            if crate::gst_plugin::holds_line(&other.launcher_env_files(&self.paths).script)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Fixes in-game videos for the games of the CrossOver at `runner`, or
+    /// puts its own video decoder back from the kept originals and takes
+    /// the decoder plugin out when no other CrossOver uses it. Refused on
+    /// the conditions any patch of the install is, and for Yaagl.
     pub fn set_video_decoder(
         &self,
         runner: &Path,
         on: bool,
         sink: &dyn JobSink,
     ) -> Result<JobReport> {
-        let install =
-            self.crossover_only(runner, "fixing black in-game videos is for CrossOver only")?;
-        let files = install.video_decoder_files(&self.paths);
+        let install = self.crossover_only(runner, "fixing in-game videos is for CrossOver only")?;
+        let files = self.video_decoder_files(&install);
         let (existing, created) = files.paths();
         self.may_write(&install, &existing, &created)?;
         sink.step(if on {
-            "Fixing black in-game videos"
+            "Fixing in-game videos"
         } else {
             "Putting CrossOver's video decoder back"
         });
-        let report = video_decoder::set(&files, on, self.signer.as_ref());
+        let report = video_decoder::set(
+            &files,
+            on,
+            self.signer.as_ref(),
+            self.checker.as_ref(),
+            &|| self.others_hold_gst_line(&install),
+        );
         Ok(finished(sink, &install, report))
     }
 
@@ -928,6 +978,10 @@ impl Engine {
     /// `install` as the window shows it, with what `limits`, shared by every
     /// runner of one read, says of Metal.
     fn crossover_view(&self, install: &CrossOverInstall, limits: &Limits) -> Runner {
+        self.crossovers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(install.app.clone());
         let kind = RunnerKind::CrossOver;
         let (wine, card) = by_card(kind, |identity| {
             self.wine_identity_status(install, identity)

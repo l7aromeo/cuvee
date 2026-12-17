@@ -802,7 +802,11 @@ pub(crate) mod testing {
 
     /// An x86_64 dylib named `name`, holding `code`.
     pub(crate) fn library_named(code: &[u8], name: &str) -> Vec<u8> {
-        let mut data = image_of(&[("__TEXT", "__text", code)]);
+        named(image_of(&[("__TEXT", "__text", code)]), name)
+    }
+
+    /// `data`, an image built here, made a dylib named `name`.
+    pub(crate) fn named(mut data: Vec<u8>, name: &str) -> Vec<u8> {
         data[FILETYPE..FILETYPE + 4].copy_from_slice(&MH_DYLIB.to_le_bytes());
         let command = crate::ntdll::dylib_command(LC_ID_DYLIB, name);
         let count = read_u32(&data, 16).unwrap();

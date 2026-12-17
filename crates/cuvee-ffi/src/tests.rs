@@ -2765,7 +2765,7 @@ fn filling_in_cpu_features_in_yaagl_is_refused_before_the_listener_hears_anythin
 }
 
 #[test]
-fn fixing_black_videos_in_yaagl_is_refused_before_the_listener_hears_anything() {
+fn fixing_videos_in_yaagl_is_refused_before_the_listener_hears_anything() {
     let world = World::new().with_yaagl();
     let heard = Arc::new(Heard::default());
     let result = world
@@ -2947,6 +2947,7 @@ fn a_part_of_the_app_is_found_in_its_contents_only_when_there() {
         crate::ARM_LIBRARY,
         crate::D3DMETAL_LIBRARY,
         crate::METAL_CHECK,
+        crate::GST_PLUGIN,
     ] {
         let dir = tempdir();
         let exe = dir.path().join("Cuvee.app/Contents/MacOS/Cuvee");

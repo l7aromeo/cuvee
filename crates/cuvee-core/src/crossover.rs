@@ -103,13 +103,18 @@ pub struct GptkDir {
 }
 
 pub(crate) fn find(paths: &Paths) -> Vec<CrossOverInstall> {
+    bundles(paths)
+        .filter_map(|app| inspect(&app).ok())
+        .collect()
+}
+
+/// Each folder where CrossOver is looked for by its usual names.
+pub(crate) fn bundles(paths: &Paths) -> impl Iterator<Item = PathBuf> + '_ {
     paths
         .applications
         .iter()
         .flat_map(|dir| DEFAULT_BUNDLES.iter().map(move |name| dir.join(name)))
         .filter(|app| app.is_dir())
-        .filter_map(|app| inspect(&app).ok())
-        .collect()
 }
 
 pub(crate) fn inspect(app: &Path) -> Result<CrossOverInstall> {
@@ -370,10 +375,17 @@ impl CrossOverInstall {
         crate::library::Folder::of(self.ntdll(paths, arch), bundled, bundled_d3dmetal)
     }
 
-    /// The builds of winegstreamer.dll the switch that fixes black in-game
-    /// videos changes: the x86_64 one always, the others when present. No
-    /// earlier tool kept originals of them, so only Cuvee's own count.
-    pub(crate) fn video_decoder_files(&self, paths: &Paths) -> crate::video_decoder::Files {
+    /// The builds of winegstreamer.dll the switch that fixes in-game videos
+    /// changes: the x86_64 one always, the others when present. No earlier
+    /// tool kept originals of them, so only Cuvee's own count. With them,
+    /// the launcher that gets the decoder plugin's line, kept as the other
+    /// launcher patches keep it, and the plugin, `plugin` being the app's
+    /// own copy.
+    pub(crate) fn video_decoder_files(
+        &self,
+        paths: &Paths,
+        plugin: Option<PathBuf>,
+    ) -> crate::video_decoder::Files {
         use crate::video_decoder::{DLL, Files as Decoder, sites};
         let target = |(dir, arch): (&str, &str), layouts| {
             let binary = self.wine_dir().join(dir).join(DLL);
@@ -395,6 +407,8 @@ impl CrossOverInstall {
                 .into_iter()
                 .filter(|t| t.installed.binary.exists())
                 .collect(),
+            script: self.launcher_env_files(paths).script,
+            plugin: crate::gst_plugin::Plugin::under(&paths.home, plugin),
         }
     }
 

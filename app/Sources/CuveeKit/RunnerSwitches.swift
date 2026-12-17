@@ -14,7 +14,7 @@ enum SwitchChoice: Sendable, Hashable {
 /// The switches of a CrossOver's Game compatibility row, each a patch of
 /// CrossOver's own files: hiding WINELOADER from games, starting launcher
 /// apps with the bottle's variables, filling in the CPU features Rosetta
-/// lacks, fixing black in-game videos, keeping more compiled shaders, whose
+/// lacks, fixing in-game videos, keeping more compiled shaders, whose
 /// size is in ShaderCacheSwitch.swift, and fixing ray tracing crashes. A
 /// switch reads on only when its patch is whole (its badge reads Patched);
 /// turning it away from what the disk holds queues the change as a row is
@@ -45,10 +45,11 @@ extension AppModel {
         }
     }
 
-    /// What `section`'s switch leaves as shipped while it changes the rest,
+    /// What `section`'s switch leaves as it is while it changes the rest,
     /// each in one plain line: a file of a build Cuvee does not support yet,
-    /// or a kind of bottle its fix does not reach. None where the switch
-    /// itself has nothing to change, which its own line says.
+    /// the WMV and WMA decoder where something is in its way, or a kind of
+    /// bottle its fix does not reach. None where the switch itself has
+    /// nothing to change, which its own line says.
     public func switchLeftAsShipped(_ section: PatchSection, of runner: Runner) -> [String] {
         if section == .shaderCache { return runner.shaderCache?.leftOutLines ?? [] }
         if section == .rayTracing { return runner.rayTracing?.leftOutLines ?? [] }
@@ -57,8 +58,7 @@ extension AppModel {
         case .unsupported?, .missing?, nil: return []
         case .original?, .patched?, .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: break
         }
-        return runner.videoDecoderParts.filter { if case .unrecognised = $0.state { true } else { false } }
-            .map(\.sentence)
+        return runner.videoDecoderParts.compactMap(\.leftAloneLine)
     }
 
     /// What the disk holds of `section`'s switch: on only where its patch is
@@ -230,8 +230,8 @@ private struct SwitchWords {
             crossOverOnly = AppModel.cpuFeaturesCrossOverOnly
             notFound = AppModel.cpuFeaturesNotFound
         case .videoDecoder:
-            turnOn = "fix black in-game videos"
-            turnOff = "stop fixing black in-game videos, putting back CrossOver's own video decoder"
+            turnOn = "fix in-game videos"
+            turnOff = "stop fixing in-game videos, putting back CrossOver's own video decoder"
             complete = turnOn
             crossOverOnly = AppModel.videoDecoderCrossOverOnly
             notFound = AppModel.videoDecoderNotFound

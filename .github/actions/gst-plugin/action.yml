@@ -1,0 +1,32 @@
+name: WMV and WMA decoder plugin
+description: >-
+  Installs what `just gst-plugin` needs and builds the plugin, which
+  `just bundle` puts in the app. With `cache`, the plugin and the tarballs it
+  is built from are kept between runs, keyed on what the build reads, so a
+  pull request that leaves tools/gst-plugin alone does not build it again.
+  A release builds it from its source alone.
+inputs:
+  cache:
+    description: Whether to keep the built plugin between runs.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Install the plugin's build tools
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      run: brew install meson ninja pkgconf nasm gettext pcre2
+    - name: Restore the built plugin
+      if: inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          target/gst-plugin
+          target/gst-plugin-build/downloads
+        key: gst-plugin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/gst-plugin/sources.txt', 'tools/gst-plugin/build.sh', 'tools/gst-plugin/install-name.txt', 'tools/gst-plugin/pbutils-stub.c', 'tools/gst-plugin/patches/*.patch') }}
+    # Checked whether it was built here or restored.
+    - name: Build and check the plugin
+      shell: bash
+      run: just gst-plugin && just check-gst-plugin
