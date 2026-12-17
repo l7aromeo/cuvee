@@ -13,14 +13,16 @@ fn each_line_turns_on_its_own_part_alone() {
         Settings::parse(b"cpu_features=on\n"),
         Settings {
             cpu_features: true,
-            shader_cache: None
+            shader_cache: None,
+            ray_tracing: None,
         }
     );
     assert_eq!(
         Settings::parse(b"shader_cache_mib=10240\n"),
         Settings {
             cpu_features: false,
-            shader_cache: limit(10_240)
+            shader_cache: limit(10_240),
+            ray_tracing: None,
         }
     );
 }
@@ -30,6 +32,7 @@ fn both_lines_turn_on_both_parts_in_either_order() {
     let both = Settings {
         cpu_features: true,
         shader_cache: limit(5_120),
+        ray_tracing: None,
     };
     assert_eq!(
         Settings::parse(b"cpu_features=on\nshader_cache_mib=5120\n"),
@@ -70,6 +73,9 @@ fn a_line_that_is_not_exact_turns_nothing_on() {
         "shader_cache_mib=10240.0",
         "shader_cache_mib=10 GB",
         "shader_cache_mib=0x2800",
+        "ray_tracing",
+        "ray_tracing=",
+        "ray_tracing=on",
     ] {
         let file = format!("{line}\n");
         assert_eq!(
@@ -94,7 +100,8 @@ fn a_size_out_of_range_is_off_and_leaves_the_other_part_on() {
             Settings::parse(file.as_bytes()),
             Settings {
                 cpu_features: true,
-                shader_cache: None
+                shader_cache: None,
+                ray_tracing: None,
             },
             "{size}"
         );
@@ -110,4 +117,21 @@ fn a_line_that_stands_twice_is_off() {
         ),
         Settings::default()
     );
+}
+
+/// A digest as the file gives it.
+const DIGEST: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
+#[test]
+fn the_ray_tracing_line_turns_on_its_part_alone() {
+    let file = format!("ray_tracing={DIGEST}\n");
+    let digest = Digest::parse(DIGEST.as_bytes());
+    assert!(digest.is_some());
+    let expected = Settings {
+        ray_tracing: digest,
+        ..Settings::default()
+    };
+    assert_eq!(Settings::parse(file.as_bytes()), expected);
+    let twice = file.repeat(2);
+    assert_eq!(Settings::parse(twice.as_bytes()), Settings::default());
 }
