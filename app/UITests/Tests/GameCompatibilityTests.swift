@@ -4,11 +4,11 @@ import XCTest
 /// A CrossOver's Game compatibility row sits right below GPU identity, its
 /// title alone at the rows' left edge. Each of its switches, which hide
 /// WINELOADER, start launcher apps with the bottle's variables, fill in the
-/// CPU features Rosetta lacks, fix black in-game videos and keep more
-/// compiled shaders, carries its own name, reads on only where its patch is
-/// whole, has its own badge saying what the engine read in each state a
-/// sample disk holds, and its own line. Why a held switch cannot be turned
-/// comes from the model, whose tests check it.
+/// CPU features Rosetta lacks, fix black in-game videos, keep more compiled
+/// shaders and fix ray tracing crashes, carries its own name, reads on only
+/// where its patch is whole, has its own badge saying what the engine read
+/// in each state a sample disk holds, and its own line. Why a held switch
+/// cannot be turned comes from the model, whose tests check it.
 final class GameCompatibilityTests: UITestCase {
     /// A switch's name, its identifiers and how its queued line reads.
     struct Switch {
@@ -41,8 +41,12 @@ final class GameCompatibilityTests: UITestCase {
         name: "Keep more compiled shaders", toggle: AccessibilityID.shaderCacheSwitch,
         badge: AccessibilityID.shaderCacheBadge, line: AccessibilityID.shaderCacheLine,
         queued: "Queued to raise the limit from 1 GB to 10 GB.", patched: "Patched, 10 GB")
+    static let rayTracing = Switch(
+        name: "Fix ray tracing crashes", toggle: AccessibilityID.rayTracingSwitch,
+        badge: AccessibilityID.rayTracingBadge, line: AccessibilityID.rayTracingLine,
+        queued: "Queued to run games without NVIDIA's opacity micromaps.")
     /// Every switch, in the row's order.
-    static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder, shaderCache]
+    static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder, shaderCache, rayTracing]
 
     static let crossOver = "CrossOver"
     /// The titles of the rows around Game compatibility.
@@ -291,6 +295,12 @@ final class GameCompatibilityTests: UITestCase {
     /// The shader cache switch's Apply writes the size shown under it.
     func testApplyKeepsMoreShadersAndSaysDoneOnlyThere() throws {
         try applyOnly(Self.shaderCache)
+    }
+
+    /// The ray tracing switch's Apply runs the engine on the disk's copy of
+    /// CrossOver Preview, with the sample's made-up libraries.
+    func testApplyFixesRayTracingAndSaysDoneOnlyThere() throws {
+        try applyOnly(Self.rayTracing)
     }
 
     /// Turns `item` alone on CrossOver Preview as it ships and applies:

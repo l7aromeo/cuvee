@@ -139,7 +139,7 @@ enum InfoText {
 
         Until a change is queued, the switch shows what ntdll.so holds now. Turning it off takes its \
         changes out of ntdll.so and keeps what the other switches changed there. The library goes \
-        too, unless Keep more compiled shaders still uses it.
+        too, unless another switch still uses it.
         """
 
     static let shaderCache = """
@@ -156,6 +156,23 @@ enum InfoText {
 
         Until a change is queued, the switch and the size show what the files hold now. Turning it \
         off brings back macOS's own 1 GB, and larger caches are cut down to it.
+        """
+
+    static let rayTracing = """
+        Some games use opacity micromaps, an NVIDIA feature for ray tracing through leaves and \
+        fences. Apple's D3DMetal stops at them, so the game closes as soon as ray tracing is on.
+
+        With Fix ray tracing crashes turned on, games in this CrossOver's bottles, Intel and Arm, \
+        run without opacity micromaps. The picture stays the same, unless a game marks such geometry \
+        as solid, and ray tracing gets no faster. It reaches games that run on the newest Game \
+        Porting Toolkit 4's D3DMetal, not on an older one a bottle may use.
+
+        Cuvee adds a load command for its own library to CrossOver's ntdll.so, signed again, and \
+        puts a second library for D3DMetal beside it. No file of D3DMetal changes. Both libraries \
+        run inside the game, which anti-cheat may object to.
+
+        Until a change is queued, the switch shows what the files hold now. Turning it off removes \
+        the library for D3DMetal. The other goes too, unless another switch still uses it.
         """
 
     static let videoDecoder = """

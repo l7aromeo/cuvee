@@ -92,7 +92,7 @@ extension AppModel {
         switch job {
         case .restoreWineIdentity, .restoreGPTK, .restoreDXMT, .setWineloaderHidden(_, false),
             .setLauncherEnv(_, false), .setCPUFeatures(_, false), .setVideoDecoder(_, false),
-            .setShaderCache(_, nil):
+            .setShaderCache(_, nil), .setRayTracing(_, false):
             return "put back what Cuvee replaced"
         default: break
         }

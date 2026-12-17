@@ -549,6 +549,7 @@ struct RunnerSwitch: View {
         case .cpuFeatures: InfoText.cpuFeatures
         case .videoDecoder: InfoText.videoDecoder
         case .shaderCache: InfoText.shaderCache
+        case .rayTracing: InfoText.rayTracing
         case .wineloader, .wine, .gptk, .dxmt: InfoText.wineloader
         }
     }
@@ -563,6 +564,8 @@ struct RunnerSwitch: View {
             (AccessibilityID.videoDecoderSwitch, AccessibilityID.videoDecoderBadge, AccessibilityID.videoDecoderLine)
         case .shaderCache:
             (AccessibilityID.shaderCacheSwitch, AccessibilityID.shaderCacheBadge, AccessibilityID.shaderCacheLine)
+        case .rayTracing:
+            (AccessibilityID.rayTracingSwitch, AccessibilityID.rayTracingBadge, AccessibilityID.rayTracingLine)
         case .wineloader, .wine, .gptk, .dxmt:
             (AccessibilityID.wineloaderSwitch, AccessibilityID.wineloaderBadge, AccessibilityID.wineloaderLine)
         }
@@ -588,12 +591,11 @@ struct RunnerSwitch: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(ids.line)
             }
-            if section == .shaderCache {
-                ForEach(model.shaderCacheWarnings(for: runner), id: \.self) { warning in
-                    Note(text: warning, symbol: "exclamationmark.triangle", tint: .orange).padding(.leading, -22)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier(AccessibilityID.shaderCacheWarning)
-                }
+            ForEach(model.switchWarnings(section, for: runner), id: \.self) { warning in
+                Note(text: warning, symbol: "exclamationmark.triangle", tint: .orange).padding(.leading, -22)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(
+                        section == .rayTracing ? AccessibilityID.rayTracingWarning : AccessibilityID.shaderCacheWarning)
             }
             ForEach(model.switchLeftAsShipped(section, of: runner), id: \.self) { left in
                 Note(text: left, symbol: "info.circle", tint: .secondary).padding(.leading, -22)

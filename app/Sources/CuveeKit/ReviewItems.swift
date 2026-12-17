@@ -80,6 +80,13 @@ extension AppModel {
                 replaces: onlySize
                     ? Self.shaderCacheRewrites : size == nil ? Self.shaderCachePutsBack : Self.shaderCacheChanges,
                 keeps: size != nil && !onlySize ? Self.switchKeeps : nil, cannotKeep: nil)
+        case .rayTracing:
+            let fixes = switchTarget(.rayTracing, of: runner) != .off
+            return ReviewItem(
+                key: key, title: section.title, target: runner.name,
+                does: fixes ? Self.rayTracingFixes : Self.rayTracingLeaves, downloads: nil,
+                replaces: fixes ? Self.rayTracingChanges : Self.rayTracingPutsBack,
+                keeps: fixes ? Self.switchKeeps : nil, cannotKeep: nil)
         }
     }
 
@@ -109,7 +116,7 @@ extension AppModel {
         + "and puts the library beside it."
     static let cpuFeaturesPutsBack =
         "Takes the CPU changes out of CrossOver's Intel ntdll.so and keeps what the other switches changed there. "
-        + "Cuvee's library goes too, unless more compiled shaders are kept."
+        + "Cuvee's library goes too, unless another switch uses it."
     static let videoDecoderFixes =
         "Has CrossOver's video decoder list the video format games' own players need and decode in memory "
         + "instead of Direct3D, for every Intel bottle."
@@ -130,7 +137,18 @@ extension AppModel {
     static let shaderCacheRewrites = "Writes the new size to the settings beside Cuvee's library."
     static let shaderCachePutsBack =
         "Takes the size out of the settings. Cuvee's library and its load command go too, "
-        + "except in Intel bottles while CPU features are filled in."
+        + "unless another switch uses them."
+
+    static let rayTracingFixes =
+        "Has games run without opacity micromaps, an NVIDIA feature Apple's D3DMetal stops at, "
+        + "so D3DMetal no longer stops a game that uses them."
+    static let rayTracingLeaves = "Lets games ask D3DMetal for opacity micromaps again."
+    static let rayTracingChanges =
+        "Adds a load command for Cuvee's library to CrossOver's ntdll.so for each kind of bottle it can reach, "
+        + "signed again, and puts that library, one for D3DMetal and their settings beside it."
+    static let rayTracingPutsBack =
+        "Removes the library for D3DMetal and its setting. Cuvee's own library and its load command go too, "
+        + "unless another switch uses them."
 
     private func wineDoes(_ runner: Runner) -> String {
         let card = card(for: runner).title

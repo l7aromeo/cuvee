@@ -47,6 +47,9 @@ public enum Job: Sendable, Equatable {
     /// Have Metal keep up to `size` of compiled shaders for each game in a
     /// CrossOver's bottles, or, without one, macOS's own 1 GB again.
     case setShaderCache(runner: URL, size: ShaderCacheSize?)
+    /// Have games in a CrossOver's bottles run without NVIDIA's opacity
+    /// micromaps, which Apple's D3DMetal stops at, or leave them as they are.
+    case setRayTracing(runner: URL, on: Bool)
 
     /// Every install and bottle the job writes to, runners first.
     public var targets: [URL] { runners + bottles }
@@ -56,7 +59,8 @@ public enum Job: Sendable, Equatable {
         switch self {
         case .applyWineIdentity(let runner, _, _), .restoreWineIdentity(let runner, _),
             .setWineloaderHidden(let runner, _), .setLauncherEnv(let runner, _),
-            .setCPUFeatures(let runner, _), .setVideoDecoder(let runner, _), .setShaderCache(let runner, _):
+            .setCPUFeatures(let runner, _), .setVideoDecoder(let runner, _), .setShaderCache(let runner, _),
+            .setRayTracing(let runner, _):
             [runner]
         case .installGPTK(_, _, let runners, _, _, _), .restoreGPTK(let runners, _),
             .installDXMT(_, _, let runners, _, _, _), .restoreDXMT(let runners, _):
@@ -71,7 +75,8 @@ public enum Job: Sendable, Equatable {
         case .installGPTK(_, _, _, let bottles, _, _), .restoreGPTK(_, let bottles),
             .installDXMT(_, _, _, let bottles, _, _), .restoreDXMT(_, let bottles):
             bottles
-        case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder, .setShaderCache: []
+        case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder, .setShaderCache, .setRayTracing:
+            []
         }
     }
 
@@ -82,7 +87,7 @@ public enum Job: Sendable, Equatable {
         case .installGPTK(_, _, _, _, _, let cards), .installDXMT(_, _, _, _, _, let cards):
             cards[runner] ?? .default
         case .restoreWineIdentity, .restoreGPTK, .restoreDXMT, .setWineloaderHidden, .setLauncherEnv,
-            .setCPUFeatures, .setVideoDecoder, .setShaderCache:
+            .setCPUFeatures, .setVideoDecoder, .setShaderCache, .setRayTracing:
             .default
         }
     }
