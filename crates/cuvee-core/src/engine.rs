@@ -1122,7 +1122,7 @@ impl Engine {
     /// them, so the window can ask often. The open files of every process,
     /// which only a possible handler needs, come from an earlier read while
     /// the runners' own programs and the Windows processes are the same,
-    /// for up to 30 s.
+    /// for up to [`REUSE_OPEN_FILES`](crate::REUSE_OPEN_FILES).
     pub fn running(&self, paths: &[PathBuf]) -> Vec<RunnerRunning> {
         let watched: Vec<Option<Watched>> = paths.iter().map(|path| self.watched(path)).collect();
         let own = |all: &[PathBuf]| -> Vec<PathBuf> {

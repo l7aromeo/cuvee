@@ -46,7 +46,7 @@ const WINESERVER: &str = "wineserver";
 /// about 0.1 s of CPU over a few hundred processes. A process already
 /// running that opens a game's cache only later is seen this much late;
 /// the click lists again.
-pub(crate) const REUSE_OPEN_FILES: Duration = Duration::from_secs(30);
+pub const REUSE_OPEN_FILES: Duration = Duration::from_secs(30);
 
 /// What runs that can start a game, as one read lists it: the runners' own
 /// programs, such as the app a game is double-clicked in, and each Windows

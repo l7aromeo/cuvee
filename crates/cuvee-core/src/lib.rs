@@ -69,7 +69,7 @@ pub use apple::{
     GptkRelease, ListingDate,
 };
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
-pub use crash_handlers::LeftHandler;
+pub use crash_handlers::{LeftHandler, REUSE_OPEN_FILES};
 pub use crossover::{OpenFiles, ProcessProbe, QuitOutcome, QuitResult, WineProcess};
 pub use dxmt::{DxmtArmView, DxmtError, DxmtSource, DxmtView, NVAPI_AS_SHIPPED, NvapiIdentity};
 pub use engine::{Engine, RunnerRunning};
