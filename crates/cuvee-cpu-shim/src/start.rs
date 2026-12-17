@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cuvee_cpu::settings::{self, Settings};
+use mach2::loader::mach_header_64;
 
 use crate::shader_cache;
 
@@ -43,6 +44,23 @@ extern "C" fn constructor() {
     if let Some(limit) = settings.shader_cache {
         shader_cache::raise_to(limit);
     }
+}
+
+/// What dyld calls for an image: its header, and how far it lies from the
+/// addresses its load commands give.
+type Added = extern "C" fn(header: *const mach_header_64, slide: isize);
+
+unsafe extern "C" {
+    /// `<mach-o/dyld.h>`.
+    fn _dyld_register_func_for_add_image(added: Added);
+}
+
+/// Has `added` called for every image loaded now and later, before any code
+/// of it runs.
+pub(crate) fn watch_images(added: Added) {
+    // SAFETY: registers a plain function, which stays: Wine never unloads
+    // this library, a dependency of its `ntdll.so`.
+    unsafe { _dyld_register_func_for_add_image(added) };
 }
 
 /// What the file beside the library says; nothing is on without one that can

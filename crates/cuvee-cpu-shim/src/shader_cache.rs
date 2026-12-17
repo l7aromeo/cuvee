@@ -6,7 +6,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
 
-use cuvee_cpu::shader_cache::{Limit, MIB};
+use cuvee_cpu::shader_cache::{Limit, MIB, Unsupported};
 use mach2::loader::mach_header_64;
 
 use crate::image::Image;
@@ -25,20 +25,10 @@ static SEEN: AtomicBool = AtomicBool::new(false);
 /// bytes, where the opened cache goes, and its key.
 type Open = unsafe extern "C" fn(*const c_char, *mut u64, *mut c_void, *const c_void) -> c_int;
 
-unsafe extern "C" {
-    /// `<mach-o/dyld.h>`: calls `added` for every image loaded now and
-    /// later, before any code of it runs.
-    fn _dyld_register_func_for_add_image(
-        added: extern "C" fn(header: *const mach_header_64, slide: isize),
-    );
-}
-
 /// Has Metal, loaded now or later, ask for `limit`.
 pub(crate) fn raise_to(limit: Limit) {
     if LIMIT.set(limit).is_ok() {
-        // SAFETY: registers a plain function, which stays: Wine never
-        // unloads this library, a dependency of its `ntdll.so`.
-        unsafe { _dyld_register_func_for_add_image(added) };
+        start::watch_images(added);
     }
 }
 
@@ -51,11 +41,13 @@ extern "C" fn added(header: *const mach_header_64, slide: isize) {
     if !metal::is_metal(image) || SEEN.swap(true, Ordering::Relaxed) {
         return;
     }
-    let raised = metal::find(image).and_then(|opening| {
-        REAL.store(opening.function, Ordering::Release);
+    let raised = metal::find(image).and_then(|pointer| {
+        REAL.store(pointer.function, Ordering::Release);
         // SAFETY: `open` takes what the system's function takes, calls it
         // with the same arguments but for the limit, and returns its answer.
-        unsafe { opening.lead_to(open as *const () as usize) }
+        unsafe { pointer.lead_to(open as *const () as usize) }
+            .then_some(())
+            .ok_or(Unsupported::Fixed)
     });
     if start::tracing() {
         match raised {

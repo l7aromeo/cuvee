@@ -36,6 +36,8 @@ mod install;
 #[cfg(target_os = "macos")]
 mod metal;
 #[cfg(target_os = "macos")]
+mod pointer;
+#[cfg(target_os = "macos")]
 mod shader_cache;
 #[cfg(target_os = "macos")]
 mod start;
