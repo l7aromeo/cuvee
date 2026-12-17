@@ -174,26 +174,20 @@ nothing, and a switch Cuvee does not support there shows no chips.
     once, with all of the bottle's variables. It works in Intel and Arm
     bottles alike.
   - Metal reads its `MTL_` settings once, as the launcher app starts, so
-    they are passed too. The HUD's (`MTL_HUD_`) are the exception, left out
-    both from the variables the block passes and from the environment `open`
-    hands on to the app: given at start, the HUD opens Metal's shader cache
-    before Cuvee can raise its limit. The game still gets them.
-  - Frame capture (`MTL_CAPTURE_ENABLED`) is passed and works, but its layer
-    opens the shader cache at start just as the HUD would, so a launcher
-    start with it keeps Metal's 1 GiB limit
-    ([#332](https://github.com/l7aromeo/cuvee/issues/332)).
-  - With the switch on or off, a launcher app sets Metal up before it gets
-    the game's variables, so Metal would not show its HUD there. When the
-    bottle turns the HUD on (`MTL_HUD_ENABLED`), Cuvee's library starts it
-    as the game starts, with the bottle's HUD settings. It finds the HUD's
-    library by its name in Metal's own data, and does nothing where Metal
-    shows the HUD itself or that name is not there exactly once. This needs
-    Cuvee's library, which Fill in CPU features Rosetta lacks, Keep more
-    compiled shaders or Fix ray tracing crashes puts in place.
+    they are passed too, the HUD's (`MTL_HUD_`) and frame capture's
+    (`MTL_CAPTURE_ENABLED`) included.
+  - With either of those on, Metal opens the app's shader cache as it
+    starts, before Cuvee's library can raise its limit. So while Keep more
+    compiled shaders is on, the block sets the cache's folder aside first:
+    it renames Metal's folder for that app in your cache folder, leaves an
+    empty file in its place, and the library puts the folder back once the
+    limit is in place, seconds later. Until then Metal compiles without its
+    cache. If the app cannot be started again, the block puts the folder
+    back itself, and turning either switch off puts back any left aside.
   - It is off on a launcher without the line the block goes after.
   - A launcher Cuvee 0.3.0 patched, whose block missed Arm bottles' launcher
-    apps, or 0.4.0 patched, whose block passed the HUD's settings too, reads
-    Earlier version. Turning the switch on writes the current
+    apps, or 0.4.0 patched, whose block let the HUD open the cache with
+    Metal's limit, reads Earlier version. Turning the switch on writes the current
     block; Restore Originals puts CrossOver's own launcher back.
 - *Fill in CPU features Rosetta lacks.* Rosetta does not announce some CPU
   features it has, stops a program at a few instructions a real CPU runs,
@@ -279,8 +273,10 @@ Cuvee changes files inside software you installed. Read this before using it.
   D3DMetal, whose own files stay as they are.
 - **The shader cache.** In a running game the library raises how much Metal
   keeps on disk. The cache itself stays Metal's own file.
-- **Metal's HUD.** In a launcher app whose bottle turns the HUD on, the
-  library loads the HUD's library, which is macOS's own and stays unchanged.
+- **Metal's cache folder.** While Keep more compiled shaders is on, the
+  launcher block renames Metal's cache folder of a launcher app it starts
+  again, in your cache folder, and the library puts it back. The cache
+  itself stays Metal's own file.
 - **CrossOver's launcher** (`bin/wine`) gets one line to hide WINELOADER and
   a block that starts launcher apps again, through `/usr/bin/open`, with the
   bottle's variables. The block reads which variables the app started with.

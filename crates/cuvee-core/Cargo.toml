@@ -41,10 +41,12 @@ rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs
 rustls-platform-verifier = "0.7.1"
 x509-cert = { version = "0.2", features = ["builder"] }
 xattr = "1"
+# Names Metal's cache folder the launcher block sets aside, and decides how
+# it goes back, as the library does. Its tests read cuvee.conf as the library
+# does, to check what the engine writes.
+cuvee-cpu = { path = "../cuvee-cpu" }
 
 [dev-dependencies]
-# Reads cuvee.conf as the library does, to check what the engine writes.
-cuvee-cpu = { path = "../cuvee-cpu" }
 flate2 = "1"
 # Certificates for the local TLS servers the transport tests talk to, some
 # issued by a root CI makes with openssl and hands over as PEM.

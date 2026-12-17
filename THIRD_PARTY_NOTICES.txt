@@ -4862,6 +4862,7 @@ MIT License
 
 Used by:
   aws-lc-sys 0.48.0
+  iced-x86 1.22.0
   libm 0.2.16
 
 MIT License
