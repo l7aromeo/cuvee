@@ -1,0 +1,133 @@
+//! Apple's D3DMetal behind the library: its lookup function and the two
+//! calls the library changes and passes on.
+
+use std::ffi::{CStr, c_void};
+use std::mem::{MaybeUninit, transmute};
+use std::sync::OnceLock;
+
+use cuvee_d3dmetal::nvapi::{self, BuildParams, Call, PrebuildParams, Status};
+
+use crate::log;
+
+windows! {
+    /// `nvapi_QueryInterface`.
+    type Lookup = fn(u32) -> *mut c_void;
+}
+
+windows! {
+    /// The build call: the command list and the parameters.
+    pub(crate) type Build = fn(*mut c_void, *const BuildParams) -> Status;
+}
+
+windows! {
+    /// The size query: the device and the parameters.
+    pub(crate) type Prebuild = fn(*mut c_void, *mut PrebuildParams) -> Status;
+}
+
+/// D3DMetal's two geometry calls.
+#[derive(Clone, Copy)]
+pub(crate) struct Calls {
+    pub(crate) build: Build,
+    pub(crate) prebuild: Prebuild,
+}
+
+/// What was found of D3DMetal as the library loaded.
+struct Apple {
+    lookup: Lookup,
+    /// `None` when the library must not change anything.
+    calls: Option<Calls>,
+}
+
+static APPLE: OnceLock<Apple> = OnceLock::new();
+
+unsafe extern "C" {
+    /// Apple's; only its address is used, to find the file it is in.
+    fn D3D12CreateDevice();
+}
+
+/// The constructor dyld runs once as the library loads, after D3DMetal's own
+/// and before anyone can call.
+#[used]
+// SAFETY: __mod_init_func holds pointers to `extern "C" fn()` that dyld calls
+// once at load; this is one.
+#[unsafe(link_section = "__DATA,__mod_init_func")]
+static CONSTRUCTOR: extern "C" fn() = constructor;
+
+extern "C" fn constructor() {
+    // A panic must not print from inside the game; with panic = "abort" the
+    // process then ends.
+    std::panic::set_hook(Box::new(|_| {}));
+    log::start();
+    let Some(apple) = find() else {
+        log::say(format_args!("D3DMetal's NVAPI was not found, so it is off"));
+        return;
+    };
+    let active = apple.calls.is_some();
+    if APPLE.set(apple).is_ok() {
+        log::say(if active {
+            format_args!("in front of D3DMetal, without opacity micromaps")
+        } else {
+            format_args!("in front of D3DMetal, which needs no changes: all passes through")
+        });
+    }
+}
+
+/// Finds D3DMetal's lookup function, and its geometry calls where the
+/// library is needed.
+fn find() -> Option<Apple> {
+    let lookup = lookup_function()?;
+    // SAFETY: D3DMetal's own function, which takes any id and has run its
+    // constructors.
+    let ask = |call: Call| unsafe { lookup(call.id()) };
+    let calls = nvapi::needed(|call| !ask(call).is_null()).then(|| {
+        // SAFETY: D3DMetal gives the functions NVAPI defines for these ids,
+        // which take these arguments; neither is null, as `needed` found.
+        unsafe {
+            Calls {
+                build: transmute::<*mut c_void, Build>(ask(Call::Build)),
+                prebuild: transmute::<*mut c_void, Prebuild>(ask(Call::Prebuild)),
+            }
+        }
+    });
+    Some(Apple { lookup, calls })
+}
+
+/// D3DMetal's own `nvapi_QueryInterface`. This library exports the name too,
+/// so it is asked for in the file that holds another of D3DMetal's.
+fn lookup_function() -> Option<Lookup> {
+    const NAME: &CStr = c"nvapi_QueryInterface";
+    let mut info = MaybeUninit::<libc::Dl_info>::uninit();
+    let inside = D3D12CreateDevice as *const c_void;
+    // SAFETY: dladdr writes `info` when it answers other than 0, for an
+    // address in a loaded image, and the name is that image's. dlopen only
+    // finds it again, as RTLD_NOLOAD says, and the handle is kept: D3DMetal
+    // stays loaded with this library. A null handle is never searched.
+    let function = unsafe {
+        if libc::dladdr(inside, info.as_mut_ptr()) == 0 {
+            return None;
+        }
+        let file = info.assume_init().dli_fname;
+        let image = libc::dlopen(file, libc::RTLD_NOW | libc::RTLD_NOLOAD);
+        if image.is_null() {
+            return None;
+        }
+        libc::dlsym(image, NAME.as_ptr())
+    };
+    // SAFETY: the function NVAPI defines by that name has this type; a null
+    // address is `None`.
+    unsafe { transmute::<*mut c_void, Option<Lookup>>(function) }
+}
+
+/// D3DMetal's geometry calls; `None` when nothing is to be changed.
+pub(crate) fn calls() -> Option<Calls> {
+    APPLE.get()?.calls
+}
+
+/// What D3DMetal answers for `id`.
+pub(crate) fn look_up(id: u32) -> *mut c_void {
+    match APPLE.get() {
+        // SAFETY: D3DMetal's own function, which takes any id.
+        Some(apple) => unsafe { (apple.lookup)(id) },
+        None => std::ptr::null_mut(),
+    }
+}

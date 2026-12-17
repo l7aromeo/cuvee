@@ -531,6 +531,14 @@ name = "cuvee-d3dmetal"
 version = "0.4.0"
 
 [[package]]
+name = "cuvee-d3dmetal-shim"
+version = "0.4.0"
+dependencies = [
+ "cuvee-d3dmetal",
+ "libc",
+]
+
+[[package]]
 name = "cuvee-ffi"
 version = "0.4.0"
 dependencies = [
