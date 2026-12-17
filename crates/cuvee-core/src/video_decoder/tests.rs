@@ -470,6 +470,76 @@ fn nothing_is_put_back_when_one_original_is_gone() {
     assert_eq!(installed(&files), changed);
 }
 
+#[test]
+fn nothing_is_changed_when_the_launchers_kept_file_is_another_builds() {
+    let dir = tempdir();
+    let files = shipped(dir.path());
+    let before = installed(&files);
+    let other = b"#!/usr/bin/perl\n# another build's launcher\n";
+    put(&files.script.keep, other);
+    let report = switch(&files, true, &FakeSigner::default());
+    let outcomes = outcomes(&report);
+    let reason = refused(&outcomes[4]);
+    assert!(reason.ends_with("Nothing was changed."), "{reason}");
+    assert!(outcomes[..4].iter().all(|o| *o == Outcome::Unchanged));
+    assert_eq!(report.summary, Summary::Original);
+    assert_eq!(installed(&files), before);
+    assert!(!files.plugin.installed.exists());
+    assert_eq!(fs::read(&files.script.keep).unwrap(), other);
+}
+
+#[test]
+fn nothing_is_put_back_when_the_launchers_original_is_gone() {
+    let dir = tempdir();
+    let files = shipped(dir.path());
+    let signer = FakeSigner::default();
+    switch(&files, true, &signer);
+    let changed = installed(&files);
+    let launcher = fs::read(&files.script.installed).unwrap();
+    fs::remove_file(&files.script.keep).unwrap();
+    let report = switch(&files, false, &signer);
+    let outcomes = outcomes(&report);
+    let reason = refused(&outcomes[4]);
+    assert!(reason.starts_with("no original of it was kept"), "{reason}");
+    assert!(reason.ends_with("Nothing was changed."), "{reason}");
+    assert_eq!(report.summary, Summary::Patched);
+    assert_eq!(installed(&files), changed);
+    assert_eq!(fs::read(&files.script.installed).unwrap(), launcher);
+    assert!(files.plugin.installed.exists());
+}
+
+/// A CrossOver without its launcher still has its DLLs changed; the
+/// plugin, which nothing would load, is not added.
+#[test]
+fn a_missing_launcher_leaves_the_plugin_part_alone_and_says_where_it_was_looked_for() {
+    let dir = tempdir();
+    let files = shipped(dir.path());
+    fs::remove_file(&files.script.installed).unwrap();
+    let signer = FakeSigner::default();
+    let before = status(&files, &signer);
+    assert_eq!(before.summary, Summary::Original);
+    assert_eq!(
+        notes(&before)[3..],
+        [
+            None,
+            Some(
+                format!(
+                    "Left as it is, as it was not found at {}.",
+                    files.script.installed.display()
+                )
+                .as_str()
+            )
+        ]
+    );
+    let on = switch(&files, true, &signer);
+    assert_eq!(on.summary, Summary::Patched, "{on:#?}");
+    let on_outcomes = outcomes(&on);
+    let reason = refused(&on_outcomes[4]);
+    assert!(reason.ends_with("It was left as it is."), "{reason}");
+    assert!(!files.plugin.installed.exists());
+    assert!(!files.script.installed.exists());
+}
+
 /// As a DLL changed by hand is: the changes, under the vendor's signature,
 /// and no original kept.
 #[test]
