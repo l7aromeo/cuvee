@@ -132,6 +132,9 @@ printf '_gst_plugin_libav_get_desc\n' > "$work/exports.txt"
 
 for host in x86_64 aarch64; do
     case "$host" in x86_64) arch=x86_64 ;; aarch64) arch=arm64 ;; esac
+    # Empty for the runner's own processor. macOS's bash 3.2, which CI's
+    # runners use, takes an empty array as unset under `set -u`, so it is
+    # expanded as ${cross[@]+...}.
     cross=()
     if [ "$arch" != "$(uname -m)" ]; then cross=(--enable-cross-compile --target-os=darwin); fi
 
@@ -150,7 +153,7 @@ EOF
     mkdir -p "$built"
     (
         cd "$built"
-        "$ffmpeg/configure" --prefix="$work/ffmpeg/$arch" --arch="$arch" "${cross[@]}" --cc="clang -arch $arch" \
+        "$ffmpeg/configure" --prefix="$work/ffmpeg/$arch" --arch="$arch" ${cross[@]+"${cross[@]}"} --cc="clang -arch $arch" \
             --x86asmexe="$work/nasm-$arch" \
             --extra-cflags="-mmacosx-version-min=$min" --extra-ldflags="-mmacosx-version-min=$min" \
             --disable-everything --disable-programs --disable-doc --disable-network --disable-autodetect \
