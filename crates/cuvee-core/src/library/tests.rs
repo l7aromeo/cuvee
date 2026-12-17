@@ -428,7 +428,7 @@ fn a_switch_that_fails_leaves_the_other_as_it_was() {
         let limits = crate::shader_cache::probe::Limits::new(&install.mac);
         let failed = if cpu_on {
             let size = Some(ShaderCacheSize::Gb5);
-            crate::shader_cache::set(&install.files, size, None, &limits, &signer).files[0].clone()
+            crate::shader_cache::set(&install.files, size, &limits, &signer).files[0].clone()
         } else {
             crate::rosetta_cpu::set(&install.files.intel, true, &signer).files[0].clone()
         };

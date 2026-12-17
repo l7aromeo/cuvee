@@ -15,9 +15,7 @@
 //!   context, and those that end a thread.
 //!
 //! The shader part, in both: once Metal loads, has it open its shader cache
-//! with the limit the file gives. Where the file gives D3DMetal's folder for
-//! the cache and D3DMetal runs, it sets that folder as Wine's Mac driver
-//! loads, before the driver's first Metal device can fix another.
+//! with the limit the file gives.
 //!
 //! The ray tracing part, in both: once Apple's `libd3dshared.dylib` loads,
 //! has it open `cuvee-d3dmetal.dylib` in D3DMetal's place, and D3DMetal keep
@@ -48,8 +46,6 @@ mod pointer;
 mod ray_tracing;
 #[cfg(target_os = "macos")]
 mod shader_cache;
-#[cfg(target_os = "macos")]
-mod shader_folder;
 #[cfg(target_os = "macos")]
 mod start;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]

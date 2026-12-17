@@ -150,16 +150,14 @@ impl Seen {
         self.settings.settings().ray_tracing.is_some() || installed(&self.d3dmetal)
     }
 
-    /// Whether the shader switch has anything here: its own lines, or the
+    /// Whether the shader switch has anything here: its own line, or the
     /// shared files when no switch has a mark of its own. Every switch
     /// that loads the library leaves one, so what is left then came of the
     /// settings file going missing, and one switch must show it for it to
     /// be taken out.
     pub(crate) fn shader_claims(&self) -> bool {
         let left = self.ntdll.loads || self.settings != Written::Absent || installed(&self.library);
-        let settings = self.settings.settings();
-        settings.shader_cache.is_some()
-            || settings.shader_cache_folder.is_some()
+        self.settings.settings().shader_cache.is_some()
             || (left && !self.cpu_claims() && !self.ray_tracing_claims())
     }
 }

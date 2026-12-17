@@ -346,23 +346,13 @@ cpu-dylib:
 # The ray tracing part is checked with stand-ins that have the names of
 # Apple's two files and ask getenv (crates/cuvee-cpu-shim/check): what each is
 # told, and that the program and its environment never see it.
-#
-# The shader part's folder is checked with a stand-in for Wine's Mac driver
-# that makes the first Metal device: Metal's folder is then D3DMetal's for the
-# program only under D3DMetal's backend and with cuvee.conf's folder line.
-# The library makes that folder in the user's cache folder, which no variable
-# moves, so the program has a name of its own and its folder is removed after.
 [doc("Checks that each part of the built libraries runs only when asked to.")]
 check-cpu-dylib: cpu-dylib
     #!/usr/bin/env bash
     set -euo pipefail
     # The library is told its folder without symbolic links.
     folder="$(cd "$(mktemp -d)" && pwd -P)"
-    # The folder check's program, and the user's cache folder it is made in.
-    program="CuveeCheck$$.exe"
-    cache="$(getconf DARWIN_USER_CACHE_DIR)"
-    cache="${cache%/}"
-    trap 'rm -rf "$folder" "$cache/d3dm/$program"; rmdir "$cache/d3dm" 2> /dev/null || true' EXIT
+    trap 'rm -rf "$folder"' EXIT
     problems=0
     # Runs the check program as processor $1 with the library beside a
     # cuvee.conf that says $2, or none when it is "none". The program must
@@ -401,37 +391,7 @@ check-cpu-dylib: cpu-dylib
             echo "$processor, ray tracing, $case: $told"
         fi
     }
-    # Runs the folder program as processor $1 under backend $2, or none when
-    # it is "unset", beside a cuvee.conf that says $3. Metal's folder must be
-    # D3DMetal's for the program when $4 is "set", and another when "kept".
-    placed() {
-        printf "$3" > "$folder/cuvee.conf"
-        if [ "$2" = unset ]; then backend=(-u CX_ACTIVE_GRAPHICS_BACKEND); else backend=("CX_ACTIVE_GRAPHICS_BACKEND=$2"); fi
-        got="$(/usr/bin/arch "-$1" /usr/bin/env "${backend[@]}" CUVEE_TRACE=1 DYLD_INSERT_LIBRARIES="$folder/library" \
-            "$folder/folder" "$program" "$folder/winemac.so" 2> "$folder/err")" || got="exit $?"
-        d3dm="$cache/d3dm/$program/shaders.cache"
-        case "$4,${got%/}" in
-            "set,$d3dm") ok=1 ;;
-            set,*) ok=0 ;;
-            "kept,$d3dm" | kept,exit*) ok=0 ;;
-            *) ok=1 ;;
-        esac
-        if [ "$ok" = 1 ] && [ "$4" = set ] && ! grep -q '^cuvee: shader cache folder set to' "$folder/err"; then ok=0; fi
-        if [ "$ok" = 1 ] && [[ "$3" == *shader_cache_folder* ]] \
-            && ! grep -qx "cuvee: Wine's Mac driver loads with CX_ACTIVE_GRAPHICS_BACKEND=$2" "$folder/err"; then ok=0; fi
-        if [ "$ok" = 0 ]; then
-            echo "$1, shader folder, backend $2, cuvee.conf $3: $got, not $4" >&2
-            cat "$folder/err" >&2
-            problems=1
-        else
-            echo "$1, shader folder, backend $2, cuvee.conf $3: $4"
-        fi
-    }
     both=(-arch x86_64 -arch arm64 -Wall -Werror)
-    clang "${both[@]}" crates/cuvee-cpu-shim/check/folder.c -framework Metal -framework CoreFoundation -o "$folder/folder"
-    clang "${both[@]}" -dynamiclib crates/cuvee-cpu-shim/check/winemac.c -framework Metal -o "$folder/winemac.so"
-    # D3DMetal's folder, as the engine reads it from D3DMetal.
-    d3dm_folder='shader_cache_mib=10240\nshader_cache_folder=%%s/d3dm/%%s/shaders.cache/\n'
     stand_in() { clang "${both[@]}" -dynamiclib crates/cuvee-cpu-shim/check/asker.c -install_name "$2" -o "$folder/$1" "${@:3}"; }
     clang "${both[@]}" crates/cuvee-cpu-shim/check/ask.c -o "$folder/ask"
     stand_in shared @rpath/libd3dshared.dylib
@@ -458,10 +418,6 @@ check-cpu-dylib: cpu-dylib
         expect "$processor" 'shader_cache_mib=10240\n' 1 none
         expect "$processor" 'cpu_features=on\n' "$off" "$cpu"
         expect "$processor" 'cpu_features=on\nshader_cache_mib=10240\n' 1 "$cpu"
-        placed "$processor" d3dmetal "$d3dm_folder" set
-        placed "$processor" dxmt "$d3dm_folder" kept
-        placed "$processor" unset "$d3dm_folder" kept
-        placed "$processor" d3dmetal 'shader_cache_mib=10240\n' kept
         nobody="shared:-,- d3dmetal:-,- other:-,- program:-,- environ:0"
         cp {{d3dmetal_dylib}} "$front"
         rm "$folder/cuvee.conf"

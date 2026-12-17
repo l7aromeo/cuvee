@@ -41,12 +41,10 @@ rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs
 rustls-platform-verifier = "0.7.1"
 x509-cert = { version = "0.2", features = ["builder"] }
 xattr = "1"
-# What the library decides: D3DMetal's folder for the shader cache is checked
-# as it does, and the tests read cuvee.conf as it does. Without its
-# instruction decoding, which only the library needs.
-cuvee-cpu = { path = "../cuvee-cpu", default-features = false }
 
 [dev-dependencies]
+# Reads cuvee.conf as the library does, to check what the engine writes.
+cuvee-cpu = { path = "../cuvee-cpu" }
 flate2 = "1"
 # Certificates for the local TLS servers the transport tests talk to, some
 # issued by a root CI makes with openssl and hands over as PEM.

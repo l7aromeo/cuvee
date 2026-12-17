@@ -43,7 +43,7 @@ extern "C" fn constructor() {
         crate::install::install();
     }
     if let Some(limit) = settings.shader_cache {
-        shader_cache::raise_to(limit, settings.shader_cache_folder.clone());
+        shader_cache::raise_to(limit);
     }
     if let (Some(digest), Some(library)) = (settings.ray_tracing, library()) {
         ray_tracing::open_first(&library.with_file_name(FILE), digest);
