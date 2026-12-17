@@ -69,13 +69,13 @@ extension AppModel {
     /// Ends these crash handlers off the main thread, each only while it
     /// still is the handler of that closed game on `runner`, then reads the
     /// disk again. What did not simply end goes to the log; a failure also
-    /// stays under the note until the next Force Quit. The rest leave the
-    /// page until two reads in a row list them again.
+    /// stays under the note until the next Force Quit of that handler. The
+    /// rest leave the page until two reads in a row list them again.
     public func forceQuit(_ listed: [LeftHandler], on runner: Runner) async {
         guard !isForceQuitting, !run.isRunning, !listed.isEmpty else { return }
         isForceQuitting = true
         let results = await engine.forceQuitHandlers(runner: runner.path, listed)
-        forceQuitFailures = [:]
+        for handler in listed { forceQuitFailures[handler.pid] = nil }
         var settled: Set<UInt32> = []
         for result in results {
             switch result.outcome {

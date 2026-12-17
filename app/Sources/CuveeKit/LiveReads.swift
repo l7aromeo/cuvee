@@ -13,8 +13,9 @@ extension AppModel {
 
     /// Reads again whether each runner runs, and nothing else of it but the
     /// crash handlers closed games left on it; the leftover processes too
-    /// while a page lists them, so the note goes once they end. A runner no longer there makes the runners and bottles
-    /// listed again. Returns the runners that ran before and do not now.
+    /// while a page lists them, so the note goes once they end. A runner no
+    /// longer there makes the runners and bottles listed again. Returns the
+    /// runners that ran before and do not now.
     @discardableResult
     func rereadRunning() async -> Set<URL> {
         guard canReadAgain, !runners.isEmpty else { return [] }

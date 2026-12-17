@@ -22,6 +22,13 @@ extension PreviewEngine {
         setRunning(true, url)
     }
 
+    /// Puts the sample's leftover `processes` back, the one with pid `stuck`
+    /// one that Force Quit cannot end.
+    fileprivate func keep(_ processes: [CuveeKit.WineProcess], stuck: UInt32) {
+        leftovers = processes
+        unkillable = [stuck]
+    }
+
     fileprivate func answer(_ outcome: ForceQuitResult.Outcome, for pid: UInt32) {
         handlerAnswers[pid] = outcome
     }
@@ -238,15 +245,57 @@ private let oneNote =
     #expect(model.log.map(\.text).contains(why))
 }
 
-@Test @MainActor func theNextForceQuitClearsAnEarlierReason() async throws {
-    let (model, engine) = await loaded([crashpad, unity])
+@Test @MainActor func theNextForceQuitOfAHandlerClearsItsEarlierReason() async throws {
+    let (model, engine) = await loaded()
     await read(model)
     await engine.answer(.failed("Still running."), for: crashpad.pid)
     await model.forceQuit([crashpad], on: try preview(model))
     #expect(model.handlerFailures(of: try preview(model)) == ["Still running."])
+    await engine.answer(.leftRunning("Left running."), for: crashpad.pid)
+    await model.forceQuit([crashpad], on: try preview(model))
+    #expect(model.forceQuitFailures[crashpad.pid] == nil)
+}
+
+@Test @MainActor func aForceQuitOfOneHandlerKeepsAnothersReason() async throws {
+    let (model, engine) = await loaded([crashpad, unity])
+    await read(model)
+    await engine.answer(.failed("Still running."), for: crashpad.pid)
+    await model.forceQuit([crashpad], on: try preview(model))
     await model.forceQuit([unity], on: try preview(model))
-    #expect(model.handlers(shownOn: try preview(model)) == [crashpad])
-    #expect(model.handlerFailures(of: try preview(model)).isEmpty)
+    #expect(model.handlerFailures(of: try preview(model)) == ["Still running."])
+}
+
+/// The sample's two leftover drivers with the first one stuck, and
+/// `crashpad` shown on CrossOver Preview's page.
+@MainActor private func leftoversAndAHandler() async -> (AppModel, PreviewEngine) {
+    let engine = PreviewEngine(scenario: .typical, stepDelay: .zero)
+    let drivers = await engine.leftovers
+    await engine.leave([crashpad], on: Sample.crossOverPreview)
+    await engine.keep(drivers, stuck: drivers[0].pid)
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await read(model)
+    return (model, engine)
+}
+
+@Test @MainActor func aForceQuitOfHandlersKeepsTheLeftoversReasons() async throws {
+    let (model, engine) = await leftoversAndAHandler()
+    let page = try preview(model)
+    await model.forceQuit(model.leftovers(shownOn: page))
+    let reasons = model.forceQuitFailures(of: model.leftovers(shownOn: page))
+    #expect(reasons.count == 1)
+    await engine.answer(.failed("Still running."), for: crashpad.pid)
+    await model.forceQuit([crashpad], on: page)
+    #expect(model.forceQuitFailures(of: model.leftovers(shownOn: page)) == reasons)
+}
+
+@Test @MainActor func aForceQuitOfLeftoversKeepsTheHandlersReasons() async throws {
+    let (model, engine) = await leftoversAndAHandler()
+    let page = try preview(model)
+    await engine.answer(.failed("Still running."), for: crashpad.pid)
+    await model.forceQuit([crashpad], on: page)
+    await model.forceQuit(model.leftovers(shownOn: page))
+    #expect(model.handlerFailures(of: page) == ["Still running."])
 }
 
 @Test @MainActor func forceQuitWithNothingListedAsksNothing() async throws {

@@ -800,12 +800,12 @@ public final class AppModel {
 
     /// Ends these leftover processes off the main thread, then reads the
     /// disk again. What did not simply end goes to the log; a failure also
-    /// stays under the note until the next Force Quit.
+    /// stays under the note until the next Force Quit of that process.
     public func forceQuit(_ processes: [WineProcess]) async {
         guard !isForceQuitting, !run.isRunning, !processes.isEmpty else { return }
         isForceQuitting = true
         let results = await engine.forceQuitLeftovers(processes.map(\.pid))
-        forceQuitFailures = [:]
+        for process in processes { forceQuitFailures[process.pid] = nil }
         for result in results {
             switch result.outcome {
             case .quit: break
