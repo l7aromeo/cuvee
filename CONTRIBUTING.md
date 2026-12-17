@@ -173,6 +173,10 @@ bottle's `user.reg`, `CUVEE_BOTTLE` for a CrossOver bottle,
 `real` module in `cuvee-core` says what each must hold. Nextest shows each
 `SKIPPED` line even though the test passes.
 
+Name a CrossOver as shipped. A test that needs a file as its maker shipped
+it skips one that Cuvee changed, naming the file and the reason, and checks
+nothing of it.
+
 Every folder a test makes goes in `$TMPDIR/cuvee-tests/`, named after the
 test's process, `<pid>-…`, and is removed when the test ends. Rust tests
 take theirs from `cuvee_core::testing::tempdir`, and clippy refuses

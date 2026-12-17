@@ -38,7 +38,8 @@
 //! CrossOver installs, and changed and put back on copies.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
-//! passes.
+//! passes. So does one that needs a file as its maker shipped it and finds
+//! it changed, as [`shipped`] tells: name a CrossOver Cuvee has not patched.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,9 @@ use crate::crossover::{CrossOverInstall, ProcessProbe};
 use crate::macho;
 use crate::patch::{Inspection, Site};
 use crate::{Engine, FileState, GpuIdentity, Outcome, Paths, Summary, sites};
+
+mod shipped;
+use shipped::as_shipped;
 
 const ID: GpuIdentity = GpuIdentity::CROSSOVER;
 const APP_NAME: &str = "CrossOver Preview.app";
@@ -931,7 +935,9 @@ fn d3dmetal_s_sites_are_found_by_their_code_where_the_disassembly_has_them() {
         ),
     ];
     for (path, sites, expected) in builds {
-        if !have("d3dmetal_sites", std::slice::from_ref(&path)) {
+        if !have("d3dmetal_sites", std::slice::from_ref(&path))
+            || !as_shipped("d3dmetal_sites", [&*path])
+        {
             continue;
         }
         let inspection = Inspection::of(fs::read(&path).unwrap(), &sites);
@@ -1058,7 +1064,10 @@ impl Tree26 {
 #[test]
 fn crossover_26_s_d3dmetal_3_is_patched_kept_and_restored() {
     let real = crossover_26_app();
-    if !have("crossover_26", &[real.join(CROSSOVER_26_GPTK)]) {
+    let gptk = real.join(CROSSOVER_26_GPTK);
+    if !have("crossover_26", std::slice::from_ref(&gptk))
+        || !as_shipped("crossover_26", [&*gptk.join(D3DMETAL_3_BINARY)])
+    {
         return;
     }
     let real_version = crate::crossover::inspect(&real).unwrap().version;
@@ -1118,7 +1127,9 @@ fn gptk_3_goes_into_crossover_26_and_restore_puts_crossover_s_own_back() {
     use crate::patch::Codesign;
 
     let real = crossover_26_app().join(CROSSOVER_26_GPTK);
-    if !have("gptk_into_26", std::slice::from_ref(&real)) {
+    if !have("gptk_into_26", std::slice::from_ref(&real))
+        || !as_shipped("gptk_into_26", [&*real.join(D3DMETAL_3_BINARY)])
+    {
         return;
     }
     let t = Tree26::new();
@@ -1970,6 +1981,9 @@ fn games_see_on_crossover_26() {
         return;
     }
     let layers = games_see_in_place(test, &crossover_26_app());
+    if !as_shipped(test, layers.iter().filter_map(|l| l.source.as_deref())) {
+        return;
+    }
     // Its Wine is read by 26.3's layout, as shipped: the Apple GPU.
     assert!(layers[0].mac_gpu, "{:?}", layers[0]);
     let nvapi = layers
@@ -2036,7 +2050,10 @@ fn games_see_on_crossover() {
         );
         let v3 = dxgi("apple_gptk3");
         assert_eq!(v3.named_games.map(|games| games.len()), Some(45));
-        assert_eq!(v3.device_id, Some(0x66AF), "3.0's one device, unpatched");
+        let binary = v3.source.expect("a D3DMetal row names its file");
+        if as_shipped("games_see_on_crossover, 3.0's device", [&*binary]) {
+            assert_eq!(v3.device_id, Some(0x66AF), "3.0's one device, unpatched");
+        }
     }
 }
 
@@ -2159,6 +2176,12 @@ fn launcher_variables_are_added_and_taken_out_on_copies_of_each_real_crossover()
         let dir = tempdir();
         let paths = Paths::under_home(&dir.path().join("home"));
         let real = install.launcher_env_files(&paths);
+        if !as_shipped(
+            "launcher variables on a real CrossOver",
+            [&*real.script.installed],
+        ) {
+            continue;
+        }
         let shipped = launcher_env::status(&real);
         assert_eq!(
             shipped.summary,
@@ -2223,6 +2246,12 @@ fn wineloader_is_hidden_and_shown_on_copies_of_each_real_crossover() {
         let paths = Paths::under_home(&dir.path().join("home"));
         let real = install.wineloader_files(&paths);
         let shipped = wineloader::status(&real, &crate::patch::Codesign);
+        if !as_shipped(
+            "wineloader on a real CrossOver",
+            shipped.files.iter().map(|f| &*f.path),
+        ) {
+            continue;
+        }
         assert_eq!(
             shipped.summary,
             Summary::Original,
