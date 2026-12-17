@@ -30,11 +30,12 @@ pub use types::{
     DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
     FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkBottles, GptkFolder,
     GptkInstallResult, GptkJobReport, GptkKind, GptkLicence, GptkRelease, GptkResult, GptkSource,
-    IntelOnlyBuild, JobReport, Layer, LayerReport, LeftHandler, ListingDate, MirroredDll,
-    NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult,
-    RayTracing, RayTracingCover, RayTracingLeftOut, Remedy, Runner, RunnerCard, RunnerKind,
-    RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover, ShaderCacheLeftOut, SignatureState,
-    TargetOutcome, Unsupported, Verdict, WineProcess, WithheldBuild, WithheldRelease,
+    GraphicsLayer, IntelOnlyBuild, JobReport, Layer, LayerReport, LeftHandler, ListingDate,
+    MirroredDll, NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome,
+    QuitResult, RayTracing, RayTracingCover, RayTracingLeftOut, Reach, Reaches, Remedy, Runner,
+    RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
+    ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
+    WithheldBuild, WithheldRelease,
 };
 
 pub use words::{

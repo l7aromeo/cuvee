@@ -151,6 +151,13 @@ identity, each with its own badge and status line. Each turns on and off on
 its own; turning one off and applying takes only its own changes out, and a
 file no switch changes any more is CrossOver's own again.
 
+Chips under each switch say what it reaches on the CrossOver shown: "Intel
+bottle" and "Arm bottle" for each kind of bottle it changes something for,
+and "D3DMetal" or "DXMT" when it helps games on that layer alone. They come
+from what Cuvee reads on disk, so a CrossOver without Arm Wine, such as
+26.3, shows no "Arm bottle". A file Cuvee leaves as shipped reaches
+nothing, and a switch Cuvee does not support there shows no chips.
+
 - *Hide WINELOADER from games.* Some games read Wine's `WINELOADER` variable
   as a sign of Wine and turn NVIDIA features off: Horizon Forbidden West then
   offers no DLSS Frame Generation.

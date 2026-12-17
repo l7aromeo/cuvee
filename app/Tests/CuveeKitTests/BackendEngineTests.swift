@@ -57,7 +57,12 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
                         note: "Left as it is, as it was not found at \(launcher.path)."),
                 ],
                 shaderCache: CuveeKit.ShaderCache(state: .missing, intel: .absent, arm: .absent),
-                rayTracing: CuveeKit.RayTracing(state: .missing, intel: .absent, arm: .absent), blockers: [])
+                rayTracing: CuveeKit.RayTracing(state: .missing, intel: .absent, arm: .absent),
+                // Each switch reaches no bottle where its files are missing.
+                switchReach: [
+                    .wineloader: .nothing, .launcherEnv: .nothing, .cpuFeatures: .nothing, .videoDecoder: .nothing,
+                    .shaderCache: .nothing, .rayTracing: .nothing,
+                ], blockers: [])
         ])
 
     let bottles = try await world.engine.listBottles()

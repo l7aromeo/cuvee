@@ -87,4 +87,12 @@ public enum AccessibilityID {
     /// The line under a Game compatibility switch naming a file of a build
     /// Cuvee does not support, which the switch leaves as shipped.
     public static let switchLeftAsShipped = "runner-page.switch-left-as-shipped"
+    /// The chips under each Game compatibility switch, saying which kinds
+    /// of bottle and which graphics layer it reaches: one group per switch.
+    public static let wineloaderReach = "runner-page.wineloader-reach"
+    public static let launcherEnvReach = "runner-page.launcher-env-reach"
+    public static let cpuFeaturesReach = "runner-page.cpu-features-reach"
+    public static let videoDecoderReach = "runner-page.video-decoder-reach"
+    public static let shaderCacheReach = "runner-page.shader-cache-reach"
+    public static let rayTracingReach = "runner-page.ray-tracing-reach"
 }

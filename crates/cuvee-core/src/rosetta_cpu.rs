@@ -25,6 +25,7 @@ use crate::library::settings::{Settings, Written};
 use crate::library::{Done, Folder, Seen};
 use crate::ntdll::Part;
 use crate::patch::Signer;
+use crate::reach::Reach;
 use crate::report::{FileState, Report};
 
 /// What the switch's files hold: `ntdll.so`'s edits, the library, then its
@@ -33,6 +34,12 @@ pub(crate) fn status(folder: &Folder, signer: &dyn Signer) -> Report {
     let seen = folder.seen(Part::CpuFeatures, signer);
     let now = states(&seen);
     Report::new(folder.reports(seen.ntdll.note, now.clone(), now, Done::NOTHING))
+}
+
+/// What the switch reaches: the kind of bottle whose `ntdll.so` it edits,
+/// which is the Intel one, the only kind that runs under Rosetta.
+pub(crate) fn reach(folder: &Folder, report: &Report) -> Reach {
+    Reach::of(&report.summary, [folder.ntdll.arch], None)
 }
 
 /// What each file holds of the switch. With no `ntdll.so` there is no Wine

@@ -28,6 +28,7 @@ use crate::library::{self, Folder};
 use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
 use crate::ray_tracing;
+use crate::reach::Reaches;
 use crate::report::{FileReport, Outcome, Report, Summary};
 use crate::rosetta_cpu;
 use crate::runner::{self, Arch, CrossArchitectureView, GptkView, Runner, RunnerKind};
@@ -987,6 +988,30 @@ impl Engine {
             self.wine_identity_status(install, identity)
         });
         let earlier_card = earlier_card(kind, &wine);
+        let signer = self.signer.as_ref();
+        let wineloader_files = install.wineloader_files(&self.paths);
+        let wineloader = wineloader::status(&wineloader_files, signer);
+        let launcher_env_files = install.launcher_env_files(&self.paths);
+        let launcher_env = launcher_env::status(&launcher_env_files);
+        let cpu_folder = self.library_folder(install, Arch::Intel);
+        let cpu_features = rosetta_cpu::status(&cpu_folder, signer);
+        let shader_cache = shader_cache::view(
+            &self.library_files(install),
+            limits,
+            self.shader_probe.free_bytes(),
+            signer,
+        );
+        let ray_tracing = ray_tracing::view(&self.ray_tracing_files(install), signer);
+        let (video_decoder, video_reach) =
+            video_decoder::view(&self.video_decoder_files(install), signer);
+        let reach = Reaches {
+            wineloader: wineloader::reach(&wineloader_files, &wineloader),
+            launcher_env: launcher_env::reach(&launcher_env_files, &launcher_env),
+            cpu_features: rosetta_cpu::reach(&cpu_folder, &cpu_features),
+            shader_cache: shader_cache::reach(&shader_cache),
+            ray_tracing: ray_tracing::reach(&ray_tracing),
+            video_decoder: video_reach,
+        };
         Runner {
             kind: RunnerKind::CrossOver,
             name: install.name.clone(),
@@ -1008,20 +1033,13 @@ impl Engine {
             arm_bottles: install.wine_arm64_unix_dir.is_some(),
             d3dmetal_in_arm: install.d3dmetal_in_arm(),
             render_backend: None,
-            wineloader: Some(self.wineloader_status(install)),
-            launcher_env: Some(self.launcher_env_status(install)),
-            cpu_features: Some(self.cpu_features_status(install)),
-            shader_cache: Some(shader_cache::view(
-                &self.library_files(install),
-                limits,
-                self.shader_probe.free_bytes(),
-                self.signer.as_ref(),
-            )),
-            ray_tracing: Some(ray_tracing::view(
-                &self.ray_tracing_files(install),
-                self.signer.as_ref(),
-            )),
-            video_decoder: Some(self.video_decoder_status(install)),
+            wineloader: Some(wineloader),
+            launcher_env: Some(launcher_env),
+            cpu_features: Some(cpu_features),
+            shader_cache: Some(shader_cache),
+            ray_tracing: Some(ray_tracing),
+            video_decoder: Some(video_decoder),
+            reach: Some(reach),
             blockers: self.preflight(install, kind.identity(Card::DEFAULT)),
         }
     }
@@ -1085,6 +1103,7 @@ impl Engine {
             shader_cache: None,
             ray_tracing: None,
             video_decoder: None,
+            reach: None,
             blockers: self.yaagl_preflight(install, kind.identity(Card::DEFAULT)),
         }
     }
