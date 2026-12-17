@@ -34,6 +34,7 @@ mod paths;
 mod pattern;
 mod pe;
 mod ray_tracing;
+mod reach;
 #[cfg(test)]
 mod real;
 mod report;
@@ -93,6 +94,7 @@ pub use jobs::{
 };
 pub use paths::{Paths, sample_disk};
 pub use ray_tracing::{Cover as RayTracingCover, LeftOut as RayTracingLeftOut, RayTracingView};
+pub use reach::{GraphicsLayer, Reach, Reaches};
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{Arch, CrossArchitectureView, GptkView, Runner, RunnerKind};
 pub use sample_launch::sample_launch;

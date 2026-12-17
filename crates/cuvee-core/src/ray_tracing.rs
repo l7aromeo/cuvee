@@ -34,6 +34,7 @@ use crate::library::{
 };
 use crate::ntdll::{Change, NO_ROOM, Part};
 use crate::patch::Signer;
+use crate::reach::{GraphicsLayer, Reach};
 use crate::report::{FileReport, FileState, Outcome, Report};
 use crate::runner::Arch;
 use d3dmetal::D3dMetal;
@@ -291,6 +292,16 @@ fn reports(folder: &Folder, now: &Judged, before: [FileState; FILES], did: Did) 
         },
     );
     reports
+}
+
+/// What the switch reaches: each kind of bottle it covers, for games on
+/// D3DMetal alone, the only layer whose library it is opened in place of.
+pub(crate) fn reach(view: &RayTracingView) -> Reach {
+    let covered = [(Arch::Intel, &view.intel), (Arch::Arm, &view.arm)]
+        .into_iter()
+        .filter(|(_, cover)| **cover == Cover::Covered)
+        .map(|(kind, _)| kind);
+    Reach::of(&view.report.summary, covered, Some(GraphicsLayer::D3dMetal))
 }
 
 /// Turns the switch on for each kind of bottle it covers, or off for both.

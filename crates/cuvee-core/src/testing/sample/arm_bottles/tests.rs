@@ -2,9 +2,12 @@ use super::*;
 use crate::bottle::Backend;
 use crate::dxmt::{DxmtSource, NvapiIdentity};
 use crate::games_see::{Layer, Verdict};
+use crate::reach::GraphicsLayer;
 use crate::report::Summary;
 use crate::runner::Arch;
-use crate::testing::sample::tests::{built, launcher_env, names, runner, shader_cache};
+use crate::testing::sample::tests::{
+    built, launcher_env, names, reach, reaching, runner, shader_cache,
+};
 
 #[test]
 fn arm_bottles_has_one_crossover_running_arm_bottles_with_arm_dxmt_and_one_running_none() {
@@ -202,4 +205,34 @@ fn arm_bottles_has_videos_fixed_beside_an_arm64_decoder_left_as_shipped() {
             ]
         )
     );
+}
+
+#[test]
+fn arm_bottles_are_reached_only_by_the_crossover_with_arm_wine() {
+    let (_dir, engine) = built("armBottles");
+    let runners = engine.runners();
+    let intel = reaching(true, false, None);
+    let both = reaching(true, true, None);
+    let crossover = reach(runner(&runners, CROSSOVER));
+    for each in [
+        crossover.wineloader,
+        crossover.launcher_env,
+        crossover.cpu_features,
+        crossover.shader_cache,
+        crossover.video_decoder,
+    ] {
+        assert_eq!(each, intel);
+    }
+    let preview = reach(runner(&runners, CROSSOVER_PREVIEW));
+    assert_eq!(preview.wineloader, both);
+    assert_eq!(preview.launcher_env, both);
+    assert_eq!(preview.shader_cache, both);
+    assert_eq!(
+        preview.ray_tracing,
+        reaching(true, true, Some(GraphicsLayer::D3dMetal))
+    );
+    // Rosetta runs Intel bottles alone, and the arm64 decoder is left as
+    // shipped.
+    assert_eq!(preview.cpu_features, intel);
+    assert_eq!(preview.video_decoder, intel);
 }

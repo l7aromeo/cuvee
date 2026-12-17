@@ -70,8 +70,14 @@ fn files(dir: &Path, x86_64: &[u8], i386: &[u8], arm64: &[u8]) -> Files {
     let files = Files {
         x86_64: target(dir, "x86_64", sites::x86_64()),
         others: vec![
-            target(dir, "i386", sites::i386()),
-            target(dir, "arm64", vec![]),
+            OtherDll {
+                kind: Arch::Intel,
+                target: target(dir, "i386", sites::i386()),
+            },
+            OtherDll {
+                kind: Arch::Arm,
+                target: target(dir, "arm64", vec![]),
+            },
         ],
         script: Script {
             installed: wine,
@@ -426,7 +432,10 @@ fn without_the_x86_64_dll_nothing_is_changed() {
         )
     );
     assert_eq!(outcomes[1], Outcome::Unchanged);
-    assert_eq!(fs::read(&files.others[0].installed.binary).unwrap(), i386());
+    assert_eq!(
+        fs::read(&files.others[0].target.installed.binary).unwrap(),
+        i386()
+    );
 }
 
 #[test]
@@ -436,7 +445,7 @@ fn nothing_is_changed_when_one_original_cannot_be_kept() {
     let before = installed(&files);
     // Another build's original, which must not be lost, is in the way.
     let other = signed(I386, &code(&I386_26, 0x5a));
-    put(&files.others[0].keep.binary, &other);
+    put(&files.others[0].target.keep.binary, &other);
     let report = switch(&files, true, &FakeSigner::default());
     let outcomes = outcomes(&report);
     assert_eq!(outcomes[0], Outcome::Unchanged);
@@ -448,7 +457,10 @@ fn nothing_is_changed_when_one_original_cannot_be_kept() {
     assert!(reason.ends_with("Nothing was changed."), "{reason}");
     assert_eq!(report.summary, Summary::Original);
     assert_eq!(installed(&files), before);
-    assert_eq!(fs::read(&files.others[0].keep.binary).unwrap(), other);
+    assert_eq!(
+        fs::read(&files.others[0].target.keep.binary).unwrap(),
+        other
+    );
     assert!(!files.x86_64.keep.binary.exists());
 }
 
@@ -459,7 +471,7 @@ fn nothing_is_put_back_when_one_original_is_gone() {
     let signer = FakeSigner::default();
     switch(&files, true, &signer);
     let changed = installed(&files);
-    fs::remove_file(&files.others[0].keep.binary).unwrap();
+    fs::remove_file(&files.others[0].target.keep.binary).unwrap();
     let report = switch(&files, false, &signer);
     let outcomes = outcomes(&report);
     assert_eq!(outcomes[0], Outcome::Unchanged);
@@ -613,7 +625,7 @@ fn only_builds_with_a_layout_and_the_plugin_part_are_checked_for_being_writable(
     let dir = tempdir();
     let files = shipped(dir.path());
     let (existing, created) = files.paths();
-    let known = [&files.x86_64, &files.others[0]];
+    let known = [&files.x86_64, &files.others[0].target];
     let mut written: Vec<_> = known.iter().map(|t| t.installed.binary.clone()).collect();
     written.push(files.script.installed.clone());
     let mut new: Vec<_> = known.iter().map(|t| t.keep.binary.clone()).collect();
@@ -860,4 +872,17 @@ fn whether_others_use_the_plugin_is_asked_only_when_it_would_go() {
     set(&files, true, &signer, &PerlCheck, &count);
     set(&files, false, &signer, &PerlCheck, &count);
     assert_eq!(asked.get(), 1);
+}
+
+#[test]
+fn a_build_left_as_shipped_reaches_no_bottle_of_its_kind() {
+    let dir = tempdir();
+    let files = shipped(dir.path());
+    let report = status(&files, &FakeSigner::default());
+    assert!(matches!(
+        report.files[2].before,
+        FileState::Unrecognised { .. }
+    ));
+    let reach = reach(&files, &report);
+    assert_eq!((reach.intel, reach.arm, reach.layer), (true, false, None));
 }

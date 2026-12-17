@@ -630,6 +630,68 @@ impl From<core::RayTracingLeftOut> for RayTracingLeftOut {
     }
 }
 
+/// A graphics layer a switch works with alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GraphicsLayer {
+    D3dMetal,
+    Dxmt,
+}
+
+/// What one switch reaches on one runner, whether it is on or off: the
+/// kinds of bottle it changes something for, and the only layer whose
+/// games it helps where there is one. A switch Cuvee does not support
+/// there reaches nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct Reach {
+    pub intel: bool,
+    pub arm: bool,
+    pub layer: Option<GraphicsLayer>,
+}
+
+/// What each switch of the Game compatibility row reaches on one
+/// CrossOver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct Reaches {
+    pub wineloader: Reach,
+    pub launcher_env: Reach,
+    pub cpu_features: Reach,
+    pub shader_cache: Reach,
+    pub ray_tracing: Reach,
+    pub video_decoder: Reach,
+}
+
+impl From<core::GraphicsLayer> for GraphicsLayer {
+    fn from(layer: core::GraphicsLayer) -> Self {
+        match layer {
+            core::GraphicsLayer::D3dMetal => GraphicsLayer::D3dMetal,
+            core::GraphicsLayer::Dxmt => GraphicsLayer::Dxmt,
+        }
+    }
+}
+
+impl From<core::Reach> for Reach {
+    fn from(reach: core::Reach) -> Self {
+        Reach {
+            intel: reach.intel,
+            arm: reach.arm,
+            layer: reach.layer.map(Into::into),
+        }
+    }
+}
+
+impl From<core::Reaches> for Reaches {
+    fn from(reach: core::Reaches) -> Self {
+        Reaches {
+            wineloader: reach.wineloader.into(),
+            launcher_env: reach.launcher_env.into(),
+            cpu_features: reach.cpu_features.into(),
+            shader_cache: reach.shader_cache.into(),
+            ray_tracing: reach.ray_tracing.into(),
+            video_decoder: reach.video_decoder.into(),
+        }
+    }
+}
+
 /// One runner with everything the window shows about it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Runner {
@@ -681,6 +743,8 @@ pub struct Runner {
     /// The decoder's two rows are left out the same way, with a note, when
     /// that part is left as it is. Absent for Yaagl.
     pub video_decoder: Option<PatchReport>,
+    /// What each of the switches above reaches; absent for Yaagl.
+    pub reach: Option<Reaches>,
     pub blockers: Vec<Blocker>,
 }
 
@@ -706,6 +770,7 @@ impl From<core::Runner> for Runner {
             shader_cache: runner.shader_cache.map(Into::into),
             ray_tracing: runner.ray_tracing.map(Into::into),
             video_decoder: runner.video_decoder.map(Into::into),
+            reach: runner.reach.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
         }
     }

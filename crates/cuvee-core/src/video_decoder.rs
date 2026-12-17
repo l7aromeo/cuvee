@@ -53,7 +53,9 @@ use std::path::PathBuf;
 use crate::fsx::fs;
 use crate::gst_plugin::Plugin;
 use crate::patch::{self, Signer, Target};
+use crate::reach::Reach;
 use crate::report::{FileReport, FileState, Outcome, Report};
+use crate::runner::Arch;
 use crate::script::{self, Checker, EDITS, GST_PLUGIN_EDIT_INDEX, Script};
 
 /// The DLL that holds Media Foundation's decoders in CrossOver's Wine.
@@ -72,16 +74,30 @@ const KEPT_FOR_OTHERS: &str = "Another CrossOver still uses it, so it stays.";
 pub(crate) struct Files {
     pub x86_64: Target,
     /// The other builds present: i386, and arm64, which has no layout yet.
-    pub others: Vec<Target>,
+    pub others: Vec<OtherDll>,
     /// The runner's launcher, which gets the plugin's line.
     pub script: Script,
     /// The WMV and WMA decoder plugin, which every runner shares.
     pub plugin: Plugin,
 }
 
+/// A build of the DLL other than the x86_64 one, with the kind of bottle
+/// whose games load it.
+#[derive(Debug, Clone)]
+pub(crate) struct OtherDll {
+    pub kind: Arch,
+    pub target: Target,
+}
+
 impl Files {
     fn targets(&self) -> impl Iterator<Item = &Target> {
-        std::iter::once(&self.x86_64).chain(&self.others)
+        std::iter::once(&self.x86_64).chain(self.others.iter().map(|b| &b.target))
+    }
+
+    /// The kind of bottle each build is for, in the order of `targets`:
+    /// the x86_64 one for Intel bottles.
+    fn kinds(&self) -> impl Iterator<Item = Arch> {
+        std::iter::once(Arch::Intel).chain(self.others.iter().map(|b| b.kind))
     }
 
     /// Every file written and every kept original or new file, for the
@@ -243,6 +259,18 @@ fn dll_status(files: &Files, signer: &dyn Signer) -> Vec<FileReport> {
             FileReport { note, ..file }
         })
         .collect()
+}
+
+/// What the switch reaches: each kind of bottle a build it changes is for,
+/// from `report`, its status. A build it leaves as shipped reaches nothing.
+pub(crate) fn reach(files: &Files, report: &Report) -> Reach {
+    let changed = files
+        .kinds()
+        .zip(&report.files)
+        .enumerate()
+        .filter(|(i, (_, file))| !left_alone(*i, file))
+        .map(|(_, (kind, _))| kind);
+    Reach::of(&report.summary, changed, None)
 }
 
 /// Turns the switch on or off. Nothing is written unless every build it is

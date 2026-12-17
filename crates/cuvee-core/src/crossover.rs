@@ -46,11 +46,12 @@ const fn unix_dir(arch: Arch) -> (&'static str, &'static str) {
     }
 }
 /// The Windows side of each build, holding dbghelp.dll and
-/// winegstreamer.dll.
-const WINDOWS_DIRS: [(&str, &str); 3] = [
-    ("i386-windows", "i386"),
-    ("x86_64-windows", "x86_64"),
-    ("aarch64-windows", "arm64"),
+/// winegstreamer.dll, with the kind of bottle whose games load it: an Arm
+/// bottle's x86 games run on the ARM64X DLLs.
+const WINDOWS_DIRS: [(&str, &str, Arch); 3] = [
+    ("i386-windows", "i386", Arch::Intel),
+    ("x86_64-windows", "x86_64", Arch::Intel),
+    ("aarch64-windows", "arm64", Arch::Arm),
 ];
 /// Wine's Unix-side library that every process of a Wine runs on, and that
 /// three switches of the Game compatibility row edit.
@@ -335,7 +336,7 @@ impl CrossOverInstall {
         ntdlls.extend(Some(self.ntdll(paths, Arch::Arm)).filter(|n| n.installed.exists()));
         let binaries = WINDOWS_DIRS
             .into_iter()
-            .map(|(dir, arch)| (wine.join(dir).join(DBGHELP), arch))
+            .map(|(dir, arch, _)| (wine.join(dir).join(DBGHELP), arch))
             .filter(|(binary, _)| binary.exists())
             .map(|(binary, arch)| Target {
                 legacy: vec![],
@@ -386,8 +387,8 @@ impl CrossOverInstall {
         paths: &Paths,
         plugin: Option<PathBuf>,
     ) -> crate::video_decoder::Files {
-        use crate::video_decoder::{DLL, Files as Decoder, sites};
-        let target = |(dir, arch): (&str, &str), layouts| {
+        use crate::video_decoder::{DLL, Files as Decoder, OtherDll, sites};
+        let target = |(dir, arch, _): (&str, &str, Arch), layouts| {
             let binary = self.wine_dir().join(dir).join(DLL);
             let files = Files {
                 binary: binary.clone(),
@@ -400,12 +401,21 @@ impl CrossOverInstall {
         };
         let [i386, x86_64, arm64] = WINDOWS_DIRS;
         // The arm64 DLL holds the code twice, in shapes not read yet.
-        let others = [target(i386, sites::i386()), target(arm64, Vec::new())];
+        let others = [
+            OtherDll {
+                kind: i386.2,
+                target: target(i386, sites::i386()),
+            },
+            OtherDll {
+                kind: arm64.2,
+                target: target(arm64, Vec::new()),
+            },
+        ];
         Decoder {
             x86_64: target(x86_64, sites::x86_64()),
             others: others
                 .into_iter()
-                .filter(|t| t.installed.binary.exists())
+                .filter(|b| b.target.installed.binary.exists())
                 .collect(),
             script: self.launcher_env_files(paths).script,
             plugin: crate::gst_plugin::Plugin::under(&paths.home, plugin),
@@ -417,11 +427,20 @@ impl CrossOverInstall {
     /// same as the WINELOADER patch's, so both edit it from one original.
     pub(crate) fn launcher_env_files(&self, paths: &Paths) -> crate::launcher_env::Files {
         let installed = self.app.join(SHARED_SUPPORT).join(LAUNCHER);
+        let wines = [
+            (Arch::Intel, &self.wine_unix_dir),
+            (Arch::Arm, &self.wine_arm64_unix_dir),
+        ];
         crate::launcher_env::Files {
             script: crate::script::Script {
                 keep: self.kept(paths, &installed),
                 installed,
             },
+            kinds: wines
+                .into_iter()
+                .filter(|(_, dir)| dir.is_some())
+                .map(|(kind, _)| kind)
+                .collect(),
         }
     }
 
