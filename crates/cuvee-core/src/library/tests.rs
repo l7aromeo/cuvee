@@ -387,6 +387,7 @@ fn a_replaced_ntdll_reads_as_what_it_holds_of_the_switch() {
             let install = Install::without_arm();
             set(&install, true);
             put(&install.files.intel.ntdll.installed, ntdll);
+            let with_library = install.held(Intel);
             let report = set(&install, false);
             let before = &report.files[0].before;
             assert_eq!(*before == FileState::Original, known, "{report:#?}");
@@ -396,7 +397,12 @@ fn a_replaced_ntdll_reads_as_what_it_holds_of_the_switch() {
                 "{report:#?}"
             );
             assert_eq!(install.settings(Intel).is_none(), known, "{report:#?}");
-            assert_eq!(install.held(Intel)[0].as_deref(), Some(ntdll));
+            let left = if known {
+                [Some(ntdll.to_vec()), None, None]
+            } else {
+                with_library
+            };
+            assert_eq!(install.held(Intel), left, "{report:#?}");
         }
     }
 }
