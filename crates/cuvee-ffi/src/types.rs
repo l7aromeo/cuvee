@@ -744,6 +744,7 @@ pub struct Runner {
     /// that part is left as it is. Absent for Yaagl.
     pub video_decoder: Option<PatchReport>,
     /// What each of the switches above reaches; absent for Yaagl.
+    #[uniffi(default = None)]
     pub reach: Option<Reaches>,
     pub blockers: Vec<Blocker>,
 }

@@ -236,6 +236,66 @@ final class GameCompatibilityTests: UITestCase {
             "the video switch says twice that its build is left as shipped")
     }
 
+    /// armBottles: CrossOver Preview runs Arm bottles, CrossOver 26.3 none.
+    /// Each switch's chips name the bottles it reaches on the runner on
+    /// screen, under its title rather than under the switch, and read as one
+    /// sentence; only ray tracing names a layer.
+    func testEachSwitchNamesTheBottlesItReachesOnTheCrossOverShown() throws {
+        let app = try launchListed(["--sample=armBottles"], runners: Self.armBottlesRunners)
+        let intel = "Reaches Intel bottles."
+        let both = "Reaches Intel and Arm bottles."
+        let preview = try openRow(of: Self.preview, in: app)
+        try expectReach(Self.wineloader, in: preview, reads: both)
+        try expectReach(Self.launcherEnv, in: preview, reads: both)
+        try expectReach(Self.cpuFeatures, in: preview, reads: intel)
+        try expectReach(Self.videoDecoder, in: preview, reads: intel)
+        try expectReach(Self.shaderCache, in: preview, reads: both)
+        try expectReach(
+            Self.rayTracing, in: preview, reads: "Reaches Intel and Arm bottles, games on D3DMetal only.")
+        let crossOver = try openRow(of: Self.crossOver, in: app)
+        for item in [Self.wineloader, Self.launcherEnv, Self.shaderCache] {
+            try expectReach(item, in: crossOver, reads: intel)
+        }
+    }
+
+    /// unsupportedBuild: a switch Cuvee does not support there shows no
+    /// chips, as its own line says why; the launcher's, which it supports,
+    /// keeps them.
+    func testASwitchOfABuildCuveeDoesNotKnowShowsNoChips() throws {
+        let app = try launchListed(["--sample=unsupportedBuild"], runners: [Self.crossOver])
+        let row = try openRow(of: Self.crossOver, in: app)
+        try expectReach(Self.launcherEnv, in: row, reads: "Reaches Intel bottles.")
+        for item in [Self.wineloader, Self.cpuFeatures, Self.videoDecoder, Self.shaderCache, Self.rayTracing] {
+            XCTAssertFalse(
+                row.descendants(matching: .any).identified(Self.reach(of: item)).exists,
+                "\(item.name) shows chips where it reaches no bottle")
+        }
+    }
+
+    /// The identifier of the chips under `item`.
+    private static func reach(of item: Switch) -> String {
+        switch item.toggle {
+        case wineloader.toggle: AccessibilityID.wineloaderReach
+        case launcherEnv.toggle: AccessibilityID.launcherEnvReach
+        case cpuFeatures.toggle: AccessibilityID.cpuFeaturesReach
+        case videoDecoder.toggle: AccessibilityID.videoDecoderReach
+        case shaderCache.toggle: AccessibilityID.shaderCacheReach
+        default: AccessibilityID.rayTracingReach
+        }
+    }
+
+    /// Checks that `item`'s chips read `words` and stand under its title,
+    /// past its switch.
+    private func expectReach(_ item: Switch, in row: XCUIElement, reads words: String, line: UInt = #line) throws {
+        let chips = row.descendants(matching: .any).identified(Self.reach(of: item))
+        XCTAssertTrue(chips.waitForExistence(timeout: Self.timeout), "\(item.name) shows no chips", line: line)
+        XCTAssertEqual(chips.label, words, "\(item.name)'s chips read otherwise", line: line)
+        let toggle = row.descendants(matching: .any).identified(item.toggle)
+        XCTAssertGreaterThan(
+            chips.frame.minX, toggle.frame.maxX, "\(item.name)'s chips sit under its switch", line: line)
+        XCTAssertGreaterThan(chips.frame.minY, toggle.frame.minY, "\(item.name)'s chips are not under it", line: line)
+    }
+
     /// CrossOver Preview in armBottles has an arm64 decoder Cuvee does not
     /// know beside two it changed: the video switch reads on, a line names
     /// the one left as shipped, and it still turns off.

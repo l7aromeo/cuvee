@@ -458,6 +458,9 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// The ray tracing fix, as the engine found it. Nil where Cuvee offers
     /// no such patch: Yaagl.
     public var rayTracing: RayTracing?
+    /// What each Game compatibility switch reaches, by its section, as the
+    /// engine read it. Empty where Cuvee offers no such switches: Yaagl.
+    public var switchReach: [PatchSection: SwitchReach]
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
     /// True when the user picked it by hand rather than it being found.
@@ -494,6 +497,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         videoDecoderParts: [WinePart] = [],
         unknownSwitchFiles: [WinePart] = [],
         shaderCache: ShaderCache? = nil, rayTracing: RayTracing? = nil,
+        switchReach: [PatchSection: SwitchReach] = [:],
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
     ) {
@@ -528,6 +532,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.unknownSwitchFiles = unknownSwitchFiles
         self.shaderCache = shaderCache
         self.rayTracing = rayTracing
+        self.switchReach = switchReach
         self.blockers = blockers
         self.pickedByHand = pickedByHand
     }
