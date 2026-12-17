@@ -260,6 +260,33 @@ fn an_app_without_its_library_changes_nothing() {
     ));
 }
 
+/// Settings changed by hand are partly on with this switch's line, and with
+/// the shader switch's alone say nothing of this one.
+#[test]
+fn changed_settings_count_only_with_its_line() {
+    let install = Install::new();
+    install.set_cpu(true);
+    put(&install.files.intel.settings, b"cpu_features=on\nmore=1\n");
+    assert_eq!(
+        held(&install.cpu()),
+        [
+            FileState::Patched,
+            FileState::Patched,
+            FileState::PartlyPatched
+        ]
+    );
+
+    let install = Install::new();
+    install.set_shader(Some(ShaderCacheSize::Gb5));
+    put(
+        &install.files.intel.settings,
+        b"shader_cache_mib=5120\nmore=1\n",
+    );
+    let report = install.cpu();
+    assert_eq!(held(&report), [const { FileState::Original }; 3]);
+    assert_eq!(report.summary, Summary::Original);
+}
+
 /// Each file of the switch gone or changed by hand: partly on, completed
 /// by turning on and taken out by turning off.
 #[test]

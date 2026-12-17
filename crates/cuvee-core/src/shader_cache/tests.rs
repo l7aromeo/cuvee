@@ -322,6 +322,17 @@ fn two_sizes_are_partly_on_until_one_is_picked() {
     assert_eq!(install.shader().size, Some(ShaderCacheSize::Gb10));
 }
 
+/// A settings file left where a Wine for Arm bottles was is no size in use.
+#[test]
+fn a_size_left_without_its_wine_is_not_compared() {
+    let install = Install::without_arm();
+    install.set_shader(Some(ShaderCacheSize::Gb5));
+    put(&install.files.arm.settings, b"shader_cache_mib=20480\n");
+    let view = install.shader();
+    assert_eq!(view.report.summary, Summary::Patched, "{view:#?}");
+    assert_eq!(view.size, Some(ShaderCacheSize::Gb5));
+}
+
 #[test]
 fn a_size_cuvee_never_writes_is_partly_on() {
     let install = Install::without_arm();
