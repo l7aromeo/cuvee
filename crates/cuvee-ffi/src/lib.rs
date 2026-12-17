@@ -31,10 +31,10 @@ pub use types::{
     FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkBottles, GptkFolder,
     GptkInstallResult, GptkJobReport, GptkKind, GptkLicence, GptkRelease, GptkResult, GptkSource,
     IntelOnlyBuild, JobReport, Layer, LayerReport, LeftHandler, ListingDate, MirroredDll,
-    NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, Remedy,
-    Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
-    ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
-    WithheldBuild, WithheldRelease,
+    NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult,
+    RayTracing, RayTracingCover, RayTracingLeftOut, Remedy, Runner, RunnerCard, RunnerKind,
+    RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover, ShaderCacheLeftOut, SignatureState,
+    TargetOutcome, Unsupported, Verdict, WineProcess, WithheldBuild, WithheldRelease,
 };
 
 pub use words::{
@@ -283,6 +283,21 @@ impl CuveeEngine {
         let report =
             self.engine
                 .set_shader_cache(Path::new(&runner), size, &Listening(listener))?;
+        Ok(report.into())
+    }
+
+    /// Keeps games with ray tracing running that D3DMetal stops, in each
+    /// kind of bottle of the CrossOver at `runner` that can be covered, or
+    /// takes that out again.
+    pub fn set_ray_tracing(
+        &self,
+        runner: String,
+        on: bool,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<JobReport, EngineError> {
+        let report = self
+            .engine
+            .set_ray_tracing(Path::new(&runner), on, &Listening(listener))?;
         Ok(report.into())
     }
 
@@ -641,6 +656,8 @@ impl CuveeEngine {
 const INTEL_LIBRARY: &str = "Frameworks/cuvee.dylib";
 /// Where it keeps the one for Arm bottles.
 const ARM_LIBRARY: &str = "Frameworks/cuvee-arm64.dylib";
+/// Where it keeps the one D3DMetal is opened through, in both.
+const D3DMETAL_LIBRARY: &str = "Frameworks/cuvee-d3dmetal.dylib";
 /// Where it keeps the program that looks for the shader limit.
 const METAL_CHECK: &str = "Helpers/cuvee-metal-check";
 
@@ -652,7 +669,7 @@ fn bundled(exe: &Path, place: &str) -> Option<PathBuf> {
 }
 
 /// `engine`, with what the app whose executable is at `exe` holds for the
-/// CPU and shader switches; the engine refuses what needs a missing part.
+/// CPU, shader and ray tracing switches; the engine refuses what needs a missing part.
 fn with_app_files(engine: core::Engine, exe: &Path) -> core::Engine {
     let engine = match bundled(exe, INTEL_LIBRARY) {
         Some(library) => engine.with_library(core::Arch::Intel, library),
@@ -660,6 +677,10 @@ fn with_app_files(engine: core::Engine, exe: &Path) -> core::Engine {
     };
     let engine = match bundled(exe, ARM_LIBRARY) {
         Some(library) => engine.with_library(core::Arch::Arm, library),
+        None => engine,
+    };
+    let engine = match bundled(exe, D3DMETAL_LIBRARY) {
+        Some(library) => engine.with_d3dmetal_library(library),
         None => engine,
     };
     match bundled(exe, METAL_CHECK) {
