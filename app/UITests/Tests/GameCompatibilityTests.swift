@@ -474,12 +474,14 @@ final class GameCompatibilityTests: UITestCase {
                 .waitForExistence(timeout: Self.timeout))
     }
 
-    /// Yaagl has no Game compatibility row, so no such switch either.
-    func testYaaglHasNoShaderSwitch() throws {
+    /// Yaagl has no Game compatibility row, so none of its switches either.
+    func testYaaglHasNoneOfTheSwitches() throws {
         let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
         app.buttons.labeled("Yaagl OS").click()
         XCTAssertTrue(app.checkBoxes.labeled(Self.gpuIdentity).waitForExistence(timeout: Self.timeout))
-        XCTAssertFalse(app.descendants(matching: .any).identified(Self.shaderCache.toggle).exists)
+        for item in Self.all {
+            XCTAssertFalse(app.descendants(matching: .any).identified(item.toggle).exists, "Yaagl has \(item.name)")
+        }
     }
 
     private func shaderLine(in row: XCUIElement) -> XCUIElement {
@@ -514,6 +516,69 @@ final class GameCompatibilityTests: UITestCase {
     private func pickShaderSize(_ size: String, in row: XCUIElement, app: XCUIApplication) {
         clickInView(shaderSize(in: row), in: app)
         app.menuItems[size].click()
+    }
+
+    // MARK: - Fix ray tracing crashes
+
+    static let installGPTK = "Install the newest Game Porting Toolkit 4 to use this."
+
+    /// rayTracingNeedsGptk: CrossOver Preview has no D3DMetal, and
+    /// CrossOver's is too old for the fix. Neither switch can be turned, and
+    /// each line says why and what to install.
+    func testWithoutAD3DMetalThatTakesTheFixTheSwitchSaysWhatToInstall() throws {
+        let app = try launchListed(["--sample=rayTracingNeedsGptk"], runners: [Self.crossOver, Self.preview])
+        for (runner, why) in [
+            (Self.preview, "This CrossOver has no D3DMetal, where the crash happens."),
+            (Self.crossOver, "This CrossOver's D3DMetal is too old for this fix."),
+        ] {
+            let row = try openRow(of: runner, in: app)
+            let held = try expect(Self.rayTracing, in: row, of: runner, on: false, badge: "Not patched")
+            XCTAssertFalse(held.isEnabled, "\(runner)'s switch can be turned with no bottle to reach")
+            let line = row.descendants(matching: .any).identified(Self.rayTracing.line)
+            XCTAssertTrue(
+                line.staticTexts.showing("\(why) \(Self.installGPTK)").waitForExistence(timeout: Self.timeout),
+                "\(runner)'s held switch does not say why")
+        }
+    }
+
+    /// rayTracingD3DMetalReplaced: on in CrossOver Preview when an older
+    /// D3DMetal took its own's place. The switch still reads on, warns that
+    /// it has no effect, and turns off.
+    func testAFixThatReachesNoBottleAnyMoreSaysSoAndTurnsOff() throws {
+        let app = try launchListed(["--sample=rayTracingD3DMetalReplaced"], runners: [Self.preview])
+        let row = try openRow(of: Self.preview, in: app)
+        let toggle = try expect(Self.rayTracing, in: row, of: Self.preview, on: true, badge: "Patched")
+        let warning = row.descendants(matching: .any).identified(AccessibilityID.rayTracingWarning)
+        XCTAssertTrue(
+            warning.staticTexts.showing(
+                "It has no effect now: this CrossOver's D3DMetal is too old for this fix. You can turn it off."
+            ).waitForExistence(timeout: Self.timeout), "nothing says it has no effect")
+        XCTAssertTrue(toggle.isEnabled, "it cannot be turned off")
+        clickInView(toggle, in: app)
+        let line = row.descendants(matching: .any).identified(Self.rayTracing.line)
+        XCTAssertTrue(
+            line.staticTexts.showing("Queued to stop fixing ray tracing crashes.")
+                .waitForExistence(timeout: Self.timeout), "turning it off queues no line")
+        XCTAssertEqual(toggle.value as? Int, 0, "the switch does not show its queued change")
+    }
+
+    /// rayTracingIntelOnly: CrossOver Preview's arm64 ntdll.so has no room
+    /// for the library. The switch reads on, a line names the Arm bottles
+    /// left out, and it still turns. Other switches name theirs the same
+    /// way, so the line is looked for by its words.
+    func testArmBottlesLeftOutAreNamedWhileTheRayTracingSwitchStillTurns() throws {
+        let app = try launchListed(["--sample=rayTracingIntelOnly"], runners: [Self.preview])
+        let row = try openRow(of: Self.preview, in: app)
+        let toggle = try expect(Self.rayTracing, in: row, of: Self.preview, on: true, badge: "Patched")
+        XCTAssertTrue(toggle.isEnabled, "the Arm bottles left out hold the switch")
+        XCTAssertTrue(
+            row.staticTexts.showing(
+                "Arm bottles don't get this fix. ntdll.so: not supported yet, left as shipped. "
+                    + "It has no room for the library's load command."
+            ).waitForExistence(timeout: Self.timeout), "no line names the Arm bottles")
+        XCTAssertFalse(
+            row.descendants(matching: .any).identified(AccessibilityID.rayTracingWarning).exists,
+            "it warns though Intel bottles have the fix")
     }
 
     /// Turns `item` on and checks its queued line and position.
