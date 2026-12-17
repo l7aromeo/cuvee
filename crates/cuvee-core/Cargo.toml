@@ -42,8 +42,9 @@ rustls-platform-verifier = "0.7.1"
 x509-cert = { version = "0.2", features = ["builder"] }
 xattr = "1"
 # What the library decides: D3DMetal's folder for the shader cache is checked
-# as it does, and the tests read cuvee.conf as it does.
-cuvee-cpu = { path = "../cuvee-cpu" }
+# as it does, and the tests read cuvee.conf as it does. Without its
+# instruction decoding, which only the library needs.
+cuvee-cpu = { path = "../cuvee-cpu", default-features = false }
 
 [dev-dependencies]
 flate2 = "1"

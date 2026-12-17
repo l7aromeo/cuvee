@@ -17,12 +17,19 @@
 //!
 //! Every choice is made here, by pure functions over plain values; the shim,
 //! `cuvee-cpu-shim`, only reads and writes the process.
+//!
+//! The CPU part's instruction decoding, `insn`, `fault` and `debug`, needs an
+//! x86 decoder and comes with the `decode` feature, on by default. The engine
+//! turns it off, as it reads only the settings and D3DMetal's folder.
 
 #![forbid(unsafe_code)]
 
 pub mod cpuid;
+#[cfg(feature = "decode")]
 pub mod debug;
+#[cfg(feature = "decode")]
 pub mod fault;
+#[cfg(feature = "decode")]
 pub mod insn;
 pub mod memory;
 pub mod ray_tracing;
