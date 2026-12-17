@@ -44,7 +44,7 @@ use crate::{
 };
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 26] = [
+pub const SCENARIOS: [&str; 27] = [
     "typical",
     "fresh",
     "allStates",
@@ -71,6 +71,7 @@ pub const SCENARIOS: [&str; 26] = [
     "shaderNotInArm",
     "shaderNoRosetta",
     "shaderLowSpace",
+    "crashHandlers",
 ];
 
 /// The file among the sample disks that a build of them holds an
@@ -116,6 +117,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "shaderNotInArm" => shaders::not_in_arm,
         "shaderNoRosetta" => shaders::no_rosetta,
         "shaderLowSpace" => shaders::low_space,
+        "crashHandlers" => crash_handlers::crash_handlers,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",
@@ -263,6 +265,8 @@ const DXMT_RELEASES: [(&str, &str, u64); 3] = [
 const LEFTOVER_DRIVERS: [u32; 2] = [102_535, 192_902];
 /// A leftover a Force Quit cannot end, beside one it can.
 const STUCK_LEFTOVER: u32 = 103_310;
+/// A closed game's crash handler left beside the running CrossOver.
+const ALL_STATES_HANDLER: u32 = 104_031;
 /// The CrossOver the leftovers came from, no longer on the disk.
 const REMOVED_CROSSOVER: &str = "CrossOver 25";
 /// The last commits on DXMT's `main` whose builds GitHub lists on every
@@ -1191,7 +1195,7 @@ impl Typical {
 /// bottle, as on the developer Mac.
 fn leftover_drivers(disk: &Disk) {
     disk.processes(&Running {
-        leftovers: LEFTOVER_DRIVERS
+        windows: LEFTOVER_DRIVERS
             .map(|pid| disk.leftover(pid, "winedevice.exe", "D3DMetal"))
             .to_vec(),
         ..Running::default()
@@ -1213,7 +1217,8 @@ fn fresh(disk: &Disk) {
 /// Preview's ntdll.so but not its launcher, which is an older one without
 /// the line the launcher variables go after. Black in-game videos are fixed
 /// in CrossOver, the x86_64 DLL under a signature that no longer fits, and in CrossOver
-/// Preview for 64-bit games alone.
+/// Preview for 64-bit games alone. CrossOver runs beside a closed game's
+/// crash handler, and a removed CrossOver left two processes running.
 fn all_states(disk: &Disk) {
     let crossover = with_earlier_identity(disk, CROSSOVER);
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
@@ -1263,12 +1268,20 @@ fn all_states(disk: &Disk) {
     disk.lock(&locked, READ_ONLY_DIR);
     disk.lock(&broken.join(BOTTLE_CONF), UNREADABLE_FILE);
     disk.processes(&Running {
-        runners: [crossover].into(),
-        leftovers: vec![
+        runners: [crossover.clone()].into(),
+        windows: vec![
             disk.leftover(LEFTOVER_DRIVERS[0], "winedevice.exe", "D3DMetal"),
             disk.leftover(STUCK_LEFTOVER, "services.exe", "D3DMetal"),
+            disk.windows_process(
+                ALL_STATES_HANDLER,
+                "crashpad_handler.exe",
+                &crossover,
+                "D3DMetal",
+                (crash_handlers::D3DMETAL_SHADERS, crash_handlers::GAMES[0]),
+            ),
         ],
         stuck: [STUCK_LEFTOVER].into(),
+        ..Running::default()
     });
 }
 
@@ -1325,6 +1338,7 @@ fn unsupported_build(disk: &Disk) {
 
 mod arm_bottles;
 mod bottles_waiting;
+mod crash_handlers;
 mod dxmt_unlisted;
 mod put_back;
 mod shaders;
