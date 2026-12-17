@@ -31,7 +31,7 @@ use crate::github::{DxmtBuild, DxmtCommitBuild, DxmtRelease, ReleaseAsset, RunAr
 use crate::gptk::install::testing::{DLSS, Gptk};
 use crate::jobs::{CancelToken, JobSink, TargetOutcome};
 use crate::macho::testing::{image, unsigned};
-use crate::macho::{CPU_TYPE_ARM64, MH_MAGIC_64};
+use crate::macho::{CPU_TYPE_ARM64, FAT_MAGIC, MH_MAGIC_64};
 use crate::patch::testing::VENDOR;
 use crate::patch::{Codesign, Signer};
 use crate::paths::{Paths, SAMPLE_MARK, SAMPLE_MARKER};
@@ -44,7 +44,7 @@ use crate::{
 };
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 27] = [
+pub const SCENARIOS: [&str; 30] = [
     "typical",
     "fresh",
     "allStates",
@@ -72,6 +72,9 @@ pub const SCENARIOS: [&str; 27] = [
     "shaderNoRosetta",
     "shaderLowSpace",
     "crashHandlers",
+    "rayTracingNeedsGptk",
+    "rayTracingD3DMetalReplaced",
+    "rayTracingIntelOnly",
 ];
 
 /// The file among the sample disks that a build of them holds an
@@ -118,6 +121,9 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "shaderNoRosetta" => shaders::no_rosetta,
         "shaderLowSpace" => shaders::low_space,
         "crashHandlers" => crash_handlers::crash_handlers,
+        "rayTracingNeedsGptk" => ray_tracing::needs_gptk,
+        "rayTracingD3DMetalReplaced" => ray_tracing::d3dmetal_replaced,
+        "rayTracingIntelOnly" => ray_tracing::intel_only,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",
@@ -338,10 +344,22 @@ impl Disk {
         }
         std::fs::write(root.join(SAMPLE_MARKER), SAMPLE_MARK)
             .map_err(|e| format!("{}: {e}", root.display()))?;
-        for arch in Arch::ALL {
-            let library = root.join(crate::engine::sample_library(arch));
+        let libraries = Arch::ALL
+            .map(|arch| {
+                (
+                    crate::engine::sample_library(arch),
+                    library::testing::current(arch),
+                )
+            })
+            .into_iter()
+            .chain([(
+                crate::engine::SAMPLE_D3DMETAL_LIBRARY,
+                unsigned(&library::testing::d3dmetal()),
+            )]);
+        for (place, data) in libraries {
+            let library = root.join(place);
             std::fs::create_dir_all(library.parent().unwrap_or(root))
-                .and_then(|()| std::fs::write(&library, library::testing::current(arch)))
+                .and_then(|()| std::fs::write(&library, data))
                 .map_err(|e| format!("{}: {e}", library.display()))?;
         }
         let paths = Paths::sample(root).map_err(|e| e.to_string())?;
@@ -824,12 +842,13 @@ impl D3dmetal {
     }
 }
 
-/// Signs every Mach-O below `dir` ad hoc, once without the made-up
+/// Signs every Mach-O below `dir`, thin or universal, ad hoc, once without the made-up
 /// signature codesign refuses.
 fn sign_below(dir: &Path) {
     for file in files(dir) {
         let data = std::fs::read(&file).unwrap();
-        if data.get(..4) != Some(MH_MAGIC_64.to_le_bytes().as_slice()) {
+        let magic = [MH_MAGIC_64.to_le_bytes(), FAT_MAGIC.to_be_bytes()];
+        if !magic.iter().any(|magic| data.starts_with(magic)) {
             continue;
         }
         std::fs::write(&file, unsigned(&data)).unwrap();
@@ -890,6 +909,14 @@ fn keep_more_shaders(engine: &Engine, runner: &Path, size: ShaderCacheSize) {
         .set_shader_cache(runner, Some(size), &record)
         .unwrap();
     record.done("keeping more compiled shaders");
+}
+
+/// Fixes ray tracing crashes for the CrossOver at `runner`, as the switch
+/// does.
+fn fix_ray_tracing(engine: &Engine, runner: &Path) {
+    let record = Record::default();
+    engine.set_ray_tracing(runner, true, &record).unwrap();
+    record.done("fixing ray tracing crashes");
 }
 
 /// Fixes black in-game videos for the CrossOver at `runner`, as the switch
@@ -1097,13 +1124,19 @@ fn with_earlier_identity(disk: &Disk, name: &str) -> PathBuf {
 
 /// CrossOver as shipped, with both GPTK folders and DXMT.
 fn shipped_crossover(disk: &Disk, name: &str) -> PathBuf {
+    shipped_crossover_with(disk, name, D3dmetalBuild::V4b3)
+}
+
+/// [`shipped_crossover`] with `d3dmetal` as its current D3DMetal: 4.0b4,
+/// as CrossOver 27.0.0.41428 has it, holds code for Arm bottles too.
+fn shipped_crossover_with(disk: &Disk, name: &str, d3dmetal: D3dmetalBuild) -> PathBuf {
     disk.crossover(&CrossOverSpec {
         name,
         version: PREVIEW_VERSION,
         wine: PREVIEW_WINE,
         known_wine: true,
         gptk: &[
-            (APPLE_GPTK, D3dmetal::Known(D3dmetalBuild::V4b3)),
+            (APPLE_GPTK, D3dmetal::Known(d3dmetal)),
             (APPLE_GPTK3, D3dmetal::Known(D3dmetalBuild::V3)),
         ],
         dxmt: Some(Dll::shipped()),
@@ -1341,6 +1374,7 @@ mod bottles_waiting;
 mod crash_handlers;
 mod dxmt_unlisted;
 mod put_back;
+mod ray_tracing;
 mod shaders;
 mod variants;
 mod without_crossover;

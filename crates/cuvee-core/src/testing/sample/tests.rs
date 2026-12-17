@@ -55,6 +55,13 @@ pub(super) fn cpu_features(runner: &Runner) -> Summary {
 
 /// What the engine read of a CrossOver's files for the switch that keeps
 /// more compiled shaders.
+pub(super) fn ray_tracing(runner: &Runner) -> &crate::RayTracingView {
+    runner
+        .ray_tracing
+        .as_ref()
+        .expect("a CrossOver has the ray tracing switch")
+}
+
 pub(super) fn shader_cache(runner: &Runner) -> &ShaderCacheView {
     runner
         .shader_cache
@@ -321,6 +328,7 @@ fn all_states_has_every_state_side_by_side() {
     assert_eq!(yaagl.wineloader, None);
     assert_eq!(yaagl.cpu_features, None);
     assert_eq!(yaagl.shader_cache, None);
+    assert_eq!(yaagl.ray_tracing, None);
     assert_eq!(yaagl.video_decoder, None);
     assert_eq!(yaagl.launcher_env, None);
     assert_eq!(yaagl.render_backend, Some(crate::Backend::D3DMetal));

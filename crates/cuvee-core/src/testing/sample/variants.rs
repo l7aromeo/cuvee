@@ -111,6 +111,7 @@ pub(super) fn two_crossovers(disk: &Disk) {
     fix_black_videos(&engine, &typical.preview);
     keep_more_shaders(&engine, &crossover, ShaderCacheSize::Gb5);
     keep_more_shaders(&engine, &typical.preview, ShaderCacheSize::Gb20);
+    fix_ray_tracing(&engine, &typical.preview);
     let release = keep_gptk(disk, &engine);
     let record = Record::default();
     engine

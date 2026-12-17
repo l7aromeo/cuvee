@@ -40,7 +40,7 @@ pub(super) fn arm_bottles(disk: &Disk) {
         gptk: &[(APPLE_GPTK, D3dmetal::Known(D3dmetalBuild::V3))],
         dxmt: Some(Dll::shipped()),
     });
-    let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
+    let preview = shipped_crossover_with(disk, CROSSOVER_PREVIEW, D3dmetalBuild::V4b4);
     disk.arm_wine(&preview, None);
     d3dmetal_in_arm(&preview);
     video_decoder::testing::put_in(&preview, true);
@@ -101,10 +101,10 @@ fn as_0_3_0_left_it(disk: &Disk, app: &Path) {
 /// CrossOver 27.0.0.41428 does: its arm64 Wine names GPTK, its GPTK
 /// folder holds Arm DLLs, and CrossArchitecture is beside it, all as
 /// CodeWeavers ships them.
-fn d3dmetal_in_arm(app: &Path) {
+pub(super) fn d3dmetal_in_arm(app: &Path) {
     crate::testing::arm_wine(app, true);
     let lib = CrossOverAt(app).lib();
-    shipped_gptk(&D3dmetal::Known(D3dmetalBuild::V4b3)).write_arm(&lib.join(APPLE_GPTK), false);
+    shipped_gptk(&D3dmetal::Known(D3dmetalBuild::V4b4)).write_arm(&lib.join(APPLE_GPTK), false);
     write_cross(&lib.join(CROSS_DIR), Some(foreign_identity()), 1);
 }
 
