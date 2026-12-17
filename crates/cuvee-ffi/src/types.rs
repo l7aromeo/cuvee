@@ -127,6 +127,11 @@ pub enum FileState {
     Unrecognised {
         reason: String,
     },
+    /// Holds Cuvee's lines as another version of Cuvee wrote them, which
+    /// this version can't change.
+    AnotherVersion {
+        reason: String,
+    },
 }
 
 impl From<core::FileState> for FileState {
@@ -141,6 +146,7 @@ impl From<core::FileState> for FileState {
             core::FileState::OwnValues { keys } => FileState::OwnValues { keys },
             core::FileState::Reverted => FileState::Reverted,
             core::FileState::Unrecognised { reason } => FileState::Unrecognised { reason },
+            core::FileState::AnotherVersion { reason } => FileState::AnotherVersion { reason },
         }
     }
 }

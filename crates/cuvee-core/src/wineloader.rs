@@ -234,10 +234,9 @@ fn unknown(files: &[FileReport]) -> Vec<(usize, String)> {
         .iter()
         .enumerate()
         .filter_map(|(i, f)| match &f.before {
-            FileState::Unrecognised { reason } => Some((
-                i,
-                format!("{reason}. This build is not supported, so nothing was changed."),
-            )),
+            state @ (FileState::Unrecognised { .. } | FileState::AnotherVersion { .. }) => {
+                script::unread_refusal(state).map(|reason| (i, reason))
+            }
             FileState::Missing => Some((
                 i,
                 format!(
@@ -284,7 +283,10 @@ fn cannot_put_back(files: &Files, now: &[FileReport], signer: &dyn Signer) -> Ve
         now.get(i).is_some_and(|r| {
             !matches!(
                 r.before,
-                FileState::Original | FileState::Missing | FileState::Unrecognised { .. }
+                FileState::Original
+                    | FileState::Missing
+                    | FileState::Unrecognised { .. }
+                    | FileState::AnotherVersion { .. }
             )
         })
     };

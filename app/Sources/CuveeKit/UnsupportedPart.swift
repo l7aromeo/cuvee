@@ -64,6 +64,13 @@ public struct UnsupportedPart: Sendable, Hashable {
         "\(file): \(leftAsShipped) \(reason.prefix(1).uppercased())\(reason.dropFirst())."
     }
 
+    /// The line for `file` when it holds lines another version of Cuvee
+    /// wrote: the engine's `reason`, which says how to take them out, as
+    /// its sentence.
+    public static func heldByAnotherVersion(_ file: String, because reason: String) -> String {
+        "\(file): \(reason.prefix(1).uppercased())\(reason.dropFirst())."
+    }
+
     /// The Wine of `runner`, named with its release, as in "CrossOver
     /// 26.3's Wine".
     public static func wine(of runner: Runner) -> String {

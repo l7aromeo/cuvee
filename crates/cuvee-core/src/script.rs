@@ -19,7 +19,10 @@
 //! 2. An edit is there only as the exact lines of one of its forms on its
 //!    side of its anchor. Any line of any form found elsewhere, even within
 //!    another line, makes the file unknown, and an unknown file is never
-//!    written or kept.
+//!    written or kept. Where the line next to an edit's anchor is one of
+//!    its own but no form of it fits, the edit is another version's: the
+//!    file is not read all the same, and its state says whose lines it
+//!    holds.
 //! 3. An edit in an earlier form reads as patched by an earlier version.
 //!    Turning it on writes the current form; turning it off puts the
 //!    original back.
@@ -122,17 +125,77 @@ pub(crate) struct Reading {
     pub unplaced: Vec<Option<String>>,
 }
 
+/// Why a script is not one the engine reads, in words for a report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// Not a build the engine knows.
+    Unknown(String),
+    /// It holds one of Cuvee's edits at its anchor in a form this version
+    /// doesn't know, as another version of Cuvee wrote it.
+    AnotherVersion(String),
+}
+
+impl Unread {
+    fn reason(&self) -> &str {
+        match self {
+            Unread::Unknown(reason) | Unread::AnotherVersion(reason) => reason,
+        }
+    }
+
+    /// Why a change to such a script is refused: another version's edit is
+    /// no fault of the build.
+    fn refusal(&self) -> String {
+        match self {
+            Unread::Unknown(reason) => {
+                format!("{reason}. This build is not supported, so nothing was changed.")
+            }
+            Unread::AnotherVersion(reason) => format!("{reason}. Nothing was changed."),
+        }
+    }
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
+impl From<Unread> for FileState {
+    fn from(unread: Unread) -> FileState {
+        match unread {
+            Unread::Unknown(reason) => FileState::Unrecognised { reason },
+            Unread::AnotherVersion(reason) => FileState::AnotherVersion { reason },
+        }
+    }
+}
+
+/// Why a change is refused for a file in `state` the engine does not read;
+/// `None` for one it reads.
+pub(crate) fn unread_refusal(state: &FileState) -> Option<String> {
+    match state {
+        FileState::Unrecognised { reason } => Some(Unread::Unknown(reason.clone()).refusal()),
+        FileState::AnotherVersion { reason } => {
+            Some(Unread::AnotherVersion(reason.clone()).refusal())
+        }
+        _ => None,
+    }
+}
+
 /// Reads `data` against `edits`, or says why it is not a script the
 /// engine knows.
-pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
-    let text = std::str::from_utf8(data).map_err(|_| "it is not UTF-8 text".to_owned())?;
+pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, Unread> {
+    let unknown = |reason: &str| Unread::Unknown(reason.to_owned());
+    let text = std::str::from_utf8(data).map_err(|_| unknown("it is not UTF-8 text"))?;
     if text.contains('\r') {
-        return Err("it has Windows line endings".into());
+        return Err(unknown("it has Windows line endings"));
     }
     let lines: Vec<&str> = text.split('\n').collect();
     let mut removed = vec![false; lines.len()];
     let mut held = Vec::with_capacity(edits.len());
     let mut unplaced = Vec::with_capacity(edits.len());
+    // Each edit held in none of its forms, with the line next to its
+    // anchor, where its first line would be.
+    let mut beside = Vec::new();
     for edit in edits {
         let anchor = match only_line(&lines, edit) {
             Ok(anchor) => anchor,
@@ -147,8 +210,9 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
             let block = block_at(anchor, edit.side, form_lines.len())?;
             (lines.get(block.clone()) == Some(form_lines)).then_some((form, block))
         });
-        if let Some((_, block)) = &found {
-            removed[block.clone()].fill(true);
+        match &found {
+            Some((_, block)) => removed[block.clone()].fill(true),
+            None => beside.extend(block_at(anchor, edit.side, 1).map(|next| (*edit, next.start))),
         }
         held.push(found.map(|(form, _)| form));
     }
@@ -161,10 +225,18 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
     for edit in edits {
         for line in edit.forms().flat_map(|(_, lines)| lines) {
             if kept.iter().any(|kept| kept.contains(line.trim())) {
-                return Err(format!(
-                    "it holds `{}` away from where Cuvee writes it",
-                    line.trim()
-                ));
+                return Err(
+                    match beside.iter().find(|(edit, at)| {
+                        !removed.get(*at).copied().unwrap_or(true)
+                            && holds_a_line_of(edit, lines.get(*at))
+                    }) {
+                        Some((edit, _)) => Unread::AnotherVersion(another_version(edit)),
+                        None => Unread::Unknown(format!(
+                            "it holds `{}` away from where Cuvee writes it",
+                            line.trim()
+                        )),
+                    },
+                );
             }
         }
     }
@@ -173,6 +245,25 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
         held,
         unplaced,
     })
+}
+
+/// Whether `line` holds a line of one of `edit`'s forms.
+fn holds_a_line_of(edit: &Edit, line: Option<&&str>) -> bool {
+    line.is_some_and(|line| {
+        edit.forms()
+            .flat_map(|(_, lines)| lines)
+            .any(|own| line.contains(own.trim()))
+    })
+}
+
+/// Why a script holding `edit` at its anchor in a form this version
+/// doesn't know is refused: the form is another version's, which this one
+/// can't take out, and the way back is either of two that can.
+fn another_version(edit: &Edit) -> String {
+    format!(
+        "it holds lines another version of Cuvee wrote for the {}, which this version can't change. To take them out, turn that switch off in the version of Cuvee that wrote them, or reinstall CrossOver",
+        edit.label
+    )
 }
 
 /// The index of the one line that is `anchor`.
@@ -205,7 +296,7 @@ pub(crate) fn render(
     edits: &[&Edit],
     wanted: &[Option<Form>],
 ) -> Result<Vec<u8>, String> {
-    let reading = read(original, edits)?;
+    let reading = read(original, edits).map_err(|unread| unread.to_string())?;
     if reading.held.iter().any(Option::is_some) {
         return Err("the file to write from holds an edit already".into());
     }
@@ -279,7 +370,8 @@ fn state_now(script: &Script, edits: &[&Edit], index: usize) -> FileState {
     match load(&script.installed, edits) {
         Ok(None) => FileState::Missing,
         Ok(Some((_, Ok(reading)))) => held(&reading, index),
-        Ok(Some((_, Err(reason)))) | Err(reason) => FileState::Unrecognised { reason },
+        Ok(Some((_, Err(unread)))) => unread.into(),
+        Err(reason) => FileState::Unrecognised { reason },
     }
 }
 
@@ -297,7 +389,7 @@ fn held(reading: &Reading, index: usize) -> FileState {
 }
 
 /// The file at `path` and how it reads; `None` when it does not exist.
-type Loaded = Option<(Vec<u8>, Result<Reading, String>)>;
+type Loaded = Option<(Vec<u8>, Result<Reading, Unread>)>;
 
 fn load(path: &Path, edits: &[&Edit]) -> Result<Loaded, String> {
     if !path.exists() {
@@ -352,7 +444,7 @@ fn kept(script: &Script, edits: &[&Edit], original: &[u8]) -> Result<Kept, Strin
             }
         }
         Some((_, Ok(_))) => Kept::Edited,
-        Some((_, Err(reason))) => Kept::Unread(reason),
+        Some((_, Err(unread))) => Kept::Unread(unread.to_string()),
     })
 }
 
@@ -402,7 +494,7 @@ pub(crate) fn keep_refusal(script: &Script, edits: &[&Edit], index: usize) -> Op
 /// put it back.
 pub(crate) fn restorable(script: &Script, edits: &[&Edit]) -> Result<(), String> {
     let installed = fs::read(&script.installed).map_err(|e| e.to_string())?;
-    let reading = read(&installed, edits)?;
+    let reading = read(&installed, edits).map_err(|unread| unread.to_string())?;
     match fs::read(&script.keep) {
         Ok(kept) if kept == reading.original => Ok(()),
         Ok(_) => Err(format!(
@@ -447,9 +539,9 @@ fn change(
     let (data, reading) = match load(&script.installed, edits).map_err(failed)? {
         None => return Ok(Outcome::Unchanged),
         Some((data, Ok(reading))) => (data, reading),
-        Some((_, Err(reason))) => {
+        Some((_, Err(unread))) => {
             return Err(Outcome::Refused {
-                reason: format!("{reason}. This build is not supported, so it was left untouched."),
+                reason: unread.refusal(),
             });
         }
     };

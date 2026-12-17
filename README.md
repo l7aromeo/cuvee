@@ -400,6 +400,12 @@ A part Cuvee does not recognise is left as it is, and the runner's page says
 so in one line, such as "<part>: not supported yet, left as shipped. It
 tells games the Apple GPU." The Log has the detail.
 
+CrossOver's launcher holding lines another version of Cuvee wrote, in a
+form this version doesn't know, is left as it is too. The switches that edit
+it read *Another version's edit* and say how to take the lines out: turn
+that switch off in the version of Cuvee that wrote them, or reinstall
+CrossOver.
+
 ## Requirements
 
 - macOS 15 or later on Apple silicon.

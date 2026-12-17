@@ -240,9 +240,9 @@ pub(crate) fn set(files: &Files, on: bool, checker: &dyn Checker) -> Report {
         script::LAUNCHER_ENV_EDIT_INDEX,
     );
     let refusal = match (&now.before, on) {
-        (FileState::Unrecognised { reason }, _) => Some(format!(
-            "{reason}. This build is not supported, so nothing was changed."
-        )),
+        (state @ (FileState::Unrecognised { .. } | FileState::AnotherVersion { .. }), _) => {
+            script::unread_refusal(state)
+        }
         (FileState::Missing, _) => Some(format!(
             "it was not found at {}, so nothing was changed.",
             now.path.display()

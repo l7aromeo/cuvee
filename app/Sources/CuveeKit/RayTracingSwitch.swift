@@ -10,7 +10,7 @@ extension AppModel {
         guard let fix = runner.rayTracing else { return .unavailable(Self.rayTracingCrossOverOnly) }
         switch fix.state {
         case .missing: return .unavailable(Self.rayTracingNotFound)
-        case .unsupported(let reason): return .unavailable(reason)
+        case .unsupported(let reason), .anotherVersion(let reason): return .unavailable(reason)
         case .original, .patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity: break
         }
         guard switchTarget(.rayTracing, of: runner) != .off else { return .change(Self.rayTracingTurnOff) }
