@@ -356,6 +356,55 @@ fn every_value_is_passed_and_compared_exactly() {
     assert_eq!(ran, AS_SHIPPED);
 }
 
+/// A bottle with Metal's own settings, a HUD one and another, beside a
+/// setting read at start, the ray tracing fix's (`MPL_`, one letter off) and
+/// one whose name holds `MTL_` past its start.
+const METAL_BOTTLE: &[(&str, &str)] = &[
+    ("MTL_HUD_ENABLED", "1"),
+    ("ROSETTA_ADVERTISE_AVX", "1"),
+    ("MPL_ALLOW_ENCODERS_OVERLAP", "1"),
+    ("MTL_DEBUG_LAYER", "1"),
+    ("GAME_MTL_SETTING", "on"),
+];
+
+/// What the reopen passes of [`METAL_BOTTLE`].
+const PASSED: &[(&str, &str)] = &[
+    ("ROSETTA_ADVERTISE_AVX", "1"),
+    ("MPL_ALLOW_ENCODERS_OVERLAP", "1"),
+    ("GAME_MTL_SETTING", "on"),
+];
+
+#[test]
+fn the_reopen_leaves_out_metal_s_own_variables_and_passes_the_rest() {
+    if skip_without_perl() {
+        return;
+    }
+    let ran = run(&Case {
+        bottle: Some(METAL_BOTTLE.to_vec()),
+        ..Case::default()
+    });
+    assert_eq!(ran, reopened_with(PASSED));
+}
+
+#[test]
+fn a_parent_that_lacks_only_metal_s_own_variables_carries_on() {
+    if skip_without_perl() {
+        return;
+    }
+    let ran = run(&Case {
+        bottle: Some(METAL_BOTTLE.to_vec()),
+        parent: Some((
+            HELPER,
+            PASSED
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect(),
+        )),
+        ..Case::default()
+    });
+    assert_eq!(ran, AS_SHIPPED);
+}
+
 /// `cuvee::parse_process` on `buffer`, as `path|NAME=value|…`, or
 /// `none` when it reads nothing.
 fn parsed(buffer: &[u8]) -> String {
@@ -678,53 +727,71 @@ fn the_launcher_with_the_block_compiles() {
     assert_eq!(PerlCheck.check(&path), Ok(()));
 }
 
-/// [`testing::LAUNCHER`] as Cuvee 0.3.0 wrote it with the block on,
-/// rendered by 0.3.0's own code.
-const WRITTEN_BY_0_3_0: &str = include_str!("written_by_0_3_0.pl");
+/// [`testing::LAUNCHER`] as each earlier Cuvee wrote it with the block on,
+/// rendered by that version's own code, with the version and the index of
+/// its block in [`LAUNCHER_EDIT`]'s `earlier`.
+const WRITTEN_EARLIER: &[(&str, usize, &str)] = &[
+    ("0.3.0", 0, include_str!("written_by_0_3_0.pl")),
+    ("0.4.0", 1, include_str!("written_by_0_4_0.pl")),
+];
 
 #[test]
-fn the_earlier_block_is_what_0_3_0_wrote_byte_for_byte() {
-    let rendered = script::render(
-        testing::LAUNCHER.as_bytes(),
-        script::EDITS,
-        &[None, Some(script::Form::Earlier(0))],
-    )
-    .unwrap();
-    assert_eq!(String::from_utf8(rendered).unwrap(), WRITTEN_BY_0_3_0);
+fn each_earlier_block_is_what_its_version_wrote_byte_for_byte() {
+    for &(version, index, written) in WRITTEN_EARLIER {
+        let rendered = script::render(
+            testing::LAUNCHER.as_bytes(),
+            script::EDITS,
+            &[None, Some(script::Form::Earlier(index))],
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(rendered).unwrap(), written, "{version}");
+    }
 }
 
 #[test]
-fn a_launcher_holding_0_3_0_s_block_reads_patched_by_an_earlier_version() {
-    let setup = Setup::new(WRITTEN_BY_0_3_0);
-    let report = status(&setup.files);
-    assert_eq!(
-        report.files[0].after,
-        FileState::PatchedEarlierIdentity,
-        "{report:?}"
-    );
+fn a_launcher_holding_an_earlier_block_reads_patched_by_an_earlier_version() {
+    for &(version, _, written) in WRITTEN_EARLIER {
+        let setup = Setup::new(written);
+        let report = status(&setup.files);
+        assert_eq!(
+            report.files[0].after,
+            FileState::PatchedEarlierIdentity,
+            "{version}: {report:?}"
+        );
+    }
 }
 
 #[test]
-fn turning_it_on_over_0_3_0_s_block_writes_the_current_one() {
-    let setup = Setup::new(WRITTEN_BY_0_3_0);
-    let report = setup.set(true);
-    assert_eq!(report.outcome, Outcome::Patched, "{report:?}");
-    assert_eq!(setup.installed(), launcher(true, false));
+fn turning_it_on_over_an_earlier_block_writes_the_current_one() {
+    for &(version, _, written) in WRITTEN_EARLIER {
+        let setup = Setup::new(written);
+        let report = setup.set(true);
+        assert_eq!(report.outcome, Outcome::Patched, "{version}: {report:?}");
+        assert_eq!(setup.installed(), launcher(true, false), "{version}");
+    }
 }
 
 #[test]
-fn turning_it_off_over_0_3_0_s_block_puts_the_original_back() {
-    let setup = Setup::new(WRITTEN_BY_0_3_0);
-    // Without the original, it is refused before the launcher is read for
-    // writing, as for the current block.
-    let reason = refusal(&setup.set(false)).to_owned();
-    assert!(reason.contains("no original of it was kept"), "{reason}");
-    assert!(reason.ends_with("Nothing was changed."), "{reason}");
-    fs::create_dir_all(setup.files.script.keep.parent().unwrap()).unwrap();
-    fs::write(&setup.files.script.keep, testing::LAUNCHER).unwrap();
-    let report = setup.set(false);
-    assert_eq!(report.outcome, Outcome::Removed, "{report:?}");
-    assert_eq!(setup.installed(), testing::LAUNCHER);
+fn turning_it_off_over_an_earlier_block_puts_the_original_back() {
+    for &(version, _, written) in WRITTEN_EARLIER {
+        let setup = Setup::new(written);
+        // Without the original, it is refused before the launcher is read
+        // for writing, as for the current block.
+        let reason = refusal(&setup.set(false)).to_owned();
+        assert!(
+            reason.contains("no original of it was kept"),
+            "{version}: {reason}"
+        );
+        assert!(
+            reason.ends_with("Nothing was changed."),
+            "{version}: {reason}"
+        );
+        fs::create_dir_all(setup.files.script.keep.parent().unwrap()).unwrap();
+        fs::write(&setup.files.script.keep, testing::LAUNCHER).unwrap();
+        let report = setup.set(false);
+        assert_eq!(report.outcome, Outcome::Removed, "{version}: {report:?}");
+        assert_eq!(setup.installed(), testing::LAUNCHER, "{version}");
+    }
 }
 
 #[test]

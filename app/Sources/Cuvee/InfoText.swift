@@ -115,13 +115,15 @@ enum InfoText {
         With Start launcher apps with the bottle's variables turned on, Cuvee adds a block to \
         CrossOver's launcher, bin/wine. When a launcher app lacks any of the bottle's variables, or \
         holds a different value, the block starts that launcher app again with all of them, once, \
-        and the game starts from there. Run with Options and Run Command start a game without its \
-        launcher app, so they are not affected.
+        and the game starts from there. Metal's own MTL_ settings are left out of that start: with \
+        some, such as the HUD's, Metal opens its shader cache before Cuvee can raise its limit. The \
+        game still gets them. Run with Options and Run Command start a game without its launcher app, so they \
+        are not affected.
 
         Until a change is queued, the switch shows what the launcher holds now. Turning it off puts \
         CrossOver's own launcher back, as Restore Originals does, keeping WINELOADER hidden if it is. \
-        Earlier version means the block Cuvee 0.3.0 wrote, which missed Arm bottles' launcher apps: \
-        turning the switch on writes the current one.
+        Earlier version means a block an earlier Cuvee wrote: 0.3.0's missed Arm bottles' launcher \
+        apps, and 0.4.0's passed Metal's own settings too. Turning the switch on writes the current one.
         """
 
     static let cpuFeatures = """
