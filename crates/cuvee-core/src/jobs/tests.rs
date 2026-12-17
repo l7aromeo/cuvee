@@ -680,25 +680,183 @@ fn a_windows_process_in_a_bottle_blocks_a_job_naming_it() {
     );
 }
 
+/// Where every Wine keeps the library each of its processes loads, from
+/// the folder holding its `lib`.
+const NTDLL_IN_WINE: &str = "lib/wine/x86_64-unix/ntdll.so";
+
+/// Puts Wine's ntdll.so below `wine`, the folder holding its `lib`, and
+/// returns its path.
+fn wine_at(wine: &Path) -> PathBuf {
+    let ntdll = wine.join(NTDLL_IN_WINE);
+    fs::create_dir_all(ntdll.parent().unwrap()).unwrap();
+    fs::write(&ntdll, b"made up").unwrap();
+    ntdll
+}
+
+/// A CrossOver bundle at `app`, its folders made too; returns the ntdll.so
+/// of its Wine.
+fn crossover_at(app: &Path) -> PathBuf {
+    crossover_bundle(app, false);
+    wine_at(&app.join(crate::crossover::SHARED_SUPPORT_DIR))
+}
+
+/// Asserts that a game with `files` open is not listed as a leftover, and
+/// that Force Quit leaves it running.
+fn assert_left_running(q: &Quits, files: &[&Path], case: &str) {
+    let game = crate::crossover::testing::winedevice(2535, files);
+    assert_eq!(q.listed(&game), Vec::<u32>::new(), "{case}");
+    let (results, quits) = q.run(vec![Ok(vec![game])], Ok(()), &[2535]);
+    assert!(quits.is_empty(), "{case}");
+    assert_eq!(
+        results[0].outcome,
+        crate::QuitOutcome::NotLeftover,
+        "{case}"
+    );
+}
+
+/// Asserts that a process with `files` open is listed as a leftover, and
+/// that Force Quit ends it.
+fn assert_left_behind(q: &Quits, files: &[&Path], case: &str) {
+    let left = crate::crossover::testing::winedevice(2535, files);
+    assert_eq!(q.listed(&left), vec![2535], "{case}");
+    let (results, quits) = q.run(vec![Ok(vec![left]), Ok(vec![])], Ok(()), &[2535]);
+    assert_eq!(quits, vec![2535], "{case}");
+    assert_eq!(results[0].outcome, crate::QuitOutcome::Quit, "{case}");
+}
+
 #[test]
-fn leftovers_are_wine_processes_of_no_runner_found() {
-    use crate::crossover::testing::{WineRunning, winedevice};
+fn a_game_of_a_crossover_picked_by_hand_is_no_leftover() {
+    let q = Quits::new();
+    let app = q.job.dir.path().join("Games/CrossOver.app");
+    let ntdll = crossover_at(&app);
+    let engine = q.job.engine(vec![]);
+    assert!(engine.inspect_crossover(&app).is_ok(), "it can be picked");
+    assert!(
+        engine.find_crossover().iter().all(|found| found.app != app),
+        "Cuvee does not find it by itself"
+    );
+    assert_left_running(&q, &[&q.bottle(), &ntdll], "picked by hand");
+}
+
+#[test]
+fn a_game_of_a_runner_cuvee_never_heard_of_is_no_leftover() {
+    let q = Quits::new();
+    let dir = q.job.dir.path();
+    let renamed = crossover_at(&q.job.app.with_file_name("CrossOver 26.app"));
+    assert_left_running(&q, &[&q.bottle(), &renamed], "under another name");
+    let elsewhere = crossover_at(&dir.join("Disk/Tools/CrossOver.app"));
+    assert_left_running(&q, &[&q.bottle(), &elsewhere], "in another folder");
+    let yaagl = dir.join("Disk/Yaagl OS");
+    let in_yaagl = wine_at(&yaagl.join("wine"));
+    let prefix = yaagl.join("wineprefix/drive_c/windows");
+    assert_left_running(&q, &[&prefix, &in_yaagl], "a Yaagl elsewhere");
+}
+
+#[test]
+fn a_game_of_another_wine_still_installed_is_no_leftover() {
+    let q = Quits::new();
+    let dir = q.job.dir.path();
+    let ntdll = wine_at(&dir.join("Other Tool/Libraries/Wine"));
+    let prefix = dir.join("Other Tool/Bottles/One/drive_c/windows");
+    assert_left_running(&q, &[&prefix, &ntdll], "another Wine");
+}
+
+#[test]
+fn a_process_from_before_its_runner_s_update_is_in_use_and_no_leftover() {
+    let q = Quits::new();
+    // The old bundle is gone and a new one stands at its path.
+    fs::remove_dir_all(&q.job.app).unwrap();
+    assert_eq!(crossover_at(&q.job.app), q.in_app);
+    let game = q.runners(2535);
+    assert_left_running(&q, &[&q.in_app], "updated in place");
+    let probe = crate::crossover::testing::WineRunning(Ok(vec![game]));
+    assert_eq!(
+        q.job
+            .engine_with(Box::new(probe))
+            .running(std::slice::from_ref(&q.job.app)),
+        vec![(
+            q.job.app.clone(),
+            Some(vec![Blocker::InUse {
+                app: q.job.app.clone(),
+                pid: 2535,
+                name: "winedevice.exe".into()
+            }])
+        )]
+    );
+}
+
+#[test]
+fn a_process_of_a_deleted_runner_is_a_leftover() {
+    let q = Quits::new();
+    let app = q.job.dir.path().join("Games/CrossOver.app");
+    let ntdll = crossover_at(&app);
+    fs::remove_dir_all(&app).unwrap();
+    assert_left_behind(&q, &[&q.bottle(), &ntdll], "deleted");
+}
+
+#[test]
+fn a_process_of_a_runner_in_a_trash_is_a_leftover() {
+    let q = Quits::new();
+    let dir = q.job.dir.path();
+    // The user's own, then the one of a volume, a folder for each user.
+    for trash in [".Trash", ".Trashes/501"] {
+        let ntdll = crossover_at(&dir.join(trash).join("CrossOver.app"));
+        assert!(ntdll.is_file(), "macOS keeps it there until it is emptied");
+        assert_left_behind(&q, &[&q.bottle(), &ntdll], trash);
+    }
+}
+
+#[test]
+fn a_leftover_s_bottle_may_be_anywhere() {
+    let q = Quits::new();
+    // A folder named as Yaagl's own Wine folder, above the bottle.
+    fs::create_dir_all(q.job.dir.path().join("wine")).unwrap();
+    assert_left_behind(&q, &[&q.bottle(), &q.removed], "beside a wine folder");
+}
+
+#[test]
+fn a_process_whose_wine_is_not_listed_is_no_leftover() {
+    let q = Quits::new();
+    assert_left_running(&q, &[], "ended between ps and lsof");
+    assert_left_running(&q, &[&q.bottle()], "only its bottle listed");
+}
+
+#[test]
+fn a_process_whose_wine_cannot_be_checked_is_no_leftover() {
+    use std::os::unix::fs::PermissionsExt;
+    let q = Quits::new();
+    let locked = q.job.dir.path().join("Locked");
+    let ntdll = crossover_at(&locked.join("CrossOver.app"));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let checked = ntdll.try_exists();
+    let game = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(checked.is_err(), "a folder that may not be entered");
+        assert_left_running(&q, &[&ntdll], "not checkable");
+    }));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    game.unwrap();
+}
+
+#[test]
+fn a_path_lsof_could_not_write_out_is_no_proof_of_a_removal() {
+    let q = Quits::new();
+    let escaped = PathBuf::from("/Apps/Cross\\x07Over.app").join(NTDLL_IN_WINE);
+    assert_left_running(&q, &[&escaped], "an escaped path");
+}
+
+#[test]
+fn a_process_with_files_of_two_wines_is_a_leftover_only_when_both_are_gone() {
+    let q = Quits::new();
+    let gone = q.job.dir.path().join("Gone.app").join(NTDLL_IN_WINE);
+    assert_left_running(&q, &[&q.removed, &q.in_app], "the second is there");
+    assert_left_running(&q, &[&q.in_app, &q.removed], "the first is there");
+    assert_left_behind(&q, &[&q.removed, &gone], "both gone");
+}
+
+#[test]
+fn processes_that_cannot_be_listed_are_no_leftovers() {
+    use crate::crossover::testing::WineRunning;
     let job = Job::known();
-    let in_app = job
-        .app
-        .join("Contents/SharedSupport/CrossOver/lib/wine/a.dll");
-    let removed = job.dir.path().join("Removed.app/Contents/lib/a.dll");
-    let bottle = job.bottles[0].join("drive_c/windows");
-    let engine = job.engine_with(Box::new(WineRunning(Ok(vec![
-        winedevice(1, &[&bottle, &in_app]),
-        winedevice(2, &[&bottle, &removed]),
-    ]))));
-    let pids: Vec<u32> = engine
-        .leftover_wine_processes()
-        .iter()
-        .map(|p| p.pid)
-        .collect();
-    assert_eq!(pids, vec![2]);
     let failing = job.engine_with(Box::new(WineRunning(Err("no lsof".into()))));
     assert!(failing.leftover_wine_processes().is_empty());
 }
@@ -733,8 +891,8 @@ impl ProcessProbe for Quitting {
 
 type Listing = std::result::Result<Vec<crate::crossover::WineProcess>, String>;
 
-/// A runner the engine finds, a leftover's file under a CrossOver since
-/// removed, and a file of the runner's own.
+/// A runner the engine finds, the ntdll.so of a CrossOver since removed,
+/// and the runner's own.
 struct Quits {
     job: Job,
     removed: PathBuf,
@@ -744,15 +902,34 @@ struct Quits {
 impl Quits {
     fn new() -> Quits {
         let job = Job::known();
-        let removed = job.dir.path().join("Removed.app/Contents/lib/a.dll");
-        let in_app = job
-            .app
-            .join("Contents/SharedSupport/CrossOver/lib/wine/a.dll");
+        let removed = job
+            .dir
+            .path()
+            .join("Removed.app")
+            .join(crate::crossover::SHARED_SUPPORT_DIR)
+            .join(NTDLL_IN_WINE);
+        let in_app = wine_at(&job.app.join(crate::crossover::SHARED_SUPPORT_DIR));
         Quits {
             job,
             removed,
             in_app,
         }
+    }
+
+    /// A folder of a bottle, open in every process that runs in it.
+    fn bottle(&self) -> PathBuf {
+        self.job.bottles[0].join("drive_c/windows")
+    }
+
+    /// The pids listed as leftovers while only `process` runs.
+    fn listed(&self, process: &crate::crossover::WineProcess) -> Vec<u32> {
+        let running = crate::crossover::testing::WineRunning(Ok(vec![process.clone()]));
+        self.job
+            .engine_with(Box::new(running))
+            .leftover_wine_processes()
+            .iter()
+            .map(|listed| listed.pid)
+            .collect()
     }
 
     fn leftover(&self, pid: u32) -> crate::crossover::WineProcess {

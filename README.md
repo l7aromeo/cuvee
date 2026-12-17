@@ -246,7 +246,9 @@ Cuvee changes files inside software you installed. Read this before using it.
   It says what is in the way.
 - **Leftover processes.** Wine processes of a runner no longer installed
   block nothing. Cuvee lists them with Force Quit, which ends only those,
-  after checking each again.
+  after checking each again. A process is listed only when the Wine it runs
+  on is deleted or in the Trash, so never a game of one still on the Mac,
+  wherever that is.
 - **Anti-cheat** may object to a modified runner or to the GPU it is shown.
   That risk is yours to weigh.
 - **Runner updates** bring the runner's own files back. Cuvee then shows it

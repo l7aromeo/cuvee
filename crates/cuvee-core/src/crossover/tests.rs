@@ -453,6 +453,52 @@ fn ps_and_lsof_list_windows_processes() {
     assert!(found.iter().all(|p| p.pid > 0 && !p.name.is_empty()));
 }
 
+#[test]
+fn a_running_process_is_followed_as_its_wine_is_moved_and_deleted() {
+    use std::os::unix::process::CommandExt;
+    let dir = tempdir();
+    // Letters `ps` and `lsof` write as they are only in a UTF-8 language.
+    let folder = dir.path().canonicalize().unwrap().join("Für Spiele 日本");
+    let app = folder.join("CrossOver.app");
+    let unix = app.join(SHARED_SUPPORT).join("lib/wine/x86_64-unix");
+    fs::create_dir_all(&unix).unwrap();
+    let ntdll = unix.join(NTDLL);
+    fs::write(&ntdll, b"made up").unwrap();
+    // `ps` gives a program the name it was started under, as Wine's has.
+    let child = Child(
+        Command::new("/bin/sleep")
+            .arg0("C:\\Spiele\\für zwei.exe")
+            .arg("30")
+            .stdin(fs::File::open(&ntdll).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let listed = || {
+        let pid = child.0.id();
+        let found = Ps.wine_processes().unwrap();
+        found.into_iter().find(|p| p.pid == pid).unwrap()
+    };
+    let running = listed();
+    assert_eq!(running.name, "für zwei.exe");
+    assert!(running.files.contains(&ntdll), "{:?}", running.files);
+    assert!(running.uses(&app));
+    assert!(!running.left_behind(), "its Wine is there");
+
+    let trash = folder.join(".Trash");
+    fs::create_dir(&trash).unwrap();
+    fs::rename(&app, trash.join("CrossOver.app")).unwrap();
+    let trashed = listed();
+    assert!(trashed.uses(&trash), "{:?}", trashed.files);
+    assert!(trashed.left_behind(), "its Wine is in the Trash");
+
+    fs::rename(trash.join("CrossOver.app"), &app).unwrap();
+    assert!(!listed().left_behind(), "its Wine was put back");
+    fs::remove_dir_all(&app).unwrap();
+    let deleted = listed();
+    assert!(deleted.files.contains(&ntdll), "{:?}", deleted.files);
+    assert!(deleted.left_behind(), "its Wine is deleted");
+}
+
 /// What a command printed, and the code it exited with.
 fn ran(code: i32, stdout: &str, stderr: &str) -> std::result::Result<Output, String> {
     use std::os::unix::process::ExitStatusExt;

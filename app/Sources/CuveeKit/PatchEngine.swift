@@ -299,7 +299,7 @@ public protocol PatchEngine: Sendable {
     /// and each tells games what its own Wine and backends do.
     func gamesSee(bottle: URL, runner: URL, card: Card) async throws -> GamesSee
 
-    /// Windows processes still running from no runner the engine finds.
+    /// Windows processes still running on a Wine that has been removed.
     /// Empty when there are none or they cannot be listed.
     func leftoverWineProcesses() async -> [WineProcess]
 

@@ -52,11 +52,14 @@ const WINDOWS_DIRS: [(&str, &str); 3] = [
     ("x86_64-windows", "x86_64"),
     ("aarch64-windows", "arm64"),
 ];
-/// Wine's Unix-side library three switches of the Game compatibility row
-/// edit.
+/// Wine's Unix-side library that every process of a Wine runs on, and that
+/// three switches of the Game compatibility row edit.
 const NTDLL: &str = "ntdll.so";
 /// The Windows-side library that reads the loader's path for debuggers.
 const DBGHELP: &str = "dbghelp.dll";
+/// Folders macOS keeps removed files in until they are deleted: the user's
+/// own, and one on every other volume.
+const TRASHES: [&str; 2] = [".Trash", ".Trashes"];
 /// What names a file of Wine's arm64 build apart from its x86_64 twin.
 pub(crate) const ARM64_LABEL: &str = " (arm64)";
 /// CrossOver's launcher script, relative to its shared support folder.
@@ -561,14 +564,46 @@ impl WineProcess {
         self.files.iter().any(|file| file.starts_with(dir))
     }
 
-    /// What to tell someone about it when it belongs to no runner Cuvee
-    /// finds, as one left behind by a runner since removed.
+    /// Whether the Wine it runs on has been removed, so it was left behind:
+    /// every ntdll.so it has open is deleted or in a Trash. Any Wine counts,
+    /// one Cuvee does not know too.
+    ///
+    /// Each process of a Wine loads ntdll.so from that Wine before it takes
+    /// the Windows name it is listed by. `lsof` then follows the file to
+    /// where it is moved, and goes on naming the last place of a deleted
+    /// one. A process with no ntdll.so listed, as one that is ending, or
+    /// whose file cannot be looked for, is not taken as left behind.
+    pub(crate) fn left_behind(&self) -> bool {
+        let mut wines = self
+            .files
+            .iter()
+            .filter(|file| file.file_name().is_some_and(|name| name == NTDLL));
+        wines.next().is_some_and(|ntdll| is_removed(ntdll)) && wines.all(|ntdll| is_removed(ntdll))
+    }
+
+    /// What to tell someone about it when it was left behind by a runner
+    /// since removed.
     pub fn leftover_message(&self) -> String {
         format!(
             "A Wine process from a runner that is no longer installed is still running ({}, pid {}). Force Quit it in Activity Monitor.",
             self.name, self.pid
         )
     }
+}
+
+/// What `lsof` begins a character with that it cannot write as it is.
+const ESCAPE: u8 = b'\\';
+
+/// Whether `file`, as `lsof` names it, was deleted or lies in a Trash. One
+/// that cannot be looked for counts as still there: its folder may not be
+/// entered, or its name is not written out.
+fn is_removed(file: &Path) -> bool {
+    if file.as_os_str().as_encoded_bytes().contains(&ESCAPE) {
+        return false;
+    }
+    file.components()
+        .any(|part| TRASHES.iter().any(|trash| part.as_os_str() == *trash))
+        || matches!(file.try_exists(), Ok(false))
 }
 
 /// What a Force Quit of one leftover Wine process came to.
@@ -578,8 +613,8 @@ pub enum QuitOutcome {
     Quit,
     /// It had ended before it could be signalled.
     Gone,
-    /// The pid is a Wine process of a runner Cuvee finds now, so it was not
-    /// signalled.
+    /// The pid is a process of a Wine that is still installed, or of one
+    /// that could not be told, so it was not signalled.
     NotLeftover,
     /// It could not be signalled, or was and is still running. `why` is the
     /// whole sentence.

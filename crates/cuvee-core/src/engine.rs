@@ -74,6 +74,14 @@ struct Asked {
     kill: Option<std::result::Result<(), String>>,
 }
 
+/// Those of `listed` whose Wine has been removed.
+fn leftovers(listed: Vec<WineProcess>) -> Vec<WineProcess> {
+    listed
+        .into_iter()
+        .filter(WineProcess::left_behind)
+        .collect()
+}
+
 /// A runner a job works on, with what it needs, checked.
 enum Prepared {
     CrossOver(CrossOverInstall, Vec<Bottle>),
@@ -1089,12 +1097,12 @@ impl Engine {
             .collect()
     }
 
-    /// Windows processes still running whose open files are under no
-    /// CrossOver or Yaagl folder Cuvee finds, such as ones left behind by a
-    /// runner since removed. None when the processes cannot be listed; the
-    /// check before a job reports that.
+    /// Windows processes still running on a Wine that has been removed, as
+    /// ones a CrossOver left behind that is deleted or in the Trash. None
+    /// when the processes cannot be listed; the check before a job reports
+    /// that.
     pub fn leftover_wine_processes(&self) -> Vec<WineProcess> {
-        self.leftovers(self.processes.wine_processes().unwrap_or_default())
+        leftovers(self.processes.wine_processes().unwrap_or_default())
     }
 
     /// Bytes the GPTK images and DXMT builds kept for reuse take.
@@ -1108,22 +1116,12 @@ impl Engine {
         downloads::clear(&self.paths)
     }
 
-    /// Those of `listed` with no file open under a runner Cuvee finds.
-    fn leftovers(&self, listed: Vec<WineProcess>) -> Vec<WineProcess> {
-        let mut known: Vec<PathBuf> = self.find_crossover().into_iter().map(|i| i.app).collect();
-        known.extend(self.find_yaagl().into_iter().map(|y| y.dir));
-        listed
-            .into_iter()
-            .filter(|process| !known.iter().any(|dir| process.uses(dir)))
-            .collect()
-    }
-
     /// Force Quits each of `pids` that is still a leftover Wine process,
     /// one result per pid in the order given, a repeated pid once.
     ///
     /// The processes are listed again first and only a pid that is a
-    /// leftover now is signalled: one reused since by a runner's process,
-    /// or by a process that is no Wine's, is never touched. Each one
+    /// leftover now is signalled: one reused since by a process of an
+    /// installed Wine, or by one that is no Wine's, is never touched. Each one
     /// signalled is then looked for until it is gone.
     pub fn force_quit_leftovers(&self, pids: &[u32]) -> Vec<QuitResult> {
         let mut seen = BTreeSet::new();
@@ -1152,7 +1150,7 @@ impl Engine {
                     .collect();
             }
         };
-        let leftovers = self.leftovers(listed.clone());
+        let leftovers = leftovers(listed.clone());
         let named = |pid: u32, among: &[WineProcess]| {
             among
                 .iter()

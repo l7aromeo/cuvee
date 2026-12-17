@@ -763,13 +763,15 @@ impl Disk {
     /// A Windows process named `name` that the removed CrossOver left
     /// running in the bottle `bottle`.
     fn leftover(&self, pid: u32, name: &str, bottle: &str) -> WineProcess {
+        let wine = self
+            .app(REMOVED_CROSSOVER)
+            .join("Contents/SharedSupport/CrossOver/lib/wine");
         WineProcess {
             pid,
             name: name.into(),
             files: vec![
-                self.app(REMOVED_CROSSOVER)
-                    .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-windows")
-                    .join(name),
+                wine.join("x86_64-unix/ntdll.so"),
+                wine.join("x86_64-windows").join(name),
                 self.bottle(bottle).join("drive_c/windows"),
             ],
         }

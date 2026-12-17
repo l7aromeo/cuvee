@@ -1754,8 +1754,8 @@ impl From<core::GamesSee> for GamesSee {
     }
 }
 
-/// A Windows process still running whose open files are under no runner
-/// Cuvee finds, such as one a since-removed CrossOver left behind.
+/// A Windows process still running on a Wine that has been removed, such
+/// as one a deleted CrossOver left behind.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct WineProcess {
     pub pid: u32,
@@ -1820,7 +1820,8 @@ pub enum QuitOutcome {
     Quit,
     /// It had ended before it could be signalled.
     Gone,
-    /// It belongs to a runner Cuvee finds now, so it was left running.
+    /// Its Wine is still installed, or could not be told, so it was left
+    /// running.
     NotLeftover,
     /// It could not be ended; `why` is the engine's whole sentence.
     Failed { why: String },

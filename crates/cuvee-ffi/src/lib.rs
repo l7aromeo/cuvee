@@ -410,9 +410,9 @@ impl CuveeEngine {
             .collect()
     }
 
-    /// Windows processes still running from no runner Cuvee finds, such
-    /// as ones a removed CrossOver left behind. Empty when there are none
-    /// or the processes cannot be listed.
+    /// Windows processes still running on a Wine that has been removed,
+    /// such as ones a deleted CrossOver left behind. Empty when there are
+    /// none or the processes cannot be listed.
     pub fn leftover_wine_processes(&self) -> Vec<WineProcess> {
         self.engine
             .leftover_wine_processes()
@@ -422,8 +422,8 @@ impl CuveeEngine {
     }
 
     /// Force quits each of `pids` that is still a leftover Wine process,
-    /// one result per pid in the order given. A pid that belongs to a
-    /// runner now is left running.
+    /// one result per pid in the order given. A pid that belongs to
+    /// an installed Wine is left running.
     pub fn force_quit_leftovers(&self, pids: Vec<u32>) -> Vec<QuitResult> {
         self.engine
             .force_quit_leftovers(&pids)
