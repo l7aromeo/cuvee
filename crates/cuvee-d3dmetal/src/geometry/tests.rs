@@ -17,10 +17,13 @@ fn head_len() -> usize {
     2 * size_of::<u32>()
 }
 
+/// Flags of a build: for fast tracing, and NVAPI's three for micromaps.
+const BUILD_FLAGS: u32 = 0x1c4;
+
 fn inputs(count: u32, layout: u32, stride: u32) -> BuildInputs {
     BuildInputs {
         kind: BOTTOM_LEVEL,
-        flags: 0x184,
+        flags: BUILD_FLAGS,
         count,
         layout,
         stride,
@@ -108,7 +111,10 @@ fn an_array_is_copied_at_d3dmetals_step_whatever_the_games_is() {
         let passed = plain.inputs();
         assert_eq!(passed.stride as usize, GEOMETRY_LEN);
         assert_eq!(passed.geometries, plain._copies.as_ptr().cast());
-        assert_eq!((passed.kind, passed.flags, passed.count), (1, 0x184, 2));
+        assert_eq!(
+            (passed.kind, passed.flags, passed.count),
+            (1, BUILD_FLAGS, 2)
+        );
     }
 }
 

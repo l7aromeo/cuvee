@@ -4,9 +4,11 @@
 //! micromaps, through NVAPI. D3DMetal has no such geometry and ends the
 //! game when it meets one. A micromap only says which parts of a triangle
 //! are see-through without asking the game's own shader, so leaving it out
-//! gives the same picture with more shader work. The library therefore
-//! passes the geometry on as plain triangles ([`geometry`]) and accepts the
-//! arrays that hold the micromaps without building them ([`micromaps`]).
+//! gives the same picture with more shader work. Geometry the game marks as
+//! opaque is the exception: its shader is never asked, so what the micromap
+//! made see-through turns solid. The library passes the geometry on as
+//! plain triangles ([`geometry`]) and accepts the arrays that hold the
+//! micromaps without building them ([`micromaps`]).
 //!
 //! Everything here is safe code on values and bytes; `cuvee-d3dmetal-shim`
 //! reads them from the game's memory and calls Apple's functions.

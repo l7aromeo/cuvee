@@ -3,7 +3,12 @@
 //! The game lists the geometries of an acceleration structure either one
 //! after another, at a step it chooses, or as a list of pointers. Geometry
 //! with a micromap starts with the same fields as plain triangles, so a copy
-//! of those fields with the other type says the same without the micromap.
+//! of those fields with the other type says the same without the micromap,
+//! unless the geometry is opaque (see [`Found::opaque`]).
+//!
+//! The build's flags go on as the game gave them. NVAPI adds three for
+//! micromaps, 0x40, 0x80 and 0x100, and D3DMetal ignores them: sizes, rays
+//! and later updates are the same with and without.
 
 #[cfg(test)]
 mod tests;
