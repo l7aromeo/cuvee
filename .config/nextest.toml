@@ -45,9 +45,9 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 # test in a fast module by its name. `ci` and `default` keep the order of
 # names.
 #
-# They are ended after three minutes rather than one. cargo-mutants counts
-# a suite that times out as a catch, so one of them ended only for being
-# slow would make a mutant no test notices read as caught. With four
+# They are ended after three minutes rather than one. One of them ended only
+# for being slow shows nothing about the mutant, and `just mutants` fails
+# then, although cargo-mutants counts it as caught. With four
 # mutants' suites at once they took up to 70 s on a 14-core Mac; the rest is
 # margin for the mutants' builds beside them and for CI's two jobs on three
 # cores. A mutant that hangs one of them is still ended; the fast tests keep

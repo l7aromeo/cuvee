@@ -1,6 +1,7 @@
 //! The repository's own chores, run through `just`.
 
 mod changelog;
+mod mutants;
 
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,9 @@ const USAGE: &str = "usage:
   xtask changelog check                      check every fragment in changelog.d
   xtask changelog assemble <version> <date>  move the fragments into CHANGELOG.md
   xtask changelog notes <version>            print the changelog's section for a version
+  xtask mutants mark <mutants.out>           print the folder's identity, before a run
+  xtask mutants check <mutants.out> [--since <mark>]
+                                             fail on a caught mutant whose log shows no failed test
   xtask sample-disk <scenario>               build a scenario's disk for sample mode
   xtask sample-disks                         build every scenario's disk";
 
@@ -49,6 +53,11 @@ fn run(root: &Path, args: &[&str]) -> Result<String, String> {
         ["changelog", "check"] => check(root),
         ["changelog", "assemble", version, date] => assemble(root, version, date),
         ["changelog", "notes", version] => notes(root, version),
+        ["mutants", "mark", folder] => mutants::mark(Path::new(folder)),
+        ["mutants", "check", folder] => mutants::check(root, Path::new(folder), None),
+        ["mutants", "check", folder, "--since", mark] => {
+            mutants::check(root, Path::new(folder), Some(mark))
+        }
         ["sample-disk", scenario] => sample_disk(scenario),
         ["sample-disks"] => sample_disks(),
         _ => Err(USAGE.to_owned()),
@@ -418,6 +427,32 @@ mod tests {
         for args in [&[][..], &["changelog"], &["changelog", "assemble", "0.2.0"]] {
             assert_eq!(run(repo.path(), args), Err(USAGE.to_owned()));
         }
+    }
+
+    #[test]
+    fn the_mutants_commands_reach_the_check() {
+        let repo = repo(&[]);
+        fs::create_dir(repo.path().join(".cargo")).unwrap();
+        fs::write(repo.path().join(mutants::LIST), "caught_by_time_re = []\n").unwrap();
+        let folder = repo.path().join("mutants.out");
+        let path = folder.to_str().unwrap();
+        assert_eq!(
+            run(repo.path(), &["mutants", "mark", path]),
+            Ok("none".to_owned())
+        );
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("outcomes.json"), r#"{"outcomes":[]}"#).unwrap();
+        assert_eq!(
+            run(repo.path(), &["mutants", "check", path]),
+            Ok(format!("0 caught mutants in {path}: 0 failed a test."))
+        );
+        let mark = run(repo.path(), &["mutants", "mark", path]).unwrap();
+        assert_eq!(
+            run(repo.path(), &["mutants", "check", path, "--since", &mark]),
+            Ok(format!(
+                "cargo-mutants tested no mutant, so there is nothing to check: {path} is the one from before this run."
+            ))
+        );
     }
 
     #[test]
