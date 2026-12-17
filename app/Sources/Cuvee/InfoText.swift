@@ -118,8 +118,9 @@ enum InfoText {
         and the game starts from there. Metal's own MTL_ settings are left out of that start, both \
         from the variables it passes and from the environment it hands on: with some, such as the \
         HUD's, Metal opens its shader cache before Cuvee can raise its limit. The game still gets \
-        them. Run with Options and Run Command start a game without its launcher app, so they \
-        are not affected.
+        them. Whether the switch is on or off, when the bottle turns Metal's HUD on, Cuvee's \
+        library starts it in the launcher app, where Metal would not. Run with Options and Run \
+        Command start a game without its launcher app, so they are not affected.
 
         Until a change is queued, the switch shows what the launcher holds now. Turning it off puts \
         CrossOver's own launcher back, as Restore Originals does, keeping WINELOADER hidden if it is. \

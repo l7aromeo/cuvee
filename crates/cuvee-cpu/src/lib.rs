@@ -23,6 +23,7 @@
 pub mod cpuid;
 pub mod debug;
 pub mod fault;
+pub mod hud;
 pub mod insn;
 pub mod memory;
 pub mod ray_tracing;
