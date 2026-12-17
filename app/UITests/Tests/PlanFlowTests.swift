@@ -102,7 +102,7 @@ final class PlanFlowTests: UITestCase {
         let picker = app.popUpButtons.identified(AccessibilityID.dxmtBuildPicker)
         app.buttons.labeled(Self.unpatched).click()
         XCTAssertTrue(picker.waitForExistence(timeout: Self.timeout))
-        picker.click()
+        clickInView(picker, in: app)
         let older = app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", "v0.74")).firstMatch
         XCTAssertTrue(older.waitForExistence(timeout: Self.timeout))
         older.click()
