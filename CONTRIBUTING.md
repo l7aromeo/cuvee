@@ -140,8 +140,8 @@ and CI's `ci` profile reports every failure instead. `cargo test` then runs
 the doc tests, which nextest cannot. CI runs the same recipe on every pull
 request on macos-15, the oldest macOS Cuvee runs on, then
 `just check-notices`. Once both pass, it mutation-tests the Rust lines the
-pull request changed, in three shards of two mutants at a time, dealt out
-in turn so that one file's mutants spread over all three. Beside them, it
+pull request changed, in six shards of two mutants at a time, dealt out
+in turn so that one file's mutants spread over all six. Beside them, it
 packs the DMG with `just dmg` and checks it with `just check-dmg`
 on the release job's image, xcode-27 with Xcode 27.2, then runs the UI
 tests on that app with `just ui-test`.

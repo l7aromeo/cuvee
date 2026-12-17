@@ -134,7 +134,8 @@ jobs:
   # mutant's tests take 40 to 90 s even under nextest's `mutants` profile, and
   # the unmutated tree takes 2.5 to 3.5 minutes to build and 2.5 to 3 to test,
   # against 11 s and about 30 s on a 14-core Mac. Each shard tests JOBS
-  # mutants at a time; at two, a shard of 196 mutants took about two hours.
+  # mutants at a time; at two, a shard of 186 mutants took 2 h 38 min and
+  # one of 185 ran out of its three hours.
   #
   # The mutants are dealt out round-robin, the first to shard 0, the second
   # to shard 1 and so on, rather than in consecutive slices: the mutants of
@@ -145,7 +146,7 @@ jobs:
   # most two at a time. They need only Rust and the system's hdiutil,
   # diskutil and codesign.
   mutants-shard:
-    name: Mutants on changed lines (shard ${{ matrix.shard }}/3)
+    name: Mutants on changed lines (shard ${{ matrix.shard }}/6)
     if: github.event_name == 'pull_request'
     needs: check
     runs-on: macos-15
@@ -154,14 +155,15 @@ jobs:
       # Every shard reports, so one failure shows all the missed mutants.
       fail-fast: false
       # macOS runners come about two at a time for this account, and a job
-      # that waits 15 minutes for one is cancelled. Capped at two, the third
-      # shard waits in the run's own queue instead, where nothing cancels it.
+      # that waits 15 minutes for one is cancelled. Capped at two, the other
+      # shards wait in the run's own queue instead, where nothing cancels
+      # them. An even number of shards leaves none to run alone.
       max-parallel: 2
       matrix:
         # 0 to SHARDS - 1.
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3, 4, 5]
     env:
-      SHARDS: 3
+      SHARDS: 6
       # Mutants a shard tests at a time, in place of `just mutants`' own
       # default. A macos-15 runner has 3 cores and 7 GB; cargo-mutants caps
       # its jobs together at the core count, and each job keeps its own copy
