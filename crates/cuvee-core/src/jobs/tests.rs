@@ -1854,7 +1854,11 @@ struct Videos {
 impl Videos {
     fn new() -> Videos {
         let job = Job::new();
-        crate::video_decoder::testing::put_in(&job.app, true);
+        // An arm64 build Cuvee does not know, left as shipped beside the
+        // two it changes.
+        let unknown = crate::video_decoder::testing::unknown(crate::pe::testing::ARM64);
+        crate::video_decoder::testing::put_in(&job.app, false);
+        crate::video_decoder::testing::put(&job.app, "aarch64-windows", &unknown);
         crate::gst_plugin::testing::put_launcher(&job.app);
         let bundled = job
             .dir

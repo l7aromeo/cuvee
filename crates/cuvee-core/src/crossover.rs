@@ -401,7 +401,6 @@ impl CrossOverInstall {
         };
         let launcher = self.launcher_env_files(paths);
         let [i386, x86_64, arm64] = WINDOWS_DIRS;
-        // The arm64 DLL holds the code twice, in shapes not read yet.
         let others = [
             OtherDll {
                 kind: i386.2,
@@ -409,7 +408,7 @@ impl CrossOverInstall {
             },
             OtherDll {
                 kind: arm64.2,
-                target: target(arm64, Vec::new()),
+                target: target(arm64, sites::arm64()),
             },
         ];
         Decoder {

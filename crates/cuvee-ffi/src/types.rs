@@ -743,8 +743,8 @@ pub struct Runner {
     pub ray_tracing: Option<RayTracing>,
     /// State of the switch that fixes in-game videos: "winegstreamer.dll
     /// (x86_64)", then "(i386)" and "(arm64)" when present, then "WMV and
-    /// WMA decoder" and "bin/wine (WMV and WMA decoder)". One of those two
-    /// builds that Cuvee does not know yet is left as shipped: it reads as
+    /// WMA decoder" and "bin/wine (WMV and WMA decoder)". An i386 or arm64
+    /// build that Cuvee does not know yet is left as shipped: it reads as
     /// unrecognised with a note saying so, and the summary leaves it out.
     /// The decoder's two rows are left out the same way, with a note, when
     /// that part is left as it is. Absent for Yaagl.
