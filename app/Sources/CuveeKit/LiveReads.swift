@@ -11,10 +11,11 @@ extension AppModel {
         !run.isRunning && !detection.isLoading
     }
 
-    /// Reads again whether each runner runs, and nothing else of it; the
-    /// leftover processes too while a page lists them, so the note goes
-    /// once they end. A runner no longer there makes the runners and bottles
-    /// listed again. Returns the runners that ran before and do not now.
+    /// Reads again whether each runner runs, and nothing else of it but the
+    /// crash handlers closed games left on it; the leftover processes too
+    /// while a page lists them, so the note goes once they end. A runner no
+    /// longer there makes the runners and bottles listed again. Returns the
+    /// runners that ran before and do not now.
     @discardableResult
     func rereadRunning() async -> Set<URL> {
         guard canReadAgain, !runners.isEmpty else { return [] }
@@ -23,6 +24,7 @@ extension AppModel {
         var stopped: Set<URL> = []
         var gone = false
         for found in read {
+            crashHandlers.take(found)
             guard let index = runners.firstIndex(where: { $0.path == found.runner }) else { continue }
             guard let blockers = found.blockers else {
                 gone = true

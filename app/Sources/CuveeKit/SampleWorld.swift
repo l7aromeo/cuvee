@@ -192,6 +192,10 @@ public actor SampleWorld: PatchEngine {
         await engine.forceQuitLeftovers(pids)
     }
 
+    public func forceQuitHandlers(runner: URL, _ handlers: [LeftHandler]) async -> [ForceQuitResult] {
+        await engine.forceQuitHandlers(runner: runner, handlers)
+    }
+
     public func listDXMTBuilds() async throws -> DXMTListing {
         try await engine.listDXMTBuilds()
     }

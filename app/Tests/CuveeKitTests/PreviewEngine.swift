@@ -88,6 +88,15 @@ public actor PreviewEngine: PatchEngine {
     var leftovers: [WineProcess]
     /// Leftovers a Force Quit cannot end, to show that path.
     var unkillable: Set<UInt32>
+    /// Crash handlers closed games left on each runner, as reads of running
+    /// state list them.
+    var handlers: [URL: [LeftHandler]] = [:]
+    /// The runners whose handlers alone keep them running.
+    var onlyHandlers: Set<URL> = []
+    /// What a Force Quit answers for a handler's pid instead of ending it.
+    var handlerAnswers: [UInt32: ForceQuitResult.Outcome] = [:]
+    /// Each Force Quit of handlers asked for, with its runner, in order.
+    var handlerQuits: [(runner: URL, handlers: [LeftHandler])] = []
     private let builds: [DXMTBuild]
     /// Why DXMT's builds cannot be listed, as the engine says it; nil when
     /// they can.
@@ -303,7 +312,8 @@ public actor PreviewEngine: PatchEngine {
     public func running(_ urls: [URL]) async -> [RunningRead] {
         urls.map { url in
             RunningRead(
-                runner: url, blockers: runners.first { $0.path == url }?.blockers.filter(\.kind.isAboutRunning))
+                runner: url, blockers: runners.first { $0.path == url }?.blockers.filter(\.kind.isAboutRunning),
+                handlers: handlers[url] ?? [], onlyHandlers: onlyHandlers.contains(url))
         }
     }
 
@@ -339,6 +349,20 @@ public actor PreviewEngine: PatchEngine {
             }
             leftovers.removeAll { $0.pid == pid }
             return ForceQuitResult(pid: pid, .quit)
+        }
+    }
+
+    /// Ends each handler still listed on `runner`, unless
+    /// ``handlerAnswers`` says otherwise for its pid.
+    public func forceQuitHandlers(runner: URL, _ listed: [LeftHandler]) async -> [ForceQuitResult] {
+        handlerQuits.append((runner, listed))
+        return listed.map { handler in
+            if let answer = handlerAnswers[handler.pid] { return ForceQuitResult(pid: handler.pid, answer) }
+            guard handlers[runner]?.contains(handler) == true else {
+                return ForceQuitResult(pid: handler.pid, .gone("pid \(handler.pid) had already ended."))
+            }
+            handlers[runner]?.removeAll { $0 == handler }
+            return ForceQuitResult(pid: handler.pid, .quit)
         }
     }
 

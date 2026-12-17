@@ -3,12 +3,13 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use crate::app_management;
 use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
 use crate::bottle::{self, Bottle, BottleChange, SwitchStep};
+use crate::crash_handlers::{self, LeftHandler};
 use crate::crossover::{
     self, CrossOverInstall, GptkDir, ProcessProbe, Ps, QuitOutcome, QuitResult, SampleProcesses,
     WineProcess,
@@ -70,8 +71,54 @@ struct Asked {
     pid: u32,
     /// Its name, when the listing before the signal showed it.
     name: Option<String>,
-    /// What `kill` said, when it was a leftover and so was signalled.
-    kill: Option<std::result::Result<(), String>>,
+    /// What `kill` said when it was signalled, or else what that came to.
+    sent: std::result::Result<std::result::Result<(), String>, QuitOutcome>,
+}
+
+/// Whether one runner runs now, read without its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerRunning {
+    pub path: PathBuf,
+    /// Its blockers for its app, launcher or Wine running; none at all
+    /// when no runner is at the path any more.
+    pub blockers: Option<Vec<Blocker>>,
+    /// Crash handlers closed games left running on its Wine.
+    pub handlers: Vec<LeftHandler>,
+    /// The handlers are all that keeps it in use: once they end, the rest
+    /// ends with them.
+    pub only_handlers: bool,
+}
+
+/// Those of `listed` whose Wine has been removed.
+fn leftovers(listed: Vec<WineProcess>) -> Vec<WineProcess> {
+    listed
+        .into_iter()
+        .filter(WineProcess::left_behind)
+        .collect()
+}
+
+/// A runner whose running programs are watched.
+enum Watched {
+    CrossOver(CrossOverInstall),
+    Yaagl(YaaglInstall),
+}
+
+impl Watched {
+    /// Its blockers for its app, launcher or Wine running.
+    fn running(&self, paths: &Paths, processes: &dyn ProcessProbe) -> Vec<Blocker> {
+        match self {
+            Watched::CrossOver(install) => install.running(processes),
+            Watched::Yaagl(install) => install.running(paths, processes),
+        }
+    }
+
+    /// Those of `executables` that are its own programs.
+    fn own(&self, paths: &Paths, executables: &[PathBuf]) -> Vec<PathBuf> {
+        match self {
+            Watched::CrossOver(install) => install.own(executables),
+            Watched::Yaagl(install) => install.own(paths, executables),
+        }
+    }
 }
 
 /// A runner a job works on, with what it needs, checked.
@@ -168,6 +215,9 @@ pub struct Engine {
     libraries: [Option<PathBuf>; 2],
     /// What tells whether Metal's shader limit can be raised.
     shader_probe: Box<dyn Probe>,
+    /// The open files of every process, as the last check of what runs
+    /// listed them for a crash handler.
+    open_files: Mutex<crash_handlers::Held>,
 }
 
 /// Where a sample disk holds the app's library for `arch`, laid out as in
@@ -190,6 +240,7 @@ impl Engine {
             signer: Box::new(Codesign),
             checker: Box::new(PerlCheck),
             processes: Box::new(Ps),
+            open_files: Mutex::default(),
             apple: AppleClient::new(),
             github: GithubClient::new(),
             key_store: None,
@@ -1065,36 +1116,78 @@ impl Engine {
     }
 
     /// Whether each runner at `paths` runs now: the blockers a check of the
-    /// disk gives it for its app, launcher or Wine running, and only those.
-    /// It reads none of a runner's patched files, and lists the processes
-    /// once for all of them, so the window can ask often. `None` for a path
-    /// that holds no runner any more.
-    pub fn running(&self, paths: &[PathBuf]) -> Vec<(PathBuf, Option<Vec<Blocker>>)> {
-        let processes = crossover::ReadOnce::new(self.processes.as_ref());
+    /// disk gives it for its app, launcher or Wine running, and only those,
+    /// with the crash handlers left running on its Wine. It reads none of a
+    /// runner's patched files, and lists the processes once for all of
+    /// them, so the window can ask often. The open files of every process,
+    /// which only a possible handler needs, come from an earlier read while
+    /// the runners' own programs and the Windows processes are the same,
+    /// for up to [`REUSE_OPEN_FILES`](crate::REUSE_OPEN_FILES).
+    pub fn running(&self, paths: &[PathBuf]) -> Vec<RunnerRunning> {
+        let watched: Vec<Option<Watched>> = paths.iter().map(|path| self.watched(path)).collect();
+        let own = |all: &[PathBuf]| -> Vec<PathBuf> {
+            watched
+                .iter()
+                .flatten()
+                .flat_map(|runner| runner.own(&self.paths, all))
+                .collect()
+        };
+        let fresh = crossover::ReadOnce::new(self.processes.as_ref());
+        let reusing = crash_handlers::Reusing::new(&fresh, &self.open_files, Instant::now(), &own);
+        let processes = crossover::ReadOnce::new(&reusing);
         paths
             .iter()
-            .map(|path| {
-                // A path the engine may not read holds no runner it knows.
-                if self.admit([path.as_path()]).is_err() {
-                    return (path.clone(), None);
-                }
-                let blockers = match yaagl::inspect(path) {
-                    Some(yaagl) => Some(yaagl.running(&self.paths, &processes)),
-                    None => crossover::inspect(path)
-                        .ok()
-                        .map(|install| install.running(&processes)),
+            .zip(&watched)
+            .map(|(path, runner)| {
+                let Some(runner) = runner else {
+                    return RunnerRunning {
+                        path: path.clone(),
+                        blockers: None,
+                        handlers: Vec::new(),
+                        only_handlers: false,
+                    };
                 };
-                (path.clone(), blockers)
+                let handlers = crash_handlers::left(path, self.paths.caches.as_deref(), &processes);
+                let executables = processes
+                    .executables()
+                    .ok()
+                    .map(|all| runner.own(&self.paths, &all));
+                let wine: Vec<WineProcess> = processes
+                    .wine_processes()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|process| process.uses(path))
+                    .collect();
+                RunnerRunning {
+                    path: path.clone(),
+                    blockers: Some(runner.running(&self.paths, &processes)),
+                    only_handlers: crash_handlers::only_handlers(
+                        &handlers,
+                        executables.as_deref(),
+                        &wine,
+                    ),
+                    handlers,
+                }
             })
             .collect()
     }
 
-    /// Windows processes still running whose open files are under no
-    /// CrossOver or Yaagl folder Cuvee finds, such as ones left behind by a
-    /// runner since removed. None when the processes cannot be listed; the
-    /// check before a job reports that.
+    /// The runner at `path`, read only far enough to tell what runs from
+    /// it; `None` where the engine knows none or may not read.
+    fn watched(&self, path: &Path) -> Option<Watched> {
+        self.admit([path]).ok()?;
+        match yaagl::inspect(path) {
+            Some(yaagl) => Some(Watched::Yaagl(yaagl)),
+            None => crossover::inspect(path).ok().map(Watched::CrossOver),
+        }
+    }
+
+    /// Windows processes still running on a Wine that has been removed, as
+    /// ones a CrossOver left behind that is deleted or in the Trash. None
+    /// when the processes cannot be listed; the check before a job reports
+    /// that.
     pub fn leftover_wine_processes(&self) -> Vec<WineProcess> {
-        self.leftovers(self.processes.wine_processes().unwrap_or_default())
+        leftovers(self.processes.wine_processes().unwrap_or_default())
     }
 
     /// Bytes the GPTK images and DXMT builds kept for reuse take.
@@ -1108,22 +1201,12 @@ impl Engine {
         downloads::clear(&self.paths)
     }
 
-    /// Those of `listed` with no file open under a runner Cuvee finds.
-    fn leftovers(&self, listed: Vec<WineProcess>) -> Vec<WineProcess> {
-        let mut known: Vec<PathBuf> = self.find_crossover().into_iter().map(|i| i.app).collect();
-        known.extend(self.find_yaagl().into_iter().map(|y| y.dir));
-        listed
-            .into_iter()
-            .filter(|process| !known.iter().any(|dir| process.uses(dir)))
-            .collect()
-    }
-
     /// Force Quits each of `pids` that is still a leftover Wine process,
     /// one result per pid in the order given, a repeated pid once.
     ///
     /// The processes are listed again first and only a pid that is a
-    /// leftover now is signalled: one reused since by a runner's process,
-    /// or by a process that is no Wine's, is never touched. Each one
+    /// leftover now is signalled: one reused since by a process of an
+    /// installed Wine, or by one that is no Wine's, is never touched. Each one
     /// signalled is then looked for until it is gone.
     pub fn force_quit_leftovers(&self, pids: &[u32]) -> Vec<QuitResult> {
         let mut seen = BTreeSet::new();
@@ -1152,7 +1235,7 @@ impl Engine {
                     .collect();
             }
         };
-        let leftovers = self.leftovers(listed.clone());
+        let leftovers = leftovers(listed.clone());
         let named = |pid: u32, among: &[WineProcess]| {
             among
                 .iter()
@@ -1165,18 +1248,100 @@ impl Engine {
                 Some(name) => Asked {
                     pid,
                     name: Some(name),
-                    kill: Some(self.processes.force_quit(pid)),
+                    sent: Ok(self.processes.force_quit(pid)),
                 },
-                None => Asked {
-                    pid,
-                    name: named(pid, &listed),
-                    kill: None,
-                },
+                None => {
+                    let name = named(pid, &listed);
+                    Asked {
+                        pid,
+                        sent: Err(if name.is_some() {
+                            QuitOutcome::NotLeftover
+                        } else {
+                            QuitOutcome::Gone
+                        }),
+                        name,
+                    }
+                }
             })
             .collect();
+        self.ended(sent)
+    }
+
+    /// Force Quits each of `handlers` that the runner at `runner` still has
+    /// left running, as [`Self::running`] listed them: one result per pid
+    /// in the order given, a repeated pid once.
+    ///
+    /// The processes are listed again first and the same rules applied: a
+    /// pid is signalled only while it is still that handler of that game,
+    /// on that runner, its game closed and its cache held by no other
+    /// program. Each one signalled is then looked for until it is gone.
+    pub fn force_quit_handlers(&self, runner: &Path, handlers: &[LeftHandler]) -> Vec<QuitResult> {
+        let mut seen = BTreeSet::new();
+        let handlers: Vec<&LeftHandler> = handlers.iter().filter(|h| seen.insert(h.pid)).collect();
+        if handlers.is_empty() {
+            return Vec::new();
+        }
+        let processes = crossover::ReadOnce::new(self.processes.as_ref());
+        let listed = match (self.watched(runner), &self.paths.caches) {
+            (None, _) => Err(format!(
+                "no runner Cuvee knows is at {} any more",
+                runner.display()
+            )),
+            (Some(_), None) => Err("the folder macOS keeps shaders in is not known".to_owned()),
+            (Some(_), Some(caches)) => processes
+                .wine_processes()
+                .map(|listed| (caches, listed))
+                .map_err(|why| format!("the Wine processes could not be listed ({why})")),
+        };
+        let sent = handlers
+            .into_iter()
+            .map(|asked| {
+                let label = QuitResult::label(asked.pid, Some(&asked.name));
+                let left = |why: String| QuitOutcome::LeftRunning {
+                    why: format!("{label} was left running: {why}."),
+                };
+                let (caches, listed) = match &listed {
+                    Ok(listing) => listing,
+                    Err(why) => {
+                        return Asked {
+                            pid: asked.pid,
+                            name: Some(asked.name.clone()),
+                            sent: Err(left(why.clone())),
+                        };
+                    }
+                };
+                let Some(process) = listed.iter().find(|p| p.pid == asked.pid) else {
+                    return Asked {
+                        pid: asked.pid,
+                        name: Some(asked.name.clone()),
+                        sent: Err(QuitOutcome::Gone),
+                    };
+                };
+                let sent = match crash_handlers::judge(process, runner, caches, listed, &processes)
+                {
+                    Ok(now) if now == *asked => Ok(self.processes.force_quit(asked.pid)),
+                    Ok(_) => Err(left(format!(
+                        "it is no longer the crash handler of {} that was listed",
+                        asked.game
+                    ))),
+                    Err(why) => Err(left(why)),
+                };
+                Asked {
+                    pid: asked.pid,
+                    name: Some(asked.name.clone()),
+                    sent,
+                }
+            })
+            .collect();
+        self.ended(sent)
+    }
+
+    /// What came of each of `sent`: those signalled are looked for until
+    /// they are gone.
+    fn ended(&self, sent: Vec<Asked>) -> Vec<QuitResult> {
         let signalled: Vec<u32> = sent
             .iter()
-            .filter(|asked| asked.kill.is_some())
+            .filter(|asked| asked.sent.is_ok())
             .map(|asked| asked.pid)
             .collect();
         let still = if signalled.is_empty() {
@@ -1185,17 +1350,16 @@ impl Engine {
             self.still_running(&signalled)
         };
         sent.into_iter()
-            .map(|Asked { pid, name, kill }| {
+            .map(|Asked { pid, name, sent }| {
                 let label = QuitResult::label(pid, name.as_deref());
-                let outcome = match (kill, &still) {
-                    (None, _) if name.is_some() => QuitOutcome::NotLeftover,
-                    (None, _) => QuitOutcome::Gone,
-                    (Some(_), Err(why)) => QuitOutcome::Failed {
+                let outcome = match (sent, &still) {
+                    (Err(outcome), _) => outcome,
+                    (Ok(_), Err(why)) => QuitOutcome::Failed {
                         why: format!(
                             "{label} was sent Force Quit, but whether it ended could not be checked ({why})."
                         ),
                     },
-                    (Some(kill), Ok(still)) => match (kill, still.contains(&pid)) {
+                    (Ok(kill), Ok(still)) => match (kill, still.contains(&pid)) {
                         (Ok(()), false) => QuitOutcome::Quit,
                         // kill found no such process: it ended on its own.
                         (Err(_), false) => QuitOutcome::Gone,

@@ -125,7 +125,8 @@ public struct BackendEngine: PatchEngine {
         return (read ?? []).map { found in
             RunningRead(
                 runner: Self.url(of: found.path),
-                blockers: found.blockers?.map(Self.blocker))
+                blockers: found.blockers?.map(Self.blocker),
+                handlers: found.handlers.map(Self.handler), onlyHandlers: found.onlyHandlers)
         }
     }
 
@@ -157,6 +158,17 @@ public struct BackendEngine: PatchEngine {
         // moment; a missing engine ends nothing.
         let ended = try? await call { engine in engine.forceQuitLeftovers(pids: pids).map(Self.quitResult) }
         return ended ?? pids.map { ForceQuitResult(pid: $0, .failed(cannotForceQuit)) }
+    }
+
+    public func forceQuitHandlers(runner: URL, _ handlers: [CuveeKit.LeftHandler]) async -> [ForceQuitResult] {
+        let path = Self.path(of: runner)
+        let listed = handlers.map { CuveeBackend.LeftHandler(pid: $0.pid, name: $0.name, game: $0.game) }
+        // The engine lists the processes again and checks each handler
+        // before it ends it; a missing engine ends nothing.
+        let ended = try? await call { engine in
+            engine.forceQuitHandlers(runner: path, handlers: listed).map(Self.quitResult)
+        }
+        return ended ?? handlers.map { ForceQuitResult(pid: $0.pid, .failed(cannotForceQuit)) }
     }
 
     public func keptDownloadsSize() async throws -> UInt64 {
@@ -241,7 +253,12 @@ public struct BackendEngine: PatchEngine {
         case .gone: ForceQuitResult(pid: result.pid, .gone(result.message))
         case .notLeftover: ForceQuitResult(pid: result.pid, .notLeftover(result.message))
         case .failed: ForceQuitResult(pid: result.pid, .failed(result.message))
+        case .leftRunning: ForceQuitResult(pid: result.pid, .leftRunning(result.message))
         }
+    }
+
+    static func handler(_ handler: CuveeBackend.LeftHandler) -> CuveeKit.LeftHandler {
+        CuveeKit.LeftHandler(pid: handler.pid, name: handler.name, game: handler.game)
     }
 
     static func process(_ process: CuveeBackend.WineProcess) -> WineProcess {

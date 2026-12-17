@@ -289,3 +289,15 @@ private struct MadeUpRefusal: LocalizedError {
     let engine = BackendEngine(vault: setup.vault()) { _ in throw MadeUpRefusal() }
     await #expect(throws: CuveeKit.EngineError.failed("made-up refusal")) { try await engine.listRunners() }
 }
+
+@Test func anEngineThatCannotStartEndsNoProcess() async {
+    let setup = Setup()
+    let engine = BackendEngine(vault: setup.vault()) { _ in throw MadeUpRefusal() }
+    let runner = URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory)
+    let handler = CuveeKit.LeftHandler(pid: 2, name: "crashpad_handler.exe", game: "Game.exe")
+    #expect(await engine.forceQuitLeftovers([1]) == [ForceQuitResult(pid: 1, .failed(cannotForceQuit))])
+    #expect(
+        await engine.forceQuitHandlers(runner: runner, [handler]) == [
+            ForceQuitResult(pid: 2, .failed(cannotForceQuit))
+        ])
+}

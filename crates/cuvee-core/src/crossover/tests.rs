@@ -361,8 +361,12 @@ fn windows_processes_are_told_by_their_drive_path() {
     assert_eq!(
         windows_processes(ps),
         vec![
-            (2535, "winedevice.exe".to_owned()),
-            (7, "Game.EXE".to_owned())
+            (
+                2535,
+                r"C:\windows\system32\winedevice.exe".to_owned(),
+                "winedevice.exe".to_owned()
+            ),
+            (7, r"c:\games\Game.EXE".to_owned(), "Game.EXE".to_owned())
         ]
     );
 }
@@ -453,6 +457,52 @@ fn ps_and_lsof_list_windows_processes() {
     assert!(found.iter().all(|p| p.pid > 0 && !p.name.is_empty()));
 }
 
+#[test]
+fn a_running_process_is_followed_as_its_wine_is_moved_and_deleted() {
+    use std::os::unix::process::CommandExt;
+    let dir = tempdir();
+    // Letters `ps` and `lsof` write as they are only in a UTF-8 language.
+    let folder = dir.path().canonicalize().unwrap().join("Für Spiele 日本");
+    let app = folder.join("CrossOver.app");
+    let unix = app.join(SHARED_SUPPORT).join("lib/wine/x86_64-unix");
+    fs::create_dir_all(&unix).unwrap();
+    let ntdll = unix.join(NTDLL);
+    fs::write(&ntdll, b"made up").unwrap();
+    // `ps` gives a program the name it was started under, as Wine's has.
+    let child = Child(
+        Command::new("/bin/sleep")
+            .arg0("C:\\Spiele\\für zwei.exe")
+            .arg("30")
+            .stdin(fs::File::open(&ntdll).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let listed = || {
+        let pid = child.0.id();
+        let found = Ps.wine_processes().unwrap();
+        found.into_iter().find(|p| p.pid == pid).unwrap()
+    };
+    let running = listed();
+    assert_eq!(running.name, "für zwei.exe");
+    assert!(running.files.contains(&ntdll), "{:?}", running.files);
+    assert!(running.uses(&app));
+    assert!(!running.left_behind(), "its Wine is there");
+
+    let trash = folder.join(".Trash");
+    fs::create_dir(&trash).unwrap();
+    fs::rename(&app, trash.join("CrossOver.app")).unwrap();
+    let trashed = listed();
+    assert!(trashed.uses(&trash), "{:?}", trashed.files);
+    assert!(trashed.left_behind(), "its Wine is in the Trash");
+
+    fs::rename(trash.join("CrossOver.app"), &app).unwrap();
+    assert!(!listed().left_behind(), "its Wine was put back");
+    fs::remove_dir_all(&app).unwrap();
+    let deleted = listed();
+    assert!(deleted.files.contains(&ntdll), "{:?}", deleted.files);
+    assert!(deleted.left_behind(), "its Wine is deleted");
+}
+
 /// What a command printed, and the code it exited with.
 fn ran(code: i32, stdout: &str, stderr: &str) -> std::result::Result<Output, String> {
     use std::os::unix::process::ExitStatusExt;
@@ -498,6 +548,7 @@ fn lsof_is_asked_for_each_windows_process_s_files() {
             WineProcess {
                 pid: 2535,
                 name: "winedevice.exe".into(),
+                path: r"C:\windows\system32\winedevice.exe".into(),
                 files: vec![PathBuf::from(
                     "/Apps/CrossOver.app/lib/wine/x86_64-windows/apisetschema.dll"
                 )],
@@ -505,6 +556,7 @@ fn lsof_is_asked_for_each_windows_process_s_files() {
             WineProcess {
                 pid: 2540,
                 name: "explorer.exe".into(),
+                path: r"C:\windows\explorer.exe".into(),
                 files: Vec::new(),
             },
         ]
@@ -528,6 +580,68 @@ fn lsof_failing_for_a_process_that_ended_keeps_the_others_files() {
 fn lsof_that_fails_printing_nothing_is_an_error() {
     let found = listed_wine_processes(|| ran(0, PS_TWO, ""), |_| ran(1, "", "lsof: denied\n"));
     assert_eq!(found, Err("lsof: denied".into()));
+}
+
+#[test]
+fn lsof_of_every_process_gives_each_one_s_files() {
+    let found = listed_open_files(ran(0, "p1\nn/a/b\nn/a/c\np2\nn/d\n", "")).unwrap();
+    assert_eq!(
+        found,
+        OpenFiles::from([
+            (1, vec![PathBuf::from("/a/b"), PathBuf::from("/a/c")]),
+            (2, vec![PathBuf::from("/d")])
+        ])
+    );
+}
+
+/// A listing cut short may leave out the one process that holds a cache.
+#[test]
+fn lsof_of_every_process_that_fails_is_an_error_whatever_it_printed() {
+    let found = listed_open_files(ran(1, "p1\nn/a\n", "lsof: gone\n"));
+    assert_eq!(found, Err("lsof: gone".into()));
+}
+
+#[test]
+fn lsof_of_every_process_failing_silently_says_how_it_exited() {
+    let why = listed_open_files(ran(3, "", "")).unwrap_err();
+    assert!(why.starts_with("lsof failed ("), "{why}");
+    assert!(why.contains('3'), "{why}");
+}
+
+#[test]
+fn lsof_of_every_process_that_cannot_start_says_so() {
+    let found = listed_open_files(Err("lsof could not be started: denied".into()));
+    assert_eq!(found, Err("lsof could not be started: denied".into()));
+}
+
+#[test]
+fn reading_once_lists_every_process_s_open_files_once() {
+    struct Counted(std::sync::atomic::AtomicUsize);
+    impl ProcessProbe for Counted {
+        fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
+            Ok(Vec::new())
+        }
+        fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
+            Ok(Vec::new())
+        }
+        fn force_quit(&self, _: u32) -> std::result::Result<(), String> {
+            Ok(())
+        }
+        fn open_files(&self) -> std::result::Result<OpenFiles, String> {
+            let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(OpenFiles::from([(1, vec![PathBuf::from(format!("/{n}"))])]))
+        }
+    }
+    let probe = Counted(std::sync::atomic::AtomicUsize::new(0));
+    let once = ReadOnce::new(&probe);
+    let first = once.open_files();
+    assert_eq!(once.open_files(), first);
+    assert_eq!(probe.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_probe_that_cannot_list_every_process_s_open_files_says_so() {
+    assert!(Running(Ok(Vec::new())).open_files().is_err());
 }
 
 #[test]
@@ -585,6 +699,11 @@ fn on_a_sample_disk_no_process_of_this_mac_is_listed_or_ended() {
         "{listing}"
     );
     let listing = Ps.wine_processes().unwrap_err();
+    assert!(
+        listing.contains("no process of this Mac is listed"),
+        "{listing}"
+    );
+    let listing = Ps.open_files().unwrap_err();
     assert!(
         listing.contains("no process of this Mac is listed"),
         "{listing}"

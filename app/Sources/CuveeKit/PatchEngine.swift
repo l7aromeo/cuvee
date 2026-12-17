@@ -299,14 +299,14 @@ public protocol PatchEngine: Sendable {
     /// and each tells games what its own Wine and backends do.
     func gamesSee(bottle: URL, runner: URL, card: Card) async throws -> GamesSee
 
-    /// Windows processes still running from no runner the engine finds.
+    /// Windows processes still running on a Wine that has been removed.
     /// Empty when there are none or they cannot be listed.
     func leftoverWineProcesses() async -> [WineProcess]
 
     /// Whether each runner at `runners` runs now, read without its files so
     /// it can be asked often: its blockers of the kinds
     /// ``Blocker/Kind/isAboutRunning``, or nil for a path that holds no
-    /// runner any more.
+    /// runner any more, and the crash handlers closed games left on it.
     func running(_ runners: [URL]) async -> [RunningRead]
 
     /// The folders the engine reads runners and bottles from, to watch for
@@ -325,6 +325,10 @@ public protocol PatchEngine: Sendable {
 
     /// Ends these leftover processes, each only while it still is one.
     func forceQuitLeftovers(_ pids: [UInt32]) async -> [ForceQuitResult]
+    /// Ends these crash handlers, which ``running(_:)`` listed for the
+    /// runner at `runner`, each only while it still is the handler of that
+    /// closed game on that runner. One result for each pid, in order.
+    func forceQuitHandlers(runner: URL, _ handlers: [LeftHandler]) async -> [ForceQuitResult]
     /// Bytes the GPTK images and DXMT builds kept for reuse take.
     func keptDownloadsSize() async throws -> UInt64
     /// Removes every GPTK image and DXMT build kept for reuse, and returns
@@ -399,6 +403,10 @@ extension PatchEngine {
         pids.map { ForceQuitResult(pid: $0, .failed(cannotForceQuit)) }
     }
 
+    public func forceQuitHandlers(runner: URL, _ handlers: [LeftHandler]) async -> [ForceQuitResult] {
+        handlers.map { ForceQuitResult(pid: $0.pid, .failed(cannotForceQuit)) }
+    }
+
     /// By default an engine keeps no downloads.
     public func keptDownloadsSize() async throws -> UInt64 { 0 }
 
@@ -430,10 +438,18 @@ public struct RunningRead: Sendable, Equatable {
     public let runner: URL
     /// Nil when no runner is at ``runner`` any more.
     public let blockers: [Blocker]?
+    /// Crash handlers closed games left running on it; empty when the
+    /// processes could not all be listed.
+    public let handlers: [LeftHandler]
+    /// True when the handlers, with Wine's own servers and services, are
+    /// all that keeps the runner running.
+    public let onlyHandlers: Bool
 
-    public init(runner: URL, blockers: [Blocker]?) {
+    public init(runner: URL, blockers: [Blocker]?, handlers: [LeftHandler] = [], onlyHandlers: Bool = false) {
         self.runner = runner
         self.blockers = blockers
+        self.handlers = handlers
+        self.onlyHandlers = onlyHandlers
     }
 }
 

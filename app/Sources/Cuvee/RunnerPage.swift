@@ -497,7 +497,7 @@ struct AppManagementWarning: View {
     }
 }
 
-/// The note on Wine processes a removed CrossOver left running, with the
+/// The note on Wine processes a removed runner left running, with the
 /// button that ends exactly those, and why any could not be ended.
 struct LeftoverWarning: View {
     let model: AppModel
@@ -520,6 +520,38 @@ struct LeftoverWarning: View {
                 }
             }
             ForEach(model.forceQuitFailures(of: listed), id: \.self) { failure in
+                Text(failure).font(PageType.secondary).foregroundStyle(.orange)
+            }
+        }
+    }
+}
+
+/// The note on crash handlers closed games left running on a runner, with
+/// the one button that ends exactly those, without asking, and why any
+/// could not be ended.
+struct HandlerWarning: View {
+    let model: AppModel
+    let runner: Runner
+    let text: String
+
+    var body: some View {
+        let listed = model.handlers(shownOn: runner)
+        PageWarning(text: text) {
+            HStack(spacing: 8) {
+                Button("Force Quit") {
+                    Task { await model.forceQuit(listed, on: runner) }
+                }
+                .controlSize(.small)
+                .disabled(model.isForceQuitting || model.run.isRunning)
+                .help(
+                    listed.count == 1
+                        ? "Ends only this crash handler, without asking it to quit first."
+                        : "Ends only these crash handlers, without asking them to quit first.")
+                if model.isForceQuitting {
+                    ProgressView().controlSize(.small).accessibilityLabel("Force quitting")
+                }
+            }
+            ForEach(model.handlerFailures(of: runner), id: \.self) { failure in
                 Text(failure).font(PageType.secondary).foregroundStyle(.orange)
             }
         }
@@ -582,6 +614,8 @@ private struct RunnerNoteView: View {
             AppManagementWarning(model: model, text: text)
         case .blocker(let text):
             PageWarning(text: text)
+        case .handlers(let text):
+            HandlerWarning(model: model, runner: runner, text: text)
         case .leftover(let text):
             LeftoverWarning(model: model, processes: model.leftovers(shownOn: runner), text: text)
         }

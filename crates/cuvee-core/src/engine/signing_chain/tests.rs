@@ -53,6 +53,7 @@ impl ProcessProbe for Running {
             .map(|(pid, dir)| WineProcess {
                 pid: u32::try_from(pid).unwrap() + 100,
                 name: "Game.exe".into(),
+                path: r"C:\Game\Game.exe".into(),
                 files: vec![dir.join("drive_c/Game/Game.exe")],
             })
             .collect())

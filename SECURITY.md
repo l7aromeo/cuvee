@@ -4,8 +4,8 @@ Cuvee rewrites binaries of other apps on your Mac and re-signs them. It
 adds its own root certificate to CrossOver bottles and signs the DLLs it
 puts there with a key sealed in its secrets file, whose own key only your
 Keychain holds. It downloads software, holds an Apple Developer sign-in,
-updates itself at every launch and can end leftover Wine processes. A flaw
-in any of those matters.
+updates itself at every launch and can end leftover Wine processes and the
+crash handlers closed games leave running. A flaw in any of those matters.
 
 ## Report a vulnerability
 
@@ -50,7 +50,7 @@ Fixes go into the next release. Only the latest release is supported.
 - Updates: anything that gets an update installed without a signature from
   Cuvee's update key, or a list of releases the key did not sign.
 - Force Quit: anything that makes Cuvee end a process that is not a
-  leftover Wine process.
+  leftover Wine process or the crash handler of a closed game.
 - The release builds and the workflow that makes them.
 
 Out of scope: that a patched runner no longer carries its vendor's code

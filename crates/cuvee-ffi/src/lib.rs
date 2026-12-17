@@ -30,9 +30,9 @@ pub use types::{
     DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
     FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkBottles, GptkFolder,
     GptkInstallResult, GptkJobReport, GptkKind, GptkLicence, GptkRelease, GptkResult, GptkSource,
-    IntelOnlyBuild, JobReport, Layer, LayerReport, ListingDate, MirroredDll, NamedGame,
-    NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner,
-    RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
+    IntelOnlyBuild, JobReport, Layer, LayerReport, LeftHandler, ListingDate, MirroredDll,
+    NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, Remedy,
+    Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
     ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
     WithheldBuild, WithheldRelease,
 };
@@ -410,9 +410,9 @@ impl CuveeEngine {
             .collect()
     }
 
-    /// Windows processes still running from no runner Cuvee finds, such
-    /// as ones a removed CrossOver left behind. Empty when there are none
-    /// or the processes cannot be listed.
+    /// Windows processes still running on a Wine that has been removed,
+    /// such as ones a deleted CrossOver left behind. Empty when there are
+    /// none or the processes cannot be listed.
     pub fn leftover_wine_processes(&self) -> Vec<WineProcess> {
         self.engine
             .leftover_wine_processes()
@@ -421,9 +421,26 @@ impl CuveeEngine {
             .collect()
     }
 
+    /// Force quits each of `handlers` that the runner at `runner` still has
+    /// left running, as [`Self::running`] listed them, one result per pid
+    /// in the order given. A pid that is no longer that handler of that
+    /// game, or whose game runs again, is left running.
+    pub fn force_quit_handlers(
+        &self,
+        runner: String,
+        handlers: Vec<LeftHandler>,
+    ) -> Vec<QuitResult> {
+        let handlers: Vec<core::LeftHandler> = handlers.into_iter().map(Into::into).collect();
+        self.engine
+            .force_quit_handlers(Path::new(&runner), &handlers)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
     /// Force quits each of `pids` that is still a leftover Wine process,
-    /// one result per pid in the order given. A pid that belongs to a
-    /// runner now is left running.
+    /// one result per pid in the order given. A pid that belongs to
+    /// an installed Wine is left running.
     pub fn force_quit_leftovers(&self, pids: Vec<u32>) -> Vec<QuitResult> {
         self.engine
             .force_quit_leftovers(&pids)

@@ -379,7 +379,13 @@ fn only_the_mac_s_own_listers_list_processes() {
         assert!(why.contains("not a program that only lists"), "{why}");
     }
     for program in [PS, LSOF] {
-        command_listing_processes(program).unwrap();
+        let command = command_listing_processes(program).unwrap();
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == "LC_ALL" && value.is_some_and(|v| v == "en_US.UTF-8")),
+            "{program} escapes letters such as ü without it"
+        );
     }
 }
 

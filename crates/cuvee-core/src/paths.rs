@@ -25,6 +25,11 @@ const UNKNOWN_VERSION: &str = "unknown version";
 /// Where the sample disks are, in the system's temporary folder: beside
 /// the tests' own folders, which the same cleanup clears.
 const SAMPLE_DISKS: &str = "cuvee-tests/sample";
+/// The sample disk's stand-in for the user's cache folder, below its root.
+const SAMPLE_CACHES: &str = "caches";
+/// What `getconf` is asked for: the user's own cache folder, which macOS
+/// sets apart for each user below `/var/folders`.
+const USER_CACHE_DIR: &str = "DARWIN_USER_CACHE_DIR";
 /// The file `xtask sample-disk` writes at a sample disk's root, holding
 /// [`SAMPLE_MARK`]. A folder without it is never taken for a disk.
 pub(crate) const SAMPLE_MARKER: &str = ".cuvee-sample-disk";
@@ -53,6 +58,10 @@ pub struct Paths {
     pub defaults: Option<PathBuf>,
     /// The sample disk's root when the engine reads one; none on the Mac.
     pub disk: Option<PathBuf>,
+    /// The user's cache folder, which D3DMetal and DXMT keep each game's
+    /// shaders below, with every link resolved as `lsof` names its files.
+    /// None when it is not known, and then no crash handler is offered.
+    pub caches: Option<PathBuf>,
 }
 
 impl Paths {
@@ -67,6 +76,7 @@ impl Paths {
             bottle_dir: application_support.join(DEFAULT_BOTTLE_DIR),
             defaults: None,
             disk: None,
+            caches: None,
             application_support,
         }
     }
@@ -103,6 +113,7 @@ impl Paths {
         }
         let mut paths = Paths::under_home(&root.join("home"));
         paths.applications = vec![root.join("Applications")];
+        paths.caches = Some(root.join(SAMPLE_CACHES));
         paths.disk = Some(root);
         Ok(paths)
     }
@@ -151,6 +162,7 @@ impl Paths {
         if let Some(dir) = paths.crossover_bottle_dir() {
             paths.bottle_dir = dir;
         }
+        paths.caches = user_caches(Path::new(crate::fsx::GETCONF));
         Ok(paths)
     }
 
@@ -343,6 +355,26 @@ fn configured_bottle_dir(defaults: &Path, home: &Path) -> Option<PathBuf> {
     })
 }
 
+/// The user's cache folder as `getconf` at `program` names it, resolved:
+/// it answers `/var/…` and `lsof` names the same files `/private/var/…`.
+/// None when it cannot tell, or names no folder there is.
+fn user_caches(program: &Path) -> Option<PathBuf> {
+    let output = crate::fsx::command_reading(program)
+        .ok()?
+        .arg(USER_CACHE_DIR)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let dir = String::from_utf8(output.stdout).ok()?;
+    let dir = dir.trim_end_matches('\n');
+    if !dir.starts_with('/') {
+        return None;
+    }
+    Path::new(dir).canonicalize().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +403,7 @@ mod tests {
         assert_eq!(p.applications, vec![root.join("Applications")]);
         assert_eq!(p.defaults, None, "never asks CrossOver's own settings");
         assert_eq!(p.disk, Some(root.clone()));
+        assert_eq!(p.caches, Some(root.join("caches")));
         assert_eq!(
             p.legacy_keep_roots,
             vec![root.join("home/.cx-gpu-identity")]
@@ -382,6 +415,60 @@ mod tests {
         for path in every {
             assert!(path.starts_with(&root), "{} is outside", path.display());
         }
+    }
+
+    /// A stand-in for `getconf` in `dir` that prints `said` and exits
+    /// with `code`.
+    fn getconf(dir: &Path, said: &str, code: i32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join("getconf");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\n[ \"$1\" = {USER_CACHE_DIR} ] || exit 9\nprintf '%s' '{said}'\nexit {code}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[test]
+    fn the_user_s_cache_folder_is_getconf_s_answer_with_its_links_resolved() {
+        let dir = tempdir();
+        let real = dir.path().join("private/C");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("private"), dir.path().join("var")).unwrap();
+        let said = format!("{}/\n", dir.path().join("var/C").display());
+        assert_eq!(
+            user_caches(&getconf(dir.path(), &said, 0)),
+            Some(real.canonicalize().unwrap())
+        );
+    }
+
+    #[test]
+    fn no_cache_folder_is_known_when_getconf_fails_or_names_none_there_is() {
+        let dir = tempdir();
+        let missing = format!("{}/\n", dir.path().join("missing").display());
+        let there = format!("{}/\n", dir.path().display());
+        for (said, code) in [
+            (there.as_str(), 1),
+            ("relative/C/\n", 0),
+            (missing.as_str(), 0),
+            ("", 0),
+        ] {
+            assert_eq!(
+                user_caches(&getconf(dir.path(), said, code)),
+                None,
+                "{said:?} {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_cache_folder_is_known_from_a_program_that_is_not_getconf() {
+        let dir = tempdir();
+        let said = format!("{}/\n", dir.path().display());
+        getconf(dir.path(), &said, 0);
+        assert_eq!(user_caches(Path::new("/bin/echo")), None);
     }
 
     #[test]

@@ -488,9 +488,12 @@ public final class AppModel {
     /// The lists of games D3DMetal names that the Log has said, by line.
     private var loggedNamedGames: Set<String> = []
     /// Why the last Force Quit could not end a process, by its pid.
-    private var forceQuitFailures: [UInt32: String] = [:]
+    var forceQuitFailures: [UInt32: String] = [:]
     /// True while a Force Quit runs.
-    public private(set) var isForceQuitting = false
+    public internal(set) var isForceQuitting = false
+    /// Crash handlers closed games left running, as the reads of running
+    /// state found them. See CrashHandlers.swift.
+    var crashHandlers = CrashHandlerReads()
     /// Bytes the downloads kept for reuse take, read with every check of
     /// the disk; nil before the first read or when it failed.
     public internal(set) var keptDownloads: UInt64?
@@ -797,16 +800,16 @@ public final class AppModel {
 
     /// Ends these leftover processes off the main thread, then reads the
     /// disk again. What did not simply end goes to the log; a failure also
-    /// stays under the note until the next Force Quit.
+    /// stays under the note until the next Force Quit of that process.
     public func forceQuit(_ processes: [WineProcess]) async {
         guard !isForceQuitting, !run.isRunning, !processes.isEmpty else { return }
         isForceQuitting = true
         let results = await engine.forceQuitLeftovers(processes.map(\.pid))
-        forceQuitFailures = [:]
+        for process in processes { forceQuitFailures[process.pid] = nil }
         for result in results {
             switch result.outcome {
             case .quit: break
-            case .gone(let sentence), .notLeftover(let sentence): appendLog(sentence)
+            case .gone(let sentence), .notLeftover(let sentence), .leftRunning(let sentence): appendLog(sentence)
             case .failed(let sentence):
                 appendLog(sentence)
                 forceQuitFailures[result.pid] = sentence
@@ -837,9 +840,9 @@ public final class AppModel {
     static func leftoverNote(_ processes: [WineProcess]) -> String {
         let listed = processes.map { "\($0.name) (pid \($0.pid))" }.joined(separator: ", ")
         if processes.count == 1 {
-            return "A Wine process from a CrossOver that is no longer installed is still running: \(listed)."
+            return "A Wine process from a runner that is no longer installed is still running: \(listed)."
         }
-        return "Wine processes from a CrossOver that is no longer installed are still running: \(listed)."
+        return "Wine processes from a runner that is no longer installed are still running: \(listed)."
     }
 
     private static func loadable<Value: Sendable>(

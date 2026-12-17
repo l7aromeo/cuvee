@@ -207,12 +207,12 @@ fn a_runner_opened_on_the_disk_reads_as_running_until_it_quits() {
     engine.set_sample_running(&preview, true).unwrap();
     let read = engine.running(std::slice::from_ref(&preview));
     assert!(
-        matches!(read[0].1.as_deref(), Some([Blocker::Running { .. }])),
+        matches!(read[0].blockers.as_deref(), Some([Blocker::Running { .. }])),
         "{read:?}"
     );
     engine.set_sample_running(&preview, false).unwrap();
     assert_eq!(
-        engine.running(std::slice::from_ref(&preview))[0].1,
+        engine.running(std::slice::from_ref(&preview))[0].blockers,
         Some(Vec::new())
     );
 }
@@ -352,6 +352,14 @@ fn all_states_has_every_state_side_by_side() {
         running.iter().any(|b| matches!(b, Blocker::Running { .. })),
         "{running:?}"
     );
+    let read = engine.running(&[runner(&runners, CROSSOVER).path.clone()]);
+    let handlers: Vec<(u32, &str)> = read[0]
+        .handlers
+        .iter()
+        .map(|h| (h.pid, h.game.as_str()))
+        .collect();
+    assert_eq!(handlers, [(ALL_STATES_HANDLER, crash_handlers::GAMES[0])]);
+    assert!(!read[0].only_handlers);
     let ended = engine.force_quit_leftovers(&[LEFTOVER_DRIVERS[0], STUCK_LEFTOVER]);
     assert_eq!(ended[0].outcome, QuitOutcome::Quit);
     assert!(

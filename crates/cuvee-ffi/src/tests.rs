@@ -1999,6 +1999,17 @@ impl core::ProcessProbe for WindowsProcesses {
         self.quit.lock().unwrap().push(pid);
         Ok(())
     }
+
+    /// Only the Windows processes run, so they are all that has files open.
+    fn open_files(&self) -> Result<core::OpenFiles, String> {
+        Ok(self
+            .running
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|process| (process.pid, process.files.clone()))
+            .collect())
+    }
 }
 
 /// An engine whose Windows processes are `running`.
@@ -2010,31 +2021,44 @@ fn engine_with_processes(world: &World, probe: WindowsProcesses) -> CuveeEngine 
     }
 }
 
+/// The ntdll.so of a CrossOver that is not on the disk.
+fn gone_wine() -> PathBuf {
+    PathBuf::from(
+        "/Applications/Gone.app/Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/ntdll.so",
+    )
+}
+
 fn leftover(world: &World, pid: u32) -> core::WineProcess {
     core::WineProcess {
         pid,
         name: "winedevice.exe".into(),
-        files: vec![
-            PathBuf::from("/Applications/Gone.app/Contents/SharedSupport/wine/lib/nls"),
-            world.bottle().join("drive_c/windows"),
-        ],
+        path: r"C:\windows\system32\winedevice.exe".into(),
+        files: vec![gone_wine(), world.bottle().join("drive_c/windows")],
     }
 }
 
 #[test]
-fn a_windows_process_of_no_runner_found_is_a_leftover_with_its_files() {
+fn a_windows_process_of_a_removed_wine_is_a_leftover_with_its_files() {
     let world = World::new();
-    let gone = PathBuf::from("/Applications/Gone.app/Contents/SharedSupport/wine/lib/nls");
+    let gone = gone_wine();
     let working = world.bottle().join("drive_c/windows");
     let leftover = core::WineProcess {
         pid: 2535,
         name: "winedevice.exe".into(),
+        path: r"C:\windows\system32\winedevice.exe".into(),
         files: vec![gone.clone(), working.clone()],
     };
+    let unix = world
+        .app()
+        .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix");
+    let installed = unix.join("ntdll.so");
+    std::fs::create_dir_all(&unix).unwrap();
+    std::fs::write(&installed, b"made up").unwrap();
     let of_a_runner = core::WineProcess {
         pid: 4242,
         name: "game.exe".into(),
-        files: vec![world.app().join("Contents/SharedSupport/CrossOver/lib")],
+        path: r"C:\Game\game.exe".into(),
+        files: vec![installed],
     };
     let engine = engine_with_processes(&world, WindowsProcesses::new(vec![leftover, of_a_runner]));
     assert_eq!(
@@ -2128,7 +2152,11 @@ fn every_force_quit_outcome_crosses_unchanged() {
         (core::QuitOutcome::NotLeftover, QuitOutcome::NotLeftover),
         (
             core::QuitOutcome::Failed { why: why.clone() },
-            QuitOutcome::Failed { why },
+            QuitOutcome::Failed { why: why.clone() },
+        ),
+        (
+            core::QuitOutcome::LeftRunning { why: why.clone() },
+            QuitOutcome::LeftRunning { why },
         ),
     ];
     for (core, bridged) in outcomes {
@@ -2214,6 +2242,7 @@ fn running_tells_each_runner_in_use_and_none_for_one_gone() {
     let game = core::WineProcess {
         pid: 4242,
         name: "game.exe".into(),
+        path: r"C:\Game\game.exe".into(),
         files: vec![world.app().join("Contents/SharedSupport/CrossOver/lib")],
     };
     let engine = engine_with_processes(&world, WindowsProcesses::new(vec![game]));
@@ -2236,6 +2265,78 @@ fn running_tells_each_runner_in_use_and_none_for_one_gone() {
             (text(&world.app()), Some(vec![BlockerKind::Running])),
             (gone, None),
         ]
+    );
+}
+
+/// A crash handler of `game` left running on the world's CrossOver, and
+/// an engine seeing it with `caches` as the cache folder.
+fn left_handler(world: &World, caches: &Path, game: &str) -> CuveeEngine {
+    let handler = core::WineProcess {
+        pid: 4243,
+        name: "crashpad_handler.exe".into(),
+        path: r"C:\Game\crashpad_handler.exe".into(),
+        files: vec![
+            world.app().join("Contents/SharedSupport/CrossOver/lib"),
+            caches
+                .join("d3dm")
+                .join(game)
+                .join("shaders.cache/libraries.data"),
+        ],
+    };
+    let mut paths = core::Paths::under_home(&world.home());
+    paths.applications = vec![world.applications()];
+    paths.caches = Some(caches.to_path_buf());
+    CuveeEngine {
+        engine: core::Engine::new(paths)
+            .with_process_probe(Box::new(WindowsProcesses::new(vec![handler]))),
+    }
+}
+
+#[test]
+fn a_handler_left_running_crosses_and_is_force_quit_by_what_was_listed() {
+    let world = World::new();
+    let caches = world.home().join("caches");
+    let engine = left_handler(&world, &caches, "Game.exe");
+    let read = engine.running(vec![text(&world.app())]);
+    let handler = LeftHandler {
+        pid: 4243,
+        name: "crashpad_handler.exe".into(),
+        game: "Game.exe".into(),
+    };
+    assert_eq!(read[0].handlers, [handler]);
+    assert!(read[0].only_handlers);
+    assert_eq!(
+        engine.force_quit_handlers(text(&world.app()), read[0].handlers.clone()),
+        vec![QuitResult {
+            pid: 4243,
+            name: Some("crashpad_handler.exe".into()),
+            outcome: QuitOutcome::Quit,
+            message: "crashpad_handler.exe (pid 4243) has ended.".into(),
+        }]
+    );
+}
+
+#[test]
+fn a_handler_no_longer_as_listed_is_left_running_with_the_engine_s_sentence() {
+    let world = World::new();
+    let caches = world.home().join("caches");
+    let engine = left_handler(&world, &caches, "Other.exe");
+    let why = "crashpad_handler.exe (pid 4243) was left running: it is no longer the crash handler of Game.exe that was listed.";
+    assert_eq!(
+        engine.force_quit_handlers(
+            text(&world.app()),
+            vec![LeftHandler {
+                pid: 4243,
+                name: "crashpad_handler.exe".into(),
+                game: "Game.exe".into(),
+            }]
+        ),
+        vec![QuitResult {
+            pid: 4243,
+            name: Some("crashpad_handler.exe".into()),
+            outcome: QuitOutcome::LeftRunning { why: why.into() },
+            message: why.into(),
+        }]
     );
 }
 

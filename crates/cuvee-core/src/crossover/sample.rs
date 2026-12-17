@@ -2,14 +2,14 @@
 //! only ones a sample engine sees. None of them is a process of the Mac,
 //! and no program that lists or ends processes runs for them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 
-use super::{ProcessProbe, WineProcess};
+use super::{OpenFiles, ProcessProbe, WineProcess};
 use crate::error::{Error, Result};
 use crate::fsx::fs;
 
@@ -36,10 +36,15 @@ pub(crate) struct SampleProcesses {
 pub(crate) struct Running {
     /// Runners open now, each by its folder or bundle.
     pub(crate) runners: BTreeSet<PathBuf>,
-    /// Windows processes left by runners no longer installed.
-    pub(crate) leftovers: Vec<WineProcess>,
+    /// Windows processes running: those runners no longer installed left,
+    /// and those on runners still there, such as a closed game's crash
+    /// handler.
+    pub(crate) windows: Vec<WineProcess>,
     /// Pids of those that a Force Quit cannot end.
     pub(crate) stuck: BTreeSet<u32>,
+    /// Windows processes that start when the runner at the path opens, as
+    /// a game started from it does.
+    pub(crate) starts: Vec<(PathBuf, WineProcess)>,
 }
 
 impl SampleProcesses {
@@ -72,7 +77,8 @@ impl SampleProcesses {
     }
 
     /// Opens or quits the runner at `runner`, as the user would: while
-    /// open, it runs as macOS would list it.
+    /// open, it runs as macOS would list it. Opening it also starts the
+    /// Windows processes declared to start with it.
     pub(crate) fn set_running(&self, runner: &Path, running: bool) -> Result<()> {
         if !runner.starts_with(&self.root) {
             return Err(Error::NotSampleDisk {
@@ -83,6 +89,13 @@ impl SampleProcesses {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if running {
             state.runners.insert(runner.to_path_buf());
+            let (starting, waiting) = std::mem::take(&mut state.starts)
+                .into_iter()
+                .partition(|(with, _)| with == runner);
+            state.starts = waiting;
+            state
+                .windows
+                .extend(starting.into_iter().map(|(_, process)| process));
         } else {
             state.runners.remove(runner);
         }
@@ -99,27 +112,40 @@ impl ProcessProbe for Arc<SampleProcesses> {
 
     fn wine_processes(&self) -> std::result::Result<Vec<WineProcess>, String> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(state.leftovers.clone())
+        Ok(state.windows.clone())
     }
 
-    /// Ends a made-up leftover by forgetting it; no program runs and no
-    /// signal is sent. A pid that is no made-up leftover is refused.
+    /// Ends a made-up Windows process by forgetting it; no program runs and
+    /// no signal is sent. A pid that is no made-up process is refused.
     fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if !state.leftovers.iter().any(|p| p.pid == pid) {
+        if !state.windows.iter().any(|p| p.pid == pid) {
             return Err(format!("pid {pid} is no process of the sample disk"));
         }
         if state.stuck.contains(&pid) {
             return Err(CANNOT_END.into());
         }
-        state.leftovers.retain(|p| p.pid != pid);
+        state.windows.retain(|p| p.pid != pid);
         Ok(())
+    }
+
+    /// The files each made-up Windows process has open. The disk declares
+    /// no other process, so none other holds a file.
+    fn open_files(&self) -> std::result::Result<OpenFiles, String> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(state
+            .windows
+            .iter()
+            .map(|process| (process.pid, process.files.clone()))
+            .collect::<BTreeMap<_, _>>())
     }
 }
 
 /// The processes `json` declares, its paths read below `disk`:
-/// `{"running": [path], "leftovers": [{"pid", "name", "files": [path],
-/// "ends": bool}]}`, each path relative to the disk.
+/// `{"running": [path], "windows": [process], "starts": [{"with": path,
+/// process}]}`, a process being `{"pid", "name", "path", "files": [path],
+/// "ends": bool}` and each path but its Windows `path` relative to the
+/// disk. `starts` may be left out.
 pub(crate) fn read(json: &[u8], disk: &Path) -> std::result::Result<Running, String> {
     let value: Value =
         serde_json::from_slice(json).map_err(|_| "the declaration is not JSON".to_owned())?;
@@ -130,41 +156,73 @@ pub(crate) fn read(json: &[u8], disk: &Path) -> std::result::Result<Running, Str
     for path in list(object, "running")? {
         running.runners.insert(on_disk(path, disk)?);
     }
-    for entry in list(object, "leftovers")? {
-        let entry = entry.as_object().ok_or("a leftover is not an object")?;
-        let pid = entry
-            .get("pid")
-            .and_then(Value::as_u64)
-            .and_then(|pid| u32::try_from(pid).ok())
-            .ok_or("a leftover's pid is missing or not a pid")?;
-        if !SAMPLE_PIDS.contains(&pid) {
-            return Err(format!(
-                "pid {pid} could name a process of the Mac; a made-up pid is above {}",
-                SAMPLE_PIDS.start() - 1
-            ));
-        }
-        let name = entry
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or("a leftover's name is missing")?;
-        let files = list(entry, "files")?
-            .iter()
-            .map(|file| on_disk(file, disk))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        if !entry
-            .get("ends")
-            .and_then(Value::as_bool)
-            .ok_or("a leftover does not say whether it ends")?
-        {
-            running.stuck.insert(pid);
-        }
-        running.leftovers.push(WineProcess {
-            pid,
-            name: name.to_owned(),
-            files,
-        });
+    for entry in list(object, "windows")? {
+        let entry = entry.as_object().ok_or("a process is not an object")?;
+        running
+            .windows
+            .push(process(entry, disk, &mut running.stuck)?);
+    }
+    let starts = match object.get("starts") {
+        None => &[][..],
+        Some(_) => list(object, "starts")?,
+    };
+    for entry in starts {
+        let entry = entry.as_object().ok_or("a process is not an object")?;
+        let with = on_disk(
+            entry
+                .get("with")
+                .ok_or("a starting process names no runner")?,
+            disk,
+        )?;
+        let process = process(entry, disk, &mut running.stuck)?;
+        running.starts.push((with, process));
     }
     Ok(running)
+}
+
+/// The process `entry` declares, its pid added to `stuck` when a Force
+/// Quit cannot end it.
+fn process(
+    entry: &Map<String, Value>,
+    disk: &Path,
+    stuck: &mut BTreeSet<u32>,
+) -> std::result::Result<WineProcess, String> {
+    let pid = entry
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .ok_or("a process's pid is missing or not a pid")?;
+    if !SAMPLE_PIDS.contains(&pid) {
+        return Err(format!(
+            "pid {pid} could name a process of the Mac; a made-up pid is above {}",
+            SAMPLE_PIDS.start() - 1
+        ));
+    }
+    let text = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("a process's {key} is missing"))
+    };
+    let name = text("name")?;
+    let path = text("path")?;
+    let files = list(entry, "files")?
+        .iter()
+        .map(|file| on_disk(file, disk))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if !entry
+        .get("ends")
+        .and_then(Value::as_bool)
+        .ok_or("a process does not say whether it ends")?
+    {
+        stuck.insert(pid);
+    }
+    Ok(WineProcess {
+        pid,
+        name: name.to_owned(),
+        path: path.to_owned(),
+        files,
+    })
 }
 
 fn list<'a>(object: &'a Map<String, Value>, key: &str) -> std::result::Result<&'a [Value], String> {
@@ -206,14 +264,23 @@ pub(crate) mod testing {
                 .to_string_lossy()
                 .into_owned()
         };
-        json!({
-            "running": running.runners.iter().map(|p| relative(p)).collect::<Vec<_>>(),
-            "leftovers": running.leftovers.iter().map(|process| json!({
+        let process = |process: &super::WineProcess| {
+            json!({
                 "pid": process.pid,
                 "name": process.name,
+                "path": process.path,
                 "files": process.files.iter().map(|p| relative(p)).collect::<Vec<_>>(),
                 "ends": !running.stuck.contains(&process.pid),
-            })).collect::<Vec<_>>(),
+            })
+        };
+        json!({
+            "running": running.runners.iter().map(|p| relative(p)).collect::<Vec<_>>(),
+            "windows": running.windows.iter().map(process).collect::<Vec<_>>(),
+            "starts": running.starts.iter().map(|(with, started)| {
+                let mut entry = process(started);
+                entry["with"] = relative(with).into();
+                entry
+            }).collect::<Vec<_>>(),
         })
         .to_string()
         .into_bytes()

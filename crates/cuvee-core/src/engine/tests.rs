@@ -202,6 +202,7 @@ fn running_names_each_runner_in_use_and_why() {
         let game = WineProcess {
             pid: 41,
             name: "Game.exe".into(),
+            path: r"C:\Game\Game.exe".into(),
             files: vec![root.join("Yaagl OS/wineprefix/drive_c/Game/Game.exe")],
         };
         Listed::new(
@@ -211,12 +212,17 @@ fn running_names_each_runner_in_use_and_why() {
     });
     let (crossover, yaagl) = (found.crossover.clone(), found.yaagl.clone());
     let gone = found.crossover.with_file_name("Gone.app");
-    let read = found.engine.running(&[
-        found.crossover.clone(),
-        found.preview.clone(),
-        found.yaagl.clone(),
-        gone.clone(),
-    ]);
+    let read = found
+        .engine
+        .running(&[
+            found.crossover.clone(),
+            found.preview.clone(),
+            found.yaagl.clone(),
+            gone.clone(),
+        ])
+        .into_iter()
+        .map(|r| (r.path, r.blockers))
+        .collect::<Vec<_>>();
     assert_eq!(
         read,
         vec![
@@ -256,7 +262,7 @@ fn running_says_when_the_processes_cannot_be_listed() {
     let found = runners(|_| Listed::new(Err("ps failed".into()), Vec::new()));
     let read = found.engine.running(std::slice::from_ref(&found.preview));
     assert_eq!(
-        read[0].1,
+        read[0].blockers,
         Some(vec![Blocker::CannotCheckRunning {
             app: found.preview.clone(),
             why: "ps failed".into()
@@ -285,7 +291,7 @@ fn running_leaves_out_what_a_full_check_finds_besides() {
         )),
         "{full:?}"
     );
-    assert_eq!(read[0].1, Some(Vec::new()));
+    assert_eq!(read[0].blockers, Some(Vec::new()));
 }
 
 /// A stand-in for `defaults` that prints what `<itself>.value` holds, or
@@ -528,7 +534,11 @@ fn a_sample_engine_judges_no_runner_or_bottle_off_its_disk() {
         "check_gptk",
     );
     assert_eq!(
-        engine.running(std::slice::from_ref(&app)),
+        engine
+            .running(std::slice::from_ref(&app))
+            .into_iter()
+            .map(|r| (r.path, r.blockers))
+            .collect::<Vec<_>>(),
         vec![(app, None)]
     );
 }
@@ -562,3 +572,5 @@ fn a_sample_engine_runs_no_job_on_a_runner_or_bottle_off_its_disk() {
         "restore_dxmt",
     );
 }
+
+mod handlers;

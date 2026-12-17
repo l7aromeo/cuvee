@@ -5,7 +5,7 @@ import Testing
 
 @testable import CuveeKit
 
-// Windows processes a removed CrossOver left running: read from the bridge
+// Windows processes a removed runner left running: read from the bridge
 // on each refresh, shown on every CrossOver page when they hold a bottle
 // open, and otherwise on every page, the one shown with no runner included,
 // and logged once.
@@ -63,7 +63,7 @@ private func loaded(
     let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(
         model.leftoverNote(of: preview)
-            == "Wine processes from a CrossOver that is no longer installed are still running: "
+            == "Wine processes from a runner that is no longer installed are still running: "
             + "winedevice.exe (pid 2535), winedevice.exe (pid 92902).")
     #expect(leftoverLines(model).isEmpty)
 }
@@ -87,14 +87,14 @@ private func loaded(
     let preview = try #require(model.runners.first { $0.kind == .crossover })
     #expect(
         model.leftoverNote(of: preview)
-            == "A Wine process from a CrossOver that is no longer installed is still running: "
+            == "A Wine process from a runner that is no longer installed is still running: "
             + "winedevice.exe (pid 2535).")
 }
 
 @Test @MainActor func aProcessInNoBottleIsListedOnEveryPageAndLogged() async throws {
     let (model, _) = await loaded(leftovers: [outsideBottles])
     let note =
-        "A Wine process from a CrossOver that is no longer installed is still running: winedevice.exe (pid 4100)."
+        "A Wine process from a runner that is no longer installed is still running: winedevice.exe (pid 4100)."
     #expect(model.strayLeftovers.map(\.pid) == [4100])
     #expect(model.runners.allSatisfy { model.leftoverNote(of: $0) == note })
     #expect(leftoverLines(model) == [note])
@@ -104,7 +104,7 @@ private func loaded(
     let (model, _) = await loaded(leftovers: [outsideBottles, process(4200, ["/private/tmp"])])
     #expect(
         leftoverLines(model) == [
-            "Wine processes from a CrossOver that is no longer installed are still running: "
+            "Wine processes from a runner that is no longer installed are still running: "
                 + "winedevice.exe (pid 4100), winedevice.exe (pid 4200)."
         ])
 }
@@ -147,7 +147,7 @@ private func loaded(
     #expect(model.strayLeftovers.map(\.pid) == [2535, 92902])
     #expect(
         model.leftoverNote(for: model.strayLeftovers)
-            == "Wine processes from a CrossOver that is no longer installed are still running: "
+            == "Wine processes from a runner that is no longer installed are still running: "
             + "winedevice.exe (pid 2535), winedevice.exe (pid 92902).")
 }
 
@@ -377,6 +377,19 @@ private struct BareEngine: PatchEngine {
 
 @Test func anEngineThatCannotEndProcessesSaysSoForEach() async {
     let results = await BareEngine().forceQuitLeftovers([1, 2])
+    #expect(
+        results == [
+            ForceQuitResult(pid: 1, .failed(cannotForceQuit)), ForceQuitResult(pid: 2, .failed(cannotForceQuit)),
+        ])
+}
+
+@Test func anEngineThatCannotEndProcessesSaysSoForEachCrashHandler() async {
+    let handlers = [
+        CuveeKit.LeftHandler(pid: 1, name: "crashpad_handler.exe", game: "Game.exe"),
+        CuveeKit.LeftHandler(pid: 2, name: "UnityCrashHandler64.exe", game: "Other.exe"),
+    ]
+    let results = await BareEngine().forceQuitHandlers(
+        runner: URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory), handlers)
     #expect(
         results == [
             ForceQuitResult(pid: 1, .failed(cannotForceQuit)), ForceQuitResult(pid: 2, .failed(cannotForceQuit)),
