@@ -104,69 +104,76 @@ fn reads(on: bool) -> Summary {
     }
 }
 
-/// Every order of turning the three switches on and off, on each
-/// CrossOver's `ntdll.so`: after every step each file is, byte for byte,
-/// what building it from the original gives, each switch reads as it was
-/// set, the original is kept as shipped, and the last step leaves the
-/// install as it shipped.
-#[test]
-fn the_three_switches_compose_in_every_order() {
+/// Every order of turning the three switches on and off on `intel`, a
+/// CrossOver's `ntdll.so`, and on CrossOver Preview's arm64 one: after
+/// every step each file is, byte for byte, what building it from the
+/// original gives, each switch reads as it was set, the original is kept as
+/// shipped, and the last step leaves the install as it shipped.
+fn composes_in_every_order(intel: &[u8]) {
     use Switch::{Cpu, Shader, Wineloader};
     let orders = orders(&[Wineloader, Cpu, Shader]);
     assert_eq!(orders.len(), 90);
-    for intel in [shipped_for(Intel), shipped_26()] {
-        for order in &orders {
-            let install = Install::new();
-            put(&install.files.intel.ntdll.installed, &intel);
-            let (mut hidden, mut cpu, mut shader) = (false, false, false);
-            for &(switch, on) in order {
-                match switch {
-                    Wineloader => {
-                        hidden = on;
-                        install.set_hidden(Intel, on);
-                        install.set_hidden(Arm, on);
-                    }
-                    Cpu => {
-                        cpu = on;
-                        assert_eq!(install.set_cpu(on).summary, reads(on));
-                    }
-                    Shader => {
-                        shader = on;
-                        let size = on.then_some(ShaderCacheSize::Gb20);
-                        assert_eq!(install.set_shader(size).summary, reads(on));
-                    }
+    for order in &orders {
+        let install = Install::new();
+        put(&install.files.intel.ntdll.installed, intel);
+        let (mut hidden, mut cpu, mut shader) = (false, false, false);
+        for &(switch, on) in order {
+            match switch {
+                Wineloader => {
+                    hidden = on;
+                    install.set_hidden(Intel, on);
+                    install.set_hidden(Arm, on);
                 }
-                let at = format!("{order:?} after {switch:?} {on}");
-                for (arch, original, cpu) in [(Intel, &intel, cpu), (Arm, &shipped_for(Arm), false)]
-                {
-                    let [ntdll, library, _] = install.held(arch);
-                    assert_eq!(
-                        ntdll,
-                        Some(built(original, arch, hidden, cpu, shader)),
-                        "{at}, {arch:?}"
-                    );
-                    assert_eq!(library, (cpu || shader).then(|| current(arch)), "{at}");
-                    assert_eq!(install.settings(arch), settings(cpu, shader), "{at}");
-                    let keep = fs::read(&install.folder(arch).ntdll.keep).ok();
-                    assert!(keep.is_none_or(|k| k == *original), "{at}");
+                Cpu => {
+                    cpu = on;
+                    assert_eq!(install.set_cpu(on).summary, reads(on));
                 }
-                assert_eq!(install.cpu().summary, reads(cpu), "{at}");
-                assert_eq!(install.shader().report.summary, reads(shader), "{at}");
-                assert_eq!(
-                    install.shader().size,
-                    shader.then_some(ShaderCacheSize::Gb20)
-                );
-                let wineloader = install
-                    .files
-                    .intel
-                    .ntdll
-                    .status(Part::Wineloader, &install.signer);
-                assert_eq!(wineloader.after == FileState::Patched, hidden, "{at}");
+                Shader => {
+                    shader = on;
+                    let size = on.then_some(ShaderCacheSize::Gb20);
+                    assert_eq!(install.set_shader(size).summary, reads(on));
+                }
             }
-            assert_eq!(install.held(Intel), [Some(intel.clone()), None, None]);
-            assert_eq!(install.held(Arm), [Some(shipped_for(Arm)), None, None]);
+            let at = format!("{order:?} after {switch:?} {on}");
+            for (arch, original, cpu) in [(Intel, intel, cpu), (Arm, &shipped_for(Arm)[..], false)]
+            {
+                let [ntdll, library, _] = install.held(arch);
+                assert_eq!(
+                    ntdll,
+                    Some(built(original, arch, hidden, cpu, shader)),
+                    "{at}, {arch:?}"
+                );
+                assert_eq!(library, (cpu || shader).then(|| current(arch)), "{at}");
+                assert_eq!(install.settings(arch), settings(cpu, shader), "{at}");
+                let keep = fs::read(&install.folder(arch).ntdll.keep).ok();
+                assert!(keep.is_none_or(|k| k == original), "{at}");
+            }
+            assert_eq!(install.cpu().summary, reads(cpu), "{at}");
+            assert_eq!(install.shader().report.summary, reads(shader), "{at}");
+            assert_eq!(
+                install.shader().size,
+                shader.then_some(ShaderCacheSize::Gb20)
+            );
+            let wineloader = install
+                .files
+                .intel
+                .ntdll
+                .status(Part::Wineloader, &install.signer);
+            assert_eq!(wineloader.after == FileState::Patched, hidden, "{at}");
         }
+        assert_eq!(install.held(Intel), [Some(intel.to_vec()), None, None]);
+        assert_eq!(install.held(Arm), [Some(shipped_for(Arm)), None, None]);
     }
+}
+
+#[test]
+fn the_switches_that_edit_ntdll_compose_in_every_order() {
+    composes_in_every_order(&shipped_for(Intel));
+}
+
+#[test]
+fn they_compose_in_crossover_26_s_ntdll_too() {
+    composes_in_every_order(&shipped_26());
 }
 
 /// WINELOADER hidden by a released Cuvee, which wrote the arm64 file as
