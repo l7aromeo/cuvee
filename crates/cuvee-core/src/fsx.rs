@@ -329,6 +329,10 @@ pub(crate) const LSOF: &str = "/usr/sbin/lsof";
 pub(crate) const KILL: &str = "/bin/kill";
 /// macOS's settings tool, only ever asked to read.
 pub(crate) const DEFAULTS: &str = "/usr/bin/defaults";
+/// The language the listers run in: one they write every letter of a path
+/// in. In the plain one an app opened from the Finder has, `ü` comes out
+/// as an escape, and the path names no file.
+const LISTING_LANGUAGE: (&str, &str) = ("LC_ALL", "en_US.UTF-8");
 /// The only programs that list processes or the files they have open.
 const LISTING: &[&str] = &[PS, LSOF];
 /// The only programs started to read, which change no file.
@@ -372,7 +376,10 @@ pub(crate) fn command_listing_processes(program: &str) -> io::Result<Command> {
     if !LISTING.contains(&program) {
         return Err(not_one(program, "a program that only lists processes"));
     }
-    of_the_mac(program, "listed")
+    let mut command = of_the_mac(program, "listed")?;
+    let (name, value) = LISTING_LANGUAGE;
+    command.env(name, value);
+    Ok(command)
 }
 
 /// How many programs that list or end the Mac's processes this process
