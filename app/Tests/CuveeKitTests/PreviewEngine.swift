@@ -747,6 +747,8 @@ public actor PreviewEngine: PatchEngine {
         case .setVideoDecoder(_, false): ["Putting CrossOver's video decoder back"]
         case .setShaderCache(_, .some): ["Raising the limit of compiled shaders"]
         case .setShaderCache(_, nil): ["Bringing macOS's own limit back"]
+        case .setRayTracing(_, true): ["Fixing ray tracing crashes"]
+        case .setRayTracing(_, false): ["Removing the ray tracing fix"]
         }
     }
 
@@ -805,6 +807,8 @@ public actor PreviewEngine: PatchEngine {
                 runners[index].videoDecoder = on ? .patched : .original
             case .setShaderCache(_, let size):
                 runners[index].shaderCache = ShaderCache(state: size == nil ? .original : .patched, size: size)
+            case .setRayTracing(_, let on):
+                runners[index].rayTracing = RayTracing(state: on ? .patched : .original)
             }
         }
         if let index = bottles.firstIndex(where: { $0.path == target }) {
@@ -833,7 +837,8 @@ public actor PreviewEngine: PatchEngine {
                     bottles[index].nvidiaExtension = true
                     bottles[index].nvidiaExtensionAdded = true
                 }
-            case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder, .setShaderCache:
+            case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder, .setShaderCache,
+                .setRayTracing:
                 break
             case .restoreDXMT:
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: nil)

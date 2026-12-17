@@ -14,12 +14,12 @@ enum SwitchChoice: Sendable, Hashable {
 /// The switches of a CrossOver's Game compatibility row, each a patch of
 /// CrossOver's own files: hiding WINELOADER from games, starting launcher
 /// apps with the bottle's variables, filling in the CPU features Rosetta
-/// lacks, fixing black in-game videos, and keeping more compiled shaders,
-/// whose size is in ShaderCacheSwitch.swift. A switch reads on only when its
-/// patch is whole (its badge reads Patched); turning it away from what the
-/// disk holds queues the change as a row is ticked, and turning it back
-/// drops it. Partly patched and Not signed read off, so turning it on
-/// completes or signs again.
+/// lacks, fixing black in-game videos, keeping more compiled shaders, whose
+/// size is in ShaderCacheSwitch.swift, and fixing ray tracing crashes. A
+/// switch reads on only when its patch is whole (its badge reads Patched);
+/// turning it away from what the disk holds queues the change as a row is
+/// ticked, and turning it back drops it. Partly patched and Not signed read
+/// off, so turning it on completes or signs again.
 ///
 /// A queued change is the very choice to make, never "the other way than
 /// the disk", so a disk that changes before Apply cannot turn it into its
@@ -28,7 +28,7 @@ enum SwitchChoice: Sendable, Hashable {
 extension AppModel {
     /// The sections the Game compatibility row shows as switches, in order.
     nonisolated public static let switchSections: [PatchSection] = [
-        .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache,
+        .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing,
     ]
 
     /// What the disk holds of `section`'s patch in `runner`; nil where the
@@ -40,17 +40,18 @@ extension AppModel {
         case .cpuFeatures: runner.cpuFeatures
         case .videoDecoder: runner.videoDecoder
         case .shaderCache: runner.shaderCache?.state
+        case .rayTracing: runner.rayTracing?.state
         case .wine, .gptk, .dxmt: nil
         }
     }
 
     /// What `section`'s switch leaves as shipped while it changes the rest,
     /// each in one plain line: a file of a build Cuvee does not support yet,
-    /// or a kind of bottle the larger shader cache does not reach. None
-    /// where the switch itself has nothing to change, which its own line
-    /// says.
+    /// or a kind of bottle its fix does not reach. None where the switch
+    /// itself has nothing to change, which its own line says.
     public func switchLeftAsShipped(_ section: PatchSection, of runner: Runner) -> [String] {
         if section == .shaderCache { return runner.shaderCache?.leftOutLines ?? [] }
+        if section == .rayTracing { return runner.rayTracing?.leftOutLines ?? [] }
         guard section == .videoDecoder else { return [] }
         switch runner.videoDecoder {
         case .unsupported?, .missing?, nil: return []
@@ -134,6 +135,7 @@ extension AppModel {
     /// it; unavailable, with why, where the switch cannot be turned.
     func switchEligibility(_ section: PatchSection, of runner: Runner) -> Eligibility {
         if section == .shaderCache { return shaderCacheEligibility(of: runner) }
+        if section == .rayTracing { return rayTracingEligibility(of: runner) }
         let words = SwitchWords(section)
         switch switchState(section, of: runner) {
         case nil: return .unavailable(words.crossOverOnly)
@@ -155,6 +157,7 @@ extension AppModel {
         case .cpuFeatures: .setCPUFeatures(runner: runner.path, on: on)
         case .videoDecoder: .setVideoDecoder(runner: runner.path, on: on)
         case .shaderCache: .setShaderCache(runner: runner.path, size: target.size)
+        case .rayTracing: .setRayTracing(runner: runner.path, on: on)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -168,6 +171,7 @@ extension AppModel {
         case .cpuFeatures: .setCPUFeatures(runner: runner, on: false)
         case .videoDecoder: .setVideoDecoder(runner: runner, on: false)
         case .shaderCache: .setShaderCache(runner: runner, size: nil)
+        case .rayTracing: .setRayTracing(runner: runner, on: false)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -205,8 +209,9 @@ extension AppModel {
     nonisolated public static let videoDecoderNotFound = "Its video decoder, winegstreamer.dll, was not found."
 }
 
-/// What a switch's lines say, by section. The shader cache's lines name
-/// sizes, so they are made in ShaderCacheSwitch.swift.
+/// What a switch's lines say, by section. Those of the shader cache and ray
+/// tracing hang on the bottles they reach, so they are made in
+/// ShaderCacheSwitch.swift and RayTracingSwitch.swift.
 private struct SwitchWords {
     let turnOn, turnOff, complete, crossOverOnly, notFound: String
 
@@ -230,7 +235,7 @@ private struct SwitchWords {
             complete = turnOn
             crossOverOnly = AppModel.videoDecoderCrossOverOnly
             notFound = AppModel.videoDecoderNotFound
-        case .wineloader, .shaderCache, .wine, .gptk, .dxmt:
+        case .wineloader, .shaderCache, .rayTracing, .wine, .gptk, .dxmt:
             turnOn = "hide WINELOADER from games"
             turnOff = "show WINELOADER to games again, putting back CrossOver's own files"
             complete = "hide WINELOADER from games in every file"

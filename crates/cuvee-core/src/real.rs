@@ -31,14 +31,17 @@
 //!   ships it) is copied;
 //! - `CUVEE_GPTK_IMAGE`: the `redist/lib` folder of Apple's mounted GPTK
 //!   4.0 beta 4 image, read in place, which the GPTK test installs from;
+//! - `CUVEE_GPTK_4B3`: the `apple_gptk` folder of a CrossOver with D3DMetal
+//!   4.0 beta 3, such as the one Cuvee keeps of CrossOver Preview
+//!   27.0.0.41303, read in place;
 //! - `CUVEE_LIBRARIES`: the folder `just cpu-dylib` leaves Cuvee's libraries
 //!   in (`target/shim`), installed into a copy of the arm64 Wine of the
 //!   CrossOver `CUVEE_CROSSOVER_APP` names, which is started for its version.
 //!
 //! The files that hide WINELOADER, the launcher the launcher variables go
-//! in, the ntdll.so files the CPU and shader switches edit and the
-//! winegstreamer.dll builds that fix black in-game videos are read in place
-//! from both CrossOver installs, and changed and put back on copies.
+//! in, the ntdll.so files the switches that load Cuvee's library edit and
+//! the winegstreamer.dll builds that fix black in-game videos are read in
+//! place from both CrossOver installs, and changed and put back on copies.
 //!
 //! A test whose input is not set or missing prints `SKIPPED` and why, and
 //! passes. So does one that needs a file as its maker shipped it and finds
@@ -55,6 +58,7 @@ use crate::testing::tempdir;
 use crate::crossover::{CrossOverInstall, ProcessProbe};
 use crate::macho;
 use crate::patch::{Inspection, Site};
+use crate::ray_tracing::d3dmetal::{D3dMetal, look};
 use crate::{Engine, FileState, GpuIdentity, Outcome, Paths, Summary, sites};
 
 mod shipped;
@@ -2402,16 +2406,22 @@ fn a_dxmt_release_gathers_its_arm64_builds_when_it_has_them() {
     );
 }
 
+/// The made-up file D3DMetal is opened through, as the linker leaves it: no
+/// signature for codesign to replace.
+fn unsigned_d3dmetal() -> Vec<u8> {
+    macho::testing::unsigned(&crate::library::testing::d3dmetal())
+}
+
 /// Reads each real CrossOver's ntdll.so files in place and writes only
 /// copies of them, in a temporary folder, any edit of Cuvee's undone
-/// first: the CPU and shader switches go on and off there for each kind of
-/// bottle the CrossOver has Wine for, signed as on a Mac.
+/// first: the switches that use the library go on and off there for each
+/// kind of bottle the CrossOver has Wine for, signed as on a Mac.
 #[test]
 fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
-    use crate::library::{Folder, testing::current};
+    use crate::library::{Files, Folder, testing::current};
     use crate::patch::Codesign;
     use crate::shader_cache::probe::{Declared, Limits};
-    use crate::shader_cache::{self, Cover, Files, ShaderCacheSize};
+    use crate::shader_cache::{self, Cover, ShaderCacheSize};
     use crate::{Arch, rosetta_cpu};
     for app in [real_app(), crossover_26_app()] {
         if !have(
@@ -2424,8 +2434,11 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
         let dir = tempdir();
         let paths = Paths::under_home(&dir.path().join("home"));
         let mut real_bytes = Vec::new();
+        let bundled_d3dmetal = dir.path().join(crate::engine::SAMPLE_D3DMETAL_LIBRARY);
+        fs::create_dir_all(bundled_d3dmetal.parent().unwrap()).unwrap();
+        fs::write(&bundled_d3dmetal, unsigned_d3dmetal()).unwrap();
         let [intel, arm] = Arch::ALL.map(|arch| {
-            let real = install.library_folder(&paths, arch, None).ntdll;
+            let real = install.library_folder(&paths, arch, None, None).ntdll;
             let bundled = dir.path().join(crate::engine::sample_library(arch));
             fs::create_dir_all(bundled.parent().unwrap()).unwrap();
             // As the linker leaves it: no signature for codesign to replace.
@@ -2441,7 +2454,7 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
             };
             assert!(ntdll.installed.starts_with(dir.path()));
             assert!(ntdll.keep.starts_with(dir.path()));
-            Folder::of(ntdll, Some(bundled))
+            Folder::of(ntdll, Some(bundled), Some(bundled_d3dmetal.clone()))
         });
         let files = Files { intel, arm };
         let there: Vec<&Folder> = [&files.intel, &files.arm]
@@ -2454,6 +2467,15 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
         let limits = Limits::new(&mac);
         let shader = |size| shader_cache::set(&files, size, &limits, &Codesign);
         let cpu = |on| rosetta_cpu::set(&files.intel, on, &Codesign);
+        // A D3DMetal that takes the fix, whatever this CrossOver has.
+        let gptk = dir.path().join("apple_gptk");
+        crate::ray_tracing::d3dmetal::testing::opening(&gptk);
+        let ray_tracing_files = crate::ray_tracing::Files {
+            wine: files.clone(),
+            gptk: Some(gptk),
+            d3dmetal_in_arm: true,
+        };
+        let ray_tracing = |on| crate::ray_tracing::set(&ray_tracing_files, on, &Codesign);
 
         let shown = shader_cache::view(&files, &limits, None, &Codesign);
         assert_eq!(shown.intel, Cover::Covered, "{}", app.display());
@@ -2461,13 +2483,25 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
         assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
         let on = cpu(true);
         assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+        let on = ray_tracing(true);
+        assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
         for folder in &there {
             assert!(verifies(&folder.ntdll.installed));
             assert!(verifies(&folder.library));
+            assert!(verifies(&folder.d3dmetal));
+            let held = fs::read(&folder.d3dmetal).unwrap();
+            assert_ne!(held, unsigned_d3dmetal(), "signing left it as it was");
+            let line = format!("ray_tracing={}\n", crate::digest::sha256_hex(&held));
+            assert!(
+                fs::read_to_string(&folder.settings)
+                    .unwrap()
+                    .ends_with(&line)
+            );
             let name = [crate::ntdll::library_name(folder.arch()).as_bytes(), b"\0"].concat();
             assert_eq!(count(&read(folder), &name), 1);
         }
         assert_eq!(shader(None).summary, Summary::Original);
+        assert_eq!(ray_tracing(false).summary, Summary::Original);
         assert_eq!(
             rosetta_cpu::status(&files.intel, &Codesign).summary,
             Summary::Patched
@@ -2476,6 +2510,7 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
         for (folder, before) in there.iter().zip(before) {
             assert_eq!(read(folder), before, "{}", app.display());
             assert!(!folder.library.exists() && !folder.settings.exists());
+            assert!(!folder.d3dmetal.exists());
         }
 
         // WINELOADER hidden by a released Cuvee, its ad hoc signature in
@@ -2520,7 +2555,7 @@ fn a_copied_arm_wine_starts_with_the_library_it_is_given() {
     use crate::library::Folder;
     use crate::patch::{Codesign, Signer};
     use crate::shader_cache::probe::{Declared, Limits};
-    use crate::shader_cache::{self, Files, ShaderCacheSize};
+    use crate::shader_cache::{self, ShaderCacheSize};
     use crate::{Arch, rosetta_cpu};
     let test = "Cuvee's library in a copied Arm Wine";
     let (app, built) = (real_app(), input("CUVEE_LIBRARIES"));
@@ -2544,14 +2579,14 @@ fn a_copied_arm_wine_starts_with_the_library_it_is_given() {
         .unwrap();
     assert!(cloned.success());
     let [intel, arm] = Arch::ALL.map(|arch| {
-        let ntdll = install.library_folder(&paths, arch, None).ntdll;
+        let ntdll = install.library_folder(&paths, arch, None, None).ntdll;
         let bundled = libraries[usize::from(arch == Arch::Arm)].clone();
-        Folder::of(copied_ntdll(&ntdll, &app, dir.path()), Some(bundled))
+        Folder::of(copied_ntdll(&ntdll, &app, dir.path()), Some(bundled), None)
     });
     assert_eq!(arm.ntdll.installed, wine.join("ntdll.so"));
     // Undoing an edit leaves a signature that no longer fits.
     Codesign.sign(&arm.ntdll.installed, Some("ntdll")).unwrap();
-    let files = Files { intel, arm };
+    let files = crate::library::Files { intel, arm };
     let mac = Declared::default();
     let limits = Limits::new(&mac);
     let shader = |size| shader_cache::set(&files, size, &limits, &Codesign);
@@ -2678,5 +2713,36 @@ fn black_in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover(
             "{}: turning it off did not give back the shipped files",
             app.display()
         );
+    }
+}
+
+/// Apple's D3DMetal of GPTK 4.0 beta 4 takes Cuvee's library in front of
+/// itself, and GPTK 3's, which CrossOver Preview ships beside it, does not.
+#[test]
+fn gptk_4b4_s_d3dmetal_takes_the_library_and_gptk_3_s_is_too_old() {
+    let lib = real_app().join("Contents/SharedSupport/CrossOver/lib");
+    let (current, older) = (lib.join("apple_gptk"), lib.join("apple_gptk3"));
+    if !have(
+        "gptk_4b4_s_d3dmetal_takes_the_library",
+        &[current.clone(), older.clone()],
+    ) {
+        return;
+    }
+    for arch in crate::Arch::ALL {
+        assert_eq!(look(&current, arch), D3dMetal::Opens, "{arch:?}");
+        assert_eq!(look(&older, arch), D3dMetal::TooOld, "{arch:?}");
+    }
+}
+
+/// GPTK 4.0 beta 3's opens another library too, but its D3DMetal lacks the
+/// setting the fix needs.
+#[test]
+fn gptk_4b3_s_d3dmetal_is_too_old_for_the_library() {
+    let dir = input("CUVEE_GPTK_4B3");
+    if !have("gptk_4b3_s_d3dmetal_is_too_old", std::slice::from_ref(&dir)) {
+        return;
+    }
+    for arch in crate::Arch::ALL {
+        assert_eq!(look(&dir, arch), D3dMetal::TooOld, "{arch:?}");
     }
 }

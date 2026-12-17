@@ -39,9 +39,16 @@ understanding, reviewing, and maintaining the change.
   works on this Mac. `cuvee-cpu` holds their decoding and decisions as safe
   Rust. `cuvee-cpu-shim` is the thin layer around it, with `unsafe` only at
   the boundaries: the library's constructor, dyld's callback for loaded
-  images, the signal handler's entry and registers, the function Metal
-  calls in place of the system's, and the memory it reads and changes in
-  its own process.
+  images, the signal handler's entry and registers, the functions Metal
+  and Apple's D3DMetal files call in place of the system's, and the memory
+  it reads and changes in its own process.
+- `crates/cuvee-d3dmetal` and `crates/cuvee-d3dmetal-shim` build
+  `cuvee-d3dmetal.dylib`, the library that stands in front of Apple's
+  D3DMetal and answers the NVAPI calls D3DMetal cannot. `cuvee-d3dmetal`
+  holds what those calls do as safe Rust. `cuvee-d3dmetal-shim` is the thin
+  layer around it, with `unsafe` only at the boundaries: the library's
+  constructor, the arguments a game passes, and the calls to D3DMetal. It
+  links against a text stub with D3DMetal's name, never a file of Apple's.
 - `app` is a Swift package: `Cuvee` is the SwiftUI app, `CuveeKit` holds its
   model and everything testable without a window, and `CuveeBackend` holds
   the generated bindings. `just ffi` writes the bindings and the static
@@ -111,10 +118,10 @@ messages, issues or pull requests. Sample data is invented.
 - Rust: edition 2024; a module is `foo.rs` beside `foo/`, never `mod.rs`.
   A failure that can happen is a `Result`; a panic is for a broken
   invariant only, and `unwrap` and `expect` stay in tests (clippy denies
-  them elsewhere). `unsafe` is forbidden outside `cuvee-ffi` and
-  `cuvee-cpu-shim`. In `cuvee-ffi` only UniFFI's generated code uses it. In
-  `cuvee-cpu-shim` each `unsafe` block carries a comment saying why it is
-  sound, and every decision stays in safe code.
+  them elsewhere). `unsafe` is forbidden outside `cuvee-ffi`,
+  `cuvee-cpu-shim` and `cuvee-d3dmetal-shim`. In `cuvee-ffi` only UniFFI's
+  generated code uses it. In the two shims each `unsafe` block carries a
+  comment saying why it is sound, and every decision stays in safe code.
 - Swift: Swift 6 with strict concurrency. Every engine call may block and
   runs off the main thread.
 - No magic values: a literal that means something is a named constant with

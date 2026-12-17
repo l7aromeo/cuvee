@@ -439,6 +439,17 @@ public struct BackendEngine: PatchEngine {
                     }
                     Self.yieldNotes(of: report, to: continuation)
                 }
+            case .setRayTracing(let runner, let on):
+                let runner = Self.path(of: runner)
+                work = {
+                    var report = try engine.setRayTracing(runner: runner, on: on, listener: listener)
+                    // The row always says which kind of bottle is left out,
+                    // so the run's own line does not repeat it.
+                    report.runner.wine.files.removeAll {
+                        if case .unrecognised = $0.after { true } else { false }
+                    }
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
@@ -785,7 +796,7 @@ extension BackendEngine {
             videoDecoder: runner.videoDecoder.map(videoDecoder),
             videoDecoderParts: runner.videoDecoder?.files.map { WinePart($0.label, part($0.after)) } ?? [],
             unknownSwitchFiles: [runner.wineloader, runner.launcherEnv].flatMap { unknownFiles($0?.files ?? []) },
-            shaderCache: runner.shaderCache.map(shaderCache),
+            shaderCache: runner.shaderCache.map(shaderCache), rayTracing: runner.rayTracing.map(rayTracing),
             blockers: runner.blockers.map(blocker)
         )
     }
@@ -1092,6 +1103,32 @@ extension BackendEngine {
             case .unknownFile(let file, let reason): .leftOut(.unknownFile(file: file, reason: reason))
             case .limitNotFound(let reason): .leftOut(.limitNotFound(reason: reason))
             case .notChecked(let reason): .leftOut(.notChecked(reason: reason))
+            }
+        }
+    }
+
+    /// The ray tracing fix. Where no bottle can get it, its state reads as
+    /// the one line that says why; where all it needs is another D3DMetal,
+    /// CrossOver's files are still its own.
+    static func rayTracing(_ found: CuveeBackend.RayTracing) -> RayTracing {
+        var fix = RayTracing(state: state(found.report.summary), intel: cover(found.intel), arm: cover(found.arm))
+        if case .unsupported = fix.state, let why = fix.unavailable {
+            fix.state = fix.onlyNeedsD3DMetal ? .original : .unsupported(reason: why)
+        }
+        return fix
+    }
+
+    private static func cover(_ cover: RayTracingCover) -> RayTracing.Cover {
+        switch cover {
+        case .covered: .covered
+        case .absent: .absent
+        case .leftOut(let why):
+            switch why {
+            case .noRoom: .leftOut(.noRoom)
+            case .unknownFile(let file, let reason): .leftOut(.unknownFile(file: file, reason: reason))
+            case .noD3dMetal: .leftOut(.noD3DMetal)
+            case .tooOld: .leftOut(.tooOld)
+            case .unknownD3dMetal(let file, let reason): .leftOut(.unknownD3DMetal(file: file, reason: reason))
             }
         }
     }

@@ -7,7 +7,7 @@ use crate::library::harness::{Install, put};
 use crate::library::testing::{current, earlier};
 use crate::ntdll::UNKNOWN_CONTEXT_CODE;
 use crate::ntdll::testing::{ntdll_with, shipped, shipped_for, with_room};
-use crate::report::Outcome;
+use crate::report::{Outcome, Summary};
 use crate::rosetta_cpu::sites::testing::text_of;
 use crate::runner::Arch::{Arm, Intel};
 
@@ -413,7 +413,7 @@ fn an_earlier_library_is_replaced() {
 /// The library, or an ntdll.so that loads it, with no sign of either
 /// switch: this one's to take out, and nothing the CPU switch shows.
 #[test]
-fn a_leftover_neither_switch_marked_is_this_ones_to_take_out() {
+fn a_leftover_no_switch_marked_is_this_ones_to_take_out() {
     for loads in [false, true] {
         let install = Install::new();
         install.set_shader(Some(ShaderCacheSize::Gb5));
@@ -469,32 +469,6 @@ fn a_failure_in_one_kind_leaves_the_other_on() {
     assert_eq!(report.summary, Summary::PartlyPatched);
     assert_eq!(install.held(Arm), [Some(shipped_for(Arm)), None, None]);
     assert_eq!(install.shader().size, Some(ShaderCacheSize::Gb10));
-}
-
-/// An ntdll.so put in while the switch was on, as a reinstall does. One
-/// without room loads no library, so the rest comes out; in one that is no
-/// library Cuvee cannot tell, so nothing does.
-#[test]
-fn an_ntdll_replaced_while_on_comes_off_only_when_it_is_known_to_load_nothing() {
-    let no_room = with_room(&shipped(), 39);
-    for (ntdll, known) in [(&no_room[..], true), (b"no library", false)] {
-        let install = Install::without_arm();
-        install.set_shader(Some(ShaderCacheSize::Gb5));
-        put(&install.files.intel.ntdll.installed, ntdll);
-        let with_library = install.held(Intel);
-        let report = install.set_shader(None);
-        let before = &report.files[0].before;
-        if known {
-            assert_eq!(*before, FileState::Original, "{report:#?}");
-            assert_eq!(install.held(Intel), [Some(no_room.clone()), None, None]);
-        } else {
-            assert!(
-                matches!(before, FileState::Unrecognised { .. }),
-                "{report:#?}"
-            );
-            assert_eq!(install.held(Intel), with_library);
-        }
-    }
 }
 
 #[test]

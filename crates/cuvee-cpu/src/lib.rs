@@ -1,7 +1,7 @@
 //! What the library Cuvee loads into Wine decides, as plain safe Rust.
 //!
 //! [`settings`] reads `cuvee.conf`, beside the library, which says which of
-//! its two parts run:
+//! its parts run:
 //!
 //! - The CPU part. Rosetta 2 runs x86-64 Windows programs under CrossOver but
 //!   leaves a few things out: it raises an illegal-instruction fault for
@@ -12,6 +12,8 @@
 //!   Developer's Manual, combined volumes.
 //! - The shader part, [`shader_cache`], raises the limit of what Metal keeps
 //!   of a program's compiled shaders.
+//! - The ray tracing part, [`ray_tracing`], puts Cuvee's own library in front
+//!   of Apple's D3DMetal.
 //!
 //! Every choice is made here, by pure functions over plain values; the shim,
 //! `cuvee-cpu-shim`, only reads and writes the process.
@@ -23,6 +25,7 @@ pub mod debug;
 pub mod fault;
 pub mod insn;
 pub mod memory;
+pub mod ray_tracing;
 pub mod service;
 pub mod settings;
 pub mod shader_cache;

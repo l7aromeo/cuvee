@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos, arm64-macos ]
+install-name:    '@rpath/D3DMetal.framework/D3DMetal'
+current-version: 0
+compatibility-version: 0
+exports:
+  - targets: [ x86_64-macos, arm64-macos ]
+    symbols: [ _D3D12CreateDevice ]
+...

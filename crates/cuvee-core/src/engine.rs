@@ -24,9 +24,10 @@ use crate::gptk::{self, Verifier};
 use crate::identity::{Card, GpuIdentity};
 use crate::jobs::{self, BottleResult, GptkResult, JobReport, JobSink, RunnerResult};
 use crate::launcher_env;
-use crate::library::Folder;
+use crate::library::{self, Folder};
 use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
+use crate::ray_tracing;
 use crate::report::{FileReport, Outcome, Report, Summary};
 use crate::rosetta_cpu;
 use crate::runner::{self, Arch, CrossArchitectureView, GptkView, Runner, RunnerKind};
@@ -209,10 +210,14 @@ pub struct Engine {
     /// A sample disk's made-up processes, which `processes` lists; None
     /// on a real Mac.
     sample_processes: Option<Arc<SampleProcesses>>,
-    /// The app's own libraries, which the CPU and shader switches install
-    /// beside Wine's ntdll.so: the Intel one, then the Arm one; None where
-    /// the app holds none.
+    /// The app's own libraries, which the CPU, shader and ray tracing
+    /// switches install beside Wine's ntdll.so: the Intel one, then the Arm
+    /// one; None where the app holds none.
     libraries: [Option<PathBuf>; 2],
+    /// The app's own file D3DMetal is opened through, which the ray tracing
+    /// switch installs for both kinds of bottle; None where the app holds
+    /// none.
+    d3dmetal_library: Option<PathBuf>,
     /// What tells whether Metal's shader limit can be raised.
     shader_probe: Box<dyn Probe>,
     /// The open files of every process, as the last check of what runs
@@ -229,6 +234,11 @@ pub(crate) fn sample_library(arch: Arch) -> &'static str {
         Arch::Arm => "Cuvee.app/Contents/Frameworks/cuvee-arm64.dylib",
     }
 }
+
+/// Where a sample disk holds the app's file D3DMetal is opened through, as
+/// [`sample_library`].
+pub(crate) const SAMPLE_D3DMETAL_LIBRARY: &str =
+    "Cuvee.app/Contents/Frameworks/cuvee-d3dmetal.dylib";
 
 impl Engine {
     /// An engine signing with codesign, listing processes with ps and
@@ -249,6 +259,7 @@ impl Engine {
             macos_major: crate::macos::major(),
             sample_processes: None,
             libraries: [None, None],
+            d3dmetal_library: None,
             shader_probe: Box::new(ThisMac::default()),
         }
     }
@@ -274,6 +285,7 @@ impl Engine {
         let processes = SampleProcesses::of_sample_disk(&disk)?;
         Ok(Engine {
             libraries: Arch::ALL.map(|arch| Some(disk.join(sample_library(arch)))),
+            d3dmetal_library: Some(disk.join(SAMPLE_D3DMETAL_LIBRARY)),
             shader_probe: Box::new(Declared::of_sample_disk(&disk)?),
             sample_processes: Some(Arc::clone(&processes)),
             key_store: Some(Box::new(MemoryKeyStore::default())),
@@ -304,13 +316,20 @@ impl Engine {
         self
     }
 
-    /// Installs `library`, the app's own for `arch`, when the CPU or the
-    /// shader switch turns on; without it neither can for such bottles.
+    /// Installs `library`, the app's own for `arch`, when a switch that
+    /// needs it turns on; without it none can for such bottles.
     pub fn with_library(mut self, arch: Arch, library: PathBuf) -> Engine {
         match arch {
             Arch::Intel => self.libraries[0] = Some(library),
             Arch::Arm => self.libraries[1] = Some(library),
         }
+        self
+    }
+
+    /// Installs `library`, the app's own file D3DMetal is opened through,
+    /// when the ray tracing switch turns on; without it that cannot.
+    pub fn with_d3dmetal_library(mut self, library: PathBuf) -> Engine {
+        self.d3dmetal_library = Some(library);
         self
     }
 
@@ -609,11 +628,17 @@ impl Engine {
             Arch::Intel => intel,
             Arch::Arm => arm,
         };
-        install.library_folder(&self.paths, arch, bundled.clone())
+        install.library_folder(
+            &self.paths,
+            arch,
+            bundled.clone(),
+            self.d3dmetal_library.clone(),
+        )
     }
 
-    fn shader_cache_files(&self, install: &CrossOverInstall) -> shader_cache::Files {
-        shader_cache::Files {
+    /// The folders of both of `install`'s Wines, as [`Engine::library_folder`].
+    fn library_files(&self, install: &CrossOverInstall) -> library::Files {
+        library::Files {
             intel: self.library_folder(install, Arch::Intel),
             arm: self.library_folder(install, Arch::Arm),
         }
@@ -633,7 +658,7 @@ impl Engine {
             runner,
             "keeping more compiled shaders is for CrossOver only",
         )?;
-        let files = self.shader_cache_files(&install);
+        let files = self.library_files(&install);
         let (existing, created) = files.paths();
         self.may_write(&install, &existing, &created)?;
         sink.step(if size.is_some() {
@@ -643,6 +668,38 @@ impl Engine {
         });
         let limits = Limits::new(self.shader_probe.as_ref());
         let report = shader_cache::set(&files, size, &limits, self.signer.as_ref());
+        Ok(finished(sink, &install, report))
+    }
+
+    fn ray_tracing_files(&self, install: &CrossOverInstall) -> ray_tracing::Files {
+        ray_tracing::Files {
+            wine: self.library_files(install),
+            gptk: gptk::install::current_dir(install),
+            d3dmetal_in_arm: install.d3dmetal_in_arm(),
+        }
+    }
+
+    /// Keeps games with ray tracing running that D3DMetal stops, in every
+    /// kind of bottle of the CrossOver at `runner` it can, or takes that
+    /// out again. Refused on the conditions any patch of the install is,
+    /// and for Yaagl.
+    pub fn set_ray_tracing(
+        &self,
+        runner: &Path,
+        on: bool,
+        sink: &dyn JobSink,
+    ) -> Result<JobReport> {
+        let install =
+            self.crossover_only(runner, "fixing ray tracing crashes is for CrossOver only")?;
+        let files = self.ray_tracing_files(&install);
+        let (existing, created) = files.wine.paths();
+        self.may_write(&install, &existing, &created)?;
+        sink.step(if on {
+            "Fixing ray tracing crashes"
+        } else {
+            "Leaving ray tracing as D3DMetal has it"
+        });
+        let report = ray_tracing::set(&files, on, self.signer.as_ref());
         Ok(finished(sink, &install, report))
     }
 
@@ -901,9 +958,13 @@ impl Engine {
             launcher_env: Some(self.launcher_env_status(install)),
             cpu_features: Some(self.cpu_features_status(install)),
             shader_cache: Some(shader_cache::view(
-                &self.shader_cache_files(install),
+                &self.library_files(install),
                 limits,
                 self.shader_probe.free_bytes(),
+                self.signer.as_ref(),
+            )),
+            ray_tracing: Some(ray_tracing::view(
+                &self.ray_tracing_files(install),
                 self.signer.as_ref(),
             )),
             video_decoder: Some(self.video_decoder_status(install)),
@@ -968,6 +1029,7 @@ impl Engine {
             launcher_env: None,
             cpu_features: None,
             shader_cache: None,
+            ray_tracing: None,
             video_decoder: None,
             blockers: self.yaagl_preflight(install, kind.identity(Card::DEFAULT)),
         }

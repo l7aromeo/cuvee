@@ -166,6 +166,7 @@ fn apples_gptk(disk: &Disk, dir: &Path) {
     let tree = Gptk {
         modules: None,
         d3dmetal: unsigned(&d3dmetal.bytes()),
+        opens_another: d3dmetal.opens_another(),
         dlss: DLSS_IN_IMAGE,
         variant: GPTK_IMAGE_VARIANT,
     };

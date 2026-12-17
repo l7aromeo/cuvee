@@ -16,6 +16,9 @@ mod image;
 #[cfg(target_os = "macos")]
 #[path = "../metal.rs"]
 mod metal;
+#[cfg(target_os = "macos")]
+#[path = "../pointer.rs"]
+mod pointer;
 
 use std::process::ExitCode;
 
@@ -56,7 +59,9 @@ fn check() -> Result<(), cuvee_cpu::shader_cache::Unsupported> {
             })
             .find(|image| metal::is_metal(*image))
     };
-    let opening = metal::find(metal.ok_or(Unsupported::NoMetal)?)?;
+    let pointer = metal::find(metal.ok_or(Unsupported::NoMetal)?)?;
     // SAFETY: the function is the one the pointer leads to already.
-    unsafe { opening.lead_to(opening.function) }
+    unsafe { pointer.lead_to(pointer.function) }
+        .then_some(())
+        .ok_or(Unsupported::Fixed)
 }
