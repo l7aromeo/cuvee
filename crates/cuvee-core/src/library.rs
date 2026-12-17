@@ -117,6 +117,8 @@ impl Seen {
 #[derive(Debug, Clone)]
 pub(crate) struct Done {
     pub ntdll: Outcome,
+    /// What turning on says of `ntdll.so`, such as that it was redone from
+    /// the installed file. With `None` the report has what the file reads as.
     pub ntdll_note: Option<String>,
     pub library: Outcome,
     pub settings: Outcome,
@@ -354,7 +356,6 @@ impl Folder {
         ) {
             return Done {
                 ntdll: report.outcome,
-                ntdll_note: report.note,
                 settings: put_back(&before),
                 ..Done::NOTHING
             };
@@ -381,7 +382,6 @@ impl Folder {
         let report = self.ntdll.set(part, changes, signer);
         let ntdll = Done {
             ntdll: report.outcome,
-            ntdll_note: report.note,
             ..Done::NOTHING
         };
         if matches!(

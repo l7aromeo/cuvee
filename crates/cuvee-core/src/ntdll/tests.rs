@@ -9,6 +9,7 @@ use super::testing::{
     undone, with_room,
 };
 use super::*;
+use crate::library::harness::RefusesOne;
 use crate::patch::testing::FakeSigner;
 use crate::rosetta_cpu::sites::testing::{text, text_of};
 use crate::testing::tempdir;
@@ -285,6 +286,33 @@ fn an_unsigned_edit_with_no_original_kept_is_signed_again() {
     assert_eq!(report.note.as_deref(), Some(REDONE_FROM_INSTALLED));
     assert_eq!(fs::read(&n.installed).unwrap(), data);
     assert!(!n.keep.exists(), "an edited file is never kept");
+}
+
+#[test]
+fn an_edit_that_could_not_be_signed_again_does_not_say_it_was_redone() {
+    let data = expected(&shipped(), true, false);
+    let (_dir, n) = with(&data);
+    let signer = RefusesOne {
+        inner: &FakeSigner::default(),
+        refuse: "ntdll",
+    };
+    let report = n.set(Part::Wineloader, &[(Part::Wineloader, true)], &signer);
+    assert!(
+        matches!(report.outcome, Outcome::Failed { .. }),
+        "{report:?}"
+    );
+    assert_eq!(report.note, None);
+    assert_eq!(fs::read(&n.installed).unwrap(), data);
+}
+
+/// Cuvee knows nothing here to take out, so turning a part off is done.
+#[test]
+fn turning_off_a_part_that_has_no_place_here_does_nothing() {
+    let other = ntdll_with(crate::wineloader::NAME, &text_of(&[vec![0x90; 8]]));
+    let (_dir, n) = with(&other);
+    let report = set(&n, Part::CpuFeatures, false);
+    assert_eq!(report.outcome, Outcome::Unchanged, "{report:?}");
+    assert_eq!(fs::read(&n.installed).unwrap(), other);
 }
 
 #[test]

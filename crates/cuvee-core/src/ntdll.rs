@@ -822,9 +822,13 @@ impl Ntdll {
                 bytes,
                 note: written,
             } => {
-                note = written;
                 let on = changes.iter().any(|&(_, on)| on);
-                self.write(&installed, &base, keep, bytes, on, signer)
+                let outcome = self.write(&installed, &base, keep, bytes, on, signer);
+                // It says how the file was made, so only of one written.
+                if outcome == Outcome::Patched {
+                    note = written;
+                }
+                outcome
             }
         };
         let (after, detail) = self.state(part, signer);
