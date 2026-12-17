@@ -1,0 +1,11 @@
+[package]
+name = "cuvee-d3dmetal"
+description = "What the library in front of Apple's D3DMetal decides: which NVAPI calls it answers and how, as plain safe Rust."
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
