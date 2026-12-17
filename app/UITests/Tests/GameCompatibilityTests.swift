@@ -299,7 +299,7 @@ final class GameCompatibilityTests: UITestCase {
 
     /// The video switch's Apply runs the engine on the disk's copy of
     /// CrossOver Preview, whose decoders are made up.
-    func testApplyFixesBlackVideosAndSaysDoneOnlyThere() throws {
+    func testApplyFixesVideosAndSaysDoneOnlyThere() throws {
         try applyOnly(Self.videoDecoder)
     }
 

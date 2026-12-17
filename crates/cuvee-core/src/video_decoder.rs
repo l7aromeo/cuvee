@@ -305,19 +305,14 @@ pub(crate) fn set(
     };
     let after = PluginPart::read(files, signer);
     let [mut file_row, mut line_row] = after.rows(files);
+    // A run's rows say only what the run did: why a part is left alone is
+    // the status's to say, under the switch, and a refusal gives it already.
     file_row.before = part.file.clone();
     file_row.outcome = file_outcome;
-    if file_note.is_some() {
-        file_row.note = file_note;
-    }
+    file_row.note = file_note;
     line_row.before = part.line.clone();
     line_row.outcome = line_outcome;
-    // A refusal gives its reason already.
-    for row in [&mut file_row, &mut line_row] {
-        if matches!(row.outcome, Outcome::Refused { .. }) {
-            row.note = None;
-        }
-    }
+    line_row.note = None;
     report(changed, [file_row, line_row], &after)
 }
 

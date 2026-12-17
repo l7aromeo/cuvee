@@ -60,6 +60,16 @@ fn only_a_universal_intel_and_arm_dylib_named_as_cuvees_is_the_plugin() {
     let intel = cpu_type(Arch::Intel);
     let arm = cpu_type(Arch::Arm);
     assert!(is_plugin(&current()));
+    // Another gst-libav is built for the same processors, so its name alone
+    // tells it apart.
+    let cpus = |data: &[u8]| -> Vec<u32> {
+        crate::macho::slices(data)
+            .unwrap()
+            .iter()
+            .map(|s| s.cpu)
+            .collect()
+    };
+    assert_eq!(cpus(&foreign()), cpus(&current()));
     for (case, data) in [
         ("another gst-libav", foreign()),
         ("thin Intel", named(INSTALL_NAME, intel)),

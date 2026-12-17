@@ -36,6 +36,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     try world.addCrossOver()
     try world.addBottle("Games")
 
+    let launcher = world.crossOver.appending(path: "Contents/SharedSupport/CrossOver/bin/wine")
     var runners = try await world.engine.listRunners()
     // The free space is the Mac's own, and differs from read to read.
     #expect(runners.first?.shaderCache?.freeBytes != nil)
@@ -48,7 +49,13 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
                 wineParts: [WinePart("winemac.so", .missing), WinePart("win32u.so", .missing)],
                 gptk: .notApplicable, gptkFolders: [], dxmt: .absent, wineloader: .missing, launcherEnv: .missing,
                 cpuFeatures: .missing, videoDecoder: .missing,
-                videoDecoderParts: [WinePart("winegstreamer.dll (x86_64)", .missing)],
+                videoDecoderParts: [
+                    WinePart("winegstreamer.dll (x86_64)", .missing),
+                    WinePart("WMV and WMA decoder", .original),
+                    WinePart(
+                        "bin/wine (WMV and WMA decoder)", .missing,
+                        note: "Left as it is, as it was not found at \(launcher.path)."),
+                ],
                 shaderCache: CuveeKit.ShaderCache(state: .missing, intel: .absent, arm: .absent),
                 rayTracing: CuveeKit.RayTracing(state: .missing, intel: .absent, arm: .absent), blockers: [])
         ])

@@ -678,6 +678,8 @@ fn a_launcher_with_no_place_for_the_line_leaves_the_plugin_part_alone_and_says_s
         outcomes(&off)[3..],
         [Outcome::Unchanged, Outcome::Unchanged]
     );
+    // The status says why under the switch; the run does not say it again.
+    assert_eq!(notes(&off)[3..], [None, None]);
 }
 
 #[test]
