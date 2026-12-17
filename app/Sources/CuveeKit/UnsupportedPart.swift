@@ -64,6 +64,24 @@ public struct UnsupportedPart: Sendable, Hashable {
         "\(file): \(leftAsShipped) \(reason.prefix(1).uppercased())\(reason.dropFirst())."
     }
 
+    /// How the engine begins its reason for a file holding Cuvee's lines as
+    /// another version of Cuvee wrote them, which is no build Cuvee does not
+    /// know.
+    static let anotherVersionShape = "it holds lines another version of Cuvee wrote"
+
+    /// Whether the engine's `reason` is that a file holds lines another
+    /// version of Cuvee wrote.
+    public static func isAnotherVersion(_ reason: String) -> Bool {
+        reason.hasPrefix(anotherVersionShape)
+    }
+
+    /// The line for `file` when it holds lines another version of Cuvee
+    /// wrote: the engine's `reason`, which says how to take them out, as
+    /// its sentence.
+    public static func heldByAnotherVersion(_ file: String, because reason: String) -> String {
+        "\(file): \(reason.prefix(1).uppercased())\(reason.dropFirst())."
+    }
+
     /// The Wine of `runner`, named with its release, as in "CrossOver
     /// 26.3's Wine".
     public static func wine(of runner: Runner) -> String {

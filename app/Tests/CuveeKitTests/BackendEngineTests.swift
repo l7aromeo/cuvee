@@ -1237,6 +1237,10 @@ private func switchFile(_ label: String, unknown reason: String?) -> FileReport 
         "bin/wine (WINELOADER)", "the line that starts Wine was not found",
         "bin/wine: not supported yet, left as shipped. The line that starts Wine was not found."
     ),
+    (
+        "bin/wine (WINELOADER)", "it holds `# Cuvee: one` away from where Cuvee writes it",
+        "bin/wine: not supported yet, left as shipped. It holds `# Cuvee: one` away from where Cuvee writes it."
+    ),
 ])
 func aFileTheWineloaderSwitchDoesNotKnowReadsAsAnUnsupportedPart(_ label: String, _ reason: String, _ line: String) {
     let files = [switchFile("ntdll.so (arm64)", unknown: nil), switchFile(label, unknown: reason)]
@@ -1258,6 +1262,21 @@ func aFileTheWineloaderSwitchDoesNotKnowReadsAsAnUnsupportedPart(_ label: String
                     + "The line that sets the bottle's variables was not found."))
     #expect(mapped.wineloader == .original)
     #expect(mapped.unknownSwitchFiles == [WinePart(file.label, .unrecognised(reason: reason))])
+}
+
+/// Lines another version of Cuvee wrote are no build Cuvee does not know:
+/// both switches say whose they are and how to take them out, and never
+/// that the launcher is left as shipped.
+@Test func aLauncherHoldingAnotherVersionsLinesReadsAsThatOnBothSwitches() {
+    let reason =
+        "it holds lines another version of Cuvee wrote for the launcher variables, which this version can't change. "
+        + "To take them out, turn that switch off in the version of Cuvee that wrote them, or reinstall CrossOver"
+    let wineloader = [switchFile("bin/wine (WINELOADER)", unknown: reason)]
+    let launcher = [switchFile("bin/wine (launcher variables)", unknown: reason)]
+    let mapped = BackendEngine.runner(olderSwitchRunner(wineloader: wineloader, launcherEnv: launcher))
+    let line = "bin/wine: I\(reason.dropFirst())."
+    #expect(mapped.wineloader == .anotherVersion(reason: line))
+    #expect(mapped.launcherEnv == .anotherVersion(reason: line))
 }
 
 /// The window names the first file, as the engine's summary does; the Log

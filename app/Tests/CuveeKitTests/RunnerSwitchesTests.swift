@@ -747,6 +747,31 @@ private func withPlugin(_ parts: [WinePart], inTheWay: Int?, _ note: String) -> 
         ])
 }
 
+/// Each switch that edits the launcher says how to take another version's
+/// lines out, and has nothing of its own to put back.
+@Test @MainActor func aLauncherHoldingAnotherVersionsLinesSaysHowToTakeThemOut() async throws {
+    let line = "bin/wine: It holds lines another version of Cuvee wrote for the launcher variables. Turn it off there."
+    let model = await loaded(.anotherVersion(reason: line), launcherEnv: .anotherVersion(reason: line))
+    let crossOver = try runner(model)
+    for section in [PatchSection.wineloader, .launcherEnv] {
+        #expect(model.switchEligibility(section, of: crossOver) == .unavailable(line))
+        #expect(!model.switchRestorable(section, crossOver))
+    }
+}
+
+/// Its switch says it in full, so the Log has nothing to add.
+@Test @MainActor func theLogLeavesAnotherVersionsLinesToTheirSwitch() async throws {
+    let reason =
+        "it holds lines another version of Cuvee wrote for the launcher variables, which this version can't change. "
+        + "To take them out, turn that switch off in the version of Cuvee that wrote them, or reinstall CrossOver"
+    let engine = Hiding(
+        inner: PreviewEngine(scenario: .typical, stepDelay: .zero), state: .original,
+        unknownSwitchFiles: [WinePart("bin/wine (launcher variables)", .unrecognised(reason: reason))])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    #expect(model.log.map(\.text).filter { $0.contains("bin/wine") }.isEmpty)
+}
+
 @Test @MainActor func theLogSaysWhyADecoderBuildIsLeftAsShipped() async throws {
     let model = await loaded(
         .original, videoDecoder: .patched, videoDecoderParts: decoders(.patched, .patched))

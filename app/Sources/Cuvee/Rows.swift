@@ -121,6 +121,9 @@ struct StateBadge: View {
             StateBadge(text: "Not signed", symbol: "signature", tint: .red)
         case .unsupported:
             StateBadge(text: "Build not supported", symbol: "exclamationmark.triangle.fill", tint: Palette.cautionInk)
+        case .anotherVersion:
+            StateBadge(
+                text: "Another version's edit", symbol: "exclamationmark.triangle.fill", tint: Palette.cautionInk)
         case .missing: StateBadge(text: "Not found", symbol: "questionmark.circle", tint: .secondary)
         }
     }

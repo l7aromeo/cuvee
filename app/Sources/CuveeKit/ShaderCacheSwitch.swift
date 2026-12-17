@@ -41,7 +41,7 @@ extension AppModel {
         guard let cache = runner.shaderCache else { return .unavailable(Self.shaderCacheCrossOverOnly) }
         switch cache.state {
         case .missing: return .unavailable(Self.shaderCacheNotFound)
-        case .unsupported(let reason): return .unavailable(reason)
+        case .unsupported(let reason), .anotherVersion(let reason): return .unavailable(reason)
         case .original, .patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity: break
         }
         if switchTarget(.shaderCache, of: runner) != .off, let why = cache.unavailable { return .unavailable(why) }

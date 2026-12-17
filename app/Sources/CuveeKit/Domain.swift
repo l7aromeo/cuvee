@@ -47,6 +47,10 @@ public enum PatchState: Sendable, Hashable {
     /// A file is missing or is a build the engine does not know. The reason
     /// is the engine's sentence and names the file.
     case unsupported(reason: String)
+    /// A file holds Cuvee's lines as another version of Cuvee wrote them,
+    /// which this version can't change. The reason names the file and how
+    /// to take them out.
+    case anotherVersion(reason: String)
     /// None of the files exists.
     case missing
 }
@@ -262,6 +266,8 @@ public struct WinePart: Sendable, Hashable {
         case .patchedEarlierIdentity: "\(label): patched with the earlier identity."
         case .partlyPatched: "\(label): partly patched."
         case .patchedUnsigned: "\(label): patched, not signed."
+        case .unrecognised(let reason) where UnsupportedPart.isAnotherVersion(reason):
+            UnsupportedPart.heldByAnotherVersion(label, because: reason)
         case .unrecognised: "\(label): \(UnsupportedPart.leftAsShipped)"
         case .reverted: "\(label): replaced since; Apply puts it back."
         }

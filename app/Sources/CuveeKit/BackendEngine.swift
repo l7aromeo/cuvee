@@ -1041,15 +1041,19 @@ extension BackendEngine {
 
     /// The state of the WINELOADER or launcher switch. A file of a build
     /// Cuvee does not know reads as the one line an unsupported part has,
-    /// its file named and the reason after it in plain words.
+    /// its file named and the reason after it in plain words; a launcher
+    /// holding lines another version of Cuvee wrote reads as that.
     static func olderSwitch(_ report: PatchReport) -> PatchState {
         guard case .unsupported = report.summary, let file = unknownFiles(report.files).first,
             case .unrecognised(let reason) = file.state
         else { return state(report.summary) }
+        let name = file.label.hasPrefix(launcher) ? launcher : file.label
+        if UnsupportedPart.isAnotherVersion(reason) {
+            return .anotherVersion(reason: UnsupportedPart.heldByAnotherVersion(name, because: reason))
+        }
         return .unsupported(
             reason: UnsupportedPart.leftAsShipped(
-                file.label.hasPrefix(launcher) ? launcher : file.label,
-                because: reason.hasPrefix(wineloaderShape) ? wineloaderUnknown : reason))
+                name, because: reason.hasPrefix(wineloaderShape) ? wineloaderUnknown : reason))
     }
 
     /// The files of a build the engine does not know, with its reasons.
