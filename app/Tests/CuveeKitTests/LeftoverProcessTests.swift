@@ -383,6 +383,19 @@ private struct BareEngine: PatchEngine {
         ])
 }
 
+@Test func anEngineThatCannotEndProcessesSaysSoForEachCrashHandler() async {
+    let handlers = [
+        CuveeKit.LeftHandler(pid: 1, name: "crashpad_handler.exe", game: "Game.exe"),
+        CuveeKit.LeftHandler(pid: 2, name: "UnityCrashHandler64.exe", game: "Other.exe"),
+    ]
+    let results = await BareEngine().forceQuitHandlers(
+        runner: URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory), handlers)
+    #expect(
+        results == [
+            ForceQuitResult(pid: 1, .failed(cannotForceQuit)), ForceQuitResult(pid: 2, .failed(cannotForceQuit)),
+        ])
+}
+
 /// Answers a Force Quit with one result of each outcome, recording the
 /// pids asked.
 private final class QuitBridge: CuveeEngine, @unchecked Sendable {

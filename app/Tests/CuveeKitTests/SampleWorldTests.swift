@@ -27,6 +27,8 @@ actor StandInDisk: SampleDisk {
     /// What it refuses every GPTK check with, when set.
     private var blocking: EngineError?
     private(set) var opened: [(Bool, URL)] = []
+    /// Every Force Quit of crash handlers asked, with its runner.
+    private(set) var handlerQuits: [(URL, [LeftHandler])] = []
     /// Every path it was asked to read as a runner or a bottle.
     private(set) var inspected: [URL] = []
     /// A folder off the disk, whose picks it refuses.
@@ -78,6 +80,10 @@ actor StandInDisk: SampleDisk {
     }
     func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
     func keptDownloadsSize() async throws -> UInt64 { 0 }
+    func forceQuitHandlers(runner: URL, _ handlers: [LeftHandler]) async -> [ForceQuitResult] {
+        handlerQuits.append((runner, handlers))
+        return handlers.map { ForceQuitResult(pid: $0.pid, .quit) }
+    }
     func clearKeptDownloads() async throws -> UInt64 { 0 }
 
     func record(_ job: Job) { jobs.append(job) }
@@ -175,6 +181,16 @@ private func outcomes(_ events: [JobEvent]) -> [URL: Outcome] {
     #expect(await world.setLiveRunnerRunning(false) == app)
     #expect(await disk.opened.map(\.0) == [true, false])
     #expect(await disk.opened.map(\.1) == [app, app])
+}
+
+@Test func aForceQuitOfCrashHandlersGoesToTheDisksEngine() async {
+    let disk = StandInDisk()
+    let runner = StandInDisk.applications.appending(path: "CrossOver.app", directoryHint: .isDirectory)
+    let handler = LeftHandler(pid: 104_011, name: "crashpad_handler.exe", game: "Game.exe")
+    let results = await SampleWorld(disk: disk).forceQuitHandlers(runner: runner, [handler])
+    #expect(results == [ForceQuitResult(pid: 104_011, .quit)])
+    #expect(await disk.handlerQuits.map(\.0) == [runner])
+    #expect(await disk.handlerQuits.map(\.1) == [[handler]])
 }
 
 @Test func theHandPickedEditionIsOnTheDiskOutsideTheFoldersCuveeLooksIn() async {
