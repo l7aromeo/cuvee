@@ -1,7 +1,7 @@
-# Cuvee builds with the current stable Rust, never a fixed version. The x86_64
-# macOS target is for cuvee.dylib, which runs inside CrossOver's x86_64 Wine
-# under Rosetta (`just cpu-dylib`): rustup adds it for every build, here and in
-# CI, so no setup step names it.
+# Cuvee builds with the current stable Rust, never a fixed version. Both macOS
+# targets are for the library Cuvee loads into CrossOver's Wine, which is
+# x86_64 under Rosetta or arm64 (`just cpu-dylib`): rustup adds them for every
+# build, here and in CI, so no setup step names them.
 [toolchain]
 channel = "stable"
-targets = ["x86_64-apple-darwin"]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]

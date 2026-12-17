@@ -14,6 +14,14 @@ concurrency:
 permissions:
   contents: read
 
+# The label a maintainer puts on a pull request whose mutants were run
+# locally on its whole diff (CONTRIBUTING.md says what the pull request must
+# then hold). The mutants jobs read it live through the API, since a re-run
+# of failed jobs keeps the event that started the run, labels and all. It is
+# no trigger: adding or removing any label would cancel a running run.
+env:
+  CHECKED_LOCALLY: "mutants: checked locally"
+
 jobs:
   # The one gate: the same `just check` a contributor runs, then the notices.
   #
@@ -134,7 +142,8 @@ jobs:
   # mutant's tests take 40 to 90 s even under nextest's `mutants` profile, and
   # the unmutated tree takes 2.5 to 3.5 minutes to build and 2.5 to 3 to test,
   # against 11 s and about 30 s on a 14-core Mac. Each shard tests JOBS
-  # mutants at a time; at two, a shard of 196 mutants took about two hours.
+  # mutants at a time; at two, a shard of 186 mutants took 2 h 38 min and
+  # one of 185 ran out of its three hours.
   #
   # The mutants are dealt out round-robin, the first to shard 0, the second
   # to shard 1 and so on, rather than in consecutive slices: the mutants of
@@ -143,40 +152,65 @@ jobs:
   #
   # The shards start once Check has passed and run on macos-15 like it, at
   # most two at a time. They need only Rust and the system's hdiutil,
-  # diskutil and codesign.
+  # diskutil and codesign. On a pull request labelled CHECKED_LOCALLY each
+  # ends at its first step.
   mutants-shard:
-    name: Mutants on changed lines (shard ${{ matrix.shard }}/3)
+    name: Mutants on changed lines (shard ${{ matrix.shard }}/6)
     if: github.event_name == 'pull_request'
     needs: check
     runs-on: macos-15
     timeout-minutes: 180
+    permissions:
+      contents: read
+      # To read the pull request's labels.
+      pull-requests: read
     strategy:
       # Every shard reports, so one failure shows all the missed mutants.
       fail-fast: false
       # macOS runners come about two at a time for this account, and a job
-      # that waits 15 minutes for one is cancelled. Capped at two, the third
-      # shard waits in the run's own queue instead, where nothing cancels it.
+      # that waits 15 minutes for one is cancelled. Capped at two, the other
+      # shards wait in the run's own queue instead, where nothing cancels
+      # them. An even number of shards leaves none to run alone.
       max-parallel: 2
       matrix:
         # 0 to SHARDS - 1.
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3, 4, 5]
     env:
-      SHARDS: 3
+      SHARDS: 6
       # Mutants a shard tests at a time, in place of `just mutants`' own
       # default. A macos-15 runner has 3 cores and 7 GB; cargo-mutants caps
       # its jobs together at the core count, and each job keeps its own copy
       # of the tree and its build.
       JOBS: 2
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # First, so a labelled pull request's shard ends in seconds. A label
+      # that cannot be read is no skip: the shard runs.
+      - name: Read the label
+        id: label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if ! labels=$(gh api "repos/${REPO}/pulls/${PR}" --jq '.labels[].name'); then
+            echo "::warning::The pull request's labels could not be read, so this shard runs."
+          elif grep -qxF "${CHECKED_LOCALLY}" <<< "${labels}"; then
+            echo "The pull request is labelled '${CHECKED_LOCALLY}': its mutants were run locally, and it holds the evidence. This shard tests none."
+            echo "skip=true" >> "${GITHUB_OUTPUT}"
+          fi
+      - if: steps.label.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The base branch is needed to tell which lines changed.
           fetch-depth: 0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - if: steps.label.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: steps.label.outputs.skip != 'true'
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: just,cargo-mutants,cargo-nextest
       - name: Mutate the changed Rust lines
+        if: steps.label.outputs.skip != 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
           SHARD: ${{ matrix.shard }}
@@ -206,18 +240,31 @@ jobs:
   # The one result branch protection requires: every shard passed. It runs
   # even when a shard failed, was cancelled, or was skipped because Check
   # failed, so it fails then rather than being skipped, which would leave the
-  # requirement unmet with no reason.
+  # requirement unmet with no reason. A pull request labelled CHECKED_LOCALLY
+  # passes whatever the shards did; one whose labels cannot be read does not.
   mutants:
     name: Mutants on changed lines
     if: always() && github.event_name == 'pull_request'
     needs: mutants-shard
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      # To read the pull request's labels.
+      pull-requests: read
     steps:
-      - name: Every shard passed
+      - name: Every shard passed, or the mutants ran locally
         env:
           RESULT: ${{ needs.mutants-shard.result }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
+          if ! labels=$(gh api "repos/${REPO}/pulls/${PR}" --jq '.labels[].name'); then
+            echo "::warning::The pull request's labels could not be read, so the shards' results decide."
+          elif grep -qxF "${CHECKED_LOCALLY}" <<< "${labels}"; then
+            echo "The pull request is labelled '${CHECKED_LOCALLY}': its mutants were run locally on the whole diff, and it holds the command and what it printed. The shards' results are not needed."
+            exit 0
+          fi
           if [ "${RESULT}" = "skipped" ]; then
             echo "The shards were skipped because Check failed; fix Check first."
             exit 1

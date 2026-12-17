@@ -111,6 +111,7 @@ impl From<core::Error> for EngineError {
             | core::Error::BottleConfig { .. }
             | core::Error::Identity { .. }
             | core::Error::NoHome
+            | core::Error::NotShaderCacheSize { .. }
             | core::Error::NotSampleDisk { .. }
             | core::Error::OffSampleDisk { .. }
             | core::Error::Apple(_)

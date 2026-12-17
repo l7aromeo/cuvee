@@ -32,8 +32,9 @@ pub use types::{
     GptkInstallResult, GptkJobReport, GptkKind, GptkLicence, GptkRelease, GptkResult, GptkSource,
     IntelOnlyBuild, JobReport, Layer, LayerReport, ListingDate, MirroredDll, NamedGame,
     NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner,
-    RunnerCard, RunnerKind, RunnerResult, RunnerRunning, SignatureState, TargetOutcome,
-    Unsupported, Verdict, WineProcess, WithheldBuild, WithheldRelease,
+    RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
+    ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
+    WithheldBuild, WithheldRelease,
 };
 
 pub use words::{
@@ -58,6 +59,21 @@ pub fn core_version() -> String {
 #[uniffi::export]
 pub fn shown_driver(read: String) -> String {
     core::shown_driver(&read)
+}
+
+/// The sizes a game's compiled shaders can be kept up to, in MiB, smallest
+/// first.
+#[uniffi::export]
+pub fn shader_cache_sizes_mib() -> Vec<u32> {
+    core::ShaderCacheSize::ALL
+        .map(core::ShaderCacheSize::mib)
+        .to_vec()
+}
+
+/// The size picked until the user picks another, in MiB.
+#[uniffi::export]
+pub fn shader_cache_default_mib() -> u32 {
+    core::ShaderCacheSize::DEFAULT.mib()
 }
 
 /// Hears what a running job does. Implemented in Swift; called on the
@@ -250,6 +266,23 @@ impl CuveeEngine {
         let report = self
             .engine
             .set_cpu_features(Path::new(&runner), on, &Listening(listener))?;
+        Ok(report.into())
+    }
+
+    /// Has each game of the CrossOver at `runner` keep up to `size_mib` MiB
+    /// of compiled shaders, one of [`shader_cache_sizes_mib`], in each kind
+    /// of bottle that can be covered; with no size leaves macOS's own limit
+    /// again.
+    pub fn set_shader_cache(
+        &self,
+        runner: String,
+        size_mib: Option<u32>,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<JobReport, EngineError> {
+        let size = size_mib.map(core::ShaderCacheSize::from_mib).transpose()?;
+        let report =
+            self.engine
+                .set_shader_cache(Path::new(&runner), size, &Listening(listener))?;
         Ok(report.into())
     }
 
@@ -576,34 +609,44 @@ impl CuveeEngine {
 
 impl CuveeEngine {
     fn with(paths: core::Paths, key_store: Arc<dyn KeyStore>) -> Arc<Self> {
+        let engine = core::Engine::new(paths).with_key_store(Box::new(ForeignKeyStore(key_store)));
         Arc::new(CuveeEngine {
-            engine: with_cpu_library(
-                core::Engine::new(paths).with_key_store(Box::new(ForeignKeyStore(key_store))),
-            ),
+            engine: match std::env::current_exe() {
+                Ok(exe) => with_app_files(engine, &exe),
+                Err(_) => engine,
+            },
         })
     }
 }
 
-/// Where the app keeps the library the CPU switch installs, in its
-/// `Contents` folder, which holds the executable's `MacOS` folder too.
-const LIBRARY_IN_CONTENTS: &str = "Frameworks/cuvee.dylib";
+/// Where the app keeps its library for Intel bottles, in its `Contents`
+/// folder, which holds the executable's `MacOS` folder too.
+const INTEL_LIBRARY: &str = "Frameworks/cuvee.dylib";
+/// Where it keeps the one for Arm bottles.
+const ARM_LIBRARY: &str = "Frameworks/cuvee-arm64.dylib";
+/// Where it keeps the program that looks for the shader limit.
+const METAL_CHECK: &str = "Helpers/cuvee-metal-check";
 
-/// The library in the bundle whose executable is at `exe`, when there is
-/// one.
-fn bundled_library(exe: &Path) -> Option<PathBuf> {
-    let library = exe.parent()?.parent()?.join(LIBRARY_IN_CONTENTS);
-    library.is_file().then_some(library)
+/// The file at `place` in the `Contents` of the bundle whose executable is
+/// at `exe`, when there is one.
+fn bundled(exe: &Path, place: &str) -> Option<PathBuf> {
+    let file = exe.parent()?.parent()?.join(place);
+    file.is_file().then_some(file)
 }
 
-/// `engine`, installing the app's own library when the CPU switch turns
-/// on; one with no library in its app refuses to.
-fn with_cpu_library(engine: core::Engine) -> core::Engine {
-    match std::env::current_exe()
-        .ok()
-        .as_deref()
-        .and_then(bundled_library)
-    {
-        Some(library) => engine.with_cpu_library(library),
+/// `engine`, with what the app whose executable is at `exe` holds for the
+/// CPU and shader switches; the engine refuses what needs a missing part.
+fn with_app_files(engine: core::Engine, exe: &Path) -> core::Engine {
+    let engine = match bundled(exe, INTEL_LIBRARY) {
+        Some(library) => engine.with_library(core::Arch::Intel, library),
+        None => engine,
+    };
+    let engine = match bundled(exe, ARM_LIBRARY) {
+        Some(library) => engine.with_library(core::Arch::Arm, library),
+        None => engine,
+    };
+    match bundled(exe, METAL_CHECK) {
+        Some(program) => engine.with_metal_check(program),
         None => engine,
     }
 }

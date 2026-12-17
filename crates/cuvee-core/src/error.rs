@@ -121,6 +121,8 @@ pub enum Error {
         .runner.display()
     )]
     NoBottles { path: PathBuf, runner: PathBuf },
+    #[error("{mib} MiB is no size Cuvee keeps compiled shaders up to")]
+    NotShaderCacheSize { mib: u32 },
     #[error("{} cannot be edited: {why}", .path.display())]
     BottleConfig { path: PathBuf, why: String },
     #[error("the GPU identity cannot be written into a binary: {why}")]

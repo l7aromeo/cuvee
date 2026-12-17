@@ -40,6 +40,56 @@ struct InfoButton: View {
     }
 }
 
+extension VerticalAlignment {
+    private enum SwitchTitle: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat { context[VerticalAlignment.center] }
+    }
+
+    /// The middle of a switch's title line, which the switch is level with
+    /// however many lines stand under the title.
+    fileprivate static let switchTitle = VerticalAlignment(SwitchTitle.self)
+}
+
+/// A switch with its text: the switch first, so switches line up however
+/// long their texts are, then the title, its info and, at the right, what
+/// the caller adds. Lines under it start where the title does.
+struct SwitchRow<Trailing: View, Lines: View>: View {
+    let title: String
+    let info: String
+    @Binding var isOn: Bool
+    let isHeld: Bool
+    /// Why the switch is held, for VoiceOver.
+    let hint: String?
+    /// The switch's accessibility identifier.
+    let identifier: String
+    @ViewBuilder let trailing: Trailing
+    @ViewBuilder let lines: Lines
+
+    var body: some View {
+        HStack(alignment: .switchTitle, spacing: 8) {
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .disabled(isHeld)
+                // Named outright: a switch does not carry its title itself.
+                .accessibilityLabel(title)
+                .accessibilityHint(hint ?? "")
+                .accessibilityIdentifier(identifier)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    // The switch is already named for VoiceOver.
+                    Text(title).accessibilityHidden(true)
+                    InfoButton(subject: title, text: info)
+                    Spacer(minLength: 12)
+                    trailing
+                }
+                .alignmentGuide(.switchTitle) { $0[VerticalAlignment.center] }
+                lines
+            }
+        }
+    }
+}
+
 /// A short state label with a symbol, as found by the engine.
 struct StateBadge: View {
     let text: String
@@ -78,8 +128,13 @@ struct StateBadge: View {
     /// A Game compatibility switch's badge: as ``wine(_:as:)`` says it,
     /// except that a patch an earlier version of Cuvee wrote reads as that,
     /// since a switch's patch carries no identity.
-    static func gameSwitch(_ state: PatchState) -> StateBadge {
-        guard let words = AppModel.switchBadgeWords(state) else { return wine(state) }
+    /// `size` is the one a whole patch holds, where its switch has sizes.
+    static func gameSwitch(_ state: PatchState, size: String? = nil) -> StateBadge {
+        guard let words = AppModel.switchBadgeWords(state) else {
+            let badge = wine(state)
+            guard let size else { return badge }
+            return StateBadge(text: "\(badge.text), \(size)", symbol: badge.symbol, tint: badge.tint)
+        }
         // Only an earlier version's patch has words of its own, in the look
         // of Wine's earlier identity.
         return StateBadge(text: words, symbol: "arrow.triangle.2.circlepath", tint: .orange)

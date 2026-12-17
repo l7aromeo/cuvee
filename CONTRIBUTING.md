@@ -33,8 +33,8 @@ You need a Mac with:
 - Xcode 26 or later: the app's code needs Swift 6.2, although
   `app/Package.swift` declares tools version 6.0;
 - [rustup](https://rustup.rs/). `rust-toolchain.toml` has it build with the
-  current stable Rust and add the x86_64 macOS target, for the library the
-  CPU switch installs inside CrossOver's x86_64 Wine (`just cpu-dylib`);
+  current stable Rust and add both macOS targets, for the library Cuvee
+  installs inside CrossOver's x86_64 and arm64 Wine (`just cpu-dylib`);
 - [just](https://github.com/casey/just), the task runner. `just` alone lists
   every recipe, and the `justfile` is the authority on each;
 - [cargo-nextest](https://nexte.st/), which runs the Rust tests
@@ -140,8 +140,8 @@ and CI's `ci` profile reports every failure instead. `cargo test` then runs
 the doc tests, which nextest cannot. CI runs the same recipe on every pull
 request on macos-15, the oldest macOS Cuvee runs on, then
 `just check-notices`. Once both pass, it mutation-tests the Rust lines the
-pull request changed, in three shards of two mutants at a time, dealt out
-in turn so that one file's mutants spread over all three. Beside them, it
+pull request changed, in six shards of two mutants at a time, dealt out
+in turn so that one file's mutants spread over all six. Beside them, it
 packs the DMG with `just dmg` and checks it with `just check-dmg`
 on the release job's image, xcode-27 with Xcode 27.2, then runs the UI
 tests on that app with `just ui-test`.
@@ -156,6 +156,17 @@ filter. `just mutants-app` mutation-tests CuveeKit with Muter, also four at
 a time, each in its own clone of the package: `mutationTestWorkers`
 in `app/muter.conf.yml` sets the number, and Muter 17 or later reads it.
 
+A large pull request's mutants can keep CI busy for hours. When the same
+mutants were run locally, a maintainer may give it the
+`mutants: checked locally` label, and CI's shards then test none and
+`Mutants on changed lines` passes. The pull request must first hold the
+command, `just mutants --in-diff` on its whole diff against `main`, and
+what it printed: no mutant missed and none caught only by a time limit. A
+later push that changes Rust lines needs a new local run, or the label
+taken off. The mutants jobs read the label when they run, so after adding
+it, cancel the run if it is still going and re-run its failed jobs. Check
+and the DMG run as before.
+
 `just fmt` formats the Rust with rustfmt and the Swift with the swift-format
 that comes with Xcode. `.swift-format` keeps swift-format's defaults except
 two that match how the code is written: 4-space indentation, and lines up to
@@ -168,10 +179,11 @@ not set: `CUVEE_ORIGINALS` and `CUVEE_CROSSOVER_APP` for CrossOver
 Preview, `CUVEE_CROSSOVER_26_APP` for CrossOver 26.3,
 `CUVEE_YAAGL_WINEMAC` and `CUVEE_YAAGL_APP` for Yaagl, `CUVEE_USER_REG` for a
 bottle's `user.reg`, `CUVEE_BOTTLE` for a CrossOver bottle,
-`CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll` and `CUVEE_GPTK_IMAGE` for the
-`redist/lib` folder of Apple's mounted GPTK image. The
-`real` module in `cuvee-core` says what each must hold. Nextest shows each
-`SKIPPED` line even though the test passes.
+`CUVEE_DXMT_NVAPI` for DXMT's `nvapi64.dll`, `CUVEE_GPTK_IMAGE` for the
+`redist/lib` folder of Apple's mounted GPTK image and `CUVEE_LIBRARIES` for
+the folder `just cpu-dylib` builds Cuvee's own libraries in. The `real`
+module in `cuvee-core` says what each must hold. Nextest shows each `SKIPPED`
+line even though the test passes.
 
 Name a CrossOver as shipped. A test that needs a file as its maker shipped
 it skips one that Cuvee changed, naming the file and the reason, and checks
@@ -308,10 +320,11 @@ off library validation: a self-signed certificate has no Apple team, and
 without it the app could not load the Sparkle it carries.
 
 Nothing in a shipped app may name the machine it was built on. A release
-build of the engine, and every build of `cuvee.dylib`, renames the Cargo
-and rustup homes and the checkout to `/cargo`, `/rustup` and `/cuvee`, `just bundle` strips the executable's
-debug map, and `just dmg` refuses a bundle in which
-`just check-bundle-paths` still finds a home folder.
+build of the engine, and every build `just cpu-dylib` makes, renames the
+Cargo and rustup homes and the checkout to `/cargo`, `/rustup` and
+`/cuvee`, `just bundle` strips the executable's debug map, and `just dmg`
+refuses a bundle in which `just check-bundle-paths` still finds a home
+folder.
 
 Nor may it carry the engine's test support. xtask builds the sample disks
 from cuvee-core's `test-support` feature, and Cargo turns a feature on for

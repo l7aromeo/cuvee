@@ -38,6 +38,7 @@ mod rosetta_cpu;
 mod runner;
 mod sample_launch;
 mod script;
+mod shader_cache;
 mod signing;
 mod sites;
 mod udif;
@@ -48,6 +49,7 @@ mod udif;
 #[used]
 static CUVEE_TEST_SUPPORT: u8 = 0;
 mod launcher_env;
+mod library;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,
@@ -89,6 +91,9 @@ pub use paths::{Paths, sample_disk};
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{Arch, CrossArchitectureView, GptkView, Runner, RunnerKind};
 pub use sample_launch::sample_launch;
+pub use shader_cache::{
+    Cover as ShaderCacheCover, LeftOut as ShaderCacheLeftOut, ShaderCacheSize, ShaderCacheView,
+};
 pub use signing::{KeyStore, SigningError};
 pub use udif::{Licence, UdifError};
 

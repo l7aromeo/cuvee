@@ -410,6 +410,18 @@ public struct BackendEngine: PatchEngine {
                     }
                     Self.yieldNotes(of: report, to: continuation)
                 }
+            case .setShaderCache(let runner, let size):
+                let runner = Self.path(of: runner)
+                work = {
+                    var report = try engine.setShaderCache(
+                        runner: runner, sizeMib: size.map { UInt32($0.mebibytes) }, listener: listener)
+                    // The row always says which kind of bottle is left out,
+                    // so the run's own line does not repeat it.
+                    report.runner.wine.files.removeAll {
+                        if case .unrecognised = $0.after { true } else { false }
+                    }
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
@@ -751,11 +763,12 @@ extension BackendEngine {
             d3dmetalInArm: runner.d3dmetalInArm,
             gptkServesArm: runner.gptk.first { $0.kind == .current }?.servesArm ?? false,
             dxmtArm: (try? view?.get())?.arm64.map { $0.crossoverSOwn ? .crossOversOwn : .sameBuild },
-            wineloader: runner.wineloader.map { state($0.summary) },
-            launcherEnv: runner.launcherEnv.map { state($0.summary) },
+            wineloader: runner.wineloader.map(olderSwitch), launcherEnv: runner.launcherEnv.map(olderSwitch),
             cpuFeatures: runner.cpuFeatures.map(cpuFeatures),
             videoDecoder: runner.videoDecoder.map(videoDecoder),
             videoDecoderParts: runner.videoDecoder?.files.map { WinePart($0.label, part($0.after)) } ?? [],
+            unknownSwitchFiles: [runner.wineloader, runner.launcherEnv].flatMap { unknownFiles($0?.files ?? []) },
+            shaderCache: runner.shaderCache.map(shaderCache),
             blockers: runner.blockers.map(blocker)
         )
     }
@@ -987,6 +1000,34 @@ extension BackendEngine {
         }
     }
 
+    /// The engine's name for CrossOver's launcher, which it gives with the
+    /// edit it looked for in parentheses.
+    private static let launcher = "bin/wine"
+    /// What the engine starts a reason with when it tells of the shape of
+    /// the code around WINELOADER, which is for the Log.
+    private static let wineloaderShape = "WINELOADER: "
+    /// The same in plain words, as the CPU switch's reason has them.
+    private static let wineloaderUnknown = "its WINELOADER entry is not one Cuvee knows"
+
+    /// The state of the WINELOADER or launcher switch. A file of a build
+    /// Cuvee does not know reads as the one line an unsupported part has,
+    /// its file named and the reason after it in plain words.
+    static func olderSwitch(_ report: PatchReport) -> PatchState {
+        guard case .unsupported = report.summary, let file = unknownFiles(report.files).first,
+            case .unrecognised(let reason) = file.state
+        else { return state(report.summary) }
+        return .unsupported(
+            reason: UnsupportedPart.leftAsShipped(
+                file.label.hasPrefix(launcher) ? launcher : file.label,
+                because: reason.hasPrefix(wineloaderShape) ? wineloaderUnknown : reason))
+    }
+
+    /// The files of a build the engine does not know, with its reasons.
+    private static func unknownFiles(_ files: [FileReport]) -> [WinePart] {
+        files.filter { if case .unrecognised = $0.after { true } else { false } }
+            .map { WinePart($0.label, part($0.after)) }
+    }
+
     /// The CPU switch's state, as the other switches' is, except that a
     /// file of a build Cuvee does not know reads as the one line an
     /// unsupported part has, its file named and the engine's reason after
@@ -1009,6 +1050,33 @@ extension BackendEngine {
     static func videoDecoder(_ report: PatchReport) -> PatchState {
         guard let x86 = report.files.first, case .unrecognised = x86.after else { return state(report.summary) }
         return .unsupported(reason: "\(x86.label): \(UnsupportedPart.leftAsShipped)")
+    }
+
+    /// The larger shader cache. Where a file of CrossOver's keeps every
+    /// bottle from it, its state reads as the one line that says why; where
+    /// only this Mac's Metal does, CrossOver's files are still its own.
+    static func shaderCache(_ found: CuveeBackend.ShaderCache) -> ShaderCache {
+        var cache = ShaderCache(
+            state: state(found.report.summary), size: found.sizeMib.map { ShaderCacheSize(mebibytes: Int($0)) },
+            intel: cover(found.intel), arm: cover(found.arm), freeBytes: found.freeBytes)
+        if case .unsupported = cache.state, let why = cache.unavailable {
+            cache.state = cache.onlyMetalIsInTheWay ? .original : .unsupported(reason: why)
+        }
+        return cache
+    }
+
+    private static func cover(_ cover: ShaderCacheCover) -> ShaderCache.Cover {
+        switch cover {
+        case .covered: .covered
+        case .absent: .absent
+        case .leftOut(let why):
+            switch why {
+            case .noRoom: .leftOut(.noRoom)
+            case .unknownFile(let file, let reason): .leftOut(.unknownFile(file: file, reason: reason))
+            case .limitNotFound(let reason): .leftOut(.limitNotFound(reason: reason))
+            case .notChecked(let reason): .leftOut(.notChecked(reason: reason))
+            }
+        }
     }
 
     static func state(_ summary: PatchSummary) -> PatchState {

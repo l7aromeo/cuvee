@@ -13,6 +13,7 @@ use crate::macho::same_build;
 use crate::patch::Inspection;
 use crate::report::Summary;
 use crate::runner::Runner;
+use crate::shader_cache::ShaderCacheView;
 use crate::testing::{sample_tempdir, tempdir};
 
 /// The disk of `scenario`, built in a fresh folder among the sample disks,
@@ -50,6 +51,15 @@ pub(super) fn cpu_features(runner: &Runner) -> Summary {
         .unwrap_or_else(|| panic!("{} has no CPU switch", runner.name))
         .summary
         .clone()
+}
+
+/// What the engine read of a CrossOver's files for the switch that keeps
+/// more compiled shaders.
+pub(super) fn shader_cache(runner: &Runner) -> &ShaderCacheView {
+    runner
+        .shader_cache
+        .as_ref()
+        .unwrap_or_else(|| panic!("{} has no shader switch", runner.name))
 }
 
 /// What the engine read of a CrossOver's files for the switch that fixes
@@ -298,6 +308,9 @@ fn all_states_has_every_state_side_by_side() {
         video_decoder(runner(&runners, CROSSOVER)),
         Summary::PatchedUnsigned
     );
+    for shared in [runner(&runners, CROSSOVER), preview] {
+        assert_eq!(shader_cache(shared).report.summary, Summary::Original);
+    }
     assert_eq!(video_decoder(preview), Summary::PartlyPatched);
     assert!(
         matches!(&launcher_env(preview), Summary::Unsupported { reason } if reason.contains("was not found")),
@@ -307,6 +320,7 @@ fn all_states_has_every_state_side_by_side() {
     let yaagl = runner(&runners, YAAGL_OS);
     assert_eq!(yaagl.wineloader, None);
     assert_eq!(yaagl.cpu_features, None);
+    assert_eq!(yaagl.shader_cache, None);
     assert_eq!(yaagl.video_decoder, None);
     assert_eq!(yaagl.launcher_env, None);
     assert_eq!(yaagl.render_backend, Some(crate::Backend::D3DMetal));
@@ -408,6 +422,21 @@ fn unsupported_build_has_a_wine_a_d3dmetal_and_an_nvapi_cuvee_does_not_know() {
         cpu_features(crossover),
         Summary::Unsupported {
             reason: format!("ntdll.so (x86_64): {}", crate::ntdll::UNKNOWN_CONTEXT_CODE)
+        }
+    );
+    let shaders = shader_cache(crossover);
+    let reason = crate::library::NOT_OURS;
+    assert_eq!(
+        shaders.intel,
+        crate::ShaderCacheCover::LeftOut(crate::ShaderCacheLeftOut::UnknownFile {
+            file: "cuvee.dylib".into(),
+            reason: reason.into()
+        })
+    );
+    assert_eq!(
+        shaders.report.summary,
+        Summary::Unsupported {
+            reason: format!("cuvee.dylib: {reason}")
         }
     );
     assert!(

@@ -44,33 +44,42 @@ extension AppModel {
                 downloads: downloadLine(for: key), replaces: Self.dxmtReplaces(runner),
                 keeps: Self.dxmtKeeps(runner), cannotKeep: Self.dxmtCannotKeep(runner))
         case .wineloader:
-            let hides = !switchOnDisk(.wineloader, runner)
+            let hides = switchTarget(.wineloader, of: runner) != .off
             return ReviewItem(
                 key: key, title: section.title, target: runner.name,
                 does: hides ? Self.wineloaderHides : Self.wineloaderShows, downloads: nil,
                 replaces: hides ? Self.wineloaderReplaces : Self.wineloaderPutsBack,
                 keeps: hides ? Self.switchKeeps : nil, cannotKeep: nil)
         case .launcherEnv:
-            let adds = !switchOnDisk(.launcherEnv, runner)
+            let adds = switchTarget(.launcherEnv, of: runner) != .off
             return ReviewItem(
                 key: key, title: section.title, target: runner.name,
                 does: adds ? Self.launcherEnvAdds : Self.launcherEnvTakesOut, downloads: nil,
                 replaces: adds ? Self.launcherEnvChanges : Self.launcherEnvPutsBack,
                 keeps: adds ? Self.switchKeeps : nil, cannotKeep: nil)
         case .cpuFeatures:
-            let fills = !switchOnDisk(.cpuFeatures, runner)
+            let fills = switchTarget(.cpuFeatures, of: runner) != .off
             return ReviewItem(
                 key: key, title: section.title, target: runner.name,
                 does: fills ? Self.cpuFeaturesFills : Self.cpuFeaturesLeaves, downloads: nil,
                 replaces: fills ? Self.cpuFeaturesChanges : Self.cpuFeaturesPutsBack,
                 keeps: fills ? Self.switchKeeps : nil, cannotKeep: nil)
         case .videoDecoder:
-            let fixes = !switchOnDisk(.videoDecoder, runner)
+            let fixes = switchTarget(.videoDecoder, of: runner) != .off
             return ReviewItem(
                 key: key, title: section.title, target: runner.name,
                 does: fixes ? Self.videoDecoderFixes : Self.videoDecoderLeaves, downloads: nil,
                 replaces: fixes ? Self.videoDecoderChanges : Self.videoDecoderPutsBack,
                 keeps: fixes ? Self.switchKeeps : nil, cannotKeep: nil)
+        case .shaderCache:
+            let size = switchTarget(.shaderCache, of: runner).size
+            let onlySize = size != nil && switchOnDisk(.shaderCache, runner) != .off
+            return ReviewItem(
+                key: key, title: section.title, target: runner.name,
+                does: size.map(Self.shaderCacheKeeps) ?? Self.shaderCacheStops, downloads: nil,
+                replaces: onlySize
+                    ? Self.shaderCacheRewrites : size == nil ? Self.shaderCachePutsBack : Self.shaderCacheChanges,
+                keeps: size != nil && !onlySize ? Self.switchKeeps : nil, cannotKeep: nil)
         }
     }
 
@@ -99,7 +108,8 @@ extension AppModel {
         "Adds a load command for Cuvee's library to CrossOver's Intel ntdll.so, signed again, "
         + "and puts the library beside it."
     static let cpuFeaturesPutsBack =
-        "Puts back CrossOver's own ntdll.so, keeping WINELOADER hidden if it is, and removes Cuvee's library."
+        "Takes the CPU changes out of CrossOver's Intel ntdll.so and keeps what the other switches changed there. "
+        + "Cuvee's library goes too, unless more compiled shaders are kept."
     static let videoDecoderFixes =
         "Has CrossOver's video decoder list the video format games' own players need and decode in memory "
         + "instead of Direct3D, for every Intel bottle."
@@ -107,6 +117,20 @@ extension AppModel {
     static let videoDecoderChanges =
         "Changes each build of CrossOver's winegstreamer.dll that Cuvee supports, which is left unsigned."
     static let videoDecoderPutsBack = "Puts back CrossOver's own winegstreamer.dll, with CodeWeavers' signature."
+
+    static func shaderCacheKeeps(_ size: ShaderCacheSize) -> String {
+        "Has Metal keep up to \(size.title) of compiled shaders for each game instead of 1 GB, "
+            + "so a game that needs more doesn't compile them again on every launch."
+    }
+    static let shaderCacheStops =
+        "Has Metal keep 1 GB of compiled shaders for each game again. It cuts a larger cache down to that."
+    static let shaderCacheChanges =
+        "Adds a load command for Cuvee's library to CrossOver's ntdll.so for each kind of bottle it can cover, "
+        + "signed again, and puts the library and its settings beside it."
+    static let shaderCacheRewrites = "Writes the new size to the settings beside Cuvee's library."
+    static let shaderCachePutsBack =
+        "Takes the size out of the settings. Cuvee's library and its load command go too, "
+        + "except in Intel bottles while CPU features are filled in."
 
     private func wineDoes(_ runner: Runner) -> String {
         let card = card(for: runner).title

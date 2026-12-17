@@ -1,6 +1,6 @@
 [package]
 name = "cuvee-cpu-shim"
-description = "cuvee.dylib: loaded into CrossOver's x86_64 ntdll.so, it runs what cuvee-cpu decides."
+description = "The library Cuvee loads into Wine's ntdll.so, which runs what cuvee-cpu decides, and the check of its shader part."
 license.workspace = true
 repository.workspace = true
 version.workspace = true
@@ -8,12 +8,11 @@ edition.workspace = true
 publish.workspace = true
 
 [lib]
-# Built for x86_64-apple-darwin and installed as cuvee.dylib (`just cpu-dylib`).
+# Built for x86_64 macOS as cuvee.dylib and for arm64 as cv (`just cpu-dylib`).
 crate-type = ["cdylib"]
 
-# The library does something only on x86_64 macOS, where Rosetta runs Wine;
-# elsewhere it builds empty.
-[target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
+# The library does something only on macOS; elsewhere it builds empty.
+[target.'cfg(target_os = "macos")'.dependencies]
 cuvee-cpu = { path = "../cuvee-cpu" }
 libc = "0.2"
 mach2 = "0.8.1"

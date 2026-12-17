@@ -33,12 +33,15 @@ understanding, reviewing, and maintaining the change.
 - `crates/cuvee-core` holds all of the engine's logic, as plain Rust that
   knows nothing of the app. `crates/cuvee-ffi` is the thin surface Swift
   sees, through UniFFI; it shapes types and maps errors and decides nothing.
-- `crates/cuvee-cpu` and `crates/cuvee-cpu-shim` build `cuvee.dylib`, the
-  library the CPU switch loads into Wine under Rosetta. `cuvee-cpu` holds
-  its decoding and decisions as safe Rust. `cuvee-cpu-shim` is the thin
-  layer around it, with `unsafe` only at the boundaries: the library's
-  constructor, the signal handler's entry and registers, and the pointers
-  and memory it changes in the Wine process.
+- `crates/cuvee-cpu` and `crates/cuvee-cpu-shim` build the library Cuvee
+  loads into CrossOver's Wine, `cuvee.dylib` for x86_64 and `cv` for arm64,
+  and `cuvee-metal-check`, which says whether the library's shader part
+  works on this Mac. `cuvee-cpu` holds their decoding and decisions as safe
+  Rust. `cuvee-cpu-shim` is the thin layer around it, with `unsafe` only at
+  the boundaries: the library's constructor, dyld's callback for loaded
+  images, the signal handler's entry and registers, the function Metal
+  calls in place of the system's, and the memory it reads and changes in
+  its own process.
 - `app` is a Swift package: `Cuvee` is the SwiftUI app, `CuveeKit` holds its
   model and everything testable without a window, and `CuveeBackend` holds
   the generated bindings. `just ffi` writes the bindings and the static

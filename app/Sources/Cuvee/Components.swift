@@ -345,31 +345,27 @@ struct DXMTControls: View {
     /// what that change does. Turning it away from the disk queues DXMT on
     /// this page's runner. When the chosen build cannot take it, why and
     /// the way to a build that can.
-    @ViewBuilder private var d3d12: some View {
-        HStack(spacing: 8) {
-            Toggle(
-                "Direct3D 12",
-                isOn: Binding(
-                    get: { model.dxmtD3D12Shown(for: runner) }, set: { model.pickDXMTD3D12($0, for: runner) })
-            )
-            .toggleStyle(.switch)
-            .disabled(!model.canPickDXMTD3D12(for: runner))
-            // Named outright: a switch's title is a separate text, which
-            // VoiceOver finds but the switch itself does not carry.
-            .accessibilityLabel("Direct3D 12")
-            .accessibilityHint(model.dxmtD3D12Hint(for: runner) ?? "")
-            .accessibilityIdentifier(AccessibilityID.dxmtD3D12Switch)
-            InfoButton(subject: "Direct3D 12", text: InfoText.dxmtD3D12)
-        }
-        if case .unavailable(let reason) = model.dxmtD3D12Eligibility(for: runner) {
-            HStack(alignment: .firstTextBaseline) {
-                Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
-                Spacer()
-                if let build = model.dxmtD3D12Build(for: runner) {
-                    Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build(for: runner) }
-                        .controlSize(.small)
-                        .disabled(model.run.isRunning)
-                        .help("Choose \(build.shortName), the newest build of main with Direct3D 12, and turn it on.")
+    private var d3d12: some View {
+        SwitchRow(
+            title: "Direct3D 12", info: InfoText.dxmtD3D12,
+            isOn: Binding(
+                get: { model.dxmtD3D12Shown(for: runner) }, set: { model.pickDXMTD3D12($0, for: runner) }),
+            isHeld: !model.canPickDXMTD3D12(for: runner), hint: model.dxmtD3D12Hint(for: runner),
+            identifier: AccessibilityID.dxmtD3D12Switch
+        ) {
+        } lines: {
+            if case .unavailable(let reason) = model.dxmtD3D12Eligibility(for: runner) {
+                HStack(alignment: .firstTextBaseline) {
+                    Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                    Spacer()
+                    if let build = model.dxmtD3D12Build(for: runner) {
+                        Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build(for: runner) }
+                            .controlSize(.small)
+                            .disabled(model.run.isRunning)
+                            .help(
+                                "Choose \(build.shortName), the newest build of main with Direct3D 12, and turn it on."
+                            )
+                    }
                 }
             }
         }
@@ -501,6 +497,35 @@ struct GameCompatibilityRow: View {
     }
 }
 
+/// How much each game may keep, under the shader cache switch while it is
+/// on. It shows the queued size, otherwise the one on disk.
+struct ShaderCacheSizePicker: View {
+    @Bindable var model: AppModel
+    let runner: Runner
+    let shown: ShaderCacheSize
+
+    private static let name = "Size for each game"
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Up to")
+            Picker(
+                Self.name,
+                selection: Binding(get: { shown }, set: { model.pickShaderCacheSize($0, for: runner) })
+            ) {
+                ForEach(ShaderCacheSize.all, id: \.self) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .disabled(!model.canPickShaderCacheSize(for: runner))
+            .accessibilityLabel(Self.name)
+            .accessibilityIdentifier(AccessibilityID.shaderCacheSize)
+            Text("for each game")
+        }
+        .foregroundStyle(Palette.secondaryInk)
+    }
+}
+
 /// One switch of the Game compatibility row: what the disk holds until a
 /// change is queued, then that change; its badge says what the disk holds,
 /// its line under it the queued change, how the last run ended or why it
@@ -512,15 +537,18 @@ struct RunnerSwitch: View {
 
     private var title: String { section.title }
     private var key: ResultKey { ResultKey(section, runner.path) }
-    private var isQueued: Bool { model.isSelected(runner.path, in: section) }
     private var hint: String? { model.switchHint(section, for: runner) }
-    private var badge: StateBadge { StateBadge.gameSwitch(model.switchState(section, of: runner) ?? .missing) }
+    private var badge: StateBadge {
+        StateBadge.gameSwitch(
+            model.switchState(section, of: runner) ?? .missing, size: model.switchSizeOnDisk(section, of: runner))
+    }
 
     private var info: String {
         switch section {
         case .launcherEnv: InfoText.launcherEnv
         case .cpuFeatures: InfoText.cpuFeatures
         case .videoDecoder: InfoText.videoDecoder
+        case .shaderCache: InfoText.shaderCache
         case .wineloader, .wine, .gptk, .dxmt: InfoText.wineloader
         }
     }
@@ -533,38 +561,39 @@ struct RunnerSwitch: View {
             (AccessibilityID.cpuFeaturesSwitch, AccessibilityID.cpuFeaturesBadge, AccessibilityID.cpuFeaturesLine)
         case .videoDecoder:
             (AccessibilityID.videoDecoderSwitch, AccessibilityID.videoDecoderBadge, AccessibilityID.videoDecoderLine)
+        case .shaderCache:
+            (AccessibilityID.shaderCacheSwitch, AccessibilityID.shaderCacheBadge, AccessibilityID.shaderCacheLine)
         case .wineloader, .wine, .gptk, .dxmt:
             (AccessibilityID.wineloaderSwitch, AccessibilityID.wineloaderBadge, AccessibilityID.wineloaderLine)
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Toggle(
-                    title,
-                    isOn: Binding(
-                        get: { model.switchShown(section, for: runner) },
-                        set: { model.setSwitchShown($0, section, for: runner) })
-                )
-                .toggleStyle(.switch)
-                // A queued change can always be turned back.
-                .disabled(isQueued ? model.run.isRunning : hint != nil)
-                // Named outright: a switch's title is a separate text, which
-                // VoiceOver finds but the switch itself does not carry.
-                .accessibilityLabel(title)
-                .accessibilityHint(hint ?? "")
-                .accessibilityIdentifier(ids.toggle)
-                InfoButton(subject: title, text: info)
-                Spacer(minLength: 12)
-                badge.accessibilityIdentifier(ids.badge)
+        SwitchRow(
+            title: title, info: info,
+            isOn: Binding(
+                get: { model.switchShown(section, for: runner) },
+                set: { model.setSwitchShown($0, section, for: runner) }),
+            isHeld: !model.canChangeSwitch(section, for: runner), hint: hint, identifier: ids.toggle
+        ) {
+            badge.accessibilityIdentifier(ids.badge)
+        } lines: {
+            if section == .shaderCache, let size = model.shaderCacheSizeShown(for: runner) {
+                ShaderCacheSizePicker(model: model, runner: runner, shown: size)
             }
             // A note insets its symbol past a checkbox; here the symbol
-            // lines up with the switch.
+            // lines up with the title.
             if let line {
                 line.padding(.leading, -22)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(ids.line)
+            }
+            if section == .shaderCache {
+                ForEach(model.shaderCacheWarnings(for: runner), id: \.self) { warning in
+                    Note(text: warning, symbol: "exclamationmark.triangle", tint: .orange).padding(.leading, -22)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier(AccessibilityID.shaderCacheWarning)
+                }
             }
             ForEach(model.switchLeftAsShipped(section, of: runner), id: \.self) { left in
                 Note(text: left, symbol: "info.circle", tint: .secondary).padding(.leading, -22)

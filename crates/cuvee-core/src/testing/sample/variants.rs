@@ -91,8 +91,9 @@ pub(super) fn dxmt_d3d12(disk: &Disk) {
 /// typical with two CrossOvers, only one of them patched: CrossOver with
 /// its own Wine and Cuvee's GPTK, CrossOver Preview with Cuvee's identity
 /// and DXMT, WINELOADER hidden, its launcher apps started with the
-/// bottle's variables and black in-game videos fixed. The bottles both share then tell games
-/// something different under each.
+/// bottle's variables and black in-game videos fixed. The bottles both
+/// share then tell games something different under each. Games keep up to
+/// 5 GB of compiled shaders under CrossOver and 20 GB under the Preview.
 pub(super) fn two_crossovers(disk: &Disk) {
     let crossover = shipped_crossover(disk, CROSSOVER);
     let preview = shipped_crossover(disk, CROSSOVER_PREVIEW);
@@ -108,6 +109,8 @@ pub(super) fn two_crossovers(disk: &Disk) {
     start_with_variables(&engine, &typical.preview);
     fill_in_cpu_features(&engine, &typical.preview);
     fix_black_videos(&engine, &typical.preview);
+    keep_more_shaders(&engine, &crossover, ShaderCacheSize::Gb5);
+    keep_more_shaders(&engine, &typical.preview, ShaderCacheSize::Gb20);
     let release = keep_gptk(disk, &engine);
     let record = Record::default();
     engine

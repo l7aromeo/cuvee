@@ -143,7 +143,7 @@ final class ArmBottleTests: UITestCase {
         app.buttons.labeled(runner).click()
         let picker = app.popUpButtons.identified(AccessibilityID.dxmtBuildPicker)
         XCTAssertTrue(picker.waitForExistence(timeout: Self.timeout), "\(runner) has no Build picker")
-        picker.click()
+        clickInView(picker, in: app)
         let titles = starts.map { start in
             let item = app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", start)).firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: Self.timeout), "the Build menu has no \(start)")

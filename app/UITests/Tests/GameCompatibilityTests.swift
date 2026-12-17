@@ -4,11 +4,11 @@ import XCTest
 /// A CrossOver's Game compatibility row sits right below GPU identity, its
 /// title alone at the rows' left edge. Each of its switches, which hide
 /// WINELOADER, start launcher apps with the bottle's variables, fill in the
-/// CPU features Rosetta lacks and fix black in-game videos, carries its own
-/// name, reads on only where its patch is whole, has its own badge saying
-/// what the engine read in each state a sample disk holds, and its own
-/// line. Why a held switch cannot be turned comes from the model, whose
-/// tests check it.
+/// CPU features Rosetta lacks, fix black in-game videos and keep more
+/// compiled shaders, carries its own name, reads on only where its patch is
+/// whole, has its own badge saying what the engine read in each state a
+/// sample disk holds, and its own line. Why a held switch cannot be turned
+/// comes from the model, whose tests check it.
 final class GameCompatibilityTests: UITestCase {
     /// A switch's name, its identifiers and how its queued line reads.
     struct Switch {
@@ -17,6 +17,8 @@ final class GameCompatibilityTests: UITestCase {
         let badge: String
         let line: String
         let queued: String
+        /// Its badge once it is on and applied.
+        var patched = "Patched"
     }
 
     static let wineloader = Switch(
@@ -35,8 +37,12 @@ final class GameCompatibilityTests: UITestCase {
         name: "Fix black in-game videos", toggle: AccessibilityID.videoDecoderSwitch,
         badge: AccessibilityID.videoDecoderBadge, line: AccessibilityID.videoDecoderLine,
         queued: "Queued to fix black in-game videos.")
+    static let shaderCache = Switch(
+        name: "Keep more compiled shaders", toggle: AccessibilityID.shaderCacheSwitch,
+        badge: AccessibilityID.shaderCacheBadge, line: AccessibilityID.shaderCacheLine,
+        queued: "Queued to raise the limit from 1 GB to 10 GB.", patched: "Patched, 10 GB")
     /// Every switch, in the row's order.
-    static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder]
+    static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder, shaderCache]
 
     static let crossOver = "CrossOver"
     /// The titles of the rows around Game compatibility.
@@ -69,10 +75,28 @@ final class GameCompatibilityTests: UITestCase {
         XCTAssertEqual(tops, tops.sorted(), "the switches are not in the row's order")
     }
 
+    /// Each switch stands before its text, so they share one left edge
+    /// however long their texts are, and DXMT's Direct3D 12 shares it too.
+    func testEverySwitchStartsAtTheSameEdge() throws {
+        let app = try launchListed()
+        let row = try openRow(of: Self.preview, in: app)
+        let direct3D12 = app.descendants(matching: .any).identified(AccessibilityID.dxmtD3D12Switch)
+        XCTAssertTrue(direct3D12.waitForExistence(timeout: Self.timeout), "no Direct3D 12 switch")
+        let edge = direct3D12.frame.minX
+        for item in Self.all {
+            let toggle = row.descendants(matching: .any).identified(item.toggle)
+            XCTAssertEqual(
+                toggle.frame.minX, edge, accuracy: Self.edgeSlack, "\(item.name) starts at an edge of its own")
+        }
+    }
+
     func testAllAreOnAndPatchedWhereCuveeChangedThem() throws {
         let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
         let row = try openRow(of: Self.preview, in: app)
-        for item in Self.all { try expect(item, in: row, of: Self.preview, on: true, badge: "Patched") }
+        for item in Self.all where item.toggle != Self.shaderCache.toggle {
+            try expect(item, in: row, of: Self.preview, on: true, badge: "Patched")
+        }
+        try expect(Self.shaderCache, in: row, of: Self.preview, on: true, badge: "Patched, 20 GB")
     }
 
     /// allStates runs CrossOver: its CPU switch, whose ntdll.so is left
@@ -123,7 +147,11 @@ final class GameCompatibilityTests: UITestCase {
         let held = try expect(Self.launcherEnv, in: row, of: Self.preview, on: false, badge: "Build not supported")
         XCTAssertFalse(held.isEnabled, "the launcher switch can be turned on a launcher Cuvee does not know")
         let line = row.descendants(matching: .any).identified(Self.launcherEnv.line)
-        XCTAssertTrue(line.staticTexts.containing("was not found").exists, "the held switch does not say why")
+        XCTAssertTrue(
+            line.staticTexts.showing(
+                "bin/wine: not supported yet, left as shipped. The line that sets the bottle's variables was not found."
+            ).waitForExistence(timeout: Self.timeout),
+            "the held switch does not say why")
         let free = try expect(Self.wineloader, in: row, of: Self.preview, on: false, badge: "Partly patched")
         XCTAssertTrue(free.isEnabled, "the WINELOADER switch is held by the launcher's")
     }
@@ -218,6 +246,12 @@ final class GameCompatibilityTests: UITestCase {
         let row = try openRow(of: Self.crossOver, in: app)
         let toggle = try expect(Self.wineloader, in: row, of: Self.crossOver, on: false, badge: "Build not supported")
         XCTAssertFalse(toggle.isEnabled, "the switch can be turned on a build Cuvee does not know")
+        let line = row.descendants(matching: .any).identified(Self.wineloader.line)
+        XCTAssertTrue(
+            line.staticTexts.showing(
+                "ntdll.so (x86_64): not supported yet, left as shipped. Its WINELOADER entry is not one Cuvee knows."
+            ).waitForExistence(timeout: Self.timeout),
+            "the held switch does not say why")
         // Its launcher is one Cuvee knows, so that switch still turns.
         let launcher = try expect(Self.launcherEnv, in: row, of: Self.crossOver, on: false, badge: "Not patched")
         XCTAssertTrue(launcher.isEnabled, "the launcher switch is held by an unknown Wine")
@@ -254,6 +288,11 @@ final class GameCompatibilityTests: UITestCase {
         try applyOnly(Self.videoDecoder)
     }
 
+    /// The shader cache switch's Apply writes the size shown under it.
+    func testApplyKeepsMoreShadersAndSaysDoneOnlyThere() throws {
+        try applyOnly(Self.shaderCache)
+    }
+
     /// Turns `item` alone on CrossOver Preview as it ships and applies:
     /// Done under it and its badge reads Patched; the others keep no line
     /// and read Not patched.
@@ -268,7 +307,7 @@ final class GameCompatibilityTests: UITestCase {
             "no Done under \(item.name)", line: line)
         let badge = row.descendants(matching: .any).identified(item.badge)
         XCTAssertTrue(
-            wait { badge.value as? String == "Patched" }, "\(item.name)'s badge does not read the disk again",
+            wait { badge.value as? String == item.patched }, "\(item.name)'s badge does not read the disk again",
             line: line)
         for other in Self.all where other.toggle != item.toggle {
             XCTAssertFalse(
@@ -278,6 +317,193 @@ final class GameCompatibilityTests: UITestCase {
                 row.descendants(matching: .any).identified(other.badge).value as? String, "Not patched",
                 "\(other.name)'s badge", line: line)
         }
+    }
+
+    // MARK: - Keep more compiled shaders
+
+    /// The runners each shader sample lists.
+    static let shaderRunners = [crossOver, preview]
+    static let limitNotFound =
+        "Cuvee couldn't find the shader limit in macOS's Metal, so it can't raise it. Games work as before."
+
+    /// twoCrossOvers holds 5 GB in CrossOver and 20 GB in CrossOver Preview:
+    /// each page keeps its own size, badge and queued change however often
+    /// the pages are switched, and an Apply changes only the one queued.
+    func testTwoCrossOversKeepTheirOwnShaderSizes() throws {
+        let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
+        let queued = "Queued to raise the limit from 5 GB to 10 GB."
+        var row = try openRow(of: Self.crossOver, in: app)
+        try expectShaders(in: row, of: Self.crossOver, on: true, badge: "Patched, 5 GB", size: "5 GB")
+        pickShaderSize("10 GB", in: row, app: app)
+        for _ in 0..<2 {
+            row = try openRow(of: Self.preview, in: app)
+            try expectShaders(in: row, of: Self.preview, on: true, badge: "Patched, 20 GB", size: "20 GB")
+            XCTAssertFalse(shaderLine(in: row).exists, "the other CrossOver's change is queued here")
+            row = try openRow(of: Self.crossOver, in: app)
+            try expectShaders(in: row, of: Self.crossOver, on: true, badge: "Patched, 5 GB", size: "10 GB")
+            XCTAssertTrue(shaderLine(in: row).staticTexts.showing(queued).exists, "the queued change is gone")
+        }
+        app.buttons.labeled("Apply").click()
+        XCTAssertTrue(
+            shaderLine(in: row).staticTexts.showing(Self.done).waitForExistence(timeout: Self.timeout), "no Done")
+        XCTAssertTrue(wait { self.shaderBadge(in: row) == "Patched, 10 GB" }, "the badge does not read the disk again")
+        row = try openRow(of: Self.preview, in: app)
+        try expectShaders(in: row, of: Self.preview, on: true, badge: "Patched, 20 GB", size: "20 GB")
+    }
+
+    /// The size shows only while the switch is on; picking the size on disk
+    /// again drops the change, as does turning the switch off and on.
+    func testTheShaderSizeShowsOnlyWhileOnAndGoesBackToTheDisk() throws {
+        let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
+        let row = try openRow(of: Self.preview, in: app)
+        pickShaderSize("5 GB", in: row, app: app)
+        XCTAssertTrue(
+            shaderLine(in: row).staticTexts.showing("Queued to lower the limit from 20 GB to 5 GB.")
+                .waitForExistence(timeout: Self.timeout))
+        pickShaderSize("20 GB", in: row, app: app)
+        XCTAssertTrue(shaderLine(in: row).waitForNonExistence(timeout: Self.timeout), "the change is still queued")
+        let toggle = row.descendants(matching: .any).identified(Self.shaderCache.toggle)
+        clickInView(toggle, in: app)
+        XCTAssertTrue(
+            shaderLine(in: row).staticTexts.showing("Queued to lower the limit from 20 GB to macOS's own 1 GB.")
+                .waitForExistence(timeout: Self.timeout))
+        try expectShaders(in: row, of: Self.preview, on: false, badge: "Patched, 20 GB", size: nil)
+        clickInView(toggle, in: app)
+        XCTAssertTrue(shaderLine(in: row).waitForNonExistence(timeout: Self.timeout), "the change is still queued")
+        try expectShaders(in: row, of: Self.preview, on: true, badge: "Patched, 20 GB", size: "20 GB")
+    }
+
+    /// shaderLimitGone: on in CrossOver Preview when macOS's limit went out
+    /// of reach, which says so and only turns off; off in CrossOver, which
+    /// cannot be turned.
+    func testAShaderLimitThatIsGoneSaysSoAndOnlyTurnsOff() throws {
+        let app = try launchListed(["--sample=shaderLimitGone"], runners: Self.shaderRunners)
+        var row = try openRow(of: Self.crossOver, in: app)
+        let held = try expectShaders(in: row, of: Self.crossOver, on: false, badge: "Not patched", size: nil)
+        XCTAssertFalse(held.isEnabled, "the switch can be turned where the limit was not found")
+        XCTAssertTrue(shaderLine(in: row).staticTexts.showing(Self.limitNotFound).exists, "it does not say why")
+
+        row = try openRow(of: Self.preview, in: app)
+        let toggle = try expectShaders(in: row, of: Self.preview, on: true, badge: "Patched, 10 GB", size: "10 GB")
+        let warning = row.descendants(matching: .any).identified(AccessibilityID.shaderCacheWarning)
+        XCTAssertTrue(
+            warning.staticTexts.showing(
+                "It has no effect now: Cuvee no longer finds the shader limit in macOS's Metal. You can turn it off."
+            ).exists, "nothing says it has no effect")
+        XCTAssertFalse(shaderSize(in: row).isEnabled, "a size that has no effect can be picked")
+        XCTAssertTrue(toggle.isEnabled, "it cannot be turned off")
+        clickInView(toggle, in: app)
+        XCTAssertTrue(
+            shaderLine(in: row).staticTexts.showing("Queued to lower the limit from 10 GB to macOS's own 1 GB.")
+                .waitForExistence(timeout: Self.timeout))
+    }
+
+    /// One kind of bottle left out has its line while the switch still
+    /// turns: no room in the arm64 ntdll.so, no limit in Metal's Arm code,
+    /// and Intel code that could not be looked at without Rosetta.
+    func testAKindOfBottleLeftOutIsNamedWhileTheShaderSwitchStillTurns() throws {
+        for (sample, words) in [
+            (
+                "shaderIntelOnly",
+                "Arm bottles keep 1 GB. ntdll.so: not supported yet, left as shipped. "
+                    + "It has no room for the library's load command."
+            ),
+            ("shaderNotInArm", "Arm bottles keep 1 GB: Cuvee couldn't find the limit in Metal's Arm code."),
+            ("shaderNoRosetta", "Intel bottles may keep 1 GB: Cuvee couldn't check Metal's Intel code."),
+        ] {
+            let app = try launchListed(["--sample=\(sample)"], runners: Self.shaderRunners)
+            let row = try openRow(of: Self.preview, in: app)
+            let toggle = try expectShaders(
+                in: row, of: Self.preview, on: true, badge: "Patched, 10 GB", size: "10 GB")
+            XCTAssertTrue(toggle.isEnabled, "\(sample): the kind left out holds the switch")
+            let left = row.descendants(matching: .any).identified(AccessibilityID.switchLeftAsShipped)
+            XCTAssertTrue(left.staticTexts.showing(words).exists, "\(sample): no line names the kind left out")
+            app.terminate()
+        }
+    }
+
+    /// shaderNoRosetta's CrossOver runs no Arm bottles, so nothing of it can
+    /// be looked at: the switch is off and says why.
+    func testAMacWithoutRosettaSaysTheLimitCouldNotBeChecked() throws {
+        let app = try launchListed(["--sample=shaderNoRosetta"], runners: Self.shaderRunners)
+        let row = try openRow(of: Self.crossOver, in: app)
+        let held = try expectShaders(in: row, of: Self.crossOver, on: false, badge: "Not patched", size: nil)
+        XCTAssertFalse(held.isEnabled, "the switch can be turned where Metal was not checked")
+        XCTAssertTrue(
+            shaderLine(in: row).staticTexts.showing(
+                "Cuvee couldn't check macOS's Metal, so it can't raise the shader limit. Games work as before."
+            ).exists, "it does not say why")
+    }
+
+    /// shaderLowSpace has 8 GB free: 10 GB warns and 5 GB does not, and
+    /// either can be picked. Its CrossOver holds a size Cuvee never writes,
+    /// which turning the switch on replaces.
+    func testLittleFreeSpaceWarnsAndASizeCuveeNeverWritesIsPartlyPatched() throws {
+        let app = try launchListed(["--sample=shaderLowSpace"], runners: Self.shaderRunners)
+        var row = try openRow(of: Self.preview, in: app)
+        let toggle = try expectShaders(in: row, of: Self.preview, on: false, badge: "Not patched", size: nil)
+        let warning = row.descendants(matching: .any).identified(AccessibilityID.shaderCacheWarning)
+        XCTAssertFalse(warning.exists, "it warns of space while off")
+        clickInView(toggle, in: app)
+        XCTAssertTrue(
+            warning.staticTexts.showing("Only 8 GB is free on this disk. One game could fill it.")
+                .waitForExistence(timeout: Self.timeout), "nothing warns of the space")
+        pickShaderSize("5 GB", in: row, app: app)
+        XCTAssertTrue(warning.waitForNonExistence(timeout: Self.timeout), "5 GB of 8 GB still warns")
+        pickShaderSize("20 GB", in: row, app: app)
+        XCTAssertTrue(warning.waitForExistence(timeout: Self.timeout), "20 GB of 8 GB does not warn")
+        XCTAssertTrue(
+            shaderLine(in: row).staticTexts.showing("Queued to raise the limit from 1 GB to 20 GB.").exists,
+            "the size that warns is not queued")
+
+        row = try openRow(of: Self.crossOver, in: app)
+        let partly = try expectShaders(in: row, of: Self.crossOver, on: false, badge: "Partly patched", size: nil)
+        clickInView(partly, in: app)
+        XCTAssertTrue(
+            shaderLine(in: row).staticTexts.showing("Queued to set the limit to 10 GB.")
+                .waitForExistence(timeout: Self.timeout))
+    }
+
+    /// Yaagl has no Game compatibility row, so no such switch either.
+    func testYaaglHasNoShaderSwitch() throws {
+        let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
+        app.buttons.labeled("Yaagl OS").click()
+        XCTAssertTrue(app.checkBoxes.labeled(Self.gpuIdentity).waitForExistence(timeout: Self.timeout))
+        XCTAssertFalse(app.descendants(matching: .any).identified(Self.shaderCache.toggle).exists)
+    }
+
+    private func shaderLine(in row: XCUIElement) -> XCUIElement {
+        row.descendants(matching: .any).identified(Self.shaderCache.line)
+    }
+
+    private func shaderBadge(in row: XCUIElement) -> String? {
+        row.descendants(matching: .any).identified(Self.shaderCache.badge).value as? String
+    }
+
+    private func shaderSize(in row: XCUIElement) -> XCUIElement {
+        row.popUpButtons.identified(AccessibilityID.shaderCacheSize)
+    }
+
+    /// The switch and badge as `expect` checks them, and the size under it,
+    /// nil for none shown.
+    @discardableResult
+    private func expectShaders(
+        in row: XCUIElement, of runner: String, on: Bool, badge: String, size: String?, line: UInt = #line
+    ) throws -> XCUIElement {
+        let toggle = try expect(Self.shaderCache, in: row, of: runner, on: on, badge: badge, line: line)
+        let picker = shaderSize(in: row)
+        if let size {
+            XCTAssertTrue(picker.exists, "no size while the switch is on", line: line)
+            XCTAssertEqual(picker.value as? String, size, "\(runner)'s size", line: line)
+        } else {
+            XCTAssertFalse(picker.exists, "a size shows while the switch is off", line: line)
+        }
+        return toggle
+    }
+
+    private func pickShaderSize(_ size: String, in row: XCUIElement, app: XCUIApplication) {
+        clickInView(shaderSize(in: row), in: app)
+        app.menuItems[size].click()
     }
 
     /// Turns `item` on and checks its queued line and position.
