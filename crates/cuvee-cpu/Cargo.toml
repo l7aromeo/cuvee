@@ -7,15 +7,8 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[features]
-default = ["decode"]
-# The CPU part's instruction decoding, which the library needs and the
-# engine, reading only settings and D3DMetal's folder, does not: without it
-# the app links no x86 decoder.
-decode = ["dep:iced-x86"]
-
 [dependencies]
-iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info"], optional = true }
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info"] }
 thiserror.workspace = true
 
 [lints]
