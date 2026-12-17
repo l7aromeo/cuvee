@@ -68,7 +68,9 @@ extension UITestCase {
     /// Scrolls the runner's page until `element` lies wholly in it, then
     /// clicks it. XCUITest on macOS clicks where an element is laid out
     /// without scrolling to it, so a click on one below the page's visible
-    /// part lands on what covers that point, such as the footer.
+    /// part lands on what covers that point, such as the footer. Its
+    /// `isHittable` is no check of this: it holds for an element scrolled
+    /// out of the page's view too.
     func clickInView(_ element: XCUIElement, in app: XCUIApplication) {
         let page = app.scrollViews.identified(AccessibilityID.runnerPage)
         XCTAssertTrue(page.waitForExistence(timeout: Self.timeout), "no runner page to scroll")
