@@ -69,6 +69,24 @@ public struct WineProcess: Sendable, Hashable {
     }
 }
 
+/// A game's crash handler still running after the game closed. It keeps
+/// the game's shader cache locked, so the next launch may compile its
+/// shaders again, and it keeps files of the runner it runs on open.
+public struct LeftHandler: Sendable, Hashable {
+    public let pid: UInt32
+    /// Its file name, such as `crashpad_handler.exe`.
+    public let name: String
+    /// The closed game's program, such as `Game.exe`: the name of the
+    /// shader cache folder the handler holds.
+    public let game: String
+
+    public init(pid: UInt32, name: String, game: String) {
+        self.pid = pid
+        self.name = name
+        self.game = game
+    }
+}
+
 /// How a Force Quit of one leftover process ended, with the engine's
 /// sentence where it did not simply end it.
 public struct ForceQuitResult: Sendable, Hashable {
@@ -78,6 +96,10 @@ public struct ForceQuitResult: Sendable, Hashable {
         case gone(String)
         /// It is no longer a leftover, so it was left running.
         case notLeftover(String)
+        /// It is no longer the crash handler of a closed game, or that
+        /// could not be told, so nothing was signalled. The sentence says
+        /// why.
+        case leftRunning(String)
         case failed(String)
     }
 
