@@ -1,0 +1,10 @@
+# Mutants that only a test's time limit can catch, because they make code
+# loop or wait forever, so no test fails before nextest ends it.
+#
+# `just mutants` fails when a caught mutant's log shows no failed test
+# (`xtask mutants check`): a test ended for its time is more often a slow
+# test than a mutant that never ends. A mutant listed here may be caught by
+# time alone. Each entry is a regex, matched anywhere in the mutant's name as
+# `exclude_re` in mutants.toml is, with a comment saying why the mutant never
+# ends.
+caught_by_time_re = []

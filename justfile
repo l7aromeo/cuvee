@@ -199,16 +199,44 @@ _notices output:
 # its build, about 9 GB here, which is what bounds the count.
 mutants_jobs := env_var_or_default("CARGO_MUTANTS_JOBS", "4")
 
+# Where `just mutants` has cargo-mutants put its `mutants.out` folder:
+# CARGO_MUTANTS_OUTPUT when it is set, else here. cargo-mutants reads the
+# same variable.
+mutants_output := env_var_or_default("CARGO_MUTANTS_OUTPUT", ".")
+
 # Mutation-tests the Rust code: changes it in small ways and reports each
 # change no test notices. Arguments go to cargo-mutants, such as
 # `just mutants --in-diff changes.diff`. Each mutant's tests run under
 # nextest's `mutants` profile, which stops at the first failure, and
 # `mutants_jobs` mutants run at a time. `--in-place` mutates this tree
 # itself, one mutant at a time, and cargo-mutants refuses a job count with
-# it, so none is set then. Needs cargo-mutants and cargo-nextest.
+# it, so none is set then. Each argument reaches cargo-mutants as given, so
+# a regex with spaces needs only the shell's quotes. Needs cargo-mutants and
+# cargo-nextest.
+#
+# cargo-mutants counts a mutant as caught when nextest fails, and nextest
+# also fails when it ends a test for its time. So `xtask mutants check` then
+# reads each caught mutant's log and fails when it shows no failed test
+# (.cargo/caught-by-time.toml says when one may). It reads only a
+# `mutants.out` folder this run made: each run that tests a mutant makes a
+# new one, and `--list` leaves the old one. It runs even when cargo-mutants
+# failed, so one run reports missed mutants and these together. The recipe
+# exits with cargo-mutants' code when that is not 0, since it tells what
+# kind of failure came first (2 missed mutants, 3 timeouts, 4 a failing
+# baseline), and with the check's otherwise. `-o` is refused, since the
+# check would not see the folder it names.
 [doc("Mutation-tests the Rust code and reports changes no test notices.")]
+[positional-arguments]
 mutants *args:
-    {{ if args =~ '(^|\s)--in-place(\s|$)' { "" } else { "CARGO_MUTANTS_JOBS=" + mutants_jobs } }} NEXTEST_PROFILE=mutants cargo mutants {{args}}
+    #!/usr/bin/env bash
+    set -uo pipefail
+    {{ if args =~ '(^|\s)(-o|--output)' { error("set CARGO_MUTANTS_OUTPUT rather than passing -o, so the check reads the same folder") } else { "" } }}
+    before=$(cargo run -q -p xtask -- mutants mark "{{mutants_output}}/mutants.out") || exit
+    {{ if args =~ '(^|\s)--in-place(\s|$)' { "" } else { "CARGO_MUTANTS_JOBS=" + mutants_jobs } }} NEXTEST_PROFILE=mutants CARGO_MUTANTS_OUTPUT="{{mutants_output}}" cargo mutants "$@"
+    mutated=$?
+    cargo run -q -p xtask -- mutants check "{{mutants_output}}/mutants.out" --since "$before"
+    checked=$?
+    exit $(( mutated != 0 ? mutated : checked ))
 
 # Mutation-tests the Swift model, CuveeKit, with Muter (app/muter.conf.yml).
 # Name files under app/ to limit the run. Four mutants run at a time, each

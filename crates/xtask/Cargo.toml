@@ -10,6 +10,11 @@ publish.workspace = true
 [dependencies]
 # The sample disks are built from the engine's made-up builders.
 cuvee-core = { workspace = true, features = ["test-support"] }
+# `xtask mutants check` matches its list as cargo-mutants matches
+# `exclude_re`, and reads that list and cargo-mutants' outcomes.
+regex = "1"
+serde_json = "1"
+toml = "1"
 
 [dev-dependencies]
 tempfile = "3"

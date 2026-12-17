@@ -152,9 +152,13 @@ running at once takes its own copy of the tree and its own build, about
 9 GB here. A mutant is caught by the first test that fails, so nextest's
 `mutants` profile runs the tests that take seconds each last, after the
 fast ones that catch most mutants; a new test that takes seconds joins its
-filter. `just mutants-app` mutation-tests CuveeKit with Muter, also four at
-a time, each in its own clone of the package: `mutationTestWorkers`
-in `app/muter.conf.yml` sets the number, and Muter 17 or later reads it.
+filter. cargo-mutants also counts a mutant as caught when nextest only ended
+a test for its time, so `just mutants` then reads each caught mutant's log
+and fails, naming the mutant and the test, when no test failed or the log
+shows no result. A mutant that makes code wait forever is listed in
+`.cargo/caught-by-time.toml`, saying why. The results go to `mutants.out`;
+set `CARGO_MUTANTS_OUTPUT` for another folder, since `just mutants` refuses
+`-o`.
 
 A large pull request's mutants can keep CI busy for hours. When the same
 mutants were run locally, a maintainer may give it the
@@ -166,6 +170,10 @@ later push that changes Rust lines needs a new local run, or the label
 taken off. The mutants jobs read the label when they run, so after adding
 it, cancel the run if it is still going and re-run its failed jobs. Check
 and the DMG run as before.
+
+`just mutants-app` mutation-tests CuveeKit with Muter, four mutants at a
+time, each in its own clone of the package: `mutationTestWorkers` in
+`app/muter.conf.yml` sets the number, and Muter 17 or later reads it.
 
 `just fmt` formats the Rust with rustfmt and the Swift with the swift-format
 that comes with Xcode. `.swift-format` keeps swift-format's defaults except
