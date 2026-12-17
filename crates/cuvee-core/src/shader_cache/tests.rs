@@ -422,6 +422,32 @@ fn a_failure_in_one_kind_leaves_the_other_on() {
     assert_eq!(install.shader().size, Some(ShaderCacheSize::Gb10));
 }
 
+/// An ntdll.so put in while the switch was on, as a reinstall does. One
+/// without room loads no library, so the rest comes out; in one that is no
+/// library Cuvee cannot tell, so nothing does.
+#[test]
+fn an_ntdll_replaced_while_on_comes_off_only_when_it_is_known_to_load_nothing() {
+    let no_room = with_room(&shipped(), 39);
+    for (ntdll, known) in [(&no_room[..], true), (b"no library", false)] {
+        let install = Install::without_arm();
+        install.set_shader(Some(ShaderCacheSize::Gb5));
+        put(&install.files.intel.ntdll.installed, ntdll);
+        let with_library = install.held(Intel);
+        let report = install.set_shader(None);
+        let before = &report.files[0].before;
+        if known {
+            assert_eq!(*before, FileState::Original, "{report:#?}");
+            assert_eq!(install.held(Intel), [Some(no_room.clone()), None, None]);
+        } else {
+            assert!(
+                matches!(before, FileState::Unrecognised { .. }),
+                "{report:#?}"
+            );
+            assert_eq!(install.held(Intel), with_library);
+        }
+    }
+}
+
 #[test]
 fn an_arm_ntdll_without_room_says_what_was_found() {
     let install = Install::new();

@@ -293,7 +293,7 @@ impl Checker for Accept {
 }
 
 struct Install {
-    _dir: TempDir,
+    dir: TempDir,
     files: Files,
     /// One signer throughout, which knows what it signed.
     signer: FakeSigner,
@@ -325,7 +325,7 @@ impl Install {
         };
         put(&script.installed, LAUNCHER.as_bytes());
         Install {
-            _dir: dir,
+            dir,
             files: Files {
                 ntdlls: ntdlls.into(),
                 binaries,
@@ -333,6 +333,16 @@ impl Install {
             },
             signer: FakeSigner::default(),
         }
+    }
+
+    /// [`Install::new`] with a second dbghelp.dll, as CrossOver has one for
+    /// each kind of Windows program.
+    fn with_two_dlls() -> Install {
+        let mut install = Install::new();
+        let second = target(install.dir.path(), "dbghelp.dll (i386)", layouts());
+        put(&second.installed.binary, &dbghelp(I386));
+        install.files.binaries.push(second);
+        install
     }
 
     fn set(&self, hidden: bool) -> Report {
@@ -382,13 +392,7 @@ fn hiding_changes_nothing_when_one_file_is_unknown() {
     let report = install.set(true);
     assert_eq!(install.snapshot(), before);
     assert!(matches!(report.summary, Summary::Unsupported { .. }));
-    let refused: Vec<&str> = report
-        .files
-        .iter()
-        .filter(|f| matches!(f.outcome, Outcome::Refused { .. }))
-        .map(|f| f.label.as_str())
-        .collect();
-    assert_eq!(refused, ["dbghelp.dll"]);
+    assert_eq!(refused(&report), ["dbghelp.dll"]);
 }
 
 #[test]
@@ -472,6 +476,35 @@ fn hiding_changes_nothing_when_a_kept_file_must_not_be_lost() {
         );
         assert_eq!(report.summary, Summary::Original, "{case}");
     }
+}
+
+/// The labels of the files of `report` that were refused.
+fn refused(report: &Report) -> Vec<&str> {
+    report
+        .files
+        .iter()
+        .filter(|f| matches!(f.outcome, Outcome::Refused { .. }))
+        .map(|f| f.label.as_str())
+        .collect()
+}
+
+#[test]
+fn a_second_dll_that_stops_the_change_is_the_one_named() {
+    let install = Install::with_two_dlls();
+    let label = install.files.binaries[1].label.clone();
+    put(&install.files.binaries[1].keep.binary, &dbghelp(AMD64));
+    let before = install.snapshot();
+    let report = install.set(true);
+    assert_eq!(install.snapshot(), before);
+    assert_eq!(refused(&report), [&label], "{report:#?}");
+
+    let install = Install::with_two_dlls();
+    install.set(true);
+    fs::remove_file(&install.files.binaries[1].keep.binary).unwrap();
+    let before = install.snapshot();
+    let report = install.set(false);
+    assert_eq!(install.snapshot(), before);
+    assert_eq!(refused(&report), [&label], "{report:#?}");
 }
 
 #[test]
