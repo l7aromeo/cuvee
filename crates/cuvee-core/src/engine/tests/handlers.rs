@@ -3,6 +3,7 @@
 //! process of the Mac is listed or signalled.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -19,17 +20,19 @@ type Listing = std::result::Result<Vec<WineProcess>, String>;
 /// files those of the Windows processes last listed with `others`'. Each
 /// pid asked to force quit is recorded.
 struct Probe {
-    executables: Vec<PathBuf>,
+    executables: Arc<Mutex<Vec<PathBuf>>>,
     listings: Mutex<VecDeque<Listing>>,
     last: Mutex<Vec<WineProcess>>,
     others: OpenFiles,
     open_fails: bool,
     quits: Arc<Mutex<Vec<u32>>>,
+    /// How often the open files of every process were listed.
+    opened: Arc<AtomicUsize>,
 }
 
 impl ProcessProbe for Probe {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String> {
-        Ok(self.executables.clone())
+        Ok(self.executables.lock().unwrap().clone())
     }
 
     fn wine_processes(&self) -> Listing {
@@ -49,6 +52,7 @@ impl ProcessProbe for Probe {
     }
 
     fn open_files(&self) -> std::result::Result<OpenFiles, String> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
         if self.open_fails {
             return Err("lsof failed".into());
         }
@@ -145,12 +149,13 @@ impl World {
     ) -> (Probe, Arc<Mutex<Vec<u32>>>) {
         let quits = Arc::default();
         let probe = Probe {
-            executables,
+            executables: Arc::new(Mutex::new(executables)),
             listings: Mutex::new(listings.into()),
             last: Mutex::default(),
             others: OpenFiles::new(),
             open_fails: false,
             quits: Arc::clone(&quits),
+            opened: Arc::default(),
         };
         (probe, quits)
     }
@@ -435,4 +440,73 @@ fn a_repeated_handler_is_force_quit_once_and_none_asks_nothing() {
     let results = engine.force_quit_handlers(&w.app, &[left(10, GAME), left(10, GAME)]);
     assert_eq!(results.len(), 1);
     assert_eq!(*quits.lock().unwrap(), [10]);
+}
+
+#[test]
+fn two_runners_with_a_handler_each_list_the_open_files_once_in_one_read() {
+    let w = World::new();
+    let on_other = WineProcess {
+        files: vec![w.ntdll(&w.other), w.shaders("Other.exe")],
+        ..w.handler(11, "Other.exe")
+    };
+    let (probe, _) = w.probe(Vec::new(), vec![Ok(vec![w.handler(10, GAME), on_other])]);
+    let opened = Arc::clone(&probe.opened);
+    let read = w
+        .engine(probe, true)
+        .running(&[w.app.clone(), w.other.clone()]);
+    assert_eq!(read[0].handlers, [left(10, GAME)]);
+    assert_eq!(read[1].handlers, [left(11, "Other.exe")]);
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_later_read_with_the_same_processes_reuses_the_open_files() {
+    let w = World::new();
+    let (probe, _) = w.probe(Vec::new(), vec![Ok(vec![w.handler(10, GAME)])]);
+    let opened = Arc::clone(&probe.opened);
+    let engine = w.engine(probe, true);
+    for _ in 0..3 {
+        assert_eq!(
+            engine.running(std::slice::from_ref(&w.app))[0].handlers,
+            [left(10, GAME)]
+        );
+    }
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_click_lists_the_open_files_again_right_after_a_read() {
+    let w = World::new();
+    let left_running = Ok(vec![w.handler(10, GAME)]);
+    let (probe, quits) = w.probe(
+        Vec::new(),
+        vec![left_running.clone(), left_running, Ok(vec![])],
+    );
+    let opened = Arc::clone(&probe.opened);
+    let engine = w.engine(probe, true);
+    engine.running(std::slice::from_ref(&w.app));
+    engine.force_quit_handlers(&w.app, &[left(10, GAME)]);
+    assert_eq!(*quits.lock().unwrap(), [10]);
+    assert_eq!(opened.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn the_runner_s_app_started_between_reads_lists_the_open_files_again() {
+    let w = World::new();
+    let (probe, _) = w.probe(Vec::new(), vec![Ok(vec![w.handler(10, GAME)])]);
+    let (opened, programs) = (Arc::clone(&probe.opened), Arc::clone(&probe.executables));
+    let engine = w.engine(probe, true);
+    engine.running(std::slice::from_ref(&w.app));
+    programs
+        .lock()
+        .unwrap()
+        .push(PathBuf::from("/usr/libexec/helper"));
+    engine.running(std::slice::from_ref(&w.app));
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+    programs
+        .lock()
+        .unwrap()
+        .push(w.app.join("Contents/MacOS/Menu Helper"));
+    engine.running(std::slice::from_ref(&w.app));
+    assert_eq!(opened.load(Ordering::SeqCst), 2);
 }

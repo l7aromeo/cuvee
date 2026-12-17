@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use crate::app_management;
 use crate::apple::{AppleClient, AppleCookies, AppleError, GptkRelease};
@@ -215,6 +215,9 @@ pub struct Engine {
     libraries: [Option<PathBuf>; 2],
     /// What tells whether Metal's shader limit can be raised.
     shader_probe: Box<dyn Probe>,
+    /// The open files of every process, as the last check of what runs
+    /// listed them for a crash handler.
+    open_files: Mutex<crash_handlers::Held>,
 }
 
 /// Where a sample disk holds the app's library for `arch`, laid out as in
@@ -237,6 +240,7 @@ impl Engine {
             signer: Box::new(Codesign),
             checker: Box::new(PerlCheck),
             processes: Box::new(Ps),
+            open_files: Mutex::default(),
             apple: AppleClient::new(),
             github: GithubClient::new(),
             key_store: None,
@@ -1115,13 +1119,27 @@ impl Engine {
     /// disk gives it for its app, launcher or Wine running, and only those,
     /// with the crash handlers left running on its Wine. It reads none of a
     /// runner's patched files, and lists the processes once for all of
-    /// them, so the window can ask often.
+    /// them, so the window can ask often. The open files of every process,
+    /// which only a possible handler needs, come from an earlier read while
+    /// the runners' own programs and the Windows processes are the same,
+    /// for up to 30 s.
     pub fn running(&self, paths: &[PathBuf]) -> Vec<RunnerRunning> {
-        let processes = crossover::ReadOnce::new(self.processes.as_ref());
+        let watched: Vec<Option<Watched>> = paths.iter().map(|path| self.watched(path)).collect();
+        let own = |all: &[PathBuf]| -> Vec<PathBuf> {
+            watched
+                .iter()
+                .flatten()
+                .flat_map(|runner| runner.own(&self.paths, all))
+                .collect()
+        };
+        let fresh = crossover::ReadOnce::new(self.processes.as_ref());
+        let reusing = crash_handlers::Reusing::new(&fresh, &self.open_files, Instant::now(), &own);
+        let processes = crossover::ReadOnce::new(&reusing);
         paths
             .iter()
-            .map(|path| {
-                let Some(runner) = self.watched(path) else {
+            .zip(&watched)
+            .map(|(path, runner)| {
+                let Some(runner) = runner else {
                     return RunnerRunning {
                         path: path.clone(),
                         blockers: None,

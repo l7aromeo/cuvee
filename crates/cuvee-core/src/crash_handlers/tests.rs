@@ -1,7 +1,9 @@
 //! The rules a crash handler left running is listed by, on made-up
 //! processes. Nothing here lists or signals a process of the Mac.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::crossover::OpenFiles;
@@ -398,4 +400,166 @@ fn explorer_and_a_service_s_name_elsewhere_are_more_than_handlers() {
             "{other}"
         );
     }
+}
+
+// The open files of every process, reused between reads.
+
+/// Processes that change between reads: these programs and Windows
+/// processes, and an answer for the open files, counted each time asked.
+#[derive(Default)]
+struct Changing {
+    programs: Mutex<Vec<PathBuf>>,
+    wine: Mutex<Vec<WineProcess>>,
+    open_fails: Mutex<bool>,
+    lists_fail: Mutex<bool>,
+    asked: AtomicUsize,
+}
+
+impl ProcessProbe for Changing {
+    fn executables(&self) -> Result<Vec<PathBuf>, String> {
+        if *self.lists_fail.lock().unwrap() {
+            return Err("ps failed".into());
+        }
+        Ok(self.programs.lock().unwrap().clone())
+    }
+
+    fn wine_processes(&self) -> Result<Vec<WineProcess>, String> {
+        Ok(self.wine.lock().unwrap().clone())
+    }
+
+    fn force_quit(&self, pid: u32) -> Result<(), String> {
+        Err(format!("no test of this probe quits pid {pid}"))
+    }
+
+    fn open_files(&self) -> Result<OpenFiles, String> {
+        let n = self.asked.fetch_add(1, Ordering::SeqCst);
+        if *self.open_fails.lock().unwrap() {
+            return Err("lsof failed".into());
+        }
+        Ok(OpenFiles::from([(
+            1,
+            vec![PathBuf::from(format!("/listing/{n}"))],
+        )]))
+    }
+}
+
+/// Those of `all` inside the runner.
+fn in_runner(all: &[PathBuf]) -> Vec<PathBuf> {
+    all.iter()
+        .filter(|p| p.starts_with(RUNNER))
+        .cloned()
+        .collect()
+}
+
+/// Reads the open files of `probe` through `held` at `seconds` after
+/// `start`.
+fn read_at(
+    probe: &Changing,
+    held: &Mutex<Held>,
+    start: Instant,
+    seconds: u64,
+) -> Result<OpenFiles, String> {
+    Reusing::new(
+        probe,
+        held,
+        start + Duration::from_secs(seconds),
+        &in_runner,
+    )
+    .open_files()
+}
+
+#[test]
+fn the_open_files_are_reused_while_the_same_processes_run() {
+    let probe = Changing::default();
+    let (held, start) = (Mutex::default(), Instant::now());
+    let first = read_at(&probe, &held, start, 0);
+    assert_eq!(read_at(&probe, &held, start, 29), first);
+    assert_eq!(probe.asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_open_files_are_listed_again_once_the_last_listing_is_30_s_old() {
+    let probe = Changing::default();
+    let (held, start) = (Mutex::default(), Instant::now());
+    let first = read_at(&probe, &held, start, 0);
+    assert_ne!(read_at(&probe, &held, start, 30), first);
+    assert_eq!(probe.asked.load(Ordering::SeqCst), 2);
+}
+
+/// A game double-clicked in its CrossOver app runs inside a program of
+/// the runner.
+#[test]
+fn a_program_of_the_runner_started_since_lists_the_open_files_again() {
+    let probe = Changing::default();
+    let (held, start) = (Mutex::default(), Instant::now());
+    read_at(&probe, &held, start, 0).unwrap();
+    probe.programs.lock().unwrap().push(PathBuf::from(format!(
+        "{RUNNER}/Contents/MacOS/Menu Helper"
+    )));
+    read_at(&probe, &held, start, 1).unwrap();
+    assert_eq!(probe.asked.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn programs_coming_and_going_elsewhere_reuse_the_open_files() {
+    let probe = Changing::default();
+    let (held, start) = (Mutex::default(), Instant::now());
+    read_at(&probe, &held, start, 0).unwrap();
+    probe
+        .programs
+        .lock()
+        .unwrap()
+        .push(PathBuf::from("/usr/libexec/helper"));
+    read_at(&probe, &held, start, 1).unwrap();
+    assert_eq!(probe.asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_windows_process_started_since_lists_the_open_files_again() {
+    let probe = Changing::default();
+    let (held, start) = (Mutex::default(), Instant::now());
+    read_at(&probe, &held, start, 0).unwrap();
+    probe
+        .wine
+        .lock()
+        .unwrap()
+        .push(wine(20, "launcher.exe", &[ntdll()]));
+    read_at(&probe, &held, start, 1).unwrap();
+    assert_eq!(probe.asked.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_listing_that_failed_is_not_kept() {
+    let probe = Changing::default();
+    let (held, start) = (Mutex::default(), Instant::now());
+    *probe.open_fails.lock().unwrap() = true;
+    assert!(read_at(&probe, &held, start, 0).is_err());
+    *probe.open_fails.lock().unwrap() = false;
+    assert!(read_at(&probe, &held, start, 1).is_ok());
+    assert_eq!(probe.asked.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn nothing_is_reused_while_the_programs_cannot_be_listed() {
+    let probe = Changing::default();
+    let (held, start) = (Mutex::default(), Instant::now());
+    *probe.lists_fail.lock().unwrap() = true;
+    read_at(&probe, &held, start, 0).unwrap();
+    read_at(&probe, &held, start, 1).unwrap();
+    assert_eq!(probe.asked.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn reusing_passes_every_other_question_to_the_probe_it_reads() {
+    let probe = Changing::default();
+    probe.programs.lock().unwrap().push(PathBuf::from("/bin/x"));
+    probe.wine.lock().unwrap().push(wine(20, "a.exe", &[]));
+    let held = Mutex::default();
+    let reusing = Reusing::new(&probe, &held, Instant::now(), &in_runner);
+    assert_eq!(reusing.executables(), Ok(vec![PathBuf::from("/bin/x")]));
+    assert_eq!(reusing.wine_processes().unwrap()[0].pid, 20);
+    assert_eq!(
+        reusing.force_quit(7),
+        Err("no test of this probe quits pid 7".into())
+    );
 }

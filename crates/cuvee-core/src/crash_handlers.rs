@@ -7,8 +7,10 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use crate::crossover::{ProcessProbe, WineProcess};
+use crate::crossover::{OpenFiles, ProcessProbe, WineProcess};
 
 /// The crash handlers Cuvee knows: Chromium's, which games built on it
 /// ship, and Unity's 64-bit one. Unity's 32-bit name is confirmed by no
@@ -37,6 +39,93 @@ const WINE_SERVICES: [&str; 5] = [
 /// `wineserver`, `wineserver-x86` and `wineserver-arm64`. It ends once the
 /// last process of its bottle does.
 const WINESERVER: &str = "wineserver";
+
+/// How long a listing of every process's open files is reused while the
+/// same processes that can start a game run. The window asks every few
+/// seconds for as long as a handler lives, and each listing costs `lsof`
+/// about 0.1 s of CPU over a few hundred processes. A process already
+/// running that opens a game's cache only later is seen this much late;
+/// the click lists again.
+pub(crate) const REUSE_OPEN_FILES: Duration = Duration::from_secs(30);
+
+/// What runs that can start a game, as one read lists it: the runners' own
+/// programs, such as the app a game is double-clicked in, and each Windows
+/// process by pid and name. The Mac's other programs come and go every few
+/// seconds and run no game.
+type Running = (Vec<PathBuf>, Vec<(u32, String)>);
+
+/// Those of every program running that belong to the runners read.
+pub(crate) type Own<'a> = dyn Fn(&[PathBuf]) -> Vec<PathBuf> + Sync + 'a;
+
+/// The open files of every process as last listed, kept between reads.
+#[derive(Debug, Default)]
+pub(crate) struct Held(Option<(Running, Instant, OpenFiles)>);
+
+/// `inner`, whose listing of every process's open files is taken from
+/// `held` while it is younger than [`REUSE_OPEN_FILES`] at `now` and the
+/// same processes that can start a game run, the runners' own told by
+/// `own`; any other listing is `inner`'s own.
+pub(crate) struct Reusing<'a> {
+    inner: &'a dyn ProcessProbe,
+    held: &'a Mutex<Held>,
+    now: Instant,
+    own: &'a Own<'a>,
+}
+
+impl<'a> Reusing<'a> {
+    pub(crate) fn new(
+        inner: &'a dyn ProcessProbe,
+        held: &'a Mutex<Held>,
+        now: Instant,
+        own: &'a Own<'a>,
+    ) -> Self {
+        Reusing {
+            inner,
+            held,
+            now,
+            own,
+        }
+    }
+}
+
+impl ProcessProbe for Reusing<'_> {
+    fn executables(&self) -> Result<Vec<PathBuf>, String> {
+        self.inner.executables()
+    }
+
+    fn wine_processes(&self) -> Result<Vec<WineProcess>, String> {
+        self.inner.wine_processes()
+    }
+
+    fn force_quit(&self, pid: u32) -> Result<(), String> {
+        self.inner.force_quit(pid)
+    }
+
+    fn open_files(&self) -> Result<OpenFiles, String> {
+        // Processes that cannot be listed are not known to be the same.
+        let running: Option<Running> = match (self.inner.executables(), self.inner.wine_processes())
+        {
+            (Ok(programs), Ok(wine)) => Some((
+                (self.own)(&programs),
+                wine.into_iter().map(|p| (p.pid, p.name)).collect(),
+            )),
+            _ => None,
+        };
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(running), Some((then, at, open))) = (&running, &held.0)
+            && running == then
+            && self.now.saturating_duration_since(*at) < REUSE_OPEN_FILES
+        {
+            return Ok(open.clone());
+        }
+        let open = self.inner.open_files();
+        held.0 = match (&open, running) {
+            (Ok(open), Some(running)) => Some((running, self.now, open.clone())),
+            _ => None,
+        };
+        open
+    }
+}
 
 /// A crash handler still running after its game closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
