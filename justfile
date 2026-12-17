@@ -399,9 +399,11 @@ check-cpu-dylib: cpu-dylib
     # Runs the check program as processor $1 beside a cuvee.conf that says
     # $2, or none when it is "none", after making Metal's folder in a
     # made-up cache folder as $3 says: "kept" sets it aside, holding a file,
-    # "kept-empty" sets it aside empty, and then the place holds "stand-in",
-    # an empty file, "data", a file with data, or "nothing". $4 is the
-    # variable, "held" or "none". The folders must end as $5 says.
+    # "kept-empty" sets it aside empty, "none" keeps nothing, and then the
+    # place holds "stand-in", an empty file, "data", a file with data,
+    # "folder", Metal's folder put back already by another start's library,
+    # or "nothing". $4 is the variable, "held" or "none". The folders must
+    # end as $5 says, and the library's trace say $6 when it is given.
     held() {
         rm -rf "$folder/cache" "$folder/cuvee.conf"
         if [ "$2" != none ]; then printf "$2" > "$folder/cuvee.conf"; fi
@@ -414,6 +416,7 @@ check-cpu-dylib: cpu-dylib
         case "$3" in
             *,stand-in) : > "$place" ;;
             *,data) echo data > "$place" ;;
+            *,folder) mkdir "$place"; echo shaders > "$place/functions.data" ;;
         esac
         variable=()
         if [ "$4" = held ]; then variable=("CUVEE_METAL_HELD=$place"); fi
@@ -427,7 +430,7 @@ check-cpu-dylib: cpu-dylib
             else got+="none"; fi
             got+=" "
         done
-        if [ "$got" != "$5 " ]; then
+        if [ "$got" != "$5 " ] || { [ -n "${6:-}" ] && ! grep -qF "$6" "$folder/err"; }; then
             echo "$1, cache folder, cuvee.conf $2, $3, variable $4: $got, not $5" >&2
             cat "$folder/err" >&2
             problems=1
@@ -486,6 +489,8 @@ check-cpu-dylib: cpu-dylib
         held "$processor" "$on" kept,data held "data folder(functions.data )"
         held "$processor" "$on" kept,stand-in none "empty folder(functions.data )"
         held "$processor" "$on" none,stand-in held "empty none"
+        held "$processor" "$on" none,folder held "folder(functions.data ) none" \
+            "cuvee: Metal's cache folder left: no folder was kept beside it"
     done
     exit "$problems"
 
