@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use super::testing::{
     copies_26_call, layout_27, ntdll_with, shipped, shipped_26, shipped_26_with_teb, shipped_arm,
-    with_room,
+    undone, with_room,
 };
 use super::*;
 use crate::patch::testing::FakeSigner;
@@ -97,6 +97,15 @@ fn a_shipped_file_holds_neither_part() {
     let (_dir, n) = with(&shipped());
     assert_eq!(state(&n, Part::Wineloader), FileState::Original);
     assert_eq!(state(&n, Part::CpuFeatures), FileState::Original);
+}
+
+/// The tests on real files, which skip where there are none, start from
+/// what `undone` gives.
+#[test]
+fn every_edit_undone_is_the_shipped_file() {
+    let edited = expected(&shipped(), true, true);
+    assert_ne!(edited, shipped());
+    assert_eq!(undone(edited, Arch::Intel), shipped());
 }
 
 #[test]
