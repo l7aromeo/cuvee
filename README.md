@@ -164,9 +164,11 @@ file no switch changes any more is CrossOver's own again.
   - The switch adds a block to `bin/wine` that starts the launcher app again,
     once, with all of the bottle's variables. It works in Intel and Arm
     bottles alike.
-  - Metal's own `MTL_` settings are left out of that start: Metal reads them
-    when it first runs, and with some, such as the HUD's, it opens its shader
-    cache before Cuvee can raise its limit. The game still gets them.
+  - Metal's own `MTL_` settings are left out of that start, both from the
+    variables it passes and from the environment `open` hands on to the app:
+    Metal reads them when it first runs, and with some, such as the HUD's, it
+    opens its shader cache before Cuvee can raise its limit. The game still
+    gets them.
   - It is off on a launcher without the line the block goes after.
   - A launcher Cuvee 0.3.0 patched, whose block missed Arm bottles' launcher
     apps, or 0.4.0 patched, whose block passed Metal's own settings too, reads

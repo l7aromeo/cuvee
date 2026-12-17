@@ -38,10 +38,12 @@
 //!    on writes the current block, and turning it off puts the original
 //!    back.
 //! 6. Metal's own variables, every name starting `MTL_`, are neither
-//!    compared nor passed: Metal reads them when it first runs, not at
-//!    exec, and with some, such as the HUD's, it opens its shader cache as
-//!    the app starts, before Cuvee's library can raise its limit. The game
-//!    gets them all the same.
+//!    compared nor passed, and `open` runs without them, since it passes
+//!    its own environment on to the app as well: Metal reads them when it
+//!    first runs, not at exec, and with some, such as the HUD's, it opens
+//!    its shader cache as the app starts, before Cuvee's library can raise
+//!    its limit. When `open` fails, `bin/wine` carries on with them, and
+//!    the game gets them all the same.
 
 use std::path::PathBuf;
 
@@ -74,12 +76,13 @@ const LAUNCHER_ANCHOR: &str =
     "    CXBottle::set_environment($cxconfig, \"Bottle environment variables\");";
 
 /// The block's lines, with `$helper` the regular expression the launcher
-/// app's helper must match, after `Contents/MacOS/`, and `$names` the lines
-/// that narrow which of the bottle's variables it compares and passes.
-/// Every version's block is this one with its own `$helper` and `$names`,
-/// so they differ in those alone.
+/// app's helper must match, after `Contents/MacOS/`, `$names` the lines
+/// that narrow which of the bottle's variables it compares and passes, and
+/// `$opening` the lines run right before `open`. Every version's block is
+/// this one with its own `$helper`, `$names` and `$opening`, so they differ
+/// in those alone.
 macro_rules! block {
-    ($helper:literal $(, $names:literal)*) => {
+    ($helper:literal $(, $names:literal)* $(; $($opening:literal),+)?) => {
         &[
             "    # Cuvee: a game double-clicked in CrossOver runs inside its launcher app, which macOS started without",
             "    # Cuvee: the bottle's variables, so those read only at start, such as ROSETTA_ADVERTISE_AVX, are lost.",
@@ -104,6 +107,7 @@ macro_rules! block {
                 "} and grep { !exists $had{$_} or $had{$_} ne ($ENV{$_} // \"\") } @names) { # Cuvee"
             ),
             "                my @set = map { (\"--env\", \"$_=\" . ($ENV{$_} // \"\")) } @names; # Cuvee",
+            $($($opening,)+)?
             concat!(
                 "                exit 0 if system($cuvee::open, \"-n\", @set, \"--env\", \"",
                 marker!(),
@@ -154,7 +158,9 @@ macro_rules! block {
 /// launcher app, which holds no other.
 ///
 /// Metal's own variables, every name starting `MTL_`, are left out of the
-/// reopen. Metal reads them when it first runs, not at exec; with the HUD's
+/// reopen: out of the `--env` list, and out of the environment `open` runs
+/// with, which it passes on to the app too, until it returns. Metal reads
+/// them when it first runs, not at exec; with the HUD's
 /// it opens its shader cache as the app starts, before Cuvee's library
 /// loads, so the cache keeps Metal's own limit. The game still gets them,
 /// as Menu Helper sets every variable Wine sends it before the game starts.
@@ -167,7 +173,9 @@ pub(crate) const LAUNCHER_EDIT: Edit = Edit {
         "Menu Helper(?: arm64)?",
         "        # Cuvee: Metal reads its own MTL_ variables when it first runs; passed here, some open its shader cache",
         "        # Cuvee: before Cuvee's library can raise its limit. The game still gets them, as Menu Helper sets every one Wine sends it.",
-        "        @names = grep { !/^MTL_/ } @names; # Cuvee"
+        "        @names = grep { !/^MTL_/ } @names; # Cuvee";
+        "                # Cuvee: open passes its own environment on to the app too, so they leave it until open returns.",
+        "                delete local @ENV{grep { /^MTL_/ } keys %ENV}; # Cuvee"
     ),
     earlier: &[BLOCK_0_3_0, BLOCK_0_4_0],
 };

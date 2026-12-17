@@ -55,6 +55,9 @@ struct Ran {
     carried_on: bool,
     /// What `open` was given, when it ran.
     opened: Option<Vec<String>>,
+    /// The bottle's variables, as `NAME=value`, in `open`'s own
+    /// environment, which it passes on to the app as well, when it ran.
+    inherited: Option<Vec<String>>,
 }
 
 /// Runs `body` after `perl` set up the names the block reads, with macOS's
@@ -82,15 +85,34 @@ fn perl(dir: &Path, body: &str) -> String {
 /// Runs the block as `bin/wine` would, right after the bottle's variables
 /// were set.
 fn run(case: &Case) -> Ran {
+    run_and_read(case).0
+}
+
+/// [`run`], and the bottle's variables, as `NAME=value`, that `bin/wine`
+/// still holds when it carries on.
+fn run_and_read(case: &Case) -> (Ran, Vec<String>) {
     let dir = tempdir();
     let opened = dir.path().join("opened");
+    let inherited = dir.path().join("inherited");
     let open = dir.path().join("open");
+    let names: String = case
+        .bottle
+        .iter()
+        .flatten()
+        .map(|(name, _)| format!("{}, ", quoted(name)))
+        .collect();
+    // The bottle's variables in the environment of `bin/wine` or `open`.
+    let held = format!(
+        "join(\"\\0\", map {{ \"$_=$ENV{{$_}}\" }} grep {{ exists $ENV{{$_}} }} ({names}))"
+    );
     fs::write(
         &open,
         format!(
-            "#!{}\nopen(my $f, '>', {}) or die; print $f join(\"\\0\", @ARGV); close $f; exit {};\n",
+            "#!{}\nopen(my $f, '>', {}) or die; print $f join(\"\\0\", @ARGV); close $f;\n\
+             open(my $g, '>', {}) or die; print $g {held}; close $g; exit {};\n",
             crate::fsx::PERL,
             quoted(&opened.display().to_string()),
+            quoted(&inherited.display().to_string()),
             case.open_status
         ),
     )
@@ -127,24 +149,37 @@ fn run(case: &Case) -> Ran {
         dir.path(),
         &format!(
             "my $opt_enable_alt_loader = {};\nmy $cxconfig = bless {{ section => {section} }}, 'Config';\n\
-             {env}$cuvee::open = {};\n$cuvee::read_process = sub {{ return {parent} }};\n{}\nprint \"carried on\";\n",
+             {env}$cuvee::open = {};\n$cuvee::read_process = sub {{ return {parent} }};\n{}\nprint \"carried on\\0\", {held};\n",
             if case.alt_loader { "'macdrv'" } else { "undef" },
             quoted(&open.display().to_string()),
             LAUNCHER_EDIT.lines.join("\n"),
         ),
     );
-    Ran {
-        carried_on: out == "carried on",
+    let held = |text: &str| -> Vec<String> {
+        text.split('\0')
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (carried_on, after) = match out.split_once('\0') {
+        Some(("carried on", after)) => (true, held(after)),
+        _ => (false, Vec::new()),
+    };
+    let ran = Ran {
+        carried_on,
         opened: fs::read_to_string(&opened)
             .ok()
             .map(|args| args.split('\0').map(str::to_owned).collect()),
-    }
+        inherited: fs::read_to_string(&inherited).ok().map(|v| held(&v)),
+    };
+    (ran, after)
 }
 
 /// The run that carries on as shipped, opening nothing.
 const AS_SHIPPED: Ran = Ran {
     carried_on: true,
     opened: None,
+    inherited: None,
 };
 
 fn reopened_with(vars: &[(&str, &str)]) -> Ran {
@@ -156,6 +191,7 @@ fn reopened_with(vars: &[(&str, &str)]) -> Ran {
     Ran {
         carried_on: false,
         opened: Some(args),
+        inherited: Some(vars.iter().map(|(n, v)| format!("{n}={v}")).collect()),
     }
 }
 
@@ -403,6 +439,30 @@ fn a_parent_that_lacks_only_metal_s_own_variables_carries_on() {
         ..Case::default()
     });
     assert_eq!(ran, AS_SHIPPED);
+}
+
+#[test]
+fn a_failed_reopen_leaves_metal_s_own_variables_to_the_game() {
+    if skip_without_perl() {
+        return;
+    }
+    let (ran, after) = run_and_read(&Case {
+        bottle: Some(METAL_BOTTLE.to_vec()),
+        open_status: 1,
+        ..Case::default()
+    });
+    assert_eq!(
+        ran,
+        Ran {
+            carried_on: true,
+            ..reopened_with(PASSED)
+        }
+    );
+    let all: Vec<String> = METAL_BOTTLE
+        .iter()
+        .map(|(n, v)| format!("{n}={v}"))
+        .collect();
+    assert_eq!(after, all);
 }
 
 /// `cuvee::parse_process` on `buffer`, as `path|NAME=value|…`, or
