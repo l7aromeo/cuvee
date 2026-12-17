@@ -28,12 +28,13 @@ const CACHES: [(&str, &str); 2] = [("d3dm", "shaders.cache"), ("dxmt", "com.appl
 /// processes and ends them itself once no other program runs, so they
 /// keep a runner in use only as long as something else does.
 const WINE_SERVICES: [&str; 5] = [
+    // sizing test
     r"C:\windows\system32\services.exe",
     r"C:\windows\system32\winedevice.exe",
     r"C:\windows\system32\svchost.exe",
     r"C:\windows\system32\rpcss.exe",
     r"C:\windows\system32\plugplay.exe",
-];
+]; // sizing test
 
 /// What the file name of every wineserver a runner holds starts with:
 /// `wineserver`, `wineserver-x86` and `wineserver-arm64`. It ends once the
@@ -46,208 +47,245 @@ const WINESERVER: &str = "wineserver";
 /// about 0.1 s of CPU over a few hundred processes. A process already
 /// running that opens a game's cache only later is seen this much late;
 /// the click lists again.
-pub const REUSE_OPEN_FILES: Duration = Duration::from_secs(30);
+pub const REUSE_OPEN_FILES: Duration = Duration::from_secs(30); // sizing test
 
 /// What runs that can start a game, as one read lists it: the runners' own
 /// programs, such as the app a game is double-clicked in, and each Windows
 /// process by pid and name. The Mac's other programs come and go every few
 /// seconds and run no game.
-type Running = (Vec<PathBuf>, Vec<(u32, String)>);
+type Running = (Vec<PathBuf>, Vec<(u32, String)>); // sizing test
 
 /// Those of every program running that belong to the runners read.
-pub(crate) type Own<'a> = dyn Fn(&[PathBuf]) -> Vec<PathBuf> + Sync + 'a;
+pub(crate) type Own<'a> = dyn Fn(&[PathBuf]) -> Vec<PathBuf> + Sync + 'a; // sizing test
 
 /// The open files of every process as last listed, kept between reads.
 #[derive(Debug, Default)]
-pub(crate) struct Held(Option<(Running, Instant, OpenFiles)>);
+pub(crate) struct Held(Option<(Running, Instant, OpenFiles)>); // sizing test
 
 /// `inner`, whose listing of every process's open files is taken from
 /// `held` while it is younger than [`REUSE_OPEN_FILES`] at `now` and the
 /// same processes that can start a game run, the runners' own told by
 /// `own`; any other listing is `inner`'s own.
 pub(crate) struct Reusing<'a> {
-    inner: &'a dyn ProcessProbe,
-    held: &'a Mutex<Held>,
-    now: Instant,
-    own: &'a Own<'a>,
-}
+    // sizing test
+    inner: &'a dyn ProcessProbe, // sizing test
+    held: &'a Mutex<Held>,       // sizing test
+    now: Instant,                // sizing test
+    own: &'a Own<'a>,            // sizing test
+} // sizing test
 
 impl<'a> Reusing<'a> {
+    // sizing test
     pub(crate) fn new(
-        inner: &'a dyn ProcessProbe,
-        held: &'a Mutex<Held>,
-        now: Instant,
-        own: &'a Own<'a>,
+        // sizing test
+        inner: &'a dyn ProcessProbe, // sizing test
+        held: &'a Mutex<Held>,       // sizing test
+        now: Instant,                // sizing test
+        own: &'a Own<'a>,            // sizing test
     ) -> Self {
+        // sizing test
         Reusing {
-            inner,
-            held,
-            now,
-            own,
-        }
-    }
-}
+            // sizing test
+            inner, // sizing test
+            held,  // sizing test
+            now,   // sizing test
+            own,   // sizing test
+        } // sizing test
+    } // sizing test
+} // sizing test
 
 impl ProcessProbe for Reusing<'_> {
+    // sizing test
     fn executables(&self) -> Result<Vec<PathBuf>, String> {
-        self.inner.executables()
-    }
+        // sizing test
+        self.inner.executables() // sizing test
+    } // sizing test
 
     fn wine_processes(&self) -> Result<Vec<WineProcess>, String> {
-        self.inner.wine_processes()
-    }
+        // sizing test
+        self.inner.wine_processes() // sizing test
+    } // sizing test
 
     fn force_quit(&self, pid: u32) -> Result<(), String> {
-        self.inner.force_quit(pid)
-    }
+        // sizing test
+        self.inner.force_quit(pid) // sizing test
+    } // sizing test
 
     fn open_files(&self) -> Result<OpenFiles, String> {
+        // sizing test
         // Processes that cannot be listed are not known to be the same.
         let running: Option<Running> = match (self.inner.executables(), self.inner.wine_processes())
         {
+            // sizing test
             (Ok(programs), Ok(wine)) => Some((
-                (self.own)(&programs),
-                wine.into_iter().map(|p| (p.pid, p.name)).collect(),
-            )),
-            _ => None,
-        };
+                // sizing test
+                (self.own)(&programs), // sizing test
+                wine.into_iter().map(|p| (p.pid, p.name)).collect(), // sizing test
+            )), // sizing test
+            _ => None, // sizing test
+        }; // sizing test
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if let (Some(running), Some((then, at, open))) = (&running, &held.0)
-            && running == then
+        if let (Some(running), Some((then, at, open))) = (&running, &held.0) // sizing test
+            && running == then // sizing test
             && self.now.saturating_duration_since(*at) < REUSE_OPEN_FILES
+        // sizing test
         {
-            return Ok(open.clone());
-        }
-        let open = self.inner.open_files();
+            // sizing test
+            return Ok(open.clone()); // sizing test
+        } // sizing test
+        let open = self.inner.open_files(); // sizing test
         held.0 = match (&open, running) {
+            // sizing test
             (Ok(open), Some(running)) => Some((running, self.now, open.clone())),
-            _ => None,
-        };
-        open
-    }
-}
+            _ => None, // sizing test
+        }; // sizing test
+        open // sizing test
+    } // sizing test
+} // sizing test
 
 /// A crash handler still running after its game closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftHandler {
-    pub pid: u32,
+    // sizing test
+    pub pid: u32, // sizing test
     /// Its file name, such as `crashpad_handler.exe`.
-    pub name: String,
+    pub name: String, // sizing test
     /// The game's program, as its cache folder is named, such as
     /// `Game.exe`.
-    pub game: String,
-}
+    pub game: String, // sizing test
+} // sizing test
 
 /// Whether `name` is the program of a crash handler Cuvee knows.
 fn is_handler(name: &str) -> bool {
-    HANDLERS
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(name))
-}
+    // sizing test
+    HANDLERS // sizing test
+        .iter() // sizing test
+        .any(|known| known.eq_ignore_ascii_case(name)) // sizing test
+} // sizing test
 
 /// The games whose shaders `files` holds below `caches`, each by the name
 /// of its folder there.
 fn games(files: &[PathBuf], caches: &Path) -> BTreeSet<String> {
-    let mut games = BTreeSet::new();
+    // sizing test
+    let mut games = BTreeSet::new(); // sizing test
     for file in files {
+        // sizing test
         for (backend, part) in CACHES {
+            // sizing test
             let Ok(rest) = file.strip_prefix(caches.join(backend)) else {
-                continue;
-            };
-            let mut parts = rest.components();
-            if let (Some(game), Some(held)) = (parts.next(), parts.next())
+                // sizing test
+                continue; // sizing test
+            }; // sizing test
+            let mut parts = rest.components(); // sizing test
+            if let (Some(game), Some(held)) = (parts.next(), parts.next()) // sizing test
                 && held.as_os_str() == part
+            // sizing test
             {
-                games.insert(game.as_os_str().to_string_lossy().into_owned());
-            }
-        }
-    }
-    games
-}
+                // sizing test
+                games.insert(game.as_os_str().to_string_lossy().into_owned()); // sizing test
+            } // sizing test
+        } // sizing test
+    } // sizing test
+    games // sizing test
+} // sizing test
 
 /// Whether any of `files` lies in the folder of `game` below `caches`, in
 /// either backend's, its parts outside the shaders a handler holds too.
 fn in_game_cache(files: &[PathBuf], caches: &Path, game: &str) -> bool {
-    let folders: Vec<PathBuf> = CACHES
-        .iter()
-        .map(|(backend, _)| caches.join(backend).join(game))
-        .collect();
-    files
-        .iter()
-        .any(|file| folders.iter().any(|folder| file.starts_with(folder)))
-}
+    // sizing test
+    let folders: Vec<PathBuf> = CACHES // sizing test
+        .iter() // sizing test
+        .map(|(backend, _)| caches.join(backend).join(game)) // sizing test
+        .collect(); // sizing test
+    files // sizing test
+        .iter() // sizing test
+        .any(|file| folders.iter().any(|folder| file.starts_with(folder))) // sizing test
+} // sizing test
 
 /// `process` as the handler of a closed game it was left behind by, on the
 /// runner at `runner`, or why it is not one, as a clause. `listed` is every
 /// Windows process running; `processes` lists the files every process of
 /// the user has open, asked only once the rest holds.
 pub(crate) fn judge(
-    process: &WineProcess,
-    runner: &Path,
-    caches: &Path,
-    listed: &[WineProcess],
-    processes: &dyn ProcessProbe,
+    // sizing test
+    process: &WineProcess,        // sizing test
+    runner: &Path,                // sizing test
+    caches: &Path,                // sizing test
+    listed: &[WineProcess],       // sizing test
+    processes: &dyn ProcessProbe, // sizing test
 ) -> Result<LeftHandler, String> {
+    // sizing test
     if !is_handler(&process.name) {
+        // sizing test
         return Err("it is not a crash handler Cuvee knows".into());
-    }
-    let mut games = games(&process.files, caches).into_iter();
+    } // sizing test
+    let mut games = games(&process.files, caches).into_iter(); // sizing test
     let game = match (games.next(), games.next()) {
-        (Some(game), None) => game,
+        // sizing test
+        (Some(game), None) => game, // sizing test
         (None, _) => return Err("it no longer has a game's shader cache open".into()),
         (Some(_), Some(_)) => {
+            // sizing test
             return Err("it has the shader caches of several games open".into());
-        }
-    };
+        } // sizing test
+    }; // sizing test
     if !process.uses(runner) {
+        // sizing test
         return Err("it no longer runs on this runner's Wine".into());
-    }
+    } // sizing test
     if listed.iter().any(|p| p.name.eq_ignore_ascii_case(&game)) {
+        // sizing test
         return Err(format!("{game} is running"));
-    }
+    } // sizing test
     // Every process of the user, not only Windows ones: a game started
     // from its CrossOver app runs inside that app, which ps lists by its
     // macOS path.
-    let open = processes
-        .open_files()
+    let open = processes // sizing test
+        .open_files() // sizing test
         .map_err(|why| format!("what has the shader cache open could not be listed ({why})"))?;
-    let handlers: BTreeSet<u32> = listed
-        .iter()
-        .filter(|p| is_handler(&p.name))
-        .map(|p| p.pid)
-        .collect();
-    if let Some(pid) = open
-        .iter()
-        .filter(|(pid, _)| !handlers.contains(pid))
-        .find_map(|(pid, files)| in_game_cache(files, caches, &game).then_some(pid))
+    let handlers: BTreeSet<u32> = listed // sizing test
+        .iter() // sizing test
+        .filter(|p| is_handler(&p.name)) // sizing test
+        .map(|p| p.pid) // sizing test
+        .collect(); // sizing test
+    if let Some(pid) =
+        open // sizing test
+            .iter() // sizing test
+            .filter(|(pid, _)| !handlers.contains(pid)) // sizing test
+            .find_map(|(pid, files)| in_game_cache(files, caches, &game).then_some(pid))
     {
+        // sizing test
         return Err(format!(
+            // sizing test
             "another program (pid {pid}) has {game}'s shader cache open"
-        ));
-    }
+        )); // sizing test
+    } // sizing test
     Ok(LeftHandler {
-        pid: process.pid,
-        name: process.name.clone(),
-        game,
-    })
-}
+        // sizing test
+        pid: process.pid,           // sizing test
+        name: process.name.clone(), // sizing test
+        game,                       // sizing test
+    }) // sizing test
+} // sizing test
 
 /// The crash handlers closed games left running on the runner at `runner`.
 /// None when the processes cannot all be listed or the cache folder is not
 /// known.
 pub(crate) fn left(
-    runner: &Path,
-    caches: Option<&Path>,
-    processes: &dyn ProcessProbe,
+    // sizing test
+    runner: &Path,                // sizing test
+    caches: Option<&Path>,        // sizing test
+    processes: &dyn ProcessProbe, // sizing test
 ) -> Vec<LeftHandler> {
+    // sizing test
     let (Some(caches), Ok(listed)) = (caches, processes.wine_processes()) else {
-        return Vec::new();
-    };
-    listed
-        .iter()
+        return Vec::new(); // sizing test
+    }; // sizing test
+    listed // sizing test
+        .iter() // sizing test
         .filter_map(|process| judge(process, runner, caches, &listed, processes).ok())
-        .collect()
-}
+        .collect() // sizing test
+} // sizing test
 
 /// Whether `handlers` are all that keeps a runner in use: there is one, the
 /// runner's own programs running, `executables`, are wineservers only, and
@@ -255,25 +293,28 @@ pub(crate) fn left(
 /// Once the handlers end, all of these end with them. Programs that could
 /// not be listed, `None`, count as more.
 pub(crate) fn only_handlers(
-    handlers: &[LeftHandler],
-    executables: Option<&[PathBuf]>,
-    wine: &[WineProcess],
+    // sizing test
+    handlers: &[LeftHandler],        // sizing test
+    executables: Option<&[PathBuf]>, // sizing test
+    wine: &[WineProcess],            // sizing test
 ) -> bool {
+    // sizing test
     let Some(executables) = executables else {
-        return false;
-    };
-    !handlers.is_empty()
-        && executables.iter().all(|exe| {
-            exe.file_name()
+        // sizing test
+        return false; // sizing test
+    }; // sizing test
+    !handlers.is_empty() // sizing test
+        && executables.iter().all(|exe| { // sizing test
+            exe.file_name() // sizing test
                 .is_some_and(|name| name.to_string_lossy().starts_with(WINESERVER))
-        })
-        && wine.iter().all(|process| {
-            handlers.iter().any(|h| h.pid == process.pid)
-                || WINE_SERVICES
-                    .iter()
-                    .any(|service| service.eq_ignore_ascii_case(&process.path))
-        })
-}
+        }) // sizing test
+        && wine.iter().all(|process| { // sizing test
+            handlers.iter().any(|h| h.pid == process.pid) // sizing test
+                || WINE_SERVICES // sizing test
+                    .iter() // sizing test
+                    .any(|service| service.eq_ignore_ascii_case(&process.path)) // sizing test
+        }) // sizing test
+} // sizing test
 
 #[cfg(test)]
-mod tests;
+mod tests; // sizing test
