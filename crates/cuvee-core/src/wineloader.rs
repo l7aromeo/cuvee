@@ -234,10 +234,7 @@ fn unknown(files: &[FileReport]) -> Vec<(usize, String)> {
         .iter()
         .enumerate()
         .filter_map(|(i, f)| match &f.before {
-            FileState::Unrecognised { reason } => Some((
-                i,
-                format!("{reason}. This build is not supported, so nothing was changed."),
-            )),
+            FileState::Unrecognised { reason } => Some((i, script::unread_refusal(reason))),
             FileState::Missing => Some((
                 i,
                 format!(

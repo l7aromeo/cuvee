@@ -179,7 +179,7 @@ fn an_edit_line_anywhere_else_is_refused() {
         format!("{SCRIPT}{HIDDEN_LINE}\n"),
         SCRIPT.replace("use strict;", &format!("use strict; {HIDDEN_LINE}")),
         hidden().replace("use strict;", &format!("use strict; {HIDDEN_LINE}")),
-        SCRIPT.replace("my $cmd", "reopen_launcher();\nmy $cmd"),
+        SCRIPT.replace("exec $cmd", "reopen_launcher();\nexec $cmd"),
     ] {
         let error = read(text.as_bytes(), &edits()).unwrap_err();
         assert!(
@@ -189,11 +189,60 @@ fn an_edit_line_anywhere_else_is_refused() {
     }
 }
 
+/// An edit at its anchor in a form this version doesn't know, as one an
+/// earlier or later version of Cuvee wrote: a line of its own changed,
+/// added or left out.
+fn reopened_otherwise() -> [String; 3] {
+    [
+        reopened().replace("reopen_launcher();", "reopen_launcher_from_elsewhere();"),
+        reopened().replace("# reopen\n", "# reopen\nreopen_more();\n"),
+        SCRIPT.replace("variables\");\n", "variables\");\n# reopen\n"),
+    ]
+}
+
 #[test]
-fn a_part_of_an_edit_is_no_edit() {
-    let half = SCRIPT.replace("variables\");\n", "variables\");\n# reopen\n");
-    let error = read(half.as_bytes(), &edits()).unwrap_err();
-    assert!(error.contains("# reopen"), "{error}");
+fn an_edit_at_its_anchor_in_a_form_not_known_is_another_versions() {
+    for text in reopened_otherwise() {
+        let error = read(text.as_bytes(), &edits()).unwrap_err();
+        assert!(
+            error.starts_with(ANOTHER_VERSION) && error.contains("reopen"),
+            "{text}: {error}"
+        );
+        assert!(
+            error.contains("turn that switch off in the version of Cuvee that wrote")
+                && error.contains("reinstall"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn an_edit_line_away_from_its_anchor_is_not_another_versions() {
+    // Its anchor's next line is the vendor's, so nothing of it sits where
+    // Cuvee writes it.
+    let text = SCRIPT.replace("exec $cmd", "# reopen\nexec $cmd");
+    let error = read(text.as_bytes(), &edits()).unwrap_err();
+    assert!(!error.starts_with(ANOTHER_VERSION), "{error}");
+    assert!(error.contains("`# reopen` away from where"), "{error}");
+}
+
+#[test]
+fn another_versions_edit_is_never_written() {
+    for text in reopened_otherwise() {
+        let setup = Setup::new(&text);
+        for (index, on) in [(0, true), (1, true), (1, false)] {
+            let report = setup.set(index, on);
+            assert!(
+                matches!(&report.after, FileState::Unrecognised { reason } if reason.starts_with(ANOTHER_VERSION)),
+                "{report:?}"
+            );
+            let refusal = refusal(&report);
+            assert!(refusal.contains("another version of Cuvee"), "{refusal}");
+            assert!(!refusal.contains("build is not supported"), "{refusal}");
+        }
+        assert_eq!(setup.installed(), text);
+        assert_eq!(setup.kept(), None);
+    }
 }
 
 #[test]
@@ -496,7 +545,7 @@ fn turning_one_edit_leaves_the_others_earlier_form_as_found() {
 #[test]
 fn an_earlier_forms_line_anywhere_else_is_refused() {
     for text in [
-        SCRIPT.replace("my $cmd", "reopen_launcher_as_before();\nmy $cmd"),
+        SCRIPT.replace("exec $cmd", "reopen_launcher_as_before();\nexec $cmd"),
         // Beside the current form, which takes the anchor's place.
         reopened().replace("my $cmd", "reopen_launcher_as_before();\nmy $cmd"),
     ] {

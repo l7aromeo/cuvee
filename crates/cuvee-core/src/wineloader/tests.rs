@@ -396,6 +396,32 @@ fn hiding_changes_nothing_when_one_file_is_unknown() {
 }
 
 #[test]
+fn hiding_says_so_when_the_launcher_holds_another_versions_edit() {
+    let install = Install::new();
+    let installed = fs::read_to_string(&install.files.script.installed).unwrap();
+    let block = crate::launcher_env::LAUNCHER_EDIT.lines;
+    let anchor = crate::launcher_env::LAUNCHER_EDIT.anchor;
+    // The launcher variables' anchor with its block's last line left out,
+    // as no version of Cuvee here wrote it.
+    let other = installed.replace(
+        "my $cmd",
+        &format!("{anchor}\n{}\nmy $cmd", block[..block.len() - 1].join("\n")),
+    );
+    assert_ne!(other, installed);
+    put(&install.files.script.installed, other.as_bytes());
+    let before = install.snapshot();
+    let report = install.set(true);
+    assert_eq!(install.snapshot(), before);
+    match &report.files[3].outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.starts_with(script::ANOTHER_VERSION) && !reason.contains("not supported"),
+            "{reason}"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn hiding_changes_nothing_when_a_needed_file_is_missing() {
     let install = Install::new();
     fs::remove_file(&install.files.script.installed).unwrap();

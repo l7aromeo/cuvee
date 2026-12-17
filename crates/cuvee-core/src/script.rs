@@ -19,7 +19,9 @@
 //! 2. An edit is there only as the exact lines of one of its forms on its
 //!    side of its anchor. Any line of any form found elsewhere, even within
 //!    another line, makes the file unknown, and an unknown file is never
-//!    written or kept.
+//!    written or kept. Where the line next to an edit's anchor is one of
+//!    its own but no form of it fits, the edit is another version's: the
+//!    file is unknown all the same, and the reason says so.
 //! 3. An edit in an earlier form reads as patched by an earlier version.
 //!    Turning it on writes the current form; turning it off puts the
 //!    original back.
@@ -95,6 +97,11 @@ pub(crate) enum Form {
     Earlier(usize),
 }
 
+/// How the reason begins for a script holding one of Cuvee's edits at its
+/// anchor in a form this version doesn't know, as another version of Cuvee
+/// wrote it. The app reads it to tell that from a build Cuvee doesn't know.
+pub(crate) const ANOTHER_VERSION: &str = "it holds lines another version of Cuvee wrote";
+
 /// Every edit the engine writes to `bin/wine`, so each is read apart from
 /// the others. A new patch of the script adds its edit here.
 pub(crate) const EDITS: &[&Edit] = &[
@@ -133,6 +140,9 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
     let mut removed = vec![false; lines.len()];
     let mut held = Vec::with_capacity(edits.len());
     let mut unplaced = Vec::with_capacity(edits.len());
+    // Each edit held in none of its forms, with the line next to its
+    // anchor, where its first line would be.
+    let mut beside = Vec::new();
     for edit in edits {
         let anchor = match only_line(&lines, edit) {
             Ok(anchor) => anchor,
@@ -147,8 +157,9 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
             let block = block_at(anchor, edit.side, form_lines.len())?;
             (lines.get(block.clone()) == Some(form_lines)).then_some((form, block))
         });
-        if let Some((_, block)) = &found {
-            removed[block.clone()].fill(true);
+        match &found {
+            Some((_, block)) => removed[block.clone()].fill(true),
+            None => beside.extend(block_at(anchor, edit.side, 1).map(|next| (*edit, next.start))),
         }
         held.push(found.map(|(form, _)| form));
     }
@@ -161,10 +172,17 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
     for edit in edits {
         for line in edit.forms().flat_map(|(_, lines)| lines) {
             if kept.iter().any(|kept| kept.contains(line.trim())) {
-                return Err(format!(
-                    "it holds `{}` away from where Cuvee writes it",
-                    line.trim()
-                ));
+                return Err(
+                    match beside.iter().find(|(edit, at)| {
+                        !removed.get(*at).copied().unwrap_or(true)
+                            && holds_a_line_of(edit, lines.get(*at))
+                    }) {
+                        Some((edit, _)) => another_version(edit),
+                        None => {
+                            format!("it holds `{}` away from where Cuvee writes it", line.trim())
+                        }
+                    },
+                );
             }
         }
     }
@@ -173,6 +191,36 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, String> {
         held,
         unplaced,
     })
+}
+
+/// Whether `line` holds a line of one of `edit`'s forms.
+fn holds_a_line_of(edit: &Edit, line: Option<&&str>) -> bool {
+    line.is_some_and(|line| {
+        edit.forms()
+            .flat_map(|(_, lines)| lines)
+            .any(|own| line.contains(own.trim()))
+    })
+}
+
+/// Why a script holding `edit` at its anchor in a form this version
+/// doesn't know is refused: the form is another version's, which this one
+/// can't take out, and the way back is either of two that can.
+fn another_version(edit: &Edit) -> String {
+    format!(
+        "{ANOTHER_VERSION} for the {}, which this version can't change. To take them out, turn that switch off in the version of Cuvee that wrote them, or reinstall CrossOver",
+        edit.label
+    )
+}
+
+/// The refusal for a script the engine can't read for `reason`: a build it
+/// doesn't know, or an edit another version of Cuvee wrote, which is no
+/// fault of the build.
+pub(crate) fn unread_refusal(reason: &str) -> String {
+    if reason.starts_with(ANOTHER_VERSION) {
+        format!("{reason}. Nothing was changed.")
+    } else {
+        format!("{reason}. This build is not supported, so nothing was changed.")
+    }
 }
 
 /// The index of the one line that is `anchor`.
@@ -449,7 +497,7 @@ fn change(
         Some((data, Ok(reading))) => (data, reading),
         Some((_, Err(reason))) => {
             return Err(Outcome::Refused {
-                reason: format!("{reason}. This build is not supported, so it was left untouched."),
+                reason: unread_refusal(&reason),
             });
         }
     };
