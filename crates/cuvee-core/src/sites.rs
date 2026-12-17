@@ -421,6 +421,7 @@ pub(crate) fn yaagl_winemac(
 )]
 pub(crate) mod testing {
     use super::*;
+    use crate::ray_tracing::d3dmetal::testing::D3DMETAL_ASKS;
 
     /// `__text` with Yaagl's layout: context, branch, epilogue, block, next
     /// prologue; `displacement` fills every masked byte.
@@ -634,6 +635,8 @@ pub(crate) mod testing {
                 d3dmetal_original::DRIVER_STRING,
                 s::AFTER_NVIDIA_DRIVER,
                 APPLE_DRIVER,
+                D3DMETAL_ASKS.0.as_bytes(),
+                b"\0",
             ]
             .concat(),
             D3dmetalBuild::V3 => [
@@ -972,11 +975,24 @@ pub(crate) mod testing {
         };
         assert_eq!(data.len(), record_len, "the record has its size");
         data.extend(d3dmetal_named(build, &ptr));
-        crate::macho::testing::image_of(&[
-            (TEXT.0, TEXT.1, &code),
+        let sections = [
+            (TEXT.0, TEXT.1, &code[..]),
             (CSTRING.0, CSTRING.1, &strings),
             (place.0, place.1, &data),
-        ])
+        ];
+        match build {
+            D3dmetalBuild::V4b3 | D3dmetalBuild::V4b4 => asking_d3dmetal(&sections),
+            D3dmetalBuild::V3 => crate::macho::testing::image_of(&sections),
+        }
+    }
+
+    /// An image of `sections` that asks for its variable through one
+    /// pointer, as GPTK 4's D3DMetal does.
+    fn asking_d3dmetal(sections: &[(&str, &str, &[u8])]) -> Vec<u8> {
+        use crate::macho::testing::{POINTERS, empty_pointers, image_of, with_pointers};
+        let pointers = empty_pointers(1);
+        let with_place = [sections, &[(POINTERS.0, POINTERS.1, &pointers)]].concat();
+        with_pointers(&image_of(&with_place), &[D3DMETAL_ASKS.1])
     }
 
     /// `nop`, which fills arm64 code between functions.
@@ -1046,7 +1062,7 @@ pub(crate) mod testing {
         let ptr = |s: &[u8]| fixup(at[1] + position(&strings, s), fill);
         let table = d3dmetal_vendor_table(d3dmetal_4b4_original::DRIVER, &ptr);
         crate::macho::testing::for_cpu(
-            crate::macho::testing::image_of(&[
+            asking_d3dmetal(&[
                 (TEXT.0, TEXT.1, text),
                 (CSTRING.0, CSTRING.1, &strings),
                 (DATA_CONST.0, DATA_CONST.1, &table),

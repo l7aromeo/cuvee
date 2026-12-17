@@ -10,7 +10,7 @@ pub(crate) const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const FAT_MAGICS: [u32; 2] = [0xCAFE_BABE, 0xBEBA_FECA];
 /// A universal file as `lipo` writes it: a big-endian header, then one
 /// 20-byte `fat_arch` per slice (cputype, cpusubtype, offset, size, align).
-const FAT_MAGIC: u32 = 0xCAFE_BABE;
+pub(crate) const FAT_MAGIC: u32 = 0xCAFE_BABE;
 /// The universal layout with 64-bit offsets, for slices past 4 GiB, which
 /// no binary the engine patches comes near.
 const FAT_MAGIC_64: u32 = 0xCAFE_BABF;
@@ -71,6 +71,11 @@ pub(crate) struct Section {
     pub size: u64,
     pub offset: u32,
     pub zerofill: bool,
+    /// Its type, the low byte of its flags.
+    kind: u32,
+    /// For pointers to other libraries: which entry of the indirect symbol
+    /// table is the first's (`reserved1`).
+    first_symbol: u32,
 }
 
 impl Section {
@@ -123,15 +128,16 @@ impl Image {
                 }
                 for i in 0..nsects {
                     let s = at + SEGMENT_COMMAND_LEN + i * SECTION_LEN;
+                    let kind = read_u32(data, s + 64).ok_or(TRUNCATED)? & SECTION_TYPE_MASK;
                     let section = Section {
                         name: name16(data, s).ok_or(TRUNCATED)?,
                         segment: name16(data, s + 16).ok_or(TRUNCATED)?,
                         addr: read_u64(data, s + 32).ok_or(TRUNCATED)?,
                         size: read_u64(data, s + 40).ok_or(TRUNCATED)?,
                         offset: read_u32(data, s + 48).ok_or(TRUNCATED)?,
-                        zerofill: ZEROFILL_TYPES.contains(
-                            &(read_u32(data, s + 64).ok_or(TRUNCATED)? & SECTION_TYPE_MASK),
-                        ),
+                        zerofill: ZEROFILL_TYPES.contains(&kind),
+                        kind,
+                        first_symbol: read_u32(data, s + 68).ok_or(TRUNCATED)?,
                     };
                     if section.file_range().end > data.len() {
                         return Err(format!(
@@ -170,26 +176,91 @@ const N_TYPE: u8 = 0x0e;
 /// The kind of a symbol defined in a section of the file.
 const N_SECT: u8 = 0x0e;
 
-/// The address of `name`, as the symbol table spells it, defined in a
-/// section of thin `data`; `None` when the file defines no such symbol.
-pub(crate) fn symbol_address(data: &[u8], name: &str) -> Result<Option<u64>, String> {
-    let truncated = || "the symbol table is truncated".to_owned();
-    let ncmds = read_u32(data, 16).ok_or(TRUNCATED)?;
+/// The load command that says, among others, where the indirect symbol table
+/// is: which symbol each pointer to another library is for.
+const LC_DYSYMTAB: u32 = 0xB;
+/// Where that command gives the table's offset and its count of entries.
+const INDIRECT_OFFSET: usize = 56;
+const INDIRECT_COUNT: usize = 60;
+/// The type of a section of such pointers (S_NON_LAZY_SYMBOL_POINTERS).
+const SYMBOL_POINTERS: u32 = 0x6;
+/// Bytes of one such pointer.
+const POINTER_LEN: u64 = 8;
+
+const SYMBOLS_TRUNCATED: &str = "the symbol table is truncated";
+
+/// Where the first load command `wanted` of `data` is.
+fn load_command(data: &[u8], wanted: u32) -> Result<Option<usize>, String> {
+    let ncmds = read_u32(data, NCMDS).ok_or(TRUNCATED)?;
     let mut at = HEADER_LEN;
-    let mut symtab = None;
     for _ in 0..ncmds {
-        let cmd = read_u32(data, at).ok_or(TRUNCATED)?;
         let size = read_u32(data, at + 4).ok_or(TRUNCATED)? as usize;
-        if size < 8 {
+        if size < MIN_COMMAND_LEN {
             return Err(TRUNCATED.into());
         }
-        if cmd == LC_SYMTAB {
-            let field = |i: usize| read_u32(data, at + 8 + 4 * i).ok_or(TRUNCATED);
-            symtab = Some((field(0)? as usize, field(1)? as usize, field(2)? as usize));
+        if read_u32(data, at) == Some(wanted) {
+            return Ok(Some(at));
         }
         at += size;
     }
-    let Some((symoff, nsyms, stroff)) = symtab else {
+    Ok(None)
+}
+
+/// Where the symbol table of `data` is, its count of entries, and where
+/// their names are; `None` when there is none.
+fn symbol_table(data: &[u8]) -> Result<Option<(usize, usize, usize)>, String> {
+    let Some(at) = load_command(data, LC_SYMTAB)? else {
+        return Ok(None);
+    };
+    let field = |i: usize| read_u32(data, at + 8 + 4 * i).ok_or(TRUNCATED);
+    Ok(Some((
+        field(0)? as usize,
+        field(1)? as usize,
+        field(2)? as usize,
+    )))
+}
+
+/// How many of the pointers thin `data` calls other libraries through are
+/// for `name`, as the symbol table spells it.
+pub(crate) fn pointers_to(data: &[u8], name: &str) -> Result<usize, String> {
+    let (Some(symbols), Some(dysymtab)) = (symbol_table(data)?, load_command(data, LC_DYSYMTAB)?)
+    else {
+        return Ok(0);
+    };
+    let (symoff, nsyms, stroff) = symbols;
+    let table = read_u32(data, dysymtab + INDIRECT_OFFSET).ok_or(TRUNCATED)? as usize;
+    let entries = u64::from(read_u32(data, dysymtab + INDIRECT_COUNT).ok_or(TRUNCATED)?);
+    let wanted = [name.as_bytes(), &[0]].concat();
+    let mut found = 0;
+    for section in Image::parse(data)?.sections {
+        if section.kind != SYMBOL_POINTERS {
+            continue;
+        }
+        let first = u64::from(section.first_symbol);
+        let end = first + section.size / POINTER_LEN;
+        if end > entries {
+            return Err(SYMBOLS_TRUNCATED.into());
+        }
+        for entry in first..end {
+            let symbol =
+                read_u32(data, table + entry as usize * 4).ok_or(SYMBOLS_TRUNCATED)? as usize;
+            // A pointer within the file has a mark here, past any symbol.
+            if symbol >= nsyms {
+                continue;
+            }
+            let strx = read_u32(data, symoff + symbol * NLIST_LEN).ok_or(SYMBOLS_TRUNCATED)?;
+            let start = stroff + strx as usize;
+            found += usize::from(data.get(start..start + wanted.len()) == Some(&wanted[..]));
+        }
+    }
+    Ok(found)
+}
+
+/// The address of `name`, as the symbol table spells it, defined in a
+/// section of thin `data`; `None` when the file defines no such symbol.
+pub(crate) fn symbol_address(data: &[u8], name: &str) -> Result<Option<u64>, String> {
+    let truncated = || SYMBOLS_TRUNCATED.to_owned();
+    let Some((symoff, nsyms, stroff)) = symbol_table(data)? else {
         return Ok(None);
     };
     let wanted = [name.as_bytes(), &[0]].concat();
@@ -675,6 +746,94 @@ pub(crate) mod testing {
         out
     }
 
+    /// The place of the pointers to other libraries' functions.
+    pub(crate) const POINTERS: (&str, &str) = ("__DATA", "__got");
+
+    /// The bytes of [`POINTERS`] for `count` of them.
+    pub(crate) fn empty_pointers(count: usize) -> Vec<u8> {
+        vec![0; count * POINTER_LEN as usize]
+    }
+
+    /// `image`, built by [`image_of`] with a section at [`POINTERS`] for as
+    /// many, calling each of `pointers` in another library, in order: the
+    /// symbol table, the list of whose symbol each pointer is and the names
+    /// fill __LINKEDIT, as a linker lays them out.
+    pub(crate) fn with_pointers(image: &[u8], pointers: &[&str]) -> Vec<u8> {
+        /// The command of the rest of the symbol tables is this long, and
+        /// says at this offset how many symbols are other libraries'.
+        const DYSYMTAB_LEN: usize = 80;
+        const UNDEFINED_COUNT: usize = 28;
+        let count = pointers.len() as u32;
+        // The names start with a byte no symbol uses.
+        let mut names = vec![b' '];
+        let mut out = image.to_vec();
+        let symbols = out.len() as u32;
+        for name in pointers {
+            // Undefined here, so another library's.
+            out.extend(u32s(&[names.len() as u32, 1]));
+            out.extend(u64s(&[0]));
+            names.extend(name.as_bytes());
+            names.push(0);
+        }
+        let indirect = out.len() as u32;
+        out.extend(u32s(&(0..count).collect::<Vec<_>>()));
+        let strings = out.len() as u32;
+        names.resize(names.len().next_multiple_of(POINTER_LEN as usize), 0);
+        out.extend(&names);
+        let len = (out.len() - image.len()) as u64;
+
+        let mut dysymtab = vec![0; DYSYMTAB_LEN];
+        dysymtab[..8].copy_from_slice(&u32s(&[LC_DYSYMTAB, DYSYMTAB_LEN as u32]));
+        dysymtab[UNDEFINED_COUNT..UNDEFINED_COUNT + 4].copy_from_slice(&u32s(&[count]));
+        dysymtab[INDIRECT_OFFSET..INDIRECT_OFFSET + 8].copy_from_slice(&u32s(&[indirect, count]));
+        let commands = [
+            u32s(&[LC_SYMTAB, 24, symbols, count, strings, names.len() as u32]),
+            dysymtab,
+            u32s(&[LC_CODE_SIGNATURE, 16, out.len() as u32, 0]),
+        ]
+        .concat();
+        let (ncmds, sizeofcmds) = (read_u32(image, 16).unwrap(), read_u32(image, 20).unwrap());
+        // The signature's command comes last, after __LINKEDIT's.
+        let signature = HEADER_LEN + sizeofcmds as usize - 16;
+        assert_eq!(read_u32(image, signature), Some(LC_CODE_SIGNATURE));
+        assert!(
+            signature + commands.len() <= SECTIONS_OFFSET,
+            "too many sections"
+        );
+        out[signature..signature + commands.len()].copy_from_slice(&commands);
+        out[16..20].copy_from_slice(&(ncmds + 2).to_le_bytes());
+        let sizeofcmds = sizeofcmds + (commands.len() - 16) as u32;
+        out[20..24].copy_from_slice(&sizeofcmds.to_le_bytes());
+        // Its vmsize and filesize.
+        for field in [32, 48] {
+            let at = signature - SEGMENT_COMMAND_LEN + field;
+            out[at..at + 8].copy_from_slice(&len.to_le_bytes());
+        }
+        let section = name(POINTERS.1.as_bytes());
+        let section = image
+            .windows(section.len())
+            .position(|bytes| bytes == section)
+            .expect("the image has a section for the pointers");
+        out[section + 64..section + 68].copy_from_slice(&SYMBOL_POINTERS.to_le_bytes());
+        out
+    }
+
+    /// A binary for `cpu` that holds `strings`, each with a zero before and
+    /// after it, and calls other libraries through a pointer for each of
+    /// `pointers`, in order.
+    pub(crate) fn calling(cpu: u32, strings: &[&str], pointers: &[&str]) -> Vec<u8> {
+        let text = strings.iter().fold(vec![0], |mut text, string| {
+            text.extend(string.as_bytes());
+            text.push(0);
+            text
+        });
+        let image = image_of(&[
+            ("__TEXT", "__cstring", &text),
+            (POINTERS.0, POINTERS.1, &empty_pointers(pointers.len())),
+        ]);
+        for_cpu(with_pointers(&image, pointers), cpu)
+    }
+
     /// A header and exactly these load commands, then `trailing` bytes
     /// counted in sizeofcmds, and nothing after.
     pub(crate) fn raw(commands: &[Vec<u8>], trailing: &[u8]) -> Vec<u8> {
@@ -699,7 +858,16 @@ pub(crate) mod testing {
     /// covers, which end the file. codesign refuses the made-up signature
     /// the builders write, and signs this. An image with no such command
     /// comes back as it is.
+    /// A universal file gives up each slice's.
     pub(crate) fn unsigned(data: &[u8]) -> Vec<u8> {
+        if data.starts_with(&FAT_MAGIC.to_be_bytes()) {
+            let slices = super::slices(data).unwrap();
+            let thin: Vec<_> = slices
+                .iter()
+                .map(|s| unsigned(&data[s.range.clone()]))
+                .collect();
+            return universal(&thin);
+        }
         let ncmds = read_u32(data, 16).unwrap() as usize;
         let sizeofcmds = read_u32(data, 20).unwrap() as usize;
         let mut commands = Vec::new();
@@ -863,6 +1031,51 @@ mod tests {
         assert_eq!(symbol_address(&data, "_WantedToo"), Ok(Some(0x60)));
         assert_eq!(symbol_address(&data, "_Want"), Ok(None));
         assert_eq!(symbol_address(&image(b"code", &[]), "_Wanted"), Ok(None));
+    }
+
+    #[test]
+    fn pointers_to_other_libraries_are_counted_by_the_symbol_they_are_for() {
+        let calling = |pointers| super::testing::calling(CPU_TYPE_X86_64, &["_getenv"], pointers);
+        let count = |pointers| pointers_to(&calling(pointers), "_getenv");
+        assert_eq!(count(&["_free", "_getenv", "_getenv_np"]), Ok(1));
+        assert_eq!(count(&["_getenv", "_free", "_getenv"]), Ok(2));
+        assert_eq!(count(&["_free"]), Ok(0));
+        assert_eq!(count(&[]), Ok(0));
+        // No table of symbols, then none of pointers.
+        assert_eq!(pointers_to(&image(b"code", &[]), "_getenv"), Ok(0));
+        let symbols = super::testing::with_symbols(&image(b"code", &[]), &[("_getenv", 1)]);
+        assert_eq!(pointers_to(&symbols, "_getenv"), Ok(0));
+    }
+
+    /// Where the list of whose symbol each pointer of `data` is starts.
+    fn indirect_table(data: &[u8]) -> usize {
+        let command = load_command(data, LC_DYSYMTAB).unwrap().unwrap();
+        read_u32(data, command + INDIRECT_OFFSET).unwrap() as usize
+    }
+
+    #[test]
+    fn a_pointer_within_the_file_is_for_no_symbol() {
+        let mut data = super::testing::calling(CPU_TYPE_X86_64, &[], &["_getenv", "_getenv"]);
+        let second = indirect_table(&data) + 4;
+        // INDIRECT_SYMBOL_LOCAL.
+        data[second..second + 4].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+        assert_eq!(pointers_to(&data, "_getenv"), Ok(1));
+    }
+
+    #[test]
+    fn pointers_without_a_whole_table_are_refused() {
+        let data = super::testing::calling(CPU_TYPE_X86_64, &[], &["_free", "_getenv"]);
+        // The second pointer's entry lacks its last byte.
+        let cut = &data[..indirect_table(&data) + 7];
+        assert_eq!(pointers_to(cut, "_getenv"), Err(SYMBOLS_TRUNCATED.into()));
+        // One entry fewer than the section has pointers.
+        let mut fewer = data.clone();
+        let at = load_command(&data, LC_DYSYMTAB).unwrap().unwrap() + INDIRECT_COUNT;
+        fewer[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            pointers_to(&fewer, "_getenv"),
+            Err(SYMBOLS_TRUNCATED.into())
+        );
     }
 
     #[test]

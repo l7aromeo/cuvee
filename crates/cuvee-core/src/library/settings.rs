@@ -13,12 +13,16 @@ const CPU_FEATURES: &str = "cpu_features";
 const ON: &str = "on";
 /// The shader switch's line: the size in MiB, there only while it is on.
 const SHADER_CACHE_MIB: &str = "shader_cache_mib";
+/// The ray tracing switch's line: the SHA-256 of the installed
+/// `cuvee-d3dmetal.dylib`, there only while it is on. The library has
+/// D3DMetal opened through that file alone.
+const RAY_TRACING: &str = "ray_tracing";
 
 /// What the shader switch's line holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShaderCache {
     Size(ShaderCacheSize),
-    /// A value Cuvee never writes, kept as it is while the other switch
+    /// A value Cuvee never writes, kept as it is while another switch
     /// changes its own line.
     Other(String),
 }
@@ -28,6 +32,8 @@ pub(crate) enum ShaderCache {
 pub(crate) struct Settings {
     pub cpu_features: bool,
     pub shader_cache: Option<ShaderCache>,
+    /// The line's value as it is, whether or not it is a file's SHA-256.
+    pub ray_tracing: Option<String>,
 }
 
 impl Settings {
@@ -46,6 +52,9 @@ impl Settings {
             }
             None => {}
         }
+        if let Some(sha256) = &self.ray_tracing {
+            text.push_str(&format!("{RAY_TRACING}={sha256}\n"));
+        }
         text
     }
 
@@ -61,6 +70,7 @@ impl Settings {
                         _ => ShaderCache::Other(value.to_owned()),
                     });
                 }
+                RAY_TRACING => settings.ray_tracing = Some(value.to_owned()),
                 _ => {}
             }
         }

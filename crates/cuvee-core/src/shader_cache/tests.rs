@@ -7,7 +7,7 @@ use crate::library::harness::{Install, put};
 use crate::library::testing::{current, earlier};
 use crate::ntdll::UNKNOWN_CONTEXT_CODE;
 use crate::ntdll::testing::{ntdll_with, shipped, shipped_for, with_room};
-use crate::report::Outcome;
+use crate::report::{Outcome, Summary};
 use crate::rosetta_cpu::sites::testing::text_of;
 use crate::runner::Arch::{Arm, Intel};
 
@@ -413,7 +413,7 @@ fn an_earlier_library_is_replaced() {
 /// The library, or an ntdll.so that loads it, with no sign of either
 /// switch: this one's to take out, and nothing the CPU switch shows.
 #[test]
-fn a_leftover_neither_switch_marked_is_this_ones_to_take_out() {
+fn a_leftover_no_switch_marked_is_this_ones_to_take_out() {
     for loads in [false, true] {
         let install = Install::new();
         install.set_shader(Some(ShaderCacheSize::Gb5));

@@ -32,6 +32,7 @@ mod patch;
 mod paths;
 mod pattern;
 mod pe;
+mod ray_tracing;
 #[cfg(test)]
 mod real;
 mod report;
@@ -90,6 +91,7 @@ pub use jobs::{
     JobSink, RunnerResult, TargetOutcome,
 };
 pub use paths::{Paths, sample_disk};
+pub use ray_tracing::{Cover as RayTracingCover, LeftOut as RayTracingLeftOut, RayTracingView};
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{Arch, CrossArchitectureView, GptkView, Runner, RunnerKind};
 pub use sample_launch::sample_launch;

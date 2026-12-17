@@ -14,18 +14,19 @@
 //!    is not is left out, with why, and the other is still changed.
 //! 2. What is on disk decides the state: where Cuvee's files are, they can
 //!    be changed and taken out, though the limit is no longer found.
-//! 3. The switch reads only its own share, as the CPU switch does. Files
-//!    of the library that neither switch left a mark for are read as this
-//!    one's, so that turning it off removes them.
+//! 3. The switch reads only its own share, as the others do. Files of the
+//!    library that no switch left a mark for are read as this one's, so that turning it off removes them.
 
 pub(crate) mod probe;
 
 use crate::error::{Error, Result};
 use crate::library::settings::{Settings, ShaderCache, Written};
-use crate::library::{Done, Folder, NOT_IN_APP, Refusal, Seen};
+use crate::library::{
+    self, Done, Files, Folder, Listed, NOT_BUNDLED, NOT_IN_APP, Refusal, Seen, Unfit,
+};
 use crate::ntdll::{NO_ROOM, Part};
 use crate::patch::Signer;
-use crate::report::{FileReport, FileState, Report, Summary};
+use crate::report::{FileState, Report};
 use crate::runner::Arch;
 use probe::{Limit, Limits};
 
@@ -93,6 +94,15 @@ impl LeftOut {
     }
 }
 
+impl From<Unfit> for LeftOut {
+    fn from(why: Unfit) -> LeftOut {
+        match why {
+            Unfit::NoRoom => LeftOut::NoRoom,
+            Unfit::File { file, reason } => LeftOut::UnknownFile { file, reason },
+        }
+    }
+}
+
 /// Whether one kind of bottle can get the bigger limit, on or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cover {
@@ -118,31 +128,6 @@ pub struct ShaderCacheView {
     /// Bytes free where macOS keeps the compiled shaders; `None` when it
     /// cannot be read.
     pub free_bytes: Option<u64>,
-}
-
-/// The folders of one CrossOver install the switch writes, Intel first.
-#[derive(Debug, Clone)]
-pub(crate) struct Files {
-    pub intel: Folder,
-    pub arm: Folder,
-}
-
-impl Files {
-    fn each(&self) -> [&Folder; 2] {
-        [&self.intel, &self.arm]
-    }
-
-    /// Every file written and every kept original, for the checks that
-    /// they may be: those of each kind of bottle the runner has Wine for.
-    pub(crate) fn paths(&self) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
-        let (existing, created): (Vec<_>, Vec<_>) = self
-            .each()
-            .into_iter()
-            .filter(|f| f.arch() == Arch::Intel || f.ntdll.installed.exists())
-            .map(Folder::paths)
-            .unzip();
-        (existing.concat(), created.concat())
-    }
 }
 
 /// One folder, judged.
@@ -200,28 +185,8 @@ fn cover(folder: &Folder, seen: &Seen, limits: &Limits) -> Cover {
     if !seen.wine {
         return Cover::Absent;
     }
-    let unknown = |file: String, reason: &str| {
-        Cover::LeftOut(LeftOut::UnknownFile {
-            file,
-            reason: reason.into(),
-        })
-    };
-    let [ntdll, library, settings] = folder.labels();
-    match &seen.ntdll.state {
-        FileState::Unrecognised { reason } if reason == NO_ROOM => {
-            return Cover::LeftOut(LeftOut::NoRoom);
-        }
-        FileState::Unrecognised { reason } => return unknown(ntdll, reason),
-        _ => {}
-    }
-    if let FileState::Unrecognised { reason } = &seen.library {
-        return unknown(library, reason);
-    }
-    if !folder.has_library() {
-        return unknown(library, NOT_BUNDLED);
-    }
-    if let Written::Unreadable(reason) = &seen.settings {
-        return unknown(settings, reason);
+    if let Some(why) = folder.unfit(seen) {
+        return Cover::LeftOut(why.into());
     }
     match limits.of(folder.arch()) {
         Limit::Found => Cover::Covered,
@@ -230,24 +195,8 @@ fn cover(folder: &Folder, seen: &Seen, limits: &Limits) -> Cover {
     }
 }
 
-/// Why a copy of Cuvee without the library covers no bottle, as a clause.
-const NOT_BUNDLED: &str = "Cuvee's library is not in this copy of the app";
-
 /// What each file of a folder the switch is on in holds of it.
 fn states_on(folder: &Folder, seen: &Seen, signer: &dyn Signer) -> [FileState; 3] {
-    let ntdll = match &seen.ntdll.state {
-        // It does not load the library, so there is nothing in it to take
-        // out, and the files beside it still come out.
-        FileState::Unrecognised { .. }
-            if folder
-                .ntdll
-                .refusal(&[(Part::Library, false)], signer)
-                .is_none() =>
-        {
-            FileState::Original
-        }
-        state => state.clone(),
-    };
     let settings = match &seen.settings {
         Written::AsCuvee(Settings {
             shader_cache: Some(ShaderCache::Size(_)),
@@ -259,7 +208,11 @@ fn states_on(folder: &Folder, seen: &Seen, signer: &dyn Signer) -> [FileState; 3
         },
         Written::AsCuvee(_) | Written::Otherwise(_) => FileState::PartlyPatched,
     };
-    [ntdll, seen.library.clone(), settings]
+    [
+        folder.loading_state(seen, signer),
+        seen.library.clone(),
+        settings,
+    ]
 }
 
 /// Both folders judged together: two sizes are one of them not as asked.
@@ -313,38 +266,31 @@ fn report(
     before: [[FileState; 3]; 2],
     done: [Done; 2],
 ) -> Report {
-    let mut listed: Vec<FileReport> = Vec::new();
-    let mut counted: Vec<FileReport> = Vec::new();
-    for (((folder, judged), before), done) in
-        files.each().into_iter().zip(now).zip(before).zip(done)
-    {
+    let kinds = files
+        .each()
+        .into_iter()
+        .zip(now)
+        .zip(before)
+        .zip(done)
         // A runner without Arm bottles has none of its files to list.
-        if folder.arch() == Arch::Arm && judged.cover == Cover::Absent {
-            continue;
-        }
-        let reports = folder.reports(
-            judged.seen.ntdll.note.clone(),
-            before,
-            judged.states.clone(),
-            done,
-        );
-        if judged.counts() || judged.cover == Cover::Absent {
-            counted.extend(reports.clone());
-        }
-        listed.extend(reports);
-    }
+        .filter(|(((folder, judged), _), _)| {
+            folder.arch() == Arch::Intel || judged.cover != Cover::Absent
+        })
+        .map(|(((folder, judged), before), done)| Listed {
+            files: folder.reports(
+                judged.seen.ntdll.note.clone(),
+                before,
+                judged.states.clone(),
+                done,
+            ),
+            counts: judged.counts() || judged.cover == Cover::Absent,
+        })
+        .collect();
     let left_out = now.iter().find_map(|j| match &j.cover {
         Cover::LeftOut(why) => Some(why.reason()),
         _ => None,
     });
-    let summary = match left_out {
-        Some(reason) if counted.is_empty() => Summary::Unsupported { reason },
-        _ => Report::new(counted).summary,
-    };
-    Report {
-        files: listed,
-        summary,
-    }
+    library::report(kinds, left_out)
 }
 
 /// Has each kind of bottle the switch covers keep `size` for each game, or
@@ -378,10 +324,7 @@ fn refused(folder: &Folder, cover: &Cover) -> Done {
             Refusal::Library(NOT_IN_APP.into())
         }
         Cover::LeftOut(why) => Refusal::Ntdll(format!("{}, so nothing was changed.", why.reason())),
-        Cover::Absent | Cover::Covered => Refusal::Ntdll(format!(
-            "it was not found at {}, so nothing was changed.",
-            folder.ntdll.installed.display()
-        )),
+        Cover::Absent | Cover::Covered => folder.without_wine(),
     }
     .done()
 }
@@ -394,25 +337,18 @@ fn turn_on(folder: &Folder, seen: &Seen, size: ShaderCacheSize, signer: &dyn Sig
     let settings = Settings {
         cpu_features: seen.cpu_claims(),
         shader_cache: Some(ShaderCache::Size(size)),
+        ..seen.settings.settings()
     };
     folder.turn_on(Part::Library, CHANGES, &settings, signer)
 }
 
 fn turn_off(folder: &Folder, seen: &Seen, signer: &dyn Signer) -> Done {
-    // The CPU switch keeps the library, and its own line.
-    let kept = seen.cpu_claims().then_some(Settings {
-        cpu_features: true,
+    let others = Settings {
+        cpu_features: seen.cpu_claims(),
         shader_cache: None,
-    });
-    let changes: &[_] = if kept.is_some() {
-        &[]
-    } else {
-        &[(Part::Library, false)]
+        ..seen.settings.settings()
     };
-    if let Some(refusal) = folder.refusal(changes, false, signer) {
-        return refusal.done();
-    }
-    folder.turn_off(Part::Library, changes, kept.as_ref(), signer)
+    folder.leave(&others, signer)
 }
 
 #[cfg(test)]

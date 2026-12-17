@@ -1,9 +1,9 @@
 //! Wine's `ntdll.so` in CrossOver, the x86_64 one Intel bottles run and the
-//! arm64 one Arm bottles run, which three switches edit. Hiding WINELOADER
+//! arm64 one Arm bottles run, which four switches edit. Hiding WINELOADER
 //! renames one string (see `wineloader`). Filling in CPU features (see
-//! `rosetta_cpu`) and keeping more compiled shaders (see `shader_cache`)
-//! share a load command for Cuvee's library, and the first also rewrites
-//! two places in the x86_64 file's `NtGetContextThread`.
+//! `rosetta_cpu`), keeping more compiled shaders (see `shader_cache`) and
+//! fixing ray tracing crashes (see `ray_tracing`) share a load command for
+//! Cuvee's library, and the first also rewrites two places in the x86_64 file's `NtGetContextThread`.
 //!
 //! As with the launcher script (see `script`), the file is read as its
 //! original plus the edits found, and every write builds it again from one

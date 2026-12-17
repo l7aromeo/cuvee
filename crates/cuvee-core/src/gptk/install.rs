@@ -1009,6 +1009,7 @@ pub(crate) mod testing {
         UNIX_DIR, WINDOWS_DIR, WINE,
     };
     use crate::macho::testing::image;
+    use crate::ray_tracing::d3dmetal::testing::shared_beside;
     use crate::signing::SigningIdentity;
     use crate::signing::testing::foreign_identity;
 
@@ -1094,7 +1095,7 @@ pub(crate) mod testing {
             symlink("Versions/Current/D3DMetal", framework.join("D3DMetal")).unwrap();
             fs::write(
                 dir.join(EXTERNAL).join("libd3dshared.dylib"),
-                [self.variant],
+                shared_beside(&self.d3dmetal, self.variant),
             )
             .unwrap();
             self.write_wine(dir, [WINDOWS_DIR, UNIX_DIR], self.variant);
