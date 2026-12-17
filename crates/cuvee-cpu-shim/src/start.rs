@@ -42,6 +42,7 @@ extern "C" fn constructor() {
     if settings.cpu_features {
         crate::install::install();
     }
+    crate::hud::watch();
     if let Some(limit) = settings.shader_cache {
         shader_cache::raise_to(limit);
     }

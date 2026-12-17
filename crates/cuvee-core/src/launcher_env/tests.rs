@@ -55,6 +55,9 @@ struct Ran {
     carried_on: bool,
     /// What `open` was given, when it ran.
     opened: Option<Vec<String>>,
+    /// The bottle's variables, as `NAME=value`, in `open`'s own
+    /// environment, which it passes on to the app as well, when it ran.
+    inherited: Option<Vec<String>>,
 }
 
 /// Runs `body` after `perl` set up the names the block reads, with macOS's
@@ -82,15 +85,34 @@ fn perl(dir: &Path, body: &str) -> String {
 /// Runs the block as `bin/wine` would, right after the bottle's variables
 /// were set.
 fn run(case: &Case) -> Ran {
+    run_and_read(case).0
+}
+
+/// [`run`], and the bottle's variables, as `NAME=value`, that `bin/wine`
+/// still holds when it carries on.
+fn run_and_read(case: &Case) -> (Ran, Vec<String>) {
     let dir = tempdir();
     let opened = dir.path().join("opened");
+    let inherited = dir.path().join("inherited");
     let open = dir.path().join("open");
+    let names: String = case
+        .bottle
+        .iter()
+        .flatten()
+        .map(|(name, _)| format!("{}, ", quoted(name)))
+        .collect();
+    // The bottle's variables in the environment of `bin/wine` or `open`.
+    let held = format!(
+        "join(\"\\0\", map {{ \"$_=$ENV{{$_}}\" }} grep {{ exists $ENV{{$_}} }} ({names}))"
+    );
     fs::write(
         &open,
         format!(
-            "#!{}\nopen(my $f, '>', {}) or die; print $f join(\"\\0\", @ARGV); close $f; exit {};\n",
+            "#!{}\nopen(my $f, '>', {}) or die; print $f join(\"\\0\", @ARGV); close $f;\n\
+             open(my $g, '>', {}) or die; print $g {held}; close $g; exit {};\n",
             crate::fsx::PERL,
             quoted(&opened.display().to_string()),
+            quoted(&inherited.display().to_string()),
             case.open_status
         ),
     )
@@ -127,24 +149,37 @@ fn run(case: &Case) -> Ran {
         dir.path(),
         &format!(
             "my $opt_enable_alt_loader = {};\nmy $cxconfig = bless {{ section => {section} }}, 'Config';\n\
-             {env}$cuvee::open = {};\n$cuvee::read_process = sub {{ return {parent} }};\n{}\nprint \"carried on\";\n",
+             {env}$cuvee::open = {};\n$cuvee::read_process = sub {{ return {parent} }};\n{}\nprint \"carried on\\0\", {held};\n",
             if case.alt_loader { "'macdrv'" } else { "undef" },
             quoted(&open.display().to_string()),
             LAUNCHER_EDIT.lines.join("\n"),
         ),
     );
-    Ran {
-        carried_on: out == "carried on",
+    let held = |text: &str| -> Vec<String> {
+        text.split('\0')
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (carried_on, after) = match out.split_once('\0') {
+        Some(("carried on", after)) => (true, held(after)),
+        _ => (false, Vec::new()),
+    };
+    let ran = Ran {
+        carried_on,
         opened: fs::read_to_string(&opened)
             .ok()
             .map(|args| args.split('\0').map(str::to_owned).collect()),
-    }
+        inherited: fs::read_to_string(&inherited).ok().map(|v| held(&v)),
+    };
+    (ran, after)
 }
 
 /// The run that carries on as shipped, opening nothing.
 const AS_SHIPPED: Ran = Ran {
     carried_on: true,
     opened: None,
+    inherited: None,
 };
 
 fn reopened_with(vars: &[(&str, &str)]) -> Ran {
@@ -156,6 +191,7 @@ fn reopened_with(vars: &[(&str, &str)]) -> Ran {
     Ran {
         carried_on: false,
         opened: Some(args),
+        inherited: Some(vars.iter().map(|(n, v)| format!("{n}={v}")).collect()),
     }
 }
 
@@ -354,6 +390,101 @@ fn every_value_is_passed_and_compared_exactly() {
         ..Case::default()
     });
     assert_eq!(ran, AS_SHIPPED);
+}
+
+/// A bottle with two of the HUD's settings and another of Metal's, beside a
+/// setting read at start, the ray tracing fix's (`MPL_`, one letter off) and
+/// one whose name holds `MTL_HUD_` past its start.
+const METAL_BOTTLE: &[(&str, &str)] = &[
+    ("MTL_HUD_ENABLED", "1"),
+    ("ROSETTA_ADVERTISE_AVX", "1"),
+    ("MPL_ALLOW_ENCODERS_OVERLAP", "1"),
+    ("MTL_DEBUG_LAYER", "1"),
+    ("MTL_HUD_ELEMENTS", "fps"),
+    ("GAME_MTL_HUD_X", "on"),
+];
+
+/// What the reopen passes of [`METAL_BOTTLE`]: all but the HUD's.
+const PASSED: &[(&str, &str)] = &[
+    ("ROSETTA_ADVERTISE_AVX", "1"),
+    ("MPL_ALLOW_ENCODERS_OVERLAP", "1"),
+    ("MTL_DEBUG_LAYER", "1"),
+    ("GAME_MTL_HUD_X", "on"),
+];
+
+#[test]
+fn the_reopen_holds_back_the_hud_s_variables_and_passes_the_rest() {
+    if skip_without_perl() {
+        return;
+    }
+    let ran = run(&Case {
+        bottle: Some(METAL_BOTTLE.to_vec()),
+        ..Case::default()
+    });
+    assert_eq!(ran, reopened_with(PASSED));
+}
+
+#[test]
+fn a_parent_that_lacks_only_the_hud_s_variables_carries_on() {
+    if skip_without_perl() {
+        return;
+    }
+    let ran = run(&Case {
+        bottle: Some(METAL_BOTTLE.to_vec()),
+        parent: Some((
+            HELPER,
+            PASSED
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect(),
+        )),
+        ..Case::default()
+    });
+    assert_eq!(ran, AS_SHIPPED);
+}
+
+#[test]
+fn a_parent_that_lacks_another_of_metal_s_settings_is_opened_again() {
+    if skip_without_perl() {
+        return;
+    }
+    let ran = run(&Case {
+        bottle: Some(METAL_BOTTLE.to_vec()),
+        parent: Some((
+            HELPER,
+            PASSED
+                .iter()
+                .filter(|(name, _)| *name != "MTL_DEBUG_LAYER")
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect(),
+        )),
+        ..Case::default()
+    });
+    assert_eq!(ran, reopened_with(PASSED));
+}
+
+#[test]
+fn a_failed_reopen_leaves_the_hud_s_variables_to_the_game() {
+    if skip_without_perl() {
+        return;
+    }
+    let (ran, after) = run_and_read(&Case {
+        bottle: Some(METAL_BOTTLE.to_vec()),
+        open_status: 1,
+        ..Case::default()
+    });
+    assert_eq!(
+        ran,
+        Ran {
+            carried_on: true,
+            ..reopened_with(PASSED)
+        }
+    );
+    let all: Vec<String> = METAL_BOTTLE
+        .iter()
+        .map(|(n, v)| format!("{n}={v}"))
+        .collect();
+    assert_eq!(after, all);
 }
 
 /// `cuvee::parse_process` on `buffer`, as `path|NAME=value|…`, or
@@ -681,53 +812,71 @@ fn the_launcher_with_the_block_compiles() {
     assert_eq!(PerlCheck.check(&path), Ok(()));
 }
 
-/// [`testing::LAUNCHER`] as Cuvee 0.3.0 wrote it with the block on,
-/// rendered by 0.3.0's own code.
-const WRITTEN_BY_0_3_0: &str = include_str!("written_by_0_3_0.pl");
+/// [`testing::LAUNCHER`] as each earlier Cuvee wrote it with the block on,
+/// rendered by that version's own code, with the version and the index of
+/// its block in [`LAUNCHER_EDIT`]'s `earlier`.
+const WRITTEN_EARLIER: &[(&str, usize, &str)] = &[
+    ("0.3.0", 0, include_str!("written_by_0_3_0.pl")),
+    ("0.4.0", 1, include_str!("written_by_0_4_0.pl")),
+];
 
 #[test]
-fn the_earlier_block_is_what_0_3_0_wrote_byte_for_byte() {
-    let rendered = script::render(
-        testing::LAUNCHER.as_bytes(),
-        script::EDITS,
-        &[None, Some(script::Form::Earlier(0))],
-    )
-    .unwrap();
-    assert_eq!(String::from_utf8(rendered).unwrap(), WRITTEN_BY_0_3_0);
+fn each_earlier_block_is_what_its_version_wrote_byte_for_byte() {
+    for &(version, index, written) in WRITTEN_EARLIER {
+        let rendered = script::render(
+            testing::LAUNCHER.as_bytes(),
+            script::EDITS,
+            &[None, Some(script::Form::Earlier(index))],
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(rendered).unwrap(), written, "{version}");
+    }
 }
 
 #[test]
-fn a_launcher_holding_0_3_0_s_block_reads_patched_by_an_earlier_version() {
-    let setup = Setup::new(WRITTEN_BY_0_3_0);
-    let report = status(&setup.files);
-    assert_eq!(
-        report.files[0].after,
-        FileState::PatchedEarlierIdentity,
-        "{report:?}"
-    );
+fn a_launcher_holding_an_earlier_block_reads_patched_by_an_earlier_version() {
+    for &(version, _, written) in WRITTEN_EARLIER {
+        let setup = Setup::new(written);
+        let report = status(&setup.files);
+        assert_eq!(
+            report.files[0].after,
+            FileState::PatchedEarlierIdentity,
+            "{version}: {report:?}"
+        );
+    }
 }
 
 #[test]
-fn turning_it_on_over_0_3_0_s_block_writes_the_current_one() {
-    let setup = Setup::new(WRITTEN_BY_0_3_0);
-    let report = setup.set(true);
-    assert_eq!(report.outcome, Outcome::Patched, "{report:?}");
-    assert_eq!(setup.installed(), launcher(true, false));
+fn turning_it_on_over_an_earlier_block_writes_the_current_one() {
+    for &(version, _, written) in WRITTEN_EARLIER {
+        let setup = Setup::new(written);
+        let report = setup.set(true);
+        assert_eq!(report.outcome, Outcome::Patched, "{version}: {report:?}");
+        assert_eq!(setup.installed(), launcher(true, false), "{version}");
+    }
 }
 
 #[test]
-fn turning_it_off_over_0_3_0_s_block_puts_the_original_back() {
-    let setup = Setup::new(WRITTEN_BY_0_3_0);
-    // Without the original, it is refused before the launcher is read for
-    // writing, as for the current block.
-    let reason = refusal(&setup.set(false)).to_owned();
-    assert!(reason.contains("no original of it was kept"), "{reason}");
-    assert!(reason.ends_with("Nothing was changed."), "{reason}");
-    fs::create_dir_all(setup.files.script.keep.parent().unwrap()).unwrap();
-    fs::write(&setup.files.script.keep, testing::LAUNCHER).unwrap();
-    let report = setup.set(false);
-    assert_eq!(report.outcome, Outcome::Removed, "{report:?}");
-    assert_eq!(setup.installed(), testing::LAUNCHER);
+fn turning_it_off_over_an_earlier_block_puts_the_original_back() {
+    for &(version, _, written) in WRITTEN_EARLIER {
+        let setup = Setup::new(written);
+        // Without the original, it is refused before the launcher is read
+        // for writing, as for the current block.
+        let reason = refusal(&setup.set(false)).to_owned();
+        assert!(
+            reason.contains("no original of it was kept"),
+            "{version}: {reason}"
+        );
+        assert!(
+            reason.ends_with("Nothing was changed."),
+            "{version}: {reason}"
+        );
+        fs::create_dir_all(setup.files.script.keep.parent().unwrap()).unwrap();
+        fs::write(&setup.files.script.keep, testing::LAUNCHER).unwrap();
+        let report = setup.set(false);
+        assert_eq!(report.outcome, Outcome::Removed, "{version}: {report:?}");
+        assert_eq!(setup.installed(), testing::LAUNCHER, "{version}");
+    }
 }
 
 #[test]
