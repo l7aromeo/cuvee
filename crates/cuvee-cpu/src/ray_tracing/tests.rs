@@ -93,9 +93,10 @@ fn d3dmetal_is_answered_only_behind_cuvees_library() {
 
 #[test]
 fn a_pointer_is_found_only_where_it_is_the_only_one() {
-    assert_eq!(only_pointer(&[7, 8, 9], 8), Some(1));
-    assert_eq!(only_pointer(&[8], 8), Some(0));
-    for pointers in [&[][..], &[7, 9], &[8, 8], &[8, 7, 8]] {
-        assert_eq!(only_pointer(pointers, 8), None, "{pointers:?}");
+    let find = |functions: &[usize]| only_pointer((0x10..).step_by(8).zip(functions.to_vec()), 8);
+    assert_eq!(find(&[7, 8, 9]), Some(0x18));
+    assert_eq!(find(&[8]), Some(0x10));
+    for functions in [&[][..], &[7, 9], &[8, 8], &[8, 7, 8]] {
+        assert_eq!(find(functions), None, "{functions:?}");
     }
 }

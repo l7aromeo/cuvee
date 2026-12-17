@@ -117,12 +117,18 @@ impl Asker {
 /// What D3DMetal is told for its variable: no overlap.
 pub const NO_OVERLAP: &CStr = c"0";
 
-/// Where in `pointers`, those a file calls other libraries through, the one
-/// to `function` is. `None` when there is none or more than one: the file is
-/// not as known, and is left alone.
+/// Where the one pointer to `function` lies among `pointers`, those a file
+/// calls other libraries through: the address of each, and the function it
+/// leads to. `None` when there is none or more than one: the file is not as
+/// known, and is left alone.
 #[must_use]
-pub fn only_pointer(pointers: &[usize], function: usize) -> Option<usize> {
-    let mut found = (0..pointers.len()).filter(|&at| pointers[at] == function);
-    let at = found.next()?;
-    found.next().is_none().then_some(at)
+pub fn only_pointer(
+    pointers: impl IntoIterator<Item = (u64, usize)>,
+    function: usize,
+) -> Option<u64> {
+    let mut found = pointers
+        .into_iter()
+        .filter(|&(_, leads_to)| leads_to == function);
+    let (address, _) = found.next()?;
+    found.next().is_none().then_some(address)
 }

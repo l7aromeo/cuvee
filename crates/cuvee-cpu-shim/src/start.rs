@@ -7,10 +7,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use cuvee_cpu::ray_tracing::FILE;
 use cuvee_cpu::settings::{self, Settings};
 use mach2::loader::mach_header_64;
 
-use crate::shader_cache;
+use crate::{ray_tracing, shader_cache};
 
 /// `CUVEE_TRACE` set: each part says what it did.
 static TRACE: AtomicBool = AtomicBool::new(false);
@@ -43,6 +44,9 @@ extern "C" fn constructor() {
     }
     if let Some(limit) = settings.shader_cache {
         shader_cache::raise_to(limit);
+    }
+    if let (Some(digest), Some(library)) = (settings.ray_tracing, library()) {
+        ray_tracing::open_first(&library.with_file_name(FILE), digest);
     }
 }
 
