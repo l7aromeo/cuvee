@@ -858,7 +858,8 @@ pub(crate) mod testing {
     /// covers, which end the file. codesign refuses the made-up signature
     /// the builders write, and signs this. An image with no such command
     /// comes back as it is.
-    /// A universal file gives up each slice's.
+    ///
+    /// Each slice of a universal file loses its own.
     pub(crate) fn unsigned(data: &[u8]) -> Vec<u8> {
         if data.starts_with(&FAT_MAGIC.to_be_bytes()) {
             let slices = super::slices(data).unwrap();

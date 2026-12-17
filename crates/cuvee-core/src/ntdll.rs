@@ -3,7 +3,8 @@
 //! renames one string (see `wineloader`). Filling in CPU features (see
 //! `rosetta_cpu`), keeping more compiled shaders (see `shader_cache`) and
 //! fixing ray tracing crashes (see `ray_tracing`) share a load command for
-//! Cuvee's library, and the first also rewrites two places in the x86_64 file's `NtGetContextThread`.
+//! Cuvee's library, and the first also rewrites two places in the x86_64
+//! file's `NtGetContextThread`.
 //!
 //! As with the launcher script (see `script`), the file is read as its
 //! original plus the edits found, and every write builds it again from one

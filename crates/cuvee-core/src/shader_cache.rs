@@ -15,7 +15,8 @@
 //! 2. What is on disk decides the state: where Cuvee's files are, they can
 //!    be changed and taken out, though the limit is no longer found.
 //! 3. The switch reads only its own share, as the others do. Files of the
-//!    library that no switch left a mark for are read as this one's, so that turning it off removes them.
+//!    library that no switch left a mark for are read as this one's, so
+//!    that turning it off removes them.
 
 pub(crate) mod probe;
 

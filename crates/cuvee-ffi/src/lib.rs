@@ -669,7 +669,8 @@ fn bundled(exe: &Path, place: &str) -> Option<PathBuf> {
 }
 
 /// `engine`, with what the app whose executable is at `exe` holds for the
-/// CPU, shader and ray tracing switches; the engine refuses what needs a missing part.
+/// CPU, shader and ray tracing switches; the engine refuses what needs a
+/// missing part.
 fn with_app_files(engine: core::Engine, exe: &Path) -> core::Engine {
     let engine = match bundled(exe, INTEL_LIBRARY) {
         Some(library) => engine.with_library(core::Arch::Intel, library),

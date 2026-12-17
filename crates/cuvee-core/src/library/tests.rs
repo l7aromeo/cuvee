@@ -110,10 +110,10 @@ fn reads(on: bool) -> Summary {
 }
 
 /// Every order of turning `switches` on and off on `intel`, a CrossOver's
-/// `ntdll.so`, and on CrossOver Preview's arm64 one: after every step each file is, byte for byte,
-/// what building it from the original gives, each switch reads as it was
-/// set, the original is kept as shipped, and the last step leaves the
-/// install as it shipped.
+/// `ntdll.so`, and on CrossOver Preview's arm64 one: after every step each
+/// file is, byte for byte, what building it from the original gives, each
+/// switch reads as it was set, the original is kept as shipped, and the
+/// last step leaves the install as it shipped.
 fn composes_in_every_order(switches: [Switch; 3], intel: &[u8]) {
     use Switch::{Cpu, RayTracing, Shader, Wineloader};
     let orders = orders(&switches);
