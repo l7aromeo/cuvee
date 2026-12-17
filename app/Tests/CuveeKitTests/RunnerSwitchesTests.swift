@@ -766,7 +766,7 @@ private func withPlugin(_ parts: [WinePart], inTheWay: Int?, _ note: String) -> 
         + "To take them out, turn that switch off in the version of Cuvee that wrote them, or reinstall CrossOver"
     let engine = Hiding(
         inner: PreviewEngine(scenario: .typical, stepDelay: .zero), state: .original,
-        unknownSwitchFiles: [WinePart("bin/wine (launcher variables)", .unrecognised(reason: reason))])
+        unknownSwitchFiles: [WinePart("bin/wine (launcher variables)", .anotherVersion(reason: reason))])
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     #expect(model.log.map(\.text).filter { $0.contains("bin/wine") }.isEmpty)

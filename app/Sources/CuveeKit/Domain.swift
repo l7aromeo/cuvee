@@ -206,6 +206,9 @@ public struct WinePart: Sendable, Hashable {
         /// Not a build the engine knows, with its reason, which goes to the
         /// Log; the row says it in a plain line.
         case unrecognised(reason: String)
+        /// Holds Cuvee's lines as another version of Cuvee wrote them, with
+        /// the engine's reason, which says how to take them out.
+        case anotherVersion(reason: String)
         /// A setting that holds the user's own value for these keys, kept as
         /// it is. The engine counts it as patched.
         case ownValues(keys: [String])
@@ -231,8 +234,10 @@ public struct WinePart: Sendable, Hashable {
         if let note, let first = note.first {
             return "\(label): \(first.lowercased())\(note.dropFirst())"
         }
-        if case .unrecognised = state { return sentence }
-        return nil
+        switch state {
+        case .unrecognised, .anotherVersion: return sentence
+        default: return nil
+        }
     }
 
     /// Whether the part is left alone for a reason other than its build:
@@ -266,9 +271,8 @@ public struct WinePart: Sendable, Hashable {
         case .patchedEarlierIdentity: "\(label): patched with the earlier identity."
         case .partlyPatched: "\(label): partly patched."
         case .patchedUnsigned: "\(label): patched, not signed."
-        case .unrecognised(let reason) where UnsupportedPart.isAnotherVersion(reason):
-            UnsupportedPart.heldByAnotherVersion(label, because: reason)
         case .unrecognised: "\(label): \(UnsupportedPart.leftAsShipped)"
+        case .anotherVersion(let reason): UnsupportedPart.heldByAnotherVersion(label, because: reason)
         case .reverted: "\(label): replaced since; Apply puts it back."
         }
     }

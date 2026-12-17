@@ -142,7 +142,9 @@ impl PluginPart {
         let line = script::status(&files.script, EDITS, GST_PLUGIN_EDIT_INDEX).after;
         let raw = files.plugin.state(signer);
         let script_alone = match &line {
-            FileState::Unrecognised { reason } => Some(reason.clone()),
+            FileState::Unrecognised { reason } | FileState::AnotherVersion { reason } => {
+                Some(reason.clone())
+            }
             FileState::Missing => Some(format!(
                 "it was not found at {}",
                 files.script.installed.display()

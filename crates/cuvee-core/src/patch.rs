@@ -684,9 +684,13 @@ pub(crate) fn apply(target: &Target, signer: &dyn Signer) -> FileReport {
     let before = target.judge(&installed, signer);
     let mut note = None;
     let outcome = match &before {
-        FileState::Unrecognised { reason } => Outcome::Refused {
-            reason: format!("{reason}. This build is not supported, so it was left untouched."),
-        },
+        // Only a script holds another version's lines; either way it is
+        // never written.
+        FileState::Unrecognised { reason } | FileState::AnotherVersion { reason } => {
+            Outcome::Refused {
+                reason: format!("{reason}. This build is not supported, so it was left untouched."),
+            }
+        }
         // Binaries never hold own values or read as reverted; only setting
         // files and mirrored DLLs do.
         FileState::Missing | FileState::OwnValues { .. } | FileState::Reverted => {
@@ -881,9 +885,9 @@ fn kept_already(target: &Target, installed: &Inspection) -> Result<bool, Outcome
                 Ok(()) => Ok(true),
                 Err(_) => refused("holds the original of another build".to_owned()),
             },
-            FileState::Unrecognised { reason } => refused(format!(
-                "is no build Cuvee knows ({reason}) and may be another build's original"
-            )),
+            FileState::Unrecognised { reason } | FileState::AnotherVersion { reason } => refused(
+                format!("is no build Cuvee knows ({reason}) and may be another build's original"),
+            ),
             // Patched bytes, in part or with an earlier identity: no
             // original, so this build's replaces it. An inspection never
             // reads as PatchedUnsigned, which only the installed file's
@@ -986,11 +990,13 @@ pub(crate) fn restore(target: &Target, signer: &dyn Signer) -> FileReport {
     };
     let before = target.judge(&installed, signer);
     let outcome = match &before {
-        FileState::Unrecognised { reason } => Outcome::Refused {
-            reason: format!(
-                "{reason}. The installed file is a build this engine does not know, so it was left untouched."
-            ),
-        },
+        FileState::Unrecognised { reason } | FileState::AnotherVersion { reason } => {
+            Outcome::Refused {
+                reason: format!(
+                    "{reason}. The installed file is a build this engine does not know, so it was left untouched."
+                ),
+            }
+        }
         FileState::Original
         | FileState::Missing
         | FileState::OwnValues { .. }

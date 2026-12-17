@@ -1199,9 +1199,12 @@ private func switchRunner(cpu: PatchReport?, video: PatchReport?) -> CuveeBacken
 /// summed up as the engine does: by the first file it does not know.
 private func olderSwitchRunner(wineloader: [FileReport] = [], launcherEnv: [FileReport] = []) -> CuveeBackend.Runner {
     func summed(_ files: [FileReport]) -> PatchReport {
+        // As the engine sums them: an unread file makes it unsupported.
         for file in files {
-            if case .unrecognised(let reason) = file.after {
+            switch file.after {
+            case .unrecognised(let reason), .anotherVersion(let reason):
                 return report(.unsupported(reason: "\(file.label): \(reason)"), files: files)
+            default: continue
             }
         }
         return report(.original, files: files)
@@ -1213,9 +1216,11 @@ private func olderSwitchRunner(wineloader: [FileReport] = [], launcherEnv: [File
 }
 
 private func switchFile(_ label: String, unknown reason: String?) -> FileReport {
-    let state = reason.map { FileState.unrecognised(reason: $0) } ?? .original
-    return FileReport(
-        label: label, path: "/Apps/CrossOver.app/file", before: state, after: state, outcome: .unchanged)
+    switchFile(label, reason.map { FileState.unrecognised(reason: $0) } ?? .original)
+}
+
+private func switchFile(_ label: String, _ state: FileState) -> FileReport {
+    FileReport(label: label, path: "/Apps/CrossOver.app/file", before: state, after: state, outcome: .unchanged)
 }
 
 /// The line names the file as the other parts do. A reason about the shape
@@ -1266,17 +1271,18 @@ func aFileTheWineloaderSwitchDoesNotKnowReadsAsAnUnsupportedPart(_ label: String
 
 /// Lines another version of Cuvee wrote are no build Cuvee does not know:
 /// both switches say whose they are and how to take them out, and never
-/// that the launcher is left as shipped.
+/// that the launcher is left as shipped. The engine's state says so, not
+/// the words of its reason.
 @Test func aLauncherHoldingAnotherVersionsLinesReadsAsThatOnBothSwitches() {
-    let reason =
-        "it holds lines another version of Cuvee wrote for the launcher variables, which this version can't change. "
-        + "To take them out, turn that switch off in the version of Cuvee that wrote them, or reinstall CrossOver"
-    let wineloader = [switchFile("bin/wine (WINELOADER)", unknown: reason)]
-    let launcher = [switchFile("bin/wine (launcher variables)", unknown: reason)]
+    let reason = "lines of an edit in a form this version can't change"
+    let state = FileState.anotherVersion(reason: reason)
+    let wineloader = [switchFile("bin/wine (WINELOADER)", state)]
+    let launcher = [switchFile("bin/wine (launcher variables)", state)]
     let mapped = BackendEngine.runner(olderSwitchRunner(wineloader: wineloader, launcherEnv: launcher))
-    let line = "bin/wine: I\(reason.dropFirst())."
+    let line = "bin/wine: Lines of an edit in a form this version can't change."
     #expect(mapped.wineloader == .anotherVersion(reason: line))
     #expect(mapped.launcherEnv == .anotherVersion(reason: line))
+    #expect(mapped.unknownSwitchFiles.map(\.state) == [.anotherVersion(reason: reason), .anotherVersion(reason: reason)])
 }
 
 /// The window names the first file, as the engine's summary does; the Log

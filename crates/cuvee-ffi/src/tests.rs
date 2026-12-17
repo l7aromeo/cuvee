@@ -1137,6 +1137,18 @@ fn a_job_given_nothing_to_work_on_is_nothing_named_with_the_engine_s_sentence() 
 }
 
 #[test]
+fn another_versions_lines_cross_as_their_own_state() {
+    assert_eq!(
+        FileState::from(core::FileState::AnotherVersion {
+            reason: "why".into()
+        }),
+        FileState::AnotherVersion {
+            reason: "why".into()
+        }
+    );
+}
+
+#[test]
 fn a_mirrored_file_something_replaced_crosses_as_reverted() {
     assert_eq!(
         FileState::from(core::FileState::Reverted),

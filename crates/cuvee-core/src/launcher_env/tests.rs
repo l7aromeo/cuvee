@@ -778,12 +778,15 @@ fn a_block_another_version_wrote_is_refused_as_that_and_kept() {
         hide,
     ] {
         assert!(
-            reason.starts_with(script::ANOTHER_VERSION)
-                && reason.contains("for the launcher variables")
+            reason.contains("another version of Cuvee wrote for the launcher variables")
                 && !reason.contains("not supported"),
             "{reason}"
         );
     }
+    assert!(matches!(
+        status(&setup.files).files[0].after,
+        FileState::AnotherVersion { .. }
+    ));
     assert_eq!(setup.installed(), text);
 }
 

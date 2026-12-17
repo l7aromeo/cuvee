@@ -414,11 +414,15 @@ fn hiding_says_so_when_the_launcher_holds_another_versions_edit() {
     assert_eq!(install.snapshot(), before);
     match &report.files[3].outcome {
         Outcome::Refused { reason } => assert!(
-            reason.starts_with(script::ANOTHER_VERSION) && !reason.contains("not supported"),
+            reason.contains("another version of Cuvee") && !reason.contains("not supported"),
             "{reason}"
         ),
         other => panic!("{other:?}"),
     }
+    assert!(matches!(
+        report.files[3].before,
+        FileState::AnotherVersion { .. }
+    ));
 }
 
 #[test]

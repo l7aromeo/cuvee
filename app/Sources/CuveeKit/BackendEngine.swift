@@ -420,11 +420,9 @@ public struct BackendEngine: PatchEngine {
                 let runner = Self.path(of: runner)
                 work = {
                     var report = try engine.setVideoDecoder(runner: runner, on: on, listener: listener)
-                    // The row always says which builds are left as shipped,
+                    // The row always says which files are left as they are,
                     // so the run's own line does not repeat it.
-                    report.runner.wine.files.removeAll {
-                        if case .unrecognised = $0.after { true } else { false }
-                    }
+                    report.runner.wine.files.removeAll(where: \.isUnread)
                     Self.yieldNotes(of: report, to: continuation)
                 }
             case .setShaderCache(let runner, let size):
@@ -1044,22 +1042,25 @@ extension BackendEngine {
     /// its file named and the reason after it in plain words; a launcher
     /// holding lines another version of Cuvee wrote reads as that.
     static func olderSwitch(_ report: PatchReport) -> PatchState {
-        guard case .unsupported = report.summary, let file = unknownFiles(report.files).first,
-            case .unrecognised(let reason) = file.state
+        guard case .unsupported = report.summary, let file = unknownFiles(report.files).first
         else { return state(report.summary) }
         let name = file.label.hasPrefix(launcher) ? launcher : file.label
-        if UnsupportedPart.isAnotherVersion(reason) {
+        switch file.state {
+        case .anotherVersion(let reason):
             return .anotherVersion(reason: UnsupportedPart.heldByAnotherVersion(name, because: reason))
+        case .unrecognised(let reason):
+            return .unsupported(
+                reason: UnsupportedPart.leftAsShipped(
+                    name, because: reason.hasPrefix(wineloaderShape) ? wineloaderUnknown : reason))
+        default:
+            return state(report.summary)
         }
-        return .unsupported(
-            reason: UnsupportedPart.leftAsShipped(
-                name, because: reason.hasPrefix(wineloaderShape) ? wineloaderUnknown : reason))
     }
 
-    /// The files of a build the engine does not know, with its reasons.
+    /// The files the engine does not read, a build it does not know or
+    /// lines another version of Cuvee wrote, with its reasons.
     private static func unknownFiles(_ files: [FileReport]) -> [WinePart] {
-        files.filter { if case .unrecognised = $0.after { true } else { false } }
-            .map { WinePart($0.label, part($0.after)) }
+        files.filter(\.isUnread).map { WinePart($0.label, part($0.after)) }
     }
 
     /// The CPU switch's state, as the other switches' is, except that a
@@ -1179,6 +1180,7 @@ extension BackendEngine {
         case .patchedEarlierIdentity: .patchedEarlierIdentity
         case .partlyPatched: .partlyPatched
         case .unrecognised(let reason): .unrecognised(reason: reason)
+        case .anotherVersion(let reason): .anotherVersion(reason: reason)
         case .ownValues(let keys): .ownValues(keys: keys)
         case .reverted: .reverted
         }
@@ -1228,6 +1230,17 @@ extension BackendEngine {
         case .refused(let reason): .refused(reason)
         case .cancelled: .cancelled
         case .failed(let reason): .failed(reason)
+        }
+    }
+}
+
+extension FileReport {
+    /// Whether the engine left the file unread after the run: a build it
+    /// does not know, or lines another version of Cuvee wrote.
+    var isUnread: Bool {
+        switch after {
+        case .unrecognised, .anotherVersion: true
+        default: false
         }
     }
 }

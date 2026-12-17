@@ -181,7 +181,7 @@ fn an_edit_line_anywhere_else_is_refused() {
         hidden().replace("use strict;", &format!("use strict; {HIDDEN_LINE}")),
         SCRIPT.replace("exec $cmd", "reopen_launcher();\nexec $cmd"),
     ] {
-        let error = read(text.as_bytes(), &edits()).unwrap_err();
+        let error = read(text.as_bytes(), &edits()).unwrap_err().to_string();
         assert!(
             error.contains("away from where Cuvee writes it"),
             "{text}: {error}"
@@ -203,11 +203,10 @@ fn reopened_otherwise() -> [String; 3] {
 #[test]
 fn an_edit_at_its_anchor_in_a_form_not_known_is_another_versions() {
     for text in reopened_otherwise() {
-        let error = read(text.as_bytes(), &edits()).unwrap_err();
-        assert!(
-            error.starts_with(ANOTHER_VERSION) && error.contains("reopen"),
-            "{text}: {error}"
-        );
+        let Err(Unread::AnotherVersion(error)) = read(text.as_bytes(), &edits()) else {
+            panic!("{text}: {:?}", read(text.as_bytes(), &edits()));
+        };
+        assert!(error.contains("for the reopen"), "{error}");
         assert!(
             error.contains("turn that switch off in the version of Cuvee that wrote")
                 && error.contains("reinstall"),
@@ -221,8 +220,9 @@ fn an_edit_line_away_from_its_anchor_is_not_another_versions() {
     // Its anchor's next line is the vendor's, so nothing of it sits where
     // Cuvee writes it.
     let text = SCRIPT.replace("exec $cmd", "# reopen\nexec $cmd");
-    let error = read(text.as_bytes(), &edits()).unwrap_err();
-    assert!(!error.starts_with(ANOTHER_VERSION), "{error}");
+    let Err(Unread::Unknown(error)) = read(text.as_bytes(), &edits()) else {
+        panic!("{:?}", read(text.as_bytes(), &edits()));
+    };
     assert!(error.contains("`# reopen` away from where"), "{error}");
 }
 
@@ -233,7 +233,7 @@ fn another_versions_edit_is_never_written() {
         for (index, on) in [(0, true), (1, true), (1, false)] {
             let report = setup.set(index, on);
             assert!(
-                matches!(&report.after, FileState::Unrecognised { reason } if reason.starts_with(ANOTHER_VERSION)),
+                matches!(&report.after, FileState::AnotherVersion { .. }),
                 "{report:?}"
             );
             let refusal = refusal(&report);
@@ -258,11 +258,11 @@ fn an_edit_at_the_top_of_the_file_has_no_room_and_is_no_edit() {
 #[test]
 fn what_is_not_unix_utf8_text_is_refused() {
     let crlf = SCRIPT.replace('\n', "\r\n");
-    let error = read(crlf.as_bytes(), &edits()).unwrap_err();
+    let error = read(crlf.as_bytes(), &edits()).unwrap_err().to_string();
     assert!(error.contains("Windows line endings"), "{error}");
     let mut binary = SCRIPT.as_bytes().to_vec();
     binary.push(0xff);
-    let error = read(&binary, &edits()).unwrap_err();
+    let error = read(&binary, &edits()).unwrap_err().to_string();
     assert!(error.contains("not UTF-8"), "{error}");
 }
 
@@ -549,7 +549,7 @@ fn an_earlier_forms_line_anywhere_else_is_refused() {
         // Beside the current form, which takes the anchor's place.
         reopened().replace("my $cmd", "reopen_launcher_as_before();\nmy $cmd"),
     ] {
-        let error = read(text.as_bytes(), &edits()).unwrap_err();
+        let error = read(text.as_bytes(), &edits()).unwrap_err().to_string();
         assert!(
             error.contains("reopen_launcher_as_before();") && error.contains("away from where"),
             "{text}: {error}"
