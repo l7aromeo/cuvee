@@ -2744,6 +2744,7 @@ fn in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover() {
                 .collect(),
             script: launcher_copy(&real.script, &app, dir.path()),
             plugin: crate::gst_plugin::Plugin::under(&paths.home, plugin.clone()),
+            wines: real.wines.clone(),
         };
         shipped_launcher(&copies.script);
         let launcher = fs::read(&copies.script.installed).unwrap();

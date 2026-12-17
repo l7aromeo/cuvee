@@ -248,7 +248,7 @@ final class GameCompatibilityTests: UITestCase {
         try expectReach(Self.wineloader, in: preview, reads: both)
         try expectReach(Self.launcherEnv, in: preview, reads: both)
         try expectReach(Self.cpuFeatures, in: preview, reads: intel)
-        try expectReach(Self.videoDecoder, in: preview, reads: intel)
+        try expectReach(Self.videoDecoder, in: preview, reads: both)
         try expectReach(Self.shaderCache, in: preview, reads: both)
         try expectReach(
             Self.rayTracing, in: preview, reads: "Reaches Intel and Arm bottles, games on D3DMetal only.")

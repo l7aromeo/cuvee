@@ -79,6 +79,9 @@ pub(crate) struct Files {
     pub script: Script,
     /// The WMV and WMA decoder plugin, which every runner shares.
     pub plugin: Plugin,
+    /// The kinds of bottle the runner has Wine for. The plugin is one
+    /// universal file, so each of them loads it.
+    pub wines: Vec<Arch>,
 }
 
 /// A build of the DLL other than the x86_64 one, with the kind of bottle
@@ -243,10 +246,17 @@ fn report(dlls: Vec<FileReport>, rows: [FileReport; 2], part: &PluginPart) -> Re
 /// What each build of the DLL holds now, the x86_64 one first, then the
 /// plugin and its line.
 pub(crate) fn status(files: &Files, signer: &dyn Signer) -> Report {
+    view(files, signer).0
+}
+
+/// The switch's status, as [`status`] reads it, and what it reaches.
+pub(crate) fn view(files: &Files, signer: &dyn Signer) -> (Report, Reach) {
     let dlls = dll_status(files, signer);
     let part = PluginPart::read(files, signer);
     let rows = part.rows(files);
-    report(dlls, rows, &part)
+    let report = report(dlls, rows, &part);
+    let reach = reach(files, &report, &part);
+    (report, reach)
 }
 
 fn dll_status(files: &Files, signer: &dyn Signer) -> Vec<FileReport> {
@@ -262,15 +272,21 @@ fn dll_status(files: &Files, signer: &dyn Signer) -> Vec<FileReport> {
 }
 
 /// What the switch reaches: each kind of bottle a build it changes is for,
-/// from `report`, its status. A build it leaves as shipped reaches nothing.
-pub(crate) fn reach(files: &Files, report: &Report) -> Reach {
+/// from `report`, its status, and every kind the runner has Wine for when
+/// it counts the plugin `part`. A build or plugin it leaves as it is
+/// reaches nothing.
+fn reach(files: &Files, report: &Report, part: &PluginPart) -> Reach {
     let changed = files
         .kinds()
         .zip(&report.files)
         .enumerate()
         .filter(|(i, (_, file))| !left_alone(*i, file))
         .map(|(_, (kind, _))| kind);
-    Reach::of(&report.summary, changed, None)
+    let plugin = match part.alone() {
+        None => files.wines.as_slice(),
+        Some(_) => &[],
+    };
+    Reach::of(&report.summary, changed.chain(plugin.iter().copied()), None)
 }
 
 /// Turns the switch on or off. Nothing is written unless every build it is

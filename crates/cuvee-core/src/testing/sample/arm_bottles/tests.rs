@@ -231,8 +231,8 @@ fn arm_bottles_are_reached_only_by_the_crossover_with_arm_wine() {
         preview.ray_tracing,
         reaching(true, true, Some(GraphicsLayer::D3dMetal))
     );
-    // Rosetta runs Intel bottles alone, and the arm64 decoder is left as
-    // shipped.
+    // Rosetta runs Intel bottles alone. The arm64 decoder is left as
+    // shipped, but the WMV and WMA plugin reaches Arm bottles too.
     assert_eq!(preview.cpu_features, intel);
-    assert_eq!(preview.video_decoder, intel);
+    assert_eq!(preview.video_decoder, both);
 }

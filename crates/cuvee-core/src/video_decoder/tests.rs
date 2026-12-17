@@ -84,6 +84,7 @@ fn files(dir: &Path, x86_64: &[u8], i386: &[u8], arm64: &[u8]) -> Files {
             keep: dir.join("keep/bin/wine"),
         },
         plugin: Plugin::under(&dir.join("home"), Some(bundled)),
+        wines: vec![Arch::Intel, Arch::Arm],
     };
     for (target, data) in files.targets().zip([x86_64, i386, arm64]) {
         put(&target.installed.binary, data);
@@ -874,15 +875,55 @@ fn whether_others_use_the_plugin_is_asked_only_when_it_would_go() {
     assert_eq!(asked.get(), 1);
 }
 
-#[test]
-fn a_build_left_as_shipped_reaches_no_bottle_of_its_kind() {
-    let dir = tempdir();
-    let files = shipped(dir.path());
-    let report = status(&files, &FakeSigner::default());
+/// What `files` reaches, as `(intel, arm)`; the switch names no layer.
+fn reached(files: &Files) -> (bool, bool) {
+    let (report, reach) = view(files, &FakeSigner::default());
     assert!(matches!(
         report.files[2].before,
         FileState::Unrecognised { .. }
     ));
-    let reach = reach(&files, &report);
-    assert_eq!((reach.intel, reach.arm, reach.layer), (true, false, None));
+    assert_eq!(reach.layer, None);
+    (reach.intel, reach.arm)
+}
+
+#[test]
+fn the_plugin_reaches_arm_bottles_while_the_arm64_dll_is_left_as_shipped() {
+    let dir = tempdir();
+    assert_eq!(reached(&shipped(dir.path())), (true, true));
+}
+
+/// The arm64 DLL left as shipped reaches no Arm bottle, and neither does a
+/// plugin part the switch leaves as it is, whatever is in its way.
+#[test]
+fn a_plugin_part_left_alone_reaches_no_arm_bottle() {
+    let no_place: fn(&mut Files, &Path) = |files, _| {
+        let shipped_launcher = crate::launcher_env::testing::LAUNCHER;
+        fs::write(&files.script.installed, shipped_launcher).unwrap();
+    };
+    let foreign: fn(&mut Files, &Path) = |files, _| {
+        fs::create_dir_all(files.plugin.folder()).unwrap();
+        let plugin = crate::gst_plugin::testing::foreign();
+        fs::write(&files.plugin.installed, plugin).unwrap();
+    };
+    let not_in_app: fn(&mut Files, &Path) = |files, dir| {
+        files.plugin = Plugin::under(&dir.join("home"), None);
+    };
+    for (case, leave) in [
+        ("no place for the line", no_place),
+        ("a plugin Cuvee did not write", foreign),
+        ("no plugin in the app", not_in_app),
+    ] {
+        let dir = tempdir();
+        let mut files = shipped(dir.path());
+        leave(&mut files, dir.path());
+        assert_eq!(reached(&files), (true, false), "{case}");
+    }
+}
+
+#[test]
+fn the_plugin_reaches_no_kind_of_bottle_the_runner_has_no_wine_for() {
+    let dir = tempdir();
+    let mut files = shipped(dir.path());
+    files.wines = vec![Arch::Intel];
+    assert_eq!(reached(&files), (true, false));
 }

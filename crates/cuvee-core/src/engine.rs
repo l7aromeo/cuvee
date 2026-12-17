@@ -1002,15 +1002,15 @@ impl Engine {
             signer,
         );
         let ray_tracing = ray_tracing::view(&self.ray_tracing_files(install), signer);
-        let video_files = self.video_decoder_files(install);
-        let video_decoder = video_decoder::status(&video_files, signer);
+        let (video_decoder, video_reach) =
+            video_decoder::view(&self.video_decoder_files(install), signer);
         let reach = Reaches {
             wineloader: wineloader::reach(&wineloader_files, &wineloader),
             launcher_env: launcher_env::reach(&launcher_env_files, &launcher_env),
             cpu_features: rosetta_cpu::reach(&cpu_folder, &cpu_features),
             shader_cache: shader_cache::reach(&shader_cache),
             ray_tracing: ray_tracing::reach(&ray_tracing),
-            video_decoder: video_decoder::reach(&video_files, &video_decoder),
+            video_decoder: video_reach,
         };
         Runner {
             kind: RunnerKind::CrossOver,

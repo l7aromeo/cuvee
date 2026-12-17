@@ -380,8 +380,8 @@ impl CrossOverInstall {
     /// changes: the x86_64 one always, the others when present. No earlier
     /// tool kept originals of them, so only Cuvee's own count. With them,
     /// the launcher that gets the decoder plugin's line, kept as the other
-    /// launcher patches keep it, and the plugin, `plugin` being the app's
-    /// own copy.
+    /// launcher patches keep it, the plugin, `plugin` being the app's own
+    /// copy, and the kinds of bottle the runner has Wine for.
     pub(crate) fn video_decoder_files(
         &self,
         paths: &Paths,
@@ -399,6 +399,7 @@ impl CrossOverInstall {
                 ..self.target(paths, &format!("{DLL} ({arch})"), files, binary, layouts)
             }
         };
+        let launcher = self.launcher_env_files(paths);
         let [i386, x86_64, arm64] = WINDOWS_DIRS;
         // The arm64 DLL holds the code twice, in shapes not read yet.
         let others = [
@@ -417,8 +418,9 @@ impl CrossOverInstall {
                 .into_iter()
                 .filter(|b| b.target.installed.binary.exists())
                 .collect(),
-            script: self.launcher_env_files(paths).script,
+            script: launcher.script,
             plugin: crate::gst_plugin::Plugin::under(&paths.home, plugin),
+            wines: launcher.kinds,
         }
     }
 
