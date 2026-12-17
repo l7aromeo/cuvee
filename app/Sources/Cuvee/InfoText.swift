@@ -119,9 +119,11 @@ enum InfoText {
         starts, so they are passed too, except the HUD's (MTL_HUD_), left out both from the \
         variables the block passes and from the environment it hands on: given at start, the HUD \
         opens Metal's shader cache before Cuvee can raise its limit. The game still gets them. \
-        Whether the switch is on or off, when the bottle turns Metal's HUD on, Cuvee's library \
-        starts it in the launcher app, where Metal would not, with the bottle's HUD settings. Run with Options and Run \
-        Command start a game without its launcher app, so they are not affected.
+        Frame capture (MTL_CAPTURE_ENABLED) is passed and works, but it opens the cache at start \
+        too, so a launcher start with it keeps Metal's 1 GB limit. Whether the switch is on or \
+        off, when the bottle turns Metal's HUD on, Cuvee's library starts it in the launcher app, \
+        where Metal would not, with the bottle's HUD settings. Run with Options and Run Command \
+        start a game without its launcher app, so they are not affected.
 
         Until a change is queued, the switch shows what the launcher holds now. Turning it off puts \
         CrossOver's own launcher back, as Restore Originals does, keeping WINELOADER hidden if it is. \

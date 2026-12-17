@@ -45,7 +45,10 @@
 //!    HUD's, the HUD opens Metal's shader cache then, before Cuvee's
 //!    library can raise its limit. The library starts the HUD itself later
 //!    instead, with the game's variables, which carry these. When `open`
-//!    fails, `bin/wine` carries on with them all.
+//!    fails, `bin/wine` carries on with them all. Frame capture's
+//!    `MTL_CAPTURE_ENABLED` opens the cache at start too, but is passed:
+//!    its layer works only when there from the start, so such a launch
+//!    keeps Metal's limit (#332).
 
 use std::path::PathBuf;
 

@@ -171,6 +171,10 @@ file no switch changes any more is CrossOver's own again.
     both from the variables the block passes and from the environment `open`
     hands on to the app: given at start, the HUD opens Metal's shader cache
     before Cuvee can raise its limit. The game still gets them.
+  - Frame capture (`MTL_CAPTURE_ENABLED`) is passed and works, but its layer
+    opens the shader cache at start just as the HUD would, so a launcher
+    start with it keeps Metal's 1 GiB limit
+    ([#332](https://github.com/l7aromeo/cuvee/issues/332)).
   - With the switch on or off, a launcher app sets Metal up before it gets
     the game's variables, so Metal would not show its HUD there. When the
     bottle turns the HUD on (`MTL_HUD_ENABLED`), Cuvee's library starts it
