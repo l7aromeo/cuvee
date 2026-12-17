@@ -17,6 +17,7 @@ fn leftover(disk: &Path, pid: u32) -> WineProcess {
     WineProcess {
         pid,
         name: "winedevice.exe".into(),
+        path: "winedevice.exe".into(),
         files: vec![disk.join("home/Bottles/D3DMetal/drive_c/windows")],
     }
 }

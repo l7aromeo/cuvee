@@ -158,9 +158,12 @@ pub(crate) fn read(json: &[u8], disk: &Path) -> std::result::Result<Running, Str
         {
             running.stuck.insert(pid);
         }
+        // A declaration names the program only, which is all ps would
+        // tell of it from its Windows path's last part.
         running.leftovers.push(WineProcess {
             pid,
             name: name.to_owned(),
+            path: name.to_owned(),
             files,
         });
     }

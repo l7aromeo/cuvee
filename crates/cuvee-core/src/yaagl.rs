@@ -199,16 +199,24 @@ impl YaaglInstall {
         blockers
     }
 
+    /// Those of `executables` that are this folder's own programs: its
+    /// Wine's, such as its wineserver, and its launcher's.
+    pub(crate) fn own(&self, paths: &Paths, executables: &[PathBuf]) -> Vec<PathBuf> {
+        let launchers = self.launchers(paths);
+        executables
+            .iter()
+            .filter(|exe| {
+                exe.starts_with(&self.dir) || launchers.iter().any(|app| exe.starts_with(app))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Blockers for the folder's Wine or launcher running, as macOS lists
     /// their executables.
     fn launched(&self, paths: &Paths, processes: &dyn ProcessProbe) -> Vec<Blocker> {
-        let launchers = self.launchers(paths);
         match processes.executables() {
-            Ok(running)
-                if running.iter().any(|exe| {
-                    exe.starts_with(&self.dir) || launchers.iter().any(|app| exe.starts_with(app))
-                }) =>
-            {
+            Ok(running) if !self.own(paths, &running).is_empty() => {
                 vec![Blocker::Running {
                     app: self.dir.clone(),
                 }]

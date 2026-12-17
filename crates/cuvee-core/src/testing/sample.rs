@@ -769,6 +769,7 @@ impl Disk {
         WineProcess {
             pid,
             name: name.into(),
+            path: name.into(),
             files: vec![
                 wine.join("x86_64-unix/ntdll.so"),
                 wine.join("x86_64-windows").join(name),

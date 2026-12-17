@@ -773,7 +773,10 @@ fn a_process_from_before_its_runner_s_update_is_in_use_and_no_leftover() {
     assert_eq!(
         q.job
             .engine_with(Box::new(probe))
-            .running(std::slice::from_ref(&q.job.app)),
+            .running(std::slice::from_ref(&q.job.app))
+            .into_iter()
+            .map(|r| (r.path, r.blockers))
+            .collect::<Vec<_>>(),
         vec![(
             q.job.app.clone(),
             Some(vec![Blocker::InUse {

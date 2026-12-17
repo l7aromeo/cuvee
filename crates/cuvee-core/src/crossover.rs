@@ -442,7 +442,7 @@ impl CrossOverInstall {
     pub(crate) fn running(&self, processes: &dyn ProcessProbe) -> Vec<Blocker> {
         let mut blockers = Vec::new();
         match processes.executables() {
-            Ok(running) if running.iter().any(|exe| exe.starts_with(&self.app)) => {
+            Ok(running) if !self.own(&running).is_empty() => {
                 blockers.push(Blocker::Running {
                     app: self.app.clone(),
                 });
@@ -455,6 +455,16 @@ impl CrossOverInstall {
         }
         extend_new(&mut blockers, wine_in(processes, &self.app));
         blockers
+    }
+
+    /// Those of `executables` that are this install's own programs: its
+    /// app, its launchers and the wineserver of each running bottle.
+    pub(crate) fn own(&self, executables: &[PathBuf]) -> Vec<PathBuf> {
+        executables
+            .iter()
+            .filter(|exe| exe.starts_with(&self.app))
+            .cloned()
+            .collect()
     }
 
     /// Reasons patching this install must not start now.
@@ -553,6 +563,9 @@ pub struct WineProcess {
     pub pid: u32,
     /// Its file name, such as `winedevice.exe`.
     pub name: String,
+    /// Its Windows path as `ps` lists it, such as
+    /// `C:\windows\system32\winedevice.exe`.
+    pub path: String,
     /// Every file and folder it has open or mapped, its working folder
     /// included.
     pub files: Vec<PathBuf>,
@@ -606,7 +619,7 @@ fn is_removed(file: &Path) -> bool {
         || matches!(file.try_exists(), Ok(false))
 }
 
-/// What a Force Quit of one leftover Wine process came to.
+/// What a Force Quit of one leftover Wine process or crash handler came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuitOutcome {
     /// It was signalled and has ended.
@@ -619,6 +632,9 @@ pub enum QuitOutcome {
     /// It could not be signalled, or was and is still running. `why` is the
     /// whole sentence.
     Failed { why: String },
+    /// It is no longer what it was listed as, so it was not signalled.
+    /// `why` is the whole sentence.
+    LeftRunning { why: String },
 }
 
 /// One pid a Force Quit was asked for, and what came of it.
@@ -650,13 +666,14 @@ impl QuitResult {
                 "pid {} is no longer a leftover Wine process, so it was left running.",
                 self.pid
             ),
-            QuitOutcome::Failed { why } => why.clone(),
+            QuitOutcome::Failed { why } | QuitOutcome::LeftRunning { why } => why.clone(),
         }
     }
 }
 
 /// Lists running processes, so patching can refuse while a runner or a
-/// bottle is in use, and ends leftover Wine processes when asked.
+/// bottle is in use, and ends leftover Wine processes and crash handlers
+/// when asked.
 /// Injectable so tests decide what runs and no test signals a real process.
 pub trait ProcessProbe: Send + Sync {
     fn executables(&self) -> std::result::Result<Vec<PathBuf>, String>;
@@ -666,7 +683,17 @@ pub trait ProcessProbe: Send + Sync {
 
     /// Ends process `pid` at once, as Activity Monitor's Force Quit does.
     fn force_quit(&self, pid: u32) -> std::result::Result<(), String>;
+
+    /// Every process of the user, each with the files it has open, whatever
+    /// program it is. A probe that cannot tell says so, and then no crash
+    /// handler is offered.
+    fn open_files(&self) -> std::result::Result<OpenFiles, String> {
+        Err("the open files of every process cannot be listed here".into())
+    }
 }
+
+/// The files each process has open, by pid.
+pub type OpenFiles = std::collections::BTreeMap<u32, Vec<PathBuf>>;
 
 /// `inner`, asked at most once for each list: every runner of one check
 /// sees the same processes, and `ps` and `lsof` run once for all of them.
@@ -674,6 +701,7 @@ pub(crate) struct ReadOnce<'a> {
     inner: &'a dyn ProcessProbe,
     executables: OnceLock<std::result::Result<Vec<PathBuf>, String>>,
     wine_processes: OnceLock<std::result::Result<Vec<WineProcess>, String>>,
+    open_files: OnceLock<std::result::Result<OpenFiles, String>>,
 }
 
 impl<'a> ReadOnce<'a> {
@@ -682,6 +710,7 @@ impl<'a> ReadOnce<'a> {
             inner,
             executables: OnceLock::new(),
             wine_processes: OnceLock::new(),
+            open_files: OnceLock::new(),
         }
     }
 }
@@ -701,6 +730,12 @@ impl ProcessProbe for ReadOnce<'_> {
 
     fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
         self.inner.force_quit(pid)
+    }
+
+    fn open_files(&self) -> std::result::Result<OpenFiles, String> {
+        self.open_files
+            .get_or_init(|| self.inner.open_files())
+            .clone()
     }
 }
 
@@ -734,9 +769,9 @@ pub(crate) fn wine_in(processes: &dyn ProcessProbe, dir: &Path) -> Vec<Blocker> 
     }
 }
 
-/// `(pid, name)` of each Windows process in `ps -o pid=,comm=` output: a
-/// `comm` that starts with a drive letter and `:\`.
-fn windows_processes(ps: &str) -> Vec<(u32, String)> {
+/// `(pid, path, name)` of each Windows process in `ps -o pid=,comm=`
+/// output: a `comm` that starts with a drive letter and `:\`.
+fn windows_processes(ps: &str) -> Vec<(u32, String, String)> {
     ps.lines()
         .filter_map(|line| {
             let (pid, comm) = line.trim_start().split_once(char::is_whitespace)?;
@@ -749,14 +784,14 @@ fn windows_processes(ps: &str) -> Vec<(u32, String)> {
             if !drive || name.is_empty() {
                 return None;
             }
-            Some((pid.parse().ok()?, name.to_owned()))
+            Some((pid.parse().ok()?, comm.to_owned(), name.to_owned()))
         })
         .collect()
 }
 
 /// The absolute paths each process has open, from `lsof -F pn` output: a
 /// `p<pid>` line, then an `n<name>` line per file.
-fn open_files(lsof: &str) -> std::collections::BTreeMap<u32, Vec<PathBuf>> {
+fn open_files(lsof: &str) -> OpenFiles {
     let mut files = std::collections::BTreeMap::new();
     let mut pid = None;
     for line in lsof.lines() {
@@ -810,6 +845,15 @@ impl ProcessProbe for Ps {
         )
     }
 
+    fn open_files(&self) -> std::result::Result<OpenFiles, String> {
+        let uid = rustix::process::getuid().as_raw().to_string();
+        listed_open_files(
+            crate::fsx::command_listing_processes(crate::fsx::LSOF)
+                .and_then(|mut lsof| lsof.args(["-n", "-P", "-F", "pn", "-u", &uid]).output())
+                .map_err(|e| format!("lsof could not be started: {e}")),
+        )
+    }
+
     fn force_quit(&self, pid: u32) -> std::result::Result<(), String> {
         signalled(
             crate::fsx::command_ending_processes(crate::fsx::KILL)
@@ -834,6 +878,23 @@ fn signalled(output: std::result::Result<Output, String>) -> std::result::Result
     }
 }
 
+/// The files `lsof` lists for each process. Only a listing that ran to its
+/// end counts: one cut short may leave out the process that matters.
+fn listed_open_files(
+    output: std::result::Result<Output, String>,
+) -> std::result::Result<OpenFiles, String> {
+    let output = output?;
+    if !output.status.success() {
+        let why = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if why.is_empty() {
+            format!("lsof failed ({})", output.status)
+        } else {
+            why
+        });
+    }
+    Ok(open_files(&String::from_utf8_lossy(&output.stdout)))
+}
+
 /// The Windows processes `ps` lists, each with the files `lsof`, given
 /// their pids joined by commas, lists for it.
 fn listed_wine_processes(
@@ -848,7 +909,7 @@ fn listed_wine_processes(
     if found.is_empty() {
         return Ok(Vec::new());
     }
-    let pids: Vec<String> = found.iter().map(|(pid, _)| pid.to_string()).collect();
+    let pids: Vec<String> = found.iter().map(|(pid, ..)| pid.to_string()).collect();
     let output = lsof(&pids.join(","))?;
     // lsof also fails when a process ended after ps listed it; what it
     // printed for the others still holds.
@@ -858,9 +919,10 @@ fn listed_wine_processes(
     let mut files = open_files(&String::from_utf8_lossy(&output.stdout));
     Ok(found
         .into_iter()
-        .map(|(pid, name)| WineProcess {
+        .map(|(pid, path, name)| WineProcess {
             pid,
             name,
+            path,
             files: files.remove(&pid).unwrap_or_default(),
         })
         .collect())
@@ -908,6 +970,7 @@ pub(crate) mod testing {
         super::WineProcess {
             pid,
             name: "winedevice.exe".into(),
+            path: r"C:\windows\system32\winedevice.exe".into(),
             files: files.iter().map(|f| f.to_path_buf()).collect(),
         }
     }

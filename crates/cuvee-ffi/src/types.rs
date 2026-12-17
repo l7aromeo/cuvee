@@ -2,7 +2,7 @@
 //! `cuvee-core` with paths as text. Nothing here decides anything; each
 //! conversion copies what the engine said.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cuvee_core as core;
 
@@ -664,18 +664,57 @@ impl From<&core::Engine> for Places {
 }
 
 /// Whether one runner runs now, read without its files: its running
-/// blockers, or none at all when no runner is at the path any more.
+/// blockers, or none at all when no runner is at the path any more, and
+/// the crash handlers closed games left running on its Wine.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RunnerRunning {
     pub path: String,
     pub blockers: Option<Vec<Blocker>>,
+    pub handlers: Vec<LeftHandler>,
+    /// The handlers are all that keeps the runner in use: once they end,
+    /// the rest ends with them.
+    pub only_handlers: bool,
 }
 
-impl From<(PathBuf, Option<Vec<core::Blocker>>)> for RunnerRunning {
-    fn from((path, blockers): (PathBuf, Option<Vec<core::Blocker>>)) -> Self {
+impl From<core::RunnerRunning> for RunnerRunning {
+    fn from(running: core::RunnerRunning) -> Self {
         RunnerRunning {
-            path: text(&path),
-            blockers: blockers.map(|found| found.into_iter().map(Into::into).collect()),
+            path: text(&running.path),
+            blockers: running
+                .blockers
+                .map(|found| found.into_iter().map(Into::into).collect()),
+            handlers: running.handlers.into_iter().map(Into::into).collect(),
+            only_handlers: running.only_handlers,
+        }
+    }
+}
+
+/// A crash handler still running after its game closed.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LeftHandler {
+    pub pid: u32,
+    /// Its file name, such as `crashpad_handler.exe`.
+    pub name: String,
+    /// The game's program, such as `Game.exe`.
+    pub game: String,
+}
+
+impl From<core::LeftHandler> for LeftHandler {
+    fn from(handler: core::LeftHandler) -> Self {
+        LeftHandler {
+            pid: handler.pid,
+            name: handler.name,
+            game: handler.game,
+        }
+    }
+}
+
+impl From<LeftHandler> for core::LeftHandler {
+    fn from(handler: LeftHandler) -> Self {
+        core::LeftHandler {
+            pid: handler.pid,
+            name: handler.name,
+            game: handler.game,
         }
     }
 }
@@ -1813,7 +1852,7 @@ impl From<core::MirroredDll> for MirroredDll {
     }
 }
 
-/// How a Force Quit of one leftover Wine process went.
+/// How a Force Quit of one leftover Wine process or crash handler went.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum QuitOutcome {
     /// It was signalled and has ended.
@@ -1825,6 +1864,9 @@ pub enum QuitOutcome {
     NotLeftover,
     /// It could not be ended; `why` is the engine's whole sentence.
     Failed { why: String },
+    /// It is no longer what it was listed as, so nothing was signalled;
+    /// `why` is the engine's whole sentence.
+    LeftRunning { why: String },
 }
 
 impl From<core::QuitOutcome> for QuitOutcome {
@@ -1834,6 +1876,7 @@ impl From<core::QuitOutcome> for QuitOutcome {
             core::QuitOutcome::Gone => QuitOutcome::Gone,
             core::QuitOutcome::NotLeftover => QuitOutcome::NotLeftover,
             core::QuitOutcome::Failed { why } => QuitOutcome::Failed { why },
+            core::QuitOutcome::LeftRunning { why } => QuitOutcome::LeftRunning { why },
         }
     }
 }

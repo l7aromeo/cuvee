@@ -30,9 +30,9 @@ pub use types::{
     DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
     FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkBottles, GptkFolder,
     GptkInstallResult, GptkJobReport, GptkKind, GptkLicence, GptkRelease, GptkResult, GptkSource,
-    IntelOnlyBuild, JobReport, Layer, LayerReport, ListingDate, MirroredDll, NamedGame,
-    NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, Remedy, Runner,
-    RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
+    IntelOnlyBuild, JobReport, Layer, LayerReport, LeftHandler, ListingDate, MirroredDll,
+    NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, Remedy,
+    Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
     ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
     WithheldBuild, WithheldRelease,
 };
@@ -416,6 +416,23 @@ impl CuveeEngine {
     pub fn leftover_wine_processes(&self) -> Vec<WineProcess> {
         self.engine
             .leftover_wine_processes()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// Force quits each of `handlers` that the runner at `runner` still has
+    /// left running, as [`Self::running`] listed them, one result per pid
+    /// in the order given. A pid that is no longer that handler of that
+    /// game, or whose game runs again, is left running.
+    pub fn force_quit_handlers(
+        &self,
+        runner: String,
+        handlers: Vec<LeftHandler>,
+    ) -> Vec<QuitResult> {
+        let handlers: Vec<core::LeftHandler> = handlers.into_iter().map(Into::into).collect();
+        self.engine
+            .force_quit_handlers(Path::new(&runner), &handlers)
             .into_iter()
             .map(Into::into)
             .collect()

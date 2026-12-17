@@ -153,7 +153,11 @@ fn cpu_not_signed_has_crossover_preview_s_cpu_features_unsigned_and_idle() {
     let path = preview.path.clone();
     // Nothing of it runs, so nothing holds its switches.
     assert_eq!(
-        engine.running(std::slice::from_ref(&path)),
+        engine
+            .running(std::slice::from_ref(&path))
+            .into_iter()
+            .map(|r| (r.path, r.blockers))
+            .collect::<Vec<_>>(),
         [(path.clone(), Some(vec![]))]
     );
     // Turning the switch on signs the file again.
@@ -180,7 +184,11 @@ fn video_not_signed_has_crossover_preview_s_decoder_unsigned_and_idle() {
     let path = preview.path.clone();
     // Nothing of it runs, so nothing holds its switches.
     assert_eq!(
-        engine.running(std::slice::from_ref(&path)),
+        engine
+            .running(std::slice::from_ref(&path))
+            .into_iter()
+            .map(|r| (r.path, r.blockers))
+            .collect::<Vec<_>>(),
         [(path.clone(), Some(vec![]))]
     );
     // Turning the switch on takes the signature that no longer fits off.

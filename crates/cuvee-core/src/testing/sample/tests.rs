@@ -207,12 +207,12 @@ fn a_runner_opened_on_the_disk_reads_as_running_until_it_quits() {
     engine.set_sample_running(&preview, true).unwrap();
     let read = engine.running(std::slice::from_ref(&preview));
     assert!(
-        matches!(read[0].1.as_deref(), Some([Blocker::Running { .. }])),
+        matches!(read[0].blockers.as_deref(), Some([Blocker::Running { .. }])),
         "{read:?}"
     );
     engine.set_sample_running(&preview, false).unwrap();
     assert_eq!(
-        engine.running(std::slice::from_ref(&preview))[0].1,
+        engine.running(std::slice::from_ref(&preview))[0].blockers,
         Some(Vec::new())
     );
 }

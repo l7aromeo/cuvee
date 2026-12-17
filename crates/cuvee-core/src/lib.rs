@@ -9,6 +9,7 @@ mod apple;
 mod authenticode;
 mod bottle;
 mod certstore;
+mod crash_handlers;
 mod crossover;
 mod digest;
 mod dmg;
@@ -68,9 +69,10 @@ pub use apple::{
     GptkRelease, ListingDate,
 };
 pub use bottle::{Backend, Bottle, BottleChange, BottleIdentity};
-pub use crossover::{ProcessProbe, QuitOutcome, QuitResult, WineProcess};
+pub use crash_handlers::LeftHandler;
+pub use crossover::{OpenFiles, ProcessProbe, QuitOutcome, QuitResult, WineProcess};
 pub use dxmt::{DxmtArmView, DxmtError, DxmtSource, DxmtView, NVAPI_AS_SHIPPED, NvapiIdentity};
-pub use engine::Engine;
+pub use engine::{Engine, RunnerRunning};
 pub use error::{Blocker, Error, Result};
 pub use games_see::{
     GamesSee, Layer, LayerReport, NamedGame, Remedy, Unsupported, Verdict, shown_driver,
