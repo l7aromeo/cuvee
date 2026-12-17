@@ -257,6 +257,44 @@ fn with_no_kind_covered_it_is_unsupported_for_intels_reason_and_refused() {
     );
 }
 
+/// A file Cuvee did not write leaves Intel out and is the reason given,
+/// not the app's missing library.
+#[test]
+fn with_no_kind_covered_a_foreign_intel_library_is_the_reason_refused() {
+    let mut install = Install::new();
+    put(&install.files.intel.library, b"a note");
+    install.mac.arm = gone();
+    let before = install.snapshot();
+    let report = install.set_shader(Some(ShaderCacheSize::Gb10));
+    assert_eq!(install.snapshot(), before);
+    assert_eq!(
+        report.files[0].outcome,
+        Outcome::Refused {
+            reason: format!(
+                "cuvee.dylib: {}, so nothing was changed.",
+                crate::library::NOT_OURS
+            )
+        }
+    );
+    assert_eq!(report.files[1].outcome, Outcome::Unchanged);
+}
+
+/// Turning the shader switch off leaves a folder it is not on in alone,
+/// such as one where only the CPU switch is, with settings of its own.
+#[test]
+fn turning_off_leaves_a_folder_it_is_not_on_in_alone() {
+    let install = Install::new();
+    install.set_cpu(true);
+    put(&install.files.intel.settings, b"cpu_features=on\nmore=1\n");
+    let before = install.snapshot();
+    let report = install.set_shader(None);
+    assert_eq!(install.snapshot(), before);
+    assert!(
+        report.files.iter().all(|f| f.outcome == Outcome::Unchanged),
+        "{report:#?}"
+    );
+}
+
 #[test]
 fn an_app_without_the_libraries_is_refused() {
     let mut install = Install::new();

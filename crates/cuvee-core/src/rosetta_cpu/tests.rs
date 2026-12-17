@@ -353,6 +353,19 @@ fn a_missing_ntdll_changes_nothing() {
     assert_eq!(install.held(Intel), [None, None, None]);
 }
 
+/// Settings that claim the switch do not make the library read as there
+/// when the Wine it would go beside is gone.
+#[test]
+fn settings_left_without_their_wine_leave_the_library_missing() {
+    let install = Install::without_arm();
+    fs::remove_file(&install.files.intel.ntdll.installed).unwrap();
+    put(&install.files.intel.settings, b"cpu_features=on\n");
+    assert_eq!(
+        held(&install.cpu()),
+        [FileState::Missing, FileState::Missing, FileState::Patched]
+    );
+}
+
 #[test]
 fn a_library_still_loaded_stays_when_ntdll_cannot_be_put_back() {
     let install = Install::new();
