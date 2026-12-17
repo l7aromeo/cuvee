@@ -247,6 +247,22 @@ fn runners_are_listed_with_what_the_engine_read() {
         (&ray_tracing.intel, &ray_tracing.arm),
         (&RayTracingCover::Absent, &RayTracingCover::Absent)
     );
+    let nothing = Reach {
+        intel: false,
+        arm: false,
+        layer: None,
+    };
+    assert_eq!(
+        runner.reach,
+        Some(Reaches {
+            wineloader: nothing,
+            launcher_env: nothing,
+            cpu_features: nothing,
+            shader_cache: nothing,
+            ray_tracing: nothing,
+            video_decoder: nothing,
+        })
+    );
     assert_eq!(runner.blockers, []);
     let mut again = world.engine().inspect_runner(text(&world.app())).unwrap();
     // The Mac's free space may change between two reads.
@@ -270,6 +286,7 @@ fn a_yaagl_folder_is_a_runner_with_the_backend_its_launcher_chose() {
     assert_eq!(runner.shader_cache, None);
     assert_eq!(runner.ray_tracing, None);
     assert_eq!(runner.video_decoder, None);
+    assert_eq!(runner.reach, None);
     assert!(runner.gptk.is_empty());
     assert_eq!(
         world.engine().inspect_runner(text(&world.yaagl())),
@@ -3068,4 +3085,65 @@ fn an_agreement_reaches_the_engine_s_record_of_agreed_builds() {
     let record = fs::read_to_string(&record).unwrap();
     assert!(record.contains(&build), "{record}");
     assert!(apple.seen().is_empty(), "{:?}", apple.seen());
+}
+
+#[test]
+fn a_reach_keeps_each_kind_and_its_layer() {
+    let reach = |intel, arm, layer| core::Reach { intel, arm, layer };
+    for (from, to) in [
+        (
+            reach(true, false, Some(core::GraphicsLayer::D3dMetal)),
+            Reach {
+                intel: true,
+                arm: false,
+                layer: Some(GraphicsLayer::D3dMetal),
+            },
+        ),
+        (
+            reach(false, true, Some(core::GraphicsLayer::Dxmt)),
+            Reach {
+                intel: false,
+                arm: true,
+                layer: Some(GraphicsLayer::Dxmt),
+            },
+        ),
+    ] {
+        assert_eq!(Reach::from(from), to);
+        let nothing = Reach::from(core::Reach::NOTHING);
+        let fields = |r: Reaches| {
+            [
+                r.wineloader,
+                r.launcher_env,
+                r.cpu_features,
+                r.shader_cache,
+                r.ray_tracing,
+                r.video_decoder,
+            ]
+        };
+        // Each switch keeps its own reach: put in each place in turn, it
+        // comes out there and nowhere else.
+        for i in 0..6 {
+            let mut all = [core::Reach::NOTHING; 6];
+            all[i] = from;
+            let [
+                wineloader,
+                launcher_env,
+                cpu_features,
+                shader_cache,
+                ray_tracing,
+                video_decoder,
+            ] = all;
+            let mapped = fields(Reaches::from(core::Reaches {
+                wineloader,
+                launcher_env,
+                cpu_features,
+                shader_cache,
+                ray_tracing,
+                video_decoder,
+            }));
+            let mut want = [nothing; 6];
+            want[i] = to;
+            assert_eq!(mapped, want);
+        }
+    }
 }

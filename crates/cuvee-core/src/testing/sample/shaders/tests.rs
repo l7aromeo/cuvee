@@ -1,4 +1,4 @@
-use super::super::tests::{built, runner, shader_cache};
+use super::super::tests::{built, reach, reaching, runner, shader_cache};
 use super::*;
 use crate::{ShaderCacheCover as Cover, ShaderCacheLeftOut as LeftOut, Summary};
 
@@ -93,4 +93,18 @@ fn low_space_has_less_free_than_the_first_size_and_a_size_cuvee_never_writes() {
     let crossover = shader_cache(runner(&runners, CROSSOVER));
     assert_eq!(crossover.report.summary, Summary::PartlyPatched);
     assert_eq!(crossover.size, None);
+}
+
+#[test]
+fn no_rosetta_reaches_the_arm_bottles_alone() {
+    let (_dir, engine) = built("shaderNoRosetta");
+    let runners = engine.runners();
+    assert_eq!(
+        reach(runner(&runners, CROSSOVER_PREVIEW)).shader_cache,
+        reaching(false, true, None)
+    );
+    assert_eq!(
+        reach(runner(&runners, CROSSOVER)).shader_cache,
+        crate::Reach::NOTHING
+    );
 }

@@ -27,6 +27,7 @@ use crate::library::{
 };
 use crate::ntdll::{NO_ROOM, Part};
 use crate::patch::Signer;
+use crate::reach::Reach;
 use crate::report::{FileState, Report};
 use crate::runner::Arch;
 use probe::{Limit, Limits};
@@ -292,6 +293,16 @@ fn report(
         _ => None,
     });
     library::report(kinds, left_out)
+}
+
+/// What the switch reaches: each kind of bottle it covers. It works in
+/// Metal, which every graphics layer draws through, so it names none.
+pub(crate) fn reach(view: &ShaderCacheView) -> Reach {
+    let covered = [(Arch::Intel, &view.intel), (Arch::Arm, &view.arm)]
+        .into_iter()
+        .filter(|(_, cover)| **cover == Cover::Covered)
+        .map(|(kind, _)| kind);
+    Reach::of(&view.report.summary, covered, None)
 }
 
 /// Has each kind of bottle the switch covers keep `size` for each game, or

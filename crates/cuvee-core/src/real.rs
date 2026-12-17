@@ -2254,6 +2254,7 @@ fn launcher_variables_are_added_and_taken_out_on_copies_of_each_real_crossover()
         );
         let copies = Files {
             script: launcher_copy(&real.script, &app, dir.path()),
+            kinds: real.kinds.clone(),
         };
         let before = fs::read(&copies.script.installed).unwrap();
         let on = launcher_env::set(&copies, true, &PerlCheck);
@@ -2694,7 +2695,7 @@ fn in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover() {
     use crate::patch::Codesign;
     use crate::pe::same_build;
     use crate::script::Checker;
-    use crate::video_decoder::{self, Files};
+    use crate::video_decoder::{self, Files, OtherDll};
     for app in [real_app(), crossover_26_app()] {
         if !have(
             "video decoder on a real CrossOver",
@@ -2736,17 +2737,21 @@ fn in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover() {
             others: real
                 .others
                 .iter()
-                .map(|t| copied(t, &app, dir.path()))
+                .map(|b| OtherDll {
+                    kind: b.kind,
+                    target: copied(&b.target, &app, dir.path()),
+                })
                 .collect(),
             script: launcher_copy(&real.script, &app, dir.path()),
             plugin: crate::gst_plugin::Plugin::under(&paths.home, plugin.clone()),
+            wines: real.wines.clone(),
         };
         shipped_launcher(&copies.script);
         let launcher = fs::read(&copies.script.installed).unwrap();
         let checker = crate::script::PerlCheck;
         let none_hold = || Ok(false);
         let targets: Vec<_> = std::iter::once(&copies.x86_64)
-            .chain(&copies.others)
+            .chain(copies.others.iter().map(|b| &b.target))
             .collect();
         let read_all = || -> Vec<Vec<u8>> {
             targets

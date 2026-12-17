@@ -526,9 +526,34 @@ struct ShaderCacheSizePicker: View {
     }
 }
 
+/// The chips under a Game compatibility switch, which say what it reaches:
+/// quiet tags in the tone of the page, never a border.
+private struct ReachChips: View {
+    let chips: [String]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(chips, id: \.self) { chip in
+                Text(chip)
+                    .font(PageType.secondary)
+                    .foregroundStyle(Palette.secondaryInk)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(Self.fill), in: .capsule)
+            }
+        }
+    }
+
+    /// The chip's fill, as faint as a GPU card chip's.
+    static let fill = 0.15
+}
+
 /// One switch of the Game compatibility row: what the disk holds until a
 /// change is queued, then that change; its badge says what the disk holds,
-/// its line under it the queued change, how the last run ended or why it
+/// chips under its title the bottles and layer it reaches, its line under
+/// those the queued change, how the last run ended or why it
 /// cannot be turned, and a last line each file it leaves as shipped.
 struct RunnerSwitch: View {
     @Bindable var model: AppModel
@@ -554,20 +579,38 @@ struct RunnerSwitch: View {
         }
     }
 
-    private var ids: (toggle: String, badge: String, line: String) {
+    private var ids: (toggle: String, badge: String, line: String, reach: String) {
         switch section {
         case .launcherEnv:
-            (AccessibilityID.launcherEnvSwitch, AccessibilityID.launcherEnvBadge, AccessibilityID.launcherEnvLine)
+            (
+                AccessibilityID.launcherEnvSwitch, AccessibilityID.launcherEnvBadge, AccessibilityID.launcherEnvLine,
+                AccessibilityID.launcherEnvReach
+            )
         case .cpuFeatures:
-            (AccessibilityID.cpuFeaturesSwitch, AccessibilityID.cpuFeaturesBadge, AccessibilityID.cpuFeaturesLine)
+            (
+                AccessibilityID.cpuFeaturesSwitch, AccessibilityID.cpuFeaturesBadge, AccessibilityID.cpuFeaturesLine,
+                AccessibilityID.cpuFeaturesReach
+            )
         case .videoDecoder:
-            (AccessibilityID.videoDecoderSwitch, AccessibilityID.videoDecoderBadge, AccessibilityID.videoDecoderLine)
+            (
+                AccessibilityID.videoDecoderSwitch, AccessibilityID.videoDecoderBadge,
+                AccessibilityID.videoDecoderLine, AccessibilityID.videoDecoderReach
+            )
         case .shaderCache:
-            (AccessibilityID.shaderCacheSwitch, AccessibilityID.shaderCacheBadge, AccessibilityID.shaderCacheLine)
+            (
+                AccessibilityID.shaderCacheSwitch, AccessibilityID.shaderCacheBadge, AccessibilityID.shaderCacheLine,
+                AccessibilityID.shaderCacheReach
+            )
         case .rayTracing:
-            (AccessibilityID.rayTracingSwitch, AccessibilityID.rayTracingBadge, AccessibilityID.rayTracingLine)
+            (
+                AccessibilityID.rayTracingSwitch, AccessibilityID.rayTracingBadge, AccessibilityID.rayTracingLine,
+                AccessibilityID.rayTracingReach
+            )
         case .wineloader, .wine, .gptk, .dxmt:
-            (AccessibilityID.wineloaderSwitch, AccessibilityID.wineloaderBadge, AccessibilityID.wineloaderLine)
+            (
+                AccessibilityID.wineloaderSwitch, AccessibilityID.wineloaderBadge, AccessibilityID.wineloaderLine,
+                AccessibilityID.wineloaderReach
+            )
         }
     }
 
@@ -581,6 +624,12 @@ struct RunnerSwitch: View {
         ) {
             badge.accessibilityIdentifier(ids.badge)
         } lines: {
+            if let spoken = model.switchReachSpoken(section, of: runner) {
+                ReachChips(chips: model.switchChips(section, of: runner))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(spoken)
+                    .accessibilityIdentifier(ids.reach)
+            }
             if section == .shaderCache, let size = model.shaderCacheSizeShown(for: runner) {
                 ShaderCacheSizePicker(model: model, runner: runner, shown: size)
             }
