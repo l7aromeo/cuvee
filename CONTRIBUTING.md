@@ -156,6 +156,17 @@ filter. `just mutants-app` mutation-tests CuveeKit with Muter, also four at
 a time, each in its own clone of the package: `mutationTestWorkers`
 in `app/muter.conf.yml` sets the number, and Muter 17 or later reads it.
 
+A large pull request's mutants can keep CI busy for hours. When the same
+mutants were run locally, a maintainer may give it the
+`mutants: checked locally` label, and CI's shards then test none and
+`Mutants on changed lines` passes. The pull request must first hold the
+command, `just mutants --in-diff` on its whole diff against `main`, and
+what it printed: no mutant missed and none caught only by a time limit. A
+later push that changes Rust lines needs a new local run, or the label
+taken off. The mutants jobs read the label when they run, so after adding
+it, cancel the run if it is still going and re-run its failed jobs. Check
+and the DMG run as before.
+
 `just fmt` formats the Rust with rustfmt and the Swift with the swift-format
 that comes with Xcode. `.swift-format` keeps swift-format's defaults except
 two that match how the code is written: 4-space indentation, and lines up to
