@@ -488,7 +488,10 @@ impl Setup {
         fs::write(&script.installed, installed).unwrap();
         Setup {
             _dir: dir,
-            files: Files { script },
+            files: Files {
+                script,
+                kinds: vec![Arch::Intel, Arch::Arm],
+            },
         }
     }
 

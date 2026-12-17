@@ -92,6 +92,22 @@ pub(super) fn wineloader(runner: &Runner) -> Summary {
         .clone()
 }
 
+/// What each switch of the CrossOver `runner` reaches.
+pub(super) fn reach(runner: &Runner) -> crate::Reaches {
+    runner
+        .reach
+        .expect("a CrossOver says what its switches reach")
+}
+
+/// A reach of `intel` and `arm` bottles, with `layer`.
+pub(super) fn reaching(
+    intel: bool,
+    arm: bool,
+    layer: Option<crate::GraphicsLayer>,
+) -> crate::Reach {
+    crate::Reach { intel, arm, layer }
+}
+
 pub(super) fn names(runners: &[Runner]) -> Vec<&str> {
     runners.iter().map(|r| r.name.as_str()).collect()
 }
@@ -929,4 +945,23 @@ fn only_gptk_4_s_library_beside_d3dmetal_opens_another() {
     assert!(knows(D3dmetal::Known(D3dmetalBuild::V4b3)));
     assert!(!knows(D3dmetal::Known(D3dmetalBuild::V3)));
     assert!(!knows(D3dmetal::Unknown));
+}
+
+#[test]
+fn a_switch_whose_build_cuvee_does_not_know_reaches_no_bottle() {
+    let (_dir, engine) = built("unsupportedBuild");
+    let runners = engine.runners();
+    let reach = reach(&runners[0]);
+    let nothing = crate::Reach::NOTHING;
+    assert_eq!(
+        [
+            reach.wineloader,
+            reach.cpu_features,
+            reach.shader_cache,
+            reach.video_decoder
+        ],
+        [nothing; 4]
+    );
+    // The launcher is one Cuvee knows there, so its patch still reaches.
+    assert_eq!(reach.launcher_env, reaching(true, false, None));
 }

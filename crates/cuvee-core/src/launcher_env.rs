@@ -39,7 +39,9 @@
 
 use std::path::PathBuf;
 
+use crate::reach::Reach;
 use crate::report::{FileReport, FileState, Outcome, Report};
+use crate::runner::Arch;
 use crate::script::{self, Checker, Edit, Script, Side};
 
 /// The marker's name, for the Perl text and [`MARKER`] alike.
@@ -159,6 +161,9 @@ const BLOCK_0_3_0: &[&str] = block!("Menu Helper");
 #[derive(Debug, Clone)]
 pub(crate) struct Files {
     pub script: Script,
+    /// The kinds of bottle the runner has Wine for. Each kind's launcher
+    /// apps run their own helper, and the block knows both.
+    pub kinds: Vec<Arch>,
 }
 
 impl Files {
@@ -179,6 +184,12 @@ pub(crate) fn status(files: &Files) -> Report {
         script::EDITS,
         script::LAUNCHER_ENV_EDIT_INDEX,
     )])
+}
+
+/// What the patch reaches: every kind of bottle the runner has, as the
+/// block knows each kind's helper.
+pub(crate) fn reach(files: &Files, report: &Report) -> Reach {
+    Reach::of(&report.summary, files.kinds.iter().copied(), None)
 }
 
 /// Adds the block, or takes it out by writing the kept original again with

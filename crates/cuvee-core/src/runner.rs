@@ -11,6 +11,7 @@ use crate::identity::{
     CROSSOVER_EARLIER, CROSSOVER_IDENTITIES, Card, EarlierIdentity, GpuIdentity, YAAGL_IDENTITIES,
 };
 use crate::ray_tracing::RayTracingView;
+use crate::reach::Reaches;
 use crate::report::Report;
 use crate::shader_cache::ShaderCacheView;
 
@@ -201,6 +202,9 @@ pub struct Runner {
     /// x86_64 one reads as unrecognised, and the summary leaves it out; so
     /// does the decoder's part where it is left as it is, with a note.
     pub video_decoder: Option<Report>,
+    /// The kinds of bottle and the graphics layer each of the switches above
+    /// reaches; absent for Yaagl.
+    pub reach: Option<Reaches>,
     /// Reasons a job on this runner would be refused right now.
     pub blockers: Vec<Blocker>,
 }

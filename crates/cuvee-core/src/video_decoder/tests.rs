@@ -70,14 +70,21 @@ fn files(dir: &Path, x86_64: &[u8], i386: &[u8], arm64: &[u8]) -> Files {
     let files = Files {
         x86_64: target(dir, "x86_64", sites::x86_64()),
         others: vec![
-            target(dir, "i386", sites::i386()),
-            target(dir, "arm64", vec![]),
+            OtherDll {
+                kind: Arch::Intel,
+                target: target(dir, "i386", sites::i386()),
+            },
+            OtherDll {
+                kind: Arch::Arm,
+                target: target(dir, "arm64", vec![]),
+            },
         ],
         script: Script {
             installed: wine,
             keep: dir.join("keep/bin/wine"),
         },
         plugin: Plugin::under(&dir.join("home"), Some(bundled)),
+        wines: vec![Arch::Intel, Arch::Arm],
     };
     for (target, data) in files.targets().zip([x86_64, i386, arm64]) {
         put(&target.installed.binary, data);
@@ -426,7 +433,10 @@ fn without_the_x86_64_dll_nothing_is_changed() {
         )
     );
     assert_eq!(outcomes[1], Outcome::Unchanged);
-    assert_eq!(fs::read(&files.others[0].installed.binary).unwrap(), i386());
+    assert_eq!(
+        fs::read(&files.others[0].target.installed.binary).unwrap(),
+        i386()
+    );
 }
 
 #[test]
@@ -436,7 +446,7 @@ fn nothing_is_changed_when_one_original_cannot_be_kept() {
     let before = installed(&files);
     // Another build's original, which must not be lost, is in the way.
     let other = signed(I386, &code(&I386_26, 0x5a));
-    put(&files.others[0].keep.binary, &other);
+    put(&files.others[0].target.keep.binary, &other);
     let report = switch(&files, true, &FakeSigner::default());
     let outcomes = outcomes(&report);
     assert_eq!(outcomes[0], Outcome::Unchanged);
@@ -448,7 +458,10 @@ fn nothing_is_changed_when_one_original_cannot_be_kept() {
     assert!(reason.ends_with("Nothing was changed."), "{reason}");
     assert_eq!(report.summary, Summary::Original);
     assert_eq!(installed(&files), before);
-    assert_eq!(fs::read(&files.others[0].keep.binary).unwrap(), other);
+    assert_eq!(
+        fs::read(&files.others[0].target.keep.binary).unwrap(),
+        other
+    );
     assert!(!files.x86_64.keep.binary.exists());
 }
 
@@ -459,7 +472,7 @@ fn nothing_is_put_back_when_one_original_is_gone() {
     let signer = FakeSigner::default();
     switch(&files, true, &signer);
     let changed = installed(&files);
-    fs::remove_file(&files.others[0].keep.binary).unwrap();
+    fs::remove_file(&files.others[0].target.keep.binary).unwrap();
     let report = switch(&files, false, &signer);
     let outcomes = outcomes(&report);
     assert_eq!(outcomes[0], Outcome::Unchanged);
@@ -613,7 +626,7 @@ fn only_builds_with_a_layout_and_the_plugin_part_are_checked_for_being_writable(
     let dir = tempdir();
     let files = shipped(dir.path());
     let (existing, created) = files.paths();
-    let known = [&files.x86_64, &files.others[0]];
+    let known = [&files.x86_64, &files.others[0].target];
     let mut written: Vec<_> = known.iter().map(|t| t.installed.binary.clone()).collect();
     written.push(files.script.installed.clone());
     let mut new: Vec<_> = known.iter().map(|t| t.keep.binary.clone()).collect();
@@ -860,4 +873,57 @@ fn whether_others_use_the_plugin_is_asked_only_when_it_would_go() {
     set(&files, true, &signer, &PerlCheck, &count);
     set(&files, false, &signer, &PerlCheck, &count);
     assert_eq!(asked.get(), 1);
+}
+
+/// What `files` reaches, as `(intel, arm)`; the switch names no layer.
+fn reached(files: &Files) -> (bool, bool) {
+    let (report, reach) = view(files, &FakeSigner::default());
+    assert!(matches!(
+        report.files[2].before,
+        FileState::Unrecognised { .. }
+    ));
+    assert_eq!(reach.layer, None);
+    (reach.intel, reach.arm)
+}
+
+#[test]
+fn the_plugin_reaches_arm_bottles_while_the_arm64_dll_is_left_as_shipped() {
+    let dir = tempdir();
+    assert_eq!(reached(&shipped(dir.path())), (true, true));
+}
+
+/// The arm64 DLL left as shipped reaches no Arm bottle, and neither does a
+/// plugin part the switch leaves as it is, whatever is in its way.
+#[test]
+fn a_plugin_part_left_alone_reaches_no_arm_bottle() {
+    let no_place: fn(&mut Files, &Path) = |files, _| {
+        let shipped_launcher = crate::launcher_env::testing::LAUNCHER;
+        fs::write(&files.script.installed, shipped_launcher).unwrap();
+    };
+    let foreign: fn(&mut Files, &Path) = |files, _| {
+        fs::create_dir_all(files.plugin.folder()).unwrap();
+        let plugin = crate::gst_plugin::testing::foreign();
+        fs::write(&files.plugin.installed, plugin).unwrap();
+    };
+    let not_in_app: fn(&mut Files, &Path) = |files, dir| {
+        files.plugin = Plugin::under(&dir.join("home"), None);
+    };
+    for (case, leave) in [
+        ("no place for the line", no_place),
+        ("a plugin Cuvee did not write", foreign),
+        ("no plugin in the app", not_in_app),
+    ] {
+        let dir = tempdir();
+        let mut files = shipped(dir.path());
+        leave(&mut files, dir.path());
+        assert_eq!(reached(&files), (true, false), "{case}");
+    }
+}
+
+#[test]
+fn the_plugin_reaches_no_kind_of_bottle_the_runner_has_no_wine_for() {
+    let dir = tempdir();
+    let mut files = shipped(dir.path());
+    files.wines = vec![Arch::Intel];
+    assert_eq!(reached(&files), (true, false));
 }

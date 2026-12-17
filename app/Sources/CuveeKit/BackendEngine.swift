@@ -798,6 +798,7 @@ extension BackendEngine {
                 ?? [],
             unknownSwitchFiles: [runner.wineloader, runner.launcherEnv].flatMap { unknownFiles($0?.files ?? []) },
             shaderCache: runner.shaderCache.map(shaderCache), rayTracing: runner.rayTracing.map(rayTracing),
+            switchReach: runner.reach.map(switchReach) ?? [:],
             blockers: runner.blockers.map(blocker)
         )
     }
@@ -1106,6 +1107,25 @@ extension BackendEngine {
             case .notChecked(let reason): .leftOut(.notChecked(reason: reason))
             }
         }
+    }
+
+    /// What each switch reaches, by the section that shows it.
+    static func switchReach(_ found: CuveeBackend.Reaches) -> [PatchSection: SwitchReach] {
+        [
+            .wineloader: switchReach(found.wineloader), .launcherEnv: switchReach(found.launcherEnv),
+            .cpuFeatures: switchReach(found.cpuFeatures), .videoDecoder: switchReach(found.videoDecoder),
+            .shaderCache: switchReach(found.shaderCache), .rayTracing: switchReach(found.rayTracing),
+        ]
+    }
+
+    static func switchReach(_ found: CuveeBackend.Reach) -> SwitchReach {
+        let layer: GraphicsBackend? =
+            switch found.layer {
+            case .d3dMetal?: .d3dmetal
+            case .dxmt?: .dxmt
+            case nil: nil
+            }
+        return SwitchReach(intel: found.intel, arm: found.arm, layer: layer)
     }
 
     /// The ray tracing fix. Where no bottle can get it, its state reads as

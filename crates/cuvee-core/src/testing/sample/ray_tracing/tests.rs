@@ -1,4 +1,4 @@
-use super::super::tests::{built, ray_tracing, runner};
+use super::super::tests::{built, ray_tracing, reach, reaching, runner};
 use super::*;
 use crate::{RayTracingCover as Cover, RayTracingLeftOut as LeftOut, Summary};
 
@@ -37,4 +37,26 @@ fn intel_only_has_no_room_for_the_library_in_the_arm_wine() {
     assert_eq!(fix.report.summary, Summary::Patched);
     assert_eq!(fix.intel, Cover::Covered);
     assert_eq!(fix.arm, Cover::LeftOut(LeftOut::NoRoom));
+}
+
+#[test]
+fn intel_only_reaches_d3dmetal_games_in_intel_bottles() {
+    let (_dir, engine) = built("rayTracingIntelOnly");
+    let runners = engine.runners();
+    assert_eq!(
+        reach(runner(&runners, CROSSOVER_PREVIEW)).ray_tracing,
+        reaching(true, false, Some(crate::GraphicsLayer::D3dMetal))
+    );
+}
+
+#[test]
+fn needs_gptk_reaches_no_bottle_and_names_no_layer() {
+    let (_dir, engine) = built("rayTracingNeedsGptk");
+    let runners = engine.runners();
+    for name in [CROSSOVER, CROSSOVER_PREVIEW] {
+        assert_eq!(
+            reach(runner(&runners, name)).ray_tracing,
+            crate::Reach::NOTHING
+        );
+    }
 }

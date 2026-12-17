@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use crate::ntdll::{Ntdll, Part};
 use crate::patch::{self, Copies, Locator, Signer, Site, Target};
 use crate::pattern::Pattern;
+use crate::reach::Reach;
 use crate::report::{FileReport, FileState, Outcome, Report};
 use crate::script::{self, Checker, Edit, Script, Side};
 
@@ -174,6 +175,14 @@ pub(crate) fn status(files: &Files, signer: &dyn Signer) -> Report {
         script::LAUNCHER_EDIT_INDEX,
     ));
     Report::new(reports)
+}
+
+/// What the switch reaches: each kind of bottle whose `ntdll.so` it renames
+/// the variable in, as every process of that kind's Wine reads it there.
+/// `dbghelp.dll` changes only what debuggers read, and the launcher is the
+/// same for every kind.
+pub(crate) fn reach(files: &Files, report: &Report) -> Reach {
+    Reach::of(&report.summary, files.ntdlls.iter().map(|n| n.arch), None)
 }
 
 /// Hides the variable in every file, or shows it again by putting each
