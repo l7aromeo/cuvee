@@ -44,9 +44,9 @@ understanding, reviewing, and maintaining the change.
   its own process.
 - `crates/cuvee-d3dmetal` and `crates/cuvee-d3dmetal-shim` build
   `cuvee-d3dmetal.dylib`, the library that stands in front of Apple's
-  D3DMetal and answers NVAPI calls it cannot. `cuvee-d3dmetal` holds what
-  those calls do as safe Rust. `cuvee-d3dmetal-shim` is the thin layer
-  around it, with `unsafe` only at the boundaries: the library's
+  D3DMetal and answers the NVAPI calls D3DMetal cannot. `cuvee-d3dmetal`
+  holds what those calls do as safe Rust. `cuvee-d3dmetal-shim` is the thin
+  layer around it, with `unsafe` only at the boundaries: the library's
   constructor, the arguments a game passes, and the calls to D3DMetal. It
   links against a text stub with D3DMetal's name, never a file of Apple's.
 - `app` is a Swift package: `Cuvee` is the SwiftUI app, `CuveeKit` holds its
