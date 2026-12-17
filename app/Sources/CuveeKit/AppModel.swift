@@ -837,9 +837,9 @@ public final class AppModel {
     static func leftoverNote(_ processes: [WineProcess]) -> String {
         let listed = processes.map { "\($0.name) (pid \($0.pid))" }.joined(separator: ", ")
         if processes.count == 1 {
-            return "A Wine process from a CrossOver that is no longer installed is still running: \(listed)."
+            return "A Wine process from a runner that is no longer installed is still running: \(listed)."
         }
-        return "Wine processes from a CrossOver that is no longer installed are still running: \(listed)."
+        return "Wine processes from a runner that is no longer installed are still running: \(listed)."
     }
 
     private static func loadable<Value: Sendable>(
