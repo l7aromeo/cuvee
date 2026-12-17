@@ -454,6 +454,8 @@ enum Held {
     Data,
     /// A link to a folder.
     Link,
+    /// A link to a path that holds nothing.
+    Dangling,
 }
 
 impl Held {
@@ -476,13 +478,19 @@ impl Held {
                 fs::create_dir_all(path.with_extension("elsewhere")).unwrap();
                 std::os::unix::fs::symlink(path.with_extension("elsewhere"), path).unwrap();
             }
+            Held::Dangling => {
+                std::os::unix::fs::symlink(path.with_extension("elsewhere"), path).unwrap();
+            }
         }
     }
 
     fn read(path: &Path) -> Held {
         match fs::symlink_metadata(path) {
             Err(_) => Held::Missing,
-            Ok(meta) if meta.file_type().is_symlink() => Held::Link,
+            Ok(meta) if meta.file_type().is_symlink() => match fs::metadata(path) {
+                Ok(_) => Held::Link,
+                Err(_) => Held::Dangling,
+            },
             Ok(meta) if meta.is_dir() => match fs::read(path.join("functions.data")) {
                 Ok(data) => {
                     assert_eq!(data, b"shaders", "the kept shaders changed");
@@ -523,6 +531,9 @@ struct Stand {
     /// Whether the user's cache folder can be told.
     caches: bool,
     open_status: i32,
+    /// What another program puts in Metal's place right after the block
+    /// sets the folder aside, before it makes the stand-in.
+    appears: Held,
 }
 
 impl Default for Stand {
@@ -535,6 +546,7 @@ impl Default for Stand {
             id: true,
             caches: true,
             open_status: 0,
+            appears: Held::Missing,
         }
     }
 }
@@ -631,11 +643,23 @@ fn stand(stand: &Stand) -> Stood {
     } else {
         "sub { return }".to_owned()
     };
+    // The block's own `rename` is wrapped to move what appears into the
+    // place it has just emptied.
+    let appearing = dir
+        .path()
+        .join("appearing")
+        .join(cuvee_cpu::held_cache::FOLDER);
+    stand.appears.make(&appearing);
+    let appears = format!(
+        "BEGIN {{ *CORE::GLOBAL::rename = sub {{ my $done = CORE::rename($_[0], $_[1]); \
+         CORE::rename({}, $_[0]) if $done and $_[1] =~ /\\.cuvee\\z/; return $done }} }}",
+        quoted(&appearing.display().to_string())
+    );
     let ran = run(&Case {
         parent: Some((&helper, vec!["HOME=/Users/someone".into()])),
         open_status: stand.open_status,
         prelude: format!(
-            "$ENV{{CX_ROOT}} = {};\n$cuvee::caches = {caches};",
+            "$ENV{{CX_ROOT}} = {};\n$cuvee::caches = {caches};\n{appears}",
             quoted(&root.display().to_string())
         ),
         ..Case::default()
@@ -838,6 +862,30 @@ fn anything_else_in_metal_s_place_is_left_as_it_is() {
         };
         assert_stands(&stand, false, place, kept);
     }
+}
+
+#[test]
+fn a_link_that_appears_in_metal_s_place_is_never_written_through() {
+    if skip_without_perl() {
+        return;
+    }
+    let stand = Stand {
+        appears: Held::Dangling,
+        ..Stand::default()
+    };
+    assert_stands(&stand, false, Held::Dangling, Held::Shaders);
+}
+
+#[test]
+fn a_stand_in_another_start_makes_meanwhile_keeps_the_folder_aside() {
+    if skip_without_perl() {
+        return;
+    }
+    let stand = Stand {
+        appears: Held::StandIn,
+        ..Stand::default()
+    };
+    assert_stands(&stand, true, Held::StandIn, Held::Shaders);
 }
 
 #[test]

@@ -46,8 +46,11 @@
 //!    the app aside and names it to the app ([`cuvee_cpu::held_cache`]);
 //!    missing or unreadable settings, an unknown cache folder or bundle
 //!    identifier, or anything but Metal's folder or nothing in its place
-//!    set nothing aside. A folder set aside already stays so and is named
-//!    again. When `open` fails, the block puts the folder back itself.
+//!    set nothing aside. A folder set aside already, or by another start
+//!    of the app while this one sets it aside, stays so and is named
+//!    again. The empty file is made only where nothing is, so a link that
+//!    appears there is never written through. When `open` fails, the
+//!    block puts the folder back itself.
 //! 8. Turning this patch or the shader one off puts back every folder left
 //!    aside ([`put_back_held`]).
 
@@ -188,8 +191,9 @@ macro_rules! block {
 /// identifier, and leaves an empty file in its place, or makes an empty
 /// folder to keep when there is none yet. It names the folder to the app,
 /// and the library puts it back. When `open` fails, the block puts it back
-/// itself. A folder set aside already stays so and is named again, and
-/// anything else in its place is left as it is.
+/// itself. A folder set aside already, or by another start meanwhile,
+/// stays so and is named again, and anything else in its place is left as
+/// it is.
 pub(crate) const LAUNCHER_EDIT: Edit = Edit {
     label: "launcher variables",
     anchor: LAUNCHER_ANCHOR,
@@ -230,6 +234,8 @@ pub(crate) const LAUNCHER_EDIT: Edit = Edit {
             "        if (sysopen(my $stand_in, $place, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL())) { # Cuvee",
             "            return $place; # Cuvee",
             "        } # Cuvee",
+            "        # Cuvee: a stand-in made meanwhile by another start of the app keeps the folder aside for both.",
+            "        return $place if cuvee::kind($place) eq \"empty\"; # Cuvee",
             "        cuvee::give_back($place); # Cuvee",
             "        return; # Cuvee",
             "    } # Cuvee",
