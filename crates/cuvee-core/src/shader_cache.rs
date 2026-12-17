@@ -17,7 +17,14 @@
 //! 3. The switch reads only its own share, as the others do. Files of the
 //!    library that no switch left a mark for are read as this one's, so
 //!    that turning it off removes them.
+//! 4. Where every D3DMetal of the runner gives one folder for Metal's cache
+//!    (see [`folder`]), the settings name it, and the library sets it in
+//!    games on D3DMetal before Metal can fix another: a game started from
+//!    its launcher app then keeps D3DMetal's folder, as one started any
+//!    other way does. Settings without that folder, or with another, read
+//!    as an earlier version's until the switch is turned on again.
 
+pub(crate) mod folder;
 pub(crate) mod probe;
 
 use crate::error::{Error, Result};
@@ -141,12 +148,12 @@ struct Judged {
 }
 
 impl Judged {
-    fn of(folder: &Folder, limits: &Limits, signer: &dyn Signer) -> Judged {
+    fn of(folder: &Folder, cache: Option<&str>, limits: &Limits, signer: &dyn Signer) -> Judged {
         let seen = folder.seen(Part::Library, signer);
         let on = seen.wine && seen.shader_claims();
         let cover = cover(folder, &seen, limits);
         let states = match &cover {
-            _ if on => states_on(folder, &seen, signer),
+            _ if on => states_on(folder, &seen, cache, signer),
             Cover::Absent => [const { FileState::Missing }; 3],
             Cover::Covered => [const { FileState::Original }; 3],
             Cover::LeftOut(why) => {
@@ -196,13 +203,25 @@ fn cover(folder: &Folder, seen: &Seen, limits: &Limits) -> Cover {
     }
 }
 
-/// What each file of a folder the switch is on in holds of it.
-fn states_on(folder: &Folder, seen: &Seen, signer: &dyn Signer) -> [FileState; 3] {
+/// What each file of a folder the switch is on in holds of it, where the
+/// runner's D3DMetal gives `cache` as its folder for Metal's cache. Settings
+/// without that folder, or with another, are an earlier version's.
+fn states_on(
+    folder: &Folder,
+    seen: &Seen,
+    cache: Option<&str>,
+    signer: &dyn Signer,
+) -> [FileState; 3] {
     let settings = match &seen.settings {
         Written::AsCuvee(Settings {
             shader_cache: Some(ShaderCache::Size(_)),
+            shader_cache_folder,
             ..
-        }) => FileState::Patched,
+        }) if shader_cache_folder.as_deref() == cache => FileState::Patched,
+        Written::AsCuvee(Settings {
+            shader_cache: Some(ShaderCache::Size(_)),
+            ..
+        }) => FileState::PatchedEarlierIdentity,
         Written::Absent => FileState::Original,
         Written::Unreadable(reason) => FileState::Unrecognised {
             reason: reason.clone(),
@@ -217,8 +236,8 @@ fn states_on(folder: &Folder, seen: &Seen, signer: &dyn Signer) -> [FileState; 3
 }
 
 /// Both folders judged together: two sizes are one of them not as asked.
-fn judge(files: &Files, limits: &Limits, signer: &dyn Signer) -> [Judged; 2] {
-    let mut both = files.each().map(|f| Judged::of(f, limits, signer));
+fn judge(files: &Files, folder: Option<&str>, limits: &Limits, signer: &dyn Signer) -> [Judged; 2] {
+    let mut both = files.each().map(|f| Judged::of(f, folder, limits, signer));
     if let [Some(intel), Some(arm)] = [both[0].size(), both[1].size()]
         && intel != arm
     {
@@ -232,11 +251,12 @@ fn judge(files: &Files, limits: &Limits, signer: &dyn Signer) -> [Judged; 2] {
 /// What the switch holds and whom it covers.
 pub(crate) fn view(
     files: &Files,
+    folder: Option<&str>,
     limits: &Limits,
     free_bytes: Option<u64>,
     signer: &dyn Signer,
 ) -> ShaderCacheView {
-    let now = judge(files, limits, signer);
+    let now = judge(files, folder, limits, signer);
     let sizes: Vec<_> = now.iter().filter(|j| j.on).map(Judged::size).collect();
     let size = match sizes.as_slice() {
         [size] => *size,
@@ -299,22 +319,23 @@ fn report(
 pub(crate) fn set(
     files: &Files,
     size: Option<ShaderCacheSize>,
+    folder: Option<&str>,
     limits: &Limits,
     signer: &dyn Signer,
 ) -> Report {
-    let judged = judge(files, limits, signer);
+    let judged = judge(files, folder, limits, signer);
     let taken = judged.iter().any(Judged::counts);
     let mut done = [Done::NOTHING, Done::NOTHING];
-    for ((folder, judged), done) in files.each().into_iter().zip(&judged).zip(&mut done) {
+    for ((kind, judged), done) in files.each().into_iter().zip(&judged).zip(&mut done) {
         *done = match size {
-            Some(size) if judged.counts() => turn_on(folder, &judged.seen, size, signer),
-            Some(_) if !taken && folder.arch() == Arch::Intel => refused(folder, &judged.cover),
-            None if judged.on => turn_off(folder, &judged.seen, signer),
+            Some(size) if judged.counts() => turn_on(kind, &judged.seen, size, folder, signer),
+            Some(_) if !taken && kind.arch() == Arch::Intel => refused(kind, &judged.cover),
+            None if judged.on => turn_off(kind, &judged.seen, signer),
             _ => Done::NOTHING,
         };
     }
     let before = judged.map(|j| j.states);
-    report(files, &judge(files, limits, signer), before, done)
+    report(files, &judge(files, folder, limits, signer), before, done)
 }
 
 /// The refusal to turn on where no kind of bottle is covered, on
@@ -330,7 +351,13 @@ fn refused(folder: &Folder, cover: &Cover) -> Done {
     .done()
 }
 
-fn turn_on(folder: &Folder, seen: &Seen, size: ShaderCacheSize, signer: &dyn Signer) -> Done {
+fn turn_on(
+    folder: &Folder,
+    seen: &Seen,
+    size: ShaderCacheSize,
+    cache: Option<&str>,
+    signer: &dyn Signer,
+) -> Done {
     const CHANGES: &[crate::ntdll::Change] = &[(Part::Library, true)];
     if let Some(refusal) = folder.refusal(CHANGES, true, signer) {
         return refusal.done();
@@ -338,6 +365,7 @@ fn turn_on(folder: &Folder, seen: &Seen, size: ShaderCacheSize, signer: &dyn Sig
     let settings = Settings {
         cpu_features: seen.cpu_claims(),
         shader_cache: Some(ShaderCache::Size(size)),
+        shader_cache_folder: cache.map(str::to_owned),
         ..seen.settings.settings()
     };
     folder.turn_on(Part::Library, CHANGES, &settings, signer)
@@ -347,6 +375,7 @@ fn turn_off(folder: &Folder, seen: &Seen, signer: &dyn Signer) -> Done {
     let others = Settings {
         cpu_features: seen.cpu_claims(),
         shader_cache: None,
+        shader_cache_folder: None,
         ..seen.settings.settings()
     };
     folder.leave(&others, signer)

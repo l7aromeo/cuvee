@@ -489,7 +489,87 @@ fn the_free_space_is_passed_on() {
     let install = Install::new();
     let limits = Limits::new(&install.mac);
     for free in [None, Some(7)] {
-        let view = view(&install.files, &limits, free, &install.signer);
+        let view = view(&install.files, None, &limits, free, &install.signer);
         assert_eq!(view.free_bytes, free);
     }
+}
+
+/// D3DMetal's folder for Metal's cache, as its strings give it.
+const FOLDER: &str = "%s/d3dm/%s/shaders.cache/";
+
+/// The settings of a switch on at 10 GB, with D3DMetal's folder or none.
+fn on_10_gb(folder: Option<&str>) -> String {
+    let line = folder.map_or(String::new(), |f| format!("shader_cache_folder={f}\n"));
+    format!("shader_cache_mib=10240\n{line}")
+}
+
+#[test]
+fn where_d3dmetal_gives_its_folder_turning_on_writes_it_beside_the_size() {
+    let install = Install::new();
+    install.give_shader_folder(Some(FOLDER));
+    let report = install.set_shader(Some(ShaderCacheSize::Gb10));
+    assert_eq!(report.summary, Summary::Patched, "{report:#?}");
+    for arch in [Intel, Arm] {
+        assert_eq!(install.settings(arch), Some(on_10_gb(Some(FOLDER))));
+    }
+    assert_eq!(install.shader().report.summary, Summary::Patched);
+    let report = install.set_shader(None);
+    assert_eq!(report.summary, Summary::Original, "{report:#?}");
+    for arch in [Intel, Arm] {
+        assert_eq!(install.held(arch), [Some(shipped_for(arch)), None, None]);
+    }
+}
+
+#[test]
+fn settings_without_the_folder_d3dmetal_gives_are_an_earlier_version_until_turned_on() {
+    let install = Install::new();
+    install.set_shader(Some(ShaderCacheSize::Gb10));
+    install.give_shader_folder(Some(FOLDER));
+    let view = install.shader();
+    let states = states(&view.report);
+    assert_eq!(
+        [&states[2], &states[5]],
+        [&FileState::PatchedEarlierIdentity; 2],
+        "{view:#?}"
+    );
+    assert_eq!(view.size, Some(ShaderCacheSize::Gb10));
+    let report = install.set_shader(Some(ShaderCacheSize::Gb10));
+    assert_eq!(report.summary, Summary::Patched, "{report:#?}");
+    for arch in [Intel, Arm] {
+        assert_eq!(install.settings(arch), Some(on_10_gb(Some(FOLDER))));
+    }
+}
+
+#[test]
+fn a_folder_d3dmetal_no_longer_gives_is_an_earlier_version_and_turning_on_drops_it() {
+    let install = Install::new();
+    install.give_shader_folder(Some(FOLDER));
+    install.set_shader(Some(ShaderCacheSize::Gb10));
+    install.give_shader_folder(None);
+    let states = states(&install.shader().report);
+    assert_eq!(
+        [&states[2], &states[5]],
+        [&FileState::PatchedEarlierIdentity; 2]
+    );
+    install.set_shader(Some(ShaderCacheSize::Gb10));
+    for arch in [Intel, Arm] {
+        assert_eq!(install.settings(arch), Some(on_10_gb(None)));
+    }
+}
+
+#[test]
+fn turning_off_beside_the_cpu_switch_keeps_its_line_and_drops_the_folder() {
+    let install = Install::new();
+    install.give_shader_folder(Some(FOLDER));
+    install.set_cpu(true);
+    install.set_shader(Some(ShaderCacheSize::Gb10));
+    assert_eq!(
+        install.settings(Intel),
+        Some(format!("cpu_features=on\n{}", on_10_gb(Some(FOLDER))))
+    );
+    install.set_shader(None);
+    assert_eq!(
+        install.settings(Intel).as_deref(),
+        Some("cpu_features=on\n")
+    );
 }

@@ -13,6 +13,10 @@ const CPU_FEATURES: &str = "cpu_features";
 const ON: &str = "on";
 /// The shader switch's line: the size in MiB, there only while it is on.
 const SHADER_CACHE_MIB: &str = "shader_cache_mib";
+/// The shader switch's second line: D3DMetal's folder for Metal's cache,
+/// read from D3DMetal, there only while the switch is on and the runner's
+/// D3DMetal gives one (see `shader_cache::folder`).
+const SHADER_CACHE_FOLDER: &str = "shader_cache_folder";
 /// The ray tracing switch's line: the SHA-256 of the installed
 /// `cuvee-d3dmetal.dylib`, there only while it is on. The library has
 /// D3DMetal opened through that file alone.
@@ -34,6 +38,8 @@ pub(crate) struct Settings {
     pub shader_cache: Option<ShaderCache>,
     /// The line's value as it is, whether or not it is a file's SHA-256.
     pub ray_tracing: Option<String>,
+    /// The line's value as it is.
+    pub shader_cache_folder: Option<String>,
 }
 
 impl Settings {
@@ -51,6 +57,9 @@ impl Settings {
                 text.push_str(&format!("{SHADER_CACHE_MIB}={value}\n"));
             }
             None => {}
+        }
+        if let Some(folder) = &self.shader_cache_folder {
+            text.push_str(&format!("{SHADER_CACHE_FOLDER}={folder}\n"));
         }
         if let Some(sha256) = &self.ray_tracing {
             text.push_str(&format!("{RAY_TRACING}={sha256}\n"));
@@ -70,6 +79,7 @@ impl Settings {
                         _ => ShaderCache::Other(value.to_owned()),
                     });
                 }
+                SHADER_CACHE_FOLDER => settings.shader_cache_folder = Some(value.to_owned()),
                 RAY_TRACING => settings.ray_tracing = Some(value.to_owned()),
                 _ => {}
             }

@@ -7,6 +7,7 @@ use tempfile::TempDir;
 
 use super::testing::{current, d3dmetal};
 use super::{D3DMETAL_FILE, Files, Folder};
+use crate::crossover::GptkDir;
 use crate::fsx::fs;
 use crate::ntdll::testing::shipped_for;
 use crate::ntdll::{Ntdll, Part};
@@ -121,11 +122,45 @@ impl Install {
     }
 
     pub(crate) fn shader(&self) -> ShaderCacheView {
-        shader_cache::view(&self.files, &Limits::new(&self.mac), None, &self.signer)
+        let folder = self.shader_folder();
+        shader_cache::view(
+            &self.files,
+            folder.as_deref(),
+            &Limits::new(&self.mac),
+            None,
+            &self.signer,
+        )
     }
 
     pub(crate) fn set_shader(&self, size: Option<ShaderCacheSize>) -> Report {
-        shader_cache::set(&self.files, size, &Limits::new(&self.mac), &self.signer)
+        let folder = self.shader_folder();
+        shader_cache::set(
+            &self.files,
+            size,
+            folder.as_deref(),
+            &Limits::new(&self.mac),
+            &self.signer,
+        )
+    }
+
+    /// D3DMetal's folder for Metal's cache, as the engine reads it from the
+    /// GPTK folder.
+    fn shader_folder(&self) -> Option<String> {
+        shader_cache::folder::of(&[GptkDir {
+            dir: self.gptk.clone(),
+            d3dmetal_version: None,
+        }])
+    }
+
+    /// Has the GPTK folder's D3DMetal give `folder` for Metal's cache, or
+    /// none, keeping it one Cuvee's library can stand in front of.
+    pub(crate) fn give_shader_folder(&self, folder: Option<&str>) {
+        let (asks, getenv) = ray_tracing::d3dmetal::testing::D3DMETAL_ASKS;
+        let strings: Vec<&str> = [Some(asks), folder].into_iter().flatten().collect();
+        put(
+            &self.gptk.join(ray_tracing::d3dmetal::D3DMETAL),
+            &ray_tracing::d3dmetal::testing::both(&strings, &["_free", getenv]),
+        );
     }
 
     /// What the ray tracing switch reads and writes.

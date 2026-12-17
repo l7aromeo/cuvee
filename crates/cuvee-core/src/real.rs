@@ -2465,7 +2465,7 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
         let before: Vec<Vec<u8>> = there.iter().map(|f| read(f)).collect();
         let mac = Declared::default();
         let limits = Limits::new(&mac);
-        let shader = |size| shader_cache::set(&files, size, &limits, &Codesign);
+        let shader = |size| shader_cache::set(&files, size, None, &limits, &Codesign);
         let cpu = |on| rosetta_cpu::set(&files.intel, on, &Codesign);
         // A D3DMetal that takes the fix, whatever this CrossOver has.
         let gptk = dir.path().join("apple_gptk");
@@ -2477,7 +2477,7 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
         };
         let ray_tracing = |on| crate::ray_tracing::set(&ray_tracing_files, on, &Codesign);
 
-        let shown = shader_cache::view(&files, &limits, None, &Codesign);
+        let shown = shader_cache::view(&files, None, &limits, None, &Codesign);
         assert_eq!(shown.intel, Cover::Covered, "{}", app.display());
         let on = shader(Some(ShaderCacheSize::DEFAULT));
         assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
@@ -2589,7 +2589,7 @@ fn a_copied_arm_wine_starts_with_the_library_it_is_given() {
     let files = crate::library::Files { intel, arm };
     let mac = Declared::default();
     let limits = Limits::new(&mac);
-    let shader = |size| shader_cache::set(&files, size, &limits, &Codesign);
+    let shader = |size| shader_cache::set(&files, size, None, &limits, &Codesign);
     // The copied Wine as CodeWeavers signed it, and one signed here, whose
     // runtime is not hardened, so dyld says which libraries it loads.
     let hardened = wine.join("wine.app/Contents/MacOS/wine");

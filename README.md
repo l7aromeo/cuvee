@@ -245,7 +245,9 @@ Cuvee changes files inside software you installed. Read this before using it.
   those. A game on D3DMetal then runs it between the game and Apple's
   D3DMetal, whose own files stay as they are.
 - **The shader cache.** In a running game the library raises how much Metal
-  keeps on disk. The cache itself stays Metal's own file.
+  keeps on disk. In a game on D3DMetal it also sets the cache's folder to
+  D3DMetal's own for that game, read from D3DMetal's strings, before Wine's
+  Mac driver can fix another. The cache itself stays Metal's own file.
 - **CrossOver's launcher** (`bin/wine`) gets one line to hide WINELOADER and
   a block that starts launcher apps again, through `/usr/bin/open`, with the
   bottle's variables. The block reads which variables the app started with.

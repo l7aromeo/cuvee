@@ -15,7 +15,7 @@ use crate::runner::Arch;
 
 /// Apple's file that opens D3DMetal, and D3DMetal, in a GPTK folder.
 const SHARED: &str = "external/libd3dshared.dylib";
-const D3DMETAL: &str = "external/D3DMetal.framework/Versions/A/D3DMetal";
+pub(crate) const D3DMETAL: &str = "external/D3DMetal.framework/Versions/A/D3DMetal";
 
 /// The variable through which `libd3dshared.dylib` takes the file to open,
 /// and the one through which D3DMetal keeps GPU work from overlapping. GPTK

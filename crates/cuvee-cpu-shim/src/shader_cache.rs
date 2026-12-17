@@ -1,16 +1,17 @@
 //! The shader part: waits for Metal and puts a function of its own in front
 //! of the one Metal opens its shader cache with, which asks for a larger
-//! cache. What to ask for is `cuvee-cpu`'s to say.
+//! cache, and sets the cache's folder where `cuvee.conf` gives one (see
+//! `shader_folder`). What to ask for is `cuvee-cpu`'s to say.
 
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
 
-use cuvee_cpu::shader_cache::{Limit, MIB, Unsupported};
+use cuvee_cpu::shader_cache::{Folder, Limit, MIB, Unsupported};
 use mach2::loader::mach_header_64;
 
 use crate::image::Image;
-use crate::{metal, start};
+use crate::{metal, shader_folder, start};
 
 /// The limit `cuvee.conf` asks for, set before Metal is waited for.
 static LIMIT: OnceLock<Limit> = OnceLock::new();
@@ -25,8 +26,12 @@ static SEEN: AtomicBool = AtomicBool::new(false);
 /// bytes, where the opened cache goes, and its key.
 type Open = unsafe extern "C" fn(*const c_char, *mut u64, *mut c_void, *const c_void) -> c_int;
 
-/// Has Metal, loaded now or later, ask for `limit`.
-pub(crate) fn raise_to(limit: Limit) {
+/// Has Metal, loaded now or later, ask for `limit`, and keep its cache in
+/// `folder` where that applies.
+pub(crate) fn raise_to(limit: Limit, folder: Option<Folder>) {
+    if let Some(folder) = folder {
+        shader_folder::keep(folder);
+    }
     if LIMIT.set(limit).is_ok() {
         start::watch_images(added);
     }
@@ -34,6 +39,7 @@ pub(crate) fn raise_to(limit: Limit) {
 
 /// Runs on whichever thread loads an image, under dyld's lock.
 extern "C" fn added(header: *const mach_header_64, slide: isize) {
+    shader_folder::added(header);
     // SAFETY: dyld gives the header and slide of an image it has mapped, and
     // it is used only here, while dyld keeps the image, or is Metal, which
     // is part of the system's shared cache and stays.

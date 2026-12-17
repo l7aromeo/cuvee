@@ -15,6 +15,7 @@ fn settings(cpu_features: bool, shader_cache: Option<ShaderCache>) -> Settings {
         cpu_features,
         shader_cache,
         ray_tracing: None,
+        shader_cache_folder: None,
     }
 }
 
@@ -165,4 +166,38 @@ fn the_library_reads_what_the_engine_writes() {
     let digest = cuvee_cpu::ray_tracing::Digest::parse(SHA256.as_bytes());
     assert!(digest.is_some());
     assert_eq!(read.ray_tracing, digest);
+}
+
+/// D3DMetal's folder for Metal's cache, as the engine reads it.
+const FOLDER: &str = "%s/d3dm/%s/shaders.cache/";
+
+#[test]
+fn the_folder_line_follows_the_size_and_reads_back_as_written() {
+    let settings = Settings {
+        shader_cache_folder: Some(FOLDER.into()),
+        ray_tracing: Some(SHA256.into()),
+        ..settings(true, Some(ShaderCache::Size(ShaderCacheSize::Gb10)))
+    };
+    let text = format!(
+        "cpu_features=on\nshader_cache_mib=10240\nshader_cache_folder={FOLDER}\nray_tracing={SHA256}\n"
+    );
+    assert_eq!(settings.text(), text);
+    assert_eq!(
+        read_as(text.as_bytes(), Arch::Intel),
+        Written::AsCuvee(settings)
+    );
+}
+
+#[test]
+fn the_library_reads_the_folder_the_engine_writes() {
+    let written = Settings {
+        shader_cache_folder: Some(FOLDER.into()),
+        ..settings(false, Some(ShaderCache::Size(ShaderCacheSize::Gb10)))
+    };
+    let read = cuvee_cpu::settings::Settings::parse(written.text().as_bytes());
+    assert_eq!(
+        read.shader_cache_folder,
+        cuvee_cpu::shader_cache::Folder::parse(FOLDER.as_bytes())
+    );
+    assert!(read.shader_cache_folder.is_some());
 }

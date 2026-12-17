@@ -667,7 +667,14 @@ impl Engine {
             "Leaving the shader limit as macOS has it"
         });
         let limits = Limits::new(self.shader_probe.as_ref());
-        let report = shader_cache::set(&files, size, &limits, self.signer.as_ref());
+        let folder = shader_cache::folder::of(&install.gptk);
+        let report = shader_cache::set(
+            &files,
+            size,
+            folder.as_deref(),
+            &limits,
+            self.signer.as_ref(),
+        );
         Ok(finished(sink, &install, report))
     }
 
@@ -959,6 +966,7 @@ impl Engine {
             cpu_features: Some(self.cpu_features_status(install)),
             shader_cache: Some(shader_cache::view(
                 &self.library_files(install),
+                shader_cache::folder::of(&install.gptk).as_deref(),
                 limits,
                 self.shader_probe.free_bytes(),
                 self.signer.as_ref(),

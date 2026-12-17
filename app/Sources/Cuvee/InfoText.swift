@@ -153,8 +153,10 @@ enum InfoText {
         games then use more of your disk. The first launch still compiles everything.
 
         Cuvee adds a load command for its own library to CrossOver's ntdll.so, signed again. The \
-        library raises the limit inside the running game; no file of macOS changes. Anti-cheat may \
-        object to a setting changed in the running game.
+        library raises the limit inside the running game; no file of macOS changes. In a game on \
+        D3DMetal it also keeps the cache in D3DMetal's own folder for that game, so a game started \
+        from its launcher app shares the cache of one started any other way. Anti-cheat may object \
+        to a setting changed in the running game.
 
         Until a change is queued, the switch and the size show what the files hold now. Turning it \
         off brings back macOS's own 1 GB, and larger caches are cut down to it.

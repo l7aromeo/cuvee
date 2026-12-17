@@ -429,3 +429,115 @@ fn a_signed_pointer_is_not_taken() {
         .pointer(ARM64_POINTER, FUNCTION | 0x2a << 48);
     assert_eq!(memory.find(Code::Arm64, &text), Err(Unsupported::NoCall));
 }
+
+/// D3DMetal's folder for Metal's cache, as its strings give it.
+const D3DMETAL_FOLDER: &[u8] = b"%s/d3dm/%s/shaders.cache/";
+
+/// The folder D3DMetal's format gives, or `None` when it is refused.
+fn folder(format: &[u8]) -> Option<Folder> {
+    Folder::parse(format)
+}
+
+#[test]
+fn d3dmetal_s_format_is_a_folder() {
+    let found = folder(D3DMETAL_FOLDER);
+    assert_eq!(found.as_ref().map(Folder::format), Some(D3DMETAL_FOLDER));
+}
+
+#[test]
+fn a_format_not_shaped_as_d3dmetal_s_is_refused() {
+    for format in [
+        &b""[..],
+        b"%s",
+        b"%s/d3dm/shaders.cache/",
+        b"%s/d3dm/%s/%s/shaders.cache/",
+        b"%d/d3dm/%s/shaders.cache/",
+        b"%s/d3dm/%s/shaders.cache/%%",
+        b"/d3dm/%s/%s/shaders.cache/",
+        b"%s/d3dm/%s/shaders.cache",
+        b"%s/d3dm/%s/other/",
+        b"%s/d 3dm/%s/shaders.cache/",
+        b"%s/d3dm/%s/shaders.cache/\n",
+        b"%s/d3dm/%s\0/shaders.cache/",
+        b"%s/d3dm/%s/shaders.cach\xc3\xa9/",
+    ] {
+        assert_eq!(
+            folder(format),
+            None,
+            "{:?}",
+            String::from_utf8_lossy(format)
+        );
+    }
+}
+
+/// The user's cache folder as `confstr` gives it, with its last slash.
+const CACHE: &[u8] = b"/var/folders/ab/cd/C/";
+
+#[test]
+fn the_folder_is_the_cache_folder_then_the_program_s_name() {
+    let path = folder(D3DMETAL_FOLDER).and_then(|f| f.path(CACHE, b"Game.exe"));
+    assert_eq!(
+        path.as_deref(),
+        Some(&b"/var/folders/ab/cd/C/d3dm/Game.exe/shaders.cache/"[..])
+    );
+}
+
+#[test]
+fn a_cache_folder_without_its_last_slash_gives_the_same_folder() {
+    let format = folder(D3DMETAL_FOLDER);
+    let with = format.as_ref().and_then(|f| f.path(CACHE, b"Game.exe"));
+    let without = format.and_then(|f| f.path(b"/var/folders/ab/cd/C", b"Game.exe"));
+    assert!(with.is_some());
+    assert_eq!(with, without);
+}
+
+#[test]
+fn a_name_or_cache_folder_that_would_leave_the_folder_gives_none() {
+    let format = folder(D3DMETAL_FOLDER);
+    assert!(format.is_some());
+    for (cache, program) in [
+        (CACHE, &b""[..]),
+        (CACHE, b"."),
+        (CACHE, b".."),
+        (CACHE, b"sub/Game.exe"),
+        (CACHE, b"Game\0.exe"),
+        (&b""[..], b"Game.exe"),
+        (b"/", b"Game.exe"),
+        (b"var/folders/C/", b"Game.exe"),
+        (b"/var/fol\0ders/C/", b"Game.exe"),
+    ] {
+        assert_eq!(
+            format.as_ref().and_then(|f| f.path(cache, program)),
+            None,
+            "{:?} {:?}",
+            String::from_utf8_lossy(cache),
+            String::from_utf8_lossy(program)
+        );
+    }
+}
+
+#[test]
+fn the_folder_is_set_before_wine_s_mac_driver_only_where_d3dmetal_runs() {
+    assert!(sets_folder(b"winemac.so", Some(b"d3dmetal")));
+    assert!(is_mac_driver(b"winemac.so"));
+    for image in [&b"win32u.so"[..], b"winemac.so.bak", b"Metal", b""] {
+        assert!(!is_mac_driver(image), "{}", String::from_utf8_lossy(image));
+    }
+    for (image, backend) in [
+        (&b"winemac.so"[..], None),
+        (b"winemac.so", Some(&b"dxmt"[..])),
+        (b"winemac.so", Some(b"D3DMetal")),
+        (b"winemac.so", Some(b"d3dmetal ")),
+        (b"winemac.so", Some(b"")),
+        (b"win32u.so", Some(b"d3dmetal")),
+        (b"winemac.so.bak", Some(b"d3dmetal")),
+        (b"Metal", Some(b"d3dmetal")),
+    ] {
+        assert!(
+            !sets_folder(image, backend),
+            "{:?} {:?}",
+            String::from_utf8_lossy(image),
+            backend.map(String::from_utf8_lossy)
+        );
+    }
+}

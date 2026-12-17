@@ -15,6 +15,7 @@ fn each_line_turns_on_its_own_part_alone() {
             cpu_features: true,
             shader_cache: None,
             ray_tracing: None,
+            shader_cache_folder: None,
         }
     );
     assert_eq!(
@@ -23,6 +24,7 @@ fn each_line_turns_on_its_own_part_alone() {
             cpu_features: false,
             shader_cache: limit(10_240),
             ray_tracing: None,
+            shader_cache_folder: None,
         }
     );
 }
@@ -33,6 +35,7 @@ fn both_lines_turn_on_both_parts_in_either_order() {
         cpu_features: true,
         shader_cache: limit(5_120),
         ray_tracing: None,
+        shader_cache_folder: None,
     };
     assert_eq!(
         Settings::parse(b"cpu_features=on\nshader_cache_mib=5120\n"),
@@ -102,6 +105,7 @@ fn a_size_out_of_range_is_off_and_leaves_the_other_part_on() {
                 cpu_features: true,
                 shader_cache: None,
                 ray_tracing: None,
+                shader_cache_folder: None,
             },
             "{size}"
         );
@@ -134,4 +138,34 @@ fn the_ray_tracing_line_turns_on_its_part_alone() {
     assert_eq!(Settings::parse(file.as_bytes()), expected);
     let twice = file.repeat(2);
     assert_eq!(Settings::parse(twice.as_bytes()), Settings::default());
+}
+
+/// D3DMetal's folder for Metal's cache, as the engine copies it.
+const FOLDER: &str = "%s/d3dm/%s/shaders.cache/";
+
+#[test]
+fn the_folder_line_gives_d3dmetal_s_folder_beside_the_limit() {
+    let file = format!("shader_cache_mib=10240\nshader_cache_folder={FOLDER}\n");
+    let settings = Settings::parse(file.as_bytes());
+    assert_eq!(settings.shader_cache, limit(10_240));
+    assert_eq!(
+        settings.shader_cache_folder,
+        Folder::parse(FOLDER.as_bytes())
+    );
+    assert!(settings.shader_cache_folder.is_some());
+}
+
+#[test]
+fn a_folder_line_not_shaped_as_d3dmetal_s_or_twice_is_off() {
+    for line in [
+        "shader_cache_folder=".to_owned(),
+        "shader_cache_folder=%s/%s/%s/shaders.cache/".to_owned(),
+        format!("shader_cache_folder={FOLDER} "),
+        format!("shader_cache_folder={FOLDER}\nshader_cache_folder={FOLDER}"),
+    ] {
+        let file = format!("shader_cache_mib=10240\n{line}\n");
+        let settings = Settings::parse(file.as_bytes());
+        assert_eq!(settings.shader_cache_folder, None, "{line:?}");
+        assert_eq!(settings.shader_cache, limit(10_240), "{line:?}");
+    }
 }
