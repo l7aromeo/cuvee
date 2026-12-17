@@ -884,40 +884,38 @@ fn signalled(output: std::result::Result<Output, String>) -> std::result::Result
 fn listed_open_files(
     output: std::result::Result<Output, String>,
 ) -> std::result::Result<OpenFiles, String> {
-    let output = output?;
-    if !output.status.success() {
-        let why = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(if why.is_empty() {
-            format!("lsof failed ({})", output.status)
-        } else {
-            why
-        });
-    }
-    Ok(open_files(&String::from_utf8_lossy(&output.stdout)))
+    Ok(open_files(&listed("lsof", output?)?))
 }
 
 /// The Windows processes `ps` lists, each with the files `lsof`, given
 /// their pids joined by commas, lists for it.
+///
+/// `lsof` fails when a process it is asked about has ended, so after a
+/// failure `ps` is asked again: a process it no longer lists has ended and
+/// is left out. A process still running always has files `lsof` can list,
+/// so one it still lists that `lsof` printed nothing for was not read, and
+/// the listing fails rather than read as fewer processes.
 fn listed_wine_processes(
-    ps: impl FnOnce() -> std::result::Result<Output, String>,
+    ps: impl Fn() -> std::result::Result<Output, String>,
     lsof: impl FnOnce(&str) -> std::result::Result<Output, String>,
 ) -> std::result::Result<Vec<WineProcess>, String> {
-    let output = ps()?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    let found = windows_processes(&String::from_utf8_lossy(&output.stdout));
+    let mut found = windows_processes(&listed("ps", ps()?)?);
     if found.is_empty() {
         return Ok(Vec::new());
     }
     let pids: Vec<String> = found.iter().map(|(pid, ..)| pid.to_string()).collect();
     let output = lsof(&pids.join(","))?;
-    // lsof also fails when a process ended after ps listed it; what it
-    // printed for the others still holds.
-    if !output.status.success() && output.stdout.is_empty() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
     let mut files = open_files(&String::from_utf8_lossy(&output.stdout));
+    if !output.status.success() {
+        let running: std::collections::BTreeSet<u32> = windows_processes(&listed("ps", ps()?)?)
+            .into_iter()
+            .map(|(pid, ..)| pid)
+            .collect();
+        found.retain(|(pid, ..)| running.contains(pid));
+        if found.iter().any(|(pid, ..)| !files.contains_key(pid)) {
+            return Err(failure("lsof", &output));
+        }
+    }
     Ok(found
         .into_iter()
         .map(|(pid, path, name)| WineProcess {
@@ -927,6 +925,26 @@ fn listed_wine_processes(
             files: files.remove(&pid).unwrap_or_default(),
         })
         .collect())
+}
+
+/// What `program` printed, when it ran to its end.
+fn listed(program: &str, output: Output) -> std::result::Result<String, String> {
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(failure(program, &output))
+    }
+}
+
+/// Why `program` failed: what it said, or its exit status when it said
+/// nothing.
+fn failure(program: &str, output: &Output) -> String {
+    let why = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if why.is_empty() {
+        format!("{program} failed ({})", output.status)
+    } else {
+        why
+    }
 }
 
 /// Made-up CrossOver bundles.

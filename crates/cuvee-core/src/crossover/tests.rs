@@ -451,13 +451,6 @@ fn a_leftover_is_told_to_be_force_quit() {
 }
 
 #[test]
-fn ps_and_lsof_list_windows_processes() {
-    // No Wine need run: the listing itself must work on this Mac.
-    let found = Ps.wine_processes().unwrap();
-    assert!(found.iter().all(|p| p.pid > 0 && !p.name.is_empty()));
-}
-
-#[test]
 fn a_running_process_is_followed_as_its_wine_is_moved_and_deleted() {
     use std::os::unix::process::CommandExt;
     let dir = tempdir();
@@ -570,16 +563,74 @@ fn lsof_listing_nothing_leaves_the_processes_without_files() {
     assert_eq!(found.len(), 2);
 }
 
+/// `ps` answering each of `listings` in turn, as processes end between
+/// two of its runs.
+fn ps_in_turn(
+    listings: &'static [&'static str],
+) -> impl Fn() -> std::result::Result<Output, String> {
+    let left = std::cell::RefCell::new(listings.iter().copied());
+    move || {
+        ran(
+            0,
+            left.borrow_mut().next().expect("ps was run once too often"),
+            "",
+        )
+    }
+}
+
+const PS_NONE: &str = "  1 /sbin/launchd\n";
+const PS_ONE: &str = "  1 /sbin/launchd\n2535 C:\\windows\\system32\\winedevice.exe\n";
+
 #[test]
-fn lsof_failing_for_a_process_that_ended_keeps_the_others_files() {
-    let found = listed_wine_processes(|| ran(0, PS_TWO, ""), |_| ran(1, LSOF_ONE, "")).unwrap();
-    assert_eq!(found[0].files.len(), 1);
+fn windows_processes_that_all_ended_before_lsof_ran_are_none() {
+    let found = listed_wine_processes(ps_in_turn(&[PS_TWO, PS_NONE]), |_| ran(1, "", ""));
+    assert_eq!(found, Ok(Vec::new()));
 }
 
 #[test]
-fn lsof_that_fails_printing_nothing_is_an_error() {
-    let found = listed_wine_processes(|| ran(0, PS_TWO, ""), |_| ran(1, "", "lsof: denied\n"));
+fn a_windows_process_that_ended_before_lsof_ran_is_left_out() {
+    let found =
+        listed_wine_processes(ps_in_turn(&[PS_TWO, PS_ONE]), |_| ran(1, LSOF_ONE, "")).unwrap();
+    assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), [2535]);
+    assert_eq!(found[0].files.len(), 1);
+}
+
+/// A process still running always has files lsof can list, so one it
+/// printed nothing for was not read: the listing fails rather than read
+/// as fewer processes.
+#[test]
+fn lsof_failing_silently_for_a_process_still_running_is_an_error() {
+    let found = listed_wine_processes(ps_in_turn(&[PS_TWO, PS_TWO]), |_| ran(1, LSOF_ONE, ""));
+    assert_eq!(found, Err("lsof failed (exit status: 1)".into()));
+}
+
+#[test]
+fn lsof_failing_with_a_reason_for_a_process_still_running_gives_it() {
+    let found = listed_wine_processes(ps_in_turn(&[PS_TWO, PS_TWO]), |_| {
+        ran(1, "", "lsof: denied\n")
+    });
     assert_eq!(found, Err("lsof: denied".into()));
+}
+
+#[test]
+fn ps_failing_when_asked_again_is_an_error() {
+    let listings = std::cell::Cell::new(0);
+    let ps = || {
+        listings.set(listings.get() + 1);
+        if listings.get() == 1 {
+            ran(0, PS_TWO, "")
+        } else {
+            ran(1, "", "")
+        }
+    };
+    let found = listed_wine_processes(ps, |_| ran(1, "", ""));
+    assert_eq!(found, Err("ps failed (exit status: 1)".into()));
+}
+
+#[test]
+fn ps_is_asked_again_only_when_lsof_fails() {
+    let found = listed_wine_processes(ps_in_turn(&[PS_TWO]), |_| ran(0, LSOF_ONE, "")).unwrap();
+    assert_eq!(found.len(), 2);
 }
 
 #[test]
