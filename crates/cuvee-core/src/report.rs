@@ -33,6 +33,11 @@ pub enum FileState {
     Unrecognised {
         reason: String,
     },
+    /// Holds Cuvee's lines as another version of Cuvee wrote them, which
+    /// this version can't change; it is never written.
+    AnotherVersion {
+        reason: String,
+    },
 }
 
 /// The note on a file done again from scratch, as a ticked row asks, that
@@ -114,7 +119,9 @@ impl Report {
 
 fn summarise(files: &[FileReport]) -> Summary {
     if let Some((label, reason)) = files.iter().find_map(|f| match &f.after {
-        FileState::Unrecognised { reason } => Some((&f.label, reason)),
+        FileState::Unrecognised { reason } | FileState::AnotherVersion { reason } => {
+            Some((&f.label, reason))
+        }
         _ => None,
     }) {
         return Summary::Unsupported {
@@ -201,6 +208,23 @@ mod tests {
         use FileState::*;
         assert_eq!(summary(&[Original, Patched]), Summary::PartlyPatched);
         assert_eq!(summary(&[PartlyPatched, Patched]), Summary::PartlyPatched);
+    }
+
+    #[test]
+    fn another_versions_lines_win_as_an_unknown_build_does() {
+        use FileState::*;
+        let s = summary(&[
+            Patched,
+            AnotherVersion {
+                reason: "theirs".into(),
+            },
+        ]);
+        assert_eq!(
+            s,
+            Summary::Unsupported {
+                reason: "f1: theirs".into()
+            }
+        );
     }
 
     #[test]

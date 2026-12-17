@@ -1092,6 +1092,7 @@ public final class AppModel {
                 return .redo(
                     "Already reports the \(card(for: runner).title). Ticking it patches it again from scratch.")
             case .unsupported(let reason): return .unavailable(wineUnsupported(of: runner)?.line ?? reason)
+            case .anotherVersion(let reason): return .unavailable(reason)
             case .missing: return .unavailable("Its Wine libraries were not found.")
             }
         case .gptk: return componentEligibility(runner.gptk, wanted: chosenGPTKVersion(for: runner)?.version)

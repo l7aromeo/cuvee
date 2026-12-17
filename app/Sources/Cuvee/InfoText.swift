@@ -104,6 +104,8 @@ enum InfoText {
 
         Until a change is queued, the switch shows what the files hold now, and reads on only when \
         every one hides it. Turning it off puts CrossOver's own files back, as Restore Originals does.
+
+        \(launcherByAnotherVersion)
         """
 
     static let launcherEnv = """
@@ -129,6 +131,16 @@ enum InfoText {
         CrossOver's own launcher back, as Restore Originals does, keeping WINELOADER hidden if it is. \
         Earlier version means a block an earlier Cuvee wrote: 0.3.0's missed Arm bottles' launcher \
         apps, and 0.4.0's passed the HUD's settings too. Turning the switch on writes the current one.
+
+        \(launcherByAnotherVersion)
+        """
+
+    /// What the two switches that edit CrossOver's launcher say of one
+    /// holding lines another version of Cuvee wrote.
+    static let launcherByAnotherVersion = """
+        Another version's edit means the launcher holds lines another version of Cuvee wrote, in a \
+        form this one can't change, so neither switch changes it. To take them out, turn that switch \
+        off in the version of Cuvee that wrote them, or reinstall CrossOver.
         """
 
     static let cpuFeatures = """

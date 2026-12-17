@@ -757,6 +757,39 @@ fn a_launcher_the_engine_does_not_know_is_refused() {
     assert_eq!(setup.installed(), unknown);
 }
 
+/// [`launcher`] with the block as another version of Cuvee might write
+/// it: one of its lines changed.
+fn launcher_with_another_versions_block() -> String {
+    let changed = "    $cuvee::open //= \"/usr/bin/open -g\"; # Cuvee";
+    launcher(true, false).replace(LAUNCHER_EDIT.lines[3], changed)
+}
+
+#[test]
+fn a_block_another_version_wrote_is_refused_as_that_and_kept() {
+    let text = launcher_with_another_versions_block();
+    let setup = Setup::new(&text);
+    let hide = match setup.hide(true) {
+        Outcome::Refused { reason } => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    for reason in [
+        refusal(&setup.set(true)).to_owned(),
+        refusal(&setup.set(false)).to_owned(),
+        hide,
+    ] {
+        assert!(
+            reason.contains("another version of Cuvee wrote for the launcher variables")
+                && !reason.contains("not supported"),
+            "{reason}"
+        );
+    }
+    assert!(matches!(
+        status(&setup.files).files[0].after,
+        FileState::AnotherVersion { .. }
+    ));
+    assert_eq!(setup.installed(), text);
+}
+
 #[test]
 fn a_missing_launcher_is_refused_and_not_created() {
     let setup = Setup::new(testing::LAUNCHER);

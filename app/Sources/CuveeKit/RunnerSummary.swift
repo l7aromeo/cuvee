@@ -11,6 +11,7 @@ extension Runner {
         case .partlyPatched: "Partly patched"
         case .patchedUnsigned: "Patch not signed"
         case .unsupported: "Build not supported"
+        case .anotherVersion: "Another version's edit"
         case .missing: "Wine not found"
         }
     }
@@ -65,7 +66,7 @@ extension AppModel {
     nonisolated static func isChangedByCuvee(_ runner: Runner) -> Bool {
         switch runner.wine {
         case .patched, .partlyPatched, .patchedUnsigned: true
-        case .original, .patchedEarlierIdentity, .unsupported, .missing:
+        case .original, .patchedEarlierIdentity, .unsupported, .anotherVersion, .missing:
             isCuveeInstall(runner.gptk) || isCuveeInstall(runner.dxmt)
         }
     }
@@ -77,7 +78,7 @@ extension AppModel {
         if !runner.blockers.isEmpty || toldAnotherCard(on: runner) { return .needsAttention }
         switch runner.wine {
         case .patched: return .consistent
-        case .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned, .unsupported, .missing:
+        case .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned, .unsupported, .anotherVersion, .missing:
             return .needsAttention
         case .original:
             return Self.isChangedByCuvee(runner) ? .consistent : .untouched

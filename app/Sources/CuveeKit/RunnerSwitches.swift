@@ -55,7 +55,7 @@ extension AppModel {
         if section == .rayTracing { return runner.rayTracing?.leftOutLines ?? [] }
         guard section == .videoDecoder else { return [] }
         switch runner.videoDecoder {
-        case .unsupported?, .missing?, nil: return []
+        case .unsupported?, .anotherVersion?, .missing?, nil: return []
         case .original?, .patched?, .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: break
         }
         return runner.videoDecoderParts.compactMap(\.leftAloneLine)
@@ -142,7 +142,7 @@ extension AppModel {
         case .original?: return .change(words.turnOn)
         case .patched?: return .change(words.turnOff)
         case .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: return .change(words.complete)
-        case .unsupported(let reason)?: return .unavailable(reason)
+        case .unsupported(let reason)?, .anotherVersion(let reason)?: return .unavailable(reason)
         case .missing?: return .unavailable(words.notFound)
         }
     }
@@ -181,7 +181,8 @@ extension AppModel {
     func switchRestorable(_ section: PatchSection, _ runner: Runner) -> Bool {
         switch switchState(section, of: runner) {
         case .patched?, .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: true
-        case .original?, .unsupported?, .missing?, nil: false
+        // This version can't take out lines another version wrote.
+        case .original?, .unsupported?, .anotherVersion?, .missing?, nil: false
         }
     }
 

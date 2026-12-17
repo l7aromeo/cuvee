@@ -765,6 +765,38 @@ fn a_launcher_with_no_place_for_the_line_leaves_the_plugin_part_alone_and_says_s
     assert_eq!(notes(&off)[3..], [None, None]);
 }
 
+/// Another version's lines anywhere in the launcher leave the plugin part
+/// alone, saying whose they are, and are never written.
+#[test]
+fn a_launcher_holding_another_versions_edit_leaves_the_plugin_part_alone_and_says_so() {
+    let dir = tempdir();
+    let files = shipped(dir.path());
+    let edit = &crate::launcher_env::LAUNCHER_EDIT;
+    let anchor = format!("{}\n", edit.anchor);
+    let block = edit.lines[..edit.lines.len() - 1].join("\n");
+    let other = launcher().replace(&anchor, &format!("{anchor}{block}\n"));
+    assert_ne!(other, launcher());
+    fs::write(&files.script.installed, &other).unwrap();
+    let signer = FakeSigner::default();
+    let before = status(&files, &signer);
+    assert!(
+        matches!(before.files[4].after, FileState::AnotherVersion { .. }),
+        "{before:#?}"
+    );
+    let note = notes(&before)[4].unwrap();
+    assert!(
+        note.starts_with(
+            "Left as it is, as it holds lines another version of Cuvee wrote for the launcher variables"
+        ),
+        "{note}"
+    );
+
+    let on = switch(&files, true, &signer);
+    assert!(!files.plugin.installed.exists());
+    assert_eq!(fs::read_to_string(&files.script.installed).unwrap(), other);
+    assert_eq!(outcomes(&on)[3], Outcome::Unchanged);
+}
+
 #[test]
 fn a_plugin_cuvee_did_not_write_is_never_replaced_or_removed() {
     let dir = tempdir();
