@@ -10,6 +10,7 @@ use crate::gptk::{DllSignature, GptkKind, GptkSource};
 use crate::identity::{
     CROSSOVER_EARLIER, CROSSOVER_IDENTITIES, Card, EarlierIdentity, GpuIdentity, YAAGL_IDENTITIES,
 };
+use crate::ray_tracing::RayTracingView;
 use crate::report::Report;
 use crate::shader_cache::ShaderCacheView;
 
@@ -190,6 +191,10 @@ pub struct Runner {
     /// The same files for each kind of bottle, as they have Metal keep
     /// more compiled shaders; absent for Yaagl.
     pub shader_cache: Option<ShaderCacheView>,
+    /// The same files for each kind of bottle, with the one D3DMetal is
+    /// opened through, as they keep ray tracing from stopping games; absent
+    /// for Yaagl.
+    pub ray_tracing: Option<RayTracingView>,
     /// Each build of Wine's winegstreamer.dll, whose changes fix black
     /// in-game videos; absent for Yaagl. A build Cuvee does not know yet
     /// beside the x86_64 one reads as unrecognised, and the summary leaves

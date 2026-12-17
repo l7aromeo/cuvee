@@ -53,6 +53,15 @@ pub(super) fn cpu_features(runner: &Runner) -> Summary {
         .clone()
 }
 
+/// What the engine read of a CrossOver's files for the switch that fixes
+/// ray tracing crashes.
+pub(super) fn ray_tracing(runner: &Runner) -> &crate::RayTracingView {
+    runner
+        .ray_tracing
+        .as_ref()
+        .expect("a CrossOver has the ray tracing switch")
+}
+
 /// What the engine read of a CrossOver's files for the switch that keeps
 /// more compiled shaders.
 pub(super) fn shader_cache(runner: &Runner) -> &ShaderCacheView {
@@ -141,7 +150,10 @@ fn typical_has_the_earlier_scripts_preview_one_yaagl_patched_and_set_bottles() {
     let preview = runner(&runners, CROSSOVER_PREVIEW);
     assert_eq!(preview.wine.summary, Summary::PatchedEarlierIdentity);
     assert_eq!(preview.earlier_card, Some(Card::Rtx5090));
-    assert_eq!(preview.version.as_deref(), Some(PREVIEW_VERSION));
+    assert_eq!(preview.version.as_deref(), Some(PREVIEW_4B4_VERSION));
+    let fix = ray_tracing(preview);
+    assert_eq!(fix.report.summary, Summary::Original);
+    assert_eq!(fix.intel, crate::RayTracingCover::Covered);
     assert_eq!(preview.wine_version.as_deref(), Some(PREVIEW_WINE));
     assert_eq!(
         dxmt(&engine, preview),
@@ -321,6 +333,7 @@ fn all_states_has_every_state_side_by_side() {
     assert_eq!(yaagl.wineloader, None);
     assert_eq!(yaagl.cpu_features, None);
     assert_eq!(yaagl.shader_cache, None);
+    assert_eq!(yaagl.ray_tracing, None);
     assert_eq!(yaagl.video_decoder, None);
     assert_eq!(yaagl.launcher_env, None);
     assert_eq!(yaagl.render_backend, Some(crate::Backend::D3DMetal));
@@ -899,4 +912,21 @@ fn arm_bottles_lists_the_oldest_main_build_for_intel_bottles_only() {
     assert!(expected.iter().any(|(_, arm)| *arm));
     let intel_only: Vec<&str> = builds.intel_only.iter().map(|b| b.sha.as_str()).collect();
     assert_eq!(intel_only, [DXMT_MAIN_BUILD_INTEL_ONLY]);
+}
+
+/// As Apple's do: from GPTK 4.0 beta 3 on, the `libd3dshared.dylib` beside
+/// D3DMetal knows the variable that names another file to open.
+#[test]
+fn only_gptk_4_s_library_beside_d3dmetal_opens_another() {
+    let knows = |d3dmetal: D3dmetal| {
+        let dir = tempdir();
+        shipped_gptk(&d3dmetal).write(dir.path());
+        let data = std::fs::read(dir.path().join("external/libd3dshared.dylib")).unwrap();
+        let name = b"D3DMETAL_FRAMEWORK_PATH";
+        data.windows(name.len()).any(|w| w == name)
+    };
+    assert!(knows(D3dmetal::Known(D3dmetalBuild::V4b4)));
+    assert!(knows(D3dmetal::Known(D3dmetalBuild::V4b3)));
+    assert!(!knows(D3dmetal::Known(D3dmetalBuild::V3)));
+    assert!(!knows(D3dmetal::Unknown));
 }

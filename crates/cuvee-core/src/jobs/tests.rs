@@ -1714,6 +1714,104 @@ fn keeping_more_shaders_where_no_limit_is_found_is_refused_with_the_reason() {
     );
 }
 
+/// An engine that holds every library of the app's, and the CrossOver
+/// `job` has, given Wine for both kinds of bottle and a D3DMetal that takes
+/// the fix.
+fn with_ray_tracing_parts(job: &Job, processes: Vec<PathBuf>) -> Engine {
+    let engine = Arch::ALL
+        .into_iter()
+        .fold(job.engine(processes), |e, arch| {
+            let bundled = crate::library::testing::put_in(&job.app, job.dir.path(), arch);
+            e.with_library(arch, bundled)
+        });
+    let library = job.dir.path().join(crate::engine::SAMPLE_D3DMETAL_LIBRARY);
+    fs::write(&library, crate::library::testing::d3dmetal()).unwrap();
+    crate::testing::arm_wine(&job.app, true);
+    let lib = job.app.join("Contents/SharedSupport/CrossOver/lib");
+    crate::ray_tracing::d3dmetal::testing::opening(&lib.join("apple_gptk"));
+    engine.with_d3dmetal_library(library)
+}
+
+#[test]
+fn fixing_ray_tracing_crashes_covers_both_kinds_and_turning_it_off_takes_all_out() {
+    use crate::{RayTracingCover, Summary};
+    let job = Job::new();
+    let engine = with_ray_tracing_parts(&job, vec![]);
+    let wine = job.app.join("Contents/SharedSupport/CrossOver/lib/wine");
+    let state = || {
+        let view = engine.inspect_runner(&job.app).unwrap().ray_tracing;
+        view.unwrap()
+    };
+    assert_eq!(state().report.summary, Summary::Original);
+    assert_eq!(
+        (state().intel, state().arm),
+        (RayTracingCover::Covered, RayTracingCover::Covered)
+    );
+    let files = [
+        "x86_64-unix/cuvee-d3dmetal.dylib",
+        "aarch64-unix/cuvee-d3dmetal.dylib",
+    ];
+    for (on, step, summary) in [
+        (true, "Fixing ray tracing crashes", Summary::Patched),
+        (
+            false,
+            "Leaving ray tracing as D3DMetal has it",
+            Summary::Original,
+        ),
+    ] {
+        let heard = Heard::default();
+        let report = engine.set_ray_tracing(&job.app, on, &heard).unwrap();
+        assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+        assert_eq!(report.runner.wine.files.len(), 8);
+        assert!(report.bottles.is_empty());
+        assert_eq!(
+            *heard.finished.borrow(),
+            [(job.app.clone(), TargetOutcome::Done)]
+        );
+        assert_eq!(*heard.steps.borrow(), [step]);
+        assert_eq!(files.map(|f| wine.join(f).exists()), [on, on]);
+        assert_eq!(state().report.summary, summary);
+    }
+}
+
+#[test]
+fn fixing_ray_tracing_crashes_is_blocked_while_crossover_runs_or_a_folder_is_locked() {
+    use std::os::unix::fs::PermissionsExt;
+    let job = Job::new();
+    let running = vec![job.app.join("Contents/MacOS/CrossOver")];
+    assert!(matches!(
+        with_ray_tracing_parts(&job, running).set_ray_tracing(&job.app, true, &Heard::default()),
+        Err(Error::Blocked { reasons }) if reasons == [Blocker::Running { app: job.app.clone() }]
+    ));
+    let engine = with_ray_tracing_parts(&job, vec![]);
+    let arm = job
+        .app
+        .join("Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix");
+    fs::set_permissions(&arm, fs::Permissions::from_mode(0o555)).unwrap();
+    let locked = engine.set_ray_tracing(&job.app, true, &Heard::default());
+    fs::set_permissions(&arm, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(
+        locked,
+        Err(Error::Blocked { reasons }) if reasons == [Blocker::NotWritable { path: arm.clone() }]
+    ));
+}
+
+#[test]
+fn fixing_ray_tracing_crashes_is_for_crossover_only() {
+    let job = Job::new();
+    let mut paths = job.engine(vec![]).paths().clone();
+    paths.application_support = job.dir.path().join("support");
+    let yaagl = paths.application_support.join("Yaagl OS");
+    fs::create_dir_all(yaagl.join("wine")).unwrap();
+    let error = Engine::new(paths)
+        .set_ray_tracing(&yaagl, true, &Heard::default())
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::NotRunner { why, .. } if why.contains("CrossOver only")),
+        "{error:?}"
+    );
+}
+
 #[test]
 fn keeping_more_shaders_is_for_crossover_only() {
     let job = Job::new();

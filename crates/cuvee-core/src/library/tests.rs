@@ -4,10 +4,11 @@
 use std::fs;
 
 use super::harness::{Install, RefusesOne, put};
-use super::testing::{current, library, library_named};
+use super::testing::{current, d3dmetal, d3dmetal_of, library, library_named};
 use super::*;
+use crate::macho::testing::{for_cpu, universal};
 use crate::macho::{HEADER_LEN, Image};
-use crate::ntdll::testing::{hide_as_released, shipped_26, shipped_for};
+use crate::ntdll::testing::{hide_as_released, shipped_26, shipped_for, with_room};
 use crate::report::Summary;
 use crate::runner::Arch::{Arm, Intel};
 use crate::shader_cache::ShaderCacheSize;
@@ -18,6 +19,7 @@ enum Switch {
     Wineloader,
     Cpu,
     Shader,
+    RayTracing,
 }
 
 /// Every order in which each of `switches` goes on once and then off once.
@@ -44,9 +46,10 @@ fn orders(switches: &[Switch]) -> Vec<Vec<(Switch, bool)>> {
     all
 }
 
-/// What `ntdll.so` holds with each switch on or off, put together from
-/// `original` by hand rather than by the code under test.
-fn built(original: &[u8], arch: Arch, hidden: bool, cpu: bool, shader: bool) -> Vec<u8> {
+/// What `ntdll.so` holds with WINELOADER hidden, the CPU switch on and the
+/// library loaded, or not, put together from `original` by hand rather than
+/// by the code under test.
+fn built(original: &[u8], arch: Arch, hidden: bool, cpu: bool, loaded: bool) -> Vec<u8> {
     let mut out = original.to_vec();
     if hidden {
         let name = b"\0WINELOADER\0";
@@ -65,7 +68,7 @@ fn built(original: &[u8], arch: Arch, hidden: bool, cpu: bool, shader: bool) -> 
             out[range].copy_from_slice(&patched);
         }
     }
-    if cpu || shader {
+    if cpu || loaded {
         let (name, size): (&[u8], u32) = match arch {
             Intel => (b"@loader_path/cuvee.dylib", 56),
             Arm => (b"@loader_path/cv", 40),
@@ -83,11 +86,13 @@ fn built(original: &[u8], arch: Arch, hidden: bool, cpu: bool, shader: bool) -> 
     out
 }
 
-/// The settings with each switch on or off; none with both off.
-fn settings(cpu: bool, shader: bool) -> Option<String> {
+/// The settings with each switch on or off; none with all of them off.
+fn settings(cpu: bool, shader: bool, ray_tracing: bool) -> Option<String> {
+    let sha256 = crate::digest::sha256_hex(&d3dmetal());
     let text = [
-        ("cpu_features=on\n", cpu),
-        ("shader_cache_mib=20480\n", shader),
+        ("cpu_features=on\n".to_owned(), cpu),
+        ("shader_cache_mib=20480\n".to_owned(), shader),
+        (format!("ray_tracing={sha256}\n"), ray_tracing),
     ]
     .into_iter()
     .filter_map(|(line, on)| on.then_some(line))
@@ -104,19 +109,19 @@ fn reads(on: bool) -> Summary {
     }
 }
 
-/// Every order of turning the three switches on and off on `intel`, a
-/// CrossOver's `ntdll.so`, and on CrossOver Preview's arm64 one: after
-/// every step each file is, byte for byte, what building it from the
-/// original gives, each switch reads as it was set, the original is kept as
-/// shipped, and the last step leaves the install as it shipped.
-fn composes_in_every_order(intel: &[u8]) {
-    use Switch::{Cpu, Shader, Wineloader};
-    let orders = orders(&[Wineloader, Cpu, Shader]);
+/// Every order of turning `switches` on and off on `intel`, a CrossOver's
+/// `ntdll.so`, and on CrossOver Preview's arm64 one: after every step each
+/// file is, byte for byte, what building it from the original gives, each
+/// switch reads as it was set, the original is kept as shipped, and the
+/// last step leaves the install as it shipped.
+fn composes_in_every_order(switches: [Switch; 3], intel: &[u8]) {
+    use Switch::{Cpu, RayTracing, Shader, Wineloader};
+    let orders = orders(&switches);
     assert_eq!(orders.len(), 90);
     for order in &orders {
         let install = Install::new();
         put(&install.files.intel.ntdll.installed, intel);
-        let (mut hidden, mut cpu, mut shader) = (false, false, false);
+        let (mut hidden, mut cpu, mut shader, mut ray_tracing) = (false, false, false, false);
         for &(switch, on) in order {
             match switch {
                 Wineloader => {
@@ -133,23 +138,42 @@ fn composes_in_every_order(intel: &[u8]) {
                     let size = on.then_some(ShaderCacheSize::Gb20);
                     assert_eq!(install.set_shader(size).summary, reads(on));
                 }
+                RayTracing => {
+                    ray_tracing = on;
+                    assert_eq!(install.set_ray_tracing(on).summary, reads(on));
+                }
             }
             let at = format!("{order:?} after {switch:?} {on}");
             for (arch, original, cpu) in [(Intel, intel, cpu), (Arm, &shipped_for(Arm)[..], false)]
             {
                 let [ntdll, library, _] = install.held(arch);
+                let loaded = cpu || shader || ray_tracing;
                 assert_eq!(
                     ntdll,
-                    Some(built(original, arch, hidden, cpu, shader)),
+                    Some(built(original, arch, hidden, cpu, loaded)),
                     "{at}, {arch:?}"
                 );
-                assert_eq!(library, (cpu || shader).then(|| current(arch)), "{at}");
-                assert_eq!(install.settings(arch), settings(cpu, shader), "{at}");
+                assert_eq!(library, loaded.then(|| current(arch)), "{at}");
+                assert_eq!(
+                    install.held_d3dmetal(arch),
+                    ray_tracing.then(d3dmetal),
+                    "{at}"
+                );
+                assert_eq!(
+                    install.settings(arch),
+                    settings(cpu, shader, ray_tracing),
+                    "{at}"
+                );
                 let keep = fs::read(&install.folder(arch).ntdll.keep).ok();
                 assert!(keep.is_none_or(|k| k == original), "{at}");
             }
             assert_eq!(install.cpu().summary, reads(cpu), "{at}");
             assert_eq!(install.shader().report.summary, reads(shader), "{at}");
+            assert_eq!(
+                install.ray_tracing().report.summary,
+                reads(ray_tracing),
+                "{at}"
+            );
             assert_eq!(
                 install.shader().size,
                 shader.then_some(ShaderCacheSize::Gb20)
@@ -168,12 +192,20 @@ fn composes_in_every_order(intel: &[u8]) {
 
 #[test]
 fn the_switches_that_edit_ntdll_compose_in_every_order() {
-    composes_in_every_order(&shipped_for(Intel));
+    use Switch::{Cpu, Shader, Wineloader};
+    composes_in_every_order([Wineloader, Cpu, Shader], &shipped_for(Intel));
 }
 
 #[test]
 fn they_compose_in_crossover_26_s_ntdll_too() {
-    composes_in_every_order(&shipped_26());
+    use Switch::{Cpu, Shader, Wineloader};
+    composes_in_every_order([Wineloader, Cpu, Shader], &shipped_26());
+}
+
+#[test]
+fn the_switches_that_share_the_library_compose_in_every_order() {
+    use Switch::{Cpu, RayTracing, Shader};
+    composes_in_every_order([Cpu, Shader, RayTracing], &shipped_for(Intel));
 }
 
 /// WINELOADER hidden by a released Cuvee, which wrote the arm64 file as
@@ -244,15 +276,23 @@ fn files_a_released_cuvee_hid_take_every_switch_and_go_back() {
     }
 }
 
-/// A file of one switch lost or changed by hand, with both on: turning
-/// either switch off and then the other still leaves nothing behind.
+/// A file of one switch lost or changed by hand, with every one on: turning
+/// them off in any order still leaves nothing behind.
 #[test]
 fn nothing_is_left_behind_however_the_files_were_found() {
+    use Switch::{Cpu, RayTracing, Shader};
     type Change = fn(&Install, &Folder);
-    let changes: [(&str, Change); 5] = [
+    let changes: [(&str, Change); 7] = [
         ("as left", |_, _| {}),
         ("no settings", |_, f| fs::remove_file(&f.settings).unwrap()),
         ("no library", |_, f| fs::remove_file(&f.library).unwrap()),
+        ("no file to open D3DMetal through", |_, f| {
+            fs::remove_file(&f.d3dmetal).unwrap();
+        }),
+        ("neither that nor settings", |_, f| {
+            fs::remove_file(&f.d3dmetal).unwrap();
+            fs::remove_file(&f.settings).unwrap();
+        }),
         ("ntdll.so as shipped", |_, f| {
             put(&f.ntdll.installed, &shipped_for(f.arch()));
         }),
@@ -263,30 +303,106 @@ fn nothing_is_left_behind_however_the_files_were_found() {
             i.sign(&f.ntdll.installed);
         }),
     ];
+    let orders = [
+        [Cpu, Shader, RayTracing],
+        [Cpu, RayTracing, Shader],
+        [Shader, Cpu, RayTracing],
+        [Shader, RayTracing, Cpu],
+        [RayTracing, Cpu, Shader],
+        [RayTracing, Shader, Cpu],
+    ];
     for (name, change) in changes {
-        for cpu_first in [true, false] {
+        for order in orders {
             let install = Install::new();
             install.set_cpu(true);
             install.set_shader(Some(ShaderCacheSize::Gb5));
+            install.set_ray_tracing(true);
             for arch in [Intel, Arm] {
                 change(&install, install.folder(arch));
             }
-            if cpu_first {
-                install.set_cpu(false);
-                install.set_shader(None);
-            } else {
-                install.set_shader(None);
-                install.set_cpu(false);
+            for switch in order {
+                match switch {
+                    Cpu => install.set_cpu(false),
+                    Shader => install.set_shader(None),
+                    _ => install.set_ray_tracing(false),
+                };
             }
             for arch in [Intel, Arm] {
                 assert_eq!(
                     install.held(arch),
                     [Some(shipped_for(arch)), None, None],
-                    "{name}, CPU switch first: {cpu_first}"
+                    "{name}, {order:?}"
                 );
+                assert_eq!(install.held_d3dmetal(arch), None, "{name}, {order:?}");
             }
             assert_eq!(install.cpu().summary, Summary::Original, "{name}");
             assert_eq!(install.shader().report.summary, Summary::Original);
+            assert_eq!(install.ray_tracing().report.summary, Summary::Original);
+        }
+    }
+}
+
+/// The CPU switch is on, its line lost: whichever way another switch goes,
+/// the library stays and the line is written again.
+#[test]
+fn another_switch_writes_the_cpu_switch_s_lost_line_again() {
+    type Change = fn(&Install, bool) -> Report;
+    let shader: Change = |i, on| i.set_shader(on.then_some(ShaderCacheSize::Gb20));
+    let ray_tracing: Change = |i, on| i.set_ray_tracing(on);
+    for (name, set, own) in [
+        ("shader cache", shader, settings(false, true, false)),
+        ("ray tracing", ray_tracing, settings(false, false, true)),
+    ] {
+        let own = own.unwrap();
+        for on in [true, false] {
+            let install = Install::new();
+            install.set_cpu(true);
+            if on {
+                fs::remove_file(&install.files.intel.settings).unwrap();
+            } else {
+                set(&install, true);
+                put(&install.files.intel.settings, own.as_bytes());
+            }
+            set(&install, on);
+            let cpu = settings(true, false, false).unwrap();
+            let now = if on { cpu + &own } else { cpu };
+            assert_eq!(install.settings(Intel), Some(now), "{name}, {on}");
+            assert_eq!(install.held(Intel)[1], Some(current(Intel)), "{name}, {on}");
+            assert_eq!(install.cpu().summary, Summary::Patched, "{name}, {on}");
+        }
+    }
+}
+
+/// An update replaced `ntdll.so` under a switch that is on: one that only
+/// lacks room loads nothing and lets the files beside it go, and one that
+/// is no binary is said to be unknown.
+#[test]
+fn a_replaced_ntdll_reads_as_what_it_holds_of_the_switch() {
+    type Set = fn(&Install, bool) -> Report;
+    let shader: Set = |i, on| i.set_shader(on.then_some(ShaderCacheSize::Gb5));
+    let ray_tracing: Set = |i, on| i.set_ray_tracing(on);
+    let no_room = with_room(&shipped_for(Intel), 39);
+    for set in [shader, ray_tracing] {
+        for (ntdll, known) in [(&no_room[..], true), (b"a note", false)] {
+            let install = Install::without_arm();
+            set(&install, true);
+            put(&install.files.intel.ntdll.installed, ntdll);
+            let with_library = install.held(Intel);
+            let report = set(&install, false);
+            let before = &report.files[0].before;
+            assert_eq!(*before == FileState::Original, known, "{report:#?}");
+            assert_eq!(
+                matches!(before, FileState::Unrecognised { .. }),
+                !known,
+                "{report:#?}"
+            );
+            assert_eq!(install.settings(Intel).is_none(), known, "{report:#?}");
+            let left = if known {
+                [Some(ntdll.to_vec()), None, None]
+            } else {
+                with_library
+            };
+            assert_eq!(install.held(Intel), left, "{report:#?}");
         }
     }
 }
@@ -401,20 +517,22 @@ fn a_library_signed_under_another_identifier_than_the_apps_is_the_same_build() {
     );
     put(&folder.library, &signed_as(&current(Intel), "cuvee"));
     install.sign(&folder.library);
-    assert_eq!(folder.library_state(&install.signer), FileState::Patched);
+    assert_eq!(folder.library().state(&install.signer), FileState::Patched);
     // A library whose code differs is another build, signed alike or not.
     let mut other = signed_as(&current(Intel), "cuvee");
     let code = Image::parse(&other).unwrap().sections[0].offset as usize;
     other[code] ^= 1;
     put(&folder.library, &other);
     assert_eq!(
-        folder.library_state(&install.signer),
+        folder.library().state(&install.signer),
         FileState::PatchedEarlierIdentity
     );
 }
 
 #[test]
 fn only_a_dylib_for_its_processor_and_name_is_a_folders_library() {
+    let install = Install::new();
+    let is_library = |data: &[u8], arch| install.folder(arch).library().is_in(data);
     let mut program = library(Intel, &[0xc3]);
     program[12..16].copy_from_slice(&2_u32.to_le_bytes());
     for (data, intel, arm) in [
@@ -423,11 +541,34 @@ fn only_a_dylib_for_its_processor_and_name_is_a_folders_library() {
         // Each other's name.
         (library_named(&[0xc3], library_name(Arm)), false, false),
         (library_named(&[0xc3], "@loader_path/cuvee"), false, false),
+        // A universal file, though of its processor alone.
+        (universal(&[library(Intel, &[0xc3])]), false, false),
         (program, false, false),
         (shipped_for(Intel), false, false),
         (b"no library".to_vec(), false, false),
     ] {
         assert_eq!(is_library(&data, Intel), intel);
         assert_eq!(is_library(&data, Arm), arm);
+    }
+}
+
+#[test]
+fn only_a_dylib_for_both_processors_under_its_name_is_the_one_for_d3dmetal() {
+    let install = Install::new();
+    let slice = |name, cpu| for_cpu(library_named(&[0xc3], name), cpu);
+    let own = |cpu| slice(D3DMETAL_NAME, cpu);
+    let other = |cpu| slice("@loader_path/cuvee.dylib", cpu);
+    let (intel, arm) = (CPU_TYPE_X86_64, CPU_TYPE_ARM64);
+    for (data, is) in [
+        (d3dmetal_of(&[0xc3]), true),
+        (universal(&[own(arm), own(intel)]), true),
+        (own(intel), false),
+        (universal(&[own(intel)]), false),
+        (universal(&[own(intel), own(intel)]), false),
+        (universal(&[own(intel), own(arm), own(arm)]), false),
+        (universal(&[own(intel), other(arm)]), false),
+        (universal(&[other(intel), own(arm)]), false),
+    ] {
+        assert_eq!(install.files.arm.d3dmetal().is_in(&data), is);
     }
 }

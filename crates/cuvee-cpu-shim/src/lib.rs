@@ -17,6 +17,11 @@
 //! The shader part, in both: once Metal loads, has it open its shader cache
 //! with the limit the file gives.
 //!
+//! The ray tracing part, in both: once Apple's `libd3dshared.dylib` loads,
+//! has it open `cuvee-d3dmetal.dylib` in D3DMetal's place, and D3DMetal keep
+//! its work on the GPU from overlapping. It answers what these two files ask
+//! `getenv`, and leaves the environment as it is.
+//!
 //! Every choice is made by `cuvee-cpu`; this crate reads and writes the
 //! process. `unsafe` is allowed here (AGENTS.md); each block says why it is
 //! sound. The crate also builds `cuvee-metal-check`, which says whether the
@@ -35,6 +40,10 @@ mod image;
 mod install;
 #[cfg(target_os = "macos")]
 mod metal;
+#[cfg(target_os = "macos")]
+mod pointer;
+#[cfg(target_os = "macos")]
+mod ray_tracing;
 #[cfg(target_os = "macos")]
 mod shader_cache;
 #[cfg(target_os = "macos")]

@@ -358,15 +358,16 @@ impl CrossOverInstall {
     }
 
     /// The folder of Wine's Unix side for `arch`, where the switches that
-    /// load Cuvee's library write, installed from `bundled`, the app's own
-    /// copy.
+    /// load Cuvee's library write, installed from `bundled` and
+    /// `bundled_d3dmetal`, the app's own copies (see `library::Folder`).
     pub(crate) fn library_folder(
         &self,
         paths: &Paths,
         arch: Arch,
         bundled: Option<PathBuf>,
+        bundled_d3dmetal: Option<PathBuf>,
     ) -> crate::library::Folder {
-        crate::library::Folder::of(self.ntdll(paths, arch), bundled)
+        crate::library::Folder::of(self.ntdll(paths, arch), bundled, bundled_d3dmetal)
     }
 
     /// The builds of winegstreamer.dll the switch that fixes black in-game

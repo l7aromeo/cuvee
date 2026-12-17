@@ -14,8 +14,12 @@ fn settings(cpu_features: bool, shader_cache: Option<ShaderCache>) -> Settings {
     Settings {
         cpu_features,
         shader_cache,
+        ray_tracing: None,
     }
 }
+
+/// A SHA-256 as the settings hold it.
+const SHA256: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 
 #[test]
 fn each_way_cuvee_writes_the_file_reads_back_as_written() {
@@ -39,6 +43,43 @@ fn each_way_cuvee_writes_the_file_reads_back_as_written() {
             Written::AsCuvee(settings)
         );
     }
+}
+
+#[test]
+fn the_ray_tracing_line_comes_last_and_is_kept_as_it_is() {
+    let line = format!("ray_tracing={SHA256}\n");
+    for (cpu, shader, before) in [
+        (false, None, ""),
+        (
+            true,
+            Some(ShaderCache::Size(ShaderCacheSize::Gb5)),
+            "cpu_features=on\nshader_cache_mib=5120\n",
+        ),
+    ] {
+        let settings = Settings {
+            ray_tracing: Some(SHA256.into()),
+            ..settings(cpu, shader)
+        };
+        assert_eq!(settings.text(), format!("{before}{line}"));
+        assert_eq!(
+            read_as(settings.text().as_bytes(), Arch::Arm).settings(),
+            Settings {
+                cpu_features: false,
+                ..settings.clone()
+            }
+        );
+        assert_eq!(
+            read_as(settings.text().as_bytes(), Arch::Intel),
+            Written::AsCuvee(settings)
+        );
+    }
+    // Whether the value is a file's SHA-256 is the switch's to say.
+    assert_eq!(
+        read_as(b"ray_tracing=on\n", Arch::Intel)
+            .settings()
+            .ray_tracing,
+        Some("on".into())
+    );
 }
 
 #[test]
@@ -116,4 +157,12 @@ fn the_library_reads_what_the_engine_writes() {
             assert_eq!(read.shader_cache, limit, "{written}");
         }
     }
+    let written = Settings {
+        ray_tracing: Some(SHA256.into()),
+        ..Settings::default()
+    };
+    let read = Library::parse(written.text().as_bytes());
+    let digest = cuvee_cpu::ray_tracing::Digest::parse(SHA256.as_bytes());
+    assert!(digest.is_some());
+    assert_eq!(read.ray_tracing, digest);
 }

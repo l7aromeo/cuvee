@@ -26,20 +26,9 @@ public struct ShaderCacheSize: Sendable, Hashable {
 /// What the engine found of a CrossOver's larger shader cache: the state of
 /// its files, the size they hold, which of its bottles it can cover, and the
 /// room on the disk that holds the caches.
-public struct ShaderCache: Sendable, Hashable {
-    /// The two kinds of bottle a CrossOver runs, each with a Wine of its own.
-    public enum Kind: String, Sendable, Hashable, CaseIterable {
-        case intel = "Intel"
-        case arm = "Arm"
-    }
-
+public struct ShaderCache: Sendable, Hashable, CoversBottles {
     /// Whether one kind of bottle can get the larger cache.
-    public enum Cover: Sendable, Hashable {
-        case covered
-        /// This CrossOver has no Wine of the kind, so no such bottles.
-        case absent
-        case leftOut(LeftOut)
-    }
+    public typealias Cover = BottleCover<LeftOut>
 
     /// Why a kind of bottle keeps macOS's own limit. Each reason is the
     /// engine's clause.
@@ -76,13 +65,6 @@ public struct ShaderCache: Sendable, Hashable {
         self.freeBytes = freeBytes
     }
 
-    /// Each kind left out, with why.
-    var leftOut: [(kind: Kind, why: LeftOut)] {
-        [(Kind.intel, intel), (.arm, arm)].compactMap { kind, cover in
-            if case .leftOut(let why) = cover { (kind, why) } else { nil }
-        }
-    }
-
     /// True when each kind left out is so for this Mac's Metal, not for a
     /// file of the CrossOver.
     var onlyMetalIsInTheWay: Bool {
@@ -93,9 +75,6 @@ public struct ShaderCache: Sendable, Hashable {
             }
         }
     }
-
-    /// True when the larger cache can reach at least one kind of bottle.
-    var coversAny: Bool { intel == .covered || arm == .covered }
 }
 
 // MARK: - What the row says
@@ -109,31 +88,17 @@ extension ShaderCache {
         "It has no effect now: Cuvee no longer finds the shader limit in macOS's Metal. You can turn it off."
     static let effectUnknown =
         "Cuvee couldn't check macOS's Metal, so it can't tell whether this still works. You can turn it off."
-    /// The file with no room, and why, as the CPU switch says it.
-    private static let noRoomFile = "ntdll.so"
-    private static let noRoomReason = "it has no room for the library's load command"
 
-    /// Why no bottle can get the larger cache, in one line for both kinds
-    /// where it is the same for both; nil when one can.
-    var unavailable: String? {
-        guard !coversAny, !leftOut.isEmpty else { return nil }
-        let whole = leftOut.map { Self.whole($0.why) }
-        return Set(whole).count == 1 ? whole[0] : leftOut.map(Self.line).joined(separator: " ")
-    }
-
-    private static func whole(_ why: LeftOut) -> String {
+    static func whole(_ why: LeftOut) -> String {
         switch why {
-        case .noRoom: UnsupportedPart.leftAsShipped(noRoomFile, because: noRoomReason)
+        case .noRoom: UnsupportedPart.leftAsShipped(LibraryRoom.file, because: LibraryRoom.reason)
         case .unknownFile(let file, let reason): UnsupportedPart.leftAsShipped(file, because: reason)
         case .limitNotFound: limitNotFound
         case .notChecked: notChecked
         }
     }
 
-    /// One line for each kind of bottle left out while the other is not.
-    var leftOutLines: [String] { coversAny ? leftOut.map(Self.line) : [] }
-
-    private static func line(_ kind: Kind, _ why: LeftOut) -> String {
+    static func line(_ kind: BottleKind, _ why: LeftOut) -> String {
         let bottles = "\(kind.rawValue) bottles"
         return switch why {
         case .noRoom, .unknownFile: "\(bottles) keep 1 GB. \(whole(why))"
@@ -145,10 +110,10 @@ extension ShaderCache {
     }
 
     /// Why each kind is left out, in the engine's words, for the Log.
-    var logReasons: [(kind: Kind, reason: String)] {
+    var logReasons: [(kind: BottleKind, reason: String)] {
         leftOut.map { kind, why in
             switch why {
-            case .noRoom: (kind, Self.noRoomReason)
+            case .noRoom: (kind, LibraryRoom.reason)
             case .unknownFile(let file, let reason): (kind, "\(file): \(reason)")
             case .limitNotFound(let reason), .notChecked(let reason): (kind, reason)
             }

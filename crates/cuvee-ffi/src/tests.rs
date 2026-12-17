@@ -241,6 +241,12 @@ fn runners_are_listed_with_what_the_engine_read() {
         (&shaders.intel, &shaders.arm),
         (&ShaderCacheCover::Absent, &ShaderCacheCover::Absent)
     );
+    let ray_tracing = runner.ray_tracing.as_ref().unwrap();
+    assert_eq!(ray_tracing.report.summary, PatchSummary::Missing);
+    assert_eq!(
+        (&ray_tracing.intel, &ray_tracing.arm),
+        (&RayTracingCover::Absent, &RayTracingCover::Absent)
+    );
     assert_eq!(runner.blockers, []);
     let mut again = world.engine().inspect_runner(text(&world.app())).unwrap();
     // The Mac's free space may change between two reads.
@@ -262,6 +268,7 @@ fn a_yaagl_folder_is_a_runner_with_the_backend_its_launcher_chose() {
     assert_eq!(runner.launcher_env, None);
     assert_eq!(runner.cpu_features, None);
     assert_eq!(runner.shader_cache, None);
+    assert_eq!(runner.ray_tracing, None);
     assert_eq!(runner.video_decoder, None);
     assert!(runner.gptk.is_empty());
     assert_eq!(
@@ -2854,8 +2861,93 @@ fn whom_the_shader_switch_covers_crosses_as_it_is() {
 }
 
 #[test]
+fn fixing_ray_tracing_in_yaagl_is_refused_before_the_listener_hears_anything() {
+    let world = World::new().with_yaagl();
+    for on in [true, false] {
+        let heard = Arc::new(Heard::default());
+        let result = world
+            .engine()
+            .set_ray_tracing(text(&world.yaagl()), on, heard.clone());
+        assert!(
+            matches!(&result, Err(EngineError::NotRunner { message, .. }) if message.contains("CrossOver only")),
+            "{result:?}"
+        );
+        assert!(heard.steps.lock().unwrap().is_empty());
+        assert!(heard.finished.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn whom_the_ray_tracing_switch_covers_crosses_as_it_is() {
+    use ::cuvee_core::RayTracingLeftOut as Why;
+    let file = || "D3DMetal".to_owned();
+    let reason = || "why".to_owned();
+    let left_out = |why| RayTracingCover::LeftOut { why };
+    let cases = [
+        (core::RayTracingCover::Covered, RayTracingCover::Covered),
+        (core::RayTracingCover::Absent, RayTracingCover::Absent),
+        (
+            core::RayTracingCover::LeftOut(Why::NoRoom),
+            left_out(RayTracingLeftOut::NoRoom),
+        ),
+        (
+            core::RayTracingCover::LeftOut(Why::UnknownFile {
+                file: file(),
+                reason: reason(),
+            }),
+            left_out(RayTracingLeftOut::UnknownFile {
+                file: file(),
+                reason: reason(),
+            }),
+        ),
+        (
+            core::RayTracingCover::LeftOut(Why::NoD3dMetal),
+            left_out(RayTracingLeftOut::NoD3dMetal),
+        ),
+        (
+            core::RayTracingCover::LeftOut(Why::TooOld),
+            left_out(RayTracingLeftOut::TooOld),
+        ),
+        (
+            core::RayTracingCover::LeftOut(Why::UnknownD3dMetal {
+                file: file(),
+                reason: reason(),
+            }),
+            left_out(RayTracingLeftOut::UnknownD3dMetal {
+                file: file(),
+                reason: reason(),
+            }),
+        ),
+    ];
+    for (cover, crossed) in cases {
+        let view = |intel, arm| core::RayTracingView {
+            report: core::Report {
+                files: vec![],
+                summary: core::Summary::Patched,
+            },
+            intel,
+            arm,
+        };
+        let absent = || core::RayTracingCover::Absent;
+        let fix = RayTracing::from(view(cover.clone(), absent()));
+        assert_eq!(
+            (fix.intel, fix.arm),
+            (crossed.clone(), RayTracingCover::Absent)
+        );
+        let fix = RayTracing::from(view(absent(), cover));
+        assert_eq!((fix.intel, fix.arm), (RayTracingCover::Absent, crossed));
+        assert_eq!(fix.report.summary, PatchSummary::Patched);
+    }
+}
+
+#[test]
 fn a_part_of_the_app_is_found_in_its_contents_only_when_there() {
-    for place in [crate::INTEL_LIBRARY, crate::ARM_LIBRARY, crate::METAL_CHECK] {
+    for place in [
+        crate::INTEL_LIBRARY,
+        crate::ARM_LIBRARY,
+        crate::D3DMETAL_LIBRARY,
+        crate::METAL_CHECK,
+    ] {
         let dir = tempdir();
         let exe = dir.path().join("Cuvee.app/Contents/MacOS/Cuvee");
         assert_eq!(crate::bundled(&exe, place), None);

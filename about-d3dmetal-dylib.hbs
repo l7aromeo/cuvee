@@ -1,0 +1,19 @@
+
+
+===============================================================================
+In cuvee-d3dmetal.dylib
+
+The library Cuvee puts in front of Apple's D3DMetal includes the open-source
+components below.
+{{#each licenses}}
+
+-------------------------------------------------------------------------------
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

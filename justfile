@@ -188,8 +188,9 @@ _notices output:
         } >> "{{output}}"
     done
     # What `just cpu-dylib` builds, apart from the engine, ships in the app
-    # too, and its own section comes last.
+    # too, and its own sections come last.
     cargo about generate --locked --fail -c about.toml -m crates/cuvee-cpu-shim/Cargo.toml about-cpu-dylib.hbs | tr -d '\r' >> "{{output}}"
+    cargo about generate --locked --fail -c about.toml -m crates/cuvee-d3dmetal-shim/Cargo.toml about-d3dmetal-dylib.hbs | tr -d '\r' >> "{{output}}"
 
 # How many mutants `just mutants` tests at a time: CARGO_MUTANTS_JOBS when it
 # is set, else 4. cargo-mutants takes `-j`/`--jobs` over the variable, so
@@ -245,6 +246,7 @@ arm_dylib_target := "aarch64-apple-darwin"
 cpu_dylib := "target/shim/cuvee.dylib"
 arm_dylib := "target/shim/cuvee-arm64.dylib"
 metal_check := "target/shim/cuvee-metal-check"
+d3dmetal_dylib := "target/shim/cuvee-d3dmetal.dylib"
 
 # Builds what the app carries for CrossOver's Wine:
 # - cuvee.dylib, the library the engine installs beside the x86_64 ntdll.so,
@@ -252,7 +254,11 @@ metal_check := "target/shim/cuvee-metal-check"
 # - cuvee-arm64.dylib, which it installs beside the arm64 ntdll.so as `cv`,
 #   loaded as `@loader_path/cv`: that ntdll.so has room for a short name only;
 # - cuvee-metal-check, for both processors, which says whether Metal's shader
-#   cache can be made larger on this Mac.
+#   cache can be made larger on this Mac;
+# - cuvee-d3dmetal.dylib, for both processors, which the engine installs beside
+#   either of the first two and Apple's libd3dshared opens in D3DMetal's place.
+#   It must pass on every name of D3DMetal's. Rust's own strip does not know
+#   the load command that does this, so Apple's strips the file.
 #
 # The build fails when a library names itself otherwise, or, with a hint,
 # when Rust lacks a target. The `shim` profile aborts on a panic, which must
@@ -265,6 +271,13 @@ cpu-dylib:
     remap() { printf -- '--remap-path-prefix=%s=%s' "$1" "$2"; }
     flags="$(remap "${CARGO_HOME:-$HOME/.cargo}" /cargo)"$'\x1f'"$(remap "${RUSTUP_HOME:-$HOME/.rustup}" /rustup)"$'\x1f'"$(remap "{{justfile_directory()}}" /cuvee)"
     mkdir -p target/shim
+    # Every processor's part of the library $1 must have a load command $2,
+    # which names $3.
+    names() {
+        found="$(otool -arch all -l "$1" | awk -v command="$2" '$1 == "cmd" && $2 == command { getline; getline; print $2 }' | sort -u)"
+        if [ "$found" != "$3" ]; then echo "$1 has $2 $found, not $3" >&2; exit 1; fi
+        echo "$1 has $2 $found"
+    }
     # The library built for target $1 goes to $2 and must name itself $3.
     build() {
         if [ ! -d "$(rustc --print sysroot)/lib/rustlib/$1" ]; then
@@ -272,15 +285,19 @@ cpu-dylib:
             exit 1
         fi
         CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p cuvee-cpu-shim --profile shim --target "$1"
+        CARGO_PROFILE_SHIM_STRIP=none CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p cuvee-d3dmetal-shim --profile shim --target "$1"
         cp "target/$1/shim/libcuvee_cpu_shim.dylib" "$2"
-        name="$(otool -l "$2" | awk '/cmd LC_ID_DYLIB/ { getline; getline; print $2 }')"
-        if [ "$name" != "$3" ]; then echo "$2 names itself $name, not $3" >&2; exit 1; fi
-        echo "$2 names itself $name"
+        names "$2" LC_ID_DYLIB "$3"
     }
     build {{cpu_dylib_target}} {{cpu_dylib}} @loader_path/cuvee.dylib
     build {{arm_dylib_target}} {{arm_dylib}} @loader_path/cv
     lipo -create -output {{metal_check}} \
         target/{{cpu_dylib_target}}/shim/cuvee-metal-check target/{{arm_dylib_target}}/shim/cuvee-metal-check
+    lipo -create -output {{d3dmetal_dylib}} \
+        target/{{cpu_dylib_target}}/shim/libcuvee_d3dmetal_shim.dylib target/{{arm_dylib_target}}/shim/libcuvee_d3dmetal_shim.dylib
+    strip -x {{d3dmetal_dylib}}
+    names {{d3dmetal_dylib}} LC_ID_DYLIB @loader_path/cuvee-d3dmetal.dylib
+    names {{d3dmetal_dylib}} LC_REEXPORT_DYLIB @rpath/D3DMetal.framework/D3DMetal
 
 # Checks on the built libraries that each part runs only when cuvee.conf names
 # it. Each library is loaded into cuvee-metal-check, beside a cuvee.conf of
@@ -289,11 +306,16 @@ cpu-dylib:
 # CUVEE_TRACE that it ran. Where the program cannot find the pointer even
 # without a library, or the Mac cannot run x86_64 code, what that leaves
 # unchecked is said.
+#
+# The ray tracing part is checked with stand-ins that have the names of
+# Apple's two files and ask getenv (crates/cuvee-cpu-shim/check): what each is
+# told, and that the program and its environment never see it.
 [doc("Checks that each part of the built libraries runs only when asked to.")]
 check-cpu-dylib: cpu-dylib
     #!/usr/bin/env bash
     set -euo pipefail
-    folder="$(mktemp -d)"
+    # The library is told its folder without symbolic links.
+    folder="$(cd "$(mktemp -d)" && pwd -P)"
     trap 'rm -rf "$folder"' EXIT
     problems=0
     # Runs the check program as processor $1 with the library beside a
@@ -315,6 +337,33 @@ check-cpu-dylib: cpu-dylib
             echo "$1, cuvee.conf $2: exit $status, CPU part $ran"
         fi
     }
+    # Has the stand-ins $3 loaded as processor $1 with whatever is in the
+    # folder, and the further arguments as variables. They must print $4; $2
+    # says which case it is.
+    asked() {
+        processor=$1; case=$2; libraries=$3; wanted=$4; shift 4
+        paths=()
+        for library in $libraries; do paths+=("$folder/$library"); done
+        told="$(/usr/bin/arch "-$processor" /usr/bin/env "$@" CUVEE_TRACE=1 DYLD_INSERT_LIBRARIES="$folder/library" \
+            "$folder/ask" "${paths[@]}" 2> "$folder/err")" || told="exit $?"
+        told="${told//"$folder"/.}"
+        if [ "$told" != "$wanted" ]; then
+            echo "$processor, ray tracing, $case: $told, not $wanted" >&2
+            cat "$folder/err" >&2
+            problems=1
+        else
+            echo "$processor, ray tracing, $case: $told"
+        fi
+    }
+    both=(-arch x86_64 -arch arm64 -Wall -Werror)
+    stand_in() { clang "${both[@]}" -dynamiclib crates/cuvee-cpu-shim/check/asker.c -install_name "$2" -o "$folder/$1" "${@:3}"; }
+    clang "${both[@]}" crates/cuvee-cpu-shim/check/ask.c -o "$folder/ask"
+    stand_in shared @rpath/libd3dshared.dylib
+    # As in Apple's D3DMetal, the pointers share their page with its data.
+    stand_in d3dmetal /System/Library/Frameworks/D3DMetal.framework/Versions/A/D3DMetal -Wl,-no_data_const
+    stand_in other @rpath/other.dylib
+    front="$folder/cuvee-d3dmetal.dylib"
+    digest="$(shasum -a 256 {{d3dmetal_dylib}} | cut -d ' ' -f 1)"
     for processor in x86_64 arm64; do
         if ! /usr/bin/arch "-$processor" /usr/bin/true 2> /dev/null; then
             echo "$processor: skipped, this Mac cannot run it"
@@ -333,6 +382,23 @@ check-cpu-dylib: cpu-dylib
         expect "$processor" 'shader_cache_mib=10240\n' 1 none
         expect "$processor" 'cpu_features=on\n' "$off" "$cpu"
         expect "$processor" 'cpu_features=on\nshader_cache_mib=10240\n' 1 "$cpu"
+        nobody="shared:-,- d3dmetal:-,- other:-,- program:-,- environ:0"
+        cp {{d3dmetal_dylib}} "$front"
+        rm "$folder/cuvee.conf"
+        asked "$processor" "no cuvee.conf" "shared d3dmetal other" "$nobody"
+        echo "ray_tracing=$digest" > "$folder/cuvee.conf"
+        asked "$processor" on "shared d3dmetal other" \
+            "shared:./cuvee-d3dmetal.dylib,- d3dmetal:-,0 other:-,- program:-,- environ:0"
+        asked "$processor" "D3DMetal opened by something else" "d3dmetal shared" \
+            "d3dmetal:-,- shared:./cuvee-d3dmetal.dylib,- program:-,- environ:0"
+        asked "$processor" "the user's own path" "shared d3dmetal other" \
+            "shared:mine,- d3dmetal:mine,- other:mine,- program:mine,- environ:1" D3DMETAL_FRAMEWORK_PATH=mine
+        asked "$processor" "the user's own overlap" "shared d3dmetal other" \
+            "shared:./cuvee-d3dmetal.dylib,1 d3dmetal:-,1 other:-,1 program:-,1 environ:1" MPL_ALLOW_ENCODERS_OVERLAP=1
+        printf changed >> "$front"
+        asked "$processor" "a changed library" "shared d3dmetal other" "$nobody"
+        rm "$front"
+        asked "$processor" "no library" "shared d3dmetal other" "$nobody"
     done
     exit "$problems"
 
@@ -345,7 +411,7 @@ _place-cpu-dylib configuration="debug": cpu-dylib
     set -euo pipefail
     contents="$(swift build --package-path app -c {{configuration}} --show-bin-path)/.."
     mkdir -p "$contents/Frameworks" "$contents/Helpers"
-    cp {{cpu_dylib}} {{arm_dylib}} "$contents/Frameworks/"
+    cp {{cpu_dylib}} {{arm_dylib}} {{d3dmetal_dylib}} "$contents/Frameworks/"
     cp {{metal_check}} "$contents/Helpers/"
 
 # Builds the engine library. A release build ships, so the paths rustc writes
@@ -630,7 +696,7 @@ bundle identity="" keychain="": (ffi "release") cpu-dylib
     # The libraries the engine installs into a runner sit there too; nothing
     # links them. The program that checks Metal for it is a helper.
     mkdir -p build/staging/Cuvee.app/Contents/Frameworks build/staging/Cuvee.app/Contents/Helpers
-    cp {{cpu_dylib}} {{arm_dylib}} build/staging/Cuvee.app/Contents/Frameworks/
+    cp {{cpu_dylib}} {{arm_dylib}} {{d3dmetal_dylib}} build/staging/Cuvee.app/Contents/Frameworks/
     cp {{metal_check}} build/staging/Cuvee.app/Contents/Helpers/
     # The executable looks for them there. SwiftPM's search paths outside
     # the system point into the build machine's toolchains, which name the

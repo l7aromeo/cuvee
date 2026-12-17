@@ -5,15 +5,15 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
-use super::Folder;
-use super::testing::current;
+use super::testing::{current, d3dmetal};
+use super::{D3DMETAL_FILE, Files, Folder};
 use crate::fsx::fs;
 use crate::ntdll::testing::shipped_for;
 use crate::ntdll::{Ntdll, Part};
 use crate::patch::Signer;
 use crate::patch::testing::FakeSigner;
+use crate::ray_tracing::{self, RayTracingView};
 use crate::runner::Arch;
-use crate::shader_cache::Files;
 use crate::shader_cache::probe::{Declared, Limits};
 use crate::shader_cache::{self, ShaderCacheSize, ShaderCacheView};
 use crate::testing::tempdir;
@@ -46,6 +46,10 @@ pub(crate) fn put(path: &Path, data: &[u8]) {
 pub(crate) struct Install {
     pub dir: TempDir,
     pub files: Files,
+    /// The GPTK folder, whose D3DMetal takes Cuvee's file.
+    pub gptk: PathBuf,
+    /// Whether its Wine for Arm bottles loads D3DMetal.
+    pub d3dmetal_in_arm: bool,
     /// One signer throughout, which knows what it signed.
     pub signer: FakeSigner,
     /// What this install's Mac says of Metal.
@@ -54,7 +58,7 @@ pub(crate) struct Install {
 
 impl Install {
     /// An install as shipped with Wine for Intel and Arm bottles, and an
-    /// app that holds both libraries.
+    /// app that holds every library.
     pub(crate) fn new() -> Install {
         let install = Install::without_arm();
         put(&install.files.arm.ntdll.installed, &shipped_for(Arch::Arm));
@@ -64,6 +68,10 @@ impl Install {
     /// The same with no Wine for Arm bottles.
     pub(crate) fn without_arm() -> Install {
         let dir = tempdir();
+        let gptk = dir.path().join("app/apple_gptk");
+        ray_tracing::d3dmetal::testing::opening(&gptk);
+        let bundled_d3dmetal = dir.path().join("Cuvee.app").join(D3DMETAL_FILE);
+        put(&bundled_d3dmetal, &d3dmetal());
         let folder = |arch: Arch| {
             let (unix, bundled) = match arch {
                 Arch::Intel => ("x86_64-unix", "cuvee.dylib"),
@@ -75,12 +83,12 @@ impl Install {
                 arch,
                 label: format!(
                     "ntdll.so ({})",
-                    crate::macho::cpu_name(super::cpu_type(arch))
+                    crate::macho::cpu_name(crate::ntdll::cpu_type(arch))
                 ),
                 installed: dir.path().join("app").join(unix).join("ntdll.so"),
                 keep: dir.path().join("keep").join(unix).join("ntdll.so"),
             };
-            Folder::of(ntdll, Some(bundled))
+            Folder::of(ntdll, Some(bundled), Some(bundled_d3dmetal.clone()))
         };
         let files = Files {
             intel: folder(Arch::Intel),
@@ -90,6 +98,8 @@ impl Install {
         Install {
             dir,
             files,
+            gptk,
+            d3dmetal_in_arm: true,
             signer: FakeSigner::default(),
             mac: Declared::default(),
         }
@@ -118,6 +128,23 @@ impl Install {
         shader_cache::set(&self.files, size, &Limits::new(&self.mac), &self.signer)
     }
 
+    /// What the ray tracing switch reads and writes.
+    pub(crate) fn ray_tracing_files(&self) -> ray_tracing::Files {
+        ray_tracing::Files {
+            wine: self.files.clone(),
+            gptk: Some(self.gptk.clone()),
+            d3dmetal_in_arm: self.d3dmetal_in_arm,
+        }
+    }
+
+    pub(crate) fn ray_tracing(&self) -> RayTracingView {
+        ray_tracing::view(&self.ray_tracing_files(), &self.signer)
+    }
+
+    pub(crate) fn set_ray_tracing(&self, on: bool) -> Report {
+        ray_tracing::set(&self.ray_tracing_files(), on, &self.signer)
+    }
+
     /// Hides WINELOADER in the folder of `arch`, or shows it again.
     pub(crate) fn set_hidden(&self, arch: Arch, hidden: bool) {
         self.folder(arch).ntdll.set(
@@ -137,6 +164,11 @@ impl Install {
     pub(crate) fn held(&self, arch: Arch) -> [Option<Vec<u8>>; 3] {
         let folder = self.folder(arch);
         [&folder.ntdll.installed, &folder.library, &folder.settings].map(|p| fs::read(p).ok())
+    }
+
+    /// The file D3DMetal is opened through, in the folder of `arch`.
+    pub(crate) fn held_d3dmetal(&self, arch: Arch) -> Option<Vec<u8>> {
+        fs::read(&self.folder(arch).d3dmetal).ok()
     }
 
     /// The settings in the folder of `arch`, as text.

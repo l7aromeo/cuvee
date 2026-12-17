@@ -551,6 +551,85 @@ impl From<core::ShaderCacheLeftOut> for ShaderCacheLeftOut {
     }
 }
 
+/// The switch that fixes ray tracing crashes, on one CrossOver.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RayTracing {
+    /// State of the files for Intel bottles, "ntdll.so (x86_64)",
+    /// "cuvee.dylib", "cuvee-d3dmetal.dylib" and "cuvee.conf", then of those
+    /// for Arm ones where the runner has any that load D3DMetal: "ntdll.so
+    /// (arm64)", "cv", "cuvee-d3dmetal.dylib (arm64)" and "cuvee.conf
+    /// (arm64)". The files of a kind that is left out and not on read as
+    /// unrecognised, and the summary leaves them out unless no kind is
+    /// covered or on: only then is it unsupported for being left out.
+    pub report: PatchReport,
+    pub intel: RayTracingCover,
+    pub arm: RayTracingCover,
+}
+
+/// Whether one kind of bottle can get the fix, whether or not the switch is
+/// on.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RayTracingCover {
+    Covered,
+    /// The runner runs no such bottles, or loads no D3DMetal in them.
+    Absent,
+    LeftOut {
+        why: RayTracingLeftOut,
+    },
+}
+
+/// Why one kind of bottle cannot get the fix. Each reason is a clause.
+/// Where the switch is on already and D3DMetal is why, it has no effect.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RayTracingLeftOut {
+    /// Its ntdll.so has no room to load Cuvee's library.
+    NoRoom,
+    /// The switch would write `file`, which is not one Cuvee knows.
+    UnknownFile { file: String, reason: String },
+    /// The runner has no D3DMetal.
+    NoD3dMetal,
+    /// Its D3DMetal is too old for the fix, as those before GPTK 4.0 beta 4
+    /// are.
+    TooOld,
+    /// `file` of its D3DMetal is not built as Cuvee knows it.
+    UnknownD3dMetal { file: String, reason: String },
+}
+
+impl From<core::RayTracingView> for RayTracing {
+    fn from(view: core::RayTracingView) -> Self {
+        RayTracing {
+            report: view.report.into(),
+            intel: view.intel.into(),
+            arm: view.arm.into(),
+        }
+    }
+}
+
+impl From<core::RayTracingCover> for RayTracingCover {
+    fn from(cover: core::RayTracingCover) -> Self {
+        match cover {
+            core::RayTracingCover::Covered => RayTracingCover::Covered,
+            core::RayTracingCover::Absent => RayTracingCover::Absent,
+            core::RayTracingCover::LeftOut(why) => RayTracingCover::LeftOut { why: why.into() },
+        }
+    }
+}
+
+impl From<core::RayTracingLeftOut> for RayTracingLeftOut {
+    fn from(why: core::RayTracingLeftOut) -> Self {
+        use core::RayTracingLeftOut as Why;
+        match why {
+            Why::NoRoom => RayTracingLeftOut::NoRoom,
+            Why::UnknownFile { file, reason } => RayTracingLeftOut::UnknownFile { file, reason },
+            Why::NoD3dMetal => RayTracingLeftOut::NoD3dMetal,
+            Why::TooOld => RayTracingLeftOut::TooOld,
+            Why::UnknownD3dMetal { file, reason } => {
+                RayTracingLeftOut::UnknownD3dMetal { file, reason }
+            }
+        }
+    }
+}
+
 /// One runner with everything the window shows about it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Runner {
@@ -591,6 +670,9 @@ pub struct Runner {
     /// Whether games may keep more compiled shaders than macOS lets them;
     /// absent for Yaagl.
     pub shader_cache: Option<ShaderCache>,
+    /// Whether games with ray tracing that D3DMetal stops are kept running;
+    /// absent for Yaagl.
+    pub ray_tracing: Option<RayTracing>,
     /// State of Wine's video decoder, whose changes fix black in-game
     /// videos: "winegstreamer.dll (x86_64)", then "(i386)" and "(arm64)"
     /// when present. One of those two that Cuvee does not know yet is left
@@ -620,6 +702,7 @@ impl From<core::Runner> for Runner {
             launcher_env: runner.launcher_env.map(Into::into),
             cpu_features: runner.cpu_features.map(Into::into),
             shader_cache: runner.shader_cache.map(Into::into),
+            ray_tracing: runner.ray_tracing.map(Into::into),
             video_decoder: runner.video_decoder.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
         }

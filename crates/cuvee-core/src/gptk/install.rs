@@ -1009,6 +1009,7 @@ pub(crate) mod testing {
         UNIX_DIR, WINDOWS_DIR, WINE,
     };
     use crate::macho::testing::image;
+    use crate::ray_tracing::d3dmetal::testing::shared;
     use crate::signing::SigningIdentity;
     use crate::signing::testing::foreign_identity;
 
@@ -1050,6 +1051,9 @@ pub(crate) mod testing {
         /// Signs every DLL but DLSS; `None` leaves them unsigned.
         pub(crate) modules: Option<&'a SigningIdentity>,
         pub(crate) d3dmetal: Vec<u8>,
+        /// Whether its `libd3dshared.dylib` opens the file a variable names
+        /// in D3DMetal's place, as GPTK 4's do.
+        pub(crate) opens_another: bool,
         pub(crate) dlss: &'a str,
         /// Changes every DLL's content, telling trees apart.
         pub(crate) variant: u8,
@@ -1061,6 +1065,7 @@ pub(crate) mod testing {
             Gptk {
                 modules: Some(foreign_identity()),
                 d3dmetal: d3dmetal(site, build),
+                opens_another: false,
                 dlss: DLSS,
                 variant: 1,
             }
@@ -1071,6 +1076,7 @@ pub(crate) mod testing {
             Gptk {
                 modules: None,
                 d3dmetal: d3dmetal(site, build),
+                opens_another: false,
                 dlss: DLSS_IN_IMAGE,
                 variant: 2,
             }
@@ -1094,7 +1100,7 @@ pub(crate) mod testing {
             symlink("Versions/Current/D3DMetal", framework.join("D3DMetal")).unwrap();
             fs::write(
                 dir.join(EXTERNAL).join("libd3dshared.dylib"),
-                [self.variant],
+                shared(self.opens_another, self.variant),
             )
             .unwrap();
             self.write_wine(dir, [WINDOWS_DIR, UNIX_DIR], self.variant);

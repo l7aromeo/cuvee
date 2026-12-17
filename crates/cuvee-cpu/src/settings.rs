@@ -7,6 +7,7 @@
 //! ```text
 //! cpu_features=on
 //! shader_cache_mib=10240
+//! ray_tracing=<the SHA-256 of cuvee-d3dmetal.dylib, in hexadecimal>
 //! ```
 //!
 //! A part whose line is absent, says anything else or stands twice is off,
@@ -15,6 +16,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::ray_tracing::Digest;
 use crate::shader_cache::{Limit, MIB};
 
 /// The settings file's name, in the folder of the library that reads it.
@@ -27,6 +29,10 @@ const ON: &[u8] = b"on";
 /// The line that gives the shader cache's limit, in MiB.
 const SHADER_CACHE_MIB: &[u8] = b"shader_cache_mib";
 
+/// The line that has games use ray tracing through Cuvee's library, and gives
+/// the library's digest.
+const RAY_TRACING: &[u8] = b"ray_tracing";
+
 /// What the library is asked to do. The default is nothing at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -34,6 +40,8 @@ pub struct Settings {
     pub cpu_features: bool,
     /// Let Metal keep this much of each program's compiled shaders.
     pub shader_cache: Option<Limit>,
+    /// Put the library with this digest in front of D3DMetal.
+    pub ray_tracing: Option<Digest>,
 }
 
 impl Settings {
@@ -46,6 +54,7 @@ impl Settings {
                 .and_then(whole_number)
                 .and_then(|mib| mib.checked_mul(MIB))
                 .and_then(Limit::new),
+            ray_tracing: value(file, RAY_TRACING).and_then(Digest::parse),
         }
     }
 }

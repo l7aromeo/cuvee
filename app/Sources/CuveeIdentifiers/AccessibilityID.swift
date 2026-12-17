@@ -75,6 +75,15 @@ public enum AccessibilityID {
     public static let shaderCacheSize = "runner-page.shader-cache-size"
     /// A warning under that switch: no effect any more, or little space.
     public static let shaderCacheWarning = "runner-page.shader-cache-warning"
+    /// A CrossOver's switch that fixes ray tracing crashes, in its Game
+    /// compatibility row.
+    public static let rayTracingSwitch = "runner-page.ray-tracing"
+    /// That switch's badge: what the engine read from disk.
+    public static let rayTracingBadge = "runner-page.ray-tracing-badge"
+    /// The line under that switch.
+    public static let rayTracingLine = "runner-page.ray-tracing-line"
+    /// The warning under that switch: no effect any more.
+    public static let rayTracingWarning = "runner-page.ray-tracing-warning"
     /// The line under a Game compatibility switch naming a file of a build
     /// Cuvee does not support, which the switch leaves as shipped.
     public static let switchLeftAsShipped = "runner-page.switch-left-as-shipped"

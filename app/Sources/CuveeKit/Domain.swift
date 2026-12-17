@@ -428,6 +428,9 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// The larger cache of compiled shaders, as the engine found it. Nil
     /// where Cuvee offers no such patch: Yaagl.
     public var shaderCache: ShaderCache?
+    /// The ray tracing fix, as the engine found it. Nil where Cuvee offers
+    /// no such patch: Yaagl.
+    public var rayTracing: RayTracing?
     /// Reasons it cannot be written to right now. Empty when it can.
     public var blockers: [Blocker]
     /// True when the user picked it by hand rather than it being found.
@@ -463,7 +466,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         videoDecoder: PatchState? = nil,
         videoDecoderParts: [WinePart] = [],
         unknownSwitchFiles: [WinePart] = [],
-        shaderCache: ShaderCache? = nil,
+        shaderCache: ShaderCache? = nil, rayTracing: RayTracing? = nil,
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
     ) {
@@ -497,6 +500,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.videoDecoderParts = videoDecoderParts
         self.unknownSwitchFiles = unknownSwitchFiles
         self.shaderCache = shaderCache
+        self.rayTracing = rayTracing
         self.blockers = blockers
         self.pickedByHand = pickedByHand
     }

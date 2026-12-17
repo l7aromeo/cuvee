@@ -178,8 +178,8 @@ extension AppModel {
     }
 
     /// The Components card's order of rows. The launcher variables, CPU,
-    /// video and shader cache switches sit in the Game compatibility row,
-    /// which `.wineloader` stands for.
+    /// video, shader cache and ray tracing switches sit in the Game
+    /// compatibility row, which `.wineloader` stands for.
     static let componentOrder: [PatchSection] = [.wine, .wineloader, .gptk, .dxmt]
 
     /// The row on a runner's page that shows the running download: the

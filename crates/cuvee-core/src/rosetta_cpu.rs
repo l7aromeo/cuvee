@@ -12,17 +12,17 @@
 //!
 //! 1. The switch reads only its own share: the two places, its line in the
 //!    settings, and the library and its load command while either of those
-//!    is there. With none of them it reads as off, whatever the shader
-//!    switch has installed.
+//!    is there. With none of them it reads as off, whatever the other
+//!    switches have installed.
 //! 2. Turning it off takes out its own share, and the library with it only
-//!    when the shader switch does not use it.
+//!    when no other switch uses it.
 //! 3. An install from before the settings file existed has the two places
 //!    and an earlier library, and reads as written by an earlier version.
 
 pub(crate) mod sites;
 
 use crate::library::settings::{Settings, Written};
-use crate::library::{Done, Folder, Refusal, Seen};
+use crate::library::{Done, Folder, Seen};
 use crate::ntdll::Part;
 use crate::patch::Signer;
 use crate::report::{FileState, Report};
@@ -90,11 +90,7 @@ pub(crate) fn set(folder: &Folder, on: bool, signer: &dyn Signer) -> Report {
 
 fn change(folder: &Folder, seen: &Seen, on: bool, signer: &dyn Signer) -> Done {
     if !seen.wine {
-        return Refusal::Ntdll(format!(
-            "it was not found at {}, so nothing was changed.",
-            folder.ntdll.installed.display()
-        ))
-        .done();
+        return folder.without_wine().done();
     }
     if !on && !seen.cpu_claims() {
         return Done::NOTHING;

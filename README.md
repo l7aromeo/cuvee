@@ -144,7 +144,7 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 
 ### Game compatibility
 
-CrossOver only. Five switches in the Game compatibility row, below GPU
+CrossOver only. Six switches in the Game compatibility row, below GPU
 identity, each with its own badge and status line. Each turns on and off on
 its own; turning one off and applying takes only its own changes out, and a
 file no switch changes any more is CrossOver's own again.
@@ -181,8 +181,7 @@ file no switch changes any more is CrossOver's own again.
     code on its page slow. Arm bottles are not affected.
   - It is off on an `ntdll.so` with no room for the load command. Turning it
     off takes its changes out of `ntdll.so`, keeping what the other switches
-    changed there, and removes the library unless *Keep more compiled
-    shaders* uses it.
+    changed there, and removes the library unless another switch uses it.
 - *Fix black in-game videos.* Some games play their videos with a player of
   their own, which hands them to Windows' H.264 decoder. CrossOver's decoder
   does not list NV12, the video format such players need, when it runs on a
@@ -211,6 +210,19 @@ file no switch changes any more is CrossOver's own again.
     Where only one kind of bottle can have it, a line names the other.
   - Turning it off brings back macOS's own 1 GB, and Metal cuts larger
     caches down to it.
+- *Fix ray tracing crashes.* Some games use opacity micromaps, an NVIDIA
+  feature for ray tracing through leaves and fences. Apple's D3DMetal stops
+  at them, so the game closes as soon as ray tracing is on. The switch has
+  games in that CrossOver's bottles, Intel and Arm, run without them.
+  - The picture stays the same, unless a game marks such geometry as solid,
+    and ray tracing gets no faster.
+  - It needs the D3DMetal of the newest Game Porting Toolkit 4. With an
+    older one, or none, the switch is off and says what to install.
+  - The switch adds a load command for Cuvee's library to CrossOver's
+    `ntdll.so` and puts that library, one for D3DMetal and their settings
+    beside it. No file of D3DMetal changes.
+  - It is off on an `ntdll.so` or a D3DMetal Cuvee does not know. Where only
+    one kind of bottle can have it, a line names the other.
 
 ## What it changes on your Mac
 
@@ -224,7 +236,10 @@ Cuvee changes files inside software you installed. Read this before using it.
 - **CrossOver's `ntdll.so`** gets a load command for Cuvee's own library,
   which goes beside it with its settings file, `cuvee.conf`, so every Wine
   program of the bottle runs it. The Intel one is `cuvee.dylib`; the Arm one,
-  for compiled shaders only, is `cv`.
+  for compiled shaders and ray tracing only, is `cv`.
+- **Ray tracing.** A second library, `cuvee-d3dmetal.dylib`, goes beside
+  those. A game on D3DMetal then runs it between the game and Apple's
+  D3DMetal, whose own files stay as they are.
 - **The shader cache.** In a running game the library raises how much Metal
   keeps on disk. The cache itself stays Metal's own file.
 - **CrossOver's launcher** (`bin/wine`) gets one line to hide WINELOADER and
