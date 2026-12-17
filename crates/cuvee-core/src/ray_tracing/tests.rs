@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 use super::d3dmetal::testing as apple;
 use super::*;
@@ -10,6 +11,7 @@ use crate::library::NOT_OURS;
 use crate::library::harness::{Install, RefusesOne, put};
 use crate::library::testing::{d3dmetal, d3dmetal_of, earlier};
 use crate::ntdll::testing::{shipped, shipped_for, with_room};
+use crate::patch::testing::FakeSigner;
 use crate::report::Summary;
 use crate::runner::Arch::{Arm, Intel};
 use crate::shader_cache::ShaderCacheSize;
@@ -467,6 +469,61 @@ fn a_foreign_file_in_its_place_is_never_changed() {
         );
         assert!(install.snapshot() == before, "{on}");
     }
+}
+
+/// The same where the switch was never on: on is refused for what is there,
+/// and off has nothing to do.
+#[test]
+fn a_foreign_file_where_the_switch_is_off_is_left_as_it_is() {
+    let install = Install::without_arm();
+    put(&install.files.intel.d3dmetal, b"a note");
+    let before = install.snapshot();
+    let on = install.set_ray_tracing(true);
+    assert_eq!(
+        on.files[0].outcome,
+        Outcome::Refused {
+            reason: format!("cuvee-d3dmetal.dylib: {NOT_OURS}, so nothing was changed.")
+        }
+    );
+    let off = install.set_ray_tracing(false);
+    for file in on.files[1..].iter().chain(&off.files) {
+        assert_eq!(file.outcome, Outcome::Unchanged, "{file:#?}");
+    }
+    assert!(install.snapshot() == before);
+}
+
+/// Signs as [`FakeSigner`] does, and leaves the file D3DMetal is opened
+/// through unreadable once it is checked.
+struct Unreadable<'a>(&'a FakeSigner);
+
+impl Signer for Unreadable<'_> {
+    fn sign(&self, path: &Path, identifier: Option<&str>) -> Result<(), String> {
+        self.0.sign(path, identifier)
+    }
+
+    fn verify(&self, path: &Path) -> Result<(), String> {
+        let ours = fs::read(path).is_ok_and(|data| data == d3dmetal());
+        self.0.verify(path)?;
+        if ours {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        Ok(())
+    }
+}
+
+/// The settings name the file by what it holds, so nothing can name one
+/// that cannot be read.
+#[test]
+fn a_file_that_cannot_be_read_back_is_taken_out_and_reported() {
+    let install = Install::without_arm();
+    let signer = Unreadable(&install.signer);
+    let report = set(&install.ray_tracing_files(), true, &signer);
+    assert!(
+        matches!(&report.files[2].outcome, Outcome::Failed { reason } if reason.starts_with("it could not be read: ") && reason.ends_with("; nothing was changed")),
+        "{report:#?}"
+    );
+    assert!(!install.files.intel.d3dmetal.exists());
+    assert_eq!(install.held(Intel), [Some(shipped()), None, None]);
 }
 
 /// Whatever cannot be signed, each file is as it was, an earlier one of

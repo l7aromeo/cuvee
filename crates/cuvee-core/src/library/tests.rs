@@ -8,7 +8,7 @@ use super::testing::{current, d3dmetal, d3dmetal_of, library, library_named};
 use super::*;
 use crate::macho::testing::{for_cpu, universal};
 use crate::macho::{HEADER_LEN, Image};
-use crate::ntdll::testing::{hide_as_released, shipped_26, shipped_for};
+use crate::ntdll::testing::{hide_as_released, shipped_26, shipped_for, with_room};
 use crate::report::Summary;
 use crate::runner::Arch::{Arm, Intel};
 use crate::shader_cache::ShaderCacheSize;
@@ -338,6 +338,65 @@ fn nothing_is_left_behind_however_the_files_were_found() {
             assert_eq!(install.cpu().summary, Summary::Original, "{name}");
             assert_eq!(install.shader().report.summary, Summary::Original);
             assert_eq!(install.ray_tracing().report.summary, Summary::Original);
+        }
+    }
+}
+
+/// The CPU switch is on, its line lost: whichever way another switch goes,
+/// the library stays and the line is written again.
+#[test]
+fn another_switch_writes_the_cpu_switch_s_lost_line_again() {
+    type Change = fn(&Install, bool) -> Report;
+    let shader: Change = |i, on| i.set_shader(on.then_some(ShaderCacheSize::Gb20));
+    let ray_tracing: Change = |i, on| i.set_ray_tracing(on);
+    for (name, set, own) in [
+        ("shader cache", shader, settings(false, true, false)),
+        ("ray tracing", ray_tracing, settings(false, false, true)),
+    ] {
+        let own = own.unwrap();
+        for on in [true, false] {
+            let install = Install::new();
+            install.set_cpu(true);
+            if on {
+                fs::remove_file(&install.files.intel.settings).unwrap();
+            } else {
+                set(&install, true);
+                put(&install.files.intel.settings, own.as_bytes());
+            }
+            set(&install, on);
+            let cpu = settings(true, false, false).unwrap();
+            let now = if on { cpu + &own } else { cpu };
+            assert_eq!(install.settings(Intel), Some(now), "{name}, {on}");
+            assert_eq!(install.held(Intel)[1], Some(current(Intel)), "{name}, {on}");
+            assert_eq!(install.cpu().summary, Summary::Patched, "{name}, {on}");
+        }
+    }
+}
+
+/// An update replaced `ntdll.so` under a switch that is on: one that only
+/// lacks room loads nothing and lets the files beside it go, and one that
+/// is no binary is said to be unknown.
+#[test]
+fn a_replaced_ntdll_reads_as_what_it_holds_of_the_switch() {
+    type Set = fn(&Install, bool) -> Report;
+    let shader: Set = |i, on| i.set_shader(on.then_some(ShaderCacheSize::Gb5));
+    let ray_tracing: Set = |i, on| i.set_ray_tracing(on);
+    let no_room = with_room(&shipped_for(Intel), 39);
+    for set in [shader, ray_tracing] {
+        for (ntdll, known) in [(&no_room[..], true), (b"a note", false)] {
+            let install = Install::without_arm();
+            set(&install, true);
+            put(&install.files.intel.ntdll.installed, ntdll);
+            let report = set(&install, false);
+            let before = &report.files[0].before;
+            assert_eq!(*before == FileState::Original, known, "{report:#?}");
+            assert_eq!(
+                matches!(before, FileState::Unrecognised { .. }),
+                !known,
+                "{report:#?}"
+            );
+            assert_eq!(install.settings(Intel).is_none(), known, "{report:#?}");
+            assert_eq!(install.held(Intel)[0].as_deref(), Some(ntdll));
         }
     }
 }

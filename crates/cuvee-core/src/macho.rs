@@ -1048,6 +1048,17 @@ mod tests {
         assert_eq!(pointers_to(&symbols, "_getenv"), Ok(0));
     }
 
+    #[test]
+    fn a_made_up_binary_with_pointers_counts_its_load_commands() {
+        let data = super::testing::calling(CPU_TYPE_X86_64, &[], &["_getenv"]);
+        let (count, size) = (read_u32(&data, 16).unwrap(), read_u32(&data, 20).unwrap());
+        let mut end = HEADER_LEN;
+        for _ in 0..count {
+            end += read_u32(&data, end + 4).unwrap() as usize;
+        }
+        assert_eq!(end, HEADER_LEN + size as usize);
+    }
+
     /// Where the list of whose symbol each pointer of `data` is starts.
     fn indirect_table(data: &[u8]) -> usize {
         let command = load_command(data, LC_DYSYMTAB).unwrap().unwrap();

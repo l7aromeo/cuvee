@@ -913,3 +913,20 @@ fn arm_bottles_lists_the_oldest_main_build_for_intel_bottles_only() {
     let intel_only: Vec<&str> = builds.intel_only.iter().map(|b| b.sha.as_str()).collect();
     assert_eq!(intel_only, [DXMT_MAIN_BUILD_INTEL_ONLY]);
 }
+
+/// As Apple's do: from GPTK 4.0 beta 3 on, the `libd3dshared.dylib` beside
+/// D3DMetal knows the variable that names another file to open.
+#[test]
+fn only_gptk_4_s_library_beside_d3dmetal_opens_another() {
+    let knows = |d3dmetal: D3dmetal| {
+        let dir = tempdir();
+        shipped_gptk(&d3dmetal).write(dir.path());
+        let data = std::fs::read(dir.path().join("external/libd3dshared.dylib")).unwrap();
+        let name = b"D3DMETAL_FRAMEWORK_PATH";
+        data.windows(name.len()).any(|w| w == name)
+    };
+    assert!(knows(D3dmetal::Known(D3dmetalBuild::V4b4)));
+    assert!(knows(D3dmetal::Known(D3dmetalBuild::V4b3)));
+    assert!(!knows(D3dmetal::Known(D3dmetalBuild::V3)));
+    assert!(!knows(D3dmetal::Unknown));
+}
