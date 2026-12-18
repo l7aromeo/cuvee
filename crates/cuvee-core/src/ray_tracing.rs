@@ -39,6 +39,11 @@ use crate::report::{FileReport, FileState, Outcome, Report};
 use crate::runner::Arch;
 use d3dmetal::D3dMetal;
 
+/// What a refusal for want of a D3DMetal that takes the fix says to do.
+/// The switch can wait on a GPTK install queued in the same run, so the
+/// D3DMetal judged here may be one just installed.
+pub(crate) const INSTALL_GPTK: &str = "Install the newest Game Porting Toolkit 4 to use this fix.";
+
 /// Why one kind of bottle cannot get the fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeftOut {
@@ -326,6 +331,10 @@ fn refusal(folder: &Folder, cover: &Cover) -> Refusal {
         Cover::LeftOut(LeftOut::UnknownFile { reason, .. }) if reason == NOT_BUNDLED => {
             Refusal::Library(NOT_IN_APP.into())
         }
+        Cover::LeftOut(why @ (LeftOut::NoD3dMetal | LeftOut::TooOld)) => Refusal::Ntdll(format!(
+            "{}, so nothing was changed. {INSTALL_GPTK}",
+            why.reason()
+        )),
         Cover::LeftOut(why) => Refusal::Ntdll(format!("{}, so nothing was changed.", why.reason())),
         Cover::Absent | Cover::Covered => folder.without_wine(),
     }

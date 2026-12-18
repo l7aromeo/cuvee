@@ -240,7 +240,8 @@ fn a_kind_left_out_says_why_and_the_other_still_gets_it() {
 }
 
 /// Each D3DMetal Cuvee's library cannot stand in front of, for both kinds
-/// alike: the switch stays off and says why.
+/// alike: the switch stays off and says why. A D3DMetal missing or too old
+/// also says what to install, as one a GPTK install just put in may be.
 #[test]
 fn with_a_d3dmetal_that_cannot_take_it_the_switch_stays_off_with_the_reason() {
     let shared = apple::asking("D3DMETAL_FRAMEWORK_PATH");
@@ -288,10 +289,14 @@ fn with_a_d3dmetal_that_cannot_take_it_the_switch_stays_off_with_the_reason() {
                 reason: reason.clone()
             }
         );
+        let hint = match why {
+            LeftOut::NoD3dMetal | LeftOut::TooOld => format!(" {INSTALL_GPTK}"),
+            _ => String::new(),
+        };
         assert_eq!(
             report.files[0].outcome,
             Outcome::Refused {
-                reason: format!("{reason}, so nothing was changed.")
+                reason: format!("{reason}, so nothing was changed.{hint}")
             }
         );
         assert!(
@@ -557,6 +562,14 @@ fn a_step_that_fails_puts_the_ones_before_it_back() {
             assert!(files() == before, "{refuse}, {was_on}");
         }
     }
+}
+
+#[test]
+fn the_install_hint_names_the_gptk_that_brings_d3dmetal() {
+    assert_eq!(
+        INSTALL_GPTK,
+        "Install the newest Game Porting Toolkit 4 to use this fix."
+    );
 }
 
 #[test]

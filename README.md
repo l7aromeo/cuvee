@@ -249,7 +249,10 @@ nothing, and a switch Cuvee does not support there shows no chips.
   - The picture stays the same, unless a game marks such geometry as solid,
     and ray tracing gets no faster.
   - It needs the D3DMetal of the newest Game Porting Toolkit 4. With an
-    older one, or none, the switch is off and says what to install.
+    older one, or none, the switch is off and says what to install. A Game
+    Porting Toolkit install queued in the same Apply lets it turn on: the
+    install runs first, and if the D3DMetal it brings can't take the fix,
+    the fix is refused, with why, and nothing is written.
   - The switch adds a load command for Cuvee's library to CrossOver's
     `ntdll.so` and puts that library, one for D3DMetal and their settings
     beside it. No file of D3DMetal changes.

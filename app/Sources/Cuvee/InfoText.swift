@@ -183,7 +183,9 @@ enum InfoText {
         With Fix ray tracing crashes turned on, games in this CrossOver's bottles, Intel and Arm, \
         run without opacity micromaps. The picture stays the same, unless a game marks such geometry \
         as solid, and ray tracing gets no faster. It reaches games that run on the newest Game \
-        Porting Toolkit 4's D3DMetal, not on an older one a bottle may use.
+        Porting Toolkit 4's D3DMetal, not on an older one a bottle may use. Where this CrossOver's \
+        D3DMetal is missing or too old, a Game Porting Toolkit install queued in its GPTK row lets \
+        the switch turn on in the same Apply.
 
         Cuvee adds a load command for its own library to CrossOver's ntdll.so, signed again, and \
         puts a second library for D3DMetal beside it. No file of D3DMetal changes. Both libraries \

@@ -48,8 +48,9 @@ public struct RayTracing: Sendable, Hashable, CoversBottles {
 extension RayTracing {
     static let noD3DMetal = "This CrossOver has no D3DMetal, where the crash happens. \(installNewest)"
     static let tooOld = "This CrossOver's D3DMetal is too old for this fix. \(installNewest)"
-    /// The newest, as not every release of 4 takes the fix.
-    private static let installNewest = "Install the newest Game Porting Toolkit 4 to use this."
+    /// The newest, as not every release of 4 takes the fix. A GPTK install
+    /// queued lets the switch turn on in the same Apply.
+    private static let installNewest = "Queue the newest Game Porting Toolkit 4 in the GPTK row to turn this on."
     private static let canTurnOff = "You can turn it off."
 
     static func whole(_ why: LeftOut) -> String {
