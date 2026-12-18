@@ -347,11 +347,10 @@ cpu-dylib:
 # Apple's two files and ask getenv (crates/cuvee-cpu-shim/check): what each is
 # told, and that the program and its environment never see it.
 #
-# The HUD part is checked with a stand-in for Wine's Mac driver, loaded after
-# Metal lists the GPUs and MTL_HUD_ENABLED is set, as in a launcher app, and in
-# the orders where Metal loads its HUD itself or loads none
-# (crates/cuvee-cpu-shim/check/hud.c). Where Metal loads no HUD even when the
-# variable is set at start, what that leaves unchecked is said.
+# A launcher app's cache folder is checked in a made-up cache folder: with
+# Metal's folder set aside and its place held by an empty file or nothing,
+# the library puts it back whatever cuvee.conf says; anything else in its
+# place, or no variable, leaves both as they are.
 [doc("Checks that each part of the built libraries runs only when asked to.")]
 check-cpu-dylib: cpu-dylib
     #!/usr/bin/env bash
@@ -397,27 +396,49 @@ check-cpu-dylib: cpu-dylib
             echo "$processor, ray tracing, $case: $told"
         fi
     }
-    # Runs the HUD program as processor $1 in the order $2, beside a cuvee.conf
-    # that says $3, or none when it is "none". Metal's HUD must end loaded
-    # when $4 is 1, and the library must have loaded it when $5 is "library".
-    hud() {
-        rm -f "$folder/cuvee.conf"
-        if [ "$3" != none ]; then printf "$3" > "$folder/cuvee.conf"; fi
-        got="$(/usr/bin/arch "-$1" /usr/bin/env -u MTL_HUD_ENABLED CUVEE_TRACE=1 DYLD_INSERT_LIBRARIES="$folder/library" \
-            "$folder/hud" "$folder/winemac.so" "$2" 2> "$folder/err")" || got="exit $?"
-        by=metal
-        if grep -q "^cuvee: loading Metal's HUD from /" "$folder/err"; then by=library; fi
-        if [ "$got" != "hud:$4" ] || { [ "$4" = 1 ] && [ "$by" != "$5" ]; }; then
-            echo "$1, HUD, $2, cuvee.conf $3: $got by $by, not hud:$4 by $5" >&2
+    # Runs the check program as processor $1 beside a cuvee.conf that says
+    # $2, or none when it is "none", after making Metal's folder in a
+    # made-up cache folder as $3 says: "kept" sets it aside, holding a file,
+    # "kept-empty" sets it aside empty, "none" keeps nothing, and then the
+    # place holds "stand-in", an empty file, "data", a file with data,
+    # "folder", Metal's folder put back already by another start's library,
+    # or "nothing". $4 is the variable, "held" or "none". The folders must
+    # end as $5 says, and the library's trace say $6 when it is given.
+    held() {
+        rm -rf "$folder/cache" "$folder/cuvee.conf"
+        if [ "$2" != none ]; then printf "$2" > "$folder/cuvee.conf"; fi
+        place="$folder/cache/app.id/com.apple.metal"
+        mkdir -p "$folder/cache/app.id"
+        case "$3" in
+            kept,*) mkdir "$place.cuvee"; echo shaders > "$place.cuvee/functions.data" ;;
+            kept-empty,*) mkdir "$place.cuvee" ;;
+        esac
+        case "$3" in
+            *,stand-in) : > "$place" ;;
+            *,data) echo data > "$place" ;;
+            *,folder) mkdir "$place"; echo shaders > "$place/functions.data" ;;
+        esac
+        variable=()
+        if [ "$4" = held ]; then variable=("CUVEE_METAL_HELD=$place"); fi
+        /usr/bin/arch "-$1" /usr/bin/env "${variable[@]}" CUVEE_TRACE=1 DYLD_INSERT_LIBRARIES="$folder/library" \
+            {{metal_check}} > /dev/null 2> "$folder/err" || true
+        got=""
+        for path in "$place" "$place.cuvee"; do
+            if [ -d "$path" ]; then got+="folder($(ls "$path" | tr '\n' ' '))"
+            elif [ -s "$path" ]; then got+="data"
+            elif [ -f "$path" ]; then got+="empty"
+            else got+="none"; fi
+            got+=" "
+        done
+        if [ "$got" != "$5 " ] || { [ -n "${6:-}" ] && ! grep -qF "$6" "$folder/err"; }; then
+            echo "$1, cache folder, cuvee.conf $2, $3, variable $4: $got, not $5" >&2
             cat "$folder/err" >&2
             problems=1
         else
-            echo "$1, HUD, $2, cuvee.conf $3: $got${5:+ by $5}"
+            echo "$1, cache folder, cuvee.conf $2, $3, variable $4: $got"
         fi
     }
     both=(-arch x86_64 -arch arm64 -Wall -Werror)
-    clang "${both[@]}" crates/cuvee-cpu-shim/check/hud.c -o "$folder/hud"
-    clang "${both[@]}" -dynamiclib crates/cuvee-cpu-shim/check/winemac.c -o "$folder/winemac.so"
     stand_in() { clang "${both[@]}" -dynamiclib crates/cuvee-cpu-shim/check/asker.c -install_name "$2" -o "$folder/$1" "${@:3}"; }
     clang "${both[@]}" crates/cuvee-cpu-shim/check/ask.c -o "$folder/ask"
     stand_in shared @rpath/libd3dshared.dylib
@@ -462,16 +483,14 @@ check-cpu-dylib: cpu-dylib
         rm "$front"
         asked "$processor" "no library" "shared d3dmetal other" "$nobody"
         on='shader_cache_mib=10240\n'
-        if [ "$(/usr/bin/arch "-$processor" /usr/bin/env MTL_HUD_ENABLED=1 "$folder/hud" "$folder/winemac.so" at-start 2> /dev/null)" != hud:1 ]; then
-            echo "$processor: the HUD part is not checked, as Metal loads no HUD here"
-            continue
-        fi
-        hud "$processor" launcher "$on" 1 library
-        hud "$processor" launcher 'cpu_features=on\n' 1 library
-        hud "$processor" launcher none 0
-        hud "$processor" at-start "$on" 1 metal
-        hud "$processor" no-variable "$on" 0
-        hud "$processor" before-gpus "$on" 0
+        held "$processor" "$on" kept,stand-in held "folder(functions.data ) none"
+        held "$processor" "$on" kept-empty,nothing held "folder() none"
+        held "$processor" none kept,stand-in held "folder(functions.data ) none"
+        held "$processor" "$on" kept,data held "data folder(functions.data )"
+        held "$processor" "$on" kept,stand-in none "empty folder(functions.data )"
+        held "$processor" "$on" none,stand-in held "empty none"
+        held "$processor" "$on" none,folder held "folder(functions.data ) none" \
+            "cuvee: Metal's cache folder left: no folder was kept beside it"
     done
     exit "$problems"
 
