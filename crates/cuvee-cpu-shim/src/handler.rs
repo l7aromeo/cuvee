@@ -171,6 +171,16 @@ fn processor_number() -> u64 {
     cpu as u64
 }
 
+/// A value from the system's random source, as RDSEED gives one, or `None`
+/// when the source gave none.
+fn random_seed() -> Option<u64> {
+    let mut seed = [0u8; 8];
+    // SAFETY: getentropy writes at most the 8 bytes it is given, into a live
+    // local; it is a system call, safe in a signal handler.
+    let status = unsafe { libc::getentropy(seed.as_mut_ptr().cast(), seed.len()) };
+    (status == 0).then(|| u64::from_ne_bytes(seed))
+}
+
 /// The handler for SIGILL, SIGSEGV, SIGBUS and SIGTRAP.
 pub(crate) extern "C" fn handle(signal: i32, info: *mut libc::siginfo_t, context: *mut c_void) {
     let uc = context.cast::<libc::ucontext_t>();
@@ -203,6 +213,20 @@ fn on_illegal(
         Illegal::ProcessorNumber { register, len } => {
             if let Some(slot) = gpr_mut(&mut mc.__ss, register) {
                 *slot = processor_number();
+            }
+            mc.__ss.__rip = mc.__ss.__rip.wrapping_add(len);
+            RAN.fetch_add(1, Ordering::Relaxed);
+        }
+        Illegal::Seed {
+            register,
+            width,
+            len,
+        } => {
+            let rflags = mc.__ss.__rflags;
+            if let Some(slot) = gpr_mut(&mut mc.__ss, register) {
+                let (value, rflags) = fault::seeded(*slot, rflags, width, random_seed());
+                *slot = value;
+                mc.__ss.__rflags = rflags;
             }
             mc.__ss.__rip = mc.__ss.__rip.wrapping_add(len);
             RAN.fetch_add(1, Ordering::Relaxed);

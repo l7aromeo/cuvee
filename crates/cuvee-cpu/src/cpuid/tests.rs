@@ -92,11 +92,14 @@ fn stops_once_there_are_too_many() {
 }
 
 #[test]
-fn announces_the_four_features() {
+fn announces_the_six_features() {
     let mut t = table();
     let before = t.clone();
     announce(&mut t).expect("announced");
-    assert_eq!(read_row(&t, 7), [0, 1 << 23 | 1 << 24, 1 << 22, 0]);
+    assert_eq!(
+        read_row(&t, 7),
+        [0, 1 << 18 | 1 << 23 | 1 << 24, 1 << 22, 1 << 14]
+    );
     assert_eq!(read_row(&t, 9), [0, 0, 1 << 8, 0]);
     for row in (0..ROWS).filter(|r| ![7, 9].contains(r)) {
         assert_eq!(read_row(&t, row), read_row(&before, row), "row {row}");
@@ -114,9 +117,25 @@ fn announcing_keeps_other_bits_and_is_idempotent() {
     assert_eq!(t, once);
     assert_eq!(
         read_row(&t, 7),
-        [0, 0x128 | 1 << 23 | 1 << 24, 1 | 1 << 22, 2]
+        [
+            0,
+            0x128 | 1 << 18 | 1 << 23 | 1 << 24,
+            1 | 1 << 22,
+            2 | 1 << 14
+        ]
     );
     assert_eq!(read_row(&t, 9), [3, 4, 0x21 | 1 << 8, 0x2810_0800]);
+}
+
+/// Under Rosetta REP MOVSB is slower than a 16-byte SSE2 loop at every size,
+/// so a program told of ERMS or FSRM would pick the slower copy.
+#[test]
+fn erms_and_fsrm_stay_unannounced() {
+    let mut t = table();
+    announce(&mut t).expect("announced");
+    let leaf7 = read_row(&t, 7);
+    assert_eq!(leaf7[1] & 1 << 9, 0, "ERMS");
+    assert_eq!(leaf7[3] & 1 << 4, 0, "FSRM");
 }
 
 #[test]

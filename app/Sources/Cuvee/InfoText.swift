@@ -150,7 +150,7 @@ enum InfoText {
 
         With Fill in CPU features Rosetta lacks turned on, Cuvee adds a load command for its own \
         library to CrossOver's Intel ntdll.so, signed again, so every Wine program of an Intel bottle \
-        loads it. The library announces CLFLUSHOPT, PREFETCHW, CLWB and RDPID, runs the few \
+        loads it. The library announces CLFLUSHOPT, PREFETCHW, CLWB, RDPID, RDSEED and SERIALIZE, runs the few \
         instructions Rosetta lacks, reports faults as Windows does and makes hardware breakpoints \
         fire. Each instruction it runs costs about 18 µs, and a breakpoint makes the code on its \
         page slow. Arm bottles are not affected.

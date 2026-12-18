@@ -51,6 +51,9 @@ exclude_re = [
     # bits, nor do iced's two "no usage list" options, so `|` and `^` join
     # them the same way.
     ': replace \| with \^ in dr6_value$',
+    # fault::seeded joins a 16-bit seed to the register's upper 48 bits, and
+    # CF to RFLAGS with RDSEED's flags cleared: neither pair shares a bit.
+    ': replace \| with \^ in seeded$',
     'crates/cuvee-cpu/src/insn\.rs:.*: replace \| with \^$',
     # insn::prepare only builds the decoder's tables before a signal handler
     # needs them; without it the first decode builds them, with the same
