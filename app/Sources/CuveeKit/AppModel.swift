@@ -1377,6 +1377,16 @@ public final class AppModel {
         return plannedGPTKJobs + plannedDXMTJobs + identity + switches
     }
 
+    /// The GPTK version Apply would install into `runner`, as Apple's
+    /// listing writes it; nil where it installs none, as while signed out.
+    func gptkInstalled(into runner: Runner) -> String? {
+        for case .installGPTK(let version?, _, let runners, _, _, _) in plannedGPTKJobs
+        where runners.contains(runner.path) {
+            return version.version
+        }
+        return nil
+    }
+
     /// One GPTK install per version the ticked runners get, in the order
     /// they are listed. Each bottle takes the GPTK of the CrossOver whose
     /// page it was ticked on: with that CrossOver's job when it has one and
@@ -2287,6 +2297,23 @@ public final class AppModel {
         }
     }
 
+    /// The runner whose ray tracing fix `job` turns on but which waited on
+    /// a GPTK install that `jobs`, this run, holds none of or that did not
+    /// finish; nil for any other job, which runs.
+    private func waitedOnGPTK(_ job: Job, in jobs: [Job]) -> URL? {
+        guard case .setRayTracing(let path, true) = job,
+            let runner = runners.first(where: { $0.path == path }), rayTracingWaitsOnGPTK(runner)
+        else { return nil }
+        let installs = jobs.contains {
+            if case .installGPTK(_?, _, let runners, _, _, _) = $0 { runners.contains(path) } else { false }
+        }
+        guard installs else { return path }
+        switch results[ResultKey(.gptk, path)] {
+        case .done?, .unchanged?, .partlyDone?: return nil
+        case .refused?, .failed?, .cancelled?, nil: return path
+        }
+    }
+
     /// True for an outcome that left the row as it was with its change
     /// still to do: cancelled, or refused until App Management is granted.
     static func leftToDo(_ outcome: Outcome) -> Bool {
@@ -2460,6 +2487,14 @@ public final class AppModel {
                     results[rowKey(section, target, of: job, restoredOn: page)] = .cancelled
                     reportedRows.append(rowKey(section, target, of: job, restoredOn: page))
                 }
+                continue
+            }
+            if let waited = waitedOnGPTK(job, in: jobs) {
+                // The fix needed the D3DMetal that install would bring;
+                // without it the engine is not asked.
+                appendLog("\(name(of: waited)): \(Self.rayTracingWaitedOnGPTK)")
+                results[rowKey(section, waited, of: job, restoredOn: page)] = .refused(Self.rayTracingWaitedOnGPTK)
+                reportedRows.append(rowKey(section, waited, of: job, restoredOn: page))
                 continue
             }
             runJobs[index].state = .running

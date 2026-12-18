@@ -589,11 +589,12 @@ final class GameCompatibilityTests: UITestCase {
 
     // MARK: - Fix ray tracing crashes
 
-    static let installGPTK = "Install the newest Game Porting Toolkit 4 to use this."
+    static let installGPTK = "Queue the newest Game Porting Toolkit 4 in the GPTK row to turn this on."
 
     /// rayTracingNeedsGptk: CrossOver Preview has no D3DMetal, and
-    /// CrossOver's is too old for the fix. Neither switch can be turned, and
-    /// each line says why and what to install.
+    /// CrossOver's is too old for the fix. With no GPTK install queued,
+    /// neither switch can be turned, and each line says why and what to
+    /// queue.
     func testWithoutAD3DMetalThatTakesTheFixTheSwitchSaysWhatToInstall() throws {
         let app = try launchListed(["--sample=rayTracingNeedsGptk"], runners: [Self.crossOver, Self.preview])
         for (runner, why) in [

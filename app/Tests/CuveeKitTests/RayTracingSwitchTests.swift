@@ -14,10 +14,19 @@ private let preview = Sample.crossOverPreview
 /// The sample engine whose CrossOver Preview holds the ray tracing fix a
 /// test puts there, which a job writes.
 private final class FixDisk: PatchEngine {
-    let inner = PreviewEngine(scenario: .typical, stepDelay: .zero)
+    let inner: PreviewEngine
     let fix: Mutex<RayTracing>
+    /// Whether a GPTK install fails, as a download that breaks off does.
+    let gptkFails: Bool
+    /// Every job asked of it, in order.
+    let ran = Mutex<[Job]>([])
 
-    init(_ fix: RayTracing) { self.fix = Mutex(fix) }
+    init(_ fix: RayTracing, gptkFails: Bool = false, licence: PreviewEngine.LicenceAnswer = .none) {
+        // A GPTK with a licence to ask about is one not installed yet.
+        inner = PreviewEngine(scenario: licence == .none ? .typical : .fresh, stepDelay: .zero, licence: licence)
+        self.fix = Mutex(fix)
+        self.gptkFails = gptkFails
+    }
 
     func listRunners() async throws -> [Runner] { try await inner.listRunners().map(changed) }
     func inspectRunner(at url: URL) async throws -> Runner { changed(try await inner.inspectRunner(at: url)) }
@@ -27,7 +36,32 @@ private final class FixDisk: PatchEngine {
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
         await inner.listGPTKVersions(session: session)
     }
+    func isKept(_ version: GPTKVersion) async -> Bool { await inner.isKept(version) }
+    func fetchGPTK(_ version: GPTKVersion, session: AppleSession, cancellation: Cancellation)
+        -> AsyncThrowingStream<JobEvent, any Error>
+    {
+        inner.fetchGPTK(version, session: session, cancellation: cancellation)
+    }
+    func gptkLicence(_ version: GPTKVersion) async throws -> GPTKLicence { try await inner.gptkLicence(version) }
+    func agreeGPTKLicence(_ version: GPTKVersion, build: String) async throws {
+        try await inner.agreeGPTKLicence(version, build: build)
+    }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
+        ran.withLock { $0.append(job) }
+        if case .installGPTK = job, gptkFails {
+            return AsyncThrowingStream { stream in
+                for target in job.targets { stream.yield(.finished(target: target, .failed(downloadBroke))) }
+                stream.finish()
+            }
+        }
+        if case .setRayTracing(let runner, true) = job, fix.withLock({ $0.unavailable != nil }) {
+            // As the engine does, a D3DMetal that can't take the fix is
+            // refused with why, and nothing is written.
+            return AsyncThrowingStream { stream in
+                stream.yield(.finished(target: runner, .refused(engineTooOld)))
+                stream.finish()
+            }
+        }
         if case .setRayTracing(_, let on) = job { fix.withLock { $0.state = on ? .patched : .original } }
         return inner.run(job)
     }
@@ -49,6 +83,28 @@ private func loaded(_ fix: RayTracing) async -> (AppModel, FixDisk) {
     await model.refresh()
     return (model, disk)
 }
+
+/// Signed in to Apple, as a GPTK install needs, with Apple listing
+/// `versions`.
+@MainActor
+private func signedIn(
+    _ fix: RayTracing, gptkFails: Bool = false, licence: PreviewEngine.LicenceAnswer = .none
+) async -> (AppModel, FixDisk) {
+    let disk = FixDisk(fix, gptkFails: gptkFails, licence: licence)
+    let session = AppleSession(
+        cookies: [SessionCookie(name: "myacinfo", value: "x", domain: ".apple.com")], signedInAt: .distantPast)
+    let model = AppModel(
+        engine: disk, sessionStore: MemorySessionStore(session), termsStore: MemoryTermsStore(accepted: true),
+        isSampleData: true)
+    await model.refresh()
+    return (model, disk)
+}
+
+private let downloadBroke = "The download broke off."
+/// The engine's refusal where the D3DMetal installed can't take the fix.
+private let engineTooOld =
+    "this CrossOver's D3DMetal is too old for this fix, so nothing was changed. "
+    + "Install the newest Game Porting Toolkit 4 to use this fix."
 
 @MainActor
 private func runner(_ model: AppModel, _ path: URL = preview) throws -> Runner {
@@ -115,7 +171,7 @@ func whereItReachesNoBottleOneLineSaysWhy(_ intel: RayTracing.Cover, _ arm: RayT
 /// A D3DMetal that can't take the fix says which one can.
 @Test(arguments: [RayTracing.noD3DMetal, RayTracing.tooOld])
 func aD3DMetalInTheWaySaysWhatToInstall(_ line: String) {
-    #expect(line.hasSuffix(" Install the newest Game Porting Toolkit 4 to use this."))
+    #expect(line.hasSuffix(" Queue the newest Game Porting Toolkit 4 in the GPTK row to turn this on."))
 }
 
 @Test(arguments: [
@@ -152,6 +208,132 @@ func aD3DMetalInTheWaySaysWhatToInstall(_ line: String) {
     #expect(jobs(model).isEmpty)
     #expect(model.switchWarnings(.rayTracing, for: found).isEmpty)
     #expect(model.hasRestore(runner: found, in: .rayTracing) == (state != .original))
+}
+
+// MARK: - Queued with the GPTK it needs
+
+/// Each kind of bottle the fix can't reach yet, for want of a D3DMetal.
+private let wantsD3DMetal: [(RayTracing.Cover, RayTracing.Cover)] = [
+    (tooOld, tooOld), (noD3DMetal, noD3DMetal), (noD3DMetal, .absent), (tooOld, noD3DMetal),
+]
+
+/// A GPTK install queued in the same Apply lets the switch turn on; Apply
+/// installs GPTK first, then the fix, which then reaches its bottles.
+@Test(arguments: wantsD3DMetal)
+@MainActor func aQueuedGPTKInstallLetsTheSwitchTurnOn(_ intel: RayTracing.Cover, _ arm: RayTracing.Cover)
+    async throws
+{
+    let (model, disk) = await signedIn(RayTracing(state: .original, intel: intel, arm: arm))
+    model.setSelected(true, preview, in: .gptk)
+    let version = try #require(model.chosenGPTKVersion(for: try runner(model))?.version)
+    #expect(model.switchHint(.rayTracing, for: try runner(model)) == nil)
+    model.setSwitchShown(true, .rayTracing, for: try runner(model))
+    #expect(
+        model.queuedNote(of: preview, in: .rayTracing)
+            == "Queued to run games without NVIDIA's opacity micromaps, once GPTK \(version) is installed.")
+    let planned = model.plannedJobs().map(AppModel.section(of:))
+    let gptk = try #require(planned.firstIndex(of: .gptk))
+    #expect(planned.firstIndex(of: .rayTracing).map { gptk < $0 } == true)
+    // The install brings a D3DMetal the fix reaches.
+    disk.put(RayTracing(state: .original))
+    await model.apply()
+    #expect(model.results[ResultKey(.gptk, preview)] == .done)
+    #expect(model.results[ResultKey(.rayTracing, preview)] == .done)
+}
+
+/// The engine still judges the D3DMetal installed: one that can't take the
+/// fix refuses it with why, and nothing is written.
+@Test @MainActor func aGPTKInstalledWhoseD3DMetalCantTakeTheFixEndsWithTheEnginesReason() async throws {
+    let (model, disk) = await signedIn(RayTracing(state: .original, intel: tooOld, arm: tooOld))
+    model.setSelected(true, preview, in: .gptk)
+    model.setSwitchShown(true, .rayTracing, for: try runner(model))
+    await model.apply()
+    #expect(model.results[ResultKey(.gptk, preview)] == .done)
+    #expect(model.results[ResultKey(.rayTracing, preview)] == .refused(engineTooOld))
+    #expect(disk.ran.withLock { $0 }.contains(.setRayTracing(runner: preview, on: true)))
+    #expect(try runner(model).rayTracing?.state == .original)
+}
+
+/// With no GPTK install queued, or none that can run, the switch is held
+/// and says to queue one.
+@Test(arguments: [true, false])
+@MainActor func withoutAGPTKInstallQueuedTheSwitchIsHeld(_ hasSession: Bool) async throws {
+    let fix = RayTracing(state: .original, intel: tooOld, arm: tooOld)
+    let (model, _) = hasSession ? await signedIn(fix) : await loaded(fix)
+    // Signed in, none is queued; signed out, one queued can't install.
+    if !hasSession { model.setSelected(true, preview, in: .gptk) }
+    #expect(model.switchHint(.rayTracing, for: try runner(model)) == RayTracing.tooOld)
+    model.setSwitchShown(true, .rayTracing, for: try runner(model))
+    #expect(jobs(model).isEmpty)
+}
+
+/// Where the GPTK install does not finish, the fix waits on it: the engine
+/// is never asked, and the row and the Log say why.
+@Test @MainActor func whereTheGPTKInstallFailsTheFixWaitsAndSaysSo() async throws {
+    let (model, disk) = await signedIn(RayTracing(state: .original, intel: tooOld, arm: tooOld), gptkFails: true)
+    model.setSelected(true, preview, in: .gptk)
+    model.setSwitchShown(true, .rayTracing, for: try runner(model))
+    await model.apply()
+    #expect(model.results[ResultKey(.gptk, preview)] == .failed(downloadBroke))
+    #expect(model.results[ResultKey(.rayTracing, preview)] == .refused(AppModel.rayTracingWaitedOnGPTK))
+    #expect(!disk.ran.withLock { $0 }.contains(.setRayTracing(runner: preview, on: true)))
+    #expect(model.log.contains { $0.text.hasSuffix(AppModel.rayTracingWaitedOnGPTK) })
+}
+
+/// Where the run leaves the GPTK install out, as when its licence is not
+/// agreed to, the fix waits on it as well.
+@Test @MainActor func whereTheRunLeavesTheGPTKInstallOutTheFixWaitsAndSaysSo() async throws {
+    let (model, disk) = await signedIn(RayTracing(state: .original, intel: tooOld, arm: tooOld), licence: .asks)
+    model.setSelected(true, preview, in: .gptk)
+    model.setSwitchShown(true, .rayTracing, for: try runner(model))
+    await model.apply()
+    await model.answerGPTKLicence(agreed: false, to: try #require(model.gptkLicenceQuestion))
+    #expect(model.results[ResultKey(.gptk, preview)] == nil)
+    #expect(model.results[ResultKey(.rayTracing, preview)] == .refused(AppModel.rayTracingWaitedOnGPTK))
+    #expect(!disk.ran.withLock { $0 }.contains(.setRayTracing(runner: preview, on: true)))
+}
+
+/// A GPTK install an earlier run finished is not this run's: where this
+/// run leaves its own out, the fix still waits.
+@Test @MainActor func aGPTKInstallOfAnEarlierRunDoesNotCountForThisOne() async throws {
+    let (model, disk) = await signedIn(RayTracing(state: .original, intel: tooOld, arm: tooOld), licence: .asks)
+    model.setSelected(true, preview, in: .gptk)
+    await model.apply()
+    await model.answerGPTKLicence(agreed: true, to: try #require(model.gptkLicenceQuestion))
+    #expect(model.results[ResultKey(.gptk, preview)] == .done)
+    model.pickGPTKVersion(Sample.gptkVersions[1].id, for: try runner(model))
+    model.setSwitchShown(true, .rayTracing, for: try runner(model))
+    await model.apply()
+    await model.answerGPTKLicence(agreed: false, to: try #require(model.gptkLicenceQuestion))
+    #expect(model.results[ResultKey(.rayTracing, preview)] == .refused(AppModel.rayTracingWaitedOnGPTK))
+    #expect(!disk.ran.withLock { $0 }.contains(.setRayTracing(runner: preview, on: true)))
+}
+
+/// Taking the GPTK install out of the queue takes the switch out with it
+/// and holds it again.
+@Test @MainActor func theSwitchLeavesTheQueueWithTheGPTKInstallItWaitedOn() async throws {
+    let (model, _) = await signedIn(RayTracing(state: .original, intel: tooOld, arm: tooOld))
+    model.setSelected(true, preview, in: .gptk)
+    model.setSwitchShown(true, .rayTracing, for: try runner(model))
+    #expect(jobs(model).count == 1)
+    model.setSelected(false, preview, in: .gptk)
+    #expect(jobs(model).isEmpty)
+    #expect(!model.switchShown(.rayTracing, for: try runner(model)))
+    #expect(model.switchHint(.rayTracing, for: try runner(model)) == RayTracing.tooOld)
+}
+
+/// A file Cuvee doesn't know holds the switch as before: an install would
+/// not make it known.
+@Test(arguments: [(unknownD3DMetal, tooOld), (noRoom, noD3DMetal), (tooOld, unknownFile)])
+@MainActor func aFileOfAnUnknownBuildHoldsTheSwitchWhateverIsQueued(
+    _ intel: RayTracing.Cover, _ arm: RayTracing.Cover
+) async throws {
+    let fix = RayTracing(state: .original, intel: intel, arm: arm)
+    let (model, _) = await signedIn(fix)
+    model.setSelected(true, preview, in: .gptk)
+    #expect(model.switchHint(.rayTracing, for: try runner(model)) == fix.unavailable)
+    model.setSwitchShown(true, .rayTracing, for: try runner(model))
+    #expect(jobs(model).isEmpty)
 }
 
 @Test(arguments: [
