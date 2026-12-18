@@ -38,6 +38,7 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p cuvee-core -p cuvee-ffi --lib -- -D warnings
     cargo clippy -p cuvee-cpu-shim --target {{cpu_dylib_target}} --all-targets -- -D warnings
+    cargo clippy -p cuvee-ngx-shim --target {{ngx_dll_target}} --all-targets -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items
     cargo machete
 
@@ -278,6 +279,9 @@ cpu_dylib_target := "x86_64-apple-darwin"
 # The target of the same library for CrossOver's arm64 Wine.
 arm_dylib_target := "aarch64-apple-darwin"
 
+# The NGX layer is a Windows DLL: games in both kinds of bottle are x86_64.
+ngx_dll_target := "x86_64-pc-windows-gnu"
+
 # Where `just cpu-dylib` leaves what it builds, by the names the app carries.
 cpu_dylib := "target/shim/cuvee.dylib"
 arm_dylib := "target/shim/cuvee-arm64.dylib"
@@ -493,6 +497,74 @@ check-cpu-dylib: cpu-dylib
             "cuvee: Metal's cache folder left: no folder was kept beside it"
     done
     exit "$problems"
+
+# The DirectX Shader Compiler the NGX layer's shaders are compiled with: its
+# release tag, and the commit `dxc --version` reports for it. Microsoft ships
+# no macOS build, so `just dxc` builds it here.
+dxc_tag := "v1.10.2611"
+dxc_commit := "b6a4228f"
+dxc_dir := "target/dxc"
+dxc := dxc_dir / "build/bin/dxc"
+
+# The frame generator's shaders, and their entry points in recording order
+# (cuvee_ngx::dxil::Pass).
+ngx_shaders := "crates/cuvee-ngx/shaders"
+ngx_passes := "clear splat_depth splat_index resolve fill composite"
+
+# Builds the DirectX Shader Compiler from its source at dxc_tag into
+# target/dxc, and leaves a build it already made as it is. Needs CMake and
+# Ninja. The clone is about 250 MB and the build takes a few minutes; nothing
+# else needs it, so only a change to the shaders does.
+[doc("Builds the DirectX Shader Compiler the NGX layer's shaders need.")]
+dxc:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src="{{dxc_dir}}/src"
+    if [ ! -d "$src/.git" ]; then
+        git clone --depth 1 --branch {{dxc_tag}} --recurse-submodules --shallow-submodules \
+            https://github.com/microsoft/DirectXShaderCompiler.git "$src"
+    fi
+    commit="$(git -C "$src" rev-parse --short=8 HEAD)"
+    if [ "$commit" != "{{dxc_commit}}" ]; then
+        echo "$src is at $commit, not {{dxc_tag}}'s {{dxc_commit}}: remove {{dxc_dir}} and run again" >&2
+        exit 1
+    fi
+    cmake -S "$src" -B "{{dxc_dir}}/build" -G Ninja -C "$src/cmake/caches/PredefinedParams.cmake" \
+        -DCMAKE_BUILD_TYPE=Release -DLLVM_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF \
+        -DSPIRV_BUILD_TESTS=OFF -DHLSL_INCLUDE_TESTS=OFF > /dev/null
+    ninja -C "{{dxc_dir}}/build" dxc
+    "{{dxc}}" --version
+
+# Compiles each of the generator's passes into the folder given. The
+# compiler signs each container, which D3DMetal requires.
+_ngx-compile folder: dxc
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! "{{dxc}}" --version | grep -q "{{dxc_commit}}"; then
+        echo "{{dxc}} is not {{dxc_tag}} ({{dxc_commit}})" >&2
+        exit 1
+    fi
+    for pass in {{ngx_passes}}; do
+        "{{dxc}}" -T cs_6_0 -E "$pass" -HV 2021 -O3 -Fo "{{folder}}/$pass.dxil" "{{ngx_shaders}}/interp.hlsl" > /dev/null
+    done
+
+# Compiles the generator's shaders into the DXIL committed beside them, after
+# a change to interp.hlsl.
+[doc("Compiles the NGX layer's shaders into the DXIL it embeds.")]
+ngx-shaders: (_ngx-compile ngx_shaders)
+
+# Fails unless the committed DXIL is what interp.hlsl compiles to.
+[doc("Checks that the NGX layer's DXIL matches its shader source.")]
+check-ngx-shaders:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    folder="$(mktemp -d)"
+    trap 'rm -rf "$folder"' EXIT
+    just _ngx-compile "$folder"
+    for pass in {{ngx_passes}}; do
+        cmp "$folder/$pass.dxil" "{{ngx_shaders}}/$pass.dxil"
+    done
+    echo "the DXIL in {{ngx_shaders}} matches interp.hlsl"
 
 # Where `just gst-plugin` leaves the plugin, one file for both processors,
 # and what checking it needs. Its work folder keeps the tarballs it is built

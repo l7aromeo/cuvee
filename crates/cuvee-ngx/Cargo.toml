@@ -1,0 +1,11 @@
+[package]
+name = "cuvee-ngx"
+description = "What Cuvee's NGX layer decides, and the frame generator's compiled shaders, as plain safe Rust."
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

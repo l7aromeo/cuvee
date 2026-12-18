@@ -12,8 +12,10 @@ test_tool = "nextest"
 # it carries out is cuvee-cpu's, which is mutation-tested. `just
 # check-cpu-dylib` checks on the built libraries which parts run.
 # cuvee-d3dmetal-shim likewise only carries out what cuvee-d3dmetal decides,
-# and needs Apple's D3DMetal to run at all.
-exclude_globs = ["crates/uniffi-bindgen/**", "crates/cuvee-cpu-shim/**", "crates/cuvee-d3dmetal-shim/**"]
+# and needs Apple's D3DMetal to run at all. cuvee-ngx-shim carries out what
+# cuvee-ngx decides inside Wine; its D3D12 work is checked by the harness test
+# against D3DMetal, outside cargo-mutants' reach.
+exclude_globs = ["crates/uniffi-bindgen/**", "crates/cuvee-cpu-shim/**", "crates/cuvee-d3dmetal-shim/**", "crates/cuvee-ngx-shim/**"]
 exclude_re = [
     # net::tls::Tls has a Debug only because ureq's Transport requires one.
     # ureq prints it in its own debug logging alone, which Cuvee never turns

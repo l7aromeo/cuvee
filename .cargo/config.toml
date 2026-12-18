@@ -4,3 +4,8 @@
 # would be a dylib outside the app bundle, so every build compiles AWS-LC
 # from source and links it into the engine.
 AWS_LC_SYS_USE_SYSTEM = "0"
+
+# The NGX layer is a Windows DLL built on the Mac: MinGW-w64's linker
+# (Homebrew's mingw-w64) links it.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
