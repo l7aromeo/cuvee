@@ -9,4 +9,6 @@
 //! Everything here is safe code on values and bytes. `cuvee-ngx-shim`
 //! holds the DLL's exports and the D3D12 calls.
 
+pub mod dxgi;
 pub mod dxil;
+pub mod generator;
