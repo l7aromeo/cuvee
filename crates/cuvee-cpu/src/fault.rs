@@ -86,6 +86,56 @@ pub enum Illegal {
     ProcessorNumber { register: usize, len: u64 },
     /// Report `fault` for the operand at `operand` instead.
     Raise { fault: Fault, operand: u64 },
+    /// Put a seed from the system's random source in general-purpose
+    /// register `register`, `width` of it, and continue `len` bytes on:
+    /// [`seeded`] gives the register and RFLAGS.
+    Seed {
+        register: usize,
+        width: SeedWidth,
+        len: u64,
+    },
+}
+
+/// The destination width of RDSEED.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedWidth {
+    /// 16 bits: the register's upper 48 bits stay.
+    Word,
+    /// 32 bits: the register's upper half is cleared, as for every 32-bit
+    /// write in 64-bit mode.
+    Dword,
+    /// All 64 bits.
+    Qword,
+}
+
+/// RFLAGS' carry flag, which says RDSEED's value is valid.
+const CARRY: u64 = 1;
+
+/// The RFLAGS bits RDSEED writes: CF (bit 0), PF (bit 2), AF (bit 4), ZF
+/// (bit 6), SF (bit 7) and OF (bit 11).
+const SEED_FLAGS: u64 = 0x08d5;
+
+/// The bits of a 32-bit register.
+const LOW_32: u64 = 0xffff_ffff;
+
+/// The bits of a 16-bit register.
+const LOW_16: u64 = 0xffff;
+
+/// The register and RFLAGS after RDSEED (SDM p1845-1846), from the
+/// register's value `old`, `rflags`, and `seed`, the system's random value,
+/// or `None` when it gave none. With a seed the destination holds it and CF
+/// is 1; without one the destination is 0 and CF is 0, which tells the
+/// program to try again. OF, SF, ZF, AF and PF are 0 either way.
+#[must_use]
+pub fn seeded(old: u64, rflags: u64, width: SeedWidth, seed: Option<u64>) -> (u64, u64) {
+    let value = seed.unwrap_or(0);
+    let register = match width {
+        SeedWidth::Word => old & !LOW_16 | value & LOW_16,
+        SeedWidth::Dword => value & LOW_32,
+        SeedWidth::Qword => value,
+    };
+    let carry = if seed.is_some() { CARRY } else { 0 };
+    (register, rflags & !SEED_FLAGS | carry)
 }
 
 /// Decides what to do with the illegal-instruction fault Rosetta raised at
@@ -100,6 +150,11 @@ pub enum Illegal {
 ///   but #UD for a LOCK prefix, which does not decode: skip it.
 /// - RDPID (SDM p1837) reads the processor number into a 64-bit
 ///   register, the number Wine's `NtGetCurrentProcessorNumber` gives.
+/// - RDSEED (SDM p1845-1846) reads a random value into a 16-, 32- or 64-bit
+///   register: see [`seeded`].
+/// - SERIALIZE (SDM p1911) waits for earlier instructions and stores to
+///   finish. The trip through the signal handler already does, so it is
+///   skipped. Its forms with an F2 or F3 prefix are other instructions.
 #[must_use]
 pub fn on_illegal(
     bytes: &[u8],
@@ -111,7 +166,22 @@ pub fn on_illegal(
     };
     let len = instruction.len() as u64;
     match instruction.code() {
-        Code::Cldemote_m8 => Illegal::Skip { len },
+        Code::Cldemote_m8 | Code::Serialize => Illegal::Skip { len },
+        Code::Rdseed_r16 | Code::Rdseed_r32 | Code::Rdseed_r64 => {
+            let width = match instruction.code() {
+                Code::Rdseed_r16 => SeedWidth::Word,
+                Code::Rdseed_r32 => SeedWidth::Dword,
+                _ => SeedWidth::Qword,
+            };
+            match insn::gpr_index(instruction.op0_register()) {
+                Some(register) => Illegal::Seed {
+                    register,
+                    width,
+                    len,
+                },
+                None => Illegal::NotOurs,
+            }
+        }
         Code::Rdpid_r64 => match insn::gpr_index(instruction.op0_register()) {
             Some(register) => Illegal::ProcessorNumber { register, len },
             None => Illegal::NotOurs,

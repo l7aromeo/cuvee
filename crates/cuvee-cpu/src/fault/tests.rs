@@ -221,3 +221,111 @@ fn other_faults_stay_as_they_are() {
     assert_eq!(corrected_trap(trap::STACK, NON_CANONICAL), None);
     assert_eq!(corrected_trap(trap::GENERAL, NON_CANONICAL), None);
 }
+
+#[test]
+fn rdseed_names_its_register_and_width() {
+    let cases: [(&[u8], usize, SeedWidth); 5] = [
+        // rdseed ax
+        (&[0x66, 0x0f, 0xc7, 0xf8], 0, SeedWidth::Word),
+        // rdseed eax
+        (&[0x0f, 0xc7, 0xf8], 0, SeedWidth::Dword),
+        // rdseed rax
+        (&[0x48, 0x0f, 0xc7, 0xf8], 0, SeedWidth::Qword),
+        // rdseed r9d
+        (&[0x41, 0x0f, 0xc7, 0xf9], 9, SeedWidth::Dword),
+        // rdseed r9
+        (&[0x49, 0x0f, 0xc7, 0xf9], 9, SeedWidth::Qword),
+    ];
+    for (bytes, register, width) in cases {
+        assert_eq!(
+            on_illegal(bytes, &registers(0), never_asked),
+            Illegal::Seed {
+                register,
+                width,
+                len: bytes.len() as u64
+            },
+            "{bytes:02x?}"
+        );
+    }
+}
+
+#[test]
+fn locked_rdseed_is_not_ours() {
+    let got = on_illegal(&[0xf0, 0x0f, 0xc7, 0xf8], &registers(0), never_asked);
+    assert_eq!(got, Illegal::NotOurs);
+}
+
+#[test]
+fn the_same_opcode_with_a_memory_operand_is_not_ours() {
+    // vmptrst [rax]: 0F C7 /7 with a memory operand.
+    let got = on_illegal(&[0x0f, 0xc7, 0x38], &registers(0), never_asked);
+    assert_eq!(got, Illegal::NotOurs);
+}
+
+#[test]
+fn serialize_is_skipped() {
+    let got = on_illegal(&[0x0f, 0x01, 0xe8], &registers(0), never_asked);
+    assert_eq!(got, Illegal::Skip { len: 3 });
+}
+
+#[test]
+fn serialize_with_a_prefix_is_another_instruction_and_not_ours() {
+    // setssbsy, xsusldtrk, and a locked serialize.
+    for bytes in [
+        [0xf3, 0x0f, 0x01, 0xe8],
+        [0xf2, 0x0f, 0x01, 0xe8],
+        [0xf0, 0x0f, 0x01, 0xe8],
+    ] {
+        assert_eq!(
+            on_illegal(&bytes, &registers(0), never_asked),
+            Illegal::NotOurs,
+            "{bytes:02x?}"
+        );
+    }
+}
+
+/// Every RFLAGS bit RDSEED leaves alone set, with every arithmetic flag it
+/// writes set too: CF, PF, AF, ZF, SF and OF.
+const OTHER_FLAGS: u64 = 0x0020_0602;
+const ARITHMETIC_FLAGS: u64 = 0x08d5;
+const CF: u64 = 1;
+
+#[test]
+fn a_seed_fills_the_register_and_sets_only_cf() {
+    let old = 0x1111_2222_3333_4444;
+    let seed = 0xaaaa_bbbb_cccc_dddd;
+    let flags = OTHER_FLAGS | ARITHMETIC_FLAGS;
+    assert_eq!(
+        seeded(old, flags, SeedWidth::Qword, Some(seed)),
+        (seed, OTHER_FLAGS | CF)
+    );
+}
+
+#[test]
+fn a_32_bit_seed_clears_the_upper_half() {
+    let got = seeded(u64::MAX, 0, SeedWidth::Dword, Some(0xaaaa_bbbb_cccc_dddd));
+    assert_eq!(got, (0xcccc_dddd, CF));
+}
+
+#[test]
+fn a_16_bit_seed_keeps_the_upper_48_bits() {
+    let got = seeded(
+        0x1111_2222_3333_4444,
+        0,
+        SeedWidth::Word,
+        Some(0xaaaa_bbbb_cccc_dddd),
+    );
+    assert_eq!(got, (0x1111_2222_3333_dddd, CF));
+}
+
+#[test]
+fn without_a_seed_the_destination_is_zero_and_every_flag_clear() {
+    let old = 0x1111_2222_3333_4444;
+    let flags = OTHER_FLAGS | ARITHMETIC_FLAGS;
+    assert_eq!(seeded(old, flags, SeedWidth::Qword, None), (0, OTHER_FLAGS));
+    assert_eq!(seeded(old, flags, SeedWidth::Dword, None), (0, OTHER_FLAGS));
+    assert_eq!(
+        seeded(old, flags, SeedWidth::Word, None),
+        (0x1111_2222_3333_0000, OTHER_FLAGS)
+    );
+}
