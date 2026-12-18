@@ -591,7 +591,7 @@ func everyErrorTheWindowActsOnKeepsItsCaseAndSentence(
     (.patchedUnsigned, .patchedUnsigned),
     (.patchedEarlierIdentity, .patchedEarlierIdentity),
     (.partlyPatched, .partlyPatched),
-    (.unrecognised(reason: "unknown bytes"), .unrecognised(reason: "unknown bytes")),
+    (.unrecognised(reason: "unknown bytes", site: nil), .unrecognised(reason: "unknown bytes")),
     (.ownValues(keys: ["DXMT_ENABLE_NVEXT"]), .ownValues(keys: ["DXMT_ENABLE_NVEXT"])),
     (.reverted, .reverted),
 ])
@@ -1149,7 +1149,8 @@ func theCPUStateComesAcrossAsTheEngineSummedItUp(_ summary: PatchSummary, _ stat
 func anNtdllTheEngineDoesNotKnowReadsAsTheLineOfAnUnsupportedPart(_ reason: String, _ line: String) {
     let ntdll = FileReport(
         label: "ntdll.so (x86_64)", path: "/Apps/CrossOver.app/Contents/SharedSupport/lib/wine/x86_64-unix/ntdll.so",
-        before: .unrecognised(reason: reason), after: .unrecognised(reason: reason), outcome: .unchanged)
+        before: .unrecognised(reason: reason, site: nil), after: .unrecognised(reason: reason, site: nil),
+        outcome: .unchanged)
     let library = FileReport(
         label: "cuvee.dylib", path: "/Apps/CrossOver.app/Contents/SharedSupport/lib/wine/x86_64-unix/cuvee.dylib",
         before: .missing, after: .missing, outcome: .unchanged)
@@ -1202,7 +1203,7 @@ private func olderSwitchRunner(wineloader: [FileReport] = [], launcherEnv: [File
         // As the engine sums them: an unread file makes it unsupported.
         for file in files {
             switch file.after {
-            case .unrecognised(let reason), .anotherVersion(let reason):
+            case .unrecognised(let reason, _), .anotherVersion(let reason):
                 return report(.unsupported(reason: "\(file.label): \(reason)"), files: files)
             default: continue
             }
@@ -1215,40 +1216,52 @@ private func olderSwitchRunner(wineloader: [FileReport] = [], launcherEnv: [File
     return runner
 }
 
-private func switchFile(_ label: String, unknown reason: String?) -> FileReport {
-    switchFile(label, reason.map { FileState.unrecognised(reason: $0) } ?? .original)
+/// A file of the switch the engine does not know for `reason`, at `site`
+/// where it names one; nil `reason` stands for one as shipped.
+private func switchFile(_ label: String, unknown reason: String?, site: String? = nil) -> FileReport {
+    switchFile(label, reason.map { FileState.unrecognised(reason: $0, site: site) } ?? .original)
 }
 
 private func switchFile(_ label: String, _ state: FileState) -> FileReport {
     FileReport(label: label, path: "/Apps/CrossOver.app/file", before: state, after: state, outcome: .unchanged)
 }
 
-/// The line names the file as the other parts do. A reason about the shape
-/// of the code gets plain words; one that is a sentence already stays.
+/// The line names the file as the other parts do. A patch site the engine
+/// names gets plain words, whatever its reason says; without one the
+/// engine's sentence stays, even one that starts with the site's name.
 @Test(arguments: [
     (
-        "ntdll.so (x86_64)", "WINELOADER: not found in the file",
+        "ntdll.so (x86_64)", "WINELOADER: not found in the file", "WINELOADER",
         "ntdll.so (x86_64): not supported yet, left as shipped. Its WINELOADER entry is not one Cuvee knows."
     ),
     (
-        "dbghelp.dll (arm64)", "WINELOADER: found 3 times, so which one to patch is unknown",
+        "dbghelp.dll (arm64)",
+        "WINELOADER: found 2 times, so which one to patch is unknown; WINELOADER: not found in the file",
+        "WINELOADER",
         "dbghelp.dll (arm64): not supported yet, left as shipped. Its WINELOADER entry is not one Cuvee knows."
     ),
     (
-        "ntdll.so (x86_64)", "it loads cuvee.dylib in a way Cuvee never writes",
+        "dbghelp.dll (arm64)", "WINELOADER: not found in the file; the file is not a Windows DLL", nil,
+        "dbghelp.dll (arm64): not supported yet, left as shipped. "
+            + "WINELOADER: not found in the file; the file is not a Windows DLL."
+    ),
+    (
+        "ntdll.so (x86_64)", "it loads cuvee.dylib in a way Cuvee never writes", nil,
         "ntdll.so (x86_64): not supported yet, left as shipped. It loads cuvee.dylib in a way Cuvee never writes."
     ),
     (
-        "bin/wine (WINELOADER)", "the line that starts Wine was not found",
+        "bin/wine (WINELOADER)", "the line that starts Wine was not found", nil,
         "bin/wine: not supported yet, left as shipped. The line that starts Wine was not found."
     ),
     (
-        "bin/wine (WINELOADER)", "it holds `# Cuvee: one` away from where Cuvee writes it",
+        "bin/wine (WINELOADER)", "it holds `# Cuvee: one` away from where Cuvee writes it", nil,
         "bin/wine: not supported yet, left as shipped. It holds `# Cuvee: one` away from where Cuvee writes it."
     ),
 ])
-func aFileTheWineloaderSwitchDoesNotKnowReadsAsAnUnsupportedPart(_ label: String, _ reason: String, _ line: String) {
-    let files = [switchFile("ntdll.so (arm64)", unknown: nil), switchFile(label, unknown: reason)]
+func aFileTheWineloaderSwitchDoesNotKnowReadsAsAnUnsupportedPart(
+    _ label: String, _ reason: String, _ site: String?, _ line: String
+) {
+    let files = [switchFile("ntdll.so (arm64)", unknown: nil), switchFile(label, unknown: reason, site: site)]
     let mapped = BackendEngine.runner(olderSwitchRunner(wineloader: files))
     #expect(mapped.wineloader == .unsupported(reason: line))
     #expect(mapped.launcherEnv == .original)
@@ -1479,7 +1492,7 @@ func whyABottleCannotGetTheFixComesAcross(_ engine: RayTracingCover, _ app: Cuve
 
 // MARK: - The video decoder
 
-private let decoderUnknown = FileState.unrecognised(reason: "the engine knows no build of this file")
+private let decoderUnknown = FileState.unrecognised(reason: "the engine knows no build of this file", site: nil)
 
 /// The report of one build of CrossOver's video decoder in `state`.
 private func decoder(_ build: String, _ state: FileState) -> FileReport {

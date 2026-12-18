@@ -126,6 +126,9 @@ pub enum FileState {
     Reverted,
     Unrecognised {
         reason: String,
+        /// The patch site no known build was found at; none when the file
+        /// is unknown for any other reason.
+        site: Option<String>,
     },
     /// Holds Cuvee's lines as another version of Cuvee wrote them, which
     /// this version can't change.
@@ -145,7 +148,9 @@ impl From<core::FileState> for FileState {
             core::FileState::PartlyPatched => FileState::PartlyPatched,
             core::FileState::OwnValues { keys } => FileState::OwnValues { keys },
             core::FileState::Reverted => FileState::Reverted,
-            core::FileState::Unrecognised { reason } => FileState::Unrecognised { reason },
+            core::FileState::Unrecognised { reason, site } => {
+                FileState::Unrecognised { reason, site }
+            }
             core::FileState::AnotherVersion { reason } => FileState::AnotherVersion { reason },
         }
     }

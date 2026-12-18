@@ -2008,7 +2008,7 @@ mod tests {
         for (build, sites) in d3dmetal_builds() {
             let text = d3dmetal_text(build, 0, 0);
             let twice = d3dmetal_image_with(build, &[text.clone(), text].concat(), 0);
-            let FileState::Unrecognised { reason } = Inspection::of(twice, &sites).state else {
+            let FileState::Unrecognised { reason, .. } = Inspection::of(twice, &sites).state else {
                 panic!("{build:?}: code found twice was accepted");
             };
             assert!(reason.contains("found 2 times"), "{build:?}: {reason}");
@@ -2154,7 +2154,7 @@ mod tests {
                 "neither the original",
             ),
         ] {
-            let FileState::Unrecognised { reason } = Inspection::of(data, &sites).state else {
+            let FileState::Unrecognised { reason, .. } = Inspection::of(data, &sites).state else {
                 panic!("{what} was taken for 4.0b4");
             };
             assert!(reason.contains(why), "{what}: {reason}");
@@ -2190,7 +2190,7 @@ mod tests {
             testing::d3dmetal_x86_64_image(D3dmetalBuild::V4b4, 0, 0),
             testing::d3dmetal_arm64_image(&[text.clone(), text].concat(), 0),
         ]);
-        let FileState::Unrecognised { reason } = Inspection::of(data, &sites).state else {
+        let FileState::Unrecognised { reason, .. } = Inspection::of(data, &sites).state else {
             panic!("arm64 code found twice was accepted");
         };
         assert!(reason.contains("in its arm64 slice"), "{reason}");

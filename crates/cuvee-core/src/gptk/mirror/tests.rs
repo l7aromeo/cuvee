@@ -450,9 +450,7 @@ fn a_record_cuvee_did_not_write_stops_everything() {
         "{} is not a record Cuvee wrote",
         bottle.mirror.record.display()
     );
-    let unrecognised = FileState::Unrecognised {
-        reason: reason.clone(),
-    };
+    let unrecognised = FileState::unrecognised(reason.clone());
     assert_eq!(bottle.mirror.state(NVAPI), unrecognised);
     let report = bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
     assert_eq!(
@@ -476,7 +474,7 @@ fn a_record_that_cannot_be_read_stops_everything() {
     fs::create_dir_all(&bottle.mirror.record).unwrap();
     let state = bottle.mirror.state(NVAPI);
     assert!(
-        matches!(&state, FileState::Unrecognised { reason } if reason.contains("could not be read")),
+        matches!(&state, FileState::Unrecognised { reason, .. } if reason.contains("could not be read")),
         "{state:?}"
     );
     let report = bottle.mirror(NVAPI, &bottle.source(NVAPI, &ours(1)));
@@ -636,9 +634,7 @@ fn a_record_naming_no_known_mirror_stops_everything() {
         bottle.write_record(&text);
         assert_eq!(
             bottle.mirror.state(NVAPI),
-            FileState::Unrecognised {
-                reason: reason.clone()
-            },
+            FileState::unrecognised(reason.clone()),
             "{text}"
         );
     }

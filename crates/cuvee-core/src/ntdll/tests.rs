@@ -54,7 +54,7 @@ fn state(n: &Ntdll, part: Part) -> FileState {
 
 fn reason(state: FileState) -> String {
     match state {
-        FileState::Unrecognised { reason } => reason,
+        FileState::Unrecognised { reason, .. } => reason,
         other => panic!("expected an unsupported build, got {other:?}"),
     }
 }
@@ -433,6 +433,29 @@ fn an_unknown_wineloader_entry_leaves_the_cpu_part_working() {
     assert_eq!(set(&n, Part::CpuFeatures, true).outcome, Outcome::Patched);
     set(&n, Part::CpuFeatures, false);
     assert_eq!(fs::read(&n.installed).unwrap(), original);
+}
+
+#[test]
+fn an_unknown_wineloader_entry_names_its_site() {
+    let original = ntdll_with(b"WINELOADERX", &text(&layout_27()));
+    let (_dir, n) = with(&original);
+    let FileState::Unrecognised { site, .. } = state(&n, Part::Wineloader) else {
+        panic!("judged an unknown WINELOADER entry");
+    };
+    assert_eq!(site.as_deref(), Some("WINELOADER"));
+}
+
+#[test]
+fn unknown_cpu_code_names_no_site() {
+    let original = ntdll_with(crate::wineloader::NAME, &text_of(&[vec![0x90; 32]]));
+    let (_dir, n) = with(&original);
+    assert_eq!(
+        state(&n, Part::CpuFeatures),
+        FileState::Unrecognised {
+            reason: UNKNOWN_CONTEXT_CODE.into(),
+            site: None,
+        }
+    );
 }
 
 #[test]

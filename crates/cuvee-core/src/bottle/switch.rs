@@ -109,7 +109,7 @@ impl Switch {
                 keys: vec![self.kind.key.to_owned()],
             },
             Err(_) if !self.dir.join(CONFIG_FILE).exists() => FileState::Missing,
-            Err(reason) => FileState::Unrecognised { reason },
+            Err(reason) => FileState::unrecognised(reason),
         }
     }
 
@@ -155,7 +155,7 @@ impl Switch {
             FileState::Missing => Outcome::Refused {
                 reason: format!("{} does not exist", self.dir.join(CONFIG_FILE).display()),
             },
-            FileState::Unrecognised { reason } => Outcome::Refused {
+            FileState::Unrecognised { reason, .. } => Outcome::Refused {
                 reason: reason.clone(),
             },
             _ => Outcome::Unchanged,

@@ -192,7 +192,7 @@ impl Inspection {
                         }
                         _ => site.label.to_owned(),
                     };
-                    return Inspection::unrecognised(data, format!("{place}: {reason}"));
+                    return Inspection::missed(data, format!("{place}: {reason}"), site.label);
                 }
             }
         }
@@ -214,14 +214,16 @@ impl Inspection {
     pub(crate) fn of_layouts(data: Vec<u8>, layouts: &[Vec<Site>]) -> Inspection {
         let mut known = Vec::new();
         let mut reasons = Vec::new();
+        let mut sites_missed = Vec::new();
         for (index, sites) in layouts.iter().enumerate() {
             let inspection = Inspection::of(data.clone(), sites);
             match &inspection.state {
                 // Layouts that miss the same way say so once.
-                FileState::Unrecognised { reason } => {
+                FileState::Unrecognised { reason, site } => {
                     if !reasons.contains(reason) {
                         reasons.push(reason.clone());
                     }
+                    sites_missed.push(site.clone());
                 }
                 _ => known.push(Inspection {
                     layout: index,
@@ -234,15 +236,45 @@ impl Inspection {
             0 if reasons.is_empty() => {
                 Inspection::unrecognised(data, "the engine knows no build of this file".into())
             }
-            0 => Inspection::unrecognised(data, reasons.join("; ")),
+            0 => {
+                // A site is named only where every layout missed at it.
+                let site = sites_missed
+                    .first()
+                    .cloned()
+                    .flatten()
+                    .filter(|first| sites_missed.iter().all(|s| s.as_ref() == Some(first)));
+                Inspection::with_state(
+                    data,
+                    FileState::Unrecognised {
+                        reason: reasons.join("; "),
+                        site,
+                    },
+                )
+            }
             _ => Inspection::unrecognised(data, MORE_THAN_ONE_BUILD.into()),
         }
     }
 
     fn unrecognised(data: Vec<u8>, reason: String) -> Inspection {
+        Inspection::with_state(data, FileState::unrecognised(reason))
+    }
+
+    /// A file none of whose known builds holds `site` where it is looked
+    /// for.
+    fn missed(data: Vec<u8>, reason: String, site: &str) -> Inspection {
+        Inspection::with_state(
+            data,
+            FileState::Unrecognised {
+                reason,
+                site: Some(site.to_owned()),
+            },
+        )
+    }
+
+    fn with_state(data: Vec<u8>, state: FileState) -> Inspection {
         Inspection {
             data,
-            state: FileState::Unrecognised { reason },
+            state,
             located: Vec::new(),
             lengths: Vec::new(),
             layout: 0,
@@ -275,7 +307,7 @@ impl Inspection {
     /// The form every site holds, checked in the order of [`Held`], or why
     /// the binary is unrecognised.
     pub(crate) fn held(&self) -> Result<Held, &str> {
-        if let FileState::Unrecognised { reason } = &self.state {
+        if let FileState::Unrecognised { reason, .. } = &self.state {
             return Err(reason);
         }
         let all = |holds: &dyn Fn(&Located) -> bool| self.located.iter().all(holds);
@@ -622,7 +654,7 @@ impl Target {
         match self.load(&self.installed.binary) {
             Ok(Some(i)) => self.judge(&i, signer),
             Ok(None) => FileState::Missing,
-            Err(reason) => FileState::Unrecognised { reason },
+            Err(reason) => FileState::unrecognised(reason),
         }
     }
 
@@ -653,9 +685,7 @@ impl Target {
                 Outcome::Unchanged,
             ))),
             Err(reason) => {
-                let state = FileState::Unrecognised {
-                    reason: reason.clone(),
-                };
+                let state = FileState::unrecognised(reason.clone());
                 Err(Box::new(self.report(
                     state.clone(),
                     state,
@@ -686,7 +716,7 @@ pub(crate) fn apply(target: &Target, signer: &dyn Signer) -> FileReport {
     let outcome = match &before {
         // Only a script holds another version's lines; either way it is
         // never written.
-        FileState::Unrecognised { reason } | FileState::AnotherVersion { reason } => {
+        FileState::Unrecognised { reason, .. } | FileState::AnotherVersion { reason } => {
             Outcome::Refused {
                 reason: format!("{reason}. This build is not supported, so it was left untouched."),
             }
@@ -885,9 +915,11 @@ fn kept_already(target: &Target, installed: &Inspection) -> Result<bool, Outcome
                 Ok(()) => Ok(true),
                 Err(_) => refused("holds the original of another build".to_owned()),
             },
-            FileState::Unrecognised { reason } | FileState::AnotherVersion { reason } => refused(
-                format!("is no build Cuvee knows ({reason}) and may be another build's original"),
-            ),
+            FileState::Unrecognised { reason, .. } | FileState::AnotherVersion { reason } => {
+                refused(format!(
+                    "is no build Cuvee knows ({reason}) and may be another build's original"
+                ))
+            }
             // Patched bytes, in part or with an earlier identity: no
             // original, so this build's replaces it. An inspection never
             // reads as PatchedUnsigned, which only the installed file's
@@ -990,7 +1022,7 @@ pub(crate) fn restore(target: &Target, signer: &dyn Signer) -> FileReport {
     };
     let before = target.judge(&installed, signer);
     let outcome = match &before {
-        FileState::Unrecognised { reason } | FileState::AnotherVersion { reason } => {
+        FileState::Unrecognised { reason, .. } | FileState::AnotherVersion { reason } => {
             Outcome::Refused {
                 reason: format!(
                     "{reason}. The installed file is a build this engine does not know, so it was left untouched."

@@ -414,8 +414,10 @@ impl Folder {
             })
         };
         match &seen.ntdll.state {
-            FileState::Unrecognised { reason } if reason == NO_ROOM => return Some(Unfit::NoRoom),
-            FileState::Unrecognised { reason } => return unknown(ntdll, reason),
+            FileState::Unrecognised { reason, .. } if reason == NO_ROOM => {
+                return Some(Unfit::NoRoom);
+            }
+            FileState::Unrecognised { reason, .. } => return unknown(ntdll, reason),
             _ => {}
         }
         if let Some(why) = self.library().unfit(&seen.library) {
@@ -483,7 +485,7 @@ impl Folder {
         if let Some(reason) = self.ntdll.refusal(changes, signer) {
             return Some(Refusal::Ntdll(reason));
         }
-        if let FileState::Unrecognised { reason } = self.library().state(signer) {
+        if let FileState::Unrecognised { reason, .. } = self.library().state(signer) {
             return Some(Refusal::Library(format!(
                 "{reason}, so nothing was changed."
             )));
@@ -643,20 +645,14 @@ impl Dylib<'_> {
         let data = match fs::read(self.installed) {
             Ok(data) => data,
             Err(e) => {
-                return FileState::Unrecognised {
-                    reason: format!("it could not be read: {e}"),
-                };
+                return FileState::unrecognised(format!("it could not be read: {e}"));
             }
         };
         if !self.is_in(&data) {
-            return FileState::Unrecognised {
-                reason: NOT_OURS.into(),
-            };
+            return FileState::unrecognised(NOT_OURS.into());
         }
         let Some(bundled) = self.bundled() else {
-            return FileState::Unrecognised {
-                reason: NOTHING_TO_COMPARE.into(),
-            };
+            return FileState::unrecognised(NOTHING_TO_COMPARE.into());
         };
         // Signing the installed copy may have added a signature command
         // the app's copy lacks, which the comparison sets aside.
@@ -670,7 +666,7 @@ impl Dylib<'_> {
     /// Why it cannot go in where its place holds `state`, as a clause.
     fn unfit(&self, state: &FileState) -> Option<String> {
         match state {
-            FileState::Unrecognised { reason } => Some(reason.clone()),
+            FileState::Unrecognised { reason, .. } => Some(reason.clone()),
             _ if self.bundled().is_none() => Some(NOT_BUNDLED.into()),
             _ => None,
         }
