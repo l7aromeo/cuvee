@@ -34,7 +34,7 @@ fn put(plugin: &Plugin, data: &[u8]) {
 
 fn reason(state: &FileState) -> &str {
     match state {
-        FileState::Unrecognised { reason } => reason,
+        FileState::Unrecognised { reason, .. } => reason,
         other => panic!("not unrecognised: {other:?}"),
     }
 }

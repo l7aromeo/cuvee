@@ -197,7 +197,7 @@ impl Mirror {
         }
         let record = match self.read_record() {
             Ok(record) => record,
-            Err(reason) => return FileState::Unrecognised { reason },
+            Err(reason) => return FileState::unrecognised(reason),
         };
         let Some(written) = record.get(dll) else {
             return FileState::Original;
@@ -275,7 +275,7 @@ impl Mirror {
             FileState::Missing => Outcome::Refused {
                 reason: format!("{} does not exist", self.system32.display()),
             },
-            FileState::Unrecognised { reason } => Outcome::Refused {
+            FileState::Unrecognised { reason, .. } => Outcome::Refused {
                 reason: reason.clone(),
             },
             _ => match self.try_mirror(dll, source, root, copier) {

@@ -1627,7 +1627,7 @@ impl Engine {
                 continue;
             };
             let state = patch::status(&target, self.signer.as_ref());
-            if let crate::report::FileState::Unrecognised { reason } = &state.before {
+            if let crate::report::FileState::Unrecognised { reason, .. } = &state.before {
                 sink.log(&format!("{}: left out, {reason}", folder.dir.display()));
                 continue;
             }

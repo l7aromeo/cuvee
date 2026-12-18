@@ -155,9 +155,7 @@ impl Judged {
                     LeftOut::UnknownFile { reason, .. } => reason.clone(),
                     why => why.reason(),
                 };
-                std::array::from_fn(|_| FileState::Unrecognised {
-                    reason: reason.clone(),
-                })
+                std::array::from_fn(|_| FileState::unrecognised(reason.clone()))
             }
         };
         Judged {
@@ -205,9 +203,7 @@ fn states_on(folder: &Folder, seen: &Seen, signer: &dyn Signer) -> [FileState; 3
             ..
         }) => FileState::Patched,
         Written::Absent => FileState::Original,
-        Written::Unreadable(reason) => FileState::Unrecognised {
-            reason: reason.clone(),
-        },
+        Written::Unreadable(reason) => FileState::unrecognised(reason.clone()),
         Written::AsCuvee(_) | Written::Otherwise(_) => FileState::PartlyPatched,
     };
     [

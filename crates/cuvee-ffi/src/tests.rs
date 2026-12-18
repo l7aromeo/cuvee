@@ -1149,6 +1149,20 @@ fn another_versions_lines_cross_as_their_own_state() {
 }
 
 #[test]
+fn an_unknown_file_crosses_with_the_site_it_missed_at() {
+    assert_eq!(
+        FileState::from(core::FileState::Unrecognised {
+            reason: "WINELOADER: not found".into(),
+            site: Some("WINELOADER".into()),
+        }),
+        FileState::Unrecognised {
+            reason: "WINELOADER: not found".into(),
+            site: Some("WINELOADER".into()),
+        }
+    );
+}
+
+#[test]
 fn a_mirrored_file_something_replaced_crosses_as_reverted() {
     assert_eq!(
         FileState::from(core::FileState::Reverted),

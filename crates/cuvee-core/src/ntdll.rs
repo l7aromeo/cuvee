@@ -154,10 +154,12 @@ enum Held {
     /// Some of the part's edits and not others.
     Mixed,
     /// The part cannot be placed in this build: the reason as a clause,
-    /// and what was found, for the Log.
+    /// what was found, for the Log, and the patch site no known build was
+    /// found at, where that is why.
     Unknown {
         reason: String,
         detail: String,
+        site: Option<String>,
     },
 }
 
@@ -211,10 +213,11 @@ impl Reading {
         let wineloader_sites = crate::wineloader::ntdll();
         let inspection = Inspection::of(original.clone(), &wineloader_sites);
         let (wineloader, wineloader_at) = match &inspection.state {
-            FileState::Unrecognised { reason } => (
+            FileState::Unrecognised { reason, site } => (
                 Held::Unknown {
                     reason: reason.clone(),
                     detail: String::new(),
+                    site: site.clone(),
                 },
                 None,
             ),
@@ -239,6 +242,7 @@ impl Reading {
                 Held::Unknown {
                     reason: NOT_UNDER_ROSETTA.into(),
                     detail: String::new(),
+                    site: None,
                 },
                 None,
             ),
@@ -247,7 +251,11 @@ impl Reading {
             Held::Present
         } else {
             match room_refusal(&original, arch) {
-                Some((reason, detail)) => Held::Unknown { reason, detail },
+                Some((reason, detail)) => Held::Unknown {
+                    reason,
+                    detail,
+                    site: None,
+                },
                 None => Held::Absent,
             }
         };
@@ -335,6 +343,7 @@ fn read_cpu_sites(original: &mut [u8]) -> (Held, Option<(Layout, Vec<Found>)>) {
                 Held::Unknown {
                     reason: UNKNOWN_CONTEXT_CODE.into(),
                     detail,
+                    site: None,
                 },
                 None,
             );
@@ -659,12 +668,9 @@ impl Ntdll {
         let (state, note) = match reading {
             Ok(None) => (FileState::Missing, None),
             Ok(Some(reading)) => match reading.held(part) {
-                Held::Absent if reading.edited() && !self.has_original(&reading) => (
-                    FileState::Unrecognised {
-                        reason: NOT_KEPT.into(),
-                    },
-                    None,
-                ),
+                Held::Absent if reading.edited() && !self.has_original(&reading) => {
+                    (FileState::unrecognised(NOT_KEPT.into()), None)
+                }
                 Held::Absent => (FileState::Original, None),
                 Held::Present => (
                     if signer.verify(&self.installed).is_ok() {
@@ -675,14 +681,19 @@ impl Ntdll {
                     None,
                 ),
                 Held::Mixed => (FileState::PartlyPatched, None),
-                Held::Unknown { reason, detail } => (
+                Held::Unknown {
+                    reason,
+                    detail,
+                    site,
+                } => (
                     FileState::Unrecognised {
                         reason: reason.clone(),
+                        site: site.clone(),
                     },
                     (!detail.is_empty()).then(|| detail.clone()),
                 ),
             },
-            Err(reason) => (FileState::Unrecognised { reason }, None),
+            Err(reason) => (FileState::unrecognised(reason), None),
         };
         Look {
             state,

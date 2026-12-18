@@ -90,7 +90,7 @@ fn state(target: &Target, data: &[u8]) -> FileState {
 
 fn unrecognised(state: FileState) -> String {
     match state {
-        FileState::Unrecognised { reason } => reason,
+        FileState::Unrecognised { reason, .. } => reason,
         other => panic!("expected an unknown build, got {other:?}"),
     }
 }
@@ -204,6 +204,17 @@ fn dbghelp_names_that_only_end_in_it_are_not_the_site() {
     // A longer name beside the real one is no second copy.
     let data = dbghelp_of(AMD64, &["CX_WINELOADER", "WINELOADER"], false);
     assert_eq!(state(&t, &data), FileState::Original);
+}
+
+#[test]
+fn dbghelp_without_the_name_names_its_site() {
+    let dir = tempdir();
+    let t = target(dir.path(), "dbghelp.dll", layouts());
+    let data = dbghelp_of(AMD64, &["dbghelp", "CX_WINELOADER"], false);
+    let FileState::Unrecognised { site, .. } = state(&t, &data) else {
+        panic!("judged a dbghelp.dll without the name");
+    };
+    assert_eq!(site.as_deref(), Some("WINELOADER"));
 }
 
 #[test]

@@ -1031,27 +1031,25 @@ extension BackendEngine {
     /// The engine's name for CrossOver's launcher, which it gives with the
     /// edit it looked for in parentheses.
     private static let launcher = "bin/wine"
-    /// What the engine starts a reason with when it tells of the shape of
-    /// the code around WINELOADER, which is for the Log.
-    private static let wineloaderShape = "WINELOADER: "
-    /// The same in plain words, as the CPU switch's reason has them.
-    private static let wineloaderUnknown = "its WINELOADER entry is not one Cuvee knows"
+    /// A patch site no known build was found at, in plain words, as the
+    /// CPU switch's reason has them; the engine's own words go to the Log.
+    private static func unknownSite(_ site: String) -> String {
+        "its \(site) entry is not one Cuvee knows"
+    }
 
     /// The state of the WINELOADER or launcher switch. A file of a build
     /// Cuvee does not know reads as the one line an unsupported part has,
     /// its file named and the reason after it in plain words; a launcher
     /// holding lines another version of Cuvee wrote reads as that.
     static func olderSwitch(_ report: PatchReport) -> PatchState {
-        guard case .unsupported = report.summary, let file = unknownFiles(report.files).first
+        guard case .unsupported = report.summary, let file = report.files.first(where: \.isUnread)
         else { return state(report.summary) }
         let name = file.label.hasPrefix(launcher) ? launcher : file.label
-        switch file.state {
+        switch file.after {
         case .anotherVersion(let reason):
             return .anotherVersion(reason: UnsupportedPart.heldByAnotherVersion(name, because: reason))
-        case .unrecognised(let reason):
-            return .unsupported(
-                reason: UnsupportedPart.leftAsShipped(
-                    name, because: reason.hasPrefix(wineloaderShape) ? wineloaderUnknown : reason))
+        case .unrecognised(let reason, let site):
+            return .unsupported(reason: UnsupportedPart.leftAsShipped(name, because: site.map(unknownSite) ?? reason))
         default:
             return state(report.summary)
         }
@@ -1070,7 +1068,7 @@ extension BackendEngine {
     static func cpuFeatures(_ report: PatchReport) -> PatchState {
         guard case .unsupported = report.summary else { return state(report.summary) }
         for file in report.files {
-            if case .unrecognised(let reason) = file.after {
+            if case .unrecognised(let reason, _) = file.after {
                 let name = URL(filePath: file.path).lastPathComponent
                 return .unsupported(reason: UnsupportedPart.leftAsShipped(name, because: reason))
             }
@@ -1179,7 +1177,7 @@ extension BackendEngine {
         case .patchedUnsigned: .patchedUnsigned
         case .patchedEarlierIdentity: .patchedEarlierIdentity
         case .partlyPatched: .partlyPatched
-        case .unrecognised(let reason): .unrecognised(reason: reason)
+        case .unrecognised(let reason, _): .unrecognised(reason: reason)
         case .anotherVersion(let reason): .anotherVersion(reason: reason)
         case .ownValues(let keys): .ownValues(keys: keys)
         case .reverted: .reverted

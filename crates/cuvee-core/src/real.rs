@@ -633,7 +633,7 @@ fn signature_locator_finds_crossover_s_site_and_refuses_yaagl_s_build() {
     assert_eq!(crossover.site_ranges(), vec![0x11438..0x11438 + 86]);
 
     let yaagl = Inspection::of(fs::read(yaagl_winemac()).unwrap(), &sites);
-    let FileState::Unrecognised { reason } = yaagl.state else {
+    let FileState::Unrecognised { reason, .. } = yaagl.state else {
         panic!("accepted Yaagl's winemac.so: {:?}", yaagl.state);
     };
     assert!(reason.contains("code around it was not found"), "{reason}");

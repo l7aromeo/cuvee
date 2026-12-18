@@ -804,7 +804,7 @@ fn stage(
     let report = patch::apply(staged, work.signer);
     match (&report.before, &report.outcome) {
         (_, Outcome::Patched | Outcome::Unchanged | Outcome::Resigned) => Ok(()),
-        (FileState::Unrecognised { reason }, Outcome::Refused { .. }) => {
+        (FileState::Unrecognised { reason, .. }, Outcome::Refused { .. }) => {
             (work.log)(&format!(
                 "D3DMetal: installed without the identity, since {reason}"
             ));

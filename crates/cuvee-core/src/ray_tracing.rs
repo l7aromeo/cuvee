@@ -141,9 +141,7 @@ impl Judged {
                     LeftOut::UnknownFile { reason, .. } => reason.clone(),
                     why => why.reason(),
                 };
-                std::array::from_fn(|_| FileState::Unrecognised {
-                    reason: reason.clone(),
-                })
+                std::array::from_fn(|_| FileState::unrecognised(reason.clone()))
             }
         };
         Judged {
@@ -190,9 +188,7 @@ fn states_on(folder: &Folder, seen: &Seen, signer: &dyn Signer) -> [FileState; F
             FileState::Patched
         }
         Written::Absent => FileState::Original,
-        Written::Unreadable(reason) => FileState::Unrecognised {
-            reason: reason.clone(),
-        },
+        Written::Unreadable(reason) => FileState::unrecognised(reason.clone()),
         Written::AsCuvee(_) | Written::Otherwise(_) => FileState::PartlyPatched,
     };
     [
@@ -338,7 +334,7 @@ fn refusal(folder: &Folder, cover: &Cover) -> Refusal {
 /// Why the file D3DMetal is opened through stays as it is, when what is in
 /// its place is not Cuvee's.
 fn foreign(seen: &Seen) -> Option<Did> {
-    let FileState::Unrecognised { reason } = &seen.d3dmetal else {
+    let FileState::Unrecognised { reason, .. } = &seen.d3dmetal else {
         return None;
     };
     Some(Did {

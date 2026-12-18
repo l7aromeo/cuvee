@@ -32,12 +32,23 @@ pub enum FileState {
     /// Not a build the engine knows; it is never written.
     Unrecognised {
         reason: String,
+        /// The patch site no known build was found at; `None` when the
+        /// file is unknown for any other reason.
+        site: Option<String>,
     },
     /// Holds Cuvee's lines as another version of Cuvee wrote them, which
     /// this version can't change; it is never written.
     AnotherVersion {
         reason: String,
     },
+}
+
+impl FileState {
+    /// A file the engine does not know for a reason other than a patch
+    /// site it cannot place.
+    pub(crate) fn unrecognised(reason: String) -> FileState {
+        FileState::Unrecognised { reason, site: None }
+    }
 }
 
 /// The note on a file done again from scratch, as a ticked row asks, that
@@ -119,7 +130,7 @@ impl Report {
 
 fn summarise(files: &[FileReport]) -> Summary {
     if let Some((label, reason)) = files.iter().find_map(|f| match &f.after {
-        FileState::Unrecognised { reason } | FileState::AnotherVersion { reason } => {
+        FileState::Unrecognised { reason, .. } | FileState::AnotherVersion { reason } => {
             Some((&f.label, reason))
         }
         _ => None,
@@ -230,12 +241,7 @@ mod tests {
     #[test]
     fn unknown_build_wins_and_names_the_file() {
         use FileState::*;
-        let s = summary(&[
-            Patched,
-            Unrecognised {
-                reason: "odd".into(),
-            },
-        ]);
+        let s = summary(&[Patched, FileState::unrecognised("odd".into())]);
         assert_eq!(
             s,
             Summary::Unsupported {
