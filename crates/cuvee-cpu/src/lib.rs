@@ -7,9 +7,9 @@
 //!   leaves a few things out: it raises an illegal-instruction fault for
 //!   CLWB, RDPID, RDSEED, SERIALIZE and CLDEMOTE, reports a non-canonical
 //!   address as a page fault, does not announce some features it runs, and
-//!   has no debug registers. The library sits in front of Wine's signal handlers and
-//!   fills those gaps. Page numbers cite the PDF of Intel's Software
-//!   Developer's Manual, combined volumes.
+//!   has no debug registers. The library sits in front of Wine's signal
+//!   handlers and fills those gaps. Page numbers cite the PDF of Intel's
+//!   Software Developer's Manual, combined volumes.
 //! - The shader part, [`shader_cache`], raises the limit of what Metal keeps
 //!   of a program's compiled shaders.
 //! - The ray tracing part, [`ray_tracing`], puts Cuvee's own library in front
