@@ -167,7 +167,7 @@ fn arm_bottles_has_crossover_preview_s_launcher_as_cuvee_0_3_0_left_it() {
 }
 
 #[test]
-fn arm_bottles_has_videos_fixed_beside_an_arm64_decoder_left_as_shipped() {
+fn arm_bottles_has_videos_fixed_in_each_decoder_build_preview_ships() {
     let (_dir, engine) = built("armBottles");
     let runners = engine.runners();
     let files = |name: &str| {
@@ -179,7 +179,6 @@ fn arm_bottles_has_videos_fixed_beside_an_arm64_decoder_left_as_shipped() {
             .collect();
         (report.summary, notes)
     };
-    let left = Some("Not supported yet, left as shipped.".into());
     assert_eq!(
         files(CROSSOVER_PREVIEW),
         (
@@ -187,7 +186,7 @@ fn arm_bottles_has_videos_fixed_beside_an_arm64_decoder_left_as_shipped() {
             vec![
                 ("winegstreamer.dll (x86_64)".into(), None),
                 ("winegstreamer.dll (i386)".into(), None),
-                ("winegstreamer.dll (arm64)".into(), left),
+                ("winegstreamer.dll (arm64)".into(), None),
                 ("WMV and WMA decoder".into(), None),
                 ("bin/wine (WMV and WMA decoder)".into(), None),
             ]
@@ -231,8 +230,8 @@ fn arm_bottles_are_reached_only_by_the_crossover_with_arm_wine() {
         preview.ray_tracing,
         reaching(true, true, Some(GraphicsLayer::D3dMetal))
     );
-    // Rosetta runs Intel bottles alone. The arm64 decoder is left as
-    // shipped, but the WMV and WMA plugin reaches Arm bottles too.
+    // Rosetta runs Intel bottles alone. The arm64 decoder and the WMV and
+    // WMA plugin reach Arm bottles.
     assert_eq!(preview.cpu_features, intel);
     assert_eq!(preview.video_decoder, both);
 }

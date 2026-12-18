@@ -296,24 +296,22 @@ final class GameCompatibilityTests: UITestCase {
         XCTAssertGreaterThan(chips.frame.minY, toggle.frame.minY, "\(item.name)'s chips are not under it", line: line)
     }
 
-    /// CrossOver Preview in armBottles has an arm64 decoder Cuvee does not
-    /// know beside two it changed: the video switch reads on, a line names
-    /// the one left as shipped, and it still turns off.
-    func testADecoderLeftAsShippedIsNamedWhileTheVideoSwitchStillTurns() throws {
+    /// CrossOver Preview in armBottles has all three of its decoder builds
+    /// changed, the arm64 one too: the video switch reads on, no line names
+    /// a build left as shipped, and it turns off.
+    func testEveryDecoderBuildOfPreviewIsChangedAndTheVideoSwitchTurnsOff() throws {
         let app = try launchListed(["--sample=armBottles"], runners: Self.armBottlesRunners)
         let row = try openRow(of: Self.preview, in: app)
         let toggle = try expect(Self.videoDecoder, in: row, of: Self.preview, on: true, badge: "Patched")
-        XCTAssertTrue(toggle.isEnabled, "the arm64 decoder Cuvee does not know holds the video switch")
+        XCTAssertTrue(toggle.isEnabled, "the video switch cannot be turned")
         let left = row.descendants(matching: .any).identified(AccessibilityID.switchLeftAsShipped)
-        let words = "winegstreamer.dll (arm64): not supported yet, left as shipped."
-        XCTAssertTrue(
-            left.staticTexts.showing(words).waitForExistence(timeout: Self.timeout),
-            "no line names the decoder left as shipped")
         clickInView(toggle, in: app)
         let queued = row.descendants(matching: .any).identified(Self.videoDecoder.line).staticTexts.showing(
             "Queued to stop fixing in-game videos, putting back CrossOver's own video decoder.")
         XCTAssertTrue(queued.waitForExistence(timeout: Self.timeout), "turning the video switch off queues no line")
-        XCTAssertTrue(left.staticTexts.showing(words).exists, "the queued line replaces the one left as shipped")
+        XCTAssertFalse(
+            left.staticTexts.containing("winegstreamer.dll").exists,
+            "a line names a decoder build left as shipped")
     }
 
     func testNeitherCanBeTurnedOnABuildCuveeDoesNotKnowWhereItsFilesAreUnknown() throws {

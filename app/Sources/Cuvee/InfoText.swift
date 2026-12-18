@@ -204,10 +204,10 @@ enum InfoText {
         Other games' videos or sound are WMV or WMA, which CrossOver has no decoder for.
 
         With Fix in-game videos turned on, Cuvee changes winegstreamer.dll so the decoder lists \
-        NV12 and decodes in memory instead of Direct3D, for every Intel bottle of this CrossOver. \
-        Under DXVK and WineD3D that costs one more copy of each frame. A DLL Cuvee changes is left \
-        without CodeWeavers' signature, which no longer covers it. A build Cuvee does not support \
-        yet is left as shipped, and a line under the switch names it.
+        NV12 and decodes in memory instead of Direct3D, for every Intel and Arm bottle of this \
+        CrossOver. Under DXVK and WineD3D that costs one more copy of each frame. A DLL Cuvee \
+        changes is left without CodeWeavers' signature, which no longer covers it. A build Cuvee \
+        does not support yet is left as shipped, and a line under the switch names it.
 
         It also adds Cuvee's own WMV and WMA decoder, built from FFmpeg: one copy in Cuvee's folder \
         in your Library, which every CrossOver with the switch on shares, and a line in this \

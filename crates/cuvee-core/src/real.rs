@@ -2685,9 +2685,10 @@ fn a_copied_arm_wine_starts_with_the_library_it_is_given() {
 }
 
 /// Reads each real CrossOver's winegstreamer.dll builds and launcher in
-/// place and writes only copies of them, in a temporary folder: the x86
-/// builds take the switch, change nowhere but at its sites and come back as
-/// shipped, and the arm64 one is left alone. With a built plugin, the
+/// place and writes only copies of them, in a temporary folder: each build
+/// takes the switch, changes nowhere but at its sites, both of the arm64
+/// one's copies of the code included, and comes back as shipped. With a
+/// built plugin, the
 /// launcher's copy takes its line, which `perl -c` accepts, and gives it
 /// back, and the plugin comes and goes in the temporary home.
 #[test]
@@ -2768,13 +2769,11 @@ fn in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover() {
             checker.check(&copies.script.installed).unwrap();
         }
         for ((target, original), now) in targets.iter().zip(&before).zip(read_all()) {
-            if target.layouts.is_empty() {
-                assert!(now == *original, "{} was changed", target.label);
-                continue;
-            }
             assert!(!crate::authenticode::is_signed(&now), "{}", target.label);
             let sites = Inspection::of_layouts(now.clone(), &target.layouts).site_ranges();
-            assert_eq!(sites.len(), 4, "{}", target.label);
+            // The arm64 build holds the code twice: as arm64 and as ARM64EC.
+            let copies = if target.label.contains("arm64") { 2 } else { 1 };
+            assert_eq!(sites.len(), 4 * copies, "{}", target.label);
             assert_eq!(same_build(original, &now, &sites), Ok(()));
             // Each site changed: leaving any one out shows a difference.
             for i in 0..sites.len() {
@@ -2797,6 +2796,82 @@ fn in_game_videos_are_fixed_and_put_back_on_copies_of_each_real_crossover() {
             app.display()
         );
     }
+}
+
+/// Reads the real CrossOver's arm64 winegstreamer.dll in place and writes
+/// only a copy of it, in a temporary folder: each of its two copies of the
+/// code, arm64 and ARM64EC, holds the switch's four sites once; it changes
+/// nowhere else and comes back as shipped. Runs while the x86 builds are
+/// changed, which the test above skips.
+#[test]
+fn the_arm64_video_decoder_takes_the_switch_in_both_copies_of_its_code() {
+    use crate::patch::{self, Codesign};
+    use crate::pe::same_build;
+    let app = real_app();
+    if !have("arm64 video decoder", std::slice::from_ref(&app)) {
+        return;
+    }
+    let install = crate::crossover::inspect(&app).unwrap();
+    let dir = tempdir();
+    let paths = Paths::under_home(&dir.path().join("home"));
+    let real = install.video_decoder_files(&paths, None);
+    let Some(arm64) = real.others.iter().find(|b| b.kind == crate::Arch::Arm) else {
+        eprintln!(
+            "SKIPPED arm64 video decoder: {} has no arm64 Windows DLLs",
+            app.display()
+        );
+        return;
+    };
+    if !as_shipped("arm64 video decoder", [&*arm64.target.installed.binary]) {
+        return;
+    }
+    let copy = copied(&arm64.target, &app, dir.path());
+    let before = fs::read(&copy.installed.binary).unwrap();
+    assert!(crate::pe::Image::parse(&before).unwrap().is_arm64x());
+    assert_eq!(patch::status(&copy, &Codesign).after, FileState::Original);
+
+    let on = patch::apply(&copy, &Codesign);
+    assert_eq!(on.outcome, Outcome::Patched, "{on:#?}");
+    let now = fs::read(&copy.installed.binary).unwrap();
+    let sites = Inspection::of_layouts(now.clone(), &copy.layouts).site_ranges();
+    assert_eq!(sites.len(), 8);
+    assert_eq!(same_build(&before, &now, &sites), Ok(()));
+    for i in 0..sites.len() {
+        let mut rest = sites.clone();
+        rest.remove(i);
+        assert!(same_build(&before, &now, &rest).is_err(), "site {i}");
+    }
+    // What the changed words gate, in each copy: after the NV12 call,
+    // `cbnz w0` goes where a type other than NV12 goes; after the
+    // manager's, `tbnz w0, #31` goes to the return, calling nothing first.
+    let word = |at: usize| u32::from_le_bytes(now[at..at + 4].try_into().unwrap());
+    let target = |at: usize, bits: u32| {
+        let offset = (word(at) >> 5) & ((1 << bits) - 1);
+        let offset = ((offset << (32 - bits)) as i32) >> (32 - bits);
+        at.checked_add_signed(offset as isize * 4).unwrap()
+    };
+    for copy in sites.chunks(4) {
+        let (nv12, manager) = (copy[0].end, copy[1].end);
+        assert_eq!(word(nv12) & 0xff00_001f, 0x3500_0000, "cbnz w0");
+        let not_nv12 = nv12 + 9 * 4;
+        assert_eq!(word(not_nv12) & 0xff00_001f, 0x5400_0001, "b.ne");
+        assert_eq!(target(nv12, 19), target(not_nv12, 19));
+        assert_eq!(word(manager) & 0xfff8_001f, 0x37f8_0000, "tbnz w0, #31");
+        let back = target(manager, 14);
+        let ret = (back..back + 8 * 4)
+            .step_by(4)
+            .find(|&at| word(at) == 0xd65f_03c0)
+            .expect("a return");
+        for at in (back..ret).step_by(4) {
+            let w = word(at);
+            let call = w & 0x7c00_0000 == 0x1400_0000 || w & 0xffff_fc1f == 0xd63f_0000;
+            assert!(!call, "{w:#010x} at {at:#x} before the return");
+        }
+    }
+
+    let off = patch::restore(&copy, &Codesign);
+    assert_eq!(off.after, FileState::Original, "{off:#?}");
+    assert!(fs::read(&copy.installed.binary).unwrap() == before);
 }
 
 /// Apple's D3DMetal of GPTK 4.0 beta 4 takes Cuvee's library in front of

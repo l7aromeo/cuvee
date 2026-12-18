@@ -4,14 +4,17 @@
 use std::fs;
 use std::path::Path;
 
-use super::sites::{Block, Build, I386_26, I386_27, SECTION, X86_64_26, X86_64_27};
-use super::testing::{code, i386, signed, unknown, x86_64, x86_64_changed_in_place};
+use super::sites::{ARM64_27, Arm64Build, Build, I386_26, I386_27, X86_64_26, X86_64_27};
+use super::testing::{
+    arm64, arm64_block, code, i386, image, signed, unknown, x86_64, x86_64_changed_in_place,
+};
 use super::*;
 use crate::authenticode;
 use crate::gst_plugin::testing::launcher;
 use crate::patch::testing::FakeSigner;
 use crate::patch::{Files as Binary, Inspection, Site};
-use crate::pe::testing::{AMD64, ARM64, I386, dll};
+use crate::pattern::Pattern;
+use crate::pe::testing::{AMD64, ARM64, I386};
 use crate::report::Summary;
 use crate::script::{self, Checker, EDITS, GST_PLUGIN_EDIT_INDEX, PerlCheck};
 use crate::testing::tempdir;
@@ -27,14 +30,45 @@ fn switch(files: &Files, on: bool, signer: &FakeSigner) -> Report {
     set(files, on, signer, &PerlCheck, &none_hold)
 }
 
-/// Every build the engine knows, with its processor and its layouts.
-fn builds() -> [(&'static str, Build, u16, Vec<Vec<Site>>); 4] {
+/// The blocks of a made-up build, each byte or bit a build may change
+/// holding the given value.
+type Blocks = fn(u8) -> Vec<Vec<u8>>;
+
+/// Every build the engine knows, with its processor, its layouts and its
+/// blocks.
+fn builds() -> [(&'static str, u16, Vec<Vec<Site>>, Blocks); 5] {
     [
-        ("27 x86_64", X86_64_27, AMD64, sites::x86_64()),
-        ("26.3 x86_64", X86_64_26, AMD64, sites::x86_64()),
-        ("27 i386", I386_27, I386, sites::i386()),
-        ("26.3 i386", I386_26, I386, sites::i386()),
+        ("27 x86_64", AMD64, sites::x86_64(), |f| x86(&X86_64_27, f)),
+        ("26.3 x86_64", AMD64, sites::x86_64(), |f| {
+            x86(&X86_64_26, f)
+        }),
+        ("27 i386", I386, sites::i386(), |f| x86(&I386_27, f)),
+        ("26.3 i386", I386, sites::i386(), |f| x86(&I386_26, f)),
+        ("27 arm64", ARM64, sites::arm64(), |f| arm(&ARM64_27, f)),
     ]
+}
+
+/// The blocks of an x86 build, each free byte `free`.
+fn x86(build: &Build, free: u8) -> Vec<Vec<u8>> {
+    let byte = |&b: &u16| u8::try_from(b).unwrap_or(free);
+    build
+        .iter()
+        .map(|b| b.code.iter().map(byte).collect())
+        .collect()
+}
+
+/// The blocks of an arm64 build, each free bit of `free`.
+fn arm(build: &Arm64Build, free: u8) -> Vec<Vec<u8>> {
+    build.iter().map(|b| arm64_block(b, free)).collect()
+}
+
+/// `blocks` one after another, with filler between them as compilers
+/// leave.
+fn joined(blocks: &[Vec<u8>]) -> Vec<u8> {
+    blocks
+        .iter()
+        .flat_map(|b| [&b[..], &[0xcc; 16]].concat())
+        .collect()
 }
 
 fn target(dir: &Path, name: &str, layouts: Vec<Vec<Site>>) -> Target {
@@ -76,7 +110,7 @@ fn files(dir: &Path, x86_64: &[u8], i386: &[u8], arm64: &[u8]) -> Files {
             },
             OtherDll {
                 kind: Arch::Arm,
-                target: target(dir, "arm64", vec![]),
+                target: target(dir, "arm64", sites::arm64()),
             },
         ],
         script: Script {
@@ -93,7 +127,7 @@ fn files(dir: &Path, x86_64: &[u8], i386: &[u8], arm64: &[u8]) -> Files {
 }
 
 fn shipped(dir: &Path) -> Files {
-    files(dir, &x86_64(), &i386(), &unknown(ARM64))
+    files(dir, &x86_64(), &i386(), &arm64())
 }
 
 fn installed(files: &Files) -> Vec<Vec<u8>> {
@@ -121,26 +155,17 @@ fn unrecognised(state: &FileState) -> &str {
     }
 }
 
-/// The code of one block.
-fn block(block: &Block) -> Vec<u8> {
-    block
-        .code
-        .iter()
-        .map(|&b| u8::try_from(b).unwrap_or(0x5a))
-        .collect()
-}
-
 /// The state of a DLL for `machine` holding `code`.
 fn state(machine: u16, code: &[u8], layouts: &[Vec<Site>]) -> FileState {
-    Inspection::of_layouts(dll(machine, &[(SECTION, code)]), layouts).state
+    Inspection::of_layouts(image(machine, code), layouts).state
 }
 
 #[test]
 fn every_build_is_known_by_its_code_whatever_its_displacements_hold() {
-    for (name, build, machine, layouts) in builds() {
+    for (name, machine, layouts, blocks) in builds() {
         for free in [0x00, 0x01, 0x75, 0xff] {
             assert_eq!(
-                state(machine, &code(&build, free), &layouts),
+                state(machine, &joined(&blocks(free)), &layouts),
                 FileState::Original,
                 "{name}, {free:#x}"
             );
@@ -151,12 +176,15 @@ fn every_build_is_known_by_its_code_whatever_its_displacements_hold() {
 /// Checks that every mix of changed and shipped sites of the DLL for
 /// `machine` holding `code` is read as that mix, its sites where they were.
 fn every_mix_is_found(name: &str, machine: u16, code: &[u8], layouts: &[Vec<Site>]) {
-    let shipped = dll(machine, &[(SECTION, code)]);
+    let shipped = image(machine, code);
     let found = Inspection::of_layouts(shipped.clone(), layouts);
     let sites = &layouts[found.layout];
     let ranges = found.site_ranges();
-    assert_eq!(ranges.len(), 4, "{name}");
-    for mix in 0u8..1 << ranges.len() {
+    // Four in each copy of the code: two in the arm64 build.
+    let copies = if machine == ARM64 { 2 } else { 1 };
+    assert_eq!(ranges.len(), 4 * copies, "{name}");
+    let all = (1u16 << ranges.len()) - 1;
+    for mix in 0..=all {
         let mut data = shipped.clone();
         for (i, (range, site)) in ranges.iter().zip(sites).enumerate() {
             if mix & (1 << i) != 0 {
@@ -165,19 +193,19 @@ fn every_mix_is_found(name: &str, machine: u16, code: &[u8], layouts: &[Vec<Site
         }
         let expected = match mix {
             0 => FileState::Original,
-            0b1111 => FileState::Patched,
+            _ if mix == all => FileState::Patched,
             _ => FileState::PartlyPatched,
         };
         let now = Inspection::of_layouts(data, layouts);
-        assert_eq!(now.state, expected, "{name}, mix {mix:04b}");
-        assert_eq!(now.site_ranges(), ranges, "{name}, mix {mix:04b}");
+        assert_eq!(now.state, expected, "{name}, mix {mix:b}");
+        assert_eq!(now.site_ranges(), ranges, "{name}, mix {mix:b}");
     }
 }
 
 #[test]
 fn every_mix_of_changed_and_shipped_sites_is_still_found_once() {
-    for (name, build, machine, layouts) in builds() {
-        every_mix_is_found(name, machine, &code(&build, 0x5a), &layouts);
+    for (name, machine, layouts, blocks) in builds() {
+        every_mix_is_found(name, machine, &joined(&blocks(0x5a)), &layouts);
     }
 }
 
@@ -217,9 +245,8 @@ fn an_attribute_the_vendor_sets_to_0_is_not_taken_for_a_changed_one() {
         },
     );
     for (name, build, attributes) in [("27", I386_27, of_27), ("26.3", I386_26, of_26)] {
-        let [nv12, manager, _] = build;
-        let mut code: Vec<u8> = [nv12, manager].iter().flat_map(block).collect();
-        code.extend(attributes);
+        let [nv12, manager, _] = x86(&build, 0x5a).try_into().unwrap();
+        let code = [nv12, manager, attributes].concat();
         every_mix_is_found(name, I386, &code, &sites::i386());
     }
 }
@@ -227,7 +254,7 @@ fn an_attribute_the_vendor_sets_to_0_is_not_taken_for_a_changed_one() {
 /// `jmp`, `mov eax, E_NOTIMPL` and `nop`s, and two zeros, in order.
 #[test]
 fn each_site_takes_the_same_length_of_the_code_meant_for_it() {
-    for (name, _, _, layouts) in builds() {
+    for (name, layouts) in [("x86_64", sites::x86_64()), ("i386", sites::i386())] {
         for sites in layouts {
             let [nv12, manager, d3d9, d3d11] = sites.as_slice() else {
                 panic!("{name}: {} sites", sites.len());
@@ -245,23 +272,93 @@ fn each_site_takes_the_same_length_of_the_code_meant_for_it() {
     }
 }
 
+/// Each arm64 word keeps every bit but those a build chooses: the page an
+/// `adrp` names, an offset into such a page, and a branch's offset. Each
+/// word's kind is read from its own bits here, not from the table.
+#[test]
+fn each_arm64_word_keeps_the_bits_its_kind_fixes() {
+    const ADRP: u32 = 0x9f00_001f;
+    const OFFSET_IN_PAGE: u32 = 0xffc0_03ff;
+    const BRANCH: u32 = 0xfc00_0000;
+    const CONDITIONAL: u32 = 0xff00_001f;
+    const BIT_TEST: u32 = 0xfff8_001f;
+    let fixed = |word: u32| -> &'static [u32] {
+        match word {
+            _ if word & 0x9f00_0000 == 0x9000_0000 => &[ADRP],
+            // b, bl
+            _ if word & 0x7c00_0000 == 0x1400_0000 => &[BRANCH],
+            // b.cond, then cbz and cbnz
+            _ if word & 0xff00_0010 == 0x5400_0000 => &[CONDITIONAL],
+            _ if word & 0x7e00_0000 == 0x3400_0000 => &[CONDITIONAL],
+            // tbz, tbnz
+            _ if word & 0x7e00_0000 == 0x3600_0000 => &[BIT_TEST],
+            // add and ldr with an offset, into a page or not
+            _ if word & 0xff80_0000 == 0x9100_0000 => &[u32::MAX, OFFSET_IN_PAGE],
+            _ if word & 0xffc0_0000 == 0xf940_0000 => &[u32::MAX, OFFSET_IN_PAGE],
+            _ => &[u32::MAX],
+        }
+    };
+    let mut kinds = std::collections::BTreeSet::new();
+    for (b, block) in ARM64_27.iter().enumerate() {
+        for (i, &(word, keep)) in block.code.iter().enumerate() {
+            assert!(
+                fixed(word).contains(&keep),
+                "block {b}, word {i}: {word:#010x} keeps {keep:#010x}"
+            );
+            kinds.insert(keep);
+        }
+    }
+    // Every kind is in the table, so each is checked.
+    assert_eq!(kinds.len(), 6);
+}
+
+/// In each copy of the arm64 code: `mov w0, #1` for the call that compares
+/// with "Darwin", `E_NOTIMPL` in w0 for the two words that call the
+/// manager, and `mov w2, wzr` for each attribute, in order.
+#[test]
+fn each_arm64_site_takes_the_words_meant_for_it() {
+    let bytes = |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let exact =
+        |words: &[u32]| Pattern::arm64(&words.iter().map(|&w| (w, u32::MAX)).collect::<Vec<_>>());
+    let blr_x8 = 0xd63f_0100;
+    // `ldr x8, [x8, #0x18]`, then the call; the ARM64EC code checks the
+    // call first and passes the manager in x1 just before it.
+    let manager_calls = [[0xf940_0d08, blr_x8], [0xaa14_03e1, 0xd63f_0160]];
+    let [layout] = sites::arm64().try_into().unwrap();
+    for (copy, (sites, manager_call)) in layout.chunks(4).zip(manager_calls).enumerate() {
+        let [nv12, manager, d3d9, d3d11] = sites else {
+            panic!("copy {copy}: {} sites", sites.len());
+        };
+        assert_eq!(nv12.current, bytes(&[0x5280_0020]), "copy {copy}");
+        assert_eq!(nv12.original, exact(&[blr_x8]), "copy {copy}");
+        assert_eq!(
+            manager.current,
+            bytes(&[0x5288_0020, 0x72b0_0000]),
+            "copy {copy}"
+        );
+        assert_eq!(manager.original, exact(&manager_call), "copy {copy}");
+        for attribute in [d3d9, d3d11] {
+            assert_eq!(attribute.current, bytes(&[0x2a1f_03e2]), "copy {copy}");
+            assert_eq!(attribute.original, exact(&[0x5280_0022]), "copy {copy}");
+        }
+    }
+}
+
 #[test]
 fn a_dll_without_one_of_the_blocks_or_with_it_twice_is_not_supported() {
-    for (name, build, machine, layouts) in builds() {
-        for left_out in 0..build.len() {
-            let without: Vec<u8> = build
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i != left_out)
-                .flat_map(|(_, b)| block(b))
-                .collect();
-            let reason = state(machine, &without, &layouts);
+    for (name, machine, layouts, blocks) in builds() {
+        let blocks = blocks(0x5a);
+        for left_out in 0..blocks.len() {
+            let mut without = blocks.clone();
+            without.remove(left_out);
+            let reason = state(machine, &joined(&without), &layouts);
             assert!(
                 unrecognised(&reason).contains("the code around it was not found"),
                 "{name}, block {left_out}: {reason:?}"
             );
-            let twice = [code(&build, 0x5a), block(&build[left_out])].concat();
-            let reason = state(machine, &twice, &layouts);
+            let mut twice = blocks.clone();
+            twice.push(blocks[left_out].clone());
+            let reason = state(machine, &joined(&twice), &layouts);
             assert!(
                 unrecognised(&reason).contains("found 2 times"),
                 "{name}, block {left_out}: {reason:?}"
@@ -272,9 +369,11 @@ fn a_dll_without_one_of_the_blocks_or_with_it_twice_is_not_supported() {
 
 #[test]
 fn a_site_holding_bytes_the_engine_does_not_know_is_not_supported() {
-    for (name, build, machine, layouts) in builds() {
-        let shipped = dll(machine, &[(SECTION, &code(&build, 0x5a))]);
-        for range in Inspection::of_layouts(shipped.clone(), &layouts).site_ranges() {
+    for (name, machine, layouts, blocks) in builds() {
+        let shipped = image(machine, &joined(&blocks(0x5a)));
+        let ranges = Inspection::of_layouts(shipped.clone(), &layouts).site_ranges();
+        assert!(!ranges.is_empty(), "{name}");
+        for range in ranges {
             let mut data = shipped.clone();
             data[range.start] = 0x7f;
             let state = Inspection::of_layouts(data, &layouts).state;
@@ -286,26 +385,38 @@ fn a_site_holding_bytes_the_engine_does_not_know_is_not_supported() {
     }
 }
 
+/// An arm64 DLL holding one copy of the code and not the other is left as
+/// shipped as a whole, never half changed.
+#[test]
+fn an_arm64_dll_with_one_copy_of_the_code_is_left_as_shipped() {
+    let blocks = arm(&ARM64_27, 0x5a);
+    for (copy, held) in [("arm64", &blocks[..3]), ("ARM64EC", &blocks[3..])] {
+        let dir = tempdir();
+        let arm64 = signed(ARM64, &joined(held));
+        let files = files(dir.path(), &x86_64(), &i386(), &arm64);
+        let on = switch(&files, true, &FakeSigner::default());
+        assert_eq!(on.summary, Summary::Patched, "{copy}");
+        assert_eq!(on.files[2].outcome, Outcome::Unchanged, "{copy}");
+        let reason = unrecognised(&on.files[2].after);
+        assert!(
+            reason.contains("the code around it was not found"),
+            "{copy}: {reason}"
+        );
+        assert_eq!(installed(&files)[2], arm64, "{copy}");
+    }
+}
+
 #[test]
 fn turning_it_on_changes_each_known_build_and_off_gives_the_shipped_files_back() {
     let dir = tempdir();
     let files = shipped(dir.path());
     let before = installed(&files);
+    assert!(crate::pe::Image::parse(&before[2]).unwrap().is_arm64x());
     let signer = FakeSigner::default();
     assert_eq!(status(&files, &signer).summary, Summary::Original);
 
     let on = switch(&files, true, &signer);
-    assert_eq!(
-        outcomes(&on),
-        [
-            Outcome::Patched,
-            Outcome::Patched,
-            Outcome::Unchanged,
-            Outcome::Patched,
-            Outcome::Patched
-        ],
-        "{on:#?}"
-    );
+    assert_eq!(outcomes(&on), vec![Outcome::Patched; 5], "{on:#?}");
     assert_eq!(
         fs::read(&files.plugin.installed).unwrap(),
         crate::gst_plugin::testing::current()
@@ -314,16 +425,12 @@ fn turning_it_on_changes_each_known_build_and_off_gives_the_shipped_files_back()
     assert_eq!(on.summary, Summary::Patched);
     assert_eq!(status(&files, &signer).summary, Summary::Patched);
     let now = installed(&files);
-    for i in 0..2 {
-        assert_ne!(now[i], before[i]);
+    for (i, target) in files.targets().enumerate() {
+        assert_ne!(now[i], before[i], "{}", target.label);
         assert!(authenticode::is_signed(&before[i]));
         assert!(!authenticode::is_signed(&now[i]));
+        assert_eq!(fs::read(&target.keep.binary).unwrap(), before[i]);
     }
-    assert_eq!(now[2], before[2]);
-    let kept: Vec<_> = files.targets().map(|t| &t.keep.binary).collect();
-    assert_eq!(fs::read(kept[0]).unwrap(), before[0]);
-    assert_eq!(fs::read(kept[1]).unwrap(), before[1]);
-    assert!(!kept[2].exists());
 
     let off = switch(&files, false, &signer);
     let restored = Outcome::Restored {
@@ -333,8 +440,8 @@ fn turning_it_on_changes_each_known_build_and_off_gives_the_shipped_files_back()
         outcomes(&off),
         [
             restored.clone(),
+            restored.clone(),
             restored,
-            Outcome::Unchanged,
             Outcome::Removed,
             Outcome::Removed
         ],
@@ -366,9 +473,10 @@ fn a_build_not_known_beside_the_x86_64_one_is_left_alone_and_says_so() {
             reason.contains("the code around it was not found"),
             "{reason}"
         );
-        assert_eq!(
-            unrecognised(&report.files[2].after),
-            "the engine knows no build of this file"
+        let reason = unrecognised(&report.files[2].after);
+        assert!(
+            reason.contains("the code around it was not found"),
+            "{reason}"
         );
     }
     assert_eq!(
@@ -624,7 +732,8 @@ fn a_build_that_turns_unknown_once_changed_is_not_summed_up_as_left_alone() {
 #[test]
 fn only_builds_with_a_layout_and_the_plugin_part_are_checked_for_being_writable() {
     let dir = tempdir();
-    let files = shipped(dir.path());
+    let mut files = shipped(dir.path());
+    files.others[1].target.layouts = Vec::new();
     let (existing, created) = files.paths();
     let known = [&files.x86_64, &files.others[0].target];
     let mut written: Vec<_> = known.iter().map(|t| t.installed.binary.clone()).collect();
@@ -909,53 +1018,77 @@ fn whether_others_use_the_plugin_is_asked_only_when_it_would_go() {
 
 /// What `files` reaches, as `(intel, arm)`; the switch names no layer.
 fn reached(files: &Files) -> (bool, bool) {
-    let (report, reach) = view(files, &FakeSigner::default());
-    assert!(matches!(
-        report.files[2].before,
-        FileState::Unrecognised { .. }
-    ));
+    let (_, reach) = view(files, &FakeSigner::default());
     assert_eq!(reach.layer, None);
     (reach.intel, reach.arm)
+}
+
+/// `files` with an arm64 DLL the engine does not know.
+fn arm64_unknown(dir: &Path) -> Files {
+    files(dir, &x86_64(), &i386(), &unknown(ARM64))
 }
 
 #[test]
 fn the_plugin_reaches_arm_bottles_while_the_arm64_dll_is_left_as_shipped() {
     let dir = tempdir();
-    assert_eq!(reached(&shipped(dir.path())), (true, true));
+    let files = arm64_unknown(dir.path());
+    assert!(notes(&status(&files, &FakeSigner::default()))[2].is_some());
+    assert_eq!(reached(&files), (true, true));
+}
+
+/// Puts something in the plugin part's way, in a CrossOver's files under a
+/// folder.
+type InTheWay = fn(&mut Files, &Path);
+
+/// Ways the switch leaves the plugin part as it is.
+fn plugin_left_alone() -> [(&'static str, InTheWay); 3] {
+    let no_place: InTheWay = |files, _| {
+        let shipped_launcher = crate::launcher_env::testing::LAUNCHER;
+        fs::write(&files.script.installed, shipped_launcher).unwrap();
+    };
+    let foreign: InTheWay = |files, _| {
+        fs::create_dir_all(files.plugin.folder()).unwrap();
+        let plugin = crate::gst_plugin::testing::foreign();
+        fs::write(&files.plugin.installed, plugin).unwrap();
+    };
+    let not_in_app: InTheWay = |files, dir| {
+        files.plugin = Plugin::under(&dir.join("home"), None);
+    };
+    [
+        ("no place for the line", no_place),
+        ("a plugin Cuvee did not write", foreign),
+        ("no plugin in the app", not_in_app),
+    ]
 }
 
 /// The arm64 DLL left as shipped reaches no Arm bottle, and neither does a
 /// plugin part the switch leaves as it is, whatever is in its way.
 #[test]
 fn a_plugin_part_left_alone_reaches_no_arm_bottle() {
-    let no_place: fn(&mut Files, &Path) = |files, _| {
-        let shipped_launcher = crate::launcher_env::testing::LAUNCHER;
-        fs::write(&files.script.installed, shipped_launcher).unwrap();
-    };
-    let foreign: fn(&mut Files, &Path) = |files, _| {
-        fs::create_dir_all(files.plugin.folder()).unwrap();
-        let plugin = crate::gst_plugin::testing::foreign();
-        fs::write(&files.plugin.installed, plugin).unwrap();
-    };
-    let not_in_app: fn(&mut Files, &Path) = |files, dir| {
-        files.plugin = Plugin::under(&dir.join("home"), None);
-    };
-    for (case, leave) in [
-        ("no place for the line", no_place),
-        ("a plugin Cuvee did not write", foreign),
-        ("no plugin in the app", not_in_app),
-    ] {
+    for (case, leave) in plugin_left_alone() {
+        let dir = tempdir();
+        let mut files = arm64_unknown(dir.path());
+        leave(&mut files, dir.path());
+        assert_eq!(reached(&files), (true, false), "{case}");
+    }
+}
+
+/// The arm64 DLL the switch changes reaches Arm bottles by itself, so
+/// they count while the plugin part is left as it is.
+#[test]
+fn the_arm64_dll_reaches_arm_bottles_while_the_plugin_part_is_left_alone() {
+    for (case, leave) in plugin_left_alone() {
         let dir = tempdir();
         let mut files = shipped(dir.path());
         leave(&mut files, dir.path());
-        assert_eq!(reached(&files), (true, false), "{case}");
+        assert_eq!(reached(&files), (true, true), "{case}");
     }
 }
 
 #[test]
 fn the_plugin_reaches_no_kind_of_bottle_the_runner_has_no_wine_for() {
     let dir = tempdir();
-    let mut files = shipped(dir.path());
+    let mut files = arm64_unknown(dir.path());
     files.wines = vec![Arch::Intel];
     assert_eq!(reached(&files), (true, false));
 }

@@ -8,8 +8,8 @@
 //! one on D3DMetal, and one on DXVK, which no component changes, so a
 //! runner's page gives it no row. CrossOver Preview's launcher holds the
 //! launcher variables' block as Cuvee 0.3.0 wrote it, which knew only the
-//! Intel launcher apps' helper. In-game videos are fixed for its
-//! Intel bottles; its arm64 video decoder is one Cuvee does not know yet.
+//! Intel launcher apps' helper. In-game videos are fixed for both kinds
+//! of its bottles, each of its three video decoder builds changed.
 //! The games of both kinds of its bottles keep up to 10 GB of compiled
 //! shaders.
 

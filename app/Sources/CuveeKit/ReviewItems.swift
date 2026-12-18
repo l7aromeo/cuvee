@@ -119,7 +119,7 @@ extension AppModel {
         + "Cuvee's library goes too, unless another switch uses it."
     static let videoDecoderFixes =
         "Has CrossOver's video decoder list the video format games' own players need and decode in memory "
-        + "instead of Direct3D, for every Intel bottle, and adds Cuvee's WMV and WMA decoder."
+        + "instead of Direct3D, for every Intel and Arm bottle, and adds Cuvee's WMV and WMA decoder."
     static let videoDecoderLeaves = "Leaves the video decoders as CrossOver ships them again."
     static let videoDecoderChanges =
         "Changes each build of CrossOver's winegstreamer.dll that Cuvee supports, which is left unsigned, "

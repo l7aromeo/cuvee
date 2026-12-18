@@ -40,12 +40,13 @@ exclude_re = [
     # their tests and never saved to; KeyStore needs a save all the same.
     ': replace testing::<impl super::KeyStore for (SequencedStore|DeniedStore)>::save -> Result<\(\), String> with Ok\(\(\)\)$',
     # These build or match an instruction from fields that share no bits:
-    # an x86 ModRM's register beside its mode and opcode bits, and an arm64
-    # word's offset, immediate or register beside its opcode. Or-ing such
+    # an x86 ModRM's register beside its mode and opcode bits, an arm64
+    # word's offset, immediate or register beside its opcode, and the bits
+    # a made-up arm64 word keeps beside those it leaves free. Or-ing such
     # fields and xor-ing them give the same byte or word. This skips every
     # `|` in these functions, so each must join fields that share no bits:
     # a `|` that doesn't must not be added to them.
-    ': replace \| with \^ in (named_list|vendor_at|testing::named_loop_in|testing::d3dmetal_arm64_text|a64::move_wide)$',
+    ': replace \| with \^ in (named_list|vendor_at|testing::named_loop_in|testing::d3dmetal_arm64_text|a64::move_wide|testing::arm64_block)$',
     # Dr6's fixed bits (4-11, 16-31), B0 to B3 and BS (bit 14) share no
     # bits, nor do iced's two "no usage list" options, so `|` and `^` join
     # them the same way.
