@@ -927,6 +927,29 @@ fn a_launcher_that_needs_no_reopen_sets_nothing_aside() {
     assert_eq!(ran, AS_SHIPPED);
 }
 
+#[test]
+fn the_block_names_the_user_s_cache_folder_without_getconf_s_slash_and_newline() {
+    if skip_without_perl() {
+        return;
+    }
+    // Every other case hands the block a cache folder; this one runs its
+    // own `cuvee::caches`, which asks this Mac's getconf.
+    let said = Command::new(crate::fsx::GETCONF)
+        .arg("DARWIN_USER_CACHE_DIR")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(said.stdout).unwrap();
+    let dir = tempdir();
+    let named = perl(
+        dir.path(),
+        &format!(
+            "my $opt_enable_alt_loader;\nmy $cxconfig;\n{}\nprint cuvee::caches() // \"none\";\n",
+            LAUNCHER_EDIT.lines.join("\n"),
+        ),
+    );
+    assert_eq!(named, said.trim_end_matches('\n').trim_end_matches('/'));
+}
+
 /// Runs `cuvee::give_back` on Metal's folder in a temporary folder whose
 /// folder and kept one hold `place` and `kept`, and reads them after.
 fn given_back(place: Held, kept: Held) -> (Held, Held) {

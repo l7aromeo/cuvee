@@ -271,7 +271,7 @@ pub(crate) const LAUNCHER_EDIT: Edit = Edit {
             "        open(my $pipe, \"-|\", \"/usr/bin/getconf\", \"DARWIN_USER_CACHE_DIR\") or return; # Cuvee",
             "        my $dir = <$pipe>; # Cuvee",
             "        close($pipe) or return; # Cuvee",
-            "        return unless defined $dir and $dir =~ m%^(/.*[^/])/*\\n?\\z%; # Cuvee",
+            "        return unless defined $dir and $dir =~ m%^(/.*[^/\\n])/*\\n?\\z%; # Cuvee",
             "        return $1; # Cuvee",
             "    } # Cuvee",
         ],
