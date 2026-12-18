@@ -175,7 +175,8 @@ nothing, and a switch Cuvee does not support there shows no chips.
     bottles alike.
   - Metal reads its `MTL_` settings once, as the launcher app starts, so
     they are passed too, the HUD's (`MTL_HUD_`) and frame capture's
-    (`MTL_CAPTURE_ENABLED`) included.
+    (`MTL_CAPTURE_ENABLED`) included. Metal's HUD and frame capture in a
+    launcher start need this switch.
   - With either of those on, Metal opens the app's shader cache as it
     starts, before Cuvee's library can raise its limit. So while Keep more
     compiled shaders is on, the block sets the cache's folder aside first:
