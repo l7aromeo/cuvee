@@ -6,8 +6,8 @@
 //! file turns on; without the file it does nothing.
 //!
 //! The CPU part, in the x86_64 library only:
-//! - announces CLFLUSHOPT, PREFETCHW, CLWB, RDPID, RDSEED and SERIALIZE in
-//!   Rosetta's CPUID tables;
+//! - announces CLFLUSHOPT, PREFETCHW, CLWB and RDPID in Rosetta's CPUID
+//!   tables;
 //! - puts a signal handler in front of Wine's that runs CLWB, RDPID, RDSEED,
 //!   SERIALIZE and CLDEMOTE, reports a non-canonical address as #GP, and
 //!   watches debug registers through page protection;

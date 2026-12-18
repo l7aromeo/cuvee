@@ -123,24 +123,22 @@ struct Feature {
 const EBX: usize = 1;
 /// ECX.
 const ECX: usize = 2;
-/// EDX.
-const EDX: usize = 3;
 
 /// The features announced. CLFLUSHOPT and PREFETCHW Rosetta already runs;
-/// CLWB, RDPID, RDSEED and SERIALIZE the shim runs. Leaf 7 EBX, ECX and EDX
-/// are SDM p467-469; leaf 0x8000_0001 ECX is SDM p528.
+/// CLWB and RDPID the shim runs. Leaf 7 EBX and ECX are SDM p467-468; leaf
+/// 0x8000_0001 ECX is SDM p528.
 ///
-/// ERMS and FSRM (leaf 7 EBX bit 9, EDX bit 4), which say REP MOVSB is the
-/// fast way to copy, stay unannounced: Rosetta runs REP MOVSB about one byte
-/// at a time, 1.3 to 16 times slower than a 16-byte SSE2 loop from 16 bytes
-/// to 16 MiB, and REP STOSB 2 to 16 times slower than an SSE2 fill.
-const FEATURES: [Feature; 6] = [
-    // RDSEED, leaf 7.
-    Feature {
-        row: 7,
-        register: EBX,
-        bit: 18,
-    },
+/// Some stay unannounced (leaf 7, SDM p467-469):
+/// - RDSEED (EBX bit 18) and SERIALIZE (EDX bit 14), which the shim runs.
+///   No program is known to need the bits, and a program told of them may
+///   use them where it would otherwise take a path that never traps: RDRAND,
+///   which Rosetta runs, or CPUID as a barrier. Announcing them would also
+///   change the CPU a program sees for everyone who has the switch on.
+/// - ERMS and FSRM (EBX bit 9, EDX bit 4), which say REP MOVSB is the fast
+///   way to copy: Rosetta runs REP MOVSB about one byte at a time, 1.3 to 16
+///   times slower than a 16-byte SSE2 loop from 16 bytes to 16 MiB, and REP
+///   STOSB 2 to 16 times slower than an SSE2 fill.
+const FEATURES: [Feature; 4] = [
     // CLFLUSHOPT, leaf 7.
     Feature {
         row: 7,
@@ -158,12 +156,6 @@ const FEATURES: [Feature; 6] = [
         row: 7,
         register: ECX,
         bit: 22,
-    },
-    // SERIALIZE, leaf 7.
-    Feature {
-        row: 7,
-        register: EDX,
-        bit: 14,
     },
     // PREFETCHW, leaf 0x8000_0001.
     Feature {

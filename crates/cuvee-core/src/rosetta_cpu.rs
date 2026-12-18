@@ -1,13 +1,14 @@
 //! Filling in the CPU features Rosetta lacks, for a CrossOver runner's
 //! Intel bottles.
 //!
-//! Under Rosetta CPUID announces no CLFLUSHOPT, PREFETCHW, CLWB, RDPID,
-//! RDSEED or SERIALIZE; CLWB, RDPID, RDSEED, SERIALIZE and CLDEMOTE stop the
-//! program; a non-canonical address is reported as itself rather than as a
-//! #GP; and hardware breakpoints never fire. Cuvee's library corrects these
-//! from inside every Wine process when its settings ask for it (see
-//! `library`), with the help of two places the switch rewrites in Wine's
-//! x86_64 `ntdll.so` (see `ntdll`).
+//! Under Rosetta CPUID announces no CLFLUSHOPT, PREFETCHW, CLWB or RDPID;
+//! CLWB, RDPID, RDSEED, SERIALIZE and CLDEMOTE stop the program; a
+//! non-canonical address is reported as itself rather than as a #GP; and
+//! hardware breakpoints never fire. Cuvee's library corrects these from
+//! inside every Wine process when its settings ask for it (see `library`),
+//! with the help of two places the switch rewrites in Wine's x86_64
+//! `ntdll.so` (see `ntdll`). RDSEED and SERIALIZE it runs but does not
+//! announce, so a program keeps to RDRAND and CPUID, which never stop.
 //!
 //! The rules, each tested in `rosetta_cpu::tests`:
 //!

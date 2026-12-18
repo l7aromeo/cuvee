@@ -196,11 +196,13 @@ nothing, and a switch Cuvee does not support there shows no chips.
   Copy protection that checks the CPU then refuses to start or crashes.
   - The switch adds a load command for Cuvee's library to CrossOver's Intel
     `ntdll.so` and puts the library beside it. The library announces
-    CLFLUSHOPT, PREFETCHW, CLWB, RDPID, RDSEED and SERIALIZE, runs the
-    instructions Rosetta lacks, reports faults as Windows does and makes
-    hardware breakpoints fire.
-  - It does not announce fast `REP MOVSB` (ERMS and FSRM): Rosetta runs it,
-    but slower than the copy a program picks otherwise.
+    CLFLUSHOPT, PREFETCHW, CLWB and RDPID, runs the instructions Rosetta
+    lacks, RDSEED and SERIALIZE among them, reports faults as Windows does
+    and makes hardware breakpoints fire.
+  - It does not announce RDSEED and SERIALIZE, so a program keeps to RDRAND
+    and CPUID, which never stop. Nor does it announce fast `REP MOVSB` (ERMS
+    and FSRM): Rosetta runs it, but slower than the copy a program picks
+    otherwise.
   - Each instruction it runs costs about 18 µs, and a breakpoint makes the
     code on its page slow. Arm bottles are not affected.
   - It is off on an `ntdll.so` with no room for the load command. Turning it
