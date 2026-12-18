@@ -119,6 +119,21 @@ fn announcing_keeps_other_bits_and_is_idempotent() {
     assert_eq!(read_row(&t, 9), [3, 4, 0x21 | 1 << 8, 0x2810_0800]);
 }
 
+/// RDSEED and SERIALIZE run through the shim, but a program told of them
+/// may use them in place of RDRAND or CPUID, which never trap. Under Rosetta
+/// REP MOVSB is slower than a 16-byte SSE2 loop at every size, so a program
+/// told of ERMS or FSRM would pick the slower copy.
+#[test]
+fn rdseed_serialize_erms_and_fsrm_stay_unannounced() {
+    let mut t = table();
+    announce(&mut t).expect("announced");
+    let leaf7 = read_row(&t, 7);
+    assert_eq!(leaf7[1] & 1 << 18, 0, "RDSEED");
+    assert_eq!(leaf7[3] & 1 << 14, 0, "SERIALIZE");
+    assert_eq!(leaf7[1] & 1 << 9, 0, "ERMS");
+    assert_eq!(leaf7[3] & 1 << 4, 0, "FSRM");
+}
+
 #[test]
 fn refuses_a_table_of_another_size() {
     let mut t = table();
