@@ -277,7 +277,7 @@ pub(crate) fn status(
 /// exists to remove.
 fn stopper(file: &FileReport) -> Option<String> {
     match &file.before {
-        FileState::Unrecognised { reason } => Some(format!("{}: {reason}", file.label)),
+        FileState::Unrecognised { reason, .. } => Some(format!("{}: {reason}", file.label)),
         FileState::Missing => Some(format!(
             "{} was not found at {}",
             file.label,

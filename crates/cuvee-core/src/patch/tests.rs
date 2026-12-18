@@ -168,6 +168,30 @@ fn unknown_bytes_at_a_site_are_unrecognised() {
 }
 
 #[test]
+fn unknown_bytes_at_a_site_name_the_site() {
+    let FileState::Unrecognised { reason, site } = state_of(build(&[1, 2, 3, 5], b"ORIG", 0, b""))
+    else {
+        panic!("judged unknown bytes at a site");
+    };
+    assert!(reason.starts_with("in context: "), "{reason}");
+    assert_eq!(site.as_deref(), Some("in context"));
+}
+
+#[test]
+fn a_file_unknown_before_any_site_is_looked_for_names_none() {
+    assert_eq!(
+        state_of(b"not a mach-o file".to_vec()),
+        FileState::Unrecognised {
+            reason: match state_of(b"not a mach-o file".to_vec()) {
+                FileState::Unrecognised { reason, .. } => reason,
+                other => panic!("judged a file that is not Mach-O: {other:?}"),
+            },
+            site: None,
+        }
+    );
+}
+
+#[test]
 fn a_file_that_is_not_mach_o_is_unrecognised() {
     assert!(matches!(
         state_of(b"not a mach-o file".to_vec()),
@@ -179,7 +203,7 @@ fn a_file_that_is_not_mach_o_is_unrecognised() {
 fn a_searched_site_found_twice_is_unrecognised() {
     let mut data = original();
     data[TEXT_OFFSET + 40..TEXT_OFFSET + 44].copy_from_slice(b"CURR");
-    let FileState::Unrecognised { reason } = state_of(data) else {
+    let FileState::Unrecognised { reason, .. } = state_of(data) else {
         panic!("accepted a site found twice");
     };
     assert!(reason.contains("found 2 times"), "{reason}");
@@ -828,8 +852,28 @@ fn layouts_that_miss_for_the_same_reason_say_it_once() {
 }
 
 #[test]
+fn layouts_that_all_miss_at_one_site_name_it() {
+    let FileState::Unrecognised { site, .. } =
+        Inspection::of_layouts(build_b(&[0xAA; 4]), &[sites(), sites()]).state
+    else {
+        panic!("judged a file no layout knows");
+    };
+    assert_eq!(site.as_deref(), Some("in context"));
+}
+
+#[test]
+fn layouts_that_miss_at_different_sites_name_none() {
+    let FileState::Unrecognised { site, .. } =
+        Inspection::of_layouts(build_b(&[0xAA; 4]), &layouts()).state
+    else {
+        panic!("judged a file no layout knows");
+    };
+    assert_eq!(site, None);
+}
+
+#[test]
 fn a_file_no_layout_knows_is_unrecognised_saying_why_for_each() {
-    let FileState::Unrecognised { reason } =
+    let FileState::Unrecognised { reason, .. } =
         Inspection::of_layouts(build_b(&[0xAA; 4]), &layouts()).state
     else {
         panic!("judged a file no layout knows");
@@ -840,7 +884,8 @@ fn a_file_no_layout_knows_is_unrecognised_saying_why_for_each() {
 
 #[test]
 fn a_file_no_layout_is_given_for_is_unrecognised() {
-    let FileState::Unrecognised { reason } = Inspection::of_layouts(original(), &[]).state else {
+    let FileState::Unrecognised { reason, .. } = Inspection::of_layouts(original(), &[]).state
+    else {
         panic!("a file no layout is given for is unrecognised");
     };
     assert_eq!(reason, "the engine knows no build of this file");
@@ -850,7 +895,8 @@ fn a_file_no_layout_is_given_for_is_unrecognised() {
 fn a_file_two_layouts_know_is_unrecognised_rather_than_guessed() {
     let mut data = original();
     put_b(&mut data, TEXT_OFFSET, &ORIG_B);
-    let FileState::Unrecognised { reason } = Inspection::of_layouts(data, &layouts()).state else {
+    let FileState::Unrecognised { reason, .. } = Inspection::of_layouts(data, &layouts()).state
+    else {
         panic!("picked one of two builds the file fits");
     };
     assert_eq!(reason, MORE_THAN_ONE_BUILD);
@@ -989,9 +1035,7 @@ fn a_universal_file_whose_sites_miss_a_slice_is_not_judged_by_the_others() {
     assert!(!intel_only.is_empty());
     assert_eq!(
         Inspection::of(universal_d3dmetal(), &intel_only).state,
-        FileState::Unrecognised {
-            reason: "its arm64 slice has no sites in this build".into()
-        }
+        FileState::unrecognised("its arm64 slice has no sites in this build".into())
     );
 }
 
@@ -1090,7 +1134,8 @@ fn a_dll_s_code_is_found_in_its_section_alone() {
     assert_eq!(
         other.state,
         FileState::Unrecognised {
-            reason: "in a DLL: the file has no one .text section".into()
+            reason: "in a DLL: the file has no one .text section".into(),
+            site: Some("in a DLL".into()),
         }
     );
 }
@@ -1100,7 +1145,8 @@ fn a_mach_o_holds_no_site_of_a_dll() {
     assert_eq!(
         Inspection::of(image(&[0xa1, 1, 0xa2], VENDOR), &dll_site()).state,
         FileState::Unrecognised {
-            reason: "in a DLL: the file is not a Windows DLL".into()
+            reason: "in a DLL: the file is not a Windows DLL".into(),
+            site: Some("in a DLL".into()),
         }
     );
 }

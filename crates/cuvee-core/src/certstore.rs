@@ -135,7 +135,7 @@ impl RootTrust {
         match self.try_state(root) {
             Ok(state) => state,
             Err(_) if !self.user_reg.exists() => FileState::Missing,
-            Err(reason) => FileState::Unrecognised { reason },
+            Err(reason) => FileState::unrecognised(reason),
         }
     }
 

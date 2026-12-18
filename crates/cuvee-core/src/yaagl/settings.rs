@@ -109,9 +109,9 @@ impl DxmtConf {
             Ok(None) => FileState::Original,
             Ok(Some(lines)) => match self.added() {
                 Ok(added) => lines.state(&wanted(identity), &added),
-                Err(reason) => FileState::Unrecognised { reason },
+                Err(reason) => FileState::unrecognised(reason),
             },
-            Err(reason) => FileState::Unrecognised { reason },
+            Err(reason) => FileState::unrecognised(reason),
         }
     }
 
@@ -439,7 +439,7 @@ impl NvidiaMode {
                 },
             },
             Err(_) if !self.user_reg.exists() => FileState::Missing,
-            Err(reason) => FileState::Unrecognised { reason },
+            Err(reason) => FileState::unrecognised(reason),
         }
     }
 

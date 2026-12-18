@@ -69,9 +69,7 @@ fn settings_state(seen: &Seen) -> FileState {
     match &seen.settings {
         Written::AsCuvee(settings) if settings.cpu_features => FileState::Patched,
         Written::Otherwise(settings) if settings.cpu_features => FileState::PartlyPatched,
-        Written::Unreadable(reason) => FileState::Unrecognised {
-            reason: reason.clone(),
-        },
+        Written::Unreadable(reason) => FileState::unrecognised(reason.clone()),
         Written::Absent
             if seen.ntdll.cpu_sites && seen.library == FileState::PatchedEarlierIdentity =>
         {

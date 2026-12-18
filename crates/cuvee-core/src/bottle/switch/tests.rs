@@ -215,7 +215,7 @@ fn settings_that_are_not_text_are_refused() {
     let b = B::new(CONF);
     fs::write(b.switch.dir.join(CONFIG_FILE), [0xFF, 0xFE]).unwrap();
     let report = b.switch.set(SwitchStep::Dxmt);
-    let FileState::Unrecognised { reason } = &report.before else {
+    let FileState::Unrecognised { reason, .. } = &report.before else {
         panic!("{report:?}");
     };
     assert!(reason.contains("not UTF-8"), "{reason}");

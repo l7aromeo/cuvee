@@ -156,7 +156,7 @@ fn an_unplaced_edit_reads_unsupported_and_is_refused_while_the_other_turns() {
     let setup = Setup::new(&without);
     let state = status(&setup.script, &edits(), 0).after;
     assert!(
-        matches!(&state, FileState::Unrecognised { reason } if reason.contains("was not found")),
+        matches!(&state, FileState::Unrecognised { reason, .. } if reason.contains("was not found")),
         "{state:?}"
     );
     // A kept file in the way is not what stops it, so it is not told.

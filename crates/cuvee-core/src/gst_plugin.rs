@@ -134,20 +134,14 @@ impl Plugin {
         let data = match fs::read(&self.installed) {
             Ok(data) => data,
             Err(e) => {
-                return FileState::Unrecognised {
-                    reason: format!("it could not be read: {e}"),
-                };
+                return FileState::unrecognised(format!("it could not be read: {e}"));
             }
         };
         if !is_plugin(&data) {
-            return FileState::Unrecognised {
-                reason: NOT_OURS.into(),
-            };
+            return FileState::unrecognised(NOT_OURS.into());
         }
         let Some(bundled) = self.bundled_data() else {
-            return FileState::Unrecognised {
-                reason: format!("{NOT_IN_APP} to compare it with"),
-            };
+            return FileState::unrecognised(format!("{NOT_IN_APP} to compare it with"));
         };
         // Signing the installed copy changes each part's signature, which
         // the comparison sets aside.

@@ -150,7 +150,7 @@ fn refused(outcome: &Outcome) -> &str {
 
 fn unrecognised(state: &FileState) -> &str {
     match state {
-        FileState::Unrecognised { reason } => reason,
+        FileState::Unrecognised { reason, .. } => reason,
         other => panic!("expected an unknown build, got {other:?}"),
     }
 }
@@ -695,9 +695,7 @@ fn a_build_that_turns_unknown_once_changed_is_not_summed_up_as_left_alone() {
         outcome: Outcome::Patched,
         note: None,
     };
-    let odd = FileState::Unrecognised {
-        reason: "odd".into(),
-    };
+    let odd = FileState::unrecognised("odd".into());
     let x86_64 = file(FileState::Original, FileState::Patched);
     // The plugin left out, so the DLLs alone decide.
     let part = PluginPart {

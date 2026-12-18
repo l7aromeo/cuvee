@@ -142,7 +142,7 @@ impl PluginPart {
         let line = script::status(&files.script, EDITS, GST_PLUGIN_EDIT_INDEX).after;
         let raw = files.plugin.state(signer);
         let script_alone = match &line {
-            FileState::Unrecognised { reason } | FileState::AnotherVersion { reason } => {
+            FileState::Unrecognised { reason, .. } | FileState::AnotherVersion { reason } => {
                 Some(reason.clone())
             }
             FileState::Missing => Some(format!(
@@ -152,7 +152,7 @@ impl PluginPart {
             _ => None,
         };
         let file_alone = match &raw {
-            FileState::Unrecognised { reason } => Some(reason.clone()),
+            FileState::Unrecognised { reason, .. } => Some(reason.clone()),
             _ if !files.plugin.in_app() => Some(crate::gst_plugin::NOT_IN_APP.to_owned()),
             _ => None,
         };
@@ -441,7 +441,7 @@ fn refusal(target: &Target, file: &FileReport, on: bool) -> Option<String> {
                 path.display()
             ));
         }
-        FileState::Unrecognised { reason } => {
+        FileState::Unrecognised { reason, .. } => {
             return Some(format!(
                 "{reason}. This build is not supported, so nothing was changed."
             ));

@@ -163,7 +163,7 @@ impl std::fmt::Display for Unread {
 impl From<Unread> for FileState {
     fn from(unread: Unread) -> FileState {
         match unread {
-            Unread::Unknown(reason) => FileState::Unrecognised { reason },
+            Unread::Unknown(reason) => FileState::unrecognised(reason),
             Unread::AnotherVersion(reason) => FileState::AnotherVersion { reason },
         }
     }
@@ -173,7 +173,7 @@ impl From<Unread> for FileState {
 /// `None` for one it reads.
 pub(crate) fn unread_refusal(state: &FileState) -> Option<String> {
     match state {
-        FileState::Unrecognised { reason } => Some(Unread::Unknown(reason.clone()).refusal()),
+        FileState::Unrecognised { reason, .. } => Some(Unread::Unknown(reason.clone()).refusal()),
         FileState::AnotherVersion { reason } => {
             Some(Unread::AnotherVersion(reason.clone()).refusal())
         }
@@ -371,15 +371,13 @@ fn state_now(script: &Script, edits: &[&Edit], index: usize) -> FileState {
         Ok(None) => FileState::Missing,
         Ok(Some((_, Ok(reading)))) => held(&reading, index),
         Ok(Some((_, Err(unread)))) => unread.into(),
-        Err(reason) => FileState::Unrecognised { reason },
+        Err(reason) => FileState::unrecognised(reason),
     }
 }
 
 fn held(reading: &Reading, index: usize) -> FileState {
     if let Some(Some(reason)) = reading.unplaced.get(index) {
-        return FileState::Unrecognised {
-            reason: reason.clone(),
-        };
+        return FileState::unrecognised(reason.clone());
     }
     match reading.held.get(index).copied().flatten() {
         Some(Form::Current) => FileState::Patched,
