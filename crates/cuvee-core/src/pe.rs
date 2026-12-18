@@ -13,7 +13,7 @@ use crate::authenticode;
 const MZ: &[u8] = b"MZ";
 /// The section only an ARM64X image has: the table that maps its arm64
 /// code to its x64-compatible (ARM64EC) code.
-const ARM64X_SECTION: &str = ".a64xrm";
+pub(crate) const ARM64X_SECTION: &str = ".a64xrm";
 
 /// One section's bytes in the file.
 #[derive(Debug, Clone, PartialEq, Eq)]

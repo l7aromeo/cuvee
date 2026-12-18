@@ -42,8 +42,8 @@ see [Build from source](#build-from-source).
   double-clicked in CrossOver keeps settings such as `ROSETTA_ADVERTISE_AVX`.
 - **Fill in CPU features Rosetta lacks** in CrossOver's Intel bottles, for
   copy protection that checks the CPU against real hardware.
-- **Fix in-game videos** in CrossOver: black MP4 videos in Intel bottles,
-  for games that play their videos with a player of their own, and WMV
+- **Fix in-game videos** in CrossOver: black MP4 videos in Intel and Arm
+  bottles, for games that play their videos with a player of their own, and WMV
   videos and sound that don't play.
 - **Show what games are told**, layer by layer, for each runner and bottle,
   with what is left to do.
@@ -216,12 +216,13 @@ nothing, and a switch Cuvee does not support there shows no chips.
   D3DMetal and DXMT cannot make. The video then stays black. Other games'
   videos or sound are WMV or WMA, which CrossOver has no decoder for.
   - The switch changes CrossOver's `winegstreamer.dll` so the decoder lists
-    NV12 and decodes in memory instead of Direct3D, for every Intel bottle
-    of that CrossOver.
+    NV12 and decodes in memory instead of Direct3D, for every Intel and Arm
+    bottle of that CrossOver. CrossOver 27's Arm build holds the decoder
+    twice, for Arm programs and for Intel ones, and both are changed.
   - Under DXVK and WineD3D that costs one more copy of each frame.
   - It is off when Cuvee does not know the 64-bit Intel build of the DLL.
-    Another build Cuvee does not know, as CrossOver 27's Arm one, is left as
-    shipped, and a line under the switch names it.
+    Another build Cuvee does not know is left as shipped, and a line under
+    the switch names it.
   - It also adds Cuvee's own WMV and WMA decoder, gst-libav with FFmpeg's
     WMV and WMA decoders (`tools/gst-plugin`). One copy, in
     `~/Library/Application Support/Cuvee/GStreamer`, serves every CrossOver

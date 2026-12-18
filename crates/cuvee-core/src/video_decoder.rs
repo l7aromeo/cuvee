@@ -24,8 +24,8 @@
 //! 1. Every site is found by its shape, exactly once, never by version or
 //!    offset.
 //! 2. The x86_64 DLL decides: missing or of an unknown build, nothing is
-//!    changed. Each other build is changed when present and known, and one
-//!    the engine does not know, as the arm64 one, is left as shipped and
+//!    changed. Each other build, i386 and arm64, is changed when present
+//!    and known, and one the engine does not know is left as shipped and
 //!    reads so without making the rest unsupported.
 //! 3. Turning it on changes nothing unless the original of every file can
 //!    be kept; turning it off changes nothing unless every changed file can
@@ -475,10 +475,11 @@ pub(crate) mod testing {
     use std::path::Path;
 
     use super::DLL;
-    use super::sites::{self, Build, SECTION};
+    use super::sites::{self, Arm64Block, Arm64Build, Build, SECTION};
     use crate::authenticode::sign_pe;
     use crate::fsx::fs;
     use crate::patch::Inspection;
+    use crate::pe::ARM64X_SECTION;
     use crate::pe::testing::{AMD64, ARM64, I386, dll};
     use crate::signing::testing::foreign_identity;
 
@@ -502,9 +503,38 @@ pub(crate) mod testing {
             .collect()
     }
 
+    /// The code of one arm64 block, the bits a build may change in each
+    /// word all `free`.
+    pub(crate) fn arm64_block(block: &Arm64Block, free: u8) -> Vec<u8> {
+        let free = u32::from_ne_bytes([free; 4]);
+        block
+            .code
+            .iter()
+            .flat_map(|&(word, keep)| ((word & keep) | (free & !keep)).to_le_bytes())
+            .collect()
+    }
+
+    /// The code of the arm64 `build`, its blocks apart, as [`arm64_block`].
+    pub(crate) fn arm64_code(build: &Arm64Build, free: u8) -> Vec<u8> {
+        build
+            .iter()
+            .flat_map(|block| [arm64_block(block, free), FILLER.to_vec()].concat())
+            .collect()
+    }
+
+    /// A DLL for `machine` holding `code`; an arm64 one is ARM64X, as
+    /// CodeWeavers builds its.
+    pub(crate) fn image(machine: u16, code: &[u8]) -> Vec<u8> {
+        if machine == ARM64 {
+            dll(machine, &[(SECTION, code), (ARM64X_SECTION, &FILLER)])
+        } else {
+            dll(machine, &[(SECTION, code)])
+        }
+    }
+
     /// A DLL for `machine` holding `code`, signed as CodeWeavers signs its.
     pub(crate) fn signed(machine: u16, code: &[u8]) -> Vec<u8> {
-        sign_pe(&dll(machine, &[(SECTION, code)]), foreign_identity()).unwrap()
+        sign_pe(&image(machine, code), foreign_identity()).unwrap()
     }
 
     /// The x86_64 DLL as shipped.
@@ -531,6 +561,11 @@ pub(crate) mod testing {
         signed(I386, &code(&sites::I386_27, FREE))
     }
 
+    /// The arm64 DLL as shipped.
+    pub(crate) fn arm64() -> Vec<u8> {
+        signed(ARM64, &arm64_code(&sites::ARM64_27, FREE))
+    }
+
     /// A DLL for `machine` whose code the engine has no shape of.
     pub(crate) fn unknown(machine: u16) -> Vec<u8> {
         signed(machine, &FILLER)
@@ -553,7 +588,7 @@ pub(crate) mod testing {
         put(app, "x86_64-windows", &x86_64());
         put(app, "i386-windows", &i386());
         if arm64 {
-            put(app, "aarch64-windows", &unknown(ARM64));
+            put(app, "aarch64-windows", &self::arm64());
         }
     }
 }
