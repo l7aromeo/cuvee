@@ -17,14 +17,14 @@
 
 #define RS3 "RootConstants(num32BitConstants=12, b0), " \
             "DescriptorTable(SRV(t0, numDescriptors=8), UAV(u0, numDescriptors=3)), " \
-            "UAV(u3), UAV(u4), UAV(u5), UAV(u6), UAV(u7), UAV(u8), UAV(u9), UAV(u10)"
+            "UAV(u3), UAV(u4), UAV(u5)"
 
 struct Args {
     float3 t;         // the phases, between the previous real frame (0) and the newest (1)
     uint phases;      // how many of t are used
     uint width, height;
     float depthTol;   // relative depth gap under which two candidates are the same surface
-    uint confPhase;   // 1 + the phase whose confidence the resolve records; 0 for none
+    uint pad0;
     float2 mvScale;   // motion vector units to pixels
     uint depthInverted;  // 1 when the game's depth is larger nearer (DLSSG.DepthInverted)
     uint pad1;
@@ -46,11 +46,6 @@ RWTexture2D<float4> out2 : register(u2);
 RWByteAddressBuffer best : register(u3);
 RWByteAddressBuffer index : register(u4);     // same planes: which source pixel won
 RWByteAddressBuffer outDepth : register(u5);  // one plane per phase: the resolved depth, kHole where none
-RWByteAddressBuffer conf : register(u6);      // one plane: how far the vectors explain this pixel, 0 to 1
-// One plane per phase: the colour gap (largest channel) between the two real frames' candidates
-// where both land on one surface; kGapHole where none landed; kGapOther otherwise.
-RWByteAddressBuffer gap : register(u7);
-// u8 to u10 are bound by the root signature but no pass here uses them.
 
 /// No source landed on this pixel.
 static const uint kEmpty = 0xffffffffu;
@@ -58,14 +53,6 @@ static const uint kEmpty = 0xffffffffu;
 static const float kHole = 2.0f;
 /// Holes are below this depth once filled.
 static const float kFilled = 1.5f;
-/// Colour gap (largest of r, g, b) between the two real frames' candidates on one surface below
-/// which the vectors explain the pixel fully, and above which not at all: content the vectors do not
-/// carry (particles, transparency, lighting) changes colour between the frames.
-static const float kConfLo = 0.04f, kConfHi = 0.12f;
-/// gap: no candidate landed here.
-static const float kGapHole = -1.0f;
-/// gap: only one frame landed, or two surfaces: the gap says nothing about the vectors.
-static const float kGapOther = -2.0f;
 
 /// How far a hole looks for a valid pixel, in pixels: as far as four 3x3 dilations would reach.
 static const int kFillRadius = 4;
@@ -191,22 +178,11 @@ void resolve(uint2 q : SV_DispatchThreadID) {
             float4 cc = hc ? curColor[uint2(ic % a.width, ic / a.width)] : 0;
             float4 cp = hp ? prevColor[uint2(ip % a.width, ip / a.width)] : 0;
             float4 c;
-            float k = 1, gp = kGapOther;
             bool same = hp && hc && abs(dp - dc) <= a.depthTol * max(dp, dc);
-            if (same) {
-                c = lerp(cp, cc, phaseT(i)); d = min(dp, dc);
-                float3 g = abs(cp.rgb - cc.rgb);
-                gp = max(g.r, max(g.g, g.b));
-                k = 1 - smoothstep(kConfLo, kConfHi, gp);
-            }
+            if (same) { c = lerp(cp, cc, phaseT(i)); d = min(dp, dc); }
             else if (hp && (!hc || dp < dc)) { c = cp; d = dp; }
             else { c = cc; d = dc; }
             store(i, q, float4(c.rgb, 1));
-            if (i + 1 == a.confPhase) conf.Store(lin(q) * 4, asuint(k));
-            gap.Store((plane(i) + lin(q)) * 4, asuint(gp));
-        } else {
-            if (i + 1 == a.confPhase) conf.Store(lin(q) * 4, asuint(0.0f));
-            gap.Store((plane(i) + lin(q)) * 4, asuint(kGapHole));
         }
         outDepth.Store((plane(i) + lin(q)) * 4, asuint(d));
     }

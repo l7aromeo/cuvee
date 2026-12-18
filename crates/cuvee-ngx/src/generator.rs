@@ -27,8 +27,8 @@ pub const SET_SIZE: u32 = 11;
 pub const SETS: u32 = 2;
 /// Root parameter of the first root UAV, u3: 0 is the constants, 1 the table.
 pub const FIRST_ROOT_UAV: u32 = 2;
-/// Root UAVs u3 to u10, in order.
-pub const ROOT_UAVS: usize = 8;
+/// Root UAVs u3 to u5, in order.
+pub const ROOT_UAVS: usize = 3;
 /// 32-bit root constants `interp.hlsl`'s `Args` holds.
 pub const ROOT_CONSTANTS: usize = 12;
 /// Timestamps per generate: before its work and after it.
@@ -151,35 +151,15 @@ impl Shape {
         }
     }
 
-    /// Bytes of each root UAV, u3 to u10: the nearest depth landing on each
+    /// Bytes of each root UAV, u3 to u5: the nearest depth landing on each
     /// pixel (two planes per phase), the source index that won (as many),
-    /// the resolved depth (one plane per phase), a confidence plane, a
-    /// colour gap per phase, 16 bytes per 8x8 tile, a counter, and two
-    /// quarter-resolution luma planes.
+    /// and the resolved depth (one plane per phase).
     pub fn root_uav_sizes(&self) -> [u64; ROOT_UAVS] {
         /// Bytes per pixel of one plane of 32-bit values.
         const PLANE: u64 = 4;
-        /// Bytes per 8x8 tile's record.
-        const TILE_RECORD: u64 = 16;
-        /// Bytes of the counter buffer.
-        const COUNTER: u64 = 256;
-        /// Downscale of the luma planes.
-        const QUARTER: u64 = 4;
-        let (w, h) = (u64::from(self.width), u64::from(self.height));
-        let plane = w * h * PLANE;
-        let tiles = w.div_ceil(u64::from(GROUP)) * h.div_ceil(u64::from(GROUP)) * TILE_RECORD;
-        let luma = 2 * w.div_ceil(QUARTER) * h.div_ceil(QUARTER) * PLANE;
+        let plane = u64::from(self.width) * u64::from(self.height) * PLANE;
         let phases = MAX_PHASES as u64;
-        [
-            2 * phases * plane,
-            2 * phases * plane,
-            phases * plane,
-            plane,
-            phases * plane,
-            tiles,
-            COUNTER,
-            luma,
-        ]
+        [2 * phases * plane, 2 * phases * plane, phases * plane]
     }
 
     /// Thread groups each pass dispatches, in x and y.
@@ -188,8 +168,8 @@ impl Shape {
     }
 
     /// `interp.hlsl`'s `Args` for one generate: the phases, how many there
-    /// are, the size, the depth tolerance, no confidence phase, the motion
-    /// vector scale and whether depth is inverted.
+    /// are, the size, the depth tolerance, the motion vector scale and
+    /// whether depth is inverted. The rest is padding.
     pub fn constants(
         &self,
         t: &[f32],
@@ -564,33 +544,18 @@ mod tests {
     #[test]
     fn root_uav_sizes_at_1080p() {
         let plane = 1920 * 1080 * 4;
-        // 240 x 135 tiles of 16 bytes; 480 x 270 quarter pixels, two planes.
-        assert_eq!(
-            shape().root_uav_sizes(),
-            [
-                6 * plane,
-                6 * plane,
-                3 * plane,
-                plane,
-                3 * plane,
-                240 * 135 * 16,
-                256,
-                2 * 480 * 270 * 4
-            ]
-        );
+        assert_eq!(shape().root_uav_sizes(), [6 * plane, 6 * plane, 3 * plane]);
     }
 
     #[test]
-    fn sizes_round_partial_tiles_up() {
+    fn groups_round_partial_tiles_up() {
         let odd = Shape {
             width: 9,
             height: 5,
             ..shape()
         };
         assert_eq!(odd.groups(), (2, 1));
-        let sizes = odd.root_uav_sizes();
-        assert_eq!(sizes[5], 2 * 16);
-        assert_eq!(sizes[7], 2 * 3 * 2 * 4);
+        assert_eq!(odd.root_uav_sizes(), [6 * 45 * 4, 6 * 45 * 4, 3 * 45 * 4]);
         assert_eq!(shape().groups(), (240, 135));
     }
 
