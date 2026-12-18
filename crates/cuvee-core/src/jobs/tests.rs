@@ -265,9 +265,25 @@ impl Job {
     }
 
     fn engine_with(&self, probe: Box<dyn ProcessProbe>) -> Engine {
+        self.engine_in(probe, None)
+    }
+
+    /// The user's cache folder of [`Job::engine_with_caches`].
+    fn caches(&self) -> PathBuf {
+        self.dir.path().join("caches")
+    }
+
+    /// [`Job::engine`] with the user's cache folder known, at
+    /// [`Job::caches`].
+    fn engine_with_caches(&self) -> Engine {
+        self.engine_in(Box::new(Running(vec![])), Some(self.caches()))
+    }
+
+    fn engine_in(&self, probe: Box<dyn ProcessProbe>, caches: Option<PathBuf>) -> Engine {
         let mut paths = Paths::under_home(&self.dir.path().join("home"));
         paths.applications = vec![self.dir.path().to_path_buf()];
         paths.bottle_dir = self.dir.path().join("Bottles");
+        paths.caches = caches;
         Engine::new(paths)
             .with_signer(Box::new(crate::patch::testing::FakeSigner::default()))
             .with_process_probe(probe)
@@ -1613,6 +1629,49 @@ impl Probe for NoLimit {
     fn free_bytes(&self) -> Option<u64> {
         Some(7)
     }
+}
+
+/// Sets Metal's folder of a made-up launcher app aside in `caches` as the
+/// launcher block does, with no library to put it back; returns the folder.
+fn set_aside(caches: &Path) -> PathBuf {
+    let place = caches
+        .join("com.codeweavers.CrossOverHelper.0a1b2c")
+        .join(cuvee_cpu::held_cache::FOLDER);
+    let kept = place.with_file_name(cuvee_cpu::held_cache::KEPT);
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join("functions.data"), "shaders").unwrap();
+    fs::write(&place, "").unwrap();
+    place
+}
+
+#[test]
+fn turning_either_switch_that_sets_metal_s_folder_aside_off_puts_it_back() {
+    use crate::ShaderCacheSize;
+    let job = Job::new();
+    crate::launcher_env::testing::put_launcher(&job.app);
+    let engine = Arch::ALL
+        .into_iter()
+        .fold(job.engine_with_caches(), |e, arch| {
+            let bundled = crate::library::testing::put_in(&job.app, job.dir.path(), arch);
+            e.with_library(arch, bundled)
+        })
+        .with_checker(Box::new(AcceptScript));
+    let heard = Heard::default();
+    let place = set_aside(&job.caches());
+    let put_back = |place: &Path| fs::read(place.join("functions.data")).ok();
+    // Turning either on leaves it to the library.
+    engine.set_launcher_env(&job.app, true, &heard).unwrap();
+    engine
+        .set_shader_cache(&job.app, Some(ShaderCacheSize::Gb10), &heard)
+        .unwrap();
+    assert_eq!(put_back(&place), None);
+    engine.set_shader_cache(&job.app, None, &heard).unwrap();
+    assert_eq!(put_back(&place), Some(b"shaders".to_vec()));
+    fs::remove_dir_all(&place).unwrap();
+    let place = set_aside(&job.caches());
+    engine.set_launcher_env(&job.app, false, &heard).unwrap();
+    assert_eq!(put_back(&place), Some(b"shaders".to_vec()));
+    assert!(!place.with_file_name(cuvee_cpu::held_cache::KEPT).exists());
 }
 
 #[test]

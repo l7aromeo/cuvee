@@ -607,6 +607,9 @@ impl Engine {
             "Starting launcher apps as CrossOver ships"
         });
         let report = launcher_env::set(&files, on, self.checker.as_ref());
+        if !on {
+            self.put_back_held();
+        }
         Ok(finished(sink, &install, report))
     }
 
@@ -688,7 +691,20 @@ impl Engine {
         });
         let limits = Limits::new(self.shader_probe.as_ref());
         let report = shader_cache::set(&files, size, &limits, self.signer.as_ref());
+        if size.is_none() {
+            self.put_back_held();
+        }
         Ok(finished(sink, &install, report))
+    }
+
+    /// Puts back the Metal folders the launcher block set aside and no
+    /// library put back, once a switch it needs is turned off: the block
+    /// sets none aside after, so nothing else would. Every launcher app is
+    /// stopped by then, as no runner in use is changed.
+    fn put_back_held(&self) {
+        if let Some(caches) = &self.paths.caches {
+            launcher_env::put_back_held(caches);
+        }
     }
 
     fn ray_tracing_files(&self, install: &CrossOverInstall) -> ray_tracing::Files {

@@ -1,5 +1,6 @@
 //! What runs when Wine's `ntdll.so` loads the library: it reads `cuvee.conf`
-//! beside the library and starts the parts the file turns on, and no other.
+//! beside the library and starts the parts the file turns on, and no other,
+//! and puts back Metal's cache folder `bin/wine` set aside for it.
 
 use std::ffi::{CStr, OsStr, c_void};
 use std::mem::MaybeUninit;
@@ -11,7 +12,7 @@ use cuvee_cpu::ray_tracing::FILE;
 use cuvee_cpu::settings::{self, Settings};
 use mach2::loader::mach_header_64;
 
-use crate::{ray_tracing, shader_cache};
+use crate::{held_cache, ray_tracing, shader_cache};
 
 /// `CUVEE_TRACE` set: each part says what it did.
 static TRACE: AtomicBool = AtomicBool::new(false);
@@ -31,7 +32,8 @@ static CONSTRUCTOR: extern "C" fn() = constructor;
 
 extern "C" fn constructor() {
     let settings = settings();
-    if settings == Settings::default() {
+    let held = held_cache::held();
+    if settings == Settings::default() && held.is_none() {
         return;
     }
     // A panic must not print from inside Wine; with panic = "abort" the
@@ -42,9 +44,14 @@ extern "C" fn constructor() {
     if settings.cpu_features {
         crate::install::install();
     }
-    crate::hud::watch();
     if let Some(limit) = settings.shader_cache {
         shader_cache::raise_to(limit);
+    }
+    // After the limit is in place, so the open Metal makes next, on any
+    // thread, asks for it. A folder set aside goes back even with the
+    // shader part off, or Metal would keep no cache for the app.
+    if let Some(place) = held {
+        held_cache::put_back(&place);
     }
     if let (Some(digest), Some(library)) = (settings.ray_tracing, library()) {
         ray_tracing::open_first(&library.with_file_name(FILE), digest);
