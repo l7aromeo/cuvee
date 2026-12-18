@@ -39,7 +39,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["gzip"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 # Trust as macOS decides it, roots added to the Keychain included.
 rustls-platform-verifier = "0.7.1"
-x509-cert = { version = "0.2", features = ["builder"] }
+x509-cert = { version = "0.3", features = ["builder"] }
 xattr = "1"
 # Names Metal's cache folder the launcher block sets aside, and decides how
 # it goes back, as the library does. Its tests read cuvee.conf as the library
