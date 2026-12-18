@@ -335,37 +335,7 @@ pub struct GpuDescriptorHandle {
     pub ptr: u64,
 }
 
-// Formats (dxgiformat.h) and enumerations (d3d12.h) the layer names.
-
-/// `DXGI_FORMAT` values.
-pub mod format {
-    pub const R32G32B32A32_TYPELESS: i32 = 1;
-    pub const R32G32B32A32_FLOAT: i32 = 2;
-    pub const R16G16B16A16_TYPELESS: i32 = 9;
-    pub const R16G16B16A16_FLOAT: i32 = 10;
-    pub const R32G32_TYPELESS: i32 = 15;
-    pub const R32G32_FLOAT: i32 = 16;
-    pub const R32G8X24_TYPELESS: i32 = 19;
-    pub const D32_FLOAT_S8X24_UINT: i32 = 20;
-    pub const R32_FLOAT_X8X24_TYPELESS: i32 = 21;
-    pub const R10G10B10A2_TYPELESS: i32 = 23;
-    pub const R10G10B10A2_UNORM: i32 = 24;
-    pub const R11G11B10_FLOAT: i32 = 26;
-    pub const R8G8B8A8_TYPELESS: i32 = 27;
-    pub const R8G8B8A8_UNORM: i32 = 28;
-    pub const R8G8B8A8_UNORM_SRGB: i32 = 29;
-    pub const R16G16_TYPELESS: i32 = 33;
-    pub const R16G16_FLOAT: i32 = 34;
-    pub const R32_TYPELESS: i32 = 39;
-    pub const D32_FLOAT: i32 = 40;
-    pub const R32_FLOAT: i32 = 41;
-    pub const R24G8_TYPELESS: i32 = 44;
-    pub const D24_UNORM_S8_UINT: i32 = 45;
-    pub const R24_UNORM_X8_TYPELESS: i32 = 46;
-    pub const B8G8R8A8_UNORM: i32 = 87;
-    pub const B8G8R8A8_TYPELESS: i32 = 90;
-    pub const B8G8R8A8_UNORM_SRGB: i32 = 91;
-}
+// Enumerations the layer names (d3d12.h). Formats are cuvee_ngx::dxgi's.
 
 /// `D3D12_RESOURCE_STATES` values.
 pub mod state {

@@ -234,6 +234,13 @@ The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the
 signatures with its `verify`; without it that check is skipped.
 
+The NGX layer's frame generator runs on the GPU in one test, through
+Apple's D3DMetal outside Wine, with no bottle. `CUVEE_D3DMETAL` names the
+`D3DMetal` library inside `D3DMetal.framework/Versions/A` from the Game
+Porting Toolkit, and `CUVEE_FG_SCENES` a folder of synthetic scenes and the
+frames the generator made from them before; the test's own comment says
+what a scene holds. Without either the test skips, saying so.
+
 Swift tests that write defaults take a suite from `withTemporaryDefaults`,
 kept in a temporary folder and removed afterwards. A suite named like a
 domain leaves an empty file in `~/Library/Preferences` on every run, since
