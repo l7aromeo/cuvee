@@ -73,6 +73,8 @@ objc2-metal-fx = { version = "0.3", default-features = false, features = [
 cuvee-d3dmetal = { path = "../cuvee-d3dmetal", features = ["testing"] }
 # Blit options, for filling the test's depth-format textures.
 objc2-metal = { version = "0.3", default-features = false, features = ["MTLBlitCommandEncoder"] }
+# The pacing test's layer size.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 
 # The workspace forbids unsafe code. This crate is the boundary between a
 # game and D3DMetal, so it lists the workspace's lints itself with that one
