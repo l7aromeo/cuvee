@@ -9,6 +9,8 @@
 //! the frames per batch (byte 20) are known, which the NGX layer already
 //! tells pacing.
 
+use std::collections::VecDeque;
+
 #[cfg(test)]
 mod tests;
 
@@ -78,6 +80,56 @@ pub fn sleep_cap(bytes: &[u8; SLEEP_BYTES]) -> Option<Option<f64>> {
 
 /// Microseconds in a second.
 const MICROS: f64 = 1e6;
+
+/// `PRESENT_START`s kept, newest last: a batch is named within a few
+/// frames of the start it is named by, as the game runs at most a few
+/// frames ahead of its presents.
+pub const MOST_STARTS: usize = 16;
+
+/// The game's `PRESENT_START`s, numbered from 1 in the order they came.
+/// A batch is named by a start's number rather than its frame id, so ids
+/// a game skips or begins again from do not matter.
+#[derive(Debug, Default)]
+pub struct Starts {
+    /// The number of the last start: 0 before any.
+    count: u64,
+    /// The frames of the last [`MOST_STARTS`] starts, oldest first.
+    frames: VecDeque<u64>,
+}
+
+impl Starts {
+    /// The game presents real frame `frame`.
+    pub fn record(&mut self, frame: u64) {
+        if self.frames.len() == MOST_STARTS {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(frame);
+        self.count += 1;
+    }
+
+    /// The number of the last start, once there is one.
+    pub fn last(&self) -> Option<u64> {
+        (self.count > 0).then_some(self.count)
+    }
+
+    /// The frame of start `number`, while it is kept: None for one not
+    /// come yet, or aged out.
+    pub fn frame(&self, number: u64) -> Option<u64> {
+        let oldest = self.count + 1 - self.frames.len() as u64;
+        let at = number.checked_sub(oldest)?;
+        self.frames.get(usize::try_from(at).ok()?).copied()
+    }
+}
+
+/// The start that names a batch whose evaluation saw start `seen` (None
+/// before any), after a batch named by start `last` (0 for none). It is
+/// `seen` when that is newer. Otherwise the game's `PRESENT_START` for
+/// this batch's frame came after the evaluation (NGX does not order the
+/// two), so the batch is named by the start after `last`.
+pub fn batch_start(seen: Option<u64>, last: u64) -> Option<u64> {
+    let seen = seen?;
+    Some(if seen > last { seen } else { last + 1 })
+}
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     let mut word = [0; 4];

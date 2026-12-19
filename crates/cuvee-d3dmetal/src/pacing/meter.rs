@@ -100,8 +100,6 @@ pub struct Meter {
     current: Option<f64>,
     /// This batch's real frame, 0 for none.
     frame: u64,
-    /// The real frame of the latest batch reported, 0 for none.
-    reported: u64,
     generated: u32,
     /// This batch's generated frames encoded so far.
     encoded: u32,
@@ -138,7 +136,6 @@ impl Default for Meter {
             previous: None,
             current: None,
             frame: 0,
-            reported: 0,
             generated: 0,
             encoded: 0,
             lead_count: 0,
@@ -269,21 +266,13 @@ impl Meter {
     /// (generation not known, or ended) passes the batch through. A batch
     /// with a count begins once the real frame of the one before is
     /// presented, at once when it is; None begins at once and drops the
-    /// batches waiting. A frame no later than the last batch's is a stale
-    /// `PRESENT_START`: the batch is the next real frame.
+    /// batches waiting.
     pub fn batch(&mut self, frame: u64, generated: Option<u32>) {
         let Some(count) = generated else {
             self.queued.clear();
-            self.reported = 0;
             self.begin(frame, None, 0);
             return;
         };
-        let frame = if self.reported != 0 && frame <= self.reported {
-            self.reported + 1
-        } else {
-            frame
-        };
-        self.reported = frame;
         let encoded = count.min(1);
         if !self.waits() {
             self.begin(frame, Some(count), encoded);
@@ -301,8 +290,7 @@ impl Meter {
     pub fn encoded(&mut self) {
         match self.queued.back_mut() {
             Some((_, count, encoded)) => *encoded = (*encoded + 1).min(*count),
-            None if self.generated >= 1 => self.encoded = (self.encoded + 1).min(self.generated),
-            None => {}
+            None => self.encoded = (self.encoded + 1).min(self.generated),
         }
     }
 

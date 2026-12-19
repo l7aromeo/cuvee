@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 /// rather than spin for ever on a broken queue.
 const STALL: Duration = Duration::from_secs(2);
 
-fn begins(frame: u64, generated: u32) -> Batch {
-    Batch::Begins { frame, generated }
+fn begins(start: u64, generated: u32) -> Batch {
+    Batch::Begins { start, generated }
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn a_batch_that_does_not_fit_a_word_is_refused() {
     let h = Handoff::new();
     assert!(!h.push(begins(1, 255)), "the count of Ended");
     assert!(!h.push(begins(1, 254)), "the count of Encoded");
-    assert!(!h.push(begins(1 << 56, 3)), "a frame past 56 bits");
+    assert!(!h.push(begins(1 << 56, 3)), "a start past 56 bits");
     assert!(h.push(begins((1 << 56) - 1, 253)), "the largest that fit");
     assert_eq!(h.refused(), 3);
     assert_eq!(h.take(), Some(begins((1 << 56) - 1, 253)));
@@ -100,9 +100,9 @@ fn threads_pushing_at_once_lose_nothing_and_keep_their_own_order() {
     while seen < THREADS * EACH {
         assert!(since.elapsed() < STALL, "stalled after {seen}");
         match h.take() {
-            Some(Batch::Begins { frame, generated }) => {
+            Some(Batch::Begins { start, generated }) => {
                 let t = u64::from(generated);
-                assert_eq!(frame, t * EACH + next[t as usize]);
+                assert_eq!(start, t * EACH + next[t as usize]);
                 next[t as usize] += 1;
                 seen += 1;
                 since = Instant::now();

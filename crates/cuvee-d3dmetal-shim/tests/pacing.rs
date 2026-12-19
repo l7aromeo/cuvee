@@ -286,38 +286,47 @@ fn a_batch_reaches_the_pacer() {
         "{:#?}",
         log::lines()
     );
-    pacing::batch(Some(BATCH_FRAME), 3);
+    // Two batches: the first named by the start its evaluation saw; the
+    // second's evaluation saw the same start, its own came after its
+    // encode, and the presenter finds it when it takes the batch.
+    pacing::record_start(BATCH_FRAME);
+    pacing::batch(pacing::started(), 3);
+    pacing::batch(pacing::started(), 3);
+    pacing::record_start(BATCH_FRAME + 1);
     next(&layer);
     assert!(
         said("pacing passes frames through: the screen has no fixed refresh known"),
         "{:#?}",
         log::lines()
     );
-    // Before the batch: no frame, no count. Then the batch, and its first
-    // present at place 1 of 3 generated, of its real frame.
+    // Before the batches: no frame, no count. Then the batches, as named
+    // at their encodes and when the presenter took them, and the first
+    // present at place 1 of 3 generated, of the first batch's real frame.
     let text = std::fs::read_to_string(&events).unwrap_or_default();
     let kinds: Vec<Vec<&str>> = text
         .lines()
         .map(|l| l.split(' ').collect())
         .filter(|f: &Vec<&str>| !["D", "C", "H"].contains(&f[0]))
         .collect();
-    let frame = BATCH_FRAME.to_string();
-    assert_eq!(kinds.len(), 3, "{text}");
-    assert_eq!(
-        (kinds[0][0], &kinds[0][4..]),
-        ("R", &["1", "0", "0"][..]),
-        "{text}"
-    );
-    assert_eq!(
-        (kinds[1][0], kinds[1][2], kinds[1][3]),
-        ("G", frame.as_str(), "3"),
-        "{text}"
-    );
-    assert_eq!(
-        (kinds[2][0], &kinds[2][4..]),
-        ("R", &["1", "3", frame.as_str()][..]),
-        "{text}"
-    );
+    let (first, second) = (BATCH_FRAME.to_string(), (BATCH_FRAME + 1).to_string());
+    let fields = |k: &Vec<&str>, from: usize| (k[0].to_string(), k[from..].join(" "));
+    let got: Vec<_> = kinds
+        .iter()
+        .map(|k| match k[0] {
+            "R" => fields(k, 4),
+            _ => fields(k, 2),
+        })
+        .collect();
+    let want = [
+        ("R", "1 0 0".to_string()),
+        ("G", format!("{first} 3 1 1")),
+        ("G", "0 3 2 1".to_string()),
+        ("N", format!("1 {first}")),
+        ("N", format!("2 {second}")),
+        ("R", format!("1 3 {first}")),
+    ]
+    .map(|(kind, rest)| (kind.to_string(), rest));
+    assert_eq!(got, want, "{text}");
 }
 
 /// A frame of a size the layer no longer has is not shown, and the ring is

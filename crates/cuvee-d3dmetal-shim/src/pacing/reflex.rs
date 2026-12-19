@@ -7,11 +7,11 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use cuvee_d3dmetal::nvapi::Status;
 use cuvee_d3dmetal::pacing::reflex::{
-    MARKER_BYTES, Marker, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP_BYTES, marker, sleep_cap,
+    MARKER_BYTES, Marker, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP_BYTES, Starts, marker,
+    sleep_cap,
 };
 
 use super::clock;
@@ -22,18 +22,27 @@ use crate::apple;
 /// worth, as the game runs at most a few frames ahead of its presents.
 const MOST_CONTENTS: usize = 16;
 
-/// [`PRESENTING`] before any `PRESENT_START`: no frame id is this.
-const NO_FRAME: u64 = u64::MAX;
+/// The game's `PRESENT_START`s: recorded on the game's thread, read when
+/// NGX evaluates (inside the game's present) and when the presenter names
+/// a batch's frame.
+fn starts() -> &'static Lock<Starts> {
+    static STARTS: OnceLock<Lock<Starts>> = OnceLock::new();
+    STARTS.get_or_init(|| Lock::new(Starts::default()))
+}
 
-/// The frame of the game's last `PRESENT_START`: the real frame of the
-/// batch NGX's next evaluation begins. Written and read on the game's
-/// thread, in its order.
-static PRESENTING: AtomicU64 = AtomicU64::new(NO_FRAME);
+/// The number of the game's last `PRESENT_START`, once it has made one.
+pub(super) fn started() -> Option<u64> {
+    starts().lock().last()
+}
 
-/// The real frame the game is presenting, once it has said.
-pub(super) fn presenting() -> Option<u64> {
-    let frame = PRESENTING.load(Ordering::Acquire);
-    (frame != NO_FRAME).then_some(frame)
+/// The frame of `PRESENT_START` number `start`, while it is kept.
+pub(super) fn frame_of(start: u64) -> Option<u64> {
+    starts().lock().frame(start)
+}
+
+/// The game presents real frame `frame`.
+pub(super) fn record_start(frame: u64) {
+    starts().lock().record(frame);
 }
 
 /// What the game's thread told, not yet taken.
@@ -125,7 +134,7 @@ windows! {
                 }
                 told.contents.push_back((frame, now));
             }
-            Some(Marker::Present { frame }) => PRESENTING.store(frame, Ordering::Release),
+            Some(Marker::Present { frame }) => record_start(frame),
             Some(Marker::Other) | None => {}
         }
         match MARKER.get() {

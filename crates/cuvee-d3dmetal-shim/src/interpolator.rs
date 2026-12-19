@@ -192,7 +192,7 @@ unsafe extern "C-unwind" fn encode(
     // first begins its batch.
     if let Some(call) = call {
         if let Some(generated) = batch_of(call.count, call.index) {
-            pacing::batch(call.frame, generated);
+            pacing::batch(call.start, generated);
         } else if continues(call.count, call.index) {
             pacing::encoded();
         }

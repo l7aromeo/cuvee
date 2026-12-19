@@ -113,7 +113,7 @@ mod tests {
             index: Some(index),
             mvec_jittered: None,
             reset: false,
-            frame: None,
+            start: None,
         }
     }
 

@@ -5,8 +5,11 @@
 //! - `H <t> <held>`: a ring drawable handed out at `t`, the game held
 //!   `held` seconds for its slot;
 //! - `D <t> <ring drawable> r`: D3DMetal presented a ring drawable;
-//! - `G <t> <frame> <generated>`: real frame `frame`'s batch began, with
-//!   `generated` frames before it (frame 0: not named);
+//! - `G <t> <frame> <generated> <start> <seen>`: real frame `frame`'s batch
+//!   began, with `generated` frames before it (frame 0: not known yet),
+//!   named by `PRESENT_START` number `start`; its evaluation saw `seen`;
+//! - `N <t> <start> <frame>`: the presenter took the batch named by start
+//!   `start`, real frame `frame` (0: none, that start had not come);
 //! - `R <ring drawable> <P|A> <at> <index> <generated> <frame>`: copied at
 //!   once (P) or scheduled to be copied at `at` (A), as the frame `index`
 //!   of real frame `frame`'s batch of `generated` and its real frame;
@@ -59,10 +62,22 @@ fn on() -> bool {
     matches!(FILE.get(), Some(Some(_)))
 }
 
-/// Real frame `frame`'s batch began at `t`.
-pub(super) fn batch(t: f64, frame: u64, generated: u32) {
+/// Real frame `frame`'s batch began at `t` (frame 0: not known yet),
+/// named by `PRESENT_START` number `start`; its evaluation saw number
+/// `seen`. A `start` other than `seen` is a batch whose start came after
+/// its evaluation.
+pub(super) fn batch(t: f64, frame: u64, generated: u32, start: u64, seen: u64) {
     if on() {
-        write(format_args!("G {t:.7} {frame} {generated}"));
+        write(format_args!("G {t:.7} {frame} {generated} {start} {seen}"));
+    }
+}
+
+/// The presenter took the batch named by `PRESENT_START` number `start`
+/// at `t`, with its frame, or none (0) when that start had not come.
+pub(super) fn named(t: f64, start: u64, frame: Option<u64>) {
+    if on() {
+        let frame = frame.unwrap_or(0);
+        write(format_args!("N {t:.7} {start} {frame}"));
     }
 }
 

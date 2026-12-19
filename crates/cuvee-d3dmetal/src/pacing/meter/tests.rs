@@ -236,6 +236,9 @@ fn steady_batches_get_one_refresh_each_and_keep_every_real_frame() {
             assert_eq!(r.real_early, 0, "{what}");
             assert_eq!(r.overflow, 0, "{what}");
             assert!(r.most_in_ring <= ring_for(generated), "{what}");
+            // Frames scheduled a refresh or more ahead wait in the ring: a
+            // batch's are there together.
+            assert!(r.most_in_ring > 1, "{what}");
             assert!(
                 r.drawables_held < DRAWABLES as i32,
                 "one drawable always free: {what}"
@@ -808,22 +811,6 @@ fn a_real_frame_presented_after_the_next_batch_began_stays_in_its_batch() {
     assert!(m.pacing());
 }
 
-/// A batch whose evaluation read the last batch's `PRESENT_START` (the
-/// trace's `G24 … G24 …`, then `G26`) is the next real frame's: it is
-/// paced with that frame's content time rather than passed through.
-#[test]
-fn a_stale_present_start_names_the_next_real_frame() {
-    let mut m = begun(Some(1));
-    m.present(1.024);
-    m.present(1.025);
-    m.content(3, 1.04);
-    report(&mut m, 2, Some(1));
-    let first = m.present(1.044);
-    assert_eq!(first.frame, 3);
-    assert!(matches!(first.what, What::PresentAt(_)), "{first:?}");
-    assert!(m.pacing());
-}
-
 /// Batches reported while the real frame they wait for never comes: past
 /// [`MOST_QUEUED`] the oldest begins, so the meter never falls further
 /// behind the generator.
@@ -844,4 +831,18 @@ fn past_the_most_batches_waiting_the_oldest_begins() {
     }
     let d = m.present(1.03);
     assert_eq!((d.frame, d.index), (3, 1), "{d:?}");
+}
+
+/// L is the largest need of the last [`WINDOW`] frames: one large need
+/// counts until [`WINDOW`] smaller ones follow it.
+#[test]
+fn the_delay_keeps_the_last_window_of_needs() {
+    let mut m = Meter::default();
+    m.need(0.02);
+    for _ in 1..WINDOW {
+        m.need(0.01);
+    }
+    assert_eq!(m.delay(), 0.02, "the large need is one of the last WINDOW");
+    m.need(0.01);
+    assert_eq!(m.delay(), 0.01, "now it is not");
 }

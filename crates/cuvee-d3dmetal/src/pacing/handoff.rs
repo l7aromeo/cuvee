@@ -1,8 +1,8 @@
 //! The batches frame generation starts, handed to the presenter's thread.
 //!
 //! A batch's first interpolator encode, on D3DMetal's thread, knows the
-//! batch: its real frame and how many frames are generated before it, from
-//! NGX's evaluate call. The end of frame generation comes from the game's
+//! batch: the `PRESENT_START` that names its real frame and how many frames
+//! are generated before it, from NGX's evaluate call. The end of frame generation comes from the game's
 //! thread. The presenter, on D3DMetal's present thread, paces the presents
 //! that follow. No thread may wait for another, so the hand-off is a
 //! bounded queue of atomics
@@ -38,9 +38,9 @@ const COUNT_BITS: u32 = 8;
 /// What the presenter is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Batch {
-    /// Real frame `frame`'s batch begins, with `generated` frames before
-    /// it.
-    Begins { frame: u64, generated: u32 },
+    /// The batch named by `PRESENT_START` number `start` (0 for none)
+    /// begins, with `generated` frames before its real frame.
+    Begins { start: u64, generated: u32 },
     /// The latest batch had another generated frame encoded: one more
     /// present before its real frame.
     Encoded,
@@ -49,15 +49,15 @@ pub enum Batch {
 }
 
 impl Batch {
-    /// The batch in one word: the frame above [`COUNT_BITS`], the count
-    /// below. None for a count of [`ENCODED`] or more, or a frame number
+    /// The batch in one word: the start above [`COUNT_BITS`], the count
+    /// below. None for a count of [`ENCODED`] or more, or a start number
     /// too large to fit.
     fn pack(self) -> Option<u64> {
         match self {
-            Self::Begins { frame, generated } => {
+            Self::Begins { start, generated } => {
                 let generated = u64::from(generated);
-                (generated < ENCODED && frame < 1 << (u64::BITS - COUNT_BITS))
-                    .then_some((frame << COUNT_BITS) + generated)
+                (generated < ENCODED && start < 1 << (u64::BITS - COUNT_BITS))
+                    .then_some((start << COUNT_BITS) + generated)
             }
             Self::Encoded => Some(ENCODED),
             Self::Ended => Some(ENDED),
@@ -69,7 +69,7 @@ impl Batch {
             ENDED => Self::Ended,
             ENCODED => Self::Encoded,
             generated => Self::Begins {
-                frame: word >> COUNT_BITS,
+                start: word >> COUNT_BITS,
                 generated: generated as u32,
             },
         }

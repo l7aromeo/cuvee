@@ -22,12 +22,13 @@ mod screen;
 mod thread;
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV};
 use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
 use cuvee_d3dmetal::pacing::meter::Decision;
 use cuvee_d3dmetal::pacing::presenter::{self, RING_WAKE_EARLY, SHORT_SLEEP, Wake};
+use cuvee_d3dmetal::pacing::reflex::batch_start;
 use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why, full_wait};
 use cuvee_d3dmetal::pacing::{Fate, Pacer};
 use cuvee_d3dmetal::tally::Tally;
@@ -179,9 +180,19 @@ impl State {
             }
         }
         while let Some(batch) = BATCHES.take() {
+            // A batch's frame, from the start that names it: none for a
+            // batch named by none, or by a start not come yet.
+            let frame = match batch {
+                Batch::Begins { start, .. } => {
+                    let frame = reflex::frame_of(start);
+                    events::named(clock::now(), start, frame);
+                    frame.unwrap_or(0)
+                }
+                Batch::Encoded | Batch::Ended => 0,
+            };
             for layer in &mut self.layers {
                 match batch {
-                    Batch::Begins { frame, generated } => layer.pacer.batch(frame, Some(generated)),
+                    Batch::Begins { generated, .. } => layer.pacer.batch(frame, Some(generated)),
                     Batch::Encoded => layer.pacer.encoded(),
                     Batch::Ended => layer.pacer.batch(0, None),
                 }
@@ -190,23 +201,43 @@ impl State {
     }
 }
 
-/// Real frame `frame`'s batch begins, with `generated` frames before it:
-/// called at its first interpolator encode, on D3DMetal's thread, ahead of
-/// this batch's presents (the batch before's real frame may still come). A
-/// frame of None (the game named none) has no content time.
-pub(crate) fn batch(frame: Option<u64>, generated: u32) {
+/// The start that named the last batch: 0 for none. Read and written by
+/// [`batch`] alone, on D3DMetal's encode thread.
+static NAMED: AtomicU64 = AtomicU64::new(0);
+
+/// A batch begins, with `generated` frames before its real frame; its
+/// evaluation saw `PRESENT_START` number `seen` (None before any). Called
+/// at its first interpolator encode, on D3DMetal's thread, ahead of this
+/// batch's presents (the batch before's real frame may still come). The
+/// presenter looks its frame up when it takes the batch, as the start that
+/// names it may come after this encode.
+pub(crate) fn batch(seen: Option<u64>, generated: u32) {
     if !ON.load(Ordering::Relaxed) {
         return;
     }
-    let frame = frame.unwrap_or(0);
-    events::batch(clock::now(), frame, generated);
-    BATCHES.push(Batch::Begins { frame, generated });
+    let start = batch_start(seen, NAMED.load(Ordering::Relaxed)).unwrap_or(0);
+    if start != 0 {
+        NAMED.store(start, Ordering::Relaxed);
+    }
+    let frame = reflex::frame_of(start).unwrap_or(0);
+    events::batch(clock::now(), frame, generated, start, seen.unwrap_or(0));
+    BATCHES.push(Batch::Begins { start, generated });
 }
 
-/// The real frame the game is presenting (its last `PRESENT_START`), once
-/// it has said and while pacing reads its markers.
-pub(crate) fn presenting() -> Option<u64> {
-    reflex::presenting()
+/// The number of the game's last `PRESENT_START`, once it has made one and
+/// while pacing reads its markers.
+pub(crate) fn started() -> Option<u64> {
+    reflex::started()
+}
+
+/// Records a `PRESENT_START` of frame `frame`, as the game's marker does.
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "for tests/pacing.rs, which builds pacing on its own; the library's tests do not call it"
+)]
+pub(crate) fn record_start(frame: u64) {
+    reflex::record_start(frame);
 }
 
 /// The latest batch had another generated frame encoded: called at each

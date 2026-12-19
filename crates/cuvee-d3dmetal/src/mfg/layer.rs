@@ -83,11 +83,10 @@ pub struct Call {
     /// `DLSSG.Reset`: the game says the previous frame does not lead to
     /// this one (a camera cut).
     pub reset: bool,
-    /// The real frame the call's batch ends with: the game's last
-    /// `PRESENT_START` when it asked, as NGX evaluates inside the game's
-    /// present; None before any. Pacing reads it at the encode, when the
-    /// game may have presented frames since.
-    pub frame: Option<u64>,
+    /// The number of the game's last `PRESENT_START` when it asked, as
+    /// NGX evaluates inside the game's present; None before any. Pacing
+    /// names the call's batch by it ([`crate::pacing::reflex::batch_start`]).
+    pub start: Option<u64>,
 }
 
 /// What the shim does with the encode.
@@ -616,7 +615,7 @@ mod tests {
             index: Some(index),
             mvec_jittered: None,
             reset: false,
-            frame: None,
+            start: None,
         }
     }
 
@@ -772,14 +771,14 @@ mod tests {
                 index: Some(1),
                 mvec_jittered: None,
                 reset: false,
-                frame: None,
+                start: None,
             },
             Call {
                 count: Some(3),
                 index: None,
                 mvec_jittered: None,
                 reset: false,
-                frame: None,
+                start: None,
             },
             call(0, 1),
             call(4, 1),
