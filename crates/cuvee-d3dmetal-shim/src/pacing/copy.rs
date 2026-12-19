@@ -6,7 +6,7 @@
 //! after the refresh asked for, whatever the time, while one presented at
 //! once reaches the display at the next refresh. So a scheduled frame is
 //! copied out shortly before its slot, by the lead its layer's copy-outs
-//! have been measured to need ([`lead`](cuvee_d3dmetal::pacing::lead)):
+//! have been measured to need ([`lead`]):
 //! each is timed from its drawable in hand to the GPU's end.
 
 use std::ffi::c_void;
