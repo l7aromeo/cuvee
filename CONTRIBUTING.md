@@ -145,7 +145,7 @@ pull request changed, two mutants at a time, in one shard per 60 mutants
 and at most six, dealt out in turn so that one file's mutants spread over
 every shard. A change whose lines hold no mutant runs none. Beside them, it
 packs the DMG with `just dmg` and checks it with `just check-dmg`
-on the release job's image, xcode-27 with Xcode 27.2, then runs the UI
+on the release job's image, xcode-27 with Xcode 27.3, then runs the UI
 tests on that app with `just ui-test`.
 
 `just mutants` mutation-tests the Rust code, four mutants at a time; set
@@ -433,7 +433,7 @@ has tried it on a Mac.
    development build.
 3. Tag `v<version>` on that commit. The tag runs
    `.github/workflows/release.yml` on GitHub's xcode-27 image with Xcode
-   27.2; on macos-15, the icon compiler of the Xcode 26 versions tried there
+   27.3; on macos-15, the icon compiler of the Xcode 26 versions tried there
    crashes on the app icon. It refuses a tag that does not name the version
    in `Cargo.toml`, and an empty `sparkle_public_key` or
    `signing_certificate_sha1`. It installs the tools through

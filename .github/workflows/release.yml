@@ -21,8 +21,9 @@ permissions:
 jobs:
   # The same image and Xcode as CI's DMG job. Not macos-15: there actool from
   # Xcode 26.3 and 26.0.1 crashed compiling the app icon in 9 of 10 runs,
-  # while xcode-27's Xcode 27.2 compiled it in 5 of 5 (#103). No Rust cache:
-  # a release is built from its source alone.
+  # while xcode-27's Xcode 27.2 compiled it in 5 of 5 (#103). The DMG job
+  # compiles the icon with this Xcode on every run. No Rust cache: a release
+  # is built from its source alone.
   release:
     name: Release
     runs-on: xcode-27
@@ -31,7 +32,7 @@ jobs:
       # To create the draft release and attach its files.
       contents: write
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The tools `just check` needs, the same as CI's Check job installs.
