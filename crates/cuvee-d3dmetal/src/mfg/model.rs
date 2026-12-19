@@ -292,8 +292,9 @@ impl Model<'_> {
         let (w, h) = (self.args.width as i32, self.args.height as i32);
         let x = (q[0] as f32 - v[0] * along).clamp(0.0, (w - 1) as f32);
         let y = (q[1] as f32 - v[1] * along).clamp(0.0, (h - 1) as f32);
-        let x0 = (x.floor() as i32).min(w - 2).max(0);
-        let y0 = (y.floor() as i32).min(h - 2).max(0);
+        // The read is inside the frame, so the pixel at or before it is too;
+        // the one after it stops at the last.
+        let (x0, y0) = (x.floor() as i32, y.floor() as i32);
         let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
         let (fx, fy) = (x - x0 as f32, y - y0 as f32);
         let taps = [

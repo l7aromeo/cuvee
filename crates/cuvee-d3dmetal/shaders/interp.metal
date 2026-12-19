@@ -94,7 +94,9 @@ static float4 gather(constant Args& a, In color, In depth, uint winner, float2 v
     int wi = int(a.width), hi = int(a.height);
     float x = clamp(float(q.x) - v.x * along, 0.0f, float(wi - 1));
     float y = clamp(float(q.y) - v.y * along, 0.0f, float(hi - 1));
-    int x0 = max(min(int(floor(x)), wi - 2), 0), y0 = max(min(int(floor(y)), hi - 2), 0);
+    // The read is inside the frame, so the pixel at or before it is too; the one after it stops at
+    // the last.
+    int x0 = int(floor(x)), y0 = int(floor(y));
     int x1 = min(x0 + 1, wi - 1), y1 = min(y0 + 1, hi - 1);
     float fx = x - float(x0), fy = y - float(y0);
     uint2 t00 = uint2(x0, y0), t10 = uint2(x1, y0), t01 = uint2(x0, y1), t11 = uint2(x1, y1);
