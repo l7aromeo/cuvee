@@ -237,11 +237,6 @@ fn paced_frames_cycle_through_the_ring_without_losing_a_slot() {
         assert_eq!((d[0], d[2], d[3]), ("D", ring.as_str(), "r"), "frame {n}");
         assert_eq!((r[0], r[1], r[2]), ("R", ring.as_str(), "P"), "frame {n}");
         assert_eq!((c[0], c[2]), ("C", ring.as_str()), "frame {n}");
-        // Frames presented and not yet told shown: at most those copied
-        // before. The count trails the screen, as Core Animation tells a
-        // frame shown after the fact.
-        let queued: Option<usize> = c.get(5).and_then(|q| q.parse().ok());
-        assert!(queued.is_some_and(|q| q <= n), "frame {n}: {c:?}");
         assert_ne!(
             c[3],
             ring.as_str(),

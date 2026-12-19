@@ -14,11 +14,8 @@
 //!   once (P) or scheduled to be copied at `at` (A), as the frame `index`
 //!   of real frame `frame`'s batch of `generated` and its real frame
 //!   (frame 0: the batch's start had not come, and it passed through);
-//! - `C <t> <ring drawable> <real drawable> <slot> <queued>`: copied into
-//!   a real drawable of Core Animation's, whose present and shown time
-//!   follow, with `queued` frames presented before it not yet shown;
-//! - `L <t> <ring drawable>`: let go unshown to drain Core Animation's
-//!   queue;
+//! - `C <t> <ring drawable> <real drawable> <slot>`: copied into a real
+//!   drawable of Core Animation's, whose present and shown time follow;
 //! - `N <t> <waited>`: Core Animation's `nextDrawable` for a copy-out
 //!   returned at `t` after `waited` seconds;
 //! - `J <t> <copy at>` and `K <t>`: the presenter began a copy-out due at
@@ -161,17 +158,9 @@ pub(super) fn decided(ring: *const c_void, now: f64, fate: Fate, decision: Decis
     ));
 }
 
-/// `ring`'s frame was copied at `t` into `real`, from ring slot `slot`,
-/// with `queued` frames presented before it not yet shown.
-pub(super) fn copied(t: f64, ring: *const c_void, real: *const c_void, slot: usize, queued: u64) {
+/// `ring`'s frame was copied at `t` into `real`, from ring slot `slot`.
+pub(super) fn copied(t: f64, ring: *const c_void, real: *const c_void, slot: usize) {
     if on() {
-        write(format_args!("C {t:.7} {ring:p} {real:p} {slot} {queued}"));
-    }
-}
-
-/// `ring`'s frame was let go unshown at `t`.
-pub(super) fn drained(t: f64, ring: *const c_void) {
-    if on() {
-        write(format_args!("L {t:.7} {ring:p}"));
+        write(format_args!("C {t:.7} {ring:p} {real:p} {slot}"));
     }
 }

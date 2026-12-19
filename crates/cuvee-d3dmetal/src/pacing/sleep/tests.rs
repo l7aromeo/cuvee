@@ -1,7 +1,6 @@
 use super::*;
 use crate::pacing::decide::{Fate, Pacer};
 use crate::pacing::next_refresh;
-use crate::pacing::presenter::{Jobs, Next, Wake};
 use crate::pacing::sim::Random;
 
 #[test]
@@ -44,16 +43,6 @@ const EVALUATE: f64 = 0.003;
 /// A copy-out, from its start to its end.
 const COPY: f64 = 0.0005;
 
-/// Core Animation's drawables for a layer: three, its default
-/// `maximumDrawableCount`.
-const DRAWABLES: usize = 3;
-
-/// Refreshes from the vblank a frame's present makes to the frame shown:
-/// Core Animation's own latency, one refresh on a fixed 144 Hz display (a
-/// sample scene's frames were shown a refresh after their slot, every
-/// one).
-const SHOWN_AFTER: f64 = 1.0;
-
 /// From a frame's hand-over to the marker that names it: Streamline sends
 /// a frame's markers as the game goes into its next `Sleep`, after its
 /// present returns. In a sample scene a batch's first present came up to
@@ -94,99 +83,6 @@ struct Run {
     passed: usize,
     /// Time first presents waited for their batch's name.
     name_waited: f64,
-    /// Frames the presenter let go to drain a backlog.
-    drained: usize,
-}
-
-/// A frame waiting for its copy-out: its content time and, for a real
-/// frame, when the game began it.
-struct Copy {
-    content: f64,
-    real: Option<f64>,
-}
-
-/// What became of a copy-out.
-enum Copied {
-    /// The frame reached the display at `at`.
-    Shown { at: f64, copy: Copy },
-    /// The presenter let it go at `at`.
-    Drained { at: f64 },
-}
-
-/// The presenter thread and Core Animation: a copy-out runs at its time,
-/// or once the one before is done, and takes a drawable once one is free;
-/// Core Animation shows the frames presented one a refresh, in order, each
-/// holding its drawable until the next is shown.
-struct Copier {
-    jobs: Jobs<Copy>,
-    /// The presenter thread's time.
-    now: f64,
-    /// When each frame presented and not yet replaced on screen is shown.
-    queued: Vec<f64>,
-    /// Shown frames the presenter is still to hear of: when shown, when
-    /// copied, how late for its refresh.
-    told: Vec<(f64, f64, f64)>,
-    last: f64,
-    first: f64,
-    refresh: f64,
-    /// How far off a frame's shown time may be told, in refreshes.
-    jitter: f64,
-    random: Random,
-}
-
-impl Copier {
-    /// Runs the copy-outs due by `t`, each taking `stall(start)` longer
-    /// than [`COPY`].
-    fn run_until(&mut self, t: f64, stall: &mut impl FnMut(f64) -> f64, out: &mut Vec<Copied>) {
-        loop {
-            let now = self.now;
-            for &(_, copied, late) in self.told.iter().filter(|r| r.0 <= now) {
-                self.jobs.shown(1, copied, late);
-            }
-            self.told.retain(|r| r.0 > now);
-            match self.jobs.next(self.now) {
-                Next::Idle => break,
-                Next::Wait(wake) => {
-                    // At least a microsecond: a wait to a time a hair
-                    // ahead, added to `now`, may not reach it.
-                    let step = match wake {
-                        Wake::Now => 0.0,
-                        Wake::Sleep(s) | Wake::Exact(s) => s.max(1e-6),
-                    };
-                    if self.now + step > t {
-                        break;
-                    }
-                    self.now += step;
-                }
-                Next::Run(job) => {
-                    // The frame on screen holds a drawable, and each one
-                    // queued: wait for enough of them to be shown.
-                    let now = self.now;
-                    self.queued.retain(|&at| at > now);
-                    let start = match (self.queued.len() + 2).checked_sub(DRAWABLES) {
-                        Some(shown) if shown > 0 => self.queued[shown - 1],
-                        _ => now,
-                    };
-                    self.jobs.waited(1, now, start - now);
-                    let end = start + COPY + stall(start);
-                    let vblank = next_refresh(
-                        self.first,
-                        self.refresh,
-                        end.max(self.last + 0.5 * self.refresh),
-                    );
-                    self.last = vblank;
-                    let at = vblank + SHOWN_AFTER * self.refresh;
-                    self.queued.push(at);
-                    let told = self.random.uniform(-self.jitter, self.jitter) * self.refresh;
-                    self.told.push((at, now, at + told - job.slot));
-                    self.now = end;
-                    self.jobs.done(end);
-                    out.push(Copied::Shown { at, copy: job.item });
-                }
-                Next::Drain(_) => out.push(Copied::Drained { at: self.now }),
-            }
-        }
-    }
 }
 
 /// A game through Streamline at `generated` frames a batch on a display of
@@ -218,36 +114,8 @@ fn streamline_named(
     generated: u32,
     sleeps: impl Fn(f64) -> bool,
     seconds: f64,
-    render: impl FnMut(u64) -> f64,
-    lag: impl FnMut(u64) -> Option<f64>,
-) -> Run {
-    streamline_stalled(
-        hz,
-        said,
-        generated,
-        sleeps,
-        seconds,
-        render,
-        lag,
-        |_| 0.0,
-        0.0,
-    )
-}
-
-/// As [`streamline_named`], a copy-out begun at `t` taking `stall(t)`
-/// longer, and each frame's shown time told up to `jitter` refreshes off,
-/// evenly spread.
-#[allow(clippy::too_many_arguments)]
-fn streamline_stalled(
-    hz: f64,
-    said: f64,
-    generated: u32,
-    sleeps: impl Fn(f64) -> bool,
-    seconds: f64,
     mut render: impl FnMut(u64) -> f64,
     mut lag: impl FnMut(u64) -> Option<f64>,
-    mut stall: impl FnMut(f64) -> f64,
-    jitter: f64,
 ) -> Run {
     let refresh = 1.0 / hz;
     let mut p = Pacer::default();
@@ -261,22 +129,8 @@ fn streamline_stalled(
     // (time on screen, content time), and real frames' (start, slot).
     let mut shown: Vec<(f64, f64)> = Vec::new();
     let mut reals: Vec<(f64, f64)> = Vec::new();
-    // When the pacer learns a frame's fate, and its shown time (0: none).
-    let mut waiting: Vec<(f64, f64)> = Vec::new();
+    let mut waiting: Vec<f64> = Vec::new();
     let mut contents: Vec<f64> = Vec::new();
-    let mut copier = Copier {
-        jobs: Jobs::default(),
-        now: first,
-        queued: Vec::new(),
-        told: Vec::new(),
-        last: 0.0,
-        first,
-        refresh,
-        jitter,
-        random: Random::new(7),
-    };
-    copier.jobs.set_screen(Some(said), 1);
-    let mut copied: Vec<Copied> = Vec::new();
     // The game begins its next frame at `game`, or has one made at `game`
     // to hand over (`made`); the present thread is free at `presenter`.
     let (mut game, mut presenter) = (first, first);
@@ -297,38 +151,10 @@ fn streamline_stalled(
             markers.remove(0);
         }
     };
-    let deliver = |p: &mut Pacer, waiting: &mut Vec<(f64, f64)>, now: f64| {
-        waiting.sort_by(|a, b| a.0.total_cmp(&b.0));
-        while waiting.first().is_some_and(|&(at, _)| at <= now) {
-            p.shown(waiting.remove(0).1, true);
-        }
-    };
-    // Takes in what the copy-outs did.
-    let take = |copied: &mut Vec<Copied>,
-                waiting: &mut Vec<(f64, f64)>,
-                shown: &mut Vec<(f64, f64)>,
-                reals: &mut Vec<(f64, f64)>,
-                run: &mut Run,
-                real_count: &mut usize| {
-        for c in copied.drain(..) {
-            match c {
-                Copied::Shown { at, copy } => {
-                    waiting.push((at, at));
-                    shown.push((at, copy.content));
-                    if let Some(start) = copy.real {
-                        reals.push((start, at));
-                        if start >= counted {
-                            *real_count += 1;
-                        }
-                    }
-                }
-                Copied::Drained { at } => {
-                    waiting.push((at, 0.0));
-                    if at >= counted {
-                        run.drained += 1;
-                    }
-                }
-            }
+    let deliver = |p: &mut Pacer, waiting: &mut Vec<f64>, now: f64| {
+        waiting.sort_by(f64::total_cmp);
+        while waiting.first().is_some_and(|&s| s <= now) {
+            p.shown(waiting.remove(0), true);
         }
     };
     loop {
@@ -422,16 +248,20 @@ fn streamline_stalled(
                 run.passed += 1;
             }
         }
-        copier.run_until(presenter, &mut stall, &mut copied);
-        take(
-            &mut copied,
-            &mut waiting,
-            &mut shown,
-            &mut reals,
-            &mut run,
-            &mut real_count,
-        );
         deliver(&mut p, &mut waiting, presenter);
+        let at = match p.present(presenter).0 {
+            Fate::CopyAt { copy_at, .. } => {
+                // Flipped on the display's first vblank after its copy-out.
+                let at = next_refresh(first, refresh, copy_at.max(presenter) + COPY);
+                waiting.push(at);
+                at
+            }
+            Fate::CopyNow => {
+                let at = next_refresh(first, refresh, presenter);
+                p.shown(at, false);
+                at
+            }
+        };
         let i = of as usize;
         let content = match (real, i.checked_sub(1)) {
             (true, _) | (false, None) => contents[i],
@@ -440,37 +270,14 @@ fn streamline_stalled(
                     + (contents[i] - contents[before]) * f64::from(place) / f64::from(generated + 1)
             }
         };
-        let copy = Copy {
-            content,
-            real: real.then(|| contents[i]),
-        };
-        match p.present(presenter).0 {
-            Fate::CopyAt { copy_at, slot } => copier.jobs.push(copy, copy_at, slot, of, presenter),
-            Fate::CopyNow => {
-                let at = next_refresh(first, refresh, presenter);
-                p.shown(at, false);
-                copier.last = copier.last.max(at);
-                copied.push(Copied::Shown { at, copy });
-                take(
-                    &mut copied,
-                    &mut waiting,
-                    &mut shown,
-                    &mut reals,
-                    &mut run,
-                    &mut real_count,
-                );
+        shown.push((at, content));
+        if real {
+            reals.push((contents[i], at));
+            if contents[i] >= counted {
+                real_count += 1;
             }
         }
     }
-    copier.run_until(end + 1.0, &mut stall, &mut copied);
-    take(
-        &mut copied,
-        &mut waiting,
-        &mut shown,
-        &mut reals,
-        &mut run,
-        &mut real_count,
-    );
     shown.sort_by(|a, b| a.0.total_cmp(&b.0));
     let ideal = refresh;
     let mut tick = next_refresh(first, refresh, counted);
@@ -513,10 +320,10 @@ fn game_at(rate: f64, seed: u64) -> impl FnMut(u64) -> f64 {
 
 /// The most a real frame of a game at `rate` held in `Sleep` waits for
 /// the display at `hz` with `generated` frames a batch: its jittered work,
-/// its batch's generated frames' refreshes, the copy-out's lead, the
-/// rounding to a refresh and Core Animation's own latency.
+/// its batch's generated frames' refreshes, the copy-out's lead and the
+/// rounding to a refresh.
 fn most_delay(rate: f64, hz: f64, generated: u32) -> f64 {
-    1.3 / rate + (f64::from(generated + 3) + SHOWN_AFTER) / hz
+    1.3 / rate + f64::from(generated + 3) / hz
 }
 
 #[test]
@@ -697,105 +504,4 @@ fn a_game_whose_markers_stop_or_come_late_is_held_for_names_three_batches_at_mos
         assert_eq!(r.passed, r.unnamed, "{what}: {r:?}");
         assert!(r.name_waited <= most + 1e-9, "{what}: {r:?}");
     }
-}
-
-/// A copy-out begun at `at` or after takes `refreshes` refreshes at 144 Hz
-/// longer, once: as at the hitch after which a sample scene's copy-outs
-/// ran three refreshes behind for good, Core Animation's drawables all
-/// queued.
-fn stall_once(at: f64, refreshes: f64) -> impl FnMut(f64) -> f64 {
-    let mut stalled = false;
-    move |t| {
-        if !stalled && t >= at {
-            stalled = true;
-            refreshes / 144.0
-        } else {
-            0.0
-        }
-    }
-}
-
-#[test]
-fn a_copy_out_stall_in_the_warm_up_leaves_no_backlog() {
-    let calm = streamline(144.0, 1.0 / 144.0, 3, |_| true, 12.0, game_at(60.0, 1));
-    let r = streamline_stalled(
-        144.0,
-        1.0 / 144.0,
-        3,
-        |_| true,
-        12.0,
-        game_at(60.0, 1),
-        |_| Some(MARKER_LAG),
-        stall_once(2.0, 3.0),
-        0.0,
-    );
-    assert!(
-        (r.delay_p50 - calm.delay_p50).abs() < 0.001,
-        "{calm:?}\n{r:?}"
-    );
-    assert_eq!((r.repeats, r.skips), (calm.repeats, calm.skips), "{r:?}");
-}
-
-#[test]
-fn a_copy_out_stall_as_pacing_begins_leaves_no_backlog() {
-    // Before any frame is shown: its lateness would read as the latency.
-    let calm = streamline(144.0, 1.0 / 144.0, 3, |_| true, 12.0, game_at(60.0, 1));
-    let r = streamline_stalled(
-        144.0,
-        1.0 / 144.0,
-        3,
-        |_| true,
-        12.0,
-        game_at(60.0, 1),
-        |_| Some(MARKER_LAG),
-        stall_once(0.0, 3.0),
-        0.0,
-    );
-    assert!(
-        (r.delay_p50 - calm.delay_p50).abs() < 0.001,
-        "{calm:?}\n{r:?}"
-    );
-}
-
-#[test]
-fn frames_shown_with_core_animations_own_latency_are_never_let_go() {
-    // At 144 and 240 Hz, 2x to 4x, shown times told exactly or up to a
-    // fifth of a refresh off (measured: within 0.7 ms, a tenth at 144 Hz).
-    for hz in [144.0, 240.0] {
-        for generated in [1, 2, 3] {
-            for jitter in [0.0, 0.2] {
-                let rate = hz / f64::from(generated + 1);
-                let r = streamline_stalled(
-                    hz,
-                    1.0 / hz,
-                    generated,
-                    |_| true,
-                    12.0,
-                    game_at(rate.min(100.0), 1),
-                    |_| Some(MARKER_LAG),
-                    |_| 0.0,
-                    jitter,
-                );
-                assert_eq!(r.drained, 0, "{hz} Hz {generated} {jitter}: {r:?}");
-            }
-        }
-    }
-}
-
-#[test]
-fn a_copy_out_stall_drains_in_single_skips() {
-    let calm = streamline(144.0, 1.0 / 144.0, 3, |_| true, 12.0, game_at(60.0, 1));
-    let r = streamline_stalled(
-        144.0,
-        1.0 / 144.0,
-        3,
-        |_| true,
-        12.0,
-        game_at(60.0, 1),
-        |_| Some(MARKER_LAG),
-        stall_once(8.0, 3.0),
-        0.0,
-    );
-    assert!((1..=3).contains(&r.drained), "{r:?}");
-    assert!(r.skips <= calm.skips + r.drained, "{calm:?}\n{r:?}");
 }

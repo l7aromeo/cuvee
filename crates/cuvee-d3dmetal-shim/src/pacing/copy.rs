@@ -47,10 +47,6 @@ static STALE: Tally = Tally::new();
 static NO_DRAWABLE: Tally = Tally::new();
 static UNSIGNALED: Tally = Tally::new();
 static SLOW: Tally = Tally::new();
-static DRAINED: Tally = Tally::new();
-/// Frames presented to Core Animation and not yet shown or dropped: its
-/// queue, for the events.
-static QUEUED: AtomicU64 = AtomicU64::new(0);
 
 /// The longest a copy-out's drawable may take to come before it is told:
 /// a copy-out has half a refresh to reach its vblank (3.5 ms at 144 Hz,
@@ -143,9 +139,6 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     let real = super::hook::real_drawable(layer);
     let waited = clock::now() - started;
     events::drawable(started + waited, waited);
-    if slot.is_some() {
-        super::thread::waited(frame.key, started, waited);
-    }
     if waited > SLOW_DRAWABLE {
         log::count(
             &SLOW,
@@ -169,26 +162,18 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     };
     // Written before the real drawable's present, which a tracer of
     // presents logs after it.
-    let queued = QUEUED.fetch_add(1, Ordering::Relaxed);
     events::copied(
         clock::now(),
         ring,
         Retained::as_ptr(&real).cast(),
         frame.used.slot,
-        queued,
     );
     let (key, content) = (frame.key, frame.real_content());
     let handler = RcBlock::new(move |shown: NonNull<ProtocolObject<dyn MTLDrawable>>| {
         // SAFETY: Core Animation passes the drawable that was shown, whose
         // presentedTime is a CFTimeInterval.
         let at: f64 = unsafe { objc2::msg_send![shown.as_ref(), presentedTime] };
-        let _ = QUEUED.try_update(Ordering::Relaxed, Ordering::Relaxed, |q| {
-            Some(q.saturating_sub(1))
-        });
         super::shown(key, at, slot, content);
-        if let Some(slot) = slot.filter(|_| at > 0.0) {
-            super::thread::shown(key, started, at - slot);
-        }
     });
     // SAFETY: the handler takes the shown drawable, as Core Animation
     // calls it; the block is copied by the method.
@@ -258,20 +243,6 @@ fn trace_buffer(buffer: &ProtocolObject<dyn MTLCommandBuffer>, ring: *const c_vo
         buffer.addScheduledHandler(RcBlock::as_ptr(&scheduled));
         buffer.addCompletedHandler(RcBlock::as_ptr(&completed));
     }
-}
-
-/// Lets a scheduled frame go unshown, for the refresh at `slot`, so Core
-/// Animation's backed-up queue drains by a refresh.
-pub(super) fn drain(frame: &Frame, slot: f64) {
-    log::count(
-        &DRAINED,
-        format_args!(
-            "pacing: a frame was let go: Core Animation's queue was backed up, its frames shown a refresh late"
-        ),
-    );
-    let key = frame.key;
-    discard(frame);
-    super::shown(key, 0.0, Some(slot), None);
 }
 
 /// Lets the slot go without showing its frame: a command buffer that waits

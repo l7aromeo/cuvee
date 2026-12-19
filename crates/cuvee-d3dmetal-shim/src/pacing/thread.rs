@@ -58,34 +58,21 @@ pub(super) fn start() {
     });
 }
 
-/// Schedules `drawable`'s copy-out at `copy_at`, for the refresh at `slot`,
-/// a frame of real frame `batch`'s batch.
-pub(super) fn schedule(drawable: Retained<Drawable>, copy_at: f64, slot: f64, batch: u64) {
+/// Schedules `drawable`'s copy-out at `copy_at`, for the refresh at `slot`.
+pub(super) fn schedule(drawable: Retained<Drawable>, copy_at: f64, slot: f64) {
     let plan = plan();
     let mut jobs = plan.jobs.lock();
-    jobs.push(Sent(drawable), copy_at, slot, batch, clock::now());
+    jobs.push(Sent(drawable), copy_at, slot, clock::now());
     // Notified under the lock: a producer preempted between the two would
     // leave the presenter asleep with a job it does not know of.
     plan.changed.notify_all();
 }
 
-/// The latest a copy-out began after its time, copy-outs that waited for
-/// the one before, and frames let go to drain Core Animation's queue.
-pub(super) fn lateness() -> (f64, u64, u64) {
+/// The latest a copy-out began after its time, and copy-outs that waited
+/// for the one before.
+pub(super) fn lateness() -> (f64, u64) {
     let jobs = plan().jobs.lock();
-    (jobs.worst_late(), jobs.backlogged(), jobs.drained())
-}
-
-/// Layer `key`'s copy-out begun at `copied_at` was shown `late` seconds
-/// past its refresh: whether Core Animation's queue is backed up.
-pub(super) fn shown(key: usize, copied_at: f64, late: f64) {
-    plan().jobs.lock().shown(key, copied_at, late);
-}
-
-/// Layer `key`'s copy-out begun at `copied_at` waited `waited` seconds
-/// for a drawable: a long wait says Core Animation's queue is backed up.
-pub(super) fn waited(key: usize, copied_at: f64, waited: f64) {
-    plan().jobs.lock().waited(key, copied_at, waited);
+    (jobs.worst_late(), jobs.backlogged())
 }
 
 fn run() {
@@ -94,7 +81,6 @@ fn run() {
     let mut jobs = plan.jobs.lock();
     loop {
         real_time(&mut period);
-        jobs.set_screen(super::screen::refresh(), super::screen::number());
         match jobs.next(clock::now()) {
             Next::Idle => plan.changed.wait(&mut jobs),
             Next::Wait(Wake::Sleep(seconds)) => plan.changed.wait_for(&mut jobs, seconds),
@@ -114,13 +100,6 @@ fn run() {
                 events::job_done(clock::now());
                 jobs = plan.jobs.lock();
                 jobs.done(clock::now());
-            }
-            Next::Drain(job) => {
-                drop(jobs);
-                events::drained(clock::now(), job.item.0.ring());
-                copy::drain(job.item.0.ivars(), job.slot);
-                drop(job);
-                jobs = plan.jobs.lock();
             }
         }
     }

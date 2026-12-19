@@ -614,11 +614,10 @@ fn shown(key: usize, at: f64, slot: Option<f64>, content: Option<f64>) {
         );
     }
     if let Some(worst) = worst {
-        let (late, backlogged, drained) = thread::lateness();
+        let (late, backlogged) = thread::lateness();
         log::say(format_args!(
             "pacing: worst real frame delay so far {:.1} ms, content to display \
-             (copy-outs at most {:.2} ms late, {backlogged} behind another, \
-             {drained} let go to drain)",
+             (copy-outs at most {:.2} ms late, {backlogged} behind another)",
             worst * 1e3,
             late * 1e3
         ));
