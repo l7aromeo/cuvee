@@ -855,184 +855,53 @@ fn unnamed_pacer() -> Pacer {
 }
 
 #[test]
-fn a_present_waits_for_its_batchs_name_in_short_looks() {
+fn no_present_waits_for_its_batchs_name() {
     let mut p = unnamed_pacer();
-    assert!(p.awaits_name());
-    let first = p.free_at(1.026);
-    assert!((first - (1.026 + NAME_LOOK)).abs() < 1e-12, "{first}");
-    // Asked again, the wait still runs from the first ask.
-    let later = p.free_at(1.0359);
-    assert!(
-        (later - 1.036).abs() < 1e-12,
-        "capped at a refresh: {later}"
-    );
-    // Named, it is paced and waits no more for a name.
-    p.start(2, 2);
-    assert!(!p.awaits_name());
-    assert!(p.free_at(1.027) <= 1.027 + 1e-12);
-}
-
-/// Batch 2 named and presented up to its real frame, with batch 3
-/// reported before that real frame: the generator reports a batch as it
-/// encodes, while the one before is still being presented.
-fn behind_a_presenting_batch() -> Pacer {
-    let mut p = unnamed_pacer();
-    p.start(2, 2);
-    for _ in 0..3 {
-        p.present(1.026);
-    }
-    p.content(3, 1.05);
-    p.batch(3, Some(3));
-    for _ in 1..3 {
-        p.encoded();
-    }
-    p
-}
-
-#[test]
-fn a_batch_reported_while_the_one_before_presents_awaits_its_name_after_that_real_frame() {
-    let mut p = behind_a_presenting_batch();
-    assert!(!p.awaits_name(), "the next present is batch 2's real frame");
-    assert_eq!(p.meter().named_first(), None);
-    p.present(1.027);
-    assert!(p.awaits_name());
-    assert_eq!(p.meter().named_first(), Some(false));
-    p.start(3, 3);
-    assert!(!p.awaits_name());
-    assert_eq!(p.meter().named_first(), Some(true));
-}
-
-#[test]
-fn a_batch_reported_behind_one_with_no_start_or_no_generation_waits_for_no_name() {
-    // Start 0: no `PRESENT_START` was seen to name it. Count 0: frame
-    // generation off, nothing to place by a name.
-    for (start, count) in [(0, 3), (3, 0)] {
-        let mut p = unnamed_pacer();
-        p.start(2, 2);
-        for _ in 0..3 {
-            p.present(1.026);
-        }
-        p.content(3, 1.05);
-        p.batch(start, Some(count));
-        p.present(1.027);
-        assert!(!p.awaits_name(), "{start} {count}");
-        assert_eq!(p.meter().named_first(), None, "{start} {count}");
-    }
-}
-
-#[test]
-fn a_present_waits_for_its_name_a_refresh_past_its_ring_slot() {
-    let mut p = behind_a_presenting_batch();
-    p.present(1.027);
-    let slot = p.free_at(1.028);
-    assert!(slot > 1.028 + NAME_LOOK, "the ring is full: {slot}");
-    let free = p.free_at(slot + 0.0099);
-    assert!((free - (slot + 0.01)).abs() < 1e-12, "{slot} {free}");
-}
-
-#[test]
-fn a_present_whose_name_never_comes_goes_on_after_a_refresh() {
-    let mut p = unnamed_pacer();
-    p.free_at(1.026);
-    assert!(p.free_at(1.036) <= 1.036 + 1e-12);
-    assert!(p.awaits_name(), "still unnamed: it passes through");
-}
-
-#[test]
-fn the_next_batch_waits_its_own_refresh() {
-    let mut p = unnamed_pacer();
-    p.free_at(1.026);
-    p.present(1.036);
-    // Named late, after its first frame passed through: the batch after
-    // it has a gap to divide.
-    p.start(2, 2);
-    for _ in 0..3 {
-        p.present(1.037);
-    }
-    p.content(3, 1.05);
-    p.batch(3, Some(3));
-    assert!(p.awaits_name());
-    let at = p.free_at(1.06);
-    assert!((at - (1.06 + NAME_LOOK)).abs() < 1e-12, "{at}");
-}
-
-#[test]
-fn uncapped_no_present_waits_for_a_name() {
-    let mut p = unnamed_pacer();
-    p.set_mode(Mode::Uncapped);
-    assert!(!p.awaits_name());
     assert!(p.free_at(1.026) <= 1.026 + 1e-12);
 }
 
-/// Batch `frame` (3 generated) reported, its content `t`; named by its
-/// marker before its first present when `named`, else after it.
-fn batch_of_four(p: &mut Pacer, frame: u64, t: f64, named: bool) {
+/// Batch `frame` (3 generated) reported, its content `t`, named by its
+/// marker after its first present, as a game held close to the display
+/// sends it: the slots of its four presents, None for one passed through.
+fn named_after_its_first(p: &mut Pacer, frame: u64, t: f64) -> Vec<Option<f64>> {
     p.content(frame, t);
-    if named {
-        p.start(frame, frame);
-    }
     p.batch(frame, Some(3));
     for _ in 1..3 {
         p.encoded();
     }
-    p.present(t + 0.006);
-    if !named {
-        p.start(frame, frame);
+    let mut slots = Vec::new();
+    for k in 0..4 {
+        if k == 1 {
+            p.start(frame, frame);
+        }
+        let (fate, _) = p.present(t + 0.006 + 0.001 * f64::from(k));
+        slots.push(match fate {
+            Fate::CopyAt { slot, .. } => Some(slot),
+            Fate::CopyNow => None,
+        });
     }
-    for _ in 0..3 {
-        p.present(t + 0.007);
-    }
+    slots
 }
 
+/// Every batch named after its first present, from the second on (the
+/// first has no gap to estimate by): each present is paced, on a refresh
+/// of its own after the one before.
 #[test]
-fn after_three_batches_named_late_presents_stop_waiting_for_names() {
+fn batches_named_after_their_first_present_are_paced_in_order() {
     let mut p = unnamed_pacer();
     p.present(1.026);
     p.start(2, 2);
     for _ in 0..3 {
         p.present(1.027);
     }
-    assert!(!p.names_lost(), "one batch named late");
-    batch_of_four(&mut p, 3, 1.05, false);
-    assert!(!p.names_lost(), "two");
-    p.content(4, 1.08);
-    p.batch(4, Some(3));
-    for _ in 1..3 {
-        p.encoded();
+    let mut last = 0.0;
+    for (k, frame) in (3..40).enumerate() {
+        let t = 1.05 + 0.04 * k as f64;
+        p.shown(t, true);
+        for slot in named_after_its_first(&mut p, frame, t) {
+            let slot = slot.unwrap_or_else(|| panic!("batch {frame} passed a present through"));
+            assert!(slot > last, "batch {frame}: {slot} after {last}");
+            last = slot;
+        }
     }
-    assert!(p.awaits_name(), "the third still waits");
-    p.present(1.086);
-    assert!(p.names_lost(), "three in a row");
-    p.start(4, 4);
-    for _ in 0..3 {
-        p.present(1.087);
-    }
-    p.content(5, 1.11);
-    p.batch(5, Some(3));
-    for _ in 1..3 {
-        p.encoded();
-    }
-    assert!(!p.awaits_name(), "no more waits");
-    assert!(p.free_at(1.116) <= 1.116 + 1e-12);
-}
-
-#[test]
-fn a_batch_named_by_its_first_present_turns_the_wait_back_on() {
-    let mut p = unnamed_pacer();
-    p.present(1.026);
-    p.start(2, 2);
-    for _ in 0..3 {
-        p.present(1.027);
-    }
-    batch_of_four(&mut p, 3, 1.05, false);
-    batch_of_four(&mut p, 4, 1.08, false);
-    assert!(p.names_lost());
-    batch_of_four(&mut p, 5, 1.11, true);
-    assert!(!p.names_lost());
-    p.content(6, 1.14);
-    p.batch(6, Some(3));
-    for _ in 1..3 {
-        p.encoded();
-    }
-    assert!(p.awaits_name());
 }

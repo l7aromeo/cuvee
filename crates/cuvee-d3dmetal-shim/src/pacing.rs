@@ -88,21 +88,13 @@ enum Said {
     Uncapped,
     NoRefresh,
     Hidden,
-    Unnamed,
     Settling,
 }
 
 impl Said {
     fn of(pacer: &Pacer, screen: Option<f64>) -> Self {
         let generated = pacer.meter().generated();
-        // Batches named late are paced from their second frame on: said
-        // once, not at every batch.
-        if pacer.names_lost() {
-            return Self::Unnamed;
-        }
-        // A batch waiting for its name is still held: it is named in time
-        // or passes through once that wait is over.
-        if pacer.holds() || pacer.awaits_name() {
+        if pacer.holds() {
             Self::Holds {
                 generated,
                 sleeps: pacer.sleeps(),
@@ -130,12 +122,6 @@ impl Said {
                 };
                 log::say(format_args!(
                     "pacing holds the game: {generated} generated frames per real frame, each on a refresh of its own; {at}"
-                ));
-                return;
-            }
-            Self::Unnamed => {
-                log::say(format_args!(
-                    "pacing: no marker names the batches in time; each batch's first frame passes through"
                 ));
                 return;
             }
@@ -409,11 +395,11 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
             thread::start();
         }
     }
-    let held = l.pacer.holds() || l.pacer.interval() >= 1 || l.pacer.awaits_name();
+    let held = l.pacer.holds() || l.pacer.interval() >= 1;
     let (asked, deadline) = (now, now + full_wait(held, screen));
     loop {
         let now = clock::now();
-        // The marker that names a waiting batch comes on the game's thread.
+        // Batches and markers are handed over on other threads.
         state.drain();
         let l = state.layer(key)?;
         let free = l.pacer.free_at(now);

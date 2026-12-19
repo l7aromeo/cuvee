@@ -68,6 +68,8 @@ struct Run {
     repeats: usize,
     /// Refreshes whose content stepped two ideal steps or more.
     skips: usize,
+    /// Refreshes whose content went back: a frame shown after a later one.
+    back: usize,
     /// Real frames a second.
     real_rate: f64,
     /// Time the game was held in `Sleep`.
@@ -77,12 +79,10 @@ struct Run {
     /// The median and largest time from a real frame's start to its slot.
     delay_p50: f64,
     delay_worst: f64,
-    /// Batches whose first present came before their name, and those of
-    /// them still unnamed when presented (passed through).
+    /// Batches whose first present came before their name.
     unnamed: usize,
+    /// Presents passed through unpaced.
     passed: usize,
-    /// Time first presents waited for their batch's name.
-    name_waited: f64,
 }
 
 /// A game through Streamline at `generated` frames a batch on a display of
@@ -229,7 +229,6 @@ fn streamline_named(
         presenter += ENCODE;
         let asked = presenter;
         tell(&mut p, &mut markers, presenter);
-        let first_unnamed = p.meter().named_first() == Some(false);
         let mut free = p.free_at(presenter);
         while free > presenter {
             presenter = free;
@@ -241,15 +240,13 @@ fn streamline_named(
             run.held.1 += presenter - asked;
         }
         p.held(presenter - asked);
-        if asked >= counted && first_unnamed {
-            run.unnamed += 1;
-            run.name_waited += presenter - asked;
-            if p.meter().named_first() == Some(false) {
-                run.passed += 1;
-            }
-        }
         deliver(&mut p, &mut waiting, presenter);
-        let at = match p.present(presenter).0 {
+        let (fate, decision) = p.present(presenter);
+        if asked >= counted {
+            run.unnamed += usize::from(decision.index == 1 && decision.frame == 0);
+            run.passed += usize::from(fate == Fate::CopyNow);
+        }
+        let at = match fate {
             Fate::CopyAt { copy_at, .. } => {
                 // Flipped on the display's first vblank after its copy-out.
                 let at = next_refresh(first, refresh, copy_at.max(presenter) + COPY);
@@ -295,6 +292,8 @@ fn streamline_named(
                 run.repeats += 1;
             } else if step >= 1.75 {
                 run.skips += 1;
+            } else if step <= -0.25 {
+                run.back += 1;
             }
         }
         previous = Some(content);
@@ -460,7 +459,7 @@ fn one_sleep_takes_back_at_most_a_quarter_refresh() {
 }
 
 #[test]
-fn a_batch_whose_marker_comes_after_its_first_present_waits_for_it() {
+fn a_batch_whose_marker_comes_after_its_first_present_is_paced() {
     let mut random = Random::new(7);
     let r = streamline_named(
         144.0,
@@ -478,19 +477,20 @@ fn a_batch_whose_marker_comes_after_its_first_present_waits_for_it() {
         "as in the sample scene: {r:?}"
     );
     assert_eq!(
-        (r.passed, r.dropped, r.repeats, r.skips),
-        (0, 0, 0, 0),
+        (r.passed, r.dropped, r.repeats, r.skips, r.back),
+        (0, 0, 0, 0, 0),
         "{r:?}"
     );
 }
 
 #[test]
-fn a_game_whose_markers_stop_or_come_late_is_held_for_names_three_batches_at_most() {
+fn a_game_whose_markers_stop_or_come_late_is_still_paced_in_order() {
     // From frame 250, 7 s in and in the counted part, markers stop, or
-    // come 15 ms after the hand-over: past the wait for each batch's name,
-    // before the next batch.
-    let most = f64::from(crate::pacing::decide::NAME_MISSES) / 144.0;
-    for (what, late) in [("stop", None), ("late", Some(0.015))] {
+    // come 15 to 24 ms after the hand-over, as in a sample scene held
+    // close to the display: after the batch's first presents, before the
+    // next batch.
+    let mut random = Random::new(11);
+    for (what, late) in [("stop", false), ("late", true)] {
         let r = streamline_named(
             144.0,
             1.0 / 144.0,
@@ -498,10 +498,17 @@ fn a_game_whose_markers_stop_or_come_late_is_held_for_names_three_batches_at_mos
             |_| true,
             12.0,
             game_at(60.0, 1),
-            |frame| if frame < 250 { Some(MARKER_LAG) } else { late },
+            |frame| match (frame < 250, late) {
+                (true, _) => Some(MARKER_LAG),
+                (false, true) => Some(random.uniform(0.015, 0.024)),
+                (false, false) => None,
+            },
         );
         assert!(r.unnamed > 100, "{what}: {r:?}");
-        assert_eq!(r.passed, r.unnamed, "{what}: {r:?}");
-        assert!(r.name_waited <= most + 1e-9, "{what}: {r:?}");
+        assert_eq!(
+            (r.passed, r.dropped, r.repeats, r.skips, r.back),
+            (0, 0, 0, 0, 0),
+            "{what}: {r:?}"
+        );
     }
 }

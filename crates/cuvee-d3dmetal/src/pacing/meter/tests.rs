@@ -301,15 +301,40 @@ fn begun(generated: Option<u32>) -> Meter {
     m
 }
 
+/// The refresh `d` was placed at; None for a present passed through.
+fn at(d: Decision) -> Option<f64> {
+    match d.what {
+        What::PresentAt(at) => Some(at),
+        What::PassThrough => None,
+    }
+}
+
+/// A present the meter did not pace, presented after frames scheduled up to
+/// `last`: it takes the refresh after, never one before.
+fn after(last: Option<f64>, d: Decision) {
+    assert_eq!(at(d), last.map(|last| last + REFRESH), "{d:?}");
+}
+
 #[test]
-fn a_present_beyond_the_batch_count_passes_through() {
+fn a_present_beyond_the_batch_count_goes_after_the_batch() {
     let mut m = begun(Some(1));
     assert!(matches!(m.present(1.024).what, What::PresentAt(_)));
-    assert!(matches!(m.present(1.025).what, What::PresentAt(_)));
+    let last = at(m.present(1.025));
     let extra = m.present(1.026);
-    assert_eq!(extra.what, What::PassThrough);
+    after(last, extra);
     assert_eq!(extra.index, 3);
     assert!(!extra.real);
+}
+
+/// Unpaced, a present goes out at once once nothing scheduled is ahead of
+/// it.
+#[test]
+fn an_unpaced_present_with_nothing_scheduled_ahead_passes_through() {
+    let mut m = begun(Some(1));
+    m.present(1.024);
+    let last = at(m.present(1.025)).unwrap_or(0.0);
+    let extra = m.present(last + 0.001);
+    assert_eq!(extra.what, What::PassThrough);
 }
 
 /// An evaluation that failed reports no batch: D3DMetal still presents
@@ -322,7 +347,6 @@ fn a_batch_never_reported_carries_nothing_over() {
     assert!(matches!(m.present(1.025).what, What::PresentAt(_)));
     m.content(3, 1.04);
     let unreported = m.present(1.044);
-    assert_eq!(unreported.what, What::PassThrough);
     assert!(!unreported.real);
     m.content(4, 1.06);
     report(&mut m, 4, Some(1));
@@ -334,18 +358,73 @@ fn a_batch_never_reported_carries_nothing_over() {
     assert_eq!((real.index, real.real), (2, true));
 }
 
+/// Two meters fed the same batches, frame 3's content time known to one
+/// only: the batch is paced by its estimate in the other, frame 2's time
+/// plus the gap from frame 1's.
 #[test]
-fn a_batch_without_its_real_frames_content_time_passes_through() {
+fn a_batch_without_its_real_frames_content_time_is_paced_by_its_estimate() {
+    let (mut known, mut unknown) = (begun(Some(1)), begun(Some(1)));
+    for m in [&mut known, &mut unknown] {
+        m.present(1.024);
+        m.present(1.025);
+    }
+    known.content(3, 1.04);
+    report(&mut known, 3, Some(1));
+    report(&mut unknown, 3, Some(1));
+    for t in [1.044, 1.045] {
+        let (k, u) = (known.present(t), unknown.present(t));
+        assert!(at(u).is_some() && at(u) == at(k), "{u:?} {k:?}");
+    }
+    // The batch after is paced from the estimate.
+    unknown.content(4, 1.06);
+    report(&mut unknown, 4, Some(1));
+    assert!(at(unknown.present(1.064)).is_some());
+}
+
+/// A batch whose marker comes after its first present: that present is
+/// placed by the estimate, the rest by the name, in order, and as a batch
+/// named in time would be when the estimate was right.
+#[test]
+fn a_batch_named_after_its_first_present_is_paced_from_its_first() {
+    let (mut early, mut late) = (begun(Some(1)), begun(Some(1)));
+    for m in [&mut early, &mut late] {
+        m.present(1.024);
+        m.present(1.025);
+        m.content(3, 1.04);
+    }
+    report(&mut early, 3, Some(1));
+    late.batch(3, Some(1));
+    let (e1, l1) = (early.present(1.044), late.present(1.044));
+    assert_eq!(l1.frame, 0, "not named yet");
+    late.start(3, 3);
+    let (e2, l2) = (early.present(1.045), late.present(1.045));
+    assert_eq!(l2.frame, 3);
+    assert!(at(l1).is_some() && at(l1) == at(e1), "{l1:?} {e1:?}");
+    assert!(at(l2) == at(e2) && at(l2) > at(l1), "{l2:?} {e2:?}");
+}
+
+/// The gap the estimate adds is measured between named frames only: an
+/// estimated time never sets it.
+#[test]
+fn the_estimate_adds_the_gap_between_named_frames() {
     let mut m = begun(Some(1));
     m.present(1.024);
     m.present(1.025);
+    // Frame 3 never named: estimated at 1.04. Frame 4 named at 1.07: the
+    // gap stays 0.02, so frame 5 is estimated at 1.09, not 1.10.
     report(&mut m, 3, Some(1));
-    assert_eq!(m.present(1.04).what, What::PassThrough);
-    m.present(1.041);
-    // Nor does the batch after it have a gap to divide.
-    m.content(4, 1.06);
+    m.present(1.044);
+    m.present(1.045);
+    m.content(4, 1.07);
     report(&mut m, 4, Some(1));
-    assert_eq!(m.present(1.064).what, What::PassThrough);
+    m.present(1.074);
+    m.present(1.075);
+    m.batch(5, Some(1));
+    let mut named = m.clone();
+    named.content(5, 1.09);
+    named.start(5, 5);
+    let (u, n) = (m.present(1.094), named.present(1.094));
+    assert!(at(u).is_some() && at(u) == at(n), "{u:?} {n:?}");
 }
 
 #[test]
@@ -360,14 +439,16 @@ fn a_batch_whose_count_is_not_known_passes_through() {
 }
 
 #[test]
-fn a_batch_whose_content_time_goes_back_passes_through() {
+fn a_batch_whose_content_time_goes_back_goes_after_the_last() {
     for (time, why) in [(1.01, "an earlier time"), (1.02, "an equal time: no gap")] {
         let mut m = begun(Some(1));
         m.present(1.024);
-        m.present(1.025);
+        let last = at(m.present(1.025));
         m.content(3, time);
         report(&mut m, 3, Some(1));
-        assert_eq!(m.present(1.03).what, What::PassThrough, "{why}");
+        let d = m.present(1.03);
+        assert!(last.is_some(), "{why}");
+        after(last, d);
     }
 }
 
@@ -881,16 +962,17 @@ fn a_batch_named_by_a_start_that_comes_after_its_report_is_paced() {
 }
 
 /// A batch whose start has not come when its frames are presented has no
-/// frame, so no content time: it passes through.
+/// frame: it is paced by its estimated content time.
 #[test]
-fn a_batch_whose_start_never_came_passes_through() {
+fn a_batch_whose_start_never_came_is_paced_by_its_estimate() {
     let mut m = begun(Some(1));
     m.present(1.024);
     m.present(1.025);
     m.content(3, 1.04);
     m.batch(3, Some(1));
     let d = m.present(1.044);
-    assert_eq!((d.frame, d.what), (0, What::PassThrough), "{d:?}");
+    assert_eq!(d.frame, 0, "{d:?}");
+    assert!(at(d).is_some(), "paced by its estimate: {d:?}");
 }
 
 /// Only the frames of the last [`MOST_STARTS`] starts are kept.
@@ -986,14 +1068,13 @@ fn unnamed_on_100_hz() -> Meter {
     m
 }
 
+/// With no gap measured yet there is nothing to estimate by: the batch is
+/// paced once its marker names it.
 #[test]
-fn a_batch_reported_before_its_marker_awaits_its_name() {
+fn a_batch_with_no_gap_yet_is_paced_once_named() {
     let mut m = unnamed_on_100_hz();
-    assert!(m.awaits_name());
     assert!(!m.pacing());
-    // The marker names it as it comes: paced, first present scheduled.
     m.start(2, 2);
-    assert!(!m.awaits_name());
     assert!(m.pacing());
     assert_eq!(slot_of(m.present(1.026)), Some(1.04));
 }
@@ -1002,31 +1083,6 @@ fn a_batch_reported_before_its_marker_awaits_its_name() {
 fn another_batchs_marker_does_not_name_this_one() {
     let mut m = unnamed_on_100_hz();
     m.start(3, 3);
-    assert!(m.awaits_name());
-}
-
-#[test]
-fn a_batch_presented_unnamed_no_longer_awaits_its_name() {
-    let mut m = unnamed_on_100_hz();
-    m.present(1.026);
-    assert!(!m.awaits_name());
-}
-
-#[test]
-fn only_a_counted_batch_after_a_named_one_awaits_its_name() {
-    // The first batch: nothing before it to divide a gap from.
-    let mut m = Meter::default();
-    m.display(0.01);
-    m.set_ring(RING_WIDE);
-    m.shown(0.5, false);
-    m.batch(1, Some(3));
-    assert!(!m.awaits_name(), "no batch before");
-    // A batch of unknown count, or with no start, is never named.
-    let mut m = unnamed_on_100_hz();
-    m.batch(0, None);
-    assert!(!m.awaits_name(), "unknown count");
-    // No screen: nothing is paced.
-    let mut m = unnamed_on_100_hz();
-    m.display(0.0);
-    assert!(!m.awaits_name(), "no screen");
+    assert!(!m.pacing());
+    assert_eq!(m.present(1.026).frame, 0);
 }

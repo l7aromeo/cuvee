@@ -8,6 +8,14 @@
 //! content time plus one steady delay L, rounded up to the display's next
 //! refresh, so even content means even motion on screen.
 //!
+//! The marker that names a batch's real frame, and so its content time,
+//! can come after the batch's first presents: Streamline sends it as the
+//! game goes into its next `Sleep`. Until it comes the real frame's time
+//! is estimated as the batch before's plus the last gap measured between
+//! named frames, so every present is placed by the same rule, named or not,
+//! and none waits for its name. Every frame is shown after every frame
+//! presented before it.
+//!
 //! No frame is ever dropped: a batch of N frames takes N refreshes, so a
 //! game faster than refresh / N is held instead ([`Meter::room_at`]), as
 //! NVIDIA's driver holds it under frame generation on Windows. Dropping
@@ -95,9 +103,18 @@ pub struct Meter {
     /// Frames a second asked for (Reflex), when below the refresh.
     target: Option<f64>,
     delay: f64,
-    /// Content times of the batch before and of this batch's real frame.
+    /// Content times of the batch before (named or estimated) and of this
+    /// batch's real frame, once named.
     previous: Option<f64>,
     current: Option<f64>,
+    /// Whether `previous` is a named frame's time, not an estimate.
+    previous_named: bool,
+    /// This batch's real frame's estimated content time until it is named:
+    /// `previous` plus `gap`.
+    estimate: Option<f64>,
+    /// The last gap between the content times of two named real frames in a
+    /// row.
+    gap: Option<f64>,
     /// The `PRESENT_START` that names this batch's real frame, 0 for none.
     start: u64,
     /// This batch's real frame, once its start has come.
@@ -147,6 +164,9 @@ impl Default for Meter {
             delay: 0.0,
             previous: None,
             current: None,
+            previous_named: false,
+            estimate: None,
+            gap: None,
             start: 0,
             frame: None,
             counted: false,
@@ -260,52 +280,6 @@ impl Meter {
         self.active() && !self.broken && self.generated >= 1 && self.seen <= self.encoded + 1
     }
 
-    /// The batch the next present is the first of, if it has a count and
-    /// a start a marker can name: its start, whether that marker has come,
-    /// and whether a real frame's content time comes before it, so naming
-    /// it gives a gap to divide. That is the batch waiting, once this one's
-    /// real frame is presented: the generator reports a batch as it
-    /// encodes, often while the one before is still being presented.
-    fn coming(&self) -> Option<(u64, bool, bool)> {
-        if !self.waits()
-            && let Some(&(start, count, _)) = self.queued.front()
-        {
-            return (count >= 1 && start != 0).then(|| {
-                let named = self.starts.contains_key(&start);
-                (start, named, self.current.is_some())
-            });
-        }
-        (self.counted && self.start != 0 && self.generated >= 1 && self.seen == 0).then_some((
-            self.start,
-            self.frame.is_some(),
-            self.previous.is_some(),
-        ))
-    }
-
-    /// Whether the next present is a batch's first with its name not yet
-    /// known: a counted batch after a named one, whose `start` has not
-    /// come. Streamline sends a frame's markers just before the game's
-    /// next `Sleep`, so a game held to the display can present a batch's
-    /// first frame a little before the marker that names it.
-    pub fn awaits_name(&self) -> bool {
-        self.active()
-            && self
-                .coming()
-                .is_some_and(|(_, named, after)| !named && after)
-    }
-
-    /// Whether the next present, a counted batch's first, has its name.
-    /// None for any other present, and for a batch no marker can name.
-    pub fn named_first(&self) -> Option<bool> {
-        self.coming().map(|(_, named, _)| named)
-    }
-
-    /// The `PRESENT_START` number that names the batch the next present is
-    /// the first of; 0 for none.
-    pub fn coming_start(&self) -> u64 {
-        self.coming().map_or(0, |(start, ..)| start)
-    }
-
     /// When the next frame may be presented, at or after `now`: at once
     /// while fewer than a batch (generated + 1) wait in the ring, else at
     /// the copy-out that brings them under it. The game is held until then,
@@ -401,9 +375,13 @@ impl Meter {
         self.frame = None;
         self.counted = generated.is_some();
         self.encoded = encoded;
-        self.previous = self.current;
+        self.previous_named = self.current.is_some();
+        self.previous = self.current.or(self.estimate);
         self.current = None;
-        self.broken = true;
+        self.estimate = self.previous.zip(self.gap).map(|(p, gap)| p + gap);
+        // Paced from its first present when its time can be estimated;
+        // otherwise once named ([`Self::name`]).
+        self.broken = !(generated.is_some() && self.estimate.is_some());
         let count = generated.unwrap_or(0);
         // A new count is a new pace: the old L (4x at 36: 38 ms) can exceed
         // the new limit (2x: 27.8 ms) and would start L again on every real
@@ -433,11 +411,18 @@ impl Meter {
             return;
         };
         self.frame = Some(frame);
-        self.current = self.times.get(&frame).copied();
-        self.broken = match (self.counted, self.previous, self.current) {
-            (true, Some(previous), Some(current)) => current <= previous,
+        // A frame whose content time is not known keeps its estimate.
+        let Some(current) = self.times.get(&frame).copied() else {
+            return;
+        };
+        self.current = Some(current);
+        self.broken = match (self.counted, self.previous) {
+            (true, Some(previous)) => current <= previous,
             _ => true,
         };
+        if let (false, true, Some(previous)) = (self.broken, self.previous_named, self.previous) {
+            self.gap = Some(current - previous);
+        }
     }
 
     /// A drawable reached the display at `presented` (0: dropped). One the
@@ -509,23 +494,14 @@ impl Meter {
             generated,
             frame,
         };
-        let (Some(anchor), Some(previous), Some(current)) =
-            (self.anchor, self.previous, self.current)
-        else {
+        let Some(anchor) = self.anchor else {
             return decision(What::PassThrough);
         };
-        if self.refresh <= 0.0 || self.broken || index > self.encoded + 1 {
+        if self.refresh <= 0.0 {
             return decision(What::PassThrough);
         }
-        // Generation off: nothing to space out, once no scheduled frame is
-        // still ahead, so order holds.
-        if generated == 0 && self.last.is_none_or(|last| last <= now) {
-            return decision(What::PassThrough);
-        }
-        let content = if real {
-            current
-        } else {
-            previous + (current - previous) * f64::from(index) / f64::from(generated + 1)
+        let Some((content, named)) = self.content_of(index, real) else {
+            return decision(self.after_scheduled(anchor, now));
         };
         // The earliest refresh whose copy-out has not begun.
         let earliest = self.slot(anchor, now + self.ahead);
@@ -537,8 +513,9 @@ impl Meter {
         // it kept L, and the game a batch ahead, for good.
         let pace = self.pace();
         let steady_lead = MOST_BATCHES * f64::from(generated + 1) * pace;
+        // An estimated time is no measure of the delay a frame needs.
         let need = self.slot(anchor, now - held + self.ahead) - content;
-        if need <= steady_lead - pace {
+        if named && need <= steady_lead - pace {
             self.need(need);
         }
         // The frame's time: no earlier than it can be shown, and a pace
@@ -568,6 +545,45 @@ impl Meter {
         self.ideal = Some(time);
         self.pending += 1;
         decision(What::PresentAt(at))
+    }
+
+    /// The content time of this batch's present `index` and whether it is
+    /// from named frames alone; None when the batch is not paced (no count,
+    /// no time to estimate, generation off, or a present past its real
+    /// frame).
+    fn content_of(&self, index: u32, real: bool) -> Option<(f64, bool)> {
+        if self.broken || self.generated == 0 || index > self.encoded + 1 {
+            return None;
+        }
+        let previous = self.previous?;
+        let (current, named) = match self.current {
+            Some(current) => (current, self.previous_named),
+            None => (self.estimate?, false),
+        };
+        let content = if real {
+            current
+        } else {
+            previous + (current - previous) * f64::from(index) / f64::from(self.generated + 1)
+        };
+        Some((content, named))
+    }
+
+    /// A present the meter does not pace at `now`: through at once, unless
+    /// that would put it on or before a refresh a frame is already
+    /// scheduled for; then on the refresh after the last scheduled, so no
+    /// frame is ever shown before one presented ahead of it.
+    fn after_scheduled(&mut self, anchor: f64, now: f64) -> What {
+        let earliest = self.slot(anchor, now + self.ahead);
+        let Some(last) = self.last.filter(|&last| earliest <= last) else {
+            return What::PassThrough;
+        };
+        let at = last + self.refresh;
+        self.copies.push_back(copy_start(at, self.ahead));
+        self.most_in_ring = self.most_in_ring.max(self.copies.len());
+        self.last = Some(at);
+        self.ideal = Some(at);
+        self.pending += 1;
+        What::PresentAt(at)
     }
 
     /// Frames waiting in the ring at `now`: those whose copy-out, its lead

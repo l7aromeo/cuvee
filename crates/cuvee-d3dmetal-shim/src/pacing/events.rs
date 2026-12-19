@@ -13,7 +13,8 @@
 //! - `R <ring drawable> <P|A> <at> <index> <generated> <frame>`: copied at
 //!   once (P) or scheduled to be copied at `at` (A), as the frame `index`
 //!   of real frame `frame`'s batch of `generated` and its real frame
-//!   (frame 0: the batch's start had not come, and it passed through);
+//!   (frame 0: the batch's start had not come; an A is placed by its
+//!   estimated content time);
 //! - `C <t> <ring drawable> <real drawable> <slot>`: copied into a real
 //!   drawable of Core Animation's, whose present and shown time follow;
 //! - `N <t> <waited>`: Core Animation's `nextDrawable` for a copy-out
