@@ -76,10 +76,16 @@ pub(super) fn lateness() -> (f64, u64, u64) {
     (jobs.worst_late(), jobs.backlogged(), jobs.drained())
 }
 
-/// The copy-out begun at `copied_at` was shown `late` seconds past its
-/// refresh: whether Core Animation's queue is backed up.
-pub(super) fn shown(copied_at: f64, late: f64) {
-    plan().jobs.lock().shown(copied_at, late);
+/// Layer `key`'s copy-out begun at `copied_at` was shown `late` seconds
+/// past its refresh: whether Core Animation's queue is backed up.
+pub(super) fn shown(key: usize, copied_at: f64, late: f64) {
+    plan().jobs.lock().shown(key, copied_at, late);
+}
+
+/// Layer `key`'s copy-out begun at `copied_at` waited `waited` seconds
+/// for a drawable: a long wait says Core Animation's queue is backed up.
+pub(super) fn waited(key: usize, copied_at: f64, waited: f64) {
+    plan().jobs.lock().waited(key, copied_at, waited);
 }
 
 fn run() {
@@ -88,7 +94,7 @@ fn run() {
     let mut jobs = plan.jobs.lock();
     loop {
         real_time(&mut period);
-        jobs.set_refresh(super::screen::refresh());
+        jobs.set_screen(super::screen::refresh(), super::screen::number());
         match jobs.next(clock::now()) {
             Next::Idle => plan.changed.wait(&mut jobs),
             Next::Wait(Wake::Sleep(seconds)) => plan.changed.wait_for(&mut jobs, seconds),

@@ -48,6 +48,12 @@ const COPY: f64 = 0.0005;
 /// `maximumDrawableCount`.
 const DRAWABLES: usize = 3;
 
+/// Refreshes from the vblank a frame's present makes to the frame shown:
+/// Core Animation's own latency, one refresh on a fixed 144 Hz display (a
+/// sample scene's frames were shown a refresh after their slot, every
+/// one).
+const SHOWN_AFTER: f64 = 1.0;
+
 /// From a frame's hand-over to the marker that names it: Streamline sends
 /// a frame's markers as the game goes into its next `Sleep`, after its
 /// present returns. In a sample scene a batch's first present came up to
@@ -123,6 +129,9 @@ struct Copier {
     last: f64,
     first: f64,
     refresh: f64,
+    /// How far off a frame's shown time may be told, in refreshes.
+    jitter: f64,
+    random: Random,
 }
 
 impl Copier {
@@ -132,7 +141,7 @@ impl Copier {
         loop {
             let now = self.now;
             for &(_, copied, late) in self.told.iter().filter(|r| r.0 <= now) {
-                self.jobs.shown(copied, late);
+                self.jobs.shown(1, copied, late);
             }
             self.told.retain(|r| r.0 > now);
             match self.jobs.next(self.now) {
@@ -158,15 +167,18 @@ impl Copier {
                         Some(shown) if shown > 0 => self.queued[shown - 1],
                         _ => now,
                     };
+                    self.jobs.waited(1, now, start - now);
                     let end = start + COPY + stall(start);
-                    let at = next_refresh(
+                    let vblank = next_refresh(
                         self.first,
                         self.refresh,
                         end.max(self.last + 0.5 * self.refresh),
                     );
-                    self.last = at;
+                    self.last = vblank;
+                    let at = vblank + SHOWN_AFTER * self.refresh;
                     self.queued.push(at);
-                    self.told.push((at, start, at - job.slot));
+                    let told = self.random.uniform(-self.jitter, self.jitter) * self.refresh;
+                    self.told.push((at, now, at + told - job.slot));
                     self.now = end;
                     self.jobs.done(end);
                     out.push(Copied::Shown { at, copy: job.item });
@@ -209,11 +221,22 @@ fn streamline_named(
     render: impl FnMut(u64) -> f64,
     lag: impl FnMut(u64) -> Option<f64>,
 ) -> Run {
-    streamline_stalled(hz, said, generated, sleeps, seconds, render, lag, |_| 0.0)
+    streamline_stalled(
+        hz,
+        said,
+        generated,
+        sleeps,
+        seconds,
+        render,
+        lag,
+        |_| 0.0,
+        0.0,
+    )
 }
 
 /// As [`streamline_named`], a copy-out begun at `t` taking `stall(t)`
-/// longer.
+/// longer, and each frame's shown time told up to `jitter` refreshes off,
+/// evenly spread.
 #[allow(clippy::too_many_arguments)]
 fn streamline_stalled(
     hz: f64,
@@ -224,6 +247,7 @@ fn streamline_stalled(
     mut render: impl FnMut(u64) -> f64,
     mut lag: impl FnMut(u64) -> Option<f64>,
     mut stall: impl FnMut(f64) -> f64,
+    jitter: f64,
 ) -> Run {
     let refresh = 1.0 / hz;
     let mut p = Pacer::default();
@@ -248,8 +272,10 @@ fn streamline_stalled(
         last: 0.0,
         first,
         refresh,
+        jitter,
+        random: Random::new(7),
     };
-    copier.jobs.set_refresh(Some(said));
+    copier.jobs.set_screen(Some(said), 1);
     let mut copied: Vec<Copied> = Vec::new();
     // The game begins its next frame at `game`, or has one made at `game`
     // to hand over (`made`); the present thread is free at `presenter`.
@@ -487,10 +513,10 @@ fn game_at(rate: f64, seed: u64) -> impl FnMut(u64) -> f64 {
 
 /// The most a real frame of a game at `rate` held in `Sleep` waits for
 /// the display at `hz` with `generated` frames a batch: its jittered work,
-/// its batch's generated frames' refreshes, the copy-out's lead and the
-/// rounding to a refresh.
+/// its batch's generated frames' refreshes, the copy-out's lead, the
+/// rounding to a refresh and Core Animation's own latency.
 fn most_delay(rate: f64, hz: f64, generated: u32) -> f64 {
-    1.3 / rate + f64::from(generated + 3) / hz
+    1.3 / rate + (f64::from(generated + 3) + SHOWN_AFTER) / hz
 }
 
 #[test]
@@ -701,12 +727,59 @@ fn a_copy_out_stall_in_the_warm_up_leaves_no_backlog() {
         game_at(60.0, 1),
         |_| Some(MARKER_LAG),
         stall_once(2.0, 3.0),
+        0.0,
     );
     assert!(
         (r.delay_p50 - calm.delay_p50).abs() < 0.001,
         "{calm:?}\n{r:?}"
     );
     assert_eq!((r.repeats, r.skips), (calm.repeats, calm.skips), "{r:?}");
+}
+
+#[test]
+fn a_copy_out_stall_as_pacing_begins_leaves_no_backlog() {
+    // Before any frame is shown: its lateness would read as the latency.
+    let calm = streamline(144.0, 1.0 / 144.0, 3, |_| true, 12.0, game_at(60.0, 1));
+    let r = streamline_stalled(
+        144.0,
+        1.0 / 144.0,
+        3,
+        |_| true,
+        12.0,
+        game_at(60.0, 1),
+        |_| Some(MARKER_LAG),
+        stall_once(0.0, 3.0),
+        0.0,
+    );
+    assert!(
+        (r.delay_p50 - calm.delay_p50).abs() < 0.001,
+        "{calm:?}\n{r:?}"
+    );
+}
+
+#[test]
+fn frames_shown_with_core_animations_own_latency_are_never_let_go() {
+    // At 144 and 240 Hz, 2x to 4x, shown times told exactly or up to a
+    // fifth of a refresh off (measured: within 0.7 ms, a tenth at 144 Hz).
+    for hz in [144.0, 240.0] {
+        for generated in [1, 2, 3] {
+            for jitter in [0.0, 0.2] {
+                let rate = hz / f64::from(generated + 1);
+                let r = streamline_stalled(
+                    hz,
+                    1.0 / hz,
+                    generated,
+                    |_| true,
+                    12.0,
+                    game_at(rate.min(100.0), 1),
+                    |_| Some(MARKER_LAG),
+                    |_| 0.0,
+                    jitter,
+                );
+                assert_eq!(r.drained, 0, "{hz} Hz {generated} {jitter}: {r:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -721,6 +794,7 @@ fn a_copy_out_stall_drains_in_single_skips() {
         game_at(60.0, 1),
         |_| Some(MARKER_LAG),
         stall_once(8.0, 3.0),
+        0.0,
     );
     assert!((1..=3).contains(&r.drained), "{r:?}");
     assert!(r.skips <= calm.skips + r.drained, "{calm:?}\n{r:?}");

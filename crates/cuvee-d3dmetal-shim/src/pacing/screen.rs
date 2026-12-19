@@ -13,6 +13,7 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{Message, msg_send, sel};
+use objc2_foundation::NSString;
 use objc2_quartz_core::CAMetalLayer;
 
 use super::clock;
@@ -28,6 +29,8 @@ const FIXED_WITHIN: f64 = 1e-6;
 
 /// The refresh in seconds, as `f64` bits; 0 while none is known.
 static REFRESH: AtomicU64 = AtomicU64::new(0);
+/// The screen's display ID; 0 while none is known.
+static SCREEN: AtomicU64 = AtomicU64::new(0);
 /// When the last look was sent, as `f64` bits.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 /// Whether a look is on the main queue.
@@ -39,6 +42,12 @@ static SAID: Mutex<String> = Mutex::new(String::new());
 pub(super) fn refresh() -> Option<f64> {
     let refresh = f64::from_bits(REFRESH.load(Ordering::Relaxed));
     (refresh > 0.0).then_some(refresh)
+}
+
+/// The window's screen's display ID, 0 while unknown: another screen may
+/// show frames with another latency.
+pub(super) fn number() -> u64 {
+    SCREEN.load(Ordering::Relaxed)
 }
 
 /// The layer, handed to the main queue.
@@ -82,6 +91,7 @@ fn look(layer: &CAMetalLayer) {
         },
         None => (0.0, 0.0, 0),
     };
+    SCREEN.store(screen.as_deref().map_or(0, display_id), Ordering::Relaxed);
     let fixed = fastest > 0.0 && (fastest - slowest).abs() < FIXED_WITHIN;
     let refresh = if fixed && fps > 0 {
         1.0 / fps as f64
@@ -105,6 +115,23 @@ fn look(layer: &CAMetalLayer) {
     {
         log::say(format_args!("{line}"));
         *said = line;
+    }
+}
+
+/// `screen`'s display ID, from its device description; 0 when it has
+/// none.
+fn display_id(screen: &AnyObject) -> u64 {
+    let key = NSString::from_str("NSScreenNumber");
+    // SAFETY: an NSScreen's deviceDescription is an NSDictionary, never
+    // nil; its NSScreenNumber, when there, an NSNumber, whose
+    // unsignedIntValue is a CGDirectDisplayID.
+    unsafe {
+        let description: Retained<AnyObject> = msg_send![screen, deviceDescription];
+        let number: Option<Retained<AnyObject>> = msg_send![&*description, objectForKey: &*key];
+        number.map_or(0, |n| {
+            let id: u32 = msg_send![&*n, unsignedIntValue];
+            u64::from(id)
+        })
     }
 }
 

@@ -142,6 +142,9 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     let real = super::hook::real_drawable(layer);
     let waited = clock::now() - started;
     events::drawable(started + waited, waited);
+    if slot.is_some() {
+        super::thread::waited(frame.key, started, waited);
+    }
     if waited > SLOW_DRAWABLE {
         log::count(
             &SLOW,
@@ -183,7 +186,7 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
         });
         super::shown(key, at, slot, content);
         if let Some(slot) = slot.filter(|_| at > 0.0) {
-            super::thread::shown(started, at - slot);
+            super::thread::shown(key, started, at - slot);
         }
     });
     // SAFETY: the handler takes the shown drawable, as Core Animation
