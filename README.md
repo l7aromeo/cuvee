@@ -271,6 +271,11 @@ nothing, and a switch Cuvee does not support there shows no chips.
     with DLSS on. Bottles that use DXMT or Wine's own Direct3D cannot use it.
   - Games offer 3x and 4x only on an RTX 50 card. With another card picked,
     a line under the switch says to pick the RTX 5090.
+  - Every frame, made or real, is shown in order on a display refresh of
+    its own, and the game is held back to the display's pace rather than
+    running ahead of what the screen can show. A bottle that sets
+    `CUVEE_MFG_PACING` to `uncapped` in its own environment variables shows
+    each frame as soon as it is made instead, as V-Sync off would.
   - It reaches the kinds of bottle, Intel or Arm, that *Fix ray tracing
     crashes* reaches, and needs macOS 26. Where that switch is off, turning
     both on queues them together: one Apply turns on ray tracing's fix
