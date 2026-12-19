@@ -11,11 +11,17 @@ default:
 build:
     cargo build --workspace
 
+# A Mac the tests run on outside CI has Metal 4, so there the frame
+# generator's GPU test fails without it rather than skipping, and a broken
+# check for it cannot quietly skip the test (CUVEE_REQUIRE_METAL4). CI's
+# virtual Macs have no Metal 4; GitHub sets CI there.
+require_metal4 := if env_var_or_default("CI", "") == "" { "1" } else { "0" }
+
 # Runs the Rust tests with cargo-nextest, each test in its own process, under
 # the profile NEXTEST_PROFILE names (.config/nextest.toml). Nextest does not
 # run doc tests, so cargo runs those after it.
 test:
-    cargo nextest run --workspace
+    CUVEE_REQUIRE_METAL4={{require_metal4}} cargo nextest run --workspace
     cargo test --workspace --doc
 
 # Formats the Rust and the Swift code in place.
@@ -240,7 +246,7 @@ mutants *args:
     set -uo pipefail
     {{ if args =~ '(^|\s)(-o|--output)' { error("set CARGO_MUTANTS_OUTPUT rather than passing -o, so the check reads the same folder") } else { "" } }}
     before=$(cargo run -q -p xtask -- mutants mark "{{mutants_output}}/mutants.out") || exit
-    {{ if args =~ '(^|\s)--in-place(\s|$)' { "" } else { "CARGO_MUTANTS_JOBS=" + mutants_jobs } }} NEXTEST_PROFILE=mutants CARGO_MUTANTS_OUTPUT="{{mutants_output}}" cargo mutants "$@"
+    {{ if args =~ '(^|\s)--in-place(\s|$)' { "" } else { "CARGO_MUTANTS_JOBS=" + mutants_jobs } }} NEXTEST_PROFILE=mutants CUVEE_REQUIRE_METAL4={{require_metal4}} CARGO_MUTANTS_OUTPUT="{{mutants_output}}" cargo mutants "$@"
     mutated=$?
     cargo run -q -p xtask -- mutants check "{{mutants_output}}/mutants.out" --since "$before"
     checked=$?

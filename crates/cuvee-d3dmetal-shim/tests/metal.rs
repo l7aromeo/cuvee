@@ -30,9 +30,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTL4CommandAllocator, MTL4CommandBuffer, MTL4CommandEncoder, MTL4CommandQueue,
-    MTL4ComputeCommandEncoder, MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLPixelFormat,
-    MTLRegion, MTLResidencySet, MTLResidencySetDescriptor, MTLSharedEvent, MTLSize, MTLStorageMode,
-    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTL4ComputeCommandEncoder, MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily, MTLOrigin,
+    MTLPixelFormat, MTLRegion, MTLResidencySet, MTLResidencySetDescriptor, MTLSharedEvent, MTLSize,
+    MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
 /// 4x's phases.
@@ -252,6 +252,10 @@ fn half(v: f32) -> u16 {
     sign | ((exponent as u16) << 10) | (mantissa >> 13) as u16
 }
 
+/// Set to 1 where the GPU has Metal 4 (`just test` and `just mutants` off
+/// CI), so that the GPU test fails there rather than skipping without it.
+const REQUIRE_METAL4: &str = "CUVEE_REQUIRE_METAL4";
+
 /// The GPU and what the test makes on it.
 struct Gpu {
     device: Object<dyn MTLDevice>,
@@ -266,6 +270,11 @@ impl Gpu {
     /// The system's GPU, or None when it has no Metal 4.
     fn open() -> Option<Self> {
         let device = MTLCreateSystemDefaultDevice()?;
+        // A GPU without Metal 4, such as a virtual machine's, lacks the MTL4
+        // methods altogether: calling one would abort the test.
+        if !device.supportsFamily(MTLGPUFamily::Metal4) {
+            return None;
+        }
         Some(Self {
             queue: device.newMTL4CommandQueue()?,
             allocator: device.newCommandAllocator()?,
@@ -518,6 +527,11 @@ fn compare(made: &[u8], expected: &Phase, width: u32) -> (usize, Vec<String>) {
 #[test]
 fn phases_match_the_cpu_model() {
     let Some(mut gpu) = Gpu::open() else {
+        let required = std::env::var_os(REQUIRE_METAL4).is_some_and(|v| v == "1");
+        assert!(
+            !required,
+            "this Mac's GPU has no Metal 4, and {REQUIRE_METAL4}=1 says it has"
+        );
         eprintln!("skipped: this Mac's GPU has no Metal 4");
         return;
     };

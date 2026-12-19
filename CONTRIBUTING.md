@@ -236,7 +236,9 @@ signatures with its `verify`; without it that check is skipped.
 
 The frame generator's Metal kernels run on the GPU in one test
 (`crates/cuvee-d3dmetal-shim/tests/metal.rs`), on plain Metal 4, with no
-D3DMetal and no bottle; on a Mac without Metal 4 it skips, saying so. It
+D3DMetal and no bottle. On a Mac without Metal 4, such as CI's, it skips,
+saying so; `just test` and `just mutants` outside CI set
+`CUVEE_REQUIRE_METAL4=1`, which makes it fail there instead. It
 draws synthetic scenes of six kinds of motion, and a picture for the rules
 they leave alone, and checks every generated pixel against a CPU model of
 the kernels, within one per byte, so it holds on any Apple GPU. `just
