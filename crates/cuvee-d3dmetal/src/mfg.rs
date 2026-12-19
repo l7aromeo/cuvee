@@ -44,7 +44,7 @@ pub const GROUP: u32 = 8;
 /// near object into what is behind it.
 pub const DEPTH_TOLERANCE: f32 = 0.002;
 /// 32-bit words of the kernels' `Args`.
-pub const ARGS_WORDS: usize = 12;
+pub const ARGS_WORDS: usize = 16;
 
 /// Why the generator refuses a frame. Nothing is encoded when it does, so
 /// the caller can hand the frame to MetalFX instead.
@@ -70,6 +70,16 @@ pub enum Unsupported {
     /// The input's format is 32-bit float, which this GPU cannot filter,
     /// and the resolve samples it through a linear filter.
     Unfilterable { input: Input, format: u64 },
+    /// The input's size does not fit `against`'s: depth wider or taller
+    /// than the colour, motion vectors not the depth's size, or the UI or
+    /// the output not the colour's. Depth smaller than the colour is taken
+    /// at any ratio, each direction apart.
+    Size {
+        input: Input,
+        size: (u64, u64),
+        against: Input,
+        against_size: (u64, u64),
+    },
 }
 
 /// One of the frame's textures, as a refusal names it.
@@ -104,12 +114,20 @@ pub enum Pass {
     /// Reads the game's depth, when a depth format, into the generator's own
     /// R32Float texture; the generator runs it before the others.
     ReadDepth,
+    /// Brings the game's depth and vectors from their render size up to the
+    /// colour's, into the generator's own textures; in place of `ReadDepth`
+    /// when they are smaller than the colour. The depth is R32Float here.
+    Upsample,
+    /// `Upsample` for depth in a depth format.
+    UpsampleDepth,
 }
 
 impl Pass {
     /// Every pass, in order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::ReadDepth,
+        Self::Upsample,
+        Self::UpsampleDepth,
         Self::Clear,
         Self::SplatDepth,
         Self::SplatIndex,
@@ -139,6 +157,8 @@ impl Pass {
             Self::Fill => "fill",
             Self::Composite => "composite",
             Self::ReadDepth => "read_depth",
+            Self::Upsample => "upsample",
+            Self::UpsampleDepth => "upsample_depth",
         }
     }
 }
@@ -154,10 +174,13 @@ pub mod texture {
     pub const UI: usize = 6;
     /// The first phase's output; the others follow.
     pub const FIRST_PHASE: usize = 7;
-    /// The game's depth in a depth format, which only `read_depth` reads.
+    /// The game's depth, which only `read_depth` and the upsample read; the
+    /// others read the generator's own copy at `DEPTH` when there is one.
     pub const GAME_DEPTH: usize = FIRST_PHASE + super::MAX_PHASES;
+    /// The game's vectors, which only the upsample reads.
+    pub const GAME_MOTION: usize = GAME_DEPTH + 1;
     /// Textures a generate binds.
-    pub const COUNT: usize = GAME_DEPTH + 1;
+    pub const COUNT: usize = GAME_MOTION + 1;
 }
 
 /// Where a kernel finds each buffer (`[[buffer(n)]]` in `interp.metal`).
@@ -193,6 +216,8 @@ mod tests {
             names,
             [
                 "read_depth",
+                "upsample",
+                "upsample_depth",
                 "clear",
                 "splat_depth",
                 "splat_index",
@@ -209,7 +234,7 @@ mod tests {
     #[test]
     fn bindings_match_the_kernels() {
         assert!(SOURCE.contains(
-            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3 };"
+            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion };"
         ));
         assert!(SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth };"));
         assert_eq!(
@@ -223,9 +248,10 @@ mod tests {
                 texture::UI,
                 texture::FIRST_PHASE,
                 texture::GAME_DEPTH,
+                texture::GAME_MOTION,
                 texture::COUNT,
             ],
-            [0, 1, 2, 3, 4, 5, 6, 7, 10, 11]
+            [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12]
         );
         assert_eq!(
             [
@@ -238,5 +264,6 @@ mod tests {
             [0, 1, 2, 3, 4]
         );
         assert!(SOURCE.contains("struct Args {\n    float t0, t1, t2;"));
+        assert!(SOURCE.contains(&format!("static_assert(sizeof(Args) == {ARGS_WORDS} * 4,")));
     }
 }

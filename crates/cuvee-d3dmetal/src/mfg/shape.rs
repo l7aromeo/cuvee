@@ -2,6 +2,11 @@
 
 use super::{ARGS_WORDS, DEPTH_TOLERANCE, GROUP, Input, MAX_PHASES, Refusal, Unsupported, format};
 
+/// The largest jitter the upsample takes, in render pixels, either way. A
+/// sample's jitter lies within its pixel, half a pixel either way; the
+/// upsample's texel search (`texel` in interp.metal) reaches one.
+const MAX_JITTER: f32 = 1.0;
+
 /// What a texture is, as far as the generator cares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Texture {
@@ -34,12 +39,18 @@ pub struct Gpu {
     pub filters_float32: bool,
 }
 
-/// The size and formats a generator is made for, from its first frame.
+/// The sizes and formats a generator is made for, from its first frame.
 /// Its own textures have the same formats, since a copy needs them equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shape {
+    /// The colour's size, which the UI, the output and every generated
+    /// phase share.
     pub width: u32,
     pub height: u32,
+    /// The depth's and the vectors' size: the colour's, or smaller when the
+    /// game renders below the size it shows and upscales the colour.
+    pub input_width: u32,
+    pub input_height: u32,
     pub colour: u64,
     pub depth: u64,
     pub motion: u64,
@@ -81,42 +92,54 @@ impl Shape {
             }));
         }
         let too_large = |_| Refusal::Unsupported(Unsupported::TooLarge);
-        let shape = Self {
-            width: u32::try_from(first.colour.width).map_err(too_large)?,
-            height: u32::try_from(first.colour.height).map_err(too_large)?,
+        let fits = |n: u64| u32::try_from(n).map_err(too_large);
+        let (width, height) = (fits(first.colour.width)?, fits(first.colour.height)?);
+        sizes(first).map_err(Refusal::Unsupported)?;
+        Ok(Self {
+            width,
+            height,
+            // No larger than the colour, as `sizes` found, so they fit too.
+            input_width: fits(first.depth.width)?,
+            input_height: fits(first.depth.height)?,
             colour: first.colour.format,
             depth: first.depth.format,
             motion: first.motion.format,
             output: first.output.format,
-        };
-        shape.check(first)?;
-        Ok(shape)
+        })
     }
 
-    /// Whether a frame's inputs fit this shape: every texture the same size
-    /// and the inputs and output the same formats. A UI layer may come and
-    /// go and change format: the kernels only read it.
+    /// Whether a frame's inputs fit this shape: every texture its size and
+    /// the inputs and output the same formats. A UI layer may come and go
+    /// and change format: the kernels only read it.
     pub fn check(&self, inputs: &Inputs) -> Result<(), Refusal> {
-        let fits = |texture: &Texture, format: Option<u64>| {
+        let at = |texture: &Texture, (width, height): (u32, u32), format: Option<u64>| {
             texture.plain
-                && texture.width == u64::from(self.width)
-                && texture.height == u64::from(self.height)
+                && texture.width == u64::from(width)
+                && texture.height == u64::from(height)
                 && format.is_none_or(|f| texture.format == f)
         };
+        let shown = (self.width, self.height);
+        let input = (self.input_width, self.input_height);
         let ui = inputs
             .ui
             .as_ref()
-            .is_none_or(|ui| fits(ui, None) && format::ui(ui.format));
-        if fits(&inputs.colour, Some(self.colour))
-            && fits(&inputs.depth, Some(self.depth))
-            && fits(&inputs.motion, Some(self.motion))
-            && fits(&inputs.output, Some(self.output))
+            .is_none_or(|ui| at(ui, shown, None) && format::ui(ui.format));
+        if at(&inputs.colour, shown, Some(self.colour))
+            && at(&inputs.depth, input, Some(self.depth))
+            && at(&inputs.motion, input, Some(self.motion))
+            && at(&inputs.output, shown, Some(self.output))
             && ui
         {
             Ok(())
         } else {
             Err(Refusal::Mismatch)
         }
+    }
+
+    /// Whether the depth and vectors are smaller than the colour, so that an
+    /// upsample pass brings them to its size before the others.
+    pub fn resamples(&self) -> bool {
+        (self.input_width, self.input_height) != (self.width, self.height)
     }
 
     /// Whether the game's depth is a depth format, which the `read_depth`
@@ -147,18 +170,38 @@ impl Shape {
     }
 
     /// The kernels' `Args` for one generate: the phases, how many there are,
-    /// the size, the depth tolerance, the motion vector scale and whether
-    /// depth is inverted. The rest is padding.
+    /// the size, the depth tolerance, the motion vector scale, whether depth
+    /// is inverted and the UI composited, the depth's and vectors' size and
+    /// the jitter of their samples, in their pixels. Word 7 is padding.
+    ///
+    /// `motion_scale` takes the game's vectors to pixels of their own size;
+    /// the kernels read them at the colour's size, so it grows by as much.
+    /// A jitter that is not a number reads as none, and one beyond
+    /// [`MAX_JITTER`] as that much.
     pub fn args(
         &self,
         t: &[f32],
         motion_scale: (f32, f32),
+        jitter: (f32, f32),
         depth_inverted: bool,
         ui_composited: bool,
     ) -> [u32; ARGS_WORDS] {
         let phase = |i: usize| t.get(i).copied().unwrap_or(0.0).to_bits();
         // A schedule takes at most MAX_PHASES, so the count fits.
         let count = u32::try_from(t.len().min(MAX_PHASES)).unwrap_or(0);
+        // Metal's textures are at most 16384 wide, so exact as f32.
+        let grow = |shown: u32, input: u32| shown as f32 / input as f32;
+        let motion_scale = (
+            motion_scale.0 * grow(self.width, self.input_width),
+            motion_scale.1 * grow(self.height, self.input_height),
+        );
+        let held = |j: f32| {
+            if j.is_nan() {
+                0.0
+            } else {
+                j.clamp(-MAX_JITTER, MAX_JITTER)
+            }
+        };
         [
             phase(0),
             phase(1),
@@ -172,7 +215,38 @@ impl Shape {
             motion_scale.1.to_bits(),
             u32::from(depth_inverted),
             u32::from(ui_composited),
+            self.input_width,
+            self.input_height,
+            held(jitter.0).to_bits(),
+            held(jitter.1).to_bits(),
         ]
+    }
+}
+
+/// Whether the first frame's textures have sizes a generator takes: depth
+/// no larger than the colour, the vectors the depth's size, and the UI and
+/// the output the colour's. Names the first that does not fit.
+fn sizes(first: &Inputs) -> Result<(), Unsupported> {
+    let size = |t: &Texture| (t.width, t.height);
+    let unfit = |input, texture: &Texture, against, other: &Texture| Unsupported::Size {
+        input,
+        size: size(texture),
+        against,
+        against_size: size(other),
+    };
+    let (colour, depth) = (&first.colour, &first.depth);
+    if depth.width > colour.width || depth.height > colour.height {
+        return Err(unfit(Input::Depth, depth, Input::Colour, colour));
+    }
+    if size(&first.motion) != size(depth) {
+        return Err(unfit(Input::Motion, &first.motion, Input::Depth, depth));
+    }
+    if size(&first.output) != size(colour) {
+        return Err(unfit(Input::Output, &first.output, Input::Colour, colour));
+    }
+    match &first.ui {
+        Some(ui) if size(ui) != size(colour) => Err(unfit(Input::Ui, ui, Input::Colour, colour)),
+        _ => Ok(()),
     }
 }
 
@@ -213,6 +287,8 @@ mod tests {
             Shape {
                 width: 1920,
                 height: 1080,
+                input_width: 1920,
+                input_height: 1080,
                 colour: RGBA8_UNORM,
                 depth: R32_FLOAT,
                 motion: RG16_FLOAT,
@@ -220,6 +296,41 @@ mod tests {
             }
         );
         assert_eq!(shape.check(&inputs()), Ok(()));
+        assert!(!shape.resamples());
+    }
+
+    /// Inputs as a game that upscales gives them: depth and vectors at the
+    /// size it renders, the colour at the size it shows.
+    fn rendered(width: u64, height: u64) -> Inputs {
+        let mut i = inputs();
+        for t in [&mut i.depth, &mut i.motion] {
+            t.width = width;
+            t.height = height;
+        }
+        i
+    }
+
+    #[test]
+    fn depth_and_vectors_below_the_colour_are_taken() -> Result<(), Refusal> {
+        let shape = Shape::new(&rendered(1280, 720), GPU)?;
+        assert_eq!((shape.width, shape.height), (1920, 1080));
+        assert_eq!((shape.input_width, shape.input_height), (1280, 720));
+        assert!(shape.resamples());
+        assert_eq!(shape.check(&rendered(1280, 720)), Ok(()));
+        // Smaller in one direction only still resamples.
+        assert!(Shape::new(&rendered(1920, 720), GPU)?.resamples());
+        assert!(Shape::new(&rendered(1280, 1080), GPU)?.resamples());
+        Ok(())
+    }
+
+    #[test]
+    fn a_frame_at_another_render_size_needs_another_generator() -> Result<(), Refusal> {
+        let shape = Shape::new(&rendered(1280, 720), GPU)?;
+        assert_eq!(shape.check(&rendered(960, 540)), Err(Refusal::Mismatch));
+        assert_eq!(shape.check(&inputs()), Err(Refusal::Mismatch));
+        let native = Shape::new(&inputs(), GPU)?;
+        assert_eq!(native.check(&rendered(1280, 720)), Err(Refusal::Mismatch));
+        Ok(())
     }
 
     #[test]
@@ -331,10 +442,60 @@ mod tests {
     }
 
     #[test]
-    fn a_first_frame_of_mixed_sizes_is_a_mismatch() {
-        let mut i = inputs();
-        i.depth.width = 960;
-        assert_eq!(Shape::new(&i, GPU), Err(Refusal::Mismatch));
+    fn sizes_that_do_not_fit_are_refused_naming_what() {
+        let refused = |change: fn(&mut Inputs)| {
+            let mut i = rendered(1280, 720);
+            change(&mut i);
+            Shape::new(&i, GPU)
+        };
+        let unfit = |input, size, against, against_size| {
+            Err(Refusal::Unsupported(Unsupported::Size {
+                input,
+                size,
+                against,
+                against_size,
+            }))
+        };
+        let colour = (1920, 1080);
+        assert_eq!(
+            refused(|i| i.depth.width = 1921),
+            unfit(Input::Depth, (1921, 720), Input::Colour, colour)
+        );
+        assert_eq!(
+            refused(|i| i.depth.height = 1081),
+            unfit(Input::Depth, (1280, 1081), Input::Colour, colour)
+        );
+        assert_eq!(
+            refused(|i| i.motion.width = 1920),
+            unfit(Input::Motion, (1920, 720), Input::Depth, (1280, 720))
+        );
+        assert_eq!(
+            refused(|i| i.motion.height = 1080),
+            unfit(Input::Motion, (1280, 1080), Input::Depth, (1280, 720))
+        );
+        assert_eq!(
+            refused(|i| i.output.width = 1280),
+            unfit(Input::Output, (1280, 1080), Input::Colour, colour)
+        );
+        assert_eq!(
+            refused(|i| i.output.height = 720),
+            unfit(Input::Output, (1920, 720), Input::Colour, colour)
+        );
+        assert_eq!(
+            refused(|i| i.ui = Some(Texture {
+                width: 1280,
+                ..texture(RGBA8_UNORM)
+            })),
+            unfit(Input::Ui, (1280, 1080), Input::Colour, colour)
+        );
+        assert_eq!(
+            refused(|i| i.ui = Some(Texture {
+                height: 720,
+                ..texture(RGBA8_UNORM)
+            })),
+            unfit(Input::Ui, (1920, 720), Input::Colour, colour)
+        );
+        assert!(refused(|i| i.ui = Some(texture(RGBA8_UNORM))).is_ok());
     }
 
     #[test]
@@ -350,6 +511,12 @@ mod tests {
             Err(Refusal::Mismatch)
         );
         assert_eq!(check(|i| i.depth.width = 1280), Err(Refusal::Mismatch));
+        assert_eq!(check(|i| i.depth.height = 720), Err(Refusal::Mismatch));
+        assert_eq!(check(|i| i.motion.width = 1280), Err(Refusal::Mismatch));
+        assert_eq!(check(|i| i.colour.width = 1280), Err(Refusal::Mismatch));
+        assert_eq!(check(|i| i.colour.height = 720), Err(Refusal::Mismatch));
+        assert_eq!(check(|i| i.output.width = 1280), Err(Refusal::Mismatch));
+        assert_eq!(check(|i| i.output.height = 720), Err(Refusal::Mismatch));
         assert_eq!(check(|i| i.motion.height = 720), Err(Refusal::Mismatch));
         assert_eq!(
             check(|i| i.motion.format = RG32_FLOAT),
@@ -401,7 +568,7 @@ mod tests {
     #[test]
     fn args_are_laid_out_as_the_kernels_read_them() {
         let shape = Shape::new(&inputs(), GPU).unwrap();
-        let args = shape.args(&[0.25, 0.5], (2.0, -1.0), true, true);
+        let args = shape.args(&[0.25, 0.5], (2.0, -1.0), (0.25, -0.5), true, true);
         assert_eq!(
             args,
             [
@@ -416,11 +583,24 @@ mod tests {
                 2.0f32.to_bits(),
                 (-1.0f32).to_bits(),
                 1,
-                1
+                1,
+                1920,
+                1080,
+                0.25f32.to_bits(),
+                (-0.5f32).to_bits()
             ]
         );
-        let plain = shape.args(&[0.5; 4], (1.0, 1.0), false, false);
+        let plain = shape.args(&[0.5; 4], (1.0, 1.0), (0.0, 0.0), false, false);
         assert_eq!(plain[3], 3);
-        assert_eq!(plain[10..], [0, 0]);
+        assert_eq!(plain[10..12], [0, 0]);
+        let small = Shape::new(&rendered(1280, 720), GPU).unwrap();
+        let args = small.args(&[0.5], (2.0, -1.0), (0.0, 0.0), false, false);
+        assert_eq!(args[4..6], [1920, 1080]);
+        assert_eq!(args[12..14], [1280, 720]);
+        // Vectors in render pixels grow to the colour's: 1920 / 1280 = 1.5.
+        assert_eq!(args[8..10], [3.0f32.to_bits(), (-1.5f32).to_bits()]);
+        let wide = Shape::new(&rendered(1280, 540), GPU).unwrap();
+        let args = wide.args(&[0.5], (1.0, 1.0), (0.0, 0.0), false, false);
+        assert_eq!(args[8..10], [1.5f32.to_bits(), 2.0f32.to_bits()]);
     }
 }

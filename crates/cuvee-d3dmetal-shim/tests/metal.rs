@@ -171,6 +171,17 @@ struct Case {
     /// The colour, UI and output textures' format: RGBA8, or another the
     /// generator takes (D3DMetal's is BGRA8).
     colour_format: u64,
+    /// Hands the depth and vectors at a smaller size, each texel sampled
+    /// with this jitter, as a game that upscales only its colour does.
+    render: Option<Render>,
+}
+
+/// Depth and vectors at `size`, each texel i sampling the scene at
+/// i + 0.5 + `jitter` of its own pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Render {
+    size: (u32, u32),
+    jitter: [f32; 2],
 }
 
 impl Case {
@@ -194,7 +205,79 @@ impl Case {
                 let _ = write!(name, " {}", format::name(f).unwrap_or("?"));
             }
         }
+        if let Some(Render {
+            size: (w, h),
+            jitter: [x, y],
+        }) = self.render
+        {
+            let _ = write!(name, " rendered at {w}x{h} jitter {x} {y}");
+        }
         name
+    }
+
+    /// The depth's and vectors' size.
+    fn input_size(&self) -> (u32, u32) {
+        self.render.map_or(self.size, |r| r.size)
+    }
+
+    /// Real frame k as the game hands it over: [`Case::frame`], with the
+    /// depth and vectors at the render size when there is one, the vectors
+    /// in its pixels.
+    fn handed(&self, k: u32) -> SceneFrame {
+        let mut frame = self.frame(k);
+        let Some(Render {
+            size: (w, h),
+            jitter,
+        }) = self.render
+        else {
+            return frame;
+        };
+        let (width, height) = self.size;
+        let pick = |i: u32, n: u32, big: u32, j: f32| {
+            let at = ((f64::from(i) + 0.5 + f64::from(j)) * f64::from(big) / f64::from(n)).floor();
+            at.clamp(0.0, f64::from(big - 1)) as usize
+        };
+        let shrink = [w as f32 / width as f32, h as f32 / height as f32];
+        // Shrunk vectors are no longer whole halves: the model takes what a
+        // half-float texture holds.
+        let held = |v: f32| {
+            if self.half_motion {
+                from_half(rounded_half(v))
+            } else {
+                v
+            }
+        };
+        let mut depth = Vec::new();
+        let mut motion = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let at =
+                    pick(y, h, height, jitter[1]) * width as usize + pick(x, w, width, jitter[0]);
+                depth.push(frame.depth[at]);
+                let [x, y] = frame.motion[at];
+                motion.push([held(x * shrink[0]), held(y * shrink[1])]);
+            }
+        }
+        frame.depth = depth;
+        frame.motion = motion;
+        frame
+    }
+
+    /// Real frame k as the model takes it: [`Case::handed`], brought up to
+    /// the colour's size by the model's upsample.
+    fn model_frame(&self, k: u32) -> SceneFrame {
+        let mut frame = self.handed(k);
+        if let Some(render) = self.render {
+            (frame.depth, frame.motion) = model::upsample::upsample(
+                &frame.depth,
+                &frame.motion,
+                render.size,
+                self.size,
+                render.jitter,
+                self.inverted,
+            );
+        }
+        frame
     }
 
     /// The UI texture for real frame k: the picture's UI layer, or that
@@ -263,9 +346,19 @@ impl Case {
             height: self.size.1,
             t: self.phases,
             depth_tolerance: DEPTH_TOLERANCE,
-            motion_scale: [self.motion_scale; 2],
+            motion_scale: self.motion_scale(),
             depth_inverted: self.inverted,
         }
+    }
+
+    /// The vector scale the kernels use: the case's, grown from the render
+    /// size to the colour's, as `Shape::args` grows it.
+    fn motion_scale(&self) -> [f32; 2] {
+        let (w, h) = self.input_size();
+        [
+            self.motion_scale * (self.size.0 as f32 / w as f32),
+            self.motion_scale * (self.size.1 as f32 / h as f32),
+        ]
     }
 }
 
@@ -283,6 +376,7 @@ fn cases() -> Vec<Case> {
         composited_ui: false,
         depth_format: format::R32_FLOAT,
         colour_format: format::RGBA8_UNORM,
+        render: None,
     };
     let mut cases: Vec<Case> = SIZES
         .iter()
@@ -351,6 +445,27 @@ fn cases() -> Vec<Case> {
             ..plain(Picture::Scene(scene), SIZES[0])
         });
     }
+    // Depth and vectors at a render size: 2/3 with jitter that puts no
+    // centre on a texel line, 1/2 with none (half the centres on one),
+    // and as D3DMetal hands them, half-float with depth and stencil.
+    let render = |size, jitter| Some(Render { size, jitter });
+    cases.push(Case {
+        render: render((431, 242), [0.3, -0.2]),
+        ..plain(Picture::Scene(Scene::Hard), SIZES[1])
+    });
+    cases.push(Case {
+        render: render((320, 180), [0.0, 0.0]),
+        inverted: true,
+        ..plain(Picture::Scene(Scene::Plain), SIZES[0])
+    });
+    cases.push(Case {
+        render: render((427, 240), [-0.35, 0.15]),
+        half_motion: true,
+        composited_ui: true,
+        colour_format: format::BGRA8_UNORM,
+        depth_format: format::DEPTH32_FLOAT_STENCIL8,
+        ..plain(Picture::Scene(Scene::Banner), SIZES[0])
+    });
     cases
 }
 
@@ -723,9 +838,10 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
     };
     let colours = case.colour_format;
     let colour = gpu.texture(size, colours)?;
-    let depth = gpu.texture(size, case.depth_format)?;
-    let staging = gpu.buffer(size.0 as usize * size.1 as usize * FOUR)?;
-    let motion = gpu.texture(size, motion_format)?;
+    let input = case.input_size();
+    let depth = gpu.texture(input, case.depth_format)?;
+    let staging = gpu.buffer(input.0 as usize * input.1 as usize * FOUR)?;
+    let motion = gpu.texture(input, motion_format)?;
     let outputs = [
         gpu.texture(size, colours)?,
         gpu.texture(size, colours)?,
@@ -754,16 +870,16 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
     let mut generator: Option<Generator> = None;
     let mut made = Vec::new();
     for k in 0..FRAMES {
-        let scene = case.frame(k);
+        let scene = case.handed(k);
         let texel = colour_bytes(colours);
         upload(&colour, size, &encode(colours, &scene.colour), texel);
         if let (Some(ui), Some(texels)) = (&ui, case.ui(k)) {
             upload(ui, size, &encode(colours, &texels), texel);
         }
         if format::depth_format(case.depth_format) {
-            gpu.upload_depth(&depth, &staging, &own, size, &scene.depth)?;
+            gpu.upload_depth(&depth, &staging, &own, input, &scene.depth)?;
         } else {
-            upload(&depth, size, &floats(scene.depth.iter().copied()), FOUR);
+            upload(&depth, input, &floats(scene.depth.iter().copied()), FOUR);
         }
         if case.half_motion {
             let halves: Vec<u8> = scene
@@ -772,11 +888,11 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
                 .flatten()
                 .flat_map(|v| half(*v).to_le_bytes())
                 .collect();
-            upload(&motion, size, &halves, FOUR);
+            upload(&motion, input, &halves, FOUR);
         } else {
             upload(
                 &motion,
-                size,
+                input,
                 &floats(scene.motion.iter().flatten().copied()),
                 EIGHT,
             );
@@ -788,6 +904,9 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
             ui: ui.as_deref(),
             output: &outputs[0],
             motion_scale: (case.motion_scale, case.motion_scale),
+            jitter: case
+                .render
+                .map_or((0.0, 0.0), |r| (r.jitter[0], r.jitter[1])),
             depth_inverted: case.inverted,
             ui_composited: case.composited_ui,
         };
@@ -878,8 +997,8 @@ fn phases_match_the_cpu_model() {
         for (k, phases) in (1..).zip(&made) {
             let ui = case.ui(k);
             let expected = model::generate(
-                &case.frame(k - 1),
-                &case.frame(k),
+                &case.model_frame(k - 1),
+                &case.model_frame(k),
                 ui.as_deref().map(|texels| case.model_ui(texels)),
                 &case.args(),
             );
@@ -943,6 +1062,21 @@ fn every_scene_and_size_is_checked() {
     for count in 1..=3 {
         assert!(cases.iter().any(|c| c.phases.len() == count), "{count}");
     }
+    let rendered = |c: &&Case| c.render.is_some();
+    assert!(
+        cases
+            .iter()
+            .filter(rendered)
+            .any(|c| c.depth_format == format::R32_FLOAT)
+    );
+    assert!(
+        cases
+            .iter()
+            .filter(rendered)
+            .any(|c| format::depth_format(c.depth_format))
+    );
+    assert!(cases.iter().filter(rendered).any(|c| c.inverted));
+    assert!(cases.iter().filter(rendered).any(|c| c.half_motion));
     assert_eq!(
         cases[12].name(),
         "plain 646x363 3x inverted depth motion scale 2"
@@ -986,6 +1120,37 @@ fn a_case_hands_over_the_frames_as_asked() {
     let moving = scene.motion.iter().position(|m| m[0] != 0.0).unwrap();
     assert_eq!(handed.motion[moving][0] * 2.0, scene.motion[moving][0]);
     assert_eq!(handed.colour, scene.colour);
+
+    // At a render size: each texel samples the pixel under its jittered
+    // centre, with its vector in render pixels.
+    let case = cases()
+        .into_iter()
+        .find(|c| c.render.is_some_and(|r| r.jitter[0] > 0.0) && !c.half_motion)
+        .unwrap();
+    let render = case.render.unwrap();
+    let (w, h) = render.size;
+    let scene = case.frame(2);
+    let handed = case.handed(2);
+    assert_eq!(
+        (handed.depth.len(), handed.motion.len()),
+        ((w * h) as usize, (w * h) as usize)
+    );
+    assert_eq!(handed.colour, scene.colour);
+    let (x, y) = (100u32, 50u32);
+    let under = |i: u32, n: u32, big: u32, j: f32| {
+        ((f64::from(i) + 0.5 + f64::from(j)) * f64::from(big) / f64::from(n)).floor() as usize
+    };
+    let at = under(y, h, case.size.1, render.jitter[1]) * case.size.0 as usize
+        + under(x, w, case.size.0, render.jitter[0]);
+    let i = (y * w + x) as usize;
+    assert_eq!(handed.depth[i], scene.depth[at]);
+    assert_eq!(
+        handed.motion[i][0],
+        scene.motion[at][0] * (w as f32 / case.size.0 as f32)
+    );
+    // The model's frame is back at the colour's size.
+    let model = case.model_frame(2);
+    assert_eq!(model.depth.len(), (case.size.0 * case.size.1) as usize);
 }
 
 #[test]

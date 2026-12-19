@@ -3,7 +3,9 @@
 //!
 //! It never commits, waits or makes a queue. It reads the newest frame's
 //! textures where they are (depth in a depth format through its own R32Float
-//! copy, made by `read_depth`), keeps copies of them for the next frame, and
+//! copy, made by `read_depth`; depth and vectors below the colour's size
+//! through its own copies at that size, made by the upsample), keeps copies
+//! of them for the next frame, and
 //! writes its phases into textures of its own, which [`Generator::copy_out`]
 //! copies into the caller's output. Metal 4 tracks no hazards, so every
 //! encode starts with a barrier on the queue's earlier work and puts one
@@ -70,8 +72,11 @@ pub(crate) struct Frame<'a> {
     /// Where phases are copied to; only described here, written by
     /// [`Generator::copy_out`].
     pub(crate) output: &'a ProtocolObject<dyn MTLTexture>,
-    /// Multiplies the vectors into pixels.
+    /// Multiplies the vectors into pixels of the depth's and vectors' size.
     pub(crate) motion_scale: (f32, f32),
+    /// Where the depth's and vectors' samples were taken within their
+    /// pixels, in those pixels.
+    pub(crate) jitter: (f32, f32),
     /// Depth stored larger nearer.
     pub(crate) depth_inverted: bool,
     /// `ui` is the UI composited over `colour`, not a layer of its own.
@@ -149,10 +154,15 @@ pub(crate) struct Generator {
     /// Copies of the previous real frame's colour, depth and motion; the
     /// depth as R32Float, as the kernels read it.
     previous: [Object<dyn MTLTexture>; 3],
-    /// When the game's depth is a depth format: this frame's depth as
-    /// R32Float, which `read_depth` writes. It trades places with the
+    /// When the game's depth is a depth format or smaller than the colour:
+    /// this frame's depth as R32Float at the colour's size, which
+    /// `read_depth` or the upsample writes. It trades places with the
     /// previous depth after each frame instead of being copied.
     depth: Option<Object<dyn MTLTexture>>,
+    /// When the vectors are smaller than the colour: this frame's at the
+    /// colour's size, which the upsample writes. It trades places with the
+    /// previous vectors as the depth does.
+    motion: Option<Object<dyn MTLTexture>>,
     /// The phases the last generate made.
     phases: [Object<dyn MTLTexture>; MAX_PHASES],
 }
@@ -185,18 +195,22 @@ impl Generator {
         };
         let read = MTLTextureUsage::ShaderRead;
         let write = MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite;
-        // Read into, the depth is written by `read_depth` in either texture.
-        let depth_usage = if shape.reads_depth() { write } else { read };
+        // Written into, the depth and vectors trade places with the kept
+        // ones, so both textures of each are written.
+        let own_depth = shape.reads_depth() || shape.resamples();
+        let own_motion = shape.resamples();
+        let usage = |own: bool| if own { write } else { read };
         let previous = [
             texture(shape.colour, read, "previous colour")?,
-            texture(format::R32_FLOAT, depth_usage, "previous depth")?,
-            texture(shape.motion, read, "previous motion")?,
+            texture(format::R32_FLOAT, usage(own_depth), "previous depth")?,
+            texture(shape.motion, usage(own_motion), "previous motion")?,
         ];
-        let depth = if shape.reads_depth() {
-            Some(texture(format::R32_FLOAT, write, "depth")?)
-        } else {
-            None
-        };
+        let depth = own_depth
+            .then(|| texture(format::R32_FLOAT, write, "depth"))
+            .transpose()?;
+        let motion = own_motion
+            .then(|| texture(shape.motion, write, "motion"))
+            .transpose()?;
         let phases = [
             texture(shape.output, write, "phase")?,
             texture(shape.output, write, "phase")?,
@@ -231,7 +245,7 @@ impl Generator {
         let residency = device
             .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
             .map_err(|e| Failure::Metal(format!("the residency set: {e}")))?;
-        for texture in previous.iter().chain(&phases).chain(&depth) {
+        for texture in previous.iter().chain(&phases).chain(&depth).chain(&motion) {
             residency.addAllocation(ProtocolObject::from_ref(&**texture));
         }
         for buffer in planes.iter().chain([&args]) {
@@ -251,6 +265,7 @@ impl Generator {
             args_slot: 0,
             previous,
             depth,
+            motion,
             phases,
         })
     }
@@ -279,11 +294,19 @@ impl Generator {
             MTLStages::Dispatch | MTLStages::Blit,
             MTL4VisibilityOptions::Device,
         );
-        // A depth format is read into R32Float on every frame, the first
-        // included, so that the kept depth is one the kernels can read.
-        let read_depth = self.depth.is_some().then_some(Pass::ReadDepth);
-        let passes = read_depth.iter().chain(plan.passes.into_iter().flatten());
-        if read_depth.is_some() || plan.passes.is_some() {
+        // The generator's own depth and vectors are written on every frame,
+        // the first included, so that the kept ones are what the kernels read.
+        let first = if self.shape.resamples() {
+            Some(if self.shape.reads_depth() {
+                Pass::UpsampleDepth
+            } else {
+                Pass::Upsample
+            })
+        } else {
+            self.depth.is_some().then_some(Pass::ReadDepth)
+        };
+        let passes = first.iter().chain(plan.passes.into_iter().flatten());
+        if first.is_some() || plan.passes.is_some() {
             self.bind(frame, t);
             encoder.setArgumentTable(Some(&self.table));
         }
@@ -309,23 +332,28 @@ impl Generator {
                 MTL4VisibilityOptions::Device,
             );
         }
+        // This frame's own depth and vectors become the kept ones; the next
+        // frame's first pass writes over the old kept ones.
         if let Some(depth) = &mut self.depth {
-            // This frame's depth becomes the kept one; the next frame's
-            // `read_depth` writes over the old kept depth.
             std::mem::swap(depth, &mut self.previous[1]);
         }
-        let copied = [
-            (frame.colour, &self.previous[0]),
-            (frame.motion, &self.previous[2]),
-        ];
+        if let Some(motion) = &mut self.motion {
+            std::mem::swap(motion, &mut self.previous[2]);
+        }
         let depth_copy = self
             .depth
             .is_none()
             .then_some((frame.depth, &self.previous[1]));
-        for (from, to) in copied.into_iter().chain(depth_copy) {
-            // SAFETY: both are 2D textures of the shape's size and the same
-            // format, as `check` found, and the first mip and slice of each
-            // exist; `to` lives in `self`, `from` is the caller's until the
+        let motion_copy = self
+            .motion
+            .is_none()
+            .then_some((frame.motion, &self.previous[2]));
+        let copied = [(frame.colour, &self.previous[0])];
+        for (from, to) in copied.into_iter().chain(depth_copy).chain(motion_copy) {
+            // SAFETY: both are 2D textures of the colour's size and the same
+            // format, as `check` found (depth and vectors are copied only
+            // when they are not upsampled, so at that size), and the first
+            // mip and slice of each exist; `to` lives in `self`, `from` is the caller's until the
             // command buffer has run.
             unsafe {
                 encoder.copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(
@@ -388,6 +416,7 @@ impl Generator {
         let args = self.shape.args(
             t,
             frame.motion_scale,
+            frame.jitter,
             frame.depth_inverted,
             frame.ui_composited,
         );
@@ -409,7 +438,11 @@ impl Generator {
             (texture::DEPTH, self.depth.as_deref().unwrap_or(frame.depth)),
             (texture::GAME_DEPTH, frame.depth),
             (texture::PREVIOUS_MOTION, &*self.previous[2]),
-            (texture::MOTION, frame.motion),
+            (
+                texture::MOTION,
+                self.motion.as_deref().unwrap_or(frame.motion),
+            ),
+            (texture::GAME_MOTION, frame.motion),
             (texture::UI, frame.ui.unwrap_or(&*self.phases[0])),
             (texture::FIRST_PHASE, &*self.phases[0]),
             (texture::FIRST_PHASE + 1, &*self.phases[1]),
@@ -425,8 +458,9 @@ impl Generator {
         // buffer::COUNT bindings; the textures and buffers live in `self` or
         // are the caller's until the command buffer has run. With no UI layer
         // the composite pass does not run, so its slot only holds a valid
-        // texture; the game's depth slot is read only by `read_depth`, which
-        // runs only for a depth format.
+        // texture; the game's depth and vectors slots are read only by
+        // `read_depth` and the upsample, which run only for a depth format
+        // or a render size below the colour's.
         unsafe {
             for (index, texture) in textures {
                 self.table

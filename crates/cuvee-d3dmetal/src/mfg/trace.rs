@@ -130,7 +130,59 @@ fn unsupported(u: Unsupported) -> String {
             ),
             None => format!("{} format {format} not filterable on this GPU", input(i)),
         },
+        Unsupported::Size {
+            input: i,
+            size: (w, h),
+            against,
+            against_size: (aw, ah),
+        } => format!(
+            "{} {w}x{h} does not fit {} {aw}x{ah}",
+            input(i),
+            input(against)
+        ),
     }
+}
+
+/// A frame's inputs as the trace names them where a generator is made or
+/// refused: what decides whether and how the generator takes them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Described {
+    pub colour: (u64, u64),
+    pub depth: (u64, u64),
+    pub motion: (u64, u64),
+    /// MetalFX's motion vector scale, which D3DMetal sets from
+    /// `DLSSG.MvecScale`.
+    pub motion_scale: (f32, f32),
+    /// MetalFX's jitter offset, which D3DMetal sets from
+    /// `DLSSG.JitterOffset`.
+    pub jitter: (f32, f32),
+    /// `DLSSG.MvecJittered`, None when unset.
+    pub mvec_jittered: Option<bool>,
+}
+
+/// Appends the line naming a frame's inputs at `now`, as [`Trace::event`]
+/// stamps its lines.
+pub fn inputs(now: Duration, d: &Described, out: &mut String) {
+    let jittered = match d.mvec_jittered {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unset",
+    };
+    let line = format!(
+        "inputs: colour {}x{}, depth {}x{}, motion vectors {}x{}, vector scale {} {}, jitter {} {}, \
+         vectors jittered {jittered}",
+        d.colour.0,
+        d.colour.1,
+        d.depth.0,
+        d.depth.1,
+        d.motion.0,
+        d.motion.1,
+        d.motion_scale.0,
+        d.motion_scale.1,
+        d.jitter.0,
+        d.jitter.1,
+    );
+    stamp(out, now, &line);
 }
 
 fn failure(f: Failure) -> String {
@@ -406,6 +458,15 @@ mod tests {
                     }),
                 },
                 Event::Refused {
+                    step: Step::Create,
+                    failure: Failure::Unsupported(Unsupported::Size {
+                        input: Input::Motion,
+                        size: (1920, 1080),
+                        against: Input::Depth,
+                        against_size: (1280, 720),
+                    }),
+                },
+                Event::Refused {
                     step: Step::SetInputs,
                     failure: Failure::Changed,
                 },
@@ -428,11 +489,38 @@ mod tests {
                  \x20    1.500 refused at create: colour not a plain 2D texture{tail}\
                  \x20    1.500 refused at create: frame too large{tail}\
                  \x20    1.500 refused at create: colour format RGBA32Float (125) not filterable on this GPU{tail}\
+                 \x20    1.500 refused at create: motion vectors 1920x1080 does not fit depth 1280x720{tail}\
                  \x20    1.500 refused at set inputs: inputs changed again{tail}\
                  \x20    1.500 refused at generate: Metal failed{tail}\
                  \x20    1.500 refused at copy out: Metal failed{tail}"
             )
         );
+    }
+
+    #[test]
+    fn inputs_are_named_with_their_sizes_scale_and_jitter() {
+        let mut d = Described {
+            colour: (1920, 1080),
+            depth: (1280, 720),
+            motion: (1280, 720),
+            motion_scale: (0.00078125, -1.5),
+            jitter: (0.3, -0.25),
+            mvec_jittered: None,
+        };
+        let line = |d: &Described| {
+            let mut out = String::new();
+            inputs(T, d, &mut out);
+            out
+        };
+        assert_eq!(
+            line(&d),
+            "     1.500 inputs: colour 1920x1080, depth 1280x720, motion vectors 1280x720, vector scale \
+             0.00078125 -1.5, jitter 0.3 -0.25, vectors jittered unset\n"
+        );
+        d.mvec_jittered = Some(true);
+        assert!(line(&d).ends_with("vectors jittered yes\n"));
+        d.mvec_jittered = Some(false);
+        assert!(line(&d).ends_with("vectors jittered no\n"));
     }
 
     #[test]

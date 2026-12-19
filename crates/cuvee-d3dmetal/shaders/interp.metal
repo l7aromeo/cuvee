@@ -1,5 +1,5 @@
 // Cuvee's frame generator: every generated phase between two real frames at once (up to three:
-// 4x's 1/4, 1/2 and 3/4), as seven compute kernels:
+// 4x's 1/4, 1/2 and 3/4), as nine compute kernels:
 //
 // 1. splat_depth: each thread reads one pixel of the newest frame and the same pixel of the
 //    previous frame once, and lands each in every phase (atomic min on the depth bits). It also
@@ -20,7 +20,10 @@
 // clear empties the depth and index planes once, before the first frame. read_depth runs first
 // on every frame whose depth is a depth format (D3DMetal's is Depth32Float_Stencil8), which a
 // kernel can read only as depth2d: it copies the depth into the generator's own R32Float texture,
-// which the other kernels read as kCurDepth.
+// which the other kernels read as kCurDepth. When the game renders below the size it shows and
+// upscales only the colour, upsample (or upsample_depth, for a depth format) runs first instead:
+// it brings the depth and vectors up to the colour's size into the generator's own textures,
+// which the other kernels read as kCurDepth and kCurMotion.
 //
 // Motion vectors point from a pixel to where it was in the previous frame; scaled by mvScale to
 // pixels. The CPU model in cuvee-d3dmetal's model.rs mirrors every kernel; a change here changes
@@ -29,7 +32,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-/// The kernels' arguments, at buffer index 0. Layout shared with the generator (12 words).
+/// The kernels' arguments, at buffer index 0. Layout shared with the generator (16 words).
 struct Args {
     float t0, t1, t2;   // the phases, between the previous real frame (0) and the newest (1)
     uint phases;        // how many of t are used
@@ -39,11 +42,18 @@ struct Args {
     float2 mvScale;     // motion vector units to pixels
     uint depthInverted; // 1 when the game's depth is larger nearer
     uint uiComposited;  // 1 when the UI texture is the UI composited over the newest colour
+    uint inWidth, inHeight; // the game's depth and vectors' size: width and height, or smaller
+    float2 jitter;      // where in its pixel each of those was sampled, in their pixels
 };
+// The generator writes Args as 16 words in this order: a float2 that Metal padded would shift
+// every word after it.
+static_assert(sizeof(Args) == 16 * 4, "Args is 16 words");
+static_assert(__builtin_offsetof(Args, mvScale) == 8 * 4, "mvScale is words 8 and 9");
+static_assert(__builtin_offsetof(Args, jitter) == 14 * 4, "jitter is words 14 and 15");
 
-/// Texture indexes: the six inputs, the UI, up to three phase outputs, then the game's depth when
-/// a depth format, which only read_depth reads.
-enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3 };
+/// Texture indexes: the six inputs, the UI, up to three phase outputs, then the game's depth and
+/// vectors, which only read_depth and the upsample read when the generator keeps its own.
+enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion };
 /// Buffer indexes: the arguments, then the planes. `best` and `index` hold two planes per phase
 /// (phase * 2 + 0: from the newest frame, + 1: from the previous one), each width * height uints:
 /// the nearest depth landing on a pixel, as float bits, and which source pixel won; kEmpty where
@@ -172,6 +182,75 @@ kernel void read_depth(constant Args& a [[buffer(kArgs)]], depth2d<float, access
                        texture2d<float, access::write> depth [[texture(kCurDepth)]], uint2 p [[thread_position_in_grid]]) {
     if (!inside(a, int2(p))) return;
     depth.write(float4(game.read(p)), p);
+}
+
+// Where output pixel p's centre falls among the render texels, along one axis of n render and m
+// output pixels: floor(c + bias) of its texel coordinate c = (p + 0.5) n / m - 0.5 - j, as render
+// texel i samples the scene at i + 0.5 + j, and whether c + bias is that texel exactly. Exact
+// itself: the integer part is integer arithmetic and the rest compares products, which round the
+// same on any IEEE float unit, so a GPU and the model agree. The generator holds |j| <= 1
+// (MAX_JITTER in shape.rs), which keeps floor(rest / d - j + bias) within -1 to 2.
+static int texel(uint p, uint n, uint m, float j, float bias, thread bool& exact) {
+    int d = int(2 * m);
+    int num = int((2 * p + 1) * n) + int(m); // (2p + 1) n - m, plus d to keep it non-negative
+    int whole = num / d - 1;
+    float rest = float(num % d);
+    int k = -1;
+    while (k < 2 && (float(k + 1) + j - bias) * float(d) <= rest) k++;
+    exact = (float(k) + j - bias) * float(d) == rest;
+    return whole + k;
+}
+
+static uint2 clampTexel(int2 q, uint2 size) { return uint2(clamp(q, int2(0), int2(size) - 1)); }
+
+static float depthOf(texture2d<float, access::read> d, uint2 q) { return d.read(q).x; }
+static float depthOf(depth2d<float, access::read> d, uint2 q) { return d.read(q); }
+
+// The render texel nearest output pixel p's centre, along one axis: rint(c), ties to even, as
+// land() rounds, so that ties fall either way and shift no edge.
+static int nearestTexel(uint p, uint n, uint m, float j) {
+    bool tie;
+    int q = texel(p, n, m, j, 0.5f, tie);
+    return tie && (q & 1) != 0 ? q - 1 : q;
+}
+
+// One output pixel of the upsample. Depth: the render texel nearest the pixel's centre, so a surface's edge stays where it was rendered. Vector: the
+// nearest-depth texel of those the centre lies between (2x2, fewer on a texel's line), so a pixel
+// next to a mover's edge moves with the mover, as the colour's upscaler blends that edge in from
+// the mover's pixels.
+template <typename D>
+static void upsampleAt(constant Args& a, D game, texture2d<float, access::read> gameMotion,
+                       texture2d<float, access::write> depth, texture2d<float, access::write> motion, uint2 p) {
+    uint2 size = uint2(a.inWidth, a.inHeight);
+    bool onX, onY;
+    int2 base = int2(texel(p.x, a.inWidth, a.width, a.jitter.x, 0.0f, onX), texel(p.y, a.inHeight, a.height, a.jitter.y, 0.0f, onY));
+    int2 nearest = int2(nearestTexel(p.x, a.inWidth, a.width, a.jitter.x), nearestTexel(p.y, a.inHeight, a.height, a.jitter.y));
+    int2 reach = int2(onX ? 0 : 1, onY ? 0 : 1);
+    uint2 best = clampTexel(base, size);
+    float bestKey = depthKey(a, depthOf(game, best));
+    for (int i = 1; i < 4; i++) {
+        uint2 q = clampTexel(base + int2(i & 1, i >> 1) * reach, size);
+        float k = depthKey(a, depthOf(game, q));
+        if (k < bestKey) { bestKey = k; best = q; }
+    }
+    depth.write(float4(depthOf(game, clampTexel(nearest, size))), p);
+    motion.write(gameMotion.read(best), p);
+}
+
+kernel void upsample(constant Args& a [[buffer(kArgs)]], texture2d<float, access::read> game [[texture(kGameDepth)]],
+                     texture2d<float, access::read> gameMotion [[texture(kGameMotion)]],
+                     texture2d<float, access::write> depth [[texture(kCurDepth)]],
+                     texture2d<float, access::write> motion [[texture(kCurMotion)]], uint2 p [[thread_position_in_grid]]) {
+    if (!inside(a, int2(p))) return;
+    upsampleAt(a, game, gameMotion, depth, motion, p);
+}
+
+kernel void upsample_depth(constant Args& a [[buffer(kArgs)]], depth2d<float, access::read> game [[texture(kGameDepth)]],
+                           texture2d<float, access::read> gameMotion [[texture(kGameMotion)]],
+                           texture2d<float, access::write> depth [[texture(kCurDepth)]],
+                           texture2d<float, access::write> motion [[texture(kCurMotion)]], uint2 p [[thread_position_in_grid]]) {
+    if (!inside(a, int2(p))) return;
+    upsampleAt(a, game, gameMotion, depth, motion, p);
 }
 
 // Empties every depth and index plane once; afterwards the resolve keeps them empty.

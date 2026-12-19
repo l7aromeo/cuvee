@@ -9,6 +9,8 @@
 //! Two GPUs agree with this model only as long as both follow the same
 //! rules, so a change to a rule changes both.
 
+pub mod upsample;
+
 /// No source landed on a pixel (`kEmpty`).
 const EMPTY: u32 = u32::MAX;
 /// Resolved depth of a pixel no source landed on (`kHole`); depth is 0 to 1.

@@ -23,8 +23,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use cuvee_d3dmetal::mfg::layer::{self, Answer, Backend, Call, Layer};
-use cuvee_d3dmetal::mfg::trace::{Event, Trace};
-use cuvee_d3dmetal::mfg::{Inputs, Refusal};
+use cuvee_d3dmetal::mfg::trace::{self, Described, Event, Trace};
+use cuvee_d3dmetal::mfg::{Inputs, Refusal, Texture};
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
@@ -286,6 +286,7 @@ impl State {
             encode: Some(Encoding {
                 command_buffer,
                 frame,
+                mvec_jittered: call.mvec_jittered,
                 kernels,
                 fence,
                 encoder: None,
@@ -328,12 +329,13 @@ impl Textures {
     fn frame(&self, interpolator: &ProtocolObject<dyn MTL4FXFrameInterpolator>) -> Frame<'_> {
         // SAFETY: plain properties of the interpolator being encoded, read on
         // the thread encoding it.
-        let (motion_scale, depth_inverted, ui_composited) = unsafe {
+        let (motion_scale, jitter, depth_inverted, ui_composited) = unsafe {
             (
                 (
                     interpolator.motionVectorScaleX(),
                     interpolator.motionVectorScaleY(),
                 ),
+                (interpolator.jitterOffsetX(), interpolator.jitterOffsetY()),
                 interpolator.isDepthReversed(),
                 interpolator.isUITextureComposited(),
             )
@@ -345,6 +347,7 @@ impl Textures {
             ui: self.ui.as_deref(),
             output: &self.output,
             motion_scale,
+            jitter,
             depth_inverted,
             ui_composited,
         }
@@ -355,6 +358,8 @@ impl Textures {
 struct Encoding<'a> {
     command_buffer: &'a ProtocolObject<dyn MTL4CommandBuffer>,
     frame: Frame<'a>,
+    /// The evaluation's `DLSSG.MvecJittered`, for the trace.
+    mvec_jittered: Option<bool>,
     /// The pipelines made in advance, if any.
     kernels: Option<&'a Kernels>,
     fence: Option<Retained<ProtocolObject<dyn MTLFence>>>,
@@ -515,6 +520,21 @@ impl Backend for Metal<'_> {
         self.shared
             .trace
             .event(started.elapsed(), event, &mut lines);
+        // Where a generator is made or refused, the inputs that decided it.
+        if let (Event::Created | Event::Refused { .. }, Some(encoding)) = (event, &self.encode) {
+            let frame = &encoding.frame;
+            let inputs = frame.inputs();
+            let size = |t: Texture| (t.width, t.height);
+            let described = Described {
+                colour: size(inputs.colour),
+                depth: size(inputs.depth),
+                motion: size(inputs.motion),
+                motion_scale: frame.motion_scale,
+                jitter: frame.jitter,
+                mvec_jittered: encoding.mvec_jittered,
+            };
+            trace::inputs(started.elapsed(), &described, &mut lines);
+        }
         for line in lines.lines() {
             log::say(format_args!("{line}"));
         }
