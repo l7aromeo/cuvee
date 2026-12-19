@@ -283,9 +283,10 @@ impl Meter {
     /// The batch named by `PRESENT_START` number `start` (0: none) was
     /// reported at its first encode, with `generated` frames before its
     /// real frame, as the generator makes them; None (generation not known,
-    /// or ended) passes the batch through. A batch with a count begins once
-    /// the real frame of the one before is presented, at once when it is;
-    /// None begins at once and drops the batches waiting. Its frame is
+    /// or ended) passes the batch through. A batch with a count waits
+    /// behind the batches reported before it and begins once the real
+    /// frame of the one before is presented, at once when it is; None
+    /// begins at once and drops the batches waiting. Its frame is
     /// looked up from its start as it is presented, as the start may come
     /// after the report.
     pub fn batch(&mut self, start: u64, generated: Option<u32>) {
@@ -295,16 +296,16 @@ impl Meter {
             return;
         };
         let encoded = count.min(1);
-        if !self.waits() {
-            self.begin(start, Some(count), encoded);
-            return;
-        }
         if self.queued.len() == MOST_QUEUED
             && let Some((oldest, count, encoded)) = self.queued.pop_front()
         {
             self.begin(oldest, Some(count), encoded);
         }
+        // Behind the batches already waiting: one reported after the
+        // current batch's real frame, with an older one still waiting, is
+        // not next.
         self.queued.push_back((start, count, encoded));
+        self.advance();
     }
 
     /// The latest batch reported had another generated frame encoded.

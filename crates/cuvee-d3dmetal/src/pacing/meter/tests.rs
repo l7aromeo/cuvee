@@ -902,3 +902,35 @@ fn only_the_last_starts_name_batches() {
     m.batch(3, Some(1));
     assert_eq!(m.present(1.044).frame, 3, "start 3 is the oldest kept");
 }
+
+/// The traced order: batch 120 is reported while 119's frames are still
+/// presented; then 119's real frame; then batch 121 is reported before the
+/// next present. That present is batch 120's first, not 121's: a batch
+/// waiting goes first, whatever the current batch has presented.
+#[test]
+fn a_batch_reported_after_the_real_frame_waits_behind_the_one_queued() {
+    let mut m = begun(Some(3));
+    m.present(1.024);
+    m.content(3, 1.05);
+    report(&mut m, 3, Some(3));
+    for _ in 1..4 {
+        m.present(1.03);
+    }
+    m.content(4, 1.08);
+    report(&mut m, 4, Some(3));
+    let next: Vec<_> = (0..8).map(|_| m.present(1.09)).collect();
+    let places: Vec<_> = next.iter().map(|d| (d.frame, d.index, d.real)).collect();
+    assert_eq!(
+        places,
+        [
+            (3, 1, false),
+            (3, 2, false),
+            (3, 3, false),
+            (3, 4, true),
+            (4, 1, false),
+            (4, 2, false),
+            (4, 3, false),
+            (4, 4, true)
+        ]
+    );
+}
