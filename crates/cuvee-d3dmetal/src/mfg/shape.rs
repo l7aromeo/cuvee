@@ -176,8 +176,8 @@ impl Shape {
     ///
     /// `motion_scale` takes the game's vectors to pixels of their own size;
     /// the kernels read them at the colour's size, so it grows by as much.
-    /// A jitter that is not a number reads as none, and one beyond
-    /// [`MAX_JITTER`] as that much.
+    /// A jitter that is not a number reads as none, and one beyond a render
+    /// pixel either way (`MAX_JITTER`) as that much.
     pub fn args(
         &self,
         t: &[f32],
