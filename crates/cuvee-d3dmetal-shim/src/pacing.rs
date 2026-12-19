@@ -16,6 +16,7 @@ mod copy;
 mod drawable;
 mod hook;
 mod lock;
+mod reflex;
 mod screen;
 mod thread;
 
@@ -72,6 +73,8 @@ struct Layer {
 struct State {
     layers: Vec<Layer>,
     mode: Mode,
+    /// The game's frame cap through Reflex, for layers made later too.
+    target: Option<f64>,
 }
 
 /// The state, held by one thread at a time.
@@ -91,6 +94,7 @@ fn shared() -> &'static Shared {
         state: Lock::new(State {
             layers: Vec::new(),
             mode: Mode::default(),
+            target: None,
         }),
         freed: Condvar::new(),
     })
@@ -108,6 +112,18 @@ impl State {
         if BATCHES.refused() > 0 {
             for layer in &mut self.layers {
                 layer.pacer.batch(0, None);
+            }
+        }
+        let told = reflex::take();
+        if let Some(cap) = told.cap {
+            self.target = cap;
+        }
+        for layer in &mut self.layers {
+            layer.pacer.set_target(self.target);
+        }
+        for &(frame, t) in &told.contents {
+            for layer in &mut self.layers {
+                layer.pacer.content(frame, t);
             }
         }
         while let Some(batch) = BATCHES.take() {
@@ -132,6 +148,15 @@ pub(crate) fn batch(frame: u64, generated: u32) {
 #[expect(dead_code, reason = "ngx.rs calls it once the NGX layer lands")]
 pub(crate) fn ended() {
     BATCHES.push(Batch::Ended);
+}
+
+/// Pacing's own function for NVAPI's `id` when pacing runs and reads that
+/// call (one that passes it on to D3DMetal's), else None.
+pub(crate) fn function(id: u32) -> Option<*mut std::ffi::c_void> {
+    if !ON.load(Ordering::Acquire) {
+        return None;
+    }
+    reflex::function(id)
 }
 
 /// Turns pacing on with the frame generator, in the mode the environment
@@ -169,7 +194,6 @@ pub(crate) fn start() {
 static REFUSED: Tally = Tally::new();
 static OUT_OF_RING: Tally = Tally::new();
 static NO_DEVICE: Tally = Tally::new();
-static IGNORED_VSYNC: Tally = Tally::new();
 
 /// A slot for `layer`'s next frame, the game held until pacing lets it
 /// go on; None hands out Core Animation's own drawable.
@@ -188,7 +212,8 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     state.drain();
     let mode = state.mode;
     if state.layer(key).is_none() {
-        let added = add(layer, key, mode)?;
+        let mut added = add(layer, key, mode)?;
+        added.pacer.set_target(state.target);
         state.layers.push(added);
     }
     let now = clock::now();
@@ -196,16 +221,10 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     let l = state.layer(key)?;
     l.pacer.display(screen);
     l.pacer.set_interval(u32::from(layer.displaySyncEnabled()));
-    if mode == Mode::Uncapped && l.pacer.interval() >= 1 && l.pacer.meter().pacing() {
-        log::count(
-            &IGNORED_VSYNC,
-            format_args!(
-                "pacing: uncapped, so the game's vsync is not kept with frame generation on"
-            ),
-        );
-    }
     // Uncapped, presents go out as made: Core Animation's own drawables,
-    // with no copy, exactly the path without pacing.
+    // with no copy, exactly the path without pacing, so a game's vsync is
+    // kept as D3DMetal keeps it there (which is not by the layer's
+    // displaySyncEnabled: that stays off with vsync on).
     if mode == Mode::Uncapped || l.failed == Some(shape) {
         l.pacer.skip();
         return None;

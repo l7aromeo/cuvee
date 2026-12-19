@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cuvee_d3dmetal::pacing::Fate;
 use cuvee_d3dmetal::pacing::ring::{Shape, Use};
+use cuvee_d3dmetal::tally::Tally;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AllocAnyThread, DefinedClass, Message, define_class, msg_send, sel};
@@ -157,21 +158,37 @@ define_class!(
 
         #[unsafe(method(present))]
         fn present(&self) {
+            log::count(&PRESENT, format_args!("pacing: D3DMetal presents with present"));
             self.present_now();
         }
 
         #[unsafe(method(presentAtTime:))]
-        fn present_at_time(&self, _at: f64) {
+        fn present_at_time(&self, at: f64) {
+            log::count(
+                &PRESENT_AT,
+                format_args!(
+                    "pacing: D3DMetal presents with presentAtTime: {:.2} ms ahead",
+                    (at - clock::now()) * 1e3
+                ),
+            );
             self.present_now();
         }
 
         #[unsafe(method(presentAfterMinimumDuration:))]
-        fn present_after_minimum_duration(&self, _duration: f64) {
+        fn present_after_minimum_duration(&self, duration: f64) {
+            log::count(
+                &PRESENT_AFTER,
+                format_args!(
+                    "pacing: D3DMetal presents with presentAfterMinimumDuration: {:.2} ms",
+                    duration * 1e3
+                ),
+            );
             self.present_now();
         }
 
         #[unsafe(method(presentWithOptions:))]
         fn present_with_options(&self, _options: *mut AnyObject) {
+            log::count(&PRESENT_WITH, format_args!("pacing: D3DMetal presents with presentWithOptions:"));
             self.present_now();
         }
 
@@ -191,6 +208,13 @@ define_class!(
         }
     }
 );
+
+/// How D3DMetal presents, told now and then: how it keeps a game's vsync
+/// is not known, and the times and durations it passes say.
+static PRESENT: Tally = Tally::new();
+static PRESENT_AT: Tally = Tally::new();
+static PRESENT_AFTER: Tally = Tally::new();
+static PRESENT_WITH: Tally = Tally::new();
 
 /// Spacing of drawable ids: one per slot of the largest ring, so each use
 /// of each slot has its own id.

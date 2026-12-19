@@ -37,6 +37,7 @@ pub mod fifo;
 pub mod handoff;
 pub mod meter;
 pub mod presenter;
+pub mod reflex;
 pub mod ring;
 #[cfg(test)]
 mod sim;
