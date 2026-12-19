@@ -123,6 +123,20 @@ jobs:
       - uses: ./.github/actions/gst-plugin
       - name: Pack the DMG and check it
         run: just dmg && just check-dmg
+      # Xcode keeps its Metal compiler in a separate component. The image
+      # downloads it only for Xcodes whose folder name is a plain version
+      # number, so not for Xcode_27.3_Release_Candidate.app, which
+      # Xcode_27.3.app points at (image 20261216.0451). Downloading it here
+      # does nothing once an image has it.
+      - name: Xcode's Metal toolchain
+        run: |
+          if ! xcrun metal --version > /dev/null 2>&1; then
+            for attempt in 1 2 3; do
+              xcodebuild -downloadComponent MetalToolchain && break
+              if [ "$attempt" = 3 ]; then exit 1; fi
+            done
+          fi
+          xcrun metal --version | head -n 1
       # The committed metallib names the toolchain it was built with: this
       # image's Xcode, the release's.
       - name: The frame generator's metallib matches its source
