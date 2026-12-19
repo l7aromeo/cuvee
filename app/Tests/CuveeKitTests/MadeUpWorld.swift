@@ -12,10 +12,18 @@ import Foundation
 /// Its folder goes when the world is released, at the end of the test that
 /// made it.
 final class MadeUpWorld: Sendable {
-    let root: URL
+    /// A macOS whose D3DMetal keeps DLSS on: the one a world runs as unless
+    /// a test names another.
+    static let dlssMacOS: UInt32 = 26
 
-    init() throws {
+    let root: URL
+    /// The macOS the engine runs as, so no answer depends on the Mac
+    /// running the tests.
+    let macOSMajor: UInt32
+
+    init(macOSMajor: UInt32 = dlssMacOS) throws {
         root = scratchFolder()
+        self.macOSMajor = macOSMajor
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
     }
@@ -44,7 +52,8 @@ final class MadeUpWorld: Sendable {
 
     func bridge(keys: MemoryKeys) -> CuveeEngine {
         CuveeEngine.inFolders(
-            home: BackendEngine.path(of: home), applications: [BackendEngine.path(of: applications)], keyStore: keys)
+            home: BackendEngine.path(of: home), applications: [BackendEngine.path(of: applications)], keyStore: keys,
+            macosMajor: macOSMajor)
     }
 
     /// The app's engine over this world.

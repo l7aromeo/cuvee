@@ -323,9 +323,8 @@ impl Engine {
     }
 
     /// Runs as if on macOS `major`, or on one whose version cannot be
-    /// read.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn with_macos_major(mut self, major: Option<u32>) -> Engine {
+    /// read, so a test gives the same answers on every Mac.
+    pub fn with_macos_major(mut self, major: Option<u32>) -> Engine {
         self.macos_major = major;
         self
     }

@@ -83,6 +83,19 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
         ])
 }
 
+/// Below macOS 26 D3DMetal keeps DLSS off, so frame generation is held for
+/// that before anything the runner lacks.
+@Test func listingBelowMacOS26HoldsFrameGenerationForDLSS() async throws {
+    let world = try MadeUpWorld(macOSMajor: 15)
+    try world.addCrossOver()
+
+    let runners = try await world.engine.listRunners()
+    #expect(
+        runners.map(\.frameGeneration) == [
+            CuveeKit.FrameGeneration(state: .missing, refusal: "DLSS needs macOS 26; CrossOver keeps it off here.")
+        ])
+}
+
 @Test func aFailedListingCarriesTheEnginesSentence() async throws {
     let world = try MadeUpWorld()
     try world.breakBottlesFolder()

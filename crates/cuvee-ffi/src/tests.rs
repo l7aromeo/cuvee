@@ -32,6 +32,10 @@ const BOTTLE_CONF: &str = r#"[Bottle]
 "CX_GRAPHICS_BACKEND" = "d3dmetal"
 "#;
 
+/// The macOS every test engine runs as: one whose D3DMetal keeps DLSS on,
+/// so no answer depends on the Mac running the tests.
+pub(crate) const MACOS: u32 = 26;
+
 /// How long the local Apple may stall before a read gives up.
 const APPLE_STALL: Duration = Duration::from_secs(5);
 
@@ -111,7 +115,12 @@ impl World {
     }
 
     fn engine_with(&self, keys: Arc<Keys>) -> Arc<CuveeEngine> {
-        CuveeEngine::in_folders(text(&self.home()), vec![text(&self.applications())], keys)
+        CuveeEngine::in_folders(
+            text(&self.home()),
+            vec![text(&self.applications())],
+            keys,
+            MACOS,
+        )
     }
 
     /// An engine for GPTK jobs, whose Apple is `apple`: a local server, so
