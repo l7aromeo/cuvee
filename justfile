@@ -504,7 +504,7 @@ check-cpu-dylib: cpu-dylib
 # the library embeds, built from them at the app's minimum macOS. Fast math
 # is off: the kernels must round as the CPU model does. A metallib's bytes
 # depend on the compiler, so `toolchain` beside it holds the first line of
-# `xcrun metal --version` it was built with: Xcode 27.2's, as the DMG job has.
+# `xcrun metal --version` it was built with: Xcode 27.3's, as the DMG job has.
 mfg_shaders := "crates/cuvee-d3dmetal/shaders"
 
 # Builds interp.metallib from interp.metal into the folder given, with
