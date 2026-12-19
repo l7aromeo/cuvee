@@ -30,6 +30,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use super::reflex::MOST_STARTS;
 use super::ring::FEWEST_SLOTS;
 use super::{next_refresh, past};
 
@@ -98,8 +99,12 @@ pub struct Meter {
     /// Content times of the batch before and of this batch's real frame.
     previous: Option<f64>,
     current: Option<f64>,
-    /// This batch's real frame, 0 for none.
-    frame: u64,
+    /// The `PRESENT_START` that names this batch's real frame, 0 for none.
+    start: u64,
+    /// This batch's real frame, once its start has come.
+    frame: Option<u64>,
+    /// Whether this batch has a count: one without passes through.
+    counted: bool,
     generated: u32,
     /// This batch's generated frames encoded so far.
     encoded: u32,
@@ -111,7 +116,7 @@ pub struct Meter {
     /// Whether this batch passes through (no count, or no usable times).
     broken: bool,
     /// Batches reported while this one waits for its real frame, oldest
-    /// first: real frame, generated frames, generated frames encoded.
+    /// first: naming start, generated frames, generated frames encoded.
     queued: VecDeque<(u64, u32, u32)>,
     ring: usize,
     pending: u32,
@@ -121,6 +126,8 @@ pub struct Meter {
     /// Copy-out times of frames waiting in the ring, in slot order.
     copies: VecDeque<f64>,
     times: BTreeMap<u64, f64>,
+    /// The frames of the last [`MOST_STARTS`] `PRESENT_START`s, by number.
+    starts: BTreeMap<u64, u64>,
     needs: VecDeque<f64>,
 }
 
@@ -135,7 +142,9 @@ impl Default for Meter {
             delay: 0.0,
             previous: None,
             current: None,
-            frame: 0,
+            start: 0,
+            frame: None,
+            counted: false,
             generated: 0,
             encoded: 0,
             lead_count: 0,
@@ -149,6 +158,7 @@ impl Default for Meter {
             most_in_ring: 0,
             copies: VecDeque::new(),
             times: BTreeMap::new(),
+            starts: BTreeMap::new(),
             needs: VecDeque::new(),
         }
     }
@@ -261,21 +271,32 @@ impl Meter {
         }
     }
 
-    /// Real frame `frame`'s batch was reported at its first encode, with
-    /// `generated` frames before it, as the generator makes them; None
-    /// (generation not known, or ended) passes the batch through. A batch
-    /// with a count begins once the real frame of the one before is
-    /// presented, at once when it is; None begins at once and drops the
-    /// batches waiting.
-    pub fn batch(&mut self, frame: u64, generated: Option<u32>) {
+    /// `PRESENT_START` number `number` presented real frame `frame`.
+    pub fn start(&mut self, number: u64, frame: u64) {
+        self.starts.insert(number, frame);
+        // One insert adds at most one entry.
+        if self.starts.len() > MOST_STARTS {
+            self.starts.pop_first();
+        }
+    }
+
+    /// The batch named by `PRESENT_START` number `start` (0: none) was
+    /// reported at its first encode, with `generated` frames before its
+    /// real frame, as the generator makes them; None (generation not known,
+    /// or ended) passes the batch through. A batch with a count begins once
+    /// the real frame of the one before is presented, at once when it is;
+    /// None begins at once and drops the batches waiting. Its frame is
+    /// looked up from its start as it is presented, as the start may come
+    /// after the report.
+    pub fn batch(&mut self, start: u64, generated: Option<u32>) {
         let Some(count) = generated else {
             self.queued.clear();
-            self.begin(frame, None, 0);
+            self.begin(start, None, 0);
             return;
         };
         let encoded = count.min(1);
         if !self.waits() {
-            self.begin(frame, Some(count), encoded);
+            self.begin(start, Some(count), encoded);
             return;
         }
         if self.queued.len() == MOST_QUEUED
@@ -283,7 +304,7 @@ impl Meter {
         {
             self.begin(oldest, Some(count), encoded);
         }
-        self.queued.push_back((frame, count, encoded));
+        self.queued.push_back((start, count, encoded));
     }
 
     /// The latest batch reported had another generated frame encoded.
@@ -303,17 +324,21 @@ impl Meter {
     /// presented.
     fn advance(&mut self) {
         if !self.waits()
-            && let Some((frame, count, encoded)) = self.queued.pop_front()
+            && let Some((start, count, encoded)) = self.queued.pop_front()
         {
-            self.begin(frame, Some(count), encoded);
+            self.begin(start, Some(count), encoded);
         }
+        self.name();
     }
 
-    fn begin(&mut self, frame: u64, generated: Option<u32>, encoded: u32) {
-        self.frame = frame;
+    fn begin(&mut self, start: u64, generated: Option<u32>, encoded: u32) {
+        self.start = start;
+        self.frame = None;
+        self.counted = generated.is_some();
         self.encoded = encoded;
         self.previous = self.current;
-        self.current = self.times.get(&frame).copied();
+        self.current = None;
+        self.broken = true;
         let count = generated.unwrap_or(0);
         // A new count is a new pace: the old L (4x at 36: 38 ms) can exceed
         // the new limit (2x: 27.8 ms) and would start L again on every real
@@ -329,8 +354,23 @@ impl Meter {
         self.lead_count = self.generated.max(count);
         self.generated = count;
         self.seen = 0;
-        self.broken = match (generated, self.previous, self.current) {
-            (Some(_), Some(previous), Some(current)) => current <= previous,
+        self.name();
+    }
+
+    /// Names this batch's real frame once its start has come, with that
+    /// frame's content time: a batch with a count is paced when it has a
+    /// gap after the batch before's to divide.
+    fn name(&mut self) {
+        if self.frame.is_some() {
+            return;
+        }
+        let Some(&frame) = self.starts.get(&self.start) else {
+            return;
+        };
+        self.frame = Some(frame);
+        self.current = self.times.get(&frame).copied();
+        self.broken = match (self.counted, self.previous, self.current) {
+            (true, Some(previous), Some(current)) => current <= previous,
             _ => true,
         };
     }
@@ -370,7 +410,7 @@ impl Meter {
             real: self.seen == self.encoded + 1,
             index: self.seen,
             generated: self.generated,
-            frame: self.frame,
+            frame: self.frame.unwrap_or(0),
         }
     }
 
@@ -382,7 +422,7 @@ impl Meter {
         let index = self.seen;
         let generated = self.generated;
         let real = index == self.encoded + 1;
-        let frame = self.frame;
+        let frame = self.frame.unwrap_or(0);
         let decision = |what| Decision {
             what,
             real,

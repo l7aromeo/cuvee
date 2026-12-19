@@ -6,6 +6,8 @@ use crate::pacing::sim::Random;
 /// Reports real frame `frame`'s batch as the generator does: its first
 /// encode, then one for each later generated frame.
 fn report(m: &mut Meter, frame: u64, generated: Option<u32>) {
+    // Start number `frame` presented frame `frame`: the batch names it.
+    m.start(frame, frame);
     m.batch(frame, generated);
     for _ in 1..generated.unwrap_or(0) {
         m.encoded();
@@ -607,6 +609,7 @@ fn short_batches_do_not_overrule_the_generators_count() {
         t += 1.0 / 36.0;
         m.content(frame, t);
         let short = frame >= 7;
+        m.start(frame, frame);
         m.batch(frame, Some(3));
         for _ in 0..if short { 1 } else { 2 } {
             m.encoded();
@@ -845,4 +848,57 @@ fn the_delay_keeps_the_last_window_of_needs() {
     assert_eq!(m.delay(), 0.02, "the large need is one of the last WINDOW");
     m.need(0.01);
     assert_eq!(m.delay(), 0.01, "now it is not");
+}
+
+/// A batch reported before the `PRESENT_START` that names it (NGX does
+/// not order the two): it is named once that start comes, before its
+/// first frame is placed, and paced.
+#[test]
+fn a_batch_named_by_a_start_that_comes_after_its_report_is_paced() {
+    let mut m = begun(Some(1));
+    m.present(1.024);
+    m.present(1.025);
+    m.content(30, 1.04);
+    m.batch(3, Some(1));
+    m.start(3, 30);
+    let d = m.present(1.044);
+    assert_eq!(d.frame, 30);
+    assert!(matches!(d.what, What::PresentAt(_)), "{d:?}");
+}
+
+/// A batch whose start has not come when its frames are presented has no
+/// frame, so no content time: it passes through.
+#[test]
+fn a_batch_whose_start_never_came_passes_through() {
+    let mut m = begun(Some(1));
+    m.present(1.024);
+    m.present(1.025);
+    m.content(3, 1.04);
+    m.batch(3, Some(1));
+    let d = m.present(1.044);
+    assert_eq!((d.frame, d.what), (0, What::PassThrough), "{d:?}");
+}
+
+/// Only the frames of the last [`MOST_STARTS`] starts are kept.
+#[test]
+fn only_the_last_starts_name_batches() {
+    let mut m = begun(Some(1));
+    m.present(1.024);
+    m.present(1.025);
+    m.content(3, 1.04);
+    m.start(3, 3);
+    for number in 4..4 + MOST_STARTS as u64 {
+        m.start(number, number);
+    }
+    m.batch(3, Some(1));
+    assert_eq!(m.present(1.044).frame, 0, "start 3 aged out");
+    let mut m = begun(Some(1));
+    m.present(1.024);
+    m.present(1.025);
+    m.content(3, 1.04);
+    for number in 3..3 + MOST_STARTS as u64 {
+        m.start(number, number);
+    }
+    m.batch(3, Some(1));
+    assert_eq!(m.present(1.044).frame, 3, "start 3 is the oldest kept");
 }

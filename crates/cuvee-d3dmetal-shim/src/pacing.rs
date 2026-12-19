@@ -179,20 +179,15 @@ impl State {
                 layer.pacer.content(frame, t);
             }
         }
+        for &(number, frame) in &told.starts {
+            for layer in &mut self.layers {
+                layer.pacer.start(number, frame);
+            }
+        }
         while let Some(batch) = BATCHES.take() {
-            // A batch's frame, from the start that names it: none for a
-            // batch named by none, or by a start not come yet.
-            let frame = match batch {
-                Batch::Begins { start, .. } => {
-                    let frame = reflex::frame_of(start);
-                    events::named(clock::now(), start, frame);
-                    frame.unwrap_or(0)
-                }
-                Batch::Encoded | Batch::Ended => 0,
-            };
             for layer in &mut self.layers {
                 match batch {
-                    Batch::Begins { generated, .. } => layer.pacer.batch(frame, Some(generated)),
+                    Batch::Begins { start, generated } => layer.pacer.batch(start, Some(generated)),
                     Batch::Encoded => layer.pacer.encoded(),
                     Batch::Ended => layer.pacer.batch(0, None),
                 }
@@ -209,7 +204,7 @@ static NAMED: AtomicU64 = AtomicU64::new(0);
 /// evaluation saw `PRESENT_START` number `seen` (None before any). Called
 /// at its first interpolator encode, on D3DMetal's thread, ahead of this
 /// batch's presents (the batch before's real frame may still come). The
-/// presenter looks its frame up when it takes the batch, as the start that
+/// pacer looks its frame up as its frames are presented, as the start that
 /// names it may come after this encode.
 pub(crate) fn batch(seen: Option<u64>, generated: u32) {
     if !ON.load(Ordering::Relaxed) {

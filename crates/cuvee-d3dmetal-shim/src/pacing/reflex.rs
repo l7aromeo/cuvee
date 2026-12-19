@@ -10,8 +10,8 @@ use std::sync::OnceLock;
 
 use cuvee_d3dmetal::nvapi::Status;
 use cuvee_d3dmetal::pacing::reflex::{
-    MARKER_BYTES, Marker, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP_BYTES, Starts, marker,
-    sleep_cap,
+    MARKER_BYTES, MOST_STARTS, Marker, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP_BYTES, Starts,
+    marker, sleep_cap,
 };
 
 use super::clock;
@@ -23,8 +23,7 @@ use crate::apple;
 const MOST_CONTENTS: usize = 16;
 
 /// The game's `PRESENT_START`s: recorded on the game's thread, read when
-/// NGX evaluates (inside the game's present) and when the presenter names
-/// a batch's frame.
+/// NGX evaluates (inside the game's present) and when a batch begins.
 fn starts() -> &'static Lock<Starts> {
     static STARTS: OnceLock<Lock<Starts>> = OnceLock::new();
     STARTS.get_or_init(|| Lock::new(Starts::default()))
@@ -40,9 +39,21 @@ pub(super) fn frame_of(start: u64) -> Option<u64> {
     starts().lock().frame(start)
 }
 
-/// The game presents real frame `frame`.
+/// The game presents real frame `frame`: numbered, and told to the
+/// pacers.
 pub(super) fn record_start(frame: u64) {
-    starts().lock().record(frame);
+    let number = {
+        let mut starts = starts().lock();
+        starts.record(frame);
+        starts.last()
+    };
+    if let Some(number) = number {
+        let mut told = told().lock();
+        if told.starts.len() == MOST_STARTS {
+            told.starts.pop_front();
+        }
+        told.starts.push_back((number, frame));
+    }
 }
 
 /// What the game's thread told, not yet taken.
@@ -50,6 +61,8 @@ pub(super) fn record_start(frame: u64) {
 pub(super) struct Told {
     /// Real frames' content times, oldest first.
     pub(super) contents: VecDeque<(u64, f64)>,
+    /// `PRESENT_START`s by number, with their frames, oldest first.
+    pub(super) starts: VecDeque<(u64, u64)>,
     /// The game's frame cap, when it changed: `Some(None)` for none.
     pub(super) cap: Option<Option<f64>>,
 }

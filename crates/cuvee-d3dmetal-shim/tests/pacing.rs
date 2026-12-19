@@ -288,7 +288,7 @@ fn a_batch_reaches_the_pacer() {
     );
     // Two batches: the first named by the start its evaluation saw; the
     // second's evaluation saw the same start, its own came after its
-    // encode, and the presenter finds it when it takes the batch.
+    // encode, and the pacer finds it when the batch's frames come.
     pacing::record_start(BATCH_FRAME);
     pacing::batch(pacing::started(), 3);
     pacing::batch(pacing::started(), 3);
@@ -300,15 +300,15 @@ fn a_batch_reaches_the_pacer() {
         log::lines()
     );
     // Before the batches: no frame, no count. Then the batches, as named
-    // at their encodes and when the presenter took them, and the first
-    // present at place 1 of 3 generated, of the first batch's real frame.
+    // at their encodes, and the first present at place 1 of 3 generated,
+    // of the first batch's real frame.
     let text = std::fs::read_to_string(&events).unwrap_or_default();
     let kinds: Vec<Vec<&str>> = text
         .lines()
         .map(|l| l.split(' ').collect())
         .filter(|f: &Vec<&str>| !["D", "C", "H"].contains(&f[0]))
         .collect();
-    let (first, second) = (BATCH_FRAME.to_string(), (BATCH_FRAME + 1).to_string());
+    let first = BATCH_FRAME.to_string();
     let fields = |k: &Vec<&str>, from: usize| (k[0].to_string(), k[from..].join(" "));
     let got: Vec<_> = kinds
         .iter()
@@ -321,8 +321,6 @@ fn a_batch_reaches_the_pacer() {
         ("R", "1 0 0".to_string()),
         ("G", format!("{first} 3 1 1")),
         ("G", "0 3 2 1".to_string()),
-        ("N", format!("1 {first}")),
-        ("N", format!("2 {second}")),
         ("R", format!("1 3 {first}")),
     ]
     .map(|(kind, rest)| (kind.to_string(), rest));

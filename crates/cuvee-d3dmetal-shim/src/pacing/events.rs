@@ -8,11 +8,10 @@
 //! - `G <t> <frame> <generated> <start> <seen>`: real frame `frame`'s batch
 //!   began, with `generated` frames before it (frame 0: not known yet),
 //!   named by `PRESENT_START` number `start`; its evaluation saw `seen`;
-//! - `N <t> <start> <frame>`: the presenter took the batch named by start
-//!   `start`, real frame `frame` (0: none, that start had not come);
 //! - `R <ring drawable> <P|A> <at> <index> <generated> <frame>`: copied at
 //!   once (P) or scheduled to be copied at `at` (A), as the frame `index`
-//!   of real frame `frame`'s batch of `generated` and its real frame;
+//!   of real frame `frame`'s batch of `generated` and its real frame
+//!   (frame 0: the batch's start had not come, and it passed through);
 //! - `C <t> <ring drawable> <real drawable> <slot>`: copied into a real
 //!   drawable of Core Animation's, whose present and shown time follow.
 //!
@@ -69,15 +68,6 @@ fn on() -> bool {
 pub(super) fn batch(t: f64, frame: u64, generated: u32, start: u64, seen: u64) {
     if on() {
         write(format_args!("G {t:.7} {frame} {generated} {start} {seen}"));
-    }
-}
-
-/// The presenter took the batch named by `PRESENT_START` number `start`
-/// at `t`, with its frame, or none (0) when that start had not come.
-pub(super) fn named(t: f64, start: u64, frame: Option<u64>) {
-    if on() {
-        let frame = frame.unwrap_or(0);
-        write(format_args!("N {t:.7} {start} {frame}"));
     }
 }
 

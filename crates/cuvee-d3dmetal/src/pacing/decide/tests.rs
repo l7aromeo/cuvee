@@ -3,6 +3,8 @@ use super::*;
 /// Reports real frame `frame`'s batch as the generator does: its first
 /// encode, then one for each later generated frame.
 fn report(p: &mut Pacer, frame: u64, generated: Option<u32>) {
+    // Start number `frame` presented frame `frame`: the batch names it.
+    p.start(frame, frame);
     p.batch(frame, generated);
     for _ in 1..generated.unwrap_or(0) {
         p.encoded();

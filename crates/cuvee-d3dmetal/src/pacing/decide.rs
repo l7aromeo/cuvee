@@ -123,10 +123,16 @@ impl Pacer {
         self.meter.content(frame, t);
     }
 
-    /// Real frame `frame`'s batch begins, with `generated` frames before
-    /// it, as the generator makes them (None: not known).
-    pub fn batch(&mut self, frame: u64, generated: Option<u32>) {
-        self.meter.batch(frame, generated);
+    /// `PRESENT_START` number `number` presented real frame `frame`.
+    pub fn start(&mut self, number: u64, frame: u64) {
+        self.meter.start(number, frame);
+    }
+
+    /// The batch named by `PRESENT_START` number `start` begins, with
+    /// `generated` frames before its real frame, as the generator makes
+    /// them (None: not known).
+    pub fn batch(&mut self, start: u64, generated: Option<u32>) {
+        self.meter.batch(start, generated);
     }
 
     /// The latest batch had another generated frame encoded.
