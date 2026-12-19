@@ -12,7 +12,11 @@
 pub mod dxgi;
 pub mod dxil;
 pub mod generator;
+pub mod layer;
+pub mod marker;
 #[cfg(any(test, feature = "testing"))]
 pub mod model;
+pub mod ngx;
 #[cfg(any(test, feature = "testing"))]
 pub mod scenes;
+pub mod trace;

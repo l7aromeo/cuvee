@@ -528,7 +528,8 @@ interface!(
 pub struct ResourceVtbl {
     pub unknown: UnknownVtbl,
     pub object: ObjectSlots,
-    pub get_device: Skip,
+    pub get_device:
+        unsafe extern "system" fn(*mut Resource, *const Guid, *mut *mut c_void) -> HResult,
     pub map:
         unsafe extern "system" fn(*mut Resource, u32, *const Range, *mut *mut c_void) -> HResult,
     pub unmap: unsafe extern "system" fn(*mut Resource, u32, *const Range),
@@ -707,7 +708,13 @@ slots!(DeviceVtbl {
     get_copyable_footprints = 38,
     create_query_heap = 39,
 });
-slots!(ResourceVtbl { map = 8, unmap = 9, get_desc = 10, get_gpu_virtual_address = 11 });
+slots!(ResourceVtbl {
+    get_device = 7,
+    map = 8,
+    unmap = 9,
+    get_desc = 10,
+    get_gpu_virtual_address = 11,
+});
 slots!(DescriptorHeapVtbl {
     get_cpu_descriptor_handle_for_heap_start = 9,
     get_gpu_descriptor_handle_for_heap_start = 10,

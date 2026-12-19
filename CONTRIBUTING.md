@@ -53,6 +53,7 @@ cargo install cargo-about --locked    # just notices, just check-notices
 cargo install cargo-mutants --locked  # just mutants
 brew install muter-mutation-testing/formulae/muter  # just mutants-app
 brew install meson ninja pkgconf nasm gettext pcre2  # just gst-plugin, which just run and just bundle need
+brew install mingw-w64                 # just ngx-dll, just check-ngx-dll
 ```
 
 ## Try the window
@@ -242,6 +243,19 @@ synthetic scenes of six kinds of motion and checks every generated pixel
 against a CPU model of the generator's passes, within one per byte, so it
 holds on any Apple GPU. `just fg-scenes <folder>` writes the same scenes to
 a folder, for looking at or scoring by hand.
+
+In a bottle, the NGX layer reads three variables, all optional:
+
+- `CUVEE_NGX_REAL` names the Game Porting Toolkit's `nvngx.dll` it passes
+  calls to (default `C:\windows\system32\nvngx.dll`).
+- `CUVEE_NGX_MARKER` names the file it writes each time it loads, saying
+  which module loaded, in which program, and how many of the real file's
+  exports it found (default `C:\ProgramData\Cuvee\ngx-loaded.txt`).
+- `CUVEE_NGX_TRACE` names a file it appends its decisions to: which mode
+  each run of frames takes, generators made, replaced and destroyed,
+  inputs refused and why, and how it drained, with a count summary every
+  minute and at shutdown. Unset, there is no trace. Use it to see what the
+  layer did when a game misbehaves; it names no path and no program.
 
 Swift tests that write defaults take a suite from `withTemporaryDefaults`,
 kept in a temporary folder and removed afterwards. A suite named like a

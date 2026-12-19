@@ -559,6 +559,30 @@ ngx-shaders: (_ngx-compile ngx_shaders)
 fg-scenes folder:
     cargo run -q -p xtask -- fg-scenes "{{folder}}"
 
+# Where `just ngx-dll` leaves the NGX layer, by the name a bottle loads.
+ngx_dll := "target/shim/nvngx.dll"
+
+# Builds the NGX layer, the nvngx.dll a bottle loads in front of the Game
+# Porting Toolkit's, which it passes every call it does not answer to.
+[doc("Builds the NGX layer, nvngx.dll.")]
+ngx-dll:
+    cargo build -q -p cuvee-ngx-shim --profile shim --target {{ngx_dll_target}}
+    mkdir -p target/shim
+    cp target/{{ngx_dll_target}}/shim/cuvee_ngx_shim.dll {{ngx_dll}}
+
+# A name missing from nvngx.dll breaks a game that calls it; an extra one
+# is a name the real file does not have. Reads the export table with
+# MinGW-w64's objdump.
+[doc("Checks that nvngx.dll exports the real file's names and nothing else.")]
+check-ngx-dll: ngx-dll
+    #!/usr/bin/env bash
+    set -euo pipefail
+    diff <(cargo run -q -p xtask -- ngx-exports) \
+        <(x86_64-w64-mingw32-objdump -p {{ngx_dll}} \
+            | awk '/\[Ordinal\/Name Pointer\] Table/ { t = 1; next } t && NF == 0 { t = 0 } t && /^\t\[/ { print $NF }' \
+            | sort)
+    echo "{{ngx_dll}} exports exactly the names of the real nvngx.dll"
+
 # Fails unless the committed DXIL is what interp.hlsl compiles to.
 [doc("Checks that the NGX layer's DXIL matches its shader source.")]
 check-ngx-shaders:

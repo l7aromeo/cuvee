@@ -41,16 +41,6 @@ fn check(hr: HResult) -> Result<(), HResult> {
     if hr < 0 { Err(hr) } else { Ok(()) }
 }
 
-/// Calls method `$method` of the COM object `$object` with the arguments
-/// given. Only inside `unsafe`: the object must be live and of the type its
-/// pointer says.
-macro_rules! com {
-    ($object:expr, $method:ident $(, $arg:expr)* $(,)?) => {{
-        let object = $object;
-        ((*(*object).vtbl).$method)(object $(, $arg)*)
-    }};
-}
-
 /// One real frame's inputs, as NGX's DLSSG parameters give them.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameInputs {
