@@ -18,7 +18,7 @@ use objc2::rc::{Retained, autoreleasepool};
 
 use super::drawable::Drawable;
 use super::lock::{Condvar, Lock};
-use super::{clock, copy};
+use super::{clock, copy, events};
 use crate::log;
 
 /// A drawable waiting for its copy-out, handed to the presenter thread.
@@ -92,10 +92,12 @@ fn run() {
             Next::Wait(Wake::Now) => {}
             Next::Run(job) => {
                 drop(jobs);
+                events::job(clock::now(), job.copy_at);
                 autoreleasepool(|_| {
                     copy::copy_out(job.item.0.ivars(), Some(job.slot), job.item.0.ring())
                 });
                 drop(job);
+                events::job_done(clock::now());
                 jobs = plan.jobs.lock();
                 jobs.done(clock::now());
             }

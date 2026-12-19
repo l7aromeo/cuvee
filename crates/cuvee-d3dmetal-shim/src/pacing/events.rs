@@ -15,7 +15,14 @@
 //!   of real frame `frame`'s batch of `generated` and its real frame
 //!   (frame 0: the batch's start had not come, and it passed through);
 //! - `C <t> <ring drawable> <real drawable> <slot>`: copied into a real
-//!   drawable of Core Animation's, whose present and shown time follow.
+//!   drawable of Core Animation's, whose present and shown time follow;
+//! - `N <t> <waited>`: Core Animation's `nextDrawable` for a copy-out
+//!   returned at `t` after `waited` seconds;
+//! - `J <t> <copy at>` and `K <t>`: the presenter began a copy-out due at
+//!   `copy at`, and was done with it;
+//! - `Q <ring drawable> <t>`: the copy-out's command buffer was scheduled;
+//! - `B <ring drawable> <gpu start> <gpu end> <t>`: it completed, its GPU
+//!   time and when its completion was told.
 //!
 //! Times are seconds on the host clock (`mach_absolute_time`), the clock
 //! Core Animation's `presentedTime` and other tracers use, so their files
@@ -61,6 +68,48 @@ fn write(line: std::fmt::Arguments<'_>) {
 
 fn on() -> bool {
     matches!(FILE.get(), Some(Some(_)))
+}
+
+/// Whether events are written: handlers that only feed them are added
+/// only then.
+pub(super) fn tracing() -> bool {
+    on()
+}
+
+/// `nextDrawable` for a copy-out returned at `t` after `waited`.
+pub(super) fn drawable(t: f64, waited: f64) {
+    if on() {
+        write(format_args!("N {t:.7} {waited:.7}"));
+    }
+}
+
+/// The presenter began a copy-out due at `copy_at`, at `t`.
+pub(super) fn job(t: f64, copy_at: f64) {
+    if on() {
+        write(format_args!("J {t:.7} {copy_at:.7}"));
+    }
+}
+
+/// The presenter was done with its copy-out at `t`.
+pub(super) fn job_done(t: f64) {
+    if on() {
+        write(format_args!("K {t:.7}"));
+    }
+}
+
+/// `ring`'s copy-out command buffer was scheduled at `t`.
+pub(super) fn scheduled(ring: *const c_void, t: f64) {
+    if on() {
+        write(format_args!("Q {ring:p} {t:.7}"));
+    }
+}
+
+/// `ring`'s copy-out command buffer completed: its GPU start and end, and
+/// `t`, when that was told.
+pub(super) fn completed(ring: *const c_void, start: f64, end: f64, t: f64) {
+    if on() {
+        write(format_args!("B {ring:p} {start:.7} {end:.7} {t:.7}"));
+    }
 }
 
 /// Real frame `frame`'s batch began at `t` (frame 0: not known yet),

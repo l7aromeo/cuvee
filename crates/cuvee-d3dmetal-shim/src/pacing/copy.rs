@@ -137,6 +137,7 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     let started = clock::now();
     let real = super::hook::real_drawable(layer);
     let waited = clock::now() - started;
+    events::drawable(started + waited, waited);
     if waited > SLOW_DRAWABLE {
         log::count(
             &SLOW,
@@ -208,9 +209,39 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
         // calls it; the block is copied by the method.
         unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&ended)) };
     }
+    if events::tracing() {
+        trace_buffer(&buffer, ring);
+    }
     buffer.commit();
     COPIES.fetch_add(1, Ordering::Relaxed);
     super::release(frame);
+}
+
+/// Tells the events when `buffer`, `ring`'s copy-out, is scheduled and
+/// when it completes.
+fn trace_buffer(buffer: &ProtocolObject<dyn MTLCommandBuffer>, ring: *const c_void) {
+    // Carried as an address: the drawable is only named, never reached.
+    let ring = ring as usize;
+    let scheduled = RcBlock::new(move |_: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+        events::scheduled(ring as *const c_void, clock::now());
+    });
+    let completed = RcBlock::new(move |done: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+        // SAFETY: Metal passes the command buffer that completed, whose
+        // GPUStartTime and GPUEndTime are CFTimeIntervals.
+        let (start, end): (f64, f64) = unsafe {
+            (
+                objc2::msg_send![done.as_ref(), GPUStartTime],
+                objc2::msg_send![done.as_ref(), GPUEndTime],
+            )
+        };
+        events::completed(ring as *const c_void, start, end, clock::now());
+    });
+    // SAFETY: each handler takes the command buffer, as Metal calls it;
+    // the blocks are copied by the methods.
+    unsafe {
+        buffer.addScheduledHandler(RcBlock::as_ptr(&scheduled));
+        buffer.addCompletedHandler(RcBlock::as_ptr(&completed));
+    }
 }
 
 /// Lets the slot go without showing its frame: a command buffer that waits

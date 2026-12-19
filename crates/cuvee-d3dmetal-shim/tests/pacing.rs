@@ -161,6 +161,10 @@ fn present(drawable: &AnyObject) {
     let () = unsafe { msg_send![drawable, present] };
 }
 
+/// Events that trace a copy-out's steps (its drawable wait, presenter job
+/// and command buffer), apart from what became of each frame.
+const COPY_STEPS: [&str; 5] = ["N", "J", "K", "Q", "B"];
+
 /// The real frame a test's batch names: any id the game could give.
 const BATCH_FRAME: u64 = 7;
 
@@ -208,7 +212,10 @@ fn paced_frames_cycle_through_the_ring_without_losing_a_slot() {
     // Each present is a D, its decision an R and its copy-out a C, in that
     // order and with times that never go back.
     let text = std::fs::read_to_string(&events).unwrap_or_default();
-    let (held, lines): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.starts_with("H "));
+    let (steps, frames): (Vec<&str>, Vec<&str>) = text
+        .lines()
+        .partition(|l| COPY_STEPS.iter().any(|k| l.starts_with(&format!("{k} "))));
+    let (held, lines): (Vec<&str>, Vec<&str>) = frames.iter().partition(|l| l.starts_with("H "));
     assert_eq!(held.len(), FRAMES, "{text}");
     assert!(
         held.iter().all(|h| h
@@ -241,6 +248,33 @@ fn paced_frames_cycle_through_the_ring_without_losing_a_slot() {
             "frame {n}: {last} {at} {copied}"
         );
         last = copied;
+    }
+    // Each copy-out waited for its real drawable once (N). Its command
+    // buffer, named by the ring drawable copied, was scheduled (Q) and
+    // completed (B) on the GPU in order; the last may still be running.
+    let of = |kind: &str| -> Vec<Vec<&str>> {
+        steps
+            .iter()
+            .map(|l| l.split(' ').collect::<Vec<_>>())
+            .filter(|f| f[0] == kind)
+            .collect()
+    };
+    assert_eq!(of("N").len(), presented.len(), "{text}");
+    let (scheduled, completed) = (of("Q"), of("B"));
+    assert!(
+        !completed.is_empty() && completed.len() <= scheduled.len(),
+        "{text}"
+    );
+    assert!(scheduled.len() <= presented.len(), "{text}");
+    for step in scheduled.iter().chain(&completed) {
+        assert!(presented.iter().any(|ring| ring == step[1]), "{step:?}");
+    }
+    for b in &completed {
+        let times: Vec<f64> = b[2..].iter().map(|t| t.parse().unwrap_or(-1.0)).collect();
+        assert!(
+            0.0 < times[0] && times[0] <= times[1] && times[1] <= times[2],
+            "{b:?}"
+        );
     }
     let lines = log::lines();
     assert!(
@@ -306,7 +340,7 @@ fn a_batch_reaches_the_pacer() {
     let kinds: Vec<Vec<&str>> = text
         .lines()
         .map(|l| l.split(' ').collect())
-        .filter(|f: &Vec<&str>| !["D", "C", "H"].contains(&f[0]))
+        .filter(|f: &Vec<&str>| !["D", "C", "H"].contains(&f[0]) && !COPY_STEPS.contains(&f[0]))
         .collect();
     let first = BATCH_FRAME.to_string();
     let fields = |k: &Vec<&str>, from: usize| (k[0].to_string(), k[from..].join(" "));
