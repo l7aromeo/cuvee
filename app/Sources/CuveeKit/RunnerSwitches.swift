@@ -1,6 +1,6 @@
 import Foundation
 
-/// What a Game compatibility switch is to be. The shader cache is on up to
+/// What a Fixes and features switch is to be. The shader cache is on up to
 /// a size, the others just on.
 enum SwitchChoice: Sendable, Hashable {
     case off, on
@@ -11,7 +11,7 @@ enum SwitchChoice: Sendable, Hashable {
     }
 }
 
-/// The switches of a CrossOver's Game compatibility row, each a patch of
+/// The switches of a CrossOver's Fixes and features row, each a patch of
 /// CrossOver's own files: hiding WINELOADER from games, starting launcher
 /// apps with the bottle's variables, filling in the CPU features Rosetta
 /// lacks, fixing in-game videos, keeping more compiled shaders, whose
@@ -26,9 +26,9 @@ enum SwitchChoice: Sendable, Hashable {
 /// opposite. The choice goes with the tick that queues it, which goes once
 /// the disk holds the choice.
 extension AppModel {
-    /// The sections the Game compatibility row shows as switches, in order.
+    /// The sections the Fixes and features row shows as switches, in order.
     nonisolated public static let switchSections: [PatchSection] = [
-        .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing,
+        .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
     ]
 
     /// What the disk holds of `section`'s patch in `runner`; nil where the
@@ -41,6 +41,7 @@ extension AppModel {
         case .videoDecoder: runner.videoDecoder
         case .shaderCache: runner.shaderCache?.state
         case .rayTracing: runner.rayTracing?.state
+        case .frameGeneration: runner.frameGeneration?.state
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -136,6 +137,7 @@ extension AppModel {
     func switchEligibility(_ section: PatchSection, of runner: Runner) -> Eligibility {
         if section == .shaderCache { return shaderCacheEligibility(of: runner) }
         if section == .rayTracing { return rayTracingEligibility(of: runner) }
+        if section == .frameGeneration { return frameGenerationEligibility(of: runner) }
         let words = SwitchWords(section)
         switch switchState(section, of: runner) {
         case nil: return .unavailable(words.crossOverOnly)
@@ -158,6 +160,7 @@ extension AppModel {
         case .videoDecoder: .setVideoDecoder(runner: runner.path, on: on)
         case .shaderCache: .setShaderCache(runner: runner.path, size: target.size)
         case .rayTracing: .setRayTracing(runner: runner.path, on: on)
+        case .frameGeneration: .setFrameGeneration(runner: runner.path, on: on)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -172,6 +175,7 @@ extension AppModel {
         case .videoDecoder: .setVideoDecoder(runner: runner, on: false)
         case .shaderCache: .setShaderCache(runner: runner, size: nil)
         case .rayTracing: .setRayTracing(runner: runner, on: false)
+        case .frameGeneration: .setFrameGeneration(runner: runner, on: false)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -236,7 +240,7 @@ private struct SwitchWords {
             complete = turnOn
             crossOverOnly = AppModel.videoDecoderCrossOverOnly
             notFound = AppModel.videoDecoderNotFound
-        case .wineloader, .shaderCache, .rayTracing, .wine, .gptk, .dxmt:
+        case .wineloader, .shaderCache, .rayTracing, .frameGeneration, .wine, .gptk, .dxmt:
             turnOn = "hide WINELOADER from games"
             turnOff = "show WINELOADER to games again, putting back CrossOver's own files"
             complete = "hide WINELOADER from games in every file"

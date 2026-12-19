@@ -2220,6 +2220,48 @@ fn the_decoder_line_goes_in_and_out_on_copies_of_each_real_launcher() {
     }
 }
 
+/// On a copy of each CrossOver's launcher, as shipped, the multi frame
+/// generation line goes in once, right before the bottle's variables are
+/// set, `perl -c` accepts the result, and taking it out gives the shipped
+/// bytes back.
+#[test]
+fn the_frame_generation_line_goes_in_and_out_on_copies_of_each_real_launcher() {
+    use crate::script::{self, PerlCheck};
+    for app in [real_app(), crossover_26_app()] {
+        if !have(
+            "frame generation line on a real CrossOver",
+            std::slice::from_ref(&app),
+        ) {
+            continue;
+        }
+        let install = crate::crossover::inspect(&app).unwrap();
+        let dir = tempdir();
+        let paths = Paths::under_home(&dir.path().join("home"));
+        let real = install.launcher_env_files(&paths).script;
+        let copy = launcher_copy(&real, &app, dir.path());
+        shipped_launcher(&copy);
+        let before = fs::read(&copy.installed).unwrap();
+        let on = script::turn(&copy, script::FRAME_GENERATION_EDIT_INDEX, true, &PerlCheck);
+        assert_eq!(on.outcome, Outcome::Patched, "{}: {on:#?}", app.display());
+        let text = fs::read_to_string(&copy.installed).unwrap();
+        let edit = &crate::frame_generation::LAUNCHER_EDIT;
+        let placed = format!("{}\n{}\n", edit.lines[0], edit.anchor);
+        assert_eq!(text.matches(&placed).count(), 1, "{}", app.display());
+        let off = script::turn(
+            &copy,
+            script::FRAME_GENERATION_EDIT_INDEX,
+            false,
+            &PerlCheck,
+        );
+        assert_eq!(off.outcome, Outcome::Removed, "{off:#?}");
+        assert!(
+            fs::read(&copy.installed).unwrap() == before,
+            "{}: taking the line out did not give back the shipped launcher",
+            app.display()
+        );
+    }
+}
+
 /// Each CrossOver named has the line the launcher variables go after,
 /// read in place; on a copy of its launcher, the block goes in right after
 /// it, beside the WINELOADER line too, `perl -c` accepts the result, and

@@ -749,6 +749,8 @@ public actor PreviewEngine: PatchEngine {
         case .setShaderCache(_, nil): ["Bringing macOS's own limit back"]
         case .setRayTracing(_, true): ["Fixing ray tracing crashes"]
         case .setRayTracing(_, false): ["Removing the ray tracing fix"]
+        case .setFrameGeneration(_, true): ["Turning on multi frame generation"]
+        case .setFrameGeneration(_, false): ["Turning off multi frame generation"]
         }
     }
 
@@ -809,6 +811,15 @@ public actor PreviewEngine: PatchEngine {
                 runners[index].shaderCache = ShaderCache(state: size == nil ? .original : .patched, size: size)
             case .setRayTracing(_, let on):
                 runners[index].rayTracing = RayTracing(state: on ? .patched : .original)
+                // The library is in, so each kind can use frame generation.
+                if on, runners[index].frameGeneration != nil {
+                    runners[index].frameGeneration?.refusal = nil
+                    runners[index].frameGeneration?.waitsOnRayTracing = false
+                }
+            case .setFrameGeneration(_, let on):
+                var line = runners[index].frameGeneration ?? FrameGeneration(state: .original)
+                line.state = on ? .patched : .original
+                runners[index].frameGeneration = line
             }
         }
         if let index = bottles.firstIndex(where: { $0.path == target }) {
@@ -838,7 +849,7 @@ public actor PreviewEngine: PatchEngine {
                     bottles[index].nvidiaExtensionAdded = true
                 }
             case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder, .setShaderCache,
-                .setRayTracing:
+                .setRayTracing, .setFrameGeneration:
                 break
             case .restoreDXMT:
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: nil)

@@ -58,10 +58,15 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
                 ],
                 shaderCache: CuveeKit.ShaderCache(state: .missing, intel: .absent, arm: .absent),
                 rayTracing: CuveeKit.RayTracing(state: .missing, intel: .absent, arm: .absent),
+                // Without D3DMetal no kind of bottle can load the library.
+                frameGeneration: CuveeKit.FrameGeneration(
+                    state: .missing,
+                    refusal: "Intel bottles: This CrossOver runs no Intel bottles with D3DMetal. "
+                        + "Arm bottles: This CrossOver's Arm bottles do not run D3DMetal."),
                 // Each switch reaches no bottle where its files are missing.
                 switchReach: [
                     .wineloader: .nothing, .launcherEnv: .nothing, .cpuFeatures: .nothing, .videoDecoder: .nothing,
-                    .shaderCache: .nothing, .rayTracing: .nothing,
+                    .shaderCache: .nothing, .rayTracing: .nothing, .frameGeneration: .nothing,
                 ], blockers: [])
         ])
 
@@ -1579,4 +1584,16 @@ func theVideoJobReachesTheEngineAsQueued(_ on: Bool, _ step: String) async throw
     let (events, error) = await drain(world.engine.run(.setVideoDecoder(runner: world.crossOver, on: true)))
     #expect(error == nil)
     #expect(!events.contains { if case .notes = $0 { true } else { false } })
+}
+
+/// The engine's frame generation switch crosses with why it cannot be
+/// turned on and whether it waits on the ray tracing switch.
+@Test(arguments: [(nil, false), ("made-up reason", false), ("made-up reason", true)] as [(String?, Bool)])
+func theFrameGenerationSwitchComesAcrossWithWhyItIsHeld(_ refusal: String?, _ waits: Bool) {
+    let found = CuveeBackend.FrameGeneration(
+        report: CuveeBackend.PatchReport(files: [], summary: .patched), intel: "made-up intel reason", arm: nil,
+        refusal: refusal, waitsOnRayTracing: waits)
+    #expect(
+        BackendEngine.frameGeneration(found)
+            == CuveeKit.FrameGeneration(state: .patched, refusal: refusal, waitsOnRayTracing: waits))
 }

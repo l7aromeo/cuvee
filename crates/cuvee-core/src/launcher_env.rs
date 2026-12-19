@@ -61,7 +61,7 @@ use cuvee_cpu::held_cache::{self, Step};
 use crate::fsx::fs;
 
 use crate::reach::Reach;
-use crate::report::{FileReport, FileState, Outcome, Report};
+use crate::report::Report;
 use crate::runner::Arch;
 use crate::script::{self, Checker, Edit, Script, Side};
 
@@ -87,7 +87,7 @@ pub(crate) const MARKER: &str = marker!();
 
 /// `bin/wine`'s line that sets the bottle's variables, which the block
 /// goes after.
-const LAUNCHER_ANCHOR: &str =
+pub(crate) const LAUNCHER_ANCHOR: &str =
     "    CXBottle::set_environment($cxconfig, \"Bottle environment variables\");";
 
 /// The block's lines, with `$helper` the regular expression the launcher
@@ -342,41 +342,8 @@ pub(crate) fn reach(files: &Files, report: &Report) -> Reach {
 /// launcher is no build the engine knows, when its kept original would be
 /// lost, or when taking the block out has no original to write from.
 pub(crate) fn set(files: &Files, on: bool, checker: &dyn Checker) -> Report {
-    let now = script::status(
+    Report::new(vec![script::turn(
         &files.script,
-        script::EDITS,
-        script::LAUNCHER_ENV_EDIT_INDEX,
-    );
-    let refusal = match (&now.before, on) {
-        (state @ (FileState::Unrecognised { .. } | FileState::AnotherVersion { .. }), _) => {
-            script::unread_refusal(state)
-        }
-        (FileState::Missing, _) => Some(format!(
-            "it was not found at {}, so nothing was changed.",
-            now.path.display()
-        )),
-        (_, true) => script::keep_refusal(
-            &files.script,
-            script::EDITS,
-            script::LAUNCHER_ENV_EDIT_INDEX,
-        )
-        .map(|reason| format!("{reason} Nothing was changed.")),
-        (FileState::Patched | FileState::PatchedEarlierIdentity, false) => {
-            script::restorable(&files.script, script::EDITS)
-                .err()
-                .map(|reason| format!("{reason} Nothing was changed."))
-        }
-        (_, false) => None,
-    };
-    if let Some(reason) = refusal {
-        return Report::new(vec![FileReport {
-            outcome: Outcome::Refused { reason },
-            ..now
-        }]);
-    }
-    Report::new(vec![script::set(
-        &files.script,
-        script::EDITS,
         script::LAUNCHER_ENV_EDIT_INDEX,
         on,
         checker,

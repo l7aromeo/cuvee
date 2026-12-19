@@ -936,6 +936,18 @@ fn fix_ray_tracing(engine: &Engine, runner: &Path) {
     record.done("fixing ray tracing crashes");
 }
 
+/// Turns on multi frame generation for the CrossOver at `runner`, as the
+/// switch does, as if on the macOS it needs, so the disk is the same
+/// whatever macOS builds it.
+fn turn_on_frame_generation(disk: &Disk, runner: &Path) {
+    let engine = disk
+        .engine()
+        .with_macos_major(Some(crate::engine::METALFX_MACOS));
+    let record = Record::default();
+    engine.set_frame_generation(runner, true, &record).unwrap();
+    record.done("turning on multi frame generation");
+}
+
 /// Fixes in-game videos for the CrossOver at `runner`, as the switch does.
 fn fix_videos(engine: &Engine, runner: &Path) {
     let record = Record::default();

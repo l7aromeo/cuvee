@@ -30,13 +30,13 @@ public enum AccessibilityID {
     /// A runner's Direct3D 12 switch. Its label, Direct3D 12, is also the
     /// text of its title beside it, which a search by label finds as well.
     public static let dxmtD3D12Switch = "runner-page.dxmt-d3d12"
-    /// A CrossOver's Game compatibility row in its Components card,
+    /// A CrossOver's Fixes and features row in its Components card,
     /// holding everything the row shows. The rows with a checkbox have no
     /// such container, which would be found as a second checkbox of the
     /// same name.
-    public static let gameCompatibilityRow = "runner-page.game-compatibility"
-    /// A CrossOver's switch that hides WINELOADER from games, in its Game
-    /// compatibility row.
+    public static let fixesAndFeaturesRow = "runner-page.fixes-and-features"
+    /// A CrossOver's switch that hides WINELOADER from games, in its Fixes and
+    /// features row.
     public static let wineloaderSwitch = "runner-page.wineloader"
     /// That switch's badge: what the engine read from disk.
     public static let wineloaderBadge = "runner-page.wineloader-badge"
@@ -44,28 +44,28 @@ public enum AccessibilityID {
     /// ended or why it cannot be turned.
     public static let wineloaderLine = "runner-page.wineloader-line"
     /// A CrossOver's switch that starts its launcher apps with the bottle's
-    /// variables, in its Game compatibility row.
+    /// variables, in its Fixes and features row.
     public static let launcherEnvSwitch = "runner-page.launcher-env"
     /// That switch's badge: what the engine read from disk.
     public static let launcherEnvBadge = "runner-page.launcher-env-badge"
     /// The line under that switch.
     public static let launcherEnvLine = "runner-page.launcher-env-line"
     /// A CrossOver's switch that fills in the CPU features Rosetta lacks,
-    /// in its Game compatibility row.
+    /// in its Fixes and features row.
     public static let cpuFeaturesSwitch = "runner-page.cpu-features"
     /// That switch's badge: what the engine read from disk.
     public static let cpuFeaturesBadge = "runner-page.cpu-features-badge"
     /// The line under that switch.
     public static let cpuFeaturesLine = "runner-page.cpu-features-line"
-    /// A CrossOver's switch that fixes in-game videos, in its Game
-    /// compatibility row.
+    /// A CrossOver's switch that fixes in-game videos, in its Fixes and
+    /// features row.
     public static let videoDecoderSwitch = "runner-page.video-decoder"
     /// That switch's badge: what the engine read from disk.
     public static let videoDecoderBadge = "runner-page.video-decoder-badge"
     /// The line under that switch.
     public static let videoDecoderLine = "runner-page.video-decoder-line"
-    /// A CrossOver's switch that keeps more compiled shaders, in its Game
-    /// compatibility row.
+    /// A CrossOver's switch that keeps more compiled shaders, in its Fixes and
+    /// features row.
     public static let shaderCacheSwitch = "runner-page.shader-cache"
     /// That switch's badge: what the engine read from disk.
     public static let shaderCacheBadge = "runner-page.shader-cache-badge"
@@ -75,8 +75,8 @@ public enum AccessibilityID {
     public static let shaderCacheSize = "runner-page.shader-cache-size"
     /// A warning under that switch: no effect any more, or little space.
     public static let shaderCacheWarning = "runner-page.shader-cache-warning"
-    /// A CrossOver's switch that fixes ray tracing crashes, in its Game
-    /// compatibility row.
+    /// A CrossOver's switch that fixes ray tracing crashes, in its Fixes and
+    /// features row.
     public static let rayTracingSwitch = "runner-page.ray-tracing"
     /// That switch's badge: what the engine read from disk.
     public static let rayTracingBadge = "runner-page.ray-tracing-badge"
@@ -84,10 +84,19 @@ public enum AccessibilityID {
     public static let rayTracingLine = "runner-page.ray-tracing-line"
     /// The warning under that switch: no effect any more.
     public static let rayTracingWarning = "runner-page.ray-tracing-warning"
-    /// The line under a Game compatibility switch naming a file of a build
+    /// A CrossOver's switch for multi frame generation, in its Fixes and
+    /// features row.
+    public static let frameGenerationSwitch = "runner-page.frame-generation"
+    /// That switch's badge: what the engine read from disk.
+    public static let frameGenerationBadge = "runner-page.frame-generation-badge"
+    /// The line under that switch.
+    public static let frameGenerationLine = "runner-page.frame-generation-line"
+    /// A note under that switch: the card and DLSS games need for 3x and 4x.
+    public static let frameGenerationNote = "runner-page.frame-generation-note"
+    /// The line under a Fixes and features switch naming a file of a build
     /// Cuvee does not support, which the switch leaves as shipped.
     public static let switchLeftAsShipped = "runner-page.switch-left-as-shipped"
-    /// The chips under each Game compatibility switch, saying which kinds
+    /// The chips under each Fixes and features switch, saying which kinds
     /// of bottle and which graphics layer it reaches: one group per switch.
     public static let wineloaderReach = "runner-page.wineloader-reach"
     public static let launcherEnvReach = "runner-page.launcher-env-reach"
@@ -95,4 +104,5 @@ public enum AccessibilityID {
     public static let videoDecoderReach = "runner-page.video-decoder-reach"
     public static let shaderCacheReach = "runner-page.shader-cache-reach"
     public static let rayTracingReach = "runner-page.ray-tracing-reach"
+    public static let frameGenerationReach = "runner-page.frame-generation-reach"
 }

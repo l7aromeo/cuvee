@@ -61,6 +61,7 @@ private final class SwitchDisk: PatchEngine {
         let shaderCache = states[.shaderCache] ?? .original
         runner.shaderCache = ShaderCache(state: shaderCache, size: shaderCache == .patched ? .standard : nil)
         runner.rayTracing = RayTracing(state: states[.rayTracing] ?? .original)
+        runner.frameGeneration = FrameGeneration(state: states[.frameGeneration] ?? .original)
         runner.blockers = blockers.withLock { $0 }
         if let version = dxmt.withLock({ $0 }) {
             runner.dxmt = .installed(version: version)

@@ -195,6 +195,26 @@ enum InfoText {
         the library for D3DMetal. The other goes too, unless another switch still uses it.
         """
 
+    static let frameGeneration = """
+        Games that offer DLSS Frame Generation in a D3DMetal bottle offer only 2x. With Multi frame \
+        generation turned on, games in this CrossOver's D3DMetal bottles may offer 3x and 4x as \
+        well, and Cuvee's D3DMetal library makes every frame between two real ones. Games offer 3x \
+        and 4x only on an RTX 50 card, so pick the RTX 5090 in GPU identity.
+
+        It reaches each bottle with DLSS turned on in CrossOver's settings for it: D3DMetal makes \
+        frames between real ones only with DLSS on. Bottles that use DXMT or Wine's own Direct3D \
+        cannot use it. A bottle that sets CUVEE_MFG to 0 in its own environment variables keeps \
+        D3DMetal's own 2x, since a bottle's own value wins.
+
+        It runs in the library Fix ray tracing crashes puts beside D3DMetal, so it reaches the kinds \
+        of bottle, Intel or Arm, that switch reaches. Where that switch is off, turning both on \
+        queues them together, and one Apply turns on both.
+
+        Cuvee adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG=1 before each \
+        bottle's own settings, and signs it again. Nothing in a bottle changes. Turning it off takes \
+        out that line only.
+        """
+
     static let videoDecoder = """
         Black MP4 videos, and WMV videos and sound that don't play.
 

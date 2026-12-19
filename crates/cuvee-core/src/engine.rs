@@ -17,6 +17,7 @@ use crate::crossover::{
 use crate::downloads;
 use crate::dxmt::{NvapiIdentity, nvapi};
 use crate::error::{Blocker, Error, Result};
+use crate::frame_generation::{self, FrameGenerationView};
 use crate::games_see::{self, GamesSee};
 use crate::github::{DxmtBuilds, GithubClient, GithubError};
 use crate::gptk::mirror::{self, Copier};
@@ -323,7 +324,7 @@ impl Engine {
 
     /// Runs as if on macOS `major`, or on one whose version cannot be
     /// read.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_macos_major(mut self, major: Option<u32>) -> Engine {
         self.macos_major = major;
         self
@@ -610,6 +611,43 @@ impl Engine {
         if !on {
             self.put_back_held();
         }
+        Ok(finished(sink, &install, report))
+    }
+
+    /// What CrossOver's launcher in `install` holds of the line that turns
+    /// on multi frame generation, and which kinds of bottle can use it.
+    pub fn frame_generation_status(&self, install: &CrossOverInstall) -> FrameGenerationView {
+        let ray_tracing = ray_tracing::view(&self.ray_tracing_files(install), self.signer.as_ref());
+        frame_generation::view(
+            &install.launcher_env_files(&self.paths).script,
+            &ray_tracing,
+            self.dlss_unavailable(),
+        )
+    }
+
+    /// Has Cuvee's D3DMetal library make 3x and 4x frame generation in
+    /// every D3DMetal bottle of the CrossOver at `runner`, or stop. Refused
+    /// on the conditions any patch of the install is, for Yaagl, and, when
+    /// turning on, where no kind of bottle can use it as the disk reads
+    /// now: a ray tracing switch turned on earlier in the same run counts.
+    pub fn set_frame_generation(
+        &self,
+        runner: &Path,
+        on: bool,
+        sink: &dyn JobSink,
+    ) -> Result<JobReport> {
+        let install =
+            self.crossover_only(runner, "multi frame generation is for CrossOver only")?;
+        let files = install.launcher_env_files(&self.paths);
+        let (existing, created) = files.paths();
+        self.may_write(&install, &existing, &created)?;
+        sink.step(if on {
+            "Turning on multi frame generation"
+        } else {
+            "Turning off multi frame generation"
+        });
+        let view = self.frame_generation_status(&install);
+        let report = frame_generation::set(&files.script, &view, on, self.checker.as_ref());
         Ok(finished(sink, &install, report))
     }
 
@@ -1020,7 +1058,13 @@ impl Engine {
         let ray_tracing = ray_tracing::view(&self.ray_tracing_files(install), signer);
         let (video_decoder, video_reach) =
             video_decoder::view(&self.video_decoder_files(install), signer);
+        let frame_generation = frame_generation::view(
+            &launcher_env_files.script,
+            &ray_tracing,
+            self.dlss_unavailable(),
+        );
         let reach = Reaches {
+            frame_generation: frame_generation::reach(&frame_generation),
             wineloader: wineloader::reach(&wineloader_files, &wineloader),
             launcher_env: launcher_env::reach(&launcher_env_files, &launcher_env),
             cpu_features: rosetta_cpu::reach(&cpu_folder, &cpu_features),
@@ -1055,6 +1099,7 @@ impl Engine {
             shader_cache: Some(shader_cache),
             ray_tracing: Some(ray_tracing),
             video_decoder: Some(video_decoder),
+            frame_generation: Some(frame_generation),
             reach: Some(reach),
             blockers: self.preflight(install, kind.identity(Card::DEFAULT)),
         }
@@ -1119,6 +1164,7 @@ impl Engine {
             shader_cache: None,
             ray_tracing: None,
             video_decoder: None,
+            frame_generation: None,
             reach: None,
             blockers: self.yaagl_preflight(install, kind.identity(Card::DEFAULT)),
         }
@@ -1775,6 +1821,13 @@ impl Engine {
 
 mod dxmt_jobs;
 mod gptk_jobs;
+/// Why DLSS stays off below that macOS, for the jobs' tests.
+#[cfg(test)]
+pub(crate) use gptk_jobs::DLSS_NEEDS_MACOS;
+/// The macOS DLSS needs, for the jobs' tests of multi frame generation and
+/// the sample disks, which turn it on whatever macOS builds them.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use gptk_jobs::METALFX_MACOS;
 mod signing_chain;
 
 /// The folders `targets` write into: where each binary and its companions

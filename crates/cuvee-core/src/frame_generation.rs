@@ -1,0 +1,184 @@
+//! The switch for multi frame generation: 3x and 4x DLSS Frame Generation
+//! in a CrossOver's D3DMetal bottles, where D3DMetal alone offers 2x.
+//!
+//! Cuvee's D3DMetal library, which the ray tracing switch has D3DMetal
+//! opened through, makes the extra frames when the game's environment holds
+//! `CUVEE_MFG=1`. The switch writes that variable into CrossOver's launcher,
+//! `bin/wine`, right before the launcher sets the bottle's own variables, so
+//! every bottle of the CrossOver gets it and a bottle that sets `CUVEE_MFG`
+//! itself keeps its own value. A game started from a launcher app gets it
+//! too: Wine sends the launcher's environment to the app's helper, which
+//! sets it before D3DMetal, and the library with it, loads.
+//!
+//! Cuvee writes nothing per bottle: D3DMetal makes the frame interpolator
+//! the library works in only where DLSS is on, which CrossOver's own
+//! setting for each bottle decides.
+//!
+//! The rules, each tested in `frame_generation::tests`:
+//!
+//! 1. The line follows the launcher's rules ([`crate::script`]): it goes in
+//!    and comes out on its own, beside the other switches' lines.
+//! 2. It is offered for each kind of bottle, Intel or Arm, whose games open
+//!    D3DMetal through Cuvee's library: the ray tracing switch decides that
+//!    and reads it from disk, and this switch reuses its reading. A kind
+//!    held back only because that switch is off waits on it, so both can
+//!    turn on in one run. Anywhere else it says why, and what to do where
+//!    something can be done.
+//! 3. Turning it on is refused where no kind can use it. Turning it off is
+//!    always possible, so a line Cuvee wrote can always be taken out.
+
+use crate::ray_tracing::{Cover, RayTracingView};
+use crate::reach::{GraphicsLayer, Reach};
+use crate::report::Report;
+use crate::runner::Arch;
+use crate::script::{self, Checker, Edit, FRAME_GENERATION_EDIT_INDEX, Script, Side};
+
+/// The line the switch writes, before the bottle's variables are set so a
+/// bottle's own value wins.
+pub(crate) const LAUNCHER_EDIT: Edit = Edit {
+    label: "Multi frame generation",
+    anchor: crate::launcher_env::LAUNCHER_ANCHOR,
+    anchor_name: "the line that sets the bottle's variables",
+    side: Side::Before,
+    lines: &[
+        "    $ENV{CUVEE_MFG} = \"1\"; # Cuvee: multi frame generation; a bottle's own value, set next, wins",
+    ],
+    earlier: &[],
+};
+
+/// Where the library is not loaded only because the ray tracing switch is
+/// off or partly on for that kind: turned on in the same run, it is.
+pub(crate) const RAY_TRACING_OFF: &str =
+    "Turn on Fix ray tracing crashes too: its library makes the frames.";
+
+/// Where this CrossOver runs no such bottles, or runs them without D3DMetal.
+const NO_D3DMETAL_INTEL: &str = "This CrossOver runs no Intel bottles with D3DMetal.";
+const NO_D3DMETAL_ARM: &str = "This CrossOver's Arm bottles do not run D3DMetal.";
+
+/// The switch on one CrossOver: its line, and whether each kind of bottle
+/// can use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameGenerationView {
+    /// The launcher's line, patched where `bin/wine` sets `CUVEE_MFG=1`.
+    pub report: Report,
+    /// Why Intel bottles cannot use it; `None` where they can.
+    pub intel: Option<String>,
+    /// Why Arm bottles cannot use it; `None` where they can.
+    pub arm: Option<String>,
+}
+
+impl FrameGenerationView {
+    /// Why `arch`'s bottles cannot use it, if they cannot.
+    pub fn unavailable(&self, arch: Arch) -> Option<&str> {
+        match arch {
+            Arch::Intel => self.intel.as_deref(),
+            Arch::Arm => self.arm.as_deref(),
+        }
+    }
+
+    /// Whether some kind is held back only by the ray tracing switch being
+    /// off, and none can use it now: turning that switch on first, in the
+    /// same run, lets this one turn on.
+    pub fn waits_on_ray_tracing(&self) -> bool {
+        self.intel.is_some() && self.arm.is_some() && Arch::ALL.iter().any(|arch| self.waits(*arch))
+    }
+
+    /// Why turning it on is refused: no kind of bottle can use it. The ray
+    /// tracing switch comes first where a kind waits on it, as turning that
+    /// on is all there is to do; otherwise each kind's reason, once where
+    /// they are the same.
+    pub fn refusal(&self) -> Option<String> {
+        let (intel, arm) = (self.intel.as_deref()?, self.arm.as_deref()?);
+        Some(if self.waits_on_ray_tracing() {
+            RAY_TRACING_OFF.to_owned()
+        } else if intel == arm {
+            intel.to_owned()
+        } else {
+            format!("Intel bottles: {intel} Arm bottles: {arm}")
+        })
+    }
+
+    fn waits(&self, arch: Arch) -> bool {
+        self.unavailable(arch) == Some(RAY_TRACING_OFF)
+    }
+}
+
+/// The switch on a CrossOver whose launcher is `script`, as the ray tracing
+/// switch `ray_tracing` reads, and where `dlss_off` says why this Mac keeps
+/// DLSS off, if it does.
+pub(crate) fn view(
+    script: &Script,
+    ray_tracing: &RayTracingView,
+    dlss_off: Option<&str>,
+) -> FrameGenerationView {
+    let report = status(script);
+    let why = |arch: Arch| -> Option<String> {
+        if let Some(why) = dlss_off {
+            return Some(why.to_owned());
+        }
+        if ray_tracing.loads_d3dmetal_library(arch) {
+            return None;
+        }
+        Some(match ray_tracing.cover(arch) {
+            Cover::Covered => RAY_TRACING_OFF.to_owned(),
+            Cover::Absent => match arch {
+                Arch::Intel => NO_D3DMETAL_INTEL.to_owned(),
+                Arch::Arm => NO_D3DMETAL_ARM.to_owned(),
+            },
+            Cover::LeftOut(why) => format!(
+                "Multi frame generation needs Cuvee's D3DMetal library, which cannot load here: {}.",
+                why.reason()
+            ),
+        })
+    };
+    FrameGenerationView {
+        report,
+        intel: why(Arch::Intel),
+        arm: why(Arch::Arm),
+    }
+}
+
+/// What the launcher holds of the line.
+pub(crate) fn status(script: &Script) -> Report {
+    Report::new(vec![script::status(
+        script,
+        script::EDITS,
+        FRAME_GENERATION_EDIT_INDEX,
+    )])
+}
+
+/// What the switch reaches: each kind of bottle that can use it, or will
+/// once the ray tracing switch is on, in D3DMetal alone.
+pub(crate) fn reach(view: &FrameGenerationView) -> Reach {
+    let kinds = Arch::ALL
+        .into_iter()
+        .filter(|arch| view.unavailable(*arch).is_none() || view.waits(*arch));
+    Reach::of(&view.report.summary, kinds, Some(GraphicsLayer::D3dMetal))
+}
+
+/// Writes the line, or takes it out by writing the kept original again
+/// with every other line the launcher holds. Turning it on is refused where
+/// `view` says no kind of bottle can use it.
+pub(crate) fn set(
+    script: &Script,
+    view: &FrameGenerationView,
+    on: bool,
+    checker: &dyn Checker,
+) -> Report {
+    if let (true, Some(why)) = (on, view.refusal()) {
+        let mut report = script::status(script, script::EDITS, FRAME_GENERATION_EDIT_INDEX);
+        report.outcome = crate::report::Outcome::Refused {
+            reason: format!("{why} Nothing was changed."),
+        };
+        return Report::new(vec![report]);
+    }
+    Report::new(vec![script::turn(
+        script,
+        FRAME_GENERATION_EDIT_INDEX,
+        on,
+        checker,
+    )])
+}
+
+#[cfg(test)]
+mod tests;

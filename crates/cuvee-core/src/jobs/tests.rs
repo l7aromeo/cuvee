@@ -4,6 +4,7 @@
 use super::*;
 use crate::crossover::ProcessProbe;
 use crate::crossover::testing::crossover_bundle;
+use crate::engine::{DLSS_NEEDS_MACOS, METALFX_MACOS};
 use crate::error::{Blocker, Error};
 use crate::report::FileState;
 use crate::shader_cache::probe::{Declared, Limit, Probe};
@@ -2168,6 +2169,171 @@ fn fixing_videos_is_for_crossover_only() {
     assert_eq!(runner.video_decoder, None);
     let error = engine
         .set_video_decoder(&runner.path, true, &Heard::default())
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::NotRunner { why, .. } if why.contains("CrossOver only")),
+        "{error:?}"
+    );
+}
+
+/// The line multi frame generation writes into `bin/wine`.
+const FRAME_GENERATION_LINE: &str = crate::frame_generation::LAUNCHER_EDIT.lines[0];
+
+/// An engine over `job` with a launcher and the ray tracing parts, on a
+/// macOS that keeps DLSS on whatever Mac runs the tests.
+fn frame_generation_engine(job: &Job) -> Engine {
+    crate::launcher_env::testing::put_launcher(&job.app);
+    with_ray_tracing_parts(job, vec![])
+        .with_checker(Box::new(AcceptScript))
+        .with_macos_major(Some(METALFX_MACOS))
+}
+
+fn launcher_text(job: &Job) -> String {
+    fs::read_to_string(job.app.join("Contents/SharedSupport/CrossOver/bin/wine")).unwrap()
+}
+
+/// Turned on in the same run as the ray tracing switch, after it, the line
+/// goes in; turned off, it comes out, and no bottle's settings change.
+#[test]
+fn multi_frame_generation_turns_on_after_ray_tracing_and_off_again() {
+    let job = Job::new();
+    let engine = frame_generation_engine(&job);
+    let view = || {
+        engine
+            .inspect_runner(&job.app)
+            .unwrap()
+            .frame_generation
+            .unwrap()
+    };
+    assert!(view().waits_on_ray_tracing());
+    engine
+        .set_ray_tracing(&job.app, true, &Heard::default())
+        .unwrap();
+    assert_eq!((view().intel, view().arm), (None, None));
+    for (on, step, summary) in [
+        (
+            true,
+            "Turning on multi frame generation",
+            crate::Summary::Patched,
+        ),
+        (
+            false,
+            "Turning off multi frame generation",
+            crate::Summary::Original,
+        ),
+    ] {
+        let heard = Heard::default();
+        let report = engine.set_frame_generation(&job.app, on, &heard).unwrap();
+        assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+        assert!(report.bottles.is_empty());
+        assert_eq!(*heard.steps.borrow(), [step]);
+        assert_eq!(
+            *heard.finished.borrow(),
+            [(job.app.clone(), TargetOutcome::Done)]
+        );
+        assert_eq!(launcher_text(&job).contains(FRAME_GENERATION_LINE), on);
+        assert_eq!(view().report.summary, summary);
+        let reach = engine.inspect_runner(&job.app).unwrap().reach.unwrap();
+        assert_eq!(
+            (reach.frame_generation.intel, reach.frame_generation.arm),
+            (true, true)
+        );
+        assert_eq!(job.confs(), [CONF, CONF], "a bottle's settings changed");
+    }
+    assert_eq!(launcher_text(&job), crate::launcher_env::testing::LAUNCHER);
+}
+
+#[test]
+fn multi_frame_generation_is_refused_while_ray_tracing_is_off() {
+    let job = Job::new();
+    let engine = frame_generation_engine(&job);
+    let report = engine
+        .set_frame_generation(&job.app, true, &Heard::default())
+        .unwrap();
+    assert!(
+        matches!(&report.runner.outcome, TargetOutcome::Refused { reason }
+            if reason.contains(crate::frame_generation::RAY_TRACING_OFF)),
+        "{report:#?}"
+    );
+    assert_eq!(launcher_text(&job), crate::launcher_env::testing::LAUNCHER);
+}
+
+#[test]
+fn multi_frame_generation_is_refused_where_macos_keeps_dlss_off() {
+    let job = Job::new();
+    let engine = frame_generation_engine(&job).with_macos_major(Some(METALFX_MACOS - 1));
+    engine
+        .set_ray_tracing(&job.app, true, &Heard::default())
+        .unwrap();
+    let view = engine
+        .inspect_runner(&job.app)
+        .unwrap()
+        .frame_generation
+        .unwrap();
+    let why = Some(DLSS_NEEDS_MACOS.to_owned());
+    assert_eq!((view.intel, view.arm), (why.clone(), why));
+    let report = engine
+        .set_frame_generation(&job.app, true, &Heard::default())
+        .unwrap();
+    assert!(
+        matches!(&report.runner.outcome, TargetOutcome::Refused { reason } if reason.contains(DLSS_NEEDS_MACOS)),
+        "{report:#?}"
+    );
+    assert_eq!(launcher_text(&job), crate::launcher_env::testing::LAUNCHER);
+}
+
+#[test]
+fn multi_frame_generation_is_blocked_while_crossover_or_its_wine_runs() {
+    use crate::crossover::testing::{WineRunning, winedevice};
+    let job = Job::new();
+    crate::launcher_env::testing::put_launcher(&job.app);
+    let running = vec![job.app.join("Contents/MacOS/CrossOver")];
+    assert!(matches!(
+        job.engine(running).set_frame_generation(&job.app, true, &Heard::default()),
+        Err(Error::Blocked { reasons }) if reasons == [Blocker::Running { app: job.app.clone() }]
+    ));
+    let wine = job.app.join("Contents/SharedSupport/CrossOver/lib/wine");
+    let engine = job.engine_with(Box::new(WineRunning(Ok(vec![winedevice(2535, &[&wine])]))));
+    let blocked = engine.set_frame_generation(&job.app, false, &Heard::default());
+    assert!(
+        matches!(&blocked, Err(Error::Blocked { reasons }) if !reasons.is_empty()),
+        "{blocked:?}"
+    );
+    assert_eq!(launcher_text(&job), crate::launcher_env::testing::LAUNCHER);
+}
+
+#[test]
+fn multi_frame_generation_is_blocked_while_the_launcher_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let job = Job::new();
+    let engine = frame_generation_engine(&job);
+    let launcher = job.app.join("Contents/SharedSupport/CrossOver/bin/wine");
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o444)).unwrap();
+    let locked = engine.set_frame_generation(&job.app, true, &Heard::default());
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(&locked, Err(Error::Blocked { reasons })
+            if reasons == &[Blocker::NotWritable { path: launcher.clone() }]),
+        "{locked:?}"
+    );
+}
+
+#[test]
+fn multi_frame_generation_is_for_crossover_only() {
+    let job = Job::new();
+    let mut paths = job.engine(vec![]).paths().clone();
+    paths.application_support = job.dir.path().join("support");
+    let yaagl = paths.application_support.join("Yaagl OS");
+    fs::create_dir_all(yaagl.join("wine")).unwrap();
+    let engine = Engine::new(paths);
+    let runner = engine
+        .runners()
+        .into_iter()
+        .find(|r| r.kind == crate::RunnerKind::Yaagl)
+        .unwrap();
+    assert_eq!(runner.frame_generation, None);
+    let error = engine
+        .set_frame_generation(&runner.path, true, &Heard::default())
         .unwrap_err();
     assert!(
         matches!(&error, Error::NotRunner { why, .. } if why.contains("CrossOver only")),

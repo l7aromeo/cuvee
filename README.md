@@ -144,9 +144,9 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 - In the sidebar, a runner as it shipped keeps a grey dot, "Not changed by
   Cuvee", though its games are told the Apple GPU.
 
-### Game compatibility
+### Fixes and features
 
-CrossOver only. Six switches in the Game compatibility row, below GPU
+CrossOver only. Seven switches in the Fixes and features row, below GPU
 identity, each with its own badge and status line. Each turns on and off on
 its own; turning one off and applying takes only its own changes out, and a
 file no switch changes any more is CrossOver's own again.
@@ -262,6 +262,24 @@ nothing, and a switch Cuvee does not support there shows no chips.
     beside it. No file of D3DMetal changes.
   - It is off on an `ntdll.so` or a D3DMetal Cuvee does not know. Where only
     one kind of bottle can have it, a line names the other.
+- *Multi frame generation.* Games that offer DLSS Frame Generation in a
+  D3DMetal bottle offer only 2x. The switch lets them offer 3x and 4x too,
+  with every frame between two real ones made by the library *Fix ray
+  tracing crashes* puts beside D3DMetal.
+  - It reaches each D3DMetal bottle of that CrossOver with DLSS turned on in
+    CrossOver's settings for it: D3DMetal makes frames between real ones only
+    with DLSS on. Bottles that use DXMT or Wine's own Direct3D cannot use it.
+  - Games offer 3x and 4x only on an RTX 50 card. With another card picked,
+    a line under the switch says to pick the RTX 5090.
+  - It reaches the kinds of bottle, Intel or Arm, that *Fix ray tracing
+    crashes* reaches, and needs macOS 26. Where that switch is off, turning
+    both on queues them together: one Apply turns on ray tracing's fix
+    first, then this. If the fix does not finish, this switch waits and
+    says so.
+  - The switch adds one line to `bin/wine` that sets `CUVEE_MFG=1` before
+    the bottle's own variables. A bottle that sets `CUVEE_MFG` to `0` in its
+    own environment variables keeps D3DMetal's own 2x. Nothing in a bottle
+    changes, and turning it off takes out that line only.
 
 ## What it changes on your Mac
 
@@ -285,9 +303,10 @@ Cuvee changes files inside software you installed. Read this before using it.
   launcher block renames Metal's cache folder of a launcher app it starts
   again, in your cache folder, and the library puts it back. The cache
   itself stays Metal's own file.
-- **CrossOver's launcher** (`bin/wine`) gets one line to hide WINELOADER and
-  a block that starts launcher apps again, through `/usr/bin/open`, with the
-  bottle's variables. The block reads which variables the app started with.
+- **CrossOver's launcher** (`bin/wine`) gets one line to hide WINELOADER, one
+  that sets `CUVEE_MFG`, and a block that starts launcher apps again, through
+  `/usr/bin/open`, with the bottle's variables. The block reads which
+  variables the app started with.
 - **Bottles.** It changes `cxbottle.conf` (the card, `D3DM_ENABLE_METALFX`,
   `DXMT_ENABLE_NVEXT`), adds Cuvee's root certificate to `user.reg`, and puts
   DLLs into `system32`. Restore takes out only what Cuvee added.

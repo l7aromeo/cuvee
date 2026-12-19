@@ -28,14 +28,14 @@ pub use types::{
     BottleResult, Card, Copier, CrossArchitectureFolder, DllSignature, DxmtArmView,
     DxmtBottleResult, DxmtBottles, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport,
     DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
-    FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkBottles, GptkFolder,
-    GptkInstallResult, GptkJobReport, GptkKind, GptkLicence, GptkRelease, GptkResult, GptkSource,
-    GraphicsLayer, IntelOnlyBuild, JobReport, Layer, LayerReport, LeftHandler, ListingDate,
-    MirroredDll, NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome,
-    QuitResult, RayTracing, RayTracingCover, RayTracingLeftOut, Reach, Reaches, Remedy, Runner,
-    RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
-    ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
-    WithheldBuild, WithheldRelease,
+    FileOutcome, FileReport, FileState, FrameGeneration, GamesSee, GptkBottleResult, GptkBottles,
+    GptkFolder, GptkInstallResult, GptkJobReport, GptkKind, GptkLicence, GptkRelease, GptkResult,
+    GptkSource, GraphicsLayer, IntelOnlyBuild, JobReport, Layer, LayerReport, LeftHandler,
+    ListingDate, MirroredDll, NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places,
+    QuitOutcome, QuitResult, RayTracing, RayTracingCover, RayTracingLeftOut, Reach, Reaches,
+    Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache,
+    ShaderCacheCover, ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict,
+    WineProcess, WithheldBuild, WithheldRelease,
 };
 
 pub use words::{
@@ -252,6 +252,21 @@ impl CuveeEngine {
         let report = self
             .engine
             .set_launcher_env(Path::new(&runner), on, &Listening(listener))?;
+        Ok(report.into())
+    }
+
+    /// Has Cuvee's D3DMetal library make 3x and 4x frame generation in every
+    /// D3DMetal bottle of the CrossOver at `runner` where DLSS is on, or
+    /// stop.
+    pub fn set_frame_generation(
+        &self,
+        runner: String,
+        on: bool,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<JobReport, EngineError> {
+        let report =
+            self.engine
+                .set_frame_generation(Path::new(&runner), on, &Listening(listener))?;
         Ok(report.into())
     }
 

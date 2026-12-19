@@ -104,6 +104,7 @@ pub(crate) const EDITS: &[&Edit] = &[
     &crate::wineloader::LAUNCHER_EDIT,
     &crate::launcher_env::LAUNCHER_EDIT,
     &crate::gst_plugin::LAUNCHER_EDIT,
+    &crate::frame_generation::LAUNCHER_EDIT,
 ];
 /// Where [`crate::wineloader::LAUNCHER_EDIT`] is in [`EDITS`].
 pub(crate) const LAUNCHER_EDIT_INDEX: usize = 0;
@@ -111,6 +112,8 @@ pub(crate) const LAUNCHER_EDIT_INDEX: usize = 0;
 pub(crate) const LAUNCHER_ENV_EDIT_INDEX: usize = 1;
 /// Where [`crate::gst_plugin::LAUNCHER_EDIT`] is in [`EDITS`].
 pub(crate) const GST_PLUGIN_EDIT_INDEX: usize = 2;
+/// Where [`crate::frame_generation::LAUNCHER_EDIT`] is in [`EDITS`].
+pub(crate) const FRAME_GENERATION_EDIT_INDEX: usize = 3;
 
 /// The script read: its original and which edits it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -500,6 +503,38 @@ pub(crate) fn restorable(script: &Script, edits: &[&Edit]) -> Result<(), String>
             script.keep.display()
         )),
         Err(_) => Err("no original of it was kept, so it can't be put back. Reinstalling CrossOver brings it back.".into()),
+    }
+}
+
+/// Turns [`EDITS`]`[index]` on or off, as a switch of its own: nothing is
+/// written when the script is no build the engine knows or is missing,
+/// when turning on would lose the kept original, or when turning off has
+/// no original to write from. Every other edit keeps the form it is in.
+pub(crate) fn turn(script: &Script, index: usize, on: bool, checker: &dyn Checker) -> FileReport {
+    let now = status(script, EDITS, index);
+    let refusal = match (&now.before, on) {
+        (state @ (FileState::Unrecognised { .. } | FileState::AnotherVersion { .. }), _) => {
+            unread_refusal(state)
+        }
+        (FileState::Missing, _) => Some(format!(
+            "it was not found at {}, so nothing was changed.",
+            now.path.display()
+        )),
+        (_, true) => keep_refusal(script, EDITS, index)
+            .map(|reason| format!("{reason} Nothing was changed.")),
+        (FileState::Patched | FileState::PatchedEarlierIdentity, false) => {
+            restorable(script, EDITS)
+                .err()
+                .map(|reason| format!("{reason} Nothing was changed."))
+        }
+        (_, false) => None,
+    };
+    match refusal {
+        Some(reason) => FileReport {
+            outcome: Outcome::Refused { reason },
+            ..now
+        },
+        None => set(script, EDITS, index, on, checker),
     }
 }
 
