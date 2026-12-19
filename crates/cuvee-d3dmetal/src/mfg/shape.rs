@@ -88,6 +88,13 @@ impl Shape {
         }
     }
 
+    /// Whether the game's depth is a depth format, which the `read_depth`
+    /// pass reads into the generator's own R32Float texture before the
+    /// others; R32Float depth they read where it is.
+    pub fn reads_depth(&self) -> bool {
+        format::depth_format(self.depth)
+    }
+
     /// Bytes of each plane buffer: the nearest depth landing on each pixel
     /// (two planes per phase), the source index that won (as many), and the
     /// resolved depth (one plane per phase).
@@ -177,6 +184,17 @@ mod tests {
             }
         );
         assert_eq!(shape.check(&inputs()), Ok(()));
+    }
+
+    #[test]
+    fn only_a_depth_format_is_read_first() -> Result<(), Refusal> {
+        let mut i = inputs();
+        assert!(!Shape::new(&i)?.reads_depth());
+        i.depth.format = format::DEPTH32_FLOAT_STENCIL8;
+        let shape = Shape::new(&i)?;
+        assert!(shape.reads_depth());
+        assert_eq!(shape.depth, format::DEPTH32_FLOAT_STENCIL8);
+        Ok(())
     }
 
     #[test]

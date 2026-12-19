@@ -30,9 +30,10 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTL4CommandAllocator, MTL4CommandBuffer, MTL4CommandEncoder, MTL4CommandQueue,
-    MTL4ComputeCommandEncoder, MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily, MTLOrigin,
-    MTLPixelFormat, MTLRegion, MTLResidencySet, MTLResidencySetDescriptor, MTLSharedEvent, MTLSize,
-    MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTL4ComputeCommandEncoder, MTLBlitOption, MTLBuffer, MTLCreateSystemDefaultDevice, MTLDevice,
+    MTLGPUFamily, MTLOrigin, MTLPixelFormat, MTLRegion, MTLResidencySet, MTLResidencySetDescriptor,
+    MTLResourceOptions, MTLSharedEvent, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
+    MTLTextureUsage,
 };
 
 // The layer's 3x and 4x phases. No landing in the scenes falls near a half
@@ -45,6 +46,10 @@ const TWO_X: [f32; 1] = [0.5];
 const FOUR: usize = 4;
 /// Bytes per texel of RG32F.
 const EIGHT: usize = 8;
+/// Bytes per texel of Depth16Unorm.
+const TWO: usize = 2;
+/// Depth16Unorm's largest value, which stands for depth 1.
+const DEPTH16_ONE: f32 = 65535.0;
 /// How far a GPU byte may be from the model's.
 const TOLERANCE: u8 = 1;
 /// Pixels past the tolerance named per phase; the rest are counted.
@@ -160,6 +165,9 @@ struct Case {
     /// Hands it the UI composited over each frame's colour, as D3DMetal
     /// does, instead of a layer with its own alpha.
     composited_ui: bool,
+    /// The depth texture's format: R32Float, or a depth format as D3DMetal
+    /// hands it (Depth32Float_Stencil8).
+    depth_format: u64,
 }
 
 impl Case {
@@ -177,6 +185,12 @@ impl Case {
         }
         if self.composited_ui {
             name.push_str(" composited UI");
+        }
+        match self.depth_format {
+            format::DEPTH16_UNORM => name.push_str(" Depth16Unorm"),
+            format::DEPTH32_FLOAT => name.push_str(" Depth32Float"),
+            format::DEPTH32_FLOAT_STENCIL8 => name.push_str(" Depth32Float_Stencil8"),
+            _ => {}
         }
         name
     }
@@ -228,6 +242,13 @@ impl Case {
         if self.inverted {
             frame.depth.iter_mut().for_each(|d| *d = 1.0 - *d);
         }
+        if self.depth_format == format::DEPTH16_UNORM {
+            // What the texture holds, for the model too.
+            frame
+                .depth
+                .iter_mut()
+                .for_each(|d| *d = (*d * DEPTH16_ONE).round() / DEPTH16_ONE);
+        }
         for m in &mut frame.motion {
             *m = m.map(|v| v / self.motion_scale);
         }
@@ -258,6 +279,7 @@ fn cases() -> Vec<Case> {
         motion_scale: 1.0,
         half_motion: false,
         composited_ui: false,
+        depth_format: format::R32_FLOAT,
     };
     let mut cases: Vec<Case> = SIZES
         .iter()
@@ -287,6 +309,20 @@ fn cases() -> Vec<Case> {
     cases.push(Case {
         composited_ui: true,
         ..plain(Picture::Scene(Scene::Banner), SIZES[1])
+    });
+    // Depth as D3DMetal hands it, and the other depth formats.
+    cases.push(Case {
+        depth_format: format::DEPTH32_FLOAT_STENCIL8,
+        ..plain(Picture::Scene(Scene::Hard), SIZES[1])
+    });
+    cases.push(Case {
+        depth_format: format::DEPTH32_FLOAT,
+        inverted: true,
+        ..plain(Picture::Scene(Scene::Plain), SIZES[1])
+    });
+    cases.push(Case {
+        depth_format: format::DEPTH16_UNORM,
+        ..plain(Picture::Scene(Scene::Plain), SIZES[0])
     });
     cases
 }
@@ -347,7 +383,8 @@ impl Gpu {
         })
     }
 
-    /// A shared 2D texture the test can fill and read.
+    /// A shared 2D texture the test can fill and read, or, in a depth
+    /// format, a private one [`Gpu::upload_depth`] fills.
     fn texture(&self, (w, h): (u32, u32), format: u64) -> Result<Object<dyn MTLTexture>> {
         // SAFETY: a plain 2D descriptor of a nonzero size.
         let descriptor = unsafe {
@@ -359,10 +396,83 @@ impl Gpu {
             )
         };
         descriptor.setUsage(MTLTextureUsage::ShaderRead);
-        descriptor.setStorageMode(MTLStorageMode::Shared);
+        descriptor.setStorageMode(if format::depth_format(format) {
+            MTLStorageMode::Private
+        } else {
+            MTLStorageMode::Shared
+        });
         self.device
             .newTextureWithDescriptor(&descriptor)
             .ok_or_else(|| "no texture".into())
+    }
+
+    /// A shared buffer of `length` bytes.
+    fn buffer(&self, length: usize) -> Result<Object<dyn MTLBuffer>> {
+        self.device
+            .newBufferWithLength_options(length, MTLResourceOptions::StorageModeShared)
+            .ok_or_else(|| "no buffer".into())
+    }
+
+    /// Fills `depth`, a private texture in a depth format, with `values`
+    /// through `staging`, a shared buffer both are resident in `residency`
+    /// with, and waits for it.
+    fn upload_depth(
+        &mut self,
+        depth: &ProtocolObject<dyn MTLTexture>,
+        staging: &ProtocolObject<dyn MTLBuffer>,
+        residency: &ProtocolObject<dyn MTLResidencySet>,
+        size: (u32, u32),
+        values: &[f32],
+    ) -> Result<()> {
+        let format = depth.pixelFormat().0 as u64;
+        let bytes: Vec<u8> = if format == format::DEPTH16_UNORM {
+            values
+                .iter()
+                .flat_map(|d| ((d * DEPTH16_ONE).round() as u16).to_le_bytes())
+                .collect()
+        } else {
+            floats(values.iter().copied())
+        };
+        let texel = if format == format::DEPTH16_UNORM {
+            TWO
+        } else {
+            FOUR
+        };
+        assert_eq!(bytes.len(), size.0 as usize * size.1 as usize * texel);
+        assert!(bytes.len() <= staging.length());
+        // SAFETY: the buffer is shared and at least as long as `bytes`, as
+        // asserted, and no GPU work on it is in flight.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                staging.contents().as_ptr().cast::<u8>(),
+                bytes.len(),
+            );
+        }
+        // Depth32Float_Stencil8 takes the depth plane only, by its option.
+        let options = if format == format::DEPTH32_FLOAT_STENCIL8 {
+            MTLBlitOption::DepthFromDepthStencil
+        } else {
+            MTLBlitOption::empty()
+        };
+        let encoder = self.begin(&[residency])?;
+        // SAFETY: the buffer holds one row of `texel`-byte depths per row
+        // of the texture, which is 2D, of `size`, with a first mip and slice.
+        unsafe {
+            encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(
+                staging,
+                0,
+                size.0 as usize * texel,
+                bytes.len(),
+                region(size).size,
+                depth,
+                0,
+                0,
+                MTLOrigin { x: 0, y: 0, z: 0 },
+                options,
+            );
+        }
+        self.finish(&encoder, Ok(()))
     }
 
     /// Starts a command buffer that uses `residency`, and gives its encoder.
@@ -456,7 +566,8 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
         format::RG32_FLOAT
     };
     let colour = gpu.texture(size, format::RGBA8_UNORM)?;
-    let depth = gpu.texture(size, format::R32_FLOAT)?;
+    let depth = gpu.texture(size, case.depth_format)?;
+    let staging = gpu.buffer(size.0 as usize * size.1 as usize * FOUR)?;
     let motion = gpu.texture(size, motion_format)?;
     let outputs = [
         gpu.texture(size, format::RGBA8_UNORM)?,
@@ -478,6 +589,7 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
     {
         own.addAllocation(ProtocolObject::from_ref(&**texture));
     }
+    own.addAllocation(ProtocolObject::from_ref(&*staging));
     own.commit();
 
     let kernels = Kernels::new(&gpu.device).map_err(|e| format!("{e:?}"))?;
@@ -490,7 +602,11 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
         if let (Some(ui), Some(texels)) = (&ui, case.ui(k)) {
             upload(ui, size, &texels.concat(), FOUR);
         }
-        upload(&depth, size, &floats(scene.depth.iter().copied()), FOUR);
+        if format::depth_format(case.depth_format) {
+            gpu.upload_depth(&depth, &staging, &own, size, &scene.depth)?;
+        } else {
+            upload(&depth, size, &floats(scene.depth.iter().copied()), FOUR);
+        }
         if case.half_motion {
             let halves: Vec<u8> = scene
                 .motion
@@ -659,6 +775,13 @@ fn every_scene_and_size_is_checked() {
     assert!(cases.iter().any(|c| c.inverted && c.motion_scale != 1.0));
     assert!(cases.iter().any(|c| c.half_motion));
     assert!(cases.iter().any(|c| c.composited_ui));
+    for depth in [
+        format::DEPTH16_UNORM,
+        format::DEPTH32_FLOAT,
+        format::DEPTH32_FLOAT_STENCIL8,
+    ] {
+        assert!(cases.iter().any(|c| c.depth_format == depth), "{depth}");
+    }
     for count in 1..=3 {
         assert!(cases.iter().any(|c| c.phases.len() == count), "{count}");
     }
@@ -670,6 +793,11 @@ fn every_scene_and_size_is_checked() {
     assert_eq!(cases[15].name(), "rules 646x363 4x");
     assert_eq!(cases[16].name(), "rules 646x363 4x composited UI");
     assert_eq!(cases[17].name(), "banner 646x363 4x composited UI");
+    assert_eq!(cases[18].name(), "hard 646x363 4x Depth32Float_Stencil8");
+    assert_eq!(
+        cases[19].name(),
+        "plain 646x363 4x inverted depth Depth32Float"
+    );
 }
 
 #[test]

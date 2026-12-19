@@ -74,11 +74,26 @@ pub enum Pass {
     Fill,
     /// Lays the UI over every phase; only when the game gives one.
     Composite,
+    /// Reads the game's depth, when a depth format, into the generator's own
+    /// R32Float texture; the generator runs it before the others.
+    ReadDepth,
 }
 
 impl Pass {
     /// Every pass, in order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::ReadDepth,
+        Self::Clear,
+        Self::SplatDepth,
+        Self::SplatIndex,
+        Self::Resolve,
+        Self::Fill,
+        Self::Composite,
+    ];
+
+    /// The passes that make the phases, in order; the schedule picks a run
+    /// of them for each frame.
+    pub const FRAME: [Self; 6] = [
         Self::Clear,
         Self::SplatDepth,
         Self::SplatIndex,
@@ -96,6 +111,7 @@ impl Pass {
             Self::Resolve => "resolve",
             Self::Fill => "fill",
             Self::Composite => "composite",
+            Self::ReadDepth => "read_depth",
         }
     }
 }
@@ -111,8 +127,10 @@ pub mod texture {
     pub const UI: usize = 6;
     /// The first phase's output; the others follow.
     pub const FIRST_PHASE: usize = 7;
+    /// The game's depth in a depth format, which only `read_depth` reads.
+    pub const GAME_DEPTH: usize = FIRST_PHASE + super::MAX_PHASES;
     /// Textures a generate binds.
-    pub const COUNT: usize = FIRST_PHASE + super::MAX_PHASES;
+    pub const COUNT: usize = GAME_DEPTH + 1;
 }
 
 /// Where a kernel finds each buffer (`[[buffer(n)]]` in `interp.metal`).
@@ -147,6 +165,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "read_depth",
                 "clear",
                 "splat_depth",
                 "splat_index",
@@ -163,7 +182,7 @@ mod tests {
     #[test]
     fn bindings_match_the_kernels() {
         assert!(SOURCE.contains(
-            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0 };"
+            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3 };"
         ));
         assert!(SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth };"));
         assert_eq!(
@@ -176,9 +195,10 @@ mod tests {
                 texture::MOTION,
                 texture::UI,
                 texture::FIRST_PHASE,
+                texture::GAME_DEPTH,
                 texture::COUNT,
             ],
-            [0, 1, 2, 3, 4, 5, 6, 7, 10]
+            [0, 1, 2, 3, 4, 5, 6, 7, 10, 11]
         );
         assert_eq!(
             [

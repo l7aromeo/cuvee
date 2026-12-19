@@ -31,11 +31,11 @@ impl Schedule {
         let passes = self.has_previous.then(|| {
             let first = usize::from(self.cleared);
             let last = if ui {
-                Pass::ALL.len()
+                Pass::FRAME.len()
             } else {
-                Pass::ALL.len() - 1
+                Pass::FRAME.len() - 1
             };
-            &Pass::ALL[first..last]
+            &Pass::FRAME[first..last]
         });
         self.cleared |= passes.is_some();
         self.made = if passes.is_some() { count } else { 0 };

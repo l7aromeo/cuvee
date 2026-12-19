@@ -12,6 +12,9 @@ pub const RG32_FLOAT: u64 = 105;
 pub const RGBA16_UNORM: u64 = 110;
 pub const RGBA16_FLOAT: u64 = 115;
 pub const RGBA32_FLOAT: u64 = 125;
+pub const DEPTH16_UNORM: u64 = 250;
+pub const DEPTH32_FLOAT: u64 = 252;
+pub const DEPTH32_FLOAT_STENCIL8: u64 = 260;
 
 /// Colour the kernels read as float and write back: a format a shader can
 /// both read and write. sRGB formats are not among them (Metal writes no
@@ -29,10 +32,20 @@ pub fn colour(format: u64) -> bool {
     )
 }
 
-/// Depth the kernels read as one float. A depth format proper needs another
-/// texture type in the kernels; D3DMetal hands depth as R32Float.
+/// Depth the generator takes: R32Float, which the kernels read as it is, or
+/// a depth format ([`depth_format`]).
 pub fn depth(format: u64) -> bool {
-    format == R32_FLOAT
+    format == R32_FLOAT || depth_format(format)
+}
+
+/// A depth format proper, which kernels can read only as a depth texture, so
+/// the generator first reads it into an R32Float texture of its own.
+/// D3DMetal hands its interpolator Depth32Float_Stencil8.
+pub fn depth_format(format: u64) -> bool {
+    matches!(
+        format,
+        DEPTH16_UNORM | DEPTH32_FLOAT | DEPTH32_FLOAT_STENCIL8
+    )
 }
 
 /// Motion vectors, two floats in pixels (before the game's scale).
@@ -64,9 +77,20 @@ mod tests {
     }
 
     #[test]
-    fn depth_is_r32_float() {
+    fn depth_is_r32_float_or_a_depth_format() {
         assert!(depth(R32_FLOAT));
+        assert!(depth(DEPTH16_UNORM));
+        assert!(depth(DEPTH32_FLOAT));
+        assert!(depth(DEPTH32_FLOAT_STENCIL8));
         assert!(!depth(RG16_FLOAT));
+    }
+
+    #[test]
+    fn only_depth_formats_are_read_into_r32_float() {
+        assert!(depth_format(DEPTH16_UNORM));
+        assert!(depth_format(DEPTH32_FLOAT));
+        assert!(depth_format(DEPTH32_FLOAT_STENCIL8));
+        assert!(!depth_format(R32_FLOAT));
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! describes, encoded into a command buffer someone else owns.
 //!
 //! It never commits, waits or makes a queue. It reads the newest frame's
-//! textures where they are, keeps copies of them for the next frame, and
+//! textures where they are (depth in a depth format through its own R32Float
+//! copy, made by `read_depth`), keeps copies of them for the next frame, and
 //! writes its phases into textures of its own, which [`Generator::copy_out`]
 //! copies into the caller's output. Metal 4 tracks no hazards, so every
 //! encode starts with a barrier on the queue's earlier work and puts one
@@ -13,7 +14,7 @@ use std::ptr::NonNull;
 
 use cuvee_d3dmetal::mfg::{
     ARGS_WORDS, GROUP, Inputs, KERNELS, MAX_PHASES, Pass, Refusal, Schedule, Shape, Texture,
-    buffer, texture,
+    buffer, format, texture,
 };
 use dispatch2::DispatchData;
 use objc2::rc::Retained;
@@ -145,8 +146,13 @@ pub(crate) struct Generator {
     args: Object<dyn MTLBuffer>,
     /// The ring slot the next generate writes.
     args_slot: usize,
-    /// Copies of the previous real frame's colour, depth and motion.
+    /// Copies of the previous real frame's colour, depth and motion; the
+    /// depth as R32Float, as the kernels read it.
     previous: [Object<dyn MTLTexture>; 3],
+    /// When the game's depth is a depth format: this frame's depth as
+    /// R32Float, which `read_depth` writes. It trades places with the
+    /// previous depth after each frame instead of being copied.
+    depth: Option<Object<dyn MTLTexture>>,
     /// The phases the last generate made.
     phases: [Object<dyn MTLTexture>; MAX_PHASES],
 }
@@ -175,12 +181,19 @@ impl Generator {
             made(device.newTextureWithDescriptor(&descriptor), what)
         };
         let read = MTLTextureUsage::ShaderRead;
+        let write = MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite;
+        // Read into, the depth is written by `read_depth` in either texture.
+        let depth_usage = if shape.reads_depth() { write } else { read };
         let previous = [
             texture(shape.colour, read, "previous colour")?,
-            texture(shape.depth, read, "previous depth")?,
+            texture(format::R32_FLOAT, depth_usage, "previous depth")?,
             texture(shape.motion, read, "previous motion")?,
         ];
-        let write = MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite;
+        let depth = if shape.reads_depth() {
+            Some(texture(format::R32_FLOAT, write, "depth")?)
+        } else {
+            None
+        };
         let phases = [
             texture(shape.output, write, "phase")?,
             texture(shape.output, write, "phase")?,
@@ -215,7 +228,7 @@ impl Generator {
         let residency = device
             .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
             .map_err(|e| Failure::Metal(format!("the residency set: {e}")))?;
-        for texture in previous.iter().chain(&phases) {
+        for texture in previous.iter().chain(&phases).chain(&depth) {
             residency.addAllocation(ProtocolObject::from_ref(&**texture));
         }
         for buffer in planes.iter().chain([&args]) {
@@ -234,6 +247,7 @@ impl Generator {
             args,
             args_slot: 0,
             previous,
+            depth,
             phases,
         })
     }
@@ -262,36 +276,50 @@ impl Generator {
             MTLStages::Dispatch | MTLStages::Blit,
             MTL4VisibilityOptions::Device,
         );
-        if let Some(passes) = plan.passes {
+        // A depth format is read into R32Float on every frame, the first
+        // included, so that the kept depth is one the kernels can read.
+        let read_depth = self.depth.is_some().then_some(Pass::ReadDepth);
+        let passes = read_depth.iter().chain(plan.passes.into_iter().flatten());
+        if read_depth.is_some() || plan.passes.is_some() {
             self.bind(frame, t);
             encoder.setArgumentTable(Some(&self.table));
-            let (w, h) = self.shape.threads();
-            let threads = MTLSize {
-                width: w as usize,
-                height: h as usize,
-                depth: 1,
-            };
-            let group = MTLSize {
-                width: GROUP as usize,
-                height: GROUP as usize,
-                depth: 1,
-            };
-            for pass in passes {
-                encoder.setComputePipelineState(self.kernels.pipeline(*pass));
-                encoder.dispatchThreads_threadsPerThreadgroup(threads, group);
-                // Each pass reads what the one before wrote; the copies below
-                // overwrite what the passes read.
-                encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
-                    MTLStages::Dispatch,
-                    MTLStages::Dispatch | MTLStages::Blit,
-                    MTL4VisibilityOptions::Device,
-                );
-            }
         }
-        for (from, to) in [frame.colour, frame.depth, frame.motion]
-            .into_iter()
-            .zip(&self.previous)
-        {
+        let (w, h) = self.shape.threads();
+        let threads = MTLSize {
+            width: w as usize,
+            height: h as usize,
+            depth: 1,
+        };
+        let group = MTLSize {
+            width: GROUP as usize,
+            height: GROUP as usize,
+            depth: 1,
+        };
+        for pass in passes {
+            encoder.setComputePipelineState(self.kernels.pipeline(*pass));
+            encoder.dispatchThreads_threadsPerThreadgroup(threads, group);
+            // Each pass reads what the one before wrote; the copies below
+            // overwrite what the passes read.
+            encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
+                MTLStages::Dispatch,
+                MTLStages::Dispatch | MTLStages::Blit,
+                MTL4VisibilityOptions::Device,
+            );
+        }
+        if let Some(depth) = &mut self.depth {
+            // This frame's depth becomes the kept one; the next frame's
+            // `read_depth` writes over the old kept depth.
+            std::mem::swap(depth, &mut self.previous[1]);
+        }
+        let copied = [
+            (frame.colour, &self.previous[0]),
+            (frame.motion, &self.previous[2]),
+        ];
+        let depth_copy = self
+            .depth
+            .is_none()
+            .then_some((frame.depth, &self.previous[1]));
+        for (from, to) in copied.into_iter().chain(depth_copy) {
             // SAFETY: both are 2D textures of the shape's size and the same
             // format, as `check` found, and the first mip and slice of each
             // exist; `to` lives in `self`, `from` is the caller's until the
@@ -375,7 +403,8 @@ impl Generator {
             (texture::PREVIOUS_COLOUR, &*self.previous[0]),
             (texture::COLOUR, frame.colour),
             (texture::PREVIOUS_DEPTH, &*self.previous[1]),
-            (texture::DEPTH, frame.depth),
+            (texture::DEPTH, self.depth.as_deref().unwrap_or(frame.depth)),
+            (texture::GAME_DEPTH, frame.depth),
             (texture::PREVIOUS_MOTION, &*self.previous[2]),
             (texture::MOTION, frame.motion),
             (texture::UI, frame.ui.unwrap_or(&*self.phases[0])),
@@ -393,7 +422,8 @@ impl Generator {
         // buffer::COUNT bindings; the textures and buffers live in `self` or
         // are the caller's until the command buffer has run. With no UI layer
         // the composite pass does not run, so its slot only holds a valid
-        // texture.
+        // texture; the game's depth slot is read only by `read_depth`, which
+        // runs only for a depth format.
         unsafe {
             for (index, texture) in textures {
                 self.table

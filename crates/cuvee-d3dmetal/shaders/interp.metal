@@ -1,5 +1,5 @@
 // Cuvee's frame generator: every generated phase between two real frames at once (up to three:
-// 4x's 1/4, 1/2 and 3/4), as six compute kernels:
+// 4x's 1/4, 1/2 and 3/4), as seven compute kernels:
 //
 // 1. splat_depth: each thread reads one pixel of the newest frame and the same pixel of the
 //    previous frame once, and lands each in every phase (atomic min on the depth bits);
@@ -12,7 +12,10 @@
 // 5. composite: only pixels under the HUD do work. The UI is a layer with its own alpha, or the
 //    newest frame with the UI composited over the colour (uiComposited), where the UI is every
 //    pixel that differs from the colour.
-// clear empties the depth and index planes once, before the first frame.
+// clear empties the depth and index planes once, before the first frame. read_depth runs first
+// on every frame whose depth is a depth format (D3DMetal's is Depth32Float_Stencil8), which a
+// kernel can read only as depth2d: it copies the depth into the generator's own R32Float texture,
+// which the other kernels read as kCurDepth.
 //
 // Motion vectors point from a pixel to where it was in the previous frame; scaled by mvScale to
 // pixels. The CPU model in cuvee-d3dmetal's model.rs mirrors every kernel; a change here changes
@@ -33,8 +36,9 @@ struct Args {
     uint uiComposited;  // 1 when the UI texture is the UI composited over the newest colour
 };
 
-/// Texture indexes: the six inputs, the UI, then up to three phase outputs.
-enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0 };
+/// Texture indexes: the six inputs, the UI, up to three phase outputs, then the game's depth when
+/// a depth format, which only read_depth reads.
+enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3 };
 /// Buffer indexes: the arguments, then the planes. `best` and `index` hold two planes per phase
 /// (phase * 2 + 0: from the newest frame, + 1: from the previous one), each width * height uints:
 /// the nearest depth landing on a pixel, as float bits, and which source pixel won; kEmpty where
@@ -80,6 +84,13 @@ static void store(Out o0, Out o1, Out o2, uint i, uint2 q, float4 c) {
     if (i == 0) o0.write(c, q);
     else if (i == 1) o1.write(c, q);
     else o2.write(c, q);
+}
+
+// Copies the game's depth, a depth format, into the generator's own R32Float texture.
+kernel void read_depth(constant Args& a [[buffer(kArgs)]], depth2d<float, access::read> game [[texture(kGameDepth)]],
+                       texture2d<float, access::write> depth [[texture(kCurDepth)]], uint2 p [[thread_position_in_grid]]) {
+    if (!inside(a, int2(p))) return;
+    depth.write(float4(game.read(p)), p);
 }
 
 // Empties every depth and index plane once; afterwards the resolve keeps them empty.
