@@ -1,9 +1,10 @@
 //! What pacing reads from the game's Reflex calls: each real frame's
 //! content time and the frame whose present comes next from
-//! `SetLatencyMarker`, and the game's frame cap from
+//! `SetLatencyMarker`, and the game's Reflex mode and frame cap from
 //! `SetSleepMode`. Both calls still go to D3DMetal; pacing only reads
 //! their arguments. `Sleep` goes to D3DMetal too, which returns at once,
-//! and then holds the game ([`sleep`](super::sleep)).
+//! and then holds the game ([`sleep`](super::sleep)). `GetSleepStatus`
+//! is answered here, from what the game set.
 //!
 //! `SetReflexSync`, which Streamline also calls with frame generation,
 //! is not read: D3DMetal does not have it, and of its private struct only
@@ -11,6 +12,8 @@
 //! tells pacing.
 
 use std::collections::VecDeque;
+
+use crate::nvapi::{Refusal, check_version};
 
 #[cfg(test)]
 mod tests;
@@ -21,13 +24,16 @@ pub const SET_LATENCY_MARKER: u32 = 0xd998_4c05;
 pub const SET_SLEEP_MODE: u32 = 0xac1c_a9e0;
 /// `NvAPI_D3D_Sleep`'s interface id.
 pub const SLEEP: u32 = 0x852c_d1d2;
+/// `NvAPI_D3D_GetSleepStatus`'s interface id.
+pub const GET_SLEEP_STATUS: u32 = 0xaef9_6ca1;
 
 /// Bytes of `NV_LATENCY_MARKER_PARAMS` pacing reads: version, frame id
 /// at 8 and marker type at 16.
 pub const MARKER_BYTES: usize = 20;
-/// Bytes of `NV_SET_SLEEP_MODE_PARAMS` pacing reads: version, and the
-/// minimum interval in microseconds at 8.
-pub const SLEEP_BYTES: usize = 12;
+/// Bytes of `NV_SET_SLEEP_MODE_PARAMS` pacing reads: version, low latency
+/// mode at 4, Boost at 5, the minimum interval in microseconds at 8, and
+/// whether markers may be used to optimise at 12.
+pub const SLEEP_BYTES: usize = 13;
 
 /// The struct version both calls' first version has, in the high half of
 /// the version word (its low half is the struct's size).
@@ -69,17 +75,83 @@ pub fn marker(bytes: &[u8; MARKER_BYTES]) -> Marker {
     }
 }
 
-/// The frame rate a `SetSleepMode` caps the game at: `Some(None)` for no
-/// cap, and None for a struct pacing does not know, after which the cap it
-/// had is kept.
-pub fn sleep_cap(bytes: &[u8; SLEEP_BYTES]) -> Option<Option<f64>> {
+/// What a `SetSleepMode` asks for: the game's Reflex menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SleepMode {
+    /// Reflex's low latency mode is on (On, or Boost with `boost`).
+    pub low_latency: bool,
+    /// Boost: on a PC, the GPU's clocks are held high as well.
+    pub boost: bool,
+    /// The least time between frames' starts, in microseconds; 0 for no
+    /// cap.
+    pub interval_us: u32,
+    /// Whether latency markers may be used to optimise.
+    pub use_markers: bool,
+}
+
+impl SleepMode {
+    /// The frame rate the mode caps the game at, None for no cap.
+    pub fn cap(&self) -> Option<f64> {
+        (self.interval_us > 0).then(|| MICROS / f64::from(self.interval_us))
+    }
+}
+
+/// Reads a `SetSleepMode`'s parameters: None for a struct pacing does not
+/// know, after which the mode it had is kept.
+pub fn sleep_mode(bytes: &[u8; SLEEP_BYTES]) -> Option<SleepMode> {
     let version = u32_at(bytes, 0);
     let size = (version & 0xffff) as usize;
     if version >> 16 != VERSION_1 || size < SLEEP_BYTES {
         return None;
     }
-    let interval_us = u32_at(bytes, 8);
-    Some((interval_us > 0).then(|| MICROS / f64::from(interval_us)))
+    Some(SleepMode {
+        low_latency: bytes[4] != 0,
+        boost: bytes[5] != 0,
+        interval_us: u32_at(bytes, 8),
+        use_markers: bytes[12] != 0,
+    })
+}
+
+/// `NV_GET_SLEEP_STATUS_PARAMS_V1`, laid out as NVIDIA's `nvapi.h` has it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SleepStatusParams {
+    pub version: u32,
+    pub low_latency_mode: u8,
+    pub fullscreen_vrr: u8,
+    pub control_panel_vsync: u8,
+    pub sleep_interval_us: u32,
+    pub use_game_sleep: u8,
+    pub reserved: [u8; 121],
+}
+
+/// What `GetSleepStatus` reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SleepStatus {
+    /// The mode the game last set, None before it set one.
+    pub mode: Option<SleepMode>,
+    /// Whether the window's screen varies its refresh (VRR).
+    pub vrr: bool,
+    /// Whether the game calls `Sleep`.
+    pub game_sleep: bool,
+}
+
+/// Fills a `GetSleepStatus`'s parameters with `status`. The sleep
+/// interval reported is the one the game set; no control panel forces
+/// V-Sync on a Mac. The reserved bytes are left as the game gave them.
+///
+/// # Errors
+///
+/// For a struct of another version.
+pub fn sleep_status(params: &mut SleepStatusParams, status: SleepStatus) -> Result<(), Refusal> {
+    check_version::<SleepStatusParams>(params.version)?;
+    let mode = status.mode.unwrap_or_default();
+    params.low_latency_mode = mode.low_latency.into();
+    params.fullscreen_vrr = status.vrr.into();
+    params.control_panel_vsync = 0;
+    params.sleep_interval_us = mode.interval_us;
+    params.use_game_sleep = status.game_sleep.into();
+    Ok(())
 }
 
 /// Microseconds in a second.

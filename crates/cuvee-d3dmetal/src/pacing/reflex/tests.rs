@@ -22,6 +22,25 @@ fn sleep_bytes(version: u32, interval_us: u32) -> [u8; SLEEP_BYTES] {
     bytes
 }
 
+/// A `GetSleepStatus` struct as a game passes it: version set, the rest
+/// zero but for a reserved byte the answer must not touch.
+fn status_params(version: u32) -> SleepStatusParams {
+    let mut reserved = [0; 121];
+    reserved[0] = 0x5a;
+    SleepStatusParams {
+        version,
+        low_latency_mode: 0,
+        fullscreen_vrr: 0,
+        control_panel_vsync: 0x77,
+        sleep_interval_us: 0,
+        use_game_sleep: 0,
+        reserved,
+    }
+}
+
+/// `NV_GET_SLEEP_STATUS_PARAMS_V1`: 136 bytes, version 1.
+const STATUS_V1: u32 = 136 | 1 << 16;
+
 #[test]
 fn a_simulation_start_gives_its_frames_content_time() {
     let frame = 0x0102_0304_0506_0708;
@@ -62,7 +81,7 @@ fn a_marker_struct_of_another_version_or_too_small_is_not_read() {
 
 #[test]
 fn a_sleep_mode_interval_is_the_cap_it_sets() {
-    let Some(Some(rate)) = sleep_cap(&sleep_bytes(SLEEP_V1, 8_333)) else {
+    let Some(rate) = sleep_mode(&sleep_bytes(SLEEP_V1, 8_333)).and_then(|m| m.cap()) else {
         panic!("a cap of 8333 us was not read");
     };
     assert!((rate - 120.0).abs() < 0.01, "{rate}");
@@ -70,16 +89,111 @@ fn a_sleep_mode_interval_is_the_cap_it_sets() {
 
 #[test]
 fn a_sleep_mode_without_an_interval_has_no_cap() {
-    assert_eq!(sleep_cap(&sleep_bytes(SLEEP_V1, 0)), Some(None));
+    let mode = sleep_mode(&sleep_bytes(SLEEP_V1, 0));
+    assert_eq!(mode.map(|m| m.cap()), Some(None));
+}
+
+#[test]
+fn a_sleep_mode_reads_each_switch_of_the_reflex_menu() {
+    let mut bytes = sleep_bytes(SLEEP_V1, 0);
+    bytes[4] = 0;
+    let off = SleepMode::default();
+    assert_eq!(sleep_mode(&bytes), Some(off));
+    bytes[4] = 1;
+    let on = SleepMode {
+        low_latency: true,
+        ..off
+    };
+    assert_eq!(sleep_mode(&bytes), Some(on));
+    bytes[5] = 1;
+    let boost = SleepMode { boost: true, ..on };
+    assert_eq!(sleep_mode(&bytes), Some(boost));
+    bytes[12] = 1;
+    assert_eq!(
+        sleep_mode(&bytes),
+        Some(SleepMode {
+            use_markers: true,
+            ..boost
+        })
+    );
 }
 
 #[test]
 fn a_sleep_mode_struct_of_another_version_or_too_small_is_not_read() {
-    assert_eq!(sleep_cap(&sleep_bytes(44 | 2 << 16, 8_333)), None);
-    assert_eq!(sleep_cap(&sleep_bytes(8 | 1 << 16, 8_333)), None);
-    assert!(
-        sleep_cap(&sleep_bytes(SLEEP_BYTES as u32 | 1 << 16, 8_333)).is_some_and(|c| c.is_some())
+    assert_eq!(sleep_mode(&sleep_bytes(44 | 2 << 16, 8_333)), None);
+    assert_eq!(sleep_mode(&sleep_bytes(8 | 1 << 16, 8_333)), None);
+    assert!(sleep_mode(&sleep_bytes(SLEEP_BYTES as u32 | 1 << 16, 8_333)).is_some());
+}
+
+#[test]
+fn the_sleep_status_struct_is_nvapis() {
+    assert_eq!(crate::nvapi::version::<SleepStatusParams>(), STATUS_V1);
+}
+
+#[test]
+fn the_sleep_status_reports_the_mode_the_game_set() {
+    let mut params = status_params(STATUS_V1);
+    let mode = SleepMode {
+        low_latency: true,
+        boost: true,
+        interval_us: 8_333,
+        use_markers: true,
+    };
+    let status = SleepStatus {
+        mode: Some(mode),
+        vrr: true,
+        game_sleep: true,
+    };
+    assert_eq!(sleep_status(&mut params, status), Ok(()));
+    assert_eq!(
+        (
+            params.low_latency_mode,
+            params.fullscreen_vrr,
+            params.control_panel_vsync,
+            params.sleep_interval_us,
+            params.use_game_sleep,
+            params.reserved[0],
+        ),
+        (1, 1, 0, 8_333, 1, 0x5a)
     );
+}
+
+#[test]
+fn the_sleep_status_before_a_mode_is_set_reports_reflex_off() {
+    let mut params = status_params(STATUS_V1);
+    params.low_latency_mode = 1;
+    params.sleep_interval_us = 99;
+    params.use_game_sleep = 1;
+    assert_eq!(sleep_status(&mut params, SleepStatus::default()), Ok(()));
+    assert_eq!(
+        (
+            params.low_latency_mode,
+            params.fullscreen_vrr,
+            params.sleep_interval_us,
+            params.use_game_sleep,
+        ),
+        (0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn a_sleep_status_struct_of_another_version_is_refused_untouched() {
+    for version in [136 | 2 << 16, 132 | 1 << 16] {
+        let mut params = status_params(version);
+        let status = SleepStatus {
+            game_sleep: true,
+            ..SleepStatus::default()
+        };
+        let refused = sleep_status(&mut params, status);
+        assert_eq!(
+            refused.map_err(|r| r.status),
+            Err(crate::nvapi::Status::INCOMPATIBLE_STRUCT_VERSION)
+        );
+        assert_eq!(
+            (params.use_game_sleep, params.control_panel_vsync),
+            (0, 0x77)
+        );
+    }
 }
 
 /// Starts recorded with these frame ids.

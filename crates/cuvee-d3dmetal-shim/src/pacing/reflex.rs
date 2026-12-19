@@ -1,7 +1,8 @@
 //! `SetLatencyMarker` and `SetSleepMode`, read on their way to D3DMetal:
-//! each real frame's content time and the game's frame cap, for pacing.
-//! `Sleep` after D3DMetal's, which returns at once: the game is held there
-//! until its next frame may begin.
+//! each real frame's content time and the game's Reflex mode and frame
+//! cap, for pacing. `Sleep` after D3DMetal's, which returns at once: the
+//! game is held there until its next frame may begin. `GetSleepStatus`
+//! is answered here, from what the game set.
 //!
 //! Both run on the game's thread, so they only add to a short list under
 //! a lock of their own; D3DMetal's thread takes it into the pacers.
@@ -9,15 +10,17 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use cuvee_d3dmetal::nvapi::Status;
+use cuvee_d3dmetal::nvapi::{Status, check_version};
 use cuvee_d3dmetal::pacing::reflex::{
-    MARKER_BYTES, MOST_STARTS, Marker, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP, SLEEP_BYTES,
-    Starts, marker, sleep_cap,
+    GET_SLEEP_STATUS, MARKER_BYTES, MOST_STARTS, Marker, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP,
+    SLEEP_BYTES, SleepMode, SleepStatus, SleepStatusParams, Starts, marker, sleep_mode,
+    sleep_status,
 };
 
-use super::clock;
 use super::lock::Lock;
+use super::{clock, screen};
 use crate::apple;
 
 /// Content times kept until D3DMetal's thread takes them: a few frames'
@@ -69,6 +72,15 @@ pub(super) struct Told {
     pub(super) cap: Option<Option<f64>>,
 }
 
+/// The Reflex mode the game last set, None before it set one.
+fn mode() -> &'static Lock<Option<SleepMode>> {
+    static MODE_SET: OnceLock<Lock<Option<SleepMode>>> = OnceLock::new();
+    MODE_SET.get_or_init(|| Lock::new(None))
+}
+
+/// Whether the game has called `Sleep`.
+static SLEPT: AtomicBool = AtomicBool::new(false);
+
 fn told() -> &'static Lock<Told> {
     static TOLD: OnceLock<Lock<Told>> = OnceLock::new();
     TOLD.get_or_init(|| Lock::new(Told::default()))
@@ -90,14 +102,22 @@ windows! {
     type Wait = fn(*mut c_void) -> Status;
 }
 
+windows! {
+    /// The type of `GetSleepStatus`: a device and the struct it fills.
+    type Report = fn(*mut c_void, *mut SleepStatusParams) -> Status;
+}
+
 static MARKER: OnceLock<Call> = OnceLock::new();
 static MODE: OnceLock<Call> = OnceLock::new();
 static WAIT: OnceLock<Wait> = OnceLock::new();
 
-/// Pacing's function for NVAPI's `id`, when it reads that call: one that
-/// passes the call to D3DMetal's. None when it does not read it, or
-/// D3DMetal has no such function.
+/// Pacing's function for NVAPI's `id`, when it reads or answers that
+/// call: its own answer, or one that passes the call to D3DMetal's. None
+/// when it does neither, or D3DMetal has no function to pass it to.
 pub(super) fn function(id: u32) -> Option<*mut c_void> {
+    if id == GET_SLEEP_STATUS {
+        return Some((get_sleep_status as Report as *const ()).cast_mut().cast());
+    }
     if !matches!(id, SET_LATENCY_MARKER | SET_SLEEP_MODE | SLEEP) {
         return None;
     }
@@ -178,7 +198,8 @@ windows! {
 }
 
 windows! {
-    /// Records the game's frame cap, then D3DMetal's call.
+    /// Records the game's Reflex mode and frame cap, then D3DMetal's
+    /// call.
     ///
     /// # Safety
     ///
@@ -186,9 +207,10 @@ windows! {
     fn set_sleep_mode(device: *mut c_void, params: *const u8) -> Status {
         // SAFETY: the game's own argument, as NVAPI defines it.
         if let Some(bytes) = unsafe { read::<SLEEP_BYTES>(params) }
-            && let Some(cap) = sleep_cap(&bytes)
+            && let Some(set) = sleep_mode(&bytes)
         {
-            told().lock().cap = Some(cap);
+            *mode().lock() = Some(set);
+            told().lock().cap = Some(set.cap());
         }
         match MODE.get() {
             // SAFETY: D3DMetal's function, with the game's arguments.
@@ -211,7 +233,41 @@ windows! {
             Some(theirs) => unsafe { theirs(device) },
             None => Status::ERROR,
         };
+        SLEPT.store(true, Ordering::Relaxed);
         super::sleep(clock::now());
         status
+    }
+}
+
+windows! {
+    /// Reports the Reflex mode the game set, whether it calls `Sleep`, and
+    /// whether its screen varies its refresh. D3DMetal's answers nothing
+    /// the game set.
+    ///
+    /// # Safety
+    ///
+    /// As for NVAPI's `D3D_GetSleepStatus`.
+    fn get_sleep_status(_device: *mut c_void, params: *mut SleepStatusParams) -> Status {
+        if params.is_null() {
+            return Status::INVALID_POINTER;
+        }
+        // SAFETY: every NVAPI parameters struct starts with its version
+        // word, which may be read before the version is known.
+        let version = unsafe { params.cast::<u32>().read_unaligned() };
+        if let Err(refusal) = check_version::<SleepStatusParams>(version) {
+            return refusal.status;
+        }
+        let status = SleepStatus {
+            mode: *mode().lock(),
+            vrr: screen::varies(),
+            game_sleep: SLEPT.load(Ordering::Relaxed),
+        };
+        // SAFETY: the version says the game's struct is
+        // `NV_GET_SLEEP_STATUS_PARAMS_V1`, which `SleepStatusParams` lays
+        // out, and the game owns it for the call.
+        match sleep_status(unsafe { &mut *params }, status) {
+            Ok(()) => Status::OK,
+            Err(refusal) => refusal.status,
+        }
     }
 }

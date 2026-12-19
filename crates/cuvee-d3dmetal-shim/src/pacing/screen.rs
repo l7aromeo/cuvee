@@ -30,6 +30,8 @@ const FIXED_WITHIN: f64 = 1e-6;
 static REFRESH: AtomicU64 = AtomicU64::new(0);
 /// When the last look was sent, as `f64` bits.
 static ASKED: AtomicU64 = AtomicU64::new(0);
+/// Whether the window's screen varies its refresh (VRR), as last seen.
+static VARIES: AtomicBool = AtomicBool::new(false);
 /// Whether a look is on the main queue.
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// The last line said about the screen, so a change is said once.
@@ -39,6 +41,12 @@ static SAID: Mutex<String> = Mutex::new(String::new());
 pub(super) fn refresh() -> Option<f64> {
     let refresh = f64::from_bits(REFRESH.load(Ordering::Relaxed));
     (refresh > 0.0).then_some(refresh)
+}
+
+/// Whether the window's screen varies its refresh (VRR); false while the
+/// screen is not known.
+pub(super) fn varies() -> bool {
+    VARIES.load(Ordering::Relaxed)
 }
 
 /// The layer, handed to the main queue.
@@ -89,6 +97,7 @@ fn look(layer: &CAMetalLayer) {
         0.0
     };
     REFRESH.store(refresh.to_bits(), Ordering::Relaxed);
+    VARIES.store(screen.is_some() && !fixed, Ordering::Relaxed);
     let line = match (screen.is_some(), fixed) {
         (false, _) => {
             "pacing: the window's screen is not known yet; frames are shown as they come".to_owned()
