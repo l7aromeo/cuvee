@@ -17,9 +17,10 @@
 mod tests;
 
 use super::fifo::Fifo;
+use super::lead::Lead;
 use super::meter::{Decision, Meter, What};
 use super::ring::MOST_SLOTS;
-use super::{COPY_LEAD, refresh_or_default};
+use super::{copy_start, refresh_or_default};
 
 /// Scheduled frames in a row shown with presentedTime 0 after which the
 /// window counts as covered: a whole ring at 8x ([`MOST_SLOTS`]), so a few
@@ -65,8 +66,8 @@ impl Mode {
 pub enum Fate {
     /// Copy it out and present it as soon as it is rendered.
     CopyNow,
-    /// Copy it out at `copy_at`, a refresh and [`COPY_LEAD`] before the
-    /// refresh at `slot` it is to be shown at.
+    /// Copy it out at `copy_at`, its lead ([`Lead`]) before the refresh at
+    /// `slot` it is to be shown at.
     CopyAt { copy_at: f64, slot: f64 },
 }
 
@@ -75,6 +76,7 @@ pub enum Fate {
 pub struct Pacer {
     meter: Meter,
     fifo: Fifo,
+    lead: Lead,
     interval: u32,
     screen: Option<f64>,
     mode: Mode,
@@ -92,7 +94,31 @@ impl Pacer {
         self.screen = screen_refresh;
         let refresh = screen_refresh.unwrap_or(0.0);
         self.meter.display(refresh);
-        self.fifo.display(refresh, COPY_LEAD);
+        self.fifo.display(refresh);
+        self.lead_changed();
+    }
+
+    /// A scheduled copy-out took `seconds`, from its start to the GPU's
+    /// end: later ones start as far ahead as the slowest needs.
+    pub fn copied(&mut self, seconds: f64) {
+        self.lead.copied(seconds);
+        self.lead_changed();
+    }
+
+    /// How far before its slot a copy-out starts, in seconds.
+    pub fn ahead(&self) -> f64 {
+        self.lead.ahead(refresh_or_default(self.screen))
+    }
+
+    /// The copy-outs' lead and whether they need more than a lead may be.
+    pub fn lead(&self) -> &Lead {
+        &self.lead
+    }
+
+    fn lead_changed(&mut self) {
+        let ahead = self.ahead();
+        self.meter.set_ahead(ahead);
+        self.fifo.set_ahead(ahead);
     }
 
     /// The game's present interval: 0 without vsync.
@@ -152,8 +178,8 @@ impl Pacer {
             return (Fate::CopyNow, self.meter.pass());
         }
         let decision = self.meter.present(now);
-        let refresh = refresh_or_default(self.screen);
-        let fate = settle(decision, &mut self.fifo, self.interval, now, refresh);
+        let ahead = self.ahead();
+        let fate = settle(decision, &mut self.fifo, self.interval, now, ahead);
         (fate, decision)
     }
 
@@ -231,8 +257,8 @@ impl Pacer {
 }
 
 /// The fate of a frame the meter decided on at `now`, with the queue at
-/// `interval` and slots of `refresh`.
-fn settle(decision: Decision, fifo: &mut Fifo, interval: u32, now: f64, refresh: f64) -> Fate {
+/// `interval` and copy-outs `ahead` of their slots.
+fn settle(decision: Decision, fifo: &mut Fifo, interval: u32, now: f64, ahead: f64) -> Fate {
     let mut what = decision.what;
     if interval >= 1 {
         let unpaced = match what {
@@ -242,14 +268,14 @@ fn settle(decision: Decision, fifo: &mut Fifo, interval: u32, now: f64, refresh:
             }
             What::PassThrough => true,
         };
-        if unpaced && let Some(at) = fifo.place(now + refresh + COPY_LEAD, interval) {
+        if unpaced && let Some(at) = fifo.place(now + ahead, interval) {
             what = What::PresentAt(at);
         }
     }
     match what {
         What::PassThrough => Fate::CopyNow,
         What::PresentAt(slot) => Fate::CopyAt {
-            copy_at: slot - refresh - COPY_LEAD,
+            copy_at: copy_start(slot, ahead),
             slot,
         },
     }

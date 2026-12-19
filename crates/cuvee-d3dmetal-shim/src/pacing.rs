@@ -74,6 +74,8 @@ struct Layer {
     /// What the trace last said of this layer's pacing, so a change is
     /// said once.
     said: Option<Said>,
+    /// The copy-outs' lead last said, so a change is said once.
+    told_ahead: Option<f64>,
 }
 
 /// Whether pacing holds a layer's game, and why not.
@@ -323,7 +325,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     let screen = screen::refresh();
     let l = state.layer(key)?;
     l.pacer.display(screen);
-    l.pacer.set_interval(u32::from(layer.displaySyncEnabled()));
+    keep(layer, mode);
     let said = Said::of(&l.pacer, screen);
     if l.said != Some(said) {
         l.said = Some(said);
@@ -410,6 +412,35 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     }
 }
 
+/// Sets what pacing needs of `layer`, before each frame, as D3DMetal or
+/// Wine may remake or reset the layer (a resize, a change to or from full
+/// screen): copyable (`framebufferOnly` NO), and in paced mode its vsync
+/// on. With vsync off, as D3DMetal leaves it, a window in front of all
+/// others flips each copy-out as soon as it is done, mid-scan-out: 290 of
+/// 743 frames were shown off the refresh in a traced run at 144 Hz, torn
+/// and out of their slots. Uncapped keeps D3DMetal's vsync.
+fn keep(layer: &CAMetalLayer, mode: Mode) {
+    if layer.framebufferOnly() {
+        layer.setFramebufferOnly(false);
+        log::count(
+            &COPYABLE,
+            format_args!("pacing: a layer made copyable again: something reset it"),
+        );
+    }
+    if mode == Mode::Paced && !layer.displaySyncEnabled() {
+        layer.setDisplaySyncEnabled(true);
+        log::count(
+            &SYNCED,
+            format_args!("pacing: the layer's vsync turned on, so each frame flips on its refresh"),
+        );
+    }
+}
+
+/// How often [`keep`] changed a layer, told now and then: vsync turned on
+/// more than once a layer, or copyable again, means something resets it.
+static COPYABLE: Tally = Tally::new();
+static SYNCED: Tally = Tally::new();
+
 /// A layer seen for the first time: its device, a queue of Cuvee's, the
 /// usage a real drawable's texture has, and the layer made copyable. Only
 /// `framebufferOnly` changes: the layer's format, colour space and EDR
@@ -446,6 +477,7 @@ fn add(layer: &CAMetalLayer, key: usize, mode: Mode) -> Option<Layer> {
         worst_real: 0.0,
         failed: None,
         said: None,
+        told_ahead: None,
     })
 }
 
@@ -483,16 +515,17 @@ fn slot_drawable(
     )))
 }
 
-/// D3DMetal presented `frame` at `now`: its fate and the pacer's
-/// decision, or None when the ring no longer holds it (a second present,
-/// or a ring rebuilt since).
-fn presented(frame: &Frame, now: f64) -> Option<(Fate, Decision)> {
+/// D3DMetal presented `frame` at `now`, with the game's present `interval`
+/// (0 without vsync): its fate and the pacer's decision, or None when the
+/// ring no longer holds it (a second present, or a ring rebuilt since).
+fn presented(frame: &Frame, now: f64, interval: u32) -> Option<(Fate, Decision)> {
     let mut state = shared().state.lock();
     state.drain();
     let l = state.layer(frame.key)?;
     if !l.ring.presented(frame.used) {
         return None;
     }
+    l.pacer.set_interval(interval);
     let (fate, decision) = l.pacer.present(now);
     if decision.real
         && let Some(content) = l.pacer.meter().current()
@@ -502,22 +535,36 @@ fn presented(frame: &Frame, now: f64) -> Option<(Fate, Decision)> {
     Some((fate, decision))
 }
 
-/// A copy of a frame reached the display at `at` (0: never shown);
-/// `scheduled` when the presenter placed it, `content` the real frame's
+/// A copy of a frame reached the display at `at` (0: never shown); `slot`
+/// the refresh the presenter placed it at, `content` the real frame's
 /// content time when it was one.
-fn shown(key: usize, at: f64, scheduled: bool, content: Option<f64>) {
+fn shown(key: usize, at: f64, slot: Option<f64>, content: Option<f64>) {
     let mut state = shared().state.lock();
     let Some(l) = state.layer(key) else {
         return;
     };
-    l.pacer.shown(at, scheduled);
-    if let Some(content) = content
-        && at > 0.0
-        && at - content > l.worst_real + WORSE_BY
-    {
-        l.worst_real = at - content;
-        let worst = l.worst_real;
-        drop(state);
+    l.pacer.shown(at, slot.is_some());
+    let refresh = l.pacer.meter().refresh();
+    let off = slot
+        .map(|slot| at - slot)
+        .filter(|off| at > 0.0 && off.abs() > OFF_SLOT * refresh);
+    let worst = content
+        .map(|content| at - content)
+        .filter(|delay| at > 0.0 && *delay > l.worst_real + WORSE_BY);
+    if let Some(worst) = worst {
+        l.worst_real = worst;
+    }
+    drop(state);
+    if let Some(off) = off {
+        log::count(
+            &OFF,
+            format_args!(
+                "pacing: a frame was shown {:+.2} ms from its refresh",
+                off * 1e3
+            ),
+        );
+    }
+    if let Some(worst) = worst {
         let (late, backlogged) = thread::lateness();
         log::say(format_args!(
             "pacing: worst real frame delay so far {:.1} ms, content to display \
@@ -527,6 +574,60 @@ fn shown(key: usize, at: f64, scheduled: bool, content: Option<f64>) {
         ));
     }
 }
+
+/// A scheduled copy-out for the refresh at `slot` took `took` seconds and
+/// ended at `end`: its lead learns from it, and one that ended past its
+/// slot missed that vblank, said.
+fn copied(key: usize, took: f64, end: f64, slot: f64) {
+    let mut state = shared().state.lock();
+    let Some(l) = state.layer(key) else {
+        return;
+    };
+    l.pacer.copied(took);
+    let refresh = l.pacer.meter().refresh();
+    let ahead = l.pacer.ahead();
+    let slowest = l.pacer.lead().slowest();
+    let short = l.pacer.lead().short(refresh);
+    let told = l
+        .told_ahead
+        .is_none_or(|told| (told - ahead).abs() > LEAD_TOLD);
+    if slowest.is_some() && told {
+        l.told_ahead = Some(ahead);
+    }
+    drop(state);
+    if end > slot {
+        log::count(
+            &MISSED,
+            format_args!(
+                "pacing: a copy-out ended {:.2} ms past its refresh (it took {:.2} ms)",
+                (end - slot) * 1e3,
+                took * 1e3
+            ),
+        );
+    }
+    if let Some(slowest) = slowest.filter(|_| told) {
+        log::say(format_args!(
+            "pacing: copy-outs start {:.2} ms before their refresh, the slowest taking {:.2} ms{}",
+            ahead * 1e3,
+            slowest * 1e3,
+            if short {
+                "; more than a refresh allows, so frames flip a refresh late"
+            } else {
+                ""
+            }
+        ));
+    }
+}
+
+/// A change in the copy-outs' lead, in seconds, worth saying again.
+const LEAD_TOLD: f64 = 0.000_25;
+static MISSED: Tally = Tally::new();
+
+/// How far from its slot, in refreshes, a scheduled frame may be shown
+/// before it is told: further is another refresh or between two, a frame
+/// out of its place on screen.
+const OFF_SLOT: f64 = 0.25;
+static OFF: Tally = Tally::new();
 
 /// `frame`'s copy-out or discard is committed: its slot is free.
 fn release(frame: &Frame) {

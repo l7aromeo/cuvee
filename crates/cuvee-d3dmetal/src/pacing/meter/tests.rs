@@ -175,7 +175,10 @@ fn run(stages: &[Stage], ring: usize, anchored: bool) -> Run {
             // the earliest, puts it.
             if let Some(at) = real_slot
                 && n > 0
-                && at > (t + m.delay()).max(now + LEAD) + REFRESH + 1e-9
+                && at
+                    > (t + m.delay()).max(now + crate::pacing::lead::FIRST_LEAD * REFRESH)
+                        + REFRESH
+                        + 1e-9
             {
                 r.real_pushed += 1;
             }
@@ -189,8 +192,8 @@ fn run(stages: &[Stage], ring: usize, anchored: bool) -> Run {
     r.seconds = t - 1.0;
     r.overflow = m.overflow();
     r.most_in_ring = m.most_in_ring();
-    // The presenter holds a drawable from a refresh before its slot until
-    // the slot.
+    // The presenter holds a drawable from its copy-out, at most a refresh
+    // before its slot (the longest lead), until the slot.
     let mut edges: Vec<(f64, i32)> = shown_times
         .iter()
         .flat_map(|&at| [(at - REFRESH, 1), (at, -1)])
@@ -408,10 +411,10 @@ fn a_full_ring_drops_nothing_and_counts_the_frames_that_found_it_full() {
     m.present(1.0 + WORK);
     m.content(2, second);
     report(&mut m, 2, Some(3));
-    // The first generated frame's slot is the next refresh: copied at once,
-    // it holds no slot. The second waits in the one slot, so the third and
-    // the real frame find it taken: the game was not held (the wait ran
-    // out), yet each still gets a refresh of its own, in order.
+    // The first generated frame waits in the one slot until its copy-out,
+    // half a refresh before its refresh, so the others find it taken: the
+    // game was not held (the wait ran out), yet each still gets a refresh
+    // of its own, in order.
     let slots: Vec<f64> = (0..4)
         .map(|_| match m.present(now).what {
             What::PresentAt(at) => at,
@@ -424,7 +427,7 @@ fn a_full_ring_drops_nothing_and_counts_the_frames_that_found_it_full() {
             .all(|w| ((w[1] - w[0]) / REFRESH - 1.0).abs() < 1e-6),
         "{slots:?}"
     );
-    assert_eq!(m.overflow(), 2, "the third and the real frame");
+    assert_eq!(m.overflow(), 3, "the second, the third and the real frame");
     assert_eq!(m.pending(), 4);
 }
 
@@ -664,10 +667,21 @@ fn slot_of(d: Decision) -> Option<f64> {
 }
 
 #[test]
-fn a_refresh_closer_than_the_lead_is_missed() {
-    // 1.03 is 0.5 ms away, under LEAD: the first refresh it can make is 1.04.
+fn a_refresh_whose_copy_out_has_begun_is_missed() {
+    // 1.03's copy-out began at 1.025, half a refresh before it: the first
+    // refresh a present at 1.026 can make is 1.04.
     let mut m = on_100_hz(3, 1.02);
-    assert_eq!(slot_of(m.present(1.0295)), Some(1.04));
+    assert_eq!(slot_of(m.present(1.026)), Some(1.04));
+    let mut m = on_100_hz(3, 1.02);
+    assert_eq!(
+        slot_of(m.present(1.024)),
+        Some(1.03),
+        "1.03's copy-out is ahead"
+    );
+    // A measured lead of 7 ms: 1.03's copy-out began at 1.023.
+    let mut m = on_100_hz(3, 1.02);
+    m.set_ahead(0.007);
+    assert_eq!(slot_of(m.present(1.024)), Some(1.04));
 }
 
 #[test]
@@ -682,8 +696,8 @@ fn every_frame_of_a_late_batch_keeps_a_refresh_and_the_real_frame_goes_last() {
 
 #[test]
 fn the_game_is_held_once_a_batch_waits_in_the_ring() {
-    // 3x due at once on 100 Hz: three frames wait (copied out at 1.03,
-    // 1.04, 1.05); the next may go once the first copy-out leaves room.
+    // 3x due at once on 100 Hz: three frames wait (copied out at 1.035,
+    // 1.045, 1.055); the next may go once the first copy-out leaves room.
     let mut m = on_100_hz(2, 1.02);
     m.set_ring(4);
     assert_eq!(m.room_at(1.0295), 1.0295, "room for the batch");
@@ -691,14 +705,14 @@ fn the_game_is_held_once_a_batch_waits_in_the_ring() {
         m.present(1.0295);
     }
     let room = m.room_at(1.0295);
-    assert!((room - 1.03).abs() < 1e-9, "{room}");
-    assert_eq!(m.room_at(1.031), 1.031, "room after the first copy-out");
+    assert!((room - 1.035).abs() < 1e-9, "{room}");
+    assert_eq!(m.room_at(1.036), 1.036, "room after the first copy-out");
     // A ring smaller than the batch holds the game at its own size.
     let mut m = on_100_hz(2, 1.02);
     m.set_ring(2);
     m.present(1.0295);
     m.present(1.0295);
-    assert!((m.room_at(1.0295) - 1.03).abs() < 1e-9);
+    assert!((m.room_at(1.0295) - 1.035).abs() < 1e-9);
 }
 
 #[test]

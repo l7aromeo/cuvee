@@ -14,9 +14,9 @@
 //! To present a frame at its refresh, the library owns the drawable it
 //! presents. D3DMetal renders into one of the library's own textures
 //! ([`ring`]); at D3DMetal's present the frame's fate is decided
-//! ([`decide`]), and a refresh before its slot the presenter thread
-//! ([`presenter`]) takes a drawable of Core Animation's, copies the frame
-//! in and presents it at once.
+//! ([`decide`]), and shortly before its slot ([`lead`]) the presenter
+//! thread ([`presenter`]) takes a drawable of Core Animation's, copies the
+//! frame in and presents it at once.
 //!
 //! The ring holds at most [`ring::MOST_RING_BYTES`], about 600 MB: 8x at
 //! 4K HDR. A layer that would need more gets Core Animation's own
@@ -37,6 +37,7 @@
 pub mod decide;
 pub mod fifo;
 pub mod handoff;
+pub mod lead;
 pub mod meter;
 pub mod presenter;
 pub mod reflex;
@@ -46,15 +47,16 @@ mod sim;
 
 pub use decide::{Fate, Pacer};
 
-/// How far before its slot's refresh a scheduled frame's copy-out starts,
-/// beyond one refresh: the time to acquire a drawable and copy the frame
-/// (0.16 to 0.22 ms at 1440p 8-bit, measured on an M4 Pro).
+/// When the copy-out of a frame for the refresh at `slot` starts, `ahead`
+/// seconds before it ([`lead`]).
 ///
 /// The copy-out is presented at once, never for a time: Core Animation
 /// shows a drawable presented for a time one refresh after the refresh
 /// asked for, whatever the time, while one presented at once reaches the
 /// display at the next refresh.
-pub const COPY_LEAD: f64 = 0.0005;
+pub fn copy_start(slot: f64, ahead: f64) -> f64 {
+    slot - ahead
+}
 
 /// The refresh used while no screen is known yet: 60 Hz, the slowest
 /// display a Mac drives.
@@ -96,6 +98,11 @@ pub fn refresh_or_default(screen: Option<f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_out_starts_its_lead_before_its_slot() {
+        assert!((copy_start(1.0, 0.002) - 0.998).abs() < 1e-12);
+    }
 
     #[test]
     fn a_known_screen_gives_its_refresh() {

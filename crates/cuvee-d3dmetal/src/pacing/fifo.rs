@@ -1,18 +1,19 @@
 //! The vsync queue: what DXGI's flip-model FIFO does for a game that
-//! presents with an interval of 1 or more. D3DMetal takes the interval and
-//! ignores it, so the library does it.
+//! presents with an interval of 1 or more. D3DMetal asks the drawable for
+//! it (`presentAfterMinimumDuration:`), and the library's drawables answer
+//! by this queue.
 //!
 //! Each present gets a refresh of its own, `interval` refreshes after the
 //! one before, and a present waits while the swap chain's maximum frame
 //! latency of presents is queued. A present counts as queued until its
-//! copy-out starts, a refresh and [`COPY_LEAD`](super::COPY_LEAD) before
-//! its slot. That last stage is the library's own (Windows has none), so it
+//! copy-out starts, its lead ([`lead`](super::lead)) before its slot. That last stage is the library's own (Windows has none), so it
 //! takes no place in the game's queue, and a latency of 1 holds the display
 //! rate as it does on Windows.
 
 use std::collections::VecDeque;
 
-use super::{nearest_refresh, next_refresh};
+use super::lead::FIRST_LEAD;
+use super::{copy_start, nearest_refresh, next_refresh};
 
 #[cfg(test)]
 mod tests;
@@ -27,7 +28,8 @@ pub const MOST_LATENCY: u32 = 16;
 #[derive(Clone, Debug)]
 pub struct Fifo {
     refresh: f64,
-    lead: f64,
+    /// How long before its slot a copy-out starts.
+    ahead: f64,
     /// A time a frame reached the display: the refresh grid's phase.
     anchor: Option<f64>,
     /// The latest slot placed.
@@ -41,7 +43,7 @@ impl Default for Fifo {
     fn default() -> Self {
         Self {
             refresh: 0.0,
-            lead: 0.0,
+            ahead: 0.0,
             anchor: None,
             last: None,
             latency: DEFAULT_LATENCY,
@@ -51,12 +53,16 @@ impl Default for Fifo {
 }
 
 impl Fifo {
-    /// The display's `refresh` in seconds (0 while unknown), and `lead`:
-    /// how long before its refresh's start, beyond that one refresh, a
-    /// slot's copy-out starts.
-    pub fn display(&mut self, refresh: f64, lead: f64) {
+    /// The display's `refresh` in seconds (0 while unknown); copy-outs
+    /// start half a refresh ahead until [`Fifo::set_ahead`].
+    pub fn display(&mut self, refresh: f64) {
         self.refresh = refresh;
-        self.lead = lead;
+        self.ahead = FIRST_LEAD * refresh;
+    }
+
+    /// Copy-outs start `ahead` seconds before their slot.
+    pub fn set_ahead(&mut self, ahead: f64) {
+        self.ahead = ahead;
     }
 
     /// A drawable reached the display at `presented`; 0, a dropped one, is
@@ -107,7 +113,7 @@ impl Fifo {
     /// A slot placed by the meter: it counts as queued, and later slots
     /// follow it.
     pub fn placed(&mut self, at: f64) {
-        let copy = at - self.refresh - self.lead;
+        let copy = copy_start(at, self.ahead);
         let i = self.queued.partition_point(|&c| c <= copy);
         self.queued.insert(i, copy);
         self.last = Some(self.last.map_or(at, |last| last.max(at)));

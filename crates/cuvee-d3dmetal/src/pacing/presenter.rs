@@ -2,7 +2,7 @@
 //! for a time precisely.
 //!
 //! A scheduled frame's copy-out runs on the presenter thread at its time,
-//! a refresh and [`COPY_LEAD`](super::COPY_LEAD) before its slot. Timed
+//! its lead ([`lead`](super::lead)) before its slot. Timed
 //! waits on a condition variable wake late (up to 3.3 ms on the presenter,
 //! a steady 2 ms on D3DMetal's ordinary thread while the user was idle:
 //! timer coalescing), so a wait sleeps on the condition variable until a

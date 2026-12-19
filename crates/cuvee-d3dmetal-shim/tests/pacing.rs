@@ -394,6 +394,75 @@ fn uncapped_hands_out_core_animations_drawables() {
     );
 }
 
+/// Paced, the layer's vsync is turned on before the first frame and again
+/// whenever the layer is reset mid-run (resized, its vsync and copying
+/// set back as a remade layer has them), so every copy-out flips on a
+/// refresh.
+#[test]
+fn paced_keeps_the_layers_vsync_on_across_a_resize_and_a_reset() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    start(None);
+    let layer = layer(&device);
+    // As D3DMetal sets up its layers.
+    layer.setDisplaySyncEnabled(false);
+    let frame = |n: usize| {
+        autoreleasepool(|_| {
+            let Some(drawable) = layer.nextDrawable() else {
+                panic!("frame {n}: no drawable");
+            };
+            let drawable: &AnyObject = drawable.as_ref();
+            assert_eq!(class(drawable), PACED, "frame {n}");
+            guard(drawable, &queue);
+            present(drawable);
+        });
+    };
+    frame(0);
+    assert!(
+        layer.displaySyncEnabled(),
+        "vsync on before the first frame"
+    );
+    assert!(!layer.framebufferOnly());
+    for n in 1..FRAMES {
+        if n == FRAMES / 2 {
+            layer.setDrawableSize(CGSize::new(SIDE * 2.0, SIDE));
+            layer.setDisplaySyncEnabled(false);
+            layer.setFramebufferOnly(true);
+        }
+        frame(n);
+        assert!(layer.displaySyncEnabled(), "frame {n}");
+        assert!(!layer.framebufferOnly(), "frame {n}");
+    }
+    let lines = log::lines();
+    for told in [
+        "the layer's vsync turned on",
+        "a layer made copyable again: something reset it",
+    ] {
+        assert!(lines.iter().any(|l| l.contains(told)), "{told}: {lines:#?}");
+    }
+}
+
+/// Uncapped, the layer's vsync stays as D3DMetal set it.
+#[test]
+fn uncapped_leaves_the_layers_vsync_alone() {
+    let Some((device, _queue)) = gpu() else {
+        return;
+    };
+    start(Some("uncapped"));
+    let layer = layer(&device);
+    layer.setDisplaySyncEnabled(false);
+    for _ in 0..3 {
+        autoreleasepool(|_| {
+            let Some(drawable) = layer.nextDrawable() else {
+                panic!("no drawable");
+            };
+            present(drawable.as_ref());
+        });
+    }
+    assert!(!layer.displaySyncEnabled());
+}
+
 /// A value that names no mode is told, and pacing runs paced.
 #[test]
 fn a_mode_pacing_does_not_know_is_told_and_paced() {

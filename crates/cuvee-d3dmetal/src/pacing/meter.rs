@@ -14,8 +14,8 @@
 //! to make room was tried: at 3x on 144 Hz with a 66 a second game it
 //! dropped the second generated frame of nearly every batch, a lopsided
 //! 2x, measured in a sample scene. A scheduled frame waits in one of the ring's
-//! textures from its present until its copy-out, a refresh before its
-//! slot, so the game is held until a slot is free.
+//! textures from its present until its copy-out, shortly before its slot
+//! ([`lead`](super::lead)), so the game is held until a slot is free.
 //!
 //! The batch's count comes from the generator, which makes the frames, so
 //! it is never guessed from what Streamline announces or from the presents.
@@ -30,9 +30,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use super::lead::FIRST_LEAD;
 use super::reflex::MOST_STARTS;
 use super::ring::FEWEST_SLOTS;
-use super::{next_refresh, past};
+use super::{copy_start, next_refresh, past};
 
 #[cfg(test)]
 mod tests;
@@ -43,10 +44,6 @@ pub const WINDOW: usize = 256;
 /// Real frames whose content time is remembered, for a batch that starts a
 /// few markers after its frame's `SIMULATION_START`.
 pub const FRAMES: usize = 64;
-/// Time from the present call to the earliest refresh it can still make,
-/// in seconds: the hop to the compositor. A refresh closer than this is
-/// counted as missed.
-pub const LEAD: f64 = 0.001;
 /// How far ahead of its present call a frame may be scheduled, in batch
 /// spans on screen (generated + 1 refreshes). Steady batches need at most
 /// about 1.5 (4x at a 36 base: 40 ms of 55.6). Past it L ran away after a
@@ -86,6 +83,8 @@ pub struct Decision {
 #[derive(Clone, Debug)]
 pub struct Meter {
     refresh: f64,
+    /// How long before its slot a copy-out starts.
+    ahead: f64,
     /// A time a frame reached the display: the refresh grid's phase.
     anchor: Option<f64>,
     /// The latest slot scheduled.
@@ -135,6 +134,7 @@ impl Default for Meter {
     fn default() -> Self {
         Self {
             refresh: 0.0,
+            ahead: 0.0,
             anchor: None,
             last: None,
             ideal: None,
@@ -165,9 +165,16 @@ impl Default for Meter {
 }
 
 impl Meter {
-    /// The display's refresh in seconds; 0 while unknown.
+    /// The display's refresh in seconds (0 while unknown); copy-outs start
+    /// half a refresh ahead until [`Meter::set_ahead`].
     pub fn display(&mut self, refresh: f64) {
         self.refresh = refresh;
+        self.ahead = FIRST_LEAD * refresh;
+    }
+
+    /// Copy-outs start `ahead` seconds before their slot.
+    pub fn set_ahead(&mut self, ahead: f64) {
+        self.ahead = ahead;
     }
 
     /// Frames a second asked for, None or not above 0 for none.
@@ -449,7 +456,8 @@ impl Meter {
         } else {
             previous + (current - previous) * f64::from(index) / f64::from(generated + 1)
         };
-        let earliest = self.slot(anchor, now + LEAD);
+        // The earliest refresh whose copy-out has not begun.
+        let earliest = self.slot(anchor, now + self.ahead);
         // A frame later than the limit allows is a hitch, not the steady
         // need: it slips, and L ignores it. The limit is this count's alone,
         // so L is the new pace's.
@@ -477,7 +485,7 @@ impl Meter {
         if self.in_ring(now) >= self.ring {
             self.overflow += 1;
         }
-        self.copies.push_back(at - self.refresh);
+        self.copies.push_back(copy_start(at, self.ahead));
         self.most_in_ring = self.most_in_ring.max(self.copies.len());
         self.last = Some(at);
         self.ideal = Some(time);
@@ -485,7 +493,7 @@ impl Meter {
         decision(What::PresentAt(at))
     }
 
-    /// Frames waiting in the ring at `now`: those whose copy-out, a refresh
+    /// Frames waiting in the ring at `now`: those whose copy-out, its lead
     /// before their slot, is still ahead.
     fn in_ring(&mut self, now: f64) -> usize {
         while self.copies.front().is_some_and(|&c| c <= now) {

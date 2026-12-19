@@ -1,6 +1,5 @@
-//! The presenter thread: each scheduled frame's copy-out at its time, a
-//! refresh and [`COPY_LEAD`](cuvee_d3dmetal::pacing::COPY_LEAD) before
-//! its slot.
+//! The presenter thread: each scheduled frame's copy-out at its time, its
+//! lead ([`lead`](cuvee_d3dmetal::pacing::lead)) before its slot.
 //!
 //! It is a time-constraint thread, as Core Animation's and audio's are, so
 //! its timed waits are not coalesced with other timers. It sleeps on a

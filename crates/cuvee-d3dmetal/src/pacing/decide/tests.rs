@@ -1,4 +1,5 @@
 use super::*;
+use crate::pacing::sim::Random;
 
 /// Reports real frame `frame`'s batch as the generator does: its first
 /// encode, then one for each later generated frame.
@@ -12,6 +13,8 @@ fn report(p: &mut Pacer, frame: u64, generated: Option<u32>) {
 }
 
 const REFRESH: f64 = 0.01;
+/// Copy-outs' lead in the queue's tests: half a refresh, as until measured.
+const AHEAD: f64 = REFRESH / 2.0;
 
 fn decision(what: What, real: bool) -> Decision {
     Decision {
@@ -26,7 +29,7 @@ fn decision(what: What, real: bool) -> Decision {
 /// A queue on a 100 Hz grid through 1.0, latency 3.
 fn active_fifo() -> Fifo {
     let mut f = Fifo::default();
-    f.display(REFRESH, COPY_LEAD);
+    f.display(REFRESH);
     f.shown(1.0);
     f
 }
@@ -35,19 +38,13 @@ fn active_fifo() -> Fifo {
 fn without_vsync_the_meters_decision_stands() {
     let mut f = active_fifo();
     assert_eq!(
-        settle(decision(What::PassThrough, true), &mut f, 0, 1.0, REFRESH),
+        settle(decision(What::PassThrough, true), &mut f, 0, 1.0, AHEAD),
         Fate::CopyNow
     );
     assert_eq!(
-        settle(
-            decision(What::PresentAt(1.05), true),
-            &mut f,
-            0,
-            1.0,
-            REFRESH
-        ),
+        settle(decision(What::PresentAt(1.05), true), &mut f, 0, 1.0, AHEAD),
         Fate::CopyAt {
-            copy_at: 1.05 - REFRESH - COPY_LEAD,
+            copy_at: 1.05 - AHEAD,
             slot: 1.05
         }
     );
@@ -55,20 +52,20 @@ fn without_vsync_the_meters_decision_stands() {
 }
 
 #[test]
-fn a_scheduled_frame_is_copied_out_a_refresh_and_the_lead_before_its_slot() {
+fn a_scheduled_frame_is_copied_out_its_lead_before_its_slot() {
     let mut f = Fifo::default();
     let fate = settle(
         decision(What::PresentAt(1.05), false),
         &mut f,
         0,
         1.0,
-        REFRESH,
+        0.002,
     );
     let Fate::CopyAt { copy_at, slot } = fate else {
         panic!("{fate:?}");
     };
     assert_eq!(slot, 1.05);
-    assert!((copy_at - (1.05 - REFRESH - COPY_LEAD)).abs() < 1e-12);
+    assert!((copy_at - 1.048).abs() < 1e-12);
 }
 
 #[test]
@@ -87,37 +84,28 @@ fn with_vsync_a_slot_the_meter_placed_counts_as_queued() {
 #[test]
 fn with_vsync_an_unpaced_frame_gets_the_queues_slot() {
     let mut f = active_fifo();
-    let fate = settle(
-        decision(What::PassThrough, false),
-        &mut f,
-        1,
-        1.003,
-        REFRESH,
-    );
-    // The first refresh it can make: a refresh and the lead after now.
+    let fate = settle(decision(What::PassThrough, false), &mut f, 1, 1.003, AHEAD);
+    // The first refresh whose copy-out, half a refresh before it, is
+    // still ahead.
     let Fate::CopyAt { slot, .. } = fate else {
         panic!("{fate:?}");
     };
-    assert!((slot - 1.02).abs() < 1e-12, "{slot}");
+    assert!((slot - 1.01).abs() < 1e-12, "{slot}");
     // Interval 2: the next one two refreshes later.
-    let Fate::CopyAt { slot, .. } = settle(
-        decision(What::PassThrough, false),
-        &mut f,
-        2,
-        1.003,
-        REFRESH,
-    ) else {
+    let Fate::CopyAt { slot, .. } =
+        settle(decision(What::PassThrough, false), &mut f, 2, 1.003, AHEAD)
+    else {
         panic!("queued");
     };
-    assert!((slot - 1.04).abs() < 1e-12, "{slot}");
+    assert!((slot - 1.03).abs() < 1e-12, "{slot}");
 }
 
 #[test]
 fn with_vsync_but_no_phase_yet_an_unpaced_frame_is_copied_now() {
     let mut f = Fifo::default();
-    f.display(REFRESH, COPY_LEAD);
+    f.display(REFRESH);
     assert_eq!(
-        settle(decision(What::PassThrough, true), &mut f, 1, 1.0, REFRESH),
+        settle(decision(What::PassThrough, true), &mut f, 1, 1.0, AHEAD),
         Fate::CopyNow
     );
 }
@@ -157,7 +145,7 @@ fn a_pacer_paces_steady_2x_batches_one_refresh_apart() {
         for _ in 0..2 {
             let (fate, d) = p.present(t + 0.004);
             if let Fate::CopyAt { copy_at, slot } = fate {
-                assert!((slot - copy_at - refresh - COPY_LEAD).abs() < 1e-12);
+                assert!((slot - copy_at - refresh / 2.0).abs() < 1e-12);
                 slots.push(slot);
                 shown.push(slot);
             } else if frame > 1 {
@@ -220,7 +208,7 @@ fn a_pacer_keeps_the_games_interval_and_latency() {
 fn a_pacer_never_drops_a_frame_even_past_the_rings_size() {
     // 4x due at once with a ring of one slot: the game was not held, yet
     // every frame keeps a refresh of its own; the meter counts the ones
-    // that found the ring full.
+    // that found the ring full: all but the first, none copied out yet.
     let run = |slots: usize| {
         let mut p = Pacer::default();
         p.display(Some(1.0 / 144.0));
@@ -237,7 +225,7 @@ fn a_pacer_never_drops_a_frame_even_past_the_rings_size() {
             .count();
         (scheduled, p.meter().overflow())
     };
-    assert_eq!(run(1), (4, 2));
+    assert_eq!(run(1), (4, 3));
     assert_eq!(run(6), (4, 0));
 }
 
@@ -288,7 +276,7 @@ fn held_with(
     p.display(Some(refresh));
     p.set_ring(generated as usize + 2);
     p.shown(1.0 - 0.5 * refresh, false);
-    let mut random = crate::pacing::sim::Random::new(11);
+    let mut random = Random::new(11);
     let (mut t, mut ready) = (1.0, 1.0);
     let mut on_screen: Vec<f64> = Vec::new();
     let mut h = Held::default();
@@ -587,4 +575,206 @@ fn passed_through_presents_keep_their_place_in_the_batch() {
         })
         .collect();
     assert_eq!(places, [(1, false), (2, false), (3, true)]);
+}
+
+/// A game at 40 frames a second, 4x on 144 Hz with Streamline's latency of
+/// a batch's presents, its presents held by the pacer: the slots its
+/// frames got and when each present went on.
+fn held_4x(interval: u32) -> (Vec<i64>, Vec<i64>) {
+    let refresh = 1.0 / 144.0;
+    let mut p = Pacer::default();
+    p.display(Some(refresh));
+    p.set_ring(5);
+    p.set_latency(4);
+    p.set_interval(interval);
+    p.shown(1.0, false);
+    let (mut slots, mut went, mut shown) = (Vec::new(), Vec::new(), Vec::<f64>::new());
+    let mut now: f64 = 1.0;
+    for frame in 0..120u64 {
+        now = now.max(1.0 + frame as f64 / 40.0);
+        p.content(frame, now);
+        report(&mut p, frame, Some(3));
+        for _ in 0..4 {
+            now += 0.0005;
+            now = now.max(p.free_at(now));
+            while shown.first().is_some_and(|&s| s <= now) {
+                p.shown(shown.remove(0), true);
+            }
+            went.push(now);
+            let (fate, decision) = p.present(now);
+            if let Fate::CopyAt { slot, .. } = fate {
+                shown.push(slot);
+            }
+            // The meter's own slots; a frame it passes through gets the
+            // queue's slot with vsync and none without.
+            if let What::PresentAt(slot) = decision.what {
+                slots.push(slot);
+            }
+        }
+    }
+    // In refreshes and microseconds: grids anchored by other shown times
+    // round apart in the last bits.
+    let refreshes = slots.iter().map(|s| ((s - 1.0) / refresh).round() as i64);
+    let micros = went.iter().map(|w| (w * 1e6).round() as i64);
+    (refreshes.collect(), micros.collect())
+}
+
+#[test]
+fn the_games_vsync_adds_no_wait_to_paced_frames() {
+    let (paced, went) = held_4x(0);
+    assert!(paced.len() > 400, "paced: {}", paced.len());
+    // Each of the game's vsynced presents goes on when it would without
+    // vsync, to the same refresh: the meter's slots count as the queue's.
+    assert_eq!(held_4x(1), (paced, went));
+}
+
+/// What became of a paced 4x run's copy-outs on a display flipping each at
+/// the first vblank after it ends.
+#[derive(Debug, Default)]
+struct Flips {
+    /// Frames counted, after the first [`SETTLED`] batches.
+    shown: usize,
+    /// Of them, shown at a refresh after their slot, and the most refreshes
+    /// late.
+    late: usize,
+    most_late: i64,
+    /// Shown at a refresh before their slot.
+    early: usize,
+    /// Copy-outs due before the present that placed them: a slot nearer
+    /// than the lead.
+    behind: usize,
+    /// The lead at the end, in seconds.
+    ahead: f64,
+}
+
+/// Batches before frames count: the lead is measured from 32 copy-outs.
+const SETTLED: u64 = 30;
+
+/// A game at `rate` real frames a second, 4x on a display at `hz`, its
+/// copy-outs taking `copy` seconds each (drawn per frame), the presenter
+/// waking up to 0.13 ms late; `measure` false never tells the pacer how
+/// long they took.
+fn flips(hz: f64, rate: f64, measure: bool, mut copy: impl FnMut(&mut Random) -> f64) -> Flips {
+    let refresh = 1.0 / hz;
+    let vblank = |t: f64| 1.0 + ((t - 1.0) / refresh).ceil() * refresh;
+    let mut random = Random::new(11);
+    let mut p = Pacer::default();
+    p.display(Some(refresh));
+    p.set_ring(5);
+    p.set_latency(4);
+    p.shown(1.0, false);
+    // (when, copy-out took or None, shown at or None), delivered in order.
+    let mut later: Vec<(f64, Option<f64>, Option<f64>)> = Vec::new();
+    let mut r = Flips::default();
+    let mut now: f64 = 1.0;
+    for frame in 0..300u64 {
+        now = now.max(1.0 + frame as f64 / rate);
+        p.content(frame, now);
+        report(&mut p, frame, Some(3));
+        for _ in 0..4 {
+            now += 0.0005;
+            now = now.max(p.free_at(now));
+            later.sort_by(|a, b| a.0.total_cmp(&b.0));
+            while later.first().is_some_and(|e| e.0 <= now) {
+                let (_, took, shown) = later.remove(0);
+                if let Some(took) = took.filter(|_| measure) {
+                    p.copied(took);
+                }
+                if let Some(shown) = shown {
+                    p.shown(shown, true);
+                }
+            }
+            let (Fate::CopyAt { copy_at, slot }, _) = p.present(now) else {
+                continue;
+            };
+            if copy_at < now - 1e-9 {
+                r.behind += 1;
+            }
+            let took = copy(&mut random);
+            let end = copy_at.max(now) + random.uniform(0.0, 0.00013) + took;
+            let at = vblank(end);
+            later.push((end, Some(took), None));
+            later.push((at, None, Some(at)));
+            if frame >= SETTLED {
+                r.shown += 1;
+                let off = ((at - slot) / refresh).round() as i64;
+                if off > 0 {
+                    r.late += 1;
+                    r.most_late = r.most_late.max(off);
+                } else if off < 0 {
+                    r.early += 1;
+                }
+            }
+        }
+    }
+    r.ahead = p.ahead();
+    r
+}
+
+#[test]
+fn at_240_hz_measured_copy_outs_start_later_and_make_their_refresh() {
+    // Copies of 0.15 to 0.35 ms, one in 200 taking 1.5 ms.
+    let r = flips(240.0, 50.0, true, |random| {
+        if random.uniform(0.0, 1.0) < 0.005 {
+            0.0015
+        } else {
+            random.uniform(0.00015, 0.00035)
+        }
+    });
+    assert!(r.shown > 1000, "{r:?}");
+    assert_eq!(r.early, 0, "{r:?}");
+    assert!(r.late * 100 <= r.shown, "at most the slow 1 %: {r:?}");
+    // The lead covers the copies and the margin, not half a refresh:
+    // about 1.35 ms of 2.08.
+    let margin = crate::pacing::lead::MARGIN;
+    assert!(r.ahead < 0.5 / 240.0 && r.ahead > margin + 0.0003, "{r:?}");
+}
+
+#[test]
+fn a_copy_slower_than_half_a_refresh_still_makes_its_refresh() {
+    let slow = |random: &mut Random| random.uniform(0.0036, 0.0040);
+    let r = flips(144.0, 36.0, true, slow);
+    assert!(r.shown > 1000, "{r:?}");
+    assert_eq!((r.late, r.early, r.behind), (0, 0, 0), "{r:?}");
+    assert!(r.ahead > 0.004 && r.ahead < 1.0 / 144.0, "{r:?}");
+    // Not measured, half a refresh: every copy-out ends past its slot.
+    let r = flips(144.0, 36.0, false, slow);
+    assert_eq!(r.late, r.shown, "{r:?}");
+}
+
+#[test]
+fn copies_longer_than_a_lead_may_be_are_all_one_refresh_late() {
+    // 4 ms at 240 Hz: the lead stops a margin short of a refresh, so every
+    // frame flips a refresh after its slot: late, but evenly.
+    let r = flips(240.0, 50.0, true, |random| random.uniform(0.0038, 0.0040));
+    assert_eq!((r.late, r.early, r.most_late), (r.shown, 0, 1), "{r:?}");
+    assert!((r.ahead - (1.0 / 240.0 - crate::pacing::lead::MARGIN)).abs() < 1e-12);
+}
+
+#[test]
+fn with_vsync_the_queue_holds_the_game_to_the_measured_copy_out() {
+    let mut p = Pacer::default();
+    p.display(Some(REFRESH));
+    p.shown(1.0, false);
+    p.set_latency(1);
+    p.set_interval(1);
+    for _ in 0..crate::pacing::lead::FEWEST {
+        p.copied(0.006);
+    }
+    assert_eq!(p.lead().slowest(), Some(0.006));
+    let ahead = 0.006 + crate::pacing::lead::MARGIN;
+    assert!((p.ahead() - ahead).abs() < 1e-12);
+    // The first refresh whose copy-out, 7 ms ahead, has not begun: 1.01.
+    let (Fate::CopyAt { copy_at, slot }, _) = p.present(1.0025) else {
+        panic!("queued");
+    };
+    assert!((slot - 1.01).abs() < 1e-12, "{slot}");
+    assert!((copy_at - (1.01 - ahead)).abs() < 1e-12, "{copy_at}");
+    // Latency 1: the next present waits for that copy-out.
+    assert!((p.free_at(1.0026) - copy_at).abs() < 1e-12);
+    // One at 1.0035 cannot make 1.01, whose copy-out started at 1.003.
+    let (Fate::CopyAt { slot, .. }, _) = p.present(1.0035) else {
+        panic!("queued");
+    };
+    assert!((slot - 1.02).abs() < 1e-12, "{slot}");
 }

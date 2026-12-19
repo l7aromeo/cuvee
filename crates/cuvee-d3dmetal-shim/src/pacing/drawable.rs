@@ -4,7 +4,7 @@
 //! D3DMetal renders into its texture, guarded by the slot's shared event
 //! on its own queue, and presents it by any of a drawable's present
 //! methods. The frame is then copied into a real drawable once, at once
-//! or by the presenter thread a refresh before its slot.
+//! or by the presenter thread shortly before its slot.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -159,7 +159,7 @@ define_class!(
         #[unsafe(method(present))]
         fn present(&self) {
             log::count(&PRESENT, format_args!("pacing: D3DMetal presents with present"));
-            self.present_now();
+            self.present_now(0);
         }
 
         #[unsafe(method(presentAtTime:))]
@@ -171,7 +171,7 @@ define_class!(
                     (at - clock::now()) * 1e3
                 ),
             );
-            self.present_now();
+            self.present_now(0);
         }
 
         #[unsafe(method(presentAfterMinimumDuration:))]
@@ -183,13 +183,16 @@ define_class!(
                     duration * 1e3
                 ),
             );
-            self.present_now();
+            // A game's vsync: D3DMetal presents this way for an interval
+            // of 1, where without pacing Core Animation keeps each frame
+            // on screen for a refresh at least.
+            self.present_now(1);
         }
 
         #[unsafe(method(presentWithOptions:))]
         fn present_with_options(&self, _options: *mut AnyObject) {
             log::count(&PRESENT_WITH, format_args!("pacing: D3DMetal presents with presentWithOptions:"));
-            self.present_now();
+            self.present_now(0);
         }
 
         /// A selector it does not answer is told once, then fails as an
@@ -209,8 +212,9 @@ define_class!(
     }
 );
 
-/// How D3DMetal presents, told now and then: how it keeps a game's vsync
-/// is not known, and the times and durations it passes say.
+/// How D3DMetal presents, told now and then. The method says the game's
+/// vsync: `presentAfterMinimumDuration:` for an interval of 1 (seen on
+/// every present of a game with vsync on, `present` without).
 static PRESENT: Tally = Tally::new();
 static PRESENT_AT: Tally = Tally::new();
 static PRESENT_AFTER: Tally = Tally::new();
@@ -227,15 +231,16 @@ impl Drawable {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// The present, by whichever method D3DMetal used: once only.
-    fn present_now(&self) {
+    /// The present, by whichever method D3DMetal used, with the game's
+    /// present `interval` that method says: once only.
+    fn present_now(&self, interval: u32) {
         let frame = self.ivars();
         if frame.presented.swap(true, Ordering::AcqRel) {
             return;
         }
         let (now, ring) = (clock::now(), self.ring());
         events::present(now, ring);
-        let Some((fate, decision)) = super::presented(frame, now) else {
+        let Some((fate, decision)) = super::presented(frame, now, interval) else {
             copy::discard(frame);
             return;
         };

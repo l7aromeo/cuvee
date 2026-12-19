@@ -1,5 +1,6 @@
 use super::*;
-use crate::pacing::COPY_LEAD;
+use crate::pacing::copy_start;
+use crate::pacing::lead::FIRST_LEAD;
 use crate::pacing::sim::Random;
 
 /// A fixed 144 Hz display, the commonest fixed refresh among gaming
@@ -29,7 +30,7 @@ fn run(low: f64, high: f64, latency: u32, interval: u32, shown_anchor: bool) -> 
     let mut random = Random::new(7);
     let mut showing = VecDeque::new();
     let mut f = Fifo::default();
-    f.display(REFRESH, COPY_LEAD);
+    f.display(REFRESH);
     let phase = REFRESH / 3.0;
     f.shown(phase);
     f.set_latency(latency);
@@ -46,11 +47,11 @@ fn run(low: f64, high: f64, latency: u32, interval: u32, shown_anchor: bool) -> 
         let queued = f.queued(go) + 1;
         r.most_queued = r.most_queued.max(queued);
         r.mean_queued += queued as f64 / FRAMES as f64;
-        let Some(at) = f.place(go + REFRESH + COPY_LEAD, interval) else {
+        let Some(at) = f.place(go + FIRST_LEAD * REFRESH, interval) else {
             panic!("the queue is active from the first frame");
         };
         if shown_anchor {
-            let copy = at - REFRESH - COPY_LEAD;
+            let copy = copy_start(at, FIRST_LEAD * REFRESH);
             let refresh = phase + ((copy + COPY_TO_SHOWN - phase) / REFRESH).ceil() * REFRESH;
             showing.push_back(refresh + random.normal(SHOWN_JITTER));
         }
@@ -129,7 +130,7 @@ fn nothing_is_placed_before_the_refresh_and_its_phase_are_known() {
     let mut f = Fifo::default();
     assert!(!f.active());
     assert_eq!(f.place(1.0, 1), None);
-    f.display(REFRESH, COPY_LEAD);
+    f.display(REFRESH);
     assert!(!f.active());
     assert_eq!(f.place(1.0, 1), None);
     f.shown(0.0);
@@ -137,7 +138,7 @@ fn nothing_is_placed_before_the_refresh_and_its_phase_are_known() {
     f.shown(0.5);
     assert!(f.active());
     assert!(f.place(1.0, 1).is_some());
-    f.display(0.0, COPY_LEAD);
+    f.display(0.0);
     assert!(!f.active());
     assert_eq!(f.place(2.0, 1), None);
 }
@@ -145,12 +146,12 @@ fn nothing_is_placed_before_the_refresh_and_its_phase_are_known() {
 #[test]
 fn a_slot_is_the_first_refresh_at_or_after_the_soonest_time() {
     let mut f = Fifo::default();
-    f.display(0.01, 0.0);
+    f.display(0.01);
     f.shown(1.0);
     assert_eq!(f.place(1.023, 1), Some(1.03));
     // A time on the grid stays on it.
     let mut g = Fifo::default();
-    g.display(0.01, 0.0);
+    g.display(0.01);
     g.shown(1.0);
     assert!((g.place(1.05, 1).unwrap_or(0.0) - 1.05).abs() < 1e-12);
 }
@@ -158,7 +159,7 @@ fn a_slot_is_the_first_refresh_at_or_after_the_soonest_time() {
 #[test]
 fn each_slot_follows_the_last_by_the_interval_rounded_to_the_nearest_refresh() {
     let mut f = Fifo::default();
-    f.display(0.01, 0.0);
+    f.display(0.01);
     f.shown(1.0);
     assert_eq!(f.place(1.0, 1), Some(1.0));
     // Due at once, but the last slot holds 1.00: the next is one refresh on.
@@ -175,7 +176,7 @@ fn each_slot_follows_the_last_by_the_interval_rounded_to_the_nearest_refresh() {
 #[test]
 fn a_shown_time_a_hair_early_does_not_push_the_next_slot_a_refresh_on() {
     let mut f = Fifo::default();
-    f.display(0.01, 0.0);
+    f.display(0.01);
     f.shown(1.0);
     assert_eq!(f.place(1.0, 1), Some(1.0));
     // The display showed that frame 30 µs early: the phase moves.
@@ -187,32 +188,32 @@ fn a_shown_time_a_hair_early_does_not_push_the_next_slot_a_refresh_on() {
 #[test]
 fn a_present_waits_while_the_latency_of_presents_is_queued() {
     let mut f = Fifo::default();
-    f.display(0.01, 0.001);
+    f.display(0.01);
     f.shown(1.0);
     f.set_latency(2);
-    // Copy-outs start a refresh and the lead before each slot.
+    // Copy-outs start half a refresh before each slot.
     f.placed(1.10);
     f.placed(1.12);
     assert_eq!(f.queued(1.0), 2);
     let free = f.free_at(1.0);
-    assert!((free - 1.089).abs() < 1e-12, "{free}");
+    assert!((free - 1.095).abs() < 1e-12, "{free}");
     // Once the first copy-out starts, one is queued and the next may go.
-    assert_eq!(f.queued(1.0891), 1);
-    assert_eq!(f.free_at(1.09), 1.09);
+    assert_eq!(f.queued(1.0951), 1);
+    assert_eq!(f.free_at(1.096), 1.096);
 }
 
 #[test]
 fn slots_placed_out_of_order_queue_in_copy_order_and_the_last_stays_the_latest() {
     let mut f = Fifo::default();
-    f.display(0.01, 0.0);
+    f.display(0.01);
     f.shown(1.0);
     f.set_latency(1);
     f.placed(1.20);
     f.placed(1.10);
     // The earliest copy-out frees the queue first.
     let free = f.free_at(1.0);
-    assert!((free - 1.19).abs() < 1e-12, "{free}");
-    assert_eq!(f.queued(1.095), 1);
+    assert!((free - 1.195).abs() < 1e-12, "{free}");
+    assert_eq!(f.queued(1.096), 1);
     // The next slot follows 1.20, not 1.10.
     let next = f.place(1.0, 1).unwrap_or(0.0);
     assert!((next - 1.21).abs() < 1e-12, "{next}");

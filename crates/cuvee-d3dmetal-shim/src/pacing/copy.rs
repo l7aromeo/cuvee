@@ -5,7 +5,9 @@
 //! time: Core Animation shows a drawable presented for a time one refresh
 //! after the refresh asked for, whatever the time, while one presented at
 //! once reaches the display at the next refresh. So a scheduled frame is
-//! copied out a refresh before its slot.
+//! copied out shortly before its slot, by the lead its layer's copy-outs
+//! have been measured to need ([`lead`](cuvee_d3dmetal::pacing::lead)):
+//! each is timed from its start to the GPU's end.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -43,6 +45,12 @@ pub(super) static COPIES: AtomicU64 = AtomicU64::new(0);
 static STALE: Tally = Tally::new();
 static NO_DRAWABLE: Tally = Tally::new();
 static UNSIGNALED: Tally = Tally::new();
+static SLOW: Tally = Tally::new();
+
+/// The longest a copy-out's drawable may take to come before it is told:
+/// a copy-out has half a refresh to reach its vblank (3.5 ms at 144 Hz,
+/// 2.1 at 240), and a millisecond is a real part of that.
+const SLOW_DRAWABLE: f64 = 0.001;
 
 /// The layer's drawable size and format.
 pub(super) fn shape_of(layer: &CAMetalLayer) -> Shape {
@@ -126,7 +134,19 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
         discard(frame);
         return;
     }
-    let Some(real) = super::hook::real_drawable(layer) else {
+    let started = clock::now();
+    let real = super::hook::real_drawable(layer);
+    let waited = clock::now() - started;
+    if waited > SLOW_DRAWABLE {
+        log::count(
+            &SLOW,
+            format_args!(
+                "pacing: a drawable took {:.2} ms to come; Core Animation had none free",
+                waited * 1e3
+            ),
+        );
+    }
+    let Some(real) = real else {
         log::count(
             &NO_DRAWABLE,
             format_args!("pacing: no drawable for a frame; it was not shown"),
@@ -146,12 +166,12 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
         Retained::as_ptr(&real).cast(),
         frame.used.slot,
     );
-    let (key, scheduled, content) = (frame.key, slot.is_some(), frame.real_content());
+    let (key, content) = (frame.key, frame.real_content());
     let handler = RcBlock::new(move |shown: NonNull<ProtocolObject<dyn MTLDrawable>>| {
         // SAFETY: Core Animation passes the drawable that was shown, whose
         // presentedTime is a CFTimeInterval.
         let at: f64 = unsafe { objc2::msg_send![shown.as_ref(), presentedTime] };
-        super::shown(key, at, scheduled, content);
+        super::shown(key, at, slot, content);
     });
     // SAFETY: the handler takes the shown drawable, as Core Animation
     // calls it; the block is copied by the method.
@@ -175,6 +195,19 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     }
     buffer.encodeSignalEvent_value(event, frame.used.copied());
     buffer.presentDrawable(ProtocolObject::from_ref(&*real));
+    if let Some(slot) = slot {
+        let ended = RcBlock::new(move |done: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+            // SAFETY: Metal passes the command buffer that completed, whose
+            // GPUEndTime is a CFTimeInterval.
+            let end: f64 = unsafe { objc2::msg_send![done.as_ref(), GPUEndTime] };
+            // 0: no GPU time was given; now is later than the end.
+            let end = if end > 0.0 { end } else { clock::now() };
+            super::copied(key, end - started, end, slot);
+        });
+        // SAFETY: the handler takes the completed command buffer, as Metal
+        // calls it; the block is copied by the method.
+        unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&ended)) };
+    }
     buffer.commit();
     COPIES.fetch_add(1, Ordering::Relaxed);
     super::release(frame);
