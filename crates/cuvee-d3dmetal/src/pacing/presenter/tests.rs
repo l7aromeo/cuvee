@@ -15,10 +15,10 @@ fn a_near_time_is_waited_for_precisely() {
     };
     assert!((w - 0.0005).abs() < 1e-12);
     // Exactly `early` ahead is near.
-    assert!(matches!(
-        wake(1.0, 1.0 + WAKE_EARLY, WAKE_EARLY, None),
-        Wake::Exact(_)
-    ));
+    assert_eq!(
+        wake(0.0, WAKE_EARLY, WAKE_EARLY, None),
+        Wake::Exact(WAKE_EARLY)
+    );
 }
 
 #[test]
@@ -64,6 +64,7 @@ fn copy_outs_run_in_time_order_each_when_due() {
     j.push("b", 1.02, 1.03, 1.0);
     j.push("a", 1.01, 1.02, 1.0);
     assert_eq!(j.len(), 2);
+    assert!(!j.is_empty());
     let Next::Wait(Wake::Sleep(w)) = j.next(1.0) else {
         panic!("not yet due");
     };

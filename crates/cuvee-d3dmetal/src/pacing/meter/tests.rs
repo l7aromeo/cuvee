@@ -57,6 +57,8 @@ struct Run {
     passed: usize,
     shared_refresh: usize,
     real_pushed: usize,
+    /// Real frames shown before their content time plus L.
+    real_early: usize,
     overflow: u32,
     most_in_ring: usize,
     drawables_held: i32,
@@ -149,6 +151,9 @@ fn run(stages: &[Stage], ring: usize, anchored: bool) -> Run {
                         shown_times.push(at);
                         r.shown += 1;
                         if real {
+                            if at < t + m.delay() - 1e-9 {
+                                r.real_early += 1;
+                            }
                             real_slot = Some(at);
                             if n > 0 {
                                 real_delays.push(at - t);
@@ -213,6 +218,7 @@ fn steady_batches_get_one_refresh_each_and_keep_every_real_frame() {
             assert_eq!(r.shared_refresh, 0, "{what}");
             assert_eq!(r.real_dropped, 0, "{what}");
             assert_eq!(r.real_pushed, 0, "{what}");
+            assert_eq!(r.real_early, 0, "{what}");
             assert_eq!(r.overflow, 0, "{what}");
             assert!(r.most_in_ring <= ring_for(generated), "{what}");
             assert!(
@@ -561,4 +567,57 @@ fn short_batches_do_not_overrule_the_generators_count() {
     m.batch(9, Some(3));
     let places: Vec<bool> = (0..4).map(|_| m.present(t + WORK).real).collect();
     assert_eq!(places, [false, false, false, true]);
+}
+
+#[test]
+fn the_meter_is_active_once_it_has_a_refresh_and_a_phase() {
+    let mut m = Meter::default();
+    assert!(!m.active());
+    m.display(REFRESH);
+    assert_eq!(m.refresh(), REFRESH);
+    assert!(!m.active());
+    m.shown(0.0, false);
+    assert!(!m.active(), "a dropped drawable sets no phase");
+    m.shown(0.5, false);
+    assert!(m.active());
+    m.display(0.0);
+    assert!(!m.active());
+}
+
+/// A meter on a 100 Hz grid through 0.5 with one batch of `generated`
+/// frames begun: the frame before at 1.0, this one at `current`.
+fn on_100_hz(generated: u32, current: f64) -> Meter {
+    let mut m = Meter::default();
+    m.display(0.01);
+    m.set_ring(RING_WIDE);
+    m.shown(0.5, false);
+    m.content(1, 1.0);
+    m.batch(1, Some(0));
+    m.present(1.0);
+    m.content(2, current);
+    m.batch(2, Some(generated));
+    m
+}
+
+fn slot_of(d: Decision) -> Option<f64> {
+    match d.what {
+        PresentAt(at) => Some((at * 1000.0).round() / 1000.0),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_refresh_closer_than_the_lead_is_missed() {
+    // 1.03 is 0.5 ms away, under LEAD: the first refresh it can make is 1.04.
+    let mut m = on_100_hz(3, 1.02);
+    assert_eq!(slot_of(m.present(1.0295)), Some(1.04));
+}
+
+#[test]
+fn generated_frames_never_take_the_real_frames_slot() {
+    // 4x with every frame due at once: the generated frames take 1.04 and
+    // 1.05; the third would take 1.06, the real frame's own, and is dropped.
+    let mut m = on_100_hz(3, 1.02);
+    let slots: Vec<Option<f64>> = (0..4).map(|_| slot_of(m.present(1.0295))).collect();
+    assert_eq!(slots, [Some(1.04), Some(1.05), None, Some(1.06)]);
 }

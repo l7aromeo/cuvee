@@ -207,3 +207,39 @@ fn a_skipped_present_counts_in_the_batch() {
     p.skip();
     assert!(p.present(1.024).1.real);
 }
+
+#[test]
+fn a_pacer_keeps_the_games_interval_and_latency() {
+    let mut p = Pacer::default();
+    assert_eq!(
+        (p.interval(), p.latency()),
+        (0, crate::pacing::fifo::DEFAULT_LATENCY)
+    );
+    p.set_interval(2);
+    p.set_latency(2);
+    assert_eq!((p.interval(), p.latency()), (2, 2));
+}
+
+#[test]
+fn a_pacer_holds_waiting_frames_to_the_rings_size() {
+    // 4x due at once with a ring of one slot: the second generated frame
+    // finds it taken (as in the meter's own case).
+    let run = |slots: usize| {
+        let mut p = Pacer::default();
+        p.display(Some(1.0 / 144.0));
+        p.set_ring(slots);
+        p.shown(0.5, false);
+        let second = 1.0 + 1.0 / 36.0;
+        p.content(1, 1.0);
+        p.batch(1, Some(0));
+        p.present(1.004);
+        p.content(2, second);
+        p.batch(2, Some(3));
+        (0..4)
+            .map(|_| p.present(second + 0.004).0)
+            .filter(|f| *f == Fate::Drop)
+            .count()
+    };
+    assert_eq!(run(1), 1);
+    assert_eq!(run(6), 0);
+}

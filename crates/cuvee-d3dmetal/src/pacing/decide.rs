@@ -37,8 +37,10 @@ pub struct Pacer {
 impl Pacer {
     /// The refresh of the window's screen in seconds, None while unknown.
     pub fn display(&mut self, screen_refresh: Option<f64>) {
-        self.screen = screen_refresh.filter(|r| *r > 0.0);
-        let refresh = self.screen.unwrap_or(0.0);
+        // A refresh of 0 or less is no screen: nothing is active, and slots
+        // are placed by 60 Hz.
+        self.screen = screen_refresh;
+        let refresh = screen_refresh.unwrap_or(0.0);
         self.meter.display(refresh);
         self.fifo.display(refresh, COPY_LEAD);
     }

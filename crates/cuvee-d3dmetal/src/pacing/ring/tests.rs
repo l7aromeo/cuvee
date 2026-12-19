@@ -125,6 +125,7 @@ fn pixel_sizes_follow_the_format_and_an_unknown_one_counts_as_the_widest() {
 #[test]
 fn the_same_need_and_shape_change_nothing() {
     let mut r = built(3);
+    assert!(!r.is_empty());
     assert_eq!(r.fit(QHD, need(3), 1.0), Ok(Change::Same));
     assert_eq!(r.len(), 4);
     assert_eq!(r.generation(), 1);

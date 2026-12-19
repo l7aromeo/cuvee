@@ -50,7 +50,7 @@ pub const UNKNOWN_REFRESH: f64 = 1.0 / 60.0;
 
 /// Slack for times built from sums of refreshes: a nanosecond, far below
 /// any refresh, so float rounding never decides a comparison.
-pub(crate) const TIME_SLACK: f64 = 1e-9;
+const TIME_SLACK: f64 = 1e-9;
 
 /// How close past a refresh, in refreshes, a time still counts as on it
 /// when rounding up to the grid: float rounding of a time built on the grid
@@ -66,6 +66,13 @@ pub(crate) fn next_refresh(anchor: f64, refresh: f64, t: f64) -> f64 {
 /// The refresh nearest `t`, on the grid of `refresh` through `anchor`.
 pub(crate) fn nearest_refresh(anchor: f64, refresh: f64, t: f64) -> f64 {
     anchor + ((t - anchor) / refresh).round() * refresh
+}
+
+/// Whether a time `t` ahead is past `limit`, by more than [`TIME_SLACK`]:
+/// a time built from sums of refreshes that is the limit, give or take
+/// rounding, is within it.
+pub(crate) fn past(t: f64, limit: f64) -> bool {
+    t > limit + TIME_SLACK
 }
 
 /// The refresh, in seconds, that slots are placed by: the screen's when it
@@ -102,5 +109,18 @@ mod tests {
     fn no_screen_or_a_zero_refresh_gives_60_hz() {
         assert_eq!(refresh_or_default(None), UNKNOWN_REFRESH);
         assert_eq!(refresh_or_default(Some(0.0)), UNKNOWN_REFRESH);
+        assert!(
+            (UNKNOWN_REFRESH - 0.016_667).abs() < 1e-6,
+            "{UNKNOWN_REFRESH}"
+        );
+    }
+
+    #[test]
+    fn a_time_at_the_limit_give_or_take_rounding_is_within_it() {
+        assert!(!past(0.03, 0.03));
+        assert!(!past(TIME_SLACK, 0.0), "the slack itself is within");
+        assert!(!past(0.03 + 1e-12, 0.03), "rounding is not past");
+        assert!(past(0.03 + 1e-6, 0.03));
+        assert!(!past(0.02, 0.03));
     }
 }

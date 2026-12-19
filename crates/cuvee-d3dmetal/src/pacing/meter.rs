@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use super::ring::FEWEST_SLOTS;
-use super::{TIME_SLACK, next_refresh};
+use super::{next_refresh, past};
 
 #[cfg(test)]
 mod tests;
@@ -164,7 +164,8 @@ impl Meter {
     /// Real frame `frame`'s `SIMULATION_START` at `t`.
     pub fn content(&mut self, frame: u64, t: f64) {
         self.times.insert(frame, t);
-        while self.times.len() > FRAMES {
+        // One insert adds at most one entry.
+        if self.times.len() > FRAMES {
             self.times.pop_first();
         }
     }
@@ -268,7 +269,7 @@ impl Meter {
         if let Some(last) = self.last {
             at = at.max(last + self.refresh);
         }
-        if at - now > self.most_lead() + TIME_SLACK {
+        if past(at - now, self.most_lead()) {
             return decision(What::Drop);
         }
         let full = self.in_ring(now) >= self.ring;
