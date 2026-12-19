@@ -545,6 +545,16 @@ check-mfg-shaders:
 fg-scenes folder:
     cargo run -q -p xtask -- fg-scenes "{{folder}}"
 
+# Reads a build of Apple's D3DMetal (the binary, its framework or a folder
+# holding one, such as a mounted GPTK image) and says, slice by slice,
+# whether it still has every name cuvee-d3dmetal.dylib relies on; fails
+# when one is missing or changed. Given an earlier build too, it lists the
+# NGX, NVAPI and frame interpolator names that came or went. Run it on
+# each new GPTK beta. It only reads Apple's file.
+[doc("Checks a D3DMetal build has every name Cuvee's D3DMetal library relies on.")]
+d3dmetal-check new old="":
+    cargo run -q -p xtask -- d3dmetal-check "{{new}}" {{ if old == "" { "" } else { quote(old) } }}
+
 # Where `just gst-plugin` leaves the plugin, one file for both processors,
 # and what checking it needs. Its work folder keeps the tarballs it is built
 # from.

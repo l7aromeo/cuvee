@@ -1,6 +1,7 @@
 //! The repository's own chores, run through `just`.
 
 mod changelog;
+mod d3dmetal_check;
 mod fg_scenes;
 mod mutants;
 
@@ -32,7 +33,8 @@ const USAGE: &str = "usage:
                                              fail on a caught mutant whose log shows no failed test
   xtask sample-disk <scenario>               build a scenario's disk for sample mode
   xtask sample-disks                         build every scenario's disk
-  xtask fg-scenes <folder>                   write the frame generator's synthetic scenes";
+  xtask fg-scenes <folder>                   write the frame generator's synthetic scenes
+  xtask d3dmetal-check <new> [<old>]         check a D3DMetal build has the names Cuvee relies on";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -63,6 +65,8 @@ fn run(root: &Path, args: &[&str]) -> Result<String, String> {
         ["sample-disk", scenario] => sample_disk(scenario),
         ["sample-disks"] => sample_disks(),
         ["fg-scenes", folder] => fg_scenes::write(Path::new(folder)),
+        ["d3dmetal-check", new] => d3dmetal_check::check(Path::new(new), None),
+        ["d3dmetal-check", new, old] => d3dmetal_check::check(Path::new(new), Some(Path::new(old))),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -410,6 +414,20 @@ mod tests {
         let folder = taken.join("scenes");
         let said = run(repo.path(), &["fg-scenes", folder.to_str().unwrap()]).unwrap_err();
         assert!(said.contains(&*taken.to_string_lossy()), "{said}");
+    }
+
+    #[test]
+    fn d3dmetal_check_reads_the_builds_it_is_given() {
+        let repo = repo(&[]);
+        let new = repo.path().join("new");
+        let new = new.to_str().unwrap();
+        for args in [
+            vec!["d3dmetal-check", new],
+            vec!["d3dmetal-check", new, "old"],
+        ] {
+            let said = run(repo.path(), &args).unwrap_err();
+            assert_eq!(said, format!("{new} is neither a file nor a folder"));
+        }
     }
 
     #[test]

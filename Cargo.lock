@@ -2315,6 +2315,7 @@ version = "0.4.0"
 dependencies = [
  "cuvee-core",
  "cuvee-d3dmetal",
+ "object",
  "regex",
  "serde_json",
  "tempfile",

@@ -245,6 +245,14 @@ the kernels, within one per byte, so it holds on any Apple GPU. `just
 fg-scenes <folder>` writes the same scenes to a folder, for looking at or
 scoring by hand.
 
+`cuvee-d3dmetal.dylib` stands aside when D3DMetal lacks a name it looks
+for, so a GPTK beta that drops one would show only in a game. On each new
+GPTK beta, run `just d3dmetal-check <new> <old>` with its D3DMetal and the
+one before (the binary, its framework, or a mounted GPTK image). It reads
+both files and fails when a function, the frame interpolator's class or
+methods, or a string the library relies on is missing in either slice. It
+also lists the NGX, NVAPI and frame interpolator names that came or went.
+
 The kernels are built into a metallib that is committed beside their
 source, so that building the library needs no Metal toolchain. After a
 change to `interp.metal`, `just mfg-shaders` builds it again; `just
