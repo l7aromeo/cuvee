@@ -82,16 +82,19 @@ pub enum Input {
 /// One of the generator's kernels, in the order a generate runs them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pass {
-    /// Empties the depth and index planes, once; the resolve keeps them
-    /// empty afterwards.
+    /// Empties the depth and index planes, once; the resolve and the depth
+    /// splat keep them empty afterwards.
     Clear,
-    /// Lands both frames' pixels in every phase: nearest depth wins.
+    /// Lands both frames' pixels in every phase: nearest depth wins. Also
+    /// empties the index planes the frame before's fill read.
     SplatDepth,
     /// The same landings: the winning source pixel writes its index.
     SplatIndex,
-    /// Blends or picks per phase and writes the phase's colour.
+    /// Blends or picks per phase and writes the phase's colour, each
+    /// candidate's read where its vector lands it exactly.
     Resolve,
-    /// Fills the holes from the nearest ring of valid pixels.
+    /// Fills the holes with the candidates of the nearest ring's farthest
+    /// valid pixel, read at the hole's own place.
     Fill,
     /// Lays the UI over every phase; only when the game gives one.
     Composite,

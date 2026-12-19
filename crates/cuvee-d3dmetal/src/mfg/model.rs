@@ -67,7 +67,8 @@ pub enum Source {
     Previous,
     /// resolve: the newest frame's sample, nearer or alone.
     Current,
-    /// fill: a hole that took the farthest pixel of its nearest ring.
+    /// fill: a hole that took the winners of the farthest pixel of its
+    /// nearest ring.
     Fill,
     /// fill: a hole with no resolved pixel within reach, made black.
     Black,
@@ -106,9 +107,10 @@ pub fn generate(
         current,
     };
     let (best, index) = model.splat();
-    let (mut phases, depths) = model.resolve(&best, &index);
-    for (phase, depth) in phases.iter_mut().zip(&depths) {
-        model.fill(phase, depth);
+    let (mut phases, depths, kept) = model.resolve(&best, &index);
+    for ((phase, depth), (kept, &t)) in phases.iter_mut().zip(&depths).zip(kept.iter().zip(args.t))
+    {
+        model.fill(phase, depth, kept, t);
         if let Some(ui) = ui {
             composite(phase, ui, &current.colour);
         }
@@ -126,6 +128,11 @@ type Planes = [Vec<u32>; 2];
 /// The newest and the previous frame's sample at a pixel: each one's depth
 /// key, its vector in pixels, and whether that vector misses.
 type Sources = [(f32, [f32; 2], bool); 2];
+
+/// The winners a resolved pixel took its colour from: the newest frame's
+/// source pixel, then the previous one's; EMPTY for a side not taken. The
+/// index planes as the resolve leaves them for the fill.
+type Kept = [u32; 2];
 
 struct Model<'a> {
     args: &'a Args<'a>,
@@ -250,12 +257,100 @@ impl Model<'_> {
         (best, index)
     }
 
+    /// `gather`: the colour of source pixel `winner` (of the newest frame,
+    /// or the previous one) at the point its vector carries exactly onto q in
+    /// phase t, read bilinearly. Reading at the exact point, not the
+    /// winner's centre, keeps the landing's rounding to a pixel out of the
+    /// colour.
+    ///
+    /// With `own_surface`, texels whose depth is not the winner's surface
+    /// are left out and the rest weighted anew; with none left, the winner's
+    /// own texel. A fill needs it: it reads a neighbour's winner at the
+    /// hole's place, which in that frame may be the surface that covered the
+    /// hole. A resolved pixel's winner lands on it, so its taps are the
+    /// winner's own neighbourhood, and taps across an edge count: a game's
+    /// edges are anti-aliased in colour though its depth is one sample a
+    /// pixel, so a real frame's edge pixels mix both surfaces too.
+    fn gather(
+        &self,
+        from_current: bool,
+        winner: u32,
+        q: Point,
+        t: f32,
+        own_surface: bool,
+    ) -> [f32; 4] {
+        let winner = winner as usize;
+        let s = self.args.motion_scale;
+        let (frame, v, along) = if from_current {
+            let m = self.current.motion[winner];
+            (self.current, [m[0] * s[0], m[1] * s[1]], 1.0 - t)
+        } else {
+            let m = self.previous.motion[winner];
+            (self.previous, [-m[0] * s[0], -m[1] * s[1]], t)
+        };
+        let zw = self.key(frame.depth[winner]);
+        let (w, h) = (self.args.width as i32, self.args.height as i32);
+        let x = (q[0] as f32 - v[0] * along).clamp(0.0, (w - 1) as f32);
+        let y = (q[1] as f32 - v[1] * along).clamp(0.0, (h - 1) as f32);
+        let x0 = (x.floor() as i32).min(w - 2).max(0);
+        let y0 = (y.floor() as i32).min(h - 2).max(0);
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let taps = [
+            ([x0, y0], (1.0 - fx) * (1.0 - fy)),
+            ([x1, y0], fx * (1.0 - fy)),
+            ([x0, y1], (1.0 - fx) * fy),
+            ([x1, y1], fx * fy),
+        ];
+        let mut sum = [0.0f32; 4];
+        let mut weight = 0.0f32;
+        for (p, wt) in taps {
+            let i = self.lin(p);
+            let z = self.key(frame.depth[i]);
+            if !own_surface || (z - zw).abs() <= self.args.depth_tolerance * z.max(zw) {
+                let c = unorm(frame.colour[i]);
+                for (acc, c) in sum.iter_mut().zip(c) {
+                    *acc += c * wt;
+                }
+                weight += wt;
+            }
+        }
+        if weight > 0.0 {
+            sum.map(|c| c / weight)
+        } else {
+            unorm(frame.colour[winner])
+        }
+    }
+
+    /// The colour of a pixel q that takes `kept`'s winners in phase t: both
+    /// blended by t, or the one kept; None with neither. `own_surface` as
+    /// in `gather`.
+    fn kept_colour(&self, kept: Kept, q: Point, t: f32, own_surface: bool) -> Option<[f32; 4]> {
+        let [kc, kp] = kept;
+        match (kc != EMPTY, kp != EMPTY) {
+            (true, true) => Some(lerp(
+                self.gather(false, kp, q, t, own_surface),
+                self.gather(true, kc, q, t, own_surface),
+                t,
+            )),
+            (false, true) => Some(self.gather(false, kp, q, t, own_surface)),
+            (true, false) => Some(self.gather(true, kc, q, t, own_surface)),
+            (false, false) => None,
+        }
+    }
+
     /// resolve: per phase, both candidates blended by t where their depths
-    /// are one surface, else the nearer, alone or with ties to the newest.
-    /// Returns each phase and its resolved depths, HOLE where none landed.
-    fn resolve(&self, best: &[Planes], index: &[Planes]) -> (Vec<Phase>, Vec<Vec<f32>>) {
+    /// are one surface, else the nearer, alone or with ties to the newest,
+    /// each read by `gather`. Returns each phase, its resolved depths (HOLE
+    /// where none landed) and the winners each pixel kept.
+    fn resolve(
+        &self,
+        best: &[Planes],
+        index: &[Planes],
+    ) -> (Vec<Phase>, Vec<Vec<f32>>, Vec<Vec<Kept>>) {
         let mut phases = Vec::new();
         let mut depths = Vec::new();
+        let mut kepts = Vec::new();
         for (i, &t) in self.args.t.iter().enumerate() {
             let mut phase = Phase {
                 texels: vec![[0, 0, 0, OPAQUE]; self.pixels()],
@@ -263,46 +358,42 @@ impl Model<'_> {
                 under_ui: vec![false; self.pixels()],
             };
             let mut depth = vec![HOLE; self.pixels()];
-            for q in 0..self.pixels() {
+            let mut kept = vec![[EMPTY; 2]; self.pixels()];
+            for (q, point) in self.points().enumerate() {
                 let (bc, bp) = (best[i][0][q], best[i][1][q]);
                 let (hc, hp) = (bc != EMPTY, bp != EMPTY);
                 if !hc && !hp {
                     continue;
                 }
                 let (dc, dp) = (f32::from_bits(bc), f32::from_bits(bp));
-                let cc = if hc {
-                    unorm(self.current.colour[index[i][0][q] as usize])
-                } else {
-                    [0.0; 4]
-                };
-                let cp = if hp {
-                    unorm(self.previous.colour[index[i][1][q] as usize])
-                } else {
-                    [0.0; 4]
-                };
+                let (ic, ip) = (index[i][0][q], index[i][1][q]);
                 let same = hp && hc && (dp - dc).abs() <= self.args.depth_tolerance * dp.max(dc);
-                let (c, d, source) = if same {
-                    (lerp(cp, cc, t), dp.min(dc), Source::Blend)
+                let (taken, d, source) = if same {
+                    ([ic, ip], dp.min(dc), Source::Blend)
                 } else if hp && (!hc || dp < dc) {
-                    (cp, dp, Source::Previous)
+                    ([EMPTY, ip], dp, Source::Previous)
                 } else {
-                    (cc, dc, Source::Current)
+                    ([ic, EMPTY], dc, Source::Current)
                 };
-                phase.texels[q] = store(c);
+                if let Some(c) = self.kept_colour(taken, point, t, false) {
+                    phase.texels[q] = store(c);
+                }
                 phase.source[q] = source;
                 depth[q] = d;
+                kept[q] = taken;
             }
             phases.push(phase);
             depths.push(depth);
+            kepts.push(kept);
         }
-        (phases, depths)
+        (phases, depths, kepts)
     }
 
-    /// fill: a hole takes the farthest resolved pixel of the nearest ring
-    /// (radius 1 to FILL_RADIUS) that has one, the first in row order among
-    /// equals; with none, black.
-    fn fill(&self, phase: &mut Phase, depth: &[f32]) {
-        let resolved = phase.texels.clone();
+    /// fill: a hole takes the winners of the farthest resolved pixel of the
+    /// nearest ring (radius 1 to FILL_RADIUS) that has one, the first in row
+    /// order among equals, and reads them by `gather` at its own place; with
+    /// none, black.
+    fn fill(&self, phase: &mut Phase, depth: &[f32], kept: &[Kept], t: f32) {
         for q in self.points() {
             let at = self.lin(q);
             if depth[at] <= FILLED {
@@ -333,8 +424,11 @@ impl Model<'_> {
                     }
                 }
             }
-            (phase.texels[at], phase.source[at]) = if best_depth >= 0.0 {
-                (resolved[best], Source::Fill)
+            let colour = (best_depth >= 0.0)
+                .then(|| self.kept_colour(kept[best], q, t, true))
+                .flatten();
+            (phase.texels[at], phase.source[at]) = if let Some(c) = colour {
+                (store(c), Source::Fill)
             } else {
                 ([0, 0, 0, OPAQUE], Source::Black)
             };
@@ -400,6 +494,11 @@ mod tests {
     const H: u32 = 5;
     const FAR: f32 = 0.9;
     const NEAR: f32 = 0.3;
+    /// Depth of pixels that fly off the screen in the fill tests: another
+    /// surface than FAR's, so that a hole's gather leaves them out and reads
+    /// its winner's own texel, and nearer, so that a sample kept at FAR in
+    /// one frame does not count as missing from the other.
+    const GONE: f32 = 0.8;
 
     /// A frame of one colour at one depth, with no motion.
     fn flat(colour: [u8; 4], depth: f32) -> Frame {
@@ -508,10 +607,10 @@ mod tests {
     }
 
     /// Frames whose every pixel flies off the screen, so that only the
-    /// pixels `keep` names, kept still in `frame`, land anywhere.
+    /// pixels `keep` names, kept still at FAR in `frame`, land anywhere.
     fn emptied(keep: &[(i32, i32, u8)], in_current: bool) -> (Frame, Frame) {
-        let mut previous = flat([0, 0, 0, 255], FAR);
-        let mut current = flat([0, 0, 0, 255], FAR);
+        let mut previous = flat([0, 0, 0, 255], GONE);
+        let mut current = flat([0, 0, 0, 255], GONE);
         for frame in [&mut previous, &mut current] {
             frame.motion = vec![[-30.0, 0.0]; (W * H) as usize];
         }
@@ -523,6 +622,7 @@ mod tests {
         for &(x, y, c) in keep {
             frame.motion[at(x, y)] = [0.0, 0.0];
             frame.colour[at(x, y)] = [c, c, c, 255];
+            frame.depth[at(x, y)] = FAR;
         }
         (previous, current)
     }
@@ -628,7 +728,8 @@ mod tests {
     #[test]
     fn landings_round_halves_to_even() {
         // From x = 4 back by 3 at t = 0.5 lands at 2.5, which rounds to 2,
-        // not 3 as rounding halves away from zero would.
+        // not 3 as rounding halves away from zero would. Pixel 2 reads the
+        // red pixel at 3.5, half-way to its black neighbour.
         let previous = flat([0, 0, 0, 255], FAR);
         let mut current = flat([0, 0, 0, 255], FAR);
         current.colour[at(4, 2)] = [255, 0, 0, 255];
@@ -637,7 +738,7 @@ mod tests {
         let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
         assert_eq!(
             (p.texels[at(2, 2)], p.source[at(2, 2)]),
-            ([255, 0, 0, 255], Source::Current)
+            ([128, 0, 0, 255], Source::Current)
         );
         assert_eq!(p.texels[at(3, 2)], [0, 0, 0, 255]);
     }
@@ -723,12 +824,88 @@ mod tests {
         assert_eq!(phases[0].texels[at(4, 2)], [200, 0, 0, 255]);
     }
 
+    /// Frames of a scene panned right by `pan` pixels from the previous
+    /// frame to the newest, its colour and depth at x given by `scene`.
+    fn panned(pan: f32, scene: impl Fn(f32) -> ([u8; 4], f32)) -> (Frame, Frame) {
+        let make = |shift: f32| {
+            let mut frame = flat([0, 0, 0, 255], FAR);
+            for y in 0..H as i32 {
+                for x in 0..W as i32 {
+                    let (colour, depth) = scene(x as f32 - shift);
+                    frame.colour[at(x, y)] = colour;
+                    frame.depth[at(x, y)] = depth;
+                    // Where the pixel was a frame before: `pan` to the left.
+                    frame.motion[at(x, y)] = [-pan, 0.0];
+                }
+            }
+            frame
+        };
+        (make(0.0), make(pan))
+    }
+
+    /// A ramp 10 steps a pixel across, so that a shift by a fraction of a
+    /// pixel changes every value.
+    fn ramp(x: f32) -> ([u8; 4], f32) {
+        let v = (10.0 * x + 40.0).round() as u8;
+        ([v, v, v, 255], FAR)
+    }
+
+    #[test]
+    fn a_pan_by_part_of_a_pixel_shifts_the_ramp_by_exactly_its_part() {
+        // 2.6 px a frame: at t = 0.25 the newest frame's samples land 1.95
+        // to the left and the previous one's 0.65 to the right, which rounds
+        // to 2 and 1. Read at their centres, the ramp would come out 2.5
+        // steps off; read where they land exactly, within the store's one.
+        let pan = 2.6;
+        let (previous, current) = panned(pan, ramp);
+        let t = [0.25, 0.5, 0.75];
+        let phases = generate(&previous, &current, None, &args(&t));
+        for (phase, t) in phases.iter().zip(t) {
+            for x in 2..=6 {
+                let exact = 10.0 * (x as f32 - pan * t) + 40.0;
+                let made = f32::from(phase.texels[at(x, 2)][0]);
+                assert!(
+                    (made - exact).abs() <= 1.0,
+                    "t {t} x {x}: {made} for {exact}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_between_pixels_mixes_an_edge_as_the_frame_does() {
+        // A far background (200) and a near block (0) panned together by
+        // part of a pixel. A real frame's edge pixel is anti-aliased, a mix
+        // of both, so a read between pixels at the edge takes in both too:
+        // the row falls from one to the other through mixed values, never
+        // back up.
+        let (previous, current) = panned(2.6, |x| {
+            if x < 4.5 {
+                ([200, 200, 200, 255], FAR)
+            } else {
+                ([0, 0, 0, 255], NEAR)
+            }
+        });
+        let phases = generate(&previous, &current, None, &args(&[0.25, 0.5, 0.75]));
+        for (phase, t) in phases.iter().zip([0.25, 0.5, 0.75]) {
+            let row: Vec<u8> = (0..W as i32).map(|x| phase.texels[at(x, 2)][0]).collect();
+            assert!(
+                row.windows(2).all(|p| p[0] >= p[1]),
+                "t {t}: {row:?} rises again"
+            );
+            assert!(
+                row.iter().any(|&v| v > 1 && v < 199),
+                "t {t}: {row:?} has no mixed edge pixel"
+            );
+        }
+    }
+
     #[test]
     fn a_hole_takes_the_farthest_of_its_nearest_ring() {
         // Every sample lands off the screen but two that stay: (6, 2) near
         // and (8, 2) far, so phase 0.5 is holes around them.
-        let mut previous = flat([0, 0, 0, 255], FAR);
-        let mut current = flat([0, 0, 0, 255], FAR);
+        let mut previous = flat([0, 0, 0, 255], GONE);
+        let mut current = flat([0, 0, 0, 255], GONE);
         for frame in [&mut previous, &mut current] {
             frame.motion = vec![[-30.0, 0.0]; (W * H) as usize];
         }
@@ -758,14 +935,15 @@ mod tests {
 
     #[test]
     fn equal_fill_candidates_take_the_first_in_row_order() {
-        let mut previous = flat([0, 0, 0, 255], FAR);
-        let mut current = flat([0, 0, 0, 255], FAR);
+        let mut previous = flat([0, 0, 0, 255], GONE);
+        let mut current = flat([0, 0, 0, 255], GONE);
         for frame in [&mut previous, &mut current] {
             frame.motion = vec![[-30.0, 0.0]; (W * H) as usize];
         }
         for (x, y, c) in [(4, 1, 70u8), (4, 3, 90u8)] {
             current.motion[at(x, y)] = [0.0, 0.0];
             current.colour[at(x, y)] = [c, c, c, 255];
+            current.depth[at(x, y)] = FAR;
         }
         let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
         assert_eq!(p.texels[at(4, 2)], [70, 70, 70, 255]);

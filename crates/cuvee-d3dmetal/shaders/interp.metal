@@ -2,13 +2,18 @@
 // 4x's 1/4, 1/2 and 3/4), as seven compute kernels:
 //
 // 1. splat_depth: each thread reads one pixel of the newest frame and the same pixel of the
-//    previous frame once, and lands each in every phase (atomic min on the depth bits);
+//    previous frame once, and lands each in every phase (atomic min on the depth bits). It also
+//    empties its own pixel's index planes, which the fill of the frame before read;
 // 2. splat_index: the same landings; the source pixel whose depth won writes its index;
 // 3. resolve: per phase, blend the two candidates by t where their depths agree, else take the
 //    nearer, and write the scene colour straight into the phase's output (the output's format).
-//    It also empties the depth planes it read, so the next frame needs no clear pass;
-// 4. fill: only holes do work. Each takes the farthest valid pixel of the nearest ring (radius 1
-//    to kFillRadius) that has one;
+//    Each candidate's colour is gathered: read bilinearly at the point its vector carries
+//    exactly onto the pixel, so the landing's rounding to a pixel stays out of the colour. It
+//    empties the depth planes it read, so the next frame needs no clear pass, and leaves in the
+//    index planes only the winners it took;
+// 4. fill: only holes do work. Each takes the winners of the farthest valid pixel of the nearest
+//    ring (radius 1 to kFillRadius) that has one, and gathers them at its own place, leaving out
+//    texels of another surface (in that frame the hole's place may be what covered it);
 // 5. composite: only pixels under the HUD do work. The UI is a layer with its own alpha, or the
 //    newest frame with the UI composited over the colour (uiComposited), where the UI is every
 //    pixel that differs from the colour.
@@ -79,6 +84,51 @@ static float phaseT(constant Args& a, uint i) { return i == 0 ? a.t0 : i == 1 ? 
 // HLSL's round, which the model follows: to nearest, ties to even.
 static int2 land(float2 p) { return int2(rint(p)); }
 
+// The colour of source pixel `winner` at the point its vector v carries exactly onto q (`along`
+// of the way, as in the landing), read bilinearly from `color`. With ownSurface (the fill),
+// texels whose depth is not the winner's surface (zw, its depth key as the splat kept it) are
+// left out and the rest weighted anew; with none left, the winner's own texel. The model's
+// `gather` says why, and does the same in the same order.
+static float4 gather(constant Args& a, In color, In depth, uint winner, float2 v, float along, float zw, uint2 q,
+                     bool ownSurface) {
+    int wi = int(a.width), hi = int(a.height);
+    float x = clamp(float(q.x) - v.x * along, 0.0f, float(wi - 1));
+    float y = clamp(float(q.y) - v.y * along, 0.0f, float(hi - 1));
+    int x0 = max(min(int(floor(x)), wi - 2), 0), y0 = max(min(int(floor(y)), hi - 2), 0);
+    int x1 = min(x0 + 1, wi - 1), y1 = min(y0 + 1, hi - 1);
+    float fx = x - float(x0), fy = y - float(y0);
+    uint2 t00 = uint2(x0, y0), t10 = uint2(x1, y0), t01 = uint2(x0, y1), t11 = uint2(x1, y1);
+    float4 same = float4(1);
+    if (ownSurface) {
+        float4 z = float4(depth.read(t00).r, depth.read(t10).r, depth.read(t01).r, depth.read(t11).r);
+        if (a.depthInverted != 0) z = 1.0f - z;
+        // A tap counts with its bilinear weight where it is the winner's surface, else with none.
+        same = select(float4(0), float4(1), abs(z - zw) <= a.depthTol * max(z, float4(zw)));
+    }
+    float4 w = float4((1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy) * same;
+    float4 sum = color.read(t00) * w.x;
+    sum += color.read(t10) * w.y;
+    sum += color.read(t01) * w.z;
+    sum += color.read(t11) * w.w;
+    float weight = ((w.x + w.y) + w.z) + w.w;
+    return weight > 0 ? sum / weight : color.read(uint2(winner % a.width, winner / a.width));
+}
+
+// The newest frame's winner kc and the previous frame's kp (kEmpty for a side not taken), at
+// depth keys zc and zp, gathered onto q in phase t (ownSurface as in gather): both blended by t,
+// or the one taken. False with neither.
+static bool keptColour(constant Args& a, thread const Frames& f, uint kc, uint kp, float zc, float zp, uint2 q, float t,
+                       bool ownSurface, thread float4& c) {
+    bool hc = kc != kEmpty, hp = kp != kEmpty;
+    float4 cc, cp;
+    if (hc) cc = gather(a, f.curColor, f.curDepth, kc, f.curMotion.read(uint2(kc % a.width, kc / a.width)).rg * a.mvScale, 1 - t, zc, q, ownSurface);
+    if (hp) cp = gather(a, f.prevColor, f.prevDepth, kp, -f.prevMotion.read(uint2(kp % a.width, kp / a.width)).rg * a.mvScale, t, zp, q, ownSurface);
+    if (hc && hp) c = cp + t * (cc - cp);  // HLSL's lerp, as the model does it
+    else if (hp) c = cp;
+    else if (hc) c = cc;
+    return hc || hp;
+}
+
 static float4 load(Out o0, Out o1, Out o2, uint i, uint2 q) { return i == 0 ? o0.read(q) : i == 1 ? o1.read(q) : o2.read(q); }
 static void store(Out o0, Out o1, Out o2, uint i, uint2 q, float4 c) {
     if (i == 0) o0.write(c, q);
@@ -145,11 +195,14 @@ static void landings(constant Args& a, thread const Sources& s, uint i, int2 p, 
 }
 
 kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
+                        device atomic_uint* index [[buffer(kIndex)]],
                         In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
                         In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
                         In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
                         uint2 p [[thread_position_in_grid]]) {
     if (!inside(a, int2(p))) return;
+    // The fill of the frame before read these; splat_index, which writes them, runs after.
+    for (uint i = 0; i < a.phases * 2; i++) atomic_store_explicit(&index[plane(a, i) + lin(a, p)], kEmpty, memory_order_relaxed);
     Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion};
     Sources s = sources(a, f, int2(p));
     for (uint i = 0; i < a.phases; i++) {
@@ -190,38 +243,45 @@ kernel void splat_index(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
 kernel void resolve(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
                     device atomic_uint* index [[buffer(kIndex)]], device float* outDepth [[buffer(kOutDepth)]],
                     In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
+                    In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
+                    In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
                     Out out0 [[texture(kOut0)]], Out out1 [[texture(kOut0 + 1)]], Out out2 [[texture(kOut0 + 2)]],
                     uint2 q [[thread_position_in_grid]]) {
     if (!inside(a, int2(q))) return;
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion};
     for (uint i = 0; i < a.phases; i++) {
         uint oc = plane(a, i * 2) + lin(a, q), op = plane(a, i * 2 + 1) + lin(a, q);
         uint bc = atomic_load_explicit(&best[oc], memory_order_relaxed), bp = atomic_load_explicit(&best[op], memory_order_relaxed);
         atomic_store_explicit(&best[oc], kEmpty, memory_order_relaxed);
         atomic_store_explicit(&best[op], kEmpty, memory_order_relaxed);
         uint ic = atomic_load_explicit(&index[oc], memory_order_relaxed), ip = atomic_load_explicit(&index[op], memory_order_relaxed);
-        atomic_store_explicit(&index[oc], kEmpty, memory_order_relaxed);
-        atomic_store_explicit(&index[op], kEmpty, memory_order_relaxed);
         bool hc = bc != kEmpty, hp = bp != kEmpty;
         float dc = as_type<float>(bc), dp = as_type<float>(bp), d = kHole;
         if (hp || hc) {
-            float4 cc = hc ? curColor.read(uint2(ic % a.width, ic / a.width)) : float4(0);
-            float4 cp = hp ? prevColor.read(uint2(ip % a.width, ip / a.width)) : float4(0);
-            float4 c;
             bool same = hp && hc && abs(dp - dc) <= a.depthTol * max(dp, dc);
-            float t = phaseT(a, i);
-            if (same) { c = cp + t * (cc - cp); d = min(dp, dc); }  // HLSL's lerp, as the model does it
-            else if (hp && (!hc || dp < dc)) { c = cp; d = dp; }
-            else { c = cc; d = dc; }
+            if (same) d = min(dp, dc);
+            else if (hp && (!hc || dp < dc)) { d = dp; ic = kEmpty; }
+            else { d = dc; ip = kEmpty; }
+            // The fill reads which winners this pixel took.
+            atomic_store_explicit(&index[oc], ic, memory_order_relaxed);
+            atomic_store_explicit(&index[op], ip, memory_order_relaxed);
+            float4 c;
+            keptColour(a, f, ic, ip, dc, dp, q, phaseT(a, i), false, c);
             store(out0, out1, out2, i, q, float4(c.rgb, 1));
         }
         outDepth[plane(a, i) + lin(a, q)] = d;
     }
 }
 
-kernel void fill(constant Args& a [[buffer(kArgs)]], device const float* outDepth [[buffer(kOutDepth)]],
+kernel void fill(constant Args& a [[buffer(kArgs)]], device const uint* index [[buffer(kIndex)]],
+                 device const float* outDepth [[buffer(kOutDepth)]],
+                 In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
+                 In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
+                 In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
                  Out out0 [[texture(kOut0)]], Out out1 [[texture(kOut0 + 1)]], Out out2 [[texture(kOut0 + 2)]],
                  uint2 q [[thread_position_in_grid]]) {
     if (!inside(a, int2(q))) return;
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion};
     for (uint i = 0; i < a.phases; i++) {
         if (outDepth[plane(a, i) + lin(a, q)] <= kFilled) continue;
         float bestD = -1;
@@ -235,7 +295,16 @@ kernel void fill(constant Args& a [[buffer(kArgs)]], device const float* outDept
                     float nd = outDepth[plane(a, i) + lin(a, uint2(n))];
                     if (nd <= kFilled && nd > bestD) { bestD = nd; bestN = n; }
                 }
-        store(out0, out1, out2, i, q, bestD >= 0 ? load(out0, out1, out2, i, uint2(bestN)) : float4(0, 0, 0, 1));
+        float4 c = float4(0, 0, 0, 1);
+        if (bestD >= 0) {
+            uint n = lin(a, uint2(bestN));
+            uint kc = index[plane(a, i * 2) + n], kp = index[plane(a, i * 2 + 1) + n];
+            // The winners' depth keys, as the splat kept them (read only where a side was taken).
+            float zc = kc != kEmpty ? depthKey(a, curDepth.read(uint2(kc % a.width, kc / a.width)).r) : 0;
+            float zp = kp != kEmpty ? depthKey(a, prevDepth.read(uint2(kp % a.width, kp / a.width)).r) : 0;
+            if (!keptColour(a, f, kc, kp, zc, zp, q, phaseT(a, i), true, c)) c = float4(0, 0, 0, 1);
+        }
+        store(out0, out1, out2, i, q, float4(c.rgb, 1));
     }
 }
 
