@@ -22,7 +22,7 @@ use std::fmt::Write as _;
 use std::ptr::NonNull;
 
 use cuvee_d3dmetal::mfg::model::MISS_TOLERANCE;
-use cuvee_d3dmetal::mfg::model::{self, Args, Frame as SceneFrame, Phase};
+use cuvee_d3dmetal::mfg::model::{self, Args, Frame as SceneFrame, Phase, Ui};
 use cuvee_d3dmetal::mfg::scenes::{FRAMES, SIZES, Scene};
 use cuvee_d3dmetal::mfg::{DEPTH_TOLERANCE, format};
 use generator::{Frame, Generator, Kernels, Object};
@@ -35,11 +35,10 @@ use objc2_metal::{
     MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
-/// 4x's phases.
-const FOUR_X: [f32; 3] = [0.25, 0.5, 0.75];
-/// 3x's phases. No landing in the scenes falls near a half pixel at these,
-/// so a GPU that fuses multiply and add lands every sample where the CPU does.
-const THREE_X: [f32; 2] = [1.0 / 3.0, 2.0 / 3.0];
+// The layer's 3x and 4x phases. No landing in the scenes falls near a half
+// pixel at these, so a GPU that fuses multiply and add lands every sample
+// where the CPU does.
+use cuvee_d3dmetal::mfg::layer::{FOUR_X, THREE_X};
 /// 2x's phase.
 const TWO_X: [f32; 1] = [0.5];
 /// Bytes per texel of RGBA8, R32F and RG16F.
@@ -94,6 +93,12 @@ const RULES_HOLE_AT: u32 = 20;
 const AWAY: f32 = 10_000.0;
 /// Alpha of the rules picture's faint UI patch: well below a half.
 const FAINT: u8 = 51;
+/// Row of a composited UI's nudged pixels, where its layer is clear: every
+/// other one is one step off the colour, a rounding and no UI, and the rest
+/// two steps off, the least that is UI.
+const NUDGED_ROW: u32 = 200;
+/// The nudged pixels' columns.
+const NUDGED: std::ops::Range<u32> = 300..340;
 
 /// A picture for the rules the scenes leave alone: a flat surface whose
 /// depth jitters within the same-surface tolerance and whose colour changes
@@ -152,6 +157,9 @@ struct Case {
     motion_scale: f32,
     /// Hands it vectors as RG16Float, as D3DMetal does, instead of RG32Float.
     half_motion: bool,
+    /// Hands it the UI composited over each frame's colour, as D3DMetal
+    /// does, instead of a layer with its own alpha.
+    composited_ui: bool,
 }
 
 impl Case {
@@ -167,7 +175,51 @@ impl Case {
         if self.half_motion {
             name.push_str(" half-float motion");
         }
+        if self.composited_ui {
+            name.push_str(" composited UI");
+        }
         name
+    }
+
+    /// The UI texture for real frame k: the picture's UI layer, or that
+    /// layer composited over the frame's colour.
+    fn ui(&self, k: u32) -> Option<Vec<[u8; 4]>> {
+        let layer = self.scene.ui(self.size.0, self.size.1)?;
+        if !self.composited_ui {
+            return Some(layer);
+        }
+        let over = |c: u8, u: u8, a: u8| {
+            let a = f32::from(a) / 255.0;
+            (f32::from(c) + a * (f32::from(u) - f32::from(c))).round() as u8
+        };
+        let colour = self.frame(k).colour;
+        let composited = colour.iter().zip(&layer);
+        let mut ui: Vec<[u8; 4]> = composited
+            .map(|(c, u)| {
+                [
+                    over(c[0], u[0], u[3]),
+                    over(c[1], u[1], u[3]),
+                    over(c[2], u[2], u[3]),
+                    255,
+                ]
+            })
+            .collect();
+        for x in NUDGED {
+            let at = (NUDGED_ROW * self.size.0 + x) as usize;
+            let step = if x % 2 == 0 { 1 } else { 2 };
+            let c = &mut ui[at][1];
+            *c = if *c < 128 { *c + step } else { *c - step };
+        }
+        Some(ui)
+    }
+
+    /// What the model is given for the UI texture `texels`.
+    fn model_ui<'a>(&self, texels: &'a [[u8; 4]]) -> Ui<'a> {
+        if self.composited_ui {
+            Ui::Composited(texels)
+        } else {
+            Ui::Layer(texels)
+        }
     }
 
     /// Real frame k as the game would hand it over.
@@ -205,6 +257,7 @@ fn cases() -> Vec<Case> {
         inverted: false,
         motion_scale: 1.0,
         half_motion: false,
+        composited_ui: false,
     };
     let mut cases: Vec<Case> = SIZES
         .iter()
@@ -226,6 +279,15 @@ fn cases() -> Vec<Case> {
         ..plain(Picture::Scene(Scene::Hard), SIZES[1])
     });
     cases.push(plain(Picture::Rules, SIZES[1]));
+    cases.push(Case {
+        composited_ui: true,
+        ..plain(Picture::Rules, SIZES[1])
+    });
+    // Its translucent banner over a panning background.
+    cases.push(Case {
+        composited_ui: true,
+        ..plain(Picture::Scene(Scene::Banner), SIZES[1])
+    });
     cases
 }
 
@@ -401,12 +463,8 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
         gpu.texture(size, format::RGBA8_UNORM)?,
         gpu.texture(size, format::RGBA8_UNORM)?,
     ];
-    let ui = match case.scene.ui(size.0, size.1) {
-        Some(texels) => {
-            let ui = gpu.texture(size, format::RGBA8_UNORM)?;
-            upload(&ui, size, &texels.concat(), FOUR);
-            Some(ui)
-        }
+    let ui = match case.ui(0) {
+        Some(_) => Some(gpu.texture(size, format::RGBA8_UNORM)?),
         None => None,
     };
     let own: Retained<ProtocolObject<dyn MTLResidencySet>> = gpu
@@ -429,6 +487,9 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
     for k in 0..FRAMES {
         let scene = case.frame(k);
         upload(&colour, size, &scene.colour.concat(), FOUR);
+        if let (Some(ui), Some(texels)) = (&ui, case.ui(k)) {
+            upload(ui, size, &texels.concat(), FOUR);
+        }
         upload(&depth, size, &floats(scene.depth.iter().copied()), FOUR);
         if case.half_motion {
             let halves: Vec<u8> = scene
@@ -454,6 +515,7 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
             output: &outputs[0],
             motion_scale: (case.motion_scale, case.motion_scale),
             depth_inverted: case.inverted,
+            ui_composited: case.composited_ui,
         };
         if generator.is_none() {
             let kernels = kernels.take().ok_or("kernels used twice")?;
@@ -539,12 +601,12 @@ fn phases_match_the_cpu_model() {
     for case in cases() {
         let made = generate(&mut gpu, &case).unwrap();
         assert_eq!(made.len(), FRAMES as usize - 1, "{}", case.name());
-        let ui = case.scene.ui(case.size.0, case.size.1);
         for (k, phases) in (1..).zip(&made) {
+            let ui = case.ui(k);
             let expected = model::generate(
                 &case.frame(k - 1),
                 &case.frame(k),
-                ui.as_deref(),
+                ui.as_deref().map(|texels| case.model_ui(texels)),
                 &case.args(),
             );
             assert_eq!(phases.len(), expected.len(), "{}", case.name());
@@ -596,6 +658,7 @@ fn every_scene_and_size_is_checked() {
     }
     assert!(cases.iter().any(|c| c.inverted && c.motion_scale != 1.0));
     assert!(cases.iter().any(|c| c.half_motion));
+    assert!(cases.iter().any(|c| c.composited_ui));
     for count in 1..=3 {
         assert!(cases.iter().any(|c| c.phases.len() == count), "{count}");
     }
@@ -605,6 +668,8 @@ fn every_scene_and_size_is_checked() {
     );
     assert_eq!(cases[14].name(), "hard 646x363 4x half-float motion");
     assert_eq!(cases[15].name(), "rules 646x363 4x");
+    assert_eq!(cases[16].name(), "rules 646x363 4x composited UI");
+    assert_eq!(cases[17].name(), "banner 646x363 4x composited UI");
 }
 
 #[test]
@@ -625,11 +690,4 @@ fn halves_are_exact() {
     assert_eq!(half(-2.5), 0xc100);
     assert_eq!(half(32.0), 0x5000);
     assert_eq!(half(0.5), 0x3800);
-}
-
-#[test]
-fn phases_are_evenly_spaced() {
-    assert_eq!(generator::phases(1), [0.5]);
-    assert_eq!(generator::phases(3), [0.25, 0.5, 0.75]);
-    assert_eq!(generator::phases(2), THREE_X);
 }

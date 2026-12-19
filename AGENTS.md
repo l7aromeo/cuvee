@@ -51,9 +51,10 @@ understanding, reviewing, and maintaining the change.
   generator's Metal kernels, whose metallib is built with Xcode's Metal
   toolchain and committed. `cuvee-d3dmetal-shim` is the thin layer around
   it, with `unsafe` only at the boundaries: the library's constructor, the
-  arguments a game passes, the calls to D3DMetal and MetalFX, and the
-  generator's Metal calls. It links against a text stub with D3DMetal's
-  name, never a file of Apple's.
+  arguments a game passes, the calls to D3DMetal and MetalFX, the MetalFX
+  interpolator methods it replaces in its own process, and the generator's
+  Metal calls. It links against a text stub with D3DMetal's name, never a
+  file of Apple's.
 - `app` is a Swift package: `Cuvee` is the SwiftUI app, `CuveeKit` holds its
   model and everything testable without a window, and `CuveeBackend` holds
   the generated bindings. `just ffi` writes the bindings and the static

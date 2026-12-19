@@ -58,6 +58,7 @@ extern "C" fn constructor() {
     // process then ends.
     std::panic::set_hook(Box::new(|_| {}));
     log::start();
+    crate::interpolator::start();
     let Some(apple) = find() else {
         log::say(format_args!("D3DMetal's NVAPI was not found, so it is off"));
         return;
@@ -95,27 +96,38 @@ fn find() -> Option<Apple> {
 /// D3DMetal's own `nvapi_QueryInterface`. This library exports the name too,
 /// so it is asked for in the file that holds another of D3DMetal's.
 fn lookup_function() -> Option<Lookup> {
-    const NAME: &CStr = c"nvapi_QueryInterface";
-    let mut info = MaybeUninit::<libc::Dl_info>::uninit();
-    let inside = D3D12CreateDevice as *const c_void;
-    // SAFETY: dladdr writes `info` when it answers other than 0, for an
-    // address in a loaded image, and the name is that image's. dlopen only
-    // finds it again, as RTLD_NOLOAD says, and the handle is kept: D3DMetal
-    // stays loaded with this library. A null handle is never searched.
-    let function = unsafe {
-        if libc::dladdr(inside, info.as_mut_ptr()) == 0 {
-            return None;
-        }
-        let file = info.assume_init().dli_fname;
-        let image = libc::dlopen(file, libc::RTLD_NOW | libc::RTLD_NOLOAD);
-        if image.is_null() {
-            return None;
-        }
-        libc::dlsym(image, NAME.as_ptr())
-    };
+    let function = symbol(c"nvapi_QueryInterface");
     // SAFETY: the function NVAPI defines by that name has this type; a null
     // address is `None`.
     unsafe { transmute::<*mut c_void, Option<Lookup>>(function) }
+}
+
+/// The address of D3DMetal's own export `name`, or null. This library
+/// exports some of D3DMetal's names itself, so they are looked up in the
+/// file that holds another of D3DMetal's.
+pub(crate) fn symbol(name: &CStr) -> *mut c_void {
+    /// D3DMetal's handle, as an address: found once and kept, as D3DMetal
+    /// stays loaded with this library.
+    static IMAGE: OnceLock<usize> = OnceLock::new();
+    let image = *IMAGE.get_or_init(|| {
+        let mut info = MaybeUninit::<libc::Dl_info>::uninit();
+        let inside = D3D12CreateDevice as *const c_void;
+        // SAFETY: dladdr writes `info` when it answers other than 0, for an
+        // address in a loaded image, and the name is that image's. dlopen
+        // only finds it again, as RTLD_NOLOAD says.
+        unsafe {
+            if libc::dladdr(inside, info.as_mut_ptr()) == 0 {
+                return 0;
+            }
+            let file = info.assume_init().dli_fname;
+            libc::dlopen(file, libc::RTLD_NOW | libc::RTLD_NOLOAD) as usize
+        }
+    });
+    if image == 0 {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: a handle dlopen gave, never closed, and a C string.
+    unsafe { libc::dlsym(image as *mut c_void, name.as_ptr()) }
 }
 
 /// D3DMetal's geometry calls; `None` when nothing is to be changed.

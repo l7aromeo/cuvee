@@ -28,6 +28,9 @@ const HALFWAY: f32 = 0.5;
 const UNORM_MAX: f32 = 255.0;
 /// Alpha of every texel the passes write.
 const OPAQUE: u8 = 255;
+/// A composited UI covers a pixel where a channel differs from the colour's
+/// by more than this many 8-bit steps (`kUiDifference`, one and a half).
+const UI_DIFFERENCE: u8 = 1;
 
 /// One real frame, row by row.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -80,11 +83,21 @@ pub struct Phase {
     pub under_ui: Vec<bool>,
 }
 
-/// The phases the passes make from two real frames, and a UI layer if any.
+/// The UI the composite pass puts over every phase.
+#[derive(Clone, Copy, Debug)]
+pub enum Ui<'a> {
+    /// A layer with its own alpha.
+    Layer(&'a [[u8; 4]]),
+    /// The newest frame with the UI composited over its colour: the UI is
+    /// every pixel that differs from the colour (`uiComposited`).
+    Composited(&'a [[u8; 4]]),
+}
+
+/// The phases the passes make from two real frames, and the UI if any.
 pub fn generate(
     previous: &Frame,
     current: &Frame,
-    ui: Option<&[[u8; 4]]>,
+    ui: Option<Ui<'_>>,
     args: &Args<'_>,
 ) -> Vec<Phase> {
     let model = Model {
@@ -97,7 +110,7 @@ pub fn generate(
     for (phase, depth) in phases.iter_mut().zip(&depths) {
         model.fill(phase, depth);
         if let Some(ui) = ui {
-            composite(phase, ui);
+            composite(phase, ui, &current.colour);
         }
     }
     phases
@@ -298,8 +311,11 @@ impl Model<'_> {
             // Depths are 0 to 1, so any resolved one beats NONE.
             let mut best_depth = NONE;
             let mut best = at;
-            let mut r = 1;
-            while r <= FILL_RADIUS && best_depth < 0.0 {
+            // The kernel's `for (r = 1; r <= kFillRadius && bestD < 0; r++)`.
+            for r in 1..=FILL_RADIUS {
+                if best_depth >= 0.0 {
+                    break;
+                }
                 for j in -r..=r {
                     for k in -r..=r {
                         if j.abs().max(k.abs()) != r {
@@ -316,7 +332,6 @@ impl Model<'_> {
                         }
                     }
                 }
-                r += 1;
             }
             (phase.texels[at], phase.source[at]) = if best_depth >= 0.0 {
                 (resolved[best], Source::Fill)
@@ -328,13 +343,23 @@ impl Model<'_> {
 }
 
 /// composite: the UI layer over every pixel it covers, by its alpha.
-fn composite(phase: &mut Phase, ui: &[[u8; 4]]) {
-    for ((texel, under), u) in phase.texels.iter_mut().zip(&mut phase.under_ui).zip(ui) {
-        if u[3] == 0 {
+fn composite(phase: &mut Phase, ui: Ui<'_>, colour: &[[u8; 4]]) {
+    let (texels, composited) = match ui {
+        Ui::Layer(texels) => (texels, false),
+        Ui::Composited(texels) => (texels, true),
+    };
+    let pixels = phase.texels.iter_mut().zip(&mut phase.under_ui);
+    for (((texel, under), u), c) in pixels.zip(texels).zip(colour) {
+        let alpha = if composited {
+            let differs = (0..3).any(|i| u[i].abs_diff(c[i]) > UI_DIFFERENCE);
+            if differs { 1.0 } else { 0.0 }
+        } else {
+            unorm(*u)[3]
+        };
+        if alpha <= 0.0 {
             continue;
         }
-        let u = unorm(*u);
-        *texel = store(lerp(unorm(*texel), u, u[3]));
+        *texel = store(lerp(unorm(*texel), unorm(*u), alpha));
         *under = true;
     }
 }
@@ -758,11 +783,39 @@ mod tests {
         ui[0] = [255, 255, 255, 255];
         ui[1] = [255, 0, 0, 128];
         ui[2] = [255, 255, 255, 0];
-        let p = &generate(&previous, &current, Some(&ui), &args(&[0.5]))[0];
+        let p = &generate(&previous, &current, Some(Ui::Layer(&ui)), &args(&[0.5]))[0];
         assert_eq!(p.texels[0], [255, 255, 255, 255]);
         assert_eq!(p.texels[1], [128, 0, 0, 255]);
         assert_eq!(p.texels[2], [0, 0, 0, 255]);
         assert_eq!(&p.under_ui[..3], &[true, true, false]);
+    }
+
+    #[test]
+    fn a_composited_ui_is_where_it_differs_from_the_colour() {
+        let previous = flat([0, 0, 0, 255], FAR);
+        let current = flat([10, 20, 30, 255], FAR);
+        let mut ui = current.colour.clone();
+        // Each channel alone, by two steps; then one step, a rounding.
+        ui[0] = [12, 20, 30, 255];
+        ui[1] = [10, 18, 30, 255];
+        ui[2] = [10, 20, 32, 0];
+        ui[3] = [11, 21, 29, 255];
+        let p = &generate(
+            &previous,
+            &current,
+            Some(Ui::Composited(&ui)),
+            &args(&[0.5]),
+        )[0];
+        // Taken whole, whatever its alpha.
+        assert_eq!(
+            &p.texels[..3],
+            &[[12, 20, 30, 255], [10, 18, 30, 255], [10, 20, 32, 255]]
+        );
+        assert_eq!(&p.under_ui[..5], &[true, true, true, false, false]);
+        // Not under the UI, off by a rounding or not at all: the generated
+        // colour, a blend of the two frames.
+        assert_eq!(p.texels[3], [5, 10, 15, 255]);
+        assert_eq!(p.texels[4], [5, 10, 15, 255]);
     }
 
     #[test]

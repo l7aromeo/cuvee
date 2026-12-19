@@ -116,6 +116,7 @@ impl Shape {
         t: &[f32],
         motion_scale: (f32, f32),
         depth_inverted: bool,
+        ui_composited: bool,
     ) -> [u32; ARGS_WORDS] {
         let phase = |i: usize| t.get(i).copied().unwrap_or(0.0).to_bits();
         // A schedule takes at most MAX_PHASES, so the count fits.
@@ -132,7 +133,7 @@ impl Shape {
             motion_scale.0.to_bits(),
             motion_scale.1.to_bits(),
             u32::from(depth_inverted),
-            0,
+            u32::from(ui_composited),
         ]
     }
 }
@@ -305,7 +306,7 @@ mod tests {
     #[test]
     fn args_are_laid_out_as_the_kernels_read_them() {
         let shape = Shape::new(&inputs()).unwrap();
-        let args = shape.args(&[0.25, 0.5], (2.0, -1.0), true);
+        let args = shape.args(&[0.25, 0.5], (2.0, -1.0), true, true);
         assert_eq!(
             args,
             [
@@ -320,10 +321,11 @@ mod tests {
                 2.0f32.to_bits(),
                 (-1.0f32).to_bits(),
                 1,
-                0
+                1
             ]
         );
-        assert_eq!(shape.args(&[0.5; 4], (1.0, 1.0), false)[3], 3);
-        assert_eq!(shape.args(&[0.5; 4], (1.0, 1.0), false)[10], 0);
+        let plain = shape.args(&[0.5; 4], (1.0, 1.0), false, false);
+        assert_eq!(plain[3], 3);
+        assert_eq!(plain[10..], [0, 0]);
     }
 }

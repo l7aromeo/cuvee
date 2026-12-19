@@ -1,0 +1,277 @@
+//! The NGX functions the library has in place of D3DMetal's, for the frame
+//! generator. Each passes the call on to D3DMetal's own; with the frame
+//! generator on, they also:
+//!
+//! - answer `DLSSG.MultiFrameCountMax` on the capability parameters, which
+//!   D3DMetal leaves unknown, so that Streamline offers 3x and 4x, once the
+//!   generator's pipelines have built ([`interpolator::able`]);
+//! - read each evaluation's `DLSSG.*` values and hand them, in order, to
+//!   the interpolator encodes D3DMetal makes for those evaluations
+//!   ([`take`]): one each, on D3DMetal's own thread, once the command list
+//!   runs;
+//! - have the frame generator wait for the GPU and let go of its
+//!   generators before a feature is released or NGX shuts down.
+//!
+//! The parameters are D3DMetal's own objects. Their methods are reached
+//! through D3DMetal's exported names, never their vtables, which a bottle's
+//! Wine replaces with its own.
+
+use std::ffi::{CStr, c_char, c_void};
+use std::mem::transmute;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+use cuvee_d3dmetal::mfg::layer::Call;
+use cuvee_d3dmetal::mfg::ngx::{Ticket, Waiting, key, succeeded};
+
+use crate::{apple, interpolator, log};
+
+/// `NVSDK_NGX_Result_Fail`: what a call answers when D3DMetal lacks it.
+const FAIL: u32 = 0xBAD0_0000;
+/// The most frames the generator makes per real frame: 4x.
+const MAX_FRAMES: i32 = 3;
+
+windows! {
+    type Parameters = fn(*mut *mut c_void) -> u32;
+}
+windows! {
+    type Evaluate = fn(*mut c_void, *const c_void, *const c_void, *mut c_void) -> u32;
+}
+windows! {
+    type Release = fn(*mut c_void) -> u32;
+}
+windows! {
+    type Shutdown = fn() -> u32;
+}
+windows! {
+    /// `NVSDK_NGX_Parameter::Set(const char*, int)`.
+    type SetInt = fn(*mut c_void, *const c_char, i32);
+}
+windows! {
+    /// `NVSDK_NGX_Parameter::Get(const char*, unsigned int*) const`.
+    type GetUInt = fn(*const c_void, *const c_char, *mut u32) -> u32;
+}
+windows! {
+    /// `NVSDK_NGX_Parameter::Get(const char*, int*) const`.
+    type GetInt = fn(*const c_void, *const c_char, *mut i32) -> u32;
+}
+
+/// D3DMetal's functions behind the library's, each None when D3DMetal
+/// lacks it.
+struct Functions {
+    capability: Option<Parameters>,
+    evaluate: Option<Evaluate>,
+    release: Option<Release>,
+    shutdown: Option<Shutdown>,
+    shutdown1: Option<Release>,
+    set_int: Option<SetInt>,
+    get_uint: Option<GetUInt>,
+    get_int: Option<GetInt>,
+}
+
+fn functions() -> &'static Functions {
+    static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
+    FUNCTIONS.get_or_init(|| {
+        // SAFETY: each name is D3DMetal's export of the function NGX's
+        // header declares by it, of the type it is given here; a null
+        // address is None.
+        unsafe {
+            Functions {
+                capability: transmute::<*mut c_void, Option<Parameters>>(apple::symbol(
+                    c"NVSDK_NGX_D3D12_GetCapabilityParameters",
+                )),
+                evaluate: transmute::<*mut c_void, Option<Evaluate>>(apple::symbol(
+                    c"NVSDK_NGX_D3D12_EvaluateFeature",
+                )),
+                release: transmute::<*mut c_void, Option<Release>>(apple::symbol(
+                    c"NVSDK_NGX_D3D12_ReleaseFeature",
+                )),
+                shutdown: transmute::<*mut c_void, Option<Shutdown>>(apple::symbol(
+                    c"NVSDK_NGX_D3D12_Shutdown",
+                )),
+                shutdown1: transmute::<*mut c_void, Option<Release>>(apple::symbol(
+                    c"NVSDK_NGX_D3D12_Shutdown1",
+                )),
+                set_int: transmute::<*mut c_void, Option<SetInt>>(apple::symbol(
+                    c"_ZN19NVSDK_NGX_Parameter3SetEPKci",
+                )),
+                get_uint: transmute::<*mut c_void, Option<GetUInt>>(apple::symbol(
+                    c"_ZNK19NVSDK_NGX_Parameter3GetEPKcPj",
+                )),
+                get_int: transmute::<*mut c_void, Option<GetInt>>(apple::symbol(
+                    c"_ZNK19NVSDK_NGX_Parameter3GetEPKcPi",
+                )),
+            }
+        }
+    })
+}
+
+/// The frame generation evaluations whose encodes have not come yet.
+static WAITING: Mutex<Waiting> = Mutex::new(Waiting::new());
+
+fn waiting() -> MutexGuard<'static, Waiting> {
+    // A panic aborts the process, so the lock is never poisoned.
+    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The values of the oldest evaluation whose encode has not come, for the
+/// encode at hand.
+pub(crate) fn take() -> Option<Call> {
+    waiting().take()
+}
+
+/// Forgets every evaluation waiting for its encode: the feature goes.
+fn forget() {
+    waiting().forget();
+}
+
+/// Queues an evaluation's values for its encode.
+fn queue(call: Call) -> Option<Ticket> {
+    let queued = waiting().queue(call)?;
+    if queued.restarted {
+        log::say(format_args!(
+            "frame generation: encodes stopped following evaluations; started again"
+        ));
+    }
+    Some(queued.ticket)
+}
+
+/// A whole-number parameter of D3DMetal's `params`, as unsigned or signed,
+/// or None when it is not set.
+fn number(params: *const c_void, key: &CStr) -> Option<u32> {
+    let f = functions();
+    if let Some(get) = f.get_uint {
+        let mut value = 0u32;
+        // SAFETY: D3DMetal's own parameter object, its own method, a C
+        // string and a place for the answer.
+        if succeeded(unsafe { get(params, key.as_ptr(), &mut value) }) {
+            return Some(value);
+        }
+    }
+    let get = f.get_int?;
+    let mut value = 0i32;
+    // SAFETY: as above.
+    succeeded(unsafe { get(params, key.as_ptr(), &mut value) }).then_some(value as u32)
+}
+
+/// What routing reads of an evaluation's parameters.
+fn call(params: *const c_void) -> Call {
+    Call {
+        count: number(params, key::MULTI_FRAME_COUNT),
+        index: number(params, key::MULTI_FRAME_INDEX),
+        reset: number(params, key::RESET).is_some_and(|reset| reset != 0),
+    }
+}
+
+windows! {
+    /// D3DMetal's capability parameters, which say 4x is possible when the
+    /// frame generator is on.
+    ///
+    /// # Safety
+    ///
+    /// `out` is null or a place for a pointer, as NGX's header says.
+    #[unsafe(no_mangle)]
+    pub(crate) fn NVSDK_NGX_D3D12_GetCapabilityParameters(out: *mut *mut c_void) -> u32 {
+        let f = functions();
+        let Some(capability) = f.capability else {
+            return FAIL;
+        };
+        // SAFETY: D3DMetal's function, given what the caller gave.
+        let result = unsafe { capability(out) };
+        if succeeded(result) && interpolator::able() && !out.is_null() {
+            // SAFETY: on success D3DMetal wrote its object's address there.
+            let params = unsafe { *out };
+            if let (false, Some(set)) = (params.is_null(), f.set_int) {
+                // SAFETY: D3DMetal's own object and method, and a C string.
+                unsafe { set(params, key::MULTI_FRAME_COUNT_MAX.as_ptr(), MAX_FRAMES) };
+                log::say(format_args!("frame generation offers up to {}x", MAX_FRAMES + 1));
+            }
+        }
+        result
+    }
+}
+
+windows! {
+    /// D3DMetal's evaluation, with its `DLSSG.*` values queued for the
+    /// interpolator encode it leads to.
+    ///
+    /// # Safety
+    ///
+    /// The arguments are NGX's, as its header says.
+    #[unsafe(no_mangle)]
+    pub(crate) fn NVSDK_NGX_D3D12_EvaluateFeature(
+        list: *mut c_void,
+        handle: *const c_void,
+        params: *const c_void,
+        callback: *mut c_void
+    ) -> u32 {
+        let Some(evaluate) = functions().evaluate else {
+            return FAIL;
+        };
+        let queued = (interpolator::on() && !params.is_null())
+            .then(|| call(params))
+            .and_then(queue);
+        // SAFETY: D3DMetal's function, given what the caller gave.
+        let result = unsafe { evaluate(list, handle, params, callback) };
+        if let (Some(ticket), false) = (queued, succeeded(result)) {
+            waiting().withdraw(ticket);
+        }
+        result
+    }
+}
+
+windows! {
+    /// D3DMetal's release of a feature, once the frame generator is done
+    /// with its generators.
+    ///
+    /// # Safety
+    ///
+    /// `handle` is NGX's, as its header says.
+    #[unsafe(no_mangle)]
+    pub(crate) fn NVSDK_NGX_D3D12_ReleaseFeature(handle: *mut c_void) -> u32 {
+        forget();
+        interpolator::drain();
+        match functions().release {
+            // SAFETY: D3DMetal's function, given what the caller gave.
+            Some(release) => unsafe { release(handle) },
+            None => FAIL,
+        }
+    }
+}
+
+windows! {
+    /// D3DMetal's shutdown, once the frame generator is done with its
+    /// generators.
+    ///
+    /// # Safety
+    ///
+    /// None beyond NGX's.
+    #[unsafe(no_mangle)]
+    pub(crate) fn NVSDK_NGX_D3D12_Shutdown() -> u32 {
+        forget();
+        interpolator::drain();
+        match functions().shutdown {
+            // SAFETY: D3DMetal's function, which takes nothing.
+            Some(shutdown) => unsafe { shutdown() },
+            None => FAIL,
+        }
+    }
+}
+
+windows! {
+    /// D3DMetal's shutdown for one device, once the frame generator is done
+    /// with its generators.
+    ///
+    /// # Safety
+    ///
+    /// `device` is NGX's, as its header says.
+    #[unsafe(no_mangle)]
+    pub(crate) fn NVSDK_NGX_D3D12_Shutdown1(device: *mut c_void) -> u32 {
+        forget();
+        interpolator::drain();
+        match functions().shutdown1 {
+            // SAFETY: D3DMetal's function, given what the caller gave.
+            Some(shutdown) => unsafe { shutdown(device) },
+            None => FAIL,
+        }
+    }
+}

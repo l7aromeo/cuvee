@@ -60,6 +60,7 @@ fn made<T: ?Sized>(object: Option<Retained<T>>, what: &str) -> Result<Retained<T
 }
 
 /// One real frame's textures, as the caller has them.
+#[derive(Clone, Copy)]
 pub(crate) struct Frame<'a> {
     pub(crate) colour: &'a ProtocolObject<dyn MTLTexture>,
     pub(crate) depth: &'a ProtocolObject<dyn MTLTexture>,
@@ -72,6 +73,8 @@ pub(crate) struct Frame<'a> {
     pub(crate) motion_scale: (f32, f32),
     /// Depth stored larger nearer.
     pub(crate) depth_inverted: bool,
+    /// `ui` is the UI composited over `colour`, not a layer of its own.
+    pub(crate) ui_composited: bool,
 }
 
 /// What the generator needs to know of a texture.
@@ -85,7 +88,8 @@ pub(crate) fn describe(texture: &ProtocolObject<dyn MTLTexture>) -> Texture {
 }
 
 impl Frame<'_> {
-    fn inputs(&self) -> Inputs {
+    /// What the generator needs to know of the frame's textures.
+    pub(crate) fn inputs(&self) -> Inputs {
         Inputs {
             colour: describe(self.colour),
             depth: describe(self.depth),
@@ -99,6 +103,7 @@ impl Frame<'_> {
 /// The kernels' pipelines, one per [`Pass`], made from the embedded
 /// metallib. Made once per device, when a feature is made, so that no frame
 /// waits for them.
+#[derive(Clone)]
 pub(crate) struct Kernels {
     pipelines: Vec<Object<dyn MTLComputePipelineState>>,
 }
@@ -349,7 +354,12 @@ impl Generator {
     /// Writes this generate's arguments into the next ring slot and binds
     /// everything the kernels read and write.
     fn bind(&mut self, frame: &Frame<'_>, t: &[f32]) {
-        let args = self.shape.args(t, frame.motion_scale, frame.depth_inverted);
+        let args = self.shape.args(
+            t,
+            frame.motion_scale,
+            frame.depth_inverted,
+            frame.ui_composited,
+        );
         let offset = self.args_slot * ARGS_STRIDE;
         self.args_slot = (self.args_slot + 1) % ARGS_RING;
         let contents: NonNull<c_void> = self.args.contents();
@@ -394,12 +404,6 @@ impl Generator {
             }
         }
     }
-}
-
-/// The phases between two real frames at `count` + 1 times the frame rate:
-/// 1/(count+1) to count/(count+1).
-pub(crate) fn phases(count: usize) -> Vec<f32> {
-    (1..=count).map(|i| i as f32 / (count + 1) as f32).collect()
 }
 
 /// A compute encoder on `command_buffer` for the generator to encode into.

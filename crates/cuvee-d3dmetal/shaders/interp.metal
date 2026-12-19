@@ -9,7 +9,9 @@
 //    It also empties the depth planes it read, so the next frame needs no clear pass;
 // 4. fill: only holes do work. Each takes the farthest valid pixel of the nearest ring (radius 1
 //    to kFillRadius) that has one;
-// 5. composite: only pixels under the HUD do work.
+// 5. composite: only pixels under the HUD do work. The UI is a layer with its own alpha, or the
+//    newest frame with the UI composited over the colour (uiComposited), where the UI is every
+//    pixel that differs from the colour.
 // clear empties the depth and index planes once, before the first frame.
 //
 // Motion vectors point from a pixel to where it was in the previous frame; scaled by mvScale to
@@ -28,7 +30,7 @@ struct Args {
     uint pad0;
     float2 mvScale;     // motion vector units to pixels
     uint depthInverted; // 1 when the game's depth is larger nearer
-    uint pad1;
+    uint uiComposited;  // 1 when the UI texture is the UI composited over the newest colour
 };
 
 /// Texture indexes: the six inputs, the UI, then up to three phase outputs.
@@ -53,6 +55,9 @@ constant int kFillRadius = 4;
 /// splats only into the phases nearer its own frame, so it shows once instead of at both places.
 /// 0.005 keeps a margin above the same-surface tolerance (0.002) for depth noise.
 constant float kMissTol = 0.005f;
+/// A composited UI covers a pixel where a channel differs from the colour's by more than this:
+/// one and a half 8-bit steps, so that a rounding of one step is not taken for UI.
+constant float kUiDifference = 1.5f / 255.0f;
 
 typedef texture2d<float, access::read> In;
 typedef texture2d<float, access::read_write> Out;
@@ -223,14 +228,16 @@ kernel void fill(constant Args& a [[buffer(kArgs)]], device const float* outDept
     }
 }
 
-kernel void composite(constant Args& a [[buffer(kArgs)]], In ui [[texture(kUi)]],
+kernel void composite(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor)]], In ui [[texture(kUi)]],
                       Out out0 [[texture(kOut0)]], Out out1 [[texture(kOut0 + 1)]], Out out2 [[texture(kOut0 + 2)]],
                       uint2 q [[thread_position_in_grid]]) {
     if (!inside(a, int2(q))) return;
     float4 u = ui.read(q);
-    if (u.a <= 0) return;
+    float alpha = u.a;
+    if (a.uiComposited != 0) alpha = any(abs(u.rgb - cur.read(q).rgb) > kUiDifference) ? 1.0f : 0.0f;
+    if (alpha <= 0) return;
     for (uint i = 0; i < a.phases; i++) {
         float4 c = load(out0, out1, out2, i, q);
-        store(out0, out1, out2, i, q, float4(c.rgb + u.a * (u.rgb - c.rgb), 1));
+        store(out0, out1, out2, i, q, float4(c.rgb + alpha * (u.rgb - c.rgb), 1));
     }
 }

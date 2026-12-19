@@ -2,8 +2,8 @@
 //! encodes: which ones Cuvee's generator answers and which go to MetalFX,
 //! and when a generator is made, replaced and destroyed.
 //!
-//! D3DMetal encodes its interpolator once per `EvaluateFeature`, on the
-//! same thread, so each encode carries that call's `DLSSG.*` values
+//! D3DMetal encodes its interpolator once per `EvaluateFeature`, in the
+//! same order, so each encode carries that call's `DLSSG.*` values
 //! ([`Call`]). The Metal work is the [`Backend`]'s: the shim implements it
 //! on D3DMetal's command buffer, and the tests on a fake. Everything that
 //! decides is here.
@@ -37,14 +37,17 @@
 //! # Lifetimes
 //!
 //! Metal 4 command buffers do not keep what they use alive, so a replaced
-//! generator is destroyed only once the GPU is past its last use: the layer
-//! has the backend mark a value in D3DMetal's command buffer
-//! [`SIGNAL_AFTER_FRAMES`] real frames later and waits for the GPU to reach
-//! it, or, with no marker, waits [`RETIRE_AFTER_EVALUATIONS`] evaluations.
-//! When the feature is released or NGX shuts down, the layer waits for the
-//! GPU at most [`DRAIN_TIMEOUT`]. Past that it leaves every generator
-//! undestroyed: a leak is bounded and harmless, while freeing resources that
-//! running GPU work still reads or writes can hang or crash the game.
+//! generator is destroyed only once the GPU is past its last use. After
+//! each step that has the GPU use a generator, the layer has the backend
+//! write the next value of a marker at that point of D3DMetal's command
+//! buffer; a generator goes once the marker has reached its last use's
+//! value. With no marker it waits [`RETIRE_AFTER_EVALUATIONS`] evaluations
+//! instead. When the feature is released or NGX shuts down, there is no
+//! command buffer to write in: the layer waits for the marker to reach the
+//! generators' last uses, at most [`DRAIN_TIMEOUT`]. Past that, or with a
+//! use it could not mark, it leaves every generator undestroyed: a leak is
+//! bounded and harmless, while freeing resources that running GPU work
+//! still reads or writes can hang or crash the game.
 
 use std::time::Duration;
 
@@ -54,11 +57,6 @@ use super::trace::{Event, Mode, Step};
 pub const THREE_X: [f32; 2] = [1.0 / 3.0, 2.0 / 3.0];
 /// 4x's phases.
 pub const FOUR_X: [f32; 3] = [0.25, 0.5, 0.75];
-/// Real frames after a generator's last use before its marker is written.
-/// The command buffer holding that last use is committed before the
-/// frame's present, so by the second later frame it is on the queue ahead
-/// of the marker.
-pub const SIGNAL_AFTER_FRAMES: u64 = 2;
 /// Without a marker, a replaced generator is kept for this many
 /// evaluations instead: well past the three frames Streamline keeps in
 /// flight.
@@ -129,9 +127,8 @@ pub trait Backend {
     ) -> Result<bool, Failure>;
     /// Encodes the copy of one phase into the interpolator's output.
     fn copy_out(&mut self, generator: &mut Self::Generator, phase: usize) -> Result<(), Failure>;
-    /// Has the GPU write `value` to the layer's marker once it reaches this
-    /// point of the encode's command buffer; false when there is no marker
-    /// or no command buffer.
+    /// Has the GPU write `value` to the layer's marker once the work encoded
+    /// so far in this encode is done; false when there is no marker.
     fn signal(&mut self, value: u64) -> bool;
     /// The marker's value, or None when there is no marker.
     fn completed(&mut self) -> Option<u64>;
@@ -142,14 +139,22 @@ pub trait Backend {
     fn note(&mut self, event: Event);
 }
 
+/// A generator's last use by the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// The GPU never used it.
+    Never,
+    /// The marker reaches this value once the GPU is past it.
+    Marked(u64),
+    /// The use could not be marked.
+    Unmarked,
+}
+
 /// A replaced generator, kept until the GPU is done with it.
 struct Retired<G> {
     generator: G,
-    /// The real frame it was last used in.
-    frame: u64,
-    /// The marker value written after that use; None until written.
-    signalled: Option<u64>,
-    /// The evaluation it may go at when there is no marker.
+    last: Use,
+    /// The evaluation it may go at when its last use is unmarked.
     due: u64,
 }
 
@@ -160,7 +165,7 @@ pub enum Drained {
     Nothing,
     /// The GPU finished; every generator was destroyed.
     Destroyed,
-    /// The GPU did not finish in time, or there was no marker to tell; every
+    /// The GPU did not finish in time, or a use was not marked; every
     /// generator was left undestroyed.
     Leaked,
 }
@@ -180,8 +185,10 @@ pub struct Layer<G, K> {
     /// The generator kept the real frame just before this one, so it need
     /// not be reset.
     continues: bool,
-    real_frames: u64,
+    /// The generator's last use.
+    last: Use,
     evaluations: u64,
+    /// The marker's last value written.
     marker: u64,
 }
 
@@ -193,7 +200,7 @@ impl<G, K> Default for Layer<G, K> {
             refused: None,
             generated: None,
             continues: false,
-            real_frames: 0,
+            last: Use::Never,
             evaluations: 0,
             marker: 0,
         }
@@ -245,7 +252,6 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         // this one only if Cuvee takes its index 1.
         let continues = first && std::mem::take(&mut self.continues);
         if first {
-            self.real_frames += 1;
             self.generated = None;
             let cuvee = matches!(route(call.count, Some(1)), Route::Cuvee { .. });
             backend.note(Event::Frame(Mode {
@@ -327,7 +333,9 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         let Some(generator) = &mut self.generator else {
             return false;
         };
-        match backend.generate(generator, phases) {
+        let generated = backend.generate(generator, phases);
+        self.used(backend);
+        match generated {
             Ok(made) => {
                 self.continues = true;
                 if !made {
@@ -347,7 +355,9 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         let Some(generator) = &mut self.generator else {
             return false;
         };
-        let Err(failure) = backend.copy_out(generator, phase) else {
+        let copied = backend.copy_out(generator, phase);
+        self.used(backend);
+        let Err(failure) = copied else {
             return true;
         };
         let key = backend.key();
@@ -370,13 +380,25 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         false
     }
 
+    /// Marks the generator's use just encoded: the marker's next value once
+    /// the GPU is past it.
+    fn used<B: Backend<Generator = G, Key = K>>(&mut self, backend: &mut B) {
+        let value = self.marker + 1;
+        self.last = if backend.signal(value) {
+            self.marker = value;
+            Use::Marked(value)
+        } else {
+            Use::Unmarked
+        };
+    }
+
     fn retire<B: Backend<Generator = G, Key = K>>(&mut self, backend: &mut B) {
+        let last = std::mem::replace(&mut self.last, Use::Never);
         if let Some(generator) = self.generator.take() {
             backend.note(Event::Retired);
             self.retired.push(Retired {
                 generator,
-                frame: self.real_frames,
-                signalled: None,
+                last,
                 due: self.evaluations + RETIRE_AFTER_EVALUATIONS,
             });
         }
@@ -384,25 +406,13 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
 
     /// Destroys the replaced generators the GPU is done with; never waits.
     fn collect<B: Backend<Generator = G, Key = K>>(&mut self, backend: &mut B) {
-        let marked = backend.completed();
-        let (real_frames, evaluations) = (self.real_frames, self.evaluations);
-        for r in &mut self.retired {
-            if marked.is_some()
-                && r.signalled.is_none()
-                && real_frames >= r.frame + SIGNAL_AFTER_FRAMES
-            {
-                let value = self.marker + 1;
-                if backend.signal(value) {
-                    self.marker = value;
-                    r.signalled = Some(value);
-                }
-            }
-        }
         let completed = backend.completed();
+        let evaluations = self.evaluations;
         let before = self.retired.len();
-        self.retired.retain(|r| match completed {
-            Some(done) => r.signalled.is_none_or(|value| done < value),
-            None => r.due > evaluations,
+        self.retired.retain(|r| match r.last {
+            Use::Never => false,
+            Use::Marked(value) => completed.is_none_or(|done| done < value),
+            Use::Unmarked => r.due > evaluations,
         });
         let destroyed = before - self.retired.len();
         if destroyed > 0 {
@@ -422,11 +432,21 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
             });
             return Drained::Nothing;
         }
-        let value = self.marker + 1;
-        let done = backend.signal(value) && {
-            self.marker = value;
-            backend.completed().is_some_and(|c| c >= value) || backend.wait(value, DRAIN_TIMEOUT)
-        };
+        let uses = std::iter::once(self.last).chain(self.retired.iter().map(|r| r.last));
+        let (mut unmarked, mut needed) = (false, None);
+        for last in uses {
+            match last {
+                Use::Never => {}
+                Use::Marked(value) => needed = needed.max(Some(value)),
+                Use::Unmarked => unmarked = true,
+            }
+        }
+        let done = !unmarked
+            && needed.is_none_or(|value| {
+                backend.completed().is_some_and(|c| c >= value)
+                    || backend.wait(value, DRAIN_TIMEOUT)
+            });
+        self.last = Use::Never;
         let all = self
             .generator
             .take()
@@ -802,9 +822,11 @@ mod tests {
             ..Script::default()
         };
         let mut layer = Layer::default();
-        assert_eq!(frame(&mut layer, &mut b, 3), [Forward; 3]);
+        assert_eq!(layer.evaluate(&mut b, call(3, 1)), Forward);
         assert!(!layer.has_generator());
         assert_eq!(layer.retired(), 2);
+        assert_eq!(layer.evaluate(&mut b, call(3, 2)), Forward);
+        assert_eq!(layer.evaluate(&mut b, call(3, 3)), Forward);
         // Refused, not merely dropped: the same inputs stay with Apple even
         // though setting them would now succeed.
         assert_eq!(frame(&mut layer, &mut b, 3), [Forward; 3]);
@@ -825,9 +847,10 @@ mod tests {
         ] {
             let mut b = b;
             let mut layer = Layer::default();
-            assert_eq!(frame(&mut layer, &mut b, 3), [Forward; 3]);
+            assert_eq!(layer.evaluate(&mut b, call(3, 1)), Forward);
             assert!(!layer.has_generator());
             assert_eq!(layer.retired(), 1);
+            assert_eq!(frame(&mut layer, &mut b, 3), [Forward; 3]);
         }
     }
 
@@ -845,58 +868,109 @@ mod tests {
         assert_eq!(frame(&mut layer, &mut b, 3), [Forward; 3]);
     }
 
+    /// The marker value of each use the layer had signalled, in order.
+    fn signals(b: &Script) -> Vec<u64> {
+        b.log
+            .iter()
+            .filter_map(|l| l.strip_prefix("signal ")?.parse().ok())
+            .collect()
+    }
+
     #[test]
-    fn a_replaced_generator_goes_once_its_marker_is_reached() {
+    fn every_use_of_a_generator_is_marked_once_encoded() {
         let mut b = Script {
-            fail_set: vec![Failure::Changed],
             marker: Some(0),
             ..Script::default()
         };
         let mut layer = Layer::default();
         frame(&mut layer, &mut b, 3);
+        // The generate, then each copy, each after its own step.
+        assert_eq!(signals(&b), [1, 2, 3, 4]);
+        assert_eq!(
+            b.log[b.log.len() - 2..],
+            ["copy 1 2".to_string(), "signal 4".to_string()]
+        );
+        b.log.clear();
+        // MetalFX's frames use no generator.
+        frame(&mut layer, &mut b, 1);
+        assert!(signals(&b).is_empty());
+    }
+
+    #[test]
+    fn a_replaced_generator_goes_once_the_marker_passes_its_last_use() {
+        let mut b = Script {
+            marker: Some(0),
+            ..Script::default()
+        };
+        let mut layer = Layer::default();
+        frame(&mut layer, &mut b, 3);
+        b.fail_set = vec![Failure::Changed];
+        frame(&mut layer, &mut b, 3);
         assert_eq!(layer.retired(), 1);
-        // Signalled only SIGNAL_AFTER_FRAMES real frames after its last use.
+        // Generator 1's last use was marked 4.
+        b.marker = Some(3);
         frame(&mut layer, &mut b, 3);
-        assert!(!b.log.iter().any(|l| l.starts_with("signal")));
-        frame(&mut layer, &mut b, 3);
-        assert!(b.log.contains(&"signal 1".to_string()));
         assert_eq!(layer.retired(), 1, "not until the GPU is past it");
-        b.marker = Some(1);
+        b.marker = Some(4);
         frame(&mut layer, &mut b, 3);
         assert_eq!(layer.retired(), 0);
         assert_eq!(*b.dropped.borrow(), [1]);
     }
 
     #[test]
-    fn a_failed_signal_is_tried_again() {
+    fn a_generator_the_gpu_never_used_goes_at_once() {
         let mut b = Script {
             fail_set: vec![Failure::Changed],
+            marker: Some(0),
+            ..Script::default()
+        };
+        let mut layer = Layer::default();
+        layer.evaluate(&mut b, call(3, 1));
+        assert_eq!(layer.retired(), 1);
+        layer.evaluate(&mut b, call(3, 2));
+        assert_eq!(layer.retired(), 0);
+        assert_eq!(*b.dropped.borrow(), [1]);
+    }
+
+    /// Evaluates index 1 until the layer has made `n` evaluations, as many
+    /// times as that takes counted beforehand, so that a layer that does not
+    /// count them fails rather than loops.
+    fn until_evaluation(layer: &mut Layer<Fake, u32>, b: &mut Script, n: u64) {
+        for _ in layer.evaluations..n {
+            layer.evaluate(b, call(1, 1));
+        }
+        assert_eq!(layer.evaluations, n);
+    }
+
+    #[test]
+    fn an_unmarked_use_waits_its_evaluations() {
+        let mut b = Script {
             marker: Some(0),
             signals_fail: true,
             ..Script::default()
         };
         let mut layer = Layer::default();
-        for _ in 0..4 {
-            frame(&mut layer, &mut b, 3);
-        }
-        assert_eq!(layer.retired(), 1);
+        frame(&mut layer, &mut b, 3);
+        b.fail_set = vec![Failure::Changed];
         b.signals_fail = false;
         frame(&mut layer, &mut b, 3);
-        assert!(b.log.contains(&"signal 1".to_string()));
+        assert_eq!(layer.retired(), 1);
+        b.marker = Some(u64::MAX);
+        until_evaluation(&mut layer, &mut b, 3 + RETIRE_AFTER_EVALUATIONS);
+        assert_eq!(layer.retired(), 1);
+        layer.evaluate(&mut b, call(1, 1));
+        assert_eq!(layer.retired(), 0);
     }
 
     #[test]
     fn without_a_marker_a_replaced_generator_goes_after_its_evaluations() {
-        let mut b = Script {
-            fail_set: vec![Failure::Changed],
-            ..Script::default()
-        };
+        let mut b = Script::default();
         let mut layer = Layer::default();
         frame(&mut layer, &mut b, 3);
-        // Retired at evaluation 1, due at 1 + RETIRE_AFTER_EVALUATIONS.
-        while layer.evaluations < RETIRE_AFTER_EVALUATIONS {
-            layer.evaluate(&mut b, call(1, 1));
-        }
+        b.fail_set = vec![Failure::Changed];
+        layer.evaluate(&mut b, call(3, 1));
+        // Retired at evaluation 4, due at 4 + RETIRE_AFTER_EVALUATIONS.
+        until_evaluation(&mut layer, &mut b, 3 + RETIRE_AFTER_EVALUATIONS);
         assert_eq!(layer.retired(), 1);
         layer.evaluate(&mut b, call(1, 1));
         assert_eq!(layer.retired(), 0);
@@ -918,18 +992,19 @@ mod tests {
     #[test]
     fn draining_destroys_every_generator_once_the_gpu_is_done() {
         let mut b = Script {
-            fail_set: vec![Failure::Changed],
             marker: Some(0),
             wait_reaches: true,
             ..Script::default()
         };
         let mut layer = Layer::default();
         frame(&mut layer, &mut b, 3);
+        b.fail_set = vec![Failure::Changed];
+        frame(&mut layer, &mut b, 3);
+        assert_eq!(layer.retired(), 1);
+        b.log.clear();
         assert_eq!(layer.drain(&mut b), Drained::Destroyed);
-        assert!(
-            b.log
-                .ends_with(&["signal 1".into(), "wait 1 2000ms".into()])
-        );
+        // No command buffer to write in: it waits for the last use's value.
+        assert_eq!(b.log, ["wait 8 2000ms"]);
         let mut dropped = b.dropped.borrow().clone();
         dropped.sort_unstable();
         assert_eq!(dropped, [1, 2]);
@@ -939,9 +1014,9 @@ mod tests {
 
     #[test]
     fn draining_skips_the_wait_when_the_marker_is_already_past() {
-        // The marker already at the value the drain writes.
+        // The marker already past the frame's last use, 4.
         let mut b = Script {
-            marker: Some(1),
+            marker: Some(4),
             ..Script::default()
         };
         let mut layer = Layer::default();
@@ -1147,16 +1222,15 @@ mod tests {
     #[test]
     fn destroyed_and_drained_generators_are_told() {
         let mut b = Script {
-            fail_set: vec![Failure::Changed],
             marker: Some(0),
             wait_reaches: true,
             ..Script::default()
         };
         let mut layer = Layer::default();
-        for _ in 0..3 {
-            frame(&mut layer, &mut b, 3);
-        }
-        b.marker = Some(1);
+        frame(&mut layer, &mut b, 3);
+        b.fail_set = vec![Failure::Changed];
+        frame(&mut layer, &mut b, 3);
+        b.marker = Some(4);
         frame(&mut layer, &mut b, 3);
         assert!(b.notes.contains(&E::Destroyed(1)), "{:?}", b.notes);
         assert!(!b.notes.iter().any(|n| matches!(n, E::Destroyed(0))));
@@ -1182,12 +1256,11 @@ mod tests {
 
     #[test]
     fn a_leaking_drain_counts_every_generator() {
-        let mut b = Script {
-            fail_set: vec![Failure::Changed],
-            ..Script::default()
-        };
+        let mut b = Script::default();
         let mut layer = Layer::default();
         frame(&mut layer, &mut b, 3);
+        b.fail_set = vec![Failure::Changed];
+        layer.evaluate(&mut b, call(3, 1));
         b.notes.clear();
         assert_eq!(layer.drain(&mut b), Drained::Leaked);
         assert_eq!(

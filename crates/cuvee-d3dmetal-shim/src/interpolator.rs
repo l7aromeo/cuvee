@@ -1,0 +1,520 @@
+//! The frame generator in D3DMetal's process: it takes MetalFX's frame
+//! interpolator encodes that `cuvee_d3dmetal::mfg::layer` gives to Cuvee.
+//!
+//! D3DMetal makes its interpolator through the public
+//! `-[MTLFXFrameInterpolatorDescriptor newFrameInterpolatorWithDevice:compiler:]`,
+//! and encodes it with the interpolator's `encodeToCommandBuffer:` once per
+//! generated frame, on its own thread once the command list holding NGX's
+//! evaluation of that frame runs. The library replaces both methods'
+//! implementations. The first makes the generator's pipelines on the
+//! interpolator's device, so that no frame waits for them, and replaces the
+//! encode of the interpolator's class. The encode asks the layer, with its
+//! evaluation's values ([`ngx::take`]); a frame the layer leaves to MetalFX
+//! goes to the original encode unchanged.
+//!
+//! Cuvee's work goes on the same command buffer, into the interpolator's
+//! own output, between a wait for and an update of the interpolator's fence
+//! when it has one, as MetalFX's would.
+
+use std::ffi::CStr;
+use std::mem::transmute;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use cuvee_d3dmetal::mfg::layer::{self, Answer, Backend, Call, Layer};
+use cuvee_d3dmetal::mfg::trace::{Event, Trace};
+use cuvee_d3dmetal::mfg::{Inputs, Refusal};
+use objc2::Message;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
+use objc2::sel;
+use objc2_metal::{
+    MTL4CommandBuffer, MTL4CommandEncoder, MTL4ComputeCommandEncoder, MTLCreateSystemDefaultDevice,
+    MTLDevice, MTLFence, MTLGPUFamily, MTLStages, MTLTexture,
+};
+use objc2_metal_fx::{MTL4FXFrameInterpolator, MTLFXFrameInterpolatorBase};
+
+use crate::generator::{self, Frame, Generator, Kernels, Object, compute_encoder};
+use crate::marker::Marker;
+use crate::{log, ngx};
+
+/// Whether the frame generator is on: `CUVEE_MFG=1` in the environment and
+/// both methods replaced. Off, the library changes nothing of NGX's or
+/// MetalFX's.
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// The variable that turns the frame generator on.
+const SWITCH: &str = "CUVEE_MFG";
+
+/// The original implementations of the two methods.
+static NEW: OnceLock<Imp> = OnceLock::new();
+static ENCODE: OnceLock<Imp> = OnceLock::new();
+
+/// The layer and what lives across encodes.
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+type New = unsafe extern "C-unwind" fn(
+    *mut AnyObject,
+    Sel,
+    *mut AnyObject,
+    *mut AnyObject,
+) -> *mut AnyObject;
+type Encode = unsafe extern "C-unwind" fn(
+    &ProtocolObject<dyn MTL4FXFrameInterpolator>,
+    Sel,
+    &ProtocolObject<dyn MTL4CommandBuffer>,
+);
+
+/// Whether the frame generator is on.
+pub(crate) fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// Whether the generator can make frames here: it is on, the system's GPU
+/// has Metal 4, and the generator's pipelines build on it. Games are
+/// offered 3x and 4x only then, since without the generator they would get
+/// MetalFX's midpoint and repeats of the real frame. Checked once; the
+/// pipelines made are kept for the interpolator D3DMetal makes on that GPU.
+pub(crate) fn able() -> bool {
+    static ABLE: OnceLock<bool> = OnceLock::new();
+    on() && *ABLE.get_or_init(|| {
+        let Some(device) = MTLCreateSystemDefaultDevice() else {
+            log::say(format_args!("frame generation is off: no GPU"));
+            return false;
+        };
+        if !device.supportsFamily(MTLGPUFamily::Metal4) {
+            log::say(format_args!(
+                "frame generation is off: the GPU has no Metal 4"
+            ));
+            return false;
+        }
+        prepare(&device);
+        lock().as_ref().is_some_and(|state| state.kernels.is_some())
+    })
+}
+
+/// Turns the frame generator on when the environment asks for it: replaces
+/// the descriptor's method that makes Metal 4 interpolators. Called once,
+/// as the library loads.
+pub(crate) fn start() {
+    if std::env::var_os(SWITCH).is_none_or(|value| value != "1") {
+        return;
+    }
+    const DESCRIPTOR: &CStr = c"MTLFXFrameInterpolatorDescriptor";
+    let method = AnyClass::get(DESCRIPTOR)
+        .and_then(|class| class.instance_method(sel!(newFrameInterpolatorWithDevice:compiler:)));
+    let Some(method) = method else {
+        log::say(format_args!(
+            "frame generation is off: MetalFX has no Metal 4 frame interpolator"
+        ));
+        return;
+    };
+    // SAFETY: `new` takes and returns what the method does: the descriptor,
+    // the selector, a device and a compiler, returning a retained
+    // interpolator or nil. It calls the original with the same arguments.
+    let original = unsafe { method.set_implementation(transmute::<New, Imp>(new)) };
+    let _ = NEW.set(original);
+    ON.store(true, Ordering::Relaxed);
+    log::say(format_args!("frame generation is on"));
+}
+
+/// The descriptor's method, replaced: the original's interpolator, with
+/// the generator's pipelines made on its device and its class's encode
+/// replaced.
+unsafe extern "C-unwind" fn new(
+    descriptor: *mut AnyObject,
+    selector: Sel,
+    device: *mut AnyObject,
+    compiler: *mut AnyObject,
+) -> *mut AnyObject {
+    let Some(original) = NEW.get() else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the method's original implementation, of this type (see
+    // `start`), given the caller's arguments.
+    let made = unsafe { transmute::<Imp, New>(*original)(descriptor, selector, device, compiler) };
+    // SAFETY: a non-null object is the interpolator the method returns.
+    if let Some(interpolator) = unsafe { made.as_ref() } {
+        replace_encode(interpolator.class());
+    }
+    // SAFETY: the method's `device` is an MTLDevice, or nil.
+    if let Some(device) = unsafe { device.cast::<ProtocolObject<dyn MTLDevice>>().as_ref() } {
+        prepare(device);
+    }
+    made
+}
+
+/// Replaces `encodeToCommandBuffer:` of the interpolators' class, once.
+fn replace_encode(class: &AnyClass) {
+    static REPLACED: OnceLock<()> = OnceLock::new();
+    REPLACED.get_or_init(|| {
+        let Some(method) = class.instance_method(sel!(encodeToCommandBuffer:)) else {
+            log::say(format_args!(
+                "frame generation is off: the interpolator has no encode"
+            ));
+            ON.store(false, Ordering::Relaxed);
+            return;
+        };
+        // SAFETY: `encode` takes what the Metal 4 interpolator's method
+        // takes, which this class's is: it was made by the compiler variant.
+        // It calls the original with the same arguments.
+        let original = unsafe { method.set_implementation(transmute::<Encode, Imp>(encode)) };
+        let _ = ENCODE.set(original);
+    });
+}
+
+/// Makes the generator's pipelines on `device`, so that no frame waits.
+fn prepare(device: &ProtocolObject<dyn MTLDevice>) {
+    let mut state = lock();
+    let state = state.get_or_insert_with(State::default);
+    let same = state.kernels.as_ref().is_some_and(|(made_on, _)| {
+        std::ptr::eq::<ProtocolObject<dyn MTLDevice>>(&**made_on, device)
+    });
+    if same {
+        return;
+    }
+    match Kernels::new(device) {
+        Ok(kernels) => state.kernels = Some((device.retain(), kernels)),
+        Err(failure) => log::say(format_args!("frame generation: {failure:?}")),
+    }
+}
+
+/// The interpolator's encode, replaced.
+unsafe extern "C-unwind" fn encode(
+    interpolator: &ProtocolObject<dyn MTL4FXFrameInterpolator>,
+    selector: Sel,
+    command_buffer: &ProtocolObject<dyn MTL4CommandBuffer>,
+) {
+    let answer = match ngx::take() {
+        Some(call) if on() => {
+            let mut state = lock();
+            let state = state.get_or_insert_with(State::default);
+            state.encode(interpolator, command_buffer, call)
+        }
+        _ => Answer::Forward,
+    };
+    if answer == Answer::Generated {
+        return;
+    }
+    let Some(original) = ENCODE.get() else {
+        return;
+    };
+    // MetalFX's own history skipped the frames Cuvee made.
+    let behind = lock()
+        .as_mut()
+        .is_some_and(|state| std::mem::take(&mut state.behind));
+    // SAFETY: the interpolator's property, read and written on the thread
+    // encoding it, around the method's original implementation, of this type
+    // (see `replace_encode`), given the caller's arguments.
+    unsafe {
+        let reset = interpolator.shouldResetHistory();
+        if behind {
+            interpolator.setShouldResetHistory(true);
+        }
+        transmute::<Imp, Encode>(*original)(interpolator, selector, command_buffer);
+        if behind {
+            interpolator.setShouldResetHistory(reset);
+        }
+    }
+}
+
+/// Before a feature is released or NGX shuts down: waits for the GPU to be
+/// done with every generator, then lets them go.
+pub(crate) fn drain() {
+    if !on() {
+        return;
+    }
+    if let Some(state) = lock().as_mut() {
+        let mut backend = Metal {
+            shared: &mut state.shared,
+            encode: None,
+        };
+        state.layer.drain(&mut backend);
+    }
+}
+
+fn lock() -> std::sync::MutexGuard<'static, Option<State>> {
+    // A panic aborts the process, so the lock is never poisoned; take it
+    // anyway rather than stop.
+    STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What lives across encodes.
+#[derive(Default)]
+struct State {
+    layer: Layer<Generator, Option<Inputs>>,
+    shared: Shared,
+    /// The pipelines, and the device they were made on.
+    kernels: Option<(Object<dyn MTLDevice>, Kernels)>,
+    /// Cuvee made frames since MetalFX last did.
+    behind: bool,
+}
+
+// SAFETY: Metal's objects may be used from any thread (Metal's
+// documentation), and the state is only touched under STATE's lock.
+unsafe impl Send for State {}
+
+/// What the backend keeps across encodes.
+#[derive(Default)]
+struct Shared {
+    marker: Option<Marker>,
+    trace: Trace,
+    /// When the trace's clock started.
+    started: Option<Instant>,
+}
+
+impl State {
+    fn encode(
+        &mut self,
+        interpolator: &ProtocolObject<dyn MTL4FXFrameInterpolator>,
+        command_buffer: &ProtocolObject<dyn MTL4CommandBuffer>,
+        call: Call,
+    ) -> Answer {
+        let Some(textures) = Textures::of(interpolator) else {
+            return Answer::Forward;
+        };
+        let frame = textures.frame(interpolator);
+        // SAFETY: a property of the interpolator being encoded, read on the
+        // thread encoding it.
+        let fence = unsafe { interpolator.fence() };
+        let kernels = self.kernels.as_ref().map(|(_, kernels)| kernels);
+        let mut backend = Metal {
+            shared: &mut self.shared,
+            encode: Some(Encoding {
+                command_buffer,
+                frame,
+                kernels,
+                fence,
+                encoder: None,
+            }),
+        };
+        let answer = self.layer.evaluate(&mut backend, call);
+        backend.finish();
+        if answer == Answer::Generated {
+            self.behind = true;
+        }
+        answer
+    }
+}
+
+/// The interpolator's textures for this encode, kept while it is encoded.
+struct Textures {
+    colour: Object<dyn MTLTexture>,
+    depth: Object<dyn MTLTexture>,
+    motion: Object<dyn MTLTexture>,
+    ui: Option<Object<dyn MTLTexture>>,
+    output: Object<dyn MTLTexture>,
+}
+
+impl Textures {
+    /// None when one the generator needs is missing.
+    fn of(interpolator: &ProtocolObject<dyn MTL4FXFrameInterpolator>) -> Option<Self> {
+        // SAFETY: properties of the interpolator being encoded, read on the
+        // thread encoding it; each is a texture or nil.
+        unsafe {
+            Some(Self {
+                colour: interpolator.colorTexture()?,
+                depth: interpolator.depthTexture()?,
+                motion: interpolator.motionTexture()?,
+                ui: interpolator.uiTexture(),
+                output: interpolator.outputTexture()?,
+            })
+        }
+    }
+
+    fn frame(&self, interpolator: &ProtocolObject<dyn MTL4FXFrameInterpolator>) -> Frame<'_> {
+        // SAFETY: plain properties of the interpolator being encoded, read on
+        // the thread encoding it.
+        let (motion_scale, depth_inverted, ui_composited) = unsafe {
+            (
+                (
+                    interpolator.motionVectorScaleX(),
+                    interpolator.motionVectorScaleY(),
+                ),
+                interpolator.isDepthReversed(),
+                interpolator.isUITextureComposited(),
+            )
+        };
+        Frame {
+            colour: &self.colour,
+            depth: &self.depth,
+            motion: &self.motion,
+            ui: self.ui.as_deref(),
+            output: &self.output,
+            motion_scale,
+            depth_inverted,
+            ui_composited,
+        }
+    }
+}
+
+/// The Metal work of one encode.
+struct Encoding<'a> {
+    command_buffer: &'a ProtocolObject<dyn MTL4CommandBuffer>,
+    frame: Frame<'a>,
+    /// The pipelines made in advance, if any.
+    kernels: Option<&'a Kernels>,
+    fence: Option<Retained<ProtocolObject<dyn MTLFence>>>,
+    /// Made at the first work, ended by [`Metal::finish`].
+    encoder: Option<Object<dyn MTL4ComputeCommandEncoder>>,
+}
+
+impl Encoding<'_> {
+    fn encoder(
+        &mut self,
+    ) -> Result<&ProtocolObject<dyn MTL4ComputeCommandEncoder>, layer::Failure> {
+        if self.encoder.is_none() {
+            let encoder = compute_encoder(self.command_buffer).map_err(failure)?;
+            if let Some(fence) = &self.fence {
+                encoder
+                    .waitForFence_beforeEncoderStages(fence, MTLStages::Dispatch | MTLStages::Blit);
+            }
+            self.encoder = Some(encoder);
+        }
+        self.encoder.as_deref().ok_or(layer::Failure::Failed)
+    }
+}
+
+/// The layer's backend: on an encode, or with none, draining.
+struct Metal<'a> {
+    shared: &'a mut Shared,
+    encode: Option<Encoding<'a>>,
+}
+
+impl<'a> Metal<'a> {
+    /// Ends the encoder, if work was encoded: before the original encode
+    /// makes its own, or the command buffer goes on.
+    fn finish(&mut self) {
+        let Some(encoding) = &mut self.encode else {
+            return;
+        };
+        if let Some(encoder) = encoding.encoder.take() {
+            if let Some(fence) = &encoding.fence {
+                encoder
+                    .updateFence_afterEncoderStages(fence, MTLStages::Dispatch | MTLStages::Blit);
+            }
+            encoder.endEncoding();
+        }
+    }
+
+    fn encoding(&mut self) -> Result<&mut Encoding<'a>, layer::Failure> {
+        self.encode.as_mut().ok_or(layer::Failure::Failed)
+    }
+}
+
+/// The layer's name for a generator's failure.
+fn failure(failure: generator::Failure) -> layer::Failure {
+    match failure {
+        generator::Failure::Refused(Refusal::Unsupported) => layer::Failure::Unsupported,
+        generator::Failure::Refused(Refusal::Mismatch) => layer::Failure::Changed,
+        generator::Failure::Metal(what) => {
+            log::say(format_args!("frame generation: {what}"));
+            layer::Failure::Failed
+        }
+    }
+}
+
+impl Backend for Metal<'_> {
+    type Generator = Generator;
+    type Key = Option<Inputs>;
+
+    fn key(&mut self) -> Option<Inputs> {
+        self.encode.as_ref().map(|encoding| encoding.frame.inputs())
+    }
+
+    fn create(&mut self) -> Result<Generator, layer::Failure> {
+        let encoding = self.encoding()?;
+        let device = encoding.command_buffer.device();
+        let kernels = match encoding.kernels {
+            Some(kernels) => kernels.clone(),
+            None => Kernels::new(&device).map_err(failure)?,
+        };
+        Generator::new(&device, kernels, &encoding.frame).map_err(failure)
+    }
+
+    fn set_inputs(&mut self, generator: &mut Generator) -> Result<(), layer::Failure> {
+        let encoding = self.encoding()?;
+        if generator.fits(&encoding.frame) {
+            Ok(())
+        } else {
+            Err(layer::Failure::Changed)
+        }
+    }
+
+    fn reset(&mut self, generator: &mut Generator) {
+        generator.reset();
+    }
+
+    fn generate(
+        &mut self,
+        generator: &mut Generator,
+        phases: &[f32],
+    ) -> Result<bool, layer::Failure> {
+        let encoding = self.encoding()?;
+        encoding
+            .command_buffer
+            .useResidencySet(generator.residency());
+        let frame = encoding.frame;
+        let encoder = encoding.encoder()?;
+        generator.generate(encoder, &frame, phases).map_err(failure)
+    }
+
+    fn copy_out(&mut self, generator: &mut Generator, phase: usize) -> Result<(), layer::Failure> {
+        let encoding = self.encoding()?;
+        encoding
+            .command_buffer
+            .useResidencySet(generator.residency());
+        let output = encoding.frame.output;
+        let encoder = encoding.encoder()?;
+        generator.copy_out(encoder, phase, output).map_err(failure)
+    }
+
+    fn signal(&mut self, value: u64) -> bool {
+        let Some(encoding) = &mut self.encode else {
+            return false;
+        };
+        if self.shared.marker.is_none() {
+            match Marker::new(&encoding.command_buffer.device()) {
+                Ok(marker) => self.shared.marker = Some(marker),
+                Err(failure) => {
+                    log::say(format_args!("frame generation: {failure:?}"));
+                    return false;
+                }
+            }
+        }
+        let Some(marker) = &self.shared.marker else {
+            return false;
+        };
+        encoding.command_buffer.useResidencySet(marker.residency());
+        let Ok(encoder) = encoding.encoder() else {
+            return false;
+        };
+        marker.write(encoder, value);
+        true
+    }
+
+    fn completed(&mut self) -> Option<u64> {
+        self.shared.marker.as_ref().map(Marker::read)
+    }
+
+    fn wait(&mut self, value: u64, timeout: Duration) -> bool {
+        self.shared
+            .marker
+            .as_ref()
+            .is_some_and(|marker| marker.wait(value, timeout))
+    }
+
+    fn note(&mut self, event: Event) {
+        let started = *self.shared.started.get_or_insert_with(Instant::now);
+        let mut lines = String::new();
+        self.shared
+            .trace
+            .event(started.elapsed(), event, &mut lines);
+        for line in lines.lines() {
+            log::say(format_args!("{line}"));
+        }
+    }
+}
