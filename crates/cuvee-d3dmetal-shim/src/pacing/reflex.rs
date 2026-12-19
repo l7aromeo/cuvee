@@ -1,5 +1,7 @@
 //! `SetLatencyMarker` and `SetSleepMode`, read on their way to D3DMetal:
 //! each real frame's content time and the game's frame cap, for pacing.
+//! `Sleep` after D3DMetal's, which returns at once: the game is held there
+//! until its next frame may begin.
 //!
 //! Both run on the game's thread, so they only add to a short list under
 //! a lock of their own; D3DMetal's thread takes it into the pacers.
@@ -10,8 +12,8 @@ use std::sync::OnceLock;
 
 use cuvee_d3dmetal::nvapi::Status;
 use cuvee_d3dmetal::pacing::reflex::{
-    MARKER_BYTES, MOST_STARTS, Marker, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP_BYTES, Starts,
-    marker, sleep_cap,
+    MARKER_BYTES, MOST_STARTS, Marker, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP, SLEEP_BYTES,
+    Starts, marker, sleep_cap,
 };
 
 use super::clock;
@@ -78,32 +80,49 @@ pub(super) fn take() -> Told {
 }
 
 windows! {
-    /// The type of both calls: a device and a parameters struct.
+    /// The type of `SetLatencyMarker` and `SetSleepMode`: a device and a
+    /// parameters struct.
     type Call = fn(*mut c_void, *const u8) -> Status;
 }
 
+windows! {
+    /// The type of `Sleep`: a device.
+    type Wait = fn(*mut c_void) -> Status;
+}
+
 static MARKER: OnceLock<Call> = OnceLock::new();
-static SLEEP: OnceLock<Call> = OnceLock::new();
+static MODE: OnceLock<Call> = OnceLock::new();
+static WAIT: OnceLock<Wait> = OnceLock::new();
 
 /// Pacing's function for NVAPI's `id`, when it reads that call: one that
 /// passes the call to D3DMetal's. None when it does not read it, or
 /// D3DMetal has no such function.
 pub(super) fn function(id: u32) -> Option<*mut c_void> {
-    let (original, ours): (&OnceLock<Call>, Call) = match id {
-        SET_LATENCY_MARKER => (&MARKER, set_latency_marker),
-        SET_SLEEP_MODE => (&SLEEP, set_sleep_mode),
-        _ => return None,
-    };
+    if !matches!(id, SET_LATENCY_MARKER | SET_SLEEP_MODE | SLEEP) {
+        return None;
+    }
     let theirs = apple::look_up(id);
     if theirs.is_null() {
         return None;
     }
-    // SAFETY: D3DMetal's function for this id, which NVAPI defines with
-    // this type.
-    let theirs = unsafe { std::mem::transmute::<*mut c_void, Call>(theirs) };
     // D3DMetal gives the same function for an id every time.
-    let _ = original.set(theirs);
-    Some((ours as *const ()).cast_mut().cast())
+    let ours = if id == SLEEP {
+        // SAFETY: D3DMetal's `Sleep`, which NVAPI defines with this type.
+        let _ = WAIT.set(unsafe { std::mem::transmute::<*mut c_void, Wait>(theirs) });
+        sleep as Wait as *const ()
+    } else {
+        // SAFETY: D3DMetal's function for this id, which NVAPI defines
+        // with this type.
+        let theirs = unsafe { std::mem::transmute::<*mut c_void, Call>(theirs) };
+        let (original, ours): (&OnceLock<Call>, Call) = if id == SET_LATENCY_MARKER {
+            (&MARKER, set_latency_marker)
+        } else {
+            (&MODE, set_sleep_mode)
+        };
+        let _ = original.set(theirs);
+        ours as *const ()
+    };
+    Some(ours.cast_mut().cast())
 }
 
 /// Copies the first `N` bytes of the game's parameters struct, when its
@@ -171,10 +190,28 @@ windows! {
         {
             told().lock().cap = Some(cap);
         }
-        match SLEEP.get() {
+        match MODE.get() {
             // SAFETY: D3DMetal's function, with the game's arguments.
             Some(theirs) => unsafe { theirs(device, params) },
             None => Status::ERROR,
         }
+    }
+}
+
+windows! {
+    /// D3DMetal's `Sleep`, which returns at once, then the game held until
+    /// its next frame may begin.
+    ///
+    /// # Safety
+    ///
+    /// As for NVAPI's `D3D_Sleep`.
+    fn sleep(device: *mut c_void) -> Status {
+        let status = match WAIT.get() {
+            // SAFETY: D3DMetal's function, with the game's argument.
+            Some(theirs) => unsafe { theirs(device) },
+            None => Status::ERROR,
+        };
+        super::sleep(clock::now());
+        status
     }
 }

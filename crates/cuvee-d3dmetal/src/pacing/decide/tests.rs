@@ -778,3 +778,38 @@ fn with_vsync_the_queue_holds_the_game_to_the_measured_copy_out() {
     };
     assert!((slot - 1.02).abs() < 1e-12, "{slot}");
 }
+
+#[test]
+fn while_held_the_games_sleep_waits_a_batch_span_after_its_last_frame() {
+    let (mut p, t) = pacing_3x();
+    assert!(p.holds());
+    assert!(!p.sleeps());
+    assert_eq!(p.wake_at(t), t, "the first frame at once");
+    assert!(p.sleeps());
+    let next = p.wake_at(t + 0.001);
+    assert!((next - (t + 3.0 / 144.0)).abs() < 1e-12, "{next}");
+}
+
+#[test]
+fn a_reflex_cap_below_the_refresh_lengthens_the_sleep() {
+    let (mut p, t) = pacing_3x();
+    p.set_target(Some(48.0));
+    p.wake_at(t);
+    let next = p.wake_at(t);
+    assert!((next - (t + 3.0 / 48.0)).abs() < 1e-12, "{next}");
+}
+
+#[test]
+fn uncapped_or_hidden_the_games_sleep_never_waits() {
+    let (mut p, t) = pacing_3x();
+    p.set_mode(Mode::Uncapped);
+    p.wake_at(t);
+    assert_eq!(p.wake_at(t), t);
+    let (mut p, t) = pacing_3x();
+    for _ in 0..HIDDEN_AFTER {
+        p.shown(0.0, true);
+    }
+    assert!(p.hidden());
+    p.wake_at(t);
+    assert_eq!(p.wake_at(t), t);
+}

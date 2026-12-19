@@ -20,6 +20,7 @@ use super::fifo::Fifo;
 use super::lead::Lead;
 use super::meter::{Decision, Meter, What};
 use super::ring::MOST_SLOTS;
+use super::sleep::Sleep;
 use super::{copy_start, refresh_or_default};
 
 /// Scheduled frames in a row shown with presentedTime 0 after which the
@@ -77,6 +78,7 @@ pub struct Pacer {
     meter: Meter,
     fifo: Fifo,
     lead: Lead,
+    sleep: Sleep,
     interval: u32,
     screen: Option<f64>,
     mode: Mode,
@@ -230,6 +232,24 @@ impl Pacer {
             free = free.max(self.meter.room_at(now));
         }
         free
+    }
+
+    /// The game asks at `now`, in Reflex's `Sleep`, when its next frame
+    /// may begin: while it is held, a batch span on screen (N frames at
+    /// the pace) after its last one began, so each frame of every batch
+    /// gets a refresh of its own; at once otherwise (uncapped, a hidden
+    /// window, no steady batches).
+    pub fn wake_at(&mut self, now: f64) -> f64 {
+        let span = self
+            .holds()
+            .then(|| f64::from(self.meter.generated() + 1) * self.meter.pace());
+        self.sleep.wake(now, span)
+    }
+
+    /// Whether the game holds itself through Reflex's `Sleep`: one that
+    /// never asked is held at its presents alone.
+    pub fn sleeps(&self) -> bool {
+        self.sleep.asked()
     }
 
     pub fn set_mode(&mut self, mode: Mode) {

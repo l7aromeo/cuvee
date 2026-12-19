@@ -44,6 +44,7 @@ pub mod reflex;
 pub mod ring;
 #[cfg(test)]
 mod sim;
+pub mod sleep;
 
 pub use decide::{Fate, Pacer};
 

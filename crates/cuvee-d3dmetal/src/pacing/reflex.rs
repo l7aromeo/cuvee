@@ -2,7 +2,8 @@
 //! content time and the frame whose present comes next from
 //! `SetLatencyMarker`, and the game's frame cap from
 //! `SetSleepMode`. Both calls still go to D3DMetal; pacing only reads
-//! their arguments.
+//! their arguments. `Sleep` goes to D3DMetal too, which returns at once,
+//! and then holds the game ([`sleep`](super::sleep)).
 //!
 //! `SetReflexSync`, which Streamline also calls with frame generation,
 //! is not read: D3DMetal does not have it, and of its private struct only
@@ -18,6 +19,8 @@ mod tests;
 pub const SET_LATENCY_MARKER: u32 = 0xd998_4c05;
 /// `NvAPI_D3D_SetSleepMode`'s interface id.
 pub const SET_SLEEP_MODE: u32 = 0xac1c_a9e0;
+/// `NvAPI_D3D_Sleep`'s interface id.
+pub const SLEEP: u32 = 0x852c_d1d2;
 
 /// Bytes of `NV_LATENCY_MARKER_PARAMS` pacing reads: version, frame id
 /// at 8 and marker type at 16.

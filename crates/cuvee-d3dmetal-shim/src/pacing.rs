@@ -3,9 +3,11 @@
 //! D3DMetal gets a slot of Cuvee's own ring from the layer's
 //! `nextDrawable` ([`hook`], [`drawable`]); what becomes of each frame it
 //! presents is `cuvee_d3dmetal::pacing`'s decision, carried out here: a
-//! copy into a real drawable at once, or by the presenter thread a refresh
+//! copy into a real drawable at once, or by the presenter thread shortly
 //! before the frame's slot ([`copy`], [`thread`]). The game is held in
-//! `nextDrawable` while the pacer says so.
+//! Reflex's `Sleep` before each frame ([`reflex`]), and in `nextDrawable`
+//! while the pacer says so: a game that never calls `Sleep` is held there
+//! alone.
 //!
 //! The NGX layer tells pacing of each batch frame generation starts, from
 //! the game's thread inside NGX's evaluate and release, so those calls
@@ -81,7 +83,7 @@ struct Layer {
 /// Whether pacing holds a layer's game, and why not.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Said {
-    Holds { generated: u32 },
+    Holds { generated: u32, sleeps: bool },
     NoBatch,
     Uncapped,
     NoRefresh,
@@ -93,7 +95,10 @@ impl Said {
     fn of(pacer: &Pacer, screen: Option<f64>) -> Self {
         let generated = pacer.meter().generated();
         if pacer.holds() {
-            Self::Holds { generated }
+            Self::Holds {
+                generated,
+                sleeps: pacer.sleeps(),
+            }
         } else if generated == 0 {
             Self::NoBatch
         } else if pacer.mode() == Mode::Uncapped {
@@ -109,9 +114,14 @@ impl Said {
 
     fn say(self) {
         let why = match self {
-            Self::Holds { generated } => {
+            Self::Holds { generated, sleeps } => {
+                let at = if sleeps {
+                    "held in Reflex's sleep"
+                } else {
+                    "no Reflex sleep: holding at present"
+                };
                 log::say(format_args!(
-                    "pacing holds the game: {generated} generated frames per real frame, each on a refresh of its own"
+                    "pacing holds the game: {generated} generated frames per real frame, each on a refresh of its own; {at}"
                 ));
                 return;
             }
@@ -294,6 +304,26 @@ pub(crate) fn start() {
             Mode::Uncapped => "uncapped, frames shown as they are made",
         }
     ));
+}
+
+/// The game asked in Reflex's `Sleep` at `now`, before its next frame:
+/// held until each pacing layer lets that frame begin.
+fn sleep(now: f64) {
+    let wake = shared()
+        .state
+        .lock()
+        .layers
+        .iter_mut()
+        .map(|l| l.pacer.wake_at(now))
+        .fold(now, f64::max);
+    if wake <= now {
+        return;
+    }
+    events::slept(now, wake - now);
+    // An interrupted wait returns early.
+    while clock::now() < wake {
+        clock::wait_until(wake);
+    }
 }
 
 static REFUSED: Tally = Tally::new();
