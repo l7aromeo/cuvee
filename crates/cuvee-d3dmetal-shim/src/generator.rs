@@ -1,0 +1,410 @@
+//! Cuvee's frame generator on Metal 4: the kernels `cuvee_d3dmetal::mfg`
+//! describes, encoded into a command buffer someone else owns.
+//!
+//! It never commits, waits or makes a queue. It reads the newest frame's
+//! textures where they are, keeps copies of them for the next frame, and
+//! writes its phases into textures of its own, which [`Generator::copy_out`]
+//! copies into the caller's output. Metal 4 tracks no hazards, so every
+//! encode starts with a barrier on the queue's earlier work and puts one
+//! between its own steps.
+
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
+use cuvee_d3dmetal::mfg::{
+    ARGS_WORDS, GROUP, Inputs, KERNELS, MAX_PHASES, Pass, Refusal, Schedule, Shape, Texture,
+    buffer, texture,
+};
+use dispatch2::DispatchData;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSString;
+use objc2_metal::{
+    MTL4ArgumentTable, MTL4ArgumentTableDescriptor, MTL4CommandBuffer, MTL4CommandEncoder,
+    MTL4ComputeCommandEncoder, MTL4VisibilityOptions, MTLBuffer, MTLComputePipelineState,
+    MTLDevice, MTLLibrary, MTLPixelFormat, MTLResidencySet, MTLResidencySetDescriptor,
+    MTLResourceOptions, MTLSize, MTLStages, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
+    MTLTextureType, MTLTextureUsage,
+};
+
+/// A Metal object, as objc2 hands it.
+pub(crate) type Object<T> = Retained<ProtocolObject<T>>;
+
+/// Generates whose arguments may be in flight at once. Each generate writes
+/// its `Args` into the next slot of a ring, which the GPU reads when it runs
+/// the work; D3DMetal keeps at most three frames in flight, so a slot is
+/// written again long after the GPU has read it.
+const ARGS_RING: usize = 8;
+/// Bytes between two slots of the ring: Metal's buffer offset alignment for
+/// constant data on every Apple GPU.
+const ARGS_STRIDE: usize = 256;
+
+/// Why a call failed. Nothing usable was encoded; the caller hands the
+/// frame to MetalFX.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// The generator does not take these inputs ([`Refusal`]).
+    Refused(Refusal),
+    /// A Metal object could not be made; says which.
+    Metal(String),
+}
+
+impl From<Refusal> for Failure {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+fn made<T: ?Sized>(object: Option<Retained<T>>, what: &str) -> Result<Retained<T>, Failure> {
+    object.ok_or_else(|| Failure::Metal(format!("no {what}")))
+}
+
+/// One real frame's textures, as the caller has them.
+pub(crate) struct Frame<'a> {
+    pub(crate) colour: &'a ProtocolObject<dyn MTLTexture>,
+    pub(crate) depth: &'a ProtocolObject<dyn MTLTexture>,
+    pub(crate) motion: &'a ProtocolObject<dyn MTLTexture>,
+    pub(crate) ui: Option<&'a ProtocolObject<dyn MTLTexture>>,
+    /// Where phases are copied to; only described here, written by
+    /// [`Generator::copy_out`].
+    pub(crate) output: &'a ProtocolObject<dyn MTLTexture>,
+    /// Multiplies the vectors into pixels.
+    pub(crate) motion_scale: (f32, f32),
+    /// Depth stored larger nearer.
+    pub(crate) depth_inverted: bool,
+}
+
+/// What the generator needs to know of a texture.
+pub(crate) fn describe(texture: &ProtocolObject<dyn MTLTexture>) -> Texture {
+    Texture {
+        plain: texture.textureType() == MTLTextureType::Type2D && texture.sampleCount() == 1,
+        width: texture.width() as u64,
+        height: texture.height() as u64,
+        format: texture.pixelFormat().0 as u64,
+    }
+}
+
+impl Frame<'_> {
+    fn inputs(&self) -> Inputs {
+        Inputs {
+            colour: describe(self.colour),
+            depth: describe(self.depth),
+            motion: describe(self.motion),
+            ui: self.ui.map(describe),
+            output: describe(self.output),
+        }
+    }
+}
+
+/// The kernels' pipelines, one per [`Pass`], made from the embedded
+/// metallib. Made once per device, when a feature is made, so that no frame
+/// waits for them.
+pub(crate) struct Kernels {
+    pipelines: Vec<Object<dyn MTLComputePipelineState>>,
+}
+
+impl Kernels {
+    pub(crate) fn new(device: &ProtocolObject<dyn MTLDevice>) -> Result<Self, Failure> {
+        let data = DispatchData::from_static_bytes(KERNELS);
+        let library = device
+            .newLibraryWithData_error(&data)
+            .map_err(|e| Failure::Metal(format!("the kernels' library: {e}")))?;
+        let pipelines = Pass::ALL
+            .iter()
+            .map(|pass| {
+                let name = NSString::from_str(pass.name());
+                let function = made(library.newFunctionWithName(&name), pass.name())?;
+                device
+                    .newComputePipelineStateWithFunction_error(&function)
+                    .map_err(|e| Failure::Metal(format!("the {} pipeline: {e}", pass.name())))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { pipelines })
+    }
+
+    fn pipeline(&self, pass: Pass) -> &ProtocolObject<dyn MTLComputePipelineState> {
+        let i = Pass::ALL.iter().position(|p| *p == pass).unwrap_or(0);
+        &self.pipelines[i]
+    }
+}
+
+/// A generator for one shape of inputs, with everything it owns.
+pub(crate) struct Generator {
+    kernels: Kernels,
+    shape: Shape,
+    schedule: Schedule,
+    table: Object<dyn MTL4ArgumentTable>,
+    residency: Object<dyn MTLResidencySet>,
+    /// The planes, in `buffer::BEST`, `INDEX`, `OUT_DEPTH` order.
+    planes: [Object<dyn MTLBuffer>; 3],
+    args: Object<dyn MTLBuffer>,
+    /// The ring slot the next generate writes.
+    args_slot: usize,
+    /// Copies of the previous real frame's colour, depth and motion.
+    previous: [Object<dyn MTLTexture>; 3],
+    /// The phases the last generate made.
+    phases: [Object<dyn MTLTexture>; MAX_PHASES],
+}
+
+impl Generator {
+    /// A generator for frames like `first`.
+    pub(crate) fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        kernels: Kernels,
+        first: &Frame<'_>,
+    ) -> Result<Self, Failure> {
+        let shape = Shape::new(&first.inputs())?;
+        let texture = |format: u64, usage: MTLTextureUsage, what: &str| {
+            // SAFETY: a plain 2D descriptor of a size and format the shape
+            // checked; the width and height are at least 1.
+            let descriptor = unsafe {
+                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    MTLPixelFormat(format as usize),
+                    shape.width as usize,
+                    shape.height as usize,
+                    false,
+                )
+            };
+            descriptor.setUsage(usage);
+            descriptor.setStorageMode(MTLStorageMode::Private);
+            made(device.newTextureWithDescriptor(&descriptor), what)
+        };
+        let read = MTLTextureUsage::ShaderRead;
+        let previous = [
+            texture(shape.colour, read, "previous colour")?,
+            texture(shape.depth, read, "previous depth")?,
+            texture(shape.motion, read, "previous motion")?,
+        ];
+        let write = MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite;
+        let phases = [
+            texture(shape.output, write, "phase")?,
+            texture(shape.output, write, "phase")?,
+            texture(shape.output, write, "phase")?,
+        ];
+        let buffer = |length: usize, what: &str| {
+            made(
+                device.newBufferWithLength_options(length, MTLResourceOptions::StorageModePrivate),
+                what,
+            )
+        };
+        let [best, index, out_depth] = shape.plane_sizes();
+        let planes = [
+            buffer(best as usize, "depth planes")?,
+            buffer(index as usize, "index planes")?,
+            buffer(out_depth as usize, "resolved depth")?,
+        ];
+        let args = made(
+            device.newBufferWithLength_options(
+                ARGS_RING * ARGS_STRIDE,
+                MTLResourceOptions::StorageModeShared,
+            ),
+            "arguments",
+        )?;
+
+        let descriptor = MTL4ArgumentTableDescriptor::new();
+        descriptor.setMaxBufferBindCount(buffer::COUNT);
+        descriptor.setMaxTextureBindCount(texture::COUNT);
+        let table = device
+            .newArgumentTableWithDescriptor_error(&descriptor)
+            .map_err(|e| Failure::Metal(format!("the argument table: {e}")))?;
+        let residency = device
+            .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
+            .map_err(|e| Failure::Metal(format!("the residency set: {e}")))?;
+        for texture in previous.iter().chain(&phases) {
+            residency.addAllocation(ProtocolObject::from_ref(&**texture));
+        }
+        for buffer in planes.iter().chain([&args]) {
+            residency.addAllocation(ProtocolObject::from_ref(&**buffer));
+        }
+        residency.commit();
+        residency.requestResidency();
+
+        Ok(Self {
+            kernels,
+            shape,
+            schedule: Schedule::default(),
+            table,
+            residency,
+            planes,
+            args,
+            args_slot: 0,
+            previous,
+            phases,
+        })
+    }
+
+    /// Whether `frame` fits this generator; a frame that does not needs a
+    /// new one.
+    pub(crate) fn fits(&self, frame: &Frame<'_>) -> bool {
+        self.shape.check(&frame.inputs()).is_ok()
+    }
+
+    /// Encodes every phase at `t` between the kept frame and `frame` into
+    /// `encoder`, then keeps `frame`. Returns whether phases were made:
+    /// false for the first frame, which is only kept. The command buffer
+    /// must use [`Generator::residency`].
+    pub(crate) fn generate(
+        &mut self,
+        encoder: &ProtocolObject<dyn MTL4ComputeCommandEncoder>,
+        frame: &Frame<'_>,
+        t: &[f32],
+    ) -> Result<bool, Failure> {
+        self.shape.check(&frame.inputs())?;
+        let plan = self.schedule.generate(t.len(), frame.ui.is_some())?;
+        // Earlier work on the queue drew this frame and read the kept one.
+        encoder.barrierAfterQueueStages_beforeStages_visibilityOptions(
+            MTLStages::All,
+            MTLStages::Dispatch | MTLStages::Blit,
+            MTL4VisibilityOptions::Device,
+        );
+        if let Some(passes) = plan.passes {
+            self.bind(frame, t);
+            encoder.setArgumentTable(Some(&self.table));
+            let (w, h) = self.shape.threads();
+            let threads = MTLSize {
+                width: w as usize,
+                height: h as usize,
+                depth: 1,
+            };
+            let group = MTLSize {
+                width: GROUP as usize,
+                height: GROUP as usize,
+                depth: 1,
+            };
+            for pass in passes {
+                encoder.setComputePipelineState(self.kernels.pipeline(*pass));
+                encoder.dispatchThreads_threadsPerThreadgroup(threads, group);
+                // Each pass reads what the one before wrote; the copies below
+                // overwrite what the passes read.
+                encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
+                    MTLStages::Dispatch,
+                    MTLStages::Dispatch | MTLStages::Blit,
+                    MTL4VisibilityOptions::Device,
+                );
+            }
+        }
+        for (from, to) in [frame.colour, frame.depth, frame.motion]
+            .into_iter()
+            .zip(&self.previous)
+        {
+            // SAFETY: both are 2D textures of the shape's size and the same
+            // format, as `check` found, and the first mip and slice of each
+            // exist; `to` lives in `self`, `from` is the caller's until the
+            // command buffer has run.
+            unsafe {
+                encoder.copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(
+                    from, 0, 0, to, 0, 0, 1, 1,
+                );
+            }
+        }
+        Ok(plan.passes.is_some())
+    }
+
+    /// Encodes a copy of phase `phase` (from 0) of the last generate into
+    /// `output`, which must be the frame's output as described there.
+    pub(crate) fn copy_out(
+        &self,
+        encoder: &ProtocolObject<dyn MTL4ComputeCommandEncoder>,
+        phase: usize,
+        output: &ProtocolObject<dyn MTLTexture>,
+    ) -> Result<(), Failure> {
+        self.schedule.check_phase(phase)?;
+        let described = describe(output);
+        if !(described.plain
+            && described.format == self.shape.output
+            && described.width == u64::from(self.shape.width)
+            && described.height == u64::from(self.shape.height))
+        {
+            return Err(Refusal::Mismatch.into());
+        }
+        // The generate's passes may run in an earlier encoder; the output may
+        // still be read by earlier work.
+        encoder.barrierAfterQueueStages_beforeStages_visibilityOptions(
+            MTLStages::All,
+            MTLStages::Blit,
+            MTL4VisibilityOptions::Device,
+        );
+        // SAFETY: both are 2D textures of the shape's size in the output's
+        // format, as checked above, with a first mip and slice; the phase
+        // lives in `self`, the output is the caller's until it has run.
+        unsafe {
+            encoder.copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(
+                &self.phases[phase], 0, 0, output, 0, 0, 1, 1,
+            );
+        }
+        Ok(())
+    }
+
+    /// Forgets the kept frame: the next generate only keeps its frame.
+    pub(crate) fn reset(&mut self) {
+        self.schedule.reset();
+    }
+
+    /// The generator's own textures and buffers, which every command buffer
+    /// it encodes into must use.
+    pub(crate) fn residency(&self) -> &ProtocolObject<dyn MTLResidencySet> {
+        &self.residency
+    }
+
+    /// Writes this generate's arguments into the next ring slot and binds
+    /// everything the kernels read and write.
+    fn bind(&mut self, frame: &Frame<'_>, t: &[f32]) {
+        let args = self.shape.args(t, frame.motion_scale, frame.depth_inverted);
+        let offset = self.args_slot * ARGS_STRIDE;
+        self.args_slot = (self.args_slot + 1) % ARGS_RING;
+        let contents: NonNull<c_void> = self.args.contents();
+        // SAFETY: the buffer is shared and ARGS_RING * ARGS_STRIDE bytes
+        // long; the slot starts at `offset` and holds ARGS_WORDS words, fewer
+        // than ARGS_STRIDE bytes. The GPU reads this slot only for this
+        // generate, which has not been committed yet.
+        unsafe {
+            let slot = contents.as_ptr().cast::<u8>().add(offset).cast::<u32>();
+            std::ptr::copy_nonoverlapping(args.as_ptr(), slot, ARGS_WORDS);
+        }
+        let textures = [
+            (texture::PREVIOUS_COLOUR, &*self.previous[0]),
+            (texture::COLOUR, frame.colour),
+            (texture::PREVIOUS_DEPTH, &*self.previous[1]),
+            (texture::DEPTH, frame.depth),
+            (texture::PREVIOUS_MOTION, &*self.previous[2]),
+            (texture::MOTION, frame.motion),
+            (texture::UI, frame.ui.unwrap_or(&*self.phases[0])),
+            (texture::FIRST_PHASE, &*self.phases[0]),
+            (texture::FIRST_PHASE + 1, &*self.phases[1]),
+            (texture::FIRST_PHASE + 2, &*self.phases[2]),
+        ];
+        let buffers = [
+            (buffer::ARGS, self.args.gpuAddress() + offset as u64),
+            (buffer::BEST, self.planes[0].gpuAddress()),
+            (buffer::INDEX, self.planes[1].gpuAddress()),
+            (buffer::OUT_DEPTH, self.planes[2].gpuAddress()),
+        ];
+        // SAFETY: every index is below the table's texture::COUNT and
+        // buffer::COUNT bindings; the textures and buffers live in `self` or
+        // are the caller's until the command buffer has run. With no UI layer
+        // the composite pass does not run, so its slot only holds a valid
+        // texture.
+        unsafe {
+            for (index, texture) in textures {
+                self.table
+                    .setTexture_atIndex(texture.gpuResourceID(), index);
+            }
+            for (index, address) in buffers {
+                self.table.setAddress_atIndex(address, index);
+            }
+        }
+    }
+}
+
+/// The phases between two real frames at `count` + 1 times the frame rate:
+/// 1/(count+1) to count/(count+1).
+pub(crate) fn phases(count: usize) -> Vec<f32> {
+    (1..=count).map(|i| i as f32 / (count + 1) as f32).collect()
+}
+
+/// A compute encoder on `command_buffer` for the generator to encode into.
+pub(crate) fn compute_encoder(
+    command_buffer: &ProtocolObject<dyn MTL4CommandBuffer>,
+) -> Result<Object<dyn MTL4ComputeCommandEncoder>, Failure> {
+    made(command_buffer.computeCommandEncoder(), "compute encoder")
+}

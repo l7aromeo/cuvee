@@ -1,10 +1,10 @@
-//! `xtask fg-scenes`: writes the NGX layer's synthetic scenes to a folder,
+//! `xtask fg-scenes`: writes the frame generator's synthetic scenes to a folder,
 //! for scoring the frame generator outside the tests.
 
 use std::fs;
 use std::path::Path;
 
-use cuvee_ngx::scenes::{FRAMES, SIZES, Scene};
+use cuvee_d3dmetal::mfg::scenes::{FRAMES, SIZES, Scene};
 
 /// Writes every scene at every size under `folder`, as
 /// `<width>x<height>/<scene>/`: `colour_<k>.rgba8`, `depth_<k>.r32f` and

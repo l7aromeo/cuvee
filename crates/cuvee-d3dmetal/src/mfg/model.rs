@@ -1,4 +1,4 @@
-//! A CPU model of the generator's passes in `shaders/interp.hlsl`, for tests.
+//! A CPU model of the generator's kernels in `shaders/interp.metal`, for tests.
 //!
 //! It computes what the passes compute, pixel by pixel, in plain f32, so a
 //! test can check what a GPU made against it. A GPU rounds a few
@@ -40,7 +40,7 @@ pub struct Frame {
     pub motion: Vec<[f32; 2]>,
 }
 
-/// What one generate is told, as `interp.hlsl`'s `Args` holds it.
+/// What one generate is told, as `interp.metal`'s `Args` holds it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Args<'a> {
     pub width: u32,
@@ -204,7 +204,7 @@ impl Model<'_> {
     /// frame, 1 from the previous one. The nearest depth wins (min on the
     /// depth's bits, which order as the depths do for non-negative depths).
     /// Tie rule: among sources at the winning depth, the lowest pixel index
-    /// wins, as in interp.hlsl's splat_index; a change there changes it here.
+    /// wins, as in interp.metal's splat_index; a change there changes it here.
     fn splat(&self) -> (Vec<Planes>, Vec<Planes>) {
         let empty = || [vec![EMPTY; self.pixels()], vec![EMPTY; self.pixels()]];
         let mut best: Vec<_> = self.args.t.iter().map(|_| empty()).collect();
@@ -345,7 +345,7 @@ fn offset(p: Point, k: i32, j: i32) -> Point {
 }
 
 /// Where p goes along v scaled by s, to the nearest pixel, halves to even
-/// (HLSL's `round`).
+/// (the kernels' `rint`).
 fn land(p: Point, v: [f32; 2], s: f32) -> Point {
     let at = |i: usize| (p[i] as f32 + v[i] * s).round_ties_even() as i32;
     [at(0), at(1)]
@@ -362,7 +362,7 @@ fn store(c: [f32; 4]) -> [u8; 4] {
     [b(c[0]), b(c[1]), b(c[2]), OPAQUE]
 }
 
-/// HLSL's `lerp(x, y, s)`: x + s * (y - x).
+/// The kernels' blend: x + s * (y - x), written out as the kernels do.
 fn lerp(x: [f32; 4], y: [f32; 4], s: f32) -> [f32; 4] {
     [0, 1, 2, 3].map(|i| x[i] + s * (y[i] - x[i]))
 }

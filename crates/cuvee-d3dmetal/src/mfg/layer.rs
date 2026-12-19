@@ -1,9 +1,12 @@
-//! What the layer does with each `EvaluateFeature`: which calls Cuvee's
-//! generator answers and which pass to Apple's NGX, and when a generator is
-//! made, replaced and destroyed.
+//! What the library does with each of D3DMetal's MetalFX interpolator
+//! encodes: which ones Cuvee's generator answers and which go to MetalFX,
+//! and when a generator is made, replaced and destroyed.
 //!
-//! The D3D12 work is the [`Backend`]'s: the shim implements it on the game's
-//! objects, and the tests on a fake. Everything that decides is here.
+//! D3DMetal encodes its interpolator once per `EvaluateFeature`, on the
+//! same thread, so each encode carries that call's `DLSSG.*` values
+//! ([`Call`]). The Metal work is the [`Backend`]'s: the shim implements it
+//! on D3DMetal's command buffer, and the tests on a fake. Everything that
+//! decides is here.
 //!
 //! # Routing
 //!
@@ -18,50 +21,55 @@
 //! | 3     | 4x   | Cuvee ¼ | Cuvee ½ | Cuvee ¾ |
 //! | other | –    | Apple   | Apple   | Apple   |
 //!
-//! Apple's NGX makes 2x frames itself, with MetalFX. At 3x and 4x Cuvee makes
-//! every in-between frame, so one generator's look runs through the frame.
-//! Index 1 records all of a real frame's phases; each index then copies its
-//! own phase out. An index that arrives out of order, an unknown count or a
-//! missing index goes to Apple unchanged.
+//! Apple's MetalFX makes 2x frames, as D3DMetal has it. At 3x and 4x Cuvee
+//! makes every in-between frame, so one generator's look runs through the
+//! frame. Index 1 encodes all of a real frame's phases; each index then
+//! copies its own phase out. An index that arrives out of order, an unknown
+//! count or a missing index goes to MetalFX unchanged.
 //!
-//! When the generator fails within a real frame, the rest of that frame goes
-//! to Apple, and later frames with the same inputs too, until their sizes or
-//! formats change. Inputs that change size get one new generator.
+//! The first real frame a generator sees, and the first after a reset, has
+//! nothing to generate from: the generator keeps it, and that frame's
+//! indexes go to MetalFX. When the generator fails within a real frame, the
+//! rest of that frame goes to MetalFX, and later frames with the same
+//! inputs too, until their sizes or formats change. Inputs that change size
+//! get one new generator.
 //!
 //! # Lifetimes
 //!
-//! A replaced generator is destroyed once the GPU is past its last use: the
-//! layer signals a fence on the game's queue [`SIGNAL_AFTER_FRAMES`] real
-//! frames later, or, with no fence, waits [`RETIRE_AFTER_EVALUATIONS`]
-//! evaluations. When the feature is released or NGX shuts down, the layer
-//! waits for the GPU at most [`DRAIN_TIMEOUT`]. Past that it leaves every
-//! generator undestroyed: a leak is bounded and harmless, while freeing
-//! resources that running GPU work still reads or writes can hang or crash
-//! the game.
+//! Metal 4 command buffers do not keep what they use alive, so a replaced
+//! generator is destroyed only once the GPU is past its last use: the layer
+//! has the backend mark a value in D3DMetal's command buffer
+//! [`SIGNAL_AFTER_FRAMES`] real frames later and waits for the GPU to reach
+//! it, or, with no marker, waits [`RETIRE_AFTER_EVALUATIONS`] evaluations.
+//! When the feature is released or NGX shuts down, the layer waits for the
+//! GPU at most [`DRAIN_TIMEOUT`]. Past that it leaves every generator
+//! undestroyed: a leak is bounded and harmless, while freeing resources that
+//! running GPU work still reads or writes can hang or crash the game.
 
 use std::time::Duration;
 
-use crate::trace::{Event, Mode, Step};
+use super::trace::{Event, Mode, Step};
 
 /// 3x's phases, between the previous real frame (0) and the newest (1).
 pub const THREE_X: [f32; 2] = [1.0 / 3.0, 2.0 / 3.0];
 /// 4x's phases.
 pub const FOUR_X: [f32; 3] = [0.25, 0.5, 0.75];
-/// Real frames after a generator's last use before its fence is signalled on
-/// the game's queue. The list holding that last use is executed before the
+/// Real frames after a generator's last use before its marker is written.
+/// The command buffer holding that last use is committed before the
 /// frame's present, so by the second later frame it is on the queue ahead
-/// of the signal.
+/// of the marker.
 pub const SIGNAL_AFTER_FRAMES: u64 = 2;
-/// Without a fence (no queue from the game), a replaced generator is kept
-/// for this many evaluations instead: well past the three frames Streamline
-/// keeps in flight.
+/// Without a marker, a replaced generator is kept for this many
+/// evaluations instead: well past the three frames Streamline keeps in
+/// flight.
 pub const RETIRE_AFTER_EVALUATIONS: u64 = 60;
 /// How long releasing the feature or shutting NGX down waits for the GPU
 /// before destroying generators. Past it they are left undestroyed, a leak,
 /// rather than freed under work still running.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What one `EvaluateFeature` carries that routing reads.
+/// What one `EvaluateFeature` carries that routing reads, as its encode
+/// finds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Call {
     /// `DLSSG.MultiFrameCount`: frames generated per real frame, or None
@@ -74,12 +82,12 @@ pub struct Call {
     pub reset: bool,
 }
 
-/// How the shim answers the call.
+/// What the shim does with the encode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// Pass it to Apple's NGX unchanged.
+    /// Encode MetalFX's interpolator, as D3DMetal asked.
     Forward,
-    /// Cuvee's generator wrote the frame; answer success without passing it.
+    /// Cuvee's generator wrote the frame into the interpolator's output.
     Generated,
 }
 
@@ -90,11 +98,12 @@ pub enum Failure {
     Unsupported,
     /// The inputs changed size or format since the generator was made.
     Changed,
-    /// Anything else: an HRESULT from D3D12, a missing input.
-    Failed(i32),
+    /// Anything else: a Metal object that could not be made, a missing
+    /// input.
+    Failed,
 }
 
-/// The D3D12 work the layer asks for, on the call being evaluated.
+/// The Metal work the layer asks for, on the encode at hand.
 pub trait Backend {
     /// A generator: its resources live until it is dropped.
     type Generator;
@@ -110,20 +119,26 @@ pub trait Backend {
     fn set_inputs(&mut self, generator: &mut Self::Generator) -> Result<(), Failure>;
     /// Makes the generator forget its previous real frame.
     fn reset(&mut self, generator: &mut Self::Generator);
-    /// Records every phase between the previous real frame and this one on
-    /// the call's command list.
-    fn generate(&mut self, generator: &mut Self::Generator, phases: &[f32]) -> Result<(), Failure>;
-    /// Records the copy of one phase into the call's output.
+    /// Encodes every phase between the previous real frame and this one
+    /// into the encode's command buffer, and keeps this frame. False when
+    /// there was no previous frame: this one is only kept.
+    fn generate(
+        &mut self,
+        generator: &mut Self::Generator,
+        phases: &[f32],
+    ) -> Result<bool, Failure>;
+    /// Encodes the copy of one phase into the interpolator's output.
     fn copy_out(&mut self, generator: &mut Self::Generator, phase: usize) -> Result<(), Failure>;
-    /// Signals the layer's fence to `value` on the game's queue; false when
-    /// there is no queue or fence, or the signal failed.
+    /// Has the GPU write `value` to the layer's marker once it reaches this
+    /// point of the encode's command buffer; false when there is no marker
+    /// or no command buffer.
     fn signal(&mut self, value: u64) -> bool;
-    /// The fence's completed value, or None when there is no fence.
+    /// The marker's value, or None when there is no marker.
     fn completed(&mut self) -> Option<u64>;
-    /// Waits until the fence reaches `value` or `timeout` passes; true when
+    /// Waits until the marker reaches `value` or `timeout` passes; true when
     /// it reached it.
     fn wait(&mut self, value: u64, timeout: Duration) -> bool;
-    /// Hears what the layer did, for the trace ([`crate::trace`]).
+    /// Hears what the layer did, for the trace ([`super::trace`]).
     fn note(&mut self, event: Event);
 }
 
@@ -132,9 +147,9 @@ struct Retired<G> {
     generator: G,
     /// The real frame it was last used in.
     frame: u64,
-    /// The fence value signalled after that use; None until signalled.
+    /// The marker value written after that use; None until written.
     signalled: Option<u64>,
-    /// The evaluation it may go at when there is no fence.
+    /// The evaluation it may go at when there is no marker.
     due: u64,
 }
 
@@ -145,7 +160,7 @@ pub enum Drained {
     Nothing,
     /// The GPU finished; every generator was destroyed.
     Destroyed,
-    /// The GPU did not finish in time, or there was no fence to tell; every
+    /// The GPU did not finish in time, or there was no marker to tell; every
     /// generator was left undestroyed.
     Leaked,
 }
@@ -155,19 +170,19 @@ pub enum Drained {
 pub struct Layer<G, K> {
     generator: Option<G>,
     retired: Vec<Retired<G>>,
-    /// Inputs refused: frames with them go to Apple's NGX until they change.
+    /// Inputs refused: frames with them go to MetalFX until they change.
     refused: Option<K>,
-    /// The phases of this real frame's generate, when it succeeded, and the
+    /// The phases of this real frame's generate, when it made them, and the
     /// phase the next call of Cuvee's must ask for to be given it. None
-    /// sends the rest of the frame to Apple's NGX: no generate yet, or the
+    /// sends the rest of the frame to MetalFX: no phases yet, or the
     /// generator failed within the frame.
     generated: Option<(&'static [f32], usize)>,
-    /// The generator's previous real frame is the one just before this
-    /// one, so it need not be reset.
+    /// The generator kept the real frame just before this one, so it need
+    /// not be reset.
     continues: bool,
     real_frames: u64,
     evaluations: u64,
-    fence_value: u64,
+    marker: u64,
 }
 
 impl<G, K> Default for Layer<G, K> {
@@ -180,7 +195,7 @@ impl<G, K> Default for Layer<G, K> {
             continues: false,
             real_frames: 0,
             evaluations: 0,
-            fence_value: 0,
+            marker: 0,
         }
     }
 }
@@ -188,7 +203,7 @@ impl<G, K> Default for Layer<G, K> {
 /// Who makes the frame one call asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Route {
-    /// Apple's NGX: the call passes to it unchanged.
+    /// Apple's MetalFX: the encode goes to it unchanged.
     Apple,
     /// Cuvee's generator: every phase of the real frame is `phases`, and
     /// this call's frame is `phases[phase]`.
@@ -216,8 +231,8 @@ pub fn route(count: Option<u32>, index: Option<u32>) -> Route {
 }
 
 impl<G, K: PartialEq + Copy> Layer<G, K> {
-    /// Decides one `EvaluateFeature`, recording Cuvee's frame through the
-    /// backend when it is Cuvee's to make.
+    /// Decides one encode, having Cuvee's frame encoded through the backend
+    /// when it is Cuvee's to make.
     pub fn evaluate<B: Backend<Generator = G, Key = K>>(
         &mut self,
         backend: &mut B,
@@ -226,6 +241,9 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         self.evaluations += 1;
         // Index 1, or none, starts a real frame.
         let first = call.index.is_none_or(|i| i <= 1);
+        // Whether the generator kept the real frame before this one; it keeps
+        // this one only if Cuvee takes its index 1.
+        let continues = first && std::mem::take(&mut self.continues);
         if first {
             self.real_frames += 1;
             self.generated = None;
@@ -240,7 +258,7 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         let answer = match routed {
             Route::Cuvee { phases, phase } => {
                 let made = if phase == 0 {
-                    self.start(backend, call, phases)
+                    self.start(backend, call, phases, continues)
                 } else {
                     let in_order = self.generated == Some((phases, phase));
                     if !in_order && self.generated.is_some() {
@@ -260,18 +278,19 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         };
         let cuvee = matches!(routed, Route::Cuvee { .. });
         backend.note(Event::Answered { cuvee, answer });
-        self.continues = answer == Answer::Generated;
         answer
     }
 
     /// At a real frame's first index: hands the inputs to the generator,
-    /// making one when needed, and records every phase. False when Apple's
-    /// NGX must make this frame.
+    /// making one when needed, and encodes every phase. False when MetalFX
+    /// must make this frame. `continues`: the generator kept the real frame
+    /// just before.
     fn start<B: Backend<Generator = G, Key = K>>(
         &mut self,
         backend: &mut B,
         call: Call,
         phases: &'static [f32],
+        mut continues: bool,
     ) -> bool {
         let key = backend.key();
         if self.refused == Some(key) {
@@ -286,13 +305,13 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
                 None => match backend.create() {
                     Ok(made) => {
                         backend.note(Event::Created);
-                        self.continues = false;
+                        continues = false;
                         self.generator.insert(made)
                     }
                     Err(failure) => return self.refuse(backend, key, Step::Create, failure),
                 },
             };
-            if !self.continues || call.reset {
+            if !continues || call.reset {
                 backend.reset(generator);
             }
             match backend.set_inputs(generator) {
@@ -308,10 +327,16 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         let Some(generator) = &mut self.generator else {
             return false;
         };
-        if let Err(failure) = backend.generate(generator, phases) {
-            return self.refuse(backend, key, Step::Generate, failure);
+        match backend.generate(generator, phases) {
+            Ok(made) => {
+                self.continues = true;
+                if !made {
+                    backend.note(Event::Kept);
+                }
+                made
+            }
+            Err(failure) => self.refuse(backend, key, Step::Generate, failure),
         }
-        true
     }
 
     fn copy_out<B: Backend<Generator = G, Key = K>>(
@@ -330,7 +355,7 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
     }
 
     /// Stops the generator for these inputs: it is retired, and frames with
-    /// the same inputs go to Apple's NGX until they change. Always false.
+    /// the same inputs go to MetalFX until they change. Always false.
     fn refuse<B: Backend<Generator = G, Key = K>>(
         &mut self,
         backend: &mut B,
@@ -359,16 +384,16 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
 
     /// Destroys the replaced generators the GPU is done with; never waits.
     fn collect<B: Backend<Generator = G, Key = K>>(&mut self, backend: &mut B) {
-        let fenced = backend.completed();
+        let marked = backend.completed();
         let (real_frames, evaluations) = (self.real_frames, self.evaluations);
         for r in &mut self.retired {
-            if fenced.is_some()
+            if marked.is_some()
                 && r.signalled.is_none()
                 && real_frames >= r.frame + SIGNAL_AFTER_FRAMES
             {
-                let value = self.fence_value + 1;
+                let value = self.marker + 1;
                 if backend.signal(value) {
-                    self.fence_value = value;
+                    self.marker = value;
                     r.signalled = Some(value);
                 }
             }
@@ -397,9 +422,9 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
             });
             return Drained::Nothing;
         }
-        let value = self.fence_value + 1;
+        let value = self.marker + 1;
         let done = backend.signal(value) && {
-            self.fence_value = value;
+            self.marker = value;
             backend.completed().is_some_and(|c| c >= value) || backend.wait(value, DRAIN_TIMEOUT)
         };
         let all = self
@@ -437,9 +462,11 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    /// A fake generator: its number, and a log of drops shared with the test.
+    /// A fake generator: its number, whether it holds a previous frame, and
+    /// a log of drops shared with the test.
     struct Fake {
         id: u32,
+        previous: bool,
         dropped: Rc<RefCell<Vec<u32>>>,
     }
 
@@ -459,9 +486,12 @@ mod tests {
         fail_create: Option<Failure>,
         fail_set: Vec<Failure>,
         fail_generate: bool,
+        /// The generator makes no phases from its first frame after it was
+        /// made or reset, as the real one.
+        keeps_first: bool,
         fail_copy: bool,
-        /// None: no fence.
-        fence: Option<u64>,
+        /// None: no marker.
+        marker: Option<u64>,
         signals_fail: bool,
         wait_reaches: bool,
         /// What the layer told the trace, apart from the log.
@@ -484,6 +514,7 @@ mod tests {
             self.log.push(format!("create {}", self.made));
             Ok(Fake {
                 id: self.made,
+                previous: false,
                 dropped: self.dropped.clone(),
             })
         }
@@ -497,33 +528,38 @@ mod tests {
         }
         fn reset(&mut self, g: &mut Fake) {
             self.log.push(format!("reset {}", g.id));
+            g.previous = false;
         }
-        fn generate(&mut self, g: &mut Fake, phases: &[f32]) -> Result<(), Failure> {
+        fn generate(&mut self, g: &mut Fake, phases: &[f32]) -> Result<bool, Failure> {
             self.log
                 .push(format!("generate {} x{}", g.id, phases.len()));
             if self.fail_generate {
-                Err(Failure::Failed(-1))
+                Err(Failure::Failed)
             } else {
-                Ok(())
+                // Only a generator as the real one is, with keeps_first, makes
+                // nothing from a first frame; the others test routing alone.
+                let made = g.previous || !self.keeps_first;
+                g.previous = true;
+                Ok(made)
             }
         }
         fn copy_out(&mut self, g: &mut Fake, phase: usize) -> Result<(), Failure> {
             self.log.push(format!("copy {} {phase}", g.id));
             if self.fail_copy {
-                Err(Failure::Failed(-1))
+                Err(Failure::Failed)
             } else {
                 Ok(())
             }
         }
         fn signal(&mut self, value: u64) -> bool {
-            if self.fence.is_none() || self.signals_fail {
+            if self.marker.is_none() || self.signals_fail {
                 return false;
             }
             self.log.push(format!("signal {value}"));
             true
         }
         fn completed(&mut self) -> Option<u64> {
-            self.fence
+            self.marker
         }
         fn wait(&mut self, value: u64, timeout: Duration) -> bool {
             self.log
@@ -553,6 +589,57 @@ mod tests {
     }
 
     use Answer::{Forward, Generated};
+
+    #[test]
+    fn a_first_frame_is_kept_and_goes_to_metalfx() {
+        let mut b = Script {
+            keeps_first: true,
+            ..Script::default()
+        };
+        let mut layer = Layer::default();
+        assert_eq!(frame(&mut layer, &mut b, 3), [Forward; 3]);
+        assert_eq!(frame(&mut layer, &mut b, 3), [Generated; 3]);
+        assert_eq!(
+            b.log,
+            [
+                "create 1",
+                "reset 1",
+                "set 1",
+                "generate 1 x3",
+                "set 1",
+                "generate 1 x3",
+                "copy 1 0",
+                "copy 1 1",
+                "copy 1 2"
+            ]
+        );
+        assert!(b.notes.contains(&Event::Kept));
+        // Keeping is not a refusal: the inputs are not held back.
+        assert!(!b.notes.iter().any(|n| matches!(n, Event::Refused { .. })));
+    }
+
+    #[test]
+    fn after_a_reset_one_frame_goes_to_metalfx() {
+        let mut b = Script {
+            keeps_first: true,
+            ..Script::default()
+        };
+        let mut layer = Layer::default();
+        frame(&mut layer, &mut b, 2);
+        assert_eq!(frame(&mut layer, &mut b, 2), [Generated; 2]);
+        let reset = Call {
+            reset: true,
+            ..call(2, 1)
+        };
+        assert_eq!(layer.evaluate(&mut b, reset), Forward);
+        assert_eq!(layer.evaluate(&mut b, call(2, 2)), Forward);
+        assert_eq!(frame(&mut layer, &mut b, 2), [Generated; 2]);
+        // A frame MetalFX made in between leaves a gap: kept again.
+        frame(&mut layer, &mut b, 1);
+        assert_eq!(frame(&mut layer, &mut b, 2), [Forward; 2]);
+        assert_eq!(frame(&mut layer, &mut b, 2), [Generated; 2]);
+        assert_eq!(b.made, 1);
+    }
 
     #[test]
     fn two_x_goes_to_apple_and_makes_nothing() {
@@ -728,7 +815,7 @@ mod tests {
     fn a_failed_set_or_generate_refuses() {
         for b in [
             Script {
-                fail_set: vec![Failure::Failed(-5)],
+                fail_set: vec![Failure::Failed],
                 ..Script::default()
             },
             Script {
@@ -759,10 +846,10 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_generator_goes_once_its_fence_completes() {
+    fn a_replaced_generator_goes_once_its_marker_is_reached() {
         let mut b = Script {
             fail_set: vec![Failure::Changed],
-            fence: Some(0),
+            marker: Some(0),
             ..Script::default()
         };
         let mut layer = Layer::default();
@@ -774,7 +861,7 @@ mod tests {
         frame(&mut layer, &mut b, 3);
         assert!(b.log.contains(&"signal 1".to_string()));
         assert_eq!(layer.retired(), 1, "not until the GPU is past it");
-        b.fence = Some(1);
+        b.marker = Some(1);
         frame(&mut layer, &mut b, 3);
         assert_eq!(layer.retired(), 0);
         assert_eq!(*b.dropped.borrow(), [1]);
@@ -784,7 +871,7 @@ mod tests {
     fn a_failed_signal_is_tried_again() {
         let mut b = Script {
             fail_set: vec![Failure::Changed],
-            fence: Some(0),
+            marker: Some(0),
             signals_fail: true,
             ..Script::default()
         };
@@ -799,7 +886,7 @@ mod tests {
     }
 
     #[test]
-    fn without_a_fence_a_replaced_generator_goes_after_its_evaluations() {
+    fn without_a_marker_a_replaced_generator_goes_after_its_evaluations() {
         let mut b = Script {
             fail_set: vec![Failure::Changed],
             ..Script::default()
@@ -820,7 +907,7 @@ mod tests {
         let (mut layer, mut b) = (
             Layer::<Fake, u32>::default(),
             Script {
-                fence: Some(0),
+                marker: Some(0),
                 ..Script::default()
             },
         );
@@ -832,7 +919,7 @@ mod tests {
     fn draining_destroys_every_generator_once_the_gpu_is_done() {
         let mut b = Script {
             fail_set: vec![Failure::Changed],
-            fence: Some(0),
+            marker: Some(0),
             wait_reaches: true,
             ..Script::default()
         };
@@ -851,10 +938,10 @@ mod tests {
     }
 
     #[test]
-    fn draining_skips_the_wait_when_the_fence_is_already_past() {
-        // The fence already at the value the drain signals.
+    fn draining_skips_the_wait_when_the_marker_is_already_past() {
+        // The marker already at the value the drain writes.
         let mut b = Script {
-            fence: Some(1),
+            marker: Some(1),
             ..Script::default()
         };
         let mut layer = Layer::default();
@@ -867,7 +954,7 @@ mod tests {
     fn draining_leaks_rather_than_free_under_running_work() {
         for b in [
             Script {
-                fence: Some(0),
+                marker: Some(0),
                 wait_reaches: false,
                 ..Script::default()
             },
@@ -885,7 +972,7 @@ mod tests {
     #[test]
     fn after_a_drain_the_next_frame_starts_a_new_generator() {
         let mut b = Script {
-            fence: Some(0),
+            marker: Some(0),
             wait_reaches: true,
             ..Script::default()
         };
@@ -919,7 +1006,7 @@ mod tests {
         assert_eq!(route(None, Some(1)), Route::Apple);
     }
 
-    use crate::trace::{Event as E, Mode, Step};
+    use crate::mfg::trace::{Event as E, Mode, Step};
 
     const CUVEE_4X: Mode = Mode {
         count: Some(3),
@@ -971,7 +1058,7 @@ mod tests {
                 E::Created,
                 E::Refused {
                     step: Step::Generate,
-                    failure: Failure::Failed(-1)
+                    failure: Failure::Failed
                 },
                 E::Retired,
                 fell_back,
@@ -994,11 +1081,11 @@ mod tests {
             ),
             (
                 Script {
-                    fail_set: vec![Failure::Failed(-5)],
+                    fail_set: vec![Failure::Failed],
                     ..Script::default()
                 },
                 Step::SetInputs,
-                Failure::Failed(-5),
+                Failure::Failed,
             ),
             (
                 Script {
@@ -1006,7 +1093,7 @@ mod tests {
                     ..Script::default()
                 },
                 Step::CopyOut,
-                Failure::Failed(-1),
+                Failure::Failed,
             ),
         ];
         for (mut b, step, failure) in cases {
@@ -1061,7 +1148,7 @@ mod tests {
     fn destroyed_and_drained_generators_are_told() {
         let mut b = Script {
             fail_set: vec![Failure::Changed],
-            fence: Some(0),
+            marker: Some(0),
             wait_reaches: true,
             ..Script::default()
         };
@@ -1069,7 +1156,7 @@ mod tests {
         for _ in 0..3 {
             frame(&mut layer, &mut b, 3);
         }
-        b.fence = Some(1);
+        b.marker = Some(1);
         frame(&mut layer, &mut b, 3);
         assert!(b.notes.contains(&E::Destroyed(1)), "{:?}", b.notes);
         assert!(!b.notes.iter().any(|n| matches!(n, E::Destroyed(0))));

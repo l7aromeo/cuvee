@@ -6,7 +6,7 @@
 //! same bytes. Motion follows the games' convention the generator expects:
 //! a pixel's vector points to where it was in the frame before.
 
-use crate::model::Frame;
+use super::model::Frame;
 
 /// Real frames each scene has.
 pub const FRAMES: u32 = 5;

@@ -1,6 +1,6 @@
 //! The layer's trace: what it decided, as lines of text, for finding out
-//! why a game behaves as it does. The shim writes it only when
-//! `CUVEE_NGX_TRACE` names a file, and appends what [`Trace`] gives it.
+//! why a game behaves as it does. The shim writes it with its other lines,
+//! only when `CUVEE_TRACE` is set.
 //!
 //! Decisions, not frames: a line when the mode changes, a generator is
 //! made, replaced, retired or destroyed, inputs are refused, or the layer
@@ -11,8 +11,7 @@
 use std::fmt::Write;
 use std::time::Duration;
 
-use crate::layer::{Answer, Drained, Failure};
-use crate::ngx::EXPORTS;
+use super::layer::{Answer, Drained, Failure};
 
 /// How often the counts are written while frames come.
 pub const SUMMARY_EVERY: Duration = Duration::from_secs(60);
@@ -31,7 +30,7 @@ pub enum Step {
 pub struct Mode {
     /// `DLSSG.MultiFrameCount`, None when unset.
     pub count: Option<u32>,
-    /// Cuvee's generator by the routing table; Apple's NGX otherwise.
+    /// Cuvee's generator by the routing table; MetalFX otherwise.
     pub cuvee: bool,
 }
 
@@ -42,13 +41,16 @@ pub enum Event {
     Frame(Mode),
     /// One call's answer, and whether the table gave it to Cuvee.
     Answered { cuvee: bool, answer: Answer },
-    /// A call of Cuvee's that came out of order and went to Apple.
+    /// A call of Cuvee's that came out of order and went to MetalFX.
     OutOfOrder,
     /// A generator was made.
     Created,
+    /// The generator kept a frame it had nothing to generate from (the
+    /// first, or after a reset); the frame went to MetalFX.
+    Kept,
     /// The inputs changed size or format: the generator is replaced.
     Resized,
-    /// A step failed: frames with these inputs go to Apple.
+    /// A step failed: frames with these inputs go to MetalFX.
     Refused { step: Step, failure: Failure },
     /// A generator was set aside until the GPU is done with it.
     Retired,
@@ -65,6 +67,7 @@ struct Counts {
     apple: u64,
     fell_back: u64,
     out_of_order: u64,
+    kept: u64,
     made: u64,
     retired: u64,
     destroyed: u64,
@@ -79,7 +82,7 @@ pub struct Trace {
 }
 
 fn mode(m: Mode) -> String {
-    let who = if m.cuvee { "Cuvee" } else { "Apple" };
+    let who = if m.cuvee { "Cuvee" } else { "MetalFX" };
     match m.count {
         // Count generated frames per real frame, so the mode is count + 1.
         Some(count) => format!("{}x by {who}", u64::from(count) + 1),
@@ -100,7 +103,7 @@ fn failure(f: Failure) -> String {
     match f {
         Failure::Unsupported => "inputs not supported".into(),
         Failure::Changed => "inputs changed again".into(),
-        Failure::Failed(hr) => format!("failed with 0x{:08X}", hr as u32),
+        Failure::Failed => "Metal failed".into(),
     }
 }
 
@@ -111,18 +114,6 @@ fn plural(n: usize, one: &str) -> String {
         format!("{n} {one}s")
     }
 }
-
-/// The trace's first line, written when the layer loads: its layout's
-/// version and how many of the real file's exports were found.
-pub fn header(found: usize) -> String {
-    format!(
-        "{:>10.3} trace format {FORMAT}: layer loaded, {found} of {EXPORTS} exports found\n",
-        0.0
-    )
-}
-
-/// Version of the trace's layout.
-pub const FORMAT: u32 = 1;
 
 impl Trace {
     /// Takes one event at `now` (time since the layer loaded) and appends
@@ -151,12 +142,16 @@ impl Trace {
                 self.counts.made += 1;
                 Some("generator created".into())
             }
+            Event::Kept => {
+                self.counts.kept += 1;
+                None
+            }
             Event::Resized => Some("inputs changed size or format: replacing the generator".into()),
             Event::Refused {
                 step: s,
                 failure: f,
             } => Some(format!(
-                "refused at {}: {}; frames with these inputs go to Apple",
+                "refused at {}: {}; frames with these inputs go to MetalFX",
                 step(s),
                 failure(f)
             )),
@@ -193,9 +188,17 @@ impl Trace {
         self.summarised = now;
         let c = self.counts;
         let line = format!(
-            "summary: {} calls; {} by Cuvee, {} by Apple, {} fell back ({} out of order); \
-             generators {} made, {} retired, {} destroyed",
-            c.calls, c.cuvee, c.apple, c.fell_back, c.out_of_order, c.made, c.retired, c.destroyed
+            "summary: {} calls; {} by Cuvee, {} by MetalFX, {} fell back ({} out of order, \
+             {} frames kept); generators {} made, {} retired, {} destroyed",
+            c.calls,
+            c.cuvee,
+            c.apple,
+            c.fell_back,
+            c.out_of_order,
+            c.kept,
+            c.made,
+            c.retired,
+            c.destroyed
         );
         stamp(out, now, &line);
     }
@@ -244,7 +247,7 @@ mod tests {
         );
         assert_eq!(
             out,
-            "     1.500 mode: 4x by Cuvee\n     1.500 mode: 2x by Apple\n     1.500 mode: 4x by Cuvee\n"
+            "     1.500 mode: 4x by Cuvee\n     1.500 mode: 2x by MetalFX\n     1.500 mode: 4x by Cuvee\n"
         );
         let unset = lines(
             &mut t,
@@ -253,7 +256,7 @@ mod tests {
                 cuvee: false,
             })],
         );
-        assert_eq!(unset, "     1.500 mode: count unset, by Apple\n");
+        assert_eq!(unset, "     1.500 mode: count unset, by MetalFX\n");
     }
 
     #[test]
@@ -279,6 +282,7 @@ mod tests {
                     answer: Answer::Forward,
                 },
                 Event::OutOfOrder,
+                Event::Kept,
             ],
         );
         assert_eq!(out, "");
@@ -286,8 +290,8 @@ mod tests {
         t.summary(T, &mut out);
         assert_eq!(
             out,
-            "     1.500 summary: 4 calls; 2 by Cuvee, 1 by Apple, 1 fell back (1 out of order); \
-             generators 0 made, 0 retired, 0 destroyed\n"
+            "     1.500 summary: 4 calls; 2 by Cuvee, 1 by MetalFX, 1 fell back (1 out of order, \
+             1 frames kept); generators 0 made, 0 retired, 0 destroyed\n"
         );
     }
 
@@ -336,22 +340,22 @@ mod tests {
                 },
                 Event::Refused {
                     step: Step::Generate,
-                    failure: Failure::Failed(0x8007_000E_u32 as i32),
+                    failure: Failure::Failed,
                 },
                 Event::Refused {
                     step: Step::CopyOut,
-                    failure: Failure::Failed(-1),
+                    failure: Failure::Failed,
                 },
             ],
         );
-        let tail = "; frames with these inputs go to Apple\n";
+        let tail = "; frames with these inputs go to MetalFX\n";
         assert_eq!(
             out,
             format!(
                 "     1.500 refused at create: inputs not supported{tail}\
                  \x20    1.500 refused at set inputs: inputs changed again{tail}\
-                 \x20    1.500 refused at generate: failed with 0x8007000E{tail}\
-                 \x20    1.500 refused at copy out: failed with 0xFFFFFFFF{tail}"
+                 \x20    1.500 refused at generate: Metal failed{tail}\
+                 \x20    1.500 refused at copy out: Metal failed{tail}"
             )
         );
     }
@@ -404,18 +408,6 @@ mod tests {
         assert_eq!(out, "");
         t.event(SUMMARY_EVERY * 2, call, &mut out);
         assert!(out.contains("summary: 4 calls"), "{out}");
-    }
-
-    #[test]
-    fn the_header_says_the_format_and_the_exports_found() {
-        assert_eq!(
-            header(28),
-            "     0.000 trace format 1: layer loaded, 28 of 28 exports found\n"
-        );
-        assert_eq!(
-            header(0),
-            "     0.000 trace format 1: layer loaded, 0 of 28 exports found\n"
-        );
     }
 
     #[test]

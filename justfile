@@ -38,7 +38,6 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p cuvee-core -p cuvee-ffi --lib -- -D warnings
     cargo clippy -p cuvee-cpu-shim --target {{cpu_dylib_target}} --all-targets -- -D warnings
-    cargo clippy -p cuvee-ngx-shim --target {{ngx_dll_target}} --all-targets -- -D warnings
     RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items
     cargo machete
 
@@ -279,9 +278,6 @@ cpu_dylib_target := "x86_64-apple-darwin"
 # The target of the same library for CrossOver's arm64 Wine.
 arm_dylib_target := "aarch64-apple-darwin"
 
-# The NGX layer is a Windows DLL: games in both kinds of bottle are x86_64.
-ngx_dll_target := "x86_64-pc-windows-gnu"
-
 # Where `just cpu-dylib` leaves what it builds, by the names the app carries.
 cpu_dylib := "target/shim/cuvee.dylib"
 arm_dylib := "target/shim/cuvee-arm64.dylib"
@@ -498,103 +494,50 @@ check-cpu-dylib: cpu-dylib
     done
     exit "$problems"
 
-# The DirectX Shader Compiler the NGX layer's shaders are compiled with: its
-# release tag, and the commit `dxc --version` reports for it. Microsoft ships
-# no macOS build, so `just dxc` builds it here.
-dxc_tag := "v1.10.2611"
-dxc_commit := "b6a4228f"
-dxc_dir := "target/dxc"
-dxc := dxc_dir / "build/bin/dxc"
+# The frame generator's Metal kernels (cuvee_d3dmetal::mfg), and the metallib
+# the library embeds, built from them at the app's minimum macOS. Fast math
+# is off: the kernels must round as the CPU model does. A metallib's bytes
+# depend on the compiler, so `toolchain` beside it holds the first line of
+# `xcrun metal --version` it was built with: Xcode 27.2's, as the DMG job has.
+mfg_shaders := "crates/cuvee-d3dmetal/shaders"
 
-# The frame generator's shaders, and their entry points in recording order
-# (cuvee_ngx::dxil::Pass).
-ngx_shaders := "crates/cuvee-ngx/shaders"
-ngx_passes := "clear splat_depth splat_index resolve fill composite"
-
-# Builds the DirectX Shader Compiler from its source at dxc_tag into
-# target/dxc, and leaves a build it already made as it is. Needs CMake and
-# Ninja. The clone is about 250 MB and the build takes a few minutes; nothing
-# else needs it, so only a change to the shaders does.
-[doc("Builds the DirectX Shader Compiler the NGX layer's shaders need.")]
-dxc:
+# Builds interp.metallib from interp.metal into the folder given, with
+# Xcode's Metal toolchain, and says which toolchain built it.
+_mfg-compile folder:
     #!/usr/bin/env bash
     set -euo pipefail
-    src="{{dxc_dir}}/src"
-    if [ ! -d "$src/.git" ]; then
-        git clone --depth 1 --branch {{dxc_tag}} --recurse-submodules --shallow-submodules \
-            https://github.com/microsoft/DirectXShaderCompiler.git "$src"
-    fi
-    commit="$(git -C "$src" rev-parse --short=8 HEAD)"
-    if [ "$commit" != "{{dxc_commit}}" ]; then
-        echo "$src is at $commit, not {{dxc_tag}}'s {{dxc_commit}}: remove {{dxc_dir}} and run again" >&2
-        exit 1
-    fi
-    cmake -S "$src" -B "{{dxc_dir}}/build" -G Ninja -C "$src/cmake/caches/PredefinedParams.cmake" \
-        -DCMAKE_BUILD_TYPE=Release -DLLVM_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF \
-        -DSPIRV_BUILD_TESTS=OFF -DHLSL_INCLUDE_TESTS=OFF > /dev/null
-    ninja -C "{{dxc_dir}}/build" dxc
-    "{{dxc}}" --version
+    air="$(mktemp -d)"
+    trap 'rm -rf "$air"' EXIT
+    xcrun metal -fno-fast-math -mmacosx-version-min={{macos_minimum}} -c "{{mfg_shaders}}/interp.metal" -o "$air/interp.air"
+    xcrun metallib "$air/interp.air" -o "{{folder}}/interp.metallib"
+    xcrun metal --version | head -n 1 > "{{folder}}/toolchain"
 
-# Compiles each of the generator's passes into the folder given. The
-# compiler signs each container, which D3DMetal requires.
-_ngx-compile folder: dxc
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if ! "{{dxc}}" --version | grep -q "{{dxc_commit}}"; then
-        echo "{{dxc}} is not {{dxc_tag}} ({{dxc_commit}})" >&2
-        exit 1
-    fi
-    for pass in {{ngx_passes}}; do
-        "{{dxc}}" -T cs_6_0 -E "$pass" -HV 2021 -O3 -Fo "{{folder}}/$pass.dxil" "{{ngx_shaders}}/interp.hlsl" > /dev/null
-    done
+# Builds the generator's kernels into the metallib committed beside them,
+# after a change to interp.metal.
+[doc("Builds the frame generator's Metal kernels into the metallib it embeds.")]
+mfg-shaders: (_mfg-compile mfg_shaders)
 
-# Compiles the generator's shaders into the DXIL committed beside them, after
-# a change to interp.hlsl.
-[doc("Compiles the NGX layer's shaders into the DXIL it embeds.")]
-ngx-shaders: (_ngx-compile ngx_shaders)
-
-# Writes the NGX layer's synthetic scenes into a folder, at the sizes the
-# generator's GPU test checks, for scoring it by hand.
-[doc("Writes the NGX layer's synthetic test scenes into a folder.")]
-fg-scenes folder:
-    cargo run -q -p xtask -- fg-scenes "{{folder}}"
-
-# Where `just ngx-dll` leaves the NGX layer, by the name a bottle loads.
-ngx_dll := "target/shim/nvngx.dll"
-
-# Builds the NGX layer, the nvngx.dll a bottle loads in front of the Game
-# Porting Toolkit's, which it passes every call it does not answer to.
-[doc("Builds the NGX layer, nvngx.dll.")]
-ngx-dll:
-    cargo build -q -p cuvee-ngx-shim --profile shim --target {{ngx_dll_target}}
-    mkdir -p target/shim
-    cp target/{{ngx_dll_target}}/shim/cuvee_ngx_shim.dll {{ngx_dll}}
-
-# A name missing from nvngx.dll breaks a game that calls it; an extra one
-# is a name the real file does not have. Reads the export table with
-# MinGW-w64's objdump.
-[doc("Checks that nvngx.dll exports the real file's names and nothing else.")]
-check-ngx-dll: ngx-dll
-    #!/usr/bin/env bash
-    set -euo pipefail
-    diff <(cargo run -q -p xtask -- ngx-exports) \
-        <(x86_64-w64-mingw32-objdump -p {{ngx_dll}} \
-            | awk '/\[Ordinal\/Name Pointer\] Table/ { t = 1; next } t && NF == 0 { t = 0 } t && /^\t\[/ { print $NF }' \
-            | sort)
-    echo "{{ngx_dll}} exports exactly the names of the real nvngx.dll"
-
-# Fails unless the committed DXIL is what interp.hlsl compiles to.
-[doc("Checks that the NGX layer's DXIL matches its shader source.")]
-check-ngx-shaders:
+# Fails unless the committed metallib is what interp.metal builds to with
+# the toolchain it names; another toolchain cannot tell, and says so.
+[doc("Checks that the frame generator's metallib matches its source.")]
+check-mfg-shaders:
     #!/usr/bin/env bash
     set -euo pipefail
     folder="$(mktemp -d)"
     trap 'rm -rf "$folder"' EXIT
-    just _ngx-compile "$folder"
-    for pass in {{ngx_passes}}; do
-        cmp "$folder/$pass.dxil" "{{ngx_shaders}}/$pass.dxil"
-    done
-    echo "the DXIL in {{ngx_shaders}} matches interp.hlsl"
+    just _mfg-compile "$folder"
+    if ! cmp -s "$folder/toolchain" "{{mfg_shaders}}/toolchain"; then
+        echo "the metallib was built by $(cat "{{mfg_shaders}}/toolchain"), not $(cat "$folder/toolchain"): select that Xcode to check it" >&2
+        exit 1
+    fi
+    cmp "$folder/interp.metallib" "{{mfg_shaders}}/interp.metallib"
+    echo "the metallib in {{mfg_shaders}} matches interp.metal"
+
+# Writes the frame generator's synthetic scenes into a folder, at the sizes
+# its GPU test checks, for scoring it by hand.
+[doc("Writes the frame generator's synthetic test scenes into a folder.")]
+fg-scenes folder:
+    cargo run -q -p xtask -- fg-scenes "{{folder}}"
 
 # Where `just gst-plugin` leaves the plugin, one file for both processors,
 # and what checking it needs. Its work folder keeps the tarballs it is built

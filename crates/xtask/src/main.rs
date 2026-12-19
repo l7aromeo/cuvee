@@ -32,24 +32,7 @@ const USAGE: &str = "usage:
                                              fail on a caught mutant whose log shows no failed test
   xtask sample-disk <scenario>               build a scenario's disk for sample mode
   xtask sample-disks                         build every scenario's disk
-  xtask fg-scenes <folder>                   write the NGX layer's synthetic scenes
-  xtask ngx-exports                          list the names nvngx.dll must export";
-
-/// The names the NGX layer's DLL must export, sorted, one per line: the
-/// real `nvngx.dll`'s, and the loader's entry, which Rust exports too.
-fn ngx_exports() -> String {
-    let mut names: Vec<&str> = cuvee_ngx::ngx::FORWARDED
-        .iter()
-        .chain(&cuvee_ngx::ngx::OWN)
-        .copied()
-        .collect();
-    names.push(NGX_ENTRY);
-    names.sort_unstable();
-    names.join("\n")
-}
-
-/// The DLL's entry point, which a cdylib exports like its other C names.
-const NGX_ENTRY: &str = "DllMain";
+  xtask fg-scenes <folder>                   write the frame generator's synthetic scenes";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,7 +63,6 @@ fn run(root: &Path, args: &[&str]) -> Result<String, String> {
         ["sample-disk", scenario] => sample_disk(scenario),
         ["sample-disks"] => sample_disks(),
         ["fg-scenes", folder] => fg_scenes::write(Path::new(folder)),
-        ["ngx-exports"] => Ok(ngx_exports()),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -418,18 +400,6 @@ mod tests {
             fragment_files(repo.path()),
             ["1.md", "2.md", FRAGMENTS_README]
         );
-    }
-
-    #[test]
-    fn ngx_exports_lists_the_real_file_s_names_and_the_entry_sorted() {
-        let repo = repo(&[]);
-        let listed = run(repo.path(), &["ngx-exports"]).unwrap();
-        let names: Vec<&str> = listed.lines().collect();
-        assert_eq!(names.len(), cuvee_ngx::ngx::EXPORTS + 1);
-        assert!(names.is_sorted());
-        assert_eq!(names[0], NGX_ENTRY);
-        assert!(names.contains(&"NVSDK_NGX_D3D12_EvaluateFeature"));
-        assert!(names.contains(&"NVSDK_NGX_D3D11_Init"));
     }
 
     #[test]

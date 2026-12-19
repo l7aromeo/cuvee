@@ -44,20 +44,16 @@ understanding, reviewing, and maintaining the change.
   it reads and changes in its own process.
 - `crates/cuvee-d3dmetal` and `crates/cuvee-d3dmetal-shim` build
   `cuvee-d3dmetal.dylib`, the library that stands in front of Apple's
-  D3DMetal and answers the NVAPI calls D3DMetal cannot. `cuvee-d3dmetal`
-  holds what those calls do as safe Rust. `cuvee-d3dmetal-shim` is the thin
-  layer around it, with `unsafe` only at the boundaries: the library's
-  constructor, the arguments a game passes, and the calls to D3DMetal. It
-  links against a text stub with D3DMetal's name, never a file of Apple's.
-- `crates/cuvee-ngx` and `crates/cuvee-ngx-shim` build `nvngx.dll`, the
-  Windows library a bottle loads in front of the Game Porting Toolkit's NGX
-  library, answering the calls that make the frames D3DMetal's frame
-  generation cannot and passing every other call to it.
-  `cuvee-ngx` holds what it decides, and the generator's shaders, as safe
-  Rust; their DXIL is compiled with the open-source DirectX Shader Compiler
-  and committed. `cuvee-ngx-shim` is the thin layer around it, with `unsafe`
-  only at the boundaries: the DLL's exports, the NGX library it passes calls
-  to, and the D3D12 objects it calls.
+  D3DMetal. It answers the NVAPI calls D3DMetal cannot, and makes the 3x and
+  4x frames of multi frame generation that D3DMetal's frame generation
+  cannot, wrapping D3DMetal's NGX exports and MetalFX's frame interpolator.
+  `cuvee-d3dmetal` holds what those calls do as safe Rust, and the frame
+  generator's Metal kernels, whose metallib is built with Xcode's Metal
+  toolchain and committed. `cuvee-d3dmetal-shim` is the thin layer around
+  it, with `unsafe` only at the boundaries: the library's constructor, the
+  arguments a game passes, the calls to D3DMetal and MetalFX, and the
+  generator's Metal calls. It links against a text stub with D3DMetal's
+  name, never a file of Apple's.
 - `app` is a Swift package: `Cuvee` is the SwiftUI app, `CuveeKit` holds its
   model and everything testable without a window, and `CuveeBackend` holds
   the generated bindings. `just ffi` writes the bindings and the static
@@ -128,10 +124,9 @@ messages, issues or pull requests. Sample data is invented.
   A failure that can happen is a `Result`; a panic is for a broken
   invariant only, and `unwrap` and `expect` stay in tests (clippy denies
   them elsewhere). `unsafe` is forbidden outside `cuvee-ffi`,
-  `cuvee-cpu-shim`, `cuvee-d3dmetal-shim` and `cuvee-ngx-shim`. In
-  `cuvee-ffi` only UniFFI's generated code uses it. In the three shims each
-  `unsafe` block carries a comment saying why it is sound, and every
-  decision stays in safe code.
+  `cuvee-cpu-shim` and `cuvee-d3dmetal-shim`. In `cuvee-ffi` only UniFFI's
+  generated code uses it. In the two shims each `unsafe` block carries a
+  comment saying why it is sound, and every decision stays in safe code.
 - Swift: Swift 6 with strict concurrency. Every engine call may block and
   runs off the main thread.
 - No magic values: a literal that means something is a named constant with

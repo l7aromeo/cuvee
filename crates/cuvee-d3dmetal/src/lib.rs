@@ -10,10 +10,16 @@
 //! plain triangles ([`geometry`]) and accepts the arrays that hold the
 //! micromaps without building them ([`micromaps`]).
 //!
+//! D3DMetal's frame generation makes one frame between two of the game's.
+//! Games that ask for 3x or 4x get the extra frames from Cuvee's own frame
+//! generator ([`mfg`]), which encodes in place of MetalFX's frame
+//! interpolator when D3DMetal asks it for a frame.
+//!
 //! Everything here is safe code on values and bytes; `cuvee-d3dmetal-shim`
 //! reads them from the game's memory and calls Apple's functions.
 
 pub mod geometry;
+pub mod mfg;
 pub mod micromaps;
 pub mod nvapi;
 pub mod tally;

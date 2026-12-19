@@ -53,7 +53,6 @@ cargo install cargo-about --locked    # just notices, just check-notices
 cargo install cargo-mutants --locked  # just mutants
 brew install muter-mutation-testing/formulae/muter  # just mutants-app
 brew install meson ninja pkgconf nasm gettext pcre2  # just gst-plugin, which just run and just bundle need
-brew install mingw-w64                 # just ngx-dll, just check-ngx-dll
 ```
 
 ## Try the window
@@ -235,27 +234,22 @@ The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the
 signatures with its `verify`; without it that check is skipped.
 
-The NGX layer's frame generator runs on the GPU in one test, through
-Apple's D3DMetal outside Wine, with no bottle. `CUVEE_D3DMETAL` names the
-`D3DMetal` library inside `D3DMetal.framework/Versions/A` from the Game
-Porting Toolkit; without it the test skips, saying so. The test draws
-synthetic scenes of six kinds of motion and checks every generated pixel
-against a CPU model of the generator's passes, within one per byte, so it
-holds on any Apple GPU. `just fg-scenes <folder>` writes the same scenes to
-a folder, for looking at or scoring by hand.
+The frame generator's Metal kernels run on the GPU in one test
+(`crates/cuvee-d3dmetal-shim/tests/metal.rs`), on plain Metal 4, with no
+D3DMetal and no bottle; on a Mac without Metal 4 it skips, saying so. It
+draws synthetic scenes of six kinds of motion, and a picture for the rules
+they leave alone, and checks every generated pixel against a CPU model of
+the kernels, within one per byte, so it holds on any Apple GPU. `just
+fg-scenes <folder>` writes the same scenes to a folder, for looking at or
+scoring by hand.
 
-In a bottle, the NGX layer reads three variables, all optional:
-
-- `CUVEE_NGX_REAL` names the Game Porting Toolkit's `nvngx.dll` it passes
-  calls to (default `C:\windows\system32\nvngx.dll`).
-- `CUVEE_NGX_MARKER` names the file it writes each time it loads, saying
-  which module loaded, in which program, and how many of the real file's
-  exports it found (default `C:\ProgramData\Cuvee\ngx-loaded.txt`).
-- `CUVEE_NGX_TRACE` names a file it appends its decisions to: which mode
-  each run of frames takes, generators made, replaced and destroyed,
-  inputs refused and why, and how it drained, with a count summary every
-  minute and at shutdown. Unset, there is no trace. Use it to see what the
-  layer did when a game misbehaves; it names no path and no program.
+The kernels are built into a metallib that is committed beside their
+source, so that building the library needs no Metal toolchain. After a
+change to `interp.metal`, `just mfg-shaders` builds it again; `just
+check-mfg-shaders` fails when the committed one is not what the source
+builds to. Both need the Xcode the `toolchain` file beside them names, with
+its Metal toolchain installed (`xcodebuild -downloadComponent
+MetalToolchain`).
 
 Swift tests that write defaults take a suite from `withTemporaryDefaults`,
 kept in a temporary folder and removed afterwards. A suite named like a

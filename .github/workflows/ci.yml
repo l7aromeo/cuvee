@@ -123,6 +123,10 @@ jobs:
       - uses: ./.github/actions/gst-plugin
       - name: Pack the DMG and check it
         run: just dmg && just check-dmg
+      # The committed metallib names the toolchain it was built with: this
+      # image's Xcode, the release's.
+      - name: The frame generator's metallib matches its source
+        run: just check-mfg-shaders
       - name: Drive the window on sample data (UI tests)
         run: just ui-test
       # What each failed test saw: its log and a screenshot at the failure.

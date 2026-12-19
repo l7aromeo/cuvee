@@ -1,9 +1,7 @@
 # Cuvee builds with the current stable Rust, never a fixed version. Both macOS
 # targets are for the library Cuvee loads into CrossOver's Wine, which is
 # x86_64 under Rosetta or arm64 (`just cpu-dylib`): rustup adds them for every
-# build, here and in CI, so no setup step names them. The Windows target is for
-# the NGX layer Cuvee puts in a bottle's system32 (`crates/cuvee-ngx-shim`),
-# which runs inside Wine as a Windows DLL.
+# build, here and in CI, so no setup step names them.
 [toolchain]
 channel = "stable"
-targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-gnu"]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
