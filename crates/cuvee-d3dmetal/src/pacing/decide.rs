@@ -1,17 +1,64 @@
 //! One swap chain's pacing: the meter and the vsync queue together, and
 //! the fate of each frame D3DMetal presents.
 //!
-//! The meter places paced frames. With vsync (a present interval of 1 or
-//! more) a frame the meter would pass through unpaced, or a real frame it
-//! would drop, gets the queue's next slot instead, so a real frame is
-//! never dropped under vsync; a slot the meter placed counts as queued.
+//! The meter places paced frames, whatever present interval the game
+//! passes: games turn their own vsync off while frame generation is on and
+//! leave pacing to the driver, which under D3DMetal nothing else does.
+//! With vsync (a present interval of 1 or more) a frame the meter passes
+//! through gets the queue's next slot instead; a slot the meter placed
+//! counts as queued.
+//!
+//! A window that is covered or minimized confirms no slot: its frames come
+//! back never shown (presentedTime 0), or not at all. Holding the game
+//! there would only stall it, so the pacer passes every present through
+//! until a frame is shown again.
 
 #[cfg(test)]
 mod tests;
 
 use super::fifo::Fifo;
 use super::meter::{Decision, Meter, What};
+use super::ring::MOST_SLOTS;
 use super::{COPY_LEAD, refresh_or_default};
+
+/// Scheduled frames in a row shown with presentedTime 0 after which the
+/// window counts as covered: a whole ring at 8x ([`MOST_SLOTS`]), so a few
+/// frames lost in a hitch never turn pacing off.
+pub const HIDDEN_AFTER: u32 = MOST_SLOTS as u32;
+/// Presents since the last report of a shown frame past which the window
+/// counts as minimized (Core Animation reports none): twice the most a
+/// steady run has in flight, a full ring at 8x plus the layer's drawables.
+pub const SILENT_MOST: usize = 2 * MOST_SLOTS;
+
+/// The environment variable that picks the [`Mode`] until the app's
+/// setting comes: `paced` or `uncapped`, paced when absent.
+pub const PACING_ENV: &str = "CUVEE_MFG_PACING";
+
+/// How frames are shown while frame generation is on: the player's choice,
+/// as V-Sync is in NVIDIA's settings on Windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Every frame on a refresh of its own, none dropped, the game held to
+    /// N frames a refresh (or to its Reflex target).
+    #[default]
+    Paced,
+    /// Every present goes out as made, never held: V-Sync off. Under
+    /// D3DMetal it costs real frames (60 at 2x fell to 41 at 4x in a game
+    /// on 144 Hz), and frames tear.
+    Uncapped,
+}
+
+impl Mode {
+    /// The mode a [`PACING_ENV`] value names: paced when there is none,
+    /// None for a value that names no mode.
+    pub fn from_setting(value: Option<&str>) -> Option<Self> {
+        match value {
+            None | Some("paced") => Some(Self::Paced),
+            Some("uncapped") => Some(Self::Uncapped),
+            Some(_) => None,
+        }
+    }
+}
 
 /// What becomes of one frame D3DMetal presented.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,8 +68,6 @@ pub enum Fate {
     /// Copy it out at `copy_at`, a refresh and [`COPY_LEAD`] before the
     /// refresh at `slot` it is to be shown at.
     CopyAt { copy_at: f64, slot: f64 },
-    /// Discard it.
-    Drop,
 }
 
 /// The pacing of one swap chain.
@@ -32,6 +77,11 @@ pub struct Pacer {
     fifo: Fifo,
     interval: u32,
     screen: Option<f64>,
+    mode: Mode,
+    /// Scheduled frames in a row shown with presentedTime 0.
+    unseen: u32,
+    /// Presents since the last report of a shown frame.
+    silent: usize,
 }
 
 impl Pacer {
@@ -86,6 +136,10 @@ impl Pacer {
 
     /// D3DMetal presented a frame of the ring at `now`.
     pub fn present(&mut self, now: f64) -> (Fate, Decision) {
+        self.silent = self.silent.saturating_add(1);
+        if self.passes() {
+            return (Fate::CopyNow, self.meter.pass());
+        }
         let decision = self.meter.present(now);
         let refresh = refresh_or_default(self.screen);
         let fate = settle(decision, &mut self.fifo, self.interval, now, refresh);
@@ -95,18 +149,65 @@ impl Pacer {
     /// A drawable reached the display at `presented` (0: dropped);
     /// `scheduled` when the presenter placed it.
     pub fn shown(&mut self, presented: f64, scheduled: bool) {
+        self.silent = 0;
+        if presented > 0.0 {
+            self.unseen = 0;
+        } else if scheduled {
+            self.unseen = self.unseen.saturating_add(1);
+        }
         self.meter.shown(presented, scheduled);
         self.fifo.shown(presented);
     }
 
-    /// When the game's Present at `now` may go on: with vsync, once the
-    /// queue holds fewer than the latency; at once without.
+    /// Whether the window confirms no slot: covered (frames shown with
+    /// presentedTime 0) or minimized (no frame reported).
+    pub fn hidden(&self) -> bool {
+        self.unseen >= HIDDEN_AFTER || self.silent > SILENT_MOST
+    }
+
+    /// Whether the game is held to the display: frame generation paced in
+    /// a window that shows its frames.
+    pub fn holds(&self) -> bool {
+        self.mode == Mode::Paced && !self.hidden() && self.meter.pacing()
+    }
+
+    /// Whether presents go out as made, without the meter or the queue: in
+    /// a window that shows nothing, and for frame generation uncapped.
+    fn passes(&self) -> bool {
+        self.hidden() || (self.mode == Mode::Uncapped && self.meter.pacing())
+    }
+
+    /// When the game's next present at `now` may go on: while frame
+    /// generation is paced, once a ring slot is free, so N frames a batch
+    /// never outrun the display; with vsync, also once the queue holds
+    /// fewer than the latency; at once otherwise.
     pub fn free_at(&mut self, now: f64) -> f64 {
-        if self.interval >= 1 {
-            self.fifo.free_at(now)
-        } else {
-            now
+        if self.passes() {
+            return now;
         }
+        let mut free = now;
+        if self.interval >= 1 {
+            free = self.fifo.free_at(now);
+        }
+        if self.meter.pacing() {
+            free = free.max(self.meter.room_at(now));
+        }
+        free
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The frame rate Streamline asks for in `SetReflexSync` (a game's cap
+    /// through Reflex), None or 0 for none: paced frames are shown at the
+    /// lower of it and the refresh, as a driver does.
+    pub fn set_target(&mut self, rate: Option<f64>) {
+        self.meter.set_target(rate);
     }
 
     pub fn meter(&self) -> &Meter {
@@ -129,7 +230,6 @@ fn settle(decision: Decision, fifo: &mut Fifo, interval: u32, now: f64, refresh:
                 false
             }
             What::PassThrough => true,
-            What::Drop => decision.real,
         };
         if unpaced && let Some(at) = fifo.place(now + refresh + COPY_LEAD, interval) {
             what = What::PresentAt(at);
@@ -141,6 +241,5 @@ fn settle(decision: Decision, fifo: &mut Fifo, interval: u32, now: f64, refresh:
             copy_at: slot - refresh - COPY_LEAD,
             slot,
         },
-        What::Drop => Fate::Drop,
     }
 }

@@ -52,8 +52,6 @@ fn stage(base: f64, generated: u32, batches: usize) -> Stage {
 #[derive(Debug, Default)]
 struct Run {
     shown: usize,
-    dropped: usize,
-    real_dropped: usize,
     passed: usize,
     shared_refresh: usize,
     real_pushed: usize,
@@ -69,7 +67,6 @@ struct Run {
     worst_lead: f64,
     // The last stage alone.
     last_shown: usize,
-    last_real_dropped: usize,
     last_shared: usize,
     last_seconds: f64,
     last_worst_lead: f64,
@@ -86,8 +83,11 @@ impl Run {
 }
 
 /// Runs `stages` through one meter with a ring of `ring` slots, on a
-/// display that shows each scheduled frame at its slot. With `anchored`
-/// false no frame was ever shown, so no phase is known.
+/// display that shows each scheduled frame at its slot. The game is held
+/// as the shim holds it: each present waits for a free slot
+/// ([`Meter::room_at`]), and a frame starts once the batch before it was
+/// presented. With `anchored` false no frame was ever shown, so no phase
+/// is known.
 fn run(stages: &[Stage], ring: usize, anchored: bool) -> Run {
     let mut m = Meter::default();
     m.display(REFRESH);
@@ -104,6 +104,7 @@ fn run(stages: &[Stage], ring: usize, anchored: bool) -> Run {
     let mut real_delays = Vec::new();
     let mut shown_times = Vec::new();
     let mut n = 0u64;
+    let mut ready = t;
     for (i, s) in stages.iter().enumerate() {
         let last = i + 1 == stages.len();
         let began = t;
@@ -112,12 +113,9 @@ fn run(stages: &[Stage], ring: usize, anchored: bool) -> Run {
             if s.hitch == Some(b) {
                 t += s.stall;
             }
+            t = t.max(ready);
             m.content(n, t);
-            let now = t + WORK;
-            on_screen.sort_by(f64::total_cmp);
-            while on_screen.first().is_some_and(|&at| at <= now) {
-                m.shown(on_screen.remove(0), true);
-            }
+            let mut now = t + WORK;
             let generated = if s.pattern.is_empty() {
                 s.generated
             } else {
@@ -126,17 +124,17 @@ fn run(stages: &[Stage], ring: usize, anchored: bool) -> Run {
             m.batch(n, Some(generated));
             let mut real_slot = None;
             for k in 0..=generated {
+                now = now.max(m.room_at(now));
+                on_screen.sort_by(f64::total_cmp);
+                while on_screen.first().is_some_and(|&at| at <= now) {
+                    m.shown(on_screen.remove(0), true);
+                }
                 let d = m.present(now);
                 // The last present of a batch is its real frame.
                 let real = k == generated;
                 assert_eq!(d.real, real, "batch {n}, present {k}");
                 match d.what {
                     What::PassThrough => r.passed += 1,
-                    What::Drop => {
-                        r.dropped += 1;
-                        r.real_dropped += usize::from(real);
-                        r.last_real_dropped += usize::from(last && real);
-                    }
                     What::PresentAt(at) => {
                         if !refreshes.insert(((at - phase) / REFRESH).round() as i64) {
                             r.shared_refresh += 1;
@@ -171,6 +169,7 @@ fn run(stages: &[Stage], ring: usize, anchored: bool) -> Run {
                 r.real_pushed += 1;
             }
             n += 1;
+            ready = now;
         }
         if last {
             r.last_seconds = t - began;
@@ -216,8 +215,15 @@ fn steady_batches_get_one_refresh_each_and_keep_every_real_frame() {
             let r = steady(base, generated, ring);
             let what = format!("{name}, ring of {ring}: {r:?}");
             assert_eq!(r.shared_refresh, 0, "{what}");
-            assert_eq!(r.real_dropped, 0, "{what}");
-            assert_eq!(r.real_pushed, 0, "{what}");
+            let offered = base * f64::from(generated + 1);
+            // Held to the display, the batches come one after another and
+            // the queue, not the content time, places the real frame. Below
+            // the display's rate only a jittered batch that comes early is
+            // held and its real frame pushed a refresh: never a frame dropped
+            // to make room.
+            if offered < 144.0 {
+                assert!(r.real_pushed * 10 < BATCHES, "{what}");
+            }
             assert_eq!(r.real_early, 0, "{what}");
             assert_eq!(r.overflow, 0, "{what}");
             assert!(r.most_in_ring <= ring_for(generated), "{what}");
@@ -225,7 +231,6 @@ fn steady_batches_get_one_refresh_each_and_keep_every_real_frame() {
                 r.drawables_held < DRAWABLES as i32,
                 "one drawable always free: {what}"
             );
-            let offered = base * f64::from(generated + 1);
             assert!(r.rate() >= offered.min(144.0) * 0.9, "{what}");
         }
     }
@@ -346,7 +351,7 @@ fn content_times_are_remembered_for_the_last_frames_only() {
 }
 
 #[test]
-fn a_full_ring_drops_the_next_generated_frame_never_the_real_one() {
+fn a_full_ring_drops_nothing_and_counts_the_frames_that_found_it_full() {
     let mut m = Meter::default();
     m.display(REFRESH);
     m.set_ring(1);
@@ -360,22 +365,23 @@ fn a_full_ring_drops_the_next_generated_frame_never_the_real_one() {
     m.content(2, second);
     m.batch(2, Some(3));
     // The first generated frame's slot is the next refresh: copied at once,
-    // it holds no slot. The second waits in the one slot, so the third
-    // finds it taken.
-    let first = m.present(now);
-    let held = m.present(now);
-    let next = m.present(now);
-    let real = m.present(now);
-    assert!(matches!(first.what, What::PresentAt(_)), "{first:?}");
-    assert!(matches!(held.what, What::PresentAt(_)), "{held:?}");
-    assert_eq!(next.what, What::Drop, "{next:?}");
+    // it holds no slot. The second waits in the one slot, so the third and
+    // the real frame find it taken: the game was not held (the wait ran
+    // out), yet each still gets a refresh of its own, in order.
+    let slots: Vec<f64> = (0..4)
+        .map(|_| match m.present(now).what {
+            What::PresentAt(at) => at,
+            other => panic!("{other:?}"),
+        })
+        .collect();
     assert!(
-        real.real && matches!(real.what, What::PresentAt(_)),
-        "{real:?}"
+        slots
+            .windows(2)
+            .all(|w| ((w[1] - w[0]) / REFRESH - 1.0).abs() < 1e-6),
+        "{slots:?}"
     );
-    assert_eq!(m.overflow(), 1, "the real frame waits for a slot");
-    assert_eq!(m.pending(), 3);
-    assert_eq!(m.most_in_ring(), 2);
+    assert_eq!(m.overflow(), 2, "the third and the real frame");
+    assert_eq!(m.pending(), 4);
 }
 
 #[test]
@@ -443,7 +449,6 @@ fn an_uncapped_stage_without_generation_does_not_run_the_next_stage_ahead() {
         "{r:?}"
     );
     assert!(r.last_rate() >= 0.9 * 144.0, "{r:?}");
-    assert_eq!(r.last_real_dropped, 0, "{r:?}");
     assert_eq!(r.last_shared, 0, "{r:?}");
 }
 
@@ -477,7 +482,6 @@ fn a_stall_does_not_set_the_steady_delay() {
     let r = run(&[stage(36.0, 3, 400), stalled], ring_for(3), true);
     assert!(r.worst_lead <= MOST_BATCHES * 4.0 * REFRESH + 1e-9, "{r:?}");
     assert!(r.last_rate() >= 0.9 * 144.0, "{r:?}");
-    assert!(r.last_real_dropped <= 1, "{r:?}");
 }
 
 #[test]
@@ -526,7 +530,6 @@ fn counts_changing_between_stages_keep_every_real_frame() {
     ] {
         let r = run(&[from, to], ring_for(3), true);
         assert!(r.last_rate() >= 0.9 * 144.0, "{name}: {r:?}");
-        assert_eq!(r.last_real_dropped, 0, "{name}: {r:?}");
         assert_eq!(r.last_shared, 0, "{name}: {r:?}");
     }
 }
@@ -538,7 +541,6 @@ fn dynamic_counts_from_the_generator_keep_every_real_frame() {
         ..stage(36.0, 3, BATCHES)
     };
     let r = run(&[stage(36.0, 3, 400), dynamic], ring_for(3), true);
-    assert_eq!(r.last_real_dropped, 0, "{r:?}");
     assert_eq!(r.last_shared, 0, "{r:?}");
 }
 
@@ -614,12 +616,34 @@ fn a_refresh_closer_than_the_lead_is_missed() {
 }
 
 #[test]
-fn generated_frames_never_take_the_real_frames_slot() {
-    // 4x with every frame due at once: the generated frames take 1.04 and
-    // 1.05; the third would take 1.06, the real frame's own, and is dropped.
+fn every_frame_of_a_late_batch_keeps_a_refresh_and_the_real_frame_goes_last() {
+    // 4x with every frame due at once: the third generated frame reaches
+    // 1.06, the real frame's own slot, so the real frame takes the next
+    // refresh rather than a generated frame being dropped.
     let mut m = on_100_hz(3, 1.02);
     let slots: Vec<Option<f64>> = (0..4).map(|_| slot_of(m.present(1.0295))).collect();
-    assert_eq!(slots, [Some(1.04), Some(1.05), None, Some(1.06)]);
+    assert_eq!(slots, [Some(1.04), Some(1.05), Some(1.06), Some(1.07)]);
+}
+
+#[test]
+fn the_game_is_held_once_a_batch_waits_in_the_ring() {
+    // 3x due at once on 100 Hz: three frames wait (copied out at 1.03,
+    // 1.04, 1.05); the next may go once the first copy-out leaves room.
+    let mut m = on_100_hz(2, 1.02);
+    m.set_ring(4);
+    assert_eq!(m.room_at(1.0295), 1.0295, "room for the batch");
+    for _ in 0..3 {
+        m.present(1.0295);
+    }
+    let room = m.room_at(1.0295);
+    assert!((room - 1.03).abs() < 1e-9, "{room}");
+    assert_eq!(m.room_at(1.031), 1.031, "room after the first copy-out");
+    // A ring smaller than the batch holds the game at its own size.
+    let mut m = on_100_hz(2, 1.02);
+    m.set_ring(2);
+    m.present(1.0295);
+    m.present(1.0295);
+    assert!((m.room_at(1.0295) - 1.03).abs() < 1e-9);
 }
 
 #[test]
@@ -643,4 +667,51 @@ fn content_times_keep_the_newest_frames_across_gaps_and_repeats() {
             &((count - FRAMES as u64) as f64 * 5.0)
         ))
     );
+}
+
+#[test]
+fn a_slot_past_the_lead_limit_starts_the_delay_again() {
+    // L ran away (half a second) after a hitch: the frame takes the
+    // earliest refresh it can make, and L starts again.
+    let mut m = on_100_hz(3, 1.02);
+    assert_eq!(m.restarts(), 0);
+    m.need(0.5);
+    assert_eq!(slot_of(m.present(1.0295)), Some(1.04));
+    assert_eq!(m.restarts(), 1);
+    assert_eq!(m.delay(), 0.0);
+    assert_eq!(
+        slot_of(m.present(1.0295)),
+        Some(1.05),
+        "then a refresh apart"
+    );
+    assert_eq!(m.restarts(), 1);
+}
+
+#[test]
+fn l_takes_a_late_frame_only_under_the_steady_limit() {
+    // 4x on 100 Hz: the limit is two batch spans less a refresh, 70 ms.
+    // The first generated frame's content time is 1.005.
+    let mut m = on_100_hz(3, 1.02);
+    m.present(1.065);
+    assert!(
+        (m.delay() - 0.065).abs() < 1e-9,
+        "65 ms late: taken, {}",
+        m.delay()
+    );
+    let mut m = on_100_hz(3, 1.02);
+    m.present(1.08);
+    assert_eq!(m.delay(), 0.0, "85 ms late: a hitch, left out");
+}
+
+#[test]
+fn a_frame_never_comes_within_a_refresh_of_the_last_when_the_phase_moves() {
+    // A pace of 12.5 ms on 100 Hz: the second frame's time 1.0525 is
+    // shown at 1.06. Then the grid's phase moves to 1.0666, a refresh
+    // inside the one 1.06 took: the next frame waits for 1.07.
+    let mut m = on_100_hz(3, 1.02);
+    m.set_target(Some(80.0));
+    assert_eq!(slot_of(m.present(1.0295)), Some(1.04));
+    assert_eq!(slot_of(m.present(1.0295)), Some(1.06));
+    m.shown(1.0666, true);
+    assert_eq!(slot_of(m.present(1.0295)), Some(1.07));
 }

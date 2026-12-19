@@ -46,9 +46,11 @@ pub const MOST_RING_BYTES: u64 = MOST_SLOTS as u64 * UHD_HDR_SLOT_BYTES;
 /// (under 0.2 s at a 36 base), so a need lower for 5 s is a new mode, not
 /// a dip, and the ring changes size at most once in 5 s.
 pub const SHRINK_HOLD: f64 = 5.0;
-/// The longest a full ring holds D3DMetal's thread with vsync on, in
-/// seconds: as long as Core Animation's own `nextDrawable` waits, so the
-/// game keeps the display's back-pressure.
+/// The longest a full ring holds D3DMetal's thread while the game is held
+/// to the display (vsync on, or frame generation paced), in seconds: as
+/// long as Core Animation's own `nextDrawable` waits, so the game keeps
+/// the display's back-pressure. A window that shows nothing is never held
+/// ([`Pacer::hidden`](super::decide::Pacer::hidden)).
 pub const SYNCED_WAIT: f64 = 1.0;
 
 /// Pixel formats a layer takes beyond those the generator reads, by their
@@ -365,12 +367,14 @@ pub fn stale(frame: Shape, layer: Shape) -> bool {
     frame != layer
 }
 
-/// The longest a request for a slot waits on a full ring, in seconds: with
-/// vsync on, [`SYNCED_WAIT`]; without, one refresh of the window's screen,
-/// or of 60 Hz while none is known; then the layer's own drawable is
-/// handed out.
-pub fn full_wait(synced: bool, screen_refresh: Option<f64>) -> f64 {
-    if synced {
+/// The longest a request for a slot waits on a full ring, in seconds:
+/// while the game is `held` (vsync on, or [`Pacer::holds`]),
+/// [`SYNCED_WAIT`]; otherwise one refresh of the window's screen, or of
+/// 60 Hz while none is known; then the layer's own drawable is handed out.
+///
+/// [`Pacer::holds`]: super::decide::Pacer::holds
+pub fn full_wait(held: bool, screen_refresh: Option<f64>) -> f64 {
+    if held {
         SYNCED_WAIT
     } else {
         super::refresh_or_default(screen_refresh)

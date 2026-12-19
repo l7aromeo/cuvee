@@ -8,10 +8,14 @@
 //! content time plus one steady delay L, rounded up to the display's next
 //! refresh, so even content means even motion on screen.
 //!
-//! A scheduled frame waits in one of the ring's textures from its present
-//! until its copy-out, a refresh before its slot; so the frames waiting at
-//! once are held to the ring's size, and a generated frame that finds the
-//! ring full is dropped. A real frame is never dropped for that.
+//! No frame is ever dropped: a batch of N frames takes N refreshes, so a
+//! game faster than refresh / N is held instead ([`Meter::room_at`]), as
+//! NVIDIA's driver holds it under frame generation on Windows. Dropping
+//! to make room was tried: at 3x on 144 Hz with a 66 a second game it
+//! dropped the second generated frame of nearly every batch, a lopsided
+//! 2x, measured in a sample scene. A scheduled frame waits in one of the ring's
+//! textures from its present until its copy-out, a refresh before its
+//! slot, so the game is held until a slot is free.
 //!
 //! The batch's count comes from the generator, which makes the frames, so
 //! it is never guessed from what Streamline announces or from the presents.
@@ -36,10 +40,9 @@ pub const FRAMES: usize = 64;
 pub const LEAD: f64 = 0.001;
 /// How far ahead of its present call a frame may be scheduled, in batch
 /// spans on screen (generated + 1 refreshes). Steady batches need at most
-/// about 1.5 (4x at a 36 base: 40 ms of 55.6). Past it the content comes
-/// faster than the display can show it (an uncapped base) or L ran away
-/// after a hitch, and the frame is dropped rather than queued: with no
-/// limit the lead was seen to grow to 590 ms.
+/// about 1.5 (4x at a 36 base: 40 ms of 55.6). Past it L ran away after a
+/// hitch: L starts again and the frame takes the earliest free refresh,
+/// so the lead never grows (with no limit it was seen to grow to 590 ms).
 pub const MOST_BATCHES: f64 = 2.0;
 
 /// What becomes of one present.
@@ -49,8 +52,6 @@ pub enum What {
     PassThrough,
     /// Shown at this refresh.
     PresentAt(f64),
-    /// Never shown.
-    Drop,
 }
 
 /// The meter's decision for one present.
@@ -73,6 +74,11 @@ pub struct Meter {
     anchor: Option<f64>,
     /// The latest slot scheduled.
     last: Option<f64>,
+    /// The latest frame's time before it was rounded to its refresh, so a
+    /// pace between refreshes never drifts.
+    ideal: Option<f64>,
+    /// Frames a second asked for (Reflex), when below the refresh.
+    target: Option<f64>,
     delay: f64,
     /// Content times of the batch before and of this batch's real frame.
     previous: Option<f64>,
@@ -88,6 +94,7 @@ pub struct Meter {
     ring: usize,
     pending: u32,
     overflow: u32,
+    restarts: u32,
     most_in_ring: usize,
     /// Copy-out times of frames waiting in the ring, in slot order.
     copies: VecDeque<f64>,
@@ -101,6 +108,8 @@ impl Default for Meter {
             refresh: 0.0,
             anchor: None,
             last: None,
+            ideal: None,
+            target: None,
             delay: 0.0,
             previous: None,
             current: None,
@@ -111,6 +120,7 @@ impl Default for Meter {
             ring: FEWEST_SLOTS,
             pending: 0,
             overflow: 0,
+            restarts: 0,
             most_in_ring: 0,
             copies: VecDeque::new(),
             times: BTreeMap::new(),
@@ -123,6 +133,20 @@ impl Meter {
     /// The display's refresh in seconds; 0 while unknown.
     pub fn display(&mut self, refresh: f64) {
         self.refresh = refresh;
+    }
+
+    /// Frames a second asked for, None or not above 0 for none.
+    pub fn set_target(&mut self, rate: Option<f64>) {
+        self.target = rate.filter(|r| r.is_finite() && *r > 0.0);
+    }
+
+    /// The time between frames: a refresh, or the target's interval when
+    /// that is longer.
+    pub fn pace(&self) -> f64 {
+        match self.target {
+            Some(rate) => self.refresh.max(1.0 / rate),
+            None => self.refresh,
+        }
     }
 
     /// The ring's slots: how many frames can wait at once.
@@ -145,8 +169,8 @@ impl Meter {
         self.refresh
     }
 
-    /// Real frames that found every ring slot holding a frame (they wait
-    /// for one).
+    /// Frames that found every ring slot holding a frame: the game was not
+    /// held for a slot (the wait for one ran out).
     pub fn overflow(&self) -> u32 {
         self.overflow
     }
@@ -159,6 +183,36 @@ impl Meter {
     /// Scheduled frames not yet shown.
     pub fn pending(&self) -> u32 {
         self.pending
+    }
+
+    /// Times L started again because a frame's slot was past
+    /// [`most_lead`](Self::most_lead).
+    pub fn restarts(&self) -> u32 {
+        self.restarts
+    }
+
+    /// Whether this batch is paced: frames scheduled, the game held to
+    /// the display. False without generation, for a batch that passes
+    /// through, and once a present comes past the batch's count (the game
+    /// stopped frame generation: a menu, a pause).
+    pub fn pacing(&self) -> bool {
+        self.active() && !self.broken && self.generated >= 1 && self.seen <= self.generated + 1
+    }
+
+    /// When the next frame may be presented, at or after `now`: at once
+    /// while fewer than a batch (generated + 1) wait in the ring, else at
+    /// the copy-out that brings them under it. The game is held until then,
+    /// so at most one batch is queued, and the ring's other slot is the one
+    /// the next frame is rendered into.
+    pub fn room_at(&mut self, now: f64) -> f64 {
+        let waiting = self.in_ring(now);
+        let most = self.ring.min(self.generated as usize + 1).max(1);
+        if waiting < most {
+            return now;
+        }
+        // Copy-outs are in slot order: the first of the frames beyond the
+        // limit less one frees room.
+        self.copies.get(waiting - most).copied().unwrap_or(now)
     }
 
     /// Real frame `frame`'s `SIMULATION_START` at `t`.
@@ -178,15 +232,15 @@ impl Meter {
         self.current = self.times.get(&frame).copied();
         let count = generated.unwrap_or(0);
         // A new count is a new pace: the old L (4x at 36: 38 ms) can exceed
-        // the new limit (2x: 27.8 ms) and would drop real frames until
-        // WINDOW frames had aged it out.
+        // the new limit (2x: 27.8 ms) and would start L again on every real
+        // frame until WINDOW frames had aged it out.
         if count != self.generated {
             self.needs.clear();
             self.delay = 0.0;
         }
         // The frames the old pace scheduled are still ahead, and this
         // batch's real frame goes after them: under the smaller count's
-        // limit it would be dropped (4x at 36 to 2x at 72: 20 ms of a
+        // limit it would start L again (4x at 36 to 2x at 72: 20 ms of a
         // 27.8 ms limit already taken).
         self.lead_count = self.generated.max(count);
         self.generated = count;
@@ -213,18 +267,29 @@ impl Meter {
     /// scheduled: [`MOST_BATCHES`] batch spans, of the larger count in the
     /// first batch after a change.
     pub fn most_lead(&self) -> f64 {
-        MOST_BATCHES * f64::from(self.lead_count + 1) * self.refresh
+        MOST_BATCHES * f64::from(self.lead_count + 1) * self.pace()
     }
 
     /// A present that bypasses the ring (it had no slot): it takes its
     /// place in the batch, and nothing is scheduled.
     pub fn skip(&mut self) {
-        self.seen += 1;
+        self.pass();
     }
 
-    /// A present call at `now`: pass it through, present it at a refresh,
-    /// or drop it. A real frame drops only when the content outruns the
-    /// display (its slot past [`most_lead`](Self::most_lead)).
+    /// A present passed through without the meter's schedule: it takes its
+    /// place in the batch.
+    pub fn pass(&mut self) -> Decision {
+        self.seen += 1;
+        Decision {
+            what: What::PassThrough,
+            real: self.seen == self.generated + 1,
+            index: self.seen,
+            generated: self.generated,
+        }
+    }
+
+    /// A present call at `now`: pass it through, or present it at a
+    /// refresh of its own, after every frame scheduled before it.
     pub fn present(&mut self, now: f64) -> Decision {
         self.seen += 1;
         let index = self.seen;
@@ -258,30 +323,34 @@ impl Meter {
         // A frame later than the limit allows is a hitch, not the steady
         // need: it slips, and L ignores it. The limit is this count's alone,
         // so L is the new pace's.
-        let steady_lead = MOST_BATCHES * f64::from(generated + 1) * self.refresh;
-        if earliest - content <= steady_lead - self.refresh {
+        let pace = self.pace();
+        let steady_lead = MOST_BATCHES * f64::from(generated + 1) * pace;
+        if earliest - content <= steady_lead - pace {
             self.need(earliest - content);
         }
-        // The real frame's own slot: generated frames never take it or
-        // anything after it.
-        let real_slot = self.slot(anchor, current + self.delay).max(earliest);
-        let mut at = self.slot(anchor, content + self.delay).max(earliest);
-        if let Some(last) = self.last {
-            at = at.max(last + self.refresh);
-        }
+        // The frame's time: no earlier than it can be shown, and a pace
+        // after the last frame's time; then the first refresh at or after
+        // it, never one already taken.
+        let (last, ideal, refresh) = (self.last, self.ideal, self.refresh);
+        let place = |t: f64| {
+            let t = ideal.map_or(t, |i| t.max(i + pace));
+            let at = next_refresh(anchor, refresh, t);
+            (t, last.map_or(at, |last| at.max(last + refresh)))
+        };
+        let (mut time, mut at) = place((content + self.delay).max(earliest));
         if past(at - now, self.most_lead()) {
-            return decision(What::Drop);
+            self.needs.clear();
+            self.delay = 0.0;
+            self.restarts += 1;
+            (time, at) = place(earliest);
         }
-        let full = self.in_ring(now) >= self.ring;
-        if !real && (at >= real_slot - self.refresh / 2.0 || full) {
-            return decision(What::Drop);
-        }
-        if full {
+        if self.in_ring(now) >= self.ring {
             self.overflow += 1;
         }
         self.copies.push_back(at - self.refresh);
         self.most_in_ring = self.most_in_ring.max(self.copies.len());
         self.last = Some(at);
+        self.ideal = Some(time);
         self.pending += 1;
         decision(What::PresentAt(at))
     }

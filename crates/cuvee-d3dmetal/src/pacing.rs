@@ -2,10 +2,14 @@
 //!
 //! With frame generation a batch is one real frame and the frames
 //! generated before it, presented together. Shown as they come, they bunch
-//! up and the motion stutters. Pacing gives every frame a refresh of its
-//! own at its content time plus one steady delay ([`meter`]), and does
-//! what DXGI's flip-model queue does for a game asking for vsync, which
-//! D3DMetal ignores ([`fifo`]).
+//! up and the motion stutters. Games turn their own vsync off while frame
+//! generation is on and leave pacing to NVIDIA's driver; under D3DMetal
+//! nothing takes that part. So pacing does it, whatever present interval
+//! the game passes: every frame gets a refresh of its own at its content
+//! time plus one steady delay, none is dropped, and a game faster than
+//! refresh / N is held to it ([`meter`]). For a game asking for vsync
+//! without frame generation it does what DXGI's flip-model queue does
+//! ([`fifo`]). A window that shows nothing is never held ([`decide`]).
 //!
 //! To present a frame at its refresh, the library owns the drawable it
 //! presents. D3DMetal renders into one of the library's own textures
