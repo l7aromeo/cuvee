@@ -621,3 +621,26 @@ fn generated_frames_never_take_the_real_frames_slot() {
     let slots: Vec<Option<f64>> = (0..4).map(|_| slot_of(m.present(1.0295))).collect();
     assert_eq!(slots, [Some(1.04), Some(1.05), None, Some(1.06)]);
 }
+
+#[test]
+fn content_times_keep_the_newest_frames_across_gaps_and_repeats() {
+    // Frames far apart in number and time, three windows' worth, each sent
+    // twice: one insert adds at most one entry, so the newest FRAMES stay.
+    let mut m = Meter::default();
+    let count = 3 * FRAMES as u64;
+    for k in 0..count {
+        let frame = k * 1000;
+        let t = k as f64 * 5.0;
+        m.content(frame, t);
+        m.content(frame, t);
+        assert!(m.times.len() <= FRAMES, "{}", m.times.len());
+    }
+    assert_eq!(m.times.len(), FRAMES);
+    assert_eq!(
+        m.times.first_key_value(),
+        Some((
+            &((count - FRAMES as u64) * 1000),
+            &((count - FRAMES as u64) as f64 * 5.0)
+        ))
+    );
+}
