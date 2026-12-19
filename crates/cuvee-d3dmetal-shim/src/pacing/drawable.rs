@@ -20,7 +20,7 @@ use objc2_foundation::NSObject;
 use objc2_metal::{MTLCommandQueue, MTLSharedEvent, MTLTexture};
 use objc2_quartz_core::CAMetalLayer;
 
-use super::{clock, copy, thread};
+use super::{clock, copy, events, thread};
 use crate::log;
 
 /// What a ring drawable stands for: one use of one slot.
@@ -233,11 +233,22 @@ impl Drawable {
         if frame.presented.swap(true, Ordering::AcqRel) {
             return;
         }
-        match super::presented(frame, clock::now()) {
-            Some(Fate::CopyNow) => copy::copy_out(frame, None),
-            Some(Fate::CopyAt { copy_at, slot }) => thread::schedule(self.retain(), copy_at, slot),
-            None => copy::discard(frame),
+        let (now, ring) = (clock::now(), self.ring());
+        events::present(now, ring);
+        let Some((fate, decision)) = super::presented(frame, now) else {
+            copy::discard(frame);
+            return;
+        };
+        events::decided(ring, now, fate, decision);
+        match fate {
+            Fate::CopyNow => copy::copy_out(frame, None, ring),
+            Fate::CopyAt { copy_at, slot } => thread::schedule(self.retain(), copy_at, slot),
         }
+    }
+
+    /// This drawable's address, as the events name it.
+    pub(super) fn ring(&self) -> *const std::ffi::c_void {
+        std::ptr::from_ref(self).cast()
     }
 }
 

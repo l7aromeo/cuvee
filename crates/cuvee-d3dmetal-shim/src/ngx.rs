@@ -10,7 +10,9 @@
 //!   ([`take`]): one each, on D3DMetal's own thread, once the command list
 //!   runs;
 //! - have the frame generator wait for the GPU and let go of its
-//!   generators before a feature is released or NGX shuts down.
+//!   generators before a feature is released or NGX shuts down;
+//! - tell pacing of each batch a real frame's first evaluation begins,
+//!   and that frame generation ended with a release or a shutdown.
 //!
 //! The parameters are D3DMetal's own objects. Their methods are reached
 //! through D3DMetal's exported names, never their vtables, which a bottle's
@@ -22,8 +24,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cuvee_d3dmetal::mfg::layer::Call;
 use cuvee_d3dmetal::mfg::ngx::{Ticket, Waiting, key, succeeded};
+use cuvee_d3dmetal::pacing::handoff::batch_of;
 
-use crate::{apple, interpolator, log};
+use crate::{apple, interpolator, log, pacing};
 
 /// `NVSDK_NGX_Result_Fail`: what a call answers when D3DMetal lacks it.
 const FAIL: u32 = 0xBAD0_0000;
@@ -208,13 +211,17 @@ windows! {
         let Some(evaluate) = functions().evaluate else {
             return FAIL;
         };
-        let queued = (interpolator::on() && !params.is_null())
-            .then(|| call(params))
-            .and_then(queue);
+        let asked = (interpolator::on() && !params.is_null()).then(|| call(params));
+        let queued = asked.and_then(queue);
         // SAFETY: D3DMetal's function, given what the caller gave.
         let result = unsafe { evaluate(list, handle, params, callback) };
         if let (Some(ticket), false) = (queued, succeeded(result)) {
             waiting().withdraw(ticket);
+        }
+        if let (Some(asked), true) = (asked, succeeded(result))
+            && let Some(generated) = batch_of(asked.count, asked.index)
+        {
+            pacing::batch(generated);
         }
         result
     }
@@ -231,6 +238,7 @@ windows! {
     pub(crate) fn NVSDK_NGX_D3D12_ReleaseFeature(handle: *mut c_void) -> u32 {
         forget();
         interpolator::drain();
+        pacing::ended();
         match functions().release {
             // SAFETY: D3DMetal's function, given what the caller gave.
             Some(release) => unsafe { release(handle) },
@@ -250,6 +258,7 @@ windows! {
     pub(crate) fn NVSDK_NGX_D3D12_Shutdown() -> u32 {
         forget();
         interpolator::drain();
+        pacing::ended();
         match functions().shutdown {
             // SAFETY: D3DMetal's function, which takes nothing.
             Some(shutdown) => unsafe { shutdown() },
@@ -269,6 +278,7 @@ windows! {
     pub(crate) fn NVSDK_NGX_D3D12_Shutdown1(device: *mut c_void) -> u32 {
         forget();
         interpolator::drain();
+        pacing::ended();
         match functions().shutdown1 {
             // SAFETY: D3DMetal's function, given what the caller gave.
             Some(shutdown) => unsafe { shutdown(device) },

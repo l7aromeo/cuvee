@@ -14,7 +14,8 @@
 
 // The library cannot be linked without D3DMetal, so the test compiles
 // pacing's modules on their own, with stand-ins for the library's log, its
-// generator's switch (on) and D3DMetal's NVAPI lookup (none).
+// generator's switch (on) and D3DMetal's NVAPI lookup (a function that
+// answers OK for every id).
 #[macro_use]
 #[path = "../src/convention.rs"]
 mod convention;
@@ -61,8 +62,19 @@ mod interpolator {
 }
 
 mod apple {
-    pub(crate) fn look_up(_id: u32) -> *mut std::ffi::c_void {
-        std::ptr::null_mut()
+    use std::ffi::c_void;
+
+    use cuvee_d3dmetal::nvapi::Status;
+
+    windows! {
+        /// D3DMetal's stand-in for a call pacing reads: it answers OK.
+        fn answered(_device: *mut c_void, _params: *const u8) -> Status {
+            Status::OK
+        }
+    }
+
+    pub(crate) fn look_up(_id: u32) -> *mut c_void {
+        (answered as *const ()).cast_mut().cast()
     }
 }
 
@@ -149,6 +161,20 @@ fn present(drawable: &AnyObject) {
     let () = unsafe { msg_send![drawable, present] };
 }
 
+/// A test's events file, in a scratch folder removed with it.
+fn events_file() -> (impl Sized, std::path::PathBuf) {
+    let folder = cuvee_core::testing::tempdir();
+    let path = folder.path().join("events.txt");
+    (folder, path)
+}
+
+/// Starts pacing paced, its events written to `events`.
+fn start_with_events(events: &std::path::Path) {
+    // SAFETY: as in `start`.
+    unsafe { std::env::set_var("CUVEE_TRACE_EVENTS", events) };
+    start(None);
+}
+
 /// Every frame gets a ring slot, rendered, presented or let go, and every
 /// slot comes back: none is lost, and none is handed out by Core Animation
 /// in its place.
@@ -157,8 +183,10 @@ fn paced_frames_cycle_through_the_ring_without_losing_a_slot() {
     let Some((device, queue)) = gpu() else {
         return;
     };
-    start(None);
+    let (_folder, events) = events_file();
+    start_with_events(&events);
     let layer = layer(&device);
+    let mut presented = Vec::new();
     for frame in 0..FRAMES {
         autoreleasepool(|_| {
             let Some(drawable) = layer.nextDrawable() else {
@@ -169,8 +197,37 @@ fn paced_frames_cycle_through_the_ring_without_losing_a_slot() {
             guard(drawable, &queue);
             if frame % DROPPED_EVERY != DROPPED_EVERY - 1 {
                 present(drawable);
+                presented.push(format!("{:p}", std::ptr::from_ref(drawable)));
             }
         });
+    }
+    // Each present is a D, its decision an R and its copy-out a C, in that
+    // order and with times that never go back.
+    let text = std::fs::read_to_string(&events).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3 * presented.len(), "{text}");
+    let mut last = 0.0;
+    for (n, (ring, three)) in presented.iter().zip(lines.chunks(3)).enumerate() {
+        let [d, r, c] = three else {
+            panic!("frame {n}: {three:?}")
+        };
+        let d: Vec<&str> = d.split(' ').collect();
+        let r: Vec<&str> = r.split(' ').collect();
+        let c: Vec<&str> = c.split(' ').collect();
+        assert_eq!((d[0], d[2], d[3]), ("D", ring.as_str(), "r"), "frame {n}");
+        assert_eq!((r[0], r[1], r[2]), ("R", ring.as_str(), "P"), "frame {n}");
+        assert_eq!((c[0], c[2]), ("C", ring.as_str()), "frame {n}");
+        assert_ne!(
+            c[3],
+            ring.as_str(),
+            "frame {n}: a copy names its real drawable"
+        );
+        let (at, copied): (f64, f64) = (d[1].parse().unwrap_or(-1.0), c[1].parse().unwrap_or(-1.0));
+        assert!(
+            last <= at && at <= copied,
+            "frame {n}: {last} {at} {copied}"
+        );
+        last = copied;
     }
     let lines = log::lines();
     assert!(
@@ -186,6 +243,41 @@ fn paced_frames_cycle_through_the_ring_without_losing_a_slot() {
         );
     }
     assert!(!layer.framebufferOnly(), "the layer was not made copyable");
+}
+
+/// A batch frame generation begins reaches the pacer, which then says why
+/// it still passes frames through: off screen, no refresh is known.
+#[test]
+fn a_batch_reaches_the_pacer() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    start(None);
+    let layer = layer(&device);
+    let next = |layer: &CAMetalLayer| {
+        autoreleasepool(|_| {
+            let Some(drawable) = layer.nextDrawable() else {
+                panic!("no drawable");
+            };
+            let drawable: &AnyObject = drawable.as_ref();
+            guard(drawable, &queue);
+            present(drawable);
+        });
+    };
+    next(&layer);
+    let said = |line: &str| log::lines().iter().any(|l| l.contains(line));
+    assert!(
+        said("pacing passes frames through: no frame generation batch yet"),
+        "{:#?}",
+        log::lines()
+    );
+    pacing::batch(3);
+    next(&layer);
+    assert!(
+        said("pacing passes frames through: the screen has no fixed refresh known"),
+        "{:#?}",
+        log::lines()
+    );
 }
 
 /// A frame of a size the layer no longer has is not shown, and the ring is

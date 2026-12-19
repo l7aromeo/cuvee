@@ -7,6 +7,7 @@
 //! once reaches the display at the next refresh. So a scheduled frame is
 //! copied out a refresh before its slot.
 
+use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,6 +24,7 @@ use objc2_metal::{
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use super::drawable::Frame;
+use super::{clock, events};
 use crate::log;
 
 /// A drawable texture's usage when no real drawable could be had to read
@@ -108,8 +110,9 @@ pub(super) fn apply(
 }
 
 /// Copies `frame` into a real drawable and presents it at once, for the
-/// refresh at `slot` when the presenter scheduled it.
-pub(super) fn copy_out(frame: &Frame, slot: Option<f64>) {
+/// refresh at `slot` when the presenter scheduled it. `ring` is the ring
+/// drawable's address, for the events.
+pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     let layer = &*frame.layer;
     let now = shape_of(layer);
     if stale(frame.shape, now) {
@@ -135,6 +138,14 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>) {
         discard(frame);
         return;
     };
+    // Written before the real drawable's present, which a tracer of
+    // presents logs after it.
+    events::copied(
+        clock::now(),
+        ring,
+        Retained::as_ptr(&real).cast(),
+        frame.used.slot,
+    );
     let (key, scheduled, content) = (frame.key, slot.is_some(), frame.real_content());
     let handler = RcBlock::new(move |shown: NonNull<ProtocolObject<dyn MTLDrawable>>| {
         // SAFETY: Core Animation passes the drawable that was shown, whose

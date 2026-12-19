@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cuvee_d3dmetal::nvapi::Status;
 use cuvee_d3dmetal::pacing::reflex::{
@@ -20,6 +21,20 @@ use crate::apple;
 /// Content times kept until D3DMetal's thread takes them: a few frames'
 /// worth, as the game runs at most a few frames ahead of its presents.
 const MOST_CONTENTS: usize = 16;
+
+/// [`PRESENTING`] before any `PRESENT_START`: no frame id is this.
+const NO_FRAME: u64 = u64::MAX;
+
+/// The frame of the game's last `PRESENT_START`: the real frame of the
+/// batch NGX's next evaluation begins. Written and read on the game's
+/// thread, in its order.
+static PRESENTING: AtomicU64 = AtomicU64::new(NO_FRAME);
+
+/// The real frame the game is presenting, once it has said.
+pub(super) fn presenting() -> Option<u64> {
+    let frame = PRESENTING.load(Ordering::Acquire);
+    (frame != NO_FRAME).then_some(frame)
+}
 
 /// What the game's thread told, not yet taken.
 #[derive(Default)]
@@ -93,7 +108,8 @@ unsafe fn read<const N: usize>(params: *const u8) -> Option<[u8; N]> {
 }
 
 windows! {
-    /// Records a real frame's content time, then D3DMetal's call.
+    /// Records a real frame's content time, or the frame being presented,
+    /// then D3DMetal's call.
     ///
     /// # Safety
     ///
@@ -101,14 +117,16 @@ windows! {
     fn set_latency_marker(device: *mut c_void, params: *const u8) -> Status {
         let now = clock::now();
         // SAFETY: the game's own argument, as NVAPI defines it.
-        if let Some(bytes) = unsafe { read::<MARKER_BYTES>(params) }
-            && let Marker::Content { frame } = marker(&bytes)
-        {
-            let mut told = told().lock();
-            if told.contents.len() == MOST_CONTENTS {
-                told.contents.pop_front();
+        match unsafe { read::<MARKER_BYTES>(params) }.map(|bytes| marker(&bytes)) {
+            Some(Marker::Content { frame }) => {
+                let mut told = told().lock();
+                if told.contents.len() == MOST_CONTENTS {
+                    told.contents.pop_front();
+                }
+                told.contents.push_back((frame, now));
             }
-            told.contents.push_back((frame, now));
+            Some(Marker::Present { frame }) => PRESENTING.store(frame, Ordering::Release),
+            Some(Marker::Other) | None => {}
         }
         match MARKER.get() {
             // SAFETY: D3DMetal's function, with the game's arguments.

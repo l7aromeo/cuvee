@@ -93,7 +93,9 @@ fn run() {
             Next::Wait(Wake::Now) => {}
             Next::Run(job) => {
                 drop(jobs);
-                autoreleasepool(|_| copy::copy_out(job.item.0.ivars(), Some(job.slot)));
+                autoreleasepool(|_| {
+                    copy::copy_out(job.item.0.ivars(), Some(job.slot), job.item.0.ring())
+                });
                 drop(job);
                 jobs = plan.jobs.lock();
                 jobs.done(clock::now());

@@ -70,6 +70,8 @@ objc2-metal-fx = { version = "0.3", default-features = false, features = [
 # The GPU test checks the frame generator (src/generator.rs, which it
 # compiles on its own) against cuvee-d3dmetal's CPU model of it.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+# Test folders, under the scratch root every test of the repository uses.
+cuvee-core = { workspace = true, features = ["test-support"] }
 cuvee-d3dmetal = { path = "../cuvee-d3dmetal", features = ["testing"] }
 # Blit options, for filling the test's depth-format textures.
 objc2-metal = { version = "0.3", default-features = false, features = ["MTLBlitCommandEncoder"] }

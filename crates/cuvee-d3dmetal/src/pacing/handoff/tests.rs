@@ -112,3 +112,28 @@ fn threads_pushing_at_once_lose_nothing_and_keep_their_own_order() {
     assert_eq!(accepted, THREADS * EACH);
     assert_eq!(h.take(), None);
 }
+
+#[test]
+fn the_first_evaluation_of_a_real_frame_begins_its_batch() {
+    assert_eq!(batch_of(Some(3), Some(1)), Some(3));
+    assert_eq!(batch_of(Some(2), Some(1)), Some(2));
+    assert_eq!(batch_of(Some(1), Some(1)), Some(1));
+}
+
+#[test]
+fn later_evaluations_of_a_real_frame_begin_none() {
+    assert_eq!(batch_of(Some(3), Some(2)), None);
+    assert_eq!(batch_of(Some(3), Some(3)), None);
+}
+
+#[test]
+fn a_game_that_sets_neither_runs_two_x() {
+    assert_eq!(batch_of(None, None), Some(1));
+    assert_eq!(batch_of(None, Some(1)), Some(1));
+    assert_eq!(batch_of(Some(2), None), Some(2));
+}
+
+#[test]
+fn a_count_of_zero_begins_none() {
+    assert_eq!(batch_of(Some(0), Some(1)), None);
+}

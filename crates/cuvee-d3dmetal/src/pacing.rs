@@ -23,9 +23,10 @@
 //! drawables, and pacing turns itself off for it, frames shown as they
 //! come, until the need fits again; the trace says so once.
 //!
-//! The NGX layer hands each batch's real frame and count over from the
-//! game's thread without waiting ([`handoff`]); only then is frame
-//! generation known to be on, and with which N.
+//! The NGX layer hands each batch's count over from the game's thread
+//! without waiting, its real frame named by the game's last
+//! `PRESENT_START` ([`handoff`], [`reflex`]); only then is frame generation
+//! known to be on, and with which N.
 //!
 //! Everything here is safe code on values: times in seconds on the host
 //! clock, slot numbers, pixel formats by their `MTLPixelFormat` values.

@@ -553,6 +553,7 @@ name = "cuvee-d3dmetal-shim"
 version = "0.4.0"
 dependencies = [
  "block2",
+ "cuvee-core",
  "cuvee-d3dmetal",
  "dispatch2",
  "libc",

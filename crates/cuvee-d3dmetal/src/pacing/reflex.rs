@@ -1,5 +1,6 @@
 //! What pacing reads from the game's Reflex calls: each real frame's
-//! content time from `SetLatencyMarker`, and the game's frame cap from
+//! content time and the frame whose present comes next from
+//! `SetLatencyMarker`, and the game's frame cap from
 //! `SetSleepMode`. Both calls still go to D3DMetal; pacing only reads
 //! their arguments.
 //!
@@ -30,12 +31,17 @@ const VERSION_1: u32 = 1;
 /// `NV_LATENCY_MARKER_TYPE`'s `SIMULATION_START`: the game begins a
 /// frame's simulation, the time its content shows.
 const SIMULATION_START: u32 = 0;
+/// `NV_LATENCY_MARKER_TYPE`'s `PRESENT_START`: the game presents a
+/// frame, and frame generation's batch for it begins inside that present.
+const PRESENT_START: u32 = 5;
 
 /// What a `SetLatencyMarker` tells pacing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Marker {
     /// Real frame `frame`'s content is of this moment.
     Content { frame: u64 },
+    /// Real frame `frame` is being presented: the next batch is its.
+    Present { frame: u64 },
     /// Any other marker, or a struct pacing does not know.
     Other,
 }
@@ -47,13 +53,13 @@ pub fn marker(bytes: &[u8; MARKER_BYTES]) -> Marker {
     if version >> 16 != VERSION_1 || size < MARKER_BYTES {
         return Marker::Other;
     }
-    if u32_at(bytes, 16) != SIMULATION_START {
-        return Marker::Other;
-    }
     let mut frame = [0; 8];
     frame.copy_from_slice(&bytes[8..16]);
-    Marker::Content {
-        frame: u64::from_le_bytes(frame),
+    let frame = u64::from_le_bytes(frame);
+    match u32_at(bytes, 16) {
+        SIMULATION_START => Marker::Content { frame },
+        PRESENT_START => Marker::Present { frame },
+        _ => Marker::Other,
     }
 }
 

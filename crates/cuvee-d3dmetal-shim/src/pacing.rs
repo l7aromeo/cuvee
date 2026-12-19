@@ -14,6 +14,7 @@
 mod clock;
 mod copy;
 mod drawable;
+mod events;
 mod hook;
 mod lock;
 mod reflex;
@@ -25,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV};
 use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
+use cuvee_d3dmetal::pacing::meter::Decision;
 use cuvee_d3dmetal::pacing::presenter::{self, RING_WAKE_EARLY, SHORT_SLEEP, Wake};
 use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why, full_wait};
 use cuvee_d3dmetal::pacing::{Fate, Pacer};
@@ -68,6 +70,56 @@ struct Layer {
     /// A shape no ring could be made for (Metal gave no texture): its
     /// frames are shown as they come until the layer changes.
     failed: Option<cuvee_d3dmetal::pacing::ring::Shape>,
+    /// What the trace last said of this layer's pacing, so a change is
+    /// said once.
+    said: Option<Said>,
+}
+
+/// Whether pacing holds a layer's game, and why not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    Holds { generated: u32 },
+    NoBatch,
+    Uncapped,
+    NoRefresh,
+    Hidden,
+    Settling,
+}
+
+impl Said {
+    fn of(pacer: &Pacer, screen: Option<f64>) -> Self {
+        let generated = pacer.meter().generated();
+        if pacer.holds() {
+            Self::Holds { generated }
+        } else if generated == 0 {
+            Self::NoBatch
+        } else if pacer.mode() == Mode::Uncapped {
+            Self::Uncapped
+        } else if screen.is_none() {
+            Self::NoRefresh
+        } else if pacer.hidden() {
+            Self::Hidden
+        } else {
+            Self::Settling
+        }
+    }
+
+    fn say(self) {
+        let why = match self {
+            Self::Holds { generated } => {
+                log::say(format_args!(
+                    "pacing holds the game: {generated} generated frames per real frame, each on a refresh of its own"
+                ));
+                return;
+            }
+            Self::NoBatch => "no frame generation batch yet",
+            Self::Uncapped => "uncapped",
+            Self::NoRefresh => "the screen has no fixed refresh known",
+            Self::Hidden => "the window shows nothing",
+            Self::Settling => "the batches are not steady yet",
+        };
+        log::say(format_args!("pacing passes frames through: {why}"));
+    }
 }
 
 struct State {
@@ -137,16 +189,23 @@ impl State {
     }
 }
 
-/// Real frame `frame`'s batch begins, with `generated` frames before it:
-/// called once its index-1 evaluate succeeded and was queued.
-#[expect(dead_code, reason = "ngx.rs calls it once the NGX layer lands")]
-pub(crate) fn batch(frame: u64, generated: u32) {
+/// A batch begins with `generated` frames before its real frame: called
+/// once the real frame's first evaluation succeeded. Its real frame is the
+/// one the game's last `PRESENT_START` named, as NGX evaluates inside the
+/// game's present; 0 (no content time) before any.
+pub(crate) fn batch(generated: u32) {
+    if !ON.load(Ordering::Relaxed) {
+        return;
+    }
+    let frame = reflex::presenting().unwrap_or(0);
     BATCHES.push(Batch::Begins { frame, generated });
 }
 
-/// Frame generation stopped: its feature was released.
-#[expect(dead_code, reason = "ngx.rs calls it once the NGX layer lands")]
+/// Frame generation stopped: its feature was released, or NGX shut down.
 pub(crate) fn ended() {
+    if !ON.load(Ordering::Relaxed) {
+        return;
+    }
     BATCHES.push(Batch::Ended);
 }
 
@@ -175,6 +234,7 @@ pub(crate) fn start() {
         Mode::Paced
     });
     shared().state.lock().mode = mode;
+    events::start();
     if !hook::install() {
         log::say(format_args!(
             "pacing is off: Core Animation has no nextDrawable"
@@ -221,6 +281,11 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     let l = state.layer(key)?;
     l.pacer.display(screen);
     l.pacer.set_interval(u32::from(layer.displaySyncEnabled()));
+    let said = Said::of(&l.pacer, screen);
+    if l.said != Some(said) {
+        l.said = Some(said);
+        said.say();
+    }
     // Uncapped, presents go out as made: Core Animation's own drawables,
     // with no copy, exactly the path without pacing, so a game's vsync is
     // kept as D3DMetal keeps it there (which is not by the layer's
@@ -336,6 +401,7 @@ fn add(layer: &CAMetalLayer, key: usize, mode: Mode) -> Option<Layer> {
         pacer,
         worst_real: 0.0,
         failed: None,
+        said: None,
     })
 }
 
@@ -373,9 +439,10 @@ fn slot_drawable(
     )))
 }
 
-/// D3DMetal presented `frame` at `now`: its fate, or None when the ring
-/// no longer holds it (a second present, or a ring rebuilt since).
-fn presented(frame: &Frame, now: f64) -> Option<Fate> {
+/// D3DMetal presented `frame` at `now`: its fate and the pacer's
+/// decision, or None when the ring no longer holds it (a second present,
+/// or a ring rebuilt since).
+fn presented(frame: &Frame, now: f64) -> Option<(Fate, Decision)> {
     let mut state = shared().state.lock();
     state.drain();
     let l = state.layer(frame.key)?;
@@ -388,7 +455,7 @@ fn presented(frame: &Frame, now: f64) -> Option<Fate> {
     {
         frame.content.store(content.to_bits(), Ordering::Relaxed);
     }
-    Some(fate)
+    Some((fate, decision))
 }
 
 /// A copy of a frame reached the display at `at` (0: never shown);

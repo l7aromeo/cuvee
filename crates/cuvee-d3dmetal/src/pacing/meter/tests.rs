@@ -295,6 +295,28 @@ fn a_present_beyond_the_batch_count_passes_through() {
     assert!(!extra.real);
 }
 
+/// An evaluation that failed reports no batch: D3DMetal still presents
+/// the real frame, which must not be paced as part of the batch before,
+/// and the next batch reported paces from its first frame again.
+#[test]
+fn a_batch_never_reported_carries_nothing_over() {
+    let mut m = begun(Some(1));
+    assert!(matches!(m.present(1.024).what, What::PresentAt(_)));
+    assert!(matches!(m.present(1.025).what, What::PresentAt(_)));
+    m.content(3, 1.04);
+    let unreported = m.present(1.044);
+    assert_eq!(unreported.what, What::PassThrough);
+    assert!(!unreported.real);
+    m.content(4, 1.06);
+    m.batch(4, Some(1));
+    let first = m.present(1.064);
+    assert!(matches!(first.what, What::PresentAt(_)), "{first:?}");
+    assert_eq!((first.index, first.real), (1, false));
+    let real = m.present(1.065);
+    assert!(matches!(real.what, What::PresentAt(_)), "{real:?}");
+    assert_eq!((real.index, real.real), (2, true));
+}
+
 #[test]
 fn a_batch_without_its_real_frames_content_time_passes_through() {
     let mut m = begun(Some(1));

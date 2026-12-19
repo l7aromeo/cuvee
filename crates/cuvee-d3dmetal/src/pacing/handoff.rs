@@ -171,5 +171,18 @@ impl Handoff {
     }
 }
 
+/// The batch a successful `EvaluateFeature` begins, as the frames it
+/// generates before its real frame: the first evaluation of a real frame
+/// (`DLSSG.MultiFrameIndex` 1) begins one with `DLSSG.MultiFrameCount`
+/// frames. Streamline sets both on every evaluation, 2x included; a caller
+/// that sets neither is taken as 2x, one evaluation a real frame. Later
+/// indexes, and a count of 0, begin none. A failed evaluation begins none
+/// either: nothing was generated, and the meter passes through presents
+/// beyond the last batch's count until the next one begins.
+pub fn batch_of(count: Option<u32>, index: Option<u32>) -> Option<u32> {
+    let generated = count.unwrap_or(1);
+    (index.unwrap_or(1) == 1 && generated >= 1).then_some(generated)
+}
+
 #[cfg(test)]
 mod tests;
