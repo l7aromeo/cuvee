@@ -23,6 +23,10 @@
 //! drawables, and pacing turns itself off for it, frames shown as they
 //! come, until the need fits again; the trace says so once.
 //!
+//! The NGX layer hands each batch's real frame and count over from the
+//! game's thread without waiting ([`handoff`]); only then is frame
+//! generation known to be on, and with which N.
+//!
 //! Everything here is safe code on values: times in seconds on the host
 //! clock, slot numbers, pixel formats by their `MTLPixelFormat` values.
 //! `cuvee-d3dmetal-shim` owns the textures, events, drawables and the
@@ -30,6 +34,7 @@
 
 pub mod decide;
 pub mod fifo;
+pub mod handoff;
 pub mod meter;
 pub mod presenter;
 pub mod ring;

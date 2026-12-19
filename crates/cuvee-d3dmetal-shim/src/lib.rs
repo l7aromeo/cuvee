@@ -37,3 +37,5 @@ mod marker;
 mod micromaps;
 #[cfg(target_os = "macos")]
 mod ngx;
+#[cfg(target_os = "macos")]
+mod pacing;

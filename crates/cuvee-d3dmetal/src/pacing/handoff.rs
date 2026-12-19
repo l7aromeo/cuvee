@@ -1,0 +1,175 @@
+//! The batches frame generation starts, handed from the game's thread to
+//! the presenter's.
+//!
+//! NGX's evaluate call, on the game's thread, knows each batch: its real
+//! frame and how many frames are generated before it. The presenter, on
+//! D3DMetal's thread, paces the presents that follow. Neither thread may
+//! wait for the other, so the hand-off is a bounded queue of atomics
+//! (Vyukov's): a push or a take is a few atomic operations and never
+//! blocks. A push that finds the queue full is refused and counted, and
+//! the presenter treats the batches it missed as unknown.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Batches the queue holds: a power of two. The presenter takes them at
+/// every present and Streamline keeps at most a few frames in flight, so
+/// a full queue means the presenter has stopped, not a busy game.
+pub const SLOTS: usize = 64;
+
+/// The most times a push tries for a place before it is refused: each
+/// retry means another thread's push took the place first, so as many as
+/// the queue has places is far past any number of threads that evaluate
+/// at once, and the game's thread does a bounded amount of work whatever
+/// happens.
+pub const MOST_TRIES: usize = SLOTS;
+
+/// The packed value of [`Batch::Ended`]: a count no batch has.
+const ENDED: u64 = 0xff;
+
+/// Bits of the packed value that hold the count.
+const COUNT_BITS: u32 = 8;
+
+/// What the game's thread tells the presenter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Batch {
+    /// Real frame `frame`'s batch begins, with `generated` frames before
+    /// it.
+    Begins { frame: u64, generated: u32 },
+    /// Frame generation stopped.
+    Ended,
+}
+
+impl Batch {
+    /// The batch in one word: the frame above [`COUNT_BITS`], the count
+    /// below. None for a count of [`ENDED`] or more, or a frame number
+    /// too large to fit.
+    fn pack(self) -> Option<u64> {
+        match self {
+            Self::Begins { frame, generated } => {
+                let generated = u64::from(generated);
+                (generated < ENDED && frame < 1 << (u64::BITS - COUNT_BITS))
+                    .then_some((frame << COUNT_BITS) + generated)
+            }
+            Self::Ended => Some(ENDED),
+        }
+    }
+
+    fn unpack(word: u64) -> Self {
+        match word & ENDED {
+            ENDED => Self::Ended,
+            generated => Self::Begins {
+                frame: word >> COUNT_BITS,
+                generated: generated as u32,
+            },
+        }
+    }
+}
+
+/// One place in the queue: its turn and its batch.
+#[derive(Debug)]
+struct Slot {
+    turn: AtomicU64,
+    word: AtomicU64,
+}
+
+/// The queue: any thread may push; one thread takes.
+#[derive(Debug)]
+pub struct Handoff {
+    slots: [Slot; SLOTS],
+    pushed: AtomicU64,
+    taken: AtomicU64,
+    refused: AtomicU64,
+}
+
+impl Default for Handoff {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Handoff {
+    pub const fn new() -> Self {
+        let mut slots = [const {
+            Slot {
+                turn: AtomicU64::new(0),
+                word: AtomicU64::new(0),
+            }
+        }; SLOTS];
+        let mut index = 0;
+        while index < SLOTS {
+            slots[index].turn = AtomicU64::new(index as u64);
+            index += 1;
+        }
+        Self {
+            slots,
+            pushed: AtomicU64::new(0),
+            taken: AtomicU64::new(0),
+            refused: AtomicU64::new(0),
+        }
+    }
+
+    /// Hands `batch` over, never waiting: false when the queue is full,
+    /// the batch does not fit a word or [`MOST_TRIES`] tries all lost to
+    /// other threads, and it is counted as refused.
+    pub fn push(&self, batch: Batch) -> bool {
+        let Some(word) = batch.pack() else {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+            return false;
+        };
+        let mut position = self.pushed.load(Ordering::Relaxed);
+        for _ in 0..MOST_TRIES {
+            let slot = &self.slots[position as usize % SLOTS];
+            match slot.turn.load(Ordering::Acquire).cmp(&position) {
+                std::cmp::Ordering::Equal => {
+                    match self.pushed.compare_exchange_weak(
+                        position,
+                        position + 1,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => {
+                            slot.word.store(word, Ordering::Relaxed);
+                            slot.turn.store(position + 1, Ordering::Release);
+                            return true;
+                        }
+                        Err(now) => position = now,
+                    }
+                }
+                // The slot still holds the batch from a lap ago: full.
+                std::cmp::Ordering::Less => {
+                    self.refused.fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+                // Another thread took this position: try the newest.
+                std::cmp::Ordering::Greater => {
+                    position = self.pushed.load(Ordering::Relaxed);
+                }
+            }
+        }
+        self.refused.fetch_add(1, Ordering::Relaxed);
+        false
+    }
+
+    /// The oldest batch not yet taken, None when there is none. One
+    /// thread only takes.
+    pub fn take(&self) -> Option<Batch> {
+        let position = self.taken.load(Ordering::Relaxed);
+        let slot = &self.slots[position as usize % SLOTS];
+        if slot.turn.load(Ordering::Acquire) != position + 1 {
+            return None;
+        }
+        let word = slot.word.load(Ordering::Relaxed);
+        self.taken.store(position + 1, Ordering::Relaxed);
+        slot.turn.store(position + SLOTS as u64, Ordering::Release);
+        Some(Batch::unpack(word))
+    }
+
+    /// Batches refused since the last call: the presenter's knowledge of
+    /// the batches has a gap when it is not 0.
+    pub fn refused(&self) -> u64 {
+        self.refused.swap(0, Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests;

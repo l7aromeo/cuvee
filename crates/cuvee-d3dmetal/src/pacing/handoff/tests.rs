@@ -1,0 +1,114 @@
+use super::*;
+
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// How long the threaded test may go without progress before it fails,
+/// rather than spin for ever on a broken queue.
+const STALL: Duration = Duration::from_secs(2);
+
+fn begins(frame: u64, generated: u32) -> Batch {
+    Batch::Begins { frame, generated }
+}
+
+#[test]
+fn batches_come_out_in_the_order_they_went_in() {
+    let h = Handoff::new();
+    assert_eq!(h.take(), None);
+    assert!(h.push(begins(7, 3)));
+    assert!(h.push(Batch::Ended));
+    assert!(h.push(begins(8, 1)));
+    assert_eq!(h.take(), Some(begins(7, 3)));
+    assert_eq!(h.take(), Some(Batch::Ended));
+    assert_eq!(h.take(), Some(begins(8, 1)));
+    assert_eq!(h.take(), None);
+    assert_eq!(h.refused(), 0);
+}
+
+#[test]
+fn a_full_queue_refuses_and_counts_without_waiting() {
+    let h = Handoff::new();
+    for frame in 0..SLOTS as u64 {
+        assert!(h.push(begins(frame, 2)), "{frame}");
+    }
+    assert!(!h.push(begins(99, 2)));
+    assert!(!h.push(Batch::Ended));
+    assert_eq!(h.refused(), 2);
+    assert_eq!(h.refused(), 0, "counted once");
+    assert_eq!(h.take(), Some(begins(0, 2)));
+    assert!(h.push(begins(100, 2)), "room again after a take");
+    let rest: Vec<Batch> = std::iter::from_fn(|| h.take()).collect();
+    assert_eq!(rest.len(), SLOTS);
+    assert_eq!(rest.last(), Some(&begins(100, 2)));
+}
+
+#[test]
+fn a_batch_that_does_not_fit_a_word_is_refused() {
+    let h = Handoff::new();
+    assert!(!h.push(begins(1, 255)), "the count of Ended");
+    assert!(!h.push(begins(1 << 56, 3)), "a frame past 56 bits");
+    assert!(h.push(begins((1 << 56) - 1, 254)), "the largest that fit");
+    assert_eq!(h.refused(), 2);
+    assert_eq!(h.take(), Some(begins((1 << 56) - 1, 254)));
+}
+
+#[test]
+fn the_queue_goes_round_many_times() {
+    let h = Handoff::new();
+    for frame in 0..10 * SLOTS as u64 {
+        assert!(h.push(begins(frame, (frame % 4) as u32)));
+        assert!(h.push(Batch::Ended));
+        assert_eq!(h.take(), Some(begins(frame, (frame % 4) as u32)));
+        assert_eq!(h.take(), Some(Batch::Ended));
+    }
+    assert_eq!(h.take(), None);
+}
+
+#[test]
+fn threads_pushing_at_once_lose_nothing_and_keep_their_own_order() {
+    // Four threads push 5000 batches each while one takes: every batch a
+    // push accepted comes out once, each thread's in its order.
+    const THREADS: u64 = 4;
+    const EACH: u64 = 5000;
+    let h = Arc::new(Handoff::new());
+    let pushers: Vec<_> = (0..THREADS)
+        .map(|t| {
+            let h = Arc::clone(&h);
+            thread::spawn(move || {
+                let mut accepted = 0;
+                for k in 0..EACH {
+                    let since = Instant::now();
+                    while !h.push(begins(t * EACH + k, t as u32)) {
+                        if since.elapsed() > STALL {
+                            return accepted;
+                        }
+                        thread::yield_now();
+                    }
+                    accepted += 1;
+                }
+                accepted
+            })
+        })
+        .collect();
+    let mut next = vec![0u64; THREADS as usize];
+    let mut seen = 0;
+    let mut since = Instant::now();
+    while seen < THREADS * EACH {
+        assert!(since.elapsed() < STALL, "stalled after {seen}");
+        match h.take() {
+            Some(Batch::Begins { frame, generated }) => {
+                let t = u64::from(generated);
+                assert_eq!(frame, t * EACH + next[t as usize]);
+                next[t as usize] += 1;
+                seen += 1;
+                since = Instant::now();
+            }
+            Some(Batch::Ended) => panic!("nothing pushed Ended"),
+            None => thread::yield_now(),
+        }
+    }
+    let accepted: u64 = pushers.into_iter().map(|p| p.join().unwrap()).sum();
+    assert_eq!(accepted, THREADS * EACH);
+    assert_eq!(h.take(), None);
+}
