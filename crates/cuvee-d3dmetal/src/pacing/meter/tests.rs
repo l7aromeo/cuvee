@@ -320,10 +320,16 @@ fn a_present_beyond_the_batch_count_goes_after_the_batch() {
     let mut m = begun(Some(1));
     assert!(matches!(m.present(1.024).what, What::PresentAt(_)));
     let last = at(m.present(1.025));
+    let pending = m.pending();
     let extra = m.present(1.026);
     after(last, extra);
     assert_eq!(extra.index, 3);
     assert!(!extra.real);
+    assert_eq!(
+        m.pending(),
+        pending + 1,
+        "scheduled, so pending until shown"
+    );
 }
 
 /// Unpaced, a present goes out at once once nothing scheduled is ahead of
