@@ -37,8 +37,9 @@ const VERSION_1: u32 = 1;
 /// frame's simulation, the time its content shows.
 const SIMULATION_START: u32 = 0;
 /// `NV_LATENCY_MARKER_TYPE`'s `PRESENT_START`: the game presents a
-/// frame, and frame generation's batch for it begins inside that present.
-const PRESENT_START: u32 = 5;
+/// frame, and frame generation's batch for it begins inside that present
+/// or after it.
+const PRESENT_START: u32 = 4;
 
 /// What a `SetLatencyMarker` tells pacing.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,8 +128,8 @@ impl Starts {
 /// The start that names a batch whose evaluation saw start `seen` (None
 /// before any), after a batch named by start `last` (0 for none). It is
 /// `seen` when that is newer. Otherwise the game's `PRESENT_START` for
-/// this batch's frame came after the evaluation (NGX does not order the
-/// two), so the batch is named by the start after `last`.
+/// this batch's frame was not recorded before the evaluation, so the
+/// batch is named by the start after `last`.
 pub fn batch_start(seen: Option<u64>, last: u64) -> Option<u64> {
     let seen = seen?;
     Some(if seen > last { seen } else { last + 1 })

@@ -33,16 +33,19 @@ fn a_simulation_start_gives_its_frames_content_time() {
 
 #[test]
 fn a_present_start_names_the_frame_being_presented() {
+    // `NV_LATENCY_MARKER_TYPE`'s PRESENT_START.
     assert_eq!(
-        marker(&marker_bytes(MARKER_V1, 9, PRESENT_START)),
+        marker(&marker_bytes(MARKER_V1, 9, 4)),
         Marker::Present { frame: 9 }
     );
 }
 
 #[test]
 fn other_markers_say_nothing() {
-    // SIMULATION_END, RENDERSUBMIT_START and PRESENT_END.
-    for kind in [1, 2, 6] {
+    // SIMULATION_END, RENDERSUBMIT_START, RENDERSUBMIT_END, PRESENT_END
+    // and INPUT_SAMPLE: PRESENT_END comes after the present, too late to
+    // name a batch that begins inside it.
+    for kind in [1, 2, 3, 5, 6] {
         assert_eq!(marker(&marker_bytes(MARKER_V1, 7, kind)), Marker::Other);
     }
 }
