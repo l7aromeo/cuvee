@@ -2,7 +2,8 @@
 //! each real frame's content time and the game's Reflex mode and frame
 //! cap, for pacing. `Sleep` after D3DMetal's, which returns at once: the
 //! game is held there until its next frame may begin. `GetSleepStatus`
-//! is answered here, from what the game set.
+//! and `GetLatency` are answered here, from what the game set and the
+//! markers it sent.
 //!
 //! Both run on the game's thread, so they only add to a short list under
 //! a lock of their own; D3DMetal's thread takes it into the pacers.
@@ -13,9 +14,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cuvee_d3dmetal::nvapi::{Status, check_version};
+use cuvee_d3dmetal::pacing::latency::{GET_LATENCY, Latency, LatencyParams};
 use cuvee_d3dmetal::pacing::reflex::{
-    GET_SLEEP_STATUS, MARKER_BYTES, MOST_STARTS, Marker, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP,
-    SLEEP_BYTES, SleepMode, SleepStatus, SleepStatusParams, Starts, marker, sleep_mode,
+    GET_SLEEP_STATUS, Kind, MARKER_BYTES, MOST_STARTS, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP,
+    SLEEP_BYTES, SleepMode, SleepStatus, SleepStatusParams, Starts, read_marker, sleep_mode,
     sleep_status,
 };
 
@@ -78,6 +80,12 @@ fn mode() -> &'static Lock<Option<SleepMode>> {
     MODE_SET.get_or_init(|| Lock::new(None))
 }
 
+/// The game's last frames' markers, for `GetLatency`.
+fn latency() -> &'static Lock<Latency> {
+    static LATENCY: OnceLock<Lock<Latency>> = OnceLock::new();
+    LATENCY.get_or_init(|| Lock::new(Latency::default()))
+}
+
 /// Whether the game has called `Sleep`.
 static SLEPT: AtomicBool = AtomicBool::new(false);
 
@@ -107,6 +115,11 @@ windows! {
     type Report = fn(*mut c_void, *mut SleepStatusParams) -> Status;
 }
 
+windows! {
+    /// The type of `GetLatency`: a device and the struct it fills.
+    type LatencyReport = fn(*mut c_void, *mut LatencyParams) -> Status;
+}
+
 static MARKER: OnceLock<Call> = OnceLock::new();
 static MODE: OnceLock<Call> = OnceLock::new();
 static WAIT: OnceLock<Wait> = OnceLock::new();
@@ -117,6 +130,13 @@ static WAIT: OnceLock<Wait> = OnceLock::new();
 pub(super) fn function(id: u32) -> Option<*mut c_void> {
     if id == GET_SLEEP_STATUS {
         return Some((get_sleep_status as Report as *const ()).cast_mut().cast());
+    }
+    if id == GET_LATENCY {
+        return Some(
+            (get_latency as LatencyReport as *const ())
+                .cast_mut()
+                .cast(),
+        );
     }
     if !matches!(id, SET_LATENCY_MARKER | SET_SLEEP_MODE | SLEEP) {
         return None;
@@ -169,8 +189,8 @@ unsafe fn read<const N: usize>(params: *const u8) -> Option<[u8; N]> {
 }
 
 windows! {
-    /// Records a real frame's content time, or the frame being presented,
-    /// then D3DMetal's call.
+    /// Records the marker for `GetLatency`, and a real frame's content time
+    /// or the frame being presented for pacing, then D3DMetal's call.
     ///
     /// # Safety
     ///
@@ -178,16 +198,20 @@ windows! {
     fn set_latency_marker(device: *mut c_void, params: *const u8) -> Status {
         let now = clock::now();
         // SAFETY: the game's own argument, as NVAPI defines it.
-        match unsafe { read::<MARKER_BYTES>(params) }.map(|bytes| marker(&bytes)) {
-            Some(Marker::Content { frame }) => {
-                let mut told = told().lock();
-                if told.contents.len() == MOST_CONTENTS {
-                    told.contents.pop_front();
+        let read = unsafe { read::<MARKER_BYTES>(params) }.and_then(|bytes| read_marker(&bytes));
+        if let Some((frame, kind)) = read {
+            latency().lock().mark(frame, kind, now);
+            match kind {
+                Kind::SimulationStart => {
+                    let mut told = told().lock();
+                    if told.contents.len() == MOST_CONTENTS {
+                        told.contents.pop_front();
+                    }
+                    told.contents.push_back((frame, now));
                 }
-                told.contents.push_back((frame, now));
+                Kind::PresentStart => record_start(frame),
+                _ => {}
             }
-            Some(Marker::Present { frame }) => record_start(frame),
-            Some(Marker::Other) | None => {}
         }
         match MARKER.get() {
             // SAFETY: D3DMetal's function, with the game's arguments.
@@ -266,6 +290,33 @@ windows! {
         // `NV_GET_SLEEP_STATUS_PARAMS_V1`, which `SleepStatusParams` lays
         // out, and the game owns it for the call.
         match sleep_status(unsafe { &mut *params }, status) {
+            Ok(()) => Status::OK,
+            Err(refusal) => refusal.status,
+        }
+    }
+}
+
+windows! {
+    /// Reports the game's last frames from the markers it sent. D3DMetal's
+    /// report is all zeros.
+    ///
+    /// # Safety
+    ///
+    /// As for NVAPI's `D3D_GetLatency`.
+    fn get_latency(_device: *mut c_void, params: *mut LatencyParams) -> Status {
+        if params.is_null() {
+            return Status::INVALID_POINTER;
+        }
+        // SAFETY: every NVAPI parameters struct starts with its version
+        // word, which may be read before the version is known.
+        let version = unsafe { params.cast::<u32>().read_unaligned() };
+        if let Err(refusal) = check_version::<LatencyParams>(version) {
+            return refusal.status;
+        }
+        // SAFETY: the version says the game's struct is
+        // `NV_LATENCY_RESULT_PARAMS_V1`, which `LatencyParams` lays out,
+        // and the game owns it for the call.
+        match latency().lock().report(unsafe { &mut *params }) {
             Ok(()) => Status::OK,
             Err(refusal) => refusal.status,
         }

@@ -45,7 +45,8 @@ const STATUS_V1: u32 = 136 | 1 << 16;
 fn a_simulation_start_gives_its_frames_content_time() {
     let frame = 0x0102_0304_0506_0708;
     assert_eq!(
-        marker(&marker_bytes(MARKER_V1, frame, SIMULATION_START)),
+        // `NV_LATENCY_MARKER_TYPE`'s SIMULATION_START.
+        marker(&marker_bytes(MARKER_V1, frame, 0)),
         Marker::Content { frame }
     );
 }
@@ -67,6 +68,33 @@ fn other_markers_say_nothing() {
     for kind in [1, 2, 3, 5, 6] {
         assert_eq!(marker(&marker_bytes(MARKER_V1, 7, kind)), Marker::Other);
     }
+}
+
+#[test]
+fn every_marker_type_a_report_shows_is_read() {
+    let kinds = [
+        Kind::SimulationStart,
+        Kind::SimulationEnd,
+        Kind::RenderSubmitStart,
+        Kind::RenderSubmitEnd,
+        Kind::PresentStart,
+        Kind::PresentEnd,
+        Kind::InputSample,
+    ];
+    for (number, kind) in (0..).zip(kinds) {
+        assert_eq!(
+            read_marker(&marker_bytes(MARKER_V1, 3, number)),
+            Some((3, kind))
+        );
+    }
+    // TRIGGER_FLASH, PC_LATENCY_PING and OUT_OF_BAND_PRESENT_END.
+    for number in [7, 8, 12] {
+        assert_eq!(
+            read_marker(&marker_bytes(MARKER_V1, 3, number)),
+            Some((3, Kind::Other))
+        );
+    }
+    assert_eq!(read_marker(&marker_bytes(80 | 2 << 16, 3, 0)), None);
 }
 
 #[test]

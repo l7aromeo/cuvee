@@ -39,13 +39,38 @@ pub const SLEEP_BYTES: usize = 13;
 /// the version word (its low half is the struct's size).
 const VERSION_1: u32 = 1;
 
-/// `NV_LATENCY_MARKER_TYPE`'s `SIMULATION_START`: the game begins a
-/// frame's simulation, the time its content shows.
-const SIMULATION_START: u32 = 0;
-/// `NV_LATENCY_MARKER_TYPE`'s `PRESENT_START`: the game presents a
-/// frame, and frame generation's batch for it begins inside that present
-/// or after it.
-const PRESENT_START: u32 = 4;
+/// A `SetLatencyMarker`'s type, as `NV_LATENCY_MARKER_TYPE` has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The game begins a frame's simulation: the time its content shows.
+    SimulationStart,
+    SimulationEnd,
+    RenderSubmitStart,
+    RenderSubmitEnd,
+    /// The game presents a frame. Frame generation's batch for it begins
+    /// inside that present or after it.
+    PresentStart,
+    PresentEnd,
+    InputSample,
+    /// Flash, latency ping and out-of-band markers, which no report shows.
+    Other,
+}
+
+impl Kind {
+    /// The type `NV_LATENCY_MARKER_TYPE` numbers `number`.
+    fn of(number: u32) -> Self {
+        match number {
+            0 => Self::SimulationStart,
+            1 => Self::SimulationEnd,
+            2 => Self::RenderSubmitStart,
+            3 => Self::RenderSubmitEnd,
+            4 => Self::PresentStart,
+            5 => Self::PresentEnd,
+            6 => Self::InputSample,
+            _ => Self::Other,
+        }
+    }
+}
 
 /// What a `SetLatencyMarker` tells pacing.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,19 +83,24 @@ pub enum Marker {
     Other,
 }
 
-/// Reads a `SetLatencyMarker`'s parameters.
-pub fn marker(bytes: &[u8; MARKER_BYTES]) -> Marker {
+/// Reads a `SetLatencyMarker`'s parameters: its frame and type, None for
+/// a struct pacing does not know.
+pub fn read_marker(bytes: &[u8; MARKER_BYTES]) -> Option<(u64, Kind)> {
     let version = u32_at(bytes, 0);
     let size = (version & 0xffff) as usize;
     if version >> 16 != VERSION_1 || size < MARKER_BYTES {
-        return Marker::Other;
+        return None;
     }
     let mut frame = [0; 8];
     frame.copy_from_slice(&bytes[8..16]);
-    let frame = u64::from_le_bytes(frame);
-    match u32_at(bytes, 16) {
-        SIMULATION_START => Marker::Content { frame },
-        PRESENT_START => Marker::Present { frame },
+    Some((u64::from_le_bytes(frame), Kind::of(u32_at(bytes, 16))))
+}
+
+/// What a `SetLatencyMarker`'s parameters tell pacing.
+pub fn marker(bytes: &[u8; MARKER_BYTES]) -> Marker {
+    match read_marker(bytes) {
+        Some((frame, Kind::SimulationStart)) => Marker::Content { frame },
+        Some((frame, Kind::PresentStart)) => Marker::Present { frame },
         _ => Marker::Other,
     }
 }

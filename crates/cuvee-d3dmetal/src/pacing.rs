@@ -37,6 +37,7 @@
 pub mod decide;
 pub mod fifo;
 pub mod handoff;
+pub mod latency;
 pub mod lead;
 pub mod meter;
 pub mod presenter;
