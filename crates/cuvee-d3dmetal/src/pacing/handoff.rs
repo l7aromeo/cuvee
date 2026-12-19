@@ -1,10 +1,11 @@
-//! The batches frame generation starts, handed from the game's thread to
-//! the presenter's.
+//! The batches frame generation starts, handed to the presenter's thread.
 //!
-//! NGX's evaluate call, on the game's thread, knows each batch: its real
-//! frame and how many frames are generated before it. The presenter, on
-//! D3DMetal's thread, paces the presents that follow. Neither thread may
-//! wait for the other, so the hand-off is a bounded queue of atomics
+//! A batch's first interpolator encode, on D3DMetal's thread, knows the
+//! batch: its real frame and how many frames are generated before it, from
+//! NGX's evaluate call. The end of frame generation comes from the game's
+//! thread. The presenter, on D3DMetal's present thread, paces the presents
+//! that follow. No thread may wait for another, so the hand-off is a
+//! bounded queue of atomics
 //! (Vyukov's): a push or a take is a few atomic operations and never
 //! blocks. A push that finds the queue full is refused and counted, and
 //! the presenter treats the batches it missed as unknown.
@@ -19,7 +20,7 @@ pub const SLOTS: usize = 64;
 /// The most times a push tries for a place before it is refused: each
 /// retry means another thread's push took the place first, so as many as
 /// the queue has places is far past any number of threads that evaluate
-/// at once, and the game's thread does a bounded amount of work whatever
+/// at once, and a pushing thread does a bounded amount of work whatever
 /// happens.
 pub const MOST_TRIES: usize = SLOTS;
 
@@ -29,7 +30,7 @@ const ENDED: u64 = 0xff;
 /// Bits of the packed value that hold the count.
 const COUNT_BITS: u32 = 8;
 
-/// What the game's thread tells the presenter.
+/// What the presenter is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Batch {
     /// Real frame `frame`'s batch begins, with `generated` frames before
