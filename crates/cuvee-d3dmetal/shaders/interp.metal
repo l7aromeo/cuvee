@@ -7,8 +7,8 @@
 // 2. splat_index: the same landings; the source pixel whose depth won writes its index;
 // 3. resolve: per phase, blend the two candidates by t where their depths agree, else take the
 //    nearer, and write the scene colour straight into the phase's output (the output's format).
-//    Each candidate's colour is gathered: read bilinearly at the point its vector carries
-//    exactly onto the pixel, so the landing's rounding to a pixel stays out of the colour. It
+//    Each candidate's colour is gathered: read at the point its vector carries exactly onto the
+//    pixel (Catmull-Rom, clamped), so the landing's rounding to a pixel stays out of the colour. It
 //    empties the depth planes it read, so the next frame needs no clear pass, and leaves in the
 //    index planes only the winners it took;
 // 4. fill: only holes do work. Each takes the winners of the farthest valid pixel of the nearest
@@ -68,7 +68,8 @@ constant float kMissTol = 0.005f;
 /// one and a half 8-bit steps, so that a rounding of one step is not taken for UI.
 constant float kUiDifference = 1.5f / 255.0f;
 
-typedef texture2d<float, access::read> In;
+// Sources: read texel by texel, and colour also sampled by the filtering hardware (catmullRom).
+typedef texture2d<float, access::sample> In;
 typedef texture2d<float, access::read_write> Out;
 
 struct Frames {
@@ -84,29 +85,57 @@ static float phaseT(constant Args& a, uint i) { return i == 0 ? a.t0 : i == 1 ? 
 // HLSL's round, which the model follows: to nearest, ties to even.
 static int2 land(float2 p) { return int2(rint(p)); }
 
+// Catmull-Rom's weights for the four taps at -1, 0, 1 and 2 around a point f of the way from tap 0
+// to tap 1.
+static float4 catmullRomWeights(float f) {
+    float f2 = f * f, f3 = f * f * f;
+    return float4((-f3 + 2 * f2 - f) / 2, (3 * f3 - 5 * f2 + 2) / 2, (-3 * f3 + 4 * f2 + f) / 2, (f3 - f2) / 2);
+}
+
+// Catmull-Rom over the 4x4 around (x, y), a point inside the frame, taps past an edge taking the
+// edge's pixel; each channel clamped to the range of the 2x2 around the point. The model's
+// `catmull_rom` sums the 16 taps one by one; here each axis's two middle taps are one hardware
+// bilinear fetch at the point between them that their weights give, so 9 fetches do the 16 taps'
+// work, and the 2x2's 4 texels are read for the range.
+static float4 catmullRom(constant Args& a, In color, float x, float y) {
+    constexpr sampler linear(coord::pixel, address::clamp_to_edge, filter::linear);
+    int wi = int(a.width), hi = int(a.height);
+    float x0 = floor(x), y0 = floor(y);
+    float4 wx = catmullRomWeights(x - x0), wy = catmullRomWeights(y - y0);
+    // Texel centres sit at i + 0.5 in pixel coordinates.
+    float3 px = float3(x0 - 0.5f, x0 + wx.z / (wx.y + wx.z) + 0.5f, x0 + 2.5f);
+    float3 py = float3(y0 - 0.5f, y0 + wy.z / (wy.y + wy.z) + 0.5f, y0 + 2.5f);
+    float3 kx = float3(wx.x, wx.y + wx.z, wx.w), ky = float3(wy.x, wy.y + wy.z, wy.w);
+    float4 sum = float4(0);
+    for (int j = 0; j < 3; j++)
+        for (int i = 0; i < 3; i++) sum += color.sample(linear, float2(px[i], py[j])) * (kx[i] * ky[j]);
+    uint ix0 = uint(x0), iy0 = uint(y0), ix1 = uint(min(int(x0) + 1, wi - 1)), iy1 = uint(min(int(y0) + 1, hi - 1));
+    float4 c00 = color.read(uint2(ix0, iy0)), c10 = color.read(uint2(ix1, iy0));
+    float4 c01 = color.read(uint2(ix0, iy1)), c11 = color.read(uint2(ix1, iy1));
+    return clamp(sum, min(min(c00, c10), min(c01, c11)), max(max(c00, c10), max(c01, c11)));
+}
+
 // The colour of source pixel `winner` at the point its vector v carries exactly onto q (`along`
-// of the way, as in the landing), read bilinearly from `color`. With ownSurface (the fill),
-// texels whose depth is not the winner's surface (zw, its depth key as the splat kept it) are
-// left out and the rest weighted anew; with none left, the winner's own texel. The model's
-// `gather` says why, and does the same in the same order.
+// of the way, as in the landing): Catmull-Rom, or with ownSurface (the fill) bilinear, texels
+// whose depth is not the winner's surface (zw, its depth key as the splat kept it) left out and
+// the rest weighted anew, with none left the winner's own texel. The model's `gather` says why,
+// and does the same in the same order.
 static float4 gather(constant Args& a, In color, In depth, uint winner, float2 v, float along, float zw, uint2 q,
                      bool ownSurface) {
     int wi = int(a.width), hi = int(a.height);
     float x = clamp(float(q.x) - v.x * along, 0.0f, float(wi - 1));
     float y = clamp(float(q.y) - v.y * along, 0.0f, float(hi - 1));
+    if (!ownSurface) return catmullRom(a, color, x, y);
     // The read is inside the frame, so the pixel at or before it is too; the one after it stops at
     // the last.
     int x0 = int(floor(x)), y0 = int(floor(y));
     int x1 = min(x0 + 1, wi - 1), y1 = min(y0 + 1, hi - 1);
     float fx = x - float(x0), fy = y - float(y0);
     uint2 t00 = uint2(x0, y0), t10 = uint2(x1, y0), t01 = uint2(x0, y1), t11 = uint2(x1, y1);
-    float4 same = float4(1);
-    if (ownSurface) {
-        float4 z = float4(depth.read(t00).r, depth.read(t10).r, depth.read(t01).r, depth.read(t11).r);
-        if (a.depthInverted != 0) z = 1.0f - z;
-        // A tap counts with its bilinear weight where it is the winner's surface, else with none.
-        same = select(float4(0), float4(1), abs(z - zw) <= a.depthTol * max(z, float4(zw)));
-    }
+    float4 z = float4(depth.read(t00).r, depth.read(t10).r, depth.read(t01).r, depth.read(t11).r);
+    if (a.depthInverted != 0) z = 1.0f - z;
+    // A tap counts with its bilinear weight where it is the winner's surface, else with none.
+    float4 same = select(float4(0), float4(1), abs(z - zw) <= a.depthTol * max(z, float4(zw)));
     float4 w = float4((1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy) * same;
     float4 sum = color.read(t00) * w.x;
     sum += color.read(t10) * w.y;

@@ -259,18 +259,22 @@ impl Model<'_> {
 
     /// `gather`: the colour of source pixel `winner` (of the newest frame,
     /// or the previous one) at the point its vector carries exactly onto q in
-    /// phase t, read bilinearly. Reading at the exact point, not the
-    /// winner's centre, keeps the landing's rounding to a pixel out of the
-    /// colour.
+    /// phase t. Reading at the exact point, not the winner's centre, keeps
+    /// the landing's rounding to a pixel out of the colour.
     ///
-    /// With `own_surface`, texels whose depth is not the winner's surface
-    /// are left out and the rest weighted anew; with none left, the winner's
-    /// own texel. A fill needs it: it reads a neighbour's winner at the
-    /// hole's place, which in that frame may be the surface that covered the
-    /// hole. A resolved pixel's winner lands on it, so its taps are the
-    /// winner's own neighbourhood, and taps across an edge count: a game's
-    /// edges are anti-aliased in colour though its depth is one sample a
-    /// pixel, so a real frame's edge pixels mix both surfaces too.
+    /// A resolved pixel's winner lands on it, so the read is in the winner's
+    /// own neighbourhood: Catmull-Rom over its 4x4, which keeps texture as
+    /// sharp as the frame's where bilinear would soften it, clamped to the
+    /// range of the 2x2 around the point so that an edge does not ring.
+    /// Taps across an edge count: a game's edges are anti-aliased in colour
+    /// though its depth is one sample a pixel, so a real frame's edge pixels
+    /// mix both surfaces too.
+    ///
+    /// With `own_surface` (a fill) the read is bilinear and leaves out
+    /// texels whose depth is not the winner's surface, the rest weighted
+    /// anew; with none left, the winner's own texel. A fill reads a
+    /// neighbour's winner at the hole's place, which in that frame may be
+    /// the surface that covered the hole.
     fn gather(
         &self,
         from_current: bool,
@@ -292,6 +296,9 @@ impl Model<'_> {
         let (w, h) = (self.args.width as i32, self.args.height as i32);
         let x = (q[0] as f32 - v[0] * along).clamp(0.0, (w - 1) as f32);
         let y = (q[1] as f32 - v[1] * along).clamp(0.0, (h - 1) as f32);
+        if !own_surface {
+            return self.catmull_rom(frame, x, y);
+        }
         // The read is inside the frame, so the pixel at or before it is too;
         // the one after it stops at the last.
         let (x0, y0) = (x.floor() as i32, y.floor() as i32);
@@ -308,7 +315,7 @@ impl Model<'_> {
         for (p, wt) in taps {
             let i = self.lin(p);
             let z = self.key(frame.depth[i]);
-            if !own_surface || (z - zw).abs() <= self.args.depth_tolerance * z.max(zw) {
+            if (z - zw).abs() <= self.args.depth_tolerance * z.max(zw) {
                 let c = unorm(frame.colour[i]);
                 for (acc, c) in sum.iter_mut().zip(c) {
                     *acc += c * wt;
@@ -321,6 +328,39 @@ impl Model<'_> {
         } else {
             unorm(frame.colour[winner])
         }
+    }
+
+    /// Catmull-Rom over the 4x4 around (x, y), a point inside the frame,
+    /// taps past an edge taking the edge's pixel; each channel clamped to
+    /// the range of the 2x2 around the point. The kernels sum in the same
+    /// order.
+    fn catmull_rom(&self, frame: &Frame, x: f32, y: f32) -> [f32; 4] {
+        let (w, h) = (self.args.width as i32, self.args.height as i32);
+        let (x0, y0) = (x.floor() as i32, y.floor() as i32);
+        let (wx, wy) = (
+            catmull_rom_weights(x - x0 as f32),
+            catmull_rom_weights(y - y0 as f32),
+        );
+        let mut sum = [0.0f32; 4];
+        let (mut lo, mut hi) = ([f32::INFINITY; 4], [f32::NEG_INFINITY; 4]);
+        for (j, wy) in wy.into_iter().enumerate() {
+            let ty = (y0 + j as i32 - 1).clamp(0, h - 1);
+            for (i, wx) in wx.into_iter().enumerate() {
+                let tx = (x0 + i as i32 - 1).clamp(0, w - 1);
+                let c = unorm(frame.colour[self.lin([tx, ty])]);
+                let wt = wx * wy;
+                for (acc, c) in sum.iter_mut().zip(c) {
+                    *acc += c * wt;
+                }
+                if (1..=2).contains(&i) && (1..=2).contains(&j) {
+                    for ((lo, hi), c) in lo.iter_mut().zip(hi.iter_mut()).zip(c) {
+                        *lo = lo.min(c);
+                        *hi = hi.max(c);
+                    }
+                }
+            }
+        }
+        [0, 1, 2, 3].map(|k| sum[k].clamp(lo[k], hi[k]))
     }
 
     /// The colour of a pixel q that takes `kept`'s winners in phase t: both
@@ -485,6 +525,18 @@ fn store(c: [f32; 4]) -> [u8; 4] {
 /// The kernels' blend: x + s * (y - x), written out as the kernels do.
 fn lerp(x: [f32; 4], y: [f32; 4], s: f32) -> [f32; 4] {
     [0, 1, 2, 3].map(|i| x[i] + s * (y[i] - x[i]))
+}
+
+/// Catmull-Rom's weights for the four taps at -1, 0, 1 and 2 around a
+/// point f of the way from tap 0 to tap 1.
+fn catmull_rom_weights(f: f32) -> [f32; 4] {
+    let (f2, f3) = (f * f, f * f * f);
+    [
+        (-f3 + 2.0 * f2 - f) / 2.0,
+        (3.0 * f3 - 5.0 * f2 + 2.0) / 2.0,
+        (-3.0 * f3 + 4.0 * f2 + f) / 2.0,
+        (f3 - f2) / 2.0,
+    ]
 }
 
 #[cfg(test)]
@@ -730,7 +782,8 @@ mod tests {
     fn landings_round_halves_to_even() {
         // From x = 4 back by 3 at t = 0.5 lands at 2.5, which rounds to 2,
         // not 3 as rounding halves away from zero would. Pixel 2 reads the
-        // red pixel at 3.5, half-way to its black neighbour.
+        // red pixel at 3.5, half-way to its black neighbour: Catmull-Rom
+        // gives the two middle taps 9/16 each, the outer ones -1/16.
         let previous = flat([0, 0, 0, 255], FAR);
         let mut current = flat([0, 0, 0, 255], FAR);
         current.colour[at(4, 2)] = [255, 0, 0, 255];
@@ -739,7 +792,7 @@ mod tests {
         let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
         assert_eq!(
             (p.texels[at(2, 2)], p.source[at(2, 2)]),
-            ([128, 0, 0, 255], Source::Current)
+            ([143, 0, 0, 255], Source::Current)
         );
         assert_eq!(p.texels[at(3, 2)], [0, 0, 0, 255]);
     }
@@ -894,23 +947,48 @@ mod tests {
         (make([0.0, 0.0]), make(pan))
     }
 
-    /// The bilinear reading of a frame's red at (x, y), clamped to the
-    /// frame: each pixel weighted by its tent, 1 at its centre and 0 a
-    /// pixel away.
-    fn tent(frame: &Frame, w: u32, h: u32, x: f32, y: f32) -> f32 {
-        let (x, y) = (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32));
-        let mut sum = 0.0;
-        for j in 0..h {
-            for i in 0..w {
-                let weight =
-                    (1.0 - (x - i as f32).abs()).max(0.0) * (1.0 - (y - j as f32).abs()).max(0.0);
-                sum += weight * f32::from(frame.colour[(j * w + i) as usize][0]);
-            }
+    /// Keys' cubic kernel with a = -1/2 (Catmull-Rom) at distance d.
+    fn keys(d: f32) -> f32 {
+        let d = d.abs();
+        if d <= 1.0 {
+            1.5 * d * d * d - 2.5 * d * d + 1.0
+        } else if d < 2.0 {
+            -0.5 * d * d * d + 2.5 * d * d - 4.0 * d + 2.0
+        } else {
+            0.0
         }
-        sum
     }
 
-    /// Checks every blended pixel of a panned pair against the tent reading
+    /// The Catmull-Rom reading of a frame's red at (x, y), clamped to the
+    /// frame: the 16 pixels nearest weighted by the kernel at their
+    /// distance, a pixel past the edge standing in for the edge's; then
+    /// clamped to the 4 nearest pixels' range.
+    fn cubic(frame: &Frame, w: u32, h: u32, x: f32, y: f32) -> f32 {
+        let (x, y) = (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32));
+        let red = |i: f32, j: f32| {
+            let (i, j) = (i.clamp(0.0, (w - 1) as f32), j.clamp(0.0, (h - 1) as f32));
+            f32::from(frame.colour[(j as u32 * w + i as u32) as usize][0])
+        };
+        let (bx, by) = (x.floor(), y.floor());
+        let mut sum = 0.0;
+        for j in -1..=2 {
+            for i in -1..=2 {
+                let (px, py) = (bx + i as f32, by + j as f32);
+                sum += keys(x - px) * keys(y - py) * red(px, py);
+            }
+        }
+        let near = [
+            red(bx, by),
+            red(bx + 1.0, by),
+            red(bx, by + 1.0),
+            red(bx + 1.0, by + 1.0),
+        ];
+        let lo = near.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = near.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        sum.clamp(lo, hi)
+    }
+
+    /// Checks every blended pixel of a panned pair against the cubic reading
     /// of each frame where the pan carries it, and returns how many of
     /// those reads fell past the right and the bottom edge.
     fn check_pan(w: u32, h: u32, pan: [f32; 2], scene: impl Fn(f32, f32) -> u8) -> [usize; 2] {
@@ -934,8 +1012,8 @@ mod tests {
                     let (cx, cy) = (x + pan[0] * (1.0 - t), y + pan[1] * (1.0 - t));
                     past[0] += usize::from(cx > (w - 1) as f32);
                     past[1] += usize::from(cy > (h - 1) as f32);
-                    let from_previous = tent(&previous, w, h, px, py);
-                    let exact = from_previous + t * (tent(&current, w, h, cx, cy) - from_previous);
+                    let from_previous = cubic(&previous, w, h, px, py);
+                    let exact = from_previous + t * (cubic(&current, w, h, cx, cy) - from_previous);
                     let made = f32::from(phase.texels[i][0]);
                     assert!(
                         (made - exact).abs() <= 1.0,
@@ -945,6 +1023,98 @@ mod tests {
             }
         }
         past
+    }
+
+    #[test]
+    fn a_read_between_pixels_follows_a_curve_exactly() {
+        // A quadratic row (10x² + 5) panned by part of a pixel: each phase
+        // reads between pixels, where bilinear misses the curve by up to 2.5
+        // steps and Catmull-Rom, exact on quadratics, by none (the half a
+        // step the row's rounding leaves aside). Only blended pixels whose
+        // reads have all four taps inside the row are checked; holes are
+        // the fill's.
+        let (w, pan) = (6, 0.8);
+        let (previous, current) = panned_2d(w, 1, [pan, 0.0], |x, _| {
+            (10.0 * x * x + 5.0).clamp(0.0, 255.0).round() as u8
+        });
+        let t = [0.25, 0.5, 0.75];
+        let args = Args {
+            width: w,
+            height: 1,
+            ..args(&t)
+        };
+        let mut checked = 0;
+        for (phase, t) in generate(&previous, &current, None, &args).iter().zip(t) {
+            for x in 2..w - 2 {
+                let i = x as usize;
+                if phase.source[i] != Source::Blend {
+                    continue;
+                }
+                let at = x as f32 - pan * t;
+                let exact = 10.0 * at * at + 5.0;
+                let made = f32::from(phase.texels[i][0]);
+                assert!(
+                    (made - exact).abs() <= 1.0,
+                    "t {t} x {x}: {made} for {exact}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 4, "{checked} pixels checked");
+    }
+
+    #[test]
+    fn a_read_at_a_hard_edge_does_not_ring() {
+        // A step from 200 to 50 panned by part of a pixel. Catmull-Rom's
+        // outer taps would push a read next to the step past either side
+        // (to 209 at half-way); clamped to the 2x2 around the read, every
+        // pixel stays between the two.
+        let (previous, current) = panned(2.6, |x| {
+            if x < 4.5 {
+                ([200, 200, 200, 255], FAR)
+            } else {
+                ([50, 50, 50, 255], FAR)
+            }
+        });
+        for phase in generate(&previous, &current, None, &args(&[0.25, 0.5, 0.75])) {
+            for (i, texel) in phase.texels.iter().enumerate() {
+                assert!(
+                    (50..=200).contains(&texel[0]),
+                    "pixel {i}: {} rings past the step",
+                    texel[0]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_clamp_takes_its_range_from_the_2x2_alone() {
+        // A read at (2.5, 1) of a grey frame: on its own row the outer taps
+        // are 200, pulling Catmull-Rom down to 87.5 between the two 100s,
+        // and above it sit two 0s that carry no weight on this row. The 2x2
+        // around the read is all 100, so the read is 100; a range taken
+        // from the 4x4's middle rows and columns would reach 0 to 200 and
+        // let 87.5 through.
+        let (w, h) = (6, 4);
+        let mut frame = Frame {
+            colour: vec![[100, 100, 100, 255]; w * h],
+            depth: vec![FAR; w * h],
+            motion: vec![[0.0, 0.0]; w * h],
+        };
+        for (x, y, v) in [(1, 1, 200), (4, 1, 200), (2, 0, 0), (3, 0, 0)] {
+            frame.colour[y * w + x] = [v, v, v, 255];
+        }
+        let args = Args {
+            width: w as u32,
+            height: h as u32,
+            ..args(&[0.5])
+        };
+        let model = Model {
+            args: &args,
+            previous: &frame,
+            current: &frame,
+        };
+        assert_eq!(model.catmull_rom(&frame, 2.5, 1.0)[0], 100.0 / 255.0);
     }
 
     #[test]
