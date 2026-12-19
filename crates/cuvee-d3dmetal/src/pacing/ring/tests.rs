@@ -62,13 +62,13 @@ fn vsync_adds_the_latencys_queued_presents_within_the_most() {
 fn a_need_past_the_most_slots_is_refused() {
     let mut r = Ring::default();
     assert_eq!(
-        r.fit(QHD, need(9), 0.0),
-        Err(Refused::TooMany { slots: 10 })
+        r.fit(QHD, need(9), 0.0).map_err(|e| e.why),
+        Err(Why::TooMany { slots: 10 })
     );
     assert!(r.is_empty(), "nothing is allocated");
     assert_eq!(
-        r.fit(QHD, need(u32::MAX), 0.0),
-        Err(Refused::TooMany {
+        r.fit(QHD, need(u32::MAX), 0.0).map_err(|e| e.why),
+        Err(Why::TooMany {
             slots: u32::MAX as usize + 1
         })
     );
@@ -96,8 +96,8 @@ fn eight_x_at_4k_hdr_fits_the_memory_limit_and_a_larger_screen_does_not() {
     };
     let bytes = wider.slot_bytes() * 9;
     assert_eq!(
-        r.fit(wider, need(8), 1.0),
-        Err(Refused::TooLarge { slots: 9, bytes })
+        r.fit(wider, need(8), 1.0).map_err(|e| e.why),
+        Err(Why::TooLarge { slots: 9, bytes })
     );
     assert_eq!(r.shape(), Some(uhd_hdr), "the ring is kept for its frames");
     // At 2x the same screen fits.
@@ -391,4 +391,62 @@ fn a_full_ring_waits_up_to_core_animations_limit_with_vsync_else_one_refresh() {
     assert_eq!(full_wait(true, None), SYNCED_WAIT);
     assert_eq!(full_wait(false, Some(1.0 / 144.0)), 1.0 / 144.0);
     assert_eq!(full_wait(false, None), crate::pacing::UNKNOWN_REFRESH);
+}
+
+#[test]
+fn a_refusal_is_news_once_until_the_ring_fits_again() {
+    let wider = Shape {
+        width: 5120,
+        height: 2880,
+        format: RGBA16_FLOAT,
+    };
+    let mut r = built(1);
+    let news = |r: &mut Ring, shape, frames, t| r.fit(shape, need(frames), t).err().map(|e| e.news);
+    assert_eq!(news(&mut r, wider, 8, 1.0), Some(true));
+    for frame in 0..100 {
+        assert_eq!(
+            news(&mut r, wider, 8, 1.0 + f64::from(frame) / 144.0),
+            Some(false),
+            "frame {frame}"
+        );
+    }
+    // Another need or shape refused is news again.
+    assert_eq!(news(&mut r, wider, 7, 2.0), Some(true));
+    assert_eq!(news(&mut r, QHD, 9, 2.1), Some(true));
+    assert_eq!(news(&mut r, QHD, 9, 2.2), Some(false));
+    // Once the ring fits, the same refusal is news again.
+    assert!(r.fit(QHD, need(1), 3.0).is_ok());
+    assert_eq!(news(&mut r, QHD, 9, 3.1), Some(true));
+}
+
+#[test]
+fn steady_frames_at_a_smaller_need_shrink_the_ring_within_the_hold_and_a_batch() {
+    // 4x, then steady 2x at a 72 base: each batch's two frames take the
+    // lowest slots, and the frame shown last waits into the next batch.
+    let batch = 1.0 / 72.0;
+    let mut r = built(4);
+    let mut waiting: Vec<Use> = Vec::new();
+    let mut shrunk = None;
+    for b in 0..1000 {
+        let t = f64::from(b) * batch;
+        if let Ok(Change::Shrunk { to, .. }) = r.fit(QHD, need(2), t) {
+            shrunk = Some((t, to));
+            break;
+        }
+        let frames: Vec<Use> = (0..2).filter_map(|_| r.take()).collect();
+        assert_eq!(frames.len(), 2, "batch {b}");
+        for f in waiting.drain(..) {
+            r.free(f);
+        }
+        for &f in &frames {
+            assert!(r.presented(f));
+        }
+        r.free(frames[0]);
+        waiting.push(frames[1]);
+    }
+    let Some((t, to)) = shrunk else {
+        panic!("steady 2x never shrank a 4x ring");
+    };
+    assert_eq!(to, need(2).slots());
+    assert!(t <= SHRINK_HOLD + batch, "shrank at {t} s");
 }

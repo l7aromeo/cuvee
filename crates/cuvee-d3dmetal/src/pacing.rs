@@ -14,6 +14,11 @@
 //! ([`presenter`]) takes a drawable of Core Animation's, copies the frame
 //! in and presents it at once.
 //!
+//! The ring holds at most [`ring::MOST_RING_BYTES`], about 600 MB: 8x at
+//! 4K HDR. A layer that would need more gets Core Animation's own
+//! drawables, and pacing turns itself off for it, frames shown as they
+//! come, until the need fits again; the trace says so once.
+//!
 //! Everything here is safe code on values: times in seconds on the host
 //! clock, slot numbers, pixel formats by their `MTLPixelFormat` values.
 //! `cuvee-d3dmetal-shim` owns the textures, events, drawables and the

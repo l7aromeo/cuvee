@@ -12,7 +12,9 @@
 //! Size: one slot per frame of a batch plus one being shown, more with
 //! vsync for the frame latency's queued presents, between [`FEWEST_SLOTS`]
 //! and [`MOST_SLOTS`], within [`MOST_RING_BYTES`]. A larger need is
-//! refused, and the layer's own drawables are handed out instead. The
+//! refused: the layer's own drawables are handed out instead, so pacing
+//! turns itself off for that layer (frames are shown as they come) until
+//! the need fits again, and the refusal is told once, not every frame. The
 //! ring grows at once and shrinks only after a smaller need has held for
 //! [`SHRINK_HOLD`], by its last slots once they hold no frame: dynamic
 //! frame generation changes the count every batch or few, so a ring that
@@ -113,11 +115,21 @@ impl Need {
 
 /// Why no ring fits a need: the layer's own drawables are handed out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused {
+pub enum Why {
     /// More slots than [`MOST_SLOTS`].
     TooMany { slots: usize },
     /// More memory than [`MOST_RING_BYTES`].
     TooLarge { slots: usize, bytes: u64 },
+}
+
+/// A need no ring fits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub why: Why,
+    /// Whether this refusal is news: the first since the ring last fitted,
+    /// or for another shape or need. Only news is traced, so a refused
+    /// layer makes one line, not one a frame.
+    pub news: bool,
 }
 
 /// What a fit changed, for the shim to make or release textures.
@@ -206,6 +218,8 @@ pub struct Ring {
     slots: Vec<Slot>,
     generation: u64,
     shrink: Option<Shrink>,
+    /// The last refusal, while no fit has succeeded since.
+    refused: Option<(Shape, Why)>,
 }
 
 impl Ring {
@@ -216,16 +230,23 @@ impl Ring {
     /// is for the frames it holds.
     pub fn fit(&mut self, shape: Shape, need: Need, now: f64) -> Result<Change, Refused> {
         let wanted = need.slots();
-        if wanted > MOST_SLOTS {
-            return Err(Refused::TooMany { slots: wanted });
-        }
         let bytes = shape.slot_bytes().saturating_mul(wanted as u64);
-        if bytes > MOST_RING_BYTES {
-            return Err(Refused::TooLarge {
+        let why = if wanted > MOST_SLOTS {
+            Some(Why::TooMany { slots: wanted })
+        } else if bytes > MOST_RING_BYTES {
+            Some(Why::TooLarge {
                 slots: wanted,
                 bytes,
-            });
+            })
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            let news = self.refused != Some((shape, why));
+            self.refused = Some((shape, why));
+            return Err(Refused { why, news });
         }
+        self.refused = None;
         let have = self.slots.len();
         if self.shape != Some(shape) || have == 0 {
             self.shape = Some(shape);
