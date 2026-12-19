@@ -2,10 +2,14 @@
 //! what became of every frame D3DMetal presented, for measuring pacing
 //! and for bug reports. Off, and free, without the variable.
 //!
+//! - `H <t> <held>`: a ring drawable handed out at `t`, the game held
+//!   `held` seconds for its slot;
 //! - `D <t> <ring drawable> r`: D3DMetal presented a ring drawable;
-//! - `R <ring drawable> <P|A> <at> <index> <generated>`: copied at once
-//!   (P) or scheduled to be copied at `at` (A), as the frame `index` of a
-//!   batch of `generated` and its real frame;
+//! - `G <t> <frame> <generated>`: real frame `frame`'s batch began, with
+//!   `generated` frames before it (frame 0: not named);
+//! - `R <ring drawable> <P|A> <at> <index> <generated> <frame>`: copied at
+//!   once (P) or scheduled to be copied at `at` (A), as the frame `index`
+//!   of real frame `frame`'s batch of `generated` and its real frame;
 //! - `C <t> <ring drawable> <real drawable> <slot>`: copied into a real
 //!   drawable of Core Animation's, whose present and shown time follow.
 //!
@@ -55,6 +59,20 @@ fn on() -> bool {
     matches!(FILE.get(), Some(Some(_)))
 }
 
+/// Real frame `frame`'s batch began at `t`.
+pub(super) fn batch(t: f64, frame: u64, generated: u32) {
+    if on() {
+        write(format_args!("G {t:.7} {frame} {generated}"));
+    }
+}
+
+/// A ring drawable was handed out at `t` after `held` seconds of waiting.
+pub(super) fn held(t: f64, held: f64) {
+    if on() {
+        write(format_args!("H {t:.7} {held:.7}"));
+    }
+}
+
 /// D3DMetal presented `ring` at `t`.
 pub(super) fn present(t: f64, ring: *const c_void) {
     if on() {
@@ -72,8 +90,8 @@ pub(super) fn decided(ring: *const c_void, now: f64, fate: Fate, decision: Decis
         Fate::CopyAt { copy_at, .. } => ('A', copy_at),
     };
     write(format_args!(
-        "R {ring:p} {what} {at:.7} {} {}",
-        decision.index, decision.generated
+        "R {ring:p} {what} {at:.7} {} {} {}",
+        decision.index, decision.generated, decision.frame
     ));
 }
 

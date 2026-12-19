@@ -8,6 +8,7 @@ fn decision(what: What, real: bool) -> Decision {
         real,
         index: 1,
         generated: 1,
+        frame: 1,
     }
 }
 

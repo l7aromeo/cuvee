@@ -11,8 +11,9 @@
 //!   runs;
 //! - have the frame generator wait for the GPU and let go of its
 //!   generators before a feature is released or NGX shuts down;
-//! - tell pacing of each batch a real frame's first evaluation begins,
-//!   and that frame generation ended with a release or a shutdown.
+//! - note with each evaluation the real frame the game is presenting, for
+//!   pacing to learn of each batch at its first encode, and tell pacing
+//!   that frame generation ended with a release or a shutdown.
 //!
 //! The parameters are D3DMetal's own objects. Their methods are reached
 //! through D3DMetal's exported names, never their vtables, which a bottle's
@@ -24,7 +25,6 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cuvee_d3dmetal::mfg::layer::Call;
 use cuvee_d3dmetal::mfg::ngx::{Ticket, Waiting, key, succeeded};
-use cuvee_d3dmetal::pacing::handoff::batch_of;
 
 use crate::{apple, interpolator, log, pacing};
 
@@ -163,6 +163,7 @@ fn call(params: *const c_void) -> Call {
         index: number(params, key::MULTI_FRAME_INDEX),
         mvec_jittered: number(params, key::MVEC_JITTERED).map(|jittered| jittered != 0),
         reset: number(params, key::RESET).is_some_and(|reset| reset != 0),
+        frame: pacing::presenting(),
     }
 }
 
@@ -211,17 +212,13 @@ windows! {
         let Some(evaluate) = functions().evaluate else {
             return FAIL;
         };
-        let asked = (interpolator::on() && !params.is_null()).then(|| call(params));
-        let queued = asked.and_then(queue);
+        let queued = (interpolator::on() && !params.is_null())
+            .then(|| call(params))
+            .and_then(queue);
         // SAFETY: D3DMetal's function, given what the caller gave.
         let result = unsafe { evaluate(list, handle, params, callback) };
         if let (Some(ticket), false) = (queued, succeeded(result)) {
             waiting().withdraw(ticket);
-        }
-        if let (Some(asked), true) = (asked, succeeded(result))
-            && let Some(generated) = batch_of(asked.count, asked.index)
-        {
-            pacing::batch(generated);
         }
         result
     }

@@ -189,16 +189,23 @@ impl State {
     }
 }
 
-/// A batch begins with `generated` frames before its real frame: called
-/// once the real frame's first evaluation succeeded. Its real frame is the
-/// one the game's last `PRESENT_START` named, as NGX evaluates inside the
-/// game's present; 0 (no content time) before any.
-pub(crate) fn batch(generated: u32) {
+/// Real frame `frame`'s batch begins, with `generated` frames before it:
+/// called at its first interpolator encode, on D3DMetal's thread, so after
+/// the presents of the batch before and ahead of this batch's own. A frame
+/// of None (the game named none) has no content time.
+pub(crate) fn batch(frame: Option<u64>, generated: u32) {
     if !ON.load(Ordering::Relaxed) {
         return;
     }
-    let frame = reflex::presenting().unwrap_or(0);
+    let frame = frame.unwrap_or(0);
+    events::batch(clock::now(), frame, generated);
     BATCHES.push(Batch::Begins { frame, generated });
+}
+
+/// The real frame the game is presenting (its last `PRESENT_START`), once
+/// it has said and while pacing reads its markers.
+pub(crate) fn presenting() -> Option<u64> {
+    reflex::presenting()
 }
 
 /// Frame generation stopped: its feature was released, or NGX shut down.
@@ -321,7 +328,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
         }
     }
     let held = l.pacer.holds() || l.pacer.interval() >= 1;
-    let deadline = now + full_wait(held, screen);
+    let (asked, deadline) = (now, now + full_wait(held, screen));
     loop {
         let now = clock::now();
         let l = state.layer(key)?;
@@ -330,6 +337,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
             && let Some(used) = l.ring.take()
         {
             if let Some(drawable) = slot_drawable(l, layer, used, shape) {
+                events::held(now, now - asked);
                 return Some(drawable);
             }
             // A slot without its texture: let it go, and show the frame

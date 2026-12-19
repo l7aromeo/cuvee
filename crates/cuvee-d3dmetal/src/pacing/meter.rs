@@ -64,6 +64,8 @@ pub struct Decision {
     pub index: u32,
     /// The batch's generated frames.
     pub generated: u32,
+    /// The batch's real frame (its `SIMULATION_START` frame id), 0 for none.
+    pub frame: u64,
 }
 
 /// The meter of one swap chain.
@@ -83,6 +85,8 @@ pub struct Meter {
     /// Content times of the batch before and of this batch's real frame.
     previous: Option<f64>,
     current: Option<f64>,
+    /// This batch's real frame, 0 for none.
+    frame: u64,
     generated: u32,
     /// The count the lead limit is taken from: the larger of this batch's
     /// and the one before.
@@ -113,6 +117,7 @@ impl Default for Meter {
             delay: 0.0,
             previous: None,
             current: None,
+            frame: 0,
             generated: 0,
             lead_count: 0,
             seen: 0,
@@ -239,6 +244,7 @@ impl Meter {
     /// it, as the generator makes them; None (generation not known) passes
     /// the batch through.
     pub fn batch(&mut self, frame: u64, generated: Option<u32>) {
+        self.frame = frame;
         self.previous = self.current;
         self.current = self.times.get(&frame).copied();
         let count = generated.unwrap_or(0);
@@ -296,6 +302,7 @@ impl Meter {
             real: self.seen == self.generated + 1,
             index: self.seen,
             generated: self.generated,
+            frame: self.frame,
         }
     }
 
@@ -306,11 +313,13 @@ impl Meter {
         let index = self.seen;
         let generated = self.generated;
         let real = index == generated + 1;
+        let frame = self.frame;
         let decision = |what| Decision {
             what,
             real,
             index,
             generated,
+            frame,
         };
         let (Some(anchor), Some(previous), Some(current)) =
             (self.anchor, self.previous, self.current)

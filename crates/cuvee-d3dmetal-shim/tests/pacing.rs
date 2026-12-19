@@ -161,6 +161,9 @@ fn present(drawable: &AnyObject) {
     let () = unsafe { msg_send![drawable, present] };
 }
 
+/// The real frame a test's batch names: any id the game could give.
+const BATCH_FRAME: u64 = 7;
+
 /// A test's events file, in a scratch folder removed with it.
 fn events_file() -> (impl Sized, std::path::PathBuf) {
     let folder = cuvee_core::testing::tempdir();
@@ -201,10 +204,20 @@ fn paced_frames_cycle_through_the_ring_without_losing_a_slot() {
             }
         });
     }
+    // Each drawable handed out is an H with the time the game was held.
     // Each present is a D, its decision an R and its copy-out a C, in that
     // order and with times that never go back.
     let text = std::fs::read_to_string(&events).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
+    let (held, lines): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.starts_with("H "));
+    assert_eq!(held.len(), FRAMES, "{text}");
+    assert!(
+        held.iter().all(|h| h
+            .split(' ')
+            .nth(2)
+            .and_then(|s| s.parse::<f64>().ok())
+            .is_some_and(|s| s >= 0.0)),
+        "{text}"
+    );
     assert_eq!(lines.len(), 3 * presented.len(), "{text}");
     let mut last = 0.0;
     for (n, (ring, three)) in presented.iter().zip(lines.chunks(3)).enumerate() {
@@ -246,13 +259,15 @@ fn paced_frames_cycle_through_the_ring_without_losing_a_slot() {
 }
 
 /// A batch frame generation begins reaches the pacer, which then says why
-/// it still passes frames through: off screen, no refresh is known.
+/// it still passes frames through (off screen, no refresh is known), and
+/// the events name the batch and each present's place in it.
 #[test]
 fn a_batch_reaches_the_pacer() {
     let Some((device, queue)) = gpu() else {
         return;
     };
-    start(None);
+    let (_folder, events) = events_file();
+    start_with_events(&events);
     let layer = layer(&device);
     let next = |layer: &CAMetalLayer| {
         autoreleasepool(|_| {
@@ -271,12 +286,37 @@ fn a_batch_reaches_the_pacer() {
         "{:#?}",
         log::lines()
     );
-    pacing::batch(3);
+    pacing::batch(Some(BATCH_FRAME), 3);
     next(&layer);
     assert!(
         said("pacing passes frames through: the screen has no fixed refresh known"),
         "{:#?}",
         log::lines()
+    );
+    // Before the batch: no frame, no count. Then the batch, and its first
+    // present at place 1 of 3 generated, of its real frame.
+    let text = std::fs::read_to_string(&events).unwrap_or_default();
+    let kinds: Vec<Vec<&str>> = text
+        .lines()
+        .map(|l| l.split(' ').collect())
+        .filter(|f: &Vec<&str>| !["D", "C", "H"].contains(&f[0]))
+        .collect();
+    let frame = BATCH_FRAME.to_string();
+    assert_eq!(kinds.len(), 3, "{text}");
+    assert_eq!(
+        (kinds[0][0], &kinds[0][4..]),
+        ("R", &["1", "0", "0"][..]),
+        "{text}"
+    );
+    assert_eq!(
+        (kinds[1][0], kinds[1][2], kinds[1][3]),
+        ("G", frame.as_str(), "3"),
+        "{text}"
+    );
+    assert_eq!(
+        (kinds[2][0], &kinds[2][4..]),
+        ("R", &["1", "3", frame.as_str()][..]),
+        "{text}"
     );
 }
 

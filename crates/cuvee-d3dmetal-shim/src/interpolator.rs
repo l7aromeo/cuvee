@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use cuvee_d3dmetal::mfg::layer::{self, Answer, Backend, Call, Layer};
 use cuvee_d3dmetal::mfg::trace::{self, Described, Event, Trace};
 use cuvee_d3dmetal::mfg::{Inputs, Refusal, Texture};
+use cuvee_d3dmetal::pacing::handoff::batch_of;
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
@@ -37,7 +38,7 @@ use objc2_metal_fx::{MTL4FXFrameInterpolator, MTLFXFrameInterpolatorBase};
 
 use crate::generator::{self, Frame, Generator, Kernels, Object, compute_encoder};
 use crate::marker::Marker;
-use crate::{log, ngx};
+use crate::{log, ngx, pacing};
 
 /// Whether the frame generator is on: `CUVEE_MFG=1` in the environment and
 /// both methods replaced. Off, the library changes nothing of NGX's or
@@ -186,7 +187,14 @@ unsafe extern "C-unwind" fn encode(
     selector: Sel,
     command_buffer: &ProtocolObject<dyn MTL4CommandBuffer>,
 ) {
-    let answer = match ngx::take() {
+    let call = ngx::take();
+    // A batch's first encode: D3DMetal presents its frames after it.
+    if let Some(call) = call
+        && let Some(generated) = batch_of(call.count, call.index)
+    {
+        pacing::batch(call.frame, generated);
+    }
+    let answer = match call {
         Some(call) if on() => {
             let mut state = lock();
             let state = state.get_or_insert_with(State::default);
