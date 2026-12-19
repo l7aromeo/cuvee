@@ -28,7 +28,7 @@ mod shape;
 pub mod trace;
 
 pub use schedule::{Generate, Schedule};
-pub use shape::{Inputs, Shape, Texture};
+pub use shape::{Gpu, Inputs, Shape, Texture};
 
 /// The generator's kernels, built from `shaders/interp.metal` by `just
 /// mfg-shaders` and checked against it by `just check-mfg-shaders`, so that
@@ -67,6 +67,9 @@ pub enum Unsupported {
     NotPlain(Input),
     /// The frame is wider or taller than the kernels' 32-bit sizes.
     TooLarge,
+    /// The input's format is 32-bit float, which this GPU cannot filter,
+    /// and the resolve samples it through a linear filter.
+    Unfilterable { input: Input, format: u64 },
 }
 
 /// One of the frame's textures, as a refusal names it.

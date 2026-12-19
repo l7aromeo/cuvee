@@ -13,7 +13,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use cuvee_d3dmetal::mfg::{
-    ARGS_WORDS, GROUP, Inputs, KERNELS, MAX_PHASES, Pass, Refusal, Schedule, Shape, Texture,
+    ARGS_WORDS, GROUP, Gpu, Inputs, KERNELS, MAX_PHASES, Pass, Refusal, Schedule, Shape, Texture,
     buffer, format, texture,
 };
 use dispatch2::DispatchData;
@@ -164,7 +164,10 @@ impl Generator {
         kernels: Kernels,
         first: &Frame<'_>,
     ) -> Result<Self, Failure> {
-        let shape = Shape::new(&first.inputs())?;
+        let gpu = Gpu {
+            filters_float32: device.supports32BitFloatFiltering(),
+        };
+        let shape = Shape::new(&first.inputs(), gpu)?;
         let texture = |format: u64, usage: MTLTextureUsage, what: &str| {
             // SAFETY: a plain 2D descriptor of a size and format the shape
             // checked; the width and height are at least 1.

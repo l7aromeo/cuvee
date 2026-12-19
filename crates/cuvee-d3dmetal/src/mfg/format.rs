@@ -53,6 +53,13 @@ pub fn colour(format: u64) -> bool {
     )
 }
 
+/// Colour formats of 32 bits a channel. The resolve reads colour through a
+/// linear sampler, which on these is defined only where the GPU filters
+/// 32-bit float (`MTLDevice.supports32BitFloatFiltering`).
+pub fn float32(format: u64) -> bool {
+    format == RGBA32_FLOAT
+}
+
 /// Depth the generator takes: R32Float, which the kernels read as it is, or
 /// a depth format ([`depth_format`]).
 pub fn depth(format: u64) -> bool {

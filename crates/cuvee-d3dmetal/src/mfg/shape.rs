@@ -25,6 +25,15 @@ pub struct Inputs {
     pub output: Texture,
 }
 
+/// What the GPU a generator runs on can do, as far as the shape cares;
+/// read once, when the generator is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gpu {
+    /// Whether a linear sampler reads 32-bit float textures
+    /// (`supports32BitFloatFiltering`).
+    pub filters_float32: bool,
+}
+
 /// The size and formats a generator is made for, from its first frame.
 /// Its own textures have the same formats, since a copy needs them equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,8 +47,9 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// The shape of a generator for `first`, or why there can be none.
-    pub fn new(first: &Inputs) -> Result<Self, Refusal> {
+    /// The shape of a generator for `first` on `gpu`, or why there can be
+    /// none.
+    pub fn new(first: &Inputs, gpu: Gpu) -> Result<Self, Refusal> {
         let takes = |input: Input, texture: &Texture, of: fn(u64) -> bool| {
             if !texture.plain {
                 Err(Unsupported::NotPlain(input))
@@ -63,6 +73,13 @@ impl Shape {
                     .map_or(Ok(()), |ui| takes(Input::Ui, ui, format::ui))
             });
         taken.map_err(Refusal::Unsupported)?;
+        // The resolve samples the colour; the output is only written.
+        if format::float32(first.colour.format) && !gpu.filters_float32 {
+            return Err(Refusal::Unsupported(Unsupported::Unfilterable {
+                input: Input::Colour,
+                format: first.colour.format,
+            }));
+        }
         let too_large = |_| Refusal::Unsupported(Unsupported::TooLarge);
         let shape = Self {
             width: u32::try_from(first.colour.width).map_err(too_large)?,
@@ -173,6 +190,11 @@ mod tests {
         }
     }
 
+    /// A GPU that filters 32-bit float, as every one the tests run on.
+    const GPU: Gpu = Gpu {
+        filters_float32: true,
+    };
+
     fn inputs() -> Inputs {
         Inputs {
             colour: texture(RGBA8_UNORM),
@@ -185,7 +207,7 @@ mod tests {
 
     #[test]
     fn a_shape_takes_the_first_frames_size_and_formats() {
-        let shape = Shape::new(&inputs()).unwrap();
+        let shape = Shape::new(&inputs(), GPU).unwrap();
         assert_eq!(
             shape,
             Shape {
@@ -203,9 +225,9 @@ mod tests {
     #[test]
     fn only_a_depth_format_is_read_first() -> Result<(), Refusal> {
         let mut i = inputs();
-        assert!(!Shape::new(&i)?.reads_depth());
+        assert!(!Shape::new(&i, GPU)?.reads_depth());
         i.depth.format = format::DEPTH32_FLOAT_STENCIL8;
-        let shape = Shape::new(&i)?;
+        let shape = Shape::new(&i, GPU)?;
         assert!(shape.reads_depth());
         assert_eq!(shape.depth, format::DEPTH32_FLOAT_STENCIL8);
         Ok(())
@@ -216,7 +238,7 @@ mod tests {
         let refused = |change: fn(&mut Inputs)| {
             let mut i = inputs();
             change(&mut i);
-            Shape::new(&i)
+            Shape::new(&i, GPU)
         };
         let format =
             |input, format| Err(Refusal::Unsupported(Unsupported::Format { input, format }));
@@ -273,12 +295,34 @@ mod tests {
     }
 
     #[test]
+    fn float_colour_needs_a_gpu_that_filters_it() {
+        let mut i = inputs();
+        i.colour.format = RGBA32_FLOAT;
+        i.output.format = RGBA32_FLOAT;
+        let unfiltered = Gpu {
+            filters_float32: false,
+        };
+        assert_eq!(
+            Shape::new(&i, unfiltered),
+            Err(Refusal::Unsupported(Unsupported::Unfilterable {
+                input: Input::Colour,
+                format: RGBA32_FLOAT
+            }))
+        );
+        assert!(Shape::new(&i, GPU).is_ok());
+        // Half floats filter everywhere; only 32-bit colour needs it.
+        i.colour.format = RGBA16_FLOAT;
+        i.output.format = RGBA16_FLOAT;
+        assert!(Shape::new(&i, unfiltered).is_ok());
+    }
+
+    #[test]
     fn the_first_input_refused_is_named() {
         let mut i = inputs();
         i.depth.format = RG16_FLOAT;
         i.motion.format = R32_FLOAT;
         assert_eq!(
-            Shape::new(&i),
+            Shape::new(&i, GPU),
             Err(Refusal::Unsupported(Unsupported::Format {
                 input: Input::Depth,
                 format: RG16_FLOAT
@@ -290,12 +334,12 @@ mod tests {
     fn a_first_frame_of_mixed_sizes_is_a_mismatch() {
         let mut i = inputs();
         i.depth.width = 960;
-        assert_eq!(Shape::new(&i), Err(Refusal::Mismatch));
+        assert_eq!(Shape::new(&i, GPU), Err(Refusal::Mismatch));
     }
 
     #[test]
     fn a_later_frame_must_fit() {
-        let shape = Shape::new(&inputs()).unwrap();
+        let shape = Shape::new(&inputs(), GPU).unwrap();
         let check = |change: fn(&mut Inputs)| {
             let mut i = inputs();
             change(&mut i);
@@ -338,7 +382,7 @@ mod tests {
 
     #[test]
     fn planes_hold_every_phase() {
-        let shape = Shape::new(&inputs()).unwrap();
+        let shape = Shape::new(&inputs(), GPU).unwrap();
         let plane = 1920 * 1080 * 4;
         assert_eq!(shape.plane_sizes(), [6 * plane, 6 * plane, 3 * plane]);
     }
@@ -350,13 +394,13 @@ mod tests {
             t.width = 646;
             t.height = 363;
         }
-        assert_eq!(Shape::new(&i).unwrap().threads(), (648, 368));
-        assert_eq!(Shape::new(&inputs()).unwrap().threads(), (1920, 1080));
+        assert_eq!(Shape::new(&i, GPU).unwrap().threads(), (648, 368));
+        assert_eq!(Shape::new(&inputs(), GPU).unwrap().threads(), (1920, 1080));
     }
 
     #[test]
     fn args_are_laid_out_as_the_kernels_read_them() {
-        let shape = Shape::new(&inputs()).unwrap();
+        let shape = Shape::new(&inputs(), GPU).unwrap();
         let args = shape.args(&[0.25, 0.5], (2.0, -1.0), true, true);
         assert_eq!(
             args,
