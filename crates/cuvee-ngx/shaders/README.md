@@ -16,3 +16,7 @@ They are committed so that building the layer needs no shader compiler.
   if any differs from the committed file.
 - `just dxc` builds the pinned compiler into `target/dxc`. Microsoft ships
   no macOS build of it.
+
+`src/model.rs` computes what these passes compute, on the CPU, for the GPU
+test to check them against. A change to a rule in `interp.hlsl` changes the
+model in the same change.

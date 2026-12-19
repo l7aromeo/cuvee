@@ -553,6 +553,12 @@ _ngx-compile folder: dxc
 [doc("Compiles the NGX layer's shaders into the DXIL it embeds.")]
 ngx-shaders: (_ngx-compile ngx_shaders)
 
+# Writes the NGX layer's synthetic scenes into a folder, at the sizes the
+# generator's GPU test checks, for scoring it by hand.
+[doc("Writes the NGX layer's synthetic test scenes into a folder.")]
+fg-scenes folder:
+    cargo run -q -p xtask -- fg-scenes "{{folder}}"
+
 # Fails unless the committed DXIL is what interp.hlsl compiles to.
 [doc("Checks that the NGX layer's DXIL matches its shader source.")]
 check-ngx-shaders:

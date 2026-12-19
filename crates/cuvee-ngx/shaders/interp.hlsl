@@ -153,8 +153,9 @@ void splat_index(uint2 p : SV_DispatchThreadID) {
         int2 qc = int2(round(float2(p) + vc * (1 - t))), qp = int2(round(float2(p) + vp * t));
         if (mc && t < 0.5) qc = int2(-1, -1);
         if (mp && t >= 0.5) qp = int2(-1, -1);
-        // Sources that land at the same depth (a flat background) take the lowest index, so the
-        // frame does not depend on which thread writes last.
+        // Tie rule: among sources that land at the winning depth (a flat background), the lowest
+        // pixel index wins, so the frame does not depend on which thread writes last. The CPU
+        // model in model.rs applies the same rule; a change here changes it there.
         if (inside(qc)) { uint o = (plane(i * 2) + lin(uint2(qc))) * 4; if (best.Load(o) == zc) index.InterlockedMin(o, me, old); }
         if (inside(qp)) { uint o = (plane(i * 2 + 1) + lin(uint2(qp))) * 4; if (best.Load(o) == zp) index.InterlockedMin(o, me, old); }
     }

@@ -19,6 +19,10 @@ cuvee-ngx = { path = "../cuvee-ngx" }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
+# The GPU test checks the generator against cuvee-ngx's CPU model of it.
+[dev-dependencies]
+cuvee-ngx = { path = "../cuvee-ngx", features = ["testing"] }
+
 [lints.rust]
 unsafe_code = "allow"
 unsafe_op_in_unsafe_fn = "deny"

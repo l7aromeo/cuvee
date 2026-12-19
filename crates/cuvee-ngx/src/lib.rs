@@ -12,3 +12,7 @@
 pub mod dxgi;
 pub mod dxil;
 pub mod generator;
+#[cfg(any(test, feature = "testing"))]
+pub mod model;
+#[cfg(any(test, feature = "testing"))]
+pub mod scenes;
