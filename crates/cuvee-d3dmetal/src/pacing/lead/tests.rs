@@ -27,9 +27,9 @@ fn the_lead_is_the_slowest_but_one_in_a_hundred_and_the_margin() {
     let lead = measured(times);
     assert_eq!(lead.slowest(), Some(0.002));
     assert!((lead.ahead(REFRESH) - (0.002 + MARGIN)).abs() < 1e-12);
-    // Exactly FEWEST: measured, its slowest is the slowest.
+    // Exactly FEWEST: measured, its slowest is the slowest but one.
     let lead = measured((0..FEWEST).map(|i| 0.0001 * (i + 1) as f64));
-    assert!((lead.slowest().unwrap_or(0.0) - 0.0001 * FEWEST as f64).abs() < 1e-12);
+    assert!((lead.slowest().unwrap_or(0.0) - 0.0001 * (FEWEST - 1) as f64).abs() < 1e-12);
 }
 
 #[test]
@@ -79,4 +79,31 @@ fn copy_outs_that_need_exactly_the_most_a_lead_may_be_are_not_short() {
     let lead = measured(std::iter::repeat_n(slowest, FEWEST));
     assert_eq!(lead.ahead(REFRESH), most(REFRESH));
     assert!(!lead.short(REFRESH));
+}
+
+#[test]
+fn a_wait_for_the_drawable_is_not_copy_time() {
+    // 0.2 ms of copy after 4.5 ms waiting for a drawable, a hundred times.
+    let took = copy_time(1.0, 0.0045, 1.0047);
+    assert!((took - 0.0002).abs() < 1e-9, "{took}");
+    let lead = measured(std::iter::repeat_n(took, 100));
+    assert!((lead.ahead(REFRESH) - (0.0002 + MARGIN)).abs() < 1e-9);
+}
+
+#[test]
+fn one_spike_in_a_calm_run_never_sets_the_lead() {
+    // At every count measured, one 16.65 ms copy-out among 0.1 ms ones,
+    // wherever it falls.
+    for n in FEWEST..=SAMPLES {
+        for at in [0, n / 2, n - 1] {
+            let lead = measured((0..n).map(|i| if i == at { 0.01665 } else { 0.0001 }));
+            assert_eq!(lead.slowest(), Some(0.0001), "{n} {at}");
+        }
+    }
+    // Two spikes under a hundred copy-outs are more than one in a hundred;
+    // among the last 256, fewer.
+    let lead = measured((0..50).map(|i| if i < 2 { 0.01665 } else { 0.0001 }));
+    assert_eq!(lead.slowest(), Some(0.01665));
+    let lead = measured((0..SAMPLES).map(|i| if i < 2 { 0.01665 } else { 0.0001 }));
+    assert_eq!(lead.slowest(), Some(0.0001));
 }

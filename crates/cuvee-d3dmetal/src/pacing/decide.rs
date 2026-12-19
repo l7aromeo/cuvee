@@ -121,8 +121,9 @@ impl Pacer {
         self.lead_changed();
     }
 
-    /// A scheduled copy-out took `seconds`, from its start to the GPU's
-    /// end: later ones start as far ahead as the slowest needs.
+    /// A scheduled copy-out took `seconds`
+    /// ([`copy_time`](super::lead::copy_time)): later ones start as far
+    /// ahead as the slowest needs.
     pub fn copied(&mut self, seconds: f64) {
         self.lead.copied(seconds);
         self.lead_changed();

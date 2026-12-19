@@ -5,7 +5,8 @@
 //! ending between the two flips at its slot, every time.
 //!
 //! The lead is measured: the slowest of the last copy-outs (their 99th
-//! percentile, start to the GPU's end) plus a margin, held under a refresh.
+//! percentile, from the drawable in hand to the GPU's end, [`copy_time`])
+//! plus a margin, held under a refresh.
 //! A fixed share of a refresh fits one display and one GPU load only:
 //! half a refresh is 3.5 ms at 144 Hz but 2.1 ms at 240, and a copy behind
 //! the game's own GPU work can take longer. Until enough copy-outs are
@@ -33,20 +34,23 @@ pub const SAMPLES: usize = 256;
 /// percentile is the slowest of too few.
 pub const FEWEST: usize = 32;
 
-/// The share of copy-outs the lead covers: all but one in a hundred.
+/// The share of copy-outs the lead covers: all but one in a hundred, and
+/// never the slowest alone, so one spike (a 16.65 ms copy-out among 0.1 ms
+/// ones in a sample run) never sets the lead.
 pub const COVERED: f64 = 0.99;
 
 /// The copy-outs of one layer, and the lead they need.
 #[derive(Clone, Debug, Default)]
 pub struct Lead {
     took: VecDeque<f64>,
-    /// The 99th percentile of `took`, kept as each copy-out is measured;
+    /// The 99th percentile of `took` short of the slowest, kept as each
+    /// copy-out is measured;
     /// None while fewer than [`FEWEST`].
     slowest: Option<f64>,
 }
 
 impl Lead {
-    /// A copy-out took `seconds`, from its start to the GPU's end. A time
+    /// A copy-out took `seconds` ([`copy_time`]). A time
     /// below 0 or not finite is no measurement.
     pub fn copied(&mut self, seconds: f64) {
         if !(seconds.is_finite() && seconds >= 0.0) {
@@ -60,7 +64,7 @@ impl Lead {
             let mut sorted: Vec<f64> = self.took.iter().copied().collect();
             sorted.sort_by(f64::total_cmp);
             let rank = (COVERED * sorted.len() as f64).ceil() as usize;
-            sorted[rank.clamp(1, sorted.len()) - 1]
+            sorted[rank.clamp(1, sorted.len() - 1) - 1]
         });
     }
 
@@ -85,6 +89,17 @@ impl Lead {
         self.slowest
             .is_some_and(|slowest| slowest + MARGIN > most(refresh))
     }
+}
+
+/// How long a copy-out begun at `started` took for its lead, when it
+/// waited `waited` seconds for its drawable and the GPU ended it at `end`:
+/// from the drawable in hand. A wait is Core Animation's queue, not the
+/// copy, and starting earlier only lengthens it: a lead that learnt it
+/// started copy-outs a millisecond after the vblank, before Core Animation
+/// freed the drawable that vblank replaced, so each waited again and the
+/// lead stayed at its most.
+pub fn copy_time(started: f64, waited: f64, end: f64) -> f64 {
+    end - started - waited
 }
 
 /// The longest lead: a refresh less the margin, so a copy-out never starts

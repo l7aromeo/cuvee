@@ -7,13 +7,14 @@
 //! once reaches the display at the next refresh. So a scheduled frame is
 //! copied out shortly before its slot, by the lead its layer's copy-outs
 //! have been measured to need ([`lead`](cuvee_d3dmetal::pacing::lead)):
-//! each is timed from its start to the GPU's end.
+//! each is timed from its drawable in hand to the GPU's end.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use block2::RcBlock;
+use cuvee_d3dmetal::pacing::lead;
 use cuvee_d3dmetal::pacing::ring::{Change, Shape, stale};
 use cuvee_d3dmetal::tally::Tally;
 use objc2::rc::Retained;
@@ -218,7 +219,7 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
             let end: f64 = unsafe { objc2::msg_send![done.as_ref(), GPUEndTime] };
             // 0: no GPU time was given; now is later than the end.
             let end = if end > 0.0 { end } else { clock::now() };
-            super::copied(key, end - started, end, slot);
+            super::copied(key, lead::copy_time(started, waited, end), end, slot);
         });
         // SAFETY: the handler takes the completed command buffer, as Metal
         // calls it; the block is copied by the method.
