@@ -11,11 +11,17 @@ default:
 build:
     cargo build --workspace
 
+# A Mac the tests run on outside CI has Metal 4, so there the frame
+# generator's GPU test fails without it rather than skipping, and a broken
+# check for it cannot quietly skip the test (CUVEE_REQUIRE_METAL4). CI's
+# virtual Macs have no Metal 4; GitHub sets CI there.
+require_metal4 := if env_var_or_default("CI", "") == "" { "1" } else { "0" }
+
 # Runs the Rust tests with cargo-nextest, each test in its own process, under
 # the profile NEXTEST_PROFILE names (.config/nextest.toml). Nextest does not
 # run doc tests, so cargo runs those after it.
 test:
-    cargo nextest run --workspace
+    CUVEE_REQUIRE_METAL4={{require_metal4}} cargo nextest run --workspace
     cargo test --workspace --doc
 
 # Formats the Rust and the Swift code in place.
@@ -240,7 +246,7 @@ mutants *args:
     set -uo pipefail
     {{ if args =~ '(^|\s)(-o|--output)' { error("set CARGO_MUTANTS_OUTPUT rather than passing -o, so the check reads the same folder") } else { "" } }}
     before=$(cargo run -q -p xtask -- mutants mark "{{mutants_output}}/mutants.out") || exit
-    {{ if args =~ '(^|\s)--in-place(\s|$)' { "" } else { "CARGO_MUTANTS_JOBS=" + mutants_jobs } }} NEXTEST_PROFILE=mutants CARGO_MUTANTS_OUTPUT="{{mutants_output}}" cargo mutants "$@"
+    {{ if args =~ '(^|\s)--in-place(\s|$)' { "" } else { "CARGO_MUTANTS_JOBS=" + mutants_jobs } }} NEXTEST_PROFILE=mutants CUVEE_REQUIRE_METAL4={{require_metal4}} CARGO_MUTANTS_OUTPUT="{{mutants_output}}" cargo mutants "$@"
     mutated=$?
     cargo run -q -p xtask -- mutants check "{{mutants_output}}/mutants.out" --since "$before"
     checked=$?
@@ -493,6 +499,51 @@ check-cpu-dylib: cpu-dylib
             "cuvee: Metal's cache folder left: no folder was kept beside it"
     done
     exit "$problems"
+
+# The frame generator's Metal kernels (cuvee_d3dmetal::mfg), and the metallib
+# the library embeds, built from them at the app's minimum macOS. Fast math
+# is off: the kernels must round as the CPU model does. A metallib's bytes
+# depend on the compiler, so `toolchain` beside it holds the first line of
+# `xcrun metal --version` it was built with: Xcode 27.3's, as the DMG job has.
+mfg_shaders := "crates/cuvee-d3dmetal/shaders"
+
+# Builds interp.metallib from interp.metal into the folder given, with
+# Xcode's Metal toolchain, and says which toolchain built it.
+_mfg-compile folder:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    air="$(mktemp -d)"
+    trap 'rm -rf "$air"' EXIT
+    xcrun metal -fno-fast-math -mmacosx-version-min={{macos_minimum}} -c "{{mfg_shaders}}/interp.metal" -o "$air/interp.air"
+    xcrun metallib "$air/interp.air" -o "{{folder}}/interp.metallib"
+    xcrun metal --version | head -n 1 > "{{folder}}/toolchain"
+
+# Builds the generator's kernels into the metallib committed beside them,
+# after a change to interp.metal.
+[doc("Builds the frame generator's Metal kernels into the metallib it embeds.")]
+mfg-shaders: (_mfg-compile mfg_shaders)
+
+# Fails unless the committed metallib is what interp.metal builds to with
+# the toolchain it names; another toolchain cannot tell, and says so.
+[doc("Checks that the frame generator's metallib matches its source.")]
+check-mfg-shaders:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    folder="$(mktemp -d)"
+    trap 'rm -rf "$folder"' EXIT
+    just _mfg-compile "$folder"
+    if ! cmp -s "$folder/toolchain" "{{mfg_shaders}}/toolchain"; then
+        echo "the metallib was built by $(cat "{{mfg_shaders}}/toolchain"), not $(cat "$folder/toolchain"): select that Xcode to check it" >&2
+        exit 1
+    fi
+    cmp "$folder/interp.metallib" "{{mfg_shaders}}/interp.metallib"
+    echo "the metallib in {{mfg_shaders}} matches interp.metal"
+
+# Writes the frame generator's synthetic scenes into a folder, at the sizes
+# its GPU test checks, for scoring it by hand.
+[doc("Writes the frame generator's synthetic test scenes into a folder.")]
+fg-scenes folder:
+    cargo run -q -p xtask -- fg-scenes "{{folder}}"
 
 # Where `just gst-plugin` leaves the plugin, one file for both processors,
 # and what checking it needs. Its work folder keeps the tarballs it is built

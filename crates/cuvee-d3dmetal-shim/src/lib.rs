@@ -6,6 +6,11 @@
 //! NVAPI's functions: it answers the few calls D3DMetal cannot and passes
 //! every other on.
 //!
+//! It also defines the NGX functions D3DMetal's frame generation goes
+//! through, around D3DMetal's own, and wraps MetalFX's frame interpolator,
+//! so that with `CUVEE_MFG=1` games asking for 3x and 4x get the extra
+//! frames from Cuvee's generator, in `interpolator`.
+//!
 //! What those calls do is decided by `cuvee-d3dmetal`; this crate reads
 //! their arguments from the game's memory and calls Apple's functions.
 //! `unsafe` is allowed here; each block says why it is sound. All of it is
@@ -17,10 +22,18 @@ mod convention;
 #[cfg(target_os = "macos")]
 mod apple;
 #[cfg(target_os = "macos")]
+mod generator;
+#[cfg(target_os = "macos")]
 mod geometry;
+#[cfg(target_os = "macos")]
+mod interpolator;
 #[cfg(target_os = "macos")]
 mod log;
 #[cfg(target_os = "macos")]
 mod lookup;
 #[cfg(target_os = "macos")]
+mod marker;
+#[cfg(target_os = "macos")]
 mod micromaps;
+#[cfg(target_os = "macos")]
+mod ngx;

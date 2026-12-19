@@ -64,7 +64,7 @@ pub enum LeftOut {
 
 impl LeftOut {
     /// Why, as a clause.
-    fn reason(&self) -> String {
+    pub(crate) fn reason(&self) -> String {
         match self {
             LeftOut::NoRoom => NO_ROOM.into(),
             LeftOut::UnknownFile { file, reason } | LeftOut::UnknownD3dMetal { file, reason } => {
@@ -105,6 +105,29 @@ pub struct RayTracingView {
     pub report: Report,
     pub intel: Cover,
     pub arm: Cover,
+    /// Every file of the switch for Intel bottles reads as on, so their
+    /// games open D3DMetal through Cuvee's file.
+    pub intel_on: bool,
+    /// The same for Arm bottles.
+    pub arm_on: bool,
+}
+
+impl RayTracingView {
+    /// Whether `arch`'s bottles are covered and their games open D3DMetal
+    /// through Cuvee's file, which the frame generator lives in.
+    pub(crate) fn loads_d3dmetal_library(&self, arch: Arch) -> bool {
+        match arch {
+            Arch::Intel => self.intel == Cover::Covered && self.intel_on,
+            Arch::Arm => self.arm == Cover::Covered && self.arm_on,
+        }
+    }
+
+    pub(crate) fn cover(&self, arch: Arch) -> &Cover {
+        match arch {
+            Arch::Intel => &self.intel,
+            Arch::Arm => &self.arm,
+        }
+    }
 }
 
 /// What of one CrossOver install the switch reads and writes.
@@ -234,8 +257,17 @@ pub(crate) fn view(files: &Files, signer: &dyn Signer) -> RayTracingView {
     let now = judge(files, signer);
     let before = now.each_ref().map(|j| j.states.clone());
     let report = report(files, &now, before, [Did::NOTHING, Did::NOTHING]);
+    let [intel_on, arm_on] = now
+        .each_ref()
+        .map(|j| j.on && j.states.iter().all(|s| *s == FileState::Patched));
     let [intel, arm] = now.map(|j| j.cover);
-    RayTracingView { report, intel, arm }
+    RayTracingView {
+        report,
+        intel,
+        arm,
+        intel_on,
+        arm_on,
+    }
 }
 
 /// The report of both folders as `now` judges them, `before` each held

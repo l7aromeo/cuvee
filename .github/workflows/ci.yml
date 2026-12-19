@@ -110,7 +110,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 45
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -123,6 +123,24 @@ jobs:
       - uses: ./.github/actions/gst-plugin
       - name: Pack the DMG and check it
         run: just dmg && just check-dmg
+      # Xcode keeps its Metal compiler in a separate component. The image
+      # downloads it only for Xcodes whose folder name is a plain version
+      # number, so not for Xcode_27.3_Release_Candidate.app, which
+      # Xcode_27.3.app points at (image 20261216.0451). Downloading it here
+      # does nothing once an image has it.
+      - name: Xcode's Metal toolchain
+        run: |
+          if ! xcrun metal --version > /dev/null 2>&1; then
+            for attempt in 1 2 3; do
+              xcodebuild -downloadComponent MetalToolchain && break
+              if [ "$attempt" = 3 ]; then exit 1; fi
+            done
+          fi
+          xcrun metal --version | head -n 1
+      # The committed metallib names the toolchain it was built with: this
+      # image's Xcode, the release's.
+      - name: The frame generator's metallib matches its source
+        run: just check-mfg-shaders
       - name: Drive the window on sample data (UI tests)
         run: just ui-test
       # What each failed test saw: its log and a screenshot at the failure.

@@ -437,6 +437,12 @@ public struct BackendEngine: PatchEngine {
                     }
                     Self.yieldNotes(of: report, to: continuation)
                 }
+            case .setFrameGeneration(let runner, let on):
+                let runner = Self.path(of: runner)
+                work = {
+                    let report = try engine.setFrameGeneration(runner: runner, on: on, listener: listener)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             case .setRayTracing(let runner, let on):
                 let runner = Self.path(of: runner)
                 work = {
@@ -796,6 +802,7 @@ extension BackendEngine {
                 ?? [],
             unknownSwitchFiles: [runner.wineloader, runner.launcherEnv].flatMap { unknownFiles($0?.files ?? []) },
             shaderCache: runner.shaderCache.map(shaderCache), rayTracing: runner.rayTracing.map(rayTracing),
+            frameGeneration: runner.frameGeneration.map(frameGeneration),
             switchReach: runner.reach.map(switchReach) ?? [:],
             blockers: runner.blockers.map(blocker)
         )
@@ -1118,6 +1125,7 @@ extension BackendEngine {
             .wineloader: switchReach(found.wineloader), .launcherEnv: switchReach(found.launcherEnv),
             .cpuFeatures: switchReach(found.cpuFeatures), .videoDecoder: switchReach(found.videoDecoder),
             .shaderCache: switchReach(found.shaderCache), .rayTracing: switchReach(found.rayTracing),
+            .frameGeneration: switchReach(found.frameGeneration),
         ]
     }
 
@@ -1134,6 +1142,11 @@ extension BackendEngine {
     /// The ray tracing fix. Where no bottle can get it, its state reads as
     /// the one line that says why; where all it needs is another D3DMetal,
     /// CrossOver's files are still its own.
+    static func frameGeneration(_ found: CuveeBackend.FrameGeneration) -> FrameGeneration {
+        FrameGeneration(
+            state: state(found.report.summary), refusal: found.refusal, waitsOnRayTracing: found.waitsOnRayTracing)
+    }
+
     static func rayTracing(_ found: CuveeBackend.RayTracing) -> RayTracing {
         var fix = RayTracing(state: state(found.report.summary), intel: cover(found.intel), arm: cover(found.arm))
         if case .unsupported = fix.state, let why = fix.unavailable {

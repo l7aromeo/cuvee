@@ -577,6 +577,36 @@ pub struct RayTracing {
     pub arm: RayTracingCover,
 }
 
+/// The switch that has Cuvee's D3DMetal library make 3x and 4x frame
+/// generation in every D3DMetal bottle of one CrossOver.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FrameGeneration {
+    /// State of its line in the launcher, "bin/wine (Multi frame
+    /// generation)".
+    pub report: PatchReport,
+    /// Why Intel bottles cannot use it; absent where they can.
+    pub intel: Option<String>,
+    /// Why Arm bottles cannot use it; absent where they can.
+    pub arm: Option<String>,
+    /// Why it cannot be turned on: no kind can use it. Absent where one can.
+    pub refusal: Option<String>,
+    /// No kind can use it yet, and some kind waits only on Fix ray tracing
+    /// crashes: turned on first in the same run, this switch can turn on.
+    pub waits_on_ray_tracing: bool,
+}
+
+impl From<core::FrameGenerationView> for FrameGeneration {
+    fn from(view: core::FrameGenerationView) -> Self {
+        FrameGeneration {
+            waits_on_ray_tracing: view.waits_on_ray_tracing(),
+            refusal: view.refusal(),
+            report: view.report.into(),
+            intel: view.intel,
+            arm: view.arm,
+        }
+    }
+}
+
 /// Whether one kind of bottle can get the fix, whether or not the switch is
 /// on.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -659,7 +689,7 @@ pub struct Reach {
     pub layer: Option<GraphicsLayer>,
 }
 
-/// What each switch of the Game compatibility row reaches on one
+/// What each switch of the Fixes and features row reaches on one
 /// CrossOver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct Reaches {
@@ -669,6 +699,7 @@ pub struct Reaches {
     pub shader_cache: Reach,
     pub ray_tracing: Reach,
     pub video_decoder: Reach,
+    pub frame_generation: Reach,
 }
 
 impl From<core::GraphicsLayer> for GraphicsLayer {
@@ -698,6 +729,7 @@ impl From<core::Reaches> for Reaches {
             cpu_features: reach.cpu_features.into(),
             shader_cache: reach.shader_cache.into(),
             ray_tracing: reach.ray_tracing.into(),
+            frame_generation: reach.frame_generation.into(),
             video_decoder: reach.video_decoder.into(),
         }
     }
@@ -754,6 +786,10 @@ pub struct Runner {
     /// The decoder's two rows are left out the same way, with a note, when
     /// that part is left as it is. Absent for Yaagl.
     pub video_decoder: Option<PatchReport>,
+    /// Whether every D3DMetal bottle where DLSS is on gets 3x and 4x frame
+    /// generation, and which kinds can; absent for Yaagl.
+    #[uniffi(default = None)]
+    pub frame_generation: Option<FrameGeneration>,
     /// What each of the switches above reaches; absent for Yaagl.
     #[uniffi(default = None)]
     pub reach: Option<Reaches>,
@@ -782,6 +818,7 @@ impl From<core::Runner> for Runner {
             shader_cache: runner.shader_cache.map(Into::into),
             ray_tracing: runner.ray_tracing.map(Into::into),
             video_decoder: runner.video_decoder.map(Into::into),
+            frame_generation: runner.frame_generation.map(Into::into),
             reach: runner.reach.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
         }

@@ -1,0 +1,354 @@
+// Cuvee's frame generator: every generated phase between two real frames at once (up to three:
+// 4x's 1/4, 1/2 and 3/4), as seven compute kernels:
+//
+// 1. splat_depth: each thread reads one pixel of the newest frame and the same pixel of the
+//    previous frame once, and lands each in every phase (atomic min on the depth bits). It also
+//    empties its own pixel's index planes, which the fill of the frame before read;
+// 2. splat_index: the same landings; the source pixel whose depth won writes its index;
+// 3. resolve: per phase, blend the two candidates by t where their depths agree, else take the
+//    nearer, and write the scene colour straight into the phase's output (the output's format).
+//    Each candidate's colour is gathered: read at the point its vector carries exactly onto the
+//    pixel (Catmull-Rom, clamped), so the landing's rounding to a pixel stays out of the colour. It
+//    empties the depth planes it read, so the next frame needs no clear pass, and leaves in the
+//    index planes only the winners it took;
+// 4. fill: only holes do work. Each takes the winners of the farthest valid pixel of the nearest
+//    ring (radius 1 to kFillRadius) that has one, and gathers them at its own place, leaving out
+//    texels of another surface (in that frame the hole's place may be what covered it);
+// 5. composite: only pixels under the HUD do work. The UI is a layer with its own alpha, or the
+//    newest frame with the UI composited over the colour (uiComposited), where the UI is every
+//    pixel that differs from the colour.
+// clear empties the depth and index planes once, before the first frame. read_depth runs first
+// on every frame whose depth is a depth format (D3DMetal's is Depth32Float_Stencil8), which a
+// kernel can read only as depth2d: it copies the depth into the generator's own R32Float texture,
+// which the other kernels read as kCurDepth.
+//
+// Motion vectors point from a pixel to where it was in the previous frame; scaled by mvScale to
+// pixels. The CPU model in cuvee-d3dmetal's model.rs mirrors every kernel; a change here changes
+// it there. `just mfg-shaders` builds interp.metallib from this file.
+
+#include <metal_stdlib>
+using namespace metal;
+
+/// The kernels' arguments, at buffer index 0. Layout shared with the generator (12 words).
+struct Args {
+    float t0, t1, t2;   // the phases, between the previous real frame (0) and the newest (1)
+    uint phases;        // how many of t are used
+    uint width, height;
+    float depthTol;     // relative depth gap under which two candidates are the same surface
+    uint pad0;
+    float2 mvScale;     // motion vector units to pixels
+    uint depthInverted; // 1 when the game's depth is larger nearer
+    uint uiComposited;  // 1 when the UI texture is the UI composited over the newest colour
+};
+
+/// Texture indexes: the six inputs, the UI, up to three phase outputs, then the game's depth when
+/// a depth format, which only read_depth reads.
+enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3 };
+/// Buffer indexes: the arguments, then the planes. `best` and `index` hold two planes per phase
+/// (phase * 2 + 0: from the newest frame, + 1: from the previous one), each width * height uints:
+/// the nearest depth landing on a pixel, as float bits, and which source pixel won; kEmpty where
+/// none. `outDepth` holds one plane per phase: the resolved depth, kHole where none.
+enum : uint { kArgs, kBest, kIndex, kOutDepth };
+
+/// No source landed on this pixel.
+constant uint kEmpty = 0xffffffffu;
+/// Depth of a pixel still empty after the resolve (depth is 0 to 1).
+constant float kHole = 2.0f;
+/// Holes are below this depth once filled.
+constant float kFilled = 1.5f;
+/// How far a hole looks for a valid pixel, in pixels: as far as four 3x3 dilations would reach.
+constant int kFillRadius = 4;
+/// Missing vectors: a source pixel whose partner in the other real frame (where its vector
+/// points, nearest depth in 3x3) lies farther away by more than this share of its depth is
+/// foreground the vectors do not carry, such as foliage whose wind sway writes no vectors. It
+/// splats only into the phases nearer its own frame, so it shows once instead of at both places.
+/// 0.005 keeps a margin above the same-surface tolerance (0.002) for depth noise.
+constant float kMissTol = 0.005f;
+/// A composited UI covers a pixel where a channel differs from the colour's by more than this:
+/// one and a half 8-bit steps, so that a rounding of one step is not taken for UI.
+constant float kUiDifference = 1.5f / 255.0f;
+
+// Sources: read texel by texel, and colour also sampled by the filtering hardware (catmullRom).
+typedef texture2d<float, access::sample> In;
+typedef texture2d<float, access::read_write> Out;
+
+struct Frames {
+    In prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion;
+};
+
+// Depth as the splat compares it: smaller is nearer, whichever way the game stores it.
+static float depthKey(constant Args& a, float d) { return a.depthInverted != 0 ? 1.0f - d : d; }
+static bool inside(constant Args& a, int2 p) { return p.x >= 0 && p.y >= 0 && p.x < int(a.width) && p.y < int(a.height); }
+static uint lin(constant Args& a, uint2 p) { return p.y * a.width + p.x; }
+static uint plane(constant Args& a, uint i) { return i * a.width * a.height; }
+static float phaseT(constant Args& a, uint i) { return i == 0 ? a.t0 : i == 1 ? a.t1 : a.t2; }
+// HLSL's round, which the model follows: to nearest, ties to even.
+static int2 land(float2 p) { return int2(rint(p)); }
+
+// Catmull-Rom's weights for the four taps at -1, 0, 1 and 2 around a point f of the way from tap 0
+// to tap 1.
+static float4 catmullRomWeights(float f) {
+    float f2 = f * f, f3 = f * f * f;
+    return float4((-f3 + 2 * f2 - f) / 2, (3 * f3 - 5 * f2 + 2) / 2, (-3 * f3 + 4 * f2 + f) / 2, (f3 - f2) / 2);
+}
+
+// Catmull-Rom over the 4x4 around (x, y), a point inside the frame, taps past an edge taking the
+// edge's pixel; each channel clamped to the range of the 2x2 around the point. The model's
+// `catmull_rom` sums the 16 taps one by one; here each axis's two middle taps are one hardware
+// bilinear fetch at the point between them that their weights give, so 9 fetches do the 16 taps'
+// work, and the 2x2's 4 texels are read for the range.
+static float4 catmullRom(constant Args& a, In color, float x, float y) {
+    constexpr sampler linear(coord::pixel, address::clamp_to_edge, filter::linear);
+    int wi = int(a.width), hi = int(a.height);
+    float x0 = floor(x), y0 = floor(y);
+    float4 wx = catmullRomWeights(x - x0), wy = catmullRomWeights(y - y0);
+    // Texel centres sit at i + 0.5 in pixel coordinates.
+    float3 px = float3(x0 - 0.5f, x0 + wx.z / (wx.y + wx.z) + 0.5f, x0 + 2.5f);
+    float3 py = float3(y0 - 0.5f, y0 + wy.z / (wy.y + wy.z) + 0.5f, y0 + 2.5f);
+    float3 kx = float3(wx.x, wx.y + wx.z, wx.w), ky = float3(wy.x, wy.y + wy.z, wy.w);
+    float4 sum = float4(0);
+    for (int j = 0; j < 3; j++)
+        for (int i = 0; i < 3; i++) sum += color.sample(linear, float2(px[i], py[j])) * (kx[i] * ky[j]);
+    uint ix0 = uint(x0), iy0 = uint(y0), ix1 = uint(min(int(x0) + 1, wi - 1)), iy1 = uint(min(int(y0) + 1, hi - 1));
+    float4 c00 = color.read(uint2(ix0, iy0)), c10 = color.read(uint2(ix1, iy0));
+    float4 c01 = color.read(uint2(ix0, iy1)), c11 = color.read(uint2(ix1, iy1));
+    return clamp(sum, min(min(c00, c10), min(c01, c11)), max(max(c00, c10), max(c01, c11)));
+}
+
+// The colour of source pixel `winner` at the point its vector v carries exactly onto q (`along`
+// of the way, as in the landing): Catmull-Rom, or with ownSurface (the fill) bilinear, texels
+// whose depth is not the winner's surface (zw, its depth key as the splat kept it) left out and
+// the rest weighted anew, with none left the winner's own texel. The model's `gather` says why,
+// and does the same in the same order.
+static float4 gather(constant Args& a, In color, In depth, uint winner, float2 v, float along, float zw, uint2 q,
+                     bool ownSurface) {
+    int wi = int(a.width), hi = int(a.height);
+    float x = clamp(float(q.x) - v.x * along, 0.0f, float(wi - 1));
+    float y = clamp(float(q.y) - v.y * along, 0.0f, float(hi - 1));
+    if (!ownSurface) return catmullRom(a, color, x, y);
+    // The read is inside the frame, so the pixel at or before it is too; the one after it stops at
+    // the last.
+    int x0 = int(floor(x)), y0 = int(floor(y));
+    int x1 = min(x0 + 1, wi - 1), y1 = min(y0 + 1, hi - 1);
+    float fx = x - float(x0), fy = y - float(y0);
+    uint2 t00 = uint2(x0, y0), t10 = uint2(x1, y0), t01 = uint2(x0, y1), t11 = uint2(x1, y1);
+    float4 z = float4(depth.read(t00).r, depth.read(t10).r, depth.read(t01).r, depth.read(t11).r);
+    if (a.depthInverted != 0) z = 1.0f - z;
+    // A tap counts with its bilinear weight where it is the winner's surface, else with none.
+    float4 same = select(float4(0), float4(1), abs(z - zw) <= a.depthTol * max(z, float4(zw)));
+    float4 w = float4((1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy) * same;
+    float4 sum = color.read(t00) * w.x;
+    sum += color.read(t10) * w.y;
+    sum += color.read(t01) * w.z;
+    sum += color.read(t11) * w.w;
+    float weight = ((w.x + w.y) + w.z) + w.w;
+    return weight > 0 ? sum / weight : color.read(uint2(winner % a.width, winner / a.width));
+}
+
+// The newest frame's winner kc and the previous frame's kp (kEmpty for a side not taken), at
+// depth keys zc and zp, gathered onto q in phase t (ownSurface as in gather): both blended by t,
+// or the one taken. False with neither.
+static bool keptColour(constant Args& a, thread const Frames& f, uint kc, uint kp, float zc, float zp, uint2 q, float t,
+                       bool ownSurface, thread float4& c) {
+    bool hc = kc != kEmpty, hp = kp != kEmpty;
+    float4 cc, cp;
+    if (hc) cc = gather(a, f.curColor, f.curDepth, kc, f.curMotion.read(uint2(kc % a.width, kc / a.width)).rg * a.mvScale, 1 - t, zc, q, ownSurface);
+    if (hp) cp = gather(a, f.prevColor, f.prevDepth, kp, -f.prevMotion.read(uint2(kp % a.width, kp / a.width)).rg * a.mvScale, t, zp, q, ownSurface);
+    if (hc && hp) c = cp + t * (cc - cp);  // HLSL's lerp, as the model does it
+    else if (hp) c = cp;
+    else if (hc) c = cc;
+    return hc || hp;
+}
+
+static float4 load(Out o0, Out o1, Out o2, uint i, uint2 q) { return i == 0 ? o0.read(q) : i == 1 ? o1.read(q) : o2.read(q); }
+static void store(Out o0, Out o1, Out o2, uint i, uint2 q, float4 c) {
+    if (i == 0) o0.write(c, q);
+    else if (i == 1) o1.write(c, q);
+    else o2.write(c, q);
+}
+
+// Copies the game's depth, a depth format, into the generator's own R32Float texture.
+kernel void read_depth(constant Args& a [[buffer(kArgs)]], depth2d<float, access::read> game [[texture(kGameDepth)]],
+                       texture2d<float, access::write> depth [[texture(kCurDepth)]], uint2 p [[thread_position_in_grid]]) {
+    if (!inside(a, int2(p))) return;
+    depth.write(float4(game.read(p)), p);
+}
+
+// Empties every depth and index plane once; afterwards the resolve keeps them empty.
+kernel void clear(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
+                  device atomic_uint* index [[buffer(kIndex)]], uint2 p [[thread_position_in_grid]]) {
+    if (!inside(a, int2(p))) return;
+    for (uint i = 0; i < 6; i++) {
+        atomic_store_explicit(&best[plane(a, i) + lin(a, p)], kEmpty, memory_order_relaxed);
+        atomic_store_explicit(&index[plane(a, i) + lin(a, p)], kEmpty, memory_order_relaxed);
+    }
+}
+
+// Whether a source sample at p (depth key z, its vector v into the other real frame) is
+// foreground whose vector misses: nothing as near as it in a 3x3 around where v points.
+static bool missing(constant Args& a, thread const Frames& f, int2 p, float z, float2 v, bool fromCur) {
+    if (kMissTol <= 0) return false;
+    int2 c = land(float2(p) + v);
+    float nearest = 2;
+    for (int j = -1; j <= 1; j++)
+        for (int k = -1; k <= 1; k++) {
+            int2 n = c + int2(k, j);
+            if (!inside(a, n)) return false;  // leaves the screen: no evidence
+            nearest = min(nearest, depthKey(a, fromCur ? f.prevDepth.read(uint2(n)).r : f.curDepth.read(uint2(n)).r));
+        }
+    return nearest > z * (1 + kMissTol);
+}
+
+// Both splat kernels' view of the two source samples at p: where each goes (vc, vp), its depth
+// key bits (zc, zp), and whether it keeps only the phases nearer its own frame (mc, mp). The
+// newest frame's sample lands at p + vc at t = 0 (its place in the older frame); the older
+// frame's at p + vp at t = 1.
+struct Sources { float2 vc, vp; uint zc, zp; bool mc, mp; };
+static Sources sources(constant Args& a, thread const Frames& f, int2 p) {
+    Sources s;
+    s.vc = f.curMotion.read(uint2(p)).rg * a.mvScale;
+    s.vp = -f.prevMotion.read(uint2(p)).rg * a.mvScale;
+    float fc = depthKey(a, f.curDepth.read(uint2(p)).r), fp = depthKey(a, f.prevDepth.read(uint2(p)).r);
+    s.mc = missing(a, f, p, fc, s.vc, true);
+    s.mp = missing(a, f, p, fp, s.vp, false);
+    s.zc = as_type<uint>(fc);
+    s.zp = as_type<uint>(fp);
+    return s;
+}
+
+// Where the two samples land in phase i; (-1, -1) for one shown only in the phases nearer its own frame.
+static void landings(constant Args& a, thread const Sources& s, uint i, int2 p, thread int2& qc, thread int2& qp) {
+    float t = phaseT(a, i);
+    qc = land(float2(p) + s.vc * (1 - t));
+    qp = land(float2(p) + s.vp * t);
+    if (s.mc && t < 0.5) qc = int2(-1, -1);
+    if (s.mp && t >= 0.5) qp = int2(-1, -1);
+}
+
+kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
+                        device atomic_uint* index [[buffer(kIndex)]],
+                        In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
+                        In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
+                        In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
+                        uint2 p [[thread_position_in_grid]]) {
+    if (!inside(a, int2(p))) return;
+    // The fill of the frame before read these; splat_index, which writes them, runs after.
+    for (uint i = 0; i < a.phases * 2; i++) atomic_store_explicit(&index[plane(a, i) + lin(a, p)], kEmpty, memory_order_relaxed);
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion};
+    Sources s = sources(a, f, int2(p));
+    for (uint i = 0; i < a.phases; i++) {
+        int2 qc, qp;
+        landings(a, s, i, int2(p), qc, qp);
+        if (inside(a, qc)) atomic_fetch_min_explicit(&best[plane(a, i * 2) + lin(a, uint2(qc))], s.zc, memory_order_relaxed);
+        if (inside(a, qp)) atomic_fetch_min_explicit(&best[plane(a, i * 2 + 1) + lin(a, uint2(qp))], s.zp, memory_order_relaxed);
+    }
+}
+
+kernel void splat_index(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
+                        device atomic_uint* index [[buffer(kIndex)]],
+                        In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
+                        In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
+                        In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
+                        uint2 p [[thread_position_in_grid]]) {
+    if (!inside(a, int2(p))) return;
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion};
+    Sources s = sources(a, f, int2(p));
+    uint me = lin(a, p);
+    for (uint i = 0; i < a.phases; i++) {
+        int2 qc, qp;
+        landings(a, s, i, int2(p), qc, qp);
+        // Tie rule: among sources that land at the winning depth (a flat background), the lowest
+        // pixel index wins, so the frame does not depend on which thread writes last. The CPU
+        // model in model.rs applies the same rule; a change here changes it there.
+        if (inside(a, qc)) {
+            uint o = plane(a, i * 2) + lin(a, uint2(qc));
+            if (atomic_load_explicit(&best[o], memory_order_relaxed) == s.zc) atomic_fetch_min_explicit(&index[o], me, memory_order_relaxed);
+        }
+        if (inside(a, qp)) {
+            uint o = plane(a, i * 2 + 1) + lin(a, uint2(qp));
+            if (atomic_load_explicit(&best[o], memory_order_relaxed) == s.zp) atomic_fetch_min_explicit(&index[o], me, memory_order_relaxed);
+        }
+    }
+}
+
+kernel void resolve(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
+                    device atomic_uint* index [[buffer(kIndex)]], device float* outDepth [[buffer(kOutDepth)]],
+                    In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
+                    In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
+                    In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
+                    Out out0 [[texture(kOut0)]], Out out1 [[texture(kOut0 + 1)]], Out out2 [[texture(kOut0 + 2)]],
+                    uint2 q [[thread_position_in_grid]]) {
+    if (!inside(a, int2(q))) return;
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion};
+    for (uint i = 0; i < a.phases; i++) {
+        uint oc = plane(a, i * 2) + lin(a, q), op = plane(a, i * 2 + 1) + lin(a, q);
+        uint bc = atomic_load_explicit(&best[oc], memory_order_relaxed), bp = atomic_load_explicit(&best[op], memory_order_relaxed);
+        atomic_store_explicit(&best[oc], kEmpty, memory_order_relaxed);
+        atomic_store_explicit(&best[op], kEmpty, memory_order_relaxed);
+        uint ic = atomic_load_explicit(&index[oc], memory_order_relaxed), ip = atomic_load_explicit(&index[op], memory_order_relaxed);
+        bool hc = bc != kEmpty, hp = bp != kEmpty;
+        float dc = as_type<float>(bc), dp = as_type<float>(bp), d = kHole;
+        if (hp || hc) {
+            bool same = hp && hc && abs(dp - dc) <= a.depthTol * max(dp, dc);
+            if (same) d = min(dp, dc);
+            else if (hp && (!hc || dp < dc)) { d = dp; ic = kEmpty; }
+            else { d = dc; ip = kEmpty; }
+            // The fill reads which winners this pixel took.
+            atomic_store_explicit(&index[oc], ic, memory_order_relaxed);
+            atomic_store_explicit(&index[op], ip, memory_order_relaxed);
+            float4 c;
+            keptColour(a, f, ic, ip, dc, dp, q, phaseT(a, i), false, c);
+            store(out0, out1, out2, i, q, float4(c.rgb, 1));
+        }
+        outDepth[plane(a, i) + lin(a, q)] = d;
+    }
+}
+
+kernel void fill(constant Args& a [[buffer(kArgs)]], device const uint* index [[buffer(kIndex)]],
+                 device const float* outDepth [[buffer(kOutDepth)]],
+                 In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
+                 In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
+                 In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
+                 Out out0 [[texture(kOut0)]], Out out1 [[texture(kOut0 + 1)]], Out out2 [[texture(kOut0 + 2)]],
+                 uint2 q [[thread_position_in_grid]]) {
+    if (!inside(a, int2(q))) return;
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion};
+    for (uint i = 0; i < a.phases; i++) {
+        if (outDepth[plane(a, i) + lin(a, q)] <= kFilled) continue;
+        float bestD = -1;
+        int2 bestN = int2(q);
+        for (int r = 1; r <= kFillRadius && bestD < 0; r++)
+            for (int j = -r; j <= r; j++)
+                for (int k = -r; k <= r; k++) {
+                    if (max(abs(j), abs(k)) != r) continue;  // the ring only
+                    int2 n = int2(q) + int2(k, j);
+                    if (!inside(a, n)) continue;
+                    float nd = outDepth[plane(a, i) + lin(a, uint2(n))];
+                    if (nd <= kFilled && nd > bestD) { bestD = nd; bestN = n; }
+                }
+        float4 c = float4(0, 0, 0, 1);
+        if (bestD >= 0) {
+            uint n = lin(a, uint2(bestN));
+            uint kc = index[plane(a, i * 2) + n], kp = index[plane(a, i * 2 + 1) + n];
+            // The winners' depth keys, as the splat kept them (read only where a side was taken).
+            float zc = kc != kEmpty ? depthKey(a, curDepth.read(uint2(kc % a.width, kc / a.width)).r) : 0;
+            float zp = kp != kEmpty ? depthKey(a, prevDepth.read(uint2(kp % a.width, kp / a.width)).r) : 0;
+            if (!keptColour(a, f, kc, kp, zc, zp, q, phaseT(a, i), true, c)) c = float4(0, 0, 0, 1);
+        }
+        store(out0, out1, out2, i, q, float4(c.rgb, 1));
+    }
+}
+
+kernel void composite(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor)]], In ui [[texture(kUi)]],
+                      Out out0 [[texture(kOut0)]], Out out1 [[texture(kOut0 + 1)]], Out out2 [[texture(kOut0 + 2)]],
+                      uint2 q [[thread_position_in_grid]]) {
+    if (!inside(a, int2(q))) return;
+    float4 u = ui.read(q);
+    float alpha = u.a;
+    if (a.uiComposited != 0) alpha = any(abs(u.rgb - cur.read(q).rgb) > kUiDifference) ? 1.0f : 0.0f;
+    if (alpha <= 0) return;
+    for (uint i = 0; i < a.phases; i++) {
+        float4 c = load(out0, out1, out2, i, q);
+        store(out0, out1, out2, i, q, float4(c.rgb + alpha * (u.rgb - c.rgb), 1));
+    }
+}

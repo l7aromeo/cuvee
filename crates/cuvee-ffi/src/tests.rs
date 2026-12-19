@@ -32,6 +32,10 @@ const BOTTLE_CONF: &str = r#"[Bottle]
 "CX_GRAPHICS_BACKEND" = "d3dmetal"
 "#;
 
+/// The macOS every test engine runs as: one whose D3DMetal keeps DLSS on,
+/// so no answer depends on the Mac running the tests.
+pub(crate) const MACOS: u32 = 26;
+
 /// How long the local Apple may stall before a read gives up.
 const APPLE_STALL: Duration = Duration::from_secs(5);
 
@@ -111,7 +115,12 @@ impl World {
     }
 
     fn engine_with(&self, keys: Arc<Keys>) -> Arc<CuveeEngine> {
-        CuveeEngine::in_folders(text(&self.home()), vec![text(&self.applications())], keys)
+        CuveeEngine::in_folders(
+            text(&self.home()),
+            vec![text(&self.applications())],
+            keys,
+            MACOS,
+        )
     }
 
     /// An engine for GPTK jobs, whose Apple is `apple`: a local server, so
@@ -261,6 +270,7 @@ fn runners_are_listed_with_what_the_engine_read() {
             shader_cache: nothing,
             ray_tracing: nothing,
             video_decoder: nothing,
+            frame_generation: nothing,
         })
     );
     assert_eq!(runner.blockers, []);
@@ -2970,6 +2980,8 @@ fn whom_the_ray_tracing_switch_covers_crosses_as_it_is() {
             },
             intel,
             arm,
+            intel_on: true,
+            arm_on: false,
         };
         let absent = || core::RayTracingCover::Absent;
         let fix = RayTracing::from(view(cover.clone(), absent()));
@@ -3144,12 +3156,13 @@ fn a_reach_keeps_each_kind_and_its_layer() {
                 r.shader_cache,
                 r.ray_tracing,
                 r.video_decoder,
+                r.frame_generation,
             ]
         };
         // Each switch keeps its own reach: put in each place in turn, it
         // comes out there and nowhere else.
-        for i in 0..6 {
-            let mut all = [core::Reach::NOTHING; 6];
+        for i in 0..7 {
+            let mut all = [core::Reach::NOTHING; 7];
             all[i] = from;
             let [
                 wineloader,
@@ -3158,6 +3171,7 @@ fn a_reach_keeps_each_kind_and_its_layer() {
                 shader_cache,
                 ray_tracing,
                 video_decoder,
+                frame_generation,
             ] = all;
             let mapped = fields(Reaches::from(core::Reaches {
                 wineloader,
@@ -3166,10 +3180,56 @@ fn a_reach_keeps_each_kind_and_its_layer() {
                 shader_cache,
                 ray_tracing,
                 video_decoder,
+                frame_generation,
             }));
-            let mut want = [nothing; 6];
+            let mut want = [nothing; 7];
             want[i] = to;
             assert_eq!(mapped, want);
         }
+    }
+}
+
+/// Each kind's reason crosses as it is, with why it cannot be turned on
+/// and whether it waits on the ray tracing switch, both worked out from
+/// them.
+#[test]
+fn the_frame_generation_switch_crosses_with_each_kind_s_reason() {
+    let report = || core::Report {
+        files: vec![],
+        summary: core::Summary::Original,
+    };
+    let waiting = "Turn on Fix ray tracing crashes too: its library makes the frames.";
+    let both = "Intel bottles: made-up intel reason Arm bottles: made-up arm reason";
+    let cases = [
+        (None, Some("made-up arm reason"), None, false),
+        (
+            Some(waiting),
+            Some("made-up arm reason"),
+            Some(waiting),
+            true,
+        ),
+        (
+            Some("made-up intel reason"),
+            Some("made-up arm reason"),
+            Some(both),
+            false,
+        ),
+    ];
+    for (intel, arm, refusal, waits) in cases {
+        let crossed = FrameGeneration::from(core::FrameGenerationView {
+            report: report(),
+            intel: intel.map(str::to_owned),
+            arm: arm.map(str::to_owned),
+        });
+        assert_eq!(
+            crossed,
+            FrameGeneration {
+                report: report().into(),
+                intel: intel.map(str::to_owned),
+                arm: arm.map(str::to_owned),
+                refusal: refusal.map(str::to_owned),
+                waits_on_ray_tracing: waits,
+            }
+        );
     }
 }

@@ -1,15 +1,16 @@
 import CuveeIdentifiers
 import XCTest
 
-/// A CrossOver's Game compatibility row sits right below GPU identity, its
+/// A CrossOver's Fixes and features row sits right below GPU identity, its
 /// title alone at the rows' left edge. Each of its switches, which hide
 /// WINELOADER, start launcher apps with the bottle's variables, fill in the
 /// CPU features Rosetta lacks, fix in-game videos, keep more compiled
-/// shaders and fix ray tracing crashes, carries its own name, reads on only
+/// shaders, fix ray tracing crashes and turn on multi frame generation,
+/// carries its own name, reads on only
 /// where its patch is whole, has its own badge saying what the engine read
 /// in each state a sample disk holds, and its own line. Why a held switch
 /// cannot be turned comes from the model, whose tests check it.
-final class GameCompatibilityTests: UITestCase {
+final class FixesAndFeaturesTests: UITestCase {
     /// A switch's name, its identifiers and how its queued line reads.
     struct Switch {
         let name: String
@@ -45,15 +46,24 @@ final class GameCompatibilityTests: UITestCase {
         name: "Fix ray tracing crashes", toggle: AccessibilityID.rayTracingSwitch,
         badge: AccessibilityID.rayTracingBadge, line: AccessibilityID.rayTracingLine,
         queued: "Queued to run games without NVIDIA's opacity micromaps.")
+    /// Queued as it is where it waits on the ray tracing fix queued before it.
+    static let frameGeneration = Switch(
+        name: "Multi frame generation", toggle: AccessibilityID.frameGenerationSwitch,
+        badge: AccessibilityID.frameGenerationBadge, line: AccessibilityID.frameGenerationLine,
+        queued:
+            "Queued to make 3x and 4x frames in D3DMetal bottles with DLSS on, once ray tracing crashes are fixed.")
     /// Every switch, in the row's order.
-    static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder, shaderCache, rayTracing]
+    static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder, shaderCache, rayTracing, frameGeneration]
+    /// Why the frame generation switch is held where the ray tracing fix is
+    /// off, as the engine says it.
+    static let waitsOnRayTracing = "Turn on Fix ray tracing crashes too: its library makes the frames."
 
     static let crossOver = "CrossOver"
-    /// The titles of the rows around Game compatibility.
+    /// The titles of the rows around Fixes and features.
     static let gpuIdentity = "GPU identity"
     static let gptk = "Game Porting Toolkit"
     /// The row's own title.
-    static let rowTitle = "Game compatibility"
+    static let rowTitle = "Fixes and features"
     /// How far apart two left edges may be and still count as one: frames
     /// come in fractions of a point.
     static let edgeSlack: CGFloat = 1
@@ -72,8 +82,15 @@ final class GameCompatibilityTests: UITestCase {
         let row = try openRow(of: Self.preview, in: app)
         for item in Self.all {
             let toggle = try expect(item, in: row, of: Self.preview, on: false, badge: "Not patched")
-            XCTAssertTrue(toggle.isEnabled, "\(item.name) cannot be turned where CrossOver ships its files")
+            // Frame generation waits on the ray tracing fix, off here too.
+            let turns = item.toggle != Self.frameGeneration.toggle
+            XCTAssertEqual(
+                toggle.isEnabled, turns, "\(item.name) turns or is held otherwise where CrossOver ships its files")
         }
+        let held = row.descendants(matching: .any).identified(Self.frameGeneration.line)
+        XCTAssertTrue(
+            held.staticTexts.showing(Self.waitsOnRayTracing).waitForExistence(timeout: Self.timeout),
+            "the frame generation switch does not say it waits on ray tracing")
         // The switches sit one under another, in the row's order.
         let tops = Self.all.map { row.descendants(matching: .any).identified($0.toggle).frame.minY }
         XCTAssertEqual(tops, tops.sorted(), "the switches are not in the row's order")
@@ -280,6 +297,7 @@ final class GameCompatibilityTests: UITestCase {
         case cpuFeatures.toggle: AccessibilityID.cpuFeaturesReach
         case videoDecoder.toggle: AccessibilityID.videoDecoderReach
         case shaderCache.toggle: AccessibilityID.shaderCacheReach
+        case frameGeneration.toggle: AccessibilityID.frameGenerationReach
         default: AccessibilityID.rayTracingReach
         }
     }
@@ -372,6 +390,38 @@ final class GameCompatibilityTests: UITestCase {
         try applyOnly(Self.rayTracing)
     }
 
+    /// Turned on after the ray tracing fix, the frame generation switch
+    /// queues with it, and one Apply turns on both: Done under each, both
+    /// badges Patched, and the line about DLSS under it.
+    func testFrameGenerationTurnsOnWithRayTracingInOneApply() throws {
+        let app = try launchListed()
+        let row = try openRow(of: Self.preview, in: app)
+        let toggle = row.descendants(matching: .any).identified(Self.frameGeneration.toggle)
+        XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout), "no frame generation switch")
+        XCTAssertFalse(toggle.isEnabled, "frame generation turns without the ray tracing fix")
+        clickInView(row.descendants(matching: .any).identified(Self.rayTracing.toggle), in: app)
+        XCTAssertTrue(wait { toggle.isEnabled }, "the queued ray tracing fix does not let frame generation turn")
+        clickInView(toggle, in: app)
+        let line = row.descendants(matching: .any).identified(Self.frameGeneration.line)
+        XCTAssertTrue(
+            line.staticTexts.showing(Self.frameGeneration.queued).waitForExistence(timeout: Self.timeout),
+            "frame generation's queued line")
+        app.buttons.labeled("Apply").click()
+        for item in [Self.rayTracing, Self.frameGeneration] {
+            let note = row.descendants(matching: .any).identified(item.line)
+            XCTAssertTrue(
+                note.staticTexts.showing(Self.done).waitForExistence(timeout: Self.timeout),
+                "no Done under \(item.name)")
+            let badge = row.descendants(matching: .any).identified(item.badge)
+            XCTAssertTrue(wait { badge.value as? String == item.patched }, "\(item.name)'s badge")
+        }
+        let dlss = row.descendants(matching: .any).identified(AccessibilityID.frameGenerationNote)
+            .staticTexts.showing(
+                "Each bottle needs DLSS turned on in CrossOver's settings for it. A bottle that sets CUVEE_MFG=0 "
+                    + "keeps D3DMetal's own 2x.")
+        XCTAssertTrue(dlss.waitForExistence(timeout: Self.timeout), "no line about DLSS under the switch")
+    }
+
     /// Turns `item` alone on CrossOver Preview as it ships and applies:
     /// Done under it and its badge reads Patched; the others keep no line
     /// and read Not patched.
@@ -389,8 +439,10 @@ final class GameCompatibilityTests: UITestCase {
             wait { badge.value as? String == item.patched }, "\(item.name)'s badge does not read the disk again",
             line: line)
         for other in Self.all where other.toggle != item.toggle {
+            // Frame generation's line says what it waits on, if it does.
             XCTAssertFalse(
-                row.descendants(matching: .any).identified(other.line).exists,
+                other.toggle != Self.frameGeneration.toggle
+                    && row.descendants(matching: .any).identified(other.line).exists,
                 "\(other.name), which did not change, has a line", line: line)
             XCTAssertEqual(
                 row.descendants(matching: .any).identified(other.badge).value as? String, "Not patched",
@@ -543,7 +595,7 @@ final class GameCompatibilityTests: UITestCase {
                 .waitForExistence(timeout: Self.timeout))
     }
 
-    /// Yaagl has no Game compatibility row, so none of its switches either.
+    /// Yaagl has no Fixes and features row, so none of its switches either.
     func testYaaglHasNoneOfTheSwitches() throws {
         let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
         app.buttons.labeled("Yaagl OS").click()
@@ -663,12 +715,12 @@ final class GameCompatibilityTests: UITestCase {
             "\(item.name) does not show its queued change", line: line)
     }
 
-    /// Opens `runner`'s page and returns its Game compatibility row, after
+    /// Opens `runner`'s page and returns its Fixes and features row, after
     /// checking where the row and its title sit.
     private func openRow(of runner: String, in app: XCUIApplication, line: UInt = #line) throws -> XCUIElement {
         app.buttons.labeled(runner).click()
-        let row = app.descendants(matching: .any).identified(AccessibilityID.gameCompatibilityRow)
-        XCTAssertTrue(row.waitForExistence(timeout: Self.timeout), "no Game compatibility row", line: line)
+        let row = app.descendants(matching: .any).identified(AccessibilityID.fixesAndFeaturesRow)
+        XCTAssertTrue(row.waitForExistence(timeout: Self.timeout), "no Fixes and features row", line: line)
         // Right below GPU identity and above Game Porting Toolkit, where
         // the runner has one, by where each starts on the page. The first
         // checkbox of each name is the runner's: Components comes before
@@ -684,7 +736,7 @@ final class GameCompatibilityTests: UITestCase {
         let title = row.staticTexts.showing(Self.rowTitle)
         XCTAssertEqual(
             title.frame.minX, gpuIdentity.frame.minX, accuracy: Self.edgeSlack,
-            "the Game compatibility title is not at the rows' left edge", line: line)
+            "the Fixes and features title is not at the rows' left edge", line: line)
         return row
     }
 

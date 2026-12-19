@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bottle::Backend;
 use crate::error::Blocker;
+use crate::frame_generation::FrameGenerationView;
 use crate::gptk::{DllSignature, GptkKind, GptkSource};
 use crate::identity::{
     CROSSOVER_EARLIER, CROSSOVER_IDENTITIES, Card, EarlierIdentity, GpuIdentity, YAAGL_IDENTITIES,
@@ -202,6 +203,10 @@ pub struct Runner {
     /// x86_64 one reads as unrecognised, and the summary leaves it out; so
     /// does the decoder's part where it is left as it is, with a note.
     pub video_decoder: Option<Report>,
+    /// The line in `bin/wine` that has Cuvee's D3DMetal library make 3x and
+    /// 4x frame generation, and which kinds of bottle can use it; absent for
+    /// Yaagl.
+    pub frame_generation: Option<FrameGenerationView>,
     /// The kinds of bottle and the graphics layer each of the switches above
     /// reaches; absent for Yaagl.
     pub reach: Option<Reaches>,

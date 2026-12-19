@@ -268,7 +268,7 @@ private let madeUpRoot = Data(
         made = store
         return CuveeEngine.inFolders(
             home: BackendEngine.path(of: world.home), applications: [BackendEngine.path(of: world.applications)],
-            keyStore: store)
+            keyStore: store, macosMajor: world.macOSMajor)
     }
     let store = try #require(made)
     try withExtendedLifetime(engine) {

@@ -145,7 +145,7 @@ pull request changed, two mutants at a time, in one shard per 60 mutants
 and at most six, dealt out in turn so that one file's mutants spread over
 every shard. A change whose lines hold no mutant runs none. Beside them, it
 packs the DMG with `just dmg` and checks it with `just check-dmg`
-on the release job's image, xcode-27 with Xcode 27.2, then runs the UI
+on the release job's image, xcode-27 with Xcode 27.3, then runs the UI
 tests on that app with `just ui-test`.
 
 `just mutants` mutation-tests the Rust code, four mutants at a time; set
@@ -233,6 +233,25 @@ nothing to your Keychain.
 The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the
 signatures with its `verify`; without it that check is skipped.
+
+The frame generator's Metal kernels run on the GPU in one test
+(`crates/cuvee-d3dmetal-shim/tests/metal.rs`), on plain Metal 4, with no
+D3DMetal and no bottle. On a Mac without Metal 4, such as CI's, it skips,
+saying so; `just test` and `just mutants` outside CI set
+`CUVEE_REQUIRE_METAL4=1`, which makes it fail there instead. It
+draws synthetic scenes of six kinds of motion, and a picture for the rules
+they leave alone, and checks every generated pixel against a CPU model of
+the kernels, within one per byte, so it holds on any Apple GPU. `just
+fg-scenes <folder>` writes the same scenes to a folder, for looking at or
+scoring by hand.
+
+The kernels are built into a metallib that is committed beside their
+source, so that building the library needs no Metal toolchain. After a
+change to `interp.metal`, `just mfg-shaders` builds it again; `just
+check-mfg-shaders` fails when the committed one is not what the source
+builds to. Both need the Xcode the `toolchain` file beside them names, with
+its Metal toolchain installed (`xcodebuild -downloadComponent
+MetalToolchain`).
 
 Swift tests that write defaults take a suite from `withTemporaryDefaults`,
 kept in a temporary folder and removed afterwards. A suite named like a
@@ -414,7 +433,7 @@ has tried it on a Mac.
    development build.
 3. Tag `v<version>` on that commit. The tag runs
    `.github/workflows/release.yml` on GitHub's xcode-27 image with Xcode
-   27.2; on macos-15, the icon compiler of the Xcode 26 versions tried there
+   27.3; on macos-15, the icon compiler of the Xcode 26 versions tried there
    crashes on the app icon. It refuses a tag that does not name the version
    in `Cargo.toml`, and an empty `sparkle_public_key` or
    `signing_certificate_sha1`. It installs the tools through

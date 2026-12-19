@@ -37,7 +37,7 @@ extension AppModel {
         case .rayTracing:
             guard switchOnDisk(.rayTracing, runner) != .off else { return [] }
             return [runner.rayTracing?.lostEffect].compactMap { $0 }
-        case .wine, .gptk, .dxmt, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder: return []
+        case .wine, .gptk, .dxmt, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .frameGeneration: return []
         }
     }
 

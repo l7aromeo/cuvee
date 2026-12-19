@@ -1,0 +1,242 @@
+//! Multi frame generation: the frames between two real ones that D3DMetal
+//! cannot make.
+//!
+//! D3DMetal makes DLSS frame generation's frames with MetalFX's frame
+//! interpolator, one encode per generated frame, and presents what the
+//! interpolator writes. MetalFX makes only the midpoint, so 3x and 4x come
+//! out as the midpoint and near-copies of the real frame. In their place
+//! the library runs Cuvee's own generator, Metal compute kernels
+//! (`shaders/interp.metal`), on the same inputs and writes the
+//! interpolator's output; 2x stays MetalFX's.
+//!
+//! The generator makes every phase between two real frames in one set of
+//! kernels ([`Pass`]), from copies of the previous frame's inputs it keeps
+//! and the newest frame's. [`Shape`] says what inputs it takes and
+//! [`Schedule`] what each call encodes; [`layer`] routes each of D3DMetal's
+//! encodes and keeps the generators' lifetimes. Everything here is safe
+//! code on values; `cuvee-d3dmetal-shim` makes the Metal calls.
+
+pub mod format;
+pub mod layer;
+#[cfg(any(test, feature = "testing"))]
+pub mod model;
+pub mod ngx;
+#[cfg(any(test, feature = "testing"))]
+pub mod scenes;
+mod schedule;
+mod shape;
+pub mod trace;
+
+pub use schedule::{Generate, Schedule};
+pub use shape::{Gpu, Inputs, Shape, Texture};
+
+/// The generator's kernels, built from `shaders/interp.metal` by `just
+/// mfg-shaders` and checked against it by `just check-mfg-shaders`, so that
+/// no game waits for a compile.
+pub const KERNELS: &[u8] = include_bytes!("../shaders/interp.metallib");
+
+/// Most phases one generate makes: 4x's 1/4, 1/2 and 3/4.
+pub const MAX_PHASES: usize = 3;
+/// Threads per group in each direction the kernels are dispatched with.
+pub const GROUP: u32 = 8;
+/// Relative depth gap under which two candidates are the same surface:
+/// smaller splits one surface where its depth is noisy, larger merges a
+/// near object into what is behind it.
+pub const DEPTH_TOLERANCE: f32 = 0.002;
+/// 32-bit words of the kernels' `Args`.
+pub const ARGS_WORDS: usize = 12;
+
+/// Why the generator refuses a frame. Nothing is encoded when it does, so
+/// the caller can hand the frame to MetalFX instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Inputs the generator cannot take at all. The same inputs will be
+    /// refused again.
+    Unsupported(Unsupported),
+    /// Inputs that do not match what the generator was made for, or a call
+    /// out of order.
+    Mismatch,
+}
+
+/// What the generator cannot take, so that a refusal can say so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// The input's texture has a format the generator does not take.
+    Format { input: Input, format: u64 },
+    /// The input's texture is not a plain 2D texture of one sample.
+    NotPlain(Input),
+    /// The frame is wider or taller than the kernels' 32-bit sizes.
+    TooLarge,
+    /// The input's format is 32-bit float, which this GPU cannot filter,
+    /// and the resolve samples it through a linear filter.
+    Unfilterable { input: Input, format: u64 },
+}
+
+/// One of the frame's textures, as a refusal names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Colour,
+    Depth,
+    Motion,
+    Ui,
+    Output,
+}
+
+/// One of the generator's kernels, in the order a generate runs them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    /// Empties the depth and index planes, once; the resolve and the depth
+    /// splat keep them empty afterwards.
+    Clear,
+    /// Lands both frames' pixels in every phase: nearest depth wins. Also
+    /// empties the index planes the frame before's fill read.
+    SplatDepth,
+    /// The same landings: the winning source pixel writes its index.
+    SplatIndex,
+    /// Blends or picks per phase and writes the phase's colour, each
+    /// candidate's read where its vector lands it exactly.
+    Resolve,
+    /// Fills the holes with the candidates of the nearest ring's farthest
+    /// valid pixel, read at the hole's own place.
+    Fill,
+    /// Lays the UI over every phase; only when the game gives one.
+    Composite,
+    /// Reads the game's depth, when a depth format, into the generator's own
+    /// R32Float texture; the generator runs it before the others.
+    ReadDepth,
+}
+
+impl Pass {
+    /// Every pass, in order.
+    pub const ALL: [Self; 7] = [
+        Self::ReadDepth,
+        Self::Clear,
+        Self::SplatDepth,
+        Self::SplatIndex,
+        Self::Resolve,
+        Self::Fill,
+        Self::Composite,
+    ];
+
+    /// The passes that make the phases, in order; the schedule picks a run
+    /// of them for each frame.
+    pub const FRAME: [Self; 6] = [
+        Self::Clear,
+        Self::SplatDepth,
+        Self::SplatIndex,
+        Self::Resolve,
+        Self::Fill,
+        Self::Composite,
+    ];
+
+    /// The kernel's name in `interp.metal`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clear => "clear",
+            Self::SplatDepth => "splat_depth",
+            Self::SplatIndex => "splat_index",
+            Self::Resolve => "resolve",
+            Self::Fill => "fill",
+            Self::Composite => "composite",
+            Self::ReadDepth => "read_depth",
+        }
+    }
+}
+
+/// Where a kernel finds each texture (`[[texture(n)]]` in `interp.metal`).
+pub mod texture {
+    pub const PREVIOUS_COLOUR: usize = 0;
+    pub const COLOUR: usize = 1;
+    pub const PREVIOUS_DEPTH: usize = 2;
+    pub const DEPTH: usize = 3;
+    pub const PREVIOUS_MOTION: usize = 4;
+    pub const MOTION: usize = 5;
+    pub const UI: usize = 6;
+    /// The first phase's output; the others follow.
+    pub const FIRST_PHASE: usize = 7;
+    /// The game's depth in a depth format, which only `read_depth` reads.
+    pub const GAME_DEPTH: usize = FIRST_PHASE + super::MAX_PHASES;
+    /// Textures a generate binds.
+    pub const COUNT: usize = GAME_DEPTH + 1;
+}
+
+/// Where a kernel finds each buffer (`[[buffer(n)]]` in `interp.metal`).
+pub mod buffer {
+    pub const ARGS: usize = 0;
+    /// The nearest depth landing on each pixel, two planes per phase.
+    pub const BEST: usize = 1;
+    /// Which source pixel won, the same planes.
+    pub const INDEX: usize = 2;
+    /// The resolved depth, one plane per phase.
+    pub const OUT_DEPTH: usize = 3;
+    /// Buffers a generate binds.
+    pub const COUNT: usize = 4;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The kernels' source, which the bindings here must follow.
+    const SOURCE: &str = include_str!("../shaders/interp.metal");
+
+    #[test]
+    fn the_kernels_are_a_metallib() {
+        // A metallib starts with "MTLB".
+        assert_eq!(&KERNELS[..4], b"MTLB");
+    }
+
+    #[test]
+    fn passes_are_named_as_the_kernels() {
+        let names = Pass::ALL.map(Pass::name);
+        assert_eq!(
+            names,
+            [
+                "read_depth",
+                "clear",
+                "splat_depth",
+                "splat_index",
+                "resolve",
+                "fill",
+                "composite"
+            ]
+        );
+        for name in names {
+            assert!(SOURCE.contains(&format!("kernel void {name}(")), "{name}");
+        }
+    }
+
+    #[test]
+    fn bindings_match_the_kernels() {
+        assert!(SOURCE.contains(
+            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3 };"
+        ));
+        assert!(SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth };"));
+        assert_eq!(
+            [
+                texture::PREVIOUS_COLOUR,
+                texture::COLOUR,
+                texture::PREVIOUS_DEPTH,
+                texture::DEPTH,
+                texture::PREVIOUS_MOTION,
+                texture::MOTION,
+                texture::UI,
+                texture::FIRST_PHASE,
+                texture::GAME_DEPTH,
+                texture::COUNT,
+            ],
+            [0, 1, 2, 3, 4, 5, 6, 7, 10, 11]
+        );
+        assert_eq!(
+            [
+                buffer::ARGS,
+                buffer::BEST,
+                buffer::INDEX,
+                buffer::OUT_DEPTH,
+                buffer::COUNT
+            ],
+            [0, 1, 2, 3, 4]
+        );
+        assert!(SOURCE.contains("struct Args {\n    float t0, t1, t2;"));
+    }
+}

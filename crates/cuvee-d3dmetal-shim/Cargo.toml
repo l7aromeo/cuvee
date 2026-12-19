@@ -1,6 +1,6 @@
 [package]
 name = "cuvee-d3dmetal-shim"
-description = "The library in front of Apple's D3DMetal: it reads the game's NVAPI calls, has cuvee-d3dmetal decide and calls Apple's functions."
+description = "The library in front of Apple's D3DMetal: it reads the game's NVAPI and NGX calls and MetalFX's frame interpolator encodes, has cuvee-d3dmetal decide and calls Apple's functions and its own Metal kernels."
 license.workspace = true
 repository.workspace = true
 version.workspace = true
@@ -11,14 +11,54 @@ publish.workspace = true
 # Built for x86_64 and arm64 macOS as cuvee-d3dmetal.dylib.
 crate-type = ["cdylib"]
 # A test program would have to link D3DMetal, which only a library can do by
-# name alone. What there is to test is in cuvee-d3dmetal.
+# name alone. What there is to test is in cuvee-d3dmetal, and the frame
+# generator's GPU test (tests/metal.rs) compiles its module on its own.
 test = false
 doctest = false
 
 # The library does something only on macOS; elsewhere it builds empty.
 [target.'cfg(target_os = "macos")'.dependencies]
 cuvee-d3dmetal = { path = "../cuvee-d3dmetal" }
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "block2", "objc2"] }
 libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std",
+    "dispatch2",
+    "MTL4ArgumentTable",
+    "MTL4CommandAllocator",
+    "MTL4CommandBuffer",
+    "MTL4CommandEncoder",
+    "MTL4CommandQueue",
+    "MTL4ComputeCommandEncoder",
+    "MTLAllocation",
+    "MTLBuffer",
+    "MTLCommandEncoder",
+    "MTLComputePipeline",
+    "MTLDevice",
+    "MTLEvent",
+    "MTLFence",
+    "MTLGPUAddress",
+    "MTLLibrary",
+    "MTLPixelFormat",
+    "MTLResidencySet",
+    "MTLResource",
+    "MTLTexture",
+    "MTLTypes",
+] }
+objc2-metal-fx = { version = "0.3", default-features = false, features = [
+    "std",
+    "MTL4FXFrameInterpolator",
+    "MTLFXFrameInterpolator",
+] }
+
+# The GPU test checks the frame generator (src/generator.rs, which it
+# compiles on its own) against cuvee-d3dmetal's CPU model of it.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+cuvee-d3dmetal = { path = "../cuvee-d3dmetal", features = ["testing"] }
+# Blit options, for filling the test's depth-format textures.
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLBlitCommandEncoder"] }
 
 # The workspace forbids unsafe code. This crate is the boundary between a
 # game and D3DMetal, so it lists the workspace's lints itself with that one

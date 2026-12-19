@@ -44,11 +44,17 @@ understanding, reviewing, and maintaining the change.
   it reads and changes in its own process.
 - `crates/cuvee-d3dmetal` and `crates/cuvee-d3dmetal-shim` build
   `cuvee-d3dmetal.dylib`, the library that stands in front of Apple's
-  D3DMetal and answers the NVAPI calls D3DMetal cannot. `cuvee-d3dmetal`
-  holds what those calls do as safe Rust. `cuvee-d3dmetal-shim` is the thin
-  layer around it, with `unsafe` only at the boundaries: the library's
-  constructor, the arguments a game passes, and the calls to D3DMetal. It
-  links against a text stub with D3DMetal's name, never a file of Apple's.
+  D3DMetal. It answers the NVAPI calls D3DMetal cannot, and makes the 3x and
+  4x frames of multi frame generation that D3DMetal's frame generation
+  cannot, wrapping D3DMetal's NGX exports and MetalFX's frame interpolator.
+  `cuvee-d3dmetal` holds what those calls do as safe Rust, and the frame
+  generator's Metal kernels, whose metallib is built with Xcode's Metal
+  toolchain and committed. `cuvee-d3dmetal-shim` is the thin layer around
+  it, with `unsafe` only at the boundaries: the library's constructor, the
+  arguments a game passes, the calls to D3DMetal and MetalFX, the MetalFX
+  interpolator methods it replaces in its own process, and the generator's
+  Metal calls. It links against a text stub with D3DMetal's name, never a
+  file of Apple's.
 - `app` is a Swift package: `Cuvee` is the SwiftUI app, `CuveeKit` holds its
   model and everything testable without a window, and `CuveeBackend` holds
   the generated bindings. `just ffi` writes the bindings and the static

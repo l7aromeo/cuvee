@@ -131,6 +131,12 @@ fn two_crossovers_has_one_with_cuvee_s_gptk_and_one_with_cuvee_s_identity() {
     assert_eq!(cpu_features(crossover), Summary::Original);
     assert_eq!(video_decoder(preview), Summary::Patched);
     assert_eq!(video_decoder(crossover), Summary::Original);
+    let frame_generation = |runner: &crate::Runner| {
+        let view = runner.frame_generation.as_ref().unwrap();
+        view.report.summary.clone()
+    };
+    assert_eq!(frame_generation(preview), Summary::Patched);
+    assert_eq!(frame_generation(crossover), Summary::Original);
     for (runner, size) in [
         (crossover, ShaderCacheSize::Gb5),
         (preview, ShaderCacheSize::Gb20),

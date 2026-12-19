@@ -3,7 +3,7 @@ import CuveeKit
 import SwiftUI
 
 /// Everything about one runner on one page: its header, its components
-/// (GPU identity, Game compatibility, GPTK, DXMT) and its family's bottles, with its notes at
+/// (GPU identity, Fixes and features, GPTK, DXMT) and its family's bottles, with its notes at
 /// the panel's foot, below the page's scrolling content.
 struct RunnerPage: View {
     @Bindable var model: AppModel
@@ -21,7 +21,7 @@ struct RunnerPage: View {
                     ForEach(Array(model.componentRows(of: runner).enumerated()), id: \.element) { index, section in
                         if index > 0 { RowSeparator() }
                         if section == .wineloader {
-                            GameCompatibilityRow(model: model, runner: runner)
+                            FixesAndFeaturesRow(model: model, runner: runner)
                         } else {
                             ComponentRow(model: model, runner: runner, section: section)
                         }
@@ -204,7 +204,7 @@ private struct ComponentRow: View {
             if model.unavailableReason(.dxmt) == nil {
                 DXMTControls(model: model, runner: runner).padding(.leading, 22)
             }
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
             EmptyView()
         }
     }
@@ -216,8 +216,8 @@ private struct ComponentRow: View {
         case .wine: "The graphics card games see"
         case .gptk: "D3DMetal for DirectX 11 and 12"
         case .dxmt: "DirectX 10 and 11 on Metal"
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
-            GameCompatibilityRow.summary
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
+            FixesAndFeaturesRow.summary
         }
     }
 
@@ -232,13 +232,14 @@ private struct ComponentRow: View {
         case .videoDecoder: InfoText.videoDecoder
         case .shaderCache: InfoText.shaderCache
         case .rayTracing: InfoText.rayTracing
+        case .frameGeneration: InfoText.frameGeneration
         }
     }
 
     private var badge: StateBadge {
         switch section {
         case .wine: StateBadge.wine(runner.wine, as: model.patchedOtherCard(of: runner))
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
             StateBadge.gameSwitch(model.switchState(section, of: runner) ?? .missing)
         case .gptk, .dxmt:
             StateBadge.component(
@@ -256,7 +257,8 @@ private struct ComponentRow: View {
                 [BottleIdentityText.problem(model, runner) ?? model.wineNote(of: runner)].compactMap { $0 }
                 + model.identityLeftOut(of: runner)
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
-        case .gptk, .dxmt, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
+        case .gptk, .dxmt, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing,
+            .frameGeneration:
             return model.usageNote(of: runner, in: section)
         }
     }
@@ -273,7 +275,7 @@ private struct ComponentRow: View {
             ].compactMap { $0 }
         case .dxmt:
             runner.dxmtNotes
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
             []
         }
     }

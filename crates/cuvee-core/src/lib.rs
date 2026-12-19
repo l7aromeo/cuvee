@@ -17,6 +17,7 @@ mod downloads;
 mod dxmt;
 mod engine;
 mod error;
+mod frame_generation;
 mod fsx;
 mod games_see;
 mod github;
@@ -77,6 +78,7 @@ pub use crossover::{OpenFiles, ProcessProbe, QuitOutcome, QuitResult, WineProces
 pub use dxmt::{DxmtArmView, DxmtError, DxmtSource, DxmtView, NVAPI_AS_SHIPPED, NvapiIdentity};
 pub use engine::{Engine, RunnerRunning};
 pub use error::{Blocker, Error, Result};
+pub use frame_generation::FrameGenerationView;
 pub use games_see::{
     GamesSee, Layer, LayerReport, NamedGame, Remedy, Unsupported, Verdict, shown_driver,
 };
