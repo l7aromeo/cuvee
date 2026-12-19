@@ -872,6 +872,64 @@ fn a_present_waits_for_its_batchs_name_in_short_looks() {
     assert!(p.free_at(1.027) <= 1.027 + 1e-12);
 }
 
+/// Batch 2 named and presented up to its real frame, with batch 3
+/// reported before that real frame: the generator reports a batch as it
+/// encodes, while the one before is still being presented.
+fn behind_a_presenting_batch() -> Pacer {
+    let mut p = unnamed_pacer();
+    p.start(2, 2);
+    for _ in 0..3 {
+        p.present(1.026);
+    }
+    p.content(3, 1.05);
+    p.batch(3, Some(3));
+    for _ in 1..3 {
+        p.encoded();
+    }
+    p
+}
+
+#[test]
+fn a_batch_reported_while_the_one_before_presents_awaits_its_name_after_that_real_frame() {
+    let mut p = behind_a_presenting_batch();
+    assert!(!p.awaits_name(), "the next present is batch 2's real frame");
+    assert_eq!(p.meter().named_first(), None);
+    p.present(1.027);
+    assert!(p.awaits_name());
+    assert_eq!(p.meter().named_first(), Some(false));
+    p.start(3, 3);
+    assert!(!p.awaits_name());
+    assert_eq!(p.meter().named_first(), Some(true));
+}
+
+#[test]
+fn a_batch_reported_behind_one_with_no_start_or_no_generation_waits_for_no_name() {
+    // Start 0: no `PRESENT_START` was seen to name it. Count 0: frame
+    // generation off, nothing to place by a name.
+    for (start, count) in [(0, 3), (3, 0)] {
+        let mut p = unnamed_pacer();
+        p.start(2, 2);
+        for _ in 0..3 {
+            p.present(1.026);
+        }
+        p.content(3, 1.05);
+        p.batch(start, Some(count));
+        p.present(1.027);
+        assert!(!p.awaits_name(), "{start} {count}");
+        assert_eq!(p.meter().named_first(), None, "{start} {count}");
+    }
+}
+
+#[test]
+fn a_present_waits_for_its_name_a_refresh_past_its_ring_slot() {
+    let mut p = behind_a_presenting_batch();
+    p.present(1.027);
+    let slot = p.free_at(1.028);
+    assert!(slot > 1.028 + NAME_LOOK, "the ring is full: {slot}");
+    let free = p.free_at(slot + 0.0099);
+    assert!((free - (slot + 0.01)).abs() < 1e-12, "{slot} {free}");
+}
+
 #[test]
 fn a_present_whose_name_never_comes_goes_on_after_a_refresh() {
     let mut p = unnamed_pacer();

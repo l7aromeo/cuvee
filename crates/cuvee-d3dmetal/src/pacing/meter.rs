@@ -260,31 +260,50 @@ impl Meter {
         self.active() && !self.broken && self.generated >= 1 && self.seen <= self.encoded + 1
     }
 
-    /// Whether this batch's first present is still to come with its name
-    /// not yet known: a counted batch after a named one, whose `start`
-    /// has not come. Streamline sends a frame's markers just before the
-    /// game's next `Sleep`, so a game held to the display can present a
-    /// batch's first frame a little before the marker that names it.
+    /// The batch the next present is the first of, if it has a count and
+    /// a start a marker can name: its start, whether that marker has come,
+    /// and whether a real frame's content time comes before it, so naming
+    /// it gives a gap to divide. That is the batch waiting, once this one's
+    /// real frame is presented: the generator reports a batch as it
+    /// encodes, often while the one before is still being presented.
+    fn coming(&self) -> Option<(u64, bool, bool)> {
+        if !self.waits()
+            && let Some(&(start, count, _)) = self.queued.front()
+        {
+            return (count >= 1 && start != 0).then(|| {
+                let named = self.starts.contains_key(&start);
+                (start, named, self.current.is_some())
+            });
+        }
+        (self.counted && self.start != 0 && self.generated >= 1 && self.seen == 0).then_some((
+            self.start,
+            self.frame.is_some(),
+            self.previous.is_some(),
+        ))
+    }
+
+    /// Whether the next present is a batch's first with its name not yet
+    /// known: a counted batch after a named one, whose `start` has not
+    /// come. Streamline sends a frame's markers just before the game's
+    /// next `Sleep`, so a game held to the display can present a batch's
+    /// first frame a little before the marker that names it.
     pub fn awaits_name(&self) -> bool {
         self.active()
-            && self.counted
-            && self.start != 0
-            && self.frame.is_none()
-            && self.previous.is_some()
-            && self.generated >= 1
-            && self.seen == 0
+            && self
+                .coming()
+                .is_some_and(|(_, named, after)| !named && after)
     }
 
-    /// At a counted batch's first present: whether its name has come. None
-    /// at any other present, and for a batch no marker can name.
+    /// Whether the next present, a counted batch's first, has its name.
+    /// None for any other present, and for a batch no marker can name.
     pub fn named_first(&self) -> Option<bool> {
-        (self.counted && self.start != 0 && self.generated >= 1 && self.seen == 0)
-            .then_some(self.frame.is_some())
+        self.coming().map(|(_, named, _)| named)
     }
 
-    /// The `PRESENT_START` number that names this batch, 0 for none.
-    pub fn batch_start(&self) -> u64 {
-        self.start
+    /// The `PRESENT_START` number that names the batch the next present is
+    /// the first of; 0 for none.
+    pub fn coming_start(&self) -> u64 {
+        self.coming().map_or(0, |(start, ..)| start)
     }
 
     /// When the next frame may be presented, at or after `now`: at once

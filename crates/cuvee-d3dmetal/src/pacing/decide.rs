@@ -32,9 +32,10 @@ pub const HIDDEN_AFTER: u32 = MOST_SLOTS as u32;
 /// steady run has in flight, a full ring at 8x plus the layer's drawables.
 pub const SILENT_MOST: usize = 2 * MOST_SLOTS;
 /// The longest a batch's first present waits for the marker that names
-/// it, in refreshes: one. The marker comes as the game goes into its next
-/// `Sleep`, at most 1.5 ms after the first present in a sample scene,
-/// while the present waits about a refresh for a ring slot anyway.
+/// it, in refreshes past when it could go on otherwise (its ring slot
+/// free): one. The marker comes as the game goes into its next `Sleep`, up
+/// to 4.8 ms after the slot freed in a sample scene at 144 Hz (6.9 ms a
+/// refresh), and the frame waits in the ring for its copy-out anyway.
 pub const NAME_WAIT: f64 = 1.0;
 /// How often a present waiting for its batch's name looks again, in
 /// seconds: a quarter of a millisecond, small beside a refresh (6.9 ms at
@@ -263,7 +264,7 @@ impl Pacer {
         if self.meter.pacing() {
             free = free.max(self.meter.room_at(now));
         }
-        if let Some(until) = self.name_wait(now) {
+        if let Some(until) = self.name_wait(now, free) {
             free = free.max(until);
         }
         free
@@ -283,18 +284,18 @@ impl Pacer {
     }
 
     /// While the next present waits for its batch's name: when to look
-    /// again, at most [`NAME_WAIT`] refreshes after it first asked. Named
-    /// in time the batch is paced; unnamed it passes through, a skip and
-    /// repeats on screen.
-    fn name_wait(&mut self, now: f64) -> Option<f64> {
+    /// again, at most [`NAME_WAIT`] refreshes past `free`, when it could
+    /// go on otherwise, as first asked. Named in time the batch is paced;
+    /// unnamed it passes through, a skip and repeats on screen.
+    fn name_wait(&mut self, now: f64, free: f64) -> Option<f64> {
         if !self.awaits_name() {
             return None;
         }
-        let start = self.meter.batch_start();
+        let start = self.meter.coming_start();
         let deadline = match self.naming {
             Some((named, deadline)) if named == start => deadline,
             _ => {
-                let deadline = now + NAME_WAIT * self.meter.refresh();
+                let deadline = free.max(now) + NAME_WAIT * self.meter.refresh();
                 self.naming = Some((start, deadline));
                 deadline
             }

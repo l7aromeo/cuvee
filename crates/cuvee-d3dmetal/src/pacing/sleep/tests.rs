@@ -173,9 +173,16 @@ fn streamline_named(
         if game_at <= presenter_at {
             match made.take() {
                 Some(done) => {
-                    // Handed over: the game begins its next frame, and
-                    // the marker naming this one comes a little after.
+                    // Handed over: the generator's encode reports the
+                    // batch at once, while the batch before may still be
+                    // presenting; the game begins its next frame, and the
+                    // marker naming this one comes a little after.
                     pending = Some((done.0, game));
+                    tell(&mut p, &mut markers, game);
+                    p.batch(done.0 + 1, Some(generated));
+                    for _ in 1..generated {
+                        p.encoded();
+                    }
                     if let Some(lag) = lag(done.0) {
                         markers.push((done.0, game + lag));
                     }
@@ -201,19 +208,13 @@ fn streamline_named(
         }
         if batch.is_empty() {
             // The present thread takes the frame; a game held by it goes
-            // on, and the batch is reported as the generator's encodes do.
+            // on.
             let Some((taken, handed)) = pending.take() else {
                 continue;
             };
             presenter = presenter.max(handed);
             game = game.max(presenter);
             presenter += EVALUATE;
-            // Markers are taken before batches, as the shim takes them.
-            tell(&mut p, &mut markers, presenter);
-            p.batch(taken + 1, Some(generated));
-            for _ in 1..generated {
-                p.encoded();
-            }
             batch = (1..=generated + 1).rev().map(|k| (k, taken)).collect();
             continue;
         }
@@ -385,7 +386,7 @@ fn a_hitch_shows_as_its_own_gap_and_pacing_goes_on() {
 }
 
 #[test]
-#[ignore = "known defect, fixed with the copy-out backlog: with Streamline's evaluation time, a refresh told 0.05% long lets the game fall behind until a batch misses its refresh, twice in 4 s"]
+#[ignore = "known defect, fixed with the copy-out backlog: with Streamline's evaluation time, a refresh told 0.05% long lets the game fall behind until a batch misses its refresh, five times in 4 s"]
 fn a_refresh_known_to_a_twentieth_of_a_percent_costs_at_most_one_step() {
     // The span comes from the refresh pacing is told; the screen's own
     // may differ a little either way.
