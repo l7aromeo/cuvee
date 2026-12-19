@@ -180,6 +180,13 @@ impl Pacer {
             return (Fate::CopyNow, self.meter.pass());
         }
         let decision = self.meter.present(now);
+        if matches!(decision.what, What::PresentAt(_)) {
+            // A frame's refresh rounds its time up, and the pace between
+            // frames can take the refresh after: one refresh of push is
+            // steady, not a lead.
+            self.sleep
+                .pushed(self.meter.pushed() - self.meter.refresh());
+        }
         let ahead = self.ahead();
         let fate = settle(decision, &mut self.fifo, self.interval, now, ahead);
         (fate, decision)
@@ -243,7 +250,13 @@ impl Pacer {
         let span = self
             .holds()
             .then(|| f64::from(self.meter.generated() + 1) * self.meter.pace());
-        self.sleep.wake(now, span)
+        self.sleep.wake(now, span, self.meter.refresh())
+    }
+
+    /// The next present was held `seconds` for a ring slot, 0 when it was
+    /// not: the meter's delay leaves the hold out.
+    pub fn held(&mut self, seconds: f64) {
+        self.meter.held(seconds);
     }
 
     /// Whether the game holds itself through Reflex's `Sleep`: one that

@@ -948,3 +948,22 @@ fn a_batch_reported_after_the_real_frame_waits_behind_the_one_queued() {
         ]
     );
 }
+
+#[test]
+fn a_hold_for_a_slot_is_left_out_of_the_delay() {
+    // Place 1 of 4 shows 1.005's content. Presented at 1.026 it can make
+    // 1.04 at the earliest: a need of 35 ms, unheld.
+    let mut m = on_100_hz(3, 1.02);
+    assert_eq!(slot_of(m.present(1.026)), Some(1.04));
+    assert!((m.delay() - 0.035).abs() < 1e-9, "{}", m.delay());
+    // Held 10 ms for a slot, it would have come at 1.016 and made 1.03: the
+    // delay is 25 ms, though the frame still takes 1.04.
+    let mut m = on_100_hz(3, 1.02);
+    m.held(0.01);
+    assert_eq!(slot_of(m.present(1.026)), Some(1.04));
+    assert!((m.delay() - 0.025).abs() < 1e-9, "{}", m.delay());
+    // A hold counts for its own present only: place 2 (1.01) unheld at
+    // 1.026 needs 30 ms, and L is the larger.
+    assert_eq!(slot_of(m.present(1.026)), Some(1.05));
+    assert!((m.delay() - 0.03).abs() < 1e-9, "{}", m.delay());
+}

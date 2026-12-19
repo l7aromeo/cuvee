@@ -813,3 +813,25 @@ fn uncapped_or_hidden_the_games_sleep_never_waits() {
     p.wake_at(t);
     assert_eq!(p.wake_at(t), t);
 }
+
+#[test]
+fn a_pacer_passes_a_presents_hold_to_the_meter() {
+    // As in the meter's test: place 1 of 4 (1.005) presented at 1.026
+    // needs 35 ms unheld, 25 ms held 10 ms.
+    let delay = |held: f64| {
+        let mut p = Pacer::default();
+        p.display(Some(0.01));
+        p.set_ring(8);
+        p.shown(0.5, false);
+        p.content(1, 1.0);
+        report(&mut p, 1, Some(0));
+        p.present(1.0);
+        p.content(2, 1.02);
+        report(&mut p, 2, Some(3));
+        p.held(held);
+        p.present(1.026);
+        p.meter().delay()
+    };
+    assert!((delay(0.0) - 0.035).abs() < 1e-9, "{}", delay(0.0));
+    assert!((delay(0.01) - 0.025).abs() < 1e-9, "{}", delay(0.01));
+}

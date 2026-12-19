@@ -124,6 +124,11 @@ pub struct Meter {
     most_in_ring: usize,
     /// Copy-out times of frames waiting in the ring, in slot order.
     copies: VecDeque<f64>,
+    /// How long the next present was held for a ring slot.
+    held: f64,
+    /// How far past its delay's refresh the last scheduled frame went, as
+    /// the refreshes before it were taken.
+    pushed: f64,
     times: BTreeMap<u64, f64>,
     /// The frames of the last [`MOST_STARTS`] `PRESENT_START`s, by number.
     starts: BTreeMap<u64, u64>,
@@ -157,6 +162,8 @@ impl Default for Meter {
             restarts: 0,
             most_in_ring: 0,
             copies: VecDeque::new(),
+            held: 0.0,
+            pushed: 0.0,
             times: BTreeMap::new(),
             starts: BTreeMap::new(),
             needs: VecDeque::new(),
@@ -422,9 +429,23 @@ impl Meter {
         }
     }
 
+    /// How far past the refresh its delay gave it the last scheduled frame
+    /// went, as the refreshes before it were taken: the game's lead over
+    /// the display, when every frame shows one.
+    pub fn pushed(&self) -> f64 {
+        self.pushed
+    }
+
+    /// The next present was held `seconds` for a ring slot: it could have
+    /// come that much sooner.
+    pub fn held(&mut self, seconds: f64) {
+        self.held = seconds.max(0.0);
+    }
+
     /// A present call at `now`: pass it through, or present it at a
     /// refresh of its own, after every frame scheduled before it.
     pub fn present(&mut self, now: f64) -> Decision {
+        let held = std::mem::take(&mut self.held);
         self.advance();
         self.seen += 1;
         let index = self.seen;
@@ -460,11 +481,15 @@ impl Meter {
         let earliest = self.slot(anchor, now + self.ahead);
         // A frame later than the limit allows is a hitch, not the steady
         // need: it slips, and L ignores it. The limit is this count's alone,
-        // so L is the new pace's.
+        // so L is the new pace's. The need is from the present as it would
+        // have come unheld: a hold for a slot is the wait L itself makes
+        // (frames waiting in the ring for their delay), and counted in L
+        // it kept L, and the game a batch ahead, for good.
         let pace = self.pace();
         let steady_lead = MOST_BATCHES * f64::from(generated + 1) * pace;
-        if earliest - content <= steady_lead - pace {
-            self.need(earliest - content);
+        let need = self.slot(anchor, now - held + self.ahead) - content;
+        if need <= steady_lead - pace {
+            self.need(need);
         }
         // The frame's time: no earlier than it can be shown, and a pace
         // after the last frame's time; then the first refresh at or after
@@ -475,13 +500,15 @@ impl Meter {
             let at = next_refresh(anchor, refresh, t);
             (t, last.map_or(at, |last| at.max(last + refresh)))
         };
-        let (mut time, mut at) = place((content + self.delay).max(earliest));
+        let due = (content + self.delay).max(earliest);
+        let (mut time, mut at) = place(due);
         if past(at - now, self.most_lead()) {
             self.needs.clear();
             self.delay = 0.0;
             self.restarts += 1;
             (time, at) = place(earliest);
         }
+        self.pushed = at - self.slot(anchor, due);
         if self.in_ring(now) >= self.ring {
             self.overflow += 1;
         }

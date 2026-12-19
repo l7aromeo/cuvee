@@ -404,7 +404,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
         if free <= now
             && let Some(used) = l.ring.take()
         {
-            if let Some(drawable) = slot_drawable(l, layer, used, shape) {
+            if let Some(drawable) = slot_drawable(l, layer, used, shape, now - asked) {
                 events::held(now, now - asked);
                 return Some(drawable);
             }
@@ -533,6 +533,7 @@ fn slot_drawable(
     layer: &CAMetalLayer,
     used: Use,
     shape: cuvee_d3dmetal::pacing::ring::Shape,
+    held: f64,
 ) -> Option<Retained<Drawable>> {
     let slot = l.slots.get(used.slot)?;
     Some(Drawable::new(Frame::new(
@@ -542,6 +543,7 @@ fn slot_drawable(
         l.queue.clone(),
         used,
         shape,
+        held,
     )))
 }
 
@@ -556,6 +558,7 @@ fn presented(frame: &Frame, now: f64, interval: u32) -> Option<(Fate, Decision)>
         return None;
     }
     l.pacer.set_interval(interval);
+    l.pacer.held(frame.held);
     let (fate, decision) = l.pacer.present(now);
     if decision.real
         && let Some(content) = l.pacer.meter().current()
