@@ -76,6 +76,10 @@ pub struct Call {
     pub count: Option<u32>,
     /// `DLSSG.MultiFrameIndex`: which of them this call asks for, from 1.
     pub index: Option<u32>,
+    /// `DLSSG.MvecJittered`: whether the game's vectors include the camera
+    /// jitter's change between frames, or None when unset. Read for the
+    /// trace and the render-size upsample.
+    pub mvec_jittered: Option<bool>,
     /// `DLSSG.Reset`: the game says the previous frame does not lead to
     /// this one (a camera cut).
     pub reset: bool,
@@ -605,6 +609,7 @@ mod tests {
         Call {
             count: Some(count),
             index: Some(index),
+            mvec_jittered: None,
             reset: false,
         }
     }
@@ -759,11 +764,13 @@ mod tests {
             Call {
                 count: None,
                 index: Some(1),
+                mvec_jittered: None,
                 reset: false,
             },
             Call {
                 count: Some(3),
                 index: None,
+                mvec_jittered: None,
                 reset: false,
             },
             call(0, 1),

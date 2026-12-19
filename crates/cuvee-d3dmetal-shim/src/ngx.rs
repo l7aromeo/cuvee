@@ -158,6 +158,7 @@ fn call(params: *const c_void) -> Call {
     Call {
         count: number(params, key::MULTI_FRAME_COUNT),
         index: number(params, key::MULTI_FRAME_INDEX),
+        mvec_jittered: number(params, key::MVEC_JITTERED).map(|jittered| jittered != 0),
         reset: number(params, key::RESET).is_some_and(|reset| reset != 0),
     }
 }

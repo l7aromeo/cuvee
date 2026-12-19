@@ -26,6 +26,7 @@ pub mod key {
     pub const MULTI_FRAME_COUNT_MAX: &CStr = c"DLSSG.MultiFrameCountMax";
     pub const MULTI_FRAME_COUNT: &CStr = c"DLSSG.MultiFrameCount";
     pub const MULTI_FRAME_INDEX: &CStr = c"DLSSG.MultiFrameIndex";
+    pub const MVEC_JITTERED: &CStr = c"DLSSG.MvecJittered";
     pub const RESET: &CStr = c"DLSSG.Reset";
 }
 
@@ -110,6 +111,7 @@ mod tests {
         Call {
             count: Some(3),
             index: Some(index),
+            mvec_jittered: None,
             reset: false,
         }
     }
