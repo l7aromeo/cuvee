@@ -59,6 +59,7 @@ extern "C" fn constructor() {
     std::panic::set_hook(Box::new(|_| {}));
     log::start();
     crate::interpolator::start();
+    crate::pacing::start();
     let Some(apple) = find() else {
         log::say(format_args!("D3DMetal's NVAPI was not found, so it is off"));
         return;

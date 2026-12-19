@@ -169,6 +169,17 @@ impl Meter {
         self.refresh
     }
 
+    /// The current batch's generated frames: what the ring is sized for.
+    pub fn generated(&self) -> u32 {
+        self.generated
+    }
+
+    /// The current batch's real frame's content time, when known: where
+    /// its delay to the display is measured from.
+    pub fn current(&self) -> Option<f64> {
+        self.current
+    }
+
     /// Frames that found every ring slot holding a frame: the game was not
     /// held for a slot (the wait for one ran out).
     pub fn overflow(&self) -> u32 {

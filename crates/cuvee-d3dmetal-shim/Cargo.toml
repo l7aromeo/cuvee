@@ -19,8 +19,10 @@ doctest = false
 # The library does something only on macOS; elsewhere it builds empty.
 [target.'cfg(target_os = "macos")'.dependencies]
 cuvee-d3dmetal = { path = "../cuvee-d3dmetal" }
+block2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "block2", "objc2"] }
 libc = "0.2"
+mach2 = "0.8.1"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
 objc2-metal = { version = "0.3", default-features = false, features = [
@@ -37,6 +39,11 @@ objc2-metal = { version = "0.3", default-features = false, features = [
     "MTLCommandEncoder",
     "MTLComputePipeline",
     "MTLDevice",
+    "block2",
+    "MTLBlitCommandEncoder",
+    "MTLCommandBuffer",
+    "MTLCommandQueue",
+    "MTLDrawable",
     "MTLEvent",
     "MTLFence",
     "MTLGPUAddress",
@@ -46,6 +53,13 @@ objc2-metal = { version = "0.3", default-features = false, features = [
     "MTLResource",
     "MTLTexture",
     "MTLTypes",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-metal",
+    "CALayer",
+    "CAMetalLayer",
 ] }
 objc2-metal-fx = { version = "0.3", default-features = false, features = [
     "std",

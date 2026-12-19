@@ -715,3 +715,14 @@ fn a_frame_never_comes_within_a_refresh_of_the_last_when_the_phase_moves() {
     m.shown(1.0666, true);
     assert_eq!(slot_of(m.present(1.0295)), Some(1.07));
 }
+
+#[test]
+fn the_meter_tells_the_batch_it_is_in() {
+    let m = on_100_hz(3, 1.02);
+    assert_eq!(m.generated(), 3);
+    assert_eq!(m.current(), Some(1.02));
+    let mut m = m;
+    m.batch(9, None);
+    assert_eq!(m.generated(), 0, "unknown counts as none");
+    assert_eq!(m.current(), None, "no content time for frame 9");
+}

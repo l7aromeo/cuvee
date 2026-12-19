@@ -9,7 +9,10 @@
 //! It also defines the NGX functions D3DMetal's frame generation goes
 //! through, around D3DMetal's own, and wraps MetalFX's frame interpolator,
 //! so that with `CUVEE_MFG=1` games asking for 3x and 4x get the extra
-//! frames from Cuvee's generator, in `interpolator`.
+//! frames from Cuvee's generator, in `interpolator`. With the generator on,
+//! `pacing` stands in for the game's layer's `nextDrawable`, so each frame
+//! reaches the display on a refresh of its own (`CUVEE_MFG_PACING` chooses
+//! paced or uncapped).
 //!
 //! What those calls do is decided by `cuvee-d3dmetal`; this crate reads
 //! their arguments from the game's memory and calls Apple's functions.

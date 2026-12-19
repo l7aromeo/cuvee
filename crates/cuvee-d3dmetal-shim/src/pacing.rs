@@ -1,12 +1,125 @@
-//! Where the NGX layer tells the presenter of each batch frame generation
-//! starts. Both calls run on the game's thread inside NGX's evaluate and
-//! release, so they never wait: a push into [`Handoff`], which D3DMetal's
-//! thread takes from as it presents.
+//! Frame pacing in front of Core Animation, with frame generation on.
+//!
+//! D3DMetal gets a slot of Cuvee's own ring from the layer's
+//! `nextDrawable` ([`hook`], [`drawable`]); what becomes of each frame it
+//! presents is `cuvee_d3dmetal::pacing`'s decision, carried out here: a
+//! copy into a real drawable at once, or by the presenter thread a refresh
+//! before the frame's slot ([`copy`], [`thread`]). The game is held in
+//! `nextDrawable` while the pacer says so.
+//!
+//! The NGX layer tells pacing of each batch frame generation starts, from
+//! the game's thread inside NGX's evaluate and release, so those calls
+//! never wait: a push into [`Handoff`], which D3DMetal's thread takes from.
 
+mod clock;
+mod copy;
+mod drawable;
+mod hook;
+mod lock;
+mod screen;
+mod thread;
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV};
 use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
+use cuvee_d3dmetal::pacing::presenter::{self, RING_WAKE_EARLY, SHORT_SLEEP, Wake};
+use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why, full_wait};
+use cuvee_d3dmetal::pacing::{Fate, Pacer};
+use cuvee_d3dmetal::tally::Tally;
+use objc2::Message;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{MTLCommandQueue, MTLDevice, MTLTexture, MTLTextureUsage};
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+
+use crate::log;
+use drawable::{Drawable, Frame};
+use lock::{Condvar, Lock};
 
 /// The batches between the game's thread and the presenter's.
 static BATCHES: Handoff = Handoff::new();
+
+/// Whether pacing runs: the frame generator is on and `nextDrawable` is
+/// replaced.
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// How much later than the worst so far a real frame's delay must be to be
+/// said again, in seconds: a new worst by a millisecond is news, a few
+/// microseconds is not.
+const WORSE_BY: f64 = 0.001;
+
+/// One layer's ring and pacing.
+struct Layer {
+    /// The layer, by address.
+    key: usize,
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    /// Cuvee's own queue for the layer's copy-outs.
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    /// A real drawable's texture usage, so D3DMetal gets the same contract.
+    usage: MTLTextureUsage,
+    ring: Ring,
+    slots: Vec<copy::Slot>,
+    pacer: Pacer,
+    /// The longest a real frame took from its content time to the display.
+    worst_real: f64,
+    /// A shape no ring could be made for (Metal gave no texture): its
+    /// frames are shown as they come until the layer changes.
+    failed: Option<cuvee_d3dmetal::pacing::ring::Shape>,
+}
+
+struct State {
+    layers: Vec<Layer>,
+    mode: Mode,
+}
+
+/// The state, held by one thread at a time.
+struct Shared {
+    state: Lock<State>,
+    /// Notified when a slot is freed, for a `nextDrawable` waiting for one.
+    freed: Condvar,
+}
+
+// SAFETY: Metal's devices, queues and textures and Core Animation's layers
+// may be used from any thread; the state is reached only under its lock.
+unsafe impl Send for State {}
+
+fn shared() -> &'static Shared {
+    static SHARED: OnceLock<Shared> = OnceLock::new();
+    SHARED.get_or_init(|| Shared {
+        state: Lock::new(State {
+            layers: Vec::new(),
+            mode: Mode::default(),
+        }),
+        freed: Condvar::new(),
+    })
+}
+
+impl State {
+    fn layer(&mut self, key: usize) -> Option<&mut Layer> {
+        self.layers.iter_mut().find(|l| l.key == key)
+    }
+
+    /// Takes the batches the game's thread handed over into every layer's
+    /// pacer. A gap (refused pushes) makes the batch unknown until the
+    /// next one.
+    fn drain(&mut self) {
+        if BATCHES.refused() > 0 {
+            for layer in &mut self.layers {
+                layer.pacer.batch(0, None);
+            }
+        }
+        while let Some(batch) = BATCHES.take() {
+            for layer in &mut self.layers {
+                match batch {
+                    Batch::Begins { frame, generated } => layer.pacer.batch(frame, Some(generated)),
+                    Batch::Ended => layer.pacer.batch(0, None),
+                }
+            }
+        }
+    }
+}
 
 /// Real frame `frame`'s batch begins, with `generated` frames before it:
 /// called once its index-1 evaluate succeeded and was queued.
@@ -19,4 +132,280 @@ pub(crate) fn batch(frame: u64, generated: u32) {
 #[expect(dead_code, reason = "ngx.rs calls it once the NGX layer lands")]
 pub(crate) fn ended() {
     BATCHES.push(Batch::Ended);
+}
+
+/// Turns pacing on with the frame generator, in the mode the environment
+/// names. Called once, as the library loads, after the generator's start.
+pub(crate) fn start() {
+    if !crate::interpolator::on() {
+        return;
+    }
+    let setting = std::env::var_os(PACING_ENV);
+    let text = setting.as_ref().map(|s| s.to_string_lossy());
+    let mode = Mode::from_setting(text.as_deref()).unwrap_or_else(|| {
+        log::say(format_args!(
+            "pacing: {PACING_ENV}={} names no mode (paced or uncapped); paced",
+            text.as_deref().unwrap_or_default()
+        ));
+        Mode::Paced
+    });
+    shared().state.lock().mode = mode;
+    if !hook::install() {
+        log::say(format_args!(
+            "pacing is off: Core Animation has no nextDrawable"
+        ));
+        return;
+    }
+    ON.store(true, Ordering::Release);
+    log::say(format_args!(
+        "pacing is on: {}",
+        match mode {
+            Mode::Paced => "every frame on a refresh of its own",
+            Mode::Uncapped => "uncapped, frames shown as they are made",
+        }
+    ));
+}
+
+static REFUSED: Tally = Tally::new();
+static OUT_OF_RING: Tally = Tally::new();
+static NO_DEVICE: Tally = Tally::new();
+static IGNORED_VSYNC: Tally = Tally::new();
+
+/// A slot for `layer`'s next frame, the game held until pacing lets it
+/// go on; None hands out Core Animation's own drawable.
+fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
+    if !ON.load(Ordering::Acquire) {
+        return None;
+    }
+    screen::watch(layer);
+    let shape = copy::shape_of(layer);
+    if shape.width == 0 || shape.height == 0 {
+        return None;
+    }
+    let key = std::ptr::from_ref(layer) as usize;
+    let shared = shared();
+    let mut state = shared.state.lock();
+    state.drain();
+    let mode = state.mode;
+    if state.layer(key).is_none() {
+        let added = add(layer, key, mode)?;
+        state.layers.push(added);
+    }
+    let now = clock::now();
+    let screen = screen::refresh();
+    let l = state.layer(key)?;
+    l.pacer.display(screen);
+    l.pacer.set_interval(u32::from(layer.displaySyncEnabled()));
+    if mode == Mode::Uncapped && l.pacer.interval() >= 1 && l.pacer.meter().pacing() {
+        log::count(
+            &IGNORED_VSYNC,
+            format_args!(
+                "pacing: uncapped, so the game's vsync is not kept with frame generation on"
+            ),
+        );
+    }
+    // Uncapped, presents go out as made: Core Animation's own drawables,
+    // with no copy, exactly the path without pacing.
+    if mode == Mode::Uncapped || l.failed == Some(shape) {
+        l.pacer.skip();
+        return None;
+    }
+    let need = Need {
+        frames_per_batch: l.pacer.meter().generated() + 1,
+        present_interval: l.pacer.interval(),
+        frame_latency: l.pacer.latency(),
+    };
+    match l.ring.fit(shape, need, now) {
+        Err(refused) => {
+            say_refused(refused);
+            l.pacer.skip();
+            return None;
+        }
+        Ok(change) => {
+            if !copy::apply(change, &mut l.slots, &l.device, shape, l.usage) {
+                log::count(
+                    &NO_DEVICE,
+                    format_args!("pacing: no texture for the ring; frames are shown as they come"),
+                );
+                l.failed = Some(shape);
+                l.pacer.skip();
+                return None;
+            }
+            l.failed = None;
+            l.pacer.set_ring(l.ring.len());
+            thread::start();
+        }
+    }
+    let held = l.pacer.holds() || l.pacer.interval() >= 1;
+    let deadline = now + full_wait(held, screen);
+    loop {
+        let now = clock::now();
+        let l = state.layer(key)?;
+        let free = l.pacer.free_at(now);
+        if free <= now
+            && let Some(used) = l.ring.take()
+        {
+            if let Some(drawable) = slot_drawable(l, layer, used, shape) {
+                return Some(drawable);
+            }
+            // A slot without its texture: let it go, and show the frame
+            // as it comes.
+            l.ring.free(used);
+            l.pacer.skip();
+            return None;
+        }
+        if now >= deadline {
+            log::count(
+                &OUT_OF_RING,
+                format_args!(
+                    "pacing: no slot after {:.1} ms; Core Animation's drawable handed out instead",
+                    (now - (deadline - full_wait(held, screen))) * 1e3
+                ),
+            );
+            l.pacer.skip();
+            return None;
+        }
+        let until = if free > now {
+            free.min(deadline)
+        } else {
+            deadline
+        };
+        match presenter::wake(now, until, RING_WAKE_EARLY, Some(SHORT_SLEEP)) {
+            Wake::Now => {}
+            Wake::Sleep(seconds) => shared.freed.wait_for(&mut state, seconds),
+            Wake::Exact(seconds) => {
+                drop(state);
+                clock::wait_until(now + seconds);
+                state = shared.state.lock();
+            }
+        }
+    }
+}
+
+/// A layer seen for the first time: its device, a queue of Cuvee's, the
+/// usage a real drawable's texture has, and the layer made copyable. Only
+/// `framebufferOnly` changes: the layer's format, colour space and EDR
+/// settings stay the game's.
+fn add(layer: &CAMetalLayer, key: usize, mode: Mode) -> Option<Layer> {
+    let Some(device) = layer.device() else {
+        log::count(
+            &NO_DEVICE,
+            format_args!("pacing: a layer without a device; frames are shown as they come"),
+        );
+        return None;
+    };
+    let queue = device.newCommandQueue()?;
+    let usage = objc2::rc::autoreleasepool(|_| {
+        hook::real_drawable(layer).map_or(copy::FALLBACK_USAGE, |real| real.texture().usage())
+    });
+    if layer.framebufferOnly() {
+        layer.setFramebufferOnly(false);
+    }
+    log::say(format_args!(
+        "pacing: a layer made copyable, its textures of usage {:#x}",
+        usage.0
+    ));
+    let mut pacer = Pacer::default();
+    pacer.set_mode(mode);
+    Some(Layer {
+        key,
+        device,
+        queue,
+        usage,
+        ring: Ring::default(),
+        slots: Vec::new(),
+        pacer,
+        worst_real: 0.0,
+        failed: None,
+    })
+}
+
+fn say_refused(refused: Refused) {
+    if !refused.news {
+        return;
+    }
+    let why = match refused.why {
+        Why::TooMany { slots } => format!("{slots} slots, more than a ring holds"),
+        Why::TooLarge { slots, bytes } => format!(
+            "{slots} slots of {} MiB in all, more than a ring may take",
+            bytes >> 20
+        ),
+    };
+    log::count(
+        &REFUSED,
+        format_args!("pacing: the layer would need {why}; frames are shown as they come"),
+    );
+}
+
+fn slot_drawable(
+    l: &Layer,
+    layer: &CAMetalLayer,
+    used: Use,
+    shape: cuvee_d3dmetal::pacing::ring::Shape,
+) -> Option<Retained<Drawable>> {
+    let slot = l.slots.get(used.slot)?;
+    Some(Drawable::new(Frame::new(
+        l.key,
+        layer.retain(),
+        slot,
+        l.queue.clone(),
+        used,
+        shape,
+    )))
+}
+
+/// D3DMetal presented `frame` at `now`: its fate, or None when the ring
+/// no longer holds it (a second present, or a ring rebuilt since).
+fn presented(frame: &Frame, now: f64) -> Option<Fate> {
+    let mut state = shared().state.lock();
+    state.drain();
+    let l = state.layer(frame.key)?;
+    if !l.ring.presented(frame.used) {
+        return None;
+    }
+    let (fate, decision) = l.pacer.present(now);
+    if decision.real
+        && let Some(content) = l.pacer.meter().current()
+    {
+        frame.content.store(content.to_bits(), Ordering::Relaxed);
+    }
+    Some(fate)
+}
+
+/// A copy of a frame reached the display at `at` (0: never shown);
+/// `scheduled` when the presenter placed it, `content` the real frame's
+/// content time when it was one.
+fn shown(key: usize, at: f64, scheduled: bool, content: Option<f64>) {
+    let mut state = shared().state.lock();
+    let Some(l) = state.layer(key) else {
+        return;
+    };
+    l.pacer.shown(at, scheduled);
+    if let Some(content) = content
+        && at > 0.0
+        && at - content > l.worst_real + WORSE_BY
+    {
+        l.worst_real = at - content;
+        let worst = l.worst_real;
+        drop(state);
+        let (late, backlogged) = thread::lateness();
+        log::say(format_args!(
+            "pacing: worst real frame delay so far {:.1} ms, content to display \
+             (copy-outs at most {:.2} ms late, {backlogged} behind another)",
+            worst * 1e3,
+            late * 1e3
+        ));
+    }
+}
+
+/// `frame`'s copy-out or discard is committed: its slot is free.
+fn release(frame: &Frame) {
+    frame.done.store(true, Ordering::Release);
+    let shared = shared();
+    let mut state = shared.state.lock();
+    if let Some(l) = state.layer(frame.key) {
+        l.ring.free(frame.used);
+    }
+    drop(state);
+    shared.freed.notify_all();
 }
