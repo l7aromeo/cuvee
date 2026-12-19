@@ -260,6 +260,33 @@ impl Meter {
         self.active() && !self.broken && self.generated >= 1 && self.seen <= self.encoded + 1
     }
 
+    /// Whether this batch's first present is still to come with its name
+    /// not yet known: a counted batch after a named one, whose `start`
+    /// has not come. Streamline sends a frame's markers just before the
+    /// game's next `Sleep`, so a game held to the display can present a
+    /// batch's first frame a little before the marker that names it.
+    pub fn awaits_name(&self) -> bool {
+        self.active()
+            && self.counted
+            && self.start != 0
+            && self.frame.is_none()
+            && self.previous.is_some()
+            && self.generated >= 1
+            && self.seen == 0
+    }
+
+    /// At a counted batch's first present: whether its name has come. None
+    /// at any other present, and for a batch no marker can name.
+    pub fn named_first(&self) -> Option<bool> {
+        (self.counted && self.start != 0 && self.generated >= 1 && self.seen == 0)
+            .then_some(self.frame.is_some())
+    }
+
+    /// The `PRESENT_START` number that names this batch, 0 for none.
+    pub fn batch_start(&self) -> u64 {
+        self.start
+    }
+
     /// When the next frame may be presented, at or after `now`: at once
     /// while fewer than a batch (generated + 1) wait in the ring, else at
     /// the copy-out that brings them under it. The game is held until then,
@@ -285,12 +312,16 @@ impl Meter {
         }
     }
 
-    /// `PRESENT_START` number `number` presented real frame `frame`.
+    /// `PRESENT_START` number `number` presented real frame `frame`. The
+    /// marker can come after its batch began: it names the batch then.
     pub fn start(&mut self, number: u64, frame: u64) {
         self.starts.insert(number, frame);
         // One insert adds at most one entry.
         if self.starts.len() > MOST_STARTS {
             self.starts.pop_first();
+        }
+        if number == self.start {
+            self.name();
         }
     }
 
@@ -301,8 +332,8 @@ impl Meter {
     /// behind the batches reported before it and begins once the real
     /// frame of the one before is presented, at once when it is; None
     /// begins at once and drops the batches waiting. Its frame is
-    /// looked up from its start as it is presented, as the start may come
-    /// after the report.
+    /// looked up from its start as it begins, or as the start comes, which
+    /// can be after the report.
     pub fn batch(&mut self, start: u64, generated: Option<u32>) {
         let Some(count) = generated else {
             self.queued.clear();

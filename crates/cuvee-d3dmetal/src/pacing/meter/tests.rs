@@ -967,3 +967,66 @@ fn a_hold_for_a_slot_is_left_out_of_the_delay() {
     assert_eq!(slot_of(m.present(1.026)), Some(1.05));
     assert!((m.delay() - 0.03).abs() < 1e-9, "{}", m.delay());
 }
+
+/// On 100 Hz, batch 1 named and presented, then batch 2 (3 generated)
+/// reported before the marker that names it.
+fn unnamed_on_100_hz() -> Meter {
+    let mut m = Meter::default();
+    m.display(0.01);
+    m.set_ring(RING_WIDE);
+    m.shown(0.5, false);
+    m.content(1, 1.0);
+    report(&mut m, 1, Some(0));
+    m.present(1.0);
+    m.content(2, 1.02);
+    m.batch(2, Some(3));
+    for _ in 1..3 {
+        m.encoded();
+    }
+    m
+}
+
+#[test]
+fn a_batch_reported_before_its_marker_awaits_its_name() {
+    let mut m = unnamed_on_100_hz();
+    assert!(m.awaits_name());
+    assert!(!m.pacing());
+    // The marker names it as it comes: paced, first present scheduled.
+    m.start(2, 2);
+    assert!(!m.awaits_name());
+    assert!(m.pacing());
+    assert_eq!(slot_of(m.present(1.026)), Some(1.04));
+}
+
+#[test]
+fn another_batchs_marker_does_not_name_this_one() {
+    let mut m = unnamed_on_100_hz();
+    m.start(3, 3);
+    assert!(m.awaits_name());
+}
+
+#[test]
+fn a_batch_presented_unnamed_no_longer_awaits_its_name() {
+    let mut m = unnamed_on_100_hz();
+    m.present(1.026);
+    assert!(!m.awaits_name());
+}
+
+#[test]
+fn only_a_counted_batch_after_a_named_one_awaits_its_name() {
+    // The first batch: nothing before it to divide a gap from.
+    let mut m = Meter::default();
+    m.display(0.01);
+    m.set_ring(RING_WIDE);
+    m.shown(0.5, false);
+    m.batch(1, Some(3));
+    assert!(!m.awaits_name(), "no batch before");
+    // A batch of unknown count, or with no start, is never named.
+    let mut m = unnamed_on_100_hz();
+    m.batch(0, None);
+    assert!(!m.awaits_name(), "unknown count");
+    // No screen: nothing is paced.
+    let mut m = unnamed_on_100_hz();
+    m.display(0.0);
+    assert!(!m.awaits_name(), "no screen");
+}

@@ -88,13 +88,21 @@ enum Said {
     Uncapped,
     NoRefresh,
     Hidden,
+    Unnamed,
     Settling,
 }
 
 impl Said {
     fn of(pacer: &Pacer, screen: Option<f64>) -> Self {
         let generated = pacer.meter().generated();
-        if pacer.holds() {
+        // Batches named late are paced from their second frame on: said
+        // once, not at every batch.
+        if pacer.names_lost() {
+            return Self::Unnamed;
+        }
+        // A batch waiting for its name is still held: it is named in time
+        // or passes through once that wait is over.
+        if pacer.holds() || pacer.awaits_name() {
             Self::Holds {
                 generated,
                 sleeps: pacer.sleeps(),
@@ -122,6 +130,12 @@ impl Said {
                 };
                 log::say(format_args!(
                     "pacing holds the game: {generated} generated frames per real frame, each on a refresh of its own; {at}"
+                ));
+                return;
+            }
+            Self::Unnamed => {
+                log::say(format_args!(
+                    "pacing: no marker names the batches in time; each batch's first frame passes through"
                 ));
                 return;
             }
@@ -216,8 +230,8 @@ static NAMED: AtomicU64 = AtomicU64::new(0);
 /// evaluation saw `PRESENT_START` number `seen` (None before any). Called
 /// at its first interpolator encode, on D3DMetal's thread, ahead of this
 /// batch's presents (the batch before's real frame may still come). The
-/// pacer looks its frame up as its frames are presented, as the start that
-/// names it may come after this encode.
+/// pacer names its frame when the start that names it comes, which can be
+/// after this encode; the batch's first present waits a little for it.
 pub(crate) fn batch(seen: Option<u64>, generated: u32) {
     if !ON.load(Ordering::Relaxed) {
         return;
@@ -395,10 +409,12 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
             thread::start();
         }
     }
-    let held = l.pacer.holds() || l.pacer.interval() >= 1;
+    let held = l.pacer.holds() || l.pacer.interval() >= 1 || l.pacer.awaits_name();
     let (asked, deadline) = (now, now + full_wait(held, screen));
     loop {
         let now = clock::now();
+        // The marker that names a waiting batch comes on the game's thread.
+        state.drain();
         let l = state.layer(key)?;
         let free = l.pacer.free_at(now);
         if free <= now

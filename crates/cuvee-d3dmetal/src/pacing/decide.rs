@@ -31,6 +31,21 @@ pub const HIDDEN_AFTER: u32 = MOST_SLOTS as u32;
 /// counts as minimized (Core Animation reports none): twice the most a
 /// steady run has in flight, a full ring at 8x plus the layer's drawables.
 pub const SILENT_MOST: usize = 2 * MOST_SLOTS;
+/// The longest a batch's first present waits for the marker that names
+/// it, in refreshes: one. The marker comes as the game goes into its next
+/// `Sleep`, at most 1.5 ms after the first present in a sample scene,
+/// while the present waits about a refresh for a ring slot anyway.
+pub const NAME_WAIT: f64 = 1.0;
+/// How often a present waiting for its batch's name looks again, in
+/// seconds: a quarter of a millisecond, small beside a refresh (6.9 ms at
+/// 144 Hz) and the copy-out's lead.
+pub const NAME_LOOK: f64 = 0.000_25;
+/// Batches in a row whose first present came before their name after
+/// which presents stop waiting for names: three, so one late marker in a
+/// hitch never turns the wait off, while a game that stops sending markers
+/// (or sends them late every frame) is held a refresh on three batches at
+/// most. A batch named by its first present turns the wait back on.
+pub const NAME_MISSES: u32 = 3;
 
 /// The environment variable that picks the [`Mode`] until the app's
 /// setting comes: `paced` or `uncapped`, paced when absent.
@@ -86,6 +101,11 @@ pub struct Pacer {
     unseen: u32,
     /// Presents since the last report of a shown frame.
     silent: usize,
+    /// The batch whose first present waits for its name, by start, and
+    /// until when.
+    naming: Option<(u64, f64)>,
+    /// Batches in a row whose first present came before their name.
+    unnamed: u32,
 }
 
 impl Pacer {
@@ -179,6 +199,11 @@ impl Pacer {
         if self.passes() {
             return (Fate::CopyNow, self.meter.pass());
         }
+        match self.meter.named_first() {
+            Some(true) => self.unnamed = 0,
+            Some(false) => self.unnamed = self.unnamed.saturating_add(1),
+            None => {}
+        }
         let decision = self.meter.present(now);
         if matches!(decision.what, What::PresentAt(_)) {
             // A frame's refresh rounds its time up, and the pace between
@@ -238,7 +263,43 @@ impl Pacer {
         if self.meter.pacing() {
             free = free.max(self.meter.room_at(now));
         }
+        if let Some(until) = self.name_wait(now) {
+            free = free.max(until);
+        }
         free
+    }
+
+    /// Whether the next present waits for the marker that names its batch
+    /// (see [`Meter::awaits_name`]).
+    pub fn awaits_name(&self) -> bool {
+        self.mode == Mode::Paced && !self.hidden() && !self.names_lost() && self.meter.awaits_name()
+    }
+
+    /// Whether presents stopped waiting for names: [`NAME_MISSES`]
+    /// batches in a row came before theirs. Those batches pass through:
+    /// with no name there is no content time to place their frames by.
+    pub fn names_lost(&self) -> bool {
+        self.unnamed >= NAME_MISSES
+    }
+
+    /// While the next present waits for its batch's name: when to look
+    /// again, at most [`NAME_WAIT`] refreshes after it first asked. Named
+    /// in time the batch is paced; unnamed it passes through, a skip and
+    /// repeats on screen.
+    fn name_wait(&mut self, now: f64) -> Option<f64> {
+        if !self.awaits_name() {
+            return None;
+        }
+        let start = self.meter.batch_start();
+        let deadline = match self.naming {
+            Some((named, deadline)) if named == start => deadline,
+            _ => {
+                let deadline = now + NAME_WAIT * self.meter.refresh();
+                self.naming = Some((start, deadline));
+                deadline
+            }
+        };
+        (now < deadline).then(|| (now + NAME_LOOK).min(deadline))
     }
 
     /// The game asks at `now`, in Reflex's `Sleep`, when its next frame

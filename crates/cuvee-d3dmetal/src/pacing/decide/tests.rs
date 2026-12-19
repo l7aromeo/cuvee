@@ -835,3 +835,146 @@ fn a_pacer_passes_a_presents_hold_to_the_meter() {
     assert!((delay(0.0) - 0.035).abs() < 1e-9, "{}", delay(0.0));
     assert!((delay(0.01) - 0.025).abs() < 1e-9, "{}", delay(0.01));
 }
+
+/// A pacer on 100 Hz with batch 2 (3 generated) reported before the
+/// marker that names it.
+fn unnamed_pacer() -> Pacer {
+    let mut p = Pacer::default();
+    p.display(Some(0.01));
+    p.set_ring(8);
+    p.shown(0.5, false);
+    p.content(1, 1.0);
+    report(&mut p, 1, Some(0));
+    p.present(1.0);
+    p.content(2, 1.02);
+    p.batch(2, Some(3));
+    for _ in 1..3 {
+        p.encoded();
+    }
+    p
+}
+
+#[test]
+fn a_present_waits_for_its_batchs_name_in_short_looks() {
+    let mut p = unnamed_pacer();
+    assert!(p.awaits_name());
+    let first = p.free_at(1.026);
+    assert!((first - (1.026 + NAME_LOOK)).abs() < 1e-12, "{first}");
+    // Asked again, the wait still runs from the first ask.
+    let later = p.free_at(1.0359);
+    assert!(
+        (later - 1.036).abs() < 1e-12,
+        "capped at a refresh: {later}"
+    );
+    // Named, it is paced and waits no more for a name.
+    p.start(2, 2);
+    assert!(!p.awaits_name());
+    assert!(p.free_at(1.027) <= 1.027 + 1e-12);
+}
+
+#[test]
+fn a_present_whose_name_never_comes_goes_on_after_a_refresh() {
+    let mut p = unnamed_pacer();
+    p.free_at(1.026);
+    assert!(p.free_at(1.036) <= 1.036 + 1e-12);
+    assert!(p.awaits_name(), "still unnamed: it passes through");
+}
+
+#[test]
+fn the_next_batch_waits_its_own_refresh() {
+    let mut p = unnamed_pacer();
+    p.free_at(1.026);
+    p.present(1.036);
+    // Named late, after its first frame passed through: the batch after
+    // it has a gap to divide.
+    p.start(2, 2);
+    for _ in 0..3 {
+        p.present(1.037);
+    }
+    p.content(3, 1.05);
+    p.batch(3, Some(3));
+    assert!(p.awaits_name());
+    let at = p.free_at(1.06);
+    assert!((at - (1.06 + NAME_LOOK)).abs() < 1e-12, "{at}");
+}
+
+#[test]
+fn uncapped_no_present_waits_for_a_name() {
+    let mut p = unnamed_pacer();
+    p.set_mode(Mode::Uncapped);
+    assert!(!p.awaits_name());
+    assert!(p.free_at(1.026) <= 1.026 + 1e-12);
+}
+
+/// Batch `frame` (3 generated) reported, its content `t`; named by its
+/// marker before its first present when `named`, else after it.
+fn batch_of_four(p: &mut Pacer, frame: u64, t: f64, named: bool) {
+    p.content(frame, t);
+    if named {
+        p.start(frame, frame);
+    }
+    p.batch(frame, Some(3));
+    for _ in 1..3 {
+        p.encoded();
+    }
+    p.present(t + 0.006);
+    if !named {
+        p.start(frame, frame);
+    }
+    for _ in 0..3 {
+        p.present(t + 0.007);
+    }
+}
+
+#[test]
+fn after_three_batches_named_late_presents_stop_waiting_for_names() {
+    let mut p = unnamed_pacer();
+    p.present(1.026);
+    p.start(2, 2);
+    for _ in 0..3 {
+        p.present(1.027);
+    }
+    assert!(!p.names_lost(), "one batch named late");
+    batch_of_four(&mut p, 3, 1.05, false);
+    assert!(!p.names_lost(), "two");
+    p.content(4, 1.08);
+    p.batch(4, Some(3));
+    for _ in 1..3 {
+        p.encoded();
+    }
+    assert!(p.awaits_name(), "the third still waits");
+    p.present(1.086);
+    assert!(p.names_lost(), "three in a row");
+    p.start(4, 4);
+    for _ in 0..3 {
+        p.present(1.087);
+    }
+    p.content(5, 1.11);
+    p.batch(5, Some(3));
+    for _ in 1..3 {
+        p.encoded();
+    }
+    assert!(!p.awaits_name(), "no more waits");
+    assert!(p.free_at(1.116) <= 1.116 + 1e-12);
+}
+
+#[test]
+fn a_batch_named_by_its_first_present_turns_the_wait_back_on() {
+    let mut p = unnamed_pacer();
+    p.present(1.026);
+    p.start(2, 2);
+    for _ in 0..3 {
+        p.present(1.027);
+    }
+    batch_of_four(&mut p, 3, 1.05, false);
+    batch_of_four(&mut p, 4, 1.08, false);
+    assert!(p.names_lost());
+    batch_of_four(&mut p, 5, 1.11, true);
+    assert!(!p.names_lost());
+    p.content(6, 1.14);
+    p.batch(6, Some(3));
+    for _ in 1..3 {
+        p.encoded();
+    }
+    assert!(p.awaits_name());
+}
