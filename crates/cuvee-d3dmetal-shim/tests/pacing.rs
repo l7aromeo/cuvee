@@ -165,6 +165,10 @@ fn present(drawable: &AnyObject) {
 /// and command buffer), apart from what became of each frame.
 const COPY_STEPS: [&str; 5] = ["N", "J", "K", "Q", "B"];
 
+/// Core Animation's drawables for a layer: three, its default
+/// `maximumDrawableCount`.
+const DRAWABLES: u32 = 3;
+
 /// The real frame a test's batch names: any id the game could give.
 const BATCH_FRAME: u64 = 7;
 
@@ -237,6 +241,10 @@ fn paced_frames_cycle_through_the_ring_without_losing_a_slot() {
         assert_eq!((d[0], d[2], d[3]), ("D", ring.as_str(), "r"), "frame {n}");
         assert_eq!((r[0], r[1], r[2]), ("R", ring.as_str(), "P"), "frame {n}");
         assert_eq!((c[0], c[2]), ("C", ring.as_str()), "frame {n}");
+        // Frames still queued in Core Animation: at most its drawables
+        // less the one being copied into.
+        let queued: Option<u32> = c.get(5).and_then(|q| q.parse().ok());
+        assert!(queued.is_some_and(|q| q < DRAWABLES), "frame {n}: {c:?}");
         assert_ne!(
             c[3],
             ring.as_str(),
