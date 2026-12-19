@@ -15,6 +15,10 @@
 //! generator ([`mfg`]), which encodes in place of MetalFX's frame
 //! interpolator when D3DMetal asks it for a frame.
 //!
+//! With frame generation each frame needs a refresh of its own; the
+//! library owns the drawables D3DMetal presents and shows each frame at its
+//! time ([`pacing`]).
+//!
 //! Everything here is safe code on values and bytes; `cuvee-d3dmetal-shim`
 //! reads them from the game's memory and calls Apple's functions.
 
@@ -22,4 +26,5 @@ pub mod geometry;
 pub mod mfg;
 pub mod micromaps;
 pub mod nvapi;
+pub mod pacing;
 pub mod tally;
