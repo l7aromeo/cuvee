@@ -50,12 +50,33 @@ pub const ARGS_WORDS: usize = 12;
 /// the caller can hand the frame to MetalFX instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Inputs the generator cannot take at all: a format, a texture type or
-    /// a sample count. The same inputs will be refused again.
-    Unsupported,
+    /// Inputs the generator cannot take at all. The same inputs will be
+    /// refused again.
+    Unsupported(Unsupported),
     /// Inputs that do not match what the generator was made for, or a call
     /// out of order.
     Mismatch,
+}
+
+/// What the generator cannot take, so that a refusal can say so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// The input's texture has a format the generator does not take.
+    Format { input: Input, format: u64 },
+    /// The input's texture is not a plain 2D texture of one sample.
+    NotPlain(Input),
+    /// The frame is wider or taller than the kernels' 32-bit sizes.
+    TooLarge,
+}
+
+/// One of the frame's textures, as a refusal names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Colour,
+    Depth,
+    Motion,
+    Ui,
+    Output,
 }
 
 /// One of the generator's kernels, in the order a generate runs them.

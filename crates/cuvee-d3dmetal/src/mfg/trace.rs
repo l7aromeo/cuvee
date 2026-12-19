@@ -11,7 +11,9 @@
 use std::fmt::Write;
 use std::time::Duration;
 
+use super::format;
 use super::layer::{Answer, Drained, Failure};
+use super::{Input, Unsupported};
 
 /// How often the counts are written while frames come.
 pub const SUMMARY_EVERY: Duration = Duration::from_secs(60);
@@ -43,6 +45,9 @@ pub enum Event {
     Answered { cuvee: bool, answer: Answer },
     /// A call of Cuvee's that came out of order and went to MetalFX.
     OutOfOrder,
+    /// A call of Cuvee's that went to MetalFX because the generator does not
+    /// take the frame's inputs.
+    InputsRefused,
     /// A generator was made.
     Created,
     /// The generator kept a frame it had nothing to generate from (the
@@ -66,6 +71,7 @@ struct Counts {
     cuvee: u64,
     apple: u64,
     fell_back: u64,
+    inputs_refused: u64,
     out_of_order: u64,
     kept: u64,
     made: u64,
@@ -99,9 +105,30 @@ fn step(s: Step) -> &'static str {
     }
 }
 
+fn input(i: Input) -> &'static str {
+    match i {
+        Input::Colour => "colour",
+        Input::Depth => "depth",
+        Input::Motion => "motion vectors",
+        Input::Ui => "UI",
+        Input::Output => "output",
+    }
+}
+
+fn unsupported(u: Unsupported) -> String {
+    match u {
+        Unsupported::Format { input: i, format } => match format::name(format) {
+            Some(name) => format!("{} format {name} ({format}) not supported", input(i)),
+            None => format!("{} format {format} not supported", input(i)),
+        },
+        Unsupported::NotPlain(i) => format!("{} not a plain 2D texture", input(i)),
+        Unsupported::TooLarge => "frame too large".into(),
+    }
+}
+
 fn failure(f: Failure) -> String {
     match f {
-        Failure::Unsupported => "inputs not supported".into(),
+        Failure::Unsupported(u) => unsupported(u),
         Failure::Changed => "inputs changed again".into(),
         Failure::Failed => "Metal failed".into(),
     }
@@ -136,6 +163,10 @@ impl Trace {
             }
             Event::OutOfOrder => {
                 self.counts.out_of_order += 1;
+                None
+            }
+            Event::InputsRefused => {
+                self.counts.inputs_refused += 1;
                 None
             }
             Event::Created => {
@@ -178,7 +209,10 @@ impl Trace {
         if let Some(line) = line {
             stamp(out, now, &line);
         }
-        if now.saturating_sub(self.summarised) >= SUMMARY_EVERY {
+        // A drain ends a feature, which may have run for less than a period.
+        if matches!(event, Event::Drained { .. })
+            || now.saturating_sub(self.summarised) >= SUMMARY_EVERY
+        {
             self.summary(now, out);
         }
     }
@@ -188,12 +222,14 @@ impl Trace {
         self.summarised = now;
         let c = self.counts;
         let line = format!(
-            "summary: {} calls; {} by Cuvee, {} by MetalFX, {} fell back ({} out of order, \
-             {} frames kept); generators {} made, {} retired, {} destroyed",
+            "summary: {} calls; {} by Cuvee, {} by MetalFX, {} fell back ({} for inputs not \
+             supported, {} out of order, {} frames kept); generators {} made, {} retired, {} \
+             destroyed",
             c.calls,
             c.cuvee,
             c.apple,
             c.fell_back,
+            c.inputs_refused,
             c.out_of_order,
             c.kept,
             c.made,
@@ -282,6 +318,8 @@ mod tests {
                     answer: Answer::Forward,
                 },
                 Event::OutOfOrder,
+                Event::InputsRefused,
+                Event::InputsRefused,
                 Event::Kept,
             ],
         );
@@ -290,8 +328,9 @@ mod tests {
         t.summary(T, &mut out);
         assert_eq!(
             out,
-            "     1.500 summary: 4 calls; 2 by Cuvee, 1 by MetalFX, 1 fell back (1 out of order, \
-             1 frames kept); generators 0 made, 0 retired, 0 destroyed\n"
+            "     1.500 summary: 4 calls; 2 by Cuvee, 1 by MetalFX, 1 fell back (2 for inputs not \
+             supported, 1 out of order, 1 frames kept); generators 0 made, 0 retired, 0 \
+             destroyed\n"
         );
     }
 
@@ -332,7 +371,25 @@ mod tests {
             &[
                 Event::Refused {
                     step: Step::Create,
-                    failure: Failure::Unsupported,
+                    failure: Failure::Unsupported(Unsupported::Format {
+                        input: Input::Depth,
+                        format: format::DEPTH24_UNORM_STENCIL8,
+                    }),
+                },
+                Event::Refused {
+                    step: Step::Create,
+                    failure: Failure::Unsupported(Unsupported::Format {
+                        input: Input::Motion,
+                        format: 1,
+                    }),
+                },
+                Event::Refused {
+                    step: Step::Create,
+                    failure: Failure::Unsupported(Unsupported::NotPlain(Input::Colour)),
+                },
+                Event::Refused {
+                    step: Step::Create,
+                    failure: Failure::Unsupported(Unsupported::TooLarge),
                 },
                 Event::Refused {
                     step: Step::SetInputs,
@@ -352,7 +409,10 @@ mod tests {
         assert_eq!(
             out,
             format!(
-                "     1.500 refused at create: inputs not supported{tail}\
+                "     1.500 refused at create: depth format Depth24Unorm_Stencil8 (255) not supported{tail}\
+                 \x20    1.500 refused at create: motion vectors format 1 not supported{tail}\
+                 \x20    1.500 refused at create: colour not a plain 2D texture{tail}\
+                 \x20    1.500 refused at create: frame too large{tail}\
                  \x20    1.500 refused at set inputs: inputs changed again{tail}\
                  \x20    1.500 refused at generate: Metal failed{tail}\
                  \x20    1.500 refused at copy out: Metal failed{tail}"
@@ -380,12 +440,21 @@ mod tests {
                 },
             ],
         );
+        let drains: Vec<&str> = out.lines().filter(|l| l.contains("drain")).collect();
         assert_eq!(
-            out,
-            "     1.500 drain: no generator alive\n\
-             \x20    1.500 drain: GPU done, destroyed 1 generator\n\
-             \x20    1.500 drain: GPU not known to be done, left 2 generators undestroyed\n"
+            drains,
+            [
+                "     1.500 drain: no generator alive",
+                "     1.500 drain: GPU done, destroyed 1 generator",
+                "     1.500 drain: GPU not known to be done, left 2 generators undestroyed"
+            ]
         );
+        // Each drain is followed by the counts, however short the feature.
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 6);
+        for pair in lines.chunks(2) {
+            assert!(pair[1].contains("summary: 0 calls"), "{pair:?}");
+        }
     }
 
     #[test]

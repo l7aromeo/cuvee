@@ -1,6 +1,6 @@
 //! What a generator is made for: its inputs' size and formats.
 
-use super::{ARGS_WORDS, DEPTH_TOLERANCE, GROUP, MAX_PHASES, Refusal, format};
+use super::{ARGS_WORDS, DEPTH_TOLERANCE, GROUP, Input, MAX_PHASES, Refusal, Unsupported, format};
 
 /// What a texture is, as far as the generator cares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,19 +40,33 @@ pub struct Shape {
 impl Shape {
     /// The shape of a generator for `first`, or why there can be none.
     pub fn new(first: &Inputs) -> Result<Self, Refusal> {
-        let takes = |texture: &Texture, of: fn(u64) -> bool| texture.plain && of(texture.format);
-        let ui = first.ui.as_ref().is_none_or(|ui| takes(ui, format::ui));
-        if !(takes(&first.colour, format::colour)
-            && takes(&first.depth, format::depth)
-            && takes(&first.motion, format::motion)
-            && takes(&first.output, format::colour)
-            && ui)
-        {
-            return Err(Refusal::Unsupported);
-        }
+        let takes = |input: Input, texture: &Texture, of: fn(u64) -> bool| {
+            if !texture.plain {
+                Err(Unsupported::NotPlain(input))
+            } else if !of(texture.format) {
+                Err(Unsupported::Format {
+                    input,
+                    format: texture.format,
+                })
+            } else {
+                Ok(())
+            }
+        };
+        let taken = takes(Input::Colour, &first.colour, format::colour)
+            .and_then(|()| takes(Input::Depth, &first.depth, format::depth))
+            .and_then(|()| takes(Input::Motion, &first.motion, format::motion))
+            .and_then(|()| takes(Input::Output, &first.output, format::colour))
+            .and_then(|()| {
+                first
+                    .ui
+                    .as_ref()
+                    .map_or(Ok(()), |ui| takes(Input::Ui, ui, format::ui))
+            });
+        taken.map_err(Refusal::Unsupported)?;
+        let too_large = |_| Refusal::Unsupported(Unsupported::TooLarge);
         let shape = Self {
-            width: u32::try_from(first.colour.width).map_err(|_| Refusal::Unsupported)?,
-            height: u32::try_from(first.colour.height).map_err(|_| Refusal::Unsupported)?,
+            width: u32::try_from(first.colour.width).map_err(too_large)?,
+            height: u32::try_from(first.colour.height).map_err(too_large)?,
             colour: first.colour.format,
             depth: first.depth.format,
             motion: first.motion.format,
@@ -198,62 +212,77 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_inputs_are_refused_for_good() {
+    fn unsupported_inputs_are_refused_naming_what() {
         let refused = |change: fn(&mut Inputs)| {
             let mut i = inputs();
             change(&mut i);
             Shape::new(&i)
         };
+        let format =
+            |input, format| Err(Refusal::Unsupported(Unsupported::Format { input, format }));
+        let not_plain = |input| Err(Refusal::Unsupported(Unsupported::NotPlain(input)));
         assert_eq!(
             refused(|i| i.colour.format = RGBA8_UNORM_SRGB),
-            Err(Refusal::Unsupported)
+            format(Input::Colour, RGBA8_UNORM_SRGB)
         );
         assert_eq!(
-            refused(|i| i.depth.format = RG16_FLOAT),
-            Err(Refusal::Unsupported)
+            refused(|i| i.depth.format = DEPTH24_UNORM_STENCIL8),
+            format(Input::Depth, DEPTH24_UNORM_STENCIL8)
         );
         assert_eq!(
-            refused(|i| i.motion.format = R32_FLOAT),
-            Err(Refusal::Unsupported)
+            refused(|i| i.motion.format = RG16_SNORM),
+            format(Input::Motion, RG16_SNORM)
         );
         assert_eq!(
             refused(|i| i.output.format = RGBA8_UNORM_SRGB),
-            Err(Refusal::Unsupported)
+            format(Input::Output, RGBA8_UNORM_SRGB)
         );
         assert_eq!(
             refused(|i| i.ui = Some(texture(R32_FLOAT))),
-            Err(Refusal::Unsupported)
+            format(Input::Ui, R32_FLOAT)
         );
         assert_eq!(
             refused(|i| i.colour.plain = false),
-            Err(Refusal::Unsupported)
+            not_plain(Input::Colour)
         );
-        assert_eq!(
-            refused(|i| i.depth.plain = false),
-            Err(Refusal::Unsupported)
-        );
+        assert_eq!(refused(|i| i.depth.plain = false), not_plain(Input::Depth));
         assert_eq!(
             refused(|i| i.motion.plain = false),
-            Err(Refusal::Unsupported)
+            not_plain(Input::Motion)
         );
         assert_eq!(
             refused(|i| i.output.plain = false),
-            Err(Refusal::Unsupported)
+            not_plain(Input::Output)
         );
         assert_eq!(
             refused(|i| i.ui = Some(Texture {
                 plain: false,
                 ..texture(RGBA8_UNORM)
             })),
-            Err(Refusal::Unsupported)
+            not_plain(Input::Ui)
         );
+        let too_large = Err(Refusal::Unsupported(Unsupported::TooLarge));
         assert_eq!(
             refused(|i| i.colour.width = u64::from(u32::MAX) + 1),
-            Err(Refusal::Unsupported)
+            too_large
         );
         assert_eq!(
             refused(|i| i.colour.height = u64::from(u32::MAX) + 1),
-            Err(Refusal::Unsupported)
+            too_large
+        );
+    }
+
+    #[test]
+    fn the_first_input_refused_is_named() {
+        let mut i = inputs();
+        i.depth.format = RG16_FLOAT;
+        i.motion.format = R32_FLOAT;
+        assert_eq!(
+            Shape::new(&i),
+            Err(Refusal::Unsupported(Unsupported::Format {
+                input: Input::Depth,
+                format: RG16_FLOAT
+            }))
         );
     }
 
@@ -299,7 +328,11 @@ mod tests {
             Err(Refusal::Mismatch)
         );
         // A UI layer may come, go and change format.
-        assert_eq!(check(|i| i.ui = Some(texture(RGBA8_UNORM_SRGB))), Ok(()));
+        assert_eq!(
+            check(|i| i.ui = Some(texture(RGBA8_UNORM_SRGB))),
+            Err(Refusal::Mismatch)
+        );
+        assert_eq!(check(|i| i.ui = Some(texture(BGRA8_UNORM))), Ok(()));
         assert_eq!(check(|i| i.ui = Some(texture(RGBA16_FLOAT))), Ok(()));
     }
 

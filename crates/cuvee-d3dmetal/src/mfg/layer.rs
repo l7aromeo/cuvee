@@ -51,6 +51,7 @@
 
 use std::time::Duration;
 
+use super::Unsupported;
 use super::trace::{Event, Mode, Step};
 
 /// 3x's phases, between the previous real frame (0) and the newest (1).
@@ -92,8 +93,8 @@ pub enum Answer {
 /// Why the backend could not do a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// The generator cannot take these inputs (a format, a size).
-    Unsupported,
+    /// The generator cannot take these inputs; says what.
+    Unsupported(Unsupported),
     /// The inputs changed size or format since the generator was made.
     Changed,
     /// Anything else: a Metal object that could not be made, a missing
@@ -177,6 +178,9 @@ pub struct Layer<G, K> {
     retired: Vec<Retired<G>>,
     /// Inputs refused: frames with them go to MetalFX until they change.
     refused: Option<K>,
+    /// The refusal was of inputs the generator does not take, rather than
+    /// a failure.
+    unsupported: bool,
     /// The phases of this real frame's generate, when it made them, and the
     /// phase the next call of Cuvee's must ask for to be given it. None
     /// sends the rest of the frame to MetalFX: no phases yet, or the
@@ -198,6 +202,7 @@ impl<G, K> Default for Layer<G, K> {
             generator: None,
             retired: Vec::new(),
             refused: None,
+            unsupported: false,
             generated: None,
             continues: false,
             last: Use::Never,
@@ -283,6 +288,9 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
             Route::Apple => Answer::Forward,
         };
         let cuvee = matches!(routed, Route::Cuvee { .. });
+        if cuvee && answer == Answer::Forward && self.refused.is_some() && self.unsupported {
+            backend.note(Event::InputsRefused);
+        }
         backend.note(Event::Answered { cuvee, answer });
         answer
     }
@@ -376,6 +384,7 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         backend.note(Event::Refused { step, failure });
         self.retire(backend);
         self.refused = Some(key);
+        self.unsupported = matches!(failure, Failure::Unsupported(_));
         self.generated = None;
         false
     }
@@ -479,6 +488,7 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mfg::{Input, format};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -785,10 +795,16 @@ mod tests {
         assert_eq!(layer.evaluate(&mut b, call(3, 3)), Forward);
     }
 
+    /// Depth in a format no Apple GPU has.
+    const DEPTH_24: Failure = Failure::Unsupported(Unsupported::Format {
+        input: Input::Depth,
+        format: format::DEPTH24_UNORM_STENCIL8,
+    });
+
     #[test]
     fn unsupported_inputs_go_to_apple_until_they_change() {
         let mut b = Script {
-            fail_create: Some(Failure::Unsupported),
+            fail_create: Some(DEPTH_24),
             ..Script::default()
         };
         let mut layer = Layer::default();
@@ -1144,15 +1160,38 @@ mod tests {
     }
 
     #[test]
+    fn frames_given_up_for_unsupported_inputs_are_told_apart() {
+        let mut b = Script {
+            fail_create: Some(DEPTH_24),
+            ..Script::default()
+        };
+        let mut layer = Layer::default();
+        frame(&mut layer, &mut b, 3);
+        frame(&mut layer, &mut b, 3);
+        let given_up = b.notes.iter().filter(|n| **n == E::InputsRefused).count();
+        assert_eq!(given_up, 6);
+        // MetalFX's own frames, and a failure that is not of the inputs, are
+        // not counted.
+        let mut b = Script {
+            fail_generate: true,
+            ..Script::default()
+        };
+        let mut layer = Layer::default();
+        frame(&mut layer, &mut b, 3);
+        frame(&mut layer, &mut b, 1);
+        assert!(!b.notes.contains(&E::InputsRefused), "{:?}", b.notes);
+    }
+
+    #[test]
     fn each_failing_step_is_named() {
         let cases = [
             (
                 Script {
-                    fail_create: Some(Failure::Unsupported),
+                    fail_create: Some(DEPTH_24),
                     ..Script::default()
                 },
                 Step::Create,
-                Failure::Unsupported,
+                DEPTH_24,
             ),
             (
                 Script {

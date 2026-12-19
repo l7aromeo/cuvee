@@ -408,7 +408,9 @@ impl<'a> Metal<'a> {
 /// The layer's name for a generator's failure.
 fn failure(failure: generator::Failure) -> layer::Failure {
     match failure {
-        generator::Failure::Refused(Refusal::Unsupported) => layer::Failure::Unsupported,
+        generator::Failure::Refused(Refusal::Unsupported(what)) => {
+            layer::Failure::Unsupported(what)
+        }
         generator::Failure::Refused(Refusal::Mismatch) => layer::Failure::Changed,
         generator::Failure::Metal(what) => {
             log::say(format_args!("frame generation: {what}"));

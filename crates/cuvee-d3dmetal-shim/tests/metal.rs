@@ -168,6 +168,9 @@ struct Case {
     /// The depth texture's format: R32Float, or a depth format as D3DMetal
     /// hands it (Depth32Float_Stencil8).
     depth_format: u64,
+    /// The colour, UI and output textures' format: RGBA8, or another the
+    /// generator takes (D3DMetal's is BGRA8).
+    colour_format: u64,
 }
 
 impl Case {
@@ -186,11 +189,10 @@ impl Case {
         if self.composited_ui {
             name.push_str(" composited UI");
         }
-        match self.depth_format {
-            format::DEPTH16_UNORM => name.push_str(" Depth16Unorm"),
-            format::DEPTH32_FLOAT => name.push_str(" Depth32Float"),
-            format::DEPTH32_FLOAT_STENCIL8 => name.push_str(" Depth32Float_Stencil8"),
-            _ => {}
+        for f in [self.colour_format, self.depth_format] {
+            if f != format::RGBA8_UNORM && f != format::R32_FLOAT {
+                let _ = write!(name, " {}", format::name(f).unwrap_or("?"));
+            }
         }
         name
     }
@@ -280,6 +282,7 @@ fn cases() -> Vec<Case> {
         half_motion: false,
         composited_ui: false,
         depth_format: format::R32_FLOAT,
+        colour_format: format::RGBA8_UNORM,
     };
     let mut cases: Vec<Case> = SIZES
         .iter()
@@ -322,9 +325,159 @@ fn cases() -> Vec<Case> {
     });
     cases.push(Case {
         depth_format: format::DEPTH16_UNORM,
+        inverted: true,
         ..plain(Picture::Scene(Scene::Plain), SIZES[0])
     });
+    // Every frame as D3DMetal hands it: BGRA8, the UI composited, depth with
+    // stencil.
+    cases.push(Case {
+        colour_format: format::BGRA8_UNORM,
+        composited_ui: true,
+        depth_format: format::DEPTH32_FLOAT_STENCIL8,
+        ..plain(Picture::Scene(Scene::Banner), SIZES[1])
+    });
+    // The other colour formats. A 2-bit alpha holds no translucent UI layer,
+    // so the 10-bit ones have the UI composited.
+    for (colour_format, composited_ui, scene) in [
+        (format::RGB10A2_UNORM, true, Scene::Hard),
+        (format::BGR10A2_UNORM, true, Scene::Plain),
+        (format::RGBA16_UNORM, false, Scene::Hard),
+        (format::RGBA16_FLOAT, false, Scene::Foliage),
+        (format::RGBA32_FLOAT, false, Scene::Smoke),
+    ] {
+        cases.push(Case {
+            colour_format,
+            composited_ui,
+            ..plain(Picture::Scene(scene), SIZES[0])
+        });
+    }
     cases
+}
+
+/// Bytes per texel of a colour format the generator takes.
+fn colour_bytes(f: u64) -> usize {
+    match f {
+        format::RGBA16_UNORM | format::RGBA16_FLOAT => EIGHT,
+        format::RGBA32_FLOAT => 16,
+        _ => FOUR,
+    }
+}
+
+/// Largest values of 10-bit and 2-bit unsigned normalised channels.
+const TEN_BITS: f32 = 1023.0;
+const TWO_BITS: f32 = 3.0;
+/// Largest value of an 8-bit channel, which the scenes and the model use.
+const BYTE: f32 = 255.0;
+
+/// `v` in [0, max] of `bits`-bit unsigned normalised, from a byte.
+fn unorm(v: u8, max: f32) -> u32 {
+    (f32::from(v) * max / BYTE).round() as u32
+}
+
+/// A byte from `v`, an unsigned normalised value up to `max`.
+fn byte(v: u32, max: f32) -> u8 {
+    (v as f32 * BYTE / max).round() as u8
+}
+
+/// A byte from a float channel, clamped to [0, 1].
+fn float_byte(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * BYTE).round() as u8
+}
+
+/// RGBA bytes as `f` stores them.
+fn encode(f: u64, texels: &[[u8; 4]]) -> Vec<u8> {
+    let packed = |[r, g, b, a]: [u8; 4], swap: bool| {
+        let (r, b) = if swap { (b, r) } else { (r, b) };
+        let word = unorm(r, TEN_BITS)
+            | unorm(g, TEN_BITS) << 10
+            | unorm(b, TEN_BITS) << 20
+            | unorm(a, TWO_BITS) << 30;
+        word.to_le_bytes()
+    };
+    texels
+        .iter()
+        .flat_map(|&[r, g, b, a]| -> Vec<u8> {
+            match f {
+                format::BGRA8_UNORM => vec![b, g, r, a],
+                format::RGB10A2_UNORM => packed([r, g, b, a], false).to_vec(),
+                format::BGR10A2_UNORM => packed([r, g, b, a], true).to_vec(),
+                format::RGBA16_UNORM => [r, g, b, a]
+                    .iter()
+                    .flat_map(|&c| (u16::from(c) * 257).to_le_bytes())
+                    .collect(),
+                format::RGBA16_FLOAT => [r, g, b, a]
+                    .iter()
+                    .flat_map(|&c| rounded_half(f32::from(c) / BYTE).to_le_bytes())
+                    .collect(),
+                format::RGBA32_FLOAT => floats([r, g, b, a].iter().map(|&c| f32::from(c) / BYTE)),
+                _ => vec![r, g, b, a],
+            }
+        })
+        .collect()
+}
+
+/// RGBA bytes from texels `f` stores.
+fn decode(f: u64, bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .chunks_exact(colour_bytes(f))
+        .flat_map(|t| -> [u8; 4] {
+            let word = |i: usize| u32::from_le_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
+            let short = |i: usize| u16::from_le_bytes([t[2 * i], t[2 * i + 1]]);
+            let ten = |w: u32, at: u32| byte((w >> at) & 0x3ff, TEN_BITS);
+            match f {
+                format::BGRA8_UNORM => [t[2], t[1], t[0], t[3]],
+                format::RGB10A2_UNORM => {
+                    let w = word(0);
+                    [ten(w, 0), ten(w, 10), ten(w, 20), byte(w >> 30, TWO_BITS)]
+                }
+                format::BGR10A2_UNORM => {
+                    let w = word(0);
+                    [ten(w, 20), ten(w, 10), ten(w, 0), byte(w >> 30, TWO_BITS)]
+                }
+                format::RGBA16_UNORM => [0, 1, 2, 3].map(|i| byte(u32::from(short(i)), 65535.0)),
+                format::RGBA16_FLOAT => [0, 1, 2, 3].map(|i| float_byte(from_half(short(i)))),
+                format::RGBA32_FLOAT => {
+                    [0, 1, 2, 3].map(|i| float_byte(f32::from_bits(word(4 * i))))
+                }
+                _ => [t[0], t[1], t[2], t[3]],
+            }
+        })
+        .collect()
+}
+
+/// `v`, from 0 to 1, as the nearest IEEE half (ties to even). The colours
+/// are 0 or at least 1/255, so every half is normal or zero.
+fn rounded_half(v: f32) -> u16 {
+    /// A half's exponent bias, less a float's.
+    const REBIAS: i32 = 127 - 15;
+    /// Mantissa bits a half drops, and half of what they weigh.
+    const DROPPED: u32 = 13;
+    const TIE: u32 = 1 << (DROPPED - 1);
+    if v == 0.0 {
+        return 0;
+    }
+    let bits = v.to_bits();
+    let exponent = ((bits >> 23) & 0xff) as i32 - REBIAS;
+    assert!((1..31).contains(&exponent), "{v} is no normal half");
+    let mantissa = bits & 0x7f_ffff;
+    let mut half = ((exponent as u32) << 10) | (mantissa >> DROPPED);
+    let rest = mantissa & ((1 << DROPPED) - 1);
+    if rest > TIE || (rest == TIE && half & 1 == 1) {
+        half += 1;
+    }
+    half as u16
+}
+
+/// The float a normal or zero half stands for.
+fn from_half(h: u16) -> f32 {
+    /// A half's exponent bias, less a float's.
+    const REBIAS: u32 = 127 - 15;
+    let exponent = u32::from(h >> 10) & 0x1f;
+    let mantissa = u32::from(h) & 0x3ff;
+    if exponent == 0 {
+        return mantissa as f32 / (1 << 24) as f32;
+    }
+    f32::from_bits(((exponent + REBIAS) << 23) | (mantissa << 13))
 }
 
 fn floats(values: impl Iterator<Item = f32>) -> Vec<u8> {
@@ -541,19 +694,22 @@ fn upload(texture: &ProtocolObject<dyn MTLTexture>, size: (u32, u32), bytes: &[u
     }
 }
 
+/// The texture's texels as RGBA bytes.
 fn download(texture: &ProtocolObject<dyn MTLTexture>, size: (u32, u32)) -> Vec<u8> {
-    let mut bytes = vec![0u8; size.0 as usize * size.1 as usize * FOUR];
-    // SAFETY: the texture is shared, 2D, RGBA8 and of `size`, and no GPU
-    // work on it is in flight; `bytes` holds all of it.
+    let f = texture.pixelFormat().0 as u64;
+    let texel = colour_bytes(f);
+    let mut bytes = vec![0u8; size.0 as usize * size.1 as usize * texel];
+    // SAFETY: the texture is shared, 2D, of `size` and of `texel`-byte
+    // texels, and no GPU work on it is in flight; `bytes` holds all of it.
     unsafe {
         texture.getBytes_bytesPerRow_fromRegion_mipmapLevel(
             NonNull::new_unchecked(bytes.as_mut_ptr()).cast(),
-            size.0 as usize * FOUR,
+            size.0 as usize * texel,
             region(size),
             0,
         );
     }
-    bytes
+    decode(f, &bytes)
 }
 
 /// Runs the case's frames through the generator, and returns what it made
@@ -565,17 +721,18 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
     } else {
         format::RG32_FLOAT
     };
-    let colour = gpu.texture(size, format::RGBA8_UNORM)?;
+    let colours = case.colour_format;
+    let colour = gpu.texture(size, colours)?;
     let depth = gpu.texture(size, case.depth_format)?;
     let staging = gpu.buffer(size.0 as usize * size.1 as usize * FOUR)?;
     let motion = gpu.texture(size, motion_format)?;
     let outputs = [
-        gpu.texture(size, format::RGBA8_UNORM)?,
-        gpu.texture(size, format::RGBA8_UNORM)?,
-        gpu.texture(size, format::RGBA8_UNORM)?,
+        gpu.texture(size, colours)?,
+        gpu.texture(size, colours)?,
+        gpu.texture(size, colours)?,
     ];
     let ui = match case.ui(0) {
-        Some(_) => Some(gpu.texture(size, format::RGBA8_UNORM)?),
+        Some(_) => Some(gpu.texture(size, colours)?),
         None => None,
     };
     let own: Retained<ProtocolObject<dyn MTLResidencySet>> = gpu
@@ -598,9 +755,10 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
     let mut made = Vec::new();
     for k in 0..FRAMES {
         let scene = case.frame(k);
-        upload(&colour, size, &scene.colour.concat(), FOUR);
+        let texel = colour_bytes(colours);
+        upload(&colour, size, &encode(colours, &scene.colour), texel);
         if let (Some(ui), Some(texels)) = (&ui, case.ui(k)) {
-            upload(ui, size, &texels.concat(), FOUR);
+            upload(ui, size, &encode(colours, &texels), texel);
         }
         if format::depth_format(case.depth_format) {
             gpu.upload_depth(&depth, &staging, &own, size, &scene.depth)?;
@@ -798,6 +956,25 @@ fn every_scene_and_size_is_checked() {
         cases[19].name(),
         "plain 646x363 4x inverted depth Depth32Float"
     );
+    assert_eq!(
+        cases[21].name(),
+        "banner 646x363 4x composited UI BGRA8Unorm Depth32Float_Stencil8"
+    );
+    for colour in [
+        format::BGRA8_UNORM,
+        format::RGB10A2_UNORM,
+        format::BGR10A2_UNORM,
+        format::RGBA16_UNORM,
+        format::RGBA16_FLOAT,
+        format::RGBA32_FLOAT,
+    ] {
+        assert!(cases.iter().any(|c| c.colour_format == colour), "{colour}");
+    }
+    assert!(
+        cases
+            .iter()
+            .any(|c| c.inverted && c.depth_format == format::DEPTH16_UNORM)
+    );
 }
 
 #[test]
@@ -809,6 +986,41 @@ fn a_case_hands_over_the_frames_as_asked() {
     let moving = scene.motion.iter().position(|m| m[0] != 0.0).unwrap();
     assert_eq!(handed.motion[moving][0] * 2.0, scene.motion[moving][0]);
     assert_eq!(handed.colour, scene.colour);
+}
+
+#[test]
+fn every_colour_format_round_trips_bytes() {
+    let texels: Vec<[u8; 4]> = (0..=255u8).map(|v| [v, 255 - v, v / 2, 255]).collect();
+    for f in [
+        format::RGBA8_UNORM,
+        format::BGRA8_UNORM,
+        format::RGB10A2_UNORM,
+        format::BGR10A2_UNORM,
+        format::RGBA16_UNORM,
+        format::RGBA16_FLOAT,
+        format::RGBA32_FLOAT,
+    ] {
+        let bytes = encode(f, &texels);
+        assert_eq!(bytes.len(), texels.len() * colour_bytes(f), "{f}");
+        assert_eq!(decode(f, &bytes), texels.concat(), "{f}");
+    }
+    // The channels land where the format keeps them.
+    assert_eq!(encode(format::BGRA8_UNORM, &[[1, 2, 3, 4]]), [3, 2, 1, 4]);
+    let word = |f| u32::from_le_bytes(encode(f, &[[255, 0, 0, 255]]).try_into().unwrap());
+    assert_eq!(word(format::RGB10A2_UNORM), 0x3ff | 3 << 30);
+    assert_eq!(word(format::BGR10A2_UNORM), 0x3ff << 20 | 3 << 30);
+}
+
+#[test]
+fn rounded_halves_are_the_nearest() {
+    assert_eq!(rounded_half(1.0), 0x3c00);
+    assert_eq!(rounded_half(0.5), 0x3800);
+    // 1/3 lies between 0x3555 and 0x3556, nearer the first.
+    assert_eq!(rounded_half(1.0 / 3.0), 0x3555);
+    // 2/3 rounds up.
+    assert_eq!(rounded_half(2.0 / 3.0), 0x3955);
+    assert_eq!(from_half(0x3555), 0.333_251_95);
+    assert_eq!(from_half(0), 0.0);
 }
 
 #[test]
