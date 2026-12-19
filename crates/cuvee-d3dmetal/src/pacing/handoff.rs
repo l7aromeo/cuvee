@@ -26,6 +26,11 @@ pub const MOST_TRIES: usize = SLOTS;
 
 /// The packed value of [`Batch::Ended`]: a count no batch has.
 const ENDED: u64 = 0xff;
+/// The packed value of [`Batch::Encoded`]: a count no batch has.
+const ENCODED: u64 = 0xfe;
+/// The bits of a packed value that hold the count, or say which kind of
+/// value it is.
+const COUNT_MASK: u64 = 0xff;
 
 /// Bits of the packed value that hold the count.
 const COUNT_BITS: u32 = 8;
@@ -36,28 +41,33 @@ pub enum Batch {
     /// Real frame `frame`'s batch begins, with `generated` frames before
     /// it.
     Begins { frame: u64, generated: u32 },
+    /// The latest batch had another generated frame encoded: one more
+    /// present before its real frame.
+    Encoded,
     /// Frame generation stopped.
     Ended,
 }
 
 impl Batch {
     /// The batch in one word: the frame above [`COUNT_BITS`], the count
-    /// below. None for a count of [`ENDED`] or more, or a frame number
+    /// below. None for a count of [`ENCODED`] or more, or a frame number
     /// too large to fit.
     fn pack(self) -> Option<u64> {
         match self {
             Self::Begins { frame, generated } => {
                 let generated = u64::from(generated);
-                (generated < ENDED && frame < 1 << (u64::BITS - COUNT_BITS))
+                (generated < ENCODED && frame < 1 << (u64::BITS - COUNT_BITS))
                     .then_some((frame << COUNT_BITS) + generated)
             }
+            Self::Encoded => Some(ENCODED),
             Self::Ended => Some(ENDED),
         }
     }
 
     fn unpack(word: u64) -> Self {
-        match word & ENDED {
+        match word & COUNT_MASK {
             ENDED => Self::Ended,
+            ENCODED => Self::Encoded,
             generated => Self::Begins {
                 frame: word >> COUNT_BITS,
                 generated: generated as u32,
@@ -183,6 +193,13 @@ impl Handoff {
 pub fn batch_of(count: Option<u32>, index: Option<u32>) -> Option<u32> {
     let generated = count.unwrap_or(1);
     (index.unwrap_or(1) == 1 && generated >= 1).then_some(generated)
+}
+
+/// Whether an encode for these `DLSSG.*` values is a later generated frame
+/// of its batch (index 2 up to the count): one more present before the
+/// batch's real frame.
+pub fn continues(count: Option<u32>, index: Option<u32>) -> bool {
+    matches!((count, index), (Some(count), Some(index)) if index >= 2 && index <= count)
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use cuvee_d3dmetal::mfg::layer::{self, Answer, Backend, Call, Layer};
 use cuvee_d3dmetal::mfg::trace::{self, Described, Event, Trace};
 use cuvee_d3dmetal::mfg::{Inputs, Refusal, Texture};
-use cuvee_d3dmetal::pacing::handoff::batch_of;
+use cuvee_d3dmetal::pacing::handoff::{batch_of, continues};
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
@@ -188,11 +188,14 @@ unsafe extern "C-unwind" fn encode(
     command_buffer: &ProtocolObject<dyn MTL4CommandBuffer>,
 ) {
     let call = ngx::take();
-    // A batch's first encode: D3DMetal presents its frames after it.
-    if let Some(call) = call
-        && let Some(generated) = batch_of(call.count, call.index)
-    {
-        pacing::batch(call.frame, generated);
+    // Each encode is one generated frame D3DMetal presents after it; the
+    // first begins its batch.
+    if let Some(call) = call {
+        if let Some(generated) = batch_of(call.count, call.index) {
+            pacing::batch(call.frame, generated);
+        } else if continues(call.count, call.index) {
+            pacing::encoded();
+        }
     }
     let answer = match call {
         Some(call) if on() => {

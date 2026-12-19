@@ -1,5 +1,14 @@
 use super::*;
 
+/// Reports real frame `frame`'s batch as the generator does: its first
+/// encode, then one for each later generated frame.
+fn report(p: &mut Pacer, frame: u64, generated: Option<u32>) {
+    p.batch(frame, generated);
+    for _ in 1..generated.unwrap_or(0) {
+        p.encoded();
+    }
+}
+
 const REFRESH: f64 = 0.01;
 
 fn decision(what: What, real: bool) -> Decision {
@@ -142,7 +151,7 @@ fn a_pacer_paces_steady_2x_batches_one_refresh_apart() {
         while shown.first().is_some_and(|&s| s <= t) {
             p.shown(shown.remove(0), true);
         }
-        p.batch(frame, Some(1));
+        report(&mut p, frame, Some(1));
         for _ in 0..2 {
             let (fate, d) = p.present(t + 0.004);
             if let Fate::CopyAt { copy_at, slot } = fate {
@@ -186,9 +195,9 @@ fn a_skipped_present_counts_in_the_batch() {
     p.display(Some(REFRESH));
     p.shown(0.5, false);
     p.content(1, 1.0);
-    p.batch(1, Some(0));
+    report(&mut p, 1, Some(0));
     p.content(2, 1.02);
-    p.batch(2, Some(1));
+    report(&mut p, 2, Some(1));
     p.skip();
     assert!(p.present(1.024).1.real);
 }
@@ -217,10 +226,10 @@ fn a_pacer_never_drops_a_frame_even_past_the_rings_size() {
         p.shown(0.5, false);
         let second = 1.0 + 1.0 / 36.0;
         p.content(1, 1.0);
-        p.batch(1, Some(0));
+        report(&mut p, 1, Some(0));
         p.present(1.004);
         p.content(2, second);
-        p.batch(2, Some(3));
+        report(&mut p, 2, Some(3));
         let scheduled = (0..4)
             .filter(|_| matches!(p.present(second + 0.004).0, Fate::CopyAt { .. }))
             .count();
@@ -300,7 +309,7 @@ fn held_with(
         t = (t + (1.0 + random.normal(0.05)).max(0.5) / base).max(ready);
         p.content(n as u64, t);
         let mut now = t + GAME_WORK;
-        p.batch(n as u64, Some(generated));
+        report(&mut p, n as u64, Some(generated));
         for k in 0..=generated {
             now = now.max(p.free_at(now));
             on_screen.sort_by(f64::total_cmp);
@@ -393,7 +402,7 @@ fn pacing_3x() -> (Pacer, f64) {
     for n in 0..4u64 {
         t += 1.0 / 48.0;
         p.content(n, t);
-        p.batch(n, Some(2));
+        report(&mut p, n, Some(2));
         for _ in 0..3 {
             p.present(t + GAME_WORK);
         }
@@ -412,7 +421,7 @@ fn a_covered_window_falls_back_to_pass_through() {
     }
     t += 1.0 / 48.0;
     p.content(9, t);
-    p.batch(9, Some(2));
+    report(&mut p, 9, Some(2));
     assert_eq!(p.present(t + GAME_WORK).0, Fate::CopyNow);
     assert_eq!(p.free_at(t + GAME_WORK), t + GAME_WORK, "never held");
     assert!(!p.holds());
@@ -430,7 +439,7 @@ fn a_few_unshown_frames_keep_pacing() {
     }
     t += 1.0 / 48.0;
     p.content(9, t);
-    p.batch(9, Some(2));
+    report(&mut p, 9, Some(2));
     assert!(matches!(p.present(t + GAME_WORK).0, Fate::CopyAt { .. }));
     assert!(p.holds());
 }
@@ -443,7 +452,7 @@ fn a_window_that_stops_reporting_shown_frames_falls_back_to_pass_through() {
     for n in 10..10 + crate::pacing::decide::SILENT_MOST as u64 {
         t += 1.0 / 48.0;
         p.content(n, t);
-        p.batch(n, Some(2));
+        report(&mut p, n, Some(2));
         for _ in 0..3 {
             fates.push(p.present(t + GAME_WORK).0);
         }
@@ -484,7 +493,7 @@ fn uncapped_frame_generation_is_never_held_and_shown_as_made() {
     assert!(!p.holds());
     assert_eq!(p.free_at(t), t);
     p.content(9, t + 0.02);
-    p.batch(9, Some(2));
+    report(&mut p, 9, Some(2));
     assert_eq!(p.present(t + 0.024).0, Fate::CopyNow);
     // With vsync asked too, the queue does not take it either.
     p.set_interval(1);
@@ -549,7 +558,7 @@ fn a_window_is_minimized_only_past_the_silent_limit() {
     for n in 0..SILENT_MOST as u64 {
         let t = 1.0 + (n + 1) as f64 / 72.0;
         p.content(n, t);
-        p.batch(n, Some(1));
+        report(&mut p, n, Some(1));
         for _ in 0..2 {
             presents += 1;
             if p.present(t + GAME_WORK).0 == Fate::CopyNow && n > 0 && first_passed.is_none() {
@@ -567,7 +576,7 @@ fn passed_through_presents_keep_their_place_in_the_batch() {
         p.shown(0.0, true);
     }
     p.content(9, t + 0.02);
-    p.batch(9, Some(2));
+    report(&mut p, 9, Some(2));
     let places: Vec<(u32, bool)> = (0..3)
         .map(|_| {
             let (fate, d) = p.present(t + 0.024);

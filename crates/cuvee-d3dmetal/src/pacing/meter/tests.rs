@@ -3,6 +3,15 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::pacing::sim::Random;
 
+/// Reports real frame `frame`'s batch as the generator does: its first
+/// encode, then one for each later generated frame.
+fn report(m: &mut Meter, frame: u64, generated: Option<u32>) {
+    m.batch(frame, generated);
+    for _ in 1..generated.unwrap_or(0) {
+        m.encoded();
+    }
+}
+
 /// A fixed 144 Hz display, the commonest fixed refresh among gaming
 /// monitors.
 const REFRESH: f64 = 1.0 / 144.0;
@@ -121,7 +130,7 @@ fn run(stages: &[Stage], ring: usize, anchored: bool) -> Run {
             } else {
                 s.pattern[b % s.pattern.len()]
             };
-            m.batch(n, Some(generated));
+            report(&mut m, n, Some(generated));
             let mut real_slot = None;
             for k in 0..=generated {
                 now = now.max(m.room_at(now));
@@ -262,9 +271,9 @@ fn without_a_refresh_every_present_passes_through() {
     let mut m = Meter::default();
     m.shown(0.5, false);
     m.content(1, 1.0);
-    m.batch(1, Some(1));
+    report(&mut m, 1, Some(1));
     m.content(2, 1.02);
-    m.batch(2, Some(1));
+    report(&mut m, 2, Some(1));
     assert!(!m.active());
     assert_eq!(m.present(1.024).what, What::PassThrough);
 }
@@ -277,10 +286,10 @@ fn begun(generated: Option<u32>) -> Meter {
     m.set_ring(RING_WIDE);
     m.shown(0.5, false);
     m.content(1, 1.0);
-    m.batch(1, Some(0));
+    report(&mut m, 1, Some(0));
     m.present(1.004);
     m.content(2, 1.02);
-    m.batch(2, generated);
+    report(&mut m, 2, generated);
     m
 }
 
@@ -308,7 +317,7 @@ fn a_batch_never_reported_carries_nothing_over() {
     assert_eq!(unreported.what, What::PassThrough);
     assert!(!unreported.real);
     m.content(4, 1.06);
-    m.batch(4, Some(1));
+    report(&mut m, 4, Some(1));
     let first = m.present(1.064);
     assert!(matches!(first.what, What::PresentAt(_)), "{first:?}");
     assert_eq!((first.index, first.real), (1, false));
@@ -320,11 +329,14 @@ fn a_batch_never_reported_carries_nothing_over() {
 #[test]
 fn a_batch_without_its_real_frames_content_time_passes_through() {
     let mut m = begun(Some(1));
-    m.batch(3, Some(1));
+    m.present(1.024);
+    m.present(1.025);
+    report(&mut m, 3, Some(1));
     assert_eq!(m.present(1.04).what, What::PassThrough);
+    m.present(1.041);
     // Nor does the batch after it have a gap to divide.
     m.content(4, 1.06);
-    m.batch(4, Some(1));
+    report(&mut m, 4, Some(1));
     assert_eq!(m.present(1.064).what, What::PassThrough);
 }
 
@@ -341,31 +353,36 @@ fn a_batch_whose_count_is_not_known_passes_through() {
 
 #[test]
 fn a_batch_whose_content_time_goes_back_passes_through() {
-    let mut m = begun(Some(1));
-    m.content(3, 1.01);
-    m.batch(3, Some(1));
-    assert_eq!(m.present(1.03).what, What::PassThrough);
-    // An equal time too: no gap to divide.
-    let mut m = begun(Some(1));
-    m.content(3, 1.02);
-    m.batch(3, Some(1));
-    assert_eq!(m.present(1.03).what, What::PassThrough);
+    for (time, why) in [(1.01, "an earlier time"), (1.02, "an equal time: no gap")] {
+        let mut m = begun(Some(1));
+        m.present(1.024);
+        m.present(1.025);
+        m.content(3, time);
+        report(&mut m, 3, Some(1));
+        assert_eq!(m.present(1.03).what, What::PassThrough, "{why}");
+    }
 }
 
 #[test]
 fn content_times_are_remembered_for_the_last_frames_only() {
-    let mut m = begun(Some(1));
+    let mut m = Meter::default();
+    m.display(REFRESH);
+    m.set_ring(RING_WIDE);
+    m.shown(0.5, false);
     let time = |frame: u64| 1.0 + frame as f64 / 72.0;
+    m.content(1, time(1));
     for frame in 10..10 + FRAMES as u64 {
         m.content(frame, time(frame));
     }
-    // Frame 2 aged out: its batch cannot be paced.
-    m.batch(2, Some(1));
-    m.batch(11, Some(1));
-    assert_eq!(m.present(time(11) + WORK).what, What::PassThrough);
+    // Frame 1 aged out: the batch after its batch has no gap to divide.
+    report(&mut m, 1, Some(1));
+    report(&mut m, 10, Some(1));
+    m.present(time(1) + WORK);
+    m.present(time(1) + WORK);
+    assert_eq!(m.present(time(10) + WORK).what, What::PassThrough);
+    m.present(time(10) + WORK);
     // Frame 10 is the oldest kept.
-    m.batch(10, Some(1));
-    m.batch(11, Some(1));
+    report(&mut m, 11, Some(1));
     assert!(matches!(
         m.present(time(11) + WORK).what,
         What::PresentAt(_)
@@ -382,10 +399,10 @@ fn a_full_ring_drops_nothing_and_counts_the_frames_that_found_it_full() {
     let second = 1.0 + 1.0 / 36.0;
     let now = second + WORK;
     m.content(1, 1.0);
-    m.batch(1, Some(0));
+    report(&mut m, 1, Some(0));
     m.present(1.0 + WORK);
     m.content(2, second);
-    m.batch(2, Some(3));
+    report(&mut m, 2, Some(3));
     // The first generated frame's slot is the next refresh: copied at once,
     // it holds no slot. The second waits in the one slot, so the third and
     // the real frame find it taken: the game was not held (the wait ran
@@ -434,7 +451,7 @@ fn shown_frames_free_their_pending_place_and_set_the_phase() {
     m.shown(at + 0.001, false);
     assert_eq!(m.pending(), 1);
     m.content(3, 1.04);
-    m.batch(3, Some(1));
+    report(&mut m, 3, Some(1));
     let PresentAt(next) = m.present(1.044).what else {
         panic!("scheduled");
     };
@@ -481,7 +498,7 @@ fn generation_turned_off_keeps_order_until_the_last_scheduled_frame() {
         m.present(1.024);
     }
     m.content(3, 1.03);
-    m.batch(3, Some(0));
+    report(&mut m, 3, Some(0));
     // The batch before is still ahead on screen: this one is scheduled
     // after it, not passed through ahead of it.
     let d = m.present(1.034);
@@ -490,7 +507,7 @@ fn generation_turned_off_keeps_order_until_the_last_scheduled_frame() {
     };
     // Once they are shown it passes through.
     m.content(4, at + 0.01);
-    m.batch(4, Some(0));
+    report(&mut m, 4, Some(0));
     assert_eq!(m.present(at + 0.014).what, What::PassThrough);
 }
 
@@ -510,14 +527,17 @@ fn a_stall_does_not_set_the_steady_delay() {
 fn the_first_batch_after_a_change_of_count_keeps_the_larger_counts_lead_limit() {
     let mut m = begun(Some(3));
     let four = m.most_lead();
+    for _ in 0..4 {
+        m.present(1.024);
+    }
     m.content(3, 1.03);
-    m.batch(3, Some(0));
+    report(&mut m, 3, Some(0));
     assert_eq!(m.most_lead(), four, "the old pace's frames are still ahead");
     m.content(4, 1.04);
-    m.batch(4, Some(0));
+    report(&mut m, 4, Some(0));
     assert!(m.most_lead() < four, "then the new count's alone");
     m.content(5, 1.05);
-    m.batch(5, Some(3));
+    report(&mut m, 5, Some(3));
     assert_eq!(m.most_lead(), four, "a larger new count sets it at once");
 }
 
@@ -529,10 +549,13 @@ fn a_change_of_count_starts_a_new_delay() {
     }
     assert!(m.delay() > 0.0);
     m.content(3, 1.05);
-    m.batch(3, Some(3));
+    report(&mut m, 3, Some(3));
     assert!(m.delay() > 0.0, "the same count keeps L");
+    for _ in 0..4 {
+        m.present(1.055);
+    }
     m.content(4, 1.07);
-    m.batch(4, Some(1));
+    report(&mut m, 4, Some(1));
     assert_eq!(m.delay(), 0.0, "a new count drops L");
 }
 
@@ -568,10 +591,10 @@ fn dynamic_counts_from_the_generator_keep_every_real_frame() {
 
 #[test]
 fn short_batches_do_not_overrule_the_generators_count() {
-    // The count has stood for batches when two batches in a row bring one
-    // present fewer (one never came). The batch after them, a full one,
-    // still has its real frame last: the count is the generator's, not
-    // read from the presents.
+    // Two batches in a row bring one present fewer: an evaluation failed,
+    // so its frame was never encoded nor presented. Each still ends at its
+    // real frame, and the full batch after them has its real frame last:
+    // the places come from the generator's encodes, not from the count.
     let mut m = begun(Some(3));
     for _ in 0..4 {
         m.present(1.024);
@@ -580,15 +603,19 @@ fn short_batches_do_not_overrule_the_generators_count() {
     for frame in 3..9 {
         t += 1.0 / 36.0;
         m.content(frame, t);
+        let short = frame >= 7;
         m.batch(frame, Some(3));
-        let presents = if frame >= 7 { 3 } else { 4 };
-        for _ in 0..presents {
-            m.present(t + WORK);
+        for _ in 0..if short { 1 } else { 2 } {
+            m.encoded();
         }
+        let places: Vec<bool> = (0..if short { 3 } else { 4 })
+            .map(|_| m.present(t + WORK).real)
+            .collect();
+        assert_eq!(places.last(), Some(&true), "frame {frame}");
     }
     t += 1.0 / 36.0;
     m.content(9, t);
-    m.batch(9, Some(3));
+    report(&mut m, 9, Some(3));
     let places: Vec<bool> = (0..4).map(|_| m.present(t + WORK).real).collect();
     assert_eq!(places, [false, false, false, true]);
 }
@@ -616,10 +643,10 @@ fn on_100_hz(generated: u32, current: f64) -> Meter {
     m.set_ring(RING_WIDE);
     m.shown(0.5, false);
     m.content(1, 1.0);
-    m.batch(1, Some(0));
+    report(&mut m, 1, Some(0));
     m.present(1.0);
     m.content(2, current);
-    m.batch(2, Some(generated));
+    report(&mut m, 2, Some(generated));
     m
 }
 
@@ -744,7 +771,77 @@ fn the_meter_tells_the_batch_it_is_in() {
     assert_eq!(m.generated(), 3);
     assert_eq!(m.current(), Some(1.02));
     let mut m = m;
-    m.batch(9, None);
+    report(&mut m, 9, None);
     assert_eq!(m.generated(), 0, "unknown counts as none");
     assert_eq!(m.current(), None, "no content time for frame 9");
+}
+
+/// The real frame presented after the next batch's first encode, as
+/// D3DMetal does while the game is held (a batch's presents read
+/// `A1 A2 A3`, then the next batch's report, then its real frame): it stays
+/// its own batch's real frame, and the next batch's frames follow it.
+#[test]
+fn a_real_frame_presented_after_the_next_batch_began_stays_in_its_batch() {
+    let mut m = begun(Some(3));
+    let generated: Vec<_> = (0..3).map(|_| m.present(1.024)).collect();
+    assert!(
+        generated
+            .iter()
+            .all(|d| !d.real && matches!(d.what, What::PresentAt(_)))
+    );
+    m.content(3, 1.05);
+    report(&mut m, 3, Some(3));
+    let real = m.present(1.044);
+    assert_eq!(
+        (real.index, real.real, real.frame),
+        (4, true, 2),
+        "{real:?}"
+    );
+    assert!(matches!(real.what, What::PresentAt(_)), "{real:?}");
+    let next: Vec<_> = (0..4).map(|_| m.present(1.06)).collect();
+    let places: Vec<_> = next.iter().map(|d| (d.index, d.real, d.frame)).collect();
+    assert_eq!(
+        places,
+        [(1, false, 3), (2, false, 3), (3, false, 3), (4, true, 3)]
+    );
+    assert!(next.iter().all(|d| matches!(d.what, What::PresentAt(_))));
+    assert!(m.pacing());
+}
+
+/// A batch whose evaluation read the last batch's `PRESENT_START` (the
+/// trace's `G24 … G24 …`, then `G26`) is the next real frame's: it is
+/// paced with that frame's content time rather than passed through.
+#[test]
+fn a_stale_present_start_names_the_next_real_frame() {
+    let mut m = begun(Some(1));
+    m.present(1.024);
+    m.present(1.025);
+    m.content(3, 1.04);
+    report(&mut m, 2, Some(1));
+    let first = m.present(1.044);
+    assert_eq!(first.frame, 3);
+    assert!(matches!(first.what, What::PresentAt(_)), "{first:?}");
+    assert!(m.pacing());
+}
+
+/// Batches reported while the real frame they wait for never comes: past
+/// [`MOST_QUEUED`] the oldest begins, so the meter never falls further
+/// behind the generator.
+#[test]
+fn past_the_most_batches_waiting_the_oldest_begins() {
+    let mut m = begun(Some(1));
+    m.present(1.024);
+    for frame in 3..3 + MOST_QUEUED as u64 {
+        m.content(frame, 1.0 + frame as f64 / 50.0);
+        report(&mut m, frame, Some(1));
+    }
+    assert_eq!(m.present(1.03).frame, 2, "still waiting for its real frame");
+    let mut m = begun(Some(1));
+    m.present(1.024);
+    for frame in 3..4 + MOST_QUEUED as u64 {
+        m.content(frame, 1.0 + frame as f64 / 50.0);
+        report(&mut m, frame, Some(1));
+    }
+    let d = m.present(1.03);
+    assert_eq!((d.frame, d.index), (3, 1), "{d:?}");
 }

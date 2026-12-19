@@ -17,9 +17,11 @@ fn batches_come_out_in_the_order_they_went_in() {
     let h = Handoff::new();
     assert_eq!(h.take(), None);
     assert!(h.push(begins(7, 3)));
+    assert!(h.push(Batch::Encoded));
     assert!(h.push(Batch::Ended));
     assert!(h.push(begins(8, 1)));
     assert_eq!(h.take(), Some(begins(7, 3)));
+    assert_eq!(h.take(), Some(Batch::Encoded));
     assert_eq!(h.take(), Some(Batch::Ended));
     assert_eq!(h.take(), Some(begins(8, 1)));
     assert_eq!(h.take(), None);
@@ -47,10 +49,11 @@ fn a_full_queue_refuses_and_counts_without_waiting() {
 fn a_batch_that_does_not_fit_a_word_is_refused() {
     let h = Handoff::new();
     assert!(!h.push(begins(1, 255)), "the count of Ended");
+    assert!(!h.push(begins(1, 254)), "the count of Encoded");
     assert!(!h.push(begins(1 << 56, 3)), "a frame past 56 bits");
-    assert!(h.push(begins((1 << 56) - 1, 254)), "the largest that fit");
-    assert_eq!(h.refused(), 2);
-    assert_eq!(h.take(), Some(begins((1 << 56) - 1, 254)));
+    assert!(h.push(begins((1 << 56) - 1, 253)), "the largest that fit");
+    assert_eq!(h.refused(), 3);
+    assert_eq!(h.take(), Some(begins((1 << 56) - 1, 253)));
 }
 
 #[test]
@@ -104,7 +107,7 @@ fn threads_pushing_at_once_lose_nothing_and_keep_their_own_order() {
                 seen += 1;
                 since = Instant::now();
             }
-            Some(Batch::Ended) => panic!("nothing pushed Ended"),
+            Some(other) => panic!("nothing pushed {other:?}"),
             None => thread::yield_now(),
         }
     }
@@ -136,4 +139,20 @@ fn a_game_that_sets_neither_runs_two_x() {
 #[test]
 fn a_count_of_zero_begins_none() {
     assert_eq!(batch_of(Some(0), Some(1)), None);
+}
+
+#[test]
+fn later_evaluations_up_to_the_count_continue_the_batch() {
+    assert!(continues(Some(3), Some(2)));
+    assert!(continues(Some(3), Some(3)));
+    assert!(continues(Some(2), Some(2)));
+}
+
+#[test]
+fn a_first_evaluation_or_one_past_the_count_continues_none() {
+    assert!(!continues(Some(3), Some(1)));
+    assert!(!continues(Some(3), Some(4)));
+    assert!(!continues(Some(1), Some(2)));
+    assert!(!continues(None, Some(2)));
+    assert!(!continues(Some(3), None));
 }

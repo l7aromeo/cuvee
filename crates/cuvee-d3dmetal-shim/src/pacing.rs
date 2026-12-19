@@ -182,6 +182,7 @@ impl State {
             for layer in &mut self.layers {
                 match batch {
                     Batch::Begins { frame, generated } => layer.pacer.batch(frame, Some(generated)),
+                    Batch::Encoded => layer.pacer.encoded(),
                     Batch::Ended => layer.pacer.batch(0, None),
                 }
             }
@@ -190,9 +191,9 @@ impl State {
 }
 
 /// Real frame `frame`'s batch begins, with `generated` frames before it:
-/// called at its first interpolator encode, on D3DMetal's thread, so after
-/// the presents of the batch before and ahead of this batch's own. A frame
-/// of None (the game named none) has no content time.
+/// called at its first interpolator encode, on D3DMetal's thread, ahead of
+/// this batch's presents (the batch before's real frame may still come). A
+/// frame of None (the game named none) has no content time.
 pub(crate) fn batch(frame: Option<u64>, generated: u32) {
     if !ON.load(Ordering::Relaxed) {
         return;
@@ -206,6 +207,15 @@ pub(crate) fn batch(frame: Option<u64>, generated: u32) {
 /// it has said and while pacing reads its markers.
 pub(crate) fn presenting() -> Option<u64> {
     reflex::presenting()
+}
+
+/// The latest batch had another generated frame encoded: called at each
+/// later interpolator encode of a batch, on D3DMetal's thread.
+pub(crate) fn encoded() {
+    if !ON.load(Ordering::Relaxed) {
+        return;
+    }
+    BATCHES.push(Batch::Encoded);
 }
 
 /// Frame generation stopped: its feature was released, or NGX shut down.

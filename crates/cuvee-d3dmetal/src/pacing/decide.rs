@@ -129,6 +129,11 @@ impl Pacer {
         self.meter.batch(frame, generated);
     }
 
+    /// The latest batch had another generated frame encoded.
+    pub fn encoded(&mut self) {
+        self.meter.encoded();
+    }
+
     /// A present at `now` that bypasses the ring.
     pub fn skip(&mut self) {
         self.meter.skip();
