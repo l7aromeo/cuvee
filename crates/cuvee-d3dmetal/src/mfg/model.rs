@@ -1657,6 +1657,46 @@ mod tests {
         }
 
         #[test]
+        fn the_shift_is_the_quadratic_held_by_the_cap() {
+            // Vectors scaled differently on each axis, moving on both, the
+            // frame before two intervals back.
+            let mut previous = flat([0, 0, 0, OPAQUE], NEAR);
+            let mut current = flat([0, 0, 0, OPAQUE], NEAR);
+            let p = super::at(4, 2);
+            // [7, 3] becomes [4, 2]: (-1.5, -2) scaled is (-3, -1). [4, 2]
+            // itself moves away, so [7, 3] alone lands there and nothing
+            // lands on [7, 3].
+            current.motion[super::at(7, 3)] = [-1.5, -2.0];
+            current.motion[p] = [1.0, 0.0];
+            let args = Args {
+                motion_scale: [2.0, 0.5],
+                prev_step: 2.0,
+                ..super::args(&[0.5])
+            };
+            let shift = |previous: &Frame, at: usize, t: f32| {
+                Model::new(&args, previous, &current).previous_shift(at, t)
+            };
+            let near = |got: [f32; 2], want: [f32; 2]| {
+                assert!(
+                    (got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6,
+                    "{got:?} against {want:?}"
+                );
+            };
+            // Back (2, 2), ahead (3, 1): the quadratic's weights at 0.5 are
+            // -1/24 and 5/12, inside the cap.
+            previous.motion[p] = [1.0, 4.0];
+            near(shift(&previous, p, 0.5), [7.0 / 6.0, 1.0 / 3.0]);
+            // Back (80, 0) bends the curve 3.58 px off the chord, past half
+            // the chord (1.58 px): held to that, along the same line.
+            previous.motion[p] = [40.0, 0.0];
+            near(shift(&previous, p, 0.5), [-0.080_711_48, 0.463_239_25]);
+            // [7, 3] has no place in the newest frame: its vector reversed,
+            // by t.
+            previous.motion[super::at(7, 3)] = [1.0, 2.0];
+            near(shift(&previous, super::at(7, 3), 0.25), [-0.5, -0.25]);
+        }
+
+        #[test]
         fn a_sample_whose_place_is_known_does_not_miss() {
             // The square's right edge, thrown twice as far as it went: first
             // order finds wall there in the newest frame and calls it missing.
