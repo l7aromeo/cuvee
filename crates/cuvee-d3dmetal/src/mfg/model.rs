@@ -873,6 +873,146 @@ mod tests {
         }
     }
 
+    /// Two frames of a `w` by `h` scene at FAR, the newest `pan` further on
+    /// than the previous, sampled at pixel centres, with vectors to match.
+    fn panned_2d(w: u32, h: u32, pan: [f32; 2], scene: impl Fn(f32, f32) -> u8) -> (Frame, Frame) {
+        let make = |shift: [f32; 2]| {
+            let n = (w * h) as usize;
+            let mut frame = Frame {
+                colour: vec![[0, 0, 0, 255]; n],
+                depth: vec![FAR; n],
+                motion: vec![[-pan[0], -pan[1]]; n],
+            };
+            for y in 0..h {
+                for x in 0..w {
+                    let v = scene(x as f32 - shift[0], y as f32 - shift[1]);
+                    frame.colour[(y * w + x) as usize] = [v, v, v, 255];
+                }
+            }
+            frame
+        };
+        (make([0.0, 0.0]), make(pan))
+    }
+
+    /// The bilinear reading of a frame's red at (x, y), clamped to the
+    /// frame: each pixel weighted by its tent, 1 at its centre and 0 a
+    /// pixel away.
+    fn tent(frame: &Frame, w: u32, h: u32, x: f32, y: f32) -> f32 {
+        let (x, y) = (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32));
+        let mut sum = 0.0;
+        for j in 0..h {
+            for i in 0..w {
+                let weight =
+                    (1.0 - (x - i as f32).abs()).max(0.0) * (1.0 - (y - j as f32).abs()).max(0.0);
+                sum += weight * f32::from(frame.colour[(j * w + i) as usize][0]);
+            }
+        }
+        sum
+    }
+
+    /// Checks every blended pixel of a panned pair against the tent reading
+    /// of each frame where the pan carries it, and returns how many of
+    /// those reads fell past the right and the bottom edge.
+    fn check_pan(w: u32, h: u32, pan: [f32; 2], scene: impl Fn(f32, f32) -> u8) -> [usize; 2] {
+        let (previous, current) = panned_2d(w, h, pan, scene);
+        let t = [0.25, 0.5, 0.75];
+        let args = Args {
+            width: w,
+            height: h,
+            ..args(&t)
+        };
+        let mut past = [0, 0];
+        for (phase, t) in generate(&previous, &current, None, &args).iter().zip(t) {
+            for y in 0..h {
+                for x in 0..w {
+                    let i = (y * w + x) as usize;
+                    if phase.source[i] != Source::Blend {
+                        continue;
+                    }
+                    let (x, y) = (x as f32, y as f32);
+                    let (px, py) = (x - pan[0] * t, y - pan[1] * t);
+                    let (cx, cy) = (x + pan[0] * (1.0 - t), y + pan[1] * (1.0 - t));
+                    past[0] += usize::from(cx > (w - 1) as f32);
+                    past[1] += usize::from(cy > (h - 1) as f32);
+                    let from_previous = tent(&previous, w, h, px, py);
+                    let exact = from_previous + t * (tent(&current, w, h, cx, cy) - from_previous);
+                    let made = f32::from(phase.texels[i][0]);
+                    assert!(
+                        (made - exact).abs() <= 1.0,
+                        "{w}x{h} t {t} ({x}, {y}): {made} for {exact}"
+                    );
+                }
+            }
+        }
+        past
+    }
+
+    #[test]
+    fn a_diagonal_pan_reads_between_pixels_up_to_the_edges() {
+        // A curved scene, so a read from the wrong pair of pixels does not
+        // come out right by extrapolating, panned by part of a pixel both
+        // ways. Reads past the right and bottom edges stop at the last
+        // pixel.
+        let past = check_pan(W, H, [2.6, 1.3], |x, y| {
+            (2.0 * x * x + 5.0 * y * y + x * y + 10.0)
+                .clamp(0.0, 255.0)
+                .round() as u8
+        });
+        assert!(past[0] > 0 && past[1] > 0, "no read past an edge: {past:?}");
+    }
+
+    #[test]
+    fn a_frame_one_pixel_wide_or_tall_reads_only_its_own_pixels() {
+        let curve =
+            |x: f32, y: f32| (8.0 * x * x + 8.0 * y * y + 20.0).clamp(0.0, 255.0).round() as u8;
+        check_pan(1, H, [0.0, 1.3], curve);
+        check_pan(W, 1, [2.6, 0.0], curve);
+    }
+
+    #[test]
+    fn a_hole_reads_its_neighbour_s_surface_only_weighted_anew() {
+        // (1, 2) at FAR moves 0.4 to the right a frame and lands on itself.
+        // The hole at (2, 2) takes it and reads it at 2.2, between (2, 2),
+        // of its surface, and (3, 2), just past the depth tolerance: both
+        // fly off. The read is (2, 2)'s colour alone, not its share of it,
+        // nor a mix with (3, 2), nor the winner's own.
+        let (previous, mut current) = emptied(&[(1, 2, 70)], true);
+        current.motion[at(1, 2)] = [-0.4, 0.0];
+        current.colour[at(2, 2)] = [150, 150, 150, 255];
+        current.depth[at(2, 2)] = FAR;
+        current.depth[at(3, 2)] = FAR * 1.0021;
+        let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
+        assert_eq!(
+            (p.texels[at(2, 2)], p.source[at(2, 2)]),
+            ([150, 150, 150, 255], Source::Fill)
+        );
+    }
+
+    #[test]
+    fn a_hole_at_the_edge_reads_no_further_than_the_last_pixel() {
+        // The last pixel of a row was 2 to the left a frame before, so at
+        // t = 0.5 it lands one before the edge, and the hole it leaves reads it one
+        // past the edge: the read stops at the last pixel, itself, not at
+        // the next row's first.
+        let (previous, mut current) = emptied(&[(8, 2, 70)], true);
+        current.motion[at(8, 2)] = [-2.0, 0.0];
+        current.colour[at(0, 3)] = [200, 200, 200, 255];
+        current.depth[at(0, 3)] = FAR;
+        let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
+        assert_eq!(
+            (p.texels[at(8, 2)], p.source[at(8, 2)]),
+            ([70, 70, 70, 255], Source::Fill)
+        );
+        // The same at the bottom, where the next row is past the frame.
+        let (previous, mut current) = emptied(&[(4, 4, 90)], true);
+        current.motion[at(4, 4)] = [0.0, -2.0];
+        let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
+        assert_eq!(
+            (p.texels[at(4, 4)], p.source[at(4, 4)]),
+            ([90, 90, 90, 255], Source::Fill)
+        );
+    }
+
     #[test]
     fn a_read_between_pixels_mixes_an_edge_as_the_frame_does() {
         // A far background (200) and a near block (0) panned together by
