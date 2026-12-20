@@ -41,6 +41,7 @@ pub mod handoff;
 pub mod latency;
 pub mod lead;
 pub mod meter;
+pub mod order;
 pub mod presenter;
 pub mod reflex;
 pub mod ring;

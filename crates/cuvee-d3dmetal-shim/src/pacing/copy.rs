@@ -47,6 +47,8 @@ static STALE: Tally = Tally::new();
 static NO_DRAWABLE: Tally = Tally::new();
 static UNSIGNALED: Tally = Tally::new();
 static SLOW: Tally = Tally::new();
+/// Frames copied out after one D3DMetal presented later: never expected.
+static OVERTAKEN: Tally = Tally::new();
 
 /// The longest a copy-out's drawable may take to come before it is told:
 /// a copy-out has half a refresh to reach its vblank (3.5 ms at 144 Hz,
@@ -169,10 +171,13 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
         frame.used.slot,
     );
     let (key, content) = (frame.key, frame.real_content());
+    // Carried as an address: the drawable is only named, never reached.
+    let named = ring as usize;
     let handler = RcBlock::new(move |shown: NonNull<ProtocolObject<dyn MTLDrawable>>| {
         // SAFETY: Core Animation passes the drawable that was shown, whose
         // presentedTime is a CFTimeInterval.
         let at: f64 = unsafe { objc2::msg_send![shown.as_ref(), presentedTime] };
+        events::shown(named as *const c_void, at);
         super::shown(key, at, slot, content);
     });
     // SAFETY: the handler takes the shown drawable, as Core Animation
@@ -196,6 +201,14 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
         blit.endEncoding();
     }
     buffer.encodeSignalEvent_value(event, frame.used.copied());
+    if !super::drawable::ORDER.copied(frame.order.load(Ordering::Relaxed)) {
+        log::count(
+            &OVERTAKEN,
+            format_args!(
+                "pacing: a frame was shown after one presented later; the picture stepped back"
+            ),
+        );
+    }
     buffer.presentDrawable(ProtocolObject::from_ref(&*real));
     if let Some(slot) = slot {
         let ended = RcBlock::new(move |done: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {

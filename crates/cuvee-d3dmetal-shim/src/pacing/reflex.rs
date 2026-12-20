@@ -200,6 +200,7 @@ windows! {
         // SAFETY: the game's own argument, as NVAPI defines it.
         let read = unsafe { read::<MARKER_BYTES>(params) }.and_then(|bytes| read_marker(&bytes));
         if let Some((frame, kind)) = read {
+            super::events::marker(now, kind, frame);
             latency().lock().mark(frame, kind, now);
             match kind {
                 Kind::SimulationStart => {

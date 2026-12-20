@@ -23,7 +23,15 @@
 //!   `copy at`, and was done with it;
 //! - `Q <ring drawable> <t>`: the copy-out's command buffer was scheduled;
 //! - `B <ring drawable> <gpu start> <gpu end> <t>`: it completed, its GPU
-//!   time and when its completion was told.
+//!   time and when its completion was told;
+//! - `S <ring drawable> <shown>`: its copy reached the display at `shown`
+//!   (0: never shown);
+//! - `M <t> <type> <frame> <thread>`: the game's `SetLatencyMarker` of
+//!   `type` (`SimulationStart`, `PresentStart`, ...) for frame id `frame`,
+//!   on that thread;
+//! - `W <t> <waited>`: Core Animation's own drawable handed out instead of
+//!   a ring slot, after `waited` seconds: its frame is shown as presented,
+//!   outside pacing.
 //!
 //! Times are seconds on the host clock (`mach_absolute_time`), the clock
 //! Core Animation's `presentedTime` and other tracers use, so their files
@@ -36,6 +44,7 @@ use std::sync::OnceLock;
 
 use cuvee_d3dmetal::pacing::Fate;
 use cuvee_d3dmetal::pacing::meter::Decision;
+use cuvee_d3dmetal::pacing::reflex::Kind;
 
 use super::lock::Lock;
 use crate::log;
@@ -157,6 +166,28 @@ pub(super) fn decided(ring: *const c_void, now: f64, fate: Fate, decision: Decis
         "R {ring:p} {what} {at:.7} {} {} {}",
         decision.index, decision.generated, decision.frame
     ));
+}
+
+/// `ring`'s copy reached the display at `shown` (0: never).
+pub(super) fn shown(ring: *const c_void, shown: f64) {
+    if on() {
+        write(format_args!("S {ring:p} {shown:.7}"));
+    }
+}
+
+/// The game's `SetLatencyMarker` of type `kind` for frame `frame` at `t`.
+pub(super) fn marker(t: f64, kind: Kind, frame: u64) {
+    if on() {
+        let thread = std::thread::current().id();
+        write(format_args!("M {t:.7} {kind:?} {frame} {thread:?}"));
+    }
+}
+
+/// Core Animation's own drawable was handed out at `t` after `waited`.
+pub(super) fn own_drawable(t: f64, waited: f64) {
+    if on() {
+        write(format_args!("W {t:.7} {waited:.7}"));
+    }
 }
 
 /// `ring`'s frame was copied at `t` into `real`, from ring slot `slot`.

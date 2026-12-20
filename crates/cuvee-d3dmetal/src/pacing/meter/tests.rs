@@ -332,6 +332,27 @@ fn a_present_beyond_the_batch_count_goes_after_the_batch() {
     );
 }
 
+/// Passed through while the window looks hidden, a present still goes
+/// after the frames scheduled before it.
+#[test]
+fn a_present_passed_through_goes_after_the_frames_scheduled_before() {
+    let mut m = begun(Some(1));
+    m.present(1.024);
+    let last = at(m.present(1.025)).unwrap_or(0.0);
+    assert_eq!(m.behind_scheduled(1.026), What::PresentAt(last + REFRESH));
+    assert_eq!(m.behind_scheduled(last + 1.0), What::PassThrough);
+}
+
+/// With the display's refresh lost, there is no grid: through at once.
+#[test]
+fn a_present_passed_through_without_a_known_refresh_goes_at_once() {
+    let mut m = begun(Some(1));
+    m.present(1.024);
+    m.present(1.025);
+    m.display(0.0);
+    assert_eq!(m.behind_scheduled(1.026), What::PassThrough);
+}
+
 /// Unpaced, a present goes out at once once nothing scheduled is ahead of
 /// it.
 #[test]

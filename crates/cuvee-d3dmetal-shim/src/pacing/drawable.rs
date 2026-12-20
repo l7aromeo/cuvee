@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cuvee_d3dmetal::pacing::Fate;
+use cuvee_d3dmetal::pacing::order::Order;
 use cuvee_d3dmetal::pacing::ring::{Shape, Use};
 use cuvee_d3dmetal::tally::Tally;
 use objc2::rc::Retained;
@@ -40,6 +41,8 @@ pub(super) struct Frame {
     /// Whether D3DMetal's queue signals the frame rendered.
     pub(super) signaled: AtomicBool,
     pub(super) presented: AtomicBool,
+    /// Its number in D3DMetal's presents ([`ORDER`]), 0 until presented.
+    pub(super) order: AtomicU64,
     /// The content time of the batch's real frame when this frame is that
     /// real frame, as `f64` bits ([`NO_CONTENT`]: not real, or unknown):
     /// its delay to the display is measured from there.
@@ -76,6 +79,7 @@ impl Frame {
             shape,
             signaled: AtomicBool::new(false),
             presented: AtomicBool::new(false),
+            order: AtomicU64::new(0),
             content: AtomicU64::new(NO_CONTENT),
             held,
             done: AtomicBool::new(false),
@@ -216,6 +220,9 @@ define_class!(
     }
 );
 
+/// D3DMetal's presents in their order, against the order copy-outs go in.
+pub(super) static ORDER: Order = Order::new();
+
 /// How D3DMetal presents, told now and then. The method says the game's
 /// vsync: `presentAfterMinimumDuration:` for an interval of 1 (seen on
 /// every present of a game with vsync on, `present` without).
@@ -242,6 +249,7 @@ impl Drawable {
         if frame.presented.swap(true, Ordering::AcqRel) {
             return;
         }
+        frame.order.store(ORDER.presented(), Ordering::Relaxed);
         let (now, ring) = (clock::now(), self.ring());
         events::present(now, ring);
         let Some((fate, decision)) = super::presented(frame, now, interval) else {

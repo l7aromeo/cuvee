@@ -32,7 +32,7 @@ use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
 use cuvee_d3dmetal::pacing::meter::Decision;
 use cuvee_d3dmetal::pacing::presenter::{self, RING_WAKE_EARLY, SHORT_SLEEP, Wake};
 use cuvee_d3dmetal::pacing::reflex::batch_start;
-use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why, full_wait};
+use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why};
 use cuvee_d3dmetal::pacing::{Fate, Pacer};
 use cuvee_d3dmetal::tally::Tally;
 use objc2::Message;
@@ -397,8 +397,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
             thread::start();
         }
     }
-    let held = l.pacer.holds() || l.pacer.interval() >= 1;
-    let (asked, deadline) = (now, now + full_wait(held, screen));
+    let asked = now;
     loop {
         let now = clock::now();
         // Batches and markers are handed over on other threads.
@@ -418,12 +417,14 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
             l.pacer.skip();
             return None;
         }
+        let deadline = l.pacer.slot_deadline(asked, now);
         if now >= deadline {
+            events::own_drawable(now, now - asked);
             log::count(
                 &OUT_OF_RING,
                 format_args!(
                     "pacing: no slot after {:.1} ms; Core Animation's drawable handed out instead",
-                    (now - (deadline - full_wait(held, screen))) * 1e3
+                    (now - asked) * 1e3
                 ),
             );
             l.pacer.skip();

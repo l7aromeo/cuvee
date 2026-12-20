@@ -422,6 +422,89 @@ fn a_covered_window_falls_back_to_pass_through() {
 }
 
 #[test]
+fn a_window_that_looks_hidden_never_shows_a_frame_before_one_scheduled_earlier() {
+    let (mut p, t) = pacing_3x();
+    let now = t + GAME_WORK;
+    let last = p.own_drawable_at(now);
+    assert!(last > now, "frames still scheduled ahead");
+    for _ in 0..crate::pacing::decide::HIDDEN_AFTER {
+        p.shown(0.0, true);
+    }
+    p.content(9, t + 0.001);
+    report(&mut p, 9, Some(2));
+    let (fate, _) = p.present(now);
+    let Fate::CopyAt { copy_at, .. } = fate else {
+        panic!("shown at once, ahead of the frames scheduled before: {fate:?}");
+    };
+    assert!(copy_at > last, "{copy_at} after {last}");
+}
+
+#[test]
+fn a_batch_that_cannot_be_paced_waits_for_a_slot_until_the_frames_paced_before_are_out() {
+    // A batch whose named frame is older than the one before (a frame id
+    // seen again) is not paced, so the game is not held for long; yet the
+    // frames paced before it still wait in the ring.
+    let (mut p, t) = pacing_3x();
+    p.content(9, t - 0.1);
+    report(&mut p, 9, Some(2));
+    let now = t + GAME_WORK;
+    p.present(now);
+    assert!(!p.holds());
+    let last = p.own_drawable_at(now);
+    assert!(last > now + HZ144, "{} ms ahead", (last - now) * 1e3);
+    assert_eq!(p.slot_deadline(now, now), last);
+    // With none waiting, a refresh, as before.
+    let later = last + 0.001;
+    assert_eq!(p.slot_deadline(later, later), later + HZ144);
+}
+
+#[test]
+fn the_wait_for_a_slot_is_bounded_however_far_ahead_frames_are_scheduled() {
+    // A one-a-second frame cap schedules frames seconds ahead; a slot that
+    // never frees (a GPU hang, a closed window) must not hold the game for
+    // all of it.
+    let (mut p, t) = pacing_3x();
+    p.set_target(Some(1.0));
+    for n in 4..8u64 {
+        p.content(n, t + n as f64);
+        report(&mut p, n, Some(2));
+        for _ in 0..3 {
+            p.present(t + GAME_WORK);
+        }
+    }
+    let now = t + GAME_WORK;
+    assert!(
+        p.own_drawable_at(now) > now + SYNCED_WAIT,
+        "scheduled far ahead"
+    );
+    assert_eq!(p.slot_deadline(now, now), now + SYNCED_WAIT);
+}
+
+#[test]
+fn with_vsync_asked_the_wait_for_a_slot_is_the_synced_one() {
+    let mut p = Pacer::default();
+    p.display(Some(HZ144));
+    p.set_interval(1);
+    assert!(!p.holds());
+    assert_eq!(p.slot_deadline(1.0, 1.0), 1.0 + SYNCED_WAIT);
+    let mut free = Pacer::default();
+    free.display(Some(HZ144));
+    assert_eq!(free.slot_deadline(1.0, 1.0), 1.0 + HZ144);
+}
+
+#[test]
+fn core_animations_own_drawable_waits_for_every_scheduled_copy_out() {
+    let (mut p, t) = pacing_3x();
+    let now = t + GAME_WORK;
+    let at = p.own_drawable_at(now);
+    assert!(at > now, "frames scheduled ahead: {at} {now}");
+    // Once the last scheduled copy-out has begun, nothing is overtaken.
+    assert_eq!(p.own_drawable_at(at + 1e-6), at + 1e-6);
+    let mut idle = Pacer::default();
+    assert_eq!(idle.own_drawable_at(now), now);
+}
+
+#[test]
 fn a_few_unshown_frames_keep_pacing() {
     let (mut p, mut t) = pacing_3x();
     for _ in 1..crate::pacing::decide::HIDDEN_AFTER {
@@ -484,11 +567,13 @@ fn uncapped_frame_generation_is_never_held_and_shown_as_made() {
     assert_eq!(p.free_at(t), t);
     p.content(9, t + 0.02);
     report(&mut p, 9, Some(2));
-    assert_eq!(p.present(t + 0.024).0, Fate::CopyNow);
+    // Once the frames paced before are copied out.
+    let now = p.own_drawable_at(t + 0.024) + GAME_WORK;
+    assert_eq!(p.present(now).0, Fate::CopyNow);
     // With vsync asked too, the queue does not take it either.
     p.set_interval(1);
-    assert_eq!(p.present(t + 0.025).0, Fate::CopyNow);
-    assert_eq!(p.free_at(t + 0.025), t + 0.025);
+    assert_eq!(p.present(now + 0.001).0, Fate::CopyNow);
+    assert_eq!(p.free_at(now + 0.001), now + 0.001);
 }
 
 #[test]
@@ -567,9 +652,11 @@ fn passed_through_presents_keep_their_place_in_the_batch() {
     }
     p.content(9, t + 0.02);
     report(&mut p, 9, Some(2));
+    // Once the frames paced before are copied out.
+    let now = p.own_drawable_at(t + 0.024) + GAME_WORK;
     let places: Vec<(u32, bool)> = (0..3)
         .map(|_| {
-            let (fate, d) = p.present(t + 0.024);
+            let (fate, d) = p.present(now);
             assert_eq!(fate, Fate::CopyNow);
             (d.index, d.real)
         })

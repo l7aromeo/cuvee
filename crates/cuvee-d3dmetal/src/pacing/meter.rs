@@ -568,6 +568,28 @@ impl Meter {
         Some((content, named))
     }
 
+    /// A present passed through at `now` (the window looks hidden): at once,
+    /// unless frames scheduled before it are still to be shown; then on the
+    /// refresh after the last of them, so it never overtakes one. Without
+    /// a known refresh there is no grid to place it on, and it goes at once.
+    pub fn behind_scheduled(&mut self, now: f64) -> What {
+        match self.anchor {
+            Some(anchor) if self.refresh > 0.0 => self.after_scheduled(anchor, now),
+            _ => What::PassThrough,
+        }
+    }
+
+    /// When a frame shown at once, outside the ring, no longer overtakes
+    /// one scheduled before it: the last scheduled copy-out's start, while
+    /// it is still ahead of `now`; else `now`.
+    pub fn overtakes_until(&mut self, now: f64) -> f64 {
+        self.in_ring(now);
+        self.copies
+            .back()
+            .copied()
+            .map_or(now, |last| last.max(now))
+    }
+
     /// A present the meter does not pace at `now`: through at once, unless
     /// that would put it on or before a refresh a frame is already
     /// scheduled for; then on the refresh after the last scheduled, so no

@@ -19,7 +19,7 @@ mod tests;
 use super::fifo::Fifo;
 use super::lead::Lead;
 use super::meter::{Decision, Meter, What};
-use super::ring::MOST_SLOTS;
+use super::ring::{MOST_SLOTS, SYNCED_WAIT, full_wait};
 use super::sleep::Sleep;
 use super::{copy_start, refresh_or_default};
 
@@ -177,7 +177,16 @@ impl Pacer {
     pub fn present(&mut self, now: f64) -> (Fate, Decision) {
         self.silent = self.silent.saturating_add(1);
         if self.passes() {
-            return (Fate::CopyNow, self.meter.pass());
+            let mut decision = self.meter.pass();
+            decision.what = self.meter.behind_scheduled(now);
+            let fate = match decision.what {
+                What::PassThrough => Fate::CopyNow,
+                What::PresentAt(slot) => Fate::CopyAt {
+                    copy_at: copy_start(slot, self.ahead()),
+                    slot,
+                },
+            };
+            return (fate, decision);
         }
         let decision = self.meter.present(now);
         if matches!(decision.what, What::PresentAt(_)) {
@@ -218,9 +227,31 @@ impl Pacer {
     }
 
     /// Whether presents go out as made, without the meter or the queue: in
-    /// a window that shows nothing, and for frame generation uncapped.
+    /// a window that shows nothing, and for frame generation uncapped. A
+    /// frame the meter scheduled before still goes first.
     fn passes(&self) -> bool {
         self.hidden() || (self.mode == Mode::Uncapped && self.meter.pacing())
+    }
+
+    /// When a frame shown at once outside the ring (Core Animation's own
+    /// drawable, handed out when no slot frees) no longer overtakes a frame
+    /// scheduled before it, at or after `now`.
+    pub fn own_drawable_at(&mut self, now: f64) -> f64 {
+        self.meter.overtakes_until(now)
+    }
+
+    /// When a `nextDrawable` asked at `asked` stops waiting for a ring slot
+    /// and hands out Core Animation's own drawable, as seen at `now`: after
+    /// the full wait ([`full_wait`]), and not while a frame scheduled
+    /// before it still waits to be copied out, which that drawable,
+    /// shown as soon as it is presented, would overtake. The scheduled
+    /// times are on the clock, so a copy-out that never starts (a GPU
+    /// hang, a window closed) holds nothing; and the game is never held
+    /// past [`SYNCED_WAIT`], however far ahead a frame was scheduled.
+    pub fn slot_deadline(&mut self, asked: f64, now: f64) -> f64 {
+        let held = self.holds() || self.interval >= 1;
+        let scheduled = self.own_drawable_at(now).min(asked + SYNCED_WAIT);
+        (asked + full_wait(held, self.screen)).max(scheduled)
     }
 
     /// When the game's next present at `now` may go on: while frame
