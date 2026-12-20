@@ -44,7 +44,7 @@ pub const GROUP: u32 = 8;
 /// near object into what is behind it.
 pub const DEPTH_TOLERANCE: f32 = 0.002;
 /// 32-bit words of the kernels' `Args`.
-pub const ARGS_WORDS: usize = 18;
+pub const ARGS_WORDS: usize = 20;
 
 /// Why the generator refuses a frame. Nothing is encoded when it does, so
 /// the caller can hand the frame to MetalFX instead.
@@ -252,12 +252,17 @@ pub mod texture {
     pub const HUD_TILES: usize = PREVIOUS_HUD + 1;
     /// The previous frame's, kept with its HUD.
     pub const PREVIOUS_HUD_TILES: usize = HUD_TILES + 1;
-    /// The tiles of the HUD finder's seeds in the newest frame (R8Unorm, as
-    /// `HUD_TILES`): 1 where any of the tile's counts reaches the persistence.
-    pub const HUD_SEEDS: usize = PREVIOUS_HUD_TILES + 1;
+    /// The tiles of the HUD finder's counts (R8Uint, as `HUD_TILES`): 2
+    /// where any of the tile's counts reaches the persistence, else 1 where
+    /// any is above 0, else 0. Kept across frames, as the counts.
+    pub const HUD_COUNT_TILES: usize = PREVIOUS_HUD_TILES + 1;
+    /// Whether the newest frame has any HUD found (R8Unorm, one texel).
+    pub const HUD_ANY: usize = HUD_COUNT_TILES + 1;
+    /// The previous frame's, kept with its HUD.
+    pub const PREVIOUS_HUD_ANY: usize = HUD_ANY + 1;
     /// The first phase at the output's size, which only the scale passes
     /// write; the others follow. They read the phases at `FIRST_PHASE`.
-    pub const FIRST_OUTPUT: usize = HUD_SEEDS + 1;
+    pub const FIRST_OUTPUT: usize = PREVIOUS_HUD_ANY + 1;
     /// Textures a generate binds.
     pub const COUNT: usize = FIRST_OUTPUT + super::MAX_PHASES;
 }
@@ -320,7 +325,7 @@ mod tests {
     #[test]
     fn bindings_match_the_kernels() {
         assert!(SOURCE.contains(
-            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kHudTiles, kPrevHudTiles, kHudSeeds, kScaled0 };"
+            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kHudTiles, kPrevHudTiles, kHudCountTiles, kHudAny, kPrevHudAny, kScaled0 };"
         ));
         assert!(SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth };"));
         assert_eq!(
@@ -340,12 +345,14 @@ mod tests {
                 texture::PREVIOUS_HUD,
                 texture::HUD_TILES,
                 texture::PREVIOUS_HUD_TILES,
-                texture::HUD_SEEDS,
+                texture::HUD_COUNT_TILES,
+                texture::HUD_ANY,
+                texture::PREVIOUS_HUD_ANY,
                 texture::FIRST_OUTPUT,
                 texture::COUNT,
             ],
             [
-                0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21
+                0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23
             ]
         );
         assert_eq!(

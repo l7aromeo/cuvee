@@ -17,8 +17,8 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use cuvee_d3dmetal::mfg::{
-    ARGS_WORDS, GROUP, Gpu, Inputs, KERNELS, MAX_PHASES, Pass, Refusal, Schedule, Shape, Texture,
-    buffer, format, texture,
+    ARGS_WORDS, GROUP, Generate, Gpu, Inputs, KERNELS, MAX_PHASES, Pass, Refusal, Schedule, Shape,
+    Texture, buffer, format, texture,
 };
 use dispatch2::DispatchData;
 use objc2::Message;
@@ -215,9 +215,10 @@ pub(crate) struct Generator {
     /// colour's size, before the scale pass.
     scenes: Option<[Object<dyn MTLTexture>; MAX_PHASES]>,
     /// The HUD finder's count, the HUD it found in this frame, the one it
-    /// found in the kept frame, the two's tiles, and its seeds' tiles; each
-    /// pair trades places after each frame it runs on.
-    hud: [Object<dyn MTLTexture>; 6],
+    /// found in the kept frame, the two's tiles, its seeds' tiles, and
+    /// whether each of the two frames has any; each pair trades places after
+    /// each frame it runs on.
+    hud: [Object<dyn MTLTexture>; 8],
     /// The output of the call that generated, when the scale pass wrote the
     /// first phase straight into it (`Shape::writes_first_output`): that
     /// phase is copied out from there, not from `phases`.
@@ -301,7 +302,9 @@ impl Generator {
                 write,
                 "previous HUD tiles",
             )?,
-            sized(shape.hud_tiles(), format::R8_UNORM, write, "HUD seeds")?,
+            sized(shape.hud_tiles(), format::R8_UINT, write, "HUD count tiles")?,
+            sized((1, 1), format::R8_UNORM, write, "any HUD")?,
+            sized((1, 1), format::R8_UNORM, write, "previous any HUD")?,
         ];
         let buffer = |length: usize, what: &str| {
             made(
@@ -410,7 +413,7 @@ impl Generator {
             .then(|| frame.output.retain());
         let passes = first.iter().chain(plan.passes.into_iter().flatten());
         if first.is_some() || plan.passes.is_some() {
-            self.bind(frame, t, plan.prev_step());
+            self.bind(frame, t, &plan);
             encoder.setArgumentTable(Some(&self.table));
         }
         let size = |(w, h): (u32, u32)| MTLSize {
@@ -446,9 +449,19 @@ impl Generator {
         }
         // The HUD found in this frame is the kept frame's for the next.
         if plan.finds_hud {
-            let [_, hud, previous, tiles, previous_tiles, _] = &mut self.hud;
+            let [
+                _,
+                hud,
+                previous,
+                tiles,
+                previous_tiles,
+                _,
+                any,
+                previous_any,
+            ] = &mut self.hud;
             std::mem::swap(hud, previous);
             std::mem::swap(tiles, previous_tiles);
+            std::mem::swap(any, previous_any);
         }
         let depth_copy = self
             .depth
@@ -538,14 +551,14 @@ impl Generator {
 
     /// Writes this generate's arguments into the next ring slot and binds
     /// everything the kernels read and write.
-    fn bind(&mut self, frame: &Frame<'_>, t: &[f32], prev_step: f32) {
+    fn bind(&mut self, frame: &Frame<'_>, t: &[f32], plan: &Generate) {
         let args = self.shape.args(
             t,
             frame.motion_scale,
             frame.jitter,
             frame.depth_inverted,
             frame.ui_composited,
-            prev_step,
+            plan,
         );
         let offset = self.args_slot * ARGS_STRIDE;
         self.args_slot = (self.args_slot + 1) % ARGS_RING;
@@ -582,7 +595,9 @@ impl Generator {
             (texture::PREVIOUS_HUD, &*self.hud[2]),
             (texture::HUD_TILES, &*self.hud[3]),
             (texture::PREVIOUS_HUD_TILES, &*self.hud[4]),
-            (texture::HUD_SEEDS, &*self.hud[5]),
+            (texture::HUD_COUNT_TILES, &*self.hud[5]),
+            (texture::HUD_ANY, &*self.hud[6]),
+            (texture::PREVIOUS_HUD_ANY, &*self.hud[7]),
             (
                 texture::FIRST_OUTPUT,
                 self.written.as_deref().unwrap_or(&self.phases[0]),

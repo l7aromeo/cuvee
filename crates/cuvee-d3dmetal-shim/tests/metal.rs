@@ -192,11 +192,12 @@ fn hud(width: u32, height: u32, k: u32) -> SceneFrame {
     frame
 }
 
-/// HudBlink's frames that show the HUD: the side columns' count reaches 1,
-/// the frame without it resets the right columns' (their look back along
-/// the vector meets the background, and agrees), and shown again those fall
-/// one frame short of PERSISTENCE while the left ones reach it.
-const HUD_BLINK: [bool; 8] = [false, true, true, false, true, true, true, true];
+/// HudBlink's frames that show the HUD: the right columns' count reaches 1
+/// (their tiles' turn comes first), the frame without it starts it over
+/// (their look back along the vector meets the background, and agrees), and
+/// shown again they wait for their turn and fall short of PERSISTENCE. The
+/// left columns' count holds or starts later, and reaches it.
+const HUD_BLINK: [bool; 9] = [false, true, true, false, true, true, true, true, true];
 
 /// HudBlink's frame k: the HUD picture, its HUD drawn where HUD_BLINK says.
 fn hud_blink(width: u32, height: u32, k: u32) -> SceneFrame {
@@ -1370,7 +1371,7 @@ fn phases_match_the_cpu_model() {
             );
         }
         // The elements' right columns started over at the hidden frame, and
-        // their left ones did not (their look back met the element).
+        // their left ones did not or started later.
         if case.scene == Picture::HudBlink {
             for (xs, ys, _) in [&HUD_ELEMENTS[0], &HUD_ELEMENTS[2]] {
                 let at = |x: u32| (ys.start * width + x) as usize;

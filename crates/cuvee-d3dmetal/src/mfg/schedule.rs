@@ -15,6 +15,10 @@ pub struct Generate {
     pub chained: bool,
     /// Whether the HUD finder runs: the frame has no UI layer.
     pub finds_hud: bool,
+    /// The half of the tiles' checkerboard the HUD finder's evidence looks
+    /// at where they hold nothing, 0 or 1: the frames it ran since it
+    /// started afresh, before this one, modulo 2 (`model::hud::Hud`'s).
+    pub hud_turn: u32,
 }
 
 /// The previous interval over the newest, in the game's time, that second
@@ -60,6 +64,8 @@ pub struct Schedule {
     /// Whether the HUD finder's counts and kept HUD follow on from the last
     /// generate: it ran then, with no reset since.
     hud_follows: bool,
+    /// Frames the HUD finder ran since it started afresh.
+    hud_frames: u32,
 }
 
 /// The passes with a UI layer, finding the HUD, and finding it once the
@@ -122,6 +128,9 @@ impl Schedule {
         let ran = passes.is_some();
         let finds_hud = ran && !ui;
         let chained = ran && self.follows;
+        // The finder starts afresh (HudClear) unless it follows on.
+        let before = if self.hud_follows { self.hud_frames } else { 0 };
+        self.hud_frames = if finds_hud { before.wrapping_add(1) } else { 0 };
         self.cleared |= ran;
         self.made = if ran { count } else { 0 };
         self.follows = self.has_previous;
@@ -131,6 +140,7 @@ impl Schedule {
             passes,
             chained,
             finds_hud,
+            hud_turn: if finds_hud { before % 2 } else { 0 },
         })
     }
 
@@ -166,7 +176,8 @@ mod tests {
             Ok(Generate {
                 passes: None,
                 chained: false,
-                finds_hud: false
+                finds_hud: false,
+                hud_turn: 0
             })
         );
         assert_eq!(s.check_phase(0), Err(Refusal::Mismatch));
@@ -208,6 +219,22 @@ mod tests {
                 ][..]
             )
         );
+    }
+
+    #[test]
+    fn the_hud_turn_alternates_from_the_finder_s_fresh_start() {
+        fn turns(s: &mut Schedule, ui: &[bool]) -> Vec<u32> {
+            ui.iter()
+                .map(|&ui| s.generate(3, ui, false).unwrap().hud_turn)
+                .collect()
+        }
+        let mut s = Schedule::default();
+        // Nothing to generate from, then three frames of the finder.
+        assert_eq!(turns(&mut s, &[false, false, false, false]), [0, 0, 1, 0]);
+        // A frame with a UI layer: the finder starts afresh after it.
+        assert_eq!(turns(&mut s, &[true, false, false]), [0, 0, 1]);
+        s.reset();
+        assert_eq!(turns(&mut s, &[false, false, false]), [0, 0, 1]);
     }
 
     #[test]
@@ -334,7 +361,8 @@ mod tests {
             Ok(Generate {
                 passes: None,
                 chained: false,
-                finds_hud: false
+                finds_hud: false,
+                hud_turn: 0
             })
         );
         assert_eq!(
@@ -358,7 +386,8 @@ mod tests {
             Ok(Generate {
                 passes: None,
                 chained: false,
-                finds_hud: false
+                finds_hud: false,
+                hud_turn: 0
             })
         );
         assert_eq!(

@@ -10,8 +10,16 @@
 //! [`PERSISTENCE`] frames in a row, then grown into the uniform inside of a
 //! glyph or icon, where the vector lands on more of the same colour and the
 //! evidence cannot fire.
+//!
+//! The evidence is taken in tiles of [`GROUP`] pixels a side, the kernels'
+//! groups: every frame in a tile with a count above 0, and every other frame
+//! in the rest, half of them each frame in a checkerboard. A count there
+//! could only start, so a HUD is found at most one frame later than with
+//! every tile every frame. It is released as fast: each pixel found is a
+//! seed or grown from one, whose tile has a count.
 
 use super::Frame;
+use crate::mfg::GROUP;
 
 /// Frames in a row the evidence must hold before a pixel is HUD: on the
 /// HUD-free Sponza and Bistro recordings, 3 left 0.004–0.011 % of pixels
@@ -46,6 +54,10 @@ pub struct Hud {
     /// How far, in pixels, the vector field must be smooth around a pixel
     /// for its evidence to count (`reach`).
     reach: i32,
+    /// Frames taken since the evidence started afresh: which half of the
+    /// tiles' checkerboard it looks at where they hold nothing
+    /// ([`Generate::hud_turn`](crate::mfg::Generate::hud_turn)).
+    frames: u32,
 }
 
 impl Hud {
@@ -62,12 +74,20 @@ impl Hud {
             height,
             counter: vec![0; width as usize * height as usize],
             reach: reach((width, height), render),
+            frames: 0,
         }
     }
 
     /// Forgets every pixel's evidence.
     pub fn reset(&mut self) {
         self.counter.fill(0);
+        self.frames = 0;
+    }
+
+    /// The tile pixel i lies in, row by row.
+    fn tile(&self, i: usize) -> usize {
+        let (x, y) = (i % self.width as usize, i / self.width as usize);
+        (y / GROUP as usize) * tiles(self.width) + x / GROUP as usize
     }
 
     /// Each pixel's count of frames in a row with evidence.
@@ -84,7 +104,19 @@ impl Hud {
         current: &Frame,
         motion_scale: [f32; 2],
     ) -> Vec<bool> {
+        let tiles_of: Vec<usize> = (0..self.counter.len()).map(|i| self.tile(i)).collect();
+        let across = tiles(self.width);
+        let turn = (self.frames % 2) as usize;
+        let mut looks: Vec<bool> = (0..across * tiles(self.height))
+            .map(|t| (t % across + t / across) % 2 == turn)
+            .collect();
+        for (&count, &t) in self.counter.iter().zip(&tiles_of) {
+            looks[t] |= count > 0;
+        }
         for (i, count) in self.counter.iter_mut().enumerate() {
+            if !looks[tiles_of[i]] {
+                continue;
+            }
             *count = evidence(
                 *count,
                 self.reach,
@@ -96,6 +128,7 @@ impl Hud {
                 i,
             );
         }
+        self.frames = self.frames.wrapping_add(1);
         (0..self.counter.len())
             .map(|i| self.masked(previous, current, i))
             .collect()
@@ -127,6 +160,11 @@ impl Hud {
         }
         false
     }
+}
+
+/// Tiles of [`GROUP`] pixels across `pixels`, the last one part outside.
+fn tiles(pixels: u32) -> usize {
+    pixels.div_ceil(GROUP) as usize
 }
 
 /// `hud_evidence` for pixel i: its count after the newest frame.
@@ -274,6 +312,9 @@ mod tests {
     /// The scene moves right this far each frame; its vectors point back.
     const PAN: f32 = 2.0;
     const WHITE: [u8; 4] = [250, 250, 250, 255];
+    /// The frame by which a HUD is found wherever it is: the persistence,
+    /// one more where its tile waits for its turn.
+    const FOUND: u32 = PERSISTENCE as u32 + 1;
 
     fn at(x: u32, y: u32) -> usize {
         (y * W + x) as usize
@@ -399,11 +440,11 @@ mod tests {
 
     #[test]
     fn an_opaque_hud_over_a_pan_is_found_after_the_persistence() {
-        let m = masks(boxed, PERSISTENCE as u32);
+        let m = masks(boxed, FOUND);
         for early in &m[..PERSISTENCE as usize - 1] {
             assert!(!early.contains(&true), "found before {PERSISTENCE} frames");
         }
-        let last = &m[PERSISTENCE as usize - 1];
+        let last = &m[FOUND as usize - 1];
         // The box's whole width, edges where the evidence fires and the inside grown.
         for x in 10..22 {
             assert!(last[at(x, 5)], "box pixel {x} missed");
@@ -419,24 +460,18 @@ mod tests {
         // A box wider than twice GROW: its middle is more than GROW from the edges where the
         // evidence fires, so it stays unmasked; it warps onto more of itself, unharmed.
         let wide = |k| with_box(scene(k), 2..38, 3..9, WHITE);
-        let last = masks(wide, PERSISTENCE as u32).pop().unwrap();
+        let last = masks(wide, FOUND).pop().unwrap();
         assert!(last[at(2, 5)] && last[at(37, 5)]);
         assert!(!last[at(20, 5)], "grown past GROW");
     }
 
     #[test]
     fn a_hud_that_vanishes_is_released_the_same_frame() {
-        let frame = |k| {
-            if k <= PERSISTENCE as u32 {
-                boxed(k)
-            } else {
-                scene(k)
-            }
-        };
-        let m = masks(frame, PERSISTENCE as u32 + 1);
-        assert!(m[PERSISTENCE as usize - 1][at(15, 5)]);
+        let frame = |k| if k <= FOUND { boxed(k) } else { scene(k) };
+        let m = masks(frame, FOUND + 1);
+        assert!(m[FOUND as usize - 1][at(15, 5)]);
         assert!(
-            !m[PERSISTENCE as usize].contains(&true),
+            !m[FOUND as usize].contains(&true),
             "a ghost of the HUD held"
         );
     }
@@ -445,7 +480,7 @@ mod tests {
     fn a_hud_that_vanishes_under_a_still_camera_is_released_and_stays_so() {
         // Found while the camera pans, then the camera stops: still vectors give no evidence, so
         // the count holds and the HUD stays masked; then the HUD goes and must not stay masked.
-        let stop = PERSISTENCE as u32;
+        let stop = FOUND;
         let still = |f: Frame| Frame {
             motion: vec![[0.0, 0.0]; (W * H) as usize],
             ..f
@@ -471,7 +506,7 @@ mod tests {
 
     #[test]
     fn a_hud_element_that_changes_is_released_then_back_the_next_frame() {
-        let changed = PERSISTENCE as u32 + 1;
+        let changed = FOUND + 1;
         let frame = |k| {
             with_box(
                 scene(k),
@@ -497,9 +532,74 @@ mod tests {
     }
 
     #[test]
+    fn a_hud_waits_at_most_a_frame_for_its_tile_s_turn() {
+        // One box in a tile the first frame looks at, one in a tile it leaves to the next: the
+        // first is found after the persistence, the second a frame later.
+        let first = |k| with_box(scene(k), 17..23, 1..7, WHITE);
+        let second = |k| with_box(scene(k), 9..15, 1..7, WHITE);
+        let on = masks(first, PERSISTENCE as u32);
+        assert!(!on[PERSISTENCE as usize - 2].contains(&true));
+        assert!((17..23).all(|x| on[PERSISTENCE as usize - 1][at(x, 4)]));
+        let off = masks(second, FOUND);
+        assert!(
+            !off[PERSISTENCE as usize - 1].contains(&true),
+            "not its turn"
+        );
+        assert!((9..15).all(|x| off[FOUND as usize - 1][at(x, 4)]));
+        // Below the second box, a row of tiles down: the checkerboard's other colour, so the
+        // first frame looks at it.
+        let below = |k| with_box(scene(k), 9..15, 9..12, WHITE);
+        let on = masks(below, PERSISTENCE as u32);
+        assert!((9..15).all(|x| on[PERSISTENCE as usize - 1][at(x, 10)]));
+    }
+
+    #[test]
+    fn a_tile_with_a_count_is_looked_at_every_frame() {
+        // The second box's tile waits for its turn only while it holds no count: from its first
+        // count on, it counts every frame, and once found it is released the frame its HUD goes.
+        let second = |k| with_box(scene(k), 9..15, 1..7, WHITE);
+        let mut hud = Hud::new(W, H);
+        let counts = (1..=FOUND)
+            .map(|k| {
+                hud.update(&second(k - 1), &second(k), [1.0, 1.0]);
+                hud.counter()[at(9, 4)]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(counts, [0, 1, 2, 3, 4]);
+        let gone = hud.update(&second(FOUND), &scene(FOUND + 1), [1.0, 1.0]);
+        assert!(!gone.contains(&true), "held after it went");
+        // Found, then the camera stops: no count changes, and the HUD holds.
+        let mut hud = Hud::new(W, H);
+        for k in 1..=FOUND {
+            hud.update(&second(k - 1), &second(k), [1.0, 1.0]);
+        }
+        let still = |f: Frame| Frame {
+            motion: vec![[0.0, 0.0]; (W * H) as usize],
+            ..f
+        };
+        for _ in 0..2 {
+            let held = hud.update(&still(second(FOUND)), &still(second(FOUND)), [1.0, 1.0]);
+            assert!(held[at(12, 4)], "released while it held still");
+        }
+    }
+
+    #[test]
+    fn a_reset_starts_the_turns_afresh() {
+        // After a reset the first frame looks at the same half of the tiles as the very first.
+        let second = |k| with_box(scene(k), 9..15, 1..7, WHITE);
+        let mut hud = Hud::new(W, H);
+        hud.update(&second(0), &second(1), [1.0, 1.0]);
+        hud.reset();
+        hud.update(&second(1), &second(2), [1.0, 1.0]);
+        assert_eq!(hud.counter()[at(9, 4)], 0, "looked at off its turn");
+        hud.update(&second(2), &second(3), [1.0, 1.0]);
+        assert_eq!(hud.counter()[at(9, 4)], 1);
+    }
+
+    #[test]
     fn a_reset_forgets_the_evidence() {
         let mut hud = Hud::new(W, H);
-        for k in 1..=PERSISTENCE as u32 {
+        for k in 1..=FOUND {
             hud.update(&boxed(k - 1), &boxed(k), [1.0, 1.0]);
         }
         hud.reset();

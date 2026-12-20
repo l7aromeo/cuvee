@@ -1,6 +1,8 @@
 //! What a generator is made for: its inputs' size and formats.
 
-use super::{ARGS_WORDS, DEPTH_TOLERANCE, GROUP, Input, MAX_PHASES, Refusal, Unsupported, format};
+use super::{
+    ARGS_WORDS, DEPTH_TOLERANCE, GROUP, Generate, Input, MAX_PHASES, Refusal, Unsupported, format,
+};
 
 /// The largest jitter the upsample takes, in render pixels, either way. A
 /// sample's jitter lies within its pixel, half a pixel either way; the
@@ -226,8 +228,9 @@ impl Shape {
     /// The kernels' `Args` for one generate: the phases, how many there are,
     /// the size, the depth tolerance, the motion vector scale, whether depth
     /// is inverted and the UI composited, the depth's and vectors' size and
-    /// the jitter of their samples, in their pixels; word 7 is `prev_step`
-    /// ([`Generate::prev_step`](super::Generate::prev_step)).
+    /// the jitter of their samples, in their pixels; word 7 is the plan's
+    /// [`prev_step`](Generate::prev_step), and word 18 its
+    /// [`hud_turn`](Generate::hud_turn).
     ///
     /// `motion_scale` takes the game's vectors to pixels of their own size;
     /// the kernels read them at the colour's size, so it grows by as much.
@@ -237,7 +240,7 @@ impl Shape {
     /// at that negative on every frame of the SR recordings. A jitter that
     /// is not a number reads as none, and one beyond a render pixel either
     /// way (`MAX_JITTER`) as that much. Words 16 and 17 are the output's
-    /// size.
+    /// size; word 19 is padding, 0.
     pub fn args(
         &self,
         t: &[f32],
@@ -245,7 +248,7 @@ impl Shape {
         jitter_offset: (f32, f32),
         depth_inverted: bool,
         ui_composited: bool,
-        prev_step: f32,
+        plan: &Generate,
     ) -> [u32; ARGS_WORDS] {
         let phase = |i: usize| t.get(i).copied().unwrap_or(0.0).to_bits();
         // A schedule takes at most MAX_PHASES, so the count fits.
@@ -272,7 +275,7 @@ impl Shape {
             self.width,
             self.height,
             DEPTH_TOLERANCE.to_bits(),
-            prev_step.to_bits(),
+            plan.prev_step().to_bits(),
             motion_scale.0.to_bits(),
             motion_scale.1.to_bits(),
             u32::from(depth_inverted),
@@ -283,6 +286,8 @@ impl Shape {
             held(jitter_offset.1).to_bits(),
             self.output_width,
             self.output_height,
+            plan.hud_turn,
+            0,
         ]
     }
 }
@@ -335,6 +340,17 @@ fn sizes(first: &Inputs) -> Result<(u64, u64), Unsupported> {
 mod tests {
     use super::*;
     use crate::mfg::format::*;
+
+    /// A plan with or without a chained frame before, and the HUD finder's
+    /// turn.
+    fn plan(chained: bool, hud_turn: u32) -> Generate {
+        Generate {
+            passes: None,
+            chained,
+            finds_hud: true,
+            hud_turn,
+        }
+    }
 
     fn texture(format: u64) -> Texture {
         Texture {
@@ -672,7 +688,7 @@ mod tests {
         // A tile for each group, the last row of groups part outside.
         assert_eq!(shape.hud_tiles(), (216, 122));
         // Render pixels grow to the colour's over the shared size.
-        let args = shape.args(&[0.5], (1.0, 1.0), (0.0, 0.0), true, true, 0.0);
+        let args = shape.args(&[0.5], (1.0, 1.0), (0.0, 0.0), true, true, &plan(false, 0));
         assert_eq!(args[8], (1728.0f32 / 1003.0).to_bits());
         assert_eq!(args[12..14], [1003, 564]);
         assert_eq!(args[16..18], [1920, 1080]);
@@ -789,7 +805,14 @@ mod tests {
     #[test]
     fn args_are_laid_out_as_the_kernels_read_them() {
         let shape = Shape::new(&inputs(), GPU).unwrap();
-        let args = shape.args(&[0.25, 0.5], (2.0, -1.0), (0.25, -0.5), true, true, 2.0);
+        let args = shape.args(
+            &[0.25, 0.5],
+            (2.0, -1.0),
+            (0.25, -0.5),
+            true,
+            true,
+            &plan(true, 1),
+        );
         assert_eq!(
             args,
             [
@@ -800,7 +823,7 @@ mod tests {
                 1920,
                 1080,
                 DEPTH_TOLERANCE.to_bits(),
-                2.0f32.to_bits(),
+                1.0f32.to_bits(),
                 2.0f32.to_bits(),
                 (-1.0f32).to_bits(),
                 1,
@@ -810,20 +833,43 @@ mod tests {
                 (-0.25f32).to_bits(),
                 0.5f32.to_bits(),
                 1920,
-                1080
+                1080,
+                1,
+                0
             ]
         );
-        let plain = shape.args(&[0.5; 4], (1.0, 1.0), (0.0, 0.0), false, false, 0.0);
+        let plain = shape.args(
+            &[0.5; 4],
+            (1.0, 1.0),
+            (0.0, 0.0),
+            false,
+            false,
+            &plan(false, 0),
+        );
         assert_eq!(plain[3], 3);
         assert_eq!(plain[10..12], [0, 0]);
         let small = Shape::new(&rendered(1280, 720), GPU).unwrap();
-        let args = small.args(&[0.5], (2.0, -1.0), (0.0, 0.0), false, false, 0.0);
+        let args = small.args(
+            &[0.5],
+            (2.0, -1.0),
+            (0.0, 0.0),
+            false,
+            false,
+            &plan(false, 0),
+        );
         assert_eq!(args[4..6], [1920, 1080]);
         assert_eq!(args[12..14], [1280, 720]);
         // Vectors in render pixels grow to the colour's: 1920 / 1280 = 1.5.
         assert_eq!(args[8..10], [3.0f32.to_bits(), (-1.5f32).to_bits()]);
         let wide = Shape::new(&rendered(1280, 540), GPU).unwrap();
-        let args = wide.args(&[0.5], (1.0, 1.0), (0.0, 0.0), false, false, 0.0);
+        let args = wide.args(
+            &[0.5],
+            (1.0, 1.0),
+            (0.0, 0.0),
+            false,
+            false,
+            &plan(false, 0),
+        );
         assert_eq!(args[8..10], [1.5f32.to_bits(), 2.0f32.to_bits()]);
     }
 
@@ -831,7 +877,7 @@ mod tests {
     fn the_kernels_read_where_the_samples_were_taken() {
         let shape = Shape::new(&rendered(1280, 720), GPU).unwrap();
         let jitter = |offset| {
-            let args = shape.args(&[0.5], (1.0, 1.0), offset, false, false, 0.0);
+            let args = shape.args(&[0.5], (1.0, 1.0), offset, false, false, &plan(false, 0));
             (f32::from_bits(args[14]), f32::from_bits(args[15]))
         };
         // MetalFX's offset for a frame whose samples sit right of and above
