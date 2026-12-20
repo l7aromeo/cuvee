@@ -174,7 +174,17 @@ struct Case {
     /// Hands the depth and vectors at a smaller size, each texel sampled
     /// with this jitter, as a game that upscales only its colour does.
     render: Option<Render>,
+    /// Hands the depth one texel wider than the vectors, its last column
+    /// far off, as a game that pads one target and not the other does.
+    padded_depth: bool,
+    /// Writes the phases to an output of this size, larger than the
+    /// colour, with the UI at that size: a game that scales its upscaled
+    /// colour once more before its UI goes over it.
+    output: Option<(u32, u32)>,
 }
+
+/// The depth in the padding column of a padded depth: none of the scenes'.
+const PADDING_DEPTH: f32 = 0.123;
 
 /// Depth and vectors at `size`, each texel i sampling the scene at
 /// i + 0.5 + `jitter` of its own pixels.
@@ -212,7 +222,53 @@ impl Case {
         {
             let _ = write!(name, " rendered at {w}x{h} jitter {x} {y}");
         }
+        if self.padded_depth {
+            name.push_str(" depth a texel wider");
+        }
+        if let Some((w, h)) = self.output {
+            let _ = write!(name, " output {w}x{h}");
+        }
         name
+    }
+
+    /// The output's and the UI's size.
+    fn output_size(&self) -> (u32, u32) {
+        self.output.unwrap_or(self.size)
+    }
+
+    /// The depth texture's size: the vectors', or a texel wider.
+    fn depth_size(&self) -> (u32, u32) {
+        let (w, h) = self.input_size();
+        (w + u32::from(self.padded_depth), h)
+    }
+
+    /// `depth` at the vectors' size, as the depth texture holds it.
+    fn padded(&self, depth: &[f32]) -> Vec<f32> {
+        if !self.padded_depth {
+            return depth.to_vec();
+        }
+        let w = self.input_size().0 as usize;
+        depth
+            .chunks(w)
+            .flat_map(|row| row.iter().copied().chain([PADDING_DEPTH]))
+            .collect()
+    }
+
+    /// `texels` at the colour's size scaled to the output's, as the game
+    /// scales its frames: through the model's scale pass.
+    fn scaled(&self, texels: Vec<[u8; 4]>) -> Vec<[u8; 4]> {
+        let Some(output) = self.output else {
+            return texels;
+        };
+        let n = texels.len();
+        let phase = Phase {
+            texels,
+            source: vec![model::Source::Blend; n],
+            under_ui: vec![false; n],
+        };
+        model::scale::scale(&[phase], self.size, output, None, &[])
+            .remove(0)
+            .texels
     }
 
     /// The depth's and vectors' size.
@@ -283,7 +339,8 @@ impl Case {
     /// The UI texture for real frame k: the picture's UI layer, or that
     /// layer composited over the frame's colour.
     fn ui(&self, k: u32) -> Option<Vec<[u8; 4]>> {
-        let layer = self.scene.ui(self.size.0, self.size.1)?;
+        let (width, height) = self.output_size();
+        let layer = self.scene.ui(width, height)?;
         if !self.composited_ui {
             return Some(layer);
         }
@@ -291,7 +348,7 @@ impl Case {
             let a = f32::from(a) / 255.0;
             (f32::from(c) + a * (f32::from(u) - f32::from(c))).round() as u8
         };
-        let colour = self.frame(k).colour;
+        let colour = self.scaled(self.frame(k).colour);
         let composited = colour.iter().zip(&layer);
         let mut ui: Vec<[u8; 4]> = composited
             .map(|(c, u)| {
@@ -304,7 +361,7 @@ impl Case {
             })
             .collect();
         for x in NUDGED {
-            let at = (NUDGED_ROW * self.size.0 + x) as usize;
+            let at = (NUDGED_ROW * width + x) as usize;
             let step = if x % 2 == 0 { 1 } else { 2 };
             let c = &mut ui[at][1];
             *c = if *c < 128 { *c + step } else { *c - step };
@@ -381,6 +438,8 @@ fn cases() -> Vec<Case> {
         depth_format: format::R32_FLOAT,
         colour_format: format::RGBA8_UNORM,
         render: None,
+        padded_depth: false,
+        output: None,
     };
     let mut cases: Vec<Case> = SIZES
         .iter()
@@ -469,6 +528,31 @@ fn cases() -> Vec<Case> {
         colour_format: format::BGRA8_UNORM,
         depth_format: format::DEPTH32_FLOAT_STENCIL8,
         ..plain(Picture::Scene(Scene::Banner), SIZES[0])
+    });
+    // A game's own shape: rendered at 1003/1728 of the colour into vectors
+    // a texel narrower than the depth, the colour scaled by 1920/1728 to
+    // the output with the UI composited there, 10-bit as it hands them.
+    cases.push(Case {
+        render: render((372, 209), [-0.125, -0.28]),
+        padded_depth: true,
+        output: Some((711, 400)),
+        half_motion: true,
+        inverted: true,
+        composited_ui: true,
+        colour_format: format::RGB10A2_UNORM,
+        depth_format: format::DEPTH32_FLOAT_STENCIL8,
+        ..plain(Picture::Scene(Scene::Banner), SIZES[0])
+    });
+    // A larger output with no UI, and with a UI layer of its own, depth
+    // padded at the colour's own size.
+    cases.push(Case {
+        padded_depth: true,
+        output: Some((800, 451)),
+        ..plain(Picture::Scene(Scene::Rain), SIZES[1])
+    });
+    cases.push(Case {
+        output: Some((800, 450)),
+        ..plain(Picture::Rules, SIZES[0])
     });
     cases
 }
@@ -843,16 +927,18 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
     let colours = case.colour_format;
     let colour = gpu.texture(size, colours)?;
     let input = case.input_size();
-    let depth = gpu.texture(input, case.depth_format)?;
-    let staging = gpu.buffer(input.0 as usize * input.1 as usize * FOUR)?;
+    let depth_size = case.depth_size();
+    let depth = gpu.texture(depth_size, case.depth_format)?;
+    let staging = gpu.buffer(depth_size.0 as usize * depth_size.1 as usize * FOUR)?;
     let motion = gpu.texture(input, motion_format)?;
+    let out = case.output_size();
     let outputs = [
-        gpu.texture(size, colours)?,
-        gpu.texture(size, colours)?,
-        gpu.texture(size, colours)?,
+        gpu.texture(out, colours)?,
+        gpu.texture(out, colours)?,
+        gpu.texture(out, colours)?,
     ];
     let ui = match case.ui(0) {
-        Some(_) => Some(gpu.texture(size, colours)?),
+        Some(_) => Some(gpu.texture(out, colours)?),
         None => None,
     };
     let own: Retained<ProtocolObject<dyn MTLResidencySet>> = gpu
@@ -878,12 +964,13 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
         let texel = colour_bytes(colours);
         upload(&colour, size, &encode(colours, &scene.colour), texel);
         if let (Some(ui), Some(texels)) = (&ui, case.ui(k)) {
-            upload(ui, size, &encode(colours, &texels), texel);
+            upload(ui, out, &encode(colours, &texels), texel);
         }
+        let depths = case.padded(&scene.depth);
         if format::depth_format(case.depth_format) {
-            gpu.upload_depth(&depth, &staging, &own, input, &scene.depth)?;
+            gpu.upload_depth(&depth, &staging, &own, depth_size, &depths)?;
         } else {
-            upload(&depth, input, &floats(scene.depth.iter().copied()), FOUR);
+            upload(&depth, depth_size, &floats(depths.iter().copied()), FOUR);
         }
         if case.half_motion {
             let halves: Vec<u8> = scene
@@ -945,7 +1032,7 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
                 outputs
                     .iter()
                     .take(case.phases.len())
-                    .map(|o| download(o, size))
+                    .map(|o| download(o, out))
                     .collect(),
             );
         }
@@ -1002,15 +1089,22 @@ fn phases_match_the_cpu_model() {
         assert_eq!(made.len(), FRAMES as usize - 1, "{}", case.name());
         for (k, phases) in (1..).zip(&made) {
             let ui = case.ui(k);
-            let expected = model::generate(
-                &case.model_frame(k - 1),
-                &case.model_frame(k),
-                ui.as_deref().map(|texels| case.model_ui(texels)),
-                &case.args(k),
-            );
+            let model_ui = ui.as_deref().map(|texels| case.model_ui(texels));
+            let current = case.model_frame(k);
+            let args = case.args(k);
+            let expected = match case.output {
+                None => model::generate(&case.model_frame(k - 1), &current, model_ui, &args),
+                Some(output) => model::scale::scale(
+                    &model::generate(&case.model_frame(k - 1), &current, None, &args),
+                    case.size,
+                    output,
+                    model_ui,
+                    &current.colour,
+                ),
+            };
             assert_eq!(phases.len(), expected.len(), "{}", case.name());
             for (i, (phase, want)) in phases.iter().zip(&expected).enumerate() {
-                let (count, named) = compare(phase, want, case.size.0);
+                let (count, named) = compare(phase, want, case.output_size().0);
                 let at = format!("{}, frames {} to {k}, phase {}", case.name(), k - 1, i + 1);
                 eprintln!("{at}: {count} pixels past ±{TOLERANCE}");
                 if count > 0 {
@@ -1082,6 +1176,33 @@ fn every_scene_and_size_is_checked() {
             .any(|c| format::depth_format(c.depth_format))
     );
     assert!(cases.iter().filter(rendered).any(|c| c.inverted));
+    // A larger output: under no UI, a UI layer and a composited UI, and
+    // the game's own shape, depth a texel wider than its vectors.
+    let scaled = |c: &&Case| c.output.is_some();
+    assert!(
+        cases
+            .iter()
+            .filter(scaled)
+            .any(|c| c.scene.ui(1, 1).is_none())
+    );
+    assert!(
+        cases
+            .iter()
+            .filter(scaled)
+            .any(|c| c.scene.ui(1, 1).is_some() && !c.composited_ui)
+    );
+    assert!(
+        cases
+            .iter()
+            .filter(scaled)
+            .any(|c| c.composited_ui && c.padded_depth && c.render.is_some())
+    );
+    assert!(
+        cases
+            .iter()
+            .filter(scaled)
+            .any(|c| c.padded_depth && c.render.is_none())
+    );
     assert!(cases.iter().filter(rendered).any(|c| c.half_motion));
     assert_eq!(
         cases[12].name(),

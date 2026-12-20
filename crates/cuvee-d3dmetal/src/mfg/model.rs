@@ -9,6 +9,7 @@
 //! Two GPUs agree with this model only as long as both follow the same
 //! rules, so a change to a rule changes both.
 
+pub mod scale;
 pub mod upsample;
 
 /// No source landed on a pixel (`kEmpty`).

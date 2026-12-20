@@ -7,7 +7,9 @@
 //! through its own copies at that size, made by the upsample), keeps copies
 //! of them for the next frame, and
 //! writes its phases into textures of its own, which [`Generator::copy_out`]
-//! copies into the caller's output. Metal 4 tracks no hazards, so every
+//! copies into the caller's output. When the output is larger than the
+//! colour, the phases are made at the colour's size and the scale pass
+//! brings them to the output's, the UI laid over them there. Metal 4 tracks no hazards, so every
 //! encode starts with a barrier on the queue's earlier work and puts one
 //! between its own steps.
 
@@ -25,7 +27,7 @@ use objc2_foundation::NSString;
 use objc2_metal::{
     MTL4ArgumentTable, MTL4ArgumentTableDescriptor, MTL4CommandBuffer, MTL4CommandEncoder,
     MTL4ComputeCommandEncoder, MTL4VisibilityOptions, MTLBuffer, MTLComputePipelineState,
-    MTLDevice, MTLLibrary, MTLPixelFormat, MTLResidencySet, MTLResidencySetDescriptor,
+    MTLDevice, MTLLibrary, MTLOrigin, MTLPixelFormat, MTLResidencySet, MTLResidencySetDescriptor,
     MTLResourceOptions, MTLSize, MTLStages, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
     MTLTextureType, MTLTextureUsage,
 };
@@ -164,8 +166,11 @@ pub(crate) struct Generator {
     /// colour's size, which the upsample writes. It trades places with the
     /// previous vectors as the depth does.
     motion: Option<Object<dyn MTLTexture>>,
-    /// The phases the last generate made.
+    /// The phases the last generate made, at the output's size.
     phases: [Object<dyn MTLTexture>; MAX_PHASES],
+    /// When the output is larger than the colour: the phases at the
+    /// colour's size, before the scale pass.
+    scenes: Option<[Object<dyn MTLTexture>; MAX_PHASES]>,
 }
 
 impl Generator {
@@ -179,20 +184,25 @@ impl Generator {
             filters_float32: device.supports32BitFloatFiltering(),
         };
         let shape = Shape::new(&first.inputs(), gpu)?;
-        let texture = |format: u64, usage: MTLTextureUsage, what: &str| {
-            // SAFETY: a plain 2D descriptor of a size and format the shape
-            // checked; the width and height are at least 1.
-            let descriptor = unsafe {
-                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                    MTLPixelFormat(format as usize),
-                    shape.width as usize,
-                    shape.height as usize,
-                    false,
-                )
+        let sized =
+            |(width, height): (u32, u32), format: u64, usage: MTLTextureUsage, what: &str| {
+                // SAFETY: a plain 2D descriptor of a size and format the shape
+                // checked; the width and height are at least 1.
+                let descriptor = unsafe {
+                    MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                        MTLPixelFormat(format as usize),
+                        width as usize,
+                        height as usize,
+                        false,
+                    )
+                };
+                descriptor.setUsage(usage);
+                descriptor.setStorageMode(MTLStorageMode::Private);
+                made(device.newTextureWithDescriptor(&descriptor), what)
             };
-            descriptor.setUsage(usage);
-            descriptor.setStorageMode(MTLStorageMode::Private);
-            made(device.newTextureWithDescriptor(&descriptor), what)
+        let colour_size = (shape.width, shape.height);
+        let texture = |format: u64, usage: MTLTextureUsage, what: &str| {
+            sized(colour_size, format, usage, what)
         };
         let read = MTLTextureUsage::ShaderRead;
         let write = MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite;
@@ -212,11 +222,22 @@ impl Generator {
         let motion = own_motion
             .then(|| texture(shape.motion, write, "motion"))
             .transpose()?;
+        let output_size = (shape.output_width, shape.output_height);
         let phases = [
-            texture(shape.output, write, "phase")?,
-            texture(shape.output, write, "phase")?,
-            texture(shape.output, write, "phase")?,
+            sized(output_size, shape.output, write, "phase")?,
+            sized(output_size, shape.output, write, "phase")?,
+            sized(output_size, shape.output, write, "phase")?,
         ];
+        let scenes = shape
+            .scales()
+            .then(|| {
+                Ok::<_, Failure>([
+                    texture(shape.output, write, "scene phase")?,
+                    texture(shape.output, write, "scene phase")?,
+                    texture(shape.output, write, "scene phase")?,
+                ])
+            })
+            .transpose()?;
         let buffer = |length: usize, what: &str| {
             made(
                 device.newBufferWithLength_options(length, MTLResourceOptions::StorageModePrivate),
@@ -246,7 +267,14 @@ impl Generator {
         let residency = device
             .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
             .map_err(|e| Failure::Metal(format!("the residency set: {e}")))?;
-        for texture in previous.iter().chain(&phases).chain(&depth).chain(&motion) {
+        let scene_textures = scenes.iter().flatten();
+        for texture in previous
+            .iter()
+            .chain(&phases)
+            .chain(scene_textures)
+            .chain(&depth)
+            .chain(&motion)
+        {
             residency.addAllocation(ProtocolObject::from_ref(&**texture));
         }
         for buffer in planes.iter().chain([&args]) {
@@ -268,6 +296,7 @@ impl Generator {
             depth,
             motion,
             phases,
+            scenes,
         })
     }
 
@@ -288,7 +317,9 @@ impl Generator {
         t: &[f32],
     ) -> Result<bool, Failure> {
         self.shape.check(&frame.inputs())?;
-        let plan = self.schedule.generate(t.len(), frame.ui.is_some())?;
+        let plan = self
+            .schedule
+            .generate(t.len(), frame.ui.is_some(), self.shape.scales())?;
         // Earlier work on the queue drew this frame and read the kept one.
         encoder.barrierAfterQueueStages_beforeStages_visibilityOptions(
             MTLStages::All,
@@ -311,20 +342,21 @@ impl Generator {
             self.bind(frame, t, plan.prev_step());
             encoder.setArgumentTable(Some(&self.table));
         }
-        let (w, h) = self.shape.threads();
-        let threads = MTLSize {
+        let size = |(w, h): (u32, u32)| MTLSize {
             width: w as usize,
             height: h as usize,
             depth: 1,
         };
-        let group = MTLSize {
-            width: GROUP as usize,
-            height: GROUP as usize,
-            depth: 1,
-        };
+        let group = size((GROUP, GROUP));
         for pass in passes {
+            // The scale passes run over the output; every other, the colour.
+            let threads = if matches!(pass, Pass::Scale | Pass::ScaleUi) {
+                self.shape.output_threads()
+            } else {
+                self.shape.threads()
+            };
             encoder.setComputePipelineState(self.kernels.pipeline(*pass));
-            encoder.dispatchThreads_threadsPerThreadgroup(threads, group);
+            encoder.dispatchThreads_threadsPerThreadgroup(size(threads), group);
             // Each pass reads what the one before wrote; the copies below
             // overwrite what the passes read.
             encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
@@ -350,15 +382,19 @@ impl Generator {
             .is_none()
             .then_some((frame.motion, &self.previous[2]));
         let copied = [(frame.colour, &self.previous[0])];
+        let origin = MTLOrigin { x: 0, y: 0, z: 0 };
+        let region = size((self.shape.width, self.shape.height));
         for (from, to) in copied.into_iter().chain(depth_copy).chain(motion_copy) {
-            // SAFETY: both are 2D textures of the colour's size and the same
-            // format, as `check` found (depth and vectors are copied only
-            // when they are not upsampled, so at that size), and the first
-            // mip and slice of each exist; `to` lives in `self`, `from` is the caller's until the
-            // command buffer has run.
+            // SAFETY: both are 2D textures of the same format, as `check`
+            // found, `to` of the colour's size and `from` at least that
+            // large (depth and vectors are copied only when they are not
+            // upsampled, so their shared size is the colour's, and either
+            // may be a rounding larger), so the region from the origin lies
+            // in both; their first mip and slice exist. `to` lives in `self`,
+            // `from` is the caller's until the command buffer has run.
             unsafe {
-                encoder.copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(
-                    from, 0, 0, to, 0, 0, 1, 1,
+                encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    from, 0, 0, origin, region, to, 0, 0, origin,
                 );
             }
         }
@@ -377,8 +413,8 @@ impl Generator {
         let described = describe(output);
         if !(described.plain
             && described.format == self.shape.output
-            && described.width == u64::from(self.shape.width)
-            && described.height == u64::from(self.shape.height))
+            && described.width == u64::from(self.shape.output_width)
+            && described.height == u64::from(self.shape.output_height))
         {
             return Err(Refusal::Mismatch.into());
         }
@@ -389,8 +425,8 @@ impl Generator {
             MTLStages::Blit,
             MTL4VisibilityOptions::Device,
         );
-        // SAFETY: both are 2D textures of the shape's size in the output's
-        // format, as checked above, with a first mip and slice; the phase
+        // SAFETY: both are 2D textures of the output's size and format, as
+        // checked above, with a first mip and slice; the phase
         // lives in `self`, the output is the caller's until it has run.
         unsafe {
             encoder.copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(
@@ -433,6 +469,9 @@ impl Generator {
             let slot = contents.as_ptr().cast::<u8>().add(offset).cast::<u32>();
             std::ptr::copy_nonoverlapping(args.as_ptr(), slot, ARGS_WORDS);
         }
+        // The passes before the scale write the phases at the colour's size:
+        // the output's own when it is that size.
+        let made = self.scenes.as_ref().unwrap_or(&self.phases);
         let textures = [
             (texture::PREVIOUS_COLOUR, &*self.previous[0]),
             (texture::COLOUR, frame.colour),
@@ -446,9 +485,12 @@ impl Generator {
             ),
             (texture::GAME_MOTION, frame.motion),
             (texture::UI, frame.ui.unwrap_or(&*self.phases[0])),
-            (texture::FIRST_PHASE, &*self.phases[0]),
-            (texture::FIRST_PHASE + 1, &*self.phases[1]),
-            (texture::FIRST_PHASE + 2, &*self.phases[2]),
+            (texture::FIRST_PHASE, &*made[0]),
+            (texture::FIRST_PHASE + 1, &*made[1]),
+            (texture::FIRST_PHASE + 2, &*made[2]),
+            (texture::FIRST_OUTPUT, &*self.phases[0]),
+            (texture::FIRST_OUTPUT + 1, &*self.phases[1]),
+            (texture::FIRST_OUTPUT + 2, &*self.phases[2]),
         ];
         let buffers = [
             (buffer::ARGS, self.args.gpuAddress() + offset as u64),
@@ -462,7 +504,9 @@ impl Generator {
         // the composite pass does not run, so its slot only holds a valid
         // texture; the game's depth and vectors slots are read only by
         // `read_depth` and the upsample, which run only for a depth format
-        // or a render size below the colour's.
+        // or a render size below the colour's; the output phases' slots are
+        // written only by the scale passes, which run only when the output
+        // is larger than the colour.
         unsafe {
             for (index, texture) in textures {
                 self.table

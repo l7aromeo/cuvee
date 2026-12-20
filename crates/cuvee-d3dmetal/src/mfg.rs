@@ -44,7 +44,7 @@ pub const GROUP: u32 = 8;
 /// near object into what is behind it.
 pub const DEPTH_TOLERANCE: f32 = 0.002;
 /// 32-bit words of the kernels' `Args`.
-pub const ARGS_WORDS: usize = 16;
+pub const ARGS_WORDS: usize = 18;
 
 /// Why the generator refuses a frame. Nothing is encoded when it does, so
 /// the caller can hand the frame to MetalFX instead.
@@ -71,9 +71,10 @@ pub enum Unsupported {
     /// and the resolve samples it through a linear filter.
     Unfilterable { input: Input, format: u64 },
     /// The input's size does not fit `against`'s: depth wider or taller
-    /// than the colour, motion vectors not the depth's size, or the UI or
-    /// the output not the colour's. Depth smaller than the colour is taken
-    /// at any ratio, each direction apart.
+    /// than the colour, motion vectors not the depth's size to within a
+    /// rounding, the output smaller than the colour, or the UI not the
+    /// output's size. Depth smaller than the colour, and an output larger,
+    /// are taken at any ratio, each direction apart.
     Size {
         input: Input,
         size: (u64, u64),
@@ -116,8 +117,15 @@ pub enum Pass {
     /// Fills the holes with the candidates of the nearest ring's farthest
     /// valid pixel, read at the hole's own place.
     Fill,
-    /// Lays the UI over every phase; only when the game gives one.
+    /// Lays the UI over every phase; only when the game gives one and the
+    /// output is the colour's size.
     Composite,
+    /// Scales every phase from the colour's size to the output's, as the
+    /// game scales its own frames; in place of `Composite` when the output
+    /// is larger and the game gives no UI.
+    Scale,
+    /// `Scale`, laying the UI over every phase at the output's size.
+    ScaleUi,
     /// Reads the game's depth, when a depth format, into the generator's own
     /// R32Float texture; the generator runs it before the others.
     ReadDepth,
@@ -131,7 +139,7 @@ pub enum Pass {
 
 impl Pass {
     /// Every pass, in order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::ReadDepth,
         Self::Upsample,
         Self::UpsampleDepth,
@@ -143,10 +151,13 @@ impl Pass {
         Self::Resolve,
         Self::Fill,
         Self::Composite,
+        Self::Scale,
+        Self::ScaleUi,
     ];
 
     /// The passes that make the phases, in order; the schedule picks a run
-    /// of them for each frame.
+    /// of them for each frame. With an output larger than the colour, the
+    /// last is `Scale` or `ScaleUi` instead (`Schedule::generate`).
     pub const FRAME: [Self; 8] = [
         Self::Clear,
         Self::InvertDepth,
@@ -169,6 +180,8 @@ impl Pass {
             Self::Resolve => "resolve",
             Self::Fill => "fill",
             Self::Composite => "composite",
+            Self::Scale => "scale",
+            Self::ScaleUi => "scale_ui",
             Self::ReadDepth => "read_depth",
             Self::Upsample => "upsample",
             Self::UpsampleDepth => "upsample_depth",
@@ -192,8 +205,11 @@ pub mod texture {
     pub const GAME_DEPTH: usize = FIRST_PHASE + super::MAX_PHASES;
     /// The game's vectors, which only the upsample reads.
     pub const GAME_MOTION: usize = GAME_DEPTH + 1;
+    /// The first phase at the output's size, which only the scale passes
+    /// write; the others follow. They read the phases at `FIRST_PHASE`.
+    pub const FIRST_OUTPUT: usize = GAME_MOTION + 1;
     /// Textures a generate binds.
-    pub const COUNT: usize = GAME_MOTION + 1;
+    pub const COUNT: usize = FIRST_OUTPUT + super::MAX_PHASES;
 }
 
 /// Where a kernel finds each buffer (`[[buffer(n)]]` in `interp.metal`).
@@ -238,7 +254,9 @@ mod tests {
                 "splat_index",
                 "resolve",
                 "fill",
-                "composite"
+                "composite",
+                "scale",
+                "scale_ui"
             ]
         );
         for name in names {
@@ -249,7 +267,7 @@ mod tests {
     #[test]
     fn bindings_match_the_kernels() {
         assert!(SOURCE.contains(
-            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion };"
+            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kScaled0 };"
         ));
         assert!(SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth };"));
         assert_eq!(
@@ -264,9 +282,10 @@ mod tests {
                 texture::FIRST_PHASE,
                 texture::GAME_DEPTH,
                 texture::GAME_MOTION,
+                texture::FIRST_OUTPUT,
                 texture::COUNT,
             ],
-            [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12]
+            [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 15]
         );
         assert_eq!(
             [

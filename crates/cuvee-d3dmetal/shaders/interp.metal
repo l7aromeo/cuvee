@@ -1,5 +1,5 @@
 // Cuvee's frame generator: every generated phase between two real frames at once (up to three:
-// 4x's 1/4, 1/2 and 3/4), as eleven compute kernels:
+// 4x's 1/4, 1/2 and 3/4), as thirteen compute kernels:
 //
 // 0. invert_depth and invert_index, with prevStep only: each pixel of the newest frame lands where
 //    its vector points in the previous frame, nearest depth winning, ties to the lowest index, so
@@ -24,6 +24,10 @@
 // 5. composite: only pixels under the HUD do work. The UI is a layer with its own alpha, or the
 //    newest frame with the UI composited over the colour (uiComposited), where the UI is every
 //    pixel that differs from the colour.
+// 6. scale or scale_ui, in place of composite when the output is larger than the colour (a game
+//    that scales its upscaled colour once more before laying its UI over it): each output pixel
+//    reads every phase as the game scales its own frames (scaledAt), and scale_ui lays the UI over
+//    it there, a composited UI being every pixel that differs from the newest colour scaled alike.
 // clear empties the depth and index planes once, before the first frame. read_depth runs first
 // on every frame whose depth is a depth format (D3DMetal's is Depth32Float_Stencil8), which a
 // kernel can read only as depth2d: it copies the depth into the generator's own R32Float texture,
@@ -39,7 +43,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-/// The kernels' arguments, at buffer index 0. Layout shared with the generator (16 words).
+/// The kernels' arguments, at buffer index 0. Layout shared with the generator (18 words).
 struct Args {
     float t0, t1, t2;   // the phases, between the previous real frame (0) and the newest (1)
     uint phases;        // how many of t are used
@@ -51,16 +55,18 @@ struct Args {
     uint uiComposited;  // 1 when the UI texture is the UI composited over the newest colour
     uint inWidth, inHeight; // the game's depth and vectors' size: width and height, or smaller
     float2 jitter;      // where in its pixel each of those was sampled, in their pixels
+    uint outWidth, outHeight; // the output's size: width and height, or larger (scale)
 };
-// The generator writes Args as 16 words in this order: a float2 that Metal padded would shift
+// The generator writes Args as 18 words in this order: a float2 that Metal padded would shift
 // every word after it.
-static_assert(sizeof(Args) == 16 * 4, "Args is 16 words");
+static_assert(sizeof(Args) == 18 * 4, "Args is 18 words");
 static_assert(__builtin_offsetof(Args, mvScale) == 8 * 4, "mvScale is words 8 and 9");
 static_assert(__builtin_offsetof(Args, jitter) == 14 * 4, "jitter is words 14 and 15");
 
 /// Texture indexes: the six inputs, the UI, up to three phase outputs, then the game's depth and
-/// vectors, which only read_depth and the upsample read when the generator keeps its own.
-enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion };
+/// vectors, which only read_depth and the upsample read when the generator keeps its own, then up
+/// to three phases at the output's size, which only the scale passes write.
+enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kScaled0 };
 /// Buffer indexes: the arguments, then the planes. `best` and `index` hold two planes per phase
 /// (phase * 2 + 0: from the newest frame, + 1: from the previous one), each width * height uints:
 /// the nearest depth landing on a pixel, as float bits, and which source pixel won; kEmpty where
@@ -505,6 +511,56 @@ kernel void fill(constant Args& a [[buffer(kArgs)]], device const uint* index [[
         }
         store(out0, out1, out2, i, q, float4(c.rgb, 1));
     }
+}
+
+// A phase at output pixel q, as the game takes its colour to the output: from the two texels its
+// centre lies between in each direction, edges clamped, the fraction eased by smoothstep
+// (3f^2 - 2f^3). Fitted on a game's frames, this gives its output from its colour to within one
+// 10-bit step on every pixel the UI leaves alone, where plain bilinear misses one pixel in ten
+// by seven steps or more.
+static float4 scaledAt(constant Args& a, In t, uint2 q) {
+    float2 size = float2(a.width, a.height);
+    float2 at = (float2(q) + 0.5f) * size / float2(a.outWidth, a.outHeight) - 0.5f;
+    float2 base = floor(at);
+    float2 f = at - base;
+    float2 w = f * f * (3.0f - 2.0f * f);
+    uint2 lo = clampTexel(int2(base), uint2(size)), hi = clampTexel(int2(base) + 1, uint2(size));
+    float4 top = t.read(uint2(lo.x, lo.y)), topRight = t.read(uint2(hi.x, lo.y));
+    float4 bottom = t.read(uint2(lo.x, hi.y)), bottomRight = t.read(uint2(hi.x, hi.y));
+    top = top + w.x * (topRight - top);
+    bottom = bottom + w.x * (bottomRight - bottom);
+    return top + w.y * (bottom - top);
+}
+
+static void scaleAt(constant Args& a, In cur, In ui, bool withUi, In p0, In p1, In p2, Out s0, Out s1, Out s2,
+                    uint2 q) {
+    if (q.x >= a.outWidth || q.y >= a.outHeight) return;
+    float4 u = float4(0);
+    float alpha = 0;
+    if (withUi) {
+        u = ui.read(q);
+        alpha = u.a;
+        if (a.uiComposited != 0) alpha = any(abs(u.rgb - scaledAt(a, cur, q).rgb) > kUiDifference) ? 1.0f : 0.0f;
+    }
+    for (uint i = 0; i < a.phases; i++) {
+        float4 c = scaledAt(a, i == 0 ? p0 : i == 1 ? p1 : p2, q);
+        if (alpha > 0) c.rgb = c.rgb + alpha * (u.rgb - c.rgb);
+        store(s0, s1, s2, i, q, float4(c.rgb, 1));
+    }
+}
+
+kernel void scale(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor)]],
+                  In p0 [[texture(kOut0)]], In p1 [[texture(kOut0 + 1)]], In p2 [[texture(kOut0 + 2)]],
+                  Out s0 [[texture(kScaled0)]], Out s1 [[texture(kScaled0 + 1)]], Out s2 [[texture(kScaled0 + 2)]],
+                  uint2 q [[thread_position_in_grid]]) {
+    scaleAt(a, cur, cur, false, p0, p1, p2, s0, s1, s2, q);
+}
+
+kernel void scale_ui(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor)]], In ui [[texture(kUi)]],
+                     In p0 [[texture(kOut0)]], In p1 [[texture(kOut0 + 1)]], In p2 [[texture(kOut0 + 2)]],
+                     Out s0 [[texture(kScaled0)]], Out s1 [[texture(kScaled0 + 1)]], Out s2 [[texture(kScaled0 + 2)]],
+                     uint2 q [[thread_position_in_grid]]) {
+    scaleAt(a, cur, ui, true, p0, p1, p2, s0, s1, s2, q);
 }
 
 kernel void composite(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor)]], In ui [[texture(kUi)]],
