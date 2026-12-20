@@ -21,6 +21,7 @@ use cuvee_d3dmetal::mfg::{
     buffer, format, texture,
 };
 use dispatch2::DispatchData;
+use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
@@ -217,6 +218,10 @@ pub(crate) struct Generator {
     /// it found in the kept frame; the two trade places after each frame it
     /// runs on.
     hud: [Object<dyn MTLTexture>; 3],
+    /// The output of the call that generated, when the scale pass wrote the
+    /// first phase straight into it (`Shape::writes_first_output`): that
+    /// phase is copied out from there, not from `phases`.
+    written: Option<Object<dyn MTLTexture>>,
 }
 
 impl Generator {
@@ -351,6 +356,7 @@ impl Generator {
             phases,
             scenes,
             hud,
+            written: None,
         })
     }
 
@@ -391,6 +397,9 @@ impl Generator {
         } else {
             self.depth.is_some().then_some(Pass::ReadDepth)
         };
+        let writable = frame.output.usage().contains(MTLTextureUsage::ShaderWrite);
+        self.written = (plan.passes.is_some() && self.shape.writes_first_output(writable))
+            .then(|| frame.output.retain());
         let passes = first.iter().chain(plan.passes.into_iter().flatten());
         if first.is_some() || plan.passes.is_some() {
             self.bind(frame, t, plan.prev_step());
@@ -477,6 +486,17 @@ impl Generator {
         {
             return Err(Refusal::Mismatch.into());
         }
+        // The first phase is where the scale pass wrote it, when it wrote it
+        // into an output: nothing to copy when that is this one.
+        let from = match &self.written {
+            Some(written) if phase == 0 => {
+                if std::ptr::eq(&**written, output) {
+                    return Ok(());
+                }
+                &**written
+            }
+            _ => &*self.phases[phase],
+        };
         // The generate's passes may run in an earlier encoder; the output may
         // still be read by earlier work.
         encoder.barrierAfterQueueStages_beforeStages_visibilityOptions(
@@ -485,11 +505,12 @@ impl Generator {
             MTL4VisibilityOptions::Device,
         );
         // SAFETY: both are 2D textures of the output's size and format, as
-        // checked above, with a first mip and slice; the phase
-        // lives in `self`, the output is the caller's until it has run.
+        // checked above (the first phase's earlier output when it was written
+        // there, checked by its generate), with a first mip and slice; the
+        // phase lives in `self`, the output is the caller's until it has run.
         unsafe {
             encoder.copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(
-                &self.phases[phase], 0, 0, output, 0, 0, 1, 1,
+                from, 0, 0, output, 0, 0, 1, 1,
             );
         }
         Ok(())
@@ -550,7 +571,10 @@ impl Generator {
             (texture::HUD_COUNT, &*self.hud[0]),
             (texture::HUD, &*self.hud[1]),
             (texture::PREVIOUS_HUD, &*self.hud[2]),
-            (texture::FIRST_OUTPUT, &*self.phases[0]),
+            (
+                texture::FIRST_OUTPUT,
+                self.written.as_deref().unwrap_or(&self.phases[0]),
+            ),
             (texture::FIRST_OUTPUT + 1, &*self.phases[1]),
             (texture::FIRST_OUTPUT + 2, &*self.phases[2]),
         ];
@@ -568,7 +592,8 @@ impl Generator {
         // `read_depth` and the upsample, which run only for a depth format
         // or a render size below the colour's; the output phases' slots are
         // written only by the scale passes, which run only when the output
-        // is larger than the colour.
+        // is larger than the colour; the first is the caller's output only
+        // when it can be written by a kernel.
         unsafe {
             for (index, texture) in textures {
                 self.table

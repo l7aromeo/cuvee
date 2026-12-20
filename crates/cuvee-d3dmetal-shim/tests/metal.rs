@@ -256,6 +256,9 @@ struct Case {
     /// colour, with the UI at that size: a game that scales its upscaled
     /// colour once more before its UI goes over it.
     output: Option<(u32, u32)>,
+    /// Hands outputs that kernels can write, as the scale pass then writes
+    /// the first phase into the generating call's own.
+    writable_output: bool,
     /// Real frames handed over: FRAMES, or more for the HUD finder.
     frames: u32,
 }
@@ -304,6 +307,9 @@ impl Case {
         }
         if let Some((w, h)) = self.output {
             let _ = write!(name, " output {w}x{h}");
+        }
+        if self.writable_output {
+            name.push_str(" written by kernels");
         }
         if self.frames != FRAMES {
             let _ = write!(name, " over {} frames", self.frames);
@@ -520,6 +526,7 @@ fn cases() -> Vec<Case> {
         render: None,
         padded_depth: false,
         output: None,
+        writable_output: false,
         frames: FRAMES,
     };
     let mut cases: Vec<Case> = SIZES
@@ -617,6 +624,7 @@ fn cases() -> Vec<Case> {
         render: render((372, 209), [-0.125, -0.28]),
         padded_depth: true,
         output: Some((711, 400)),
+        writable_output: true,
         half_motion: true,
         inverted: true,
         composited_ui: true,
@@ -842,7 +850,17 @@ impl Gpu {
 
     /// A shared 2D texture the test can fill and read, or, in a depth
     /// format, a private one [`Gpu::upload_depth`] fills.
-    fn texture(&self, (w, h): (u32, u32), format: u64) -> Result<Object<dyn MTLTexture>> {
+    fn texture(&self, size: (u32, u32), format: u64) -> Result<Object<dyn MTLTexture>> {
+        self.texture_for(size, format, MTLTextureUsage::ShaderRead)
+    }
+
+    /// [`Gpu::texture`] with this usage.
+    fn texture_for(
+        &self,
+        (w, h): (u32, u32),
+        format: u64,
+        usage: MTLTextureUsage,
+    ) -> Result<Object<dyn MTLTexture>> {
         // SAFETY: a plain 2D descriptor of a nonzero size.
         let descriptor = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
@@ -852,7 +870,7 @@ impl Gpu {
                 false,
             )
         };
-        descriptor.setUsage(MTLTextureUsage::ShaderRead);
+        descriptor.setUsage(usage);
         descriptor.setStorageMode(if format::depth_format(format) {
             MTLStorageMode::Private
         } else {
@@ -1033,11 +1051,18 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
     let staging = gpu.buffer(depth_size.0 as usize * depth_size.1 as usize * FOUR)?;
     let motion = gpu.texture(input, motion_format)?;
     let out = case.output_size();
+    let usage = if case.writable_output {
+        MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite
+    } else {
+        MTLTextureUsage::ShaderRead
+    };
     let outputs = [
-        gpu.texture(out, colours)?,
-        gpu.texture(out, colours)?,
-        gpu.texture(out, colours)?,
+        gpu.texture_for(out, colours, usage)?,
+        gpu.texture_for(out, colours, usage)?,
+        gpu.texture_for(out, colours, usage)?,
     ];
+    // The first phase copied out once more, into another output.
+    let again = gpu.texture(out, colours)?;
     let ui = match case.ui(0) {
         Some(_) => Some(gpu.texture(out, colours)?),
         None => None,
@@ -1050,6 +1075,7 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
         .into_iter()
         .chain(&outputs)
         .chain(&ui)
+        .chain([&again])
     {
         own.addAllocation(ProtocolObject::from_ref(&**texture));
     }
@@ -1121,6 +1147,8 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
                     g.copy_out(&encoder, i, output)
                         .map_err(|e| format!("{e:?}"))?;
                 }
+                g.copy_out(&encoder, 0, &again)
+                    .map_err(|e| format!("{e:?}"))?;
             }
             Ok(generated)
         };
@@ -1129,6 +1157,11 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
         gpu.finish(&encoder, encoded.map(|_| ()))?;
         assert_eq!(generated, k > 0, "{}: frame {k}", case.name());
         if generated {
+            assert!(
+                download(&again, out) == download(&outputs[0], out),
+                "{}: frame {k}: the first phase copied out again differs",
+                case.name()
+            );
             made.push(
                 outputs
                     .iter()
@@ -1271,6 +1304,29 @@ fn phases_match_the_cpu_model() {
 }
 
 #[test]
+fn a_first_phase_written_into_the_output_is_the_one_copied() {
+    let Some(mut gpu) = Gpu::open() else {
+        eprintln!("skipped: this Mac's GPU has no Metal 4");
+        return;
+    };
+    for case in cases().into_iter().filter(|c| c.output.is_some()) {
+        let copied = Case {
+            writable_output: false,
+            ..case
+        };
+        let written = Case {
+            writable_output: true,
+            ..case
+        };
+        let (a, b) = (
+            generate(&mut gpu, &copied).unwrap(),
+            generate(&mut gpu, &written).unwrap(),
+        );
+        assert!(a == b, "{}: every phase, bit for bit", written.name());
+    }
+}
+
+#[test]
 fn bytes_within_one_match_and_others_are_named() {
     let phase = Phase {
         texels: vec![[10, 20, 30, 255], [100, 100, 100, 255]],
@@ -1331,6 +1387,7 @@ fn every_scene_and_size_is_checked() {
     // A larger output: under no UI, a UI layer and a composited UI, and
     // the game's own shape, depth a texel wider than its vectors.
     let scaled = |c: &&Case| c.output.is_some();
+    assert!(cases.iter().filter(scaled).any(|c| c.writable_output));
     assert!(
         cases
             .iter()

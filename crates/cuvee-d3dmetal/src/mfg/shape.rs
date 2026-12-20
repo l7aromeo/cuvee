@@ -179,6 +179,13 @@ impl Shape {
         (self.output_width, self.output_height) != (self.width, self.height)
     }
 
+    /// Whether the scale pass writes the first phase straight into the
+    /// output of the call that generates, which kernels can write (`writable`),
+    /// rather than into the generator's own and copying it there.
+    pub fn writes_first_output(&self, writable: bool) -> bool {
+        self.scales() && writable
+    }
+
     /// Whether the game's depth is a depth format, which the `read_depth`
     /// pass reads into the generator's own R32Float texture before the
     /// others; R32Float depth they read where it is.
@@ -371,6 +378,7 @@ mod tests {
         assert_eq!(shape.check(&inputs()), Ok(()));
         assert!(!shape.resamples());
         assert!(!shape.scales());
+        assert!(!shape.writes_first_output(true));
     }
 
     /// Inputs as a game that upscales gives them: depth and vectors at the
@@ -649,6 +657,8 @@ mod tests {
         assert_eq!(shape.motion_size, (1003, 564));
         assert!(shape.resamples());
         assert!(shape.scales());
+        assert!(shape.writes_first_output(true));
+        assert!(!shape.writes_first_output(false));
         assert_eq!(shape.check(&scaled_game()), Ok(()));
         // The phases are made at the colour's size, scaled at the output's.
         assert_eq!(shape.threads(), (1728, 976));
