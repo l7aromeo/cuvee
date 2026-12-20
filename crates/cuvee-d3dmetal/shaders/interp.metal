@@ -1,5 +1,5 @@
 // Cuvee's frame generator: every generated phase between two real frames at once (up to three:
-// 4x's 1/4, 1/2 and 3/4), as seventeen compute kernels:
+// 4x's 1/4, 1/2 and 3/4), as twenty compute kernels:
 //
 // H. hud_clear, hud_evidence and hud_mask, only when the game gives no UI layer (kFoundHud): the
 //    HUD drawn into the colour is found where a pixel kept its colour while the scene's vector
@@ -23,13 +23,15 @@
 //    the quadratic through its places in the frame before, the previous frame and the newest
 //    (previousShift); any other on its vector, reversed (first order);
 // 2. splat_index: the same landings; the source pixel whose depth won writes its index;
-// 3. resolve: per phase, blend the two candidates by t where their depths agree, else take the
+// 3. footprint: only pixels no sample landed on in a plane do work. Each takes the surface two
+//    neighbouring samples stretched over it, found through the real winners within kFootReach;
+// 4. resolve: per phase, blend the two candidates by t where their depths agree, else take the
 //    nearer, and write the scene colour straight into the phase's output (the output's format).
 //    Each candidate's colour is gathered: read at the point its vector carries exactly onto the
 //    pixel (Catmull-Rom, clamped), so the landing's rounding to a pixel stays out of the colour. It
 //    empties the depth planes it read, so the next frame needs no clear pass, and leaves in the
 //    index planes only the winners it took;
-// 4. fill: only holes do work. Each takes the winners of the farthest valid pixel of the nearest
+// 5. fill: only holes do work. Each takes the winners of the farthest valid pixel of the nearest
 //    ring (radius 1 to kFillRadius) that has one, else of the first valid pixels along kFillRays
 //    out to kFillReach past the rings, and gathers them at its own place, leaving out texels of
 //    another surface (in that frame the hole's place may be what covered it). Where neither
@@ -38,10 +40,10 @@
 //    blends the rays' hits on the farthest surface (`rayBlend`). With none in reach, the colour at
 //    its own place of whichever real frame is farther there, never black. With kFoundHud it also
 //    lays the newest colour over the HUD found, in every phase;
-// 5. composite, with a UI only: only pixels under it do work. The UI is a layer with its own
+// 6. composite, with a UI only: only pixels under it do work. The UI is a layer with its own
 //    alpha, or the newest frame with the UI composited over the colour (uiComposited), where the
 //    UI is every pixel that differs from the colour.
-// 6. scale or scale_ui, when the output is larger than the colour (a game that scales its upscaled
+// 7. scale or scale_ui, when the output is larger than the colour (a game that scales its upscaled
 //    colour once more before laying its UI over it): each output pixel reads every phase as the
 //    game scales its own frames (scaledAt). With a UI, scale_ui runs in place of composite and lays
 //    it there, a composited UI being every pixel that differs from the newest colour scaled alike;
@@ -105,6 +107,10 @@ constant uint kLookArgs = 0, kMaskArgs = 4, kLists = 8;
 /// The index and depth plane of the chain (invert_depth, after the three phases' two planes each):
 /// per previous pixel, the newest pixel that became it.
 constant uint kChain = 6;
+/// Threads per group in each direction the kernels are dispatched with (the generator's GROUP), and
+/// most phases one generate makes (MAX_PHASES): the footprint pass lists a group's work by them.
+constant uint kTile = 8;
+constant uint kMaxPhases = 3;
 /// Largest share of the chord between a previous-frame sample's places in the previous and the newest
 /// frame by which its curve through the frame before may part from it: half, a turn of up to 180
 /// degrees between the two intervals. A curve that bends more comes from a bad vector, such as one
@@ -141,6 +147,23 @@ constant int kMissReach = 5;
 // one is that pixel's own surface. Keys bunch up with distance, so a gap in the key itself merges
 // far surfaces; nearness (1 - key) is proportional to 1 / distance in both depth conventions.
 constant float kSurfaceShare = 0.05f;
+// The footprint (the model's FOOT_*): the pixels a surface stretched between frames left bare
+// between two neighbouring samples' landings. Landings at most kFootMax px apart along either
+// axis are spanned; farther apart is a fold or a bad vector (the replays' bare pixels lay 1 to 4
+// px from their surface's nearest landing). kFootSteps points mark a span, every half pixel of
+// the longest. Neighbours whose game vectors differ by more than kFootVector px are not spanned:
+// one surface's vectors are continuous, while a thin object 2 % before the surface behind it
+// passes the surface test yet moves apart from it. kFootBit is set on a footprint's depth bits:
+// above every key's (at most 0x3F800000) and below kEmpty, it orders footprints after every real
+// landing and keeps their keys' order among them. The footprint pass looks kFootReach px around
+// a bare pixel for the real winners whose pairs may mark it: a span of kFootMax has its exact ends
+// less than kFootMax + 1 apart, so its middle lands at most kFootMax / 2 px from either end's
+// landing, and every other point nearer its own end.
+constant int kFootMax = 4;
+constant int kFootSteps = 2 * kFootMax;
+constant int kFootReach = kFootMax / 2;
+constant float kFootVector = 0.5f;
+constant uint kFootBit = 0x40000000u;
 /// A composited UI covers a pixel where a channel differs from the colour's by more than this:
 /// one and a half 8-bit steps, so that a rounding of one step is not taken for UI.
 constant float kUiDifference = 1.5f / 255.0f;
@@ -877,16 +900,22 @@ kernel void invert_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint*
     if (inside(a, q)) atomic_fetch_min_explicit(&best[plane(a, kChain) + lin(a, uint2(q))], z, memory_order_relaxed);
 }
 
-// invert_index: the same landings; the lowest index among those at the winning depth writes it.
+// invert_index: the winners of invert_depth write their index, the lowest among equals, where
+// the winning depth is the previous pixel's own surface; elsewhere that pixel was covered or
+// uncovered between the two frames, its place in the newest unknown. Every winner has the same
+// depth, so all agree, and the chain is final when this pass ends.
 kernel void invert_index(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
-                         device atomic_uint* index [[buffer(kIndex)]], In curDepth [[texture(kCurDepth)]],
-                         In curMotion [[texture(kCurMotion)]], uint2 p [[thread_position_in_grid]]) {
+                         device atomic_uint* index [[buffer(kIndex)]], In prevDepth [[texture(kPrevDepth)]],
+                         In curDepth [[texture(kCurDepth)]], In curMotion [[texture(kCurMotion)]],
+                         uint2 p [[thread_position_in_grid]]) {
     if (!inside(a, int2(p)) || a.prevStep <= 0) return;
     int2 q = land(float2(p) + curMotion.read(p).rg * a.mvScale);
-    uint z = as_type<uint>(depthKey(a, curDepth.read(p).r));
+    float key = depthKey(a, curDepth.read(p).r);
+    uint z = as_type<uint>(key);
     if (!inside(a, q)) return;
     uint o = plane(a, kChain) + lin(a, uint2(q));
-    if (atomic_load_explicit(&best[o], memory_order_relaxed) == z) atomic_fetch_min_explicit(&index[o], lin(a, p), memory_order_relaxed);
+    if (atomic_load_explicit(&best[o], memory_order_relaxed) == z && sameSurface(depthKey(a, prevDepth.read(uint2(q)).r), key))
+        atomic_fetch_min_explicit(&index[o], lin(a, p), memory_order_relaxed);
 }
 
 kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
@@ -901,23 +930,12 @@ kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
     if (!inside(a, int2(p))) return;
     // The fill of the frame before read these; splat_index, which writes them, runs after.
     for (uint i = 0; i < a.phases * 2; i++) atomic_store_explicit(&index[plane(a, i) + lin(a, p)], kEmpty, memory_order_relaxed);
-    // The chain keeps the newest pixel that became this one only where it is this one's own
-    // surface; elsewhere this one was covered or uncovered between the two, its place unknown.
-    // Each thread reads and empties its own pixel, which nothing else touches in this pass. A depth
-    // already emptied means this frame's chain is kept as it stands: a later run of phases (no
-    // inversion before it) or, on the first, no landing, whose index invert_depth emptied.
-    uint chain = kEmpty;
-    if (a.prevStep > 0) {
-        uint o = plane(a, kChain) + lin(a, p);
-        uint w = atomic_load_explicit(&index[o], memory_order_relaxed);
-        uint z = atomic_load_explicit(&best[o], memory_order_relaxed);
-        if (z == kEmpty || (w != kEmpty && sameSurface(depthKey(a, prevDepth.read(p).r), as_type<float>(z)))) chain = w;
-        atomic_store_explicit(&index[o], chain, memory_order_relaxed);
-        atomic_store_explicit(&best[o], kEmpty, memory_order_relaxed);
-    }
+    // invert_depth's depths are read; the next frame's invert_depth needs them empty. Each thread
+    // empties its own pixel, which nothing else reads in this pass.
+    if (a.prevStep > 0) atomic_store_explicit(&best[plane(a, kChain) + lin(a, p)], kEmpty, memory_order_relaxed);
     Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud, prevHudTiles, curHudTiles,
                 anyHud(prevHudAny), anyHud(curHudAny)};
-    Sources s = sources(a, f, near, int2(p), chain);
+    Sources s = sources(a, f, near, int2(p), chainOf(a, (device const uint*)index, lin(a, p)));
     for (uint i = 0; i < a.phases; i++) {
         int2 qc, qp;
         landings(a, f, s, i, int2(p), qc, qp);
@@ -957,6 +975,132 @@ kernel void splat_index(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
     }
 }
 
+// One end of a pair the footprint pass spans, in one plane (k: 0 the newest frame, 1 the previous)
+// of phase t: its exact landing x, that rounded (q), its depth key z, its game vector v, and its
+// chain (the previous plane's only). Whether it is shown is `shownOf`, asked last: its miss test
+// reads around the sample, and most pairs fail the cheaper tests first.
+struct End { float2 x; int2 q; float z; float2 v; uint chain; };
+static End endOf(constant Args& a, thread const Frames& f, device const uint* index, int2 p, uint k, float t) {
+    End e;
+    uint at = lin(a, uint2(p));
+    if (k == 0) {
+        e.v = f.curMotion.read(uint2(p)).rg * a.mvScale;
+        e.z = depthKey(a, f.curDepth.read(uint2(p)).r);
+        e.x = float2(p) + e.v * (1 - t);
+        e.chain = kEmpty;
+    } else {
+        e.chain = chainOf(a, index, at);
+        e.v = -f.prevMotion.read(uint2(p)).rg * a.mvScale;
+        e.z = depthKey(a, f.prevDepth.read(uint2(p)).r);
+        e.x = float2(p) + previousShift(a, f, at, e.chain, t);
+    }
+    e.q = land(e.x);
+    return e;
+}
+
+// Whether end e of the sample at p is shown in this phase, as `sources` and `landings` decide: not
+// a HUD found, and not a miss in the phases farther from its own frame.
+static bool shownOf(constant Args& a, thread const Frames& f, device const float* near, int2 p, uint k, float t,
+                    thread const End& e) {
+    if (k == 0 ? f.curAny && f.curHud.read(uint2(p)).r > 0 : f.prevAny && f.prevHud.read(uint2(p)).r > 0) return false;
+    return k == 0 ? !(t < 0.5 && missing(a, near, p, e.z, e.v, true))
+                  : !(t >= 0.5 && e.chain == kEmpty && missing(a, near, p, e.z, e.v, false));
+}
+
+// The pair (pa, pb), pb right of or below pa, through its end that won (`won`, 0 for pa, 1 for pb,
+// whose End is given): where the other end is shown too, one surface, their game vectors within
+// kFootVector and their landings 2 to kFootMax px apart, the marks of the segment between the exact
+// landings that land on q compete with (key, end): the nearest key, then the lowest nearer end.
+static void pairAt(constant Args& a, thread const Frames& f, device const uint* index, device const float* near, int2 pa,
+                   int2 pb, uint won,
+                   thread const End& winner, uint k, float t, int2 q, thread uint& key, thread uint& end) {
+    if (!inside(a, pa) || !inside(a, pb)) return;
+    int2 po = won == 0 ? pb : pa;
+    End other = endOf(a, f, index, po, k, t);
+    End ea = won == 0 ? winner : other, eb = won == 0 ? other : winner;
+    if (!inside(a, other.q)) return;
+    int span = max(abs(eb.q.x - ea.q.x), abs(eb.q.y - ea.q.y));
+    float2 dv = ea.v - eb.v;
+    if (span <= 1 || span > kFootMax || !sameSurface(ea.z, eb.z) || fma(dv.x, dv.x, dv.y * dv.y) > kFootVector * kFootVector)
+        return;
+    // land is monotonic, so every mark lands within the box of the two exact ends' landings.
+    if (any(q < min(ea.q, eb.q)) || any(q > max(ea.q, eb.q))) return;
+    if (!shownOf(a, f, near, po, k, t, other)) return;
+    for (int j = 1; j < kFootSteps; j++) {
+        float s = float(j) / float(kFootSteps);
+        if (any(land(fma(eb.x - ea.x, float2(s), ea.x)) != q)) continue;
+        uint z = as_type<uint>(fma(eb.z - ea.z, s, ea.z)) | kFootBit;
+        uint e = s < 0.5 ? lin(a, uint2(pa)) : lin(a, uint2(pb));
+        if (z < key || (z == key && e < end)) { key = z; end = e; }
+    }
+}
+
+// The footprint of bare pixel q in plane k of phase i (the model's `footprint`): the nearest mark
+// there, the lowest nearer end's index among equals, of the pairs q finds through the real winners
+// within kFootReach of it: each winner's pairs with its four neighbours. A winner counts only where
+// it really landed, so a footprint another thread writes in this pass, whose end landed elsewhere,
+// is never one. A pair both of whose ends a nearer surface covers leaves its pixels to the fill.
+static void footprintAt(constant Args& a, thread const Frames& f, device atomic_uint* best, device atomic_uint* index,
+                        device const float* near, uint i, uint k, int2 q) {
+    // The chain plane, which this pass does not write, read as the splats read it.
+    device const uint* chains = (device const uint*)index;
+    float t = phaseT(a, i);
+    uint key = kEmpty, end = kEmpty;
+    for (int dy = -kFootReach; dy <= kFootReach; dy++)
+        for (int dx = -kFootReach; dx <= kFootReach; dx++) {
+            int2 w = q + int2(dx, dy);
+            if (!inside(a, w)) continue;
+            uint s = atomic_load_explicit(&index[plane(a, i * 2 + k) + lin(a, uint2(w))], memory_order_relaxed);
+            if (s == kEmpty) continue;
+            int2 p = int2(s % a.width, s / a.width);
+            End e = endOf(a, f, chains, p, k, t);
+            if (any(e.q != w) || !shownOf(a, f, near, p, k, t, e)) continue;
+            pairAt(a, f, chains, near, p, p + int2(1, 0), 0, e, k, t, q, key, end);
+            pairAt(a, f, chains, near, p, p + int2(0, 1), 0, e, k, t, q, key, end);
+            pairAt(a, f, chains, near, p - int2(1, 0), p, 1, e, k, t, q, key, end);
+            pairAt(a, f, chains, near, p - int2(0, 1), p, 1, e, k, t, q, key, end);
+        }
+    if (key == kEmpty) return;
+    uint o = plane(a, i * 2 + k) + lin(a, uint2(q));
+    atomic_store_explicit(&best[o], key, memory_order_relaxed);
+    atomic_store_explicit(&index[o], end, memory_order_relaxed);
+}
+
+// footprint: each group first lists its bare pixels (a plane of a phase no sample landed on), then
+// its threads share the list, so that a group's search costs its share of bare pixels rather than
+// its slowest thread's; most groups list none. Each item is found alike whichever thread takes it,
+// and each writes only its own pixel. Every thread of the padded grid reaches both barriers.
+kernel void footprint(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
+                      device atomic_uint* index [[buffer(kIndex)]], device const float* near [[buffer(kNear)]],
+                      In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
+                      In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
+                      In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
+                      In prevHud [[texture(kPrevHud)]], In curHud [[texture(kHud)]],
+                      In prevHudTiles [[texture(kPrevHudTiles)]], In curHudTiles [[texture(kHudTiles)]],
+                      In prevHudAny [[texture(kPrevHudAny)]], In curHudAny [[texture(kHudAny)]],
+                      uint2 q [[thread_position_in_grid]], uint2 group [[threadgroup_position_in_grid]],
+                      uint me [[thread_index_in_threadgroup]]) {
+    // An item: the thread's place in the group, then the phase, then the plane, in 3 bits.
+    threadgroup ushort bare[kTile * kTile * kMaxPhases * 2];
+    threadgroup atomic_uint count;
+    if (me == 0) atomic_store_explicit(&count, 0, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (inside(a, int2(q)))
+        for (uint i = 0; i < a.phases; i++)
+            for (uint k = 0; k < 2; k++)
+                if (atomic_load_explicit(&best[plane(a, i * 2 + k) + lin(a, q)], memory_order_relaxed) == kEmpty)
+                    bare[atomic_fetch_add_explicit(&count, 1, memory_order_relaxed)] = ushort(me << 3 | i << 1 | k);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint n = atomic_load_explicit(&count, memory_order_relaxed);
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud, prevHudTiles, curHudTiles,
+                anyHud(prevHudAny), anyHud(curHudAny)};
+    for (uint h = me; h < n; h += kTile * kTile) {
+        uint item = bare[h], at = item >> 3;
+        int2 p = int2(group * kTile + uint2(at % kTile, at / kTile));
+        footprintAt(a, f, best, index, near, (item >> 1) & 3, item & 1, p);
+    }
+}
+
 kernel void resolve(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
                     device atomic_uint* index [[buffer(kIndex)]], device float* outDepth [[buffer(kOutDepth)]],
                     In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
@@ -977,11 +1121,16 @@ kernel void resolve(constant Args& a [[buffer(kArgs)]], device atomic_uint* best
         atomic_store_explicit(&best[op], kEmpty, memory_order_relaxed);
         uint ic = atomic_load_explicit(&index[oc], memory_order_relaxed), ip = atomic_load_explicit(&index[op], memory_order_relaxed);
         bool hc = bc != kEmpty, hp = bp != kEmpty;
-        float dc = as_type<float>(bc), dp = as_type<float>(bp), d = kHole;
+        float dc = as_type<float>(bc & ~kFootBit), dp = as_type<float>(bp & ~kFootBit), d = kHole;
         if (hp || hc) {
             bool same = hp && hc && abs(dp - dc) <= a.depthTol * max(dp, dc);
+            // A footprint from the frame farther in time yields to the other frame's real landing
+            // of another surface.
+            bool fc = hc && (bc & kFootBit) != 0, fp = hp && (bp & kFootBit) != 0;
+            float t = phaseT(a, i);
+            bool previous = fp && !fc && t >= 0.5 ? false : fc && !fp && t <= 0.5 ? true : dp < dc;
             if (same) d = min(dp, dc);
-            else if (hp && (!hc || dp < dc)) { d = dp; ic = kEmpty; }
+            else if (hp && (!hc || previous)) { d = dp; ic = kEmpty; }
             else { d = dc; ip = kEmpty; }
             // The fill reads which winners this pixel took.
             atomic_store_explicit(&index[oc], ic, memory_order_relaxed);

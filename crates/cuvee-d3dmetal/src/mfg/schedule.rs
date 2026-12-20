@@ -68,7 +68,7 @@ impl Generate {
 
 /// `Pass::FINDING_HUD` once the planes have been emptied: without the
 /// Clear. Without its first pass too while the HUD finder follows on.
-const FINDING_HUD_CLEARED: [Pass; 12] = [
+const FINDING_HUD_CLEARED: [Pass; 13] = [
     Pass::HudClear,
     Pass::HudLook,
     Pass::HudEvidence,
@@ -79,6 +79,7 @@ const FINDING_HUD_CLEARED: [Pass; 12] = [
     Pass::InvertIndex,
     Pass::SplatDepth,
     Pass::SplatIndex,
+    Pass::Footprint,
     Pass::Resolve,
     Pass::Fill,
 ];
@@ -111,9 +112,9 @@ type Lists = (&'static [Pass], &'static [Pass], &'static [Pass]);
 /// last. A UI layer is laid over them there, by `ScaleUi` in place of the
 /// composite. The HUD found is laid by the fill, at the colour's size where
 /// it was found, and `Scale` follows.
-const SCALED_WITH_UI: [Pass; 9] = with_last(Pass::WITH_UI, Pass::ScaleUi);
-const SCALED_FINDING_HUD: [Pass; 14] = appended(Pass::FINDING_HUD, Pass::Scale);
-const SCALED_FINDING_HUD_CLEARED: [Pass; 13] = appended(FINDING_HUD_CLEARED, Pass::Scale);
+const SCALED_WITH_UI: [Pass; 10] = with_last(Pass::WITH_UI, Pass::ScaleUi);
+const SCALED_FINDING_HUD: [Pass; 15] = appended(Pass::FINDING_HUD, Pass::Scale);
+const SCALED_FINDING_HUD_CLEARED: [Pass; 14] = appended(FINDING_HUD_CLEARED, Pass::Scale);
 
 const fn with_last<const N: usize>(mut passes: [Pass; N], last: Pass) -> [Pass; N] {
     passes[N - 1] = last;
@@ -249,6 +250,7 @@ mod tests {
                     InvertIndex,
                     SplatDepth,
                     SplatIndex,
+                    Footprint,
                     Resolve,
                     Fill
                 ][..]
@@ -267,6 +269,7 @@ mod tests {
                     InvertIndex,
                     SplatDepth,
                     SplatIndex,
+                    Footprint,
                     Resolve,
                     Fill
                 ][..]
@@ -367,6 +370,7 @@ mod tests {
                     InvertIndex,
                     SplatDepth,
                     SplatIndex,
+                    Footprint,
                     Resolve,
                     Fill,
                     Composite
@@ -382,6 +386,7 @@ mod tests {
                     InvertIndex,
                     SplatDepth,
                     SplatIndex,
+                    Footprint,
                     Resolve,
                     Fill,
                     Composite
@@ -430,8 +435,8 @@ mod tests {
     #[test]
     fn a_refills_fourth_phase_runs_the_phase_passes_again_not_the_frames() {
         // Every pass that makes a phase; a UI layer adds the composite.
-        let made = [SplatDepth, SplatIndex, Resolve, Fill];
-        let with_ui = [SplatDepth, SplatIndex, Resolve, Fill, Composite];
+        let made = [SplatDepth, SplatIndex, Footprint, Resolve, Fill];
+        let with_ui = [SplatDepth, SplatIndex, Footprint, Resolve, Fill, Composite];
         let mut s = Schedule::default();
         s.generate(4, false, false).unwrap();
         // The planes' emptying, the HUD finder and the chain run once, in the

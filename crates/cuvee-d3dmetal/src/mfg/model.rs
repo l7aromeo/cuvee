@@ -76,6 +76,33 @@ const SURFACE_SHARE: f32 = 0.05;
 /// intervals. A curve that bends more comes from a bad vector, such as one
 /// across a hitch or a cut the game did not report.
 const CURVE_LIMIT: f32 = 0.5;
+/// Farthest apart, in pixels along either axis, two neighbouring samples'
+/// landings may be for the footprint to span them (`kFootMax`). A surface
+/// stretched between frames spreads its samples a few pixels apart; farther
+/// apart is a fold or a bad vector. In the replays the pixels a stretch left
+/// bare lay 1 to 4 pixels from their surface's nearest landing.
+const FOOT_MAX: i32 = 4;
+/// Points the footprint marks along a span: every half pixel of the longest
+/// span, so it reaches each pixel a span crosses (`kFootSteps`).
+const FOOT_STEPS: i32 = 2 * FOOT_MAX;
+/// How far from a pixel the footprint pass looks for the real winners whose
+/// pairs may mark it (`kFootReach`): a span of FOOT_MAX has its exact ends
+/// less than FOOT_MAX + 1 apart, so its middle lands at most FOOT_MAX / 2
+/// pixels from either end's landing, and every other point nearer its own end.
+const FOOT_REACH: i32 = FOOT_MAX / 2;
+/// Most the game's own vectors of two neighbouring samples may differ, in
+/// pixels, for the footprint to span them (`kFootVector`). One surface's
+/// vectors are continuous; a thin object standing 2 % before the surface
+/// behind it passes the same-surface test yet moves apart from it (5.5
+/// against 4.0 pixels in the Bistro replay), and spanning the two smears the
+/// object over the ground it uncovers.
+const FOOT_VECTOR: f32 = 0.5;
+/// Set on a footprint's depth bits (`kFootBit`). Keys lie in 0 to 1, whose
+/// bits are at most 0x3F80_0000, so with it a footprint orders after every
+/// real landing and before EMPTY, and footprints keep their keys' order: a
+/// real landing always takes a pixel, the nearest footprint one no sample
+/// landed on.
+const FOOT_BIT: u32 = 0x4000_0000;
 /// Phases below this are nearer the previous frame (`t < 0.5` in the splats).
 const HALFWAY: f32 = 0.5;
 /// Added to a place before it is floored, to round it to its nearest pixel
@@ -209,7 +236,8 @@ pub fn generate(
     };
     let mut model = Model::new(args, previous, current);
     model.found = found;
-    let (best, index) = model.splat();
+    let (mut best, mut index) = model.splat();
+    model.footprint(&mut best, &mut index);
     let (mut phases, depths, kept) = model.resolve(&best, &index);
     for ((phase, depth), (kept, &t)) in phases.iter_mut().zip(&depths).zip(kept.iter().zip(args.t))
     {
@@ -242,6 +270,18 @@ type Sources = [(f32, [f32; 2], bool); 2];
 /// source pixel, then the previous one's; EMPTY for a side not taken. The
 /// index planes as the resolve leaves them for the fill.
 type Kept = [u32; 2];
+
+/// A point a pair of neighbouring samples marks (`footprints`): its plane,
+/// its pixel, the depth key there with FOOT_BIT, the nearer end's index, and
+/// both ends with where each landed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Mark {
+    plane: usize,
+    at: Point,
+    key: u32,
+    end: u32,
+    ends: [(Point, Point); 2],
+}
 
 struct Model<'a> {
     args: &'a Args<'a>,
@@ -282,6 +322,12 @@ impl Model<'_> {
         p[1] as usize * self.args.width as usize + p[0] as usize
     }
 
+    /// The pixel at `lin`'s index i.
+    fn point(&self, i: u32) -> Point {
+        let w = self.args.width;
+        [(i % w) as i32, (i / w) as i32]
+    }
+
     fn points(&self) -> impl Iterator<Item = Point> + use<> {
         let (w, h) = (self.args.width as i32, self.args.height as i32);
         (0..h).flat_map(move |y| (0..w).map(move |x| [x, y]))
@@ -317,7 +363,7 @@ impl Model<'_> {
         closer(z, nearest, MISS_SHARE)
     }
 
-    /// invert_depth, invert_index, and splat_depth's check (`kChain`): per
+    /// invert_depth and invert_index (`kChain`): per
     /// pixel of the previous frame, the newest frame's pixel whose vector
     /// lands on it (nearest depth winning, ties to the lowest index, as in
     /// the splats), kept only where that pixel is the previous pixel's own
@@ -438,6 +484,75 @@ impl Model<'_> {
         ]
     }
 
+    /// Where each sample at p lands in phase t before rounding: the newest
+    /// frame's along its vector by 1 - t, the previous frame's by
+    /// `previous_shift`.
+    fn exact_landings(&self, p: Point, sources: Sources, t: f32) -> [[f32; 2]; 2] {
+        let [(_, vc, _), _] = sources;
+        let vp = self.previous_shift(self.lin(p), t);
+        let s = 1.0 - t;
+        [
+            [p[0] as f32 + vc[0] * s, p[1] as f32 + vc[1] * s],
+            [p[0] as f32 + vp[0], p[1] as f32 + vp[1]],
+        ]
+    }
+
+    /// The marks of a surface stretched between frames: the pixels it left
+    /// bare between two neighbouring samples (`pairAt` in interp.metal).
+    /// For p and its right and its lower neighbour n, both shown in phase t
+    /// in one plane, one surface (`same_surface`), their game vectors within
+    /// FOOT_VECTOR and their landings 2 to FOOT_MAX pixels apart, marks
+    /// FOOT_STEPS - 1 points along the segment between the exact landings,
+    /// each rounded as `land`.
+    fn footprints(&self, p: Point, t: f32) -> Vec<Mark> {
+        let mut marks = Vec::new();
+        let sp = self.sources(p);
+        let (lp, xp) = (self.landings(p, sp, t), self.exact_landings(p, sp, t));
+        for n in [offset(p, 1, 0), offset(p, 0, 1)] {
+            if !self.inside(n) {
+                continue;
+            }
+            let sn = self.sources(n);
+            let (ln, xn) = (self.landings(n, sn, t), self.exact_landings(n, sn, t));
+            for plane in 0..2 {
+                let (Some((qa, za)), Some((qb, zb))) = (lp[plane], ln[plane]) else {
+                    continue;
+                };
+                let (za, zb) = (f32::from_bits(za), f32::from_bits(zb));
+                let (va, vb) = (sp[plane].1, sn[plane].1);
+                let dv = [va[0] - vb[0], va[1] - vb[1]];
+                let span = (qb[0] - qa[0]).abs().max((qb[1] - qa[1]).abs());
+                if span <= 1
+                    || span > FOOT_MAX
+                    || !same_surface(za, zb)
+                    || dv[0].mul_add(dv[0], dv[1] * dv[1]) > FOOT_VECTOR * FOOT_VECTOR
+                {
+                    continue;
+                }
+                let (a, b) = (xp[plane], xn[plane]);
+                for k in 1..FOOT_STEPS {
+                    let f = k as f32 / FOOT_STEPS as f32;
+                    let along =
+                        |i: usize| ((b[i] - a[i]).mul_add(f, a[i]) + HALF_PIXEL).floor() as i32;
+                    let q = [along(0), along(1)];
+                    if !self.inside(q) {
+                        continue;
+                    }
+                    let z = (zb - za).mul_add(f, za);
+                    let end = if f < HALFWAY { p } else { n };
+                    marks.push(Mark {
+                        plane,
+                        at: q,
+                        key: z.to_bits() | FOOT_BIT,
+                        end: self.lin(end) as u32,
+                        ends: [(p, qa), (n, qb)],
+                    });
+                }
+            }
+        }
+        marks
+    }
+
     /// splat_depth then splat_index. Planes per phase: 0 from the newest
     /// frame, 1 from the previous one. The nearest depth wins (min on the
     /// depth's bits, which order as the depths do for non-negative depths).
@@ -473,6 +588,51 @@ impl Model<'_> {
             }
         }
         (best, index)
+    }
+
+    /// The footprint pass (`footprint` in interp.metal): a pixel no sample
+    /// landed on in a plane takes the nearest of the marks there, the lowest
+    /// nearer end's index among equals, of the pairs it finds through the
+    /// real winners within FOOT_REACH of it. A pair counts through an end
+    /// that is the real winner of the pixel it landed on, so a pair both of
+    /// whose ends a nearer surface covers leaves its pixels to the fill. Each
+    /// pixel reads only real landings and writes only itself.
+    fn footprint(&self, best: &mut [Planes], index: &mut [Planes]) {
+        let real = index.to_vec();
+        for (i, &t) in self.args.t.iter().enumerate() {
+            for plane in 0..2 {
+                for q in self.points() {
+                    let at = self.lin(q);
+                    if best[i][plane][at] != EMPTY {
+                        continue;
+                    }
+                    let mut nearest: Option<(u32, u32)> = None;
+                    for j in -FOOT_REACH..=FOOT_REACH {
+                        for k in -FOOT_REACH..=FOOT_REACH {
+                            let w = offset(q, k, j);
+                            if !self.inside(w) || real[i][plane][self.lin(w)] == EMPTY {
+                                continue;
+                            }
+                            let s = self.point(real[i][plane][self.lin(w)]);
+                            for from in [s, offset(s, -1, 0), offset(s, 0, -1)] {
+                                if !self.inside(from) {
+                                    continue;
+                                }
+                                for m in self.footprints(from, t) {
+                                    if m.plane == plane && m.at == q && m.ends.contains(&(s, w)) {
+                                        let found = (m.key, m.end);
+                                        nearest = Some(nearest.map_or(found, |n| n.min(found)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some((key, end)) = nearest {
+                        (best[i][plane][at], index[i][plane][at]) = (key, end);
+                    }
+                }
+            }
+        }
     }
 
     /// `gather`: the colour of source pixel `winner` (of the newest frame,
@@ -715,12 +875,25 @@ impl Model<'_> {
                 if !hc && !hp {
                     continue;
                 }
-                let (dc, dp) = (f32::from_bits(bc), f32::from_bits(bp));
+                let (dc, dp) = (
+                    f32::from_bits(bc & !FOOT_BIT),
+                    f32::from_bits(bp & !FOOT_BIT),
+                );
+                let (fc, fp) = (hc && bc & FOOT_BIT != 0, hp && bp & FOOT_BIT != 0);
                 let (ic, ip) = (index[i][0][q], index[i][1][q]);
                 let same = hp && hc && (dp - dc).abs() <= self.args.depth_tolerance * dp.max(dc);
+                // A footprint from the frame farther in time yields to the
+                // other frame's real landing of another surface.
+                let previous = if fp && !fc && t >= HALFWAY {
+                    false
+                } else if fc && !fp && t <= HALFWAY {
+                    true
+                } else {
+                    dp < dc
+                };
                 let (taken, d, source) = if same {
                     ([ic, ip], dp.min(dc), Source::Blend)
-                } else if hp && (!hc || dp < dc) {
+                } else if hp && (!hc || previous) {
                     ([EMPTY, ip], dp, Source::Previous)
                 } else {
                     ([ic, EMPTY], dc, Source::Current)
@@ -1054,6 +1227,252 @@ mod tests {
         // a 5 % share allows 0.025 of it.
         assert!(same_surface(0.5, 0.52));
         assert!(!same_surface(0.5, 0.53));
+    }
+
+    #[test]
+    fn the_footprint_spans_landings_2_to_foot_max_apart() {
+        // Previous pixels 1 and 2 of row 2 are one surface standing still in
+        // their frame; the newest frame shows them a row down at 1 and 2 + d,
+        // so in second order at t = 1 their landings lie d + 1 apart in row 3.
+        let spans = |d: i32| {
+            let mut previous = flat([0, 0, 0, OPAQUE], FAR);
+            let mut current = flat([0, 0, 0, OPAQUE], FAR);
+            for (x, to) in [(1, 1), (2, 2 + d)] {
+                previous.depth[at(x, 2)] = NEAR;
+                current.depth[at(to, 3)] = NEAR;
+                current.motion[at(to, 3)] = [(x - to) as f32, -1.0];
+            }
+            let args = Args {
+                prev_step: 1.0,
+                ..args(&[1.0])
+            };
+            let model = Model::new(&args, &previous, &current);
+            model
+                .footprints([1, 2], 1.0)
+                .iter()
+                .filter(|m| m.plane == 1)
+                .map(|m| {
+                    assert_eq!(m.at[1], 3, "{m:?}");
+                    m.at[0]
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans(0), []);
+        assert!(spans(1).contains(&2), "{:?}", spans(1));
+        assert!((2..=4).all(|x| spans(3).contains(&x)), "{:?}", spans(3));
+        assert_eq!(spans(4), []);
+    }
+
+    /// The footprint marks at the midpoint from the first of two newest
+    /// pixels of one surface (the rest far), each with its game vector: plane,
+    /// pixel, key and nearer end.
+    fn foot_marks(pair: [Point; 2], vectors: [[f32; 2]; 2]) -> Vec<(usize, Point, u32, u32)> {
+        let previous = flat([0, 0, 0, OPAQUE], FAR);
+        let mut current = flat([0, 0, 0, OPAQUE], FAR);
+        for (q, v) in pair.into_iter().zip(vectors) {
+            current.depth[at(q[0], q[1])] = NEAR;
+            current.motion[at(q[0], q[1])] = v;
+        }
+        let args = args(&[HALFWAY]);
+        Model::new(&args, &previous, &current)
+            .footprints(pair[0], HALFWAY)
+            .iter()
+            .map(|m| (m.plane, m.at, m.key, m.end))
+            .collect()
+    }
+
+    #[test]
+    fn the_footprint_marks_its_span_with_the_nearer_end() {
+        // At the midpoint the pixels land at (0.375, 2.75) and (1.625,
+        // 2.75): rounded 2 apart, so the pixel between takes every point.
+        let marks = foot_marks([[1, 2], [2, 2]], [[-1.25, 1.5], [-0.75, 1.5]]);
+        let key = NEAR.to_bits() | FOOT_BIT;
+        let (p, n) = (at(1, 2) as u32, at(2, 2) as u32);
+        let ends = [p, p, p, n, n, n, n];
+        let expected: Vec<_> = ends.iter().map(|&end| (0, [1, 3], key, end)).collect();
+        assert_eq!(marks, expected);
+    }
+
+    #[test]
+    fn the_footprint_spans_only_neighbours_whose_vectors_agree() {
+        // Each pair lands 2 apart; their vectors differ by 0.5 or 0.625 px.
+        let spanned = |pair, a: f32, b: f32, axis: usize| {
+            let mut vectors = [[0.0; 2]; 2];
+            (vectors[0][axis], vectors[1][axis]) = (a, b);
+            !foot_marks(pair, vectors).is_empty()
+        };
+        assert!(spanned([[1, 2], [2, 2]], -1.25, -0.75, 0));
+        assert!(!spanned([[1, 2], [2, 2]], -1.25, -0.625, 0));
+        assert!(spanned([[1, 1], [1, 2]], -1.25, -0.75, 1));
+        assert!(!spanned([[1, 1], [1, 2]], -1.25, -0.625, 1));
+    }
+
+    /// A vector that carries a sample off the 9x5 frame in every phase.
+    const AWAY: [f32; 2] = [100.0, 0.0];
+
+    /// The planes of the first phase after the footprint pass, the pixels in
+    /// `covered` (plane, pixel) first given another source's real landing, as
+    /// a nearer surface's would.
+    fn footprinted(
+        previous: &Frame,
+        current: &Frame,
+        args: &Args<'_>,
+        covered: &[(usize, Point)],
+    ) -> (Planes, Planes) {
+        let model = Model::new(args, previous, current);
+        let (mut best, mut index) = model.splat();
+        for &(plane, w) in covered {
+            index[0][plane][model.lin(w)] = at(W as i32 - 1, H as i32 - 1) as u32;
+        }
+        model.footprint(&mut best, &mut index);
+        (best.swap_remove(0), index.swap_remove(0))
+    }
+
+    #[test]
+    fn a_bare_pixel_takes_the_footprint_of_a_pair_either_end_won() {
+        // The pair of `the_footprint_marks_its_span_with_the_nearer_end`,
+        // landing at (0, 3) and (2, 3); every other newest pixel moves away,
+        // so (1, 3) is bare in the newest frame's plane.
+        let previous = flat([0, 0, 0, OPAQUE], FAR);
+        let mut current = flat([0, 0, 0, OPAQUE], FAR);
+        current.motion.fill(AWAY);
+        for (x, v) in [(1, -1.25), (2, -0.75)] {
+            current.depth[at(x, 2)] = NEAR;
+            current.motion[at(x, 2)] = [v, 1.5];
+        }
+        let args = args(&[HALFWAY]);
+        let bare = at(1, 3);
+        let footprint = |covered: &[Point]| {
+            let covered: Vec<_> = covered.iter().map(|&w| (0, w)).collect();
+            let (best, index) = footprinted(&previous, &current, &args, &covered);
+            (best[0][bare], index[0][bare])
+        };
+        let found = (NEAR.to_bits() | FOOT_BIT, at(1, 2) as u32);
+        assert_eq!(footprint(&[]), found);
+        assert_eq!(footprint(&[[0, 3]]), found);
+        assert_eq!(footprint(&[[2, 3]]), found);
+        assert_eq!(footprint(&[[0, 3], [2, 3]]), (EMPTY, EMPTY));
+    }
+
+    #[test]
+    fn a_bare_pixel_finds_a_pair_through_its_lower_end() {
+        // The pair above turned on its side: the newest pixels (2, 1) and
+        // (2, 2) land at (3, 0) and (3, 2), and (3, 1) between is bare. With
+        // the upper landing covered, only the lower end's winner leads to it.
+        let previous = flat([0, 0, 0, OPAQUE], FAR);
+        let mut current = flat([0, 0, 0, OPAQUE], FAR);
+        current.motion.fill(AWAY);
+        for (y, v) in [(1, -1.25), (2, -0.75)] {
+            current.depth[at(2, y)] = NEAR;
+            current.motion[at(2, y)] = [1.5, v];
+        }
+        let (best, index) = footprinted(&previous, &current, &args(&[HALFWAY]), &[(0, [3, 0])]);
+        let bare = at(3, 1);
+        assert_eq!(
+            (best[0][bare], index[0][bare]),
+            (NEAR.to_bits() | FOOT_BIT, at(2, 1) as u32)
+        );
+    }
+
+    #[test]
+    fn a_footprint_s_key_runs_between_its_ends_exact_landings() {
+        // The previous pixels 1 and 2 of row 2 land exactly at (1, 3) and
+        // (5, 3) at t = 1, as in the test below, but the second lies a little
+        // farther, still one surface. Marks fall every half pixel from x = 1:
+        // the nearest on each bare pixel is its first, at a share f of the
+        // way, with the key that far between the ends' and the end it is
+        // nearer to.
+        let far_end = NEAR + 0.01;
+        let mut previous = flat([0, 0, 0, OPAQUE], FAR);
+        let mut current = flat([0, 0, 0, OPAQUE], FAR);
+        previous.motion.fill(AWAY);
+        current.motion.fill([-AWAY[0], AWAY[1]]);
+        for (x, to, depth) in [(1, 1, NEAR), (2, 5, far_end)] {
+            previous.depth[at(x, 2)] = depth;
+            previous.motion[at(x, 2)] = [0.0, 0.0];
+            current.depth[at(to, 3)] = depth;
+            current.motion[at(to, 3)] = [(x - to) as f32, -1.0];
+        }
+        let args = Args {
+            prev_step: 1.0,
+            ..args(&[1.0])
+        };
+        let (best, index) = footprinted(&previous, &current, &args, &[]);
+        for (x, f, end) in [(2, 0.125, 1), (3, 0.375, 1), (4, 0.625, 2)] {
+            let key = (far_end - NEAR).mul_add(f, NEAR).to_bits() | FOOT_BIT;
+            assert_eq!(
+                (best[1][at(x, 3)], index[1][at(x, 3)]),
+                (key, at(end, 2) as u32),
+                "pixel ({x}, 3)"
+            );
+        }
+    }
+
+    #[test]
+    fn the_footprint_pass_looks_foot_reach_pixels_around_a_bare_pixel() {
+        // The previous pixels 1 and 2 of row 2, one surface, are 4 apart in
+        // the newest frame's row 3, so in second order at t = 1 they land at
+        // (1, 3) and (5, 3) and mark 2 to 4 between; the rest moves away.
+        let mut previous = flat([0, 0, 0, OPAQUE], FAR);
+        let mut current = flat([0, 0, 0, OPAQUE], FAR);
+        previous.motion.fill(AWAY);
+        current.motion.fill([-AWAY[0], AWAY[1]]);
+        for (x, to) in [(1, 1), (2, 5)] {
+            previous.depth[at(x, 2)] = NEAR;
+            previous.motion[at(x, 2)] = [0.0, 0.0];
+            current.depth[at(to, 3)] = NEAR;
+            current.motion[at(to, 3)] = [(x - to) as f32, -1.0];
+        }
+        let args = Args {
+            prev_step: 1.0,
+            ..args(&[1.0])
+        };
+        let filled = |covered: &[(usize, Point)]| {
+            let (best, _) = footprinted(&previous, &current, &args, covered);
+            (2..=4)
+                .filter(|&x| best[1][at(x, 3)] != EMPTY)
+                .collect::<Vec<_>>()
+        };
+        // The middle lies FOOT_REACH from both ends; with the farther end
+        // covered, (4, 3) lies past FOOT_REACH from the only winner.
+        assert_eq!(filled(&[]), [2, 3, 4]);
+        assert_eq!(filled(&[(1, [5, 3])]), [2, 3]);
+    }
+
+    #[test]
+    fn the_footprint_s_reach_and_span_are_the_kernel_s() {
+        // The model's tests pin what FOOT_MAX and FOOT_REACH do; the GPU
+        // scenes do not make spans past 2, so the kernel's are pinned here.
+        let source = include_str!("../../shaders/interp.metal");
+        assert!(source.contains(&format!("constant int kFootMax = {FOOT_MAX};")));
+        assert_eq!(FOOT_REACH, FOOT_MAX / 2);
+        assert!(source.contains("constant int kFootReach = kFootMax / 2;"));
+    }
+
+    #[test]
+    fn a_footprint_yields_only_from_the_frame_farther_in_time() {
+        // One pixel holds a nearer footprint from one frame and a farther
+        // real landing from the other. The footprint yields from the
+        // midpoint on when it is the previous frame's, up to the midpoint
+        // when it is the newest frame's.
+        let (previous, current) = (flat([0, 0, 0, OPAQUE], FAR), flat([0, 0, 0, OPAQUE], FAR));
+        let ts = [0.25, 0.5, 0.75];
+        let args = args(&ts);
+        let model = Model::new(&args, &previous, &current);
+        let n = model.pixels();
+        let sources = |foot_plane: usize| {
+            let (near, far) = (0.2_f32.to_bits() | FOOT_BIT, 0.8_f32.to_bits());
+            let mut best: Planes = [vec![EMPTY; n], vec![EMPTY; n]];
+            best[foot_plane][0] = near;
+            best[1 - foot_plane][0] = far;
+            let mut index: Planes = [vec![EMPTY; n], vec![EMPTY; n]];
+            (index[0][0], index[1][0]) = (0, 0);
+            let (phases, ..) = model.resolve(&vec![best; ts.len()], &vec![index; ts.len()]);
+            phases.iter().map(|p| p.source[0]).collect::<Vec<_>>()
+        };
+        use Source::{Current, Previous};
+        assert_eq!(sources(1), [Previous, Current, Current]);
+        assert_eq!(sources(0), [Previous, Previous, Current]);
     }
 
     #[test]
@@ -2435,6 +2854,8 @@ mod tests {
         /// A bad vector to the frame before: weighted -1/24 at the midpoint
         /// with the real times, it would move a sample 10 px, past the cap.
         const BAD: f32 = 240.0;
+        /// Red steps from one column of the square to the next.
+        const STRIPE: i32 = 4;
         /// Blue: the square's own channel, by which its pixels are told.
         const BLUE: u8 = 255;
 
@@ -2461,7 +2882,7 @@ mod tests {
             for y in Y0..Y0 + SIDE {
                 for x in x0..x0 + SIDE {
                     // Stripes show a misplaced sample.
-                    f.colour[at(x, y)] = [(60 + 4 * (x - x0)) as u8, 0, BLUE, OPAQUE];
+                    f.colour[at(x, y)] = [(60 + STRIPE * (x - x0)) as u8, 0, BLUE, OPAQUE];
                     f.depth[at(x, y)] = NEAR;
                     f.motion[at(x, y)] = [-SPEED * back, 0.0];
                 }
@@ -2548,6 +2969,29 @@ mod tests {
             // Swapped, each would lie the square's 2 px apart off its place.
             assert_eq!(off_at(&phases[1], t[0]).1, 2);
             assert_eq!(off_at(&phases[0], t[1]).1, 2);
+        }
+
+        #[test]
+        fn a_surface_moved_by_half_pixels_leaves_no_holes() {
+            // At 1/4 and 3/4 the square has moved 1.5 and 4.5 px: landings
+            // rounded half to even pair up and leave every other column bare.
+            let t = [0.25, 0.75];
+            let args = Args {
+                width: W,
+                height: H,
+                t: &t,
+                depth_tolerance: crate::mfg::DEPTH_TOLERANCE,
+                motion_scale: [1.0, 1.0],
+                depth_inverted: false,
+                prev_step: 0.0,
+            };
+            let phases = generate(&frame(0.0, 1.0), &frame(1.0, 1.0), None, &args);
+            for (phase, &t) in phases.iter().zip(&t) {
+                // The true frame's square sits at its place rounded, half a
+                // pixel off: half a stripe's step.
+                let (error, _) = off_at(phase, t);
+                assert!(i32::from(error) <= STRIPE / 2, "{t}: {error}");
+            }
         }
 
         #[test]

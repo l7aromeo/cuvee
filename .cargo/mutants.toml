@@ -80,4 +80,8 @@ exclude_re = [
     # nearer one is never at the same depth as the other: `<` and `<=`
     # choose alike.
     ''': replace < with <= in Model<'_>::resolve$''',
+    # A footprint's key lies between two keys of 0 to 1, whose bits are at
+    # most 0x3F80_0000, so FOOT_BIT is never set in it: setting the bit and
+    # flipping it give the same mark.
+    ''': replace \| with \^ in Model<'_>::footprints$''',
 ]

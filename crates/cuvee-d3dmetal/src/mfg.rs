@@ -42,7 +42,8 @@ pub const MAX_PHASES: usize = 3;
 pub const MOST_PHASES: usize = MAX_PHASES + 1;
 /// Most runs of the kernels one generate takes.
 pub const MOST_RUNS: usize = MOST_PHASES.div_ceil(MAX_PHASES);
-/// Threads per group in each direction the kernels are dispatched with.
+/// Threads per group in each direction the kernels are dispatched with; the
+/// footprint pass lists a group's bare pixels over this square (`kTile`).
 pub const GROUP: u32 = 8;
 /// Relative depth gap under which two candidates are the same surface:
 /// smaller splits one surface where its depth is noisy, larger merges a
@@ -143,6 +144,10 @@ pub enum Pass {
     SplatDepth,
     /// The same landings: the winning source pixel writes its index.
     SplatIndex,
+    /// Gives each pixel no sample landed on in a plane the surface its
+    /// neighbouring samples stretched over it, found through the real
+    /// winners around it.
+    Footprint,
     /// Blends or picks per phase and writes the phase's colour, each
     /// candidate's read where its vector lands it exactly.
     Resolve,
@@ -172,7 +177,7 @@ pub enum Pass {
 
 impl Pass {
     /// Every pass, in order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::ReadDepth,
         Self::Upsample,
         Self::UpsampleDepth,
@@ -187,6 +192,7 @@ impl Pass {
         Self::InvertIndex,
         Self::SplatDepth,
         Self::SplatIndex,
+        Self::Footprint,
         Self::Resolve,
         Self::Fill,
         Self::Composite,
@@ -196,13 +202,14 @@ impl Pass {
 
     /// The passes that make the phases with a UI layer, in order, the
     /// planes' first emptying included; the schedule drops it afterwards.
-    pub const WITH_UI: [Self; 9] = [
+    pub const WITH_UI: [Self; 10] = [
         Self::Clear,
         Self::NearRows,
         Self::InvertDepth,
         Self::InvertIndex,
         Self::SplatDepth,
         Self::SplatIndex,
+        Self::Footprint,
         Self::Resolve,
         Self::Fill,
         Self::Composite,
@@ -211,7 +218,7 @@ impl Pass {
     /// The same without one: the HUD finder first, its first emptying
     /// included, then as `WITH_UI` without the composite: the fill lays the
     /// HUD found.
-    pub const FINDING_HUD: [Self; 13] = [
+    pub const FINDING_HUD: [Self; 14] = [
         Self::HudClear,
         Self::HudLook,
         Self::HudEvidence,
@@ -223,6 +230,7 @@ impl Pass {
         Self::InvertIndex,
         Self::SplatDepth,
         Self::SplatIndex,
+        Self::Footprint,
         Self::Resolve,
         Self::Fill,
     ];
@@ -231,7 +239,7 @@ impl Pass {
     /// emptying, the HUD finder's, the miss test's rows and the chain's. A pass list starts with
     /// these, so a later run of phases in the same generate runs the rest
     /// only: the HUD finder's evidence counts each frame once, and the chain
-    /// splat_depth left stands for the later run.
+    /// invert_index left stands for the later run.
     pub fn once_a_frame(self) -> bool {
         matches!(
             self,
@@ -261,6 +269,7 @@ impl Pass {
             Self::InvertIndex => "invert_index",
             Self::SplatDepth => "splat_depth",
             Self::SplatIndex => "splat_index",
+            Self::Footprint => "footprint",
             Self::Resolve => "resolve",
             Self::Fill => "fill",
             Self::Composite => "composite",
@@ -431,6 +440,7 @@ mod tests {
                 "invert_index",
                 "splat_depth",
                 "splat_index",
+                "footprint",
                 "resolve",
                 "fill",
                 "composite",
@@ -502,5 +512,11 @@ mod tests {
         assert!(SOURCE.contains(&format!("constant int kGroup = {GROUP};")));
         assert!(SOURCE.contains("struct Args {\n    float t0, t1, t2;"));
         assert!(SOURCE.contains(&format!("static_assert(sizeof(Args) == {ARGS_WORDS} * 4,")));
+    }
+
+    #[test]
+    fn the_footprint_tile_is_the_dispatch_group() {
+        assert!(SOURCE.contains(&format!("constant uint kTile = {GROUP};")));
+        assert!(SOURCE.contains(&format!("constant uint kMaxPhases = {MAX_PHASES};")));
     }
 }

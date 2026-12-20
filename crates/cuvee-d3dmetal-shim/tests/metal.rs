@@ -65,7 +65,7 @@ const WAIT_MS: u64 = 10_000;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// What a case draws: one of the shared scenes, or [`rules`].
+/// What a case draws: one of the shared scenes, [`rules`] or [`stretch`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Picture {
     Scene(Scene),
@@ -87,6 +87,8 @@ enum Picture {
     /// A block that speeds up and turns over a still background, so that
     /// its samples curve through the frame before (`turn`).
     Turn,
+    /// A surface stretching by the footprint's vector limit (`stretch`).
+    Stretch,
 }
 
 impl Picture {
@@ -101,6 +103,7 @@ impl Picture {
             Self::SoftShadow => "soft-shadowed UI over a pan, fading",
             Self::SoftShadowStill => "soft-shadowed UI over a still camera",
             Self::Turn => "turning block",
+            Self::Stretch => "stretch",
         }
     }
 
@@ -119,6 +122,7 @@ impl Picture {
                 frame
             }
             Self::Turn => turn(width, height, k),
+            Self::Stretch => stretch(width, height),
         }
     }
 
@@ -130,6 +134,7 @@ impl Picture {
             Self::Reveal | Self::Hud | Self::HudGone | Self::HudBlink | Self::Turn => None,
             Self::SoftShadow => Some(soft_shadow(width, height, SHADOW_FADE[k as usize])),
             Self::SoftShadowStill => Some(soft_shadow(width, height, 1.0)),
+            Self::Stretch => None,
         }
     }
 }
@@ -518,6 +523,61 @@ fn hud_gone(width: u32, height: u32, k: u32) -> SceneFrame {
             for x in xs.clone() {
                 frame.colour[(y * width + x) as usize] = *colour;
             }
+        }
+    }
+    frame
+}
+
+/// Columns of the stretch picture's band that stretches to the right, and
+/// its rows.
+const STRETCH_COLUMNS: std::ops::Range<u32> = 20..52;
+const STRETCH_ROWS: std::ops::Range<u32> = 30..40;
+/// Columns and rows of its band that stretches downwards.
+const TALL_COLUMNS: std::ops::Range<u32> = 70..80;
+const TALL_ROWS: std::ops::Range<u32> = 30..62;
+/// A still post nearer than the bands across each, the wide band's columns
+/// and the tall band's rows: it covers some band samples' landings, so that
+/// some pairs keep only one end that won, and some none.
+const POST_COLUMNS: std::ops::Range<u32> = 36..39;
+const POST_ROWS: std::ops::Range<u32> = 46..49;
+/// How much more each column of the band moves than the one before, in
+/// pixels: the footprint's vector limit exactly, which it still spans.
+const STRETCH_STEP: f32 = 0.5;
+
+/// A picture for the footprint's vector limit: two near bands before a
+/// still background, one stretching to the right, each column's vector
+/// STRETCH_STEP longer than its left neighbour's, the other downwards, row by
+/// row, so neighbouring landings drift 2 px apart between rounded pixels in
+/// some phases along either axis. A post stands across each band.
+fn stretch(width: u32, height: u32) -> SceneFrame {
+    let mut frame = SceneFrame::default();
+    for y in 0..height {
+        for x in 0..width {
+            let mut wide = STRETCH_COLUMNS.contains(&x) && STRETCH_ROWS.contains(&y);
+            let mut tall = TALL_COLUMNS.contains(&x) && TALL_ROWS.contains(&y);
+            let post = (wide && POST_COLUMNS.contains(&x)) || (tall && POST_ROWS.contains(&y));
+            (wide, tall) = (wide && !post, tall && !post);
+            let band = wide || tall;
+            frame.depth.push(if post {
+                0.1
+            } else if band {
+                0.3
+            } else {
+                0.9
+            });
+            frame.colour.push([
+                (x * 7 % 256) as u8,
+                (y * 5 % 256) as u8,
+                if band { 200 } else { 40 },
+                255,
+            ]);
+            frame.motion.push(if wide {
+                [STRETCH_STEP * (x - STRETCH_COLUMNS.start) as f32, 0.0]
+            } else if tall {
+                [0.0, STRETCH_STEP * (y - TALL_ROWS.start) as f32]
+            } else {
+                [0.0, 0.0]
+            });
         }
     }
     frame
@@ -1058,6 +1118,8 @@ fn cases() -> Vec<Case> {
         composited_ui: true,
         ..plain(Picture::SoftShadow, SIZES[1])
     });
+    // A surface stretching by the footprint's vector limit.
+    cases.push(plain(Picture::Stretch, SIZES[1]));
     cases
 }
 
