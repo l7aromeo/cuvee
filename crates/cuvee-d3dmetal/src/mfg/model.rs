@@ -1379,7 +1379,7 @@ mod tests {
         // line at t = 3/4, and land them at 4.3125 and 5.6875, which round
         // 2 apart.
         let marks = curved_marks([0.0, 0.5], [Some(([5, 2], -2.0)), Some(([6, 2], -2.5))]);
-        assert!(marks.contains(&[5, 2]), "{marks:?}");
+        assert_eq!(marks, [[5, 2]; 3]);
     }
 
     #[test]
@@ -1397,6 +1397,91 @@ mod tests {
         // vectors' half pixel carries on part the same way.
         assert_eq!(
             curved_marks([0.0, 0.5], [Some(([5, 2], -2.0)), Some(([7, 2], -3.0))]),
+            [] as [Point; 0]
+        );
+    }
+
+    #[test]
+    fn the_footprint_marks_a_previous_span_where_its_ends_land() {
+        // Previous pixels 1 and 2 of row 1, one surface, moving 1.75 and 2
+        // px right and 2 down: at t = 1/4, first order, they land at
+        // (1.4375, 1.5) and (2.5, 1.5), which round 2 apart, and every mark
+        // lies at (2, 2).
+        let mut previous = flat([0, 0, 0, OPAQUE], FAR);
+        let current = flat([0, 0, 0, OPAQUE], FAR);
+        for (x, v) in [(1, 1.75), (2, 2.0)] {
+            previous.depth[at(x, 1)] = NEAR;
+            previous.motion[at(x, 1)] = [-v, -2.0];
+        }
+        let args = args(&[0.25]);
+        let marks: Vec<_> = Model::new(&args, &previous, &current)
+            .footprints([1, 1], 0.25)
+            .iter()
+            .filter(|m| m.plane == 1)
+            .map(|m| m.at)
+            .collect();
+        assert_eq!(marks, [[2, 2]; 3]);
+    }
+
+    /// The pixels the footprint marks in the previous frame's plane at
+    /// t = 1/4, the frame before 1/2 an interval back, between previous
+    /// pixels (1, 2) and (2, 2), one surface, each with its vertical
+    /// vector in its frame (`back`) and its place in the newest frame: the
+    /// newest pixel it became and that pixel's vector reversed (`ahead`).
+    /// There each lands ahead / 8 from its vector's line, exactly, whatever
+    /// its own vector.
+    fn chained_marks(chain: [(Point, [f32; 2], f32); 2]) -> Vec<Point> {
+        let mut previous = flat([0, 0, 0, OPAQUE], FAR);
+        let mut current = flat([0, 0, 0, OPAQUE], FAR);
+        for (x, (c, ahead, back)) in [1, 2].into_iter().zip(chain) {
+            previous.depth[at(x, 2)] = NEAR;
+            previous.motion[at(x, 2)] = [0.0, back];
+            current.depth[at(c[0], c[1])] = NEAR;
+            current.motion[at(c[0], c[1])] = [-ahead[0], -ahead[1]];
+        }
+        let args = Args {
+            prev_step: 0.5,
+            ..args(&[0.25])
+        };
+        let model = Model::new(&args, &previous, &current);
+        assert_eq!(
+            [1, 2].map(|x| model.chain[at(x, 2)]),
+            chain.map(|(c, _, _)| at(c[0], c[1]) as u32)
+        );
+        model
+            .footprints([1, 2], 0.25)
+            .iter()
+            .filter(|m| m.plane == 1)
+            .map(|m| m.at)
+            .collect()
+    }
+
+    #[test]
+    fn the_deviation_gate_holds_at_a_quarter_pixel_on_both_axes() {
+        // The left sample is 3.5 px right and 2 down in the newest frame, so
+        // it lands at (1.4375, 2.25); the right one's place decides.
+        let left = ([4, 4], [3.5, 2.0], 0.0);
+        // 4.5 right, 1 down: deviations 1/8 apart on each axis; it lands at
+        // (2.5625, 2.125), 2 from the left one, and the pixel between takes
+        // every mark.
+        assert_eq!(
+            chained_marks([left, ([6, 3], [4.5, 1.0], 0.0)]),
+            [[2, 2]; 3]
+        );
+        // The same with the right one's vector half a pixel up: its curve,
+        // and so its deviation, are as before; it lands at (2.5625, 2).
+        assert_eq!(
+            chained_marks([left, ([6, 3], [4.5, 1.0], 0.5)]),
+            [[2, 2]; 3]
+        );
+        // 5.5 right, 2 down: a quarter pixel apart, the gate's limit.
+        assert_eq!(
+            chained_marks([left, ([7, 4], [5.5, 2.0], 0.0)]),
+            [[2, 2]; 3]
+        );
+        // 5.75 right: past it, though it still lands 2 away.
+        assert_eq!(
+            chained_marks([left, ([8, 4], [5.75, 2.0], 0.0)]),
             [] as [Point; 0]
         );
     }
@@ -1446,6 +1531,16 @@ mod tests {
         assert_eq!(footprint(&[[0, 3]]), found);
         assert_eq!(footprint(&[[2, 3]]), found);
         assert_eq!(footprint(&[[0, 3], [2, 3]]), (EMPTY, EMPTY));
+        // No other pixel of the plane takes a mark: the winners' other
+        // neighbours are bare too, and none lies between this pair's ends.
+        let (best, _) = footprinted(&previous, &current, &args, &[]);
+        for y in 0..H as i32 {
+            for x in 0..W as i32 {
+                if ![[0, 3], [1, 3], [2, 3]].contains(&[x, y]) {
+                    assert_eq!(best[0][at(x, y)], EMPTY, "({x}, {y})");
+                }
+            }
+        }
     }
 
     #[test]
