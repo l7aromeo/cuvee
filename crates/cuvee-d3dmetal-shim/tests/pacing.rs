@@ -531,3 +531,248 @@ fn a_mode_pacing_does_not_know_is_told_and_paced() {
         "{lines:#?}"
     );
 }
+
+/// How long a commit's GPU times may take to come back.
+const GPU_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Commits one empty Metal 4 command buffer on `queue` and waits for it.
+fn commit_four(
+    device: &ProtocolObject<dyn MTLDevice>,
+    queue: &ProtocolObject<dyn MTL4CommandQueue>,
+) {
+    use objc2_metal::{MTL4CommandBuffer, MTLSharedEvent};
+    let (Some(allocator), Some(buffer), Some(event)) = (
+        device.newCommandAllocator(),
+        device.newCommandBuffer(),
+        device.newSharedEvent(),
+    ) else {
+        panic!("no Metal 4 command buffer");
+    };
+    buffer.beginCommandBufferWithAllocator(&allocator);
+    buffer.endCommandBuffer();
+    let buffers = [std::ptr::NonNull::from(&*buffer)];
+    // SAFETY: one ended command buffer, alive for the call.
+    unsafe { queue.commit_count(std::ptr::NonNull::from(&buffers).cast(), 1) };
+    queue.signalEvent_value(ProtocolObject::from_ref(&*event), 1);
+    assert!(
+        event.waitUntilSignaledValue_timeoutMS(1, 5_000),
+        "the GPU did not finish"
+    );
+}
+
+/// Commits one empty command buffer on a classic queue and waits for it.
+fn commit_classic(device: &ProtocolObject<dyn MTLDevice>) {
+    use objc2_metal::{MTLCommandBuffer, MTLCommandQueue};
+    let Some(buffer) = device.newCommandQueue().and_then(|q| q.commandBuffer()) else {
+        panic!("no command buffer");
+    };
+    buffer.commit();
+    buffer.waitUntilCompleted();
+}
+
+/// Frame `frame`'s GPU times, once they came back.
+fn gpu_times(frame: u64) -> (Option<cuvee_d3dmetal::pacing::gpu::FrameGpu>, bool) {
+    let until = std::time::Instant::now() + GPU_WAIT;
+    loop {
+        let (gpu, waiting) = pacing::testing::gpu(frame);
+        if !waiting || std::time::Instant::now() > until {
+            return (gpu, waiting);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Both kinds of commit give a real frame its GPU times; pacing's own
+/// commits are no frame's work.
+#[test]
+fn commits_give_each_real_frame_its_gpu_times() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    start(Some("paced"));
+    let said = log::lines();
+    assert!(
+        said.iter()
+            .any(|l| l.contains("GPU times from commits of") && !l.contains("Metal 4 queue none")),
+        "{said:?}"
+    );
+    // Untimed until the game uses Reflex; the frame across the switch and
+    // the next may be only partly counted, so they get no times either.
+    autoreleasepool(|_| commit_four(&device, &queue));
+    pacing::testing::presented(0);
+    assert_eq!(gpu_times(0), (None, false), "a commit timed without Reflex");
+    autoreleasepool(|_| commit_four(&device, &queue));
+    pacing::testing::low_latency(true);
+    autoreleasepool(|_| commit_four(&device, &queue));
+    pacing::testing::presented(100);
+    autoreleasepool(|_| commit_four(&device, &queue));
+    pacing::testing::presented(101);
+    for frame in [100, 101] {
+        assert_eq!(
+            gpu_times(frame),
+            (None, false),
+            "frame {frame} after the switch timed"
+        );
+    }
+    autoreleasepool(|_| {
+        commit_classic(&device);
+        commit_four(&device, &queue);
+    });
+    pacing::testing::presented(1);
+    let (gpu, waiting) = gpu_times(1);
+    assert!(!waiting, "frame 1 still waits for its GPU times");
+    let Some(gpu) = gpu else {
+        panic!("frame 1 has no GPU times");
+    };
+    assert!(gpu.start > 0.0 && gpu.end >= gpu.start, "{gpu:?}");
+    assert!(
+        gpu.active >= 0.0 && gpu.active <= gpu.end - gpu.start,
+        "{gpu:?}"
+    );
+
+    autoreleasepool(|_| pacing::testing::own(|| commit_classic(&device)));
+    pacing::testing::presented(2);
+    assert_eq!(gpu_times(2), (None, false), "pacing's own commit counted");
+
+    autoreleasepool(|_| commit_four(&device, &queue));
+    pacing::testing::presented(3);
+    let (gpu, _) = gpu_times(3);
+    assert!(gpu.is_some_and(|g| g.frame_time.is_none()), "{gpu:?}");
+
+    // Switched off mid-frame: that frame and the next untimed, as the
+    // switch's; the one after has no timed buffer at all.
+    autoreleasepool(|_| commit_four(&device, &queue));
+    pacing::testing::low_latency(false);
+    for frame in 4..=6 {
+        autoreleasepool(|_| commit_four(&device, &queue));
+        pacing::testing::presented(frame);
+    }
+    for frame in [4, 5] {
+        assert_eq!(
+            gpu_times(frame),
+            (None, false),
+            "frame {frame} after the switch timed"
+        );
+    }
+    assert_eq!(
+        gpu_times(6),
+        (None, false),
+        "a commit timed after Reflex went off"
+    );
+}
+
+/// Commits timed each way by the cost check.
+const COST_COMMITS: usize = 20_000;
+/// What the wrapper may add to a commit while the game uses Reflex:
+/// seconds. Metal's own handler registration is the cost (measured +4.7 to
+/// +5.7 µs a Metal 4 commit, +2.5 to +2.8 classic); a marker per queue
+/// instead misses the frame's GPU start by up to 10 ms. About 8 commits a
+/// frame make some 45 µs, under 0.3 % of a 60 fps frame.
+const COST_BUDGET: f64 = 7e-6;
+/// What it may add while the game does not: a game without Reflex pays
+/// nothing (the owner's decision), only the check of a flag. Six ticks of
+/// the 41.67 ns clock, as the medians drift up to 0.17 µs between runs.
+const COST_OFF_BUDGET: f64 = 0.25e-6;
+
+/// The median time `commit` took over [`COST_COMMITS`] calls, each after
+/// `prepare` and before `finish`, which are not timed.
+fn median_commit(
+    mut prepare: impl FnMut(),
+    mut commit: impl FnMut(),
+    mut finish: impl FnMut(),
+) -> f64 {
+    let mut times: Vec<f64> = (0..COST_COMMITS)
+        .map(|_| {
+            prepare();
+            let before = std::time::Instant::now();
+            commit();
+            let took = before.elapsed().as_secs_f64();
+            finish();
+            took
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times
+        .get(COST_COMMITS / 2)
+        .copied()
+        .unwrap_or(f64::INFINITY)
+}
+
+/// The wrapper's cost per commit, Metal 4's and the classic queue's: the
+/// median commit with it less the median without, with Reflex off and on.
+#[test]
+#[ignore = "timed: run alone on a quiet Mac with `cargo nextest run --run-ignored only -E 'test(commit_wrapper)'`"]
+fn commit_wrapper_costs_nothing_without_reflex_and_its_budget_with() {
+    use objc2_metal::{
+        MTL4CommandAllocator, MTL4CommandBuffer, MTLCommandBuffer, MTLCommandQueue, MTLSharedEvent,
+    };
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (Some(allocator), Some(buffer), Some(event), Some(classic)) = (
+        device.newCommandAllocator(),
+        device.newCommandBuffer(),
+        device.newSharedEvent(),
+        device.newCommandQueue(),
+    ) else {
+        panic!("no Metal 4 command buffer");
+    };
+    let mut signalled = 0;
+    let mut four = || {
+        median_commit(
+            || {
+                buffer.beginCommandBufferWithAllocator(&allocator);
+                buffer.endCommandBuffer();
+            },
+            || {
+                let buffers = [std::ptr::NonNull::from(&*buffer)];
+                // SAFETY: one ended command buffer, alive for the call.
+                unsafe { queue.commit_count(std::ptr::NonNull::from(&buffers).cast(), 1) };
+            },
+            || {
+                signalled += 1;
+                queue.signalEvent_value(ProtocolObject::from_ref(&*event), signalled);
+                assert!(event.waitUntilSignaledValue_timeoutMS(signalled, 5_000));
+                allocator.reset();
+            },
+        )
+    };
+    let pending = std::cell::RefCell::new(None);
+    let old = || {
+        autoreleasepool(|_| {
+            median_commit(
+                || *pending.borrow_mut() = classic.commandBuffer(),
+                || {
+                    if let Some(buffer) = &*pending.borrow() {
+                        buffer.commit();
+                    }
+                },
+                || {
+                    if let Some(buffer) = pending.borrow_mut().take() {
+                        buffer.waitUntilCompleted();
+                    }
+                },
+            )
+        })
+    };
+    let (four_bare, old_bare) = (four(), old());
+    start(Some("paced"));
+    let (four_off, old_off) = (four(), old());
+    pacing::testing::low_latency(true);
+    let (four_on, old_on) = (four(), old());
+    let us = |t: f64| t * 1e6;
+    let said = format!(
+        "Metal 4 {:.2} µs bare, {:.2} wrapped with Reflex off, {:.2} on; classic {:.2}, {:.2}, {:.2}",
+        us(four_bare),
+        us(four_off),
+        us(four_on),
+        us(old_bare),
+        us(old_off),
+        us(old_on)
+    );
+    eprintln!("{said}");
+    assert!(four_off - four_bare < COST_OFF_BUDGET, "{said}");
+    assert!(old_off - old_bare < COST_OFF_BUDGET, "{said}");
+    assert!(four_on - four_bare < COST_BUDGET, "{said}");
+    assert!(old_on - old_bare < COST_BUDGET, "{said}");
+}

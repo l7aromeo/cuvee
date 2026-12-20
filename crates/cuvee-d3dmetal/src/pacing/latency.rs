@@ -5,13 +5,19 @@
 //! `QueryPerformanceCounter` divided by ten under Wine; NVIDIA's own
 //! sample reads the differences between them as microseconds. The driver's
 //! and the OS queue's times are not available and stay 0, as NVIDIA's
-//! header allows. The GPU's times are 0 until the GPU's work is measured.
+//! header allows. The GPU's times come from the frame's command buffers
+//! ([`gpu`](super::gpu)); a frame waits out of the report until they all
+//! completed, and one whose times are lost reports them as 0. They are
+//! measured only while the game uses Reflex (its low latency mode, or
+//! asking for this report), so frames before that, and the two across a
+//! switch, report them as 0 too.
 
 #[cfg(test)]
 mod tests;
 
 use std::collections::VecDeque;
 
+use super::gpu::{FrameGpu, Frames};
 use super::reflex::Kind;
 use crate::nvapi::{Refusal, check_version};
 
@@ -24,6 +30,10 @@ pub const REPORT_FRAMES: usize = 64;
 /// Frames begun and not yet presented that are kept: a game runs at most
 /// a few frames ahead of its presents.
 const MOST_OPEN: usize = 8;
+
+/// Frames presented and kept: a report's, and those whose GPU work may
+/// still be running (at most the frames a game has in flight).
+const MOST_DONE: usize = REPORT_FRAMES + MOST_OPEN;
 
 /// Microseconds in a second.
 const MICROS: f64 = 1e6;
@@ -89,7 +99,7 @@ impl Frame {
         })
     }
 
-    fn write(&self, report: &mut FrameReport) {
+    fn write(&self, gpu: Option<FrameGpu>, report: &mut FrameReport) {
         let us = |t: Option<f64>| t.map_or(0, |t| (t * MICROS) as u64);
         report.frame_id = self.id;
         report.input_sample_time = us(self.input_sample);
@@ -103,10 +113,12 @@ impl Frame {
         report.driver_end_time = 0;
         report.os_render_queue_start_time = 0;
         report.os_render_queue_end_time = 0;
-        report.gpu_render_start_time = 0;
-        report.gpu_render_end_time = 0;
-        report.gpu_active_render_time_us = 0;
-        report.gpu_frame_time_us = 0;
+        report.gpu_render_start_time = us(gpu.map(|g| g.start));
+        report.gpu_render_end_time = us(gpu.map(|g| g.end));
+        report.gpu_active_render_time_us = us(gpu.map(|g| g.active)).try_into().unwrap_or(u32::MAX);
+        report.gpu_frame_time_us = us(gpu.and_then(|g| g.frame_time))
+            .try_into()
+            .unwrap_or(u32::MAX);
     }
 }
 
@@ -115,7 +127,7 @@ impl Frame {
 pub struct Latency {
     /// Frames with markers and no `PRESENT_END` yet, oldest first.
     open: VecDeque<Frame>,
-    /// The last [`REPORT_FRAMES`] frames that ended their present, oldest
+    /// The last [`MOST_DONE`] frames that ended their present, oldest
     /// first.
     done: VecDeque<Frame>,
 }
@@ -150,7 +162,7 @@ impl Latency {
         if kind == Kind::PresentEnd
             && let Some(frame) = self.open.remove(at)
         {
-            if self.done.len() == REPORT_FRAMES {
+            if self.done.len() == MOST_DONE {
                 self.done.pop_front();
             }
             self.done.push_back(frame);
@@ -158,20 +170,26 @@ impl Latency {
     }
 
     /// Fills a `GetLatency`'s parameters: the last [`REPORT_FRAMES`]
-    /// frames, newest last, or all zeros while fewer have ended their
-    /// present, as NVIDIA's header says. Reserved bytes are left as the
-    /// game gave them.
+    /// frames whose GPU work is done (`gpu`), newest last, or all zeros
+    /// while fewer are, as NVIDIA's header says. Reserved bytes are left
+    /// as the game gave them.
     ///
     /// # Errors
     ///
     /// For a struct of another version.
-    pub fn report(&self, params: &mut LatencyParams) -> Result<(), Refusal> {
+    pub fn report(&self, params: &mut LatencyParams, gpu: &Frames) -> Result<(), Refusal> {
         check_version::<LatencyParams>(params.version)?;
+        let ready: Vec<&Frame> = self.done.iter().filter(|f| !gpu.waiting(f.id)).collect();
+        let last = ready
+            .len()
+            .checked_sub(REPORT_FRAMES)
+            .and_then(|from| ready.get(from..));
         let none = Frame::default();
-        let full = self.done.len() == REPORT_FRAMES;
         for (at, report) in params.frame_report.iter_mut().enumerate() {
-            let frame = if full { self.done.get(at) } else { None };
-            frame.unwrap_or(&none).write(report);
+            match last.and_then(|last| last.get(at)) {
+                Some(frame) => frame.write(gpu.gpu(frame.id), report),
+                None => none.write(None, report),
+            }
         }
         Ok(())
     }

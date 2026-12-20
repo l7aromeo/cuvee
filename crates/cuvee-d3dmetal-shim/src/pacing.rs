@@ -14,6 +14,7 @@
 //! never wait: a push into [`Handoff`], which D3DMetal's thread takes from.
 
 mod clock;
+mod commits;
 mod copy;
 mod drawable;
 mod events;
@@ -290,6 +291,7 @@ pub(crate) fn start() {
     });
     shared().state.lock().mode = mode;
     events::start();
+    log::say(format_args!("pacing: {}", commits::install()));
     if !hook::install() {
         log::say(format_args!(
             "pacing is off: Core Animation has no nextDrawable"
@@ -567,6 +569,10 @@ fn presented(frame: &Frame, now: f64, interval: u32) -> Option<(Fate, Decision)>
     {
         frame.content.store(content.to_bits(), Ordering::Relaxed);
     }
+    drop(state);
+    if decision.real && decision.frame != 0 {
+        commits::presented(decision.frame);
+    }
     Some((fate, decision))
 }
 
@@ -674,4 +680,33 @@ fn release(frame: &Frame) {
     }
     drop(state);
     shared.freed.notify_all();
+}
+
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "for tests/pacing.rs, which builds pacing on its own; the library's tests do not call it"
+)]
+pub(crate) mod testing {
+    use cuvee_d3dmetal::pacing::gpu::FrameGpu;
+
+    /// Real frame `frame` was presented, as `presented` tells the commits.
+    pub(crate) fn presented(frame: u64) {
+        super::commits::presented(frame);
+    }
+
+    /// Frame `frame`'s GPU times, and whether it still waits for them.
+    pub(crate) fn gpu(frame: u64) -> (Option<FrameGpu>, bool) {
+        super::commits::with_gpu(|gpu| (gpu.gpu(frame), gpu.waiting(frame)))
+    }
+
+    /// The game set Reflex's low latency mode.
+    pub(crate) fn low_latency(on: bool) {
+        super::commits::low_latency(on);
+    }
+
+    /// Runs `commit` as pacing's own work.
+    pub(crate) fn own(commit: impl FnOnce()) {
+        super::commits::own(commit);
+    }
 }

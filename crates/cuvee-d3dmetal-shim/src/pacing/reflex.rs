@@ -235,6 +235,7 @@ windows! {
         {
             *mode().lock() = Some(set);
             told().lock().cap = Some(set.cap());
+            super::commits::low_latency(set.low_latency);
         }
         match MODE.get() {
             // SAFETY: D3DMetal's function, with the game's arguments.
@@ -313,10 +314,13 @@ windows! {
         if let Err(refusal) = check_version::<LatencyParams>(version) {
             return refusal.status;
         }
+        super::commits::asked();
         // SAFETY: the version says the game's struct is
         // `NV_LATENCY_RESULT_PARAMS_V1`, which `LatencyParams` lays out,
         // and the game owns it for the call.
-        match latency().lock().report(unsafe { &mut *params }) {
+        let params = unsafe { &mut *params };
+        let report = super::commits::with_gpu(|gpu| latency().lock().report(params, gpu));
+        match report {
             Ok(()) => Status::OK,
             Err(refusal) => refusal.status,
         }

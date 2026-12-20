@@ -213,7 +213,7 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     if events::tracing() {
         trace_buffer(&buffer, ring);
     }
-    buffer.commit();
+    super::commits::own(|| buffer.commit());
     COPIES.fetch_add(1, Ordering::Relaxed);
     super::release(frame);
 }
@@ -254,7 +254,7 @@ pub(super) fn discard(frame: &Frame) {
             buffer.encodeWaitForEvent_value(event, frame.used.rendered());
         }
         buffer.encodeSignalEvent_value(event, frame.used.copied());
-        buffer.commit();
+        super::commits::own(|| buffer.commit());
     } else {
         // Without a command buffer the event is set from the CPU; the
         // frame may still be rendering, so the next render of the slot

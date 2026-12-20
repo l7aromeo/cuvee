@@ -36,6 +36,7 @@
 
 pub mod decide;
 pub mod fifo;
+pub mod gpu;
 pub mod handoff;
 pub mod latency;
 pub mod lead;
