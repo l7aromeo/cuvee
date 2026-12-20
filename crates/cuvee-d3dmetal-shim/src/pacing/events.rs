@@ -10,8 +10,9 @@
 //! - `G <t> <frame> <generated> <start> <seen>`: real frame `frame`'s batch
 //!   began, with `generated` frames before it (frame 0: not known yet),
 //!   named by `PRESENT_START` number `start`; its evaluation saw `seen`;
-//! - `R <ring drawable> <P|A> <at> <index> <generated> <frame>`: copied at
-//!   once (P) or scheduled to be copied at `at` (A), as the frame `index`
+//! - `R <ring drawable> <P|A|X> <at> <index> <generated> <frame>`: copied
+//!   at once (P), scheduled to be copied at `at` (A), or not shown, a
+//!   drained batch's dropped frame (X), as the frame `index`
 //!   of real frame `frame`'s batch of `generated` and its real frame
 //!   (frame 0: the batch's start had not come; an A is placed by its
 //!   estimated content time);
@@ -161,6 +162,7 @@ pub(super) fn decided(ring: *const c_void, now: f64, fate: Fate, decision: Decis
     let (what, at) = match fate {
         Fate::CopyNow => ('P', now),
         Fate::CopyAt { copy_at, .. } => ('A', copy_at),
+        Fate::Drop => ('X', now),
     };
     write(format_args!(
         "R {ring:p} {what} {at:.7} {} {} {}",

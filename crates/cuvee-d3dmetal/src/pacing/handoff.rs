@@ -28,6 +28,13 @@ pub const MOST_TRIES: usize = SLOTS;
 const ENDED: u64 = 0xff;
 /// The packed value of [`Batch::Encoded`]: a count no batch has.
 const ENCODED: u64 = 0xfe;
+/// The packed value of [`Batch::Drained`]: a count no batch has.
+const DRAINED: u64 = 0xfd;
+/// The packed value of [`Batch::CalledOff`]: a count no batch has.
+const CALLED_OFF: u64 = 0xfc;
+/// The packed value of [`Batch::Refilled`]: a count no batch has, and the
+/// least of those.
+const REFILLED: u64 = 0xfb;
 /// The bits of a packed value that hold the count, or say which kind of
 /// value it is.
 const COUNT_MASK: u64 = 0xff;
@@ -44,22 +51,34 @@ pub enum Batch {
     /// The latest batch had another generated frame encoded: one more
     /// present before its real frame.
     Encoded,
+    /// The latest batch is drained: its generated frames were retimed to
+    /// leave its last one out ([`super::drain`]).
+    Drained,
+    /// The latest batch is refilled: its generated frames were retimed to
+    /// make room for one more, which Cuvee shows ([`super::drain`]).
+    Refilled,
+    /// The latest batch's drain or refill is called off: its frames were
+    /// not retimed.
+    CalledOff,
     /// Frame generation stopped.
     Ended,
 }
 
 impl Batch {
     /// The batch in one word: the start above [`COUNT_BITS`], the count
-    /// below. None for a count of [`ENCODED`] or more, or a start number
+    /// below. None for a count of [`REFILLED`] or more, or a start number
     /// too large to fit.
     fn pack(self) -> Option<u64> {
         match self {
             Self::Begins { start, generated } => {
                 let generated = u64::from(generated);
-                (generated < ENCODED && start < 1 << (u64::BITS - COUNT_BITS))
+                (generated < REFILLED && start < 1 << (u64::BITS - COUNT_BITS))
                     .then_some((start << COUNT_BITS) + generated)
             }
             Self::Encoded => Some(ENCODED),
+            Self::Drained => Some(DRAINED),
+            Self::Refilled => Some(REFILLED),
+            Self::CalledOff => Some(CALLED_OFF),
             Self::Ended => Some(ENDED),
         }
     }
@@ -68,6 +87,9 @@ impl Batch {
         match word & COUNT_MASK {
             ENDED => Self::Ended,
             ENCODED => Self::Encoded,
+            DRAINED => Self::Drained,
+            REFILLED => Self::Refilled,
+            CALLED_OFF => Self::CalledOff,
             generated => Self::Begins {
                 start: word >> COUNT_BITS,
                 generated: generated as u32,

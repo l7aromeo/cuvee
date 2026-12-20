@@ -45,6 +45,9 @@ pub enum Event {
     Answered { cuvee: bool, answer: Answer },
     /// A call of Cuvee's that came out of order and went to MetalFX.
     OutOfOrder,
+    /// A refilled batch's extra frame could not be copied out: the refill
+    /// is called off.
+    ExtraRefused,
     /// A call of Cuvee's that went to MetalFX because the generator does not
     /// take the frame's inputs.
     InputsRefused,
@@ -225,6 +228,9 @@ impl Trace {
                 self.counts.out_of_order += 1;
                 None
             }
+            Event::ExtraRefused => Some(
+                "refill: the extra frame could not be copied out; the refill is called off".into(),
+            ),
             Event::InputsRefused => {
                 self.counts.inputs_refused += 1;
                 None

@@ -964,7 +964,7 @@ fn named_after_its_first(p: &mut Pacer, frame: u64, t: f64) -> Vec<Option<f64>> 
         let (fate, _) = p.present(t + 0.006 + 0.001 * f64::from(k));
         slots.push(match fate {
             Fate::CopyAt { slot, .. } => Some(slot),
-            Fate::CopyNow => None,
+            Fate::CopyNow | Fate::Drop => None,
         });
     }
     slots
@@ -991,4 +991,563 @@ fn batches_named_after_their_first_present_are_paced_in_order() {
             last = slot;
         }
     }
+}
+
+/// Refreshes Core Animation itself takes from a present to the screen: a
+/// drawable presented before a vblank is shown at the one after (copy to
+/// shown 8.6 ms at 144 Hz with nothing queued, runs 044818 and 145049).
+const CA_REFRESHES: usize = 1;
+/// Core Animation's drawables per layer: `nextDrawable` waits while all
+/// are queued or on screen.
+const CA_POOL: usize = 3;
+/// The ring's slots in [`queued`]: frames presented and not yet copied out.
+const RING: usize = 5;
+/// Real frames in [`queued`]'s run: 16.7 s at 36 a second.
+const QUEUED_FRAMES: u64 = 600;
+
+/// What [`queued`]'s presenter hears of a frame.
+enum Heard {
+    /// Its copy-out took this long.
+    Copied(f64),
+    /// It was shown, placed at this slot.
+    Shown(f64),
+}
+
+/// What became of a paced 4x run shown through Core Animation's queue.
+#[derive(Debug, Default)]
+struct Queued {
+    /// Frames counted, by refreshes from their slot to the screen.
+    late: Vec<usize>,
+    /// Counted frames shown more than one refresh after the one before:
+    /// repeats.
+    repeats: usize,
+    /// Counted frames' present to screen, in seconds.
+    delay: Vec<f64>,
+    /// Batches drained.
+    drains: u64,
+    /// Batches refilled.
+    refills: u64,
+    /// Refreshes from the end of the last stall to each drained batch's
+    /// dropped present.
+    after_stall: Vec<usize>,
+    /// Refreshes from a slot to the screen the drain took as Core
+    /// Animation's own, at the end.
+    floor: u32,
+    /// The meter's steady delay L at each counted real frame, in seconds.
+    l: Vec<f64>,
+}
+
+impl Queued {
+    /// The `q` quantile of present to screen, in seconds.
+    fn delay_at(&self, q: f64) -> f64 {
+        let mut delay = self.delay.clone();
+        delay.sort_by(f64::total_cmp);
+        delay[((delay.len() - 1) as f64 * q) as usize]
+    }
+}
+
+/// A game at 36 real frames a second, 4x on 144 Hz, its copy-outs shown
+/// through Core Animation's queue of [`CA_POOL`] drawables, the display
+/// flipping nothing for `stall` refreshes every `every` (a window server
+/// hitch, about every 1.08 s in the owner's runs). The pacer is told each
+/// frame was shown `told_late` refreshes later than it was (a Mac whose
+/// Core Animation reports later than here). Every `miss_every`th real
+/// frame comes a refresh late (0: none), leaving a slot of the schedule
+/// empty. With a `drain` spacing, the generator drains the batches the
+/// pacer asks for, as the shim does.
+fn queued(
+    stall: usize,
+    every: usize,
+    told_late: usize,
+    drain: Option<(Depth, Spacing)>,
+    miss_every: u64,
+) -> Queued {
+    let hz = 144.0;
+    let refresh = 1.0 / hz;
+    let index = |t: f64| ((t - 1.0) / refresh - 1e-9).ceil().max(0.0) as usize;
+    let at = |k: usize| 1.0 + k as f64 * refresh;
+    let stalled = |k: usize| every > 0 && k % every < stall;
+    let mut p = Pacer::default();
+    p.display(Some(refresh));
+    p.set_ring(RING);
+    p.set_latency(4);
+    p.shown(1.0, false);
+    let (depth, spacing) = drain.unwrap_or_default();
+    p.set_drain_depth(depth);
+    p.set_drain_spacing(spacing);
+    // Shown times, in order: copy j's drawable is free again once copy
+    // j + 1 replaced it on screen.
+    let mut shown: Vec<f64> = Vec::new();
+    // What the presenter hears and when, delivered in order.
+    let mut later: Vec<(f64, Heard)> = Vec::new();
+    // The shim's flag: what a pacer asked of the next batch.
+    let mut asked = Ask::Nothing;
+    let mut presenter_free: f64 = 1.0;
+    let mut copying: Vec<f64> = Vec::new();
+    let mut r = Queued::default();
+    let mut now: f64 = 1.0;
+    // The game's own late frames so far, a refresh each.
+    let mut missed = 0.0;
+    for frame in 0..QUEUED_FRAMES {
+        if miss_every > 0 && frame % miss_every == miss_every - 1 {
+            missed += refresh;
+        }
+        now = now.max(1.0 + frame as f64 / 36.0 + missed);
+        if frame >= SETTLED {
+            r.l.push(p.meter().delay());
+        }
+        p.content(frame, now);
+        report(&mut p, frame, Some(3));
+        let ask = std::mem::take(&mut asked);
+        let taken = ask != Ask::Nothing && p.asked(ask);
+        // A refilled batch's extra frame: encoded with its last generated
+        // frame, presented after it.
+        let refilled = taken && ask == Ask::Refill;
+        if refilled {
+            p.encoded();
+        }
+        for _ in 0..4 + usize::from(refilled) {
+            now += 0.0005;
+            now = now.max(p.free_at(now));
+            // The ring: a present waits for a slot while all are still to
+            // be copied out.
+            copying.retain(|&end| end > now);
+            if copying.len() >= RING {
+                copying.sort_by(f64::total_cmp);
+                now = now.max(copying[copying.len() - RING]);
+                copying.retain(|&end| end > now);
+            }
+            later.sort_by(|a, b| a.0.total_cmp(&b.0));
+            while later.first().is_some_and(|e| e.0 <= now) {
+                match later.remove(0) {
+                    (_, Heard::Copied(took)) => p.copied(took),
+                    (seen, Heard::Shown(slot)) => {
+                        p.shown(seen, true);
+                        p.reached(slot, seen);
+                        if let Some(ask) = p.drain_signal() {
+                            asked = if drain.is_some() { ask } else { Ask::Nothing };
+                        }
+                    }
+                }
+            }
+            let (fate, _) = p.present(now);
+            if let Some(ask) = p.drain_signal() {
+                asked = if drain.is_some() { ask } else { Ask::Nothing };
+            }
+            if fate == Fate::Drop && every > 0 {
+                let k = index(now);
+                let end = k - k % every + stall;
+                r.after_stall.push(k.saturating_sub(end));
+            }
+            let Fate::CopyAt { copy_at, slot } = fate else {
+                continue;
+            };
+            let mut start = copy_at.max(now).max(presenter_free);
+            let j = shown.len();
+            if j >= CA_POOL {
+                // The drawable of copy j - pool frees when copy j - pool + 1
+                // is on screen.
+                start = start.max(shown[j - CA_POOL + 1]);
+            }
+            let took = 0.0004;
+            let end = start + took;
+            presenter_free = end;
+            copying.push(end);
+            let mut k = index(end) + CA_REFRESHES;
+            if let Some(&last) = shown.last() {
+                k = k.max(index(last) + 1);
+            }
+            while stalled(k) {
+                k += 1;
+            }
+            let seen = at(k);
+            if frame >= SETTLED {
+                if shown
+                    .last()
+                    .is_some_and(|&last| seen - last > 1.5 * refresh)
+                {
+                    r.repeats += 1;
+                }
+                r.delay.push(seen - now);
+                let off = ((seen - slot) / refresh).round().max(0.0) as usize;
+                if r.late.len() <= off {
+                    r.late.resize(off + 1, 0);
+                }
+                r.late[off] += 1;
+            }
+            shown.push(seen);
+            later.push((end, Heard::Copied(took)));
+            let told = seen + told_late as f64 * refresh;
+            later.push((told, Heard::Shown(slot)));
+        }
+    }
+    r.drains = p.drain().drains();
+    r.refills = p.drain().refills();
+    r.floor = p.drain().floor();
+    r
+}
+
+/// Drains to Core Animation alone, in a row and spaced.
+const FULL: Option<(Depth, Spacing)> = Some((Depth::Full, Spacing::InARow));
+const FULL_SPACED: Option<(Depth, Spacing)> = Some((Depth::Full, Spacing::Spaced));
+/// The default: the spare kept and refilled, drains in a row.
+const SPARE: Option<(Depth, Spacing)> = Some((Depth::Spare, Spacing::InARow));
+
+/// The owner's runs: a stall of 2 refreshes about every 1.08 s.
+const STALL: usize = 2;
+const STALL_EVERY: usize = 155;
+
+#[test]
+fn without_stalls_the_drain_changes_nothing() {
+    let (plain, drained) = (queued(0, 0, 0, None, 0), queued(0, 0, 0, FULL, 0));
+    assert_eq!(drained.drains, 0);
+    assert_eq!(drained.repeats, 0);
+    assert_eq!(drained.late, plain.late);
+    assert_eq!(drained.delay, plain.delay);
+}
+
+#[test]
+fn after_each_stall_the_drain_brings_frames_back_to_core_animations_refresh() {
+    let plain = queued(STALL, STALL_EVERY, 0, None, 0);
+    let drained = queued(STALL, STALL_EVERY, 0, FULL, 0);
+    // Each stall repeats a frame for every refresh it holds; the drain adds
+    // none.
+    assert_eq!(drained.repeats, plain.repeats);
+    assert!(plain.repeats > 0);
+    // A drain for each refresh a stall put the display behind.
+    let stalls = plain.repeats as u64;
+    assert!(
+        drained.drains >= stalls && drained.drains <= stalls * STALL as u64 + 1,
+        "{drained:?}"
+    );
+    // Most frames at Core Animation's own refresh: the rest are a stall's,
+    // until its drains have landed (each waits for the one before to be
+    // seen, about 6 refreshes).
+    let counted: usize = drained.late.iter().sum();
+    assert!(
+        drained.late[CA_REFRESHES] * 100 > counted * 85,
+        "{:?}",
+        drained.late
+    );
+    assert!(plain.late[CA_REFRESHES] * 2 < counted, "{:?}", plain.late);
+    // Present to screen at least two refreshes shorter.
+    let refresh = 1.0 / 144.0;
+    assert!(
+        drained.delay_at(0.5) + 2.0 * refresh < plain.delay_at(0.5),
+        "{} vs {}",
+        drained.delay_at(0.5),
+        plain.delay_at(0.5)
+    );
+    assert_eq!(drained.floor, crate::pacing::drain::FLOOR);
+}
+
+#[test]
+fn where_core_animation_reports_later_the_drain_learns_it_within_two_repeats() {
+    let plain = queued(STALL, STALL_EVERY, 1, None, 0);
+    let drained = queued(STALL, STALL_EVERY, 1, FULL, 0);
+    assert_eq!(drained.floor, crate::pacing::drain::FLOOR + 1);
+    assert!(
+        drained.repeats <= plain.repeats + crate::pacing::drain::MISSES as usize,
+        "{} vs {}",
+        drained.repeats,
+        plain.repeats
+    );
+}
+
+#[test]
+#[ignore = "prints the drain's numbers: cargo test -- --ignored --nocapture"]
+fn drain_numbers() {
+    let seconds = QUEUED_FRAMES as f64 / 36.0;
+    for (stall, every, told_late) in [
+        (0, 0, 0),
+        (1, 155, 0),
+        (2, 155, 0),
+        (3, 300, 0),
+        (0, 0, 1),
+        (2, 155, 1),
+    ] {
+        for drain in [None, SPARE, FULL, FULL_SPACED] {
+            let misses: &[u64] = if told_late == 0 && stall == 2 {
+                &[0, MISS_EVERY]
+            } else {
+                &[0]
+            };
+            for &miss in misses {
+                let mut r = queued(stall, every, told_late, drain, miss);
+                r.after_stall.sort_unstable();
+                eprintln!(
+                    "told late {told_late} stall {stall}/{every} miss every {miss} drain {drain:?}: late {:?}, repeats {}, drains {} ({:.0}/min), refills {} ({:.0}/min), refreshes after the stall {:?}, floor {}, present to screen p50 {:.1} p95 {:.1} ms",
+                    r.late,
+                    r.repeats,
+                    r.drains,
+                    r.drains as f64 * 60.0 / seconds,
+                    r.refills,
+                    r.refills as f64 * 60.0 / seconds,
+                    r.after_stall,
+                    r.floor,
+                    r.delay_at(0.5) * 1e3,
+                    r.delay_at(0.95) * 1e3
+                );
+                let mut l = r.l.clone();
+                l.sort_by(f64::total_cmp);
+                eprintln!(
+                    "    L min {:.1} p50 {:.1} max {:.1} ms",
+                    l[0] * 1e3,
+                    l[l.len() / 2] * 1e3,
+                    l[l.len() - 1] * 1e3
+                );
+            }
+        }
+    }
+}
+
+/// A pacer on a 144 Hz display that has seen a frame shown a refresh later
+/// than Core Animation alone makes it, with batch 1 of `generated` frames
+/// reported.
+fn behind(generated: u32) -> Pacer {
+    let refresh = 1.0 / 144.0;
+    let mut p = Pacer::default();
+    p.display(Some(refresh));
+    p.shown(1.0, false);
+    let late = f64::from(crate::pacing::drain::FLOOR + 1);
+    p.set_drain_depth(Depth::Full);
+    p.reached(1.0, 1.0 + late * refresh);
+    p.content(1, 1.0);
+    report(&mut p, 1, Some(generated));
+    p
+}
+
+#[test]
+fn a_late_frame_asks_the_generator_once_for_a_drain() {
+    let mut p = behind(3);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    assert_ne!(p.drain_signal(), Some(Ask::Drain));
+    p.asked(Ask::Drain);
+    assert_eq!(p.drain().drains(), 1);
+    assert!(
+        p.drain_signal() != Some(Ask::Drain),
+        "the one drain owed is taken"
+    );
+}
+
+#[test]
+fn a_drain_the_generator_calls_off_is_asked_for_again() {
+    let mut p = behind(3);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    p.asked(Ask::Drain);
+    p.called_off();
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    assert_eq!(p.drain().drains(), 0);
+}
+
+#[test]
+fn a_batch_too_short_to_drain_asks_the_next() {
+    let mut p = behind(1);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    p.asked(Ask::Drain);
+    assert_eq!(p.drain().drains(), 0);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+}
+
+#[test]
+fn generation_ending_ends_the_drain() {
+    let mut p = behind(3);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    p.asked(Ask::Drain);
+    p.batch(0, None);
+    assert_ne!(p.drain_signal(), Some(Ask::Drain));
+    assert!(!p.meter().drained());
+}
+
+#[test]
+fn a_spare_used_up_asks_the_generator_once_for_a_refill() {
+    let refresh = 1.0 / 144.0;
+    let mut p = Pacer::default();
+    p.display(Some(refresh));
+    p.shown(1.0, false);
+    let late = f64::from(crate::pacing::drain::FLOOR);
+    p.reached(1.0, 1.0 + late * refresh);
+    p.content(1, 1.0);
+    report(&mut p, 1, Some(3));
+    assert_eq!(p.drain_signal(), Some(Ask::Refill));
+    assert!(p.asked(Ask::Refill));
+    assert_eq!(p.drain().refills(), 1);
+    assert!(p.meter().refilled());
+    // A stall seen while the refill is under way asks nothing more.
+    p.reached(1.01, 1.01 + (late + 3.0) * refresh);
+    assert_eq!(p.drain_signal(), None);
+    p.called_off();
+    assert!(!p.meter().refilled());
+    assert_eq!(p.drain().refills(), 0);
+    assert_eq!(p.drain_signal(), Some(Ask::Refill), "asked again");
+}
+
+#[test]
+fn spaced_drains_add_no_repeats_either() {
+    let plain = queued(STALL, STALL_EVERY, 0, None, 0);
+    let spaced = queued(STALL, STALL_EVERY, 0, FULL_SPACED, 0);
+    assert_eq!(spaced.repeats, plain.repeats);
+    let refresh = 1.0 / 144.0;
+    assert!(spaced.delay_at(0.5) + 2.0 * refresh < plain.delay_at(0.5));
+}
+
+/// The game misses a refresh every 40 real frames: the schedule's own
+/// empty slots drain Core Animation's queue too.
+const MISS_EVERY: u64 = 40;
+
+#[test]
+fn where_the_game_leaves_slots_empty_the_spare_and_its_refill_add_no_repeats() {
+    let plain = queued(STALL, STALL_EVERY, 0, None, MISS_EVERY);
+    let spare = queued(STALL, STALL_EVERY, 0, SPARE, MISS_EVERY);
+    assert_eq!(spare.repeats, plain.repeats, "{plain:?} {spare:?}");
+    assert!(spare.refills > 0, "{spare:?}");
+    // A refresh shorter than today's at least, the spare's one longer than
+    // Core Animation alone.
+    let refresh = 1.0 / 144.0;
+    assert!(
+        spare.delay_at(0.5) + refresh < plain.delay_at(0.5),
+        "{} vs {}",
+        spare.delay_at(0.5),
+        plain.delay_at(0.5)
+    );
+}
+
+#[test]
+fn draining_to_core_animation_alone_shows_the_games_empty_slots() {
+    let plain = queued(STALL, STALL_EVERY, 0, None, MISS_EVERY);
+    let full = queued(STALL, STALL_EVERY, 0, FULL, MISS_EVERY);
+    assert!(full.repeats > plain.repeats, "{plain:?} {full:?}");
+    assert_eq!(full.refills, 0);
+}
+
+#[test]
+fn after_each_stall_the_spare_is_all_that_stays_queued() {
+    let plain = queued(STALL, STALL_EVERY, 0, None, 0);
+    let spare = queued(STALL, STALL_EVERY, 0, SPARE, 0);
+    assert_eq!(spare.repeats, plain.repeats);
+    let counted: usize = spare.late.iter().sum();
+    let at_spare = CA_REFRESHES + crate::pacing::drain::SPARE as usize;
+    assert!(
+        spare.late[at_spare] * 100 > counted * 85,
+        "{:?}",
+        spare.late
+    );
+}
+
+/// A pacer pacing steady 4x batches at 36 fps on 144 Hz, draining to
+/// `depth`, and the content time of its last batch.
+fn pacing_4x(depth: Depth) -> (Pacer, f64) {
+    let mut p = Pacer::default();
+    p.display(Some(HZ144));
+    p.set_ring(RING);
+    p.set_drain_depth(depth);
+    p.shown(1.0, false);
+    let mut t = 1.0;
+    for n in 0..4u64 {
+        t += 1.0 / 36.0;
+        p.content(n, t);
+        report(&mut p, n, Some(3));
+        for _ in 0..4 {
+            p.present(t + GAME_WORK);
+        }
+    }
+    (p, t)
+}
+
+/// Batch 4 of [`pacing_4x`], drained or refilled as `ask`s, presented in
+/// full: each decision and the slot its frame went to (None: not shown).
+fn asked_batch(p: &mut Pacer, t: f64, ask: Ask) -> Vec<(Decision, Option<f64>)> {
+    let t = t + 1.0 / 36.0;
+    p.content(4, t);
+    report(p, 4, Some(3));
+    assert!(p.asked(ask));
+    let mut presents = 4;
+    if ask == Ask::Refill {
+        // The extra frame, encoded with the last generated one.
+        p.encoded();
+        presents += 1;
+    }
+    (0..presents)
+        .map(|_| {
+            let (fate, decision) = p.present(t + GAME_WORK);
+            let slot = match fate {
+                Fate::CopyAt { slot, .. } => Some(slot),
+                _ => None,
+            };
+            (decision, slot)
+        })
+        .collect()
+}
+
+/// The frame of `slot` reached the screen `late` refreshes after it.
+fn reached(p: &mut Pacer, slot: f64, late: u32) {
+    p.reached(slot, slot + f64::from(late) * HZ144);
+}
+
+#[test]
+fn a_refills_round_ends_once_a_frame_after_its_extra_frame_is_shown() {
+    let floor = crate::pacing::drain::FLOOR;
+    let (mut p, t) = pacing_4x(Depth::Spare);
+    reached(&mut p, t, floor);
+    assert_eq!(p.drain_signal(), Some(Ask::Refill));
+    let batch = asked_batch(&mut p, t, Ask::Refill);
+    let slots: Vec<f64> = batch.iter().map(|&(_, slot)| slot.unwrap()).collect();
+    let extra = batch
+        .iter()
+        .position(|(d, _)| !d.real && d.index == d.generated)
+        .unwrap();
+    assert!(batch[extra + 1].0.real);
+    // Every frame up to the extra one is read during the round.
+    for (i, &slot) in slots[..=extra].iter().enumerate() {
+        reached(&mut p, slot, floor);
+        assert_eq!(p.drain_signal(), None, "frame {i}");
+    }
+    // The real frame after it ends the round: still short of the spare, a
+    // refill is asked again.
+    reached(&mut p, slots[extra + 1], floor);
+    assert_eq!(p.drain_signal(), Some(Ask::Refill));
+}
+
+#[test]
+fn a_drains_round_ends_once_a_frame_after_its_drop_is_shown() {
+    let late = crate::pacing::drain::FLOOR + 1;
+    let (mut p, t) = pacing_4x(Depth::Full);
+    reached(&mut p, t, late);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    let batch = asked_batch(&mut p, t, Ask::Drain);
+    let dropped = batch
+        .iter()
+        .position(|(d, _)| d.what == What::Dropped)
+        .unwrap();
+    let shown: Vec<f64> = batch.iter().filter_map(|&(_, slot)| slot).collect();
+    for (i, &slot) in shown[..dropped].iter().enumerate() {
+        reached(&mut p, slot, late);
+        assert_eq!(p.drain_signal(), None, "frame {i}");
+    }
+    // Still as late after it: the next round drains again.
+    reached(&mut p, shown[dropped], late);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+}
+
+#[test]
+fn a_drained_batchs_own_empty_slot_leaves_the_next_drain_owed() {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    reached(&mut p, t, crate::pacing::drain::FLOOR + 2);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    asked_batch(&mut p, t, Ask::Drain);
+    assert_eq!(p.drain().wants(), Ask::Drain);
+}
+
+#[test]
+fn a_pacer_spaces_its_drains_as_set() {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    p.set_drain_spacing(Spacing::Spaced);
+    reached(&mut p, t, crate::pacing::drain::FLOOR + 2);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    asked_batch(&mut p, t, Ask::Drain);
+    assert_eq!(
+        p.drain().wants(),
+        Ask::Nothing,
+        "a batch begins between two drains"
+    );
 }

@@ -253,6 +253,7 @@ fn streamline_named(
                 waiting.push(at);
                 at
             }
+            Fate::Drop => unreachable!("no batch is drained"),
             Fate::CopyNow => {
                 let at = next_refresh(first, refresh, presenter);
                 p.shown(at, false);

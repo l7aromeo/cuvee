@@ -10,6 +10,9 @@
 //! the game uses Reflex ([`timed`]): a handler costs Metal a few
 //! microseconds a commit, which only a game asking for Reflex pays.
 
+#[cfg(test)]
+mod tests;
+
 use std::cell::Cell;
 use std::mem::transmute;
 use std::ptr::NonNull;
@@ -99,10 +102,18 @@ fn timing() -> bool {
 
 /// Runs `commit`, pacing's own work, with its commits left out.
 pub(super) fn own<R>(commit: impl FnOnce() -> R) -> R {
-    OWN.with(|own| own.set(true));
-    let made = commit();
-    OWN.with(|own| own.set(false));
-    made
+    let _back = Restore(OWN.with(|own| own.replace(true)));
+    commit()
+}
+
+/// Puts [`OWN`] back as it was when dropped, so it holds after an inner
+/// `own` and after `commit` unwinds (in tests: the library itself aborts).
+struct Restore(bool);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        OWN.with(|own| own.set(self.0));
+    }
 }
 
 /// Real frame `frame` was presented: the buffers committed since the last

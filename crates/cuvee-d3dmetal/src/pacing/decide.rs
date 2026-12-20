@@ -16,6 +16,7 @@
 #[cfg(test)]
 mod tests;
 
+use super::drain::{Ask, Depth, Drain, Spacing};
 use super::fifo::Fifo;
 use super::lead::Lead;
 use super::meter::{Decision, Meter, What};
@@ -69,6 +70,9 @@ pub enum Fate {
     /// Copy it out at `copy_at`, its lead ([`Lead`]) before the refresh at
     /// `slot` it is to be shown at.
     CopyAt { copy_at: f64, slot: f64 },
+    /// Not shown: a drained batch's dropped frame ([`Drain`]). Its ring
+    /// drawable is free at once.
+    Drop,
 }
 
 /// The pacing of one swap chain.
@@ -85,6 +89,7 @@ pub struct Pacer {
     unseen: u32,
     /// Presents since the last report of a shown frame.
     silent: usize,
+    drain: Drain,
 }
 
 impl Pacer {
@@ -160,7 +165,56 @@ impl Pacer {
     /// `generated` frames before its real frame, as the generator makes
     /// them (None: not known).
     pub fn batch(&mut self, start: u64, generated: Option<u32>) {
+        if generated.is_none() {
+            self.drain.reset();
+        } else {
+            self.drain.batch();
+        }
         self.meter.batch(start, generated);
+    }
+
+    /// What to set the generator's ask for its next batch to
+    /// ([`Drain::signal`]): a drain while frames reach the screen later
+    /// than Core Animation and the spare make them, a refill while the
+    /// spare is used up.
+    pub fn drain_signal(&mut self) -> Option<Ask> {
+        self.drain.signal()
+    }
+
+    /// The generator retimed the latest batch reported as `ask`ed: drained
+    /// or refilled. Whether the batch is, or was too short for it.
+    pub fn asked(&mut self, ask: Ask) -> bool {
+        let taken = self.meter.ask(ask);
+        if taken {
+            self.drain.taken();
+        } else {
+            self.drain.refused();
+        }
+        taken
+    }
+
+    /// The latest batch's drain or refill is called off: the generator
+    /// could not retime it, so its frames are shown as always.
+    pub fn called_off(&mut self) {
+        let _ = self.meter.ask(Ask::Nothing);
+        self.drain.cancelled();
+    }
+
+    /// A scheduled frame for `slot` reached the screen at `presented`.
+    pub fn reached(&mut self, slot: f64, presented: f64) {
+        self.drain.reached(slot, presented, self.meter.refresh());
+    }
+
+    pub fn drain(&self) -> &Drain {
+        &self.drain
+    }
+
+    pub fn set_drain_spacing(&mut self, spacing: Spacing) {
+        self.drain.set_spacing(spacing);
+    }
+
+    pub fn set_drain_depth(&mut self, depth: Depth) {
+        self.drain.set_depth(depth);
     }
 
     /// The latest batch had another generated frame encoded.
@@ -173,22 +227,53 @@ impl Pacer {
         self.meter.skip();
     }
 
+    /// Tells the drain where a refilled batch's extra frame went, once the
+    /// meter has placed `decision`: its last generated frame, which Cuvee
+    /// presents. The meter's last slot is the one it went to, or where the
+    /// last scheduled frame is when it goes at once.
+    fn note_extra(&mut self, decision: Decision) {
+        if self.meter.refilled() && !decision.real && decision.index == decision.generated {
+            self.drain.added(self.meter.last().unwrap_or(f64::MIN));
+        }
+    }
+
     /// D3DMetal presented a frame of the ring at `now`.
     pub fn present(&mut self, now: f64) -> (Fate, Decision) {
         self.silent = self.silent.saturating_add(1);
         if self.passes() {
             let mut decision = self.meter.pass();
+            if decision.what == What::Dropped {
+                self.drain.dropped(self.meter.last());
+                return (Fate::Drop, decision);
+            }
             decision.what = self.meter.behind_scheduled(now);
+            self.note_extra(decision);
             let fate = match decision.what {
                 What::PassThrough => Fate::CopyNow,
                 What::PresentAt(slot) => Fate::CopyAt {
                     copy_at: copy_start(slot, self.ahead()),
                     slot,
                 },
+                What::Dropped => Fate::Drop,
             };
             return (fate, decision);
         }
+        let before = self.meter.last();
         let decision = self.meter.present(now);
+        // Slots left empty before this frame: a drained batch's first
+        // frame skips one, the drain's; any other is the schedule's own.
+        if let (What::PresentAt(at), Some(before)) = (decision.what, before) {
+            let refresh = self.meter.refresh();
+            let skipped = ((at - before) / refresh).round() - 1.0;
+            let drains = self.meter.drained() && decision.index == 1 && !decision.real;
+            if drains {
+                self.drain.hole(before, at);
+            }
+            let own = skipped - f64::from(u8::from(drains));
+            if own >= 1.0 {
+                self.drain.gap(at, own as u32);
+            }
+        }
         if matches!(decision.what, What::PresentAt(_)) {
             // A frame's refresh rounds its time up, and the pace between
             // frames can take the refresh after: one refresh of push is
@@ -196,6 +281,10 @@ impl Pacer {
             self.sleep
                 .pushed(self.meter.pushed() - self.meter.refresh());
         }
+        if decision.what == What::Dropped {
+            self.drain.dropped(self.meter.last());
+        }
+        self.note_extra(decision);
         let ahead = self.ahead();
         let fate = settle(decision, &mut self.fifo, self.interval, now, ahead);
         (fate, decision)
@@ -331,12 +420,14 @@ fn settle(decision: Decision, fifo: &mut Fifo, interval: u32, now: f64, ahead: f
                 false
             }
             What::PassThrough => true,
+            What::Dropped => false,
         };
         if unpaced && let Some(at) = fifo.place(now + ahead, interval) {
             what = What::PresentAt(at);
         }
     }
     match what {
+        What::Dropped => Fate::Drop,
         What::PassThrough => Fate::CopyNow,
         What::PresentAt(slot) => Fate::CopyAt {
             copy_at: copy_start(slot, ahead),

@@ -19,6 +19,7 @@
 //! through D3DMetal's exported names, never their vtables, which a bottle's
 //! Wine replaces with its own.
 
+use cuvee_d3dmetal::pacing::drain::Ask;
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::transmute;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -164,6 +165,8 @@ fn call(params: *const c_void) -> Call {
         mvec_jittered: number(params, key::MVEC_JITTERED).map(|jittered| jittered != 0),
         reset: number(params, key::RESET).is_some_and(|reset| reset != 0),
         start: pacing::started(),
+        // Pacing decides it at the batch's encode.
+        ask: Ask::Nothing,
     }
 }
 

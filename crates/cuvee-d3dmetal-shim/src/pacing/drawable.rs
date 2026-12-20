@@ -161,6 +161,7 @@ define_class!(
                 // an MTLEvent and a value.
                 let () = unsafe { msg_send![queue, signalEvent: &*frame.event, value: value] };
                 frame.signaled.store(true, Ordering::Release);
+                super::signal_extra(queue);
             }
         }
 
@@ -252,7 +253,7 @@ impl Drawable {
         frame.order.store(ORDER.presented(), Ordering::Relaxed);
         let (now, ring) = (clock::now(), self.ring());
         events::present(now, ring);
-        let Some((fate, decision)) = super::presented(frame, now, interval) else {
+        let Some((fate, decision, extra)) = super::presented(frame, now, interval) else {
             copy::discard(frame);
             return;
         };
@@ -260,6 +261,12 @@ impl Drawable {
         match fate {
             Fate::CopyNow => copy::copy_out(frame, None, ring),
             Fate::CopyAt { copy_at, slot } => thread::schedule(self.retain(), copy_at, slot),
+            Fate::Drop => copy::discard(frame),
+        }
+        // A refilled batch's extra frame follows, as if D3DMetal presented
+        // it, with this frame's interval.
+        if let Some(extra) = extra {
+            extra.present_now(interval);
         }
     }
 

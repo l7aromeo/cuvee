@@ -145,6 +145,7 @@ fn run(stages: &[Stage], ring: usize, anchored: bool) -> Run {
                 let real = k == generated;
                 assert_eq!(d.real, real, "batch {n}, present {k}");
                 match d.what {
+                    What::Dropped => unreachable!("no batch is drained"),
                     What::PassThrough => r.passed += 1,
                     What::PresentAt(at) => {
                         if !refreshes.insert(((at - phase) / REFRESH).round() as i64) {
@@ -301,11 +302,12 @@ fn begun(generated: Option<u32>) -> Meter {
     m
 }
 
-/// The refresh `d` was placed at; None for a present passed through.
+/// The refresh `d` was placed at; None for a present passed through or
+/// dropped.
 fn at(d: Decision) -> Option<f64> {
     match d.what {
         What::PresentAt(at) => Some(at),
-        What::PassThrough => None,
+        What::PassThrough | What::Dropped => None,
     }
 }
 
@@ -1112,4 +1114,207 @@ fn another_batchs_marker_does_not_name_this_one() {
     m.start(3, 3);
     assert!(!m.pacing());
     assert_eq!(m.present(1.026).frame, 0);
+}
+
+/// Batch 2 of [`begun`] at 4x presented in full, and batch 3 reported a
+/// gap of four refreshes later.
+fn after_a_4x_batch() -> Meter {
+    let mut m = begun(Some(3));
+    for k in 0..4 {
+        m.present(1.024 + 0.001 * f64::from(k));
+    }
+    m.content(3, 1.02 + 4.0 * REFRESH);
+    report(&mut m, 3, Some(3));
+    m
+}
+
+/// The decisions for batch 3's four presents.
+fn batch_3(m: &mut Meter) -> Vec<Decision> {
+    (0..4)
+        .map(|k| m.present(1.05 + 0.001 * f64::from(k)))
+        .collect()
+}
+
+#[test]
+fn a_drained_batch_shows_its_generated_frames_at_thirds_and_drops_its_last() {
+    let mut plain = after_a_4x_batch();
+    let mut drained = plain.clone();
+    assert!(drained.ask(Ask::Drain));
+    let gap = 4.0 * REFRESH;
+    for k in 1..=2 {
+        let (content, _) = drained.content_of(k, false).unwrap();
+        assert!((content - (1.02 + gap * f64::from(k) / 3.0)).abs() < 1e-9);
+        let (content, _) = plain.content_of(k, false).unwrap();
+        assert!((content - (1.02 + gap * f64::from(k) / 4.0)).abs() < 1e-9);
+    }
+    let (p, d) = (batch_3(&mut plain), batch_3(&mut drained));
+    assert!(p.iter().all(|d| at(*d).is_some()), "{p:?}");
+    assert!(at(d[0]).is_some() && at(d[1]).is_some());
+    assert_eq!(d[2].what, What::Dropped);
+    assert!(!d[2].real && d[3].real);
+    assert_eq!(at(d[3]), at(p[3]), "the real frame keeps its refresh");
+}
+
+#[test]
+fn a_drained_batch_passed_through_still_drops_its_last_generated_frame() {
+    let mut m = after_a_4x_batch();
+    assert!(m.ask(Ask::Drain));
+    let what: Vec<What> = (0..4).map(|_| m.pass().what).collect();
+    assert_eq!(
+        what,
+        [
+            What::PassThrough,
+            What::PassThrough,
+            What::Dropped,
+            What::PassThrough
+        ]
+    );
+}
+
+#[test]
+fn a_drain_called_off_shows_every_frame() {
+    let mut plain = after_a_4x_batch();
+    let mut m = plain.clone();
+    assert!(m.ask(Ask::Drain));
+    assert!(!m.ask(Ask::Nothing));
+    assert_eq!(batch_3(&mut m), batch_3(&mut plain));
+}
+
+#[test]
+fn a_batch_of_one_generated_frame_is_never_drained() {
+    let mut m = begun(Some(1));
+    assert!(!m.ask(Ask::Drain), "the batch begun");
+    report(&mut m, 3, Some(1));
+    assert!(!m.ask(Ask::Drain), "a batch waiting");
+    assert!(!m.drained());
+}
+
+#[test]
+fn a_batch_waiting_behind_the_current_is_drained_when_it_begins() {
+    let mut m = begun(Some(3));
+    m.content(3, 1.02 + 4.0 * REFRESH);
+    report(&mut m, 3, Some(3));
+    assert!(m.ask(Ask::Drain));
+    assert!(!m.drained(), "batch 2 is not");
+    for k in 0..4 {
+        m.present(1.024 + 0.001 * f64::from(k));
+    }
+    assert_eq!(batch_3(&mut m)[2].what, What::Dropped);
+}
+
+#[test]
+fn a_batch_whose_frame_to_drop_is_presented_is_not_drained() {
+    let mut m = after_a_4x_batch();
+    for k in 0..3 {
+        m.present(1.05 + 0.001 * f64::from(k));
+    }
+    assert!(!m.ask(Ask::Drain));
+    assert!(m.present(1.054).real);
+}
+
+/// The decisions for batch 3's `n` presents.
+fn batch_3_of(m: &mut Meter, n: u32) -> Vec<Decision> {
+    (0..n)
+        .map(|k| m.present(1.05 + 0.001 * f64::from(k)))
+        .collect()
+}
+
+#[test]
+fn a_refilled_batch_shows_an_extra_frame_at_fifths_on_the_slot_before_it() {
+    let mut plain = after_a_4x_batch();
+    let mut refilled = plain.clone();
+    assert!(refilled.ask(Ask::Refill));
+    assert!(refilled.refilled());
+    // The extra frame is encoded with the last generated frame.
+    refilled.encoded();
+    let gap = 4.0 * REFRESH;
+    for k in 1..=4 {
+        let (content, _) = refilled.content_of(k, false).unwrap();
+        assert!((content - (1.02 + gap * f64::from(k) / 5.0)).abs() < 1e-9);
+    }
+    let (p, r) = (batch_3(&mut plain), batch_3_of(&mut refilled, 5));
+    assert!(r.iter().all(|d| at(*d).is_some()), "{r:?}");
+    assert!(r[..4].iter().all(|d| !d.real) && r[4].real, "{r:?}");
+    assert_eq!(
+        r[3].index, r[3].generated,
+        "the extra frame is the last generated"
+    );
+    assert_eq!(
+        at(r[3]),
+        at(r[2]),
+        "the extra frame shares the slot before it"
+    );
+    assert_eq!(at(r[4]), at(p[3]), "the real frame keeps its slot");
+}
+
+#[test]
+fn a_refill_called_off_shows_the_batch_as_always() {
+    let mut plain = after_a_4x_batch();
+    let mut m = plain.clone();
+    assert!(m.ask(Ask::Refill));
+    assert!(!m.ask(Ask::Nothing));
+    assert!(!m.refilled());
+    assert_eq!(batch_3(&mut m), batch_3(&mut plain));
+}
+
+#[test]
+fn a_batch_whose_last_generated_frame_is_presented_is_not_refilled() {
+    let mut m = after_a_4x_batch();
+    for k in 0..3 {
+        m.present(1.05 + 0.001 * f64::from(k));
+    }
+    assert!(!m.ask(Ask::Refill));
+    assert!(m.present(1.054).real);
+}
+
+#[test]
+fn a_batch_is_drained_or_refilled_never_both() {
+    let mut m = after_a_4x_batch();
+    assert!(m.ask(Ask::Drain));
+    assert!(!m.ask(Ask::Refill));
+    assert!(m.drained() && !m.refilled());
+    let mut m = after_a_4x_batch();
+    assert!(m.ask(Ask::Refill));
+    assert!(!m.ask(Ask::Drain));
+    assert!(m.refilled() && !m.drained());
+}
+
+#[test]
+fn a_batch_waiting_behind_the_current_is_refilled_when_it_begins() {
+    let mut m = begun(Some(3));
+    m.content(3, 1.02 + 4.0 * REFRESH);
+    report(&mut m, 3, Some(3));
+    assert!(m.ask(Ask::Refill));
+    assert!(!m.refilled(), "batch 2 is not");
+    m.encoded();
+    for k in 0..4 {
+        m.present(1.024 + 0.001 * f64::from(k));
+    }
+    let r = batch_3_of(&mut m, 5);
+    assert!(m.refilled());
+    assert!(!r[3].real && r[4].real, "{r:?}");
+}
+
+#[test]
+fn a_second_ask_leaves_the_batch_as_asked() {
+    let mut m = after_a_4x_batch();
+    assert!(m.ask(Ask::Drain));
+    assert!(m.ask(Ask::Drain), "still drained");
+    assert!(!m.ask(Ask::Refill), "not refilled as well");
+    assert!(m.drained());
+}
+
+#[test]
+fn a_refilled_batch_begun_after_waiting_keeps_l() {
+    let mut m = begun(Some(3));
+    m.content(3, 1.05);
+    report(&mut m, 3, Some(3));
+    assert!(m.ask(Ask::Refill));
+    for _ in 0..4 {
+        m.present(1.03);
+    }
+    // Batch 3 begins at its first present.
+    m.present(1.055);
+    assert!(m.refilled(), "batch 3 begun");
+    assert!(m.delay() > 0.0, "a refill is no new count");
 }

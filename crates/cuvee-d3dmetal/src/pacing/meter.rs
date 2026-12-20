@@ -16,7 +16,7 @@
 //! and none waits for its name. Every frame is shown after every frame
 //! presented before it.
 //!
-//! No frame is ever dropped: a batch of N frames takes N refreshes, so a
+//! No frame is dropped to make room: a batch of N frames takes N refreshes, so a
 //! game faster than refresh / N is held instead ([`Meter::room_at`]), as
 //! NVIDIA's driver holds it under frame generation on Windows. Dropping
 //! to make room was tried: at 3x on 144 Hz with a 66 a second game it
@@ -28,6 +28,18 @@
 //! The batch's count comes from the generator, which makes the frames, so
 //! it is never guessed from what Streamline announces or from the presents.
 //!
+//! A drained batch ([`drain`](super::drain)) shows one generated frame
+//! fewer: the generator retimes the others to split the gap evenly among
+//! them (at 4x, thirds), they are placed at those times, and its last
+//! generated frame is not shown ([`What::Dropped`]). A refilled batch has
+//! one more: the generator splits the gap one more way (at 4x, fifths) and
+//! Cuvee presents the extra frame after D3DMetal's last generated one, so
+//! the meter takes it as a batch of one more generated frame. The extra
+//! frame shares the slot of the frame before it: Core Animation queues it
+//! and shows it a refresh later, and every frame after it one refresh
+//! later than its slot, the spare queued again. Its real frame keeps its
+//! slot.
+//!
 //! Which present is which comes from the generator's encodes: D3DMetal
 //! presents a batch's generated frames, each after its own encode, then
 //! its real frame, then the next batch's. Its encodes run ahead of its
@@ -38,6 +50,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use super::drain::Ask;
 use super::lead::FIRST_LEAD;
 use super::reflex::MOST_STARTS;
 use super::ring::FEWEST_SLOTS;
@@ -71,6 +84,9 @@ pub enum What {
     PassThrough,
     /// Shown at this refresh.
     PresentAt(f64),
+    /// Not shown: a drained batch's last generated frame, whose time the
+    /// batch's other generated frames were retimed to cover.
+    Dropped,
 }
 
 /// The meter's decision for one present.
@@ -132,8 +148,12 @@ pub struct Meter {
     /// Whether this batch passes through (no count, or no usable times).
     broken: bool,
     /// Batches reported while this one waits for its real frame, oldest
-    /// first: naming start, generated frames, generated frames encoded.
-    queued: VecDeque<(u64, u32, u32)>,
+    /// first: naming start, generated frames, generated frames encoded,
+    /// what the drain asked of it.
+    queued: VecDeque<(u64, u32, u32, Ask)>,
+    /// What the drain asked of this batch: drained, its last generated
+    /// frame is dropped; refilled, it has one generated frame more.
+    ask: Ask,
     ring: usize,
     pending: u32,
     overflow: u32,
@@ -176,6 +196,7 @@ impl Default for Meter {
             seen: 0,
             broken: true,
             queued: VecDeque::new(),
+            ask: Ask::Nothing,
             ring: FEWEST_SLOTS,
             pending: 0,
             overflow: 0,
@@ -330,26 +351,74 @@ impl Meter {
     pub fn batch(&mut self, start: u64, generated: Option<u32>) {
         let Some(count) = generated else {
             self.queued.clear();
-            self.begin(start, None, 0);
+            self.begin(start, None, 0, Ask::Nothing);
             return;
         };
         let encoded = count.min(1);
         if self.queued.len() == MOST_QUEUED
-            && let Some((oldest, count, encoded)) = self.queued.pop_front()
+            && let Some((oldest, count, encoded, ask)) = self.queued.pop_front()
         {
-            self.begin(oldest, Some(count), encoded);
+            self.begin(oldest, Some(count), encoded, ask);
         }
         // Behind the batches already waiting: one reported after the
         // current batch's real frame, with an older one still waiting, is
         // not next.
-        self.queued.push_back((start, count, encoded));
+        self.queued.push_back((start, count, encoded, Ask::Nothing));
         self.advance();
+    }
+
+    /// The latest batch reported is drained, refilled, or neither after
+    /// all ([`Ask::Nothing`]: the generator could not retime it); whether
+    /// it is now as asked. Only a batch with two or more generated frames
+    /// is drained (with one, its real frame alone would be left), and only
+    /// one whose last generated frame is still to be presented is drained
+    /// or refilled. A refilled batch counts the extra frame as one more
+    /// generated frame; called off, it counts it no longer.
+    pub fn ask(&mut self, ask: Ask) -> bool {
+        let (count, encoded, now, seen) = match self.queued.back_mut() {
+            Some((_, count, encoded, now)) => (count, encoded, now, 0),
+            None => (
+                &mut self.generated,
+                &mut self.encoded,
+                &mut self.ask,
+                self.seen,
+            ),
+        };
+        let original = *count - u32::from(*now == Ask::Refill);
+        let able = match ask {
+            Ask::Nothing => true,
+            Ask::Drain => original >= 2 && seen < original,
+            Ask::Refill => original >= 1 && seen < original,
+        };
+        // A batch is asked once: a second ask leaves it as it is.
+        if !able || (*now != Ask::Nothing && ask != Ask::Nothing) {
+            return *now == ask && ask != Ask::Nothing;
+        }
+        *count = original + u32::from(ask == Ask::Refill);
+        *encoded = (*encoded).min(*count);
+        *now = ask;
+        ask != Ask::Nothing
+    }
+
+    /// Whether the current batch is drained.
+    pub fn drained(&self) -> bool {
+        self.ask == Ask::Drain
+    }
+
+    /// Whether the current batch is refilled.
+    pub fn refilled(&self) -> bool {
+        self.ask == Ask::Refill
+    }
+
+    /// The refresh the last scheduled frame was placed at.
+    pub fn last(&self) -> Option<f64> {
+        self.last
     }
 
     /// The latest batch reported had another generated frame encoded.
     pub fn encoded(&mut self) {
         match self.queued.back_mut() {
-            Some((_, count, encoded)) => *encoded = (*encoded + 1).min(*count),
+            Some((_, count, encoded, _)) => *encoded = (*encoded + 1).min(*count),
             None => self.encoded = (self.encoded + 1).min(self.generated),
         }
     }
@@ -363,15 +432,19 @@ impl Meter {
     /// presented.
     fn advance(&mut self) {
         if !self.waits()
-            && let Some((start, count, encoded)) = self.queued.pop_front()
+            && let Some((start, count, encoded, ask)) = self.queued.pop_front()
         {
-            self.begin(start, Some(count), encoded);
+            self.begin(start, Some(count), encoded, ask);
         }
         self.name();
     }
 
-    fn begin(&mut self, start: u64, generated: Option<u32>, encoded: u32) {
+    fn begin(&mut self, start: u64, generated: Option<u32>, encoded: u32, ask: Ask) {
+        // The counts the generator gave, without a refill's extra frame.
+        let was = self.generated - u32::from(self.ask == Ask::Refill);
+        let given = generated.map(|count| count - u32::from(ask == Ask::Refill));
         self.start = start;
+        self.ask = ask;
         self.frame = None;
         self.counted = generated.is_some();
         self.encoded = encoded;
@@ -386,7 +459,7 @@ impl Meter {
         // A new count is a new pace: the old L (4x at 36: 38 ms) can exceed
         // the new limit (2x: 27.8 ms) and would start L again on every real
         // frame until WINDOW frames had aged it out.
-        if count != self.generated {
+        if given.unwrap_or(0) != was {
             self.needs.clear();
             self.delay = 0.0;
         }
@@ -455,13 +528,25 @@ impl Meter {
     pub fn pass(&mut self) -> Decision {
         self.advance();
         self.seen += 1;
+        let real = self.seen == self.encoded + 1;
+        let what = if self.dropped(self.seen, real) {
+            What::Dropped
+        } else {
+            What::PassThrough
+        };
         Decision {
-            what: What::PassThrough,
-            real: self.seen == self.encoded + 1,
+            what,
+            real,
             index: self.seen,
             generated: self.generated,
             frame: self.frame.unwrap_or(0),
         }
+    }
+
+    /// Whether present `index` of this batch is a drained batch's dropped
+    /// frame: its last generated one.
+    fn dropped(&self, index: u32, real: bool) -> bool {
+        self.ask == Ask::Drain && !real && index == self.generated
     }
 
     /// How far past the refresh its delay gave it the last scheduled frame
@@ -494,6 +579,9 @@ impl Meter {
             generated,
             frame,
         };
+        if self.dropped(index, real) {
+            return decision(What::Dropped);
+        }
         let Some(anchor) = self.anchor else {
             return decision(What::PassThrough);
         };
@@ -515,7 +603,10 @@ impl Meter {
         let steady_lead = MOST_BATCHES * f64::from(generated + 1) * pace;
         // An estimated time is no measure of the delay a frame needs.
         let need = self.slot(anchor, now - held + self.ahead) - content;
-        if named && need <= steady_lead - pace {
+        // A refilled batch's frames come a fifth of the gap apart, not a
+        // quarter: its first is earlier in content than a batch's own and
+        // would ask more delay than the pace needs.
+        if named && need <= steady_lead - pace && self.ask != Ask::Refill {
             self.need(need);
         }
         // The frame's time: no earlier than it can be shown, and a pace
@@ -534,6 +625,14 @@ impl Meter {
             self.delay = 0.0;
             self.restarts += 1;
             (time, at) = place(earliest);
+        }
+        // A refilled batch's extra frame goes on the slot before it: two
+        // frames for one refresh queue one more. The frames after it are
+        // placed from the frame before it, so its real frame keeps its slot.
+        let extra = self.ask == Ask::Refill && !real && index == generated;
+        if let (true, Some(last)) = (extra, self.last) {
+            at = last;
+            time = self.ideal.unwrap_or(time);
         }
         self.pushed = at - self.slot(anchor, due);
         if self.in_ring(now) >= self.ring {
@@ -560,10 +659,14 @@ impl Meter {
             Some(current) => (current, self.previous_named),
             None => (self.estimate?, false),
         };
+        // A drained batch's shown generated frames split the gap one fewer
+        // ways (the generator's retimed phases); a refilled batch's count
+        // has its extra frame already.
+        let ways = self.generated + u32::from(self.ask != Ask::Drain);
         let content = if real {
             current
         } else {
-            previous + (current - previous) * f64::from(index) / f64::from(self.generated + 1)
+            previous + (current - previous) * f64::from(index) / f64::from(ways)
         };
         Some((content, named))
     }

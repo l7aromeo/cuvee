@@ -17,8 +17,8 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use cuvee_d3dmetal::mfg::{
-    ARGS_WORDS, Dispatch, GROUP, Generate, Gpu, Inputs, KERNELS, MAX_PHASES, Pass, Refusal,
-    Schedule, Shape, Texture, UiStep, buffer, format, hud_lists, texture,
+    ARGS_WORDS, Dispatch, GROUP, Generate, Gpu, Inputs, KERNELS, MOST_PHASES, MOST_RUNS, Pass,
+    Refusal, Schedule, Shape, Texture, UiStep, buffer, format, hud_lists, texture,
 };
 use dispatch2::DispatchData;
 use objc2::Message;
@@ -37,10 +37,11 @@ use objc2_metal::{
 /// A Metal object, as objc2 hands it.
 pub(crate) type Object<T> = Retained<ProtocolObject<T>>;
 
-/// Generates whose arguments may be in flight at once. Each generate writes
-/// its `Args` into the next slot of a ring, which the GPU reads when it runs
-/// the work; D3DMetal keeps at most three frames in flight, so a slot is
-/// written again long after the GPU has read it.
+/// Runs of the kernels whose arguments may be in flight at once. Each run
+/// writes its `Args` into the next slot of a ring, which the GPU reads when
+/// it runs the work; a generate takes at most two runs and D3DMetal keeps
+/// at most three frames in flight, so a slot is written again long after
+/// the GPU has read it.
 const ARGS_RING: usize = 8;
 /// Bytes between two slots of the ring: Metal's buffer offset alignment for
 /// constant data on every Apple GPU.
@@ -214,7 +215,9 @@ pub(crate) struct Generator {
     kernels: Kernels,
     shape: Shape,
     schedule: Schedule,
-    table: Object<dyn MTL4ArgumentTable>,
+    /// One argument table per run of the kernels, so a later run's bindings
+    /// never change what an earlier dispatch reads.
+    tables: [Object<dyn MTL4ArgumentTable>; MOST_RUNS],
     residency: Object<dyn MTLResidencySet>,
     /// The planes, in `buffer::BEST`, `INDEX`, `OUT_DEPTH`, `NEAR` order.
     planes: [Object<dyn MTLBuffer>; 4],
@@ -236,10 +239,10 @@ pub(crate) struct Generator {
     /// previous vectors as the depth does.
     motion: Option<Object<dyn MTLTexture>>,
     /// The phases the last generate made, at the output's size.
-    phases: [Object<dyn MTLTexture>; MAX_PHASES],
+    phases: [Object<dyn MTLTexture>; MOST_PHASES],
     /// When the output is larger than the colour: the phases at the
     /// colour's size, before the scale pass.
-    scenes: Option<[Object<dyn MTLTexture>; MAX_PHASES]>,
+    scenes: Option<[Object<dyn MTLTexture>; MOST_PHASES]>,
     /// The HUD finder's count, the HUD it found in this frame, the one it
     /// found in the kept frame, the two's tiles, its seeds' tiles, and
     /// whether each of the two frames has any; each pair trades places after
@@ -301,11 +304,13 @@ impl Generator {
             sized(output_size, shape.output, write, "phase")?,
             sized(output_size, shape.output, write, "phase")?,
             sized(output_size, shape.output, write, "phase")?,
+            sized(output_size, shape.output, write, "phase")?,
         ];
         let scenes = shape
             .scales()
             .then(|| {
                 Ok::<_, Failure>([
+                    texture(shape.output, write, "scene phase")?,
                     texture(shape.output, write, "scene phase")?,
                     texture(shape.output, write, "scene phase")?,
                     texture(shape.output, write, "scene phase")?,
@@ -370,9 +375,12 @@ impl Generator {
         let descriptor = MTL4ArgumentTableDescriptor::new();
         descriptor.setMaxBufferBindCount(buffer::COUNT);
         descriptor.setMaxTextureBindCount(texture::COUNT);
-        let table = device
-            .newArgumentTableWithDescriptor_error(&descriptor)
-            .map_err(|e| Failure::Metal(format!("the argument table: {e}")))?;
+        let table = || {
+            device
+                .newArgumentTableWithDescriptor_error(&descriptor)
+                .map_err(|e| Failure::Metal(format!("the argument table: {e}")))
+        };
+        let tables = [table()?, table()?];
         let residency = device
             .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
             .map_err(|e| Failure::Metal(format!("the residency set: {e}")))?;
@@ -397,7 +405,7 @@ impl Generator {
             kernels,
             shape,
             schedule: Schedule::default(),
-            table,
+            tables,
             residency,
             planes,
             args,
@@ -495,50 +503,78 @@ impl Generator {
         let writable = frame.output.usage().contains(MTLTextureUsage::ShaderWrite);
         self.written = (plan.passes.is_some() && self.shape.writes_first_output(writable))
             .then(|| frame.output.retain());
-        let passes = first.iter().chain(plan.passes.into_iter().flatten());
-        if first.is_some() || plan.passes.is_some() {
-            self.bind(frame, t, &plan);
-            encoder.setArgumentTable(Some(&self.table));
-        }
         let size = |(w, h): (u32, u32)| MTLSize {
             width: w as usize,
             height: h as usize,
             depth: 1,
         };
         let group = size((GROUP, GROUP));
-        for pass in passes {
-            encoder.setComputePipelineState(self.kernels.pipeline(*pass, plan.finds_hud));
-            match pass.dispatch() {
-                Dispatch::Pixels => {
-                    encoder
-                        .dispatchThreads_threadsPerThreadgroup(size(self.shape.threads()), group);
-                }
-                Dispatch::Output => encoder.dispatchThreads_threadsPerThreadgroup(
-                    size(self.shape.output_threads()),
-                    group,
-                ),
-                Dispatch::Tiles => {
-                    encoder
-                        .dispatchThreads_threadsPerThreadgroup(size(self.shape.hud_tiles()), group);
-                }
-                // SAFETY: the address is the dispatch arguments' in the
-                // lists buffer, which lives in `self`, is resident, and holds
-                // three words there: a length the pass before wrote, at most
-                // the tiles, and the 1s set when it was made.
-                Dispatch::Listed(at) => unsafe {
-                    encoder.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup(
-                        self.hud_lists.gpuAddress() + at,
-                        group,
-                    );
-                },
+        // Up to MAX_PHASES phases a run; a refill's fourth phase runs the
+        // phase passes again in the first run's planes, into its own phase
+        // texture, so a 4x batch's planes do for it.
+        for (run, (from, count)) in Generate::runs(t.len()).enumerate() {
+            let (lead, passes) = if run == 0 {
+                (first, plan.passes)
+            } else {
+                (None, plan.again)
+            };
+            if lead.is_none() && passes.is_none() {
+                continue;
             }
-            // Each pass reads what the one before wrote; the copies below
-            // overwrite what the passes read.
-            encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
-                MTLStages::Dispatch,
-                MTLStages::Dispatch | MTLStages::Blit,
-                MTL4VisibilityOptions::Device,
-            );
+            let Some(phases) = t.get(from..from + count) else {
+                break;
+            };
+            // A later run lays the UI this frame kept in the first, writing
+            // nothing of it: fit again, it would fit the frame to itself.
+            let plan = if run > 0 && plan.ui_step != UiStep::Afresh {
+                Generate {
+                    ui_step: UiStep::Again,
+                    ..plan
+                }
+            } else {
+                plan
+            };
+            self.bind(run, frame, phases, from, &plan);
+            encoder.setArgumentTable(self.tables.get(run).map(|t| &**t));
+            for pass in lead.iter().chain(passes.into_iter().flatten()) {
+                encoder.setComputePipelineState(self.kernels.pipeline(*pass, plan.finds_hud));
+                match pass.dispatch() {
+                    Dispatch::Pixels => {
+                        encoder.dispatchThreads_threadsPerThreadgroup(
+                            size(self.shape.threads()),
+                            group,
+                        );
+                    }
+                    Dispatch::Output => encoder.dispatchThreads_threadsPerThreadgroup(
+                        size(self.shape.output_threads()),
+                        group,
+                    ),
+                    Dispatch::Tiles => {
+                        encoder.dispatchThreads_threadsPerThreadgroup(
+                            size(self.shape.hud_tiles()),
+                            group,
+                        );
+                    }
+                    // SAFETY: the address is the dispatch arguments' in the
+                    // lists buffer, which lives in `self`, is resident, and
+                    // holds three words there: a length the pass before
+                    // wrote, at most the tiles, and the 1s set when it was
+                    // made.
+                    Dispatch::Listed(at) => unsafe {
+                        encoder.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup(
+                            self.hud_lists.gpuAddress() + at,
+                            group,
+                        );
+                    },
+                }
+                // Each pass reads what the one before wrote; the copies below
+                // overwrite what the passes read.
+                encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
+                    MTLStages::Dispatch,
+                    MTLStages::Dispatch | MTLStages::Blit,
+                    MTL4VisibilityOptions::Device,
+                );
+            }
         }
         // This frame's own depth and vectors become the kept ones; the next
         // frame's first pass writes over the old kept ones.
@@ -698,9 +734,13 @@ impl Generator {
         )
     }
 
-    /// Writes this generate's arguments into the next ring slot and binds
-    /// everything the kernels read and write.
-    fn bind(&mut self, frame: &Frame<'_>, t: &[f32], plan: &Generate) {
+    /// Writes run `run`'s arguments into the next ring slot and binds
+    /// everything the kernels read and write into its table: phases `t`,
+    /// made into the phase textures from `from` on.
+    fn bind(&mut self, run: usize, frame: &Frame<'_>, t: &[f32], from: usize, plan: &Generate) {
+        let Some(table) = self.tables.get(run) else {
+            return;
+        };
         let args = self.shape.args(
             t,
             frame.motion_scale,
@@ -723,6 +763,8 @@ impl Generator {
         // The passes before the scale write the phases at the colour's size:
         // the output's own when it is that size.
         let made = self.scenes.as_ref().unwrap_or(&self.phases);
+        // The phase texture slot `i` of this run writes.
+        let phase = |i: usize| (from + i).min(MOST_PHASES - 1);
         let textures = [
             (texture::PREVIOUS_COLOUR, &*self.previous[0]),
             (texture::COLOUR, frame.colour),
@@ -736,9 +778,11 @@ impl Generator {
             ),
             (texture::GAME_MOTION, frame.motion),
             (texture::UI, frame.ui.unwrap_or(&*self.phases[0])),
-            (texture::FIRST_PHASE, &*made[0]),
-            (texture::FIRST_PHASE + 1, &*made[1]),
-            (texture::FIRST_PHASE + 2, &*made[2]),
+            // A run of fewer phases leaves its later slots unwritten; they
+            // only hold a valid texture.
+            (texture::FIRST_PHASE, &*made[phase(0)]),
+            (texture::FIRST_PHASE + 1, &*made[phase(1)]),
+            (texture::FIRST_PHASE + 2, &*made[phase(2)]),
             (texture::HUD_COUNT, &*self.hud[0]),
             (texture::HUD, &*self.hud[1]),
             (texture::PREVIOUS_HUD, &*self.hud[2]),
@@ -747,12 +791,16 @@ impl Generator {
             (texture::HUD_COUNT_TILES, &*self.hud[5]),
             (texture::HUD_ANY, &*self.hud[6]),
             (texture::PREVIOUS_HUD_ANY, &*self.hud[7]),
+            // The caller's output takes the first phase only.
             (
                 texture::FIRST_OUTPUT,
-                self.written.as_deref().unwrap_or(&self.phases[0]),
+                match &self.written {
+                    Some(written) if from == 0 => written,
+                    _ => &self.phases[phase(0)],
+                },
             ),
-            (texture::FIRST_OUTPUT + 1, &*self.phases[1]),
-            (texture::FIRST_OUTPUT + 2, &*self.phases[2]),
+            (texture::FIRST_OUTPUT + 1, &*self.phases[phase(1)]),
+            (texture::FIRST_OUTPUT + 2, &*self.phases[phase(2)]),
         ];
         let buffers = [
             (buffer::ARGS, self.args.gpuAddress() + offset as u64),
@@ -780,11 +828,10 @@ impl Generator {
         // when it can be written by a kernel.
         unsafe {
             for (index, texture) in textures.into_iter().chain(kept_ui) {
-                self.table
-                    .setTexture_atIndex(texture.gpuResourceID(), index);
+                table.setTexture_atIndex(texture.gpuResourceID(), index);
             }
             for (index, address) in buffers {
-                self.table.setAddress_atIndex(address, index);
+                table.setAddress_atIndex(address, index);
             }
         }
     }

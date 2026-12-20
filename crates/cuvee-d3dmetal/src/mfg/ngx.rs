@@ -114,6 +114,7 @@ mod tests {
             mvec_jittered: None,
             reset: false,
             start: None,
+            ask: crate::pacing::drain::Ask::Nothing,
         }
     }
 

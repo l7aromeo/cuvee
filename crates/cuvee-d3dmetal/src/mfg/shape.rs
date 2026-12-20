@@ -371,6 +371,7 @@ mod tests {
             finds_hud: true,
             hud_turn,
             ui_step: UiStep::Afresh,
+            again: None,
         }
     }
 

@@ -37,10 +37,10 @@ use objc2_metal::{
     MTLTextureUsage,
 };
 
-// The layer's 3x and 4x phases. No landing in the scenes falls near a half
-// pixel at these, so a GPU that fuses multiply and add lands every sample
-// where the CPU does.
-use cuvee_d3dmetal::mfg::layer::{FOUR_X, THREE_X};
+// The layer's 3x and 4x phases, and a refilled 4x batch's fifths. No
+// landing in the scenes falls near a half pixel at these, so a GPU that
+// fuses multiply and add lands every sample where the CPU does.
+use cuvee_d3dmetal::mfg::layer::{FOUR_X, REFILLED_FOUR_X, THREE_X};
 /// 2x's phase.
 const TWO_X: [f32; 1] = [0.5];
 /// Bytes per texel of RGBA8, R32F and RG16F.
@@ -79,6 +79,9 @@ enum Picture {
     SoftShadow,
     /// The same UI over a still camera: every frame the plain scene's first.
     SoftShadowStill,
+    /// A block that speeds up and turns over a still background, so that
+    /// its samples curve through the frame before (`turn`).
+    Turn,
 }
 
 impl Picture {
@@ -92,6 +95,7 @@ impl Picture {
             Self::HudBlink => "HUD that blinks",
             Self::SoftShadow => "soft-shadowed UI over a pan, fading",
             Self::SoftShadowStill => "soft-shadowed UI over a still camera",
+            Self::Turn => "turning block",
         }
     }
 
@@ -109,6 +113,7 @@ impl Picture {
                 frame.motion.fill([0.0, 0.0]);
                 frame
             }
+            Self::Turn => turn(width, height, k),
         }
     }
 
@@ -117,7 +122,7 @@ impl Picture {
         match self {
             Self::Scene(scene) => scene.ui(width, height),
             Self::Rules => Some(rules_ui(width, height)),
-            Self::Reveal | Self::Hud | Self::HudGone | Self::HudBlink => None,
+            Self::Reveal | Self::Hud | Self::HudGone | Self::HudBlink | Self::Turn => None,
             Self::SoftShadow => Some(soft_shadow(width, height, SHADOW_FADE[k as usize])),
             Self::SoftShadowStill => Some(soft_shadow(width, height, 1.0)),
         }
@@ -233,6 +238,48 @@ fn reveal(width: u32, height: u32, k: u32) -> SceneFrame {
             frame.colour.push(colour);
             frame.depth.push(depth);
             frame.motion.push(motion);
+        }
+    }
+    frame
+}
+
+/// The turning block's size and depth; the background is at FAR.
+const TURN_BLOCK: (u32, u32) = (24, 16);
+const TURN_DEPTH: f32 = 0.3;
+const TURN_FAR: f32 = 0.9;
+
+/// Where the turning block's top left corner is in frame `k`: it speeds up
+/// to the right and starts falling, so that its places in three frames in a
+/// row lie on a curve, never a line.
+fn turn_at(k: i32) -> (i32, i32) {
+    (16 + 3 * k + k * k, 12 + k * k)
+}
+
+/// A textured block on the path `turn_at` over a still textured background,
+/// each pixel's vector pointing to where it was in the frame before.
+fn turn(width: u32, height: u32, k: u32) -> SceneFrame {
+    let k = k as i32;
+    let (x0, y0) = turn_at(k);
+    let (px, py) = turn_at(k - 1);
+    let mut frame = SceneFrame::default();
+    for y in 0..height as i32 {
+        for x in 0..width as i32 {
+            let (bx, by) = (x - x0, y - y0);
+            let inside =
+                (0..TURN_BLOCK.0 as i32).contains(&bx) && (0..TURN_BLOCK.1 as i32).contains(&by);
+            if inside {
+                frame.depth.push(TURN_DEPTH);
+                frame
+                    .colour
+                    .push([(bx * 9) as u8, (by * 13) as u8, 200, 255]);
+                frame.motion.push([(px - x0) as f32, (py - y0) as f32]);
+            } else {
+                frame.depth.push(TURN_FAR);
+                frame
+                    .colour
+                    .push([(x % 32 * 6) as u8, (y % 24 * 8) as u8, 40, 255]);
+                frame.motion.push([0.0, 0.0]);
+            }
         }
     }
     frame
@@ -791,11 +838,9 @@ impl Case {
     }
 }
 
-/// Every scene at every size at 4x, then the other phase counts, inverted
-/// depth, scaled vectors and half-float vectors on one scene each, and the
-/// rules the scenes leave alone.
-fn cases() -> Vec<Case> {
-    let plain = |scene, size| Case {
+/// `scene` at `size` at 4x, its inputs as plain as the generator takes them.
+fn plain(scene: Picture, size: (u32, u32)) -> Case {
+    Case {
         scene,
         size,
         phases: &FOUR_X,
@@ -811,7 +856,13 @@ fn cases() -> Vec<Case> {
         writable_output: false,
         frames: FRAMES,
         cut: None,
-    };
+    }
+}
+
+/// Every scene at every size at 4x, then the other phase counts, inverted
+/// depth, scaled vectors and half-float vectors on one scene each, and the
+/// rules the scenes leave alone.
+fn cases() -> Vec<Case> {
     let mut cases: Vec<Case> = SIZES
         .iter()
         .flat_map(|&size| Scene::ALL.map(|scene| plain(Picture::Scene(scene), size)))
@@ -979,6 +1030,29 @@ fn cases() -> Vec<Case> {
         ..plain(Picture::HudGone, SIZES[1])
     });
     cases.push(plain(Picture::Reveal, SIZES[0]));
+    // Four phases: the fourth made in a run of its own.
+    cases.push(Case {
+        phases: &REFILLED_FOUR_X,
+        ..plain(Picture::Scene(Scene::Hard), SIZES[1])
+    });
+    cases.push(Case {
+        phases: &REFILLED_FOUR_X,
+        composited_ui: true,
+        ..plain(Picture::Scene(Scene::Banner), SIZES[1])
+    });
+    // The HUD found laid over the fourth phase too.
+    cases.push(Case {
+        phases: &REFILLED_FOUR_X,
+        frames: u32::from(model::hud::PERSISTENCE) + 4,
+        ..plain(Picture::Hud, SIZES[1])
+    });
+    // A kept UI laid over the fourth phase as fit in the first run.
+    cases.push(Case {
+        phases: &REFILLED_FOUR_X,
+        frames: SHADOW_FADE.len() as u32,
+        composited_ui: true,
+        ..plain(Picture::SoftShadow, SIZES[1])
+    });
     cases
 }
 
@@ -1373,6 +1447,7 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
         MTLTextureUsage::ShaderRead
     };
     let outputs = [
+        gpu.texture_for(out, colours, usage)?,
         gpu.texture_for(out, colours, usage)?,
         gpu.texture_for(out, colours, usage)?,
         gpu.texture_for(out, colours, usage)?,
@@ -1867,6 +1942,46 @@ fn a_replaced_generator_frees_its_memory() {
     }
 }
 
+/// A refilled 4x batch's first three phases, and its last.
+const REFILLED_FIRST: [f32; 3] = [REFILLED_FOUR_X[0], REFILLED_FOUR_X[1], REFILLED_FOUR_X[2]];
+const REFILLED_LAST: [f32; 1] = [REFILLED_FOUR_X[3]];
+
+#[test]
+fn a_refills_fourth_phase_is_that_phase_made_alone() {
+    let Some(mut gpu) = Gpu::open() else {
+        let required = std::env::var_os(REQUIRE_METAL4).is_some_and(|v| v == "1");
+        assert!(
+            !required,
+            "this Mac's GPU has no Metal 4, and {REQUIRE_METAL4}=1 says it has"
+        );
+        eprintln!("skipped: this Mac's GPU has no Metal 4");
+        return;
+    };
+    // The fourth phase is made in a run of its own, after the first three:
+    // it must come out as it does from a generate of that phase alone, its
+    // samples curved through the frame before as there, and the first three
+    // as a generate of those three.
+    let case = |phases: &'static [f32]| Case {
+        phases,
+        ..plain(Picture::Turn, SIZES[1])
+    };
+    let four = generate(&mut gpu, &case(&REFILLED_FOUR_X)).unwrap();
+    let first = generate(&mut gpu, &case(&REFILLED_FIRST)).unwrap();
+    let last = generate(&mut gpu, &case(&REFILLED_LAST)).unwrap();
+    for (k, ((four, first), last)) in (1..).zip(four.iter().zip(&first).zip(&last)) {
+        assert!(
+            four[..3] == first[..],
+            "frames {} to {k}: the first three phases",
+            k - 1
+        );
+        assert!(
+            four[3] == last[0],
+            "frames {} to {k}: the fourth phase",
+            k - 1
+        );
+    }
+}
+
 #[test]
 fn bytes_within_one_match_and_others_are_named() {
     let phase = Phase {
@@ -1905,7 +2020,7 @@ fn every_scene_and_size_is_checked() {
     ] {
         assert!(cases.iter().any(|c| c.depth_format == depth), "{depth}");
     }
-    for count in 1..=3 {
+    for count in 1..=4 {
         assert!(cases.iter().any(|c| c.phases.len() == count), "{count}");
     }
     let finds = |c: &&Case| c.scene == Picture::Hud;

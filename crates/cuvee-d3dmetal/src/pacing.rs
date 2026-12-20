@@ -35,6 +35,7 @@
 //! thread.
 
 pub mod decide;
+pub mod drain;
 pub mod fifo;
 pub mod gpu;
 pub mod handoff;

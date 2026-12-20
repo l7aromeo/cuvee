@@ -21,6 +21,14 @@
 //! | 3     | 4x   | Cuvee ¼ | Cuvee ½ | Cuvee ¾ |
 //! | other | –    | Apple   | Apple   | Apple   |
 //!
+//! A batch pacing drains ([`crate::pacing::drain`]) shows one generated
+//! frame fewer: its generated frames split the gap one fewer ways (3x: ½,
+//! 4x: ⅓ and ⅔), and its last index, which pacing does not show, is the
+//! real frame's time, so it shows that frame's look should it be shown.
+//! A batch pacing refills shows one more: its generated frames split the
+//! gap one more way (3x: quarters, 4x: fifths), and the phase past its last
+//! index is copied into the extra frame Cuvee presents ([`Backend::copy_extra`]).
+//!
 //! Apple's MetalFX makes 2x frames, as D3DMetal has it. At 3x and 4x Cuvee
 //! makes every in-between frame, so one generator's look runs through the
 //! frame. Index 1 encodes all of a real frame's phases; each index then
@@ -53,11 +61,20 @@ use std::time::Duration;
 
 use super::Unsupported;
 use super::trace::{Event, Mode, Step};
+use crate::pacing::drain::Ask;
 
 /// 3x's phases, between the previous real frame (0) and the newest (1).
 pub const THREE_X: [f32; 2] = [1.0 / 3.0, 2.0 / 3.0];
 /// 4x's phases.
 pub const FOUR_X: [f32; 3] = [0.25, 0.5, 0.75];
+/// A drained batch's phases at 3x: its last is not shown.
+pub const DRAINED_THREE_X: [f32; 2] = [0.5, 1.0];
+/// A drained batch's phases at 4x: its last is not shown.
+pub const DRAINED_FOUR_X: [f32; 3] = [1.0 / 3.0, 2.0 / 3.0, 1.0];
+/// A refilled batch's phases at 3x: its last is the extra frame's.
+pub const REFILLED_THREE_X: [f32; 3] = [0.25, 0.5, 0.75];
+/// A refilled batch's phases at 4x: its last is the extra frame's.
+pub const REFILLED_FOUR_X: [f32; 4] = [0.2, 0.4, 0.6, 0.8];
 /// Without a marker, a replaced generator is kept for this many
 /// evaluations instead: well past the three frames Streamline keeps in
 /// flight.
@@ -87,6 +104,9 @@ pub struct Call {
     /// NGX evaluates inside the game's present; None before any. Pacing
     /// names the call's batch by it ([`crate::pacing::reflex::batch_start`]).
     pub start: Option<u64>,
+    /// What pacing asked of the call's batch, drained or refilled: set at
+    /// its encode, not by NGX (see the module's doc).
+    pub ask: Ask,
 }
 
 /// What the shim does with the encode.
@@ -136,6 +156,9 @@ pub trait Backend {
     ) -> Result<bool, Failure>;
     /// Encodes the copy of one phase into the interpolator's output.
     fn copy_out(&mut self, generator: &mut Self::Generator, phase: usize) -> Result<(), Failure>;
+    /// Encodes a copy of phase `phase` of the last generate into a refilled
+    /// batch's extra frame.
+    fn copy_extra(&mut self, generator: &mut Self::Generator, phase: usize) -> Result<(), Failure>;
     /// Has the GPU write `value` to the layer's marker once the work encoded
     /// so far in this encode is done; false when there is no marker.
     fn signal(&mut self, value: u64) -> bool;
@@ -234,18 +257,24 @@ pub enum Route {
 }
 
 /// The routing table (see the module's doc): who makes the frame of index
-/// `index` when the game asks for `count` per real frame.
-pub fn route(count: Option<u32>, index: Option<u32>) -> Route {
+/// `index` when the game asks for `count` per real frame, in a batch pacing
+/// asks `ask` of.
+pub fn route(count: Option<u32>, index: Option<u32>, ask: Ask) -> Route {
     let (Some(count), Some(index)) = (count, index) else {
         return Route::Apple;
     };
-    let phases: &'static [f32] = match count {
-        2 => &THREE_X,
-        3 => &FOUR_X,
+    let phases: &'static [f32] = match (count, ask) {
+        (2, Ask::Nothing) => &THREE_X,
+        (3, Ask::Nothing) => &FOUR_X,
+        (2, Ask::Drain) => &DRAINED_THREE_X,
+        (3, Ask::Drain) => &DRAINED_FOUR_X,
+        (2, Ask::Refill) => &REFILLED_THREE_X,
+        (3, Ask::Refill) => &REFILLED_FOUR_X,
         _ => return Route::Apple,
     };
+    // The game's indexes: a refill's extra phase has none.
     match (index as usize).checked_sub(1) {
-        Some(phase) if phase < phases.len() => Route::Cuvee { phases, phase },
+        Some(phase) if phase < count as usize => Route::Cuvee { phases, phase },
         _ => Route::Apple,
     }
 }
@@ -266,14 +295,17 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         let continues = first && std::mem::take(&mut self.continues);
         if first {
             self.generated = None;
-            let cuvee = matches!(route(call.count, Some(1)), Route::Cuvee { .. });
+            let cuvee = matches!(
+                route(call.count, Some(1), Ask::Nothing),
+                Route::Cuvee { .. }
+            );
             backend.note(Event::Frame(Mode {
                 count: call.count,
                 cuvee,
             }));
         }
         self.collect(backend);
-        let routed = route(call.count, call.index);
+        let routed = route(call.count, call.index, call.ask);
         let answer = match routed {
             Route::Cuvee { phases, phase } => {
                 let made = if phase == 0 {
@@ -288,6 +320,10 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
                 // A failure has refused the inputs, which clears `generated`.
                 if made && self.copy_out(backend, phase) {
                     self.generated = Some((phases, phase + 1));
+                    // The game's last index brings the extra frame's phase.
+                    if phase + 2 == phases.len() && call.ask == Ask::Refill {
+                        self.copy_extra(backend, phase + 1);
+                    }
                     Answer::Generated
                 } else {
                     Answer::Forward
@@ -378,6 +414,19 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         };
         let key = backend.key();
         self.refuse(backend, key, Step::CopyOut, failure)
+    }
+
+    /// Copies a refilled batch's extra phase out. A failure leaves the
+    /// generator as it is: the backend calls the refill off.
+    fn copy_extra<B: Backend<Generator = G, Key = K>>(&mut self, backend: &mut B, phase: usize) {
+        let Some(generator) = &mut self.generator else {
+            return;
+        };
+        let copied = backend.copy_extra(generator, phase);
+        self.used(backend);
+        if copied.is_err() {
+            backend.note(Event::ExtraRefused);
+        }
     }
 
     /// Stops the generator for these inputs: it is retired, and frames with
@@ -528,12 +577,15 @@ mod tests {
         /// made or reset, as the real one.
         keeps_first: bool,
         fail_copy: bool,
+        fail_extra: bool,
         /// None: no marker.
         marker: Option<u64>,
         signals_fail: bool,
         wait_reaches: bool,
         /// What the layer told the trace, apart from the log.
         notes: Vec<Event>,
+        /// The phases of each generate.
+        phases: Vec<Vec<f32>>,
     }
 
     impl Backend for Script {
@@ -571,6 +623,7 @@ mod tests {
         fn generate(&mut self, g: &mut Fake, phases: &[f32]) -> Result<bool, Failure> {
             self.log
                 .push(format!("generate {} x{}", g.id, phases.len()));
+            self.phases.push(phases.to_vec());
             if self.fail_generate {
                 Err(Failure::Failed)
             } else {
@@ -584,6 +637,14 @@ mod tests {
         fn copy_out(&mut self, g: &mut Fake, phase: usize) -> Result<(), Failure> {
             self.log.push(format!("copy {} {phase}", g.id));
             if self.fail_copy {
+                Err(Failure::Failed)
+            } else {
+                Ok(())
+            }
+        }
+        fn copy_extra(&mut self, g: &mut Fake, phase: usize) -> Result<(), Failure> {
+            self.log.push(format!("extra {} {phase}", g.id));
+            if self.fail_extra {
                 Err(Failure::Failed)
             } else {
                 Ok(())
@@ -616,12 +677,13 @@ mod tests {
             mvec_jittered: None,
             reset: false,
             start: None,
+            ask: Ask::Nothing,
         }
     }
 
     /// One real frame at `count`: every index, in order.
     fn frame(layer: &mut Layer<Fake, u32>, b: &mut Script, count: u32) -> Vec<Answer> {
-        let n = match route(Some(count), Some(1)) {
+        let n = match route(Some(count), Some(1), Ask::Nothing) {
             Route::Cuvee { phases, .. } => phases.len() as u32,
             Route::Apple => 1,
         };
@@ -772,6 +834,7 @@ mod tests {
                 mvec_jittered: None,
                 reset: false,
                 start: None,
+                ask: Ask::Nothing,
             },
             Call {
                 count: Some(3),
@@ -779,6 +842,7 @@ mod tests {
                 mvec_jittered: None,
                 reset: false,
                 start: None,
+                ask: Ask::Nothing,
             },
             call(0, 1),
             call(4, 1),
@@ -1094,21 +1158,125 @@ mod tests {
         for (count, phases) in [(2, &THREE_X[..]), (3, &FOUR_X[..])] {
             for phase in 0..phases.len() {
                 assert_eq!(
-                    route(Some(count), Some(phase as u32 + 1)),
+                    route(Some(count), Some(phase as u32 + 1), Ask::Nothing),
                     Route::Cuvee { phases, phase }
                 );
             }
             assert_eq!(
-                route(Some(count), Some(phases.len() as u32 + 1)),
+                route(Some(count), Some(phases.len() as u32 + 1), Ask::Nothing),
                 Route::Apple
             );
-            assert_eq!(route(Some(count), Some(0)), Route::Apple);
-            assert_eq!(route(Some(count), None), Route::Apple);
+            assert_eq!(route(Some(count), Some(0), Ask::Nothing), Route::Apple);
+            assert_eq!(route(Some(count), None, Ask::Nothing), Route::Apple);
         }
         for count in [0, 1, 4] {
-            assert_eq!(route(Some(count), Some(1)), Route::Apple);
+            assert_eq!(route(Some(count), Some(1), Ask::Nothing), Route::Apple);
+            assert_eq!(route(Some(count), Some(1), Ask::Drain), Route::Apple);
         }
-        assert_eq!(route(None, Some(1)), Route::Apple);
+        assert_eq!(route(None, Some(1), Ask::Nothing), Route::Apple);
+    }
+
+    #[test]
+    fn a_drained_batch_splits_the_gap_one_fewer_ways_and_ends_at_the_real_frame() {
+        for (count, phases) in [(2, &DRAINED_THREE_X[..]), (3, &DRAINED_FOUR_X[..])] {
+            let n = phases.len();
+            for (phase, &t) in phases.iter().enumerate() {
+                assert_eq!(
+                    route(Some(count), Some(phase as u32 + 1), Ask::Drain),
+                    Route::Cuvee { phases, phase }
+                );
+                // The shown phases and the dropped one split the gap n
+                // ways: the dropped one is the real frame's time.
+                assert_eq!(t, (phase + 1) as f32 / n as f32);
+            }
+            assert_eq!(
+                route(Some(count), Some(n as u32 + 1), Ask::Drain),
+                Route::Apple
+            );
+        }
+    }
+
+    #[test]
+    fn a_drained_frame_generates_its_own_phases() {
+        let (mut layer, mut b) = (Layer::default(), Script::default());
+        frame(&mut layer, &mut b, 3);
+        let drained = |index| Call {
+            ask: Ask::Drain,
+            ..call(3, index)
+        };
+        for index in 1..=3 {
+            assert_eq!(layer.evaluate(&mut b, drained(index)), Generated);
+        }
+        assert_eq!(b.phases.last(), Some(&DRAINED_FOUR_X.to_vec()));
+    }
+
+    #[test]
+    fn a_refilled_batch_splits_the_gap_one_more_way_its_last_phase_extra() {
+        for (count, phases) in [(2, &REFILLED_THREE_X[..]), (3, &REFILLED_FOUR_X[..])] {
+            let n = phases.len();
+            assert_eq!(n, count as usize + 1);
+            for (phase, &t) in phases.iter().enumerate() {
+                // The phases and the real frame split the gap n + 1 ways.
+                assert!((t - (phase + 1) as f32 / (n + 1) as f32).abs() < 1e-6);
+                let routed = route(Some(count), Some(phase as u32 + 1), Ask::Refill);
+                if phase < count as usize {
+                    assert_eq!(routed, Route::Cuvee { phases, phase });
+                } else {
+                    assert_eq!(routed, Route::Apple, "the extra phase has no index");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refilled_frame_copies_its_extra_phase_with_its_last_index() {
+        for (count, phases, expected) in [
+            (
+                2,
+                &REFILLED_THREE_X[..],
+                &["copy 1 0", "copy 1 1", "extra 1 2"][..],
+            ),
+            (
+                3,
+                &REFILLED_FOUR_X[..],
+                &["copy 1 0", "copy 1 1", "copy 1 2", "extra 1 3"][..],
+            ),
+        ] {
+            let (mut layer, mut b) = (Layer::default(), Script::default());
+            frame(&mut layer, &mut b, count);
+            let refilled = |index| Call {
+                ask: Ask::Refill,
+                ..call(count, index)
+            };
+            b.log.clear();
+            for index in 1..=count {
+                assert_eq!(layer.evaluate(&mut b, refilled(index)), Generated);
+            }
+            assert_eq!(b.phases.last(), Some(&phases.to_vec()));
+            let copies: Vec<&str> = b
+                .log
+                .iter()
+                .map(String::as_str)
+                .filter(|l| l.starts_with("copy") || l.starts_with("extra"))
+                .collect();
+            assert_eq!(copies, expected, "{count} generated");
+        }
+    }
+
+    #[test]
+    fn a_failed_extra_copy_keeps_the_generator() {
+        let (mut layer, mut b) = (Layer::default(), Script::default());
+        frame(&mut layer, &mut b, 3);
+        b.fail_extra = true;
+        for index in 1..=3 {
+            let call = Call {
+                ask: Ask::Refill,
+                ..call(3, index)
+            };
+            assert_eq!(layer.evaluate(&mut b, call), Generated);
+        }
+        assert!(b.notes.contains(&Event::ExtraRefused));
+        assert_eq!(frame(&mut layer, &mut b, 3), [Generated; 3]);
     }
 
     use crate::mfg::trace::{Event as E, Mode, Step};

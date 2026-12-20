@@ -12,6 +12,13 @@
 //! The NGX layer tells pacing of each batch frame generation starts, from
 //! the game's thread inside NGX's evaluate and release, so those calls
 //! never wait: a push into [`Handoff`], which D3DMetal's thread takes from.
+//!
+//! A batch the drain refills ([`cuvee_d3dmetal::pacing::drain`]) has one
+//! frame D3DMetal never presents: at its first encode a ring slot is kept
+//! for it ([`asked`]), the generator copies the extra phase into it with
+//! the batch's last index, D3DMetal's queue signals it with the next
+//! drawable it signals, and it is presented right after D3DMetal's last
+//! generated frame, as that frame's own present would be.
 
 mod clock;
 mod commits;
@@ -24,10 +31,11 @@ mod reflex;
 mod screen;
 mod thread;
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV};
+use cuvee_d3dmetal::pacing::drain::{Ask, DRAIN_ENV, Depth, SPACING_ENV, Spacing};
 use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
 use cuvee_d3dmetal::pacing::meter::Decision;
 use cuvee_d3dmetal::pacing::presenter::{self, RING_WAKE_EARLY, SHORT_SLEEP, Wake};
@@ -35,10 +43,13 @@ use cuvee_d3dmetal::pacing::reflex::batch_start;
 use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why};
 use cuvee_d3dmetal::pacing::{Fate, Pacer};
 use cuvee_d3dmetal::tally::Tally;
-use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLCommandQueue, MTLDevice, MTLTexture, MTLTextureUsage};
+use objc2::{DefinedClass, Message};
+use objc2_metal::{
+    MTLCommandQueue, MTLDevice, MTLResidencySet, MTLResidencySetDescriptor, MTLSharedEvent,
+    MTLTexture, MTLTextureUsage,
+};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use crate::log;
@@ -52,6 +63,62 @@ static BATCHES: Handoff = Handoff::new();
 /// replaced.
 static ON: AtomicBool = AtomicBool::new(false);
 
+/// Whether a round's drains are spaced by a batch ([`Spacing::Spaced`]),
+/// as the environment says at start.
+static SPACED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the drain goes to Core Animation's own refresh, no spare kept
+/// ([`Depth::Full`]), as the environment says at start.
+static FULL: AtomicBool = AtomicBool::new(false);
+
+/// What a layer's pacer asks of the next batch ([`ask_code`]): set where
+/// frames are seen shown and presented, taken at the next batch's first
+/// encode.
+static ASK: AtomicU8 = AtomicU8::new(0);
+
+/// An [`Ask`] as [`ASK`] holds it.
+fn ask_code(ask: Ask) -> u8 {
+    match ask {
+        Ask::Nothing => 0,
+        Ask::Drain => 1,
+        Ask::Refill => 2,
+    }
+}
+
+fn ask_of(code: u8) -> Ask {
+    match code {
+        1 => Ask::Drain,
+        2 => Ask::Refill,
+        _ => Ask::Nothing,
+    }
+}
+
+/// Sets [`ASK`] as a pacer's drain says, when it says anything.
+fn ask(signal: Option<Ask>) {
+    if let Some(ask) = signal {
+        ASK.store(ask_code(ask), Ordering::Relaxed);
+    }
+}
+
+/// A refilled batch's extra frame: its ring slot, the residency the
+/// generator's copy into it needs on D3DMetal's command buffer, and how
+/// far it has come.
+struct Extra {
+    drawable: Option<Retained<Drawable>>,
+    residency: Retained<ProtocolObject<dyn MTLResidencySet>>,
+    copied: bool,
+    signaled: bool,
+}
+
+// SAFETY: Metal's residency sets and textures may be used from any thread,
+// and the drawable's frame is atomic where threads share it; the extra is
+// reached only under its lock.
+unsafe impl Send for Extra {}
+
+/// The extra frame of the batch being refilled, kept after it is presented
+/// until the next refill, so its residency set outlives the GPU's copy.
+static EXTRA: Mutex<Option<Extra>> = Mutex::new(None);
+
 /// How much later than the worst so far a real frame's delay must be to be
 /// said again, in seconds: a new worst by a millisecond is news, a few
 /// microseconds is not.
@@ -61,6 +128,8 @@ const WORSE_BY: f64 = 0.001;
 struct Layer {
     /// The layer, by address.
     key: usize,
+    /// The layer itself, for a frame pacing makes of its own.
+    object: Retained<CAMetalLayer>,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     /// Cuvee's own queue for the layer's copy-outs.
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -212,6 +281,13 @@ impl State {
                 match batch {
                     Batch::Begins { start, generated } => layer.pacer.batch(start, Some(generated)),
                     Batch::Encoded => layer.pacer.encoded(),
+                    Batch::Drained => {
+                        let _ = layer.pacer.asked(Ask::Drain);
+                    }
+                    Batch::Refilled => {
+                        let _ = layer.pacer.asked(Ask::Refill);
+                    }
+                    Batch::CalledOff => layer.pacer.called_off(),
                     Batch::Ended => layer.pacer.batch(0, None),
                 }
             }
@@ -258,6 +334,174 @@ pub(crate) fn record_start(frame: u64) {
     reflex::record_start(frame);
 }
 
+/// What to do with the batch just begun: drained (its generated frames
+/// retimed and its last not shown), refilled (retimed for one more, which
+/// pacing presents), or neither. Called at its first encode, on D3DMetal's
+/// thread, for a batch Cuvee's generator makes; a drain or refill once for
+/// each time a pacer asked. A refill needs a ring slot free for its extra
+/// frame; without one, the pacer asks again.
+pub(crate) fn asked() -> Ask {
+    if !ON.load(Ordering::Relaxed) {
+        return Ask::Nothing;
+    }
+    match ask_of(ASK.swap(0, Ordering::Relaxed)) {
+        Ask::Drain if BATCHES.push(Batch::Drained) => Ask::Drain,
+        Ask::Refill if keep_extra() => {
+            if BATCHES.push(Batch::Refilled) {
+                return Ask::Refill;
+            }
+            drop_extra();
+            Ask::Nothing
+        }
+        Ask::Refill => {
+            // Taken and called off: the pacer asks the next batch.
+            BATCHES.push(Batch::Refilled);
+            BATCHES.push(Batch::CalledOff);
+            Ask::Nothing
+        }
+        _ => Ask::Nothing,
+    }
+}
+
+/// The batch being encoded was to be drained or refilled, but MetalFX
+/// makes one of its frames, or its extra frame could not be made: it is
+/// shown as it comes. On D3DMetal's thread.
+pub(crate) fn called_off() {
+    if ON.load(Ordering::Relaxed) {
+        BATCHES.push(Batch::CalledOff);
+        drop_extra();
+    }
+}
+
+static NO_EXTRA: Tally = Tally::new();
+
+/// Keeps a ring slot of the paced layer for a refilled batch's extra
+/// frame: one free, whose last copy-out the GPU has finished, as
+/// D3DMetal's own frame would wait for.
+fn keep_extra() -> bool {
+    let mut state = shared().state.lock();
+    state.drain();
+    let Some(l) = state.layers.iter_mut().find(|l| l.pacer.holds()) else {
+        return false;
+    };
+    let Some(used) = l.ring.take() else {
+        log::count(
+            &NO_EXTRA,
+            format_args!(
+                "pacing: no slot free for a refill's extra frame; the next batch is asked"
+            ),
+        );
+        return false;
+    };
+    // The slot's last copy-out done, as D3DMetal's own frame waits for.
+    let ready = l
+        .slots
+        .get(used.slot)
+        .is_some_and(|slot| slot.event.signaledValue() >= used.render_after());
+    let residency = l
+        .device
+        .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
+        .ok()
+        .filter(|_| ready);
+    let Some(residency) = residency else {
+        l.ring.free(used);
+        log::count(
+            &NO_EXTRA,
+            format_args!(
+                "pacing: no slot ready for a refill's extra frame; the next batch is asked"
+            ),
+        );
+        return false;
+    };
+    let shape = copy::shape_of(&l.object);
+    let Some(drawable) = slot_drawable(l, &l.object, used, shape, 0.0) else {
+        l.ring.free(used);
+        return false;
+    };
+    residency.addAllocation(ProtocolObject::from_ref(&*drawable.ivars().texture));
+    residency.commit();
+    residency.requestResidency();
+    drop(state);
+    let old = EXTRA.lock().ok().and_then(|mut extra| {
+        extra.replace(Extra {
+            drawable: Some(drawable),
+            residency,
+            copied: false,
+            signaled: false,
+        })
+    });
+    // Dropped outside the locks: an unpresented frame frees its slot.
+    drop(old);
+    true
+}
+
+/// Lets the kept extra frame go, unshown.
+fn drop_extra() {
+    let drawable = EXTRA
+        .lock()
+        .ok()
+        .and_then(|mut extra| extra.as_mut().and_then(|e| e.drawable.take()));
+    drop(drawable);
+}
+
+/// Runs `copy` with the kept extra frame's texture and residency set, on
+/// D3DMetal's thread at the batch's last index; once it succeeds, the
+/// frame is one more of the batch's. None without an extra frame.
+pub(crate) fn copy_extra<E>(
+    copy: impl FnOnce(
+        &ProtocolObject<dyn MTLTexture>,
+        &ProtocolObject<dyn MTLResidencySet>,
+    ) -> Result<(), E>,
+) -> Option<Result<(), E>> {
+    let mut extra = EXTRA.lock().ok()?;
+    let extra = extra.as_mut().filter(|e| !e.copied)?;
+    let drawable = extra.drawable.as_ref()?;
+    let done = copy(&drawable.ivars().texture, &extra.residency);
+    if done.is_ok() {
+        extra.copied = true;
+        BATCHES.push(Batch::Encoded);
+    }
+    Some(done)
+}
+
+/// Whether the batch being refilled has its extra frame copied.
+pub(crate) fn extra_copied() -> bool {
+    EXTRA.lock().is_ok_and(|extra| {
+        extra
+            .as_ref()
+            .is_some_and(|e| e.copied && e.drawable.is_some())
+    })
+}
+
+/// D3DMetal's queue signals a drawable: the copied extra frame is rendered
+/// once the queue reaches the same point, its copy being committed before.
+fn signal_extra(queue: &objc2::runtime::AnyObject) {
+    let Ok(mut extra) = EXTRA.lock() else {
+        return;
+    };
+    let Some(extra) = extra.as_mut().filter(|e| e.copied && !e.signaled) else {
+        return;
+    };
+    let Some(drawable) = &extra.drawable else {
+        return;
+    };
+    let frame = drawable.ivars();
+    // SAFETY: the caller checked the queue answers signalEvent:value:,
+    // which takes an MTLEvent and a value.
+    let () = unsafe {
+        objc2::msg_send![queue, signalEvent: &*frame.event, value: frame.used.rendered()]
+    };
+    frame.signaled.store(true, Ordering::Release);
+    extra.signaled = true;
+}
+
+/// The extra frame to present after D3DMetal's last generated frame of a
+/// refilled batch, once copied.
+fn take_extra() -> Option<Retained<Drawable>> {
+    let mut extra = EXTRA.lock().ok()?;
+    extra.as_mut().filter(|e| e.copied)?.drawable.take()
+}
+
 /// The latest batch had another generated frame encoded: called at each
 /// later interpolator encode of a batch, on D3DMetal's thread.
 pub(crate) fn encoded() {
@@ -300,6 +544,26 @@ pub(crate) fn start() {
         Mode::Paced
     });
     shared().state.lock().mode = mode;
+    let setting = std::env::var_os(DRAIN_ENV);
+    let text = setting.as_ref().map(|s| s.to_string_lossy());
+    let depth = Depth::from_setting(text.as_deref()).unwrap_or_else(|| {
+        log::say(format_args!(
+            "pacing: {DRAIN_ENV}={} names no depth (spare or full); spare",
+            text.as_deref().unwrap_or_default()
+        ));
+        Depth::Spare
+    });
+    FULL.store(depth == Depth::Full, Ordering::Relaxed);
+    let setting = std::env::var_os(SPACING_ENV);
+    let text = setting.as_ref().map(|s| s.to_string_lossy());
+    let spacing = Spacing::from_setting(text.as_deref()).unwrap_or_else(|| {
+        log::say(format_args!(
+            "pacing: {SPACING_ENV}={} names no spacing (in-a-row or spaced); in a row",
+            text.as_deref().unwrap_or_default()
+        ));
+        Spacing::InARow
+    });
+    SPACED.store(spacing == Spacing::Spaced, Ordering::Relaxed);
     events::start();
     log::say(format_args!("pacing: {}", commits::install()));
     if !hook::install() {
@@ -510,8 +774,19 @@ fn add(layer: &CAMetalLayer, key: usize, mode: Mode) -> Option<Layer> {
     ));
     let mut pacer = Pacer::default();
     pacer.set_mode(mode);
+    pacer.set_drain_spacing(if SPACED.load(Ordering::Relaxed) {
+        Spacing::Spaced
+    } else {
+        Spacing::InARow
+    });
+    pacer.set_drain_depth(if FULL.load(Ordering::Relaxed) {
+        Depth::Full
+    } else {
+        Depth::Spare
+    });
     Some(Layer {
         key,
+        object: layer.retain(),
         device,
         queue,
         usage,
@@ -564,7 +839,13 @@ fn slot_drawable(
 /// D3DMetal presented `frame` at `now`, with the game's present `interval`
 /// (0 without vsync): its fate and the pacer's decision, or None when the
 /// ring no longer holds it (a second present, or a ring rebuilt since).
-fn presented(frame: &Frame, now: f64, interval: u32) -> Option<(Fate, Decision)> {
+/// The fate is followed by a refilled batch's extra frame, when this was
+/// the batch's last frame of D3DMetal's.
+fn presented(
+    frame: &Frame,
+    now: f64,
+    interval: u32,
+) -> Option<(Fate, Decision, Option<Retained<Drawable>>)> {
     let mut state = shared().state.lock();
     state.drain();
     let l = state.layer(frame.key)?;
@@ -574,6 +855,9 @@ fn presented(frame: &Frame, now: f64, interval: u32) -> Option<(Fate, Decision)>
     l.pacer.set_interval(interval);
     l.pacer.held(frame.held);
     let (fate, decision) = l.pacer.present(now);
+    ask(l.pacer.drain_signal());
+    let extra_next =
+        l.pacer.meter().refilled() && !decision.real && decision.index + 1 == decision.generated;
     if decision.real
         && let Some(content) = l.pacer.meter().current()
     {
@@ -583,7 +867,8 @@ fn presented(frame: &Frame, now: f64, interval: u32) -> Option<(Fate, Decision)>
     if decision.real && decision.frame != 0 {
         commits::presented(decision.frame);
     }
-    Some((fate, decision))
+    let extra = if extra_next { take_extra() } else { None };
+    Some((fate, decision, extra))
 }
 
 /// A copy of a frame reached the display at `at` (0: never shown); `slot`
@@ -595,6 +880,10 @@ fn shown(key: usize, at: f64, slot: Option<f64>, content: Option<f64>) {
         return;
     };
     l.pacer.shown(at, slot.is_some());
+    if let Some(slot) = slot {
+        l.pacer.reached(slot, at);
+    }
+    ask(l.pacer.drain_signal());
     let refresh = l.pacer.meter().refresh();
     let off = slot
         .map(|slot| at - slot)

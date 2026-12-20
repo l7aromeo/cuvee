@@ -1,12 +1,13 @@
 //! What each generate encodes, from what the generator holds.
 
-use super::{MAX_PHASES, Pass, Refusal};
+use super::{MAX_PHASES, MOST_PHASES, Pass, Refusal};
 
 /// What one generate encodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Generate {
-    /// The kernels to run, in order. None when there is no previous real
-    /// frame to generate from: this frame's inputs are only kept.
+    /// The kernels to run, in order, for the first [`MAX_PHASES`] phases.
+    /// None when there is no previous real frame to generate from: this
+    /// frame's inputs are only kept.
     pub passes: Option<&'static [Pass]>,
     /// Whether the kept frame came after another of the same run, so that
     /// its vectors point at a real frame: the kernels may curve its samples
@@ -19,6 +20,10 @@ pub struct Generate {
     /// at where they hold nothing, 0 or 1: the frames it ran since it
     /// started afresh, before this one, modulo 2 (`model::hud::Hud`'s).
     pub hud_turn: u32,
+    /// The kernels to run again for each later run of up to [`MAX_PHASES`]
+    /// phases, in the first run's planes: all but the passes once a frame
+    /// ([`Pass::once_a_frame`]), which ran in the first.
+    pub again: Option<&'static [Pass]>,
     /// What a composited UI does with what was kept of it (`uiStep`).
     pub ui_step: UiStep,
 }
@@ -50,6 +55,14 @@ impl Generate {
     /// keeps the kept frame's samples on first order.
     pub fn prev_step(&self) -> f32 {
         if self.chained { EQUAL_STEPS } else { 0.0 }
+    }
+
+    /// The runs of phases `count` phases take, each its first phase's
+    /// place and its length.
+    pub fn runs(count: usize) -> impl Iterator<Item = (usize, usize)> {
+        (0..count)
+            .step_by(MAX_PHASES)
+            .map(move |first| (first, (count - first).min(MAX_PHASES)))
     }
 }
 
@@ -123,7 +136,7 @@ impl Schedule {
     /// layer and whether the phases are scaled to a larger output, and the
     /// state after it: this frame's inputs are kept.
     pub fn generate(&mut self, count: usize, ui: bool, scaled: bool) -> Result<Generate, Refusal> {
-        if count == 0 || count > MAX_PHASES {
+        if count == 0 || count > MOST_PHASES {
             return Err(Refusal::Mismatch);
         }
         // The planes stay empty after their first emptying: no Clear after.
@@ -159,6 +172,7 @@ impl Schedule {
         // The finder starts afresh (HudClear) unless it follows on.
         let before = if self.hud_follows { self.hud_frames } else { 0 };
         self.hud_frames = if finds_hud { before.wrapping_add(1) } else { 0 };
+        let again = passes.map(|p| &p[p.iter().take_while(|pass| pass.once_a_frame()).count()..]);
         self.cleared |= ran;
         self.made = if ran { count } else { 0 };
         self.follows = self.has_previous;
@@ -170,6 +184,7 @@ impl Schedule {
             finds_hud,
             hud_turn: if finds_hud { before % 2 } else { 0 },
             ui_step,
+            again,
         })
     }
 
@@ -208,7 +223,8 @@ mod tests {
                 chained: false,
                 finds_hud: false,
                 hud_turn: 0,
-                ui_step: UiStep::Afresh
+                ui_step: UiStep::Afresh,
+                again: None
             })
         );
         assert_eq!(s.check_phase(0), Err(Refusal::Mismatch));
@@ -412,10 +428,60 @@ mod tests {
     }
 
     #[test]
-    fn counts_outside_one_to_three_are_refused() {
+    fn a_refills_fourth_phase_runs_the_phase_passes_again_not_the_frames() {
+        // Every pass that makes a phase; a UI layer adds the composite.
+        let made = [SplatDepth, SplatIndex, Resolve, Fill];
+        let with_ui = [SplatDepth, SplatIndex, Resolve, Fill, Composite];
+        let mut s = Schedule::default();
+        s.generate(4, false, false).unwrap();
+        // The planes' emptying, the HUD finder and the chain run once, in the
+        // first run.
+        let first = s.generate(4, false, false).unwrap();
+        assert_eq!(first.passes, Some(&Pass::FINDING_HUD[..]));
+        assert_eq!(first.again, Some(&made[..]));
+        assert_eq!(s.check_phase(3), Ok(()));
+        let follows = s.generate(4, false, false).unwrap();
+        assert_eq!(follows.passes.map(|p| p[0]), Some(HudLook));
+        assert_eq!(follows.again, Some(&made[..]));
+        // Scaled, the second run scales its phase too.
+        let scaled = s.generate(4, false, true).unwrap();
+        assert_eq!(scaled.again, Some(&[&made[..], &[Scale]].concat()[..]));
+        // With a UI layer there is no HUD finder; the UI is laid in each run.
+        assert_eq!(
+            s.generate(4, true, false).unwrap().again,
+            Some(&with_ui[..])
+        );
+        let ui_scaled = s.generate(4, true, true).unwrap().again;
+        assert_eq!(ui_scaled, Some(&[&made[..], &[ScaleUi]].concat()[..]));
+        assert_eq!(Generate::runs(4).collect::<Vec<_>>(), [(0, 3), (3, 1)]);
+        assert_eq!(Generate::runs(3).collect::<Vec<_>>(), [(0, 3)]);
+        assert_eq!(Generate::runs(2).collect::<Vec<_>>(), [(0, 2)]);
+    }
+
+    #[test]
+    fn only_the_planes_emptying_the_hud_finder_the_miss_rows_and_the_chain_are_once_a_frame() {
+        let once: Vec<_> = Pass::ALL.into_iter().filter(|p| p.once_a_frame()).collect();
+        assert_eq!(
+            once,
+            [
+                HudClear,
+                HudLook,
+                HudEvidence,
+                HudNear,
+                HudMask,
+                Clear,
+                NearRows,
+                InvertDepth,
+                InvertIndex
+            ]
+        );
+    }
+
+    #[test]
+    fn counts_outside_one_to_four_are_refused() {
         let mut s = Schedule::default();
         assert_eq!(s.generate(0, false, false), Err(Refusal::Mismatch));
-        assert_eq!(s.generate(4, false, false), Err(Refusal::Mismatch));
+        assert_eq!(s.generate(5, false, false), Err(Refusal::Mismatch));
         // A refused call keeps nothing.
         assert_eq!(
             s.generate(1, false, false),
@@ -424,7 +490,8 @@ mod tests {
                 chained: false,
                 finds_hud: false,
                 hud_turn: 0,
-                ui_step: UiStep::Afresh
+                ui_step: UiStep::Afresh,
+                again: None
             })
         );
         assert_eq!(
@@ -450,7 +517,8 @@ mod tests {
                 chained: false,
                 finds_hud: false,
                 hud_turn: 0,
-                ui_step: UiStep::Afresh
+                ui_step: UiStep::Afresh,
+                again: None
             })
         );
         assert_eq!(

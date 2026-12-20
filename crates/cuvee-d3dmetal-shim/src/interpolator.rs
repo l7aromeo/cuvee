@@ -18,14 +18,17 @@
 
 use std::ffi::CStr;
 use std::mem::transmute;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use cuvee_d3dmetal::mfg::layer::{self, Answer, Backend, Call, Layer};
+use cuvee_d3dmetal::mfg::layer::{Route, route};
 use cuvee_d3dmetal::mfg::trace::{self, Described, Event, Trace};
 use cuvee_d3dmetal::mfg::{Inputs, Refusal, Texture};
+use cuvee_d3dmetal::pacing::drain::Ask;
 use cuvee_d3dmetal::pacing::handoff::{batch_of, continues};
+use cuvee_d3dmetal::tally::Tally;
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
@@ -51,6 +54,27 @@ const SWITCH: &str = "CUVEE_MFG";
 /// The original implementations of the two methods.
 static NEW: OnceLock<Imp> = OnceLock::new();
 static ENCODE: OnceLock<Imp> = OnceLock::new();
+
+/// What pacing asked of the batch being encoded ([`ASKS`]). Read and
+/// written on D3DMetal's encode thread alone.
+static ASKED: AtomicU8 = AtomicU8::new(0);
+
+/// The asks [`ASKED`] holds, by index.
+const ASKS: [Ask; 3] = [Ask::Nothing, Ask::Drain, Ask::Refill];
+
+fn set_asked(ask: Ask) {
+    let code = ASKS.iter().position(|&a| a == ask).unwrap_or(0);
+    ASKED.store(code as u8, Ordering::Relaxed);
+}
+
+fn asked() -> Ask {
+    ASKS.get(usize::from(ASKED.load(Ordering::Relaxed)))
+        .copied()
+        .unwrap_or(Ask::Nothing)
+}
+
+/// Refills whose extra frame could not be copied, told now and then.
+static EXTRA_REFUSED: Tally = Tally::new();
 
 /// The layer and what lives across encodes.
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -187,15 +211,25 @@ unsafe extern "C-unwind" fn encode(
     selector: Sel,
     command_buffer: &ProtocolObject<dyn MTL4CommandBuffer>,
 ) {
-    let call = ngx::take();
+    let mut call = ngx::take();
     // Each encode is one generated frame D3DMetal presents after it; the
-    // first begins its batch.
-    if let Some(call) = call {
+    // first begins its batch, which pacing may drain or refill when Cuvee
+    // makes it.
+    if let Some(call) = &mut call {
         if let Some(generated) = batch_of(call.count, call.index) {
             pacing::batch(call.start, generated);
+            let cuvee = on()
+                && matches!(
+                    route(call.count, Some(1), Ask::Nothing),
+                    Route::Cuvee { .. }
+                );
+            set_asked(if cuvee { pacing::asked() } else { Ask::Nothing });
         } else if continues(call.count, call.index) {
             pacing::encoded();
+        } else {
+            set_asked(Ask::Nothing);
         }
+        call.ask = asked();
     }
     let answer = match call {
         Some(call) if on() => {
@@ -205,6 +239,19 @@ unsafe extern "C-unwind" fn encode(
         }
         _ => Answer::Forward,
     };
+    let asked = call.map_or(Ask::Nothing, |call| call.ask);
+    // A refilled batch's last index copies its extra frame too; when it
+    // could not, the refill is called off.
+    let last = call.is_some_and(|call| call.index.is_some() && call.index == call.count);
+    if answer == Answer::Generated && !(asked == Ask::Refill && last && !pacing::extra_copied()) {
+        return;
+    }
+    // MetalFX makes this frame at its own time, or the extra frame was not
+    // made: the batch is not retimed.
+    if asked != Ask::Nothing {
+        set_asked(Ask::Nothing);
+        pacing::called_off();
+    }
     if answer == Answer::Generated {
         return;
     }
@@ -488,6 +535,42 @@ impl Backend for Metal<'_> {
         let output = encoding.frame.output;
         let encoder = encoding.encoder()?;
         generator.copy_out(encoder, phase, output).map_err(failure)
+    }
+
+    fn copy_extra(
+        &mut self,
+        generator: &mut Generator,
+        phase: usize,
+    ) -> Result<(), layer::Failure> {
+        let encoding = self.encoding()?;
+        encoding
+            .command_buffer
+            .useResidencySet(generator.residency());
+        let command_buffer = encoding.command_buffer;
+        let output = encoding.frame.output;
+        let encoder = encoding.encoder()?;
+        pacing::copy_extra(|texture, residency| {
+            command_buffer.useResidencySet(residency);
+            let copied = generator.copy_out(encoder, phase, texture).map_err(failure);
+            if copied.is_err() {
+                // The extra frame is a slot of the layer's; the phases are
+                // the interpolator output's format and size.
+                log::count(
+                    &EXTRA_REFUSED,
+                    format_args!(
+                        "frame generation: a refill's extra frame ({:?} {}x{}) does not take the interpolator output's format and size ({:?} {}x{})",
+                        texture.pixelFormat(),
+                        texture.width(),
+                        texture.height(),
+                        output.pixelFormat(),
+                        output.width(),
+                        output.height()
+                    ),
+                );
+            }
+            copied
+        })
+        .unwrap_or(Err(layer::Failure::Failed))
     }
 
     fn signal(&mut self, value: u64) -> bool {

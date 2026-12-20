@@ -35,8 +35,13 @@ pub use shape::{Gpu, Inputs, Shape, Texture};
 /// no game waits for a compile.
 pub const KERNELS: &[u8] = include_bytes!("../shaders/interp.metallib");
 
-/// Most phases one generate makes: 4x's 1/4, 1/2 and 3/4.
+/// Most phases the kernels make in one run: 4x's 1/4, 1/2 and 3/4.
 pub const MAX_PHASES: usize = 3;
+/// Most phases one generate makes: a refilled 4x batch's fifths, the
+/// fourth in a run of its own ([`Generate::again`]).
+pub const MOST_PHASES: usize = MAX_PHASES + 1;
+/// Most runs of the kernels one generate takes.
+pub const MOST_RUNS: usize = MOST_PHASES.div_ceil(MAX_PHASES);
 /// Threads per group in each direction the kernels are dispatched with.
 pub const GROUP: u32 = 8;
 /// Relative depth gap under which two candidates are the same surface:
@@ -221,6 +226,26 @@ impl Pass {
         Self::Resolve,
         Self::Fill,
     ];
+
+    /// Whether the pass works on the frame, not on a phase: the planes'
+    /// emptying, the HUD finder's, the miss test's rows and the chain's. A pass list starts with
+    /// these, so a later run of phases in the same generate runs the rest
+    /// only: the HUD finder's evidence counts each frame once, and the chain
+    /// splat_depth left stands for the later run.
+    pub fn once_a_frame(self) -> bool {
+        matches!(
+            self,
+            Self::HudClear
+                | Self::HudLook
+                | Self::HudEvidence
+                | Self::HudNear
+                | Self::HudMask
+                | Self::Clear
+                | Self::NearRows
+                | Self::InvertDepth
+                | Self::InvertIndex
+        )
+    }
 
     /// The kernel's name in `interp.metal`.
     pub fn name(self) -> &'static str {

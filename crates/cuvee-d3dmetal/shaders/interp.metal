@@ -903,13 +903,15 @@ kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
     for (uint i = 0; i < a.phases * 2; i++) atomic_store_explicit(&index[plane(a, i) + lin(a, p)], kEmpty, memory_order_relaxed);
     // The chain keeps the newest pixel that became this one only where it is this one's own
     // surface; elsewhere this one was covered or uncovered between the two, its place unknown.
-    // Each thread reads and empties its own pixel, which nothing else touches in this pass.
+    // Each thread reads and empties its own pixel, which nothing else touches in this pass. A depth
+    // already emptied means this frame's chain is kept as it stands: a later run of phases (no
+    // inversion before it) or, on the first, no landing, whose index invert_depth emptied.
     uint chain = kEmpty;
     if (a.prevStep > 0) {
         uint o = plane(a, kChain) + lin(a, p);
         uint w = atomic_load_explicit(&index[o], memory_order_relaxed);
-        float b = as_type<float>(atomic_load_explicit(&best[o], memory_order_relaxed));
-        if (w != kEmpty && sameSurface(depthKey(a, prevDepth.read(p).r), b)) chain = w;
+        uint z = atomic_load_explicit(&best[o], memory_order_relaxed);
+        if (z == kEmpty || (w != kEmpty && sameSurface(depthKey(a, prevDepth.read(p).r), as_type<float>(z)))) chain = w;
         atomic_store_explicit(&index[o], chain, memory_order_relaxed);
         atomic_store_explicit(&best[o], kEmpty, memory_order_relaxed);
     }

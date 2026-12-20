@@ -18,10 +18,16 @@ fn batches_come_out_in_the_order_they_went_in() {
     assert_eq!(h.take(), None);
     assert!(h.push(begins(7, 3)));
     assert!(h.push(Batch::Encoded));
+    assert!(h.push(Batch::Drained));
+    assert!(h.push(Batch::Refilled));
+    assert!(h.push(Batch::CalledOff));
     assert!(h.push(Batch::Ended));
     assert!(h.push(begins(8, 1)));
     assert_eq!(h.take(), Some(begins(7, 3)));
     assert_eq!(h.take(), Some(Batch::Encoded));
+    assert_eq!(h.take(), Some(Batch::Drained));
+    assert_eq!(h.take(), Some(Batch::Refilled));
+    assert_eq!(h.take(), Some(Batch::CalledOff));
     assert_eq!(h.take(), Some(Batch::Ended));
     assert_eq!(h.take(), Some(begins(8, 1)));
     assert_eq!(h.take(), None);
@@ -50,10 +56,13 @@ fn a_batch_that_does_not_fit_a_word_is_refused() {
     let h = Handoff::new();
     assert!(!h.push(begins(1, 255)), "the count of Ended");
     assert!(!h.push(begins(1, 254)), "the count of Encoded");
+    assert!(!h.push(begins(1, 253)), "the count of Drained");
+    assert!(!h.push(begins(1, 252)), "the count of CalledOff");
+    assert!(!h.push(begins(1, 251)), "the count of Refilled");
     assert!(!h.push(begins(1 << 56, 3)), "a start past 56 bits");
-    assert!(h.push(begins((1 << 56) - 1, 253)), "the largest that fit");
-    assert_eq!(h.refused(), 3);
-    assert_eq!(h.take(), Some(begins((1 << 56) - 1, 253)));
+    assert!(h.push(begins((1 << 56) - 1, 250)), "the largest that fit");
+    assert_eq!(h.refused(), 6);
+    assert_eq!(h.take(), Some(begins((1 << 56) - 1, 250)));
 }
 
 #[test]
