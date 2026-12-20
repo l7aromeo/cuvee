@@ -28,9 +28,11 @@
 //    empties the depth planes it read, so the next frame needs no clear pass, and leaves in the
 //    index planes only the winners it took;
 // 4. fill: only holes do work. Each takes the winners of the farthest valid pixel of the nearest
-//    ring (radius 1 to kFillRadius) that has one, and gathers them at its own place, leaving out
-//    texels of another surface (in that frame the hole's place may be what covered it). With
-//    kFoundHud it also lays the newest colour over the HUD found, in every phase;
+//    ring (radius 1 to kFillRadius) that has one, else of the first valid pixels along kFillRays
+//    out to kFillReach past the rings, and gathers them at its own place, leaving out texels of
+//    another surface (in that frame the hole's place may be what covered it); with none in reach,
+//    the newest colour at its own place, never black. With kFoundHud it also lays the newest
+//    colour over the HUD found, in every phase;
 // 5. composite, with a UI only: only pixels under it do work. The UI is a layer with its own
 //    alpha, or the newest frame with the UI composited over the colour (uiComposited), where the
 //    UI is every pixel that differs from the colour.
@@ -109,6 +111,11 @@ constant float kHole = 2.0f;
 constant float kFilled = 1.5f;
 /// How far a hole looks for a valid pixel, in pixels: as far as four 3x3 dilations would reach.
 constant int kFillRadius = 4;
+/// How far past kFillRadius a hole looks along kFillRays, in pixels (the model's FILL_REACH says
+/// why), and those directions: both axes and both diagonals, each way, in the model's order.
+constant int kFillReach = 64;
+constant int2 kFillRays[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
+                              int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
 /// Missing vectors: a source pixel whose partner in the other real frame (where its vector
 /// points, nearest depth in 3x3) lies farther away by more than this share of its depth is
 /// foreground the vectors do not carry, such as foliage whose wind sway writes no vectors. It
@@ -861,14 +868,29 @@ kernel void fill(constant Args& a [[buffer(kArgs)]], device const uint* index [[
                     float nd = outDepth[plane(a, i) + lin(a, uint2(n))];
                     if (nd <= kFilled && nd > bestD) { bestD = nd; bestN = n; }
                 }
-        float4 c = float4(0, 0, 0, 1);
+        // Past the rings: the first valid pixel along each ray, the farthest of those. Only holes
+        // the rings left do this work.
+        if (bestD < 0)
+            for (int d = 0; d < 8; d++)
+                // The first kFillRadius steps lie in the rings, all holes.
+                for (int s = 1; s <= kFillRadius + kFillReach; s++) {
+                    int2 n = int2(q) + kFillRays[d] * s;
+                    if (!inside(a, n)) break;
+                    float nd = outDepth[plane(a, i) + lin(a, uint2(n))];
+                    if (nd <= kFilled) {
+                        if (nd > bestD) { bestD = nd; bestN = n; }
+                        break;
+                    }
+                }
+        // With nothing in reach, the newest colour at the hole's own place: never black.
+        float4 c = float4(curColor.read(q).rgb, 1);
         if (bestD >= 0) {
             uint n = lin(a, uint2(bestN));
             uint kc = index[plane(a, i * 2) + n], kp = index[plane(a, i * 2 + 1) + n];
             // The winners' depth keys, as the splat kept them (read only where a side was taken).
             float zc = kc != kEmpty ? depthKey(a, curDepth.read(uint2(kc % a.width, kc / a.width)).r) : 0;
             float zp = kp != kEmpty ? depthKey(a, prevDepth.read(uint2(kp % a.width, kp / a.width)).r) : 0;
-            if (!keptColour(a, f, index, kc, kp, zc, zp, q, phaseT(a, i), true, c)) c = float4(0, 0, 0, 1);
+            keptColour(a, f, index, kc, kp, zc, zp, q, phaseT(a, i), true, c);
         }
         store(out0, out1, out2, i, q, float4(c.rgb, 1));
     }

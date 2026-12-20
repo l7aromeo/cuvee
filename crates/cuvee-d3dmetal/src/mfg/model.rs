@@ -23,6 +23,25 @@ const FILLED: f32 = 1.5;
 const NONE: f32 = -1.0;
 /// How far a hole looks for a pixel to copy, in rings (`kFillRadius`).
 const FILL_RADIUS: i32 = 4;
+/// How far past FILL_RADIUS a hole looks along FILL_RAYS, in pixels
+/// (`kFillReach`). A hole is as wide as two surfaces' motions part between
+/// the frames: game vectors that are wrong at a swinging object's edge left
+/// cracks 10 to 15 pixels wide at 1728x972, and a fast pan's edge band is
+/// as wide as its step. 64 pixels covers motions parting by a twentieth of
+/// a 1280-pixel-wide frame each frame.
+const FILL_REACH: i32 = 64;
+/// The directions a hole looks along past its rings (`kFillRays`): both
+/// axes and both diagonals, each way.
+const FILL_RAYS: [[i32; 2]; 8] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [-1, 1],
+    [1, -1],
+    [-1, -1],
+];
 /// Share of its depth by which a source's partner in the other frame may be
 /// farther before its vector counts as missing (`kMissTol`).
 pub const MISS_TOLERANCE: f32 = 0.005;
@@ -95,10 +114,11 @@ pub enum Source {
     /// resolve: the newest frame's sample, nearer or alone.
     Current,
     /// fill: a hole that took the winners of the farthest pixel of its
-    /// nearest ring.
+    /// nearest ring, or of its rays' first.
     Fill,
-    /// fill: a hole with no resolved pixel within reach, made black.
-    Black,
+    /// fill: a hole with no resolved pixel within reach, which took the
+    /// newest frame's colour at its own place.
+    Newest,
 }
 
 /// One generated phase.
@@ -555,7 +575,7 @@ impl Model<'_> {
         for (i, &t) in self.args.t.iter().enumerate() {
             let mut phase = Phase {
                 texels: vec![[0, 0, 0, OPAQUE]; self.pixels()],
-                source: vec![Source::Black; self.pixels()],
+                source: vec![Source::Newest; self.pixels()],
                 under_ui: vec![false; self.pixels()],
             };
             let mut depth = vec![HOLE; self.pixels()];
@@ -592,8 +612,11 @@ impl Model<'_> {
 
     /// fill: a hole takes the winners of the farthest resolved pixel of the
     /// nearest ring (radius 1 to FILL_RADIUS) that has one, the first in row
-    /// order among equals, and reads them by `gather` at its own place; with
-    /// none, black.
+    /// order among equals, and reads them by `gather` at its own place. With
+    /// none, the farthest of the first resolved pixels along FILL_RAYS, out
+    /// to FILL_REACH past the rings, the first ray among equals; with none of
+    /// those either, the newest frame's colour at its own place. A hole is
+    /// never left black.
     fn fill(&self, phase: &mut Phase, depth: &[f32], kept: &[Kept], t: f32) {
         for q in self.points() {
             let at = self.lin(q);
@@ -625,13 +648,33 @@ impl Model<'_> {
                     }
                 }
             }
+            if best_depth < 0.0 {
+                for [dx, dy] in FILL_RAYS {
+                    // The first FILL_RADIUS steps lie in the rings, all holes.
+                    for s in 1..=FILL_RADIUS + FILL_REACH {
+                        let n = offset(q, dx * s, dy * s);
+                        if !self.inside(n) {
+                            break;
+                        }
+                        let nd = depth[self.lin(n)];
+                        if nd <= FILLED {
+                            if nd > best_depth {
+                                best_depth = nd;
+                                best = self.lin(n);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
             let colour = (best_depth >= 0.0)
                 .then(|| self.kept_colour(kept[best], q, t, true))
                 .flatten();
             (phase.texels[at], phase.source[at]) = if let Some(c) = colour {
                 (store(c), Source::Fill)
             } else {
-                ([0, 0, 0, OPAQUE], Source::Black)
+                let [r, g, b, _] = self.current.colour[at];
+                ([r, g, b, OPAQUE], Source::Newest)
             };
         }
     }
@@ -904,18 +947,113 @@ mod tests {
     }
 
     #[test]
-    fn a_hole_fills_from_as_far_as_the_fill_radius_and_no_farther() {
-        let (previous, current) = emptied(&[(0, 2, 70)], true);
+    fn a_hole_past_the_rings_fills_along_its_rays_and_is_never_black() {
+        // Only (0, 2) is resolved. The row's holes reach it through a ring
+        // up to FILL_RADIUS and past that along the ray back along the row;
+        // (8, 0) lies on no ray through it, out of every ring, and takes the
+        // newest frame's colour at its own place.
+        let (previous, mut current) = emptied(&[(0, 2, 70)], true);
+        current.colour[at(8, 0)] = [5, 6, 7, 99];
         let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
-        let edge = FILL_RADIUS;
+        for x in 1..W as i32 {
+            assert_eq!(
+                (p.texels[at(x, 2)], p.source[at(x, 2)]),
+                ([70, 70, 70, 255], Source::Fill),
+                "({x}, 2)"
+            );
+        }
         assert_eq!(
-            (p.texels[at(edge, 2)], p.source[at(edge, 2)]),
+            (p.texels[at(8, 0)], p.source[at(8, 0)]),
+            ([5, 6, 7, 255], Source::Newest)
+        );
+    }
+
+    /// Phase 0.5 of a `width` x `height` picture whose samples all fly
+    /// off the screen but those `kept` names (column, row, colour, depth),
+    /// which stand still in the newest frame; the newest frame is `newest`
+    /// elsewhere. Every other pixel is a hole.
+    fn holes(width: u32, height: u32, kept: &[(i32, i32, u8, f32)], newest: u8) -> Phase {
+        let n = width as usize * height as usize;
+        let frame = |c: u8| Frame {
+            colour: vec![[c, c, c, 255]; n],
+            depth: vec![GONE; n],
+            motion: vec![[-2.0 * width as f32, 0.0]; n],
+        };
+        let (previous, mut current) = (frame(0), frame(newest));
+        for &(x, y, c, depth) in kept {
+            let i = (y * width as i32 + x) as usize;
+            (current.colour[i], current.depth[i], current.motion[i]) =
+                ([c, c, c, 255], depth, [0.0, 0.0]);
+        }
+        let args = Args {
+            width,
+            height,
+            ..args(&[0.5])
+        };
+        generate(&previous, &current, None, &args).swap_remove(0)
+    }
+
+    #[test]
+    fn a_hole_looks_along_both_axes_and_both_diagonals() {
+        // A 21x21 picture, its middle (10, 10) a hole; one resolved pixel 6
+        // away along one ray at a time, past every ring, is what it takes.
+        const SIDE: u32 = 21;
+        let middle = (10 * SIDE + 10) as usize;
+        for (dx, dy) in [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (-1, 1),
+            (1, -1),
+            (-1, -1),
+        ] {
+            let p = holes(SIDE, SIDE, &[(10 + 6 * dx, 10 + 6 * dy, 70, FAR)], 5);
+            assert_eq!(
+                (p.texels[middle], p.source[middle]),
+                ([70, 70, 70, 255], Source::Fill),
+                "ray ({dx}, {dy})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hole_s_rays_reach_fill_reach_past_its_rings() {
+        // A row; (0, 1) the only resolved pixel. The hole FILL_RADIUS +
+        // FILL_REACH away along the row takes it; the one past, the newest
+        // frame's colour at its own place.
+        let reach = FILL_RADIUS + FILL_REACH;
+        let wide = reach as u32 + 2;
+        let p = holes(wide, 3, &[(0, 1, 70, FAR)], 5);
+        let at = |x: i32| wide as usize + x as usize;
+        assert_eq!(
+            (p.texels[at(reach)], p.source[at(reach)]),
             ([70, 70, 70, 255], Source::Fill)
         );
         assert_eq!(
-            (p.texels[at(edge + 1, 2)], p.source[at(edge + 1, 2)]),
-            ([0, 0, 0, 255], Source::Black)
+            (p.texels[at(reach + 1)], p.source[at(reach + 1)]),
+            ([5, 5, 5, 255], Source::Newest)
         );
+    }
+
+    #[test]
+    fn a_hole_s_rays_take_the_farthest_first_hit() {
+        // A 13x3 row, every sample flown off but (0, 1) and (12, 1): the
+        // hole at (6, 1) is 6 from each, past every ring; its rays along
+        // the row meet both, and it takes the farther, the first ray's
+        // (rightwards) when they are as far.
+        let hit = |depths: [f32; 2]| {
+            let p = holes(13, 3, &[(0, 1, 10, depths[0]), (12, 1, 90, depths[1])], 5);
+            (p.texels[13 + 6], p.source[13 + 6])
+        };
+        assert_eq!(hit([FAR, NEAR]), ([10, 10, 10, 255], Source::Fill));
+        assert_eq!(hit([NEAR, FAR]), ([90, 90, 90, 255], Source::Fill));
+        assert_eq!(hit([FAR, FAR]), ([90, 90, 90, 255], Source::Fill));
+        // A ring's pixel, however near, ends the search before any ray:
+        // (5, 1) at depth 0 beside the hole.
+        let p = holes(13, 3, &[(5, 1, 30, 0.0), (12, 1, 90, FAR)], 5);
+        assert_eq!(p.texels[13 + 6], [30, 30, 30, 255]);
     }
 
     #[test]
@@ -1442,10 +1580,10 @@ mod tests {
         );
         // (3, 2) is 3 from (6, 2): ring 3 reaches it.
         assert_eq!(p.texels[at(3, 2)], [10, 20, 30, 255]);
-        // (1, 2) is 5 away: past the fill radius, black.
+        // (1, 2) is 5 away: past the rings, its ray along the row meets it.
         assert_eq!(
             (p.texels[at(1, 2)], p.source[at(1, 2)]),
-            ([0, 0, 0, 255], Source::Black)
+            ([10, 20, 30, 255], Source::Fill)
         );
         // (2, 2) is 4 away: the last ring.
         assert_eq!(p.source[at(2, 2)], Source::Fill);

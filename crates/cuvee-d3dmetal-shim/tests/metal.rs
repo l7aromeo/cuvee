@@ -109,6 +109,12 @@ impl Picture {
 const RULES_HOLE: u32 = 7;
 /// Where the hole's top left corner is, in x and y.
 const RULES_HOLE_AT: u32 = 20;
+/// Columns and rows of the rules picture's gap, a square leaving the screen like the hole but
+/// wider than the fill's rings and rays reach across: pixels near its sides
+/// fill along their rays, and its middle, more than FILL_RADIUS + FILL_REACH
+/// (68) from every side, takes the newest colour.
+const RULES_GAP_COLUMNS: std::ops::Range<u32> = 200..350;
+const RULES_GAP_ROWS: std::ops::Range<u32> = 100..250;
 /// A vector that carries a pixel off the screen in every phase.
 const AWAY: f32 = 10_000.0;
 /// Alpha of the rules picture's faint UI patch: well below a half.
@@ -123,8 +129,9 @@ const NUDGED: std::ops::Range<u32> = 300..340;
 /// A picture for the rules the scenes leave alone: a flat surface whose
 /// depth jitters within the same-surface tolerance and whose colour changes
 /// every frame, so its phases blend; a square whose pixels leave the screen
-/// in both frames, so the fill reaches its full radius at the centre; and
-/// (in [`rules_ui`]) a faint UI patch.
+/// in both frames, so the fill reaches its full radius at the centre; a
+/// larger one, past the fill's reach (RULES_GAP_*); and (in [`rules_ui`]) a
+/// faint UI patch.
 fn rules(width: u32, height: u32, k: u32) -> SceneFrame {
     /// Relative depth jitter: under DEPTH_TOLERANCE, over nothing.
     const JITTER: f32 = 0.0005;
@@ -144,7 +151,8 @@ fn rules(width: u32, height: u32, k: u32) -> SceneFrame {
                 .colour
                 .push([shade, 255 - shade, (y % 200) as u8, 255]);
             let hole = RULES_HOLE_AT..RULES_HOLE_AT + RULES_HOLE;
-            let away = hole.contains(&x) && hole.contains(&y);
+            let away = (hole.contains(&x) && hole.contains(&y))
+                || (RULES_GAP_COLUMNS.contains(&x) && RULES_GAP_ROWS.contains(&y));
             // The newest frame's vector leaves the screen at every phase
             // short of 1; so does the previous frame's, reversed.
             frame
