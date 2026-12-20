@@ -92,8 +92,10 @@ static bool inside(constant Args& a, int2 p) { return p.x >= 0 && p.y >= 0 && p.
 static uint lin(constant Args& a, uint2 p) { return p.y * a.width + p.x; }
 static uint plane(constant Args& a, uint i) { return i * a.width * a.height; }
 static float phaseT(constant Args& a, uint i) { return i == 0 ? a.t0 : i == 1 ? a.t1 : a.t2; }
-// HLSL's round, which the model follows: to nearest, ties to even.
-static int2 land(float2 p) { return int2(rint(p)); }
+// A place's pixel: the nearest, halves up, as the model's land. One rounding for every place, so
+// a uniform motion moves every pixel alike; halves to even would land a half-pixel pan on every
+// other pixel twice.
+static int2 land(float2 p) { return int2(floor(p + 0.5f)); }
 
 // Catmull-Rom's weights for the four taps at -1, 0, 1 and 2 around a point f of the way from tap 0
 // to tap 1.

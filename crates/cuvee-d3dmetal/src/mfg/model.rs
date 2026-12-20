@@ -26,6 +26,9 @@ const FILL_RADIUS: i32 = 4;
 pub const MISS_TOLERANCE: f32 = 0.005;
 /// Phases below this are nearer the previous frame (`t < 0.5` in the splats).
 const HALFWAY: f32 = 0.5;
+/// Added to a place before it is floored, to round it to its nearest pixel
+/// with halves up (`land`).
+const HALF_PIXEL: f32 = 0.5;
 /// Largest 8-bit value, which UNORM maps to 1.
 const UNORM_MAX: f32 = 255.0;
 /// Alpha of every texel the passes write.
@@ -506,10 +509,11 @@ fn offset(p: Point, k: i32, j: i32) -> Point {
     [p[0] + k, p[1] + j]
 }
 
-/// Where p goes along v scaled by s, to the nearest pixel, halves to even
-/// (the kernels' `rint`).
+/// Where p goes along v scaled by s, to the nearest pixel, halves up (the
+/// kernels' `land`): one rounding for every place, so a uniform motion moves
+/// every pixel alike.
 fn land(p: Point, v: [f32; 2], s: f32) -> Point {
-    let at = |i: usize| (p[i] as f32 + v[i] * s).round_ties_even() as i32;
+    let at = |i: usize| ((p[i] as f32 + v[i] * s) + HALF_PIXEL).floor() as i32;
     [at(0), at(1)]
 }
 
@@ -606,6 +610,29 @@ mod tests {
             generate(&previous, &within, None, &args(&[0.5]))[0].source[0],
             Source::Blend
         );
+    }
+
+    #[test]
+    fn a_uniform_half_pixel_pan_lands_on_every_pixel_once() {
+        // Both frames' vectors are 1 px across: at the midpoint the newest
+        // frame's samples land half a pixel to the right, the previous
+        // frame's half a pixel to the left. Halves rounded one way land them
+        // one column over and in place, so every pixel blends but the first,
+        // which only the previous frame reaches. Halves rounded to even
+        // would land both on even columns only and leave the odd ones holes.
+        let mut previous = flat([10, 20, 30, 255], FAR);
+        let mut newest = flat([30, 40, 50, 255], FAR);
+        previous.motion.fill([1.0, 0.0]);
+        newest.motion.fill([1.0, 0.0]);
+        let phase = &generate(&previous, &newest, None, &args(&[0.5]))[0];
+        for (i, source) in phase.source.iter().enumerate() {
+            let want = if i % W as usize == 0 {
+                Source::Previous
+            } else {
+                Source::Blend
+            };
+            assert_eq!(*source, want, "pixel {i}");
+        }
     }
 
     #[test]
@@ -781,11 +808,11 @@ mod tests {
     }
 
     #[test]
-    fn landings_round_halves_to_even() {
-        // From x = 4 back by 3 at t = 0.5 lands at 2.5, which rounds to 2,
-        // not 3 as rounding halves away from zero would. Pixel 2 reads the
-        // red pixel at 3.5, half-way to its black neighbour: Catmull-Rom
-        // gives the two middle taps 9/16 each, the outer ones -1/16.
+    fn landings_round_halves_up() {
+        // From x = 4 back by 3 at t = 0.5 lands at 2.5, which rounds to 3,
+        // not 2 as rounding halves to even would. Pixel 3 reads the red
+        // pixel at 4.5, half-way to its black neighbour: Catmull-Rom gives
+        // the two middle taps 9/16 each, the outer ones -1/16.
         let previous = flat([0, 0, 0, 255], FAR);
         let mut current = flat([0, 0, 0, 255], FAR);
         current.colour[at(4, 2)] = [255, 0, 0, 255];
@@ -793,10 +820,10 @@ mod tests {
         current.motion[at(4, 2)] = [-3.0, 0.0];
         let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
         assert_eq!(
-            (p.texels[at(2, 2)], p.source[at(2, 2)]),
+            (p.texels[at(3, 2)], p.source[at(3, 2)]),
             ([143, 0, 0, 255], Source::Current)
         );
-        assert_eq!(p.texels[at(3, 2)], [0, 0, 0, 255]);
+        assert_eq!(p.texels[at(2, 2)], [0, 0, 0, 255]);
     }
 
     #[test]
