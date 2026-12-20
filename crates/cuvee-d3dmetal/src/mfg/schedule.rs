@@ -8,6 +8,26 @@ pub struct Generate {
     /// The kernels to run, in order. None when there is no previous real
     /// frame to generate from: this frame's inputs are only kept.
     pub passes: Option<&'static [Pass]>,
+    /// Whether the kept frame came after another of the same run, so that
+    /// its vectors point at a real frame: the kernels may curve its samples
+    /// through that one. Not after a reset, whose first frame's vectors
+    /// point across the cut.
+    pub chained: bool,
+}
+
+/// The previous interval over the newest, in the game's time, that second
+/// order assumes: equal steps. D3DMetal's deltaTime and present times are
+/// no clock of the game's content (they jump where the frame index steps
+/// evenly). Reflex's simulation-start markers would replace it once checked
+/// against the frame index; a game that sends none keeps equal steps.
+const EQUAL_STEPS: f32 = 1.0;
+
+impl Generate {
+    /// The kernels' `prevStep`: equal steps (1.0) when chained, else 0, which
+    /// keeps the kept frame's samples on first order.
+    pub fn prev_step(&self) -> f32 {
+        if self.chained { EQUAL_STEPS } else { 0.0 }
+    }
 }
 
 /// The generator's state between calls.
@@ -15,6 +35,8 @@ pub struct Generate {
 pub struct Schedule {
     /// Whether the previous real frame's inputs are kept.
     has_previous: bool,
+    /// Whether the kept frame itself came after a kept frame.
+    follows: bool,
     /// Whether the depth and index planes have been emptied once.
     cleared: bool,
     /// Phases the last generate made; 0 when it made none.
@@ -37,10 +59,12 @@ impl Schedule {
             };
             &Pass::FRAME[first..last]
         });
+        let chained = passes.is_some() && self.follows;
         self.cleared |= passes.is_some();
         self.made = if passes.is_some() { count } else { 0 };
+        self.follows = self.has_previous;
         self.has_previous = true;
-        Ok(Generate { passes })
+        Ok(Generate { passes, chained })
     }
 
     /// Whether the last generate made phase `phase` (from 0).
@@ -69,7 +93,13 @@ mod tests {
     #[test]
     fn the_first_frame_is_only_kept() {
         let mut s = Schedule::default();
-        assert_eq!(s.generate(3, false), Ok(Generate { passes: None }));
+        assert_eq!(
+            s.generate(3, false),
+            Ok(Generate {
+                passes: None,
+                chained: false
+            })
+        );
         assert_eq!(s.check_phase(0), Err(Refusal::Mismatch));
     }
 
@@ -79,11 +109,30 @@ mod tests {
         s.generate(3, false).unwrap();
         assert_eq!(
             s.generate(3, false).unwrap().passes,
-            Some(&[Clear, SplatDepth, SplatIndex, Resolve, Fill][..])
+            Some(
+                &[
+                    Clear,
+                    InvertDepth,
+                    InvertIndex,
+                    SplatDepth,
+                    SplatIndex,
+                    Resolve,
+                    Fill
+                ][..]
+            )
         );
         assert_eq!(
             s.generate(3, false).unwrap().passes,
-            Some(&[SplatDepth, SplatIndex, Resolve, Fill][..])
+            Some(
+                &[
+                    InvertDepth,
+                    InvertIndex,
+                    SplatDepth,
+                    SplatIndex,
+                    Resolve,
+                    Fill
+                ][..]
+            )
         );
     }
 
@@ -93,11 +142,32 @@ mod tests {
         s.generate(2, true).unwrap();
         assert_eq!(
             s.generate(2, true).unwrap().passes,
-            Some(&[Clear, SplatDepth, SplatIndex, Resolve, Fill, Composite][..])
+            Some(
+                &[
+                    Clear,
+                    InvertDepth,
+                    InvertIndex,
+                    SplatDepth,
+                    SplatIndex,
+                    Resolve,
+                    Fill,
+                    Composite
+                ][..]
+            )
         );
         assert_eq!(
             s.generate(2, true).unwrap().passes,
-            Some(&[SplatDepth, SplatIndex, Resolve, Fill, Composite][..])
+            Some(
+                &[
+                    InvertDepth,
+                    InvertIndex,
+                    SplatDepth,
+                    SplatIndex,
+                    Resolve,
+                    Fill,
+                    Composite
+                ][..]
+            )
         );
     }
 
@@ -119,10 +189,16 @@ mod tests {
         assert_eq!(s.generate(0, false), Err(Refusal::Mismatch));
         assert_eq!(s.generate(4, false), Err(Refusal::Mismatch));
         // A refused call keeps nothing.
-        assert_eq!(s.generate(1, false), Ok(Generate { passes: None }));
+        assert_eq!(
+            s.generate(1, false),
+            Ok(Generate {
+                passes: None,
+                chained: false
+            })
+        );
         assert_eq!(
             s.generate(1, false).unwrap().passes.map(<[Pass]>::len),
-            Some(5)
+            Some(7)
         );
     }
 
@@ -133,10 +209,50 @@ mod tests {
         s.generate(3, false).unwrap();
         s.reset();
         assert_eq!(s.check_phase(0), Err(Refusal::Mismatch));
-        assert_eq!(s.generate(3, false), Ok(Generate { passes: None }));
+        assert_eq!(
+            s.generate(3, false),
+            Ok(Generate {
+                passes: None,
+                chained: false
+            })
+        );
         assert_eq!(
             s.generate(3, false).unwrap().passes,
-            Some(&[SplatDepth, SplatIndex, Resolve, Fill][..])
+            Some(
+                &[
+                    InvertDepth,
+                    InvertIndex,
+                    SplatDepth,
+                    SplatIndex,
+                    Resolve,
+                    Fill
+                ][..]
+            )
         );
+    }
+
+    #[test]
+    fn second_order_waits_for_two_kept_frames_in_a_run() {
+        let mut s = Schedule::default();
+        let mut step = || s.generate(3, false).unwrap().prev_step();
+        // The first frame is only kept; the second's kept frame has none
+        // before it; from the third on, equal steps.
+        assert_eq!([step(), step(), step(), step()], [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_reset_starts_the_run_over() {
+        let mut s = Schedule::default();
+        for _ in 0..3 {
+            s.generate(3, false).unwrap();
+        }
+        s.reset();
+        // The first frame after the reset is only kept, the next generates
+        // on first order (its kept frame's vectors cross the cut), then
+        // second order again.
+        let chained: Vec<_> = (0..3)
+            .map(|_| s.generate(3, false).unwrap().chained)
+            .collect();
+        assert_eq!(chained, [false, false, true]);
     }
 }

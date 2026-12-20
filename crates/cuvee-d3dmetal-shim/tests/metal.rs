@@ -340,7 +340,10 @@ impl Case {
         frame
     }
 
-    fn args(&self) -> Args<'static> {
+    /// What the generator tells the kernels for the phases up to frame k.
+    /// Its schedule curves the kept frame's samples once that frame came
+    /// after another, from the third frame on, at equal steps.
+    fn args(&self, k: u32) -> Args<'static> {
         Args {
             width: self.size.0,
             height: self.size.1,
@@ -348,6 +351,7 @@ impl Case {
             depth_tolerance: DEPTH_TOLERANCE,
             motion_scale: self.motion_scale(),
             depth_inverted: self.inverted,
+            prev_step: if k >= 2 { 1.0 } else { 0.0 },
         }
     }
 
@@ -1002,7 +1006,7 @@ fn phases_match_the_cpu_model() {
                 &case.model_frame(k - 1),
                 &case.model_frame(k),
                 ui.as_deref().map(|texels| case.model_ui(texels)),
-                &case.args(),
+                &case.args(k),
             );
             assert_eq!(phases.len(), expected.len(), "{}", case.name());
             for (i, (phase, want)) in phases.iter().zip(&expected).enumerate() {

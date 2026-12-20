@@ -308,7 +308,7 @@ impl Generator {
         };
         let passes = first.iter().chain(plan.passes.into_iter().flatten());
         if first.is_some() || plan.passes.is_some() {
-            self.bind(frame, t);
+            self.bind(frame, t, plan.prev_step());
             encoder.setArgumentTable(Some(&self.table));
         }
         let (w, h) = self.shape.threads();
@@ -413,13 +413,14 @@ impl Generator {
 
     /// Writes this generate's arguments into the next ring slot and binds
     /// everything the kernels read and write.
-    fn bind(&mut self, frame: &Frame<'_>, t: &[f32]) {
+    fn bind(&mut self, frame: &Frame<'_>, t: &[f32], prev_step: f32) {
         let args = self.shape.args(
             t,
             frame.motion_scale,
             frame.jitter,
             frame.depth_inverted,
             frame.ui_composited,
+            prev_step,
         );
         let offset = self.args_slot * ARGS_STRIDE;
         self.args_slot = (self.args_slot + 1) % ARGS_RING;

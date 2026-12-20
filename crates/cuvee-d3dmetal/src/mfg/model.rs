@@ -24,6 +24,20 @@ const FILL_RADIUS: i32 = 4;
 /// Share of its depth by which a source's partner in the other frame may be
 /// farther before its vector counts as missing (`kMissTol`).
 pub const MISS_TOLERANCE: f32 = 0.005;
+/// Share of distance within which two depth keys are one surface
+/// (`kSurfaceShare`), for the tests that must hold at any range: whether the
+/// newest frame's pixel landing on a previous one is that pixel's own
+/// surface. Keys bunch up with distance, so a gap in the key itself merges
+/// far surfaces; nearness (1 - key) is proportional to 1 / distance in both
+/// depth conventions. 5 % kept Bistro's far facades apart from what stands
+/// before them in the replays, where the key's own tolerance did not.
+const SURFACE_SHARE: f32 = 0.05;
+/// Largest share of the chord between a previous-frame sample's two real
+/// positions by which its curve through the frame before may part from that
+/// chord (`kCurveLimit`): half, a turn of up to 180 degrees between the two
+/// intervals. A curve that bends more comes from a bad vector, such as one
+/// across a hitch or a cut the game did not report.
+const CURVE_LIMIT: f32 = 0.5;
 /// Phases below this are nearer the previous frame (`t < 0.5` in the splats).
 const HALFWAY: f32 = 0.5;
 /// Added to a place before it is floored, to round it to its nearest pixel
@@ -61,6 +75,12 @@ pub struct Args<'a> {
     pub motion_scale: [f32; 2],
     /// Larger depth is nearer.
     pub depth_inverted: bool,
+    /// The previous frame's interval over the newest one's, in the game's
+    /// time: how far before the previous frame the one its vectors point to
+    /// lies (`prevStep`). 0 when that frame is not of the same run (the
+    /// previous frame is the first since a reset), which leaves the
+    /// previous frame's samples on first order.
+    pub prev_step: f32,
 }
 
 /// Which pass decided a pixel's colour, and from what.
@@ -106,11 +126,7 @@ pub fn generate(
     ui: Option<Ui<'_>>,
     args: &Args<'_>,
 ) -> Vec<Phase> {
-    let model = Model {
-        args,
-        previous,
-        current,
-    };
+    let model = Model::new(args, previous, current);
     let (best, index) = model.splat();
     let (mut phases, depths, kept) = model.resolve(&best, &index);
     for ((phase, depth), (kept, &t)) in phases.iter_mut().zip(&depths).zip(kept.iter().zip(args.t))
@@ -143,6 +159,22 @@ struct Model<'a> {
     args: &'a Args<'a>,
     previous: &'a Frame,
     current: &'a Frame,
+    /// Per pixel of the previous frame, the newest frame's pixel it became
+    /// (`invert`), or EMPTY.
+    chain: Vec<u32>,
+}
+
+impl<'a> Model<'a> {
+    fn new(args: &'a Args<'a>, previous: &'a Frame, current: &'a Frame) -> Self {
+        let mut model = Model {
+            args,
+            previous,
+            current,
+            chain: Vec::new(),
+        };
+        model.chain = model.invert();
+        model
+    }
 }
 
 impl Model<'_> {
@@ -192,9 +224,91 @@ impl Model<'_> {
         nearest > z * (1.0 + MISS_TOLERANCE)
     }
 
+    /// invert_depth, invert_index, and splat_depth's check (`kChain`): per
+    /// pixel of the previous frame, the newest frame's pixel whose vector
+    /// lands on it (nearest depth winning, ties to the lowest index, as in
+    /// the splats), kept only where that pixel is the previous pixel's own
+    /// surface; EMPTY elsewhere, and everywhere without `prev_step`.
+    ///
+    /// The winner's vector, reversed, is exactly where the previous pixel's
+    /// sample is in the newest frame: what its curve passes through. Where
+    /// the winner is another surface the sample was covered or uncovered
+    /// between the two, and its place there is unknown.
+    fn invert(&self) -> Vec<u32> {
+        let mut best = vec![EMPTY; self.pixels()];
+        let mut index = vec![EMPTY; self.pixels()];
+        if self.args.prev_step <= 0.0 {
+            return index;
+        }
+        let s = self.args.motion_scale;
+        let landing = |p: Point| {
+            let i = self.lin(p);
+            let m = self.current.motion[i];
+            let q = land(p, [m[0] * s[0], m[1] * s[1]], 1.0);
+            (q, self.key(self.current.depth[i]).to_bits())
+        };
+        for p in self.points() {
+            let (q, z) = landing(p);
+            if self.inside(q) {
+                let at = &mut best[self.lin(q)];
+                *at = (*at).min(z);
+            }
+        }
+        for p in self.points() {
+            let (q, z) = landing(p);
+            if self.inside(q) {
+                let at = self.lin(q);
+                if best[at] == z {
+                    index[at] = index[at].min(self.lin(p) as u32);
+                }
+            }
+        }
+        for (at, winner) in index.iter_mut().enumerate() {
+            let own = self.key(self.previous.depth[at]);
+            if *winner != EMPTY && !same_surface(own, f32::from_bits(best[at])) {
+                *winner = EMPTY;
+            }
+        }
+        index
+    }
+
+    /// How far the previous frame's sample at pixel `at` has moved by phase
+    /// t (`previousShift`). With its place in the newest frame known
+    /// (`chain`), the quadratic through its places in the frame before (its
+    /// vector), the previous frame and the newest, at the game's times
+    /// (`prev_step`); its departure from the straight chord between the
+    /// last two is held to CURVE_LIMIT of that chord. Without, first order:
+    /// its vector reversed, by t.
+    fn previous_shift(&self, at: usize, t: f32) -> [f32; 2] {
+        let s = self.args.motion_scale;
+        let m = self.previous.motion[at];
+        let back = [m[0] * s[0], m[1] * s[1]];
+        let winner = self.chain[at];
+        if winner == EMPTY {
+            return [-back[0] * t, -back[1] * t];
+        }
+        let c = self.current.motion[winner as usize];
+        let ahead = [-c[0] * s[0], -c[1] * s[1]];
+        // Lagrange's weights at t for the times -r, 0 and 1; the previous
+        // frame's place, at 0, is the origin.
+        let r = self.args.prev_step;
+        let before = t * (t - 1.0) / (r * (r + 1.0));
+        let after = t * (t + r) / (1.0 + r);
+        let chord = [ahead[0] * t, ahead[1] * t];
+        let dev = [
+            before * back[0] + after * ahead[0] - chord[0],
+            before * back[1] + after * ahead[1] - chord[1],
+        ];
+        let bent = dev[0] * dev[0] + dev[1] * dev[1];
+        let cap = CURVE_LIMIT * CURVE_LIMIT * (ahead[0] * ahead[0] + ahead[1] * ahead[1]);
+        let k = if bent > cap { (cap / bent).sqrt() } else { 1.0 };
+        [chord[0] + dev[0] * k, chord[1] + dev[1] * k]
+    }
+
     /// Both splats' view of the two samples at p (`sources`): each one's
     /// vector, depth key, and whether it keeps only the phases nearer its
-    /// own frame.
+    /// own frame. A previous-frame sample whose place in the newest frame
+    /// is known (`chain`) found its partner there, so it does not miss.
     fn sources(&self, p: Point) -> Sources {
         let i = self.lin(p);
         let s = self.args.motion_scale;
@@ -206,7 +320,11 @@ impl Model<'_> {
         let zp = self.key(self.previous.depth[i]);
         [
             (zc, vc, self.missing(p, zc, vc, true)),
-            (zp, vp, self.missing(p, zp, vp, false)),
+            (
+                zp,
+                vp,
+                self.chain[i] == EMPTY && self.missing(p, zp, vp, false),
+            ),
         ]
     }
 
@@ -214,9 +332,9 @@ impl Model<'_> {
     /// or None where it is not shown (a missing vector's sample shows only
     /// nearer its own frame).
     fn landings(&self, p: Point, sources: Sources, t: f32) -> [Option<(Point, u32)>; 2] {
-        let [(zc, vc, mc), (zp, vp, mp)] = sources;
+        let [(zc, vc, mc), (zp, _, mp)] = sources;
         let qc = land(p, vc, 1.0 - t);
-        let qp = land(p, vp, t);
+        let qp = land(p, self.previous_shift(self.lin(p), t), 1.0);
         let shown_c = !(mc && t < HALFWAY) && self.inside(qc);
         let shown_p = !(mp && t >= HALFWAY) && self.inside(qp);
         [
@@ -263,9 +381,10 @@ impl Model<'_> {
     }
 
     /// `gather`: the colour of source pixel `winner` (of the newest frame,
-    /// or the previous one) at the point its vector carries exactly onto q in
-    /// phase t. Reading at the exact point, not the winner's centre, keeps
-    /// the landing's rounding to a pixel out of the colour.
+    /// or the previous one) at the point its move by phase t (its vector by
+    /// 1 - t, or `previous_shift`) carries exactly onto q. Reading at the
+    /// exact point, not the winner's centre, keeps the landing's rounding to
+    /// a pixel out of the colour.
     ///
     /// A resolved pixel's winner lands on it, so the read is in the winner's
     /// own neighbourhood: Catmull-Rom over its 4x4, which keeps texture as
@@ -290,17 +409,17 @@ impl Model<'_> {
     ) -> [f32; 4] {
         let winner = winner as usize;
         let s = self.args.motion_scale;
-        let (frame, v, along) = if from_current {
+        let (frame, shift) = if from_current {
             let m = self.current.motion[winner];
-            (self.current, [m[0] * s[0], m[1] * s[1]], 1.0 - t)
+            let along = 1.0 - t;
+            (self.current, [m[0] * s[0] * along, m[1] * s[1] * along])
         } else {
-            let m = self.previous.motion[winner];
-            (self.previous, [-m[0] * s[0], -m[1] * s[1]], t)
+            (self.previous, self.previous_shift(winner, t))
         };
         let zw = self.key(frame.depth[winner]);
         let (w, h) = (self.args.width as i32, self.args.height as i32);
-        let x = (q[0] as f32 - v[0] * along).clamp(0.0, (w - 1) as f32);
-        let y = (q[1] as f32 - v[1] * along).clamp(0.0, (h - 1) as f32);
+        let x = (q[0] as f32 - shift[0]).clamp(0.0, (w - 1) as f32);
+        let y = (q[1] as f32 - shift[1]).clamp(0.0, (h - 1) as f32);
         if !own_surface {
             return self.catmull_rom(frame, x, y);
         }
@@ -504,6 +623,13 @@ fn composite(phase: &mut Phase, ui: Ui<'_>, colour: &[[u8; 4]]) {
     }
 }
 
+/// Whether depth keys `a` and `b` lie within SURFACE_SHARE of each other's
+/// distance (`sameSurface`).
+fn same_surface(a: f32, b: f32) -> bool {
+    let (na, nb) = (1.0 - a, 1.0 - b);
+    (na - nb).abs() <= SURFACE_SHARE * na.max(nb)
+}
+
 /// The pixel k across and j down from p.
 fn offset(p: Point, k: i32, j: i32) -> Point {
     [p[0] + k, p[1] + j]
@@ -577,11 +703,20 @@ mod tests {
             depth_tolerance: 0.002,
             motion_scale: [1.0, 1.0],
             depth_inverted: false,
+            prev_step: 0.0,
         }
     }
 
     fn at(x: i32, y: i32) -> usize {
         (y * W as i32 + x) as usize
+    }
+
+    #[test]
+    fn one_surface_is_a_share_of_the_nearer_distance() {
+        // Nearness 1 - key is proportional to 1 / distance: at nearness 0.5
+        // a 5 % share allows 0.025 of it.
+        assert!(same_surface(0.5, 0.52));
+        assert!(!same_surface(0.5, 0.53));
     }
 
     #[test]
@@ -1138,11 +1273,7 @@ mod tests {
             height: h as u32,
             ..args(&[0.5])
         };
-        let model = Model {
-            args: &args,
-            previous: &frame,
-            current: &frame,
-        };
+        let model = Model::new(&args, &frame, &frame);
         assert_eq!(model.catmull_rom(&frame, 2.5, 1.0)[0], 100.0 / 255.0);
     }
 
@@ -1340,5 +1471,213 @@ mod tests {
     fn stores_clamp_round_and_are_opaque() {
         assert_eq!(store([-0.5, 1.5, 0.2, 0.0]), [0, 255, 51, 255]);
         assert_eq!(store([0.5, 0.0, 0.0, 0.0])[0], 128);
+    }
+
+    /// Second order against a hitch: a striped square, marked in blue,
+    /// crosses a textured wall at SPEED pixels per unit of the game's time,
+    /// and the frame before the previous one lies `back` units before it,
+    /// where the newest is one unit after. The phase is the midpoint.
+    mod second_order {
+        use super::*;
+
+        const W: u32 = 128;
+        const H: u32 = 48;
+        /// The square is wide enough that the previous frame's samples, even
+        /// thrown a long hitch ahead, still land on it in the newest frame,
+        /// so that the miss test does not hide them.
+        const SIDE: i32 = 40;
+        const SPEED: f32 = 6.0;
+        const X0: i32 = 30;
+        const Y0: i32 = 4;
+        const NEAR: f32 = 0.3;
+        const FAR: f32 = 0.9;
+        /// A bad vector to the frame before: weighted -1/24 at the midpoint
+        /// with the real times, it would move a sample 10 px, past the cap.
+        const BAD: f32 = 240.0;
+        /// Blue: the square's own channel, by which its pixels are told.
+        const BLUE: u8 = 255;
+
+        fn at(x: i32, y: i32) -> usize {
+            (y * W as i32 + x) as usize
+        }
+
+        /// Where the square's left edge is at time t, rounded as `land`.
+        fn left(t: f32) -> i32 {
+            (X0 as f32 + SPEED * t + HALF_PIXEL).floor() as i32
+        }
+
+        /// The frame at time t, its vectors reaching `back` units earlier.
+        fn frame(t: f32, back: f32) -> Frame {
+            let n = (W * H) as usize;
+            let mut f = Frame {
+                colour: (0..n)
+                    .map(|i| [(i % W as usize * 2) as u8, 0, 0, OPAQUE])
+                    .collect(),
+                depth: vec![FAR; n],
+                motion: vec![[0.0, 0.0]; n],
+            };
+            let x0 = left(t);
+            for y in Y0..Y0 + SIDE {
+                for x in x0..x0 + SIDE {
+                    // Stripes show a misplaced sample.
+                    f.colour[at(x, y)] = [(60 + 4 * (x - x0)) as u8, 0, BLUE, OPAQUE];
+                    f.depth[at(x, y)] = NEAR;
+                    f.motion[at(x, y)] = [-SPEED * back, 0.0];
+                }
+            }
+            f
+        }
+
+        /// The midpoint from the previous frame (time 0, its vectors `back`
+        /// units back, the square's there replaced by `vector` and `depth`
+        /// where given) and the newest (time 1).
+        fn run(prev_step: f32, back: f32, vector: Option<f32>, depth: Option<f32>) -> Phase {
+            let mut previous = frame(0.0, back);
+            for y in Y0..Y0 + SIDE {
+                for x in X0..X0 + SIDE {
+                    if let Some(v) = vector {
+                        previous.motion[at(x, y)] = [v, 0.0];
+                    }
+                    if let Some(d) = depth {
+                        previous.depth[at(x, y)] = d;
+                    }
+                }
+            }
+            let args = Args {
+                width: W,
+                height: H,
+                t: &[0.5],
+                depth_tolerance: crate::mfg::DEPTH_TOLERANCE,
+                motion_scale: [1.0, 1.0],
+                depth_inverted: false,
+                prev_step,
+            };
+            generate(&previous, &frame(1.0, 1.0), None, &args).remove(0)
+        }
+
+        /// The largest error in 8-bit steps away from the true square's
+        /// edges (the edge mix softens them by design), and how many pixels
+        /// past its true place the farthest blue pixel lies.
+        fn off(phase: &Phase) -> (u8, i32) {
+            let truth = frame(0.5, 1.0);
+            let x0 = left(0.5);
+            let near_edge = |x: i32, y: i32| {
+                (x - x0).abs() <= 1
+                    || (x - (x0 + SIDE - 1)).abs() <= 1
+                    || (y - Y0).abs() <= 1
+                    || (y - (Y0 + SIDE - 1)).abs() <= 1
+            };
+            let (mut error, mut far) = (0, 0);
+            for y in 0..H as i32 {
+                for x in 0..W as i32 {
+                    let (got, want) = (phase.texels[at(x, y)], truth.colour[at(x, y)]);
+                    if !near_edge(x, y) {
+                        let e = (0..3).map(|k| got[k].abs_diff(want[k])).max().unwrap_or(0);
+                        error = error.max(e);
+                    }
+                    if got[2] > BLUE / 2 {
+                        far = far.max(x0 - x).max(x - (x0 + SIDE - 1));
+                    }
+                }
+            }
+            (error, far)
+        }
+
+        #[test]
+        fn the_hitch_shows_in_first_order() {
+            // The previous frame's samples go as far again as they came, over
+            // the frame before's longer interval: what second order fixes.
+            let (error, _) = off(&run(0.0, 2.0, None, None));
+            assert!(error >= 4, "{error}");
+        }
+
+        #[test]
+        fn with_the_real_times_it_is_the_true_frame() {
+            assert_eq!(off(&run(2.0, 2.0, None, None)), (0, 0));
+            assert_eq!(off(&run(4.0, 4.0, None, None)), (0, 0));
+        }
+
+        #[test]
+        fn times_that_miss_the_hitch_stay_within_a_pixel() {
+            let (_, far) = off(&run(1.0, 2.0, None, None));
+            assert!(far <= 1, "{far}");
+        }
+
+        #[test]
+        fn a_bad_vector_bends_no_further_than_the_cap() {
+            // Uncapped, the curve would move the square 10 px.
+            let cap = (CURVE_LIMIT * SPEED) as i32;
+            let (_, far) = off(&run(2.0, 2.0, Some(BAD), None));
+            assert!((1..=cap + 1).contains(&far), "{far}");
+        }
+
+        #[test]
+        fn another_surface_in_the_newest_frame_leaves_first_order() {
+            // The square is at 0.6 in the previous frame, so the newest
+            // frame's square that lands on it is another surface: its place
+            // there is unknown.
+            assert_eq!(
+                run(2.0, 2.0, Some(BAD), Some(0.6)),
+                run(0.0, 2.0, Some(BAD), Some(0.6))
+            );
+        }
+
+        #[test]
+        fn no_frame_before_leaves_first_order() {
+            // The bad vector throws the previous frame's square off the screen
+            // in first order; the newest frame's alone draws it.
+            assert_eq!(off(&run(0.0, 2.0, Some(BAD), None)).0, 0);
+        }
+
+        #[test]
+        fn the_chain_takes_the_nearest_then_the_lowest_index() {
+            let mut previous = flat([0, 0, 0, OPAQUE], NEAR);
+            let mut current = flat([0, 0, 0, OPAQUE], NEAR);
+            // Three of the newest frame's pixels land on [4, 2]: [5, 2] and
+            // [6, 2] at NEAR, [3, 2] at FAR, which loses; [4, 2] itself
+            // lands on [7, 2], beside [7, 2]'s own pixel.
+            current.motion[super::at(5, 2)] = [-1.0, 0.0];
+            current.motion[super::at(6, 2)] = [-2.0, 0.0];
+            current.motion[super::at(3, 2)] = [1.0, 0.0];
+            current.motion[super::at(4, 2)] = [3.0, 0.0];
+            current.depth[super::at(3, 2)] = FAR;
+            previous.depth[super::at(0, 0)] = FAR;
+            let args = Args {
+                prev_step: 1.0,
+                ..super::args(&[0.5])
+            };
+            let chain = Model::new(&args, &previous, &current).chain;
+            assert_eq!(chain[super::at(4, 2)], super::at(5, 2) as u32);
+            assert_eq!(chain[super::at(7, 2)], super::at(4, 2) as u32);
+            // None lands where [6, 2] was.
+            assert_eq!(chain[super::at(6, 2)], EMPTY);
+            assert_eq!(chain[super::at(1, 1)], super::at(1, 1) as u32);
+            // [0, 0] is FAR in the previous frame and NEAR in the newest.
+            assert_eq!(chain[super::at(0, 0)], EMPTY);
+        }
+
+        #[test]
+        fn a_sample_whose_place_is_known_does_not_miss() {
+            // The square's right edge, thrown twice as far as it went: first
+            // order finds wall there in the newest frame and calls it missing.
+            let previous = frame(0.0, 2.0);
+            let current = frame(1.0, 1.0);
+            let p = [X0 + SIDE - 1, Y0 + 1];
+            let first = Args {
+                width: W,
+                height: H,
+                t: &[0.5],
+                depth_tolerance: crate::mfg::DEPTH_TOLERANCE,
+                motion_scale: [1.0, 1.0],
+                depth_inverted: false,
+                prev_step: 0.0,
+            };
+            assert!(Model::new(&first, &previous, &current).sources(p)[1].2);
+            let second = Args {
+                prev_step: 2.0,
+                ..first
+            };
+            assert!(!Model::new(&second, &previous, &current).sources(p)[1].2);
+        }
     }
 }

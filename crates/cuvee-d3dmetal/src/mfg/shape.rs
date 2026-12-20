@@ -150,14 +150,15 @@ impl Shape {
     }
 
     /// Bytes of each plane buffer: the nearest depth landing on each pixel
-    /// (two planes per phase), the source index that won (as many), and the
-    /// resolved depth (one plane per phase).
+    /// (two planes per phase, then the chain's), the source index that won
+    /// (as many), and the resolved depth (one plane per phase).
     pub fn plane_sizes(&self) -> [u64; 3] {
         /// Bytes per pixel of one plane of 32-bit values.
         const PLANE: u64 = 4;
         let plane = u64::from(self.width) * u64::from(self.height) * PLANE;
         let phases = MAX_PHASES as u64;
-        [2 * phases * plane, 2 * phases * plane, phases * plane]
+        let landings = (2 * phases + 1) * plane;
+        [landings, landings, phases * plane]
     }
 
     /// Threads each kernel is dispatched with, in x and y: one per pixel,
@@ -172,7 +173,8 @@ impl Shape {
     /// The kernels' `Args` for one generate: the phases, how many there are,
     /// the size, the depth tolerance, the motion vector scale, whether depth
     /// is inverted and the UI composited, the depth's and vectors' size and
-    /// the jitter of their samples, in their pixels. Word 7 is padding.
+    /// the jitter of their samples, in their pixels; word 7 is `prev_step`
+    /// ([`Generate::prev_step`](super::Generate::prev_step)).
     ///
     /// `motion_scale` takes the game's vectors to pixels of their own size;
     /// the kernels read them at the colour's size, so it grows by as much.
@@ -189,6 +191,7 @@ impl Shape {
         jitter_offset: (f32, f32),
         depth_inverted: bool,
         ui_composited: bool,
+        prev_step: f32,
     ) -> [u32; ARGS_WORDS] {
         let phase = |i: usize| t.get(i).copied().unwrap_or(0.0).to_bits();
         // A schedule takes at most MAX_PHASES, so the count fits.
@@ -215,7 +218,7 @@ impl Shape {
             self.width,
             self.height,
             DEPTH_TOLERANCE.to_bits(),
-            0,
+            prev_step.to_bits(),
             motion_scale.0.to_bits(),
             motion_scale.1.to_bits(),
             u32::from(depth_inverted),
@@ -556,7 +559,7 @@ mod tests {
     fn planes_hold_every_phase() {
         let shape = Shape::new(&inputs(), GPU).unwrap();
         let plane = 1920 * 1080 * 4;
-        assert_eq!(shape.plane_sizes(), [6 * plane, 6 * plane, 3 * plane]);
+        assert_eq!(shape.plane_sizes(), [7 * plane, 7 * plane, 3 * plane]);
     }
 
     #[test]
@@ -573,7 +576,7 @@ mod tests {
     #[test]
     fn args_are_laid_out_as_the_kernels_read_them() {
         let shape = Shape::new(&inputs(), GPU).unwrap();
-        let args = shape.args(&[0.25, 0.5], (2.0, -1.0), (0.25, -0.5), true, true);
+        let args = shape.args(&[0.25, 0.5], (2.0, -1.0), (0.25, -0.5), true, true, 2.0);
         assert_eq!(
             args,
             [
@@ -584,7 +587,7 @@ mod tests {
                 1920,
                 1080,
                 DEPTH_TOLERANCE.to_bits(),
-                0,
+                2.0f32.to_bits(),
                 2.0f32.to_bits(),
                 (-1.0f32).to_bits(),
                 1,
@@ -595,17 +598,17 @@ mod tests {
                 0.5f32.to_bits()
             ]
         );
-        let plain = shape.args(&[0.5; 4], (1.0, 1.0), (0.0, 0.0), false, false);
+        let plain = shape.args(&[0.5; 4], (1.0, 1.0), (0.0, 0.0), false, false, 0.0);
         assert_eq!(plain[3], 3);
         assert_eq!(plain[10..12], [0, 0]);
         let small = Shape::new(&rendered(1280, 720), GPU).unwrap();
-        let args = small.args(&[0.5], (2.0, -1.0), (0.0, 0.0), false, false);
+        let args = small.args(&[0.5], (2.0, -1.0), (0.0, 0.0), false, false, 0.0);
         assert_eq!(args[4..6], [1920, 1080]);
         assert_eq!(args[12..14], [1280, 720]);
         // Vectors in render pixels grow to the colour's: 1920 / 1280 = 1.5.
         assert_eq!(args[8..10], [3.0f32.to_bits(), (-1.5f32).to_bits()]);
         let wide = Shape::new(&rendered(1280, 540), GPU).unwrap();
-        let args = wide.args(&[0.5], (1.0, 1.0), (0.0, 0.0), false, false);
+        let args = wide.args(&[0.5], (1.0, 1.0), (0.0, 0.0), false, false, 0.0);
         assert_eq!(args[8..10], [1.5f32.to_bits(), 2.0f32.to_bits()]);
     }
 
@@ -613,7 +616,7 @@ mod tests {
     fn the_kernels_read_where_the_samples_were_taken() {
         let shape = Shape::new(&rendered(1280, 720), GPU).unwrap();
         let jitter = |offset| {
-            let args = shape.args(&[0.5], (1.0, 1.0), offset, false, false);
+            let args = shape.args(&[0.5], (1.0, 1.0), offset, false, false, 0.0);
             (f32::from_bits(args[14]), f32::from_bits(args[15]))
         };
         // MetalFX's offset for a frame whose samples sit right of and above

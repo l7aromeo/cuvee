@@ -98,6 +98,13 @@ pub enum Pass {
     /// Empties the depth and index planes, once; the resolve and the depth
     /// splat keep them empty afterwards.
     Clear,
+    /// With a frame before the kept one: lands the newest frame's pixels
+    /// where their vectors point in the kept frame, nearest depth wins, so
+    /// that each kept pixel learns where it is in the newest frame. Also
+    /// empties the index plane the frame before's fill read.
+    InvertDepth,
+    /// The same landings: the winning pixel writes its index.
+    InvertIndex,
     /// Lands both frames' pixels in every phase: nearest depth wins. Also
     /// empties the index planes the frame before's fill read.
     SplatDepth,
@@ -124,11 +131,13 @@ pub enum Pass {
 
 impl Pass {
     /// Every pass, in order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::ReadDepth,
         Self::Upsample,
         Self::UpsampleDepth,
         Self::Clear,
+        Self::InvertDepth,
+        Self::InvertIndex,
         Self::SplatDepth,
         Self::SplatIndex,
         Self::Resolve,
@@ -138,8 +147,10 @@ impl Pass {
 
     /// The passes that make the phases, in order; the schedule picks a run
     /// of them for each frame.
-    pub const FRAME: [Self; 6] = [
+    pub const FRAME: [Self; 8] = [
         Self::Clear,
+        Self::InvertDepth,
+        Self::InvertIndex,
         Self::SplatDepth,
         Self::SplatIndex,
         Self::Resolve,
@@ -151,6 +162,8 @@ impl Pass {
     pub fn name(self) -> &'static str {
         match self {
             Self::Clear => "clear",
+            Self::InvertDepth => "invert_depth",
+            Self::InvertIndex => "invert_index",
             Self::SplatDepth => "splat_depth",
             Self::SplatIndex => "splat_index",
             Self::Resolve => "resolve",
@@ -219,6 +232,8 @@ mod tests {
                 "upsample",
                 "upsample_depth",
                 "clear",
+                "invert_depth",
+                "invert_index",
                 "splat_depth",
                 "splat_index",
                 "resolve",
