@@ -45,9 +45,20 @@ const FILL_RAYS: [[i32; 2]; 8] = [
     [1, -1],
     [-1, -1],
 ];
-/// Share of its depth by which a source's partner in the other frame may be
-/// farther before its vector counts as missing (`kMissTol`).
-pub const MISS_TOLERANCE: f32 = 0.005;
+/// Share of distance by which a source must be nearer than everything
+/// around where its vector points in the other frame for that vector to
+/// count as missing (`kMissShare`). Taken on nearness (1 - key), as
+/// SURFACE_SHARE is, so it means the same at any range; the key's own gap
+/// shrinks with distance until no far sample ever missed. 10 % is above the
+/// depth a surface really changes by between two frames, which is not a
+/// miss.
+pub const MISS_SHARE: f32 = 0.1;
+/// How far around where a source's vector points the miss test looks for
+/// something as near (`kMissReach`), in pixels each way. A fast surface's
+/// landing can miss its own outline by 2 to 4 pixels while its vector is
+/// right (17 pixels of motion is common), and a test that looked only 1
+/// pixel away dropped those samples from one frame; 5 keeps them.
+const MISS_REACH: i32 = 5;
 /// Share of distance within which two depth keys are one surface
 /// (`kSurfaceShare`), for the tests that must hold at any range: whether the
 /// newest frame's pixel landing on a previous one is that pixel's own
@@ -259,7 +270,8 @@ impl Model<'_> {
 
     /// Whether a source sample at p, with depth key z and vector v into the
     /// other frame, is foreground whose vector misses (`missing`): nothing
-    /// as near as it in the 3x3 around where v points.
+    /// within MISS_SHARE of its distance in the square of MISS_REACH around
+    /// where v points.
     fn missing(&self, p: Point, z: f32, v: [f32; 2], from_current: bool) -> bool {
         let other = if from_current {
             self.previous
@@ -268,8 +280,8 @@ impl Model<'_> {
         };
         let c = land(p, v, 1.0);
         let mut nearest = HOLE;
-        for j in -1..=1 {
-            for k in -1..=1 {
+        for j in -MISS_REACH..=MISS_REACH {
+            for k in -MISS_REACH..=MISS_REACH {
                 let n = offset(c, k, j);
                 if !self.inside(n) {
                     // Off the screen: no evidence either way.
@@ -278,7 +290,7 @@ impl Model<'_> {
                 nearest = nearest.min(self.key(other.depth[self.lin(n)]));
             }
         }
-        nearest > z * (1.0 + MISS_TOLERANCE)
+        closer(z, nearest, MISS_SHARE)
     }
 
     /// invert_depth, invert_index, and splat_depth's check (`kChain`): per
@@ -890,6 +902,12 @@ fn same_surface(a: f32, b: f32) -> bool {
     (na - nb).abs() <= SURFACE_SHARE * na.max(nb)
 }
 
+/// Whether depth key `a` is nearer than key `b` by more than `share` of
+/// `b`'s distance, measured on nearness as `same_surface` does (`closer`).
+fn closer(a: f32, b: f32, share: f32) -> bool {
+    1.0 - a > (1.0 - b) * (1.0 + share)
+}
+
 /// The pixel k across and j down from p.
 fn offset(p: Point, k: i32, j: i32) -> Point {
     [p[0] + k, p[1] + j]
@@ -970,6 +988,14 @@ mod tests {
 
     fn at(x: i32, y: i32) -> usize {
         (y * W as i32 + x) as usize
+    }
+
+    #[test]
+    fn closer_needs_more_than_the_share() {
+        // Nearness 0.625 by MISS_SHARE is 0.6875 exactly in f32: a key at
+        // nearness 0.6875 is at the share, not past it.
+        assert!(!closer(0.3125, 0.375, MISS_SHARE));
+        assert!(closer(0.312, 0.375, MISS_SHARE));
     }
 
     #[test]
@@ -1736,67 +1762,125 @@ mod tests {
         assert_eq!(p.texels[at(2, 2)], [0, 0, 0, 255]);
     }
 
-    #[test]
-    fn a_missing_vector_shows_only_nearer_its_own_frame() {
-        // A near pixel that moved but reports no motion: where its vector
-        // points, the other frame is far, so its vector misses.
-        let mut previous = flat([0, 0, 0, 255], FAR);
-        let mut current = flat([0, 0, 0, 255], FAR);
-        current.colour[at(4, 2)] = [0, 255, 0, 255];
-        current.depth[at(4, 2)] = NEAR;
-        previous.colour[at(2, 2)] = [0, 0, 255, 255];
-        previous.depth[at(2, 2)] = NEAR;
-        let phases = generate(&previous, &current, None, &args(&[0.25, 0.75]));
-        // Nearer the previous frame, only the previous sample shows.
-        assert_eq!(phases[0].texels[at(2, 2)], [0, 0, 255, 255]);
-        assert_eq!(phases[0].texels[at(4, 2)], [0, 0, 0, 255]);
-        // Nearer the newest, only the newest.
-        assert_eq!(phases[1].texels[at(4, 2)], [0, 255, 0, 255]);
-        assert_eq!(phases[1].texels[at(2, 2)], [0, 0, 0, 255]);
-    }
+    /// The miss test, on a frame large enough for the whole square of
+    /// MISS_REACH around a landing to lie on the screen.
+    mod miss {
+        use super::*;
 
-    #[test]
-    fn a_partner_within_the_miss_tolerance_is_not_missing() {
-        let mut previous = flat([0, 0, 0, 255], FAR);
-        let mut current = flat([0, 0, 0, 255], FAR);
-        current.colour[at(4, 2)] = [0, 255, 0, 255];
-        current.depth[at(4, 2)] = NEAR;
-        // The previous frame is a hair farther around (4, 2): within 0.5 %.
-        for y in 1..=3 {
-            for x in 3..=5 {
-                previous.depth[at(x, y)] = NEAR * 1.004;
-            }
-        }
-        let phases = generate(&previous, &current, None, &args(&[0.25]));
-        assert_eq!(phases[0].texels[at(4, 2)], [0, 255, 0, 255]);
-        // Exactly at the tolerance is still within it.
-        for y in 1..=3 {
-            for x in 3..=5 {
-                previous.depth[at(x, y)] = NEAR * (1.0 + MISS_TOLERANCE);
-            }
-        }
-        let phases = generate(&previous, &current, None, &args(&[0.25]));
-        assert_eq!(phases[0].texels[at(4, 2)], [0, 255, 0, 255]);
-        for y in 1..=3 {
-            for x in 3..=5 {
-                previous.depth[at(x, y)] = NEAR * 1.006;
-            }
-        }
-        let phases = generate(&previous, &current, None, &args(&[0.25]));
-        assert_eq!(phases[0].texels[at(4, 2)], [0, 0, 0, 255]);
-    }
+        const W: u32 = 21;
+        const H: u32 = 13;
+        /// The middle pixel, around which the square fits.
+        const X: i32 = 10;
+        const Y: i32 = 6;
+        const BLACK: [u8; 4] = [0, 0, 0, 255];
+        const GREEN: [u8; 4] = [0, 255, 0, 255];
+        /// The most pixels by which a fast surface's landing was seen to miss
+        /// its own outline while its vector was right.
+        const OUTLINE_MISS: i32 = 4;
 
-    #[test]
-    fn a_vector_off_the_screen_is_no_evidence() {
-        // At the edge, the 3x3 around where the vector points leaves the
-        // screen, so the sample is shown in every phase.
-        let mut previous = flat([0, 0, 0, 255], FAR);
-        let mut current = flat([0, 0, 0, 255], FAR);
-        current.colour[at(0, 2)] = [0, 255, 0, 255];
-        current.depth[at(0, 2)] = NEAR;
-        previous.depth[at(0, 2)] = FAR;
-        let phases = generate(&previous, &current, None, &args(&[0.25]));
-        assert_eq!(phases[0].texels[at(0, 2)], [0, 255, 0, 255]);
+        fn flat(depth: f32) -> Frame {
+            let n = (W * H) as usize;
+            Frame {
+                colour: vec![BLACK; n],
+                depth: vec![depth; n],
+                motion: vec![[0.0, 0.0]; n],
+            }
+        }
+
+        fn at(x: i32, y: i32) -> usize {
+            (y * W as i32 + x) as usize
+        }
+
+        /// Whether a still green pixel of the newest frame at (x, Y), at
+        /// depth key `z`, shows a quarter of the way from `previous`: a
+        /// source that misses keeps only the phases nearer its own frame.
+        fn shown_early(previous: &Frame, x: i32, z: f32) -> bool {
+            let mut current = flat(FAR);
+            current.colour[at(x, Y)] = GREEN;
+            current.depth[at(x, Y)] = z;
+            let args = Args {
+                width: W,
+                height: H,
+                ..super::args(&[0.25])
+            };
+            generate(previous, &current, None, &args)[0].texels[at(x, Y)] == GREEN
+        }
+
+        /// The depth key whose distance is `share` farther than `z`'s.
+        fn farther(z: f32, share: f32) -> f32 {
+            1.0 - (1.0 - z) / (1.0 + share)
+        }
+
+        #[test]
+        fn a_missing_vector_shows_only_nearer_its_own_frame() {
+            // A near pixel that moved but reports no motion: where its
+            // vector points, the other frame is far all around (its two
+            // places lie farther apart than the reach), so it misses.
+            let mut previous = flat(FAR);
+            let mut current = flat(FAR);
+            current.colour[at(X + 3, Y)] = GREEN;
+            current.depth[at(X + 3, Y)] = NEAR;
+            previous.colour[at(X - 3, Y)] = [0, 0, 255, 255];
+            previous.depth[at(X - 3, Y)] = NEAR;
+            let args = Args {
+                width: W,
+                height: H,
+                ..super::args(&[0.25, 0.75])
+            };
+            let phases = generate(&previous, &current, None, &args);
+            // Nearer the previous frame, only the previous sample shows.
+            assert_eq!(phases[0].texels[at(X - 3, Y)], [0, 0, 255, 255]);
+            assert_eq!(phases[0].texels[at(X + 3, Y)], BLACK);
+            // Nearer the newest, only the newest.
+            assert_eq!(phases[1].texels[at(X + 3, Y)], GREEN);
+            assert_eq!(phases[1].texels[at(X - 3, Y)], BLACK);
+        }
+
+        #[test]
+        fn a_partner_within_the_miss_share_is_not_missing() {
+            // Around where the vector points, the previous frame is a
+            // little farther: a surface's own change in depth between two
+            // frames, not a miss.
+            let previous = flat(farther(NEAR, MISS_SHARE * 0.9));
+            assert!(shown_early(&previous, X, NEAR));
+            let previous = flat(farther(NEAR, MISS_SHARE * 1.1));
+            assert!(!shown_early(&previous, X, NEAR));
+        }
+
+        #[test]
+        fn a_far_source_misses_by_its_share_of_distance() {
+            // Far keys bunch up: 0.984 is a quarter farther than 0.98,
+            // though the keys differ by under half a percent.
+            let previous = flat(0.984);
+            assert!(!shown_early(&previous, X, 0.98));
+        }
+
+        #[test]
+        fn a_partner_within_the_reach_is_not_missing() {
+            // The source's own surface lies a few pixels from where its
+            // vector points: a fast surface's landing beside its outline.
+            let mut previous = flat(FAR);
+            previous.depth[at(X + OUTLINE_MISS, Y)] = NEAR;
+            assert!(shown_early(&previous, X, NEAR));
+            let mut previous = flat(FAR);
+            previous.depth[at(X + MISS_REACH, Y - MISS_REACH)] = NEAR;
+            assert!(shown_early(&previous, X, NEAR));
+            let mut previous = flat(FAR);
+            previous.depth[at(X + MISS_REACH + 1, Y)] = NEAR;
+            previous.depth[at(X, Y - MISS_REACH - 1)] = NEAR;
+            assert!(!shown_early(&previous, X, NEAR));
+        }
+
+        #[test]
+        fn a_vector_off_the_screen_is_no_evidence() {
+            // Near the edge, the square around where the vector points
+            // leaves the screen, so the sample is shown in every phase.
+            let previous = flat(FAR);
+            assert!(shown_early(&previous, MISS_REACH - 1, NEAR));
+            assert!(!shown_early(&previous, MISS_REACH, NEAR));
+            assert!(shown_early(&previous, W as i32 - MISS_REACH, NEAR));
+            assert!(!shown_early(&previous, W as i32 - 1 - MISS_REACH, NEAR));
+        }
     }
 
     #[test]

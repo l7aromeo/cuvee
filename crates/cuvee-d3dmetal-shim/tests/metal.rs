@@ -21,7 +21,7 @@ mod generator;
 use std::fmt::Write as _;
 use std::ptr::NonNull;
 
-use cuvee_d3dmetal::mfg::model::MISS_TOLERANCE;
+use cuvee_d3dmetal::mfg::model::MISS_SHARE;
 use cuvee_d3dmetal::mfg::model::hud::Hud;
 use cuvee_d3dmetal::mfg::model::{self, Args, Frame as SceneFrame, Phase, Ui};
 use cuvee_d3dmetal::mfg::scenes::{FRAMES, SIZES, Scene};
@@ -139,7 +139,7 @@ const NUDGED: std::ops::Range<u32> = 300..340;
 fn rules(width: u32, height: u32, k: u32) -> SceneFrame {
     /// Relative depth jitter: under DEPTH_TOLERANCE, over nothing.
     const JITTER: f32 = 0.0005;
-    const { assert!(JITTER < DEPTH_TOLERANCE && JITTER < MISS_TOLERANCE) };
+    const { assert!(JITTER < DEPTH_TOLERANCE && JITTER < MISS_SHARE) };
     let mut frame = SceneFrame::default();
     for y in 0..height {
         for x in 0..width {

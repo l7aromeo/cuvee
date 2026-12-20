@@ -192,8 +192,8 @@ pub(crate) struct Generator {
     schedule: Schedule,
     table: Object<dyn MTL4ArgumentTable>,
     residency: Object<dyn MTLResidencySet>,
-    /// The planes, in `buffer::BEST`, `INDEX`, `OUT_DEPTH` order.
-    planes: [Object<dyn MTLBuffer>; 3],
+    /// The planes, in `buffer::BEST`, `INDEX`, `OUT_DEPTH`, `NEAR` order.
+    planes: [Object<dyn MTLBuffer>; 4],
     args: Object<dyn MTLBuffer>,
     /// The HUD finder's tile lists (`hud_lists`).
     hud_lists: Object<dyn MTLBuffer>,
@@ -314,11 +314,12 @@ impl Generator {
                 what,
             )
         };
-        let [best, index, out_depth] = shape.plane_sizes();
+        let [best, index, out_depth, near] = shape.plane_sizes();
         let planes = [
             buffer(best as usize, "depth planes")?,
             buffer(index as usize, "index planes")?,
             buffer(out_depth as usize, "resolved depth")?,
+            buffer(near as usize, "miss test rows")?,
         ];
         let args = made(
             device.newBufferWithLength_options(
@@ -674,6 +675,7 @@ impl Generator {
             (buffer::INDEX, self.planes[1].gpuAddress()),
             (buffer::OUT_DEPTH, self.planes[2].gpuAddress()),
             (buffer::HUD_LISTS, self.hud_lists.gpuAddress()),
+            (buffer::NEAR, self.planes[3].gpuAddress()),
         ];
         // SAFETY: every index is below the table's texture::COUNT and
         // buffer::COUNT bindings; the textures and buffers live in `self` or

@@ -38,12 +38,13 @@ impl Generate {
 
 /// `Pass::FINDING_HUD` once the planes have been emptied: without the
 /// Clear. Without its first pass too while the HUD finder follows on.
-const FINDING_HUD_CLEARED: [Pass; 11] = [
+const FINDING_HUD_CLEARED: [Pass; 12] = [
     Pass::HudClear,
     Pass::HudLook,
     Pass::HudEvidence,
     Pass::HudNear,
     Pass::HudMask,
+    Pass::NearRows,
     Pass::InvertDepth,
     Pass::InvertIndex,
     Pass::SplatDepth,
@@ -78,9 +79,9 @@ type Lists = (&'static [Pass], &'static [Pass], &'static [Pass]);
 /// last. A UI layer is laid over them there, by `ScaleUi` in place of the
 /// composite. The HUD found is laid by the fill, at the colour's size where
 /// it was found, and `Scale` follows.
-const SCALED_WITH_UI: [Pass; 8] = with_last(Pass::WITH_UI, Pass::ScaleUi);
-const SCALED_FINDING_HUD: [Pass; 13] = appended(Pass::FINDING_HUD, Pass::Scale);
-const SCALED_FINDING_HUD_CLEARED: [Pass; 12] = appended(FINDING_HUD_CLEARED, Pass::Scale);
+const SCALED_WITH_UI: [Pass; 9] = with_last(Pass::WITH_UI, Pass::ScaleUi);
+const SCALED_FINDING_HUD: [Pass; 14] = appended(Pass::FINDING_HUD, Pass::Scale);
+const SCALED_FINDING_HUD_CLEARED: [Pass; 13] = appended(FINDING_HUD_CLEARED, Pass::Scale);
 
 const fn with_last<const N: usize>(mut passes: [Pass; N], last: Pass) -> [Pass; N] {
     passes[N - 1] = last;
@@ -199,6 +200,7 @@ mod tests {
                     HudNear,
                     HudMask,
                     Clear,
+                    NearRows,
                     InvertDepth,
                     InvertIndex,
                     SplatDepth,
@@ -216,6 +218,7 @@ mod tests {
                     HudEvidence,
                     HudNear,
                     HudMask,
+                    NearRows,
                     InvertDepth,
                     InvertIndex,
                     SplatDepth,
@@ -297,6 +300,7 @@ mod tests {
             Some(
                 &[
                     Clear,
+                    NearRows,
                     InvertDepth,
                     InvertIndex,
                     SplatDepth,
@@ -311,6 +315,7 @@ mod tests {
             s.generate(2, true, false).unwrap().passes,
             Some(
                 &[
+                    NearRows,
                     InvertDepth,
                     InvertIndex,
                     SplatDepth,
@@ -337,7 +342,10 @@ mod tests {
         // A UI layer is laid at the output's size, in place of the composite.
         let with_ui = s.generate(3, true, true).unwrap().passes.unwrap();
         let (last, made) = with_ui.split_last().unwrap();
-        assert_eq!((made, *last), (&Pass::WITH_UI[1..7], ScaleUi));
+        assert_eq!(
+            (made, *last),
+            (&Pass::WITH_UI[1..Pass::WITH_UI.len() - 1], ScaleUi)
+        );
         // The HUD finder starts over after a frame with a UI layer.
         assert_eq!(
             s.generate(3, false, true).unwrap().passes,
@@ -377,7 +385,7 @@ mod tests {
                 .unwrap()
                 .passes
                 .map(<[Pass]>::len),
-            Some(12)
+            Some(Pass::FINDING_HUD.len())
         );
     }
 

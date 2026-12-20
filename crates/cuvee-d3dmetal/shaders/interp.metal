@@ -1,5 +1,5 @@
 // Cuvee's frame generator: every generated phase between two real frames at once (up to three:
-// 4x's 1/4, 1/2 and 3/4), as sixteen compute kernels:
+// 4x's 1/4, 1/2 and 3/4), as seventeen compute kernels:
 //
 // H. hud_clear, hud_evidence and hud_mask, only when the game gives no UI layer (kFoundHud): the
 //    HUD drawn into the colour is found where a pixel kept its colour while the scene's vector
@@ -10,7 +10,9 @@
 //    found, so that a gather far from every HUD reads one tile texel, not the HUD's, and kHudAny
 //    when any tile does, so that a frame without a HUD reads none of it. Masked pixels are not
 //    splatted, a gather leaves them out, and the fill lays the newest colour over them;
-// 0. invert_depth and invert_index, with prevStep only: each pixel of the newest frame lands where
+// 0. near_rows: each real frame's nearest depth within kMissReach along its rows, from which the
+//    splats' miss test reads the square around a landing as one column;
+//    invert_depth and invert_index, with prevStep only: each pixel of the newest frame lands where
 //    its vector points in the previous frame, nearest depth winning, ties to the lowest index, so
 //    that each previous pixel learns which newest pixel it became (the chain plane), and so its
 //    exact place in the newest frame, the winner's vector reversed;
@@ -91,8 +93,9 @@ enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMot
 /// (phase * 2 + 0: from the newest frame, + 1: from the previous one), each width * height uints:
 /// the nearest depth landing on a pixel, as float bits, and which source pixel won; kEmpty where
 /// none. `outDepth` holds one plane per phase: the resolved depth, kHole where none. `hudLists`
-/// holds the HUD finder's tile lists (kFoundHud only).
-enum : uint { kArgs, kBest, kIndex, kOutDepth, kHudLists };
+/// holds the HUD finder's tile lists (kFoundHud only). `near` holds the miss test's rows
+/// (near_rows): plane 0 the previous frame's, 1 the newest's, floats.
+enum : uint { kArgs, kBest, kIndex, kOutDepth, kHudLists, kNear };
 /// Words of kHudLists: the dispatch arguments (threadgroups across, down, deep) of hud_evidence,
 /// then of hud_mask, each list's length the first, then hud_evidence's tiles, then hud_mask's, each
 /// tile its index row by row. The generator sets both lists' down and deep to 1 once.
@@ -121,12 +124,17 @@ constant int kFillReach = 64;
 constant int kFillStraight = 4;
 constant int2 kFillRays[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
                               int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
-/// Missing vectors: a source pixel whose partner in the other real frame (where its vector
-/// points, nearest depth in 3x3) lies farther away by more than this share of its depth is
-/// foreground the vectors do not carry, such as foliage whose wind sway writes no vectors. It
-/// splats only into the phases nearer its own frame, so it shows once instead of at both places.
-/// 0.005 keeps a margin above the same-surface tolerance (0.002) for depth noise.
-constant float kMissTol = 0.005f;
+/// Missing vectors: a source pixel nearer by more than this share of distance than everything
+/// around where its vector points in the other real frame is foreground the vectors do not
+/// carry, such as foliage whose wind sway writes no vectors. It splats only into the phases
+/// nearer its own frame, so it shows once instead of at both places. Taken on nearness (1 - key)
+/// like kSurfaceShare, so it means the same at any range; 10 % is above the depth a surface
+/// really changes by between two frames (the model's MISS_SHARE).
+constant float kMissShare = 0.1f;
+/// How far around where a source's vector points the miss test looks, in pixels each way: a fast
+/// surface's landing can miss its own outline by 2 to 4 pixels while its vector is right, and 5
+/// keeps those samples in both frames (the model's MISS_REACH).
+constant int kMissReach = 5;
 // Share of distance within which two depth keys are one surface (the model's SURFACE_SHARE), for
 // the tests that must hold at any range: whether the newest frame's pixel landing on a previous
 // one is that pixel's own surface. Keys bunch up with distance, so a gap in the key itself merges
@@ -761,18 +769,32 @@ kernel void clear(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [
 }
 
 // Whether a source sample at p (depth key z, its vector v into the other real frame) is
-// foreground whose vector misses: nothing as near as it in a 3x3 around where v points.
-static bool missing(constant Args& a, thread const Frames& f, int2 p, float z, float2 v, bool fromCur) {
-    if (kMissTol <= 0) return false;
+// foreground whose vector misses: nothing within kMissShare of its distance in the square of
+// kMissReach around where v points. The square's nearest is that of its column of near_rows' rows.
+static bool missing(constant Args& a, device const float* near, int2 p, float z, float2 v, bool fromCur) {
     int2 c = land(float2(p) + v);
+    if (!inside(a, c - kMissReach) || !inside(a, c + kMissReach)) return false;  // leaves the screen: no evidence
+    uint other = plane(a, fromCur ? 0 : 1);
     float nearest = 2;
-    for (int j = -1; j <= 1; j++)
-        for (int k = -1; k <= 1; k++) {
-            int2 n = c + int2(k, j);
-            if (!inside(a, n)) return false;  // leaves the screen: no evidence
-            nearest = min(nearest, depthKey(a, fromCur ? f.prevDepth.read(uint2(n)).r : f.curDepth.read(uint2(n)).r));
-        }
-    return nearest > z * (1 + kMissTol);
+    for (int j = -kMissReach; j <= kMissReach; j++) nearest = min(nearest, near[other + lin(a, uint2(c.x, c.y + j))]);
+    return 1 - z > (1 - nearest) * (1 + kMissShare);
+}
+
+// near_rows: per pixel, each real frame's nearest depth key within kMissReach pixels along its
+// row, for the miss test: the square it looks at is then one column of these, 2 * kMissReach + 1
+// reads per sample instead of that squared. Columns off the screen are left out; a square that
+// leaves the screen is not tested.
+kernel void near_rows(constant Args& a [[buffer(kArgs)]], device float* near [[buffer(kNear)]],
+                      In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
+                      uint2 p [[thread_position_in_grid]]) {
+    if (!inside(a, int2(p))) return;
+    float np = 2, nc = 2;
+    for (int k = max(int(p.x) - kMissReach, 0); k <= min(int(p.x) + kMissReach, int(a.width) - 1); k++) {
+        np = min(np, depthKey(a, prevDepth.read(uint2(k, p.y)).r));
+        nc = min(nc, depthKey(a, curDepth.read(uint2(k, p.y)).r));
+    }
+    near[plane(a, 0) + lin(a, p)] = np;
+    near[plane(a, 1) + lin(a, p)] = nc;
 }
 
 // Both splat kernels' view of the two source samples at p: where each goes (vc, vp), its depth
@@ -781,14 +803,14 @@ static bool missing(constant Args& a, thread const Frames& f, int2 p, float z, f
 // the older frame); the older frame's at p + vp at t = 1, or on its curve. A previous sample whose
 // place in the newest frame is known found its partner there, so it does not miss.
 struct Sources { float2 vc, vp; uint zc, zp; bool mc, mp, hc, hp; uint chain; };
-static Sources sources(constant Args& a, thread const Frames& f, int2 p, uint chain) {
+static Sources sources(constant Args& a, thread const Frames& f, device const float* near, int2 p, uint chain) {
     Sources s;
     s.chain = chain;
     s.vc = f.curMotion.read(uint2(p)).rg * a.mvScale;
     s.vp = -f.prevMotion.read(uint2(p)).rg * a.mvScale;
     float fc = depthKey(a, f.curDepth.read(uint2(p)).r), fp = depthKey(a, f.prevDepth.read(uint2(p)).r);
-    s.mc = missing(a, f, p, fc, s.vc, true);
-    s.mp = chain == kEmpty && missing(a, f, p, fp, s.vp, false);
+    s.mc = missing(a, near, p, fc, s.vc, true);
+    s.mp = chain == kEmpty && missing(a, near, p, fp, s.vp, false);
     s.zc = as_type<uint>(fc);
     s.zp = as_type<uint>(fp);
     // Whether each sample is HUD found (kFoundHud only), read once for all the phases.
@@ -836,7 +858,7 @@ kernel void invert_index(constant Args& a [[buffer(kArgs)]], device atomic_uint*
 }
 
 kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
-                        device atomic_uint* index [[buffer(kIndex)]],
+                        device atomic_uint* index [[buffer(kIndex)]], device const float* near [[buffer(kNear)]],
                         In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
                         In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
                         In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
@@ -861,7 +883,7 @@ kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
     }
     Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud, prevHudTiles, curHudTiles,
                 anyHud(prevHudAny), anyHud(curHudAny)};
-    Sources s = sources(a, f, int2(p), chain);
+    Sources s = sources(a, f, near, int2(p), chain);
     for (uint i = 0; i < a.phases; i++) {
         int2 qc, qp;
         landings(a, f, s, i, int2(p), qc, qp);
@@ -871,7 +893,7 @@ kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
 }
 
 kernel void splat_index(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
-                        device atomic_uint* index [[buffer(kIndex)]],
+                        device atomic_uint* index [[buffer(kIndex)]], device const float* near [[buffer(kNear)]],
                         In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
                         In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
                         In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
@@ -883,7 +905,7 @@ kernel void splat_index(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
     Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud, prevHudTiles, curHudTiles,
                 anyHud(prevHudAny), anyHud(curHudAny)};
     uint me = lin(a, p);
-    Sources s = sources(a, f, int2(p), chainOf(a, (device const uint*)index, me));
+    Sources s = sources(a, f, near, int2(p), chainOf(a, (device const uint*)index, me));
     for (uint i = 0; i < a.phases; i++) {
         int2 qc, qp;
         landings(a, f, s, i, int2(p), qc, qp);

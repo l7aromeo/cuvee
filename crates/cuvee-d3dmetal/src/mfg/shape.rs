@@ -198,14 +198,15 @@ impl Shape {
 
     /// Bytes of each plane buffer: the nearest depth landing on each pixel
     /// (two planes per phase, then the chain's), the source index that won
-    /// (as many), and the resolved depth (one plane per phase).
-    pub fn plane_sizes(&self) -> [u64; 3] {
+    /// (as many), the resolved depth (one plane per phase), and the miss
+    /// test's rows (one plane per real frame).
+    pub fn plane_sizes(&self) -> [u64; 4] {
         /// Bytes per pixel of one plane of 32-bit values.
         const PLANE: u64 = 4;
         let plane = u64::from(self.width) * u64::from(self.height) * PLANE;
         let phases = MAX_PHASES as u64;
         let landings = (2 * phases + 1) * plane;
-        [landings, landings, phases * plane]
+        [landings, landings, phases * plane, 2 * plane]
     }
 
     /// Threads each kernel is dispatched with, in x and y: one per pixel,
@@ -799,7 +800,10 @@ mod tests {
     fn planes_hold_every_phase() {
         let shape = Shape::new(&inputs(), GPU).unwrap();
         let plane = 1920 * 1080 * 4;
-        assert_eq!(shape.plane_sizes(), [7 * plane, 7 * plane, 3 * plane]);
+        assert_eq!(
+            shape.plane_sizes(),
+            [7 * plane, 7 * plane, 3 * plane, 2 * plane]
+        );
     }
 
     #[test]

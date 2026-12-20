@@ -122,6 +122,10 @@ pub enum Pass {
     /// Empties the depth and index planes, once; the resolve and the depth
     /// splat keep them empty afterwards.
     Clear,
+    /// Writes each real frame's nearest depth along each row, within the
+    /// miss test's reach, so that the splats' miss test reads one column of
+    /// these instead of the whole square.
+    NearRows,
     /// With a frame before the kept one: lands the newest frame's pixels
     /// where their vectors point in the kept frame, nearest depth wins, so
     /// that each kept pixel learns where it is in the newest frame. Also
@@ -163,7 +167,7 @@ pub enum Pass {
 
 impl Pass {
     /// Every pass, in order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::ReadDepth,
         Self::Upsample,
         Self::UpsampleDepth,
@@ -173,6 +177,7 @@ impl Pass {
         Self::HudNear,
         Self::HudMask,
         Self::Clear,
+        Self::NearRows,
         Self::InvertDepth,
         Self::InvertIndex,
         Self::SplatDepth,
@@ -186,8 +191,9 @@ impl Pass {
 
     /// The passes that make the phases with a UI layer, in order, the
     /// planes' first emptying included; the schedule drops it afterwards.
-    pub const WITH_UI: [Self; 8] = [
+    pub const WITH_UI: [Self; 9] = [
         Self::Clear,
+        Self::NearRows,
         Self::InvertDepth,
         Self::InvertIndex,
         Self::SplatDepth,
@@ -200,13 +206,14 @@ impl Pass {
     /// The same without one: the HUD finder first, its first emptying
     /// included, then as `WITH_UI` without the composite: the fill lays the
     /// HUD found.
-    pub const FINDING_HUD: [Self; 12] = [
+    pub const FINDING_HUD: [Self; 13] = [
         Self::HudClear,
         Self::HudLook,
         Self::HudEvidence,
         Self::HudNear,
         Self::HudMask,
         Self::Clear,
+        Self::NearRows,
         Self::InvertDepth,
         Self::InvertIndex,
         Self::SplatDepth,
@@ -224,6 +231,7 @@ impl Pass {
             Self::HudNear => "hud_near",
             Self::HudMask => "hud_mask",
             Self::Clear => "clear",
+            Self::NearRows => "near_rows",
             Self::InvertDepth => "invert_depth",
             Self::InvertIndex => "invert_index",
             Self::SplatDepth => "splat_depth",
@@ -332,8 +340,11 @@ pub mod buffer {
     pub const OUT_DEPTH: usize = 3;
     /// The HUD finder's tile lists (`super::hud_lists`).
     pub const HUD_LISTS: usize = 4;
+    /// The miss test's rows: each real frame's nearest depth along a row,
+    /// two planes.
+    pub const NEAR: usize = 5;
     /// Buffers a generate binds.
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 6;
 }
 
 #[cfg(test)]
@@ -379,6 +390,7 @@ mod tests {
                 "hud_near",
                 "hud_mask",
                 "clear",
+                "near_rows",
                 "invert_depth",
                 "invert_index",
                 "splat_depth",
@@ -400,6 +412,9 @@ mod tests {
         assert!(SOURCE.contains(
             "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kHudTiles, kPrevHudTiles, kHudCountTiles, kHudAny, kPrevHudAny, kScaled0 };"
         ));
+        assert!(
+            SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth, kHudLists, kNear };")
+        );
         assert_eq!(
             [
                 texture::PREVIOUS_COLOUR,
@@ -434,11 +449,11 @@ mod tests {
                 buffer::INDEX,
                 buffer::OUT_DEPTH,
                 buffer::HUD_LISTS,
+                buffer::NEAR,
                 buffer::COUNT
             ],
-            [0, 1, 2, 3, 4, 5]
+            [0, 1, 2, 3, 4, 5, 6]
         );
-        assert!(SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth, kHudLists };"));
         assert!(SOURCE.contains(&format!(
             "constant uint kLookArgs = {}, kMaskArgs = {}, kLists = {};",
             hud_lists::LOOK_ARGS / hud_lists::WORD,
