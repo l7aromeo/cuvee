@@ -2,6 +2,7 @@
 
 <!-- What this does and why. -->
 
+<!-- `Fixes #N` for a bug issue, `Closes #N` for any other: one line per issue. -->
 Fixes #
 
 ## How it was tested
