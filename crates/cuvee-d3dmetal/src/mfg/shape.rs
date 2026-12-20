@@ -2,6 +2,7 @@
 
 use super::{
     ARGS_WORDS, DEPTH_TOLERANCE, GROUP, Generate, Input, MAX_PHASES, Refusal, Unsupported, format,
+    hud_lists,
 };
 
 /// The largest jitter the upsample takes, in render pixels, either way. A
@@ -217,6 +218,14 @@ impl Shape {
     /// the colour's threads (`texture::HUD_TILES`).
     pub fn hud_tiles(&self) -> (u32, u32) {
         (self.width.div_ceil(GROUP), self.height.div_ceil(GROUP))
+    }
+
+    /// Bytes of the HUD finder's tile lists: the dispatch arguments, then a
+    /// word per tile for each of the two lists, which hold each tile at
+    /// most once.
+    pub fn hud_lists_size(&self) -> u64 {
+        let (across, down) = self.hud_tiles();
+        hud_lists::LISTS + 2 * u64::from(across) * u64::from(down) * hud_lists::WORD
     }
 
     /// Threads the scale pass is dispatched with: one per output pixel, in
@@ -687,6 +696,8 @@ mod tests {
         assert_eq!(shape.output_threads(), (1920, 1080));
         // A tile for each group, the last row of groups part outside.
         assert_eq!(shape.hud_tiles(), (216, 122));
+        // The arguments' 8 words, then 216 * 122 tiles twice.
+        assert_eq!(shape.hud_lists_size(), 4 * (8 + 2 * 216 * 122));
         // Render pixels grow to the colour's over the shared size.
         let args = shape.args(&[0.5], (1.0, 1.0), (0.0, 0.0), true, true, &plan(false, 0));
         assert_eq!(args[8], (1728.0f32 / 1003.0).to_bits());

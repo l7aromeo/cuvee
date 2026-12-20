@@ -17,8 +17,8 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use cuvee_d3dmetal::mfg::{
-    ARGS_WORDS, GROUP, Generate, Gpu, Inputs, KERNELS, MAX_PHASES, Pass, Refusal, Schedule, Shape,
-    Texture, buffer, format, texture,
+    ARGS_WORDS, Dispatch, GROUP, Generate, Gpu, Inputs, KERNELS, MAX_PHASES, Pass, Refusal,
+    Schedule, Shape, Texture, buffer, format, hud_lists, texture,
 };
 use dispatch2::DispatchData;
 use objc2::Message;
@@ -195,6 +195,8 @@ pub(crate) struct Generator {
     /// The planes, in `buffer::BEST`, `INDEX`, `OUT_DEPTH` order.
     planes: [Object<dyn MTLBuffer>; 3],
     args: Object<dyn MTLBuffer>,
+    /// The HUD finder's tile lists (`hud_lists`).
+    hud_lists: Object<dyn MTLBuffer>,
     /// The ring slot the next generate writes.
     args_slot: usize,
     /// Copies of the previous real frame's colour, depth and motion; the
@@ -325,6 +327,25 @@ impl Generator {
             ),
             "arguments",
         )?;
+        let hud_lists = made(
+            device.newBufferWithLength_options(
+                shape.hud_lists_size() as usize,
+                MTLResourceOptions::StorageModeShared,
+            ),
+            "HUD tile lists",
+        )?;
+        // Both lists start empty, and each dispatches its length in groups
+        // across, one down and one deep; the kernels change only the length.
+        let lists: NonNull<c_void> = hud_lists.contents();
+        for at in [hud_lists::LOOK_ARGS, hud_lists::MASK_ARGS] {
+            // SAFETY: the buffer is shared and at least hud_lists::LISTS
+            // bytes long, so the three words at each list's arguments lie in
+            // it, aligned to their size; no command has used it yet.
+            unsafe {
+                let words = lists.as_ptr().cast::<u8>().add(at as usize).cast::<u32>();
+                std::ptr::copy_nonoverlapping([0u32, 1, 1].as_ptr(), words, 3);
+            }
+        }
 
         let descriptor = MTL4ArgumentTableDescriptor::new();
         descriptor.setMaxBufferBindCount(buffer::COUNT);
@@ -346,7 +367,7 @@ impl Generator {
         {
             residency.addAllocation(ProtocolObject::from_ref(&**texture));
         }
-        for buffer in planes.iter().chain([&args]) {
+        for buffer in planes.iter().chain([&args, &hud_lists]) {
             residency.addAllocation(ProtocolObject::from_ref(&**buffer));
         }
         residency.commit();
@@ -360,6 +381,7 @@ impl Generator {
             residency,
             planes,
             args,
+            hud_lists,
             args_slot: 0,
             previous,
             depth,
@@ -423,14 +445,31 @@ impl Generator {
         };
         let group = size((GROUP, GROUP));
         for pass in passes {
-            // The scale passes run over the output; every other, the colour.
-            let threads = if matches!(pass, Pass::Scale | Pass::ScaleUi) {
-                self.shape.output_threads()
-            } else {
-                self.shape.threads()
-            };
             encoder.setComputePipelineState(self.kernels.pipeline(*pass, plan.finds_hud));
-            encoder.dispatchThreads_threadsPerThreadgroup(size(threads), group);
+            match pass.dispatch() {
+                Dispatch::Pixels => {
+                    encoder
+                        .dispatchThreads_threadsPerThreadgroup(size(self.shape.threads()), group);
+                }
+                Dispatch::Output => encoder.dispatchThreads_threadsPerThreadgroup(
+                    size(self.shape.output_threads()),
+                    group,
+                ),
+                Dispatch::Tiles => {
+                    encoder
+                        .dispatchThreads_threadsPerThreadgroup(size(self.shape.hud_tiles()), group);
+                }
+                // SAFETY: the address is the dispatch arguments' in the
+                // lists buffer, which lives in `self`, is resident, and holds
+                // three words there: a length the pass before wrote, at most
+                // the tiles, and the 1s set when it was made.
+                Dispatch::Listed(at) => unsafe {
+                    encoder.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup(
+                        self.hud_lists.gpuAddress() + at,
+                        group,
+                    );
+                },
+            }
             // Each pass reads what the one before wrote; the copies below
             // overwrite what the passes read.
             encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
@@ -549,6 +588,30 @@ impl Generator {
         &self.residency
     }
 
+    /// The HUD finder's lists once the last generate has run: `HudEvidence`'s
+    /// length, and `HudMask`'s tiles.
+    #[cfg(test)]
+    #[allow(
+        dead_code,
+        reason = "for tests/metal.rs, which builds the generator on its own; the library's tests do not call it"
+    )]
+    pub(crate) fn hud_lists(&self) -> (u32, Vec<u32>) {
+        let words = (self.shape.hud_lists_size() / hud_lists::WORD) as usize;
+        let lists: NonNull<c_void> = self.hud_lists.contents();
+        // SAFETY: the buffer is shared and `words` words long, and the caller
+        // waited for the last command that wrote it.
+        let words = unsafe { std::slice::from_raw_parts(lists.as_ptr().cast::<u32>(), words) };
+        let (across, down) = self.shape.hud_tiles();
+        let tiles = (across * down) as usize;
+        let at = |bytes: u64| (bytes / hud_lists::WORD) as usize;
+        let mask = at(hud_lists::LISTS) + tiles;
+        let length = words[at(hud_lists::MASK_ARGS)] as usize;
+        (
+            words[at(hud_lists::LOOK_ARGS)],
+            words[mask..mask + length.min(tiles)].to_vec(),
+        )
+    }
+
     /// Writes this generate's arguments into the next ring slot and binds
     /// everything the kernels read and write.
     fn bind(&mut self, frame: &Frame<'_>, t: &[f32], plan: &Generate) {
@@ -610,6 +673,7 @@ impl Generator {
             (buffer::BEST, self.planes[0].gpuAddress()),
             (buffer::INDEX, self.planes[1].gpuAddress()),
             (buffer::OUT_DEPTH, self.planes[2].gpuAddress()),
+            (buffer::HUD_LISTS, self.hud_lists.gpuAddress()),
         ];
         // SAFETY: every index is below the table's texture::COUNT and
         // buffer::COUNT bindings; the textures and buffers live in `self` or

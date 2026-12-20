@@ -159,15 +159,17 @@ fn rules(width: u32, height: u32, k: u32) -> SceneFrame {
 const HUD_PAN: u32 = 2;
 /// The HUD picture's HUD elements, drawn into the colour, each as columns,
 /// rows and colour: one inside the frame, one on its top left corner, so
-/// that the gathers' clamped reads meet it, and one whose middle columns
-/// fill a whole tile (x 120 to 127) between its side columns' tiles. The pan
+/// that the gathers' clamped reads meet it, one whose middle columns fill a
+/// whole tile (x 120 to 127) between its side columns' tiles, and one low
+/// on the left, in tiles further down than across. The pan
 /// is sideways, so the evidence fires on their side columns only and the
 /// mask grows GROW from there: each is narrow enough to be found whole, the
 /// third's middle tile only from the tiles beside it.
-const HUD_ELEMENTS: [(std::ops::Range<u32>, std::ops::Range<u32>, [u8; 4]); 3] = [
+const HUD_ELEMENTS: [(std::ops::Range<u32>, std::ops::Range<u32>, [u8; 4]); 4] = [
     (100..112, 50..56, [255, 255, 255, 255]),
     (0..6, 0..8, [20, 220, 40, 255]),
     (118..130, 40..46, [200, 40, 200, 255]),
+    (8..20, 200..206, [240, 150, 20, 255]),
 ];
 
 /// A picture for the HUD finder: a background that pans left by HUD_PAN
@@ -219,13 +221,16 @@ const HUD_HELD: u32 = 2;
 /// 8-bit steps: a change in place, past the finder's STATIC_STEPS, and
 /// large enough that laying the newest colour there differs from the blend.
 const HUD_GONE_FADE: u8 = 12;
+/// HudGone's HUD element that stays after the others go.
+const HUD_STAYS: usize = 1;
 /// The Hud case's cut: two frames after its HUD is found.
 const HUD_CUT: u32 = model::hud::PERSISTENCE as u32 + 3;
 
 /// HudGone's frame k: the HUD picture panning up to HUD_STOP, then that
 /// frame held still (vectors none), with the HUD for HUD_HELD more frames
-/// and without it after, brightening by HUD_GONE_FADE a frame: a HUD still
-/// counted there would lay the newest colour over the change.
+/// and without it after, all but HUD_STAYS, brightening by HUD_GONE_FADE a
+/// frame: a HUD still counted or left in the mask there would lay the
+/// newest colour over the change, while HUD_STAYS keeps a HUD found.
 fn hud_gone(width: u32, height: u32, k: u32) -> SceneFrame {
     let mut frame = hud(width, height, k.min(HUD_STOP));
     if k > HUD_STOP {
@@ -244,6 +249,12 @@ fn hud_gone(width: u32, height: u32, k: u32) -> SceneFrame {
                 ]
             })
             .collect();
+        let (xs, ys, colour) = &HUD_ELEMENTS[HUD_STAYS];
+        for y in ys.clone() {
+            for x in xs.clone() {
+                frame.colour[(y * width + x) as usize] = *colour;
+            }
+        }
     }
     frame
 }
@@ -1226,6 +1237,21 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
             "{}: frame {k}",
             case.name()
         );
+        if generated && case.ui(k).is_none() {
+            // Each frame's lists start afresh: the evidence's emptied after
+            // it ran, the mask's holding each tile once.
+            let (look, mut mask) = g.hud_lists();
+            let listed = mask.len();
+            mask.sort_unstable();
+            mask.dedup();
+            assert_eq!(look, 0, "{}: frame {k}: the evidence's list", case.name());
+            assert_eq!(
+                mask.len(),
+                listed,
+                "{}: frame {k}: the mask's list",
+                case.name()
+            );
+        }
         if generated {
             assert!(
                 download(&again, out) == download(&outputs[0], out),
@@ -1364,9 +1390,12 @@ fn phases_match_the_cpu_model() {
         // finder's work, not only an empty mask.
         if case.scene == Picture::HudGone {
             assert!(ever_found, "{}: the HUD was never found", case.name());
+            let (xs, ys, _) = &HUD_ELEMENTS[HUD_STAYS];
+            let stays =
+                |i: usize| xs.contains(&(i as u32 % width)) && ys.contains(&(i as u32 / width));
             assert!(
-                !kept.contains(&true),
-                "{}: a ghost of the HUD held",
+                kept.iter().enumerate().all(|(i, &k)| k == stays(i)),
+                "{}: a ghost of the HUD held, or the HUD that stays went",
                 case.name()
             );
         }

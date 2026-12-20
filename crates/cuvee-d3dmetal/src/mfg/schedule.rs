@@ -38,9 +38,11 @@ impl Generate {
 
 /// `Pass::FINDING_HUD` once the planes have been emptied: without the
 /// Clear. Without its first pass too while the HUD finder follows on.
-const FINDING_HUD_CLEARED: [Pass; 9] = [
+const FINDING_HUD_CLEARED: [Pass; 11] = [
     Pass::HudClear,
+    Pass::HudLook,
     Pass::HudEvidence,
+    Pass::HudNear,
     Pass::HudMask,
     Pass::InvertDepth,
     Pass::InvertIndex,
@@ -77,8 +79,8 @@ type Lists = (&'static [Pass], &'static [Pass], &'static [Pass]);
 /// composite. The HUD found is laid by the fill, at the colour's size where
 /// it was found, and `Scale` follows.
 const SCALED_WITH_UI: [Pass; 8] = with_last(Pass::WITH_UI, Pass::ScaleUi);
-const SCALED_FINDING_HUD: [Pass; 11] = appended(Pass::FINDING_HUD, Pass::Scale);
-const SCALED_FINDING_HUD_CLEARED: [Pass; 10] = appended(FINDING_HUD_CLEARED, Pass::Scale);
+const SCALED_FINDING_HUD: [Pass; 13] = appended(Pass::FINDING_HUD, Pass::Scale);
+const SCALED_FINDING_HUD_CLEARED: [Pass; 12] = appended(FINDING_HUD_CLEARED, Pass::Scale);
 
 const fn with_last<const N: usize>(mut passes: [Pass; N], last: Pass) -> [Pass; N] {
     passes[N - 1] = last;
@@ -192,7 +194,9 @@ mod tests {
             Some(
                 &[
                     HudClear,
+                    HudLook,
                     HudEvidence,
+                    HudNear,
                     HudMask,
                     Clear,
                     InvertDepth,
@@ -208,7 +212,9 @@ mod tests {
             s.generate(3, false, false).unwrap().passes,
             Some(
                 &[
+                    HudLook,
                     HudEvidence,
+                    HudNear,
                     HudMask,
                     InvertDepth,
                     InvertIndex,
@@ -246,12 +252,13 @@ mod tests {
         assert!(!with.passes.unwrap().contains(&HudEvidence));
         let without = s.generate(3, false, false).unwrap();
         assert!(without.finds_hud);
-        assert!(
-            without
-                .passes
-                .unwrap()
-                .starts_with(&[HudClear, HudEvidence, HudMask])
-        );
+        assert!(without.passes.unwrap().starts_with(&[
+            HudClear,
+            HudLook,
+            HudEvidence,
+            HudNear,
+            HudMask
+        ]));
     }
 
     fn clears_hud(g: Generate) -> bool {
@@ -370,7 +377,7 @@ mod tests {
                 .unwrap()
                 .passes
                 .map(<[Pass]>::len),
-            Some(10)
+            Some(12)
         );
     }
 

@@ -85,8 +85,13 @@ enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMot
 /// Buffer indexes: the arguments, then the planes. `best` and `index` hold two planes per phase
 /// (phase * 2 + 0: from the newest frame, + 1: from the previous one), each width * height uints:
 /// the nearest depth landing on a pixel, as float bits, and which source pixel won; kEmpty where
-/// none. `outDepth` holds one plane per phase: the resolved depth, kHole where none.
-enum : uint { kArgs, kBest, kIndex, kOutDepth };
+/// none. `outDepth` holds one plane per phase: the resolved depth, kHole where none. `hudLists`
+/// holds the HUD finder's tile lists (kFoundHud only).
+enum : uint { kArgs, kBest, kIndex, kOutDepth, kHudLists };
+/// Words of kHudLists: the dispatch arguments (threadgroups across, down, deep) of hud_evidence,
+/// then of hud_mask, each list's length the first, then hud_evidence's tiles, then hud_mask's, each
+/// tile its index row by row. The generator sets both lists' down and deep to 1 once.
+constant uint kLookArgs = 0, kMaskArgs = 4, kLists = 8;
 
 /// The index and depth plane of the chain (invert_depth, after the three phases' two planes each):
 /// per previous pixel, the newest pixel that became it.
@@ -425,8 +430,8 @@ static bool smoothAt(constant Args& a, In motion, int2 p, float2 v, int reach) {
     return true;
 }
 
-// hud_clear (the model's `Hud::reset`, and no HUD kept): empties the counts, both frames' HUD, and
-// the counts' tiles, each by its first pixel's thread: those choose which tiles hud_evidence looks
+// hud_clear (the model's `Hud::reset`, and no HUD kept): empties the counts, both frames' HUD, the
+// lists' lengths, and the counts' tiles, each by its first pixel's thread: those choose which tiles hud_evidence looks
 // at, as the model's counts do. It also runs on the generator's first frame: Metal does not promise
 // that a new texture reads as zero, even where it happens to. From then on a tile of 0 holds only
 // 0s, which lets hud_mask leave such a tile unwritten while it finds nothing there. The HUD's tiles
@@ -437,12 +442,44 @@ kernel void hud_clear(constant Args& a [[buffer(kArgs)]],
                       texture2d<float, access::write> hud [[texture(kHud)]],
                       texture2d<float, access::write> prevHud [[texture(kPrevHud)]],
                       texture2d<uint, access::write> countTiles [[texture(kHudCountTiles)]],
-                      uint2 p [[thread_position_in_grid]]) {
+                      device atomic_uint* lists [[buffer(kHudLists)]], uint2 p [[thread_position_in_grid]]) {
     if (!inside(a, int2(p))) return;
     count.write(uint4(0), p);
     hud.write(float4(0), p);
     prevHud.write(float4(0), p);
     if (all(p % kGroup == 0)) countTiles.write(uint4(kTileEmpty), p / kGroup);
+    if (all(p == 0)) {
+        atomic_store_explicit(&lists[kLookArgs], 0, memory_order_relaxed);
+        atomic_store_explicit(&lists[kMaskArgs], 0, memory_order_relaxed);
+    }
+}
+
+// A tile of kHudLists, row by row in a grid `across` tiles wide, and back.
+static uint packTile(uint2 t, uint across) { return t.y * across + t.x; }
+static uint2 unpackTile(uint t, uint across) { return uint2(t % across, t / across); }
+// Appends tile t of a grid `across` tiles wide to the list at word `at`, whose length is at word
+// `length`.
+static void append(device atomic_uint* lists, uint length, uint at, uint2 t, uint across) {
+    uint i = atomic_fetch_add_explicit(&lists[length], 1, memory_order_relaxed);
+    atomic_store_explicit(&lists[at + i], packTile(t, across), memory_order_relaxed);
+}
+
+// hud_look, one thread per tile: lists the tiles hud_evidence looks at, every tile with a count
+// above 0 (kTileCounted or kTileSeeded in countTiles), and the half of the others in a checkerboard
+// that hudTurn says. hud_evidence runs on these alone. It also empties hud_mask's list, which the
+// frame before's hud_mask read last, and marks the frame as having no HUD found yet: hud_mask,
+// which runs after, marks it where it finds one.
+kernel void hud_look(constant Args& a [[buffer(kArgs)]], device atomic_uint* lists [[buffer(kHudLists)]],
+                     texture2d<uint, access::read> countTiles [[texture(kHudCountTiles)]],
+                     texture2d<float, access::write> any [[texture(kHudAny)]],
+                     uint2 t [[thread_position_in_grid]]) {
+    if (t.x >= countTiles.get_width() || t.y >= countTiles.get_height()) return;
+    if (all(t == 0)) {
+        atomic_store_explicit(&lists[kMaskArgs], 0, memory_order_relaxed);
+        any.write(float4(0), uint2(0));
+    }
+    if (countTiles.read(t).r != kTileEmpty || (t.x + t.y) % 2 == a.hudTurn)
+        append(lists, kLookArgs, kLists, t, countTiles.get_width());
 }
 
 // hud_evidence (the model's `evidence`): each pixel's count of frames in a row it looked like HUD.
@@ -452,12 +489,11 @@ kernel void hud_clear(constant Args& a [[buffer(kArgs)]],
 // move holds its count whatever the looks say, a changed one needs only the look back and only
 // with a count above 0 (0 stays 0 either way), and a look back that disagrees settles it without the
 // look forth. The count is the model's either way.
-// Each group is one tile, looked at every frame while any count in it is above 0 (kTileCounted or
-// kTileSeeded in countTiles), and otherwise only every other frame, the half of a checkerboard of
-// tiles that hudTurn says: a count there could only start, so the HUD is found at most a frame
-// later. It is released as fast: each pixel found is a seed or grown from one, whose tile is
-// looked at every frame. The group then marks its
-// tile in countTiles: kTileSeeded where any of its pixels is a seed (a count of kHudPersistence or
+// Each group is one tile of hud_look's list, dispatched by its length: a tile with a count above 0
+// every frame, and otherwise only every other frame, the half of a checkerboard of tiles that
+// hudTurn says. A count there could only start, so the HUD is found at most a frame later. It is
+// released as fast: each pixel found is a seed or grown from one, whose tile has a count. The group
+// then marks its tile in countTiles: kTileSeeded where any of its pixels is a seed (a count of kHudPersistence or
 // more), kTileCounted where any count is above 0. Groups are whole, and every thread takes part in
 // each barrier.
 static uint evidence(constant Args& a, In prevColor, In curColor, In prevMotion, In curMotion,
@@ -485,23 +521,19 @@ kernel void hud_evidence(constant Args& a [[buffer(kArgs)]], In prevColor [[text
                          In curColor [[texture(kCurColor)]], In prevMotion [[texture(kPrevMotion)]],
                          In curMotion [[texture(kCurMotion)]],
                          texture2d<uint, access::read_write> count [[texture(kHudCount)]],
-                         texture2d<uint, access::read_write> countTiles [[texture(kHudCountTiles)]],
-                         texture2d<float, access::write> any [[texture(kHudAny)]],
-                         uint2 p [[thread_position_in_grid]], uint2 local [[thread_position_in_threadgroup]],
-                         uint2 group [[threadgroup_position_in_grid]]) {
+                         texture2d<uint, access::write> countTiles [[texture(kHudCountTiles)]],
+                         device atomic_uint* lists [[buffer(kHudLists)]],
+                         uint2 local [[thread_position_in_threadgroup]], uint2 listed [[threadgroup_position_in_grid]]) {
     threadgroup atomic_uint anyCount, anySeed;
     bool first = all(local == 0);
-    // No HUD found in this frame yet: hud_mask, which runs after, marks it where it finds one.
-    if (all(p == 0)) any.write(float4(0), uint2(0));
-    // The same for every thread of the group, so all of it leaves before the first barrier. Every
-    // thread reads its tile before that barrier, and only after it may the tile be written.
-    bool looks = countTiles.read(group).r != kTileEmpty || (group.x + group.y) % 2 == a.hudTurn;
-    if (!looks) return;
+    uint2 group = unpackTile(atomic_load_explicit(&lists[kLists + listed.x], memory_order_relaxed),
+                             countTiles.get_width());
+    uint2 p = group * kGroup + local;
     if (first) {
         atomic_store_explicit(&anyCount, 0, memory_order_relaxed);
         atomic_store_explicit(&anySeed, 0, memory_order_relaxed);
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_texture);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
     uint n = inside(a, int2(p)) ? evidence(a, prevColor, curColor, prevMotion, curMotion, count, p) : 0;
     if (n > 0) atomic_store_explicit(&anyCount, 1, memory_order_relaxed);
     if (n >= kHudPersistence) atomic_store_explicit(&anySeed, 1, memory_order_relaxed);
@@ -512,14 +544,33 @@ kernel void hud_evidence(constant Args& a [[buffer(kArgs)]], In prevColor [[text
     if (first) countTiles.write(uint4(tile), group);
 }
 
+// hud_near, one thread per tile: lists the tiles hud_mask runs on, those with a seed in them or in
+// a tile around them (kTileSeeded in countTiles), and those whose HUD, from two frames before, is
+// not yet all 0. hud_mask leaves every other tile as it is. It also empties hud_look's list, which
+// hud_evidence read last.
+kernel void hud_near(device atomic_uint* lists [[buffer(kHudLists)]],
+                     texture2d<uint, access::read> countTiles [[texture(kHudCountTiles)]],
+                     In hudTiles [[texture(kHudTiles)]], uint2 t [[thread_position_in_grid]]) {
+    uint2 tiles = uint2(countTiles.get_width(), countTiles.get_height());
+    if (any(t >= tiles)) return;
+    if (all(t == 0)) atomic_store_explicit(&lists[kLookArgs], 0, memory_order_relaxed);
+    bool near = hudTiles.read(t).r > 0;
+    for (int j = -1; j <= 1; j++)
+        for (int k = -1; k <= 1; k++) {
+            int2 u = int2(t) + int2(k, j);
+            near = near || (all(u >= 0) && all(uint2(u) < tiles) && countTiles.read(uint2(u)).r == kTileSeeded);
+        }
+    if (near) append(lists, kMaskArgs, kLists + tiles.x * tiles.y, t, tiles.x);
+}
+
 // hud_mask (the model's `masked`): a pixel with the evidence kHudPersistence frames in a row, or a
 // static one within kHudGrow of such a pixel and of its colour. Where neither the group's own tile
 // nor one around it holds a seed (kTileSeeded in hud_evidence's countTiles), nothing here is HUD
 // and no count is read. Otherwise the group first reads its tile's counts once into threadgroup
 // memory: which pixels are seeds; a tile with no seed grows nothing, so its pixels skip the search,
 // and a search reads the colour of seeds only. The group then marks its own tile in hudTiles: 1
-// where any of its pixels is HUD. Groups are whole (mfg.rs dispatches whole groups), and every
-// thread takes part in each barrier.
+// where any of its pixels is HUD. Each group is one tile of hud_near's list, dispatched by its
+// length, and every thread takes part in each barrier.
 kernel void hud_mask(constant Args& a [[buffer(kArgs)]], In prevColor [[texture(kPrevColor)]],
                      In curColor [[texture(kCurColor)]],
                      texture2d<uint, access::read> count [[texture(kHudCount)]],
@@ -527,11 +578,15 @@ kernel void hud_mask(constant Args& a [[buffer(kArgs)]], In prevColor [[texture(
                      texture2d<float, access::write> hud [[texture(kHud)]],
                      texture2d<float, access::read_write> hudTiles [[texture(kHudTiles)]],
                      texture2d<float, access::write> any [[texture(kHudAny)]],
-                     uint2 p [[thread_position_in_grid]],
-                     uint2 local [[thread_position_in_threadgroup]], uint2 group [[threadgroup_position_in_grid]],
+                     device atomic_uint* lists [[buffer(kHudLists)]],
+                     uint2 local [[thread_position_in_threadgroup]], uint2 listed [[threadgroup_position_in_grid]],
                      uint2 groupSize [[threads_per_threadgroup]]) {
     threadgroup bool seed[kHudTile * kHudTile];
     threadgroup atomic_uint anySeed, anyFound;
+    uint tiles = countTiles.get_width() * countTiles.get_height();
+    uint2 group = unpackTile(atomic_load_explicit(&lists[kLists + tiles + listed.x], memory_order_relaxed),
+                             countTiles.get_width());
+    uint2 p = group * kGroup + local;
     // The tile's first pixel: the group's own first, less the grow.
     int2 origin = int2(group) * kGroup - kHudGrow;
     uint me = local.y * groupSize.x + local.x, threads = groupSize.x * groupSize.y;

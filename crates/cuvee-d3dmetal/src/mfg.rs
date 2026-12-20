@@ -105,8 +105,17 @@ pub enum Pass {
     HudClear,
     /// Without a UI layer: counts, per pixel, the frames in a row it stayed
     /// put while the scene's vectors moved it and the colour they point at
-    /// disagrees (the HUD finder's evidence, `model::hud`).
+    /// Without a UI layer: lists the tiles `HudEvidence` looks at, and
+    /// empties `HudMask`'s list.
+    HudLook,
+    /// Without a UI layer: counts, per pixel, the frames in a row it stayed
+    /// put while the scene's vectors moved it and the colour they point at
+    /// disagrees (the HUD finder's evidence, `model::hud`), in the tiles
+    /// `HudLook` listed.
     HudEvidence,
+    /// Without a UI layer: lists the tiles `HudMask` runs on, those near a
+    /// seed or with HUD left to empty, and empties `HudLook`'s list.
+    HudNear,
     /// Without a UI layer: the pixels found as HUD, those counts grown into
     /// their own colour; they are not splatted and take the newest colour.
     HudMask,
@@ -154,12 +163,14 @@ pub enum Pass {
 
 impl Pass {
     /// Every pass, in order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::ReadDepth,
         Self::Upsample,
         Self::UpsampleDepth,
         Self::HudClear,
+        Self::HudLook,
         Self::HudEvidence,
+        Self::HudNear,
         Self::HudMask,
         Self::Clear,
         Self::InvertDepth,
@@ -189,9 +200,11 @@ impl Pass {
     /// The same without one: the HUD finder first, its first emptying
     /// included, then as `WITH_UI` without the composite: the fill lays the
     /// HUD found.
-    pub const FINDING_HUD: [Self; 10] = [
+    pub const FINDING_HUD: [Self; 12] = [
         Self::HudClear,
+        Self::HudLook,
         Self::HudEvidence,
+        Self::HudNear,
         Self::HudMask,
         Self::Clear,
         Self::InvertDepth,
@@ -206,7 +219,9 @@ impl Pass {
     pub fn name(self) -> &'static str {
         match self {
             Self::HudClear => "hud_clear",
+            Self::HudLook => "hud_look",
             Self::HudEvidence => "hud_evidence",
+            Self::HudNear => "hud_near",
             Self::HudMask => "hud_mask",
             Self::Clear => "clear",
             Self::InvertDepth => "invert_depth",
@@ -223,6 +238,45 @@ impl Pass {
             Self::UpsampleDepth => "upsample_depth",
         }
     }
+
+    /// What the generator dispatches the kernel over.
+    pub fn dispatch(self) -> Dispatch {
+        match self {
+            Self::Scale | Self::ScaleUi => Dispatch::Output,
+            Self::HudLook | Self::HudNear => Dispatch::Tiles,
+            Self::HudEvidence => Dispatch::Listed(hud_lists::LOOK_ARGS),
+            Self::HudMask => Dispatch::Listed(hud_lists::MASK_ARGS),
+            _ => Dispatch::Pixels,
+        }
+    }
+}
+
+/// What a pass is dispatched over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dispatch {
+    /// A thread per pixel of the colour, in whole groups.
+    Pixels,
+    /// A thread per pixel of the output, in whole groups.
+    Output,
+    /// A thread per HUD tile ([`Shape::hud_tiles`]).
+    Tiles,
+    /// A group per tile of a list in `buffer::HUD_LISTS`, as many as the
+    /// dispatch arguments at this byte offset say.
+    Listed(u64),
+}
+
+/// The layout of `buffer::HUD_LISTS` (`kHudLists` in `interp.metal`): each
+/// list's dispatch arguments (groups across, down and deep, the first its
+/// length), then `HudEvidence`'s tiles, then `HudMask`'s, a 32-bit word each.
+pub mod hud_lists {
+    /// Bytes of one word.
+    pub const WORD: u64 = 4;
+    /// `HudEvidence`'s dispatch arguments, in bytes (`kLookArgs`).
+    pub const LOOK_ARGS: u64 = 0;
+    /// `HudMask`'s (`kMaskArgs`).
+    pub const MASK_ARGS: u64 = 4 * WORD;
+    /// The first list's first tile (`kLists`).
+    pub const LISTS: u64 = 8 * WORD;
 }
 
 /// Where a kernel finds each texture (`[[texture(n)]]` in `interp.metal`).
@@ -276,8 +330,10 @@ pub mod buffer {
     pub const INDEX: usize = 2;
     /// The resolved depth, one plane per phase.
     pub const OUT_DEPTH: usize = 3;
+    /// The HUD finder's tile lists (`super::hud_lists`).
+    pub const HUD_LISTS: usize = 4;
     /// Buffers a generate binds.
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = 5;
 }
 
 #[cfg(test)]
@@ -294,6 +350,21 @@ mod tests {
     }
 
     #[test]
+    fn each_pass_is_dispatched_over_what_its_kernel_reads() {
+        let over = |pass: Pass| pass.dispatch();
+        assert_eq!(over(Pass::Fill), Dispatch::Pixels);
+        assert_eq!(over(Pass::Scale), Dispatch::Output);
+        assert_eq!(over(Pass::ScaleUi), Dispatch::Output);
+        assert_eq!(over(Pass::HudLook), Dispatch::Tiles);
+        assert_eq!(over(Pass::HudNear), Dispatch::Tiles);
+        assert_eq!(
+            over(Pass::HudEvidence),
+            Dispatch::Listed(hud_lists::LOOK_ARGS)
+        );
+        assert_eq!(over(Pass::HudMask), Dispatch::Listed(hud_lists::MASK_ARGS));
+    }
+
+    #[test]
     fn passes_are_named_as_the_kernels() {
         let names = Pass::ALL.map(Pass::name);
         assert_eq!(
@@ -303,7 +374,9 @@ mod tests {
                 "upsample",
                 "upsample_depth",
                 "hud_clear",
+                "hud_look",
                 "hud_evidence",
+                "hud_near",
                 "hud_mask",
                 "clear",
                 "invert_depth",
@@ -327,7 +400,6 @@ mod tests {
         assert!(SOURCE.contains(
             "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kHudTiles, kPrevHudTiles, kHudCountTiles, kHudAny, kPrevHudAny, kScaled0 };"
         ));
-        assert!(SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth };"));
         assert_eq!(
             [
                 texture::PREVIOUS_COLOUR,
@@ -361,10 +433,18 @@ mod tests {
                 buffer::BEST,
                 buffer::INDEX,
                 buffer::OUT_DEPTH,
+                buffer::HUD_LISTS,
                 buffer::COUNT
             ],
-            [0, 1, 2, 3, 4]
+            [0, 1, 2, 3, 4, 5]
         );
+        assert!(SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth, kHudLists };"));
+        assert!(SOURCE.contains(&format!(
+            "constant uint kLookArgs = {}, kMaskArgs = {}, kLists = {};",
+            hud_lists::LOOK_ARGS / hud_lists::WORD,
+            hud_lists::MASK_ARGS / hud_lists::WORD,
+            hud_lists::LISTS / hud_lists::WORD
+        )));
         assert!(SOURCE.contains(&format!("constant int kGroup = {GROUP};")));
         assert!(SOURCE.contains("struct Args {\n    float t0, t1, t2;"));
         assert!(SOURCE.contains(&format!("static_assert(sizeof(Args) == {ARGS_WORDS} * 4,")));
