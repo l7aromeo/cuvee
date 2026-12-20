@@ -210,7 +210,12 @@ windows! {
                     }
                     told.contents.push_back((frame, now));
                 }
-                Kind::PresentStart => record_start(frame),
+                Kind::PresentStart => {
+                    record_start(frame);
+                    // Frame generation may be off with nothing else to say
+                    // its generator is unused: the game's frames tell.
+                    crate::interpolator::idle();
+                }
                 _ => {}
             }
         }

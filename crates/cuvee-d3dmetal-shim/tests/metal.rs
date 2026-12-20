@@ -20,6 +20,7 @@ mod generator;
 
 use std::fmt::Write as _;
 use std::ptr::NonNull;
+use std::time::Duration;
 
 use cuvee_d3dmetal::mfg::model::MISS_SHARE;
 use cuvee_d3dmetal::mfg::model::hud::Hud;
@@ -40,7 +41,11 @@ use objc2_metal::{
 // The layer's 3x and 4x phases, and a refilled 4x batch's fifths. No
 // landing in the scenes falls near a half pixel at these, so a GPU that
 // fuses multiply and add lands every sample where the CPU does.
-use cuvee_d3dmetal::mfg::layer::{FOUR_X, REFILLED_FOUR_X, THREE_X};
+use cuvee_d3dmetal::mfg::layer::{
+    self, Backend, Call, FOUR_X, IDLE_RETIRE, Layer, REFILLED_FOUR_X, THREE_X,
+};
+use cuvee_d3dmetal::mfg::trace::Event;
+use cuvee_d3dmetal::pacing::drain::Ask;
 /// 2x's phase.
 const TWO_X: [f32; 1] = [0.5];
 /// Bytes per texel of RGBA8, R32F and RG16F.
@@ -1980,6 +1985,160 @@ fn a_refills_fourth_phase_is_that_phase_made_alone() {
             k - 1
         );
     }
+}
+
+/// The layer's Metal work in a test: the encode at hand, if any, and a
+/// marker the GPU is past once the test has waited for the work that wrote
+/// it.
+struct OnGpu<'a> {
+    gpu: &'a Gpu,
+    kernels: &'a Kernels,
+    frame: Frame<'a>,
+    encoder: Option<&'a ProtocolObject<dyn MTL4ComputeCommandEncoder>>,
+    /// The last value signalled, and the last the GPU is known past.
+    marker: &'a mut (u64, u64),
+    clock: Duration,
+}
+
+impl OnGpu<'_> {
+    fn encoder(
+        &self,
+    ) -> std::result::Result<&ProtocolObject<dyn MTL4ComputeCommandEncoder>, layer::Failure> {
+        self.encoder.ok_or(layer::Failure::Failed)
+    }
+}
+
+impl Backend for OnGpu<'_> {
+    type Generator = Generator;
+    type Key = ();
+
+    fn key(&mut self) {}
+    fn create(&mut self) -> std::result::Result<Generator, layer::Failure> {
+        Generator::new(&self.gpu.device, self.kernels.clone(), &self.frame)
+            .map_err(|_| layer::Failure::Failed)
+    }
+    fn set_inputs(&mut self, generator: &mut Generator) -> std::result::Result<(), layer::Failure> {
+        if generator.fits(&self.frame) {
+            Ok(())
+        } else {
+            Err(layer::Failure::Changed)
+        }
+    }
+    fn reset(&mut self, generator: &mut Generator) {
+        generator.reset();
+    }
+    fn generate(
+        &mut self,
+        generator: &mut Generator,
+        phases: &[f32],
+    ) -> std::result::Result<bool, layer::Failure> {
+        let encoder = self.encoder()?;
+        self.gpu
+            .command_buffer
+            .useResidencySet(generator.residency());
+        generator
+            .generate(encoder, &self.frame, phases)
+            .map_err(|_| layer::Failure::Failed)
+    }
+    fn copy_out(
+        &mut self,
+        generator: &mut Generator,
+        phase: usize,
+    ) -> std::result::Result<(), layer::Failure> {
+        let encoder = self.encoder()?;
+        generator
+            .copy_out(encoder, phase, self.frame.output)
+            .map_err(|_| layer::Failure::Failed)
+    }
+    fn copy_extra(
+        &mut self,
+        _: &mut Generator,
+        _: usize,
+    ) -> std::result::Result<(), layer::Failure> {
+        unreachable!("the test asks for no refill")
+    }
+    fn signal(&mut self, value: u64) -> bool {
+        self.marker.0 = value;
+        self.encoder.is_some()
+    }
+    fn completed(&mut self) -> Option<u64> {
+        Some(self.marker.1)
+    }
+    fn wait(&mut self, _value: u64, _timeout: Duration) -> bool {
+        false
+    }
+    fn note(&mut self, _event: Event) {}
+    fn clock(&mut self) -> Duration {
+        self.clock
+    }
+}
+
+#[test]
+fn a_generator_idle_for_its_time_frees_its_memory() {
+    /// Real 4x frames before frame generation goes off: the first is kept,
+    /// the second generates.
+    const FRAMES: usize = 2;
+    let Some(mut gpu) = Gpu::open() else {
+        eprintln!("skipped: this Mac's GPU has no Metal 4");
+        return;
+    };
+    let kernels = Kernels::new(&gpu.device).unwrap();
+    let handed = Handed::new(
+        &gpu,
+        Sizes {
+            output: (711, 400),
+            colour: (640, 360),
+            render: (372, 209),
+            ui: true,
+        },
+    )
+    .unwrap();
+    drop(first_frame(&mut gpu, kernels.clone(), &handed).unwrap());
+    let start = gpu.device.currentAllocatedSize();
+    let mut layer = Layer::default();
+    let mut marker = (0, 0);
+    for _ in 0..FRAMES {
+        for index in 1..=FOUR_X.len() as u32 {
+            let encoder = gpu.begin(&[&handed.residency]).unwrap();
+            let call = Call {
+                count: Some(FOUR_X.len() as u32),
+                index: Some(index),
+                mvec_jittered: None,
+                reset: false,
+                start: None,
+                ask: Ask::Nothing,
+            };
+            let mut backend = OnGpu {
+                gpu: &gpu,
+                kernels: &kernels,
+                frame: handed.frame(),
+                encoder: Some(&encoder),
+                marker: &mut marker,
+                clock: Duration::ZERO,
+            };
+            layer.evaluate(&mut backend, call);
+            gpu.finish(&encoder, Ok(())).unwrap();
+            marker.1 = marker.0;
+        }
+    }
+    assert!(layer.has_generator());
+    assert!(gpu.device.currentAllocatedSize() > start);
+    // Frame generation off: no call comes, only the game's frames.
+    let mut backend = OnGpu {
+        gpu: &gpu,
+        kernels: &kernels,
+        frame: handed.frame(),
+        encoder: None,
+        marker: &mut marker,
+        clock: IDLE_RETIRE,
+    };
+    layer.idle(&mut backend);
+    assert_eq!((layer.has_generator(), layer.retired()), (false, 0));
+    assert_eq!(
+        gpu.device.currentAllocatedSize(),
+        start,
+        "memory left after the idle generator went"
+    );
 }
 
 #[test]

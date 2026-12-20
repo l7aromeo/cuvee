@@ -12,7 +12,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use super::format;
-use super::layer::{Answer, Drained, Failure};
+use super::layer::{Answer, Drained, Failure, IDLE_RETIRE};
 use super::{Input, Unsupported};
 
 /// How often the counts are written while frames come.
@@ -60,6 +60,8 @@ pub enum Event {
     Resized,
     /// A step failed: frames with these inputs go to MetalFX.
     Refused { step: Step, failure: Failure },
+    /// No call of Cuvee's came for the idle time: the generator is retired.
+    Idle,
     /// A generator was set aside until the GPU is done with it.
     Retired,
     /// Retired generators the GPU was done with were destroyed.
@@ -252,6 +254,10 @@ impl Trace {
                 step(s),
                 failure(f)
             )),
+            Event::Idle => Some(format!(
+                "no 3x or 4x frame for {} s: retiring the generator",
+                IDLE_RETIRE.as_secs()
+            )),
             Event::Retired => {
                 self.counts.retired += 1;
                 Some("generator retired until the GPU is past it".into())
@@ -397,6 +403,15 @@ mod tests {
             "     1.500 summary: 4 calls; 2 by Cuvee, 1 by MetalFX, 1 fell back (2 for inputs not \
              supported, 1 out of order, 1 frames kept); generators 0 made, 0 retired, 0 \
              destroyed\n"
+        );
+    }
+
+    #[test]
+    fn an_idle_retire_says_why() {
+        let mut t = Trace::default();
+        assert_eq!(
+            lines(&mut t, &[Event::Idle]),
+            "     1.500 no 3x or 4x frame for 1 s: retiring the generator\n"
         );
     }
 

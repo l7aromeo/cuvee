@@ -59,6 +59,9 @@ mod interpolator {
     pub(crate) fn on() -> bool {
         true
     }
+
+    /// The generator's idle check, which these tests have no generator for.
+    pub(crate) fn idle() {}
 }
 
 mod apple {

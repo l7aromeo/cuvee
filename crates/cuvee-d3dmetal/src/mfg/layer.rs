@@ -44,6 +44,13 @@
 //!
 //! # Lifetimes
 //!
+//! A generator that no call of Cuvee's has come to for [`IDLE_RETIRE`] is
+//! retired: the game is at 2x, which MetalFX makes, or has frame generation
+//! off while Streamline keeps its resources, so that no call comes at all.
+//! The first case is seen at the next call, the second by [`Layer::idle`],
+//! which the library calls at each of the game's frames. A return to 3x or
+//! 4x makes a new generator, as on first use.
+//!
 //! Metal 4 command buffers do not keep what they use alive, so a replaced
 //! generator is destroyed only once the GPU is past its last use. After
 //! each step that has the GPU use a generator, the layer has the backend
@@ -79,6 +86,12 @@ pub const REFILLED_FOUR_X: [f32; 4] = [0.2, 0.4, 0.6, 0.8];
 /// evaluations instead: well past the three frames Streamline keeps in
 /// flight.
 pub const RETIRE_AFTER_EVALUATIONS: u64 = 60;
+/// How long a generator may go without a call of Cuvee's before it is
+/// retired: far longer than one real frame, even a 10 fps hitch, so that a
+/// stall or a quick switch through 2x never pays for a new generator, and
+/// short enough that a game at 2x or with frame generation off gives its
+/// memory back within about a second.
+pub const IDLE_RETIRE: Duration = Duration::from_secs(1);
 /// How long releasing the feature or shutting NGX down waits for the GPU
 /// before destroying generators. Past it they are left undestroyed, a leak,
 /// rather than freed under work still running.
@@ -169,6 +182,8 @@ pub trait Backend {
     fn wait(&mut self, value: u64, timeout: Duration) -> bool;
     /// Hears what the layer did, for the trace ([`super::trace`]).
     fn note(&mut self, event: Event);
+    /// The time since a fixed start, for [`IDLE_RETIRE`].
+    fn clock(&mut self) -> Duration;
 }
 
 /// A generator's last use by the GPU.
@@ -222,6 +237,8 @@ pub struct Layer<G, K> {
     continues: bool,
     /// The generator's last use.
     last: Use,
+    /// The [`Backend::clock`] of the last call of Cuvee's.
+    last_cuvee: Duration,
     evaluations: u64,
     /// The marker's last value written.
     marker: u64,
@@ -237,6 +254,7 @@ impl<G, K> Default for Layer<G, K> {
             generated: None,
             continues: false,
             last: Use::Never,
+            last_cuvee: Duration::ZERO,
             evaluations: 0,
             marker: 0,
         }
@@ -306,6 +324,12 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         }
         self.collect(backend);
         let routed = route(call.count, call.index, call.ask);
+        let now = backend.clock();
+        if matches!(routed, Route::Cuvee { .. }) {
+            self.last_cuvee = now;
+        } else {
+            self.retire_idle(backend, now);
+        }
         let answer = match routed {
             Route::Cuvee { phases, phase } => {
                 let made = if phase == 0 {
@@ -470,6 +494,22 @@ impl<G, K: PartialEq + Copy> Layer<G, K> {
         }
     }
 
+    /// Between calls, at each of the game's frames: retires a generator no
+    /// call of Cuvee's has used for [`IDLE_RETIRE`], and destroys the
+    /// replaced ones the GPU is done with. Never waits.
+    pub fn idle<B: Backend<Generator = G, Key = K>>(&mut self, backend: &mut B) {
+        let now = backend.clock();
+        self.retire_idle(backend, now);
+        self.collect(backend);
+    }
+
+    fn retire_idle<B: Backend<Generator = G, Key = K>>(&mut self, backend: &mut B, now: Duration) {
+        if self.generator.is_some() && now.saturating_sub(self.last_cuvee) >= IDLE_RETIRE {
+            backend.note(Event::Idle);
+            self.retire(backend);
+        }
+    }
+
     /// Destroys the replaced generators the GPU is done with; never waits.
     fn collect<B: Backend<Generator = G, Key = K>>(&mut self, backend: &mut B) {
         let completed = backend.completed();
@@ -586,6 +626,8 @@ mod tests {
         notes: Vec<Event>,
         /// The phases of each generate.
         phases: Vec<Vec<f32>>,
+        /// What `clock` answers.
+        clock: Duration,
     }
 
     impl Backend for Script {
@@ -667,6 +709,9 @@ mod tests {
         }
         fn note(&mut self, event: Event) {
             self.notes.push(event);
+        }
+        fn clock(&mut self) -> Duration {
+            self.clock
         }
     }
 
@@ -1068,6 +1113,130 @@ mod tests {
         assert_eq!(layer.retired(), 1);
         layer.evaluate(&mut b, call(1, 1));
         assert_eq!(layer.retired(), 0);
+    }
+
+    /// Just short of the idle time.
+    const NEARLY_IDLE: Duration = IDLE_RETIRE.saturating_sub(Duration::from_nanos(1));
+
+    /// A backend with a marker the GPU has not passed, the generator's first
+    /// frame kept as the real one does.
+    fn marked() -> Script {
+        Script {
+            marker: Some(0),
+            keeps_first: true,
+            ..Script::default()
+        }
+    }
+
+    #[test]
+    fn a_game_at_2x_for_the_idle_time_retires_the_generator() {
+        let (mut layer, mut b) = (Layer::default(), marked());
+        frame(&mut layer, &mut b, 3);
+        b.clock = NEARLY_IDLE;
+        frame(&mut layer, &mut b, 1);
+        assert!(layer.has_generator());
+        // A 3x or 4x call starts the idle time again.
+        frame(&mut layer, &mut b, 3);
+        b.clock = NEARLY_IDLE * 2;
+        frame(&mut layer, &mut b, 1);
+        assert!(layer.has_generator());
+        b.clock = NEARLY_IDLE + IDLE_RETIRE;
+        frame(&mut layer, &mut b, 1);
+        assert!(!layer.has_generator());
+        assert!(b.notes.contains(&Event::Idle));
+        // Freed only once the GPU is past its last use.
+        assert_eq!((layer.retired(), b.dropped.borrow().len()), (1, 0));
+        b.marker = Some(u64::MAX);
+        frame(&mut layer, &mut b, 1);
+        assert_eq!((layer.retired(), b.dropped.borrow().clone()), (0, vec![1]));
+    }
+
+    #[test]
+    fn with_no_call_at_all_idle_retires_the_generator() {
+        let (mut layer, mut b) = (Layer::default(), marked());
+        frame(&mut layer, &mut b, 3);
+        b.clock = NEARLY_IDLE;
+        layer.idle(&mut b);
+        assert!(layer.has_generator());
+        assert!(!b.notes.contains(&Event::Idle));
+        b.clock = IDLE_RETIRE;
+        layer.idle(&mut b);
+        assert!(!layer.has_generator());
+        assert!(b.notes.contains(&Event::Idle));
+        assert!(b.dropped.borrow().is_empty());
+        b.marker = Some(u64::MAX);
+        layer.idle(&mut b);
+        assert_eq!(*b.dropped.borrow(), [1]);
+    }
+
+    #[test]
+    fn idle_with_no_generator_does_nothing() {
+        let (mut layer, mut b) = (Layer::default(), marked());
+        b.clock = IDLE_RETIRE * 2;
+        layer.idle(&mut b);
+        frame(&mut layer, &mut b, 1);
+        assert!(
+            b.notes
+                .iter()
+                .all(|n| !matches!(n, Event::Idle | Event::Retired))
+        );
+    }
+
+    #[test]
+    fn a_return_to_4x_after_an_idle_retire_makes_a_new_generator() {
+        let (mut layer, mut b) = (Layer::default(), marked());
+        frame(&mut layer, &mut b, 3);
+        assert_eq!(frame(&mut layer, &mut b, 3), [Generated; 3]);
+        b.clock = IDLE_RETIRE;
+        frame(&mut layer, &mut b, 1);
+        // The new generator has nothing to generate from: MetalFX makes the
+        // frame, as on first use.
+        assert_eq!(frame(&mut layer, &mut b, 3), [Forward; 3]);
+        assert_eq!(frame(&mut layer, &mut b, 3), [Generated; 3]);
+        assert_eq!(b.made, 2);
+    }
+
+    #[test]
+    fn a_loading_screen_retires_and_the_next_4x_frame_starts_afresh() {
+        let (mut layer, mut b) = (Layer::default(), marked());
+        frame(&mut layer, &mut b, 3);
+        frame(&mut layer, &mut b, 3);
+        // No evaluation while the game's frames go on, each ticking idle.
+        let tick = IDLE_RETIRE / 4;
+        for n in 1..=8 {
+            b.clock = tick * n;
+            layer.idle(&mut b);
+            assert_eq!(layer.has_generator(), n < 4, "tick {n}");
+        }
+        b.log.clear();
+        assert_eq!(frame(&mut layer, &mut b, 3), [Forward; 3]);
+        assert_eq!(b.log[..3], ["create 2", "reset 2", "set 2"]);
+    }
+
+    #[test]
+    fn idle_and_a_4x_call_at_once_never_use_a_retired_generator() {
+        // Idle first: the call makes a new generator; the old one waits.
+        let (mut layer, mut b) = (Layer::default(), marked());
+        frame(&mut layer, &mut b, 3);
+        b.clock = IDLE_RETIRE;
+        layer.idle(&mut b);
+        b.log.clear();
+        frame(&mut layer, &mut b, 3);
+        assert!(
+            b.log
+                .iter()
+                .all(|l| !l.ends_with(" 1") && !l.contains(" 1 "))
+        );
+        assert_eq!(b.made, 2);
+        assert!(b.dropped.borrow().is_empty());
+        // The call first: it keeps the generator alive, so idle leaves it.
+        let (mut layer, mut b) = (Layer::default(), marked());
+        frame(&mut layer, &mut b, 3);
+        b.clock = IDLE_RETIRE;
+        frame(&mut layer, &mut b, 3);
+        layer.idle(&mut b);
+        assert!(layer.has_generator());
+        assert_eq!(b.made, 1);
     }
 
     #[test]

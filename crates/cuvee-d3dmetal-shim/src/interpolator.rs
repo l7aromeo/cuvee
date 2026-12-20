@@ -79,6 +79,10 @@ static EXTRA_REFUSED: Tally = Tally::new();
 /// The layer and what lives across encodes.
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+/// Whether the layer holds a generator, in use or retired: `idle` has
+/// nothing to do otherwise. Written under STATE's lock.
+static ALIVE: AtomicBool = AtomicBool::new(false);
+
 type New = unsafe extern "C-unwind" fn(
     *mut AnyObject,
     Sel,
@@ -289,6 +293,29 @@ pub(crate) fn drain() {
             encode: None,
         };
         state.layer.drain(&mut backend);
+        state.mark_alive();
+    }
+}
+
+/// At each of the game's frames, on its thread: retires a generator no 3x
+/// or 4x call has come to for the layer's idle time, and frees retired ones
+/// the GPU is past. With none alive it costs one relaxed load and takes no
+/// lock; while an encode holds the lock it leaves this frame out, since the
+/// generator is not idle then.
+pub(crate) fn idle() {
+    if !ALIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(mut state) = STATE.try_lock() else {
+        return;
+    };
+    if let Some(state) = state.as_mut() {
+        let mut backend = Metal {
+            shared: &mut state.shared,
+            encode: None,
+        };
+        state.layer.idle(&mut backend);
+        state.mark_alive();
     }
 }
 
@@ -355,7 +382,14 @@ impl State {
         if answer == Answer::Generated {
             self.behind = true;
         }
+        self.mark_alive();
         answer
+    }
+
+    /// Tells `idle` whether there is a generator to look after.
+    fn mark_alive(&self) {
+        let alive = self.layer.has_generator() || self.layer.retired() > 0;
+        ALIVE.store(alive, Ordering::Relaxed);
     }
 }
 
@@ -606,6 +640,13 @@ impl Backend for Metal<'_> {
             .marker
             .as_ref()
             .is_some_and(|marker| marker.wait(value, timeout))
+    }
+
+    fn clock(&mut self) -> Duration {
+        self.shared
+            .started
+            .get_or_insert_with(Instant::now)
+            .elapsed()
     }
 
     fn note(&mut self, event: Event) {
