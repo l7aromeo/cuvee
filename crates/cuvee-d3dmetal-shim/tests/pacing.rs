@@ -83,7 +83,9 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{msg_send, sel};
 use objc2_core_foundation::CGSize;
-use objc2_metal::{MTL4CommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLPixelFormat};
+use objc2_metal::{
+    MTL4CommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily, MTLPixelFormat,
+};
 use objc2_quartz_core::CAMetalLayer;
 
 /// Frames run through the ring: many times its few slots.
@@ -106,14 +108,24 @@ const PACED: &str = "CuveePacedDrawable";
 type Device = Retained<ProtocolObject<dyn MTLDevice>>;
 type Queue = Retained<ProtocolObject<dyn MTL4CommandQueue>>;
 
+/// Set to 1 where the GPU has Metal 4 (`just test` and `just mutants` off
+/// CI), so that the pacing tests fail there rather than skipping without it.
+const REQUIRE_METAL4: &str = "CUVEE_REQUIRE_METAL4";
+
 /// The test's GPU: a device with Metal 4's queue, None (said) without.
 fn gpu() -> Option<(Device, Queue)> {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("no Metal device: the pacing test did not run");
-        return None;
-    };
-    let Some(queue) = device.newMTL4CommandQueue() else {
-        eprintln!("no Metal 4 queue on this GPU: the pacing test did not run");
+    // A GPU without Metal 4, such as a virtual machine's, lacks the MTL4
+    // methods altogether: calling one would abort the test.
+    let gpu = MTLCreateSystemDefaultDevice()
+        .filter(|device| device.supportsFamily(MTLGPUFamily::Metal4))
+        .and_then(|device| Some((device.newMTL4CommandQueue()?, device)));
+    let Some((queue, device)) = gpu else {
+        let required = std::env::var_os(REQUIRE_METAL4).is_some_and(|v| v == "1");
+        assert!(
+            !required,
+            "this Mac's GPU has no Metal 4, and {REQUIRE_METAL4}=1 says it has"
+        );
+        eprintln!("skipped: this Mac's GPU has no Metal 4");
         return None;
     };
     Some((device, queue))

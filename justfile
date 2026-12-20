@@ -12,9 +12,9 @@ build:
     cargo build --workspace
 
 # A Mac the tests run on outside CI has Metal 4, so there the frame
-# generator's GPU test fails without it rather than skipping, and a broken
-# check for it cannot quietly skip the test (CUVEE_REQUIRE_METAL4). CI's
-# virtual Macs have no Metal 4; GitHub sets CI there.
+# generator's and pacing's GPU tests fail without it rather than skipping,
+# and a broken check for it cannot quietly skip them (CUVEE_REQUIRE_METAL4).
+# CI's virtual Macs have no Metal 4; GitHub sets CI there.
 require_metal4 := if env_var_or_default("CI", "") == "" { "1" } else { "0" }
 
 # Runs the Rust tests with cargo-nextest, each test in its own process, under
