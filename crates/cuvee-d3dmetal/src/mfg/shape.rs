@@ -45,6 +45,9 @@ pub struct Gpu {
     /// Whether a linear sampler reads 32-bit float textures
     /// (`supports32BitFloatFiltering`).
     pub filters_float32: bool,
+    /// Whether a kernel may read and write an 8-bit integer texture
+    /// (`readWriteTextureSupport` tier 2).
+    pub reads_writes_r8: bool,
 }
 
 /// The sizes and formats a generator is made for, from its first frame.
@@ -108,6 +111,11 @@ impl Shape {
                 input: Input::Colour,
                 format: first.colour.format,
             }));
+        }
+        // Every frame without a UI layer runs the HUD finder, and any frame
+        // may come without one, so a GPU that cannot run it takes none.
+        if !gpu.reads_writes_r8 {
+            return Err(Refusal::Unsupported(Unsupported::NoReadWrite));
         }
         let too_large = |_| Refusal::Unsupported(Unsupported::TooLarge);
         let fits = |n: u64| u32::try_from(n).map_err(too_large);
@@ -327,6 +335,7 @@ mod tests {
     /// A GPU that filters 32-bit float, as every one the tests run on.
     const GPU: Gpu = Gpu {
         filters_float32: true,
+        reads_writes_r8: true,
     };
 
     fn inputs() -> Inputs {
@@ -477,6 +486,7 @@ mod tests {
         i.output.format = RGBA32_FLOAT;
         let unfiltered = Gpu {
             filters_float32: false,
+            ..GPU
         };
         assert_eq!(
             Shape::new(&i, unfiltered),
@@ -490,6 +500,20 @@ mod tests {
         i.colour.format = RGBA16_FLOAT;
         i.output.format = RGBA16_FLOAT;
         assert!(Shape::new(&i, unfiltered).is_ok());
+    }
+
+    #[test]
+    fn a_gpu_that_cannot_run_the_hud_finder_is_refused() {
+        let no_read_write = Gpu {
+            reads_writes_r8: false,
+            ..GPU
+        };
+        let refused = Err(Refusal::Unsupported(Unsupported::NoReadWrite));
+        assert_eq!(Shape::new(&inputs(), no_read_write), refused);
+        // A game that gives a UI layer may still send a frame without one.
+        let mut i = inputs();
+        i.ui = Some(texture(RGBA8_UNORM));
+        assert_eq!(Shape::new(&i, no_read_write), refused);
     }
 
     #[test]

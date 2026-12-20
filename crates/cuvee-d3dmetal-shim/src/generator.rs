@@ -27,9 +27,10 @@ use objc2_foundation::NSString;
 use objc2_metal::{
     MTL4ArgumentTable, MTL4ArgumentTableDescriptor, MTL4CommandBuffer, MTL4CommandEncoder,
     MTL4ComputeCommandEncoder, MTL4VisibilityOptions, MTLBuffer, MTLComputePipelineState,
-    MTLDevice, MTLLibrary, MTLOrigin, MTLPixelFormat, MTLResidencySet, MTLResidencySetDescriptor,
-    MTLResourceOptions, MTLSize, MTLStages, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
-    MTLTextureType, MTLTextureUsage,
+    MTLDataType, MTLDevice, MTLFunctionConstantValues, MTLLibrary, MTLOrigin, MTLPixelFormat,
+    MTLReadWriteTextureTier, MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions,
+    MTLSize, MTLStages, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType,
+    MTLTextureUsage,
 };
 
 /// A Metal object, as objc2 hands it.
@@ -43,6 +44,8 @@ const ARGS_RING: usize = 8;
 /// Bytes between two slots of the ring: Metal's buffer offset alignment for
 /// constant data on every Apple GPU.
 const ARGS_STRIDE: usize = 256;
+/// `kFoundHud`'s function constant index in `interp.metal`.
+const FOUND_HUD: usize = 0;
 
 /// Why a call failed. Nothing usable was encoded; the caller hands the
 /// frame to MetalFX.
@@ -110,11 +113,14 @@ impl Frame<'_> {
 }
 
 /// The kernels' pipelines, one per [`Pass`], made from the embedded
-/// metallib. Made once per device, when a feature is made, so that no frame
-/// waits for them.
+/// metallib, and those a frame without a UI layer runs made again with
+/// `kFoundHud` set. Made once per device, when a feature is made, so that no
+/// frame waits for them.
 #[derive(Clone)]
 pub(crate) struct Kernels {
     pipelines: Vec<Object<dyn MTLComputePipelineState>>,
+    /// `Pass::FINDING_HUD`'s, in its order.
+    finding_hud: Vec<Object<dyn MTLComputePipelineState>>,
 }
 
 impl Kernels {
@@ -123,22 +129,58 @@ impl Kernels {
         let library = device
             .newLibraryWithData_error(&data)
             .map_err(|e| Failure::Metal(format!("the kernels' library: {e}")))?;
+        // Every function that reads a function constant is made with its
+        // value given, even where it is off.
+        let found_hud = |mut on: bool| {
+            let values = MTLFunctionConstantValues::new();
+            // SAFETY: `on` is a bool, as the type says, and lives through
+            // the call, which copies it; index FOUND_HUD is kFoundHudSet's.
+            unsafe {
+                values.setConstantValue_type_atIndex(
+                    NonNull::from(&mut on).cast(),
+                    MTLDataType::Bool,
+                    FOUND_HUD,
+                );
+            }
+            values
+        };
+        let make = |pass: &Pass, values: &MTLFunctionConstantValues| {
+            let name = NSString::from_str(pass.name());
+            let function = library
+                .newFunctionWithName_constantValues_error(&name, values)
+                .map_err(|e| Failure::Metal(format!("the {} function: {e}", pass.name())))?;
+            device
+                .newComputePipelineStateWithFunction_error(&function)
+                .map_err(|e| Failure::Metal(format!("the {} pipeline: {e}", pass.name())))
+        };
+        let (off, on) = (found_hud(false), found_hud(true));
         let pipelines = Pass::ALL
             .iter()
-            .map(|pass| {
-                let name = NSString::from_str(pass.name());
-                let function = made(library.newFunctionWithName(&name), pass.name())?;
-                device
-                    .newComputePipelineStateWithFunction_error(&function)
-                    .map_err(|e| Failure::Metal(format!("the {} pipeline: {e}", pass.name())))
-            })
+            .map(|pass| make(pass, &off))
             .collect::<Result<_, _>>()?;
-        Ok(Self { pipelines })
+        let finding_hud = Pass::FINDING_HUD
+            .iter()
+            .map(|pass| make(pass, &on))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            pipelines,
+            finding_hud,
+        })
     }
 
-    fn pipeline(&self, pass: Pass) -> &ProtocolObject<dyn MTLComputePipelineState> {
-        let i = Pass::ALL.iter().position(|p| *p == pass).unwrap_or(0);
-        &self.pipelines[i]
+    /// `pass`'s pipeline, with `kFoundHud` set when `finds_hud`.
+    fn pipeline(
+        &self,
+        pass: Pass,
+        finds_hud: bool,
+    ) -> &ProtocolObject<dyn MTLComputePipelineState> {
+        let found = finds_hud
+            .then(|| Pass::FINDING_HUD.iter().position(|p| *p == pass))
+            .flatten();
+        match found {
+            Some(i) => &self.finding_hud[i],
+            None => &self.pipelines[Pass::ALL.iter().position(|p| *p == pass).unwrap_or(0)],
+        }
     }
 }
 
@@ -171,6 +213,10 @@ pub(crate) struct Generator {
     /// When the output is larger than the colour: the phases at the
     /// colour's size, before the scale pass.
     scenes: Option<[Object<dyn MTLTexture>; MAX_PHASES]>,
+    /// The HUD finder's count, the HUD it found in this frame, and the one
+    /// it found in the kept frame; the two trade places after each frame it
+    /// runs on.
+    hud: [Object<dyn MTLTexture>; 3],
 }
 
 impl Generator {
@@ -182,6 +228,7 @@ impl Generator {
     ) -> Result<Self, Failure> {
         let gpu = Gpu {
             filters_float32: device.supports32BitFloatFiltering(),
+            reads_writes_r8: device.readWriteTextureSupport() == MTLReadWriteTextureTier::Tier2,
         };
         let shape = Shape::new(&first.inputs(), gpu)?;
         let sized =
@@ -238,6 +285,11 @@ impl Generator {
                 ])
             })
             .transpose()?;
+        let hud = [
+            texture(format::R8_UINT, write, "HUD count")?,
+            texture(format::R8_UNORM, write, "HUD")?,
+            texture(format::R8_UNORM, write, "previous HUD")?,
+        ];
         let buffer = |length: usize, what: &str| {
             made(
                 device.newBufferWithLength_options(length, MTLResourceOptions::StorageModePrivate),
@@ -272,6 +324,7 @@ impl Generator {
             .iter()
             .chain(&phases)
             .chain(scene_textures)
+            .chain(&hud)
             .chain(&depth)
             .chain(&motion)
         {
@@ -297,6 +350,7 @@ impl Generator {
             motion,
             phases,
             scenes,
+            hud,
         })
     }
 
@@ -355,7 +409,7 @@ impl Generator {
             } else {
                 self.shape.threads()
             };
-            encoder.setComputePipelineState(self.kernels.pipeline(*pass));
+            encoder.setComputePipelineState(self.kernels.pipeline(*pass, plan.finds_hud));
             encoder.dispatchThreads_threadsPerThreadgroup(size(threads), group);
             // Each pass reads what the one before wrote; the copies below
             // overwrite what the passes read.
@@ -372,6 +426,11 @@ impl Generator {
         }
         if let Some(motion) = &mut self.motion {
             std::mem::swap(motion, &mut self.previous[2]);
+        }
+        // The HUD found in this frame is the kept frame's for the next.
+        if plan.finds_hud {
+            let [_, hud, previous] = &mut self.hud;
+            std::mem::swap(hud, previous);
         }
         let depth_copy = self
             .depth
@@ -488,6 +547,9 @@ impl Generator {
             (texture::FIRST_PHASE, &*made[0]),
             (texture::FIRST_PHASE + 1, &*made[1]),
             (texture::FIRST_PHASE + 2, &*made[2]),
+            (texture::HUD_COUNT, &*self.hud[0]),
+            (texture::HUD, &*self.hud[1]),
+            (texture::PREVIOUS_HUD, &*self.hud[2]),
             (texture::FIRST_OUTPUT, &*self.phases[0]),
             (texture::FIRST_OUTPUT + 1, &*self.phases[1]),
             (texture::FIRST_OUTPUT + 2, &*self.phases[2]),
@@ -501,8 +563,8 @@ impl Generator {
         // SAFETY: every index is below the table's texture::COUNT and
         // buffer::COUNT bindings; the textures and buffers live in `self` or
         // are the caller's until the command buffer has run. With no UI layer
-        // the composite pass does not run, so its slot only holds a valid
-        // texture; the game's depth and vectors slots are read only by
+        // the composite reads the HUD found instead (kFoundHud), so the UI
+        // slot only holds a valid texture; the game's depth and vectors slots are read only by
         // `read_depth` and the upsample, which run only for a depth format
         // or a render size below the colour's; the output phases' slots are
         // written only by the scale passes, which run only when the output

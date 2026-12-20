@@ -1,6 +1,10 @@
 //! The Metal pixel formats the generator takes, by their `MTLPixelFormat`
 //! values, which Apple's headers fix, and the names of those it refuses.
 
+/// The HUD found in a frame: 1 where found (the generator's own).
+pub const R8_UNORM: u64 = 10;
+/// The HUD finder's count per pixel (the generator's own).
+pub const R8_UINT: u64 = 13;
 pub const R16_UNORM: u64 = 20;
 pub const R16_FLOAT: u64 = 25;
 pub const R32_FLOAT: u64 = 55;

@@ -14,7 +14,9 @@ const NEARER: f32 = 0.5;
 
 /// `phases`, made at `from`, at `to`, with `ui` (at `to`) laid over them;
 /// `colour` is the newest frame's at `from`, against which a composited UI
-/// is told. Each pixel's source is that of the texel nearest its centre.
+/// is told. A HUD found is laid before, at `from`, so it lays nothing here.
+/// Each pixel's source, and whether it is under a UI or HUD, is that of the
+/// texel nearest its centre, or under the UI laid here.
 pub fn scale(
     phases: &[Phase],
     from: Size,
@@ -35,7 +37,7 @@ pub fn scale(
             let at = scaled_at(from, to, [x, y]);
             let q = (y * to.0 + x) as usize;
             let (u, alpha) = match ui {
-                None => ([0.0; 4], 0.0),
+                None | Some(Ui::Found { .. }) => ([0.0; 4], 0.0),
                 Some(Ui::Layer(texels)) => (unorm(texels[q]), unorm(texels[q])[3]),
                 Some(Ui::Composited(texels)) => {
                     let u = unorm(texels[q]);
@@ -53,7 +55,8 @@ pub fn scale(
                 }
                 out.texels.push(store(c));
                 out.source.push(phase.source[at.nearest()]);
-                out.under_ui.push(alpha > 0.0);
+                out.under_ui
+                    .push(alpha > 0.0 || phase.under_ui[at.nearest()]);
             }
         }
     }
@@ -226,6 +229,21 @@ mod tests {
         );
         assert_eq!(out[0].under_ui, [false, false, true, true]);
         assert_eq!(out[0].texels[2], [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_hud_found_was_laid_before_and_stays_marked() {
+        let mut made = phase(vec![grey(0), grey(90)]);
+        made.under_ui = vec![false, true];
+        let found = [false, true];
+        let ui = Ui::Found {
+            current: &found,
+            previous: &found,
+        };
+        let out = scale(&[made], (2, 1), (4, 1), Some(ui), &[]);
+        let plain = scale(&[phase(vec![grey(0), grey(90)])], (2, 1), (4, 1), None, &[]);
+        assert_eq!(out[0].texels, plain[0].texels);
+        assert_eq!(out[0].under_ui, [false, false, true, true]);
     }
 
     #[test]

@@ -22,6 +22,7 @@ use std::fmt::Write as _;
 use std::ptr::NonNull;
 
 use cuvee_d3dmetal::mfg::model::MISS_TOLERANCE;
+use cuvee_d3dmetal::mfg::model::hud::Hud;
 use cuvee_d3dmetal::mfg::model::{self, Args, Frame as SceneFrame, Phase, Ui};
 use cuvee_d3dmetal::mfg::scenes::{FRAMES, SIZES, Scene};
 use cuvee_d3dmetal::mfg::{DEPTH_TOLERANCE, format};
@@ -64,6 +65,10 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 enum Picture {
     Scene(Scene),
     Rules,
+    Hud,
+    /// The HUD picture until its HUD is found, then the camera stops and the
+    /// HUD stays a little, then it goes while the camera is still.
+    HudGone,
 }
 
 impl Picture {
@@ -71,6 +76,8 @@ impl Picture {
         match self {
             Self::Scene(scene) => scene.name(),
             Self::Rules => "rules",
+            Self::Hud => "HUD in the colour",
+            Self::HudGone => "HUD that goes under a still camera",
         }
     }
 
@@ -78,6 +85,8 @@ impl Picture {
         match self {
             Self::Scene(scene) => scene.frame(width, height, k),
             Self::Rules => rules(width, height, k),
+            Self::Hud => hud(width, height, k),
+            Self::HudGone => hud_gone(width, height, k),
         }
     }
 
@@ -85,6 +94,7 @@ impl Picture {
         match self {
             Self::Scene(scene) => scene.ui(width, height),
             Self::Rules => Some(rules_ui(width, height)),
+            Self::Hud | Self::HudGone => None,
         }
     }
 }
@@ -140,6 +150,71 @@ fn rules(width: u32, height: u32, k: u32) -> SceneFrame {
     frame
 }
 
+/// How far the HUD picture's background pans each frame, in pixels.
+const HUD_PAN: u32 = 2;
+/// The HUD picture's two HUD elements, drawn into the colour, each as
+/// columns, rows and colour: one inside the frame, and one on its top left
+/// corner, so that the gathers' clamped reads meet it. The pan is sideways,
+/// so the evidence fires on their side columns only and the mask grows
+/// GROW from there: each is narrow enough to be found whole.
+const HUD_ELEMENTS: [(std::ops::Range<u32>, std::ops::Range<u32>, [u8; 4]); 2] = [
+    (100..112, 50..56, [255, 255, 255, 255]),
+    (0..6, 0..8, [20, 220, 40, 255]),
+];
+
+/// A picture for the HUD finder: a background that pans left by HUD_PAN
+/// every frame, its vectors saying so, its colour changing at every pixel
+/// with each step (never static), and HUD elements drawn over it at the same
+/// place in every frame, which the vectors know nothing of.
+fn hud(width: u32, height: u32, k: u32) -> SceneFrame {
+    let mut frame = SceneFrame::default();
+    for y in 0..height {
+        for x in 0..width {
+            let element = HUD_ELEMENTS
+                .iter()
+                .find(|(xs, ys, _)| xs.contains(&x) && ys.contains(&y));
+            frame.colour.push(match element {
+                Some((_, _, colour)) => *colour,
+                None => hud_background(x, y, k),
+            });
+            frame.depth.push(0.5);
+            frame.motion.push([HUD_PAN as f32, 0.0]);
+        }
+    }
+    frame
+}
+
+/// HudGone's frame the camera stops at: one past the persistence, so the
+/// HUD is found before.
+const HUD_STOP: u32 = model::hud::PERSISTENCE as u32 + 1;
+/// HudGone's frames after HUD_STOP that still show the HUD.
+const HUD_HELD: u32 = 2;
+
+/// HudGone's frame k: the HUD picture panning up to HUD_STOP, then that
+/// frame held still (vectors none), with the HUD for HUD_HELD more frames
+/// and without it after.
+fn hud_gone(width: u32, height: u32, k: u32) -> SceneFrame {
+    let mut frame = hud(width, height, k.min(HUD_STOP));
+    if k > HUD_STOP {
+        frame.motion.iter_mut().for_each(|v| *v = [0.0, 0.0]);
+    }
+    if k > HUD_STOP + HUD_HELD {
+        frame.colour = (0..height)
+            .flat_map(|y| (0..width).map(move |x| hud_background(x, y, HUD_STOP)))
+            .collect();
+    }
+    frame
+}
+
+/// The HUD picture's background at (x, y) in frame k, under any HUD.
+fn hud_background(x: u32, y: u32, k: u32) -> [u8; 4] {
+    // The background's own column: the same content is HUD_PAN further
+    // right in the frame before.
+    let at = x + HUD_PAN * k;
+    let shade = ((at * 37 + y * 11) % 200) as u8;
+    [shade, 60 + shade / 2, ((at * 7) % 128) as u8, 255]
+}
+
 /// The rules picture's UI: one faint patch.
 fn rules_ui(width: u32, height: u32) -> Vec<[u8; 4]> {
     let mut ui = vec![[0u8; 4]; (width * height) as usize];
@@ -181,6 +256,8 @@ struct Case {
     /// colour, with the UI at that size: a game that scales its upscaled
     /// colour once more before its UI goes over it.
     output: Option<(u32, u32)>,
+    /// Real frames handed over: FRAMES, or more for the HUD finder.
+    frames: u32,
 }
 
 /// The depth in the padding column of a padded depth: none of the scenes'.
@@ -227,6 +304,9 @@ impl Case {
         }
         if let Some((w, h)) = self.output {
             let _ = write!(name, " output {w}x{h}");
+        }
+        if self.frames != FRAMES {
+            let _ = write!(name, " over {} frames", self.frames);
         }
         name
     }
@@ -440,6 +520,7 @@ fn cases() -> Vec<Case> {
         render: None,
         padded_depth: false,
         output: None,
+        frames: FRAMES,
     };
     let mut cases: Vec<Case> = SIZES
         .iter()
@@ -553,6 +634,26 @@ fn cases() -> Vec<Case> {
     cases.push(Case {
         output: Some((800, 450)),
         ..plain(Picture::Rules, SIZES[0])
+    });
+    // A HUD in the colour, found after PERSISTENCE frames and then kept for
+    // two more: at 4x, at 2x, and with depth and vectors at a render size.
+    let found = Case {
+        frames: u32::from(model::hud::PERSISTENCE) + 4,
+        ..plain(Picture::Hud, SIZES[1])
+    };
+    cases.push(Case {
+        phases: &TWO_X,
+        ..found
+    });
+    cases.push(Case {
+        render: render((320, 180), [0.0, 0.0]),
+        ..found
+    });
+    cases.push(found);
+    // Found while the camera pans, held while it is still, then gone.
+    cases.push(Case {
+        frames: HUD_STOP + HUD_HELD + 3,
+        ..plain(Picture::HudGone, SIZES[1])
     });
     cases
 }
@@ -959,7 +1060,7 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
     let mut kernels = Some(kernels);
     let mut generator: Option<Generator> = None;
     let mut made = Vec::new();
-    for k in 0..FRAMES {
+    for k in 0..case.frames {
         let scene = case.handed(k);
         let texel = colour_bytes(colours);
         upload(&colour, size, &encode(colours, &scene.colour), texel);
@@ -1086,22 +1187,49 @@ fn phases_match_the_cpu_model() {
     let mut report = String::new();
     for case in cases() {
         let made = generate(&mut gpu, &case).unwrap();
-        assert_eq!(made.len(), FRAMES as usize - 1, "{}", case.name());
+        assert_eq!(made.len(), case.frames as usize - 1, "{}", case.name());
+        // Without a UI layer the generator finds the HUD, frame after frame.
+        let (width, height) = case.size;
+        let mut hud = Hud::with_render_size(width, height, case.input_size());
+        let mut kept = vec![false; width as usize * height as usize];
+        let mut ever_found = false;
         for (k, phases) in (1..).zip(&made) {
             let ui = case.ui(k);
-            let model_ui = ui.as_deref().map(|texels| case.model_ui(texels));
-            let current = case.model_frame(k);
+            let (previous, current) = (case.model_frame(k - 1), case.model_frame(k));
+            let found = ui
+                .is_none()
+                .then(|| hud.update(&previous, &current, case.motion_scale()));
+            let model_ui = match (&ui, &found) {
+                (Some(texels), _) => Some(case.model_ui(texels)),
+                (None, Some(found)) => Some(Ui::Found {
+                    current: found,
+                    previous: &kept,
+                }),
+                (None, None) => None,
+            };
             let args = case.args(k);
             let expected = match case.output {
-                None => model::generate(&case.model_frame(k - 1), &current, model_ui, &args),
-                Some(output) => model::scale::scale(
-                    &model::generate(&case.model_frame(k - 1), &current, None, &args),
-                    case.size,
-                    output,
-                    model_ui,
-                    &current.colour,
-                ),
+                None => model::generate(&previous, &current, model_ui, &args),
+                Some(output) => {
+                    // The HUD found is laid at the colour's size, a UI
+                    // layer at the output's.
+                    let (made, scaled) = match model_ui {
+                        found @ Some(Ui::Found { .. }) => (found, None),
+                        given => (None, given),
+                    };
+                    model::scale::scale(
+                        &model::generate(&previous, &current, made, &args),
+                        case.size,
+                        output,
+                        scaled,
+                        &current.colour,
+                    )
+                }
             };
+            if let Some(found) = found {
+                ever_found |= found.contains(&true);
+                kept = found;
+            }
             assert_eq!(phases.len(), expected.len(), "{}", case.name());
             for (i, (phase, want)) in phases.iter().zip(&expected).enumerate() {
                 let (count, named) = compare(phase, want, case.output_size().0);
@@ -1111,6 +1239,26 @@ fn phases_match_the_cpu_model() {
                     let _ = writeln!(report, "{at}: {count} pixels past ±{TOLERANCE}");
                     for n in named {
                         let _ = writeln!(report, "  {n}");
+                    }
+                }
+            }
+        }
+        // The HUD picture's elements were found, so its phases checked the
+        // finder's work, not only an empty mask.
+        if case.scene == Picture::HudGone {
+            assert!(ever_found, "{}: the HUD was never found", case.name());
+            assert!(
+                !kept.contains(&true),
+                "{}: a ghost of the HUD held",
+                case.name()
+            );
+        }
+        if case.scene == Picture::Hud {
+            for (xs, ys, _) in &HUD_ELEMENTS {
+                for y in ys.clone() {
+                    for x in xs.clone() {
+                        let at = (y * width + x) as usize;
+                        assert!(kept[at], "{}: ({x}, {y}) not found", case.name());
                     }
                 }
             }
@@ -1162,6 +1310,10 @@ fn every_scene_and_size_is_checked() {
     for count in 1..=3 {
         assert!(cases.iter().any(|c| c.phases.len() == count), "{count}");
     }
+    let finds = |c: &&Case| c.scene == Picture::Hud;
+    assert!(cases.iter().filter(finds).any(|c| c.phases.len() == 1));
+    assert!(cases.iter().filter(finds).any(|c| c.render.is_some()));
+    assert!(cases.iter().any(|c| c.scene == Picture::HudGone));
     let rendered = |c: &&Case| c.render.is_some();
     assert!(
         cases

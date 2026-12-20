@@ -67,6 +67,9 @@ pub enum Unsupported {
     NotPlain(Input),
     /// The frame is wider or taller than the kernels' 32-bit sizes.
     TooLarge,
+    /// This GPU cannot read and write an 8-bit texture in one kernel,
+    /// which the HUD finder's count needs (`hud_evidence`).
+    NoReadWrite,
     /// The input's format is 32-bit float, which this GPU cannot filter,
     /// and the resolve samples it through a linear filter.
     Unfilterable { input: Input, format: u64 },
@@ -96,6 +99,17 @@ pub enum Input {
 /// One of the generator's kernels, in the order a generate runs them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pass {
+    /// Empties the HUD finder's counts and the kept frame's HUD: on its
+    /// first generate after a reset or after frames with a UI layer, when
+    /// what they hold is from before.
+    HudClear,
+    /// Without a UI layer: counts, per pixel, the frames in a row it stayed
+    /// put while the scene's vectors moved it and the colour they point at
+    /// disagrees (the HUD finder's evidence, `model::hud`).
+    HudEvidence,
+    /// Without a UI layer: the pixels found as HUD, those counts grown into
+    /// their own colour; they are not splatted and take the newest colour.
+    HudMask,
     /// Empties the depth and index planes, once; the resolve and the depth
     /// splat keep them empty afterwards.
     Clear,
@@ -117,8 +131,8 @@ pub enum Pass {
     /// Fills the holes with the candidates of the nearest ring's farthest
     /// valid pixel, read at the hole's own place.
     Fill,
-    /// Lays the UI over every phase; only when the game gives one and the
-    /// output is the colour's size.
+    /// Lays the UI over every phase, or without one the HUD found, at the
+    /// colour's size; with a UI and a larger output `ScaleUi` does instead.
     Composite,
     /// Scales every phase from the colour's size to the output's, as the
     /// game scales its own frames; in place of `Composite` when the output
@@ -139,10 +153,13 @@ pub enum Pass {
 
 impl Pass {
     /// Every pass, in order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::ReadDepth,
         Self::Upsample,
         Self::UpsampleDepth,
+        Self::HudClear,
+        Self::HudEvidence,
+        Self::HudMask,
         Self::Clear,
         Self::InvertDepth,
         Self::InvertIndex,
@@ -155,10 +172,25 @@ impl Pass {
         Self::ScaleUi,
     ];
 
-    /// The passes that make the phases, in order; the schedule picks a run
-    /// of them for each frame. With an output larger than the colour, the
-    /// last is `Scale` or `ScaleUi` instead (`Schedule::generate`).
-    pub const FRAME: [Self; 8] = [
+    /// The passes that make the phases with a UI layer, in order, the
+    /// planes' first emptying included; the schedule drops it afterwards.
+    pub const WITH_UI: [Self; 8] = [
+        Self::Clear,
+        Self::InvertDepth,
+        Self::InvertIndex,
+        Self::SplatDepth,
+        Self::SplatIndex,
+        Self::Resolve,
+        Self::Fill,
+        Self::Composite,
+    ];
+
+    /// The same without one: the HUD finder first, its first emptying
+    /// included, then as `WITH_UI`, the composite laying the HUD found.
+    pub const FINDING_HUD: [Self; 11] = [
+        Self::HudClear,
+        Self::HudEvidence,
+        Self::HudMask,
         Self::Clear,
         Self::InvertDepth,
         Self::InvertIndex,
@@ -172,6 +204,9 @@ impl Pass {
     /// The kernel's name in `interp.metal`.
     pub fn name(self) -> &'static str {
         match self {
+            Self::HudClear => "hud_clear",
+            Self::HudEvidence => "hud_evidence",
+            Self::HudMask => "hud_mask",
             Self::Clear => "clear",
             Self::InvertDepth => "invert_depth",
             Self::InvertIndex => "invert_index",
@@ -205,9 +240,15 @@ pub mod texture {
     pub const GAME_DEPTH: usize = FIRST_PHASE + super::MAX_PHASES;
     /// The game's vectors, which only the upsample reads.
     pub const GAME_MOTION: usize = GAME_DEPTH + 1;
+    /// The HUD finder's per-pixel count (R8Uint), kept across frames.
+    pub const HUD_COUNT: usize = GAME_MOTION + 1;
+    /// The HUD found in the newest frame (R8Unorm).
+    pub const HUD: usize = HUD_COUNT + 1;
+    /// The HUD found in the previous frame, kept from its generate.
+    pub const PREVIOUS_HUD: usize = HUD + 1;
     /// The first phase at the output's size, which only the scale passes
     /// write; the others follow. They read the phases at `FIRST_PHASE`.
-    pub const FIRST_OUTPUT: usize = GAME_MOTION + 1;
+    pub const FIRST_OUTPUT: usize = PREVIOUS_HUD + 1;
     /// Textures a generate binds.
     pub const COUNT: usize = FIRST_OUTPUT + super::MAX_PHASES;
 }
@@ -247,6 +288,9 @@ mod tests {
                 "read_depth",
                 "upsample",
                 "upsample_depth",
+                "hud_clear",
+                "hud_evidence",
+                "hud_mask",
                 "clear",
                 "invert_depth",
                 "invert_index",
@@ -267,7 +311,7 @@ mod tests {
     #[test]
     fn bindings_match_the_kernels() {
         assert!(SOURCE.contains(
-            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kScaled0 };"
+            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kScaled0 };"
         ));
         assert!(SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth };"));
         assert_eq!(
@@ -282,10 +326,13 @@ mod tests {
                 texture::FIRST_PHASE,
                 texture::GAME_DEPTH,
                 texture::GAME_MOTION,
+                texture::HUD_COUNT,
+                texture::HUD,
+                texture::PREVIOUS_HUD,
                 texture::FIRST_OUTPUT,
                 texture::COUNT,
             ],
-            [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 15]
+            [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 18]
         );
         assert_eq!(
             [
@@ -297,6 +344,7 @@ mod tests {
             ],
             [0, 1, 2, 3, 4]
         );
+        assert!(SOURCE.contains(&format!("constant int kGroup = {GROUP};")));
         assert!(SOURCE.contains("struct Args {\n    float t0, t1, t2;"));
         assert!(SOURCE.contains(&format!("static_assert(sizeof(Args) == {ARGS_WORDS} * 4,")));
     }

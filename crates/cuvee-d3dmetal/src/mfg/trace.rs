@@ -123,6 +123,7 @@ fn unsupported(u: Unsupported) -> String {
         },
         Unsupported::NotPlain(i) => format!("{} not a plain 2D texture", input(i)),
         Unsupported::TooLarge => "frame too large".into(),
+        Unsupported::NoReadWrite => "GPU cannot read and write 8-bit textures".into(),
         Unsupported::Unfilterable { input: i, format } => match format::name(format) {
             Some(name) => format!(
                 "{} format {name} ({format}) not filterable on this GPU",
@@ -452,6 +453,10 @@ mod tests {
                 },
                 Event::Refused {
                     step: Step::Create,
+                    failure: Failure::Unsupported(Unsupported::NoReadWrite),
+                },
+                Event::Refused {
+                    step: Step::Create,
                     failure: Failure::Unsupported(Unsupported::Unfilterable {
                         input: Input::Colour,
                         format: format::RGBA32_FLOAT,
@@ -488,6 +493,7 @@ mod tests {
                  \x20    1.500 refused at create: motion vectors format 1 not supported{tail}\
                  \x20    1.500 refused at create: colour not a plain 2D texture{tail}\
                  \x20    1.500 refused at create: frame too large{tail}\
+                 \x20    1.500 refused at create: GPU cannot read and write 8-bit textures{tail}\
                  \x20    1.500 refused at create: colour format RGBA32Float (125) not filterable on this GPU{tail}\
                  \x20    1.500 refused at create: motion vectors 1920x1080 does not fit depth 1280x720{tail}\
                  \x20    1.500 refused at set inputs: inputs changed again{tail}\

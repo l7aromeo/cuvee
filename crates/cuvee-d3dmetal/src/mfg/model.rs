@@ -9,6 +9,7 @@
 //! Two GPUs agree with this model only as long as both follow the same
 //! rules, so a change to a rule changes both.
 
+pub mod hud;
 pub mod scale;
 pub mod upsample;
 
@@ -118,6 +119,14 @@ pub enum Ui<'a> {
     /// The newest frame with the UI composited over its colour: the UI is
     /// every pixel that differs from the colour (`uiComposited`).
     Composited(&'a [[u8; 4]]),
+    /// No UI given: the HUD found in each frame's colour, as
+    /// [`hud::Hud::update`] marks it. Its pixels are not splatted, so the
+    /// HUD does not smear across the scene, and the newest colour is laid
+    /// over them in every phase.
+    Found {
+        current: &'a [bool],
+        previous: &'a [bool],
+    },
 }
 
 /// The phases the passes make from two real frames, and the UI if any.
@@ -127,7 +136,12 @@ pub fn generate(
     ui: Option<Ui<'_>>,
     args: &Args<'_>,
 ) -> Vec<Phase> {
-    let model = Model::new(args, previous, current);
+    let found = match ui {
+        Some(Ui::Found { current, previous }) => Some([current, previous]),
+        _ => None,
+    };
+    let mut model = Model::new(args, previous, current);
+    model.found = found;
     let (best, index) = model.splat();
     let (mut phases, depths, kept) = model.resolve(&best, &index);
     for ((phase, depth), (kept, &t)) in phases.iter_mut().zip(&depths).zip(kept.iter().zip(args.t))
@@ -163,6 +177,9 @@ struct Model<'a> {
     /// Per pixel of the previous frame, the newest frame's pixel it became
     /// (`invert`), or EMPTY.
     chain: Vec<u32>,
+    /// The HUD found in the newest frame's colour, then in the previous
+    /// one's: sources that are not splatted. None without one.
+    found: Option<[&'a [bool]; 2]>,
 }
 
 impl<'a> Model<'a> {
@@ -172,6 +189,7 @@ impl<'a> Model<'a> {
             previous,
             current,
             chain: Vec::new(),
+            found: None,
         };
         model.chain = model.invert();
         model
@@ -336,8 +354,10 @@ impl Model<'_> {
         let [(zc, vc, mc), (zp, _, mp)] = sources;
         let qc = land(p, vc, 1.0 - t);
         let qp = land(p, self.previous_shift(self.lin(p), t), 1.0);
-        let shown_c = !(mc && t < HALFWAY) && self.inside(qc);
-        let shown_p = !(mp && t >= HALFWAY) && self.inside(qp);
+        let i = self.lin(p);
+        let hud = |side: usize| self.found.is_some_and(|found| found[side][i]);
+        let shown_c = !(mc && t < HALFWAY) && !hud(0) && self.inside(qc);
+        let shown_p = !(mp && t >= HALFWAY) && !hud(1) && self.inside(qp);
         [
             shown_c.then_some((qc, zc.to_bits())),
             shown_p.then_some((qp, zp.to_bits())),
@@ -421,7 +441,12 @@ impl Model<'_> {
         let (w, h) = (self.args.width as i32, self.args.height as i32);
         let x = (q[0] as f32 - shift[0]).clamp(0.0, (w - 1) as f32);
         let y = (q[1] as f32 - shift[1]).clamp(0.0, (h - 1) as f32);
-        if !own_surface {
+        // A HUD found in this frame's colour is no part of the scene: a read
+        // whose 4x4 touches it would pull the HUD's colour out beside it, so
+        // it is bilinear over the 2x2 with the HUD's texels left out.
+        let hud = self.found.map(|found| found[usize::from(!from_current)]);
+        let near_hud = hud.is_some_and(|hud| self.touches(hud, x, y));
+        if !own_surface && !near_hud {
             return self.catmull_rom(frame, x, y);
         }
         // The read is inside the frame, so the pixel at or before it is too;
@@ -440,7 +465,8 @@ impl Model<'_> {
         for (p, wt) in taps {
             let i = self.lin(p);
             let z = self.key(frame.depth[i]);
-            if (z - zw).abs() <= self.args.depth_tolerance * z.max(zw) {
+            let surface = !own_surface || (z - zw).abs() <= self.args.depth_tolerance * z.max(zw);
+            if surface && !hud.is_some_and(|hud| hud[i]) {
                 let c = unorm(frame.colour[i]);
                 for (acc, c) in sum.iter_mut().zip(c) {
                     *acc += c * wt;
@@ -453,6 +479,15 @@ impl Model<'_> {
         } else {
             unorm(frame.colour[winner])
         }
+    }
+
+    /// Whether any texel of the 4x4 Catmull-Rom reads around (x, y) is HUD.
+    fn touches(&self, hud: &[bool], x: f32, y: f32) -> bool {
+        let (w, h) = (self.args.width as i32, self.args.height as i32);
+        let (x0, y0) = (x.floor() as i32, y.floor() as i32);
+        (-1..=2).any(|j| {
+            (-1..=2).any(|i| hud[self.lin([(x0 + i).clamp(0, w - 1), (y0 + j).clamp(0, h - 1)])])
+        })
     }
 
     /// Catmull-Rom over the 4x4 around (x, y), a point inside the frame,
@@ -607,6 +642,16 @@ fn composite(phase: &mut Phase, ui: Ui<'_>, colour: &[[u8; 4]]) {
     let (texels, composited) = match ui {
         Ui::Layer(texels) => (texels, false),
         Ui::Composited(texels) => (texels, true),
+        Ui::Found { current, .. } => {
+            let pixels = phase.texels.iter_mut().zip(&mut phase.under_ui);
+            for (((texel, under), &hud), &c) in pixels.zip(current).zip(colour) {
+                if hud {
+                    *texel = [c[0], c[1], c[2], OPAQUE];
+                    *under = true;
+                }
+            }
+            return;
+        }
     };
     let pixels = phase.texels.iter_mut().zip(&mut phase.under_ui);
     for (((texel, under), u), c) in pixels.zip(texels).zip(colour) {

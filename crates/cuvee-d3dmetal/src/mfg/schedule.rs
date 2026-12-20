@@ -13,6 +13,8 @@ pub struct Generate {
     /// through that one. Not after a reset, whose first frame's vectors
     /// point across the cut.
     pub chained: bool,
+    /// Whether the HUD finder runs: the frame has no UI layer.
+    pub finds_hud: bool,
 }
 
 /// The previous interval over the newest, in the game's time, that second
@@ -30,6 +32,21 @@ impl Generate {
     }
 }
 
+/// `Pass::FINDING_HUD` once the planes have been emptied: without the
+/// Clear. Without its first pass too while the HUD finder follows on.
+const FINDING_HUD_CLEARED: [Pass; 10] = [
+    Pass::HudClear,
+    Pass::HudEvidence,
+    Pass::HudMask,
+    Pass::InvertDepth,
+    Pass::InvertIndex,
+    Pass::SplatDepth,
+    Pass::SplatIndex,
+    Pass::Resolve,
+    Pass::Fill,
+    Pass::Composite,
+];
+
 /// The generator's state between calls.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Schedule {
@@ -41,17 +58,37 @@ pub struct Schedule {
     cleared: bool,
     /// Phases the last generate made; 0 when it made none.
     made: usize,
+    /// Whether the HUD finder's counts and kept HUD follow on from the last
+    /// generate: it ran then, with no reset since.
+    hud_follows: bool,
 }
 
-/// `Pass::FRAME` for an output larger than the colour: the phases are
-/// scaled to it last, with the UI laid over them there when there is one.
-const SCALED: [Pass; 8] = scaled(Pass::Scale);
-const SCALED_UI: [Pass; 8] = scaled(Pass::ScaleUi);
+/// The passes with a UI layer, finding the HUD, and finding it once the
+/// planes are emptied.
+type Lists = (&'static [Pass], &'static [Pass], &'static [Pass]);
 
-const fn scaled(last: Pass) -> [Pass; 8] {
-    let mut passes = Pass::FRAME;
-    passes[passes.len() - 1] = last;
+/// The lists for an output larger than the colour, the phases scaled to it
+/// last. A UI layer is laid over them there, by `ScaleUi` in place of the
+/// composite. The HUD found is laid by the composite, at the colour's size
+/// where it was found, and `Scale` follows.
+const SCALED_WITH_UI: [Pass; 8] = with_last(Pass::WITH_UI, Pass::ScaleUi);
+const SCALED_FINDING_HUD: [Pass; 12] = appended(Pass::FINDING_HUD, Pass::Scale);
+const SCALED_FINDING_HUD_CLEARED: [Pass; 11] = appended(FINDING_HUD_CLEARED, Pass::Scale);
+
+const fn with_last<const N: usize>(mut passes: [Pass; N], last: Pass) -> [Pass; N] {
+    passes[N - 1] = last;
     passes
+}
+
+const fn appended<const N: usize, const M: usize>(passes: [Pass; N], last: Pass) -> [Pass; M] {
+    assert!(M == N + 1, "one pass longer");
+    let mut out = [last; M];
+    let mut i = 0;
+    while i < N {
+        out[i] = passes[i];
+        i += 1;
+    }
+    out
 }
 
 impl Schedule {
@@ -62,22 +99,40 @@ impl Schedule {
         if count == 0 || count > MAX_PHASES {
             return Err(Refusal::Mismatch);
         }
-        let passes = self.has_previous.then(|| {
-            let first = usize::from(self.cleared);
-            let frame: &'static [Pass] = match (scaled, ui) {
-                (false, true) => &Pass::FRAME,
-                (false, false) => &Pass::FRAME[..Pass::FRAME.len() - 1],
-                (true, false) => &SCALED,
-                (true, true) => &SCALED_UI,
+        // The planes stay empty after their first emptying: no Clear after.
+        // The HUD finder's counts are emptied when they do not follow on;
+        // before the planes' first emptying they never do.
+        let passes: Option<&'static [Pass]> = self.has_previous.then(|| {
+            let (with_ui, finding, finding_cleared): Lists = if scaled {
+                (
+                    &SCALED_WITH_UI,
+                    &SCALED_FINDING_HUD,
+                    &SCALED_FINDING_HUD_CLEARED,
+                )
+            } else {
+                (&Pass::WITH_UI, &Pass::FINDING_HUD, &FINDING_HUD_CLEARED)
             };
-            &frame[first..]
+            match (ui, self.cleared) {
+                (true, false) => with_ui,
+                (true, true) => &with_ui[1..],
+                (false, false) => finding,
+                (false, true) if self.hud_follows => &finding_cleared[1..],
+                (false, true) => finding_cleared,
+            }
         });
-        let chained = passes.is_some() && self.follows;
-        self.cleared |= passes.is_some();
-        self.made = if passes.is_some() { count } else { 0 };
+        let ran = passes.is_some();
+        let finds_hud = ran && !ui;
+        let chained = ran && self.follows;
+        self.cleared |= ran;
+        self.made = if ran { count } else { 0 };
         self.follows = self.has_previous;
         self.has_previous = true;
-        Ok(Generate { passes, chained })
+        self.hud_follows = finds_hud;
+        Ok(Generate {
+            passes,
+            chained,
+            finds_hud,
+        })
     }
 
     /// Whether the last generate made phase `phase` (from 0).
@@ -95,6 +150,7 @@ impl Schedule {
     pub fn reset(&mut self) {
         self.has_previous = false;
         self.made = 0;
+        self.hud_follows = false;
     }
 }
 
@@ -110,7 +166,8 @@ mod tests {
             s.generate(3, false, false),
             Ok(Generate {
                 passes: None,
-                chained: false
+                chained: false,
+                finds_hud: false
             })
         );
         assert_eq!(s.check_phase(0), Err(Refusal::Mismatch));
@@ -124,13 +181,17 @@ mod tests {
             s.generate(3, false, false).unwrap().passes,
             Some(
                 &[
+                    HudClear,
+                    HudEvidence,
+                    HudMask,
                     Clear,
                     InvertDepth,
                     InvertIndex,
                     SplatDepth,
                     SplatIndex,
                     Resolve,
-                    Fill
+                    Fill,
+                    Composite
                 ][..]
             )
         );
@@ -138,14 +199,61 @@ mod tests {
             s.generate(3, false, false).unwrap().passes,
             Some(
                 &[
+                    HudEvidence,
+                    HudMask,
                     InvertDepth,
                     InvertIndex,
                     SplatDepth,
                     SplatIndex,
                     Resolve,
-                    Fill
+                    Fill,
+                    Composite
                 ][..]
             )
+        );
+    }
+
+    #[test]
+    fn the_hud_is_found_only_without_a_ui_layer() {
+        let mut s = Schedule::default();
+        s.generate(3, true, false).unwrap();
+        let with = s.generate(3, true, false).unwrap();
+        assert!(!with.finds_hud);
+        assert!(!with.passes.unwrap().contains(&HudEvidence));
+        let without = s.generate(3, false, false).unwrap();
+        assert!(without.finds_hud);
+        assert!(
+            without
+                .passes
+                .unwrap()
+                .starts_with(&[HudClear, HudEvidence, HudMask])
+        );
+    }
+
+    fn clears_hud(g: Generate) -> bool {
+        g.passes.is_some_and(|p| p.contains(&HudClear))
+    }
+
+    #[test]
+    fn the_hud_finder_starts_empty_after_a_break() {
+        let mut s = Schedule::default();
+        let mut clear = |ui| clears_hud(s.generate(3, ui, false).unwrap());
+        // Its first generate, then it follows on.
+        assert_eq!(
+            [clear(false), clear(false), clear(false)],
+            [false, true, false]
+        );
+        // Frames with a UI layer leave its counts behind: empty again after.
+        assert_eq!(
+            [clear(true), clear(false), clear(false)],
+            [false, true, false]
+        );
+        s.reset();
+        // After a reset: the frame only kept, then empty once.
+        let mut clear = |ui| clears_hud(s.generate(3, ui, false).unwrap());
+        assert_eq!(
+            [clear(false), clear(false), clear(false)],
+            [false, true, false]
         );
     }
 
@@ -186,26 +294,23 @@ mod tests {
 
     #[test]
     fn a_larger_output_scales_the_phases_last_laying_any_ui_there() {
-        let made = [
-            InvertDepth,
-            InvertIndex,
-            SplatDepth,
-            SplatIndex,
-            Resolve,
-            Fill,
-        ];
         let mut s = Schedule::default();
         s.generate(3, false, true).unwrap();
+        // The HUD found is laid at the colour's size, then all is scaled.
         let first = s.generate(3, false, true).unwrap().passes.unwrap();
-        assert_eq!(first[0], Clear);
-        assert_eq!(first[1..], [&made[..], &[Scale]].concat()[..]);
+        assert_eq!(first, [&Pass::FINDING_HUD[..], &[Scale]].concat());
         assert_eq!(
             s.generate(3, false, true).unwrap().passes,
-            Some(&[&made[..], &[Scale]].concat()[..])
+            Some(&[&FINDING_HUD_CLEARED[1..], &[Scale]].concat()[..])
         );
+        // A UI layer is laid at the output's size, in place of the composite.
+        let with_ui = s.generate(3, true, true).unwrap().passes.unwrap();
+        let (last, made) = with_ui.split_last().unwrap();
+        assert_eq!((made, *last), (&Pass::WITH_UI[1..7], ScaleUi));
+        // The HUD finder starts over after a frame with a UI layer.
         assert_eq!(
-            s.generate(3, true, true).unwrap().passes,
-            Some(&[&made[..], &[ScaleUi]].concat()[..])
+            s.generate(3, false, true).unwrap().passes,
+            Some(&[&FINDING_HUD_CLEARED[..], &[Scale]].concat()[..])
         );
     }
 
@@ -231,7 +336,8 @@ mod tests {
             s.generate(1, false, false),
             Ok(Generate {
                 passes: None,
-                chained: false
+                chained: false,
+                finds_hud: false
             })
         );
         assert_eq!(
@@ -239,7 +345,7 @@ mod tests {
                 .unwrap()
                 .passes
                 .map(<[Pass]>::len),
-            Some(7)
+            Some(11)
         );
     }
 
@@ -254,21 +360,13 @@ mod tests {
             s.generate(3, false, false),
             Ok(Generate {
                 passes: None,
-                chained: false
+                chained: false,
+                finds_hud: false
             })
         );
         assert_eq!(
             s.generate(3, false, false).unwrap().passes,
-            Some(
-                &[
-                    InvertDepth,
-                    InvertIndex,
-                    SplatDepth,
-                    SplatIndex,
-                    Resolve,
-                    Fill
-                ][..]
-            )
+            Some(&FINDING_HUD_CLEARED[..])
         );
     }
 
