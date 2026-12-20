@@ -32,6 +32,15 @@ impl Order {
             .wrapping_add(1)
     }
 
+    /// A frame handed Core Animation's own drawable instead of a ring slot:
+    /// shown as soon as it is presented, so numbered and copied out at
+    /// once. A ring frame presented before it and copied out after it then
+    /// reads as out of order.
+    pub fn bypassed(&self) {
+        let number = self.presented();
+        self.copied(number);
+    }
+
     /// Present `number` is copied out: false when one presented after it
     /// was copied out first. 0, a frame never numbered, is in order, and so
     /// is the same frame copied again: the picture does not step back.

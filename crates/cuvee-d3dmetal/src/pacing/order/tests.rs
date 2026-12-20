@@ -19,6 +19,17 @@ fn a_present_copied_out_after_a_later_one_is_out_of_order() {
 }
 
 #[test]
+fn a_ring_frame_copied_out_after_a_frame_that_bypassed_the_ring_is_out_of_order() {
+    let order = Order::new();
+    let ring = order.presented();
+    order.bypassed();
+    assert!(!order.copied(ring));
+    // Ring frames presented after the bypass are in order.
+    let next = order.presented();
+    assert!(order.copied(next));
+}
+
+#[test]
 fn the_same_frame_copied_again_is_in_order() {
     let order = Order::new();
     let a = order.presented();

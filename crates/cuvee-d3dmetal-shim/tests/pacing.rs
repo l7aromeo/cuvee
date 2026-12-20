@@ -173,9 +173,9 @@ fn present(drawable: &AnyObject) {
     let () = unsafe { msg_send![drawable, present] };
 }
 
-/// Events that trace a copy-out's steps (its drawable wait, presenter job
-/// and command buffer), apart from what became of each frame.
-const COPY_STEPS: [&str; 5] = ["N", "J", "K", "Q", "B"];
+/// Events that trace a copy-out's steps (its drawable wait, presenter job,
+/// command buffer and shown time), apart from what became of each frame.
+const COPY_STEPS: [&str; 6] = ["N", "J", "K", "Q", "B", "S"];
 
 /// The real frame a test's batch names: any id the game could give.
 const BATCH_FRAME: u64 = 7;
@@ -278,7 +278,11 @@ fn paced_frames_cycle_through_the_ring_without_losing_a_slot() {
         "{text}"
     );
     assert!(scheduled.len() <= presented.len(), "{text}");
-    for step in scheduled.iter().chain(&completed) {
+    // Each shown time (S), told by Core Animation as each copy reaches the
+    // display, names a frame presented; off screen it is 0.
+    let shown = of("S");
+    assert!(shown.len() <= presented.len(), "{text}");
+    for step in scheduled.iter().chain(&completed).chain(&shown) {
         assert!(presented.iter().any(|ring| ring == step[1]), "{step:?}");
     }
     for b in &completed {

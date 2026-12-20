@@ -136,6 +136,16 @@ impl Said {
     }
 }
 
+/// Core Animation's own drawable is handed out at `now`, after `waited`,
+/// in place of a ring slot: its frame takes its place in the batch, and,
+/// shown as soon as it is presented, its place in the order frames reach
+/// the display.
+fn own_drawable(l: &mut Layer, now: f64, waited: f64) {
+    events::own_drawable(now, waited);
+    drawable::ORDER.bypassed();
+    l.pacer.skip();
+}
+
 struct State {
     layers: Vec<Layer>,
     mode: Mode,
@@ -368,7 +378,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     // kept as D3DMetal keeps it there (which is not by the layer's
     // displaySyncEnabled: that stays off with vsync on).
     if mode == Mode::Uncapped || l.failed == Some(shape) {
-        l.pacer.skip();
+        own_drawable(l, now, 0.0);
         return None;
     }
     let need = Need {
@@ -379,7 +389,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     match l.ring.fit(shape, need, now) {
         Err(refused) => {
             say_refused(refused);
-            l.pacer.skip();
+            own_drawable(l, now, 0.0);
             return None;
         }
         Ok(change) => {
@@ -389,7 +399,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
                     format_args!("pacing: no texture for the ring; frames are shown as they come"),
                 );
                 l.failed = Some(shape);
-                l.pacer.skip();
+                own_drawable(l, now, 0.0);
                 return None;
             }
             l.failed = None;
@@ -414,12 +424,11 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
             // A slot without its texture: let it go, and show the frame
             // as it comes.
             l.ring.free(used);
-            l.pacer.skip();
+            own_drawable(l, now, now - asked);
             return None;
         }
         let deadline = l.pacer.slot_deadline(asked, now);
         if now >= deadline {
-            events::own_drawable(now, now - asked);
             log::count(
                 &OUT_OF_RING,
                 format_args!(
@@ -427,7 +436,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
                     (now - asked) * 1e3
                 ),
             );
-            l.pacer.skip();
+            own_drawable(l, now, now - asked);
             return None;
         }
         let until = if free > now {
