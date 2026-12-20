@@ -148,21 +148,23 @@ constant int kMissReach = 5;
 // far surfaces; nearness (1 - key) is proportional to 1 / distance in both depth conventions.
 constant float kSurfaceShare = 0.05f;
 // The footprint (the model's FOOT_*): the pixels a surface stretched between frames left bare
-// between two neighbouring samples' landings. Landings at most kFootMax px apart along either
-// axis are spanned; farther apart is a fold or a bad vector (the replays' bare pixels lay 1 to 4
-// px from their surface's nearest landing). kFootSteps points mark a span, every half pixel of
-// the longest. Neighbours whose game vectors differ by more than kFootVector px are not spanned:
-// one surface's vectors are continuous, while a thin object 2 % before the surface behind it
-// passes the surface test yet moves apart from it. kFootBit is set on a footprint's depth bits:
-// above every key's (at most 0x3F800000) and below kEmpty, it orders footprints after every real
-// landing and keeps their keys' order among them. The footprint pass looks kFootReach px around
-// a bare pixel for the real winners whose pairs may mark it: a span of kFootMax has its exact ends
-// less than kFootMax + 1 apart, so its middle lands at most kFootMax / 2 px from either end's
-// landing, and every other point nearer its own end.
-constant int kFootMax = 4;
+// between two neighbouring samples' landings, which the gates below leave at most kFootMax px apart
+// along either axis (the model's FOOT_MAX says why). kFootSteps points mark a span, every half
+// pixel of the longest. Neighbours whose game vectors differ by more than kFootVector px are not
+// spanned: one surface's vectors are continuous, while a thin object 2 % before the surface behind
+// it passes the surface test yet moves apart from it. Neighbours whose second-order deviations (how
+// far each lands from where its own vector takes it: none in the newest frame's plane) differ by
+// more than kFootDeviation px are not spanned either: ends placed along different paths part by the
+// paths' difference, not by a stretch. kFootBit is set on a footprint's depth bits: above every
+// key's (at most 0x3F800000) and below kEmpty, it orders footprints after every real landing and
+// keeps their keys' order among them. The footprint pass looks kFootReach px around a bare pixel
+// for the real winners whose pairs may mark it: a span of kFootMax has its exact ends less than
+// kFootMax apart, so every point it marks lands within kFootMax / 2 px of its nearer end's.
+constant int kFootMax = 2;
 constant int kFootSteps = 2 * kFootMax;
 constant int kFootReach = kFootMax / 2;
 constant float kFootVector = 0.5f;
+constant float kFootDeviation = 0.25f;
 constant uint kFootBit = 0x40000000u;
 /// A composited UI covers a pixel where a channel differs from the colour's by more than this:
 /// one and a half 8-bit steps, so that a rounding of one step is not taken for UI.
@@ -977,9 +979,11 @@ kernel void splat_index(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
 
 // One end of a pair the footprint pass spans, in one plane (k: 0 the newest frame, 1 the previous)
 // of phase t: its exact landing x, that rounded (q), its depth key z, its game vector v, and its
-// chain (the previous plane's only). Whether it is shown is `shownOf`, asked last: its miss test
-// reads around the sample, and most pairs fail the cheaper tests first.
-struct End { float2 x; int2 q; float z; float2 v; uint chain; };
+// chain (the previous plane's only), and how far that landing lies from where v alone takes it
+// (dev, the model's `deviation`: none in the newest frame's plane). Whether it is shown is
+// `shownOf`, asked last: its miss test reads around the sample, and most pairs fail the cheaper
+// tests first.
+struct End { float2 x; int2 q; float z; float2 v; uint chain; float2 dev; };
 static End endOf(constant Args& a, thread const Frames& f, device const uint* index, int2 p, uint k, float t) {
     End e;
     uint at = lin(a, uint2(p));
@@ -988,11 +992,14 @@ static End endOf(constant Args& a, thread const Frames& f, device const uint* in
         e.z = depthKey(a, f.curDepth.read(uint2(p)).r);
         e.x = float2(p) + e.v * (1 - t);
         e.chain = kEmpty;
+        e.dev = float2(0);
     } else {
         e.chain = chainOf(a, index, at);
         e.v = -f.prevMotion.read(uint2(p)).rg * a.mvScale;
         e.z = depthKey(a, f.prevDepth.read(uint2(p)).r);
-        e.x = float2(p) + previousShift(a, f, at, e.chain, t);
+        float2 shift = previousShift(a, f, at, e.chain, t);
+        e.x = float2(p) + shift;
+        e.dev = fma(-e.v, float2(t), shift);
     }
     e.q = land(e.x);
     return e;
@@ -1009,8 +1016,9 @@ static bool shownOf(constant Args& a, thread const Frames& f, device const float
 
 // The pair (pa, pb), pb right of or below pa, through its end that won (`won`, 0 for pa, 1 for pb,
 // whose End is given): where the other end is shown too, one surface, their game vectors within
-// kFootVector and their landings 2 to kFootMax px apart, the marks of the segment between the exact
-// landings that land on q compete with (key, end): the nearest key, then the lowest nearer end.
+// kFootVector, their deviations within kFootDeviation and their landings 2 px apart (kFootMax), the
+// marks of the segment between the exact landings that land on q compete with (key, end): the
+// nearest key, then the lowest nearer end.
 static void pairAt(constant Args& a, thread const Frames& f, device const uint* index, device const float* near, int2 pa,
                    int2 pb, uint won,
                    thread const End& winner, uint k, float t, int2 q, thread uint& key, thread uint& end) {
@@ -1020,8 +1028,9 @@ static void pairAt(constant Args& a, thread const Frames& f, device const uint* 
     End ea = won == 0 ? winner : other, eb = won == 0 ? other : winner;
     if (!inside(a, other.q)) return;
     int span = max(abs(eb.q.x - ea.q.x), abs(eb.q.y - ea.q.y));
-    float2 dv = ea.v - eb.v;
-    if (span <= 1 || span > kFootMax || !sameSurface(ea.z, eb.z) || fma(dv.x, dv.x, dv.y * dv.y) > kFootVector * kFootVector)
+    float2 dv = ea.v - eb.v, dd = ea.dev - eb.dev;
+    if (span <= 1 || !sameSurface(ea.z, eb.z) || fma(dv.x, dv.x, dv.y * dv.y) > kFootVector * kFootVector ||
+        fma(dd.x, dd.x, dd.y * dd.y) > kFootDeviation * kFootDeviation)
         return;
     // land is monotonic, so every mark lands within the box of the two exact ends' landings.
     if (any(q < min(ea.q, eb.q)) || any(q > max(ea.q, eb.q))) return;
