@@ -6,6 +6,9 @@ import Foundation
 public struct FrameGeneration: Sendable, Hashable {
     /// The line's state in CrossOver's launcher, bin/wine.
     public var state: PatchState
+    /// The state of the line that leaves its frames unpaced: original while
+    /// they are paced to the display, the default.
+    public var unpaced: PatchState
     /// Why it cannot be turned on, in the engine's words: no kind of bottle
     /// can use it. Nil where one can.
     public var refusal: String?
@@ -13,8 +16,11 @@ public struct FrameGeneration: Sendable, Hashable {
     /// crashes: turned on first in the same Apply, this switch can turn on.
     public var waitsOnRayTracing: Bool
 
-    public init(state: PatchState, refusal: String? = nil, waitsOnRayTracing: Bool = false) {
+    public init(
+        state: PatchState, unpaced: PatchState = .original, refusal: String? = nil, waitsOnRayTracing: Bool = false
+    ) {
         self.state = state
+        self.unpaced = unpaced
         self.refusal = refusal
         self.waitsOnRayTracing = waitsOnRayTracing
     }
@@ -100,4 +106,79 @@ extension AppModel {
     nonisolated static let frameGenerationAdds =
         "Adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG=1 before each bottle's own settings."
     nonisolated static let frameGenerationTakesOut = "Takes that line out of bin/wine again."
+}
+
+/// The switch under multi frame generation that paces its frames to the
+/// display, on by default. Off writes a line that sets
+/// CUVEE_MFG_PACING=uncapped beside multi frame generation's own, so frames
+/// are shown as made, as with V-Sync off. It shows only while multi frame
+/// generation does, can only be turned off while that is on or queued on,
+/// and turning that off takes both lines out.
+extension AppModel {
+    /// Off only where the line that leaves frames unpaced is whole, as
+    /// another switch reads on only where its patch is: a line partly there
+    /// or not signed reads paced, so turning it off completes or signs it.
+    func framePacingOnDisk(_ runner: Runner) -> SwitchChoice {
+        runner.frameGeneration?.unpaced == .patched ? .off : .on
+    }
+
+    /// Whether the switch shows: under multi frame generation, while that
+    /// is shown on.
+    public func framePacingShown(for runner: Runner) -> Bool {
+        runner.frameGeneration != nil && switchShown(.frameGeneration, for: runner)
+    }
+
+    /// What changing `runner`'s switch does; unavailable, with why, where it
+    /// cannot. Pacing again always can.
+    func framePacingEligibility(of runner: Runner) -> Eligibility {
+        guard let frameGeneration = runner.frameGeneration else {
+            return .unavailable(Self.frameGenerationCrossOverOnly)
+        }
+        switch frameGeneration.unpaced {
+        case .missing: return .unavailable(Self.launcherEnvNotFound)
+        case .unsupported(let reason), .anotherVersion(let reason): return .unavailable(reason)
+        case .original, .patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity: break
+        }
+        guard switchTarget(.framePacing, of: runner) == .off else { return .change(Self.framePacingTurnOn) }
+        return switchShown(.frameGeneration, for: runner)
+            ? .change(Self.framePacingTurnOff) : .unavailable(Self.framePacingNeedsFrameGeneration)
+    }
+
+    /// Drops a queued change to the pacing switch of `runner` while multi
+    /// frame generation is shown off: turning that off takes the pacing
+    /// line out with its own.
+    func dropFramePacingWithoutFrameGeneration(of runner: Runner) {
+        guard !switchShown(.frameGeneration, for: runner) else { return }
+        setSelected(false, runner.path, in: .framePacing)
+    }
+
+    /// What the queued change does to `runner`, for Review.
+    func framePacingReviewItem(_ key: ResultKey, of runner: Runner) -> ReviewItem {
+        let paced = switchTarget(.framePacing, of: runner) != .off
+        return ReviewItem(
+            key: key, title: PatchSection.framePacing.title, target: runner.name,
+            does: paced ? Self.framePacingTurnsOn : Self.framePacingTurnsOff, downloads: nil,
+            replaces: paced ? Self.framePacingTakesOut : Self.framePacingAdds, keeps: paced ? nil : Self.switchKeeps,
+            cannotKeep: nil)
+    }
+
+    static let framePacingTurnOn = "pace frames to the display again"
+    /// The pacing switch's badge while bin/wine holds no pacing line: paced
+    /// frames are the default, so nothing is patched.
+    nonisolated public static let framePacingDefaultBadge = "Default"
+    static let framePacingTurnOff = "show frames as they are made, without pacing"
+    nonisolated public static let framePacingNeedsFrameGeneration =
+        "Turn on Multi frame generation first: pacing is a choice under it."
+    /// What off means, under the switch while it is off.
+    nonisolated public static let framePacingOffNote =
+        "Off, frames go out as they are made, as with V-Sync off: a little less lag, but uneven motion, "
+        + "and under D3DMetal fewer real frames."
+    nonisolated static let framePacingTurnsOn =
+        "Paces the frames multi frame generation makes to the display again, evenly spaced."
+    nonisolated static let framePacingTurnsOff =
+        "Shows frames as they are made, as with V-Sync off: a little less lag, uneven motion."
+    nonisolated static let framePacingAdds =
+        "Adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG_PACING=uncapped before each bottle's own "
+        + "settings."
+    nonisolated static let framePacingTakesOut = "Takes that line out of bin/wine again."
 }

@@ -751,6 +751,8 @@ public actor PreviewEngine: PatchEngine {
         case .setRayTracing(_, false): ["Removing the ray tracing fix"]
         case .setFrameGeneration(_, true): ["Turning on multi frame generation"]
         case .setFrameGeneration(_, false): ["Turning off multi frame generation"]
+        case .setFramePacing(_, true): ["Pacing frames to the display"]
+        case .setFramePacing(_, false): ["Showing frames as made"]
         }
     }
 
@@ -819,6 +821,13 @@ public actor PreviewEngine: PatchEngine {
             case .setFrameGeneration(_, let on):
                 var line = runners[index].frameGeneration ?? FrameGeneration(state: .original)
                 line.state = on ? .patched : .original
+                // As the engine does, turning it off takes the pacing line out too.
+                if !on { line.unpaced = .original }
+                runners[index].frameGeneration = line
+            case .setFramePacing(_, let paced):
+                // As the engine does, nothing changes while frame generation is off.
+                guard var line = runners[index].frameGeneration, paced || line.state == .patched else { break }
+                line.unpaced = paced ? .original : .patched
                 runners[index].frameGeneration = line
             }
         }
@@ -849,7 +858,7 @@ public actor PreviewEngine: PatchEngine {
                     bottles[index].nvidiaExtensionAdded = true
                 }
             case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder, .setShaderCache,
-                .setRayTracing, .setFrameGeneration:
+                .setRayTracing, .setFrameGeneration, .setFramePacing:
                 break
             case .restoreDXMT:
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: nil)

@@ -71,6 +71,11 @@ private final class SwitchDisk: PatchEngine {
     }
 }
 
+/// The switches that each patch a file of their own, on to write it; the
+/// pacing switch, off to write its line, is tested in
+/// FrameGenerationSwitchTests.swift.
+private let patchSwitches = AppModel.switchSections.filter { $0 != .framePacing }
+
 @MainActor
 private func loaded(_ section: PatchSection, _ state: PatchState) async -> (AppModel, SwitchDisk) {
     let disk = SwitchDisk()
@@ -104,7 +109,7 @@ enum ReadAgain: CaseIterable {
 }
 
 /// Queued one way, and the disk then already holds it.
-@Test(arguments: AppModel.switchSections, ReadAgain.allCases)
+@Test(arguments: patchSwitches, ReadAgain.allCases)
 @MainActor func aQueuedOffGoesOnceTheDiskHasCrossOversOwnFiles(
     _ section: PatchSection, _ readAgain: ReadAgain
 ) async throws {
@@ -119,7 +124,7 @@ enum ReadAgain: CaseIterable {
     #expect(model.plannedJobs().isEmpty)
 }
 
-@Test(arguments: AppModel.switchSections, ReadAgain.allCases)
+@Test(arguments: patchSwitches, ReadAgain.allCases)
 @MainActor func aQueuedOnGoesOnceTheDiskIsPatched(_ section: PatchSection, _ readAgain: ReadAgain) async throws {
     let (model, disk) = await loaded(section, .original)
     model.setSwitchShown(true, section, for: try runner(model))
@@ -133,7 +138,7 @@ enum ReadAgain: CaseIterable {
 }
 
 /// The disk changes, but not to what is queued: the change stays itself.
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func aQueuedOnStaysOnWhileThePatchIsNotWhole(_ section: PatchSection) async throws {
     let (model, disk) = await loaded(section, .original)
     model.setSwitchShown(true, section, for: try runner(model))
@@ -146,7 +151,7 @@ enum ReadAgain: CaseIterable {
 
 /// A check has the runners before it has every bottle, and the window draws
 /// in between: the switch keeps the queued position there too.
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func aQueuedOffNeverShowsOnWhileACheckIsHalfDone(_ section: PatchSection) async throws {
     let (model, disk) = await loaded(section, .patched)
     var picked = try await disk.inner.inspectBottle(at: Sample.nvextOffBottle)
@@ -168,7 +173,7 @@ enum ReadAgain: CaseIterable {
 
 /// A run cancelled before it reached a switch leaves its change to do, the
 /// way it was queued.
-@Test(arguments: AppModel.switchSections, [true, false])
+@Test(arguments: patchSwitches, [true, false])
 @MainActor func aCancelledChangeStaysQueuedAsItWas(_ section: PatchSection, _ on: Bool) async throws {
     let (model, disk) = await loaded(section, on ? .original : .patched)
     model.setSwitchShown(on, section, for: try runner(model))
@@ -182,7 +187,7 @@ enum ReadAgain: CaseIterable {
 }
 
 /// A change taken back is forgotten: a later tick goes by the disk of then.
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func aDroppedChangeIsNotWhatALaterTickMeans(_ section: PatchSection) async throws {
     let (model, disk) = await loaded(section, .patched)
     model.setSwitchShown(false, section, for: try runner(model))

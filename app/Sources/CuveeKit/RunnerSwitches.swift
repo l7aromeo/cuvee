@@ -29,6 +29,7 @@ extension AppModel {
     /// The sections the Fixes and features row shows as switches, in order.
     nonisolated public static let switchSections: [PatchSection] = [
         .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+        .framePacing,
     ]
 
     /// What the disk holds of `section`'s patch in `runner`; nil where the
@@ -42,6 +43,7 @@ extension AppModel {
         case .shaderCache: runner.shaderCache?.state
         case .rayTracing: runner.rayTracing?.state
         case .frameGeneration: runner.frameGeneration?.state
+        case .framePacing: runner.frameGeneration?.unpaced
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -66,6 +68,7 @@ extension AppModel {
     /// whole.
     func switchOnDisk(_ section: PatchSection, _ runner: Runner) -> SwitchChoice {
         if section == .shaderCache { return shaderCacheOnDisk(runner) }
+        if section == .framePacing { return framePacingOnDisk(runner) }
         return switchState(section, of: runner) == .patched ? .on : .off
     }
 
@@ -120,6 +123,7 @@ extension AppModel {
         let queues = choice != switchOnDisk(section, runner)
         setSelected(queues, runner.path, in: section)
         if queues { switchChoices[ResultKey(section, runner.path)] = choice }
+        if section == .frameGeneration { dropFramePacingWithoutFrameGeneration(of: runner) }
     }
 
     /// Drops each queued change whose choice the disk meanwhile holds.
@@ -138,6 +142,7 @@ extension AppModel {
         if section == .shaderCache { return shaderCacheEligibility(of: runner) }
         if section == .rayTracing { return rayTracingEligibility(of: runner) }
         if section == .frameGeneration { return frameGenerationEligibility(of: runner) }
+        if section == .framePacing { return framePacingEligibility(of: runner) }
         let words = SwitchWords(section)
         switch switchState(section, of: runner) {
         case nil: return .unavailable(words.crossOverOnly)
@@ -161,6 +166,7 @@ extension AppModel {
         case .shaderCache: .setShaderCache(runner: runner.path, size: target.size)
         case .rayTracing: .setRayTracing(runner: runner.path, on: on)
         case .frameGeneration: .setFrameGeneration(runner: runner.path, on: on)
+        case .framePacing: .setFramePacing(runner: runner.path, paced: on)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -176,6 +182,7 @@ extension AppModel {
         case .shaderCache: .setShaderCache(runner: runner, size: nil)
         case .rayTracing: .setRayTracing(runner: runner, on: false)
         case .frameGeneration: .setFrameGeneration(runner: runner, on: false)
+        case .framePacing: .setFramePacing(runner: runner, paced: true)
         case .wine, .gptk, .dxmt: nil
         }
     }
@@ -240,7 +247,7 @@ private struct SwitchWords {
             complete = turnOn
             crossOverOnly = AppModel.videoDecoderCrossOverOnly
             notFound = AppModel.videoDecoderNotFound
-        case .wineloader, .shaderCache, .rayTracing, .frameGeneration, .wine, .gptk, .dxmt:
+        case .wineloader, .shaderCache, .rayTracing, .frameGeneration, .framePacing, .wine, .gptk, .dxmt:
             turnOn = "hide WINELOADER from games"
             turnOff = "show WINELOADER to games again, putting back CrossOver's own files"
             complete = "hide WINELOADER from games in every file"

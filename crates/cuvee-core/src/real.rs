@@ -2222,8 +2222,9 @@ fn the_decoder_line_goes_in_and_out_on_copies_of_each_real_launcher() {
 
 /// On a copy of each CrossOver's launcher, as shipped, the multi frame
 /// generation line goes in once, right before the bottle's variables are
-/// set, `perl -c` accepts the result, and taking it out gives the shipped
-/// bytes back.
+/// set, the pacing line stacks before it, `perl -c` accepts each result,
+/// pacing again takes its line only, and turning frame generation off
+/// takes both out, giving the shipped bytes back.
 #[test]
 fn the_frame_generation_line_goes_in_and_out_on_copies_of_each_real_launcher() {
     use crate::script::{self, PerlCheck};
@@ -2247,16 +2248,40 @@ fn the_frame_generation_line_goes_in_and_out_on_copies_of_each_real_launcher() {
         let edit = &crate::frame_generation::LAUNCHER_EDIT;
         let placed = format!("{}\n{}\n", edit.lines[0], edit.anchor);
         assert_eq!(text.matches(&placed).count(), 1, "{}", app.display());
-        let off = script::turn(
-            &copy,
-            script::FRAME_GENERATION_EDIT_INDEX,
-            false,
-            &PerlCheck,
+        let only_frame_generation = fs::read(&copy.installed).unwrap();
+        let unpaced = script::turn(&copy, script::FRAME_PACING_EDIT_INDEX, true, &PerlCheck);
+        assert_eq!(
+            unpaced.outcome,
+            Outcome::Patched,
+            "{}: {unpaced:#?}",
+            app.display()
         );
-        assert_eq!(off.outcome, Outcome::Removed, "{off:#?}");
+        let text = fs::read_to_string(&copy.installed).unwrap();
+        let pacing = &crate::frame_generation::PACING_EDIT;
+        let stacked = format!("{}\n{}\n{}\n", pacing.lines[0], edit.lines[0], edit.anchor);
+        assert_eq!(text.matches(&stacked).count(), 1, "{}", app.display());
+        let paced = script::turn(&copy, script::FRAME_PACING_EDIT_INDEX, false, &PerlCheck);
+        assert_eq!(paced.outcome, Outcome::Removed, "{paced:#?}");
+        assert!(
+            fs::read(&copy.installed).unwrap() == only_frame_generation,
+            "{}: pacing again did not give back the launcher with frame generation's line only",
+            app.display()
+        );
+        script::turn(&copy, script::FRAME_PACING_EDIT_INDEX, true, &PerlCheck);
+        let view = crate::frame_generation::FrameGenerationView {
+            report: crate::frame_generation::status(&copy),
+            unpaced: crate::frame_generation::pacing_status(&copy),
+            intel: None,
+            arm: None,
+        };
+        let both = crate::frame_generation::set(&copy, &view, false, &PerlCheck);
+        assert!(
+            both.files.iter().all(|f| f.outcome == Outcome::Removed),
+            "{both:#?}"
+        );
         assert!(
             fs::read(&copy.installed).unwrap() == before,
-            "{}: taking the line out did not give back the shipped launcher",
+            "{}: taking the lines out did not give back the shipped launcher",
             app.display()
         );
     }

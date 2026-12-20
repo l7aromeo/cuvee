@@ -2243,6 +2243,76 @@ fn multi_frame_generation_turns_on_after_ray_tracing_and_off_again() {
     assert_eq!(launcher_text(&job), crate::launcher_env::testing::LAUNCHER);
 }
 
+const UNPACED_LINE: &str = crate::frame_generation::PACING_EDIT.lines[0];
+
+/// Under multi frame generation, frames stop being paced and are paced
+/// again; turning frame generation off takes both lines out, and no
+/// bottle's settings change.
+#[test]
+fn frames_stop_being_paced_under_frame_generation_and_both_lines_go_with_it() {
+    let job = Job::new();
+    let engine = frame_generation_engine(&job);
+    engine
+        .set_ray_tracing(&job.app, true, &Heard::default())
+        .unwrap();
+    let unpaced = || {
+        let view = engine.inspect_runner(&job.app).unwrap();
+        view.frame_generation.unwrap().unpaced.summary
+    };
+    engine
+        .set_frame_generation(&job.app, true, &Heard::default())
+        .unwrap();
+    for (paced, step, summary) in [
+        (false, "Showing frames as made", crate::Summary::Patched),
+        (
+            true,
+            "Pacing frames to the display",
+            crate::Summary::Original,
+        ),
+        (false, "Showing frames as made", crate::Summary::Patched),
+    ] {
+        let heard = Heard::default();
+        let report = engine.set_frame_pacing(&job.app, paced, &heard).unwrap();
+        assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+        assert_eq!(*heard.steps.borrow(), [step]);
+        assert_eq!(launcher_text(&job).contains(UNPACED_LINE), !paced);
+        assert_eq!(unpaced(), summary);
+        assert_eq!(job.confs(), [CONF, CONF], "a bottle's settings changed");
+    }
+    let off = engine
+        .set_frame_generation(&job.app, false, &Heard::default())
+        .unwrap();
+    assert_eq!(off.runner.outcome, TargetOutcome::Done, "{off:#?}");
+    assert_eq!(launcher_text(&job), crate::launcher_env::testing::LAUNCHER);
+}
+
+#[test]
+fn frames_cannot_stop_being_paced_while_frame_generation_is_off() {
+    let job = Job::new();
+    let engine = frame_generation_engine(&job);
+    let report = engine
+        .set_frame_pacing(&job.app, false, &Heard::default())
+        .unwrap();
+    assert!(
+        matches!(&report.runner.outcome, TargetOutcome::Refused { reason }
+            if reason.contains(crate::frame_generation::PACING_NEEDS_FRAME_GENERATION)),
+        "{report:#?}"
+    );
+    assert_eq!(launcher_text(&job), crate::launcher_env::testing::LAUNCHER);
+}
+
+#[test]
+fn frame_pacing_is_blocked_while_crossover_or_its_wine_runs() {
+    let job = Job::new();
+    crate::launcher_env::testing::put_launcher(&job.app);
+    let running = vec![job.app.join("Contents/MacOS/CrossOver")];
+    assert!(matches!(
+        job.engine(running).set_frame_pacing(&job.app, false, &Heard::default()),
+        Err(Error::Blocked { reasons }) if reasons == [Blocker::Running { app: job.app.clone() }]
+    ));
+    assert_eq!(launcher_text(&job), crate::launcher_env::testing::LAUNCHER);
+}
+
 #[test]
 fn multi_frame_generation_is_refused_while_ray_tracing_is_off() {
     let job = Job::new();

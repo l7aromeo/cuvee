@@ -619,3 +619,38 @@ fn a_kept_file_that_stops_the_edit_stops_writing_over_an_earlier_form() {
 fn the_launcher_edit_is_where_its_index_says() {
     assert!(*EDITS[LAUNCHER_EDIT_INDEX] == crate::wineloader::LAUNCHER_EDIT);
 }
+
+/// A third edit after the same anchor as [`REOPEN`], so the two stack.
+const STACKED: Edit = Edit {
+    label: "stacked",
+    anchor: REOPEN.anchor,
+    anchor_name: REOPEN.anchor_name,
+    side: Side::After,
+    lines: &["# stacked"],
+    earlier: &[],
+};
+
+/// Edits after one anchor stack outward in the order listed: the first next
+/// to the anchor, then the next past it. Each reads back where it is
+/// written, alone or with the other, and the other order is refused.
+#[test]
+fn edits_after_one_anchor_stack_outward_in_order() {
+    let all: [&Edit; 2] = [&REOPEN, &STACKED];
+    let on = Some(Form::Current);
+    let anchor = format!("{}\n", REOPEN.anchor);
+    let reopen = format!("{}\n{}\n", REOPEN.lines[0], REOPEN.lines[1]);
+    let stacked = format!("{}\n", STACKED.lines[0]);
+    for (wanted, after) in [
+        ([on, None], reopen.clone()),
+        ([None, on], stacked.clone()),
+        ([on, on], format!("{reopen}{stacked}")),
+    ] {
+        let text = render_with(&all, &wanted);
+        assert_eq!(text, SCRIPT.replace(&anchor, &format!("{anchor}{after}")));
+        let reading = read(text.as_bytes(), &all).unwrap();
+        assert_eq!(reading.held, wanted, "{text}");
+        assert_eq!(reading.original, SCRIPT.as_bytes(), "{text}");
+    }
+    let swapped = SCRIPT.replace(&anchor, &format!("{anchor}{stacked}{reopen}"));
+    assert!(read(swapped.as_bytes(), &all).is_err(), "{swapped}");
+}

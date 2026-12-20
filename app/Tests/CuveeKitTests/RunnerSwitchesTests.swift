@@ -106,14 +106,19 @@ private func loaded(_ section: PatchSection, _ state: PatchState, blockers: [Blo
             .original, shaderCache: ShaderCache(state: state, size: state == .patched ? .standard : nil),
             blockers: blockers)
     case .rayTracing: await loaded(.original, rayTracing: state, blockers: blockers)
-    case .frameGeneration: await loaded(.original, frameGeneration: state, blockers: blockers)
+    case .frameGeneration, .framePacing: await loaded(.original, frameGeneration: state, blockers: blockers)
     case .wineloader, .wine, .gptk, .dxmt: await loaded(state, blockers: blockers)
     }
 }
 
+/// The switches that each patch a file of their own, on to write it. The
+/// pacing switch under multi frame generation, on by default and off to
+/// write its line, has tests of its own in FrameGenerationSwitchTests.swift.
+private let patchSwitches = AppModel.switchSections.filter { $0 != .framePacing }
+
 /// Every switch but `section`.
 private func others(_ section: PatchSection) -> [PatchSection] {
-    AppModel.switchSections.filter { $0 != section }
+    patchSwitches.filter { $0 != section }
 }
 
 @Test(arguments: [
@@ -244,7 +249,7 @@ private func others(_ section: PatchSection) -> [PatchSection] {
     #expect(switchJobs(model, .launcherEnv).isEmpty)
 }
 
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func eachSwitchQueuesOnlyItsOwnJob(_ section: PatchSection) async throws {
     let model = await loaded(.original)
     model.setSwitchShown(true, section, for: try runner(model))
@@ -258,7 +263,7 @@ private func others(_ section: PatchSection) -> [PatchSection] {
 
 @Test @MainActor func everySwitchQueuesTogetherAndApplySaysDoneOnEach() async throws {
     let model = await loaded(.original)
-    for section in AppModel.switchSections { model.setSwitchShown(true, section, for: try runner(model)) }
+    for section in patchSwitches { model.setSwitchShown(true, section, for: try runner(model)) }
     #expect(
         model.plannedJobs().filter { AppModel.switchSections.contains(AppModel.section(of: $0)) } == [
             .setWineloaderHidden(runner: preview, hidden: true), .setLauncherEnv(runner: preview, on: true),
@@ -267,13 +272,13 @@ private func others(_ section: PatchSection) -> [PatchSection] {
             .setFrameGeneration(runner: preview, on: true),
         ])
     await model.apply()
-    for section in AppModel.switchSections {
+    for section in patchSwitches {
         #expect(model.results[ResultKey(section, preview)] == .done)
         #expect(model.switchState(section, of: try runner(model)) == .patched)
     }
 }
 
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func applySaysDoneOnlyOnTheSwitchThatChanged(_ section: PatchSection) async throws {
     let model = await loaded(.original)
     model.setSwitchShown(true, section, for: try runner(model))
@@ -286,7 +291,7 @@ private func others(_ section: PatchSection) -> [PatchSection] {
     }
 }
 
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func turningOneOffLeavesTheOthersOn(_ section: PatchSection) async throws {
     let model = await loaded(
         .patched, launcherEnv: .patched, cpuFeatures: .patched, videoDecoder: .patched,
@@ -584,6 +589,7 @@ private let noRoom = "ntdll.so: not supported yet, left as shipped. It has no ro
     #expect(
         AppModel.switchSections == [
             .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing,
         ])
     #expect(model.sections(of: crossOver).contains(.cpuFeatures))
     #expect(model.componentRows(of: crossOver) == [.wine, .wineloader, .gptk, .dxmt])

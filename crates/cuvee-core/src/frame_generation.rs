@@ -26,12 +26,20 @@
 //!    something can be done.
 //! 3. Turning it on is refused where no kind can use it. Turning it off is
 //!    always possible, so a line Cuvee wrote can always be taken out.
+//! 4. Under it, a second switch paces the frames to the display, on by
+//!    default: turned off, a second line sets `CUVEE_MFG_PACING=uncapped`
+//!    beside the first, so frames are shown as made, as with V-Sync off. It
+//!    can only be turned off while multi frame generation is on, and turning
+//!    that off takes both lines out. A bottle's own `CUVEE_MFG_PACING`
+//!    still wins.
 
 use crate::ray_tracing::{Cover, RayTracingView};
 use crate::reach::{GraphicsLayer, Reach};
-use crate::report::Report;
+use crate::report::{Outcome, Report, Summary};
 use crate::runner::Arch;
-use crate::script::{self, Checker, Edit, FRAME_GENERATION_EDIT_INDEX, Script, Side};
+use crate::script::{
+    self, Checker, Edit, FRAME_GENERATION_EDIT_INDEX, FRAME_PACING_EDIT_INDEX, Script, Side,
+};
 
 /// The line the switch writes, before the bottle's variables are set so a
 /// bottle's own value wins.
@@ -45,6 +53,25 @@ pub(crate) const LAUNCHER_EDIT: Edit = Edit {
     ],
     earlier: &[],
 };
+
+/// The line written while frames are not paced to the display, beside
+/// [`LAUNCHER_EDIT`]'s and so before the bottle's variables too. Paced, the
+/// default, writes nothing, so the library's own default applies.
+pub(crate) const PACING_EDIT: Edit = Edit {
+    label: "Pace frames to the display",
+    anchor: crate::launcher_env::LAUNCHER_ANCHOR,
+    anchor_name: "the line that sets the bottle's variables",
+    side: Side::Before,
+    lines: &[
+        "    $ENV{CUVEE_MFG_PACING} = \"uncapped\"; # Cuvee: frames shown as made, not paced to the display; a bottle's own value, set next, wins",
+    ],
+    earlier: &[],
+};
+
+/// Why frames cannot be left unpaced: that is a choice under multi frame
+/// generation, which is off.
+pub(crate) const PACING_NEEDS_FRAME_GENERATION: &str =
+    "Turn on Multi frame generation first: pacing is a choice under it.";
 
 /// Where the library is not loaded only because the ray tracing switch is
 /// off or partly on for that kind: turned on in the same run, it is.
@@ -61,6 +88,9 @@ const NO_D3DMETAL_ARM: &str = "This CrossOver's Arm bottles do not run D3DMetal.
 pub struct FrameGenerationView {
     /// The launcher's line, patched where `bin/wine` sets `CUVEE_MFG=1`.
     pub report: Report,
+    /// The line that leaves frames unpaced, patched where `bin/wine` sets
+    /// `CUVEE_MFG_PACING=uncapped`; original where frames are paced.
+    pub unpaced: Report,
     /// Why Intel bottles cannot use it; `None` where they can.
     pub intel: Option<String>,
     /// Why Arm bottles cannot use it; `None` where they can.
@@ -112,6 +142,7 @@ pub(crate) fn view(
     dlss_off: Option<&str>,
 ) -> FrameGenerationView {
     let report = status(script);
+    let unpaced = pacing_status(script);
     let why = |arch: Arch| -> Option<String> {
         if let Some(why) = dlss_off {
             return Some(why.to_owned());
@@ -133,6 +164,7 @@ pub(crate) fn view(
     };
     FrameGenerationView {
         report,
+        unpaced,
         intel: why(Arch::Intel),
         arm: why(Arch::Arm),
     }
@@ -144,6 +176,15 @@ pub(crate) fn status(script: &Script) -> Report {
         script,
         script::EDITS,
         FRAME_GENERATION_EDIT_INDEX,
+    )])
+}
+
+/// What the launcher holds of the line that leaves frames unpaced.
+pub(crate) fn pacing_status(script: &Script) -> Report {
+    Report::new(vec![script::status(
+        script,
+        script::EDITS,
+        FRAME_PACING_EDIT_INDEX,
     )])
 }
 
@@ -167,15 +208,61 @@ pub(crate) fn set(
 ) -> Report {
     if let (true, Some(why)) = (on, view.refusal()) {
         let mut report = script::status(script, script::EDITS, FRAME_GENERATION_EDIT_INDEX);
-        report.outcome = crate::report::Outcome::Refused {
+        report.outcome = Outcome::Refused {
             reason: format!("{why} Nothing was changed."),
+        };
+        return Report::new(vec![report]);
+    }
+    if on {
+        return Report::new(vec![script::turn(
+            script,
+            FRAME_GENERATION_EDIT_INDEX,
+            true,
+            checker,
+        )]);
+    }
+    // The pacing line first: should the second write fail, frame
+    // generation stays on with its default pacing, a state the switches
+    // can show.
+    let unpaced = script::turn(script, FRAME_PACING_EDIT_INDEX, false, checker);
+    let refused = matches!(
+        unpaced.outcome,
+        Outcome::Refused { .. } | Outcome::Failed { .. }
+    );
+    let line = if refused {
+        script::status(script, script::EDITS, FRAME_GENERATION_EDIT_INDEX)
+    } else {
+        script::turn(script, FRAME_GENERATION_EDIT_INDEX, false, checker)
+    };
+    Report::new(vec![line, unpaced])
+}
+
+/// Paces frames to the display (`paced`), by taking the line that leaves
+/// them unpaced out, or stops pacing them by writing it. Stopping is
+/// refused while multi frame generation's own line is not on, as `view`
+/// reads it: pacing is a choice under it.
+pub(crate) fn set_pacing(
+    script: &Script,
+    view: &FrameGenerationView,
+    paced: bool,
+    checker: &dyn Checker,
+) -> Report {
+    // Held in any form a launcher can run, signed or about to be.
+    let on = matches!(
+        view.report.summary,
+        Summary::Patched | Summary::PatchedUnsigned | Summary::PatchedEarlierIdentity
+    );
+    if !paced && !on {
+        let mut report = script::status(script, script::EDITS, FRAME_PACING_EDIT_INDEX);
+        report.outcome = Outcome::Refused {
+            reason: format!("{PACING_NEEDS_FRAME_GENERATION} Nothing was changed."),
         };
         return Report::new(vec![report]);
     }
     Report::new(vec![script::turn(
         script,
-        FRAME_GENERATION_EDIT_INDEX,
-        on,
+        FRAME_PACING_EDIT_INDEX,
+        !paced,
         checker,
     )])
 }

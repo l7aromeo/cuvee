@@ -60,7 +60,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
                 rayTracing: CuveeKit.RayTracing(state: .missing, intel: .absent, arm: .absent),
                 // Without D3DMetal no kind of bottle can load the library.
                 frameGeneration: CuveeKit.FrameGeneration(
-                    state: .missing,
+                    state: .missing, unpaced: .missing,
                     refusal: "Intel bottles: This CrossOver runs no Intel bottles with D3DMetal. "
                         + "Arm bottles: This CrossOver's Arm bottles do not run D3DMetal."),
                 // Each switch reaches no bottle where its files are missing.
@@ -92,7 +92,8 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     let runners = try await world.engine.listRunners()
     #expect(
         runners.map(\.frameGeneration) == [
-            CuveeKit.FrameGeneration(state: .missing, refusal: "DLSS needs macOS 26; CrossOver keeps it off here.")
+            CuveeKit.FrameGeneration(
+                state: .missing, unpaced: .missing, refusal: "DLSS needs macOS 26; CrossOver keeps it off here.")
         ])
 }
 
@@ -1599,14 +1600,16 @@ func theVideoJobReachesTheEngineAsQueued(_ on: Bool, _ step: String) async throw
     #expect(!events.contains { if case .notes = $0 { true } else { false } })
 }
 
-/// The engine's frame generation switch crosses with why it cannot be
-/// turned on and whether it waits on the ray tracing switch.
+/// The engine's frame generation switch crosses with its pacing line, why
+/// it cannot be turned on and whether it waits on the ray tracing switch.
 @Test(arguments: [(nil, false), ("made-up reason", false), ("made-up reason", true)] as [(String?, Bool)])
 func theFrameGenerationSwitchComesAcrossWithWhyItIsHeld(_ refusal: String?, _ waits: Bool) {
     let found = CuveeBackend.FrameGeneration(
-        report: CuveeBackend.PatchReport(files: [], summary: .patched), intel: "made-up intel reason", arm: nil,
-        refusal: refusal, waitsOnRayTracing: waits)
+        report: CuveeBackend.PatchReport(files: [], summary: .patched),
+        unpaced: CuveeBackend.PatchReport(files: [], summary: .patchedUnsigned), intel: "made-up intel reason",
+        arm: nil, refusal: refusal, waitsOnRayTracing: waits)
     #expect(
         BackendEngine.frameGeneration(found)
-            == CuveeKit.FrameGeneration(state: .patched, refusal: refusal, waitsOnRayTracing: waits))
+            == CuveeKit.FrameGeneration(
+                state: .patched, unpaced: .patchedUnsigned, refusal: refusal, waitsOnRayTracing: waits))
 }

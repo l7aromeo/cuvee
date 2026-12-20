@@ -650,6 +650,32 @@ impl Engine {
         Ok(finished(sink, &install, report))
     }
 
+    /// Paces multi frame generation's frames to the display in every
+    /// D3DMetal bottle of the CrossOver at `runner`, the default, or shows
+    /// them as made. Refused on the conditions any patch of the install is,
+    /// for Yaagl, and, when stopping, while multi frame generation is off as
+    /// the disk reads now: turned on earlier in the same run counts.
+    pub fn set_frame_pacing(
+        &self,
+        runner: &Path,
+        paced: bool,
+        sink: &dyn JobSink,
+    ) -> Result<JobReport> {
+        let install = self.crossover_only(runner, "frame pacing is for CrossOver only")?;
+        let files = install.launcher_env_files(&self.paths);
+        let (existing, created) = files.paths();
+        self.may_write(&install, &existing, &created)?;
+        sink.step(if paced {
+            "Pacing frames to the display"
+        } else {
+            "Showing frames as made"
+        });
+        let view = self.frame_generation_status(&install);
+        let report =
+            frame_generation::set_pacing(&files.script, &view, paced, self.checker.as_ref());
+        Ok(finished(sink, &install, report))
+    }
+
     /// What the files that fill in the CPU features Rosetta lacks hold in
     /// `install`.
     pub fn cpu_features_status(&self, install: &CrossOverInstall) -> Report {

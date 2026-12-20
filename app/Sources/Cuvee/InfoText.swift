@@ -195,6 +195,19 @@ enum InfoText {
         the library for D3DMetal. The other goes too, unless another switch still uses it.
         """
 
+    static let framePacing = """
+        On, the default, Cuvee shows the frames multi frame generation makes evenly spaced, each on \
+        its own refresh of the display, so motion looks smooth. The game is held a little when it \
+        runs ahead.
+
+        Off, frames go out as soon as they are made, as with V-Sync off. That saves a little lag, but \
+        motion looks uneven, and since D3DMetal waits for the display, games make fewer real frames.
+
+        Cuvee adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG_PACING to uncapped \
+        before each bottle's own settings. A bottle that sets CUVEE_MFG_PACING itself keeps its own \
+        value. Turning Multi frame generation off takes this line out too.
+        """
+
     static let frameGeneration = """
         Games that offer DLSS Frame Generation in a D3DMetal bottle offer only 2x. With Multi frame \
         generation turned on, games in this CrossOver's D3DMetal bottles may offer 3x and 4x as \

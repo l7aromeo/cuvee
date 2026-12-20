@@ -422,6 +422,48 @@ final class FixesAndFeaturesTests: UITestCase {
         XCTAssertTrue(dlss.waitForExistence(timeout: Self.timeout), "no line about DLSS under the switch")
     }
 
+    /// Where frame generation is off, no pacing switch shows under it.
+    func testPacingHidesWhileFrameGenerationIsOff() throws {
+        let app = try launchListed()
+        let row = try openRow(of: Self.preview, in: app)
+        XCTAssertTrue(
+            row.descendants(matching: .any).identified(Self.frameGeneration.toggle)
+                .waitForExistence(timeout: Self.timeout), "no frame generation switch")
+        XCTAssertFalse(
+            row.descendants(matching: .any).identified(AccessibilityID.framePacingSwitch).exists,
+            "the pacing switch shows while frame generation is off")
+    }
+
+    /// Under frame generation turned on, the pacing switch is on by default;
+    /// turned off it says what off means, and one Apply writes its line.
+    /// Frame generation queued off hides it again.
+    func testPacingTurnsOffUnderFrameGeneration() throws {
+        let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
+        let row = try openRow(of: Self.preview, in: app)
+        let toggle = row.descendants(matching: .any).identified(AccessibilityID.framePacingSwitch)
+        XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout), "no pacing switch under frame generation")
+        XCTAssertEqual(toggle.value as? Int, 1, "pacing is not on by default")
+        let badge = row.descendants(matching: .any).identified(AccessibilityID.framePacingBadge)
+        XCTAssertEqual(badge.value as? String, "Default", "the pacing badge")
+        let generation = row.descendants(matching: .any).identified(Self.frameGeneration.toggle)
+        XCTAssertGreaterThan(toggle.frame.minY, generation.frame.minY, "pacing does not sit under frame generation")
+        XCTAssertGreaterThan(toggle.frame.minX, generation.frame.minX, "pacing is not set in under frame generation")
+        clickInView(toggle, in: app)
+        let line = row.descendants(matching: .any).identified(AccessibilityID.framePacingLine)
+        XCTAssertTrue(
+            line.staticTexts.showing("Queued to show frames as they are made, without pacing.")
+                .waitForExistence(timeout: Self.timeout), "pacing's queued line")
+        XCTAssertTrue(
+            row.descendants(matching: .any).identified(AccessibilityID.framePacingNote)
+                .waitForExistence(timeout: Self.timeout), "no line saying what off means")
+        app.buttons.labeled("Apply").click()
+        XCTAssertTrue(
+            line.staticTexts.showing(Self.done).waitForExistence(timeout: Self.timeout), "no Done under pacing")
+        XCTAssertTrue(wait { badge.value as? String == "Patched" }, "pacing's badge does not read the disk again")
+        clickInView(generation, in: app)
+        XCTAssertTrue(wait { !toggle.exists }, "the pacing switch stays while frame generation is queued off")
+    }
+
     /// Turns `item` alone on CrossOver Preview as it ships and applies:
     /// Done under it and its badge reads Patched; the others keep no line
     /// and read Not patched.

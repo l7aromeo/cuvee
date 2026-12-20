@@ -57,7 +57,11 @@ private final class LineDisk: PatchEngine {
             case .setRayTracing(_, let on):
                 $0.fix.state = on ? .patched : .original
                 if on, $0.line.waitsOnRayTracing { $0.line = FrameGeneration(state: $0.line.state) }
-            case .setFrameGeneration(_, let on): $0.line.state = on ? .patched : .original
+            case .setFrameGeneration(_, let on):
+                $0.line.state = on ? .patched : .original
+                if !on { $0.line.unpaced = .original }
+            case .setFramePacing(_, let paced) where paced || $0.line.state == .patched:
+                $0.line.unpaced = paced ? .original : .patched
             default: break
             }
         }
@@ -94,7 +98,7 @@ private func runner(_ model: AppModel, _ path: URL = preview) throws -> Runner {
 @MainActor
 private func jobs(_ model: AppModel) -> [Job] {
     model.plannedJobs().filter {
-        [.rayTracing, .frameGeneration].contains(AppModel.section(of: $0))
+        [.rayTracing, .frameGeneration, .framePacing].contains(AppModel.section(of: $0))
     }
 }
 
@@ -280,4 +284,168 @@ private func jobs(_ model: AppModel) -> [Job] {
     #expect(Job.setFrameGeneration(runner: preview, on: true).bottles.isEmpty)
     #expect(Job.setFrameGeneration(runner: preview, on: true).card(for: preview) == .default)
     #expect(AppModel.section(of: .setFrameGeneration(runner: preview, on: true)) == .frameGeneration)
+}
+
+// MARK: - Pacing frames to the display
+
+/// Frame generation on, its frames paced or not.
+private func generating(paced: Bool) -> FrameGeneration {
+    FrameGeneration(state: .patched, unpaced: paced ? .original : .patched)
+}
+
+/// The pacing switch shows only while frame generation is shown on, and
+/// reads on, paced, by default.
+@Test @MainActor func thePacingSwitchShowsOnlyUnderFrameGenerationAndIsOnByDefault() async throws {
+    let (off, _) = await loaded(FrameGeneration(state: .original))
+    #expect(!off.framePacingShown(for: try runner(off)))
+    off.setSwitchShown(true, .frameGeneration, for: try runner(off))
+    #expect(off.framePacingShown(for: try runner(off)))
+    #expect(off.switchShown(.framePacing, for: try runner(off)))
+    let (on, _) = await loaded(generating(paced: true))
+    #expect(on.framePacingShown(for: try runner(on)))
+    #expect(on.switchShown(.framePacing, for: try runner(on)))
+    on.setSwitchShown(false, .frameGeneration, for: try runner(on))
+    #expect(!on.framePacingShown(for: try runner(on)))
+    let (yaagl, _) = await loaded(generating(paced: true))
+    #expect(!yaagl.framePacingShown(for: try runner(yaagl, Sample.yaagl)))
+    #expect(yaagl.switchState(.framePacing, of: try runner(yaagl, Sample.yaagl)) == nil)
+}
+
+/// Off writes the line that leaves frames unpaced; on again takes it out.
+@Test(arguments: [
+    (true, false, "Queued to show frames as they are made, without pacing."),
+    (false, true, "Queued to pace frames to the display again."),
+])
+@MainActor func turningPacingQueuesItsChangeAndTurningItBackDropsIt(
+    _ pacedOnDisk: Bool, _ paced: Bool, _ queued: String
+) async throws {
+    let (model, _) = await loaded(generating(paced: pacedOnDisk))
+    #expect(model.switchShown(.framePacing, for: try runner(model)) == pacedOnDisk)
+    model.setSwitchShown(paced, .framePacing, for: try runner(model))
+    #expect(model.queuedNote(of: preview, in: .framePacing) == queued)
+    #expect(jobs(model) == [.setFramePacing(runner: preview, paced: paced)])
+    model.setSwitchShown(pacedOnDisk, .framePacing, for: try runner(model))
+    #expect(jobs(model).isEmpty)
+}
+
+/// Frame generation queued on lets pacing be turned off in the same
+/// Apply, after it; both are done.
+@Test @MainActor func pacingTurnsOffInTheSameApplyAsFrameGenerationTurnsOn() async throws {
+    let (model, disk) = await loaded(FrameGeneration(state: .original))
+    model.setSwitchShown(true, .frameGeneration, for: try runner(model))
+    #expect(model.canChangeSwitch(.framePacing, for: try runner(model)))
+    model.setSwitchShown(false, .framePacing, for: try runner(model))
+    #expect(
+        jobs(model) == [
+            .setFrameGeneration(runner: preview, on: true), .setFramePacing(runner: preview, paced: false),
+        ])
+    await model.apply()
+    #expect(model.results[ResultKey(.framePacing, preview)] == .done)
+    #expect(disk.ran.withLock { $0 }.last == .setFramePacing(runner: preview, paced: false))
+    #expect(try runner(model).frameGeneration?.unpaced == .patched)
+    #expect(!model.switchShown(.framePacing, for: try runner(model)))
+}
+
+/// Frame generation queued off drops a queued pacing change, since turning
+/// it off takes both lines out, and its switch hides.
+@Test @MainActor func frameGenerationQueuedOffDropsAQueuedPacingChange() async throws {
+    let (model, _) = await loaded(generating(paced: true))
+    model.setSwitchShown(false, .framePacing, for: try runner(model))
+    model.setSwitchShown(false, .frameGeneration, for: try runner(model))
+    #expect(jobs(model) == [.setFrameGeneration(runner: preview, on: false)])
+    #expect(model.queuedNote(of: preview, in: .framePacing) == nil)
+    model.setSwitchShown(true, .frameGeneration, for: try runner(model))
+    #expect(jobs(model).isEmpty)
+    #expect(model.switchShown(.framePacing, for: try runner(model)))
+}
+
+/// Turning frame generation off takes the pacing line out with its own, so
+/// the switch reads on again once frame generation is back.
+@Test @MainActor func frameGenerationOffTakesThePacingLineOutWithIt() async throws {
+    let (model, _) = await loaded(generating(paced: false))
+    model.setSwitchShown(false, .frameGeneration, for: try runner(model))
+    await model.apply()
+    #expect(try runner(model).frameGeneration?.state == .original)
+    #expect(try runner(model).frameGeneration?.unpaced == .original)
+    model.setSwitchShown(true, .frameGeneration, for: try runner(model))
+    #expect(model.switchShown(.framePacing, for: try runner(model)))
+}
+
+/// Without frame generation, frames cannot be left unpaced; pacing again
+/// is always open, to take a line left behind.
+@Test @MainActor func pacingCannotTurnOffWhileFrameGenerationIsOff() async throws {
+    let (model, _) = await loaded(FrameGeneration(state: .original))
+    #expect(model.switchHint(.framePacing, for: try runner(model)) == AppModel.framePacingNeedsFrameGeneration)
+    model.setSwitchShown(false, .framePacing, for: try runner(model))
+    #expect(jobs(model).isEmpty)
+    let (left, _) = await loaded(FrameGeneration(state: .original, unpaced: .patched))
+    #expect(left.switchHint(.framePacing, for: try runner(left)) == nil)
+    left.setSwitchShown(true, .framePacing, for: try runner(left))
+    #expect(jobs(left) == [.setFramePacing(runner: preview, paced: true)])
+}
+
+@Test(arguments: [
+    (PatchState.missing, AppModel.launcherEnvNotFound),
+    (.unsupported(reason: "bin/wine: not supported yet."), "bin/wine: not supported yet."),
+    (
+        .anotherVersion(reason: "bin/wine holds another version's line."),
+        "bin/wine holds another version's line."
+    ),
+])
+@MainActor func withoutAKnownLauncherPacingCannotBeTurned(_ state: PatchState, _ reason: String) async throws {
+    let (model, _) = await loaded(FrameGeneration(state: .patched, unpaced: state))
+    #expect(model.switchHint(.framePacing, for: try runner(model)) == reason)
+    #expect(!model.canChangeSwitch(.framePacing, for: try runner(model)))
+}
+
+/// Restore Originals turns frame generation off, which takes the pacing
+/// line too, without a step of its own; alone, the pacing line goes by its
+/// own step.
+@Test @MainActor func restoreOriginalsTakesThePacingLineOut() async throws {
+    let (model, disk) = await loaded(generating(paced: false))
+    await model.restoreAll(of: try runner(model))
+    #expect(!disk.ran.withLock { $0 }.contains { AppModel.section(of: $0) == .framePacing })
+    #expect(try runner(model).frameGeneration?.unpaced == .original)
+    let (left, leftDisk) = await loaded(FrameGeneration(state: .original, unpaced: .patched))
+    await left.restoreAll(of: try runner(left))
+    #expect(leftDisk.ran.withLock { $0 }.contains(.setFramePacing(runner: preview, paced: true)))
+    #expect(left.history.last?.jobs.map(\.title).contains("Pace frames to the display again") == true)
+    #expect(try runner(left).frameGeneration?.unpaced == .original)
+}
+
+/// A queued pacing change is the choice made: it goes once the disk holds
+/// it, and stays itself while the disk holds something else.
+@Test @MainActor func aQueuedPacingChangeGoesOnceTheDiskHoldsIt() async throws {
+    let (model, disk) = await loaded(generating(paced: true))
+    model.setSwitchShown(false, .framePacing, for: try runner(model))
+    disk.state.withLock { $0.line.unpaced = .partlyPatched }
+    await model.reread(runner: preview)
+    #expect(!model.switchShown(.framePacing, for: try runner(model)))
+    #expect(jobs(model) == [.setFramePacing(runner: preview, paced: false)])
+    disk.state.withLock { $0.line.unpaced = .patched }
+    await model.reread(runner: preview)
+    #expect(!model.switchShown(.framePacing, for: try runner(model)))
+    #expect(!model.isSelected(preview, in: .framePacing))
+    #expect(jobs(model).isEmpty)
+}
+
+@Test(arguments: [true, false])
+@MainActor func theReviewSaysWhatThePacingSwitchChanges(_ paced: Bool) async throws {
+    let (model, _) = await loaded(generating(paced: !paced))
+    model.setSwitchShown(paced, .framePacing, for: try runner(model))
+    let item = try #require(model.reviewItems.first { $0.key == ResultKey(.framePacing, preview) })
+    #expect(item.title == "Pace frames to the display")
+    #expect(item.target == "CrossOver Preview")
+    #expect(item.does == (paced ? AppModel.framePacingTurnsOn : AppModel.framePacingTurnsOff))
+    #expect(item.replaces == (paced ? AppModel.framePacingTakesOut : AppModel.framePacingAdds))
+    #expect((item.keeps != nil) == !paced)
+}
+
+@Test @MainActor func pacingAgainIsARestore() {
+    #expect(AppModel.isRestore(.setFramePacing(runner: preview, paced: true)))
+    #expect(!AppModel.isRestore(.setFramePacing(runner: preview, paced: false)))
+    #expect(Job.setFramePacing(runner: preview, paced: false).targets == [preview])
+    #expect(Job.setFramePacing(runner: preview, paced: false).bottles.isEmpty)
+    #expect(Job.setFramePacing(runner: preview, paced: false).card(for: preview) == .default)
+    #expect(AppModel.section(of: .setFramePacing(runner: preview, paced: false)) == .framePacing)
 }

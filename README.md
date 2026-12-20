@@ -271,11 +271,16 @@ nothing, and a switch Cuvee does not support there shows no chips.
     with DLSS on. Bottles that use DXMT or Wine's own Direct3D cannot use it.
   - Games offer 3x and 4x only on an RTX 50 card. With another card picked,
     a line under the switch says to pick the RTX 5090.
-  - Every frame, made or real, is shown in order on a display refresh of
-    its own, and the game is held back to the display's pace rather than
-    running ahead of what the screen can show. A bottle that sets
-    `CUVEE_MFG_PACING` to `uncapped` in its own environment variables shows
-    each frame as soon as it is made instead, as V-Sync off would.
+  - *Pace frames to the display*, a switch under it that shows while it is
+    on, is on by default. On, every frame, made or real, is shown in order
+    on a display refresh of its own, and the game is held back to the
+    display's pace rather than running ahead of what the screen can show.
+    Off, each frame is shown as soon as it is made, as V-Sync off would:
+    a little less lag, but motion looks uneven, and since D3DMetal waits
+    for the display, games make fewer real frames. Off adds a second line
+    to `bin/wine` that sets `CUVEE_MFG_PACING` to `uncapped` before the
+    bottle's own variables, so a bottle that sets `CUVEE_MFG_PACING` itself
+    keeps its own value either way.
   - It reaches the kinds of bottle, Intel or Arm, that *Fix ray tracing
     crashes* reaches, and needs macOS 26. Where that switch is off, turning
     both on queues them together: one Apply turns on ray tracing's fix
@@ -284,7 +289,8 @@ nothing, and a switch Cuvee does not support there shows no chips.
   - The switch adds one line to `bin/wine` that sets `CUVEE_MFG=1` before
     the bottle's own variables. A bottle that sets `CUVEE_MFG` to `0` in its
     own environment variables keeps D3DMetal's own 2x. Nothing in a bottle
-    changes, and turning it off takes out that line only.
+    changes, and turning it off takes out that line, and the pacing line
+    with it.
 
 ## What it changes on your Mac
 

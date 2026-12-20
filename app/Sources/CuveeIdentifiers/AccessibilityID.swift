@@ -105,4 +105,11 @@ public enum AccessibilityID {
     public static let shaderCacheReach = "runner-page.shader-cache-reach"
     public static let rayTracingReach = "runner-page.ray-tracing-reach"
     public static let frameGenerationReach = "runner-page.frame-generation-reach"
+    /// The switch under multi frame generation that paces its frames.
+    public static let framePacingSwitch = "runner-page.frame-pacing"
+    public static let framePacingBadge = "runner-page.frame-pacing-badge"
+    public static let framePacingLine = "runner-page.frame-pacing-line"
+    public static let framePacingReach = "runner-page.frame-pacing-reach"
+    /// What off means, under the pacing switch while it is off.
+    public static let framePacingNote = "runner-page.frame-pacing-note"
 }

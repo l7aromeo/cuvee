@@ -35,12 +35,20 @@ impl L {
     fn set(&self, view: &FrameGenerationView, on: bool) -> crate::report::FileReport {
         set(&self.script, view, on, &PerlCheck).files.remove(0)
     }
+
+    /// Paces frames or not, as the launcher reads now.
+    fn pace(&self, paced: bool) -> crate::report::FileReport {
+        set_pacing(&self.script, &offered(&self.script), paced, &PerlCheck)
+            .files
+            .remove(0)
+    }
 }
 
 /// The switch where both kinds of bottle can use it.
 fn offered(script: &Script) -> FrameGenerationView {
     FrameGenerationView {
         report: status(script),
+        unpaced: pacing_status(script),
         intel: None,
         arm: None,
     }
@@ -50,6 +58,7 @@ fn offered(script: &Script) -> FrameGenerationView {
 fn held(script: &Script, why: &str) -> FrameGenerationView {
     FrameGenerationView {
         report: status(script),
+        unpaced: pacing_status(script),
         intel: Some(why.to_owned()),
         arm: Some(why.to_owned()),
     }
@@ -311,4 +320,133 @@ fn an_unknown_launcher_reaches_nothing() {
         view.report
     );
     assert_eq!(reach(&view), Reach::NOTHING);
+}
+
+/// A launcher that sets the bottle's variables as CrossOver's does, from
+/// the value given as its argument, then prints the pacing the library
+/// reads.
+const PRINTS_PACING: &str = "#!/usr/bin/perl\nsub CXBottle::set_environment { $ENV{CUVEE_MFG_PACING} = $_[0] if length $_[0]; }\nmy $cxconfig = $ARGV[0];\n{\n    CXBottle::set_environment($cxconfig, \"Bottle environment variables\");\n}\nprint $ENV{CUVEE_MFG_PACING} // \"unset\";\n";
+
+/// The pacing the launcher `l` hands the game, for a bottle that sets
+/// `CUVEE_MFG_PACING` to `own`, or not at all where it is empty.
+fn pacing_handed(l: &L, own: &str) -> String {
+    let out = Command::new("/usr/bin/perl")
+        .arg(&l.script.installed)
+        .arg(own)
+        .env_remove("CUVEE_MFG_PACING")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn frames_left_unpaced_get_a_second_line_beside_the_first_and_paced_again_lose_it() {
+    let shipped = crate::launcher_env::testing::LAUNCHER;
+    let l = L::new(shipped);
+    l.set(&offered(&l.script), true);
+    let on = l.text();
+    let off = l.pace(false);
+    assert_eq!(
+        (off.before, off.after, off.outcome),
+        (FileState::Original, FileState::Patched, Outcome::Patched)
+    );
+    // Outward from the anchor in the order the edits are listed.
+    let placed = format!(
+        "{}\n{}\n{}\n",
+        PACING_EDIT.lines[0], LAUNCHER_EDIT.lines[0], LAUNCHER_EDIT.anchor
+    );
+    assert_eq!(l.text().matches(&placed).count(), 1, "{}", l.text());
+    assert_eq!(status(&l.script).summary, Summary::Patched);
+    assert_eq!(pacing_status(&l.script).summary, Summary::Patched);
+    assert_eq!(l.pace(false).outcome, Outcome::Unchanged);
+    let paced = l.pace(true);
+    assert_eq!(paced.outcome, Outcome::Removed);
+    assert_eq!(l.text(), on);
+    assert_eq!(l.pace(true).outcome, Outcome::Unchanged);
+}
+
+/// Unpaced, every game gets `uncapped`, and a bottle's own value wins.
+#[test]
+fn every_bottle_gets_uncapped_and_one_that_sets_pacing_keeps_its_own() {
+    let l = L::new(PRINTS_PACING);
+    l.set(&offered(&l.script), true);
+    assert_eq!(pacing_handed(&l, ""), "unset");
+    l.pace(false);
+    assert_eq!(pacing_handed(&l, ""), "uncapped");
+    assert_eq!(pacing_handed(&l, "paced"), "paced");
+    l.pace(true);
+    assert_eq!(pacing_handed(&l, ""), "unset");
+}
+
+#[test]
+fn frames_cannot_be_left_unpaced_while_frame_generation_is_off() {
+    let shipped = crate::launcher_env::testing::LAUNCHER;
+    let l = L::new(shipped);
+    let off = l.pace(false);
+    assert_eq!(
+        off.outcome,
+        Outcome::Refused {
+            reason: format!("{PACING_NEEDS_FRAME_GENERATION} Nothing was changed.")
+        }
+    );
+    assert_eq!(l.text(), shipped);
+    // Pacing them, the default, needs nothing.
+    assert_eq!(l.pace(true).outcome, Outcome::Unchanged);
+}
+
+/// Turning frame generation off takes the pacing line out too, and the
+/// launcher is the shipped one again.
+#[test]
+fn turning_frame_generation_off_takes_both_lines_out() {
+    let shipped = crate::launcher_env::testing::LAUNCHER;
+    let l = L::new(shipped);
+    l.set(&offered(&l.script), true);
+    l.pace(false);
+    assert_eq!(script::restorable(&l.script, script::EDITS), Ok(()));
+    let off = set(&l.script, &offered(&l.script), false, &PerlCheck);
+    let outcomes: Vec<_> = off.files.iter().map(|f| f.outcome.clone()).collect();
+    assert_eq!(outcomes, [Outcome::Removed, Outcome::Removed]);
+    assert_eq!(l.text(), shipped);
+    assert_eq!(pacing_status(&l.script).summary, Summary::Original);
+}
+
+/// A pacing line left on its own, with frame generation's line taken out
+/// alone, still reads next to the anchor and comes out.
+#[test]
+fn a_pacing_line_without_frame_generation_s_still_reads_and_comes_out() {
+    let shipped = crate::launcher_env::testing::LAUNCHER;
+    let l = L::new(shipped);
+    l.set(&offered(&l.script), true);
+    l.pace(false);
+    let line = script::turn(&l.script, FRAME_GENERATION_EDIT_INDEX, false, &PerlCheck);
+    assert_eq!(line.outcome, Outcome::Removed);
+    let alone = format!("{}\n{}\n", PACING_EDIT.lines[0], LAUNCHER_EDIT.anchor);
+    assert_eq!(l.text().matches(&alone).count(), 1, "{}", l.text());
+    assert_eq!(status(&l.script).summary, Summary::Original);
+    assert_eq!(pacing_status(&l.script).summary, Summary::Patched);
+    assert_eq!(l.pace(true).outcome, Outcome::Removed);
+    assert_eq!(l.text(), shipped);
+}
+
+/// The two lines the other way round are no order Cuvee writes: the file
+/// is refused rather than guessed at.
+#[test]
+fn the_two_lines_in_the_other_order_are_refused() {
+    let shipped = crate::launcher_env::testing::LAUNCHER;
+    let swapped = shipped.replace(
+        LAUNCHER_EDIT.anchor,
+        &format!(
+            "{}\n{}\n{}",
+            LAUNCHER_EDIT.lines[0], PACING_EDIT.lines[0], LAUNCHER_EDIT.anchor
+        ),
+    );
+    let l = L::new(&swapped);
+    assert!(
+        matches!(status(&l.script).summary, Summary::Unsupported { .. }),
+        "{:?}",
+        status(&l.script)
+    );
+    assert!(matches!(l.pace(true).outcome, Outcome::Refused { .. }));
+    assert_eq!(l.text(), swapped);
 }

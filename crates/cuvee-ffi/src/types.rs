@@ -584,6 +584,9 @@ pub struct FrameGeneration {
     /// State of its line in the launcher, "bin/wine (Multi frame
     /// generation)".
     pub report: PatchReport,
+    /// State of the line that leaves its frames unpaced, "bin/wine (Pace
+    /// frames to the display)": original while they are paced, the default.
+    pub unpaced: PatchReport,
     /// Why Intel bottles cannot use it; absent where they can.
     pub intel: Option<String>,
     /// Why Arm bottles cannot use it; absent where they can.
@@ -601,6 +604,7 @@ impl From<core::FrameGenerationView> for FrameGeneration {
             waits_on_ray_tracing: view.waits_on_ray_tracing(),
             refusal: view.refusal(),
             report: view.report.into(),
+            unpaced: view.unpaced.into(),
             intel: view.intel,
             arm: view.arm,
         }

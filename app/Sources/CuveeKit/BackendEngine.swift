@@ -443,6 +443,12 @@ public struct BackendEngine: PatchEngine {
                     let report = try engine.setFrameGeneration(runner: runner, on: on, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
+            case .setFramePacing(let runner, let paced):
+                let runner = Self.path(of: runner)
+                work = {
+                    let report = try engine.setFramePacing(runner: runner, paced: paced, listener: listener)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
             case .setRayTracing(let runner, let on):
                 let runner = Self.path(of: runner)
                 work = {
@@ -1144,7 +1150,8 @@ extension BackendEngine {
     /// CrossOver's files are still its own.
     static func frameGeneration(_ found: CuveeBackend.FrameGeneration) -> FrameGeneration {
         FrameGeneration(
-            state: state(found.report.summary), refusal: found.refusal, waitsOnRayTracing: found.waitsOnRayTracing)
+            state: state(found.report.summary), unpaced: state(found.unpaced.summary), refusal: found.refusal,
+            waitsOnRayTracing: found.waitsOnRayTracing)
     }
 
     static func rayTracing(_ found: CuveeBackend.RayTracing) -> RayTracing {

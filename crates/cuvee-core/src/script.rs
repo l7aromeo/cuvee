@@ -105,6 +105,7 @@ pub(crate) const EDITS: &[&Edit] = &[
     &crate::launcher_env::LAUNCHER_EDIT,
     &crate::gst_plugin::LAUNCHER_EDIT,
     &crate::frame_generation::LAUNCHER_EDIT,
+    &crate::frame_generation::PACING_EDIT,
 ];
 /// Where [`crate::wineloader::LAUNCHER_EDIT`] is in [`EDITS`].
 pub(crate) const LAUNCHER_EDIT_INDEX: usize = 0;
@@ -114,6 +115,8 @@ pub(crate) const LAUNCHER_ENV_EDIT_INDEX: usize = 1;
 pub(crate) const GST_PLUGIN_EDIT_INDEX: usize = 2;
 /// Where [`crate::frame_generation::LAUNCHER_EDIT`] is in [`EDITS`].
 pub(crate) const FRAME_GENERATION_EDIT_INDEX: usize = 3;
+/// Where [`crate::frame_generation::PACING_EDIT`] is in [`EDITS`].
+pub(crate) const FRAME_PACING_EDIT_INDEX: usize = 4;
 
 /// The script read: its original and which edits it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +202,7 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, Unread> {
     // Each edit held in none of its forms, with the line next to its
     // anchor, where its first line would be.
     let mut beside = Vec::new();
+    let mut stacked = Stacked::default();
     for edit in edits {
         let anchor = match only_line(&lines, edit) {
             Ok(anchor) => anchor,
@@ -209,13 +213,19 @@ pub(crate) fn read(data: &[u8], edits: &[&Edit]) -> Result<Reading, Unread> {
             }
         };
         unplaced.push(None);
+        let past = stacked.past(edit);
         let found = edit.forms().find_map(|(form, form_lines)| {
-            let block = block_at(anchor, edit.side, form_lines.len())?;
+            let block = block_at(anchor, edit.side, past, form_lines.len())?;
             (lines.get(block.clone()) == Some(form_lines)).then_some((form, block))
         });
         match &found {
-            Some((_, block)) => removed[block.clone()].fill(true),
-            None => beside.extend(block_at(anchor, edit.side, 1).map(|next| (*edit, next.start))),
+            Some((_, block)) => {
+                removed[block.clone()].fill(true);
+                stacked.add(edit, block.len());
+            }
+            None => {
+                beside.extend(block_at(anchor, edit.side, past, 1).map(|next| (*edit, next.start)))
+            }
         }
         held.push(found.map(|(form, _)| form));
     }
@@ -282,12 +292,38 @@ fn only_line(lines: &[&str], edit: &Edit) -> Result<usize, String> {
     }
 }
 
-/// Where `len` lines on `side` of the anchor at `anchor` sit, when the
-/// file has room for them there.
-fn block_at(anchor: usize, side: Side, len: usize) -> Option<std::ops::Range<usize>> {
+/// Where `len` lines on `side` of the anchor at `anchor` sit, past `past`
+/// lines of edits earlier in [`EDITS`] at the same anchor and side, when
+/// the file has room for them there.
+fn block_at(anchor: usize, side: Side, past: usize, len: usize) -> Option<std::ops::Range<usize>> {
     match side {
-        Side::Before => anchor.checked_sub(len).map(|start| start..anchor),
-        Side::After => Some(anchor + 1..anchor + 1 + len),
+        Side::Before => {
+            let end = anchor.checked_sub(past)?;
+            end.checked_sub(len).map(|start| start..end)
+        }
+        Side::After => Some(anchor + 1 + past..anchor + 1 + past + len),
+    }
+}
+
+/// Lines of edits already placed on each side of each anchor: edits that
+/// share an anchor and side stack outward from it in [`EDITS`] order, the
+/// first next to the anchor, so each is read and written in one place.
+#[derive(Default)]
+struct Stacked(Vec<(&'static str, Side, usize)>);
+
+impl Stacked {
+    /// The lines placed so far on `edit`'s side of its anchor.
+    fn past(&self, edit: &Edit) -> usize {
+        self.0
+            .iter()
+            .filter(|(anchor, side, _)| *anchor == edit.anchor && *side == edit.side)
+            .map(|(_, _, len)| len)
+            .sum()
+    }
+
+    /// `len` lines of `edit` placed beside its anchor.
+    fn add(&mut self, edit: &Edit, len: usize) {
+        self.0.push((edit.anchor, edit.side, len));
     }
 }
 
@@ -305,23 +341,24 @@ pub(crate) fn render(
     }
     let text = String::from_utf8(original.to_vec()).map_err(|e| e.to_string())?;
     let mut lines: Vec<&str> = text.split('\n').collect();
-    let mut inserts: Vec<(usize, &[&str])> = Vec::new();
+    // In order, each next to the anchor's line as the lines stand, past
+    // those of earlier edits at the same anchor and side, as read finds
+    // them. An anchor is a line of the vendor's that no edit holds, so it
+    // is found again after each insert.
+    let mut stacked = Stacked::default();
     for (edit, form) in edits.iter().zip(wanted) {
         let Some(form) = *form else { continue };
         let form_lines = edit
             .lines_of(form)
             .ok_or_else(|| format!("{} has no form {form:?}", edit.label))?;
         let anchor = only_line(&lines, edit)?;
+        let past = stacked.past(edit);
         let at = match edit.side {
-            Side::Before => anchor,
-            Side::After => anchor + 1,
+            Side::Before => anchor - past,
+            Side::After => anchor + 1 + past,
         };
-        inserts.push((at, form_lines));
-    }
-    // From the end, so each insert leaves the places of those before it.
-    inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    for (at, form_lines) in inserts {
         lines.splice(at..at, form_lines.iter().copied());
+        stacked.add(edit, form_lines.len());
     }
     Ok(lines.join("\n").into_bytes())
 }

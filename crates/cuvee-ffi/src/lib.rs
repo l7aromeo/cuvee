@@ -275,6 +275,21 @@ impl CuveeEngine {
         Ok(report.into())
     }
 
+    /// Paces multi frame generation's frames to the display in every
+    /// D3DMetal bottle of the CrossOver at `runner` (`paced`, the default),
+    /// or shows them as made.
+    pub fn set_frame_pacing(
+        &self,
+        runner: String,
+        paced: bool,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<JobReport, EngineError> {
+        let report =
+            self.engine
+                .set_frame_pacing(Path::new(&runner), paced, &Listening(listener))?;
+        Ok(report.into())
+    }
+
     /// Fills in the CPU features Rosetta lacks for the Intel bottles of the
     /// CrossOver at `runner`, with the library this app holds, or takes
     /// that out again.

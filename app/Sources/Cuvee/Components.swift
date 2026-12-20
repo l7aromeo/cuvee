@@ -479,7 +479,9 @@ struct FixesAndFeaturesRow: View {
 
     /// The switches this runner offers, in order.
     private var sections: [PatchSection] {
-        AppModel.switchSections.filter { model.switchState($0, of: runner) != nil }
+        AppModel.switchSections.filter {
+            model.switchState($0, of: runner) != nil && ($0 != .framePacing || model.framePacingShown(for: runner))
+        }
     }
 
     var body: some View {
@@ -487,7 +489,9 @@ struct FixesAndFeaturesRow: View {
             Text(Self.title).font(PageType.body).foregroundStyle(Palette.ink)
                 .padding(.vertical, 2)
             ForEach(sections, id: \.self) { section in
-                RunnerSwitch(model: model, runner: runner, section: section).padding(.leading, 22)
+                // Pacing sits under multi frame generation, a step further in.
+                RunnerSwitch(model: model, runner: runner, section: section)
+                    .padding(.leading, section == .framePacing ? 44 : 22)
             }
         }
         .padding(.horizontal, 16)
@@ -564,8 +568,12 @@ struct RunnerSwitch: View {
     private var key: ResultKey { ResultKey(section, runner.path) }
     private var hint: String? { model.switchHint(section, for: runner) }
     private var badge: StateBadge {
-        StateBadge.gameSwitch(
-            model.switchState(section, of: runner) ?? .missing, size: model.switchSizeOnDisk(section, of: runner))
+        let state = model.switchState(section, of: runner) ?? .missing
+        // Paced frames are the default and need no line in bin/wine.
+        if section == .framePacing, state == .original {
+            return StateBadge(text: AppModel.framePacingDefaultBadge, symbol: "checkmark.circle", tint: .secondary)
+        }
+        return StateBadge.gameSwitch(state, size: model.switchSizeOnDisk(section, of: runner))
     }
 
     private var info: String {
@@ -576,6 +584,7 @@ struct RunnerSwitch: View {
         case .shaderCache: InfoText.shaderCache
         case .rayTracing: InfoText.rayTracing
         case .frameGeneration: InfoText.frameGeneration
+        case .framePacing: InfoText.framePacing
         case .wineloader, .wine, .gptk, .dxmt: InfoText.wineloader
         }
     }
@@ -612,6 +621,11 @@ struct RunnerSwitch: View {
                 AccessibilityID.frameGenerationSwitch, AccessibilityID.frameGenerationBadge,
                 AccessibilityID.frameGenerationLine, AccessibilityID.frameGenerationReach
             )
+        case .framePacing:
+            (
+                AccessibilityID.framePacingSwitch, AccessibilityID.framePacingBadge,
+                AccessibilityID.framePacingLine, AccessibilityID.framePacingReach
+            )
         case .wineloader, .wine, .gptk, .dxmt:
             (
                 AccessibilityID.wineloaderSwitch, AccessibilityID.wineloaderBadge, AccessibilityID.wineloaderLine,
@@ -638,6 +652,11 @@ struct RunnerSwitch: View {
             }
             if section == .shaderCache, let size = model.shaderCacheSizeShown(for: runner) {
                 ShaderCacheSizePicker(model: model, runner: runner, shown: size)
+            }
+            if section == .framePacing, !model.switchShown(.framePacing, for: runner) {
+                Note(text: AppModel.framePacingOffNote, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(AccessibilityID.framePacingNote)
             }
             if section == .frameGeneration {
                 ForEach(model.frameGenerationNotes(for: runner), id: \.self) { note in

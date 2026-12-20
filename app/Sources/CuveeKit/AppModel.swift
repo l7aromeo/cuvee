@@ -17,6 +17,8 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
     case shaderCache
     case rayTracing
     case frameGeneration
+    /// The switch under multi frame generation that paces its frames.
+    case framePacing
 
     /// The section's name, as its rows and the log say it.
     public var title: String {
@@ -31,6 +33,7 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
         case .shaderCache: "Keep more compiled shaders"
         case .rayTracing: "Fix ray tracing crashes"
         case .frameGeneration: "Multi frame generation"
+        case .framePacing: "Pace frames to the display"
         }
     }
 
@@ -40,7 +43,8 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
         switch self {
         case .gptk: .gptk
         case .dxmt: .dxmt
-        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             nil
         }
     }
@@ -1027,14 +1031,14 @@ public final class AppModel {
             case .shaderCache:
                 runner.shaderCache.map { [$0.state, $0.size, $0.intel, $0.arm] } ?? []
             case .rayTracing: [runner.rayTracing]
-            case .frameGeneration: [runner.frameGeneration]
+            case .frameGeneration, .framePacing: [runner.frameGeneration]
             }
         }
         if let bottle = bottles.first(where: { $0.path == key.target }) {
             let copier: DLLCopier? =
                 switch key.section {
                 case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing,
-                    .frameGeneration:
+                    .frameGeneration, .framePacing:
                     nil
                 case .gptk: .gptk
                 case .dxmt: .dxmt
@@ -1062,7 +1066,7 @@ public final class AppModel {
         case .videoDecoder: runners.filter { $0.videoDecoder != nil }
         case .shaderCache: runners.filter { $0.shaderCache != nil }
         case .rayTracing: runners.filter { $0.rayTracing != nil }
-        case .frameGeneration: runners.filter { $0.frameGeneration != nil }
+        case .frameGeneration, .framePacing: runners.filter { $0.frameGeneration != nil }
         }
     }
 
@@ -1072,7 +1076,8 @@ public final class AppModel {
     /// change no bottle.
     public func bottles(in section: PatchSection) -> [Bottle] {
         switch section {
-        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             []
         case .gptk: bottles.filter { $0.backend == .d3dmetal || $0.pickedByHand }
         case .dxmt: bottles.filter { $0.backend == .dxmt || $0.pickedByHand }
@@ -1109,7 +1114,8 @@ public final class AppModel {
             if case .redo = build, let change = d3d12Change(of: runner) { return .change(change) }
             if case .redo = build, let change = nvapiCardChange(of: runner) { return .change(change) }
             return build
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             return switchEligibility(section, of: runner)
         }
     }
@@ -1145,7 +1151,7 @@ public final class AppModel {
         case .videoDecoder: return .unavailable(Self.videoDecoderNoBottles)
         case .shaderCache: return .unavailable(Self.shaderCacheNoBottles)
         case .rayTracing: return .unavailable(Self.rayTracingNoBottles)
-        case .frameGeneration: return .unavailable(Self.frameGenerationNoBottles)
+        case .frameGeneration, .framePacing: return .unavailable(Self.frameGenerationNoBottles)
         case .wine:
             switch bottle.identity {
             case .set: return .redo("Identity already set. Ticking it sets it again.")
@@ -1266,7 +1272,8 @@ public final class AppModel {
             }
         case .gptk: return Self.isCuveeInstall(runner.gptk) && runner.gptkOriginalKept != false
         case .dxmt: return Self.isCuveeInstall(runner.dxmt)
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             return switchRestorable(section, runner)
         }
     }
@@ -1279,7 +1286,8 @@ public final class AppModel {
         // window never offers one that would change nothing.
         case .gptk: return bottle.restorable.contains(.gptk)
         case .dxmt: return bottle.restorable.contains(.dxmt)
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             return false
         }
     }
@@ -2400,7 +2408,9 @@ public final class AppModel {
     /// Cancel ends all of it, and the outcome counts every component.
     public func restoreAll(of runner: Runner) async {
         guard !run.isRunning else { return }
-        let sections = sections(of: runner).filter { canRestore(runner: runner, in: $0) }
+        var sections = sections(of: runner).filter { canRestore(runner: runner, in: $0) }
+        // Turning multi frame generation off takes the pacing line out too.
+        if sections.contains(.frameGeneration) { sections.removeAll { $0 == .framePacing } }
         let jobs = sections.compactMap { restoreJob(runner.path, in: $0) }
         guard jobs.count == sections.count else { return }
         await perform(jobs, labels: sections, asksForSignIn: true)
@@ -2416,7 +2426,8 @@ public final class AppModel {
             return .restoreGPTK(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
         case .dxmt:
             return .restoreDXMT(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             return isRunner ? Self.switchOff(section, of: target) : nil
         }
     }
@@ -2467,6 +2478,7 @@ public final class AppModel {
         case .setShaderCache: .shaderCache
         case .setRayTracing: .rayTracing
         case .setFrameGeneration: .frameGeneration
+        case .setFramePacing: .framePacing
         }
     }
 
@@ -2739,7 +2751,8 @@ public final class AppModel {
         let copier: DLLCopier
         let hasOrGets: Bool
         switch section {
-        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             return nil
         case .gptk: (copier, hasOrGets) = (.gptk, page.map(hasOrGetsCuveesGPTK) ?? false)
         case .dxmt: (copier, hasOrGets) = (.dxmt, page.map(hasOrGetsCuveesDXMT) ?? false)

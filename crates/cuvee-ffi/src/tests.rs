@@ -3198,6 +3198,11 @@ fn the_frame_generation_switch_crosses_with_each_kind_s_reason() {
         files: vec![],
         summary: core::Summary::Original,
     };
+    // Apart from the first line's, so a mix-up of the two shows.
+    let unpaced = || core::Report {
+        files: vec![],
+        summary: core::Summary::Patched,
+    };
     let waiting = "Turn on Fix ray tracing crashes too: its library makes the frames.";
     let both = "Intel bottles: made-up intel reason Arm bottles: made-up arm reason";
     let cases = [
@@ -3218,6 +3223,7 @@ fn the_frame_generation_switch_crosses_with_each_kind_s_reason() {
     for (intel, arm, refusal, waits) in cases {
         let crossed = FrameGeneration::from(core::FrameGenerationView {
             report: report(),
+            unpaced: unpaced(),
             intel: intel.map(str::to_owned),
             arm: arm.map(str::to_owned),
         });
@@ -3225,6 +3231,7 @@ fn the_frame_generation_switch_crosses_with_each_kind_s_reason() {
             crossed,
             FrameGeneration {
                 report: report().into(),
+                unpaced: unpaced().into(),
                 intel: intel.map(str::to_owned),
                 arm: arm.map(str::to_owned),
                 refusal: refusal.map(str::to_owned),
