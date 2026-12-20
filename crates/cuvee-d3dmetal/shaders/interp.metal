@@ -30,9 +30,12 @@
 // 4. fill: only holes do work. Each takes the winners of the farthest valid pixel of the nearest
 //    ring (radius 1 to kFillRadius) that has one, else of the first valid pixels along kFillRays
 //    out to kFillReach past the rings, and gathers them at its own place, leaving out texels of
-//    another surface (in that frame the hole's place may be what covered it); with none in reach,
-//    the newest colour at its own place, never black. With kFoundHud it also lays the newest
-//    colour over the HUD found, in every phase;
+//    another surface (in that frame the hole's place may be what covered it). Where neither
+//    frame shows the winner's surface there, it reads each frame where the winner's own move
+//    carries the hole (`revealed`), refusing reads on what covered it; with all refused, it
+//    blends the rays' hits on the farthest surface (`rayBlend`). With none in reach, the colour at
+//    its own place of whichever real frame is farther there, never black. With kFoundHud it also
+//    lays the newest colour over the HUD found, in every phase;
 // 5. composite, with a UI only: only pixels under it do work. The UI is a layer with its own
 //    alpha, or the newest frame with the UI composited over the colour (uiComposited), where the
 //    UI is every pixel that differs from the colour.
@@ -114,6 +117,8 @@ constant int kFillRadius = 4;
 /// How far past kFillRadius a hole looks along kFillRays, in pixels (the model's FILL_REACH says
 /// why), and those directions: both axes and both diagonals, each way, in the model's order.
 constant int kFillReach = 64;
+/// kFillRays before this one are along an axis, the rest diagonal.
+constant int kFillStraight = 4;
 constant int2 kFillRays[8] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
                               int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
 /// Missing vectors: a source pixel whose partner in the other real frame (where its vector
@@ -243,17 +248,21 @@ static bool touchesHud(In hud, In tiles, float x, float y) {
 // The colour of source pixel `winner` at the point its move by the phase (`shift`, as in the
 // landing) carries exactly onto q: Catmull-Rom, or with ownSurface (the fill) bilinear, texels
 // whose depth is not the winner's surface (zw, its depth key as the splat kept it) left out and
-// the rest weighted anew, with none left the winner's own texel. The model's `gather` says why,
-// and does the same in the same order.
-static float4 gather(constant Args& a, In color, In depth, In hud, In hudTiles, bool anyHud, uint winner, float2 shift,
-                     float zw, uint2 q, bool ownSurface) {
+// the rest weighted anew; false with none left. Without ownSurface, a read left with no texel off
+// the HUD takes the winner's own. The model's `gather` says why, and does the same in the same
+// order.
+static bool gather(constant Args& a, In color, In depth, In hud, In hudTiles, bool anyHud, uint winner, float2 shift,
+                   float zw, uint2 q, bool ownSurface, thread float4& c) {
     int wi = int(a.width), hi = int(a.height);
     float x = clamp(float(q.x) - shift.x, 0.0f, float(wi - 1));
     float y = clamp(float(q.y) - shift.y, 0.0f, float(hi - 1));
     // A HUD found in this frame's colour is no part of the scene: a read whose 4x4 touches it would
     // pull the HUD's colour out beside it, so it is bilinear over the 2x2 with the HUD left out.
     bool nearHud = anyHud && touchesHud(hud, hudTiles, x, y);
-    if (!ownSurface && !nearHud) return catmullRom(a, color, x, y);
+    if (!ownSurface && !nearHud) {
+        c = catmullRom(a, color, x, y);
+        return true;
+    }
     // The read is inside the frame, so the pixel at or before it is too; the one after it stops at
     // the last.
     int x0 = int(floor(x)), y0 = int(floor(y));
@@ -273,7 +282,52 @@ static float4 gather(constant Args& a, In color, In depth, In hud, In hudTiles, 
     sum += color.read(t01) * w.z;
     sum += color.read(t11) * w.w;
     float weight = ((w.x + w.y) + w.z) + w.w;
-    return weight > 0 ? sum / weight : color.read(uint2(winner % a.width, winner / a.width));
+    if (weight > 0) {
+        c = sum / weight;
+        return true;
+    }
+    c = color.read(uint2(winner % a.width, winner / a.width));
+    return !ownSurface;
+}
+
+// One frame's read for `revealed` at r: false off the frame, on the HUD found or on a surface nearer
+// than the winner's (zw, by kSurfaceShare: what covered it); else its depth key z, whether that is
+// the winner's surface, and its colour. The model's `revealed_read`.
+static bool revealedRead(constant Args& a, In color, In depth, In hud, In hudTiles, bool anyHud, float2 r, float zw,
+                         thread bool& on, thread float& z, thread float4& c) {
+    if (any(r < 0) || r.x > float(a.width - 1) || r.y > float(a.height - 1)) return false;
+    if (anyHud && touchesHud(hud, hudTiles, r.x, r.y)) return false;
+    z = depthKey(a, depth.read(uint2(r + 0.5f)).r);
+    on = sameSurface(z, zw);
+    if (z < zw && !on) return false;
+    c = catmullRom(a, color, r.x, r.y);
+    return true;
+}
+
+// The fill's colour for q where neither winner's surface shows at its own read (the model's
+// `revealed`): the hole lies where that surface was covered, so each frame is read where the
+// winner's own move carries q, the previous at q + t v and the newest at q - (1 - t) v, v its
+// vector into the previous frame. Of the reads `revealedRead` keeps, one on the winner's surface
+// first, then the farther, the newest among equals; with none, refused, and the winner's own texel.
+static float4 revealed(constant Args& a, thread const Frames& f, uint kc, uint kp, float zc, float zp, uint2 q, float t,
+                       thread bool& refused) {
+    bool hc = kc != kEmpty;
+    uint k = hc ? kc : kp;
+    uint2 at = uint2(k % a.width, k / a.width);
+    float2 v = (hc ? f.curMotion : f.prevMotion).read(at).rg * a.mvScale;
+    float zw = hc ? zc : zp;
+    bool onA = false, onC = false;
+    float zA = 0, zC = 0;
+    float4 cA, cC;
+    bool okA = revealedRead(a, f.prevColor, f.prevDepth, f.prevHud, f.prevHudTiles, f.prevAny, fma(v, float2(t), float2(q)),
+                            zw, onA, zA, cA);
+    bool okC = revealedRead(a, f.curColor, f.curDepth, f.curHud, f.curHudTiles, f.curAny, fma(v, float2(t - 1), float2(q)),
+                            zw, onC, zC, cC);
+    refused = !okA && !okC;
+    if (okA && okC) return (onA != onC ? onA : zA > zC) ? cA : cC;
+    if (okA) return cA;
+    if (okC) return cC;
+    return (hc ? f.curColor : f.prevColor).read(at);
 }
 
 // The newest pixel previous pixel k became, as splat_depth left the chain; kEmpty without prevStep.
@@ -309,20 +363,58 @@ static float2 currentShift(constant Args& a, thread const Frames& f, uint k, flo
 
 // The newest frame's winner kc and the previous frame's kp (kEmpty for a side not taken), at
 // depth keys zc and zp, gathered onto q in phase t (ownSurface as in gather): both blended by t,
-// or the one taken. False with neither.
+// or the one taken; for the fill, the gathers that found the winner's surface, else `revealed`,
+// which may be refused. False with neither.
 static bool keptColour(constant Args& a, thread const Frames& f, device const uint* index, uint kc, uint kp, float zc, float zp,
-                       uint2 q, float t, bool ownSurface, thread float4& c) {
+                       uint2 q, float t, bool ownSurface, thread float4& c, thread bool& refused) {
     bool hc = kc != kEmpty, hp = kp != kEmpty;
     float4 cc, cp;
-    if (hc) cc = gather(a, f.curColor, f.curDepth, f.curHud, f.curHudTiles, f.curAny, kc, currentShift(a, f, kc, t), zc, q, ownSurface);
-    if (hp) cp = gather(a, f.prevColor, f.prevDepth, f.prevHud, f.prevHudTiles, f.prevAny, kp, previousShift(a, f, kp, chainOf(a, index, kp), t), zp, q, ownSurface);
-    if (hc && hp) c = cp + t * (cc - cp);  // HLSL's lerp, as the model does it
-    else if (hp) c = cp;
-    else if (hc) c = cc;
+    bool okc = hc && gather(a, f.curColor, f.curDepth, f.curHud, f.curHudTiles, f.curAny, kc, currentShift(a, f, kc, t), zc, q,
+                            ownSurface, cc);
+    bool okp = hp && gather(a, f.prevColor, f.prevDepth, f.prevHud, f.prevHudTiles, f.prevAny, kp,
+                            previousShift(a, f, kp, chainOf(a, index, kp), t), zp, q, ownSurface, cp);
+    if (okc && okp) c = cp + t * (cc - cp);  // HLSL's lerp, as the model does it
+    else if (okp) c = cp;
+    else if (okc) c = cc;
+    else if (hc || hp) c = revealed(a, f, kc, kp, zc, zp, q, t, refused);
     return hc || hp;
 }
 
 static float4 load(Out o0, Out o1, Out o2, uint i, uint2 q) { return i == 0 ? o0.read(q) : i == 1 ? o1.read(q) : o2.read(q); }
+// A hole whose revealed reads were all refused (the model's `ray_blend`): the resolved colours of
+// the first resolved pixels along kFillRays out to kFillRadius + kFillReach that are the farthest
+// one's surface, weighted by the inverse of their distance (a diagonal step is sqrt 2 long), so no
+// one pixel is drawn out along a ray. Leaves c with none.
+static void rayBlend(constant Args& a, device const float* outDepth, Out o0, Out o1, Out o2, uint i, uint2 q,
+                     thread float4& c) {
+    float hitD[8];
+    int hitS[8];
+    float far = -1;
+    for (int d = 0; d < 8; d++) {
+        hitS[d] = 0;
+        for (int s = 1; s <= kFillRadius + kFillReach; s++) {
+            int2 n = int2(q) + kFillRays[d] * s;
+            if (!inside(a, n)) break;
+            float nd = outDepth[plane(a, i) + lin(a, uint2(n))];
+            if (nd <= kFilled) {
+                hitS[d] = s;
+                hitD[d] = nd;
+                far = max(far, nd);
+                break;
+            }
+        }
+    }
+    float4 sum = 0;
+    float weight = 0;
+    for (int d = 0; d < 8; d++) {
+        if (hitS[d] == 0 || !sameSurface(hitD[d], far)) continue;
+        float w = 1.0f / (float(hitS[d]) * (d >= kFillStraight ? M_SQRT2_F : 1.0f));
+        sum += load(o0, o1, o2, i, uint2(int2(q) + kFillRays[d] * hitS[d])) * w;
+        weight += w;
+    }
+    if (weight > 0) c = sum / weight;
+}
+
 static void store(Out o0, Out o1, Out o2, uint i, uint2 q, float4 c) {
     if (i == 0) o0.write(c, q);
     else if (i == 1) o1.write(c, q);
@@ -829,7 +921,8 @@ kernel void resolve(constant Args& a [[buffer(kArgs)]], device atomic_uint* best
             atomic_store_explicit(&index[oc], ic, memory_order_relaxed);
             atomic_store_explicit(&index[op], ip, memory_order_relaxed);
             float4 c;
-            keptColour(a, f, (device const uint*)index, ic, ip, dc, dp, q, phaseT(a, i), false, c);
+            bool refused = false;  // only the fill's reads are refused
+            keptColour(a, f, (device const uint*)index, ic, ip, dc, dp, q, phaseT(a, i), false, c, refused);
             store(out0, out1, out2, i, q, float4(c.rgb, 1));
         }
         outDepth[plane(a, i) + lin(a, q)] = d;
@@ -882,15 +975,20 @@ kernel void fill(constant Args& a [[buffer(kArgs)]], device const uint* index [[
                         break;
                     }
                 }
-        // With nothing in reach, the newest colour at the hole's own place: never black.
-        float4 c = float4(curColor.read(q).rgb, 1);
+        // With nothing in reach, the colour at the hole's own place of whichever real frame is
+        // farther there (the background; the other may show the object that moved), the newest
+        // among equals: never black.
+        bool prevBehind = depthKey(a, prevDepth.read(q).r) > depthKey(a, curDepth.read(q).r);
+        float4 c = float4((prevBehind ? prevColor.read(q) : curColor.read(q)).rgb, 1);
         if (bestD >= 0) {
             uint n = lin(a, uint2(bestN));
             uint kc = index[plane(a, i * 2) + n], kp = index[plane(a, i * 2 + 1) + n];
             // The winners' depth keys, as the splat kept them (read only where a side was taken).
             float zc = kc != kEmpty ? depthKey(a, curDepth.read(uint2(kc % a.width, kc / a.width)).r) : 0;
             float zp = kp != kEmpty ? depthKey(a, prevDepth.read(uint2(kp % a.width, kp / a.width)).r) : 0;
-            keptColour(a, f, index, kc, kp, zc, zp, q, phaseT(a, i), true, c);
+            bool refused = false;
+            keptColour(a, f, index, kc, kp, zc, zp, q, phaseT(a, i), true, c, refused);
+            if (refused) rayBlend(a, outDepth, out0, out1, out2, i, q, c);
         }
         store(out0, out1, out2, i, q, float4(c.rgb, 1));
     }

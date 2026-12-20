@@ -15,6 +15,9 @@ test_tool = "nextest"
 # and needs Apple's D3DMetal to run at all.
 exclude_globs = ["crates/uniffi-bindgen/**", "crates/cuvee-cpu-shim/**", "crates/cuvee-d3dmetal-shim/**"]
 exclude_re = [
+    # A key equal to the winner's is its own surface, so `nearer` is false
+    # there with `<` or `<=`.
+    ': replace < with <= in nearer$',
     # net::tls::Tls has a Debug only because ureq's Transport requires one.
     # ureq prints it in its own debug logging alone, which Cuvee never turns
     # on, so an empty one cannot be told apart.

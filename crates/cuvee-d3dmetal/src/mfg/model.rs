@@ -30,6 +30,9 @@ const FILL_RADIUS: i32 = 4;
 /// as wide as its step. 64 pixels covers motions parting by a twentieth of
 /// a 1280-pixel-wide frame each frame.
 const FILL_REACH: i32 = 64;
+/// FILL_RAYS before this one are along an axis, the rest diagonal, whose
+/// steps are sqrt 2 long (`kFillStraight`).
+const FILL_STRAIGHT: usize = 4;
 /// The directions a hole looks along past its rings (`kFillRays`): both
 /// axes and both diagonals, each way.
 const FILL_RAYS: [[i32; 2]; 8] = [
@@ -117,8 +120,19 @@ pub enum Source {
     /// nearest ring, or of its rays' first.
     Fill,
     /// fill: a hole with no resolved pixel within reach, which took the
-    /// newest frame's colour at its own place.
-    Newest,
+    /// colour at its own place of whichever real frame is farther there:
+    /// the background, where the other frame shows the object that moved.
+    Behind,
+}
+
+/// What a pixel's winners give it (`keptColour`).
+#[derive(Clone, Copy, Debug)]
+enum Taken {
+    /// Its colour.
+    Colour([f32; 4]),
+    /// A fill whose revealed reads were all refused, with its winner's own
+    /// texel for when nothing else is found.
+    Refused([f32; 4]),
 }
 
 /// One generated phase.
@@ -437,9 +451,10 @@ impl Model<'_> {
     ///
     /// With `own_surface` (a fill) the read is bilinear and leaves out
     /// texels whose depth is not the winner's surface, the rest weighted
-    /// anew; with none left, the winner's own texel. A fill reads a
-    /// neighbour's winner at the hole's place, which in that frame may be
-    /// the surface that covered the hole.
+    /// anew; None with none left. A fill reads a neighbour's winner at the
+    /// hole's place, which in that frame may be the surface that covered
+    /// the hole. Without, a read left with no texel off the HUD takes the
+    /// winner's own.
     fn gather(
         &self,
         from_current: bool,
@@ -447,7 +462,7 @@ impl Model<'_> {
         q: Point,
         t: f32,
         own_surface: bool,
-    ) -> [f32; 4] {
+    ) -> Option<[f32; 4]> {
         let winner = winner as usize;
         let s = self.args.motion_scale;
         let (frame, shift) = if from_current {
@@ -467,7 +482,7 @@ impl Model<'_> {
         let hud = self.found.map(|found| found[usize::from(!from_current)]);
         let near_hud = hud.is_some_and(|hud| self.touches(hud, x, y));
         if !own_surface && !near_hud {
-            return self.catmull_rom(frame, x, y);
+            return Some(self.catmull_rom(frame, x, y));
         }
         // The read is inside the frame, so the pixel at or before it is too;
         // the one after it stops at the last.
@@ -495,10 +510,82 @@ impl Model<'_> {
             }
         }
         if weight > 0.0 {
-            sum.map(|c| c / weight)
+            Some(sum.map(|c| c / weight))
         } else {
-            unorm(frame.colour[winner])
+            (!own_surface).then(|| unorm(frame.colour[winner]))
         }
+    }
+
+    /// The fill's colour for q where neither winner's surface shows at its
+    /// own read (`revealed`): the hole lies where that surface was covered,
+    /// so each frame is read where the winner's own move carries q, the
+    /// previous at q + t v and the newest at q - (1 - t) v, v its vector
+    /// into the previous frame. Of the reads `revealed_read` keeps, one on
+    /// the winner's surface first, then the farther, the newest among
+    /// equals; with none, refused, with the winner's own texel.
+    fn revealed(&self, kept: Kept, q: Point, t: f32) -> Taken {
+        let [kc, kp] = kept;
+        let (from_current, winner) = if kc == EMPTY {
+            (false, kp as usize)
+        } else {
+            (true, kc as usize)
+        };
+        let frame = if from_current {
+            self.current
+        } else {
+            self.previous
+        };
+        let (m, s) = (frame.motion[winner], self.args.motion_scale);
+        let v = [m[0] * s[0], m[1] * s[1]];
+        let zw = self.key(frame.depth[winner]);
+        let at = |along: f32| {
+            [
+                v[0].mul_add(along, q[0] as f32),
+                v[1].mul_add(along, q[1] as f32),
+            ]
+        };
+        let previous = self.revealed_read(false, at(t), zw);
+        let current = self.revealed_read(true, at(t - 1.0), zw);
+        match (previous, current) {
+            (Some((on_p, z_p, c_p)), Some((on_c, z_c, c_c))) => {
+                let take_previous = if on_p == on_c { z_p > z_c } else { on_p };
+                Taken::Colour(if take_previous { c_p } else { c_c })
+            }
+            (Some((.., c)), None) | (None, Some((.., c))) => Taken::Colour(c),
+            (None, None) => Taken::Refused(unorm(frame.colour[winner])),
+        }
+    }
+
+    /// One frame's read for `revealed` at r (`revealedRead`): None off the
+    /// frame, on the HUD found, or on a surface nearer than the winner's
+    /// (key zw, by SURFACE_SHARE), which is what covered it; else whether
+    /// it is the winner's surface, its depth key and its colour.
+    fn revealed_read(
+        &self,
+        from_current: bool,
+        r: [f32; 2],
+        zw: f32,
+    ) -> Option<(bool, f32, [f32; 4])> {
+        let (w, h) = ((self.args.width - 1) as f32, (self.args.height - 1) as f32);
+        if r[0] < 0.0 || r[1] < 0.0 || r[0] > w || r[1] > h {
+            return None;
+        }
+        let hud = self.found.map(|found| found[usize::from(!from_current)]);
+        if hud.is_some_and(|hud| self.touches(hud, r[0], r[1])) {
+            return None;
+        }
+        let frame = if from_current {
+            self.current
+        } else {
+            self.previous
+        };
+        // The kernel's `uint2(r + 0.5f)`: the nearest texel, r being inside.
+        let near = [(r[0] + 0.5) as i32, (r[1] + 0.5) as i32];
+        let z = self.key(frame.depth[self.lin(near)]);
+        if nearer(z, zw) {
+            return None;
+        }
+        Some((same_surface(z, zw), z, self.catmull_rom(frame, r[0], r[1])))
     }
 
     /// Whether any texel of the 4x4 Catmull-Rom reads around (x, y) is HUD.
@@ -545,18 +632,20 @@ impl Model<'_> {
 
     /// The colour of a pixel q that takes `kept`'s winners in phase t: both
     /// blended by t, or the one kept; None with neither. `own_surface` as
-    /// in `gather`.
-    fn kept_colour(&self, kept: Kept, q: Point, t: f32, own_surface: bool) -> Option<[f32; 4]> {
+    /// in `gather`: for a fill, the gathers that found the winner's
+    /// surface, else `revealed`, which may be refused.
+    fn kept_colour(&self, kept: Kept, q: Point, t: f32, own_surface: bool) -> Option<Taken> {
         let [kc, kp] = kept;
-        match (kc != EMPTY, kp != EMPTY) {
-            (true, true) => Some(lerp(
-                self.gather(false, kp, q, t, own_surface),
-                self.gather(true, kc, q, t, own_surface),
-                t,
-            )),
-            (false, true) => Some(self.gather(false, kp, q, t, own_surface)),
-            (true, false) => Some(self.gather(true, kc, q, t, own_surface)),
-            (false, false) => None,
+        let current = (kc != EMPTY)
+            .then(|| self.gather(true, kc, q, t, own_surface))
+            .flatten();
+        let previous = (kp != EMPTY)
+            .then(|| self.gather(false, kp, q, t, own_surface))
+            .flatten();
+        match (previous, current) {
+            (Some(p), Some(c)) => Some(Taken::Colour(lerp(p, c, t))),
+            (Some(c), None) | (None, Some(c)) => Some(Taken::Colour(c)),
+            (None, None) => (kc != EMPTY || kp != EMPTY).then(|| self.revealed(kept, q, t)),
         }
     }
 
@@ -575,7 +664,7 @@ impl Model<'_> {
         for (i, &t) in self.args.t.iter().enumerate() {
             let mut phase = Phase {
                 texels: vec![[0, 0, 0, OPAQUE]; self.pixels()],
-                source: vec![Source::Newest; self.pixels()],
+                source: vec![Source::Behind; self.pixels()],
                 under_ui: vec![false; self.pixels()],
             };
             let mut depth = vec![HOLE; self.pixels()];
@@ -596,7 +685,10 @@ impl Model<'_> {
                 } else {
                     ([ic, EMPTY], dc, Source::Current)
                 };
-                if let Some(c) = self.kept_colour(taken, point, t, false) {
+                // Only a fill's revealed reads are refused.
+                if let Some(Taken::Colour(c) | Taken::Refused(c)) =
+                    self.kept_colour(taken, point, t, false)
+                {
                     phase.texels[q] = store(c);
                 }
                 phase.source[q] = source;
@@ -615,8 +707,8 @@ impl Model<'_> {
     /// order among equals, and reads them by `gather` at its own place. With
     /// none, the farthest of the first resolved pixels along FILL_RAYS, out
     /// to FILL_REACH past the rings, the first ray among equals; with none of
-    /// those either, the newest frame's colour at its own place. A hole is
-    /// never left black.
+    /// those either, the colour at its own place of whichever real frame is
+    /// farther there, the newest among equals. A hole is never left black.
     fn fill(&self, phase: &mut Phase, depth: &[f32], kept: &[Kept], t: f32) {
         for q in self.points() {
             let at = self.lin(q);
@@ -670,13 +762,69 @@ impl Model<'_> {
             let colour = (best_depth >= 0.0)
                 .then(|| self.kept_colour(kept[best], q, t, true))
                 .flatten();
+            let colour = match colour {
+                Some(Taken::Colour(c)) => Some(c),
+                Some(Taken::Refused(own)) => {
+                    Some(self.ray_blend(&phase.texels, depth, q).unwrap_or(own))
+                }
+                None => None,
+            };
             (phase.texels[at], phase.source[at]) = if let Some(c) = colour {
                 (store(c), Source::Fill)
             } else {
-                let [r, g, b, _] = self.current.colour[at];
-                ([r, g, b, OPAQUE], Source::Newest)
+                let behind = if self.key(self.previous.depth[at]) > self.key(self.current.depth[at])
+                {
+                    self.previous
+                } else {
+                    self.current
+                };
+                let [r, g, b, _] = behind.colour[at];
+                ([r, g, b, OPAQUE], Source::Behind)
             };
         }
+    }
+
+    /// A hole whose revealed reads were all refused (`rayBlend`): the
+    /// resolved colours (`texels`) of the first resolved pixels along
+    /// FILL_RAYS out to FILL_RADIUS + FILL_REACH that are the farthest
+    /// one's surface, weighted by the inverse of their distance, so that no
+    /// one pixel is drawn out along a ray. None with none.
+    fn ray_blend(&self, texels: &[[u8; 4]], depth: &[f32], q: Point) -> Option<[f32; 4]> {
+        let mut hits = [None; FILL_RAYS.len()];
+        let mut far = NONE;
+        for ([dx, dy], hit) in FILL_RAYS.into_iter().zip(&mut hits) {
+            for s in 1..=FILL_RADIUS + FILL_REACH {
+                let n = offset(q, dx * s, dy * s);
+                if !self.inside(n) {
+                    break;
+                }
+                let nd = depth[self.lin(n)];
+                if nd <= FILLED {
+                    *hit = Some((s, nd, self.lin(n)));
+                    far = far.max(nd);
+                    break;
+                }
+            }
+        }
+        let mut sum = [0.0f32; 4];
+        let mut weight = 0.0f32;
+        for (d, hit) in hits.into_iter().enumerate() {
+            let Some((s, nd, n)) = hit else { continue };
+            if !same_surface(nd, far) {
+                continue;
+            }
+            let step = if d < FILL_STRAIGHT {
+                1.0
+            } else {
+                std::f32::consts::SQRT_2
+            };
+            let w = 1.0 / (s as f32 * step);
+            for (acc, c) in sum.iter_mut().zip(unorm(texels[n])) {
+                *acc += c * w;
+            }
+            weight += w;
+        }
+        (weight > 0.0).then(|| sum.map(|c| c / weight))
     }
 }
 
@@ -711,6 +859,12 @@ fn composite(phase: &mut Phase, ui: Ui<'_>, colour: &[[u8; 4]]) {
         *texel = store(lerp(unorm(*texel), unorm(*u), alpha));
         *under = true;
     }
+}
+
+/// Whether depth key `z` is a surface nearer than key `zw`'s, beyond
+/// SURFACE_SHARE (`revealedRead`'s test).
+fn nearer(z: f32, zw: f32) -> bool {
+    z < zw && !same_surface(z, zw)
 }
 
 /// Whether depth keys `a` and `b` lie within SURFACE_SHARE of each other's
@@ -769,11 +923,12 @@ mod tests {
     const H: u32 = 5;
     const FAR: f32 = 0.9;
     const NEAR: f32 = 0.3;
-    /// Depth of pixels that fly off the screen in the fill tests: another
-    /// surface than FAR's, so that a hole's gather leaves them out and reads
-    /// its winner's own texel, and nearer, so that a sample kept at FAR in
-    /// one frame does not count as missing from the other.
-    const GONE: f32 = 0.8;
+    /// Depth of pixels that fly off the screen in the fill tests: nearer
+    /// than NEAR and FAR and another surface than either, so that a hole's
+    /// gather leaves them out, its revealed reads land on them and are
+    /// refused, and it takes its winner's own texel; and a sample kept at
+    /// NEAR or FAR in one frame does not count as missing from the other.
+    const GONE: f32 = 0.1;
 
     /// A frame of one colour at one depth, with no motion.
     fn flat(colour: [u8; 4], depth: f32) -> Frame {
@@ -964,7 +1119,7 @@ mod tests {
         }
         assert_eq!(
             (p.texels[at(8, 0)], p.source[at(8, 0)]),
-            ([5, 6, 7, 255], Source::Newest)
+            ([5, 6, 7, 255], Source::Behind)
         );
     }
 
@@ -1018,6 +1173,332 @@ mod tests {
         }
     }
 
+    /// The one pixel of a 1x1 picture whose sample flies off the screen in
+    /// both frames, with the previous frame's depth `previous` (colour 10)
+    /// and the newest's `newest` (colour 90), the depth reversed if
+    /// `inverted`.
+    fn alone(previous: f32, newest: f32, inverted: bool) -> ([u8; 4], Source) {
+        let frame = |c: u8, depth: f32| Frame {
+            colour: vec![[c, c, c, 255]],
+            depth: vec![depth],
+            motion: vec![[-2.0, 0.0]],
+        };
+        let args = Args {
+            width: 1,
+            height: 1,
+            depth_inverted: inverted,
+            ..args(&[0.5])
+        };
+        let p = generate(&frame(10, previous), &frame(90, newest), None, &args).swap_remove(0);
+        (p.texels[0], p.source[0])
+    }
+
+    #[test]
+    fn a_hole_out_of_reach_takes_the_previous_frame_where_it_is_farther() {
+        // Leading side: the newest frame shows the object that arrived.
+        assert_eq!(alone(FAR, NEAR, false), ([10, 10, 10, 255], Source::Behind));
+    }
+
+    #[test]
+    fn a_hole_out_of_reach_takes_the_newest_frame_where_it_is_farther() {
+        // Trailing side: the previous frame shows the object that left.
+        assert_eq!(alone(NEAR, FAR, false), ([90, 90, 90, 255], Source::Behind));
+        // Among equals, the newest.
+        assert_eq!(alone(FAR, FAR, false), ([90, 90, 90, 255], Source::Behind));
+    }
+
+    #[test]
+    fn a_hole_s_farther_frame_is_judged_by_depth_key() {
+        // Reverse-Z: the larger depth is the nearer.
+        assert_eq!(alone(NEAR, FAR, true).0, [10, 10, 10, 255]);
+        assert_eq!(alone(FAR, NEAR, true).0, [90, 90, 90, 255]);
+    }
+
+    /// One `revealed` case at phase 0.5 in a `size` picture, its winner
+    /// pixel (0, 0) (colour 77, depth FAR, vector `v` into the previous
+    /// frame, scaled by `scale`) of the newest frame, or of the previous
+    /// one with `from_previous`. The previous frame is colour 20 and the
+    /// newest 200, both FAR but at the `depths` each lists. Returns the red
+    /// of the hole's colour and whether it was refused; `hud` is the HUD
+    /// found in the newest frame.
+    struct Reveal<'a> {
+        size: [u32; 2],
+        hole: Point,
+        v: [f32; 2],
+        scale: [f32; 2],
+        previous: &'a [(Point, f32)],
+        current: &'a [(Point, f32)],
+        from_previous: bool,
+        hud: Option<Point>,
+    }
+
+    impl Reveal<'_> {
+        fn red(&self) -> (u8, bool) {
+            let [w, h] = self.size;
+            let n = (w * h) as usize;
+            let lin = |p: Point| (p[1] * w as i32 + p[0]) as usize;
+            let frame = |c: u8, depths: &[(Point, f32)]| {
+                let mut f = Frame {
+                    colour: vec![[c, c, c, 255]; n],
+                    depth: vec![FAR; n],
+                    motion: vec![[0.0, 0.0]; n],
+                };
+                for &(p, d) in depths {
+                    f.depth[lin(p)] = d;
+                }
+                f
+            };
+            let mut previous = frame(20, self.previous);
+            let mut current = frame(200, self.current);
+            let winner = if self.from_previous {
+                &mut previous
+            } else {
+                &mut current
+            };
+            winner.colour[0] = [77, 77, 77, 255];
+            winner.depth[0] = FAR;
+            winner.motion[0] = self.v;
+            let args = Args {
+                width: w,
+                height: h,
+                motion_scale: self.scale,
+                ..args(&[0.5])
+            };
+            let kept = if self.from_previous {
+                [EMPTY, 0]
+            } else {
+                [0, EMPTY]
+            };
+            let mut hud = vec![false; n];
+            let none = vec![false; n];
+            if let Some(p) = self.hud {
+                hud[lin(p)] = true;
+            }
+            let mut model = Model::new(&args, &previous, &current);
+            if self.hud.is_some() {
+                model.found = Some([&hud, &none]);
+            }
+            match model.revealed(kept, self.hole, 0.5) {
+                Taken::Colour(c) => (store(c)[0], false),
+                Taken::Refused(c) => (store(c)[0], true),
+            }
+        }
+    }
+
+    /// `Reveal` for hole 6 of a 9x1 row and a sideways vector `v`: the
+    /// previous frame is read at 6 + v / 2, its depth there `a`; the newest
+    /// at 6 - v / 2, its depth there `c`.
+    fn revealed_red(v: f32, a: f32, c: f32, from_previous: bool) -> (u8, bool) {
+        const HOLE: i32 = 6;
+        // The texel a read at r lands on, where it is on the row.
+        let at = |r: f32, depth: f32| (0.0..=8.0).contains(&r).then_some(([r as i32, 0], depth));
+        let (ra, rc) = (HOLE as f32 + v / 2.0, HOLE as f32 - v / 2.0);
+        let previous: Vec<_> = at(ra, a).into_iter().collect();
+        let current: Vec<_> = at(rc, c).into_iter().collect();
+        Reveal {
+            size: [9, 1],
+            hole: [HOLE, 0],
+            v: [v, 0.0],
+            scale: [1.0, 1.0],
+            previous: &previous,
+            current: &current,
+            from_previous,
+            hud: None,
+        }
+        .red()
+    }
+
+    /// Farther than FAR and another surface: what a winner's cover hid.
+    const BEYOND: f32 = 0.95;
+    /// Farther than BEYOND and another surface.
+    const BEYOND_MORE: f32 = 0.97;
+
+    #[test]
+    fn a_revealed_read_on_the_frame_s_first_or_last_texel_is_kept() {
+        // v 12: the newest frame's read at 0, the winner's own texel (77),
+        // kept; v -4: at 8. Both on the winner's surface, the previous
+        // frame's farther.
+        assert_eq!(revealed_red(12.0, BEYOND, FAR, false), (77, false));
+        assert_eq!(revealed_red(-4.0, BEYOND, FAR, false), (200, false));
+        // v 14: the newest frame's read at -1, the previous's at 13.
+        assert_eq!(revealed_red(14.0, BEYOND, FAR, false), (77, true));
+    }
+
+    #[test]
+    fn a_revealed_read_off_the_top_or_bottom_is_refused() {
+        // A 1x9 column, hole 6, vertical vectors: the newest frame's read
+        // at 0 is kept, at -1 refused; at 8 kept, at 9 refused.
+        let case = |v: f32, c: f32| {
+            let rc = 6.0 - v / 2.0;
+            let current = [([0, rc as i32], c)];
+            Reveal {
+                size: [1, 9],
+                hole: [0, 6],
+                v: [0.0, v],
+                scale: [1.0, 1.0],
+                previous: &[],
+                current: if (0.0..=8.0).contains(&rc) {
+                    &current
+                } else {
+                    &[]
+                },
+                from_previous: false,
+                hud: None,
+            }
+            .red()
+        };
+        // The newest frame's reads are FAR, the winner's surface, and at 0
+        // the winner's own texel (77). The previous frame's are off the
+        // column but for v -6, at 3, FAR: kept when the newest's is off.
+        assert_eq!(case(12.0, FAR), (77, false));
+        assert_eq!(case(14.0, FAR), (77, true));
+        assert_eq!(case(-4.0, FAR), (200, false));
+        assert_eq!(case(-6.0, FAR), (20, false));
+    }
+
+    #[test]
+    fn revealed_reads_follow_the_vector_as_motion_scale_scales_it() {
+        // A vector of 1 scaled by 2 reads where a vector of 2 does: the
+        // previous frame 1 past the hole, the newest 1 before it; along
+        // either axis.
+        for (size, hole, v, scale, before, past) in [
+            ([9, 1], [6, 0], [1.0, 0.0], [2.0, 1.0], [5, 0], [7, 0]),
+            ([1, 9], [0, 6], [0.0, 1.0], [1.0, 2.0], [0, 5], [0, 7]),
+        ] {
+            let case = |a: f32, c: f32| {
+                Reveal {
+                    size,
+                    hole,
+                    v,
+                    scale,
+                    previous: &[(past, a)],
+                    current: &[(before, c)],
+                    from_previous: false,
+                    hud: None,
+                }
+                .red()
+            };
+            assert_eq!(case(FAR, BEYOND), (20, false), "{size:?}");
+            assert_eq!(case(BEYOND, FAR), (200, false), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn a_revealed_read_s_depth_is_its_nearest_texel_s() {
+        // v 6.8: the newest frame read at 2.6, whose nearest texel is 3
+        // (BEYOND, farther); 2 is NEAR and would refuse it. The previous
+        // frame's read is off the row.
+        let case = Reveal {
+            size: [9, 1],
+            hole: [6, 0],
+            v: [6.8, 0.0],
+            scale: [1.0, 1.0],
+            previous: &[],
+            current: &[([2, 0], NEAR), ([3, 0], BEYOND)],
+            from_previous: false,
+            hud: None,
+        };
+        assert!(!case.red().1);
+        // Nearest 2 at 2.4 (v 7.2): refused.
+        assert!(
+            Reveal {
+                v: [7.2, 0.0],
+                ..case
+            }
+            .red()
+            .1
+        );
+    }
+
+    #[test]
+    fn a_revealed_read_on_the_hud_found_in_its_frame_is_refused() {
+        // v 2: the newest frame's read at 5 is the winner's surface and
+        // would go first; the HUD found there in the newest frame refuses
+        // it for the previous frame's, at 7.
+        let case = Reveal {
+            size: [9, 1],
+            hole: [6, 0],
+            v: [2.0, 0.0],
+            scale: [1.0, 1.0],
+            previous: &[([7, 0], BEYOND)],
+            current: &[],
+            from_previous: false,
+            hud: Some([5, 0]),
+        };
+        assert_eq!(case.red(), (20, false));
+        // A HUD in the newest frame away from both reads changes nothing.
+        assert_eq!(
+            Reveal {
+                hud: Some([0, 0]),
+                ..case
+            }
+            .red(),
+            (200, false)
+        );
+    }
+
+    #[test]
+    fn a_hole_whose_winner_is_the_previous_frame_s_alone_still_reveals() {
+        // (3, 2) kept in the previous frame only; the hole (4, 2) beside it
+        // finds its reads refused and blends its one ray hit.
+        let (previous, current) = emptied(&[(3, 2, 70)], false);
+        let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
+        assert_eq!(p.texels[at(4, 2)], [70, 70, 70, 255]);
+    }
+
+    #[test]
+    fn a_refused_hole_blends_no_hit_past_its_reach() {
+        // (4, 1) of a 75x3 row: (0, 1) 4 away; (73, 1) 69 away, one past
+        // FILL_RADIUS + FILL_REACH, is not blended.
+        const WIDE: u32 = 75;
+        let p = holes(WIDE, 3, &[(0, 1, 10, FAR), (73, 1, 90, FAR)], 5);
+        assert_eq!(p.texels[WIDE as usize + 4], [10, 10, 10, 255]);
+    }
+
+    #[test]
+    fn a_revealed_read_off_the_frame_is_refused() {
+        // v 6: the previous frame's read, at 9, is off the row; clamped it
+        // would be FAR, the winner's surface. The newest's, at 3, is kept.
+        assert_eq!(revealed_red(6.0, FAR, BEYOND, false), (200, false));
+        // v -6: the newest frame's, at 9, is off; the previous's is kept.
+        assert_eq!(revealed_red(-6.0, BEYOND, FAR, false), (20, false));
+    }
+
+    #[test]
+    fn a_revealed_read_on_the_winner_s_surface_goes_first() {
+        assert_eq!(revealed_red(2.0, FAR, BEYOND, false), (20, false));
+        assert_eq!(revealed_red(2.0, BEYOND, FAR, false), (200, false));
+    }
+
+    #[test]
+    fn revealed_reads_off_the_winner_s_surface_take_the_farther() {
+        assert_eq!(revealed_red(2.0, BEYOND, BEYOND_MORE, false), (200, false));
+        assert_eq!(revealed_red(2.0, BEYOND_MORE, BEYOND, false), (20, false));
+        // Among equals, the newest.
+        assert_eq!(revealed_red(2.0, BEYOND, BEYOND, false), (200, false));
+    }
+
+    #[test]
+    fn a_revealed_read_on_a_nearer_surface_is_refused() {
+        // The previous frame's read lands on what covered the winner, NEAR:
+        // refused for the newest's, though that one is off the winner's
+        // surface.
+        assert_eq!(revealed_red(2.0, NEAR, BEYOND, false), (200, false));
+        assert_eq!(revealed_red(2.0, BEYOND, NEAR, false), (20, false));
+        // The newest's off the row: the winner's own texel, not the cover.
+        assert_eq!(revealed_red(-6.0, NEAR, FAR, false), (77, true));
+        assert_eq!(revealed_red(6.0, FAR, NEAR, false), (77, true));
+    }
+
+    #[test]
+    fn a_previous_winner_s_revealed_reads_follow_its_own_vector() {
+        // Pixel 0 of the previous frame, vector 2: the reads at 7 and 5.
+        assert_eq!(revealed_red(2.0, FAR, BEYOND, true), (20, false));
+        assert_eq!(revealed_red(2.0, BEYOND, FAR, true), (200, false));
+        // Both refused: its own texel, in the previous frame.
+        assert_eq!(revealed_red(2.0, NEAR, NEAR, true), (77, true));
+    }
+
     #[test]
     fn a_hole_s_rays_reach_fill_reach_past_its_rings() {
         // A row; (0, 1) the only resolved pixel. The hole FILL_RADIUS +
@@ -1033,27 +1514,47 @@ mod tests {
         );
         assert_eq!(
             (p.texels[at(reach + 1)], p.source[at(reach + 1)]),
-            ([5, 5, 5, 255], Source::Newest)
+            ([5, 5, 5, 255], Source::Behind)
         );
+    }
+
+    #[test]
+    fn a_refused_hole_blends_its_rays_hits_by_inverse_distance() {
+        // (4, 1) of a 13x3 row: (0, 1) at 4 (colour 10) and (12, 1) at 8
+        // (colour 90), both FAR. Its reads are refused (what flew off is
+        // nearer), so it blends them by 1 / 4 and 1 / 8.
+        let p = holes(13, 3, &[(0, 1, 10, FAR), (12, 1, 90, FAR)], 5);
+        assert_eq!(p.texels[13 + 4], [37, 37, 37, 255]);
+    }
+
+    #[test]
+    fn a_refused_hole_s_diagonal_hits_are_sqrt_2_farther() {
+        // (4, 4) of a 9x9 picture: (8, 4) 4 steps right (colour 10) and
+        // (8, 8) 4 diagonal steps away (colour 90), 4 sqrt 2 long.
+        let p = holes(9, 9, &[(8, 4, 10, FAR), (8, 8, 90, FAR)], 5);
+        assert_eq!(p.texels[9 * 4 + 4], [43, 43, 43, 255]);
     }
 
     #[test]
     fn a_hole_s_rays_take_the_farthest_first_hit() {
         // A 13x3 row, every sample flown off but (0, 1) and (12, 1): the
         // hole at (6, 1) is 6 from each, past every ring; its rays along
-        // the row meet both, and it takes the farther, the first ray's
-        // (rightwards) when they are as far.
+        // the row meet both, and it takes the farther. Its revealed reads
+        // are refused, so its colour is the blend of the hits on the
+        // farthest surface: the farther alone, or both, as far, evenly.
         let hit = |depths: [f32; 2]| {
             let p = holes(13, 3, &[(0, 1, 10, depths[0]), (12, 1, 90, depths[1])], 5);
             (p.texels[13 + 6], p.source[13 + 6])
         };
         assert_eq!(hit([FAR, NEAR]), ([10, 10, 10, 255], Source::Fill));
         assert_eq!(hit([NEAR, FAR]), ([90, 90, 90, 255], Source::Fill));
-        assert_eq!(hit([FAR, FAR]), ([90, 90, 90, 255], Source::Fill));
+        assert_eq!(hit([FAR, FAR]), ([50, 50, 50, 255], Source::Fill));
         // A ring's pixel, however near, ends the search before any ray:
-        // (5, 1) at depth 0 beside the hole.
+        // (5, 1) at depth 0 beside the hole. Nothing is nearer than it, so
+        // its revealed reads are kept: the newest frame's 5 at the hole.
+        // (12, 1)'s would be refused, leaving its own 90.
         let p = holes(13, 3, &[(5, 1, 30, 0.0), (12, 1, 90, FAR)], 5);
-        assert_eq!(p.texels[13 + 6], [30, 30, 30, 255]);
+        assert_eq!(p.texels[13 + 6], [5, 5, 5, 255]);
     }
 
     #[test]
@@ -1061,12 +1562,15 @@ mod tests {
         // (3, 2), next to the hole at (4, 2), is at depth 0, the nearest
         // there is; (1, 2), three rings out, is far. The first ring that
         // has any resolved pixel decides, however near that pixel is.
+        // Nothing is nearer than (3, 2), so its revealed reads are kept:
+        // the newest frame's 0 at the hole; (1, 2)'s would be refused,
+        // leaving its own 90.
         let (previous, mut current) = emptied(&[(3, 2, 70), (1, 2, 90)], true);
         current.depth[at(3, 2)] = 0.0;
         let p = &generate(&previous, &current, None, &args(&[0.75]))[0];
         assert_eq!(
             (p.texels[at(4, 2)], p.source[at(4, 2)]),
-            ([70, 70, 70, 255], Source::Fill)
+            ([0, 0, 0, 255], Source::Fill)
         );
     }
 
@@ -1591,20 +2095,14 @@ mod tests {
 
     #[test]
     fn equal_fill_candidates_take_the_first_in_row_order() {
-        let mut previous = flat([0, 0, 0, 255], GONE);
-        let mut current = flat([0, 0, 0, 255], GONE);
-        for frame in [&mut previous, &mut current] {
-            frame.motion = vec![[-30.0, 0.0]; (W * H) as usize];
-        }
-        for (x, y, c) in [(4, 1, 70u8), (4, 3, 90u8)] {
-            current.motion[at(x, y)] = [0.0, 0.0];
-            current.colour[at(x, y)] = [c, c, c, 255];
-            current.depth[at(x, y)] = FAR;
-        }
+        // Candidates in ring 2 off every ray from the hole at (4, 2): its
+        // revealed reads are refused and its rays find nothing, so it takes
+        // its winner's own texel, which shows which one won.
+        let (previous, current) = emptied(&[(6, 3, 90), (6, 1, 70)], true);
         let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
         assert_eq!(p.texels[at(4, 2)], [70, 70, 70, 255]);
         // Within a row, the leftmost.
-        let (previous, current) = emptied(&[(5, 2, 90), (3, 2, 70)], true);
+        let (previous, current) = emptied(&[(6, 3, 90), (2, 3, 70)], true);
         let p = &generate(&previous, &current, None, &args(&[0.5]))[0];
         assert_eq!(p.texels[at(4, 2)], [70, 70, 70, 255]);
     }

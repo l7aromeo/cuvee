@@ -65,6 +65,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 enum Picture {
     Scene(Scene),
     Rules,
+    /// [`reveal`]: the fill's reads where a winner's surface was covered.
+    Reveal,
     Hud,
     /// The HUD picture until its HUD is found, then the camera stops and the
     /// HUD stays a little, then it goes while the camera is still.
@@ -79,6 +81,7 @@ impl Picture {
         match self {
             Self::Scene(scene) => scene.name(),
             Self::Rules => "rules",
+            Self::Reveal => "reveal",
             Self::Hud => "HUD in the colour",
             Self::HudGone => "HUD that goes under a still camera",
             Self::HudBlink => "HUD that blinks",
@@ -89,6 +92,7 @@ impl Picture {
         match self {
             Self::Scene(scene) => scene.frame(width, height, k),
             Self::Rules => rules(width, height, k),
+            Self::Reveal => reveal(width, height, k),
             Self::Hud => hud(width, height, k),
             Self::HudGone => hud_gone(width, height, k),
             Self::HudBlink => hud_blink(width, height, k),
@@ -99,7 +103,7 @@ impl Picture {
         match self {
             Self::Scene(scene) => scene.ui(width, height),
             Self::Rules => Some(rules_ui(width, height)),
-            Self::Hud | Self::HudGone | Self::HudBlink => None,
+            Self::Reveal | Self::Hud | Self::HudGone | Self::HudBlink => None,
         }
     }
 }
@@ -158,6 +162,61 @@ fn rules(width: u32, height: u32, k: u32) -> SceneFrame {
             frame
                 .motion
                 .push(if away { [AWAY, 0.0] } else { [0.0, 0.0] });
+        }
+    }
+    frame
+}
+
+/// How far the reveal picture's background pans left each frame, in pixels.
+const REVEAL_PAN: u32 = 4;
+/// Depth of the reveal picture's background.
+const REVEAL_GROUND: f32 = 0.5;
+/// Depth of the reveal picture's step: the background's surface by the
+/// model's 5 % share of distance, another by the gather's DEPTH_TOLERANCE.
+const REVEAL_STEP: f32 = 0.51;
+/// The reveal picture's patches that leave the screen in every frame, each
+/// as columns, rows and depth: one on the left edge and farther than the
+/// background, where a hole's reads find it (kept) or leave the frame; the
+/// step beside it, where a hole's previous-frame read is the winner's
+/// surface and its newest-frame read the farther patch; and one inside and
+/// nearer, where the reads find it and are refused.
+const REVEAL_PATCHES: [(std::ops::Range<u32>, std::ops::Range<u32>, f32); 3] = [
+    (0..40, 40..120, 0.9),
+    (40..80, 40..120, REVEAL_STEP),
+    (200..260, 150..230, 0.2),
+];
+
+/// A picture for the fill's revealed reads: a background panning left by
+/// REVEAL_PAN, its vectors saying so and its colour moving with it, and
+/// REVEAL_PATCHES whose pixels leave the screen in both frames. The holes
+/// they leave take winners of the panning background, whose surface is
+/// covered at their own reads, so the fill reads each frame where the pan
+/// carries the hole.
+fn reveal(width: u32, height: u32, k: u32) -> SceneFrame {
+    let mut frame = SceneFrame::default();
+    for y in 0..height {
+        for x in 0..width {
+            let patch = REVEAL_PATCHES
+                .iter()
+                .find(|(columns, rows, _)| columns.contains(&x) && rows.contains(&y));
+            let (colour, depth, motion) = match patch {
+                Some((_, _, depth)) => {
+                    let shade = (60 + 40 * k + y % 32) as u8;
+                    ([shade, 30, 255 - shade, 255], *depth, [AWAY, 0.0])
+                }
+                None => {
+                    let u = x + k * REVEAL_PAN;
+                    let shade = (u % 64 * 3 + y % 7) as u8;
+                    (
+                        [shade, (y % 128) as u8 + 64, 255 - shade, 255],
+                        REVEAL_GROUND,
+                        [REVEAL_PAN as f32, 0.0],
+                    )
+                }
+            };
+            frame.colour.push(colour);
+            frame.depth.push(depth);
+            frame.motion.push(motion);
         }
     }
     frame
@@ -744,6 +803,7 @@ fn cases() -> Vec<Case> {
         frames: HUD_STOP + HUD_HELD + 5,
         ..plain(Picture::HudGone, SIZES[1])
     });
+    cases.push(plain(Picture::Reveal, SIZES[0]));
     cases
 }
 
@@ -1485,6 +1545,7 @@ fn every_scene_and_size_is_checked() {
     }
     assert!(cases.iter().any(|c| c.inverted && c.motion_scale != 1.0));
     assert!(cases.iter().any(|c| c.half_motion));
+    assert!(cases.iter().any(|c| c.scene == Picture::Reveal));
     assert!(cases.iter().any(|c| c.composited_ui));
     for depth in [
         format::DEPTH16_UNORM,

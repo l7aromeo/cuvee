@@ -802,12 +802,12 @@ mod tests {
         model.found = Some([&hud, &none]);
         assert_eq!(
             model.gather(true, at(9, 5) as u32, [9, 5], 0.5, false),
-            grey
+            Some(grey)
         );
         model.found = Some([&none, &hud]);
         assert_ne!(
             model.gather(true, at(9, 5) as u32, [9, 5], 0.5, false),
-            grey
+            Some(grey)
         );
     }
 
