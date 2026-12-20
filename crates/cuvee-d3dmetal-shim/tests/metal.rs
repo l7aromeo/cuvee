@@ -1718,6 +1718,155 @@ fn a_first_phase_written_into_the_output_is_the_one_copied() {
     }
 }
 
+/// The sizes a game hands the generator: its output, its colour, its depth
+/// and vectors, and whether it composites a UI over the output.
+#[derive(Clone, Copy, Debug)]
+struct Sizes {
+    output: (u32, u32),
+    colour: (u32, u32),
+    render: (u32, u32),
+    ui: bool,
+}
+
+/// The textures a game hands for some [`Sizes`], in D3DMetal's formats, and
+/// a residency set for them.
+struct Handed {
+    colour: Object<dyn MTLTexture>,
+    depth: Object<dyn MTLTexture>,
+    motion: Object<dyn MTLTexture>,
+    ui: Option<Object<dyn MTLTexture>>,
+    output: Object<dyn MTLTexture>,
+    residency: Retained<ProtocolObject<dyn MTLResidencySet>>,
+}
+
+impl Handed {
+    fn new(gpu: &Gpu, sizes: Sizes) -> Result<Self> {
+        let colours = format::RGB10A2_UNORM;
+        let writable = MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite;
+        let handed = Self {
+            colour: gpu.texture(sizes.colour, colours)?,
+            depth: gpu.texture(sizes.render, format::DEPTH32_FLOAT_STENCIL8)?,
+            motion: gpu.texture(sizes.render, format::RG16_FLOAT)?,
+            ui: sizes
+                .ui
+                .then(|| gpu.texture(sizes.output, colours))
+                .transpose()?,
+            output: gpu.texture_for(sizes.output, colours, writable)?,
+            residency: gpu
+                .device
+                .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
+                .map_err(|e| e.to_string())?,
+        };
+        for texture in [
+            &handed.colour,
+            &handed.depth,
+            &handed.motion,
+            &handed.output,
+        ]
+        .into_iter()
+        .chain(&handed.ui)
+        {
+            handed
+                .residency
+                .addAllocation(ProtocolObject::from_ref(&**texture));
+        }
+        handed.residency.commit();
+        Ok(handed)
+    }
+
+    fn frame(&self) -> Frame<'_> {
+        Frame {
+            colour: &self.colour,
+            depth: &self.depth,
+            motion: &self.motion,
+            ui: self.ui.as_deref(),
+            output: &self.output,
+            motion_scale: (1.0, 1.0),
+            jitter: (0.0, 0.0),
+            depth_inverted: true,
+            ui_composited: true,
+        }
+    }
+}
+
+/// A generator for what `handed` holds, past its first frame, which makes
+/// the kept UI where there is one.
+fn first_frame(gpu: &mut Gpu, kernels: Kernels, handed: &Handed) -> Result<Generator> {
+    let frame = handed.frame();
+    let mut generator =
+        Generator::new(&gpu.device, kernels, &frame).map_err(|e| format!("{e:?}"))?;
+    let encoder = gpu.begin(&[generator.residency(), &handed.residency])?;
+    let encoded = generator
+        .generate(&encoder, &frame, &TWO_X)
+        .map(|_| ())
+        .map_err(|e| format!("{e:?}").into());
+    gpu.finish(&encoder, encoded)?;
+    Ok(generator)
+}
+
+#[test]
+fn a_replaced_generator_frees_its_memory() {
+    /// Times the shapes are gone through: memory a generator kept would
+    /// grow with each.
+    const ROUNDS: usize = 3;
+    /// Least share in a hundred of what the generator says it owns that the
+    /// device must count as held: the device packs its smallest textures
+    /// into pages they would each round up to alone.
+    const COUNTED: usize = 99;
+    let Some(mut gpu) = Gpu::open() else {
+        eprintln!("skipped: this Mac's GPU has no Metal 4");
+        return;
+    };
+    let kernels = Kernels::new(&gpu.device).unwrap();
+    // As a game changes resolution or scaling: the colour at the output's
+    // size, then scaled to it with a UI, at two sizes.
+    let shapes = [
+        Sizes {
+            output: (640, 360),
+            colour: (640, 360),
+            render: (640, 360),
+            ui: false,
+        },
+        Sizes {
+            output: (711, 400),
+            colour: (640, 360),
+            render: (372, 209),
+            ui: true,
+        },
+        Sizes {
+            output: (1280, 720),
+            colour: (1152, 648),
+            render: (669, 376),
+            ui: true,
+        },
+    ];
+    let handed: Vec<Handed> = shapes
+        .iter()
+        .map(|s| Handed::new(&gpu, *s).unwrap())
+        .collect();
+    // Once first, so that what the queue keeps for itself is counted in
+    // the start.
+    drop(first_frame(&mut gpu, kernels.clone(), &handed[0]).unwrap());
+    let start = gpu.device.currentAllocatedSize();
+    for _ in 0..ROUNDS {
+        for (sizes, handed) in shapes.iter().zip(&handed) {
+            let generator = first_frame(&mut gpu, kernels.clone(), handed).unwrap();
+            let held = gpu.device.currentAllocatedSize() - start;
+            let owns = generator.allocated();
+            assert!(
+                owns > 0 && held * 100 >= owns * COUNTED && held <= owns,
+                "{sizes:?}: owns {owns} bytes, the device holds {held}"
+            );
+            drop(generator);
+            assert_eq!(
+                gpu.device.currentAllocatedSize(),
+                start,
+                "{sizes:?}: memory left after the generator went"
+            );
+        }
+    }
+}
+
 #[test]
 fn bytes_within_one_match_and_others_are_named() {
     let phase = Phase {

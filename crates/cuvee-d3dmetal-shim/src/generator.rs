@@ -652,6 +652,28 @@ impl Generator {
         &self.residency
     }
 
+    /// Bytes of GPU memory the generator's own textures and buffers take.
+    #[cfg(test)]
+    #[allow(
+        dead_code,
+        reason = "for tests/metal.rs, which builds the generator on its own; the library's tests do not call it"
+    )]
+    pub(crate) fn allocated(&self) -> usize {
+        use objc2_metal::MTLResource as _;
+        let textures = self
+            .previous
+            .iter()
+            .chain(&self.depth)
+            .chain(&self.motion)
+            .chain(&self.phases)
+            .chain(self.scenes.iter().flatten())
+            .chain(&self.hud)
+            .chain(self.ui.iter().flatten());
+        let buffers = self.planes.iter().chain([&self.args, &self.hud_lists]);
+        textures.map(|t| t.allocatedSize()).sum::<usize>()
+            + buffers.map(|b| b.allocatedSize()).sum::<usize>()
+    }
+
     /// The HUD finder's lists once the last generate has run: `HudEvidence`'s
     /// length, and `HudMask`'s tiles.
     #[cfg(test)]
