@@ -185,19 +185,19 @@ kernel void read_depth(constant Args& a [[buffer(kArgs)]], depth2d<float, access
 }
 
 // Where output pixel p's centre falls among the render texels, along one axis of n render and m
-// output pixels: floor(c + bias) of its texel coordinate c = (p + 0.5) n / m - 0.5 - j, as render
-// texel i samples the scene at i + 0.5 + j, and whether c + bias is that texel exactly. Exact
+// output pixels: floor(c) of its texel coordinate c = (p + 0.5) n / m - 0.5 - j, as render
+// texel i samples the scene at i + 0.5 + j, and whether c is that texel exactly. Exact
 // itself: the integer part is integer arithmetic and the rest compares products, which round the
 // same on any IEEE float unit, so a GPU and the model agree. The generator holds |j| <= 1
-// (MAX_JITTER in shape.rs), which keeps floor(rest / d - j + bias) within -1 to 2.
-static int texel(uint p, uint n, uint m, float j, float bias, thread bool& exact) {
+// (MAX_JITTER in shape.rs), which keeps floor(rest / d - j) within -1 to 2.
+static int texel(uint p, uint n, uint m, float j, thread bool& exact) {
     int d = int(2 * m);
     int num = int((2 * p + 1) * n) + int(m); // (2p + 1) n - m, plus d to keep it non-negative
     int whole = num / d - 1;
     float rest = float(num % d);
     int k = -1;
-    while (k < 2 && (float(k + 1) + j - bias) * float(d) <= rest) k++;
-    exact = (float(k) + j - bias) * float(d) == rest;
+    while (k < 2 && (float(k + 1) + j) * float(d) <= rest) k++;
+    exact = (float(k) + j) * float(d) == rest;
     return whole + k;
 }
 
@@ -206,25 +206,16 @@ static uint2 clampTexel(int2 q, uint2 size) { return uint2(clamp(q, int2(0), int
 static float depthOf(texture2d<float, access::read> d, uint2 q) { return d.read(q).x; }
 static float depthOf(depth2d<float, access::read> d, uint2 q) { return d.read(q); }
 
-// The render texel nearest output pixel p's centre, along one axis: rint(c), ties to even, as
-// land() rounds, so that ties fall either way and shift no edge.
-static int nearestTexel(uint p, uint n, uint m, float j) {
-    bool tie;
-    int q = texel(p, n, m, j, 0.5f, tie);
-    return tie && (q & 1) != 0 ? q - 1 : q;
-}
-
-// One output pixel of the upsample. Depth: the render texel nearest the pixel's centre, so a surface's edge stays where it was rendered. Vector: the
-// nearest-depth texel of those the centre lies between (2x2, fewer on a texel's line), so a pixel
-// next to a mover's edge moves with the mover, as the colour's upscaler blends that edge in from
-// the mover's pixels.
+// One output pixel of the upsample: depth and vector of the nearest-depth texel of those the
+// centre lies between (2x2, fewer on a texel's line), so a pixel next to a mover's edge moves with
+// the mover, as the colour's upscaler blends that edge in from the mover's pixels. Both come from
+// the one texel, so no pixel pairs one surface's vector with another's depth.
 template <typename D>
 static void upsampleAt(constant Args& a, D game, texture2d<float, access::read> gameMotion,
                        texture2d<float, access::write> depth, texture2d<float, access::write> motion, uint2 p) {
     uint2 size = uint2(a.inWidth, a.inHeight);
     bool onX, onY;
-    int2 base = int2(texel(p.x, a.inWidth, a.width, a.jitter.x, 0.0f, onX), texel(p.y, a.inHeight, a.height, a.jitter.y, 0.0f, onY));
-    int2 nearest = int2(nearestTexel(p.x, a.inWidth, a.width, a.jitter.x), nearestTexel(p.y, a.inHeight, a.height, a.jitter.y));
+    int2 base = int2(texel(p.x, a.inWidth, a.width, a.jitter.x, onX), texel(p.y, a.inHeight, a.height, a.jitter.y, onY));
     int2 reach = int2(onX ? 0 : 1, onY ? 0 : 1);
     uint2 best = clampTexel(base, size);
     float bestKey = depthKey(a, depthOf(game, best));
@@ -233,7 +224,7 @@ static void upsampleAt(constant Args& a, D game, texture2d<float, access::read> 
         float k = depthKey(a, depthOf(game, q));
         if (k < bestKey) { bestKey = k; best = q; }
     }
-    depth.write(float4(depthOf(game, clampTexel(nearest, size))), p);
+    depth.write(float4(depthOf(game, best)), p);
     motion.write(gameMotion.read(best), p);
 }
 
