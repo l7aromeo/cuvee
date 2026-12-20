@@ -140,7 +140,8 @@ pub enum Pass {
     /// The same landings: the winning pixel writes its index.
     InvertIndex,
     /// Lands both frames' pixels in every phase: nearest depth wins. Also
-    /// empties the index planes the frame before's fill read.
+    /// empties the index planes the frame before's fill read, and keeps
+    /// each pixel's miss tests and HUD for the passes up to the resolve.
     SplatDepth,
     /// The same landings: the winning source pixel writes its index.
     SplatIndex,
@@ -381,7 +382,9 @@ pub mod buffer {
     pub const BEST: usize = 1;
     /// Which source pixel won, the same planes.
     pub const INDEX: usize = 2;
-    /// The resolved depth, one plane per phase.
+    /// The resolved depth, one plane per phase. Until the resolve writes
+    /// it, the first plane holds what `SplatDepth` keeps of each source
+    /// pixel for `SplatIndex` and `Footprint`.
     pub const OUT_DEPTH: usize = 3;
     /// The HUD finder's tile lists (`super::hud_lists`).
     pub const HUD_LISTS: usize = 4;

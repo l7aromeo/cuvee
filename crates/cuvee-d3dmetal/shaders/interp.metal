@@ -21,7 +21,8 @@
 //    empties its own pixel's index planes, which the fill of the frame before read. A previous
 //    pixel whose place in the newest frame is known (its chain winner is its own surface) moves on
 //    the quadratic through its places in the frame before, the previous frame and the newest
-//    (previousShift); any other on its vector, reversed (first order);
+//    (previousShift); any other on its vector, reversed (first order). It keeps each pixel's
+//    miss tests and HUD for the passes up to the resolve (keptBits);
 // 2. splat_index: the same landings; the source pixel whose depth won writes its index;
 // 3. footprint: only pixels no sample landed on in a plane do work. Each takes the surface two
 //    neighbouring samples stretched over it, found through the real winners within kFootReach;
@@ -95,7 +96,8 @@ enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMot
 /// Buffer indexes: the arguments, then the planes. `best` and `index` hold two planes per phase
 /// (phase * 2 + 0: from the newest frame, + 1: from the previous one), each width * height uints:
 /// the nearest depth landing on a pixel, as float bits, and which source pixel won; kEmpty where
-/// none. `outDepth` holds one plane per phase: the resolved depth, kHole where none. `hudLists`
+/// none. `outDepth` holds one plane per phase: the resolved depth, kHole where none; before resolve
+/// writes it, its first plane holds the bits splat_depth keeps of each source (keptBits). `hudLists`
 /// holds the HUD finder's tile lists (kFoundHud only). `near` holds the miss test's rows
 /// (near_rows): plane 0 the previous frame's, 1 the newest's, floats.
 enum : uint { kArgs, kBest, kIndex, kOutDepth, kHudLists, kNear };
@@ -860,6 +862,15 @@ kernel void near_rows(constant Args& a [[buffer(kArgs)]], device float* near [[b
 // the older frame); the older frame's at p + vp at t = 1, or on its curve. A previous sample whose
 // place in the newest frame is known found its partner there, so it does not miss.
 struct Sources { float2 vc, vp; uint zc, zp; bool mc, mp, hc, hp; uint chain; };
+// What splat_depth keeps of a source pixel's Sources for the passes after it, a bit each: whether
+// each sample misses (mc, mp) and is HUD found (hc, hp). Reading them costs one load where the miss
+// test scans 2 * kMissReach + 1 near rows, and splat_index and the footprint ask them of the same
+// pixels again and again. kOutDepth's first plane holds them from splat_depth until resolve writes
+// it; the fill of the frame before was the last to read it.
+enum : uint { kMissCur = 1, kMissPrev = 2, kHudCur = 4, kHudPrev = 8 };
+static uint keptBits(thread const Sources& s) {
+    return (s.mc ? kMissCur : 0) | (s.mp ? kMissPrev : 0) | (s.hc ? kHudCur : 0) | (s.hp ? kHudPrev : 0);
+}
 static Sources sources(constant Args& a, thread const Frames& f, device const float* near, int2 p, uint chain) {
     Sources s;
     s.chain = chain;
@@ -873,6 +884,20 @@ static Sources sources(constant Args& a, thread const Frames& f, device const fl
     // Whether each sample is HUD found (kFoundHud only), read once for all the phases.
     s.hc = f.curAny && f.curHud.read(uint2(p)).r > 0;
     s.hp = f.prevAny && f.prevHud.read(uint2(p)).r > 0;
+    return s;
+}
+// The same Sources with the bits splat_depth kept, in place of the miss tests and HUD reads.
+static Sources keptSources(constant Args& a, thread const Frames& f, int2 p, uint chain, uint bits) {
+    Sources s;
+    s.chain = chain;
+    s.vc = f.curMotion.read(uint2(p)).rg * a.mvScale;
+    s.vp = -f.prevMotion.read(uint2(p)).rg * a.mvScale;
+    s.zc = as_type<uint>(depthKey(a, f.curDepth.read(uint2(p)).r));
+    s.zp = as_type<uint>(depthKey(a, f.prevDepth.read(uint2(p)).r));
+    s.mc = (bits & kMissCur) != 0;
+    s.mp = (bits & kMissPrev) != 0;
+    s.hc = (bits & kHudCur) != 0;
+    s.hp = (bits & kHudPrev) != 0;
     return s;
 }
 
@@ -928,7 +953,7 @@ kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
                         In prevHud [[texture(kPrevHud)]], In curHud [[texture(kHud)]],
                     In prevHudTiles [[texture(kPrevHudTiles)]], In curHudTiles [[texture(kHudTiles)]],
                     In prevHudAny [[texture(kPrevHudAny)]], In curHudAny [[texture(kHudAny)]],
-                        uint2 p [[thread_position_in_grid]]) {
+                        device uint* kept [[buffer(kOutDepth)]], uint2 p [[thread_position_in_grid]]) {
     if (!inside(a, int2(p))) return;
     // The fill of the frame before read these; splat_index, which writes them, runs after.
     for (uint i = 0; i < a.phases * 2; i++) atomic_store_explicit(&index[plane(a, i) + lin(a, p)], kEmpty, memory_order_relaxed);
@@ -938,6 +963,7 @@ kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
     Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud, prevHudTiles, curHudTiles,
                 anyHud(prevHudAny), anyHud(curHudAny)};
     Sources s = sources(a, f, near, int2(p), chainOf(a, (device const uint*)index, lin(a, p)));
+    kept[lin(a, p)] = keptBits(s);
     for (uint i = 0; i < a.phases; i++) {
         int2 qc, qp;
         landings(a, f, s, i, int2(p), qc, qp);
@@ -954,12 +980,12 @@ kernel void splat_index(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
                         In prevHud [[texture(kPrevHud)]], In curHud [[texture(kHud)]],
                     In prevHudTiles [[texture(kPrevHudTiles)]], In curHudTiles [[texture(kHudTiles)]],
                     In prevHudAny [[texture(kPrevHudAny)]], In curHudAny [[texture(kHudAny)]],
-                        uint2 p [[thread_position_in_grid]]) {
+                        device const uint* kept [[buffer(kOutDepth)]], uint2 p [[thread_position_in_grid]]) {
     if (!inside(a, int2(p))) return;
     Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud, prevHudTiles, curHudTiles,
                 anyHud(prevHudAny), anyHud(curHudAny)};
     uint me = lin(a, p);
-    Sources s = sources(a, f, near, int2(p), chainOf(a, (device const uint*)index, me));
+    Sources s = keptSources(a, f, int2(p), chainOf(a, (device const uint*)index, me), kept[me]);
     for (uint i = 0; i < a.phases; i++) {
         int2 qc, qp;
         landings(a, f, s, i, int2(p), qc, qp);
@@ -981,8 +1007,7 @@ kernel void splat_index(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
 // of phase t: its exact landing x, that rounded (q), its depth key z, its game vector v, and its
 // chain (the previous plane's only), and how far that landing lies from where v alone takes it
 // (dev, the model's `deviation`: none in the newest frame's plane). Whether it is shown is
-// `shownOf`, asked last: its miss test reads around the sample, and most pairs fail the cheaper
-// tests first.
+// `shownOf`, asked last, as most pairs fail the other tests first.
 struct End { float2 x; int2 q; float z; float2 v; uint chain; float2 dev; };
 static End endOf(constant Args& a, thread const Frames& f, device const uint* index, int2 p, uint k, float t) {
     End e;
@@ -1005,23 +1030,24 @@ static End endOf(constant Args& a, thread const Frames& f, device const uint* in
     return e;
 }
 
-// Whether end e of the sample at p is shown in this phase, as `sources` and `landings` decide: not
-// a HUD found, and not a miss in the phases farther from its own frame.
-static bool shownOf(constant Args& a, thread const Frames& f, device const float* near, int2 p, uint k, float t,
-                    thread const End& e) {
-    if (k == 0 ? f.curAny && f.curHud.read(uint2(p)).r > 0 : f.prevAny && f.prevHud.read(uint2(p)).r > 0) return false;
-    return k == 0 ? !(t < 0.5 && missing(a, near, p, e.z, e.v, true))
-                  : !(t >= 0.5 && e.chain == kEmpty && missing(a, near, p, e.z, e.v, false));
+// Whether the sample at p is shown in plane k of phase t, as `sources` and `landings` decide, from
+// the bits splat_depth kept: not a HUD found, and not a miss in the phases farther from its own frame.
+static bool shownOf(constant Args& a, device const uint* kept, int2 p, uint k, float t) {
+    uint bits = kept[lin(a, uint2(p))];
+    return k == 0 ? (bits & kHudCur) == 0 && !(t < 0.5 && (bits & kMissCur) != 0)
+                  : (bits & kHudPrev) == 0 && !(t >= 0.5 && (bits & kMissPrev) != 0);
 }
 
 // The pair (pa, pb), pb right of or below pa, through its end that won (`won`, 0 for pa, 1 for pb,
-// whose End is given): where the other end is shown too, one surface, their game vectors within
+// whose End is given): where both ends are shown, one surface, their game vectors within
 // kFootVector, their deviations within kFootDeviation and their landings 2 px apart (kFootMax), the
 // marks of the segment between the exact landings that land on q compete with (key, end): the
-// nearest key, then the lowest nearer end.
-static void pairAt(constant Args& a, thread const Frames& f, device const uint* index, device const float* near, int2 pa,
-                   int2 pb, uint won,
-                   thread const End& winner, uint k, float t, int2 q, thread uint& key, thread uint& end) {
+// nearest key, then the lowest nearer end. Whether an end is shown is asked last, once a mark lands
+// on q, and the winner's answer is kept in `shown` (kUnknown until asked) for its other pairs.
+enum : int { kUnknown = -1 };
+static void pairAt(constant Args& a, thread const Frames& f, device const uint* index, device const uint* kept, int2 pa,
+                   int2 pb, uint won, thread const End& winner, thread int& shown, uint k, float t, int2 q,
+                   thread uint& key, thread uint& end) {
     if (!inside(a, pa) || !inside(a, pb)) return;
     int2 po = won == 0 ? pb : pa;
     End other = endOf(a, f, index, po, k, t);
@@ -1034,14 +1060,18 @@ static void pairAt(constant Args& a, thread const Frames& f, device const uint* 
         return;
     // land is monotonic, so every mark lands within the box of the two exact ends' landings.
     if (any(q < min(ea.q, eb.q)) || any(q > max(ea.q, eb.q))) return;
-    if (!shownOf(a, f, near, po, k, t, other)) return;
+    uint mk = kEmpty, me = kEmpty;
     for (int j = 1; j < kFootSteps; j++) {
         float s = float(j) / float(kFootSteps);
         if (any(land(fma(eb.x - ea.x, float2(s), ea.x)) != q)) continue;
         uint z = as_type<uint>(fma(eb.z - ea.z, s, ea.z)) | kFootBit;
         uint e = s < 0.5 ? lin(a, uint2(pa)) : lin(a, uint2(pb));
-        if (z < key || (z == key && e < end)) { key = z; end = e; }
+        if (z < mk || (z == mk && e < me)) { mk = z; me = e; }
     }
+    if (mk == kEmpty || !shownOf(a, kept, po, k, t)) return;
+    if (shown == kUnknown) shown = shownOf(a, kept, won == 0 ? pa : pb, k, t);
+    if (shown == 0) return;
+    if (mk < key || (mk == key && me < end)) { key = mk; end = me; }
 }
 
 // The footprint of bare pixel q in plane k of phase i (the model's `footprint`): the nearest mark
@@ -1050,7 +1080,7 @@ static void pairAt(constant Args& a, thread const Frames& f, device const uint* 
 // it really landed, so a footprint another thread writes in this pass, whose end landed elsewhere,
 // is never one. A pair both of whose ends a nearer surface covers leaves its pixels to the fill.
 static void footprintAt(constant Args& a, thread const Frames& f, device atomic_uint* best, device atomic_uint* index,
-                        device const float* near, uint i, uint k, int2 q) {
+                        device const uint* kept, uint i, uint k, int2 q) {
     // The chain plane, which this pass does not write, read as the splats read it.
     device const uint* chains = (device const uint*)index;
     float t = phaseT(a, i);
@@ -1063,11 +1093,12 @@ static void footprintAt(constant Args& a, thread const Frames& f, device atomic_
             if (s == kEmpty) continue;
             int2 p = int2(s % a.width, s / a.width);
             End e = endOf(a, f, chains, p, k, t);
-            if (any(e.q != w) || !shownOf(a, f, near, p, k, t, e)) continue;
-            pairAt(a, f, chains, near, p, p + int2(1, 0), 0, e, k, t, q, key, end);
-            pairAt(a, f, chains, near, p, p + int2(0, 1), 0, e, k, t, q, key, end);
-            pairAt(a, f, chains, near, p - int2(1, 0), p, 1, e, k, t, q, key, end);
-            pairAt(a, f, chains, near, p - int2(0, 1), p, 1, e, k, t, q, key, end);
+            if (any(e.q != w)) continue;
+            int shown = kUnknown;
+            pairAt(a, f, chains, kept, p, p + int2(1, 0), 0, e, shown, k, t, q, key, end);
+            pairAt(a, f, chains, kept, p, p + int2(0, 1), 0, e, shown, k, t, q, key, end);
+            pairAt(a, f, chains, kept, p - int2(1, 0), p, 1, e, shown, k, t, q, key, end);
+            pairAt(a, f, chains, kept, p - int2(0, 1), p, 1, e, shown, k, t, q, key, end);
         }
     if (key == kEmpty) return;
     uint o = plane(a, i * 2 + k) + lin(a, uint2(q));
@@ -1080,7 +1111,7 @@ static void footprintAt(constant Args& a, thread const Frames& f, device atomic_
 // its slowest thread's; most groups list none. Each item is found alike whichever thread takes it,
 // and each writes only its own pixel. Every thread of the padded grid reaches both barriers.
 kernel void footprint(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
-                      device atomic_uint* index [[buffer(kIndex)]], device const float* near [[buffer(kNear)]],
+                      device atomic_uint* index [[buffer(kIndex)]], device const uint* kept [[buffer(kOutDepth)]],
                       In prevColor [[texture(kPrevColor)]], In curColor [[texture(kCurColor)]],
                       In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
                       In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
@@ -1106,7 +1137,7 @@ kernel void footprint(constant Args& a [[buffer(kArgs)]], device atomic_uint* be
     for (uint h = me; h < n; h += kTile * kTile) {
         uint item = bare[h], at = item >> 3;
         int2 p = int2(group * kTile + uint2(at % kTile, at / kTile));
-        footprintAt(a, f, best, index, near, (item >> 1) & 3, item & 1, p);
+        footprintAt(a, f, best, index, kept, (item >> 1) & 3, item & 1, p);
     }
 }
 
