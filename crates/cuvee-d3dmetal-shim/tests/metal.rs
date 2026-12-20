@@ -23,7 +23,7 @@ use std::ptr::NonNull;
 
 use cuvee_d3dmetal::mfg::model::MISS_SHARE;
 use cuvee_d3dmetal::mfg::model::hud::Hud;
-use cuvee_d3dmetal::mfg::model::{self, Args, Frame as SceneFrame, Phase, Ui};
+use cuvee_d3dmetal::mfg::model::{self, Args, Frame as SceneFrame, KeptUi, Phase, Ui};
 use cuvee_d3dmetal::mfg::scenes::{FRAMES, SIZES, Scene};
 use cuvee_d3dmetal::mfg::{DEPTH_TOLERANCE, format};
 use generator::{Frame, Generator, Kernels, Object};
@@ -74,6 +74,11 @@ enum Picture {
     /// The HUD picture with its HUD shown, hidden for one frame, then shown
     /// again: HUD_BLINK.
     HudBlink,
+    /// The plain scene's pan under a composited UI icon with a soft, dark
+    /// shadow, faded out and in again by SHADOW_FADE.
+    SoftShadow,
+    /// The same UI over a still camera: every frame the plain scene's first.
+    SoftShadowStill,
 }
 
 impl Picture {
@@ -85,6 +90,8 @@ impl Picture {
             Self::Hud => "HUD in the colour",
             Self::HudGone => "HUD that goes under a still camera",
             Self::HudBlink => "HUD that blinks",
+            Self::SoftShadow => "soft-shadowed UI over a pan, fading",
+            Self::SoftShadowStill => "soft-shadowed UI over a still camera",
         }
     }
 
@@ -96,14 +103,23 @@ impl Picture {
             Self::Hud => hud(width, height, k),
             Self::HudGone => hud_gone(width, height, k),
             Self::HudBlink => hud_blink(width, height, k),
+            Self::SoftShadow => Scene::Plain.frame(width, height, k),
+            Self::SoftShadowStill => {
+                let mut frame = Scene::Plain.frame(width, height, 0);
+                frame.motion.fill([0.0, 0.0]);
+                frame
+            }
         }
     }
 
-    fn ui(self, width: u32, height: u32) -> Option<Vec<[u8; 4]>> {
+    /// The UI layer of real frame k, if any.
+    fn ui(self, width: u32, height: u32, k: u32) -> Option<Vec<[u8; 4]>> {
         match self {
             Self::Scene(scene) => scene.ui(width, height),
             Self::Rules => Some(rules_ui(width, height)),
             Self::Reveal | Self::Hud | Self::HudGone | Self::HudBlink => None,
+            Self::SoftShadow => Some(soft_shadow(width, height, SHADOW_FADE[k as usize])),
+            Self::SoftShadowStill => Some(soft_shadow(width, height, 1.0)),
         }
     }
 }
@@ -259,6 +275,135 @@ fn hud(width: u32, height: u32, k: u32) -> SceneFrame {
         }
     }
     frame
+}
+
+/// The icon's columns and rows (hard, alpha 1) and colour, then how far its
+/// soft shadow reaches past it, its alpha next to the icon, and its colour:
+/// a dark, smoky shadow fading into the scene, as a game's weapon icons cast.
+const ICON_COLUMNS: std::ops::Range<u32> = 200..232;
+const ICON_ROWS: std::ops::Range<u32> = 100..124;
+const ICON_COLOUR: [u8; 3] = [220, 210, 190];
+const SHADOW_REACH: u32 = 16;
+const SHADOW_ALPHA: f32 = 0.6;
+const SHADOW_COLOUR: [u8; 3] = [10, 8, 6];
+/// SoftShadow's UI alpha by frame: whole for nine pairs, faded out over
+/// two frames, gone for a pair, faded in over two frames, then whole again
+/// for seven pairs.
+const SHADOW_FADE: [f32; 22] = [
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0,
+];
+
+/// A hard icon and its soft shadow, whose alpha falls smoothly to nothing
+/// over SHADOW_REACH pixels past it, at `fade` of their alpha.
+fn soft_shadow(width: u32, height: u32, fade: f32) -> Vec<[u8; 4]> {
+    let mut ui = vec![[0; 4]; (width * height) as usize];
+    let reach = |p: u32, r: &std::ops::Range<u32>| {
+        if p < r.start {
+            r.start - p
+        } else if p >= r.end {
+            p + 1 - r.end
+        } else {
+            0
+        }
+    };
+    for y in ICON_ROWS.start - SHADOW_REACH..ICON_ROWS.end + SHADOW_REACH {
+        for x in ICON_COLUMNS.start - SHADOW_REACH..ICON_COLUMNS.end + SHADOW_REACH {
+            let d = reach(x, &ICON_COLUMNS).max(reach(y, &ICON_ROWS));
+            let ([r, g, b], alpha) = if d == 0 {
+                (ICON_COLOUR, 1.0)
+            } else {
+                let f = 1.0 - d as f32 / SHADOW_REACH as f32;
+                (SHADOW_COLOUR, SHADOW_ALPHA * f * f * (3.0 - 2.0 * f))
+            };
+            ui[(y * width + x) as usize] = [r, g, b, (alpha * fade * 255.0).round() as u8];
+        }
+    }
+    ui
+}
+
+/// Checks the model's phases of SoftShadow's frame k against the truth: the
+/// UI layer over the scene the model makes without it. No pixel the UI
+/// covers is further from it than the UI laid whole, as before, unless by
+/// rounding. Once the UI has held still over SETTLED pairs, its soft shadow
+/// shows that scene through it: all but a few pixels lie within rounding of
+/// the truth, where the UI laid whole does not.
+fn soft_shadow_is_unmixed(
+    case: &Case,
+    k: u32,
+    (previous, current): (&SceneFrame, &SceneFrame),
+    args: &Args<'_>,
+    whole: &[[u8; 4]],
+    expected: &[Phase],
+) {
+    /// Most a channel of the unmixed UI strays from the truth: the
+    /// composited UI's rounding, read back through p and k.
+    const UNMIXED: u8 = 2;
+    /// Pairs the UI held still over for its k to settle, the first frame's
+    /// counted though no UI was kept before it: the first pair only tells
+    /// k, the next confirms it, and the frames' roundings average down over
+    /// the rest.
+    const SETTLED: usize = 6;
+    /// Most pixels in a hundred past UNMIXED once settled: those where the
+    /// scene behind never changed by more than kSceneChange since, or the
+    /// generated scene there came from the fill, about one in a hundred.
+    const SETTLED_PAST: usize = 2;
+    /// Least a channel of the UI laid whole strays from the truth somewhere
+    /// in the shadow, for the check to tell the two apart.
+    const HELD: u8 = 8;
+    let (width, height) = case.output_size();
+    let mut scene = model::generate(previous, current, None, args);
+    if let Some(output) = case.output {
+        scene = model::scale::scale(&scene, case.size, output, None, &[], &[]);
+    }
+    let now = SHADOW_FADE[k as usize];
+    let still = SHADOW_FADE[..=k as usize]
+        .iter()
+        .rev()
+        .take_while(|&&f| f == now)
+        .count()
+        - 1;
+    let layer = soft_shadow(width, height, now);
+    let off = |a: [u8; 4], b: [u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
+    let (mut covered, mut past, mut held_off) = (0, 0, 0);
+    for (phase, made) in expected.iter().zip(&scene) {
+        for (at, u) in layer.iter().enumerate() {
+            // Where the newest frame does not tell the UI from the colour,
+            // within kUiDifference, the generated scene is laid, as before.
+            if u[3] == 0 || u[3] == 255 || !phase.under_ui[at] {
+                continue;
+            }
+            let a = f32::from(u[3]) / 255.0;
+            let c = made.texels[at];
+            let over = |i: usize| {
+                (f32::from(c[i]) + a * (f32::from(u[i]) - f32::from(c[i]))).round() as u8
+            };
+            let truth = [over(0), over(1), over(2), 255];
+            let (laid, held) = (off(phase.texels[at], truth), off(whole[at], truth));
+            assert!(
+                laid <= held.max(UNMIXED),
+                "{}: frame {k}, pixel {at}: {:?}, whole {:?}, truth {truth:?}",
+                case.name(),
+                phase.texels[at],
+                whole[at]
+            );
+            covered += 1;
+            past += usize::from(laid > UNMIXED);
+            held_off = held_off.max(held);
+        }
+    }
+    if now == 1.0 && still >= SETTLED {
+        assert!(
+            past * 100 <= covered * SETTLED_PAST,
+            "{}: frame {k}: {past} of {covered} pixels past ±{UNMIXED}",
+            case.name()
+        );
+        assert!(
+            held_off >= HELD,
+            "{}: frame {k}: the shadow tells nothing",
+            case.name()
+        );
+    }
 }
 
 /// HudBlink's frames that show the HUD: the right columns' count reaches 1
@@ -478,7 +623,7 @@ impl Case {
             source: vec![model::Source::Blend; n],
             under_ui: vec![false; n],
         };
-        model::scale::scale(&[phase], self.size, output, None, &[])
+        model::scale::scale(&[phase], self.size, output, None, &[], &[])
             .remove(0)
             .texels
     }
@@ -552,7 +697,7 @@ impl Case {
     /// layer composited over the frame's colour.
     fn ui(&self, k: u32) -> Option<Vec<[u8; 4]>> {
         let (width, height) = self.output_size();
-        let layer = self.scene.ui(width, height)?;
+        let layer = self.scene.ui(width, height, k)?;
         if !self.composited_ui {
             return Some(layer);
         }
@@ -581,10 +726,21 @@ impl Case {
         Some(ui)
     }
 
-    /// What the model is given for the UI texture `texels`.
-    fn model_ui<'a>(&self, texels: &'a [[u8; 4]]) -> Ui<'a> {
+    /// What the model is given for the UI texture `texels`, and the last
+    /// frame's with the k fit to it when the generator kept them.
+    fn model_ui<'a>(&self, texels: &'a [[u8; 4]], previous: Option<KeptUi<'a>>) -> Ui<'a> {
         if self.composited_ui {
-            Ui::Composited(texels)
+            // The UI's texture is the colour's format; the 10-bit ones
+            // hold a byte at the nearest of their levels.
+            let levels = match self.colour_format {
+                format::RGB10A2_UNORM | format::BGR10A2_UNORM => TEN_BITS as u16,
+                _ => BYTE as u16,
+            };
+            Ui::Composited {
+                current: texels,
+                previous,
+                levels,
+            }
         } else {
             Ui::Layer(texels)
         }
@@ -796,6 +952,25 @@ fn cases() -> Vec<Case> {
     cases.push(Case {
         frames: HUD_BLINK.len() as u32,
         ..plain(Picture::HudBlink, SIZES[1])
+    });
+    // A soft-shadowed composited UI over a pan, at the colour's size and
+    // scaled to a larger output as a game's shape is, and over a still
+    // camera.
+    cases.push(Case {
+        frames: SHADOW_FADE.len() as u32,
+        composited_ui: true,
+        ..plain(Picture::SoftShadow, SIZES[1])
+    });
+    cases.push(Case {
+        frames: SHADOW_FADE.len() as u32,
+        composited_ui: true,
+        output: Some((711, 400)),
+        colour_format: format::RGB10A2_UNORM,
+        ..plain(Picture::SoftShadow, SIZES[0])
+    });
+    cases.push(Case {
+        composited_ui: true,
+        ..plain(Picture::SoftShadowStill, SIZES[0])
     });
     // Found while the camera pans, held while it is still, then gone while
     // what was under it changes in place.
@@ -1396,6 +1571,8 @@ fn phases_match_the_cpu_model() {
         let mut hud = Hud::with_render_size(width, height, case.input_size());
         let mut kept = vec![false; width as usize * height as usize];
         let mut ever_found = false;
+        // The k the generator keeps for a composited UI, as the model fits it.
+        let mut estimates = Vec::new();
         let mut made = made.iter();
         for k in 1..case.frames {
             // A cut makes nothing, and the finder starts afresh there.
@@ -1406,12 +1583,23 @@ fn phases_match_the_cpu_model() {
             }
             let phases = made.next().expect("a generate per frame but the cut");
             let ui = case.ui(k);
+            // The generator keeps the UI it laid in the last generate: none
+            // on the first frame or just after a cut.
+            let previous_ui = (k >= 2 && case.cut != Some(k - 1))
+                .then(|| case.ui(k - 1))
+                .flatten();
             let (previous, current) = (case.model_frame(k - 1), case.model_frame(k));
             let found = ui
                 .is_none()
                 .then(|| hud.update(&previous, &current, case.motion_scale()));
             let model_ui = match (&ui, &found) {
-                (Some(texels), _) => Some(case.model_ui(texels)),
+                (Some(texels), _) => Some(case.model_ui(
+                    texels,
+                    previous_ui.as_deref().map(|ui| KeptUi {
+                        ui,
+                        estimates: &estimates,
+                    }),
+                )),
                 (None, Some(found)) => Some(Ui::Found {
                     current: found,
                     previous: &kept,
@@ -1434,9 +1622,23 @@ fn phases_match_the_cpu_model() {
                         output,
                         scaled,
                         &current.colour,
+                        &previous.colour,
                     )
                 }
             };
+            if let (Picture::SoftShadow, Some(whole)) = (case.scene, &ui) {
+                soft_shadow_is_unmixed(&case, k, (&previous, &current), &args, whole, &expected);
+            }
+            let next = model_ui.map(|ui| {
+                model::scale::estimates(
+                    ui,
+                    case.size,
+                    case.output_size(),
+                    &current.colour,
+                    &previous.colour,
+                )
+            });
+            estimates = next.unwrap_or_default();
             if let Some(found) = found {
                 ever_found |= found.contains(&true);
                 kept = found;
@@ -1585,13 +1787,13 @@ fn every_scene_and_size_is_checked() {
         cases
             .iter()
             .filter(scaled)
-            .any(|c| c.scene.ui(1, 1).is_none())
+            .any(|c| c.scene.ui(1, 1, 0).is_none())
     );
     assert!(
         cases
             .iter()
             .filter(scaled)
-            .any(|c| c.scene.ui(1, 1).is_some() && !c.composited_ui)
+            .any(|c| c.scene.ui(1, 1, 0).is_some() && !c.composited_ui)
     );
     assert!(
         cases

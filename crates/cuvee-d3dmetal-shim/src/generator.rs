@@ -18,7 +18,7 @@ use std::ptr::NonNull;
 
 use cuvee_d3dmetal::mfg::{
     ARGS_WORDS, Dispatch, GROUP, Generate, Gpu, Inputs, KERNELS, MAX_PHASES, Pass, Refusal,
-    Schedule, Shape, Texture, buffer, format, hud_lists, texture,
+    Schedule, Shape, Texture, UiStep, buffer, format, hud_lists, texture,
 };
 use dispatch2::DispatchData;
 use objc2::Message;
@@ -66,6 +66,30 @@ impl From<Refusal> for Failure {
 
 fn made<T: ?Sized>(object: Option<Retained<T>>, what: &str) -> Result<Retained<T>, Failure> {
     object.ok_or_else(|| Failure::Metal(format!("no {what}")))
+}
+
+/// A private 2D texture of `device`'s, of a size and format the shape
+/// checked.
+fn sized(
+    device: &ProtocolObject<dyn MTLDevice>,
+    (width, height): (u32, u32),
+    format: u64,
+    usage: MTLTextureUsage,
+    what: &str,
+) -> Result<Object<dyn MTLTexture>, Failure> {
+    // SAFETY: a plain 2D descriptor of a size and format the shape checked;
+    // the width and height are at least 1.
+    let descriptor = unsafe {
+        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+            MTLPixelFormat(format as usize),
+            width as usize,
+            height as usize,
+            false,
+        )
+    };
+    descriptor.setUsage(usage);
+    descriptor.setStorageMode(MTLStorageMode::Private);
+    made(device.newTextureWithDescriptor(&descriptor), what)
 }
 
 /// One real frame's textures, as the caller has them.
@@ -221,6 +245,14 @@ pub(crate) struct Generator {
     /// whether each of the two frames has any; each pair trades places after
     /// each frame it runs on.
     hud: [Object<dyn MTLTexture>; 8],
+    /// A composited UI as the last frame that laid one kept it, the k fit
+    /// to it and its tiles (`texture::UI_KEPT` on), each written in place:
+    /// made on the first frame with a UI, so that a game without one keeps
+    /// none.
+    ui: Option<[Object<dyn MTLTexture>; 3]>,
+    /// Whether the last generate laid a composited UI, so that the kept UI
+    /// is that UI and not a layer's.
+    kept_composited: bool,
     /// The output of the call that generated, when the scale pass wrote the
     /// first phase straight into it (`Shape::writes_first_output`): that
     /// phase is copied out from there, not from `phases`.
@@ -239,22 +271,9 @@ impl Generator {
             reads_writes_r8: device.readWriteTextureSupport() == MTLReadWriteTextureTier::Tier2,
         };
         let shape = Shape::new(&first.inputs(), gpu)?;
-        let sized =
-            |(width, height): (u32, u32), format: u64, usage: MTLTextureUsage, what: &str| {
-                // SAFETY: a plain 2D descriptor of a size and format the shape
-                // checked; the width and height are at least 1.
-                let descriptor = unsafe {
-                    MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                        MTLPixelFormat(format as usize),
-                        width as usize,
-                        height as usize,
-                        false,
-                    )
-                };
-                descriptor.setUsage(usage);
-                descriptor.setStorageMode(MTLStorageMode::Private);
-                made(device.newTextureWithDescriptor(&descriptor), what)
-            };
+        let sized = |size: (u32, u32), format: u64, usage: MTLTextureUsage, what: &str| {
+            sized(device, size, format, usage, what)
+        };
         let colour_size = (shape.width, shape.height);
         let texture = |format: u64, usage: MTLTextureUsage, what: &str| {
             sized(colour_size, format, usage, what)
@@ -390,8 +409,38 @@ impl Generator {
             phases,
             scenes,
             hud,
+            ui: None,
+            kept_composited: false,
             written: None,
         })
+    }
+
+    /// The textures a composited UI is kept in (`ui`), made resident: R32Uint
+    /// and R16Uint at the output's size, 6 bytes a pixel, and a texel per
+    /// tile.
+    fn kept_ui(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+    ) -> Result<[Object<dyn MTLTexture>; 3], Failure> {
+        let write = MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite;
+        let output = (self.shape.output_width, self.shape.output_height);
+        let ui = [
+            sized(device, output, format::R32_UINT, write, "kept UI")?,
+            sized(device, output, format::R16_UINT, write, "kept UI's k")?,
+            sized(
+                device,
+                self.shape.ui_tiles(),
+                format::R32_UINT,
+                write,
+                "kept UI tiles",
+            )?,
+        ];
+        for texture in &ui {
+            self.residency
+                .addAllocation(ProtocolObject::from_ref(&**texture));
+        }
+        self.residency.commit();
+        Ok(ui)
     }
 
     /// Whether `frame` fits this generator; a frame that does not needs a
@@ -414,6 +463,18 @@ impl Generator {
         let plan = self
             .schedule
             .generate(t.len(), frame.ui.is_some(), self.shape.scales())?;
+        // A kept UI tells the composited one only when it was composited too.
+        let composited = frame.ui.is_some() && frame.ui_composited;
+        let ui_step = if plan.ui_step == UiStep::Follows && composited && self.kept_composited {
+            UiStep::Follows
+        } else {
+            UiStep::Afresh
+        };
+        let plan = Generate { ui_step, ..plan };
+        if frame.ui.is_some() && self.ui.is_none() {
+            let command_buffer = made(encoder.commandBuffer(), "command buffer")?;
+            self.ui = Some(self.kept_ui(&command_buffer.device())?);
+        }
         // Earlier work on the queue drew this frame and read the kept one.
         encoder.barrierAfterQueueStages_beforeStages_visibilityOptions(
             MTLStages::All,
@@ -488,6 +549,8 @@ impl Generator {
             std::mem::swap(motion, &mut self.previous[2]);
         }
         // The HUD found in this frame is the kept frame's for the next.
+        // The UI kept in this frame is the last frame's for the next.
+        self.kept_composited = composited && plan.passes.is_some();
         if plan.finds_hud {
             let [
                 _,
@@ -677,18 +740,24 @@ impl Generator {
             (buffer::HUD_LISTS, self.hud_lists.gpuAddress()),
             (buffer::NEAR, self.planes[3].gpuAddress()),
         ];
+        let kept_ui = self.ui.iter().flat_map(|ui| {
+            [texture::UI_KEPT, texture::UI_ESTIMATES, texture::UI_TILES]
+                .into_iter()
+                .zip(ui.iter().map(|t| &**t))
+        });
         // SAFETY: every index is below the table's texture::COUNT and
         // buffer::COUNT bindings; the textures and buffers live in `self` or
         // are the caller's until the command buffer has run. With no UI layer
         // no composite runs (the fill lays the HUD found), so the UI slot
-        // only holds a valid texture; the game's depth and vectors slots are read only by
+        // only holds a valid texture, and the kept UI's slots, bound from the
+        // first frame with one, are not read; the game's depth and vectors slots are read only by
         // `read_depth` and the upsample, which run only for a depth format
         // or a render size below the colour's; the output phases' slots are
         // written only by the scale passes, which run only when the output
         // is larger than the colour; the first is the caller's output only
         // when it can be written by a kernel.
         unsafe {
-            for (index, texture) in textures {
+            for (index, texture) in textures.into_iter().chain(kept_ui) {
                 self.table
                     .setTexture_atIndex(texture.gpuResourceID(), index);
             }

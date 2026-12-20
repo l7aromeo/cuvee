@@ -19,6 +19,23 @@ pub struct Generate {
     /// at where they hold nothing, 0 or 1: the frames it ran since it
     /// started afresh, before this one, modulo 2 (`model::hud::Hud`'s).
     pub hud_turn: u32,
+    /// What a composited UI does with what was kept of it (`uiStep`).
+    pub ui_step: UiStep,
+}
+
+/// What a composited UI does with what the generator kept of it: the UI
+/// and the k fit to it, in place (`uiStep`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiStep {
+    /// Nothing kept follows on: the first frame with a UI, or after a
+    /// frame without one or a reset. It keeps this frame's.
+    Afresh = 0,
+    /// The last frame's is kept: it fits this frame to it and keeps this
+    /// frame's in its place.
+    Follows = 1,
+    /// This frame's is kept already, by an earlier run over the same
+    /// frame: it reads it and writes nothing.
+    Again = 2,
 }
 
 /// The previous interval over the newest, in the game's time, that second
@@ -69,6 +86,8 @@ pub struct Schedule {
     hud_follows: bool,
     /// Frames the HUD finder ran since it started afresh.
     hud_frames: u32,
+    /// Whether the last generate laid a UI.
+    laid_ui: bool,
 }
 
 /// The passes with a UI layer, finding the HUD, and finding it once the
@@ -131,6 +150,12 @@ impl Schedule {
         let ran = passes.is_some();
         let finds_hud = ran && !ui;
         let chained = ran && self.follows;
+        let ui_step = if ran && ui && self.laid_ui {
+            UiStep::Follows
+        } else {
+            UiStep::Afresh
+        };
+        self.laid_ui = ran && ui;
         // The finder starts afresh (HudClear) unless it follows on.
         let before = if self.hud_follows { self.hud_frames } else { 0 };
         self.hud_frames = if finds_hud { before.wrapping_add(1) } else { 0 };
@@ -144,6 +169,7 @@ impl Schedule {
             chained,
             finds_hud,
             hud_turn: if finds_hud { before % 2 } else { 0 },
+            ui_step,
         })
     }
 
@@ -163,6 +189,7 @@ impl Schedule {
         self.has_previous = false;
         self.made = 0;
         self.hud_follows = false;
+        self.laid_ui = false;
     }
 }
 
@@ -180,7 +207,8 @@ mod tests {
                 passes: None,
                 chained: false,
                 finds_hud: false,
-                hud_turn: 0
+                hud_turn: 0,
+                ui_step: UiStep::Afresh
             })
         );
         assert_eq!(s.check_phase(0), Err(Refusal::Mismatch));
@@ -228,6 +256,24 @@ mod tests {
                 ][..]
             )
         );
+    }
+
+    #[test]
+    fn the_ui_follows_on_from_a_generate_that_laid_one() {
+        fn follows(s: &mut Schedule, ui: &[bool]) -> Vec<bool> {
+            ui.iter()
+                .map(|&ui| s.generate(3, ui, false).unwrap().ui_step == UiStep::Follows)
+                .collect()
+        }
+        let mut s = Schedule::default();
+        // Nothing to generate from, then the first UI laid, then one that
+        // follows it.
+        assert_eq!(follows(&mut s, &[true, true, true]), [false, false, true]);
+        // A frame without one breaks it.
+        assert_eq!(follows(&mut s, &[false, true, true]), [false, false, true]);
+        // So does a reset, which makes nothing on the next frame.
+        s.reset();
+        assert_eq!(follows(&mut s, &[true, true, true]), [false, false, true]);
     }
 
     #[test]
@@ -377,7 +423,8 @@ mod tests {
                 passes: None,
                 chained: false,
                 finds_hud: false,
-                hud_turn: 0
+                hud_turn: 0,
+                ui_step: UiStep::Afresh
             })
         );
         assert_eq!(
@@ -402,7 +449,8 @@ mod tests {
                 passes: None,
                 chained: false,
                 finds_hud: false,
-                hud_turn: 0
+                hud_turn: 0,
+                ui_step: UiStep::Afresh
             })
         );
         assert_eq!(

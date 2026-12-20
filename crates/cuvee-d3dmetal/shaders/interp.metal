@@ -75,7 +75,7 @@ struct Args {
     float2 jitter;      // where in its pixel each of those was sampled, in their pixels
     uint outWidth, outHeight; // the output's size: width and height, or larger (scale)
     uint hudTurn;       // the half of the tiles' checkerboard hud_evidence looks at where they hold no count
-    uint unused;        // keeps the size a whole number of float2s, as Metal would pad it
+    uint uiStep;        // what a composited UI does with what was kept of it: kUiAfresh, kUiFollows or kUiAgain
 };
 // The generator writes Args as 20 words in this order: a float2 that Metal padded would shift
 // every word after it.
@@ -87,8 +87,9 @@ static_assert(__builtin_offsetof(Args, jitter) == 14 * 4, "jitter is words 14 an
 /// vectors, which only read_depth and the upsample read when the generator keeps its own, then
 /// the HUD finder's count (kept across frames), the HUD found in the newest and the previous
 /// frame, their tiles, the counts' tiles, and whether each frame has any HUD (kFoundHud only), then
-/// up to three phases at the output's size, which only the scale passes write.
-enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kHudTiles, kPrevHudTiles, kHudCountTiles, kHudAny, kPrevHudAny, kScaled0 };
+/// a composited UI kept for the next frame and the last frame's, with their tiles, then up to three
+/// phases at the output's size, which only the scale passes write.
+enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kHudTiles, kPrevHudTiles, kHudCountTiles, kHudAny, kPrevHudAny, kUiKept, kUiEstimates, kUiTiles, kScaled0 };
 /// Buffer indexes: the arguments, then the planes. `best` and `index` hold two planes per phase
 /// (phase * 2 + 0: from the newest frame, + 1: from the previous one), each width * height uints:
 /// the nearest depth landing on a pixel, as float bits, and which source pixel won; kEmpty where
@@ -143,6 +144,37 @@ constant float kSurfaceShare = 0.05f;
 /// A composited UI covers a pixel where a channel differs from the colour's by more than this:
 /// one and a half 8-bit steps, so that a rounding of one step is not taken for UI.
 constant float kUiDifference = 1.5f / 255.0f;
+// A composited UI pixel is c = p + k s: the UI's own part p (its colour by its alpha, premultiplied
+// or not alike) over the share k = 1 - alpha of the scene s behind it. Where the UI held still
+// between two frames and the scene behind changed, c2 - c1 = k (s2 - s1) tells k and p = c2 - k s2
+// (unmix), and the UI goes back over each generated scene by its own alpha. k is kept per pixel in UI
+// tiles (kUiKept, kUiEstimates) and fit by least squares over the pairs the UI holds still in; it is
+// laid once a later pair confirms it. Where no confirmed k is known the UI is laid whole.
+// The scene behind the UI must change by more than this in some channel between the frames for the
+// pair to tell k: three and a half 8-bit steps. Under it the frames' roundings, a step or so, are a
+// large share of the change, and k errs by that share; the half step keeps a change of whole 8-bit
+// steps off it.
+constant float kSceneChange = 3.5f / 255.0f;
+/// Under this share of the scene showing through, the UI is laid whole: four 8-bit steps of the
+/// scene's range, which is all that laying it whole can err by there.
+constant float kSeeThrough = 4.0f / 255.0f;
+/// Most a channel of c2 - c1 may stray from k (s2 - s1) for the UI to count as held still: half an
+/// 8-bit step of rounding in each UI value and in each scaled colour, and a quarter step for the
+/// kept UI's 10 bits. A UI that fades, moves or changes strays further, and is laid whole.
+constant float kFitTolerance = 2.5f / 255.0f;
+/// Largest 10-bit value: a frame's UI and k are kept at 10 bits (kUiKept, kUiEstimates).
+constant float kTenBits = 1023.0f;
+// Codes a step of the weight's base-2 log: the weight k was fit with, the sum of |s2 - s1|^2 in 8-bit
+// steps squared, is kept to within a fifth of itself, which is all it needs to share an update.
+constant float kWeightSteps = 4.0f;
+// Largest weight code: 6 bits beside k's 10. It stands for 2^(63/4), about 55,000: once there, each
+// pair still moves k by its share of that.
+constant float kWeightCodes = 63.0f;
+// Largest value of a byte: the weight counts 8-bit steps.
+constant float kByte = 255.0f;
+// uiStep: no UI kept that follows (the first frame with one, or after a reset); the last frame's
+// kept, to fit and keep this frame's; this frame's kept already, by an earlier run, to read only.
+enum : uint { kUiAfresh, kUiFollows, kUiAgain };
 
 /// Whether the generator found the HUD itself (the game gives no UI layer): set per pipeline, so
 /// that with a UI layer every read of the HUD finder's textures compiles out. Unset is false.
@@ -1044,19 +1076,111 @@ static float4 scaledAt(constant Args& a, In t, uint2 q) {
     return top + w.y * (bottom - top);
 }
 
-static void scaleAt(constant Args& a, In cur, In ui, bool withUi, In p0, In p1, In p2, Out s0, Out s1, Out s2,
-                    uint2 q) {
-    if (q.x >= a.outWidth || q.y >= a.outHeight) return;
-    float4 u = float4(0);
-    float alpha = 0;
-    if (withUi) {
-        u = ui.read(q);
-        alpha = u.a;
-        if (a.uiComposited != 0) alpha = any(abs(u.rgb - scaledAt(a, cur, q).rgb) > kUiDifference) ? 1.0f : 0.0f;
+// What a composited UI lays over a pixel: nothing (ui false), its own part p over the share k of the
+// generated scene (unmixed), or the newest frame's UI whole.
+struct Laid {
+    bool ui, unmixed;
+    float3 p;
+    float k;
+    float3 whole;
+};
+
+static float3 over(Laid l, float3 g) { return l.unmixed ? l.p + l.k * g : l.whole; }
+
+// A frame's UI at a pixel as kept for the next (kUiKept): 10 bits a channel, kKeptConfirmed above.
+static uint packUi(float3 c) {
+    uint3 v = uint3(floor(saturate(c) * kTenBits + 0.5f));
+    return v.r | v.g << 10 | v.b << 20;
+}
+static float3 unpackUi(uint v) { return float3(v & 1023u, (v >> 10) & 1023u, (v >> 20) & 1023u) / kTenBits; }
+
+// Whether k tells the pair: each channel of the UI's change within kFitTolerance of k times the scene's.
+static bool predicts(float3 dc, float3 ds, float k) { return all(abs(dc - k * ds) <= kFitTolerance); }
+
+// k and weight w as kUiEstimates keeps them: k at 10 bits, the weight's code above.
+static uint estimate(float k, float w) {
+    uint kept = uint(floor(saturate(k) * kTenBits + 0.5f));
+    return kept | uint(clamp(floor(log2(w) * kWeightSteps + 0.5f), 1.0f, kWeightCodes)) << 10;
+}
+
+// Bit 16 of an estimate as fit, and kept in kUiKept's bit 30: a later pair confirmed its k.
+constant uint kConfirmed = 1u << 16;
+constant uint kKeptConfirmed = 1u << 30;
+
+// k from the UI and the scene in two frames and the k kept (0 for none), as kUiEstimates keeps it,
+// with kConfirmed: the pair's own where it tells k (the scene changed and the UI held still) and the
+// kept k does not predict it, the two fit together by least squares where it does, which confirms
+// it; the kept k where the pair cannot tell it but the kept k predicts it; else none. A pair's own k
+// waits for a later pair to confirm it, as a UI that fades while the scene changes along its own
+// colour fits a pair with a k it does not have.
+static uint fit(float3 c2, float3 s2, float3 c1, float3 s1, uint kept) {
+    float3 ds = s2 - s1, dc = c2 - c1;
+    bool has = ((kept & 0xffffu) >> 10) != 0;
+    float keptK = float(kept & 1023u) / kTenBits, keptW = exp2(float((kept & 0xffffu) >> 10) / kWeightSteps);
+    if (all(abs(ds) <= kSceneChange)) return has && predicts(dc, ds, keptK) ? kept : 0u;
+    float dsds = ds.x * ds.x + ds.y * ds.y + ds.z * ds.z;
+    float k = clamp((dc.x * ds.x + dc.y * ds.y + dc.z * ds.z) / dsds, 0.0f, 1.0f);
+    float w = dsds * kByte * kByte;
+    if (!predicts(dc, ds, k)) return 0u;
+    if (has && predicts(dc, ds, keptK))
+        return estimate(max(keptW * keptK + w * k, 0.0f) / (keptW + w), keptW + w) | kConfirmed;
+    return estimate(k, w);
+}
+
+// The UI over generated colours by kept k: its own part p = c2 - k s2 and k, where k is kept,
+// confirmed and at least kSeeThrough; else whole.
+static Laid byEstimate(Laid l, float3 s2, uint e) {
+    float k = float(e & 1023u) / kTenBits;
+    if (((e & 0xffffu) >> 10) != 0 && (e & kConfirmed) != 0 && k >= kSeeThrough) {
+        l.unmixed = true;
+        l.k = k;
+        l.p = l.whole - k * s2;
     }
+    return l;
+}
+
+// What composited UI c2 lays over pixel q, whose newest colour is s2. Every thread of the group
+// calls it, in or out of the picture: the group is one of kUiTiles' tiles. In the tiles with any UI
+// it keeps this frame's UI and k for the next, every pixel, as faint edges of it can lie within
+// kUiDifference of the colour; each pixel reads and writes only its own, and the tile's flag is read
+// before the barriers and written after. The last frame's tells where the UI held still: a tile the
+// UI did not cover then was its colour (s1, scaled from prev when scaled), to within kUiDifference,
+// with no k.
+static Laid layUi(constant Args& a, bool in, bool scaled, uint2 q, uint2 tile, bool first, float3 c2, float3 s2,
+                  In prev, texture2d<uint, access::read_write> kept, texture2d<uint, access::read_write> estimates,
+                  texture2d<uint, access::read_write> tiles, threadgroup atomic_uint* anyUi) {
+    Laid l = {in && any(abs(c2 - s2) > kUiDifference), false, float3(0), 0, c2};
+    bool wasKept = a.uiStep == kUiFollows && tiles.read(tile).r != 0;
+    if (first) atomic_store_explicit(anyUi, 0, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (l.ui) atomic_store_explicit(anyUi, 1, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    bool now = atomic_load_explicit(anyUi, memory_order_relaxed) != 0;
+    // An estimate with its kConfirmed from the kept UI's word.
+    auto keptEstimate = [&](uint word) { return estimates.read(q).r | ((word & kKeptConfirmed) != 0 ? kConfirmed : 0u); };
+    if (a.uiStep == kUiAgain) return l.ui ? byEstimate(l, s2, keptEstimate(kept.read(q).r)) : l;
+    if (first) tiles.write(uint4(now ? 1u : 0u), tile);
+    if (!now || !in) return l;
+    // k is fit where the UI is not told from the colour too: a faint edge that one frame shows within
+    // kUiDifference of the colour keeps its k for the next.
+    uint e = 0u;
+    if (a.uiStep == kUiFollows) {
+        float3 s1 = scaled ? scaledAt(a, prev, q).rgb : prev.read(q).rgb;
+        uint word = wasKept ? kept.read(q).r : 0u;
+        float3 c1 = wasKept ? unpackUi(word) : s1;
+        e = fit(c2, s2, c1, s1, wasKept ? keptEstimate(word) : 0u);
+    }
+    kept.write(uint4(packUi(c2) | ((e & kConfirmed) != 0 ? kKeptConfirmed : 0u)), q);
+    estimates.write(uint4(e & 0xffffu), q);
+    return l.ui ? byEstimate(l, s2, e) : l;
+}
+
+static void scaleAt(constant Args& a, In ui, bool withUi, In p0, In p1, In p2, Out s0, Out s1, Out s2, uint2 q) {
+    if (q.x >= a.outWidth || q.y >= a.outHeight) return;
+    float4 u = withUi ? ui.read(q) : float4(0);
     for (uint i = 0; i < a.phases; i++) {
         float4 c = scaledAt(a, i == 0 ? p0 : i == 1 ? p1 : p2, q);
-        if (alpha > 0) c.rgb = c.rgb + alpha * (u.rgb - c.rgb);
+        if (u.a > 0) c.rgb = c.rgb + u.a * (u.rgb - c.rgb);
         store(s0, s1, s2, i, q, float4(c.rgb, 1));
     }
 }
@@ -1065,26 +1189,58 @@ kernel void scale(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor
                   In p0 [[texture(kOut0)]], In p1 [[texture(kOut0 + 1)]], In p2 [[texture(kOut0 + 2)]],
                   Out s0 [[texture(kScaled0)]], Out s1 [[texture(kScaled0 + 1)]], Out s2 [[texture(kScaled0 + 2)]],
                   uint2 q [[thread_position_in_grid]]) {
-    scaleAt(a, cur, cur, false, p0, p1, p2, s0, s1, s2, q);
+    scaleAt(a, cur, false, p0, p1, p2, s0, s1, s2, q);
 }
 
-kernel void scale_ui(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor)]], In ui [[texture(kUi)]],
+// The phases scaled with the UI laid over them at the output's size: a layer by its alpha, or a
+// composited UI as layUi lays it, told against the colours scaled alike.
+kernel void scale_ui(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor)]], In prev [[texture(kPrevColor)]],
+                     In ui [[texture(kUi)]],
                      In p0 [[texture(kOut0)]], In p1 [[texture(kOut0 + 1)]], In p2 [[texture(kOut0 + 2)]],
                      Out s0 [[texture(kScaled0)]], Out s1 [[texture(kScaled0 + 1)]], Out s2 [[texture(kScaled0 + 2)]],
-                     uint2 q [[thread_position_in_grid]]) {
-    scaleAt(a, cur, ui, true, p0, p1, p2, s0, s1, s2, q);
+                     texture2d<uint, access::read_write> kept [[texture(kUiKept)]],
+                     texture2d<uint, access::read_write> estimates [[texture(kUiEstimates)]],
+                     texture2d<uint, access::read_write> tiles [[texture(kUiTiles)]],
+                     uint2 q [[thread_position_in_grid]], uint2 local [[thread_position_in_threadgroup]],
+                     uint2 tile [[threadgroup_position_in_grid]]) {
+    threadgroup atomic_uint anyUi;
+    if (a.uiComposited == 0) {
+        scaleAt(a, ui, true, p0, p1, p2, s0, s1, s2, q);
+        return;
+    }
+    bool in = q.x < a.outWidth && q.y < a.outHeight;
+    float3 c2 = in ? ui.read(q).rgb : float3(0), colour = in ? scaledAt(a, cur, q).rgb : float3(0);
+    Laid l = layUi(a, in, true, q, tile, all(local == 0), c2, colour, prev, kept, estimates, tiles, &anyUi);
+    if (!in) return;
+    for (uint i = 0; i < a.phases; i++) {
+        float4 c = scaledAt(a, i == 0 ? p0 : i == 1 ? p1 : p2, q);
+        if (l.ui) c.rgb = over(l, c.rgb);
+        store(s0, s1, s2, i, q, float4(c.rgb, 1));
+    }
 }
 
-kernel void composite(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor)]], In ui [[texture(kUi)]],
+kernel void composite(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor)]], In prev [[texture(kPrevColor)]],
+                      In ui [[texture(kUi)]],
                       Out out0 [[texture(kOut0)]], Out out1 [[texture(kOut0 + 1)]], Out out2 [[texture(kOut0 + 2)]],
-                      uint2 q [[thread_position_in_grid]]) {
-    if (!inside(a, int2(q))) return;
+                      texture2d<uint, access::read_write> kept [[texture(kUiKept)]],
+                      texture2d<uint, access::read_write> estimates [[texture(kUiEstimates)]],
+                      texture2d<uint, access::read_write> tiles [[texture(kUiTiles)]],
+                      uint2 q [[thread_position_in_grid]], uint2 local [[thread_position_in_threadgroup]],
+                      uint2 tile [[threadgroup_position_in_grid]]) {
+    threadgroup atomic_uint anyUi;
+    bool in = inside(a, int2(q));
+    if (a.uiComposited != 0) {
+        float3 c2 = in ? ui.read(q).rgb : float3(0), s2 = in ? cur.read(q).rgb : float3(0);
+        Laid l = layUi(a, in, false, q, tile, all(local == 0), c2, s2, prev, kept, estimates, tiles, &anyUi);
+        if (!l.ui) return;
+        for (uint i = 0; i < a.phases; i++) store(out0, out1, out2, i, q, float4(over(l, load(out0, out1, out2, i, q).rgb), 1));
+        return;
+    }
+    if (!in) return;
     float4 u = ui.read(q);
-    float alpha = u.a;
-    if (a.uiComposited != 0) alpha = any(abs(u.rgb - cur.read(q).rgb) > kUiDifference) ? 1.0f : 0.0f;
-    if (alpha <= 0) return;
+    if (u.a <= 0) return;
     for (uint i = 0; i < a.phases; i++) {
         float4 c = load(out0, out1, out2, i, q);
-        store(out0, out1, out2, i, q, float4(c.rgb + alpha * (u.rgb - c.rgb), 1));
+        store(out0, out1, out2, i, q, float4(c.rgb + u.a * (u.rgb - c.rgb), 1));
     }
 }

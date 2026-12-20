@@ -27,7 +27,7 @@ mod schedule;
 mod shape;
 pub mod trace;
 
-pub use schedule::{Generate, Schedule};
+pub use schedule::{Generate, Schedule, UiStep};
 pub use shape::{Gpu, Inputs, Shape, Texture};
 
 /// The generator's kernels, built from `shaders/interp.metal` by `just
@@ -322,9 +322,20 @@ pub mod texture {
     pub const HUD_ANY: usize = HUD_COUNT_TILES + 1;
     /// The previous frame's, kept with its HUD.
     pub const PREVIOUS_HUD_ANY: usize = HUD_ANY + 1;
+    /// A composited UI as `composite` or `scale_ui` keeps it for the next
+    /// frame (R32Uint at the output's size): 10 bits a channel. Written in
+    /// place, in the tiles with any UI.
+    pub const UI_KEPT: usize = PREVIOUS_HUD_ANY + 1;
+    /// The k fit to it (R16Uint at the output's size): 10 bits, and the
+    /// code of the weight it was fit with; 0 for none. Written with it.
+    pub const UI_ESTIMATES: usize = UI_KEPT + 1;
+    /// The tiles of `UI_KEPT` (R32Uint, one texel per `GROUP` x `GROUP`
+    /// pixels of the output): 1 where any of the tile's pixels is UI, so
+    /// that the tile's kept UI was written.
+    pub const UI_TILES: usize = UI_ESTIMATES + 1;
     /// The first phase at the output's size, which only the scale passes
     /// write; the others follow. They read the phases at `FIRST_PHASE`.
-    pub const FIRST_OUTPUT: usize = PREVIOUS_HUD_ANY + 1;
+    pub const FIRST_OUTPUT: usize = UI_TILES + 1;
     /// Textures a generate binds.
     pub const COUNT: usize = FIRST_OUTPUT + super::MAX_PHASES;
 }
@@ -410,7 +421,7 @@ mod tests {
     #[test]
     fn bindings_match_the_kernels() {
         assert!(SOURCE.contains(
-            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kHudTiles, kPrevHudTiles, kHudCountTiles, kHudAny, kPrevHudAny, kScaled0 };"
+            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kHudTiles, kPrevHudTiles, kHudCountTiles, kHudAny, kPrevHudAny, kUiKept, kUiEstimates, kUiTiles, kScaled0 };"
         ));
         assert!(
             SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth, kHudLists, kNear };")
@@ -435,11 +446,14 @@ mod tests {
                 texture::HUD_COUNT_TILES,
                 texture::HUD_ANY,
                 texture::PREVIOUS_HUD_ANY,
+                texture::UI_KEPT,
+                texture::UI_ESTIMATES,
+                texture::UI_TILES,
                 texture::FIRST_OUTPUT,
                 texture::COUNT,
             ],
             [
-                0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23
+                0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 26
             ]
         );
         assert_eq!(

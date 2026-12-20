@@ -7,6 +7,11 @@ pub const R8_UNORM: u64 = 10;
 pub const R8_UINT: u64 = 13;
 pub const R16_UNORM: u64 = 20;
 pub const R16_FLOAT: u64 = 25;
+/// A composited UI's k kept for the next frame (the generator's own).
+pub const R16_UINT: u64 = 23;
+/// A composited UI kept for the next frame, and its tiles (the generator's
+/// own).
+pub const R32_UINT: u64 = 53;
 pub const R32_FLOAT: u64 = 55;
 pub const RG16_UNORM: u64 = 60;
 pub const RG16_SNORM: u64 = 62;

@@ -11,7 +11,10 @@
 
 pub mod hud;
 pub mod scale;
+mod unmix;
 pub mod upsample;
+
+pub use unmix::Estimate;
 
 /// No source landed on a pixel (`kEmpty`).
 const EMPTY: u32 = u32::MAX;
@@ -82,9 +85,6 @@ const HALF_PIXEL: f32 = 0.5;
 const UNORM_MAX: f32 = 255.0;
 /// Alpha of every texel the passes write.
 const OPAQUE: u8 = 255;
-/// A composited UI covers a pixel where a channel differs from the colour's
-/// by more than this many 8-bit steps (`kUiDifference`, one and a half).
-const UI_DIFFERENCE: u8 = 1;
 
 /// One real frame, row by row.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -160,14 +160,32 @@ pub struct Phase {
     pub under_ui: Vec<bool>,
 }
 
+/// What the generator kept of the last frame's composited UI at the
+/// output's size: the UI, and the k fit at each pixel.
+#[derive(Clone, Copy, Debug)]
+pub struct KeptUi<'a> {
+    pub ui: &'a [[u8; 4]],
+    pub estimates: &'a [Estimate],
+}
+
 /// The UI the composite pass puts over every phase.
 #[derive(Clone, Copy, Debug)]
 pub enum Ui<'a> {
     /// A layer with its own alpha.
     Layer(&'a [[u8; 4]]),
     /// The newest frame with the UI composited over its colour: the UI is
-    /// every pixel that differs from the colour (`uiComposited`).
-    Composited(&'a [[u8; 4]]),
+    /// every pixel that differs from the colour (`uiComposited`). Over each
+    /// phase it goes by its own alpha where the last frame's UI tells it
+    /// (`unmix`), else whole. `previous` is that UI when the generator
+    /// kept it: the last generate had a composited UI too, with no reset
+    /// since. `levels` is the largest value a channel of the UI's and the
+    /// colour's texture holds (255, or 1023 at 10 bits): `unmix` reads
+    /// them as the kernels do, since it magnifies their roundings.
+    Composited {
+        current: &'a [[u8; 4]],
+        previous: Option<KeptUi<'a>>,
+        levels: u16,
+    },
     /// No UI given: the HUD found in each frame's colour, as
     /// [`hud::Hud::update`] marks it. Its pixels are not splatted, so the
     /// HUD does not smear across the scene, and the newest colour is laid
@@ -197,7 +215,13 @@ pub fn generate(
     {
         model.fill(phase, depth, kept, t);
         if let Some(ui) = ui {
-            composite(phase, ui, &current.colour);
+            composite(
+                phase,
+                ui,
+                (args.width, args.height),
+                &current.colour,
+                &previous.colour,
+            );
         }
     }
     phases
@@ -856,11 +880,42 @@ impl Model<'_> {
     }
 }
 
-/// composite: the UI layer over every pixel it covers, by its alpha.
-fn composite(phase: &mut Phase, ui: Ui<'_>, colour: &[[u8; 4]]) {
-    let (texels, composited) = match ui {
-        Ui::Layer(texels) => (texels, false),
-        Ui::Composited(texels) => (texels, true),
+/// composite: the UI layer over every pixel it covers, by its alpha; a
+/// composited UI as [`unmix`] lays it, told against `colour` and, in the
+/// last frame, `previous_colour`.
+fn composite(
+    phase: &mut Phase,
+    ui: Ui<'_>,
+    (width, height): (u32, u32),
+    colour: &[[u8; 4]],
+    previous_colour: &[[u8; 4]],
+) {
+    let texels = match ui {
+        Ui::Layer(texels) => texels,
+        Ui::Composited {
+            current,
+            previous,
+            levels,
+        } => {
+            let laid = unmix::lay_all(
+                (width as usize, height as usize),
+                current,
+                previous,
+                levels,
+                |q| unmix::held(colour[q], levels),
+                |q| unmix::held(previous_colour[q], levels),
+            );
+            let pixels = phase.texels.iter_mut().zip(&mut phase.under_ui);
+            for ((texel, under), (laid, _)) in pixels.zip(laid) {
+                if let Some(laid) = laid {
+                    let c = unorm(*texel);
+                    let [r, g, b] = laid.over([c[0], c[1], c[2]]);
+                    *texel = store([r, g, b, 1.0]);
+                    *under = true;
+                }
+            }
+            return;
+        }
         // On the GPU the fill lays these, with no composite pass.
         Ui::Found { current, .. } => {
             let pixels = phase.texels.iter_mut().zip(&mut phase.under_ui);
@@ -874,13 +929,8 @@ fn composite(phase: &mut Phase, ui: Ui<'_>, colour: &[[u8; 4]]) {
         }
     };
     let pixels = phase.texels.iter_mut().zip(&mut phase.under_ui);
-    for (((texel, under), u), c) in pixels.zip(texels).zip(colour) {
-        let alpha = if composited {
-            let differs = (0..3).any(|i| u[i].abs_diff(c[i]) > UI_DIFFERENCE);
-            if differs { 1.0 } else { 0.0 }
-        } else {
-            unorm(*u)[3]
-        };
+    for ((texel, under), u) in pixels.zip(texels) {
+        let alpha = unorm(*u)[3];
         if alpha <= 0.0 {
             continue;
         }
@@ -2305,7 +2355,11 @@ mod tests {
         let p = &generate(
             &previous,
             &current,
-            Some(Ui::Composited(&ui)),
+            Some(Ui::Composited {
+                current: &ui,
+                previous: None,
+                levels: 255,
+            }),
             &args(&[0.5]),
         )[0];
         // Taken whole, whatever its alpha.
@@ -2318,6 +2372,39 @@ mod tests {
         // colour, a blend of the two frames.
         assert_eq!(p.texels[3], [5, 10, 15, 255]);
         assert_eq!(p.texels[4], [5, 10, 15, 255]);
+    }
+
+    #[test]
+    fn a_soft_composited_ui_shows_the_generated_scene_through_it() {
+        // The scene goes from 40 to 200, 120 generated halfway; the UI's own
+        // part is (150, 110, 70) over a quarter of it, in both frames, the k
+        // kept from frames before.
+        let (previous, current) = (
+            flat([40, 40, 40, 255], FAR),
+            flat([200, 200, 200, 255], FAR),
+        );
+        let over = |s: u8| [150 + s / 4, 110 + s / 4, 70 + s / 4, 255];
+        let (before, ui) = (
+            vec![over(40); previous.colour.len()],
+            vec![over(200); current.colour.len()],
+        );
+        let kept = vec![Estimate::new(0.25, 1000.0, true); ui.len()];
+        let composited = |previous_ui: Option<&[[u8; 4]]>| {
+            let ui = Ui::Composited {
+                current: &ui,
+                previous: previous_ui.map(|ui| KeptUi {
+                    ui,
+                    estimates: &kept,
+                }),
+                levels: 255,
+            };
+            generate(&previous, &current, Some(ui), &args(&[0.5])).remove(0)
+        };
+        let p = composited(Some(&before));
+        assert_eq!(p.texels[0], over(120));
+        assert!(p.under_ui[0]);
+        // Without the last frame's UI, the newest frame's whole.
+        assert_eq!(composited(None).texels[0], over(200));
     }
 
     #[test]

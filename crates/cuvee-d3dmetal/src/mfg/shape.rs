@@ -221,6 +221,15 @@ impl Shape {
         (self.width.div_ceil(GROUP), self.height.div_ceil(GROUP))
     }
 
+    /// The size of the kept UI's tiles texture: one texel per group of the
+    /// output's threads (`texture::UI_TILES`).
+    pub fn ui_tiles(&self) -> (u32, u32) {
+        (
+            self.output_width.div_ceil(GROUP),
+            self.output_height.div_ceil(GROUP),
+        )
+    }
+
     /// Bytes of the HUD finder's tile lists: the dispatch arguments, then a
     /// word per tile for each of the two lists, which hold each tile at
     /// most once.
@@ -240,7 +249,8 @@ impl Shape {
     /// is inverted and the UI composited, the depth's and vectors' size and
     /// the jitter of their samples, in their pixels; word 7 is the plan's
     /// [`prev_step`](Generate::prev_step), and word 18 its
-    /// [`hud_turn`](Generate::hud_turn).
+    /// [`hud_turn`](Generate::hud_turn), and word 19 its
+    /// [`ui_step`](Generate::ui_step).
     ///
     /// `motion_scale` takes the game's vectors to pixels of their own size;
     /// the kernels read them at the colour's size, so it grows by as much.
@@ -250,7 +260,7 @@ impl Shape {
     /// at that negative on every frame of the SR recordings. A jitter that
     /// is not a number reads as none, and one beyond a render pixel either
     /// way (`MAX_JITTER`) as that much. Words 16 and 17 are the output's
-    /// size; word 19 is padding, 0.
+    /// size.
     pub fn args(
         &self,
         t: &[f32],
@@ -297,7 +307,7 @@ impl Shape {
             self.output_width,
             self.output_height,
             plan.hud_turn,
-            0,
+            plan.ui_step as u32,
         ]
     }
 }
@@ -349,6 +359,7 @@ fn sizes(first: &Inputs) -> Result<(u64, u64), Unsupported> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mfg::UiStep;
     use crate::mfg::format::*;
 
     /// A plan with or without a chained frame before, and the HUD finder's
@@ -359,6 +370,7 @@ mod tests {
             chained,
             finds_hud: true,
             hud_turn,
+            ui_step: UiStep::Afresh,
         }
     }
 
@@ -697,6 +709,8 @@ mod tests {
         assert_eq!(shape.output_threads(), (1920, 1080));
         // A tile for each group, the last row of groups part outside.
         assert_eq!(shape.hud_tiles(), (216, 122));
+        // The kept UI's tiles cover the output's groups.
+        assert_eq!(shape.ui_tiles(), (240, 135));
         // The arguments' 8 words, then 216 * 122 tiles twice.
         assert_eq!(shape.hud_lists_size(), 4 * (8 + 2 * 216 * 122));
         // Render pixels grow to the colour's over the shared size.
@@ -863,6 +877,18 @@ mod tests {
         );
         assert_eq!(plain[3], 3);
         assert_eq!(plain[10..12], [0, 0]);
+        assert_eq!(plain[19], 0);
+        let step = |ui_step| {
+            let plan = Generate {
+                ui_step,
+                ..plan(false, 0)
+            };
+            shape.args(&[0.5], (1.0, 1.0), (0.0, 0.0), false, true, &plan)[19]
+        };
+        assert_eq!(
+            [UiStep::Afresh, UiStep::Follows, UiStep::Again].map(step),
+            [0, 1, 2]
+        );
         let small = Shape::new(&rendered(1280, 720), GPU).unwrap();
         let args = small.args(
             &[0.5],
