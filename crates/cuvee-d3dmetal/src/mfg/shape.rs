@@ -211,6 +211,12 @@ impl Shape {
         whole_groups(self.width, self.height)
     }
 
+    /// The size of the HUD finder's tiles texture: one texel per group of
+    /// the colour's threads (`texture::HUD_TILES`).
+    pub fn hud_tiles(&self) -> (u32, u32) {
+        (self.width.div_ceil(GROUP), self.height.div_ceil(GROUP))
+    }
+
     /// Threads the scale pass is dispatched with: one per output pixel, in
     /// whole groups.
     pub fn output_threads(&self) -> (u32, u32) {
@@ -663,6 +669,8 @@ mod tests {
         // The phases are made at the colour's size, scaled at the output's.
         assert_eq!(shape.threads(), (1728, 976));
         assert_eq!(shape.output_threads(), (1920, 1080));
+        // A tile for each group, the last row of groups part outside.
+        assert_eq!(shape.hud_tiles(), (216, 122));
         // Render pixels grow to the colour's over the shared size.
         let args = shape.args(&[0.5], (1.0, 1.0), (0.0, 0.0), true, true, 0.0);
         assert_eq!(args[8], (1728.0f32 / 1003.0).to_bits());

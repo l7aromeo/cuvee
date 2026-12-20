@@ -642,6 +642,7 @@ fn composite(phase: &mut Phase, ui: Ui<'_>, colour: &[[u8; 4]]) {
     let (texels, composited) = match ui {
         Ui::Layer(texels) => (texels, false),
         Ui::Composited(texels) => (texels, true),
+        // On the GPU the fill lays these, with no composite pass.
         Ui::Found { current, .. } => {
             let pixels = phase.texels.iter_mut().zip(&mut phase.under_ui);
             for (((texel, under), &hud), &c) in pixels.zip(current).zip(colour) {

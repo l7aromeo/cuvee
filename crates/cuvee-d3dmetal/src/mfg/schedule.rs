@@ -34,7 +34,7 @@ impl Generate {
 
 /// `Pass::FINDING_HUD` once the planes have been emptied: without the
 /// Clear. Without its first pass too while the HUD finder follows on.
-const FINDING_HUD_CLEARED: [Pass; 10] = [
+const FINDING_HUD_CLEARED: [Pass; 9] = [
     Pass::HudClear,
     Pass::HudEvidence,
     Pass::HudMask,
@@ -44,7 +44,6 @@ const FINDING_HUD_CLEARED: [Pass; 10] = [
     Pass::SplatIndex,
     Pass::Resolve,
     Pass::Fill,
-    Pass::Composite,
 ];
 
 /// The generator's state between calls.
@@ -69,11 +68,11 @@ type Lists = (&'static [Pass], &'static [Pass], &'static [Pass]);
 
 /// The lists for an output larger than the colour, the phases scaled to it
 /// last. A UI layer is laid over them there, by `ScaleUi` in place of the
-/// composite. The HUD found is laid by the composite, at the colour's size
-/// where it was found, and `Scale` follows.
+/// composite. The HUD found is laid by the fill, at the colour's size where
+/// it was found, and `Scale` follows.
 const SCALED_WITH_UI: [Pass; 8] = with_last(Pass::WITH_UI, Pass::ScaleUi);
-const SCALED_FINDING_HUD: [Pass; 12] = appended(Pass::FINDING_HUD, Pass::Scale);
-const SCALED_FINDING_HUD_CLEARED: [Pass; 11] = appended(FINDING_HUD_CLEARED, Pass::Scale);
+const SCALED_FINDING_HUD: [Pass; 11] = appended(Pass::FINDING_HUD, Pass::Scale);
+const SCALED_FINDING_HUD_CLEARED: [Pass; 10] = appended(FINDING_HUD_CLEARED, Pass::Scale);
 
 const fn with_last<const N: usize>(mut passes: [Pass; N], last: Pass) -> [Pass; N] {
     passes[N - 1] = last;
@@ -190,8 +189,7 @@ mod tests {
                     SplatDepth,
                     SplatIndex,
                     Resolve,
-                    Fill,
-                    Composite
+                    Fill
                 ][..]
             )
         );
@@ -206,8 +204,7 @@ mod tests {
                     SplatDepth,
                     SplatIndex,
                     Resolve,
-                    Fill,
-                    Composite
+                    Fill
                 ][..]
             )
         );
@@ -345,7 +342,7 @@ mod tests {
                 .unwrap()
                 .passes
                 .map(<[Pass]>::len),
-            Some(11)
+            Some(10)
         );
     }
 

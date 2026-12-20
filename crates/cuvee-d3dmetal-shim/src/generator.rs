@@ -214,10 +214,10 @@ pub(crate) struct Generator {
     /// When the output is larger than the colour: the phases at the
     /// colour's size, before the scale pass.
     scenes: Option<[Object<dyn MTLTexture>; MAX_PHASES]>,
-    /// The HUD finder's count, the HUD it found in this frame, and the one
-    /// it found in the kept frame; the two trade places after each frame it
-    /// runs on.
-    hud: [Object<dyn MTLTexture>; 3],
+    /// The HUD finder's count, the HUD it found in this frame, the one it
+    /// found in the kept frame, the two's tiles, and its seeds' tiles; each
+    /// pair trades places after each frame it runs on.
+    hud: [Object<dyn MTLTexture>; 6],
     /// The output of the call that generated, when the scale pass wrote the
     /// first phase straight into it (`Shape::writes_first_output`): that
     /// phase is copied out from there, not from `phases`.
@@ -294,6 +294,14 @@ impl Generator {
             texture(format::R8_UINT, write, "HUD count")?,
             texture(format::R8_UNORM, write, "HUD")?,
             texture(format::R8_UNORM, write, "previous HUD")?,
+            sized(shape.hud_tiles(), format::R8_UNORM, write, "HUD tiles")?,
+            sized(
+                shape.hud_tiles(),
+                format::R8_UNORM,
+                write,
+                "previous HUD tiles",
+            )?,
+            sized(shape.hud_tiles(), format::R8_UNORM, write, "HUD seeds")?,
         ];
         let buffer = |length: usize, what: &str| {
             made(
@@ -438,8 +446,9 @@ impl Generator {
         }
         // The HUD found in this frame is the kept frame's for the next.
         if plan.finds_hud {
-            let [_, hud, previous] = &mut self.hud;
+            let [_, hud, previous, tiles, previous_tiles, _] = &mut self.hud;
             std::mem::swap(hud, previous);
+            std::mem::swap(tiles, previous_tiles);
         }
         let depth_copy = self
             .depth
@@ -571,6 +580,9 @@ impl Generator {
             (texture::HUD_COUNT, &*self.hud[0]),
             (texture::HUD, &*self.hud[1]),
             (texture::PREVIOUS_HUD, &*self.hud[2]),
+            (texture::HUD_TILES, &*self.hud[3]),
+            (texture::PREVIOUS_HUD_TILES, &*self.hud[4]),
+            (texture::HUD_SEEDS, &*self.hud[5]),
             (
                 texture::FIRST_OUTPUT,
                 self.written.as_deref().unwrap_or(&self.phases[0]),
@@ -587,8 +599,8 @@ impl Generator {
         // SAFETY: every index is below the table's texture::COUNT and
         // buffer::COUNT bindings; the textures and buffers live in `self` or
         // are the caller's until the command buffer has run. With no UI layer
-        // the composite reads the HUD found instead (kFoundHud), so the UI
-        // slot only holds a valid texture; the game's depth and vectors slots are read only by
+        // no composite runs (the fill lays the HUD found), so the UI slot
+        // only holds a valid texture; the game's depth and vectors slots are read only by
         // `read_depth` and the upsample, which run only for a depth format
         // or a render size below the colour's; the output phases' slots are
         // written only by the scale passes, which run only when the output

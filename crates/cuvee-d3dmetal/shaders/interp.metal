@@ -5,8 +5,11 @@
 //    HUD drawn into the colour is found where a pixel kept its colour while the scene's vector
 //    there moved it and the colour that vector points at disagrees, for kHudPersistence frames in
 //    a row, grown into its own colour (the model's `hud`); hud_clear empties the counts and the
-//    kept HUD when the finder starts afresh. Masked pixels are not splatted, a gather leaves them
-//    out, and composite lays the newest colour over them;
+//    kept HUD when the finder starts afresh. hud_evidence marks each group's tile that holds a
+//    seed, so that hud_mask reads no counts far from every seed, and hud_mask each tile that holds
+//    any HUD found, so that a gather far from every HUD reads one tile texel, not the HUD's. Masked
+//    pixels are not splatted, a gather leaves them out, and composite lays the newest colour over
+//    them, the fill laying it;
 // 0. invert_depth and invert_index, with prevStep only: each pixel of the newest frame lands where
 //    its vector points in the previous frame, nearest depth winning, ties to the lowest index, so
 //    that each previous pixel learns which newest pixel it became (the chain plane), and so its
@@ -26,16 +29,16 @@
 //    index planes only the winners it took;
 // 4. fill: only holes do work. Each takes the winners of the farthest valid pixel of the nearest
 //    ring (radius 1 to kFillRadius) that has one, and gathers them at its own place, leaving out
-//    texels of another surface (in that frame the hole's place may be what covered it);
-// 5. composite: only pixels under the HUD do work. The UI is a layer with its own alpha, or the
-//    newest frame with the UI composited over the colour (uiComposited), where the UI is every
-//    pixel that differs from the colour; without one (kFoundHud), the HUD found takes the newest
-//    colour.
+//    texels of another surface (in that frame the hole's place may be what covered it). With
+//    kFoundHud it also lays the newest colour over the HUD found, in every phase;
+// 5. composite, with a UI only: only pixels under it do work. The UI is a layer with its own
+//    alpha, or the newest frame with the UI composited over the colour (uiComposited), where the
+//    UI is every pixel that differs from the colour.
 // 6. scale or scale_ui, when the output is larger than the colour (a game that scales its upscaled
 //    colour once more before laying its UI over it): each output pixel reads every phase as the
 //    game scales its own frames (scaledAt). With a UI, scale_ui runs in place of composite and lays
 //    it there, a composited UI being every pixel that differs from the newest colour scaled alike;
-//    without one, scale runs after composite, which lays the HUD found at the colour's size.
+//    without one, scale runs after the fill, which lays the HUD found at the colour's size.
 // clear empties the depth and index planes once, before the first frame. read_depth runs first
 // on every frame whose depth is a depth format (D3DMetal's is Depth32Float_Stencil8), which a
 // kernel can read only as depth2d: it copies the depth into the generator's own R32Float texture,
@@ -73,10 +76,10 @@ static_assert(__builtin_offsetof(Args, jitter) == 14 * 4, "jitter is words 14 an
 
 /// Texture indexes: the six inputs, the UI, up to three phase outputs, then the game's depth and
 /// vectors, which only read_depth and the upsample read when the generator keeps its own, then
-/// the HUD finder's count (kept across frames) and the HUD found in the newest and the previous
-/// frame (kFoundHud only), then up to three phases at the output's size, which only the scale
-/// passes write.
-enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kScaled0 };
+/// the HUD finder's count (kept across frames), the HUD found in the newest and the previous
+/// frame and their tiles and the seeds' tiles (kFoundHud only), then up to three phases at the
+/// output's size, which only the scale passes write.
+enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kHudTiles, kPrevHudTiles, kHudSeeds, kScaled0 };
 /// Buffer indexes: the arguments, then the planes. `best` and `index` hold two planes per phase
 /// (phase * 2 + 0: from the newest frame, + 1: from the previous one), each width * height uints:
 /// the nearest depth landing on a pixel, as float bits, and which source pixel won; kEmpty where
@@ -139,6 +142,7 @@ constant int kGrowSteps = 2;
 constant int kGroup = 8;
 /// hud_mask's tile: a group's pixels and every pixel within kHudGrow of them.
 constant int kHudTile = kGroup + 2 * kHudGrow;
+static_assert(kHudGrow <= kGroup, "a group's grow reaches only the tiles around its own");
 
 // Sources: read texel by texel, and colour also sampled by the filtering hardware (catmullRom).
 typedef texture2d<float, access::sample> In;
@@ -146,8 +150,9 @@ typedef texture2d<float, access::read_write> Out;
 
 struct Frames {
     In prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion;
-    // The HUD found in each frame (kFoundHud only): 1 where found.
-    In prevHud, curHud;
+    // The HUD found in each frame (kFoundHud only): 1 where found; and per kGroup x kGroup tile,
+    // 1 where any pixel of it is.
+    In prevHud, curHud, prevHudTiles, curHudTiles;
 };
 
 // Depth as the splat compares it: smaller is nearer, whichever way the game stores it.
@@ -200,8 +205,13 @@ static float4 catmullRom(constant Args& a, In color, float x, float y) {
 // gathers of 2x2, at the corners between texels x0 - 1 and x0, and x0 + 1 and x0 + 2 (texel centres
 // sit at i + 0.5), clamped to the edge as catmullRom's taps are. Gather takes normalised places;
 // a corner lies half a texel from any centre, so rounding cannot move it to another 2x2.
-static bool touchesHud(In hud, float x, float y) {
+// The texels span 3 pixels on each axis, fewer than a tile's kGroup, so they lie in the tile of the
+// first and the one after it: one gather of those 2x2 tiles first, and only where one holds HUD
+// the texels themselves.
+static bool touchesHud(In hud, In tiles, float x, float y) {
     constexpr sampler corners(coord::normalized, address::clamp_to_edge, filter::nearest);
+    float2 first = float2(max(int2(floor(x), floor(y)) - 1, 0) / kGroup + 1);
+    if (!any(tiles.gather(corners, first / float2(tiles.get_width(), tiles.get_height())) > 0)) return false;
     float2 size = float2(hud.get_width(), hud.get_height());
     float2 c = float2(floor(x), floor(y)) / size, two = 2 / size;
     float4 g = hud.gather(corners, c) + hud.gather(corners, c + float2(two.x, 0));
@@ -214,14 +224,14 @@ static bool touchesHud(In hud, float x, float y) {
 // whose depth is not the winner's surface (zw, its depth key as the splat kept it) left out and
 // the rest weighted anew, with none left the winner's own texel. The model's `gather` says why,
 // and does the same in the same order.
-static float4 gather(constant Args& a, In color, In depth, In hud, uint winner, float2 shift, float zw, uint2 q,
-                     bool ownSurface) {
+static float4 gather(constant Args& a, In color, In depth, In hud, In hudTiles, uint winner, float2 shift, float zw,
+                     uint2 q, bool ownSurface) {
     int wi = int(a.width), hi = int(a.height);
     float x = clamp(float(q.x) - shift.x, 0.0f, float(wi - 1));
     float y = clamp(float(q.y) - shift.y, 0.0f, float(hi - 1));
     // A HUD found in this frame's colour is no part of the scene: a read whose 4x4 touches it would
     // pull the HUD's colour out beside it, so it is bilinear over the 2x2 with the HUD left out.
-    bool nearHud = kFoundHud && touchesHud(hud, x, y);
+    bool nearHud = kFoundHud && touchesHud(hud, hudTiles, x, y);
     if (!ownSurface && !nearHud) return catmullRom(a, color, x, y);
     // The read is inside the frame, so the pixel at or before it is too; the one after it stops at
     // the last.
@@ -232,10 +242,10 @@ static float4 gather(constant Args& a, In color, In depth, In hud, uint winner, 
     float4 z = float4(depth.read(t00).r, depth.read(t10).r, depth.read(t01).r, depth.read(t11).r);
     if (a.depthInverted != 0) z = 1.0f - z;
     // A tap counts with its bilinear weight where it is the winner's surface, else with none; with
-    // the HUD found, none on it either.
+    // the HUD found, none on it either (the taps are among the 4x4's, so only nearHud finds one).
     float4 same = select(float4(0), float4(1),
                          ownSurface ? abs(z - zw) <= a.depthTol * max(z, float4(zw)) : bool4(true));
-    if (kFoundHud) same *= 1 - float4(hud.read(t00).r, hud.read(t10).r, hud.read(t01).r, hud.read(t11).r);
+    if (nearHud) same *= 1 - float4(hud.read(t00).r, hud.read(t10).r, hud.read(t01).r, hud.read(t11).r);
     float4 w = float4((1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy) * same;
     float4 sum = color.read(t00) * w.x;
     sum += color.read(t10) * w.y;
@@ -283,8 +293,8 @@ static bool keptColour(constant Args& a, thread const Frames& f, device const ui
                        uint2 q, float t, bool ownSurface, thread float4& c) {
     bool hc = kc != kEmpty, hp = kp != kEmpty;
     float4 cc, cp;
-    if (hc) cc = gather(a, f.curColor, f.curDepth, f.curHud, kc, currentShift(a, f, kc, t), zc, q, ownSurface);
-    if (hp) cp = gather(a, f.prevColor, f.prevDepth, f.prevHud, kp, previousShift(a, f, kp, chainOf(a, index, kp), t), zp, q, ownSurface);
+    if (hc) cc = gather(a, f.curColor, f.curDepth, f.curHud, f.curHudTiles, kc, currentShift(a, f, kc, t), zc, q, ownSurface);
+    if (hp) cp = gather(a, f.prevColor, f.prevDepth, f.prevHud, f.prevHudTiles, kp, previousShift(a, f, kp, chainOf(a, index, kp), t), zp, q, ownSurface);
     if (hc && hp) c = cp + t * (cc - cp);  // HLSL's lerp, as the model does it
     else if (hp) c = cp;
     else if (hc) c = cc;
@@ -373,21 +383,24 @@ static int difference(float4 a, float4 b) {
     return max(d.x, max(d.y, d.z));
 }
 
-// The closest colour to `to` among the texels `at` lies between (floor and ceiling on each axis, one
-// where it is whole) whose own vector is v's surface: the model's `closest`. -1 with none.
-static int closestAlong(constant Args& a, In color, In motion, float2 at, float2 v, float4 to) {
+// How the colour `to` compares with the texels `at` lies between (floor and ceiling on each axis,
+// one where it is whole) whose own vector is v's surface, as the model's `closest` reads it:
+// kAgrees where one is within kWarpSteps of it, kDisagrees where some are and none is, kNone where
+// none is of the surface. The first texel that agrees settles it, so a flat area reads one.
+enum Look { kNone, kAgrees, kDisagrees };
+static Look lookAlong(constant Args& a, In color, In motion, float2 at, float2 v, float4 to) {
     int2 lo = int2(floor(at)), hi = int2(ceil(at));
-    int best = -1;
+    Look look = kNone;
     for (int j = 0; j < 2; j++)
         for (int i = 0; i < 2; i++) {
             int2 t = int2(i == 0 ? lo.x : hi.x, j == 0 ? lo.y : hi.y);
             if (!inside(a, t)) continue;
             float2 d = motion.read(uint2(t)).rg * a.mvScale - v;
             if (dot(d, d) > kSameMotion * kSameMotion) continue;
-            int gap = difference(to, color.read(uint2(t)));
-            best = best < 0 ? gap : min(best, gap);
+            if (difference(to, color.read(uint2(t))) <= kWarpSteps) return kAgrees;
+            look = kDisagrees;
         }
-    return best;
+    return look;
 }
 
 // Whether every pixel up to `reach` from p along both axes carries v's vector (the model's
@@ -403,13 +416,18 @@ static bool smoothAt(constant Args& a, In motion, int2 p, float2 v, int reach) {
     return true;
 }
 
-// hud_clear (the model's `Hud::reset`, and no HUD kept): empties the counts and the kept frame's HUD.
+// hud_clear (the model's `Hud::reset`, and no HUD kept): empties the counts and both frames' HUD.
+// From then on a tile of 0 holds only 0s, which lets hud_mask leave such a tile unwritten while it
+// finds nothing there. The tiles may stay as they are: a tile of 1 over 0s costs reads and writes,
+// never a different HUD.
 kernel void hud_clear(constant Args& a [[buffer(kArgs)]],
                       texture2d<uint, access::write> count [[texture(kHudCount)]],
+                      texture2d<float, access::write> hud [[texture(kHud)]],
                       texture2d<float, access::write> prevHud [[texture(kPrevHud)]],
                       uint2 p [[thread_position_in_grid]]) {
     if (!inside(a, int2(p))) return;
     count.write(uint4(0), p);
+    hud.write(float4(0), p);
     prevHud.write(float4(0), p);
 }
 
@@ -417,51 +435,94 @@ kernel void hud_clear(constant Args& a [[buffer(kArgs)]],
 // The reach is how far the upsample can carry one surface's vector past its edge: the colour's
 // pixels per render pixel, rounded up, on the wider axis.
 // Each look along the vector is read only where the rules need it: a static pixel that does not
-// move holds its count whatever the looks say, a changed one needs only the look back, and a look
-// back that disagrees settles it without the look forth. The count is the model's either way.
+// move holds its count whatever the looks say, a changed one needs only the look back and only
+// with a count above 0 (0 stays 0 either way), and a look back that disagrees settles it without the
+// look forth. The count is the model's either way.
+// The group then marks its tile in seeds: 1 where any of its pixels is a seed (a count of
+// kHudPersistence or more). Groups are whole, and every thread takes part in each barrier.
+static uint evidence(constant Args& a, In prevColor, In curColor, In prevMotion, In curMotion,
+                     texture2d<uint, access::read_write> count, uint2 p) {
+    uint was = count.read(p).r, n = was;
+    float2 v = curMotion.read(p).rg * a.mvScale;
+    bool moves = dot(v, v) >= kMinMotion * kMinMotion;
+    // A count of 0 where the scene does not move stays 0 whatever the colours say: neither is read.
+    if (n == 0 && !moves) return 0;
+    float4 c = curColor.read(p), prev = prevColor.read(p);
+    if (difference(c, prev) <= kStaticSteps) {
+        if (moves) {
+            bool disagrees = lookAlong(a, prevColor, prevMotion, float2(p) + v, v, c) == kDisagrees ||
+                             lookAlong(a, curColor, curMotion, float2(p) - v, v, prev) == kDisagrees;
+            int reach = max(int(max((a.width + a.inWidth - 1) / a.inWidth, (a.height + a.inHeight - 1) / a.inHeight)), 1);
+            if (disagrees && smoothAt(a, curMotion, int2(p), v, reach)) n = min(n + 1, kHudCountMax);
+        }
+    } else if (n > 0) {
+        n = lookAlong(a, prevColor, prevMotion, float2(p) + v, v, c) == kAgrees ? 0 : min(n, kHudPersistence - 1);
+    }
+    if (n != was) count.write(uint4(n), p);
+    return n;
+}
 kernel void hud_evidence(constant Args& a [[buffer(kArgs)]], In prevColor [[texture(kPrevColor)]],
                          In curColor [[texture(kCurColor)]], In prevMotion [[texture(kPrevMotion)]],
                          In curMotion [[texture(kCurMotion)]],
                          texture2d<uint, access::read_write> count [[texture(kHudCount)]],
-                         uint2 p [[thread_position_in_grid]]) {
-    if (!inside(a, int2(p))) return;
-    float4 c = curColor.read(p), prev = prevColor.read(p);
-    float2 v = curMotion.read(p).rg * a.mvScale;
-    int still = difference(c, prev);
-    uint was = count.read(p).r, n = was;
-    if (still <= kStaticSteps) {
-        if (dot(v, v) >= kMinMotion * kMinMotion) {
-            bool disagrees = closestAlong(a, prevColor, prevMotion, float2(p) + v, v, c) > kWarpSteps ||
-                             closestAlong(a, curColor, curMotion, float2(p) - v, v, prev) > kWarpSteps;
-            int reach = max(int(max((a.width + a.inWidth - 1) / a.inWidth, (a.height + a.inHeight - 1) / a.inHeight)), 1);
-            if (disagrees && smoothAt(a, curMotion, int2(p), v, reach)) n = min(n + 1, kHudCountMax);
-        }
-    } else {
-        int back = closestAlong(a, prevColor, prevMotion, float2(p) + v, v, c);
-        n = back >= 0 && back <= kWarpSteps ? 0 : min(n, kHudPersistence - 1);
-    }
-    if (n != was) count.write(uint4(n), p);
+                         texture2d<float, access::write> seeds [[texture(kHudSeeds)]],
+                         uint2 p [[thread_position_in_grid]], uint2 local [[thread_position_in_threadgroup]],
+                         uint2 group [[threadgroup_position_in_grid]]) {
+    threadgroup atomic_uint anySeed;
+    bool first = all(local == 0);
+    if (first) atomic_store_explicit(&anySeed, 0, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (inside(a, int2(p)) && evidence(a, prevColor, curColor, prevMotion, curMotion, count, p) >= kHudPersistence)
+        atomic_store_explicit(&anySeed, 1, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (first) seeds.write(float4(atomic_load_explicit(&anySeed, memory_order_relaxed) != 0 ? 1.0f : 0.0f), group);
 }
 
 // hud_mask (the model's `masked`): a pixel with the evidence kHudPersistence frames in a row, or a
-// static one within kHudGrow of such a pixel and of its colour. The group first reads its tile's
-// counts once into threadgroup memory: which pixels are seeds; a tile with no seed grows nothing, so
-// its pixels skip the search, and a search reads the colour of seeds only. Every thread of the group
-// takes part in the reads before any leaves, as the barrier needs.
+// static one within kHudGrow of such a pixel and of its colour. Where neither the group's own tile
+// nor one around it holds a seed (hud_evidence's seeds), nothing here is HUD and no count is read.
+// Otherwise the group first reads its tile's counts once into threadgroup memory: which pixels are
+// seeds; a tile with no seed grows nothing, so its pixels skip the search, and a search reads the
+// colour of seeds only. The group then marks its own tile in hudTiles: 1 where any of its pixels is
+// HUD. Groups are whole (mfg.rs dispatches whole groups), and every thread takes part in each
+// barrier.
 kernel void hud_mask(constant Args& a [[buffer(kArgs)]], In prevColor [[texture(kPrevColor)]],
                      In curColor [[texture(kCurColor)]],
-                     texture2d<uint, access::read> count [[texture(kHudCount)]],
-                     texture2d<float, access::write> hud [[texture(kHud)]], uint2 p [[thread_position_in_grid]],
+                     texture2d<uint, access::read> count [[texture(kHudCount)]], In seeds [[texture(kHudSeeds)]],
+                     texture2d<float, access::write> hud [[texture(kHud)]],
+                     texture2d<float, access::read_write> hudTiles [[texture(kHudTiles)]],
+                     uint2 p [[thread_position_in_grid]],
                      uint2 local [[thread_position_in_threadgroup]], uint2 group [[threadgroup_position_in_grid]],
                      uint2 groupSize [[threads_per_threadgroup]]) {
     threadgroup bool seed[kHudTile * kHudTile];
-    threadgroup atomic_uint anySeed;
-    // The tile's first pixel: the group's own first, less the grow. Edge groups may be smaller than
-    // kGroup, but start where a full one would.
+    threadgroup atomic_uint anySeed, anyFound;
+    // The tile's first pixel: the group's own first, less the grow.
     int2 origin = int2(group) * kGroup - kHudGrow;
     uint me = local.y * groupSize.x + local.x, threads = groupSize.x * groupSize.y;
-    if (me == 0) atomic_store_explicit(&anySeed, 0, memory_order_relaxed);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    bool in = inside(a, int2(p)), near = false;
+    for (int j = -1; j <= 1; j++)
+        for (int k = -1; k <= 1; k++) {
+            int2 t = int2(group) + int2(k, j);
+            near = near || (all(t >= 0) && t.x < int(seeds.get_width()) && t.y < int(seeds.get_height()) &&
+                            seeds.read(uint2(t)).r > 0);
+        }
+    // What this texture's tile held, from two frames before (the two trade places each frame): a 0
+    // there means its pixels are all 0 already. Every thread reads it before the barrier, and only
+    // after it may the tile be written.
+    bool held = hudTiles.read(group).r > 0;
+    if (me == 0) {
+        atomic_store_explicit(&anySeed, 0, memory_order_relaxed);
+        atomic_store_explicit(&anyFound, 0, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_texture);
+    // The same for every thread of the group, so all of it leaves before the next barrier.
+    if (!near) {
+        if (held) {
+            if (in) hud.write(float4(0), p);
+            if (me == 0) hudTiles.write(float4(0), group);
+        }
+        return;
+    }
     for (uint i = me; i < uint(kHudTile * kHudTile); i += threads) {
         int2 t = origin + int2(i % kHudTile, i / kHudTile);
         bool s = inside(a, t) && count.read(uint2(t)).r >= kHudPersistence;
@@ -469,10 +530,9 @@ kernel void hud_mask(constant Args& a [[buffer(kArgs)]], In prevColor [[texture(
         if (s) atomic_store_explicit(&anySeed, 1, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (!inside(a, int2(p))) return;
     int2 at = int2(p) - origin;
-    bool found = seed[at.y * kHudTile + at.x];
-    if (!found && atomic_load_explicit(&anySeed, memory_order_relaxed) != 0) {
+    bool found = in && seed[at.y * kHudTile + at.x];
+    if (in && !found && atomic_load_explicit(&anySeed, memory_order_relaxed) != 0) {
         float4 c = curColor.read(p);
         if (difference(c, prevColor.read(p)) <= kStaticSteps)
             for (int j = -kHudGrow; j <= kHudGrow && !found; j++)
@@ -482,7 +542,10 @@ kernel void hud_mask(constant Args& a [[buffer(kArgs)]], In prevColor [[texture(
                             difference(c, curColor.read(uint2(origin + t))) <= kGrowSteps;
                 }
     }
-    hud.write(float4(found ? 1.0f : 0.0f), p);
+    if (in) hud.write(float4(found ? 1.0f : 0.0f), p);
+    if (found) atomic_store_explicit(&anyFound, 1, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (me == 0) hudTiles.write(float4(atomic_load_explicit(&anyFound, memory_order_relaxed) != 0 ? 1.0f : 0.0f), group);
 }
 
 kernel void clear(constant Args& a [[buffer(kArgs)]], device atomic_uint* best [[buffer(kBest)]],
@@ -514,7 +577,7 @@ static bool missing(constant Args& a, thread const Frames& f, int2 p, float z, f
 // previous sample's chain winner. The newest frame's sample lands at p + vc at t = 0 (its place in
 // the older frame); the older frame's at p + vp at t = 1, or on its curve. A previous sample whose
 // place in the newest frame is known found its partner there, so it does not miss.
-struct Sources { float2 vc, vp; uint zc, zp; bool mc, mp; uint chain; };
+struct Sources { float2 vc, vp; uint zc, zp; bool mc, mp, hc, hp; uint chain; };
 static Sources sources(constant Args& a, thread const Frames& f, int2 p, uint chain) {
     Sources s;
     s.chain = chain;
@@ -525,6 +588,9 @@ static Sources sources(constant Args& a, thread const Frames& f, int2 p, uint ch
     s.mp = chain == kEmpty && missing(a, f, p, fp, s.vp, false);
     s.zc = as_type<uint>(fc);
     s.zp = as_type<uint>(fp);
+    // Whether each sample is HUD found (kFoundHud only), read once for all the phases.
+    s.hc = kFoundHud && f.curHud.read(uint2(p)).r > 0;
+    s.hp = kFoundHud && f.prevHud.read(uint2(p)).r > 0;
     return s;
 }
 
@@ -537,8 +603,8 @@ static void landings(constant Args& a, thread const Frames& f, thread const Sour
     if (s.mc && t < 0.5) qc = int2(-1, -1);
     if (s.mp && t >= 0.5) qp = int2(-1, -1);
     // A HUD found is not splatted; the previous frame's at its own pixel, wherever its curve goes.
-    if (kFoundHud && f.curHud.read(uint2(p)).r > 0) qc = int2(-1, -1);
-    if (kFoundHud && f.prevHud.read(uint2(p)).r > 0) qp = int2(-1, -1);
+    if (s.hc) qc = int2(-1, -1);
+    if (s.hp) qp = int2(-1, -1);
 }
 
 // invert_depth: the newest frame's pixel p lands where its vector points in the previous frame,
@@ -572,6 +638,7 @@ kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
                         In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
                         In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
                         In prevHud [[texture(kPrevHud)]], In curHud [[texture(kHud)]],
+                    In prevHudTiles [[texture(kPrevHudTiles)]], In curHudTiles [[texture(kHudTiles)]],
                         uint2 p [[thread_position_in_grid]]) {
     if (!inside(a, int2(p))) return;
     // The fill of the frame before read these; splat_index, which writes them, runs after.
@@ -588,7 +655,7 @@ kernel void splat_depth(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
         atomic_store_explicit(&index[o], chain, memory_order_relaxed);
         atomic_store_explicit(&best[o], kEmpty, memory_order_relaxed);
     }
-    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud};
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud, prevHudTiles, curHudTiles};
     Sources s = sources(a, f, int2(p), chain);
     for (uint i = 0; i < a.phases; i++) {
         int2 qc, qp;
@@ -604,9 +671,10 @@ kernel void splat_index(constant Args& a [[buffer(kArgs)]], device atomic_uint* 
                         In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
                         In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
                         In prevHud [[texture(kPrevHud)]], In curHud [[texture(kHud)]],
+                    In prevHudTiles [[texture(kPrevHudTiles)]], In curHudTiles [[texture(kHudTiles)]],
                         uint2 p [[thread_position_in_grid]]) {
     if (!inside(a, int2(p))) return;
-    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud};
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud, prevHudTiles, curHudTiles};
     uint me = lin(a, p);
     Sources s = sources(a, f, int2(p), chainOf(a, (device const uint*)index, me));
     for (uint i = 0; i < a.phases; i++) {
@@ -632,10 +700,11 @@ kernel void resolve(constant Args& a [[buffer(kArgs)]], device atomic_uint* best
                     In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
                     In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
                     In prevHud [[texture(kPrevHud)]], In curHud [[texture(kHud)]],
+                    In prevHudTiles [[texture(kPrevHudTiles)]], In curHudTiles [[texture(kHudTiles)]],
                     Out out0 [[texture(kOut0)]], Out out1 [[texture(kOut0 + 1)]], Out out2 [[texture(kOut0 + 2)]],
                     uint2 q [[thread_position_in_grid]]) {
     if (!inside(a, int2(q))) return;
-    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud};
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud, prevHudTiles, curHudTiles};
     for (uint i = 0; i < a.phases; i++) {
         uint oc = plane(a, i * 2) + lin(a, q), op = plane(a, i * 2 + 1) + lin(a, q);
         uint bc = atomic_load_explicit(&best[oc], memory_order_relaxed), bp = atomic_load_explicit(&best[op], memory_order_relaxed);
@@ -666,12 +735,17 @@ kernel void fill(constant Args& a [[buffer(kArgs)]], device const uint* index [[
                  In prevDepth [[texture(kPrevDepth)]], In curDepth [[texture(kCurDepth)]],
                  In prevMotion [[texture(kPrevMotion)]], In curMotion [[texture(kCurMotion)]],
                  In prevHud [[texture(kPrevHud)]], In curHud [[texture(kHud)]],
+                    In prevHudTiles [[texture(kPrevHudTiles)]], In curHudTiles [[texture(kHudTiles)]],
                  Out out0 [[texture(kOut0)]], Out out1 [[texture(kOut0 + 1)]], Out out2 [[texture(kOut0 + 2)]],
                  uint2 q [[thread_position_in_grid]]) {
     if (!inside(a, int2(q))) return;
-    // Composite lays the newest colour over a HUD found, whatever the fill would write.
-    if (kFoundHud && curHud.read(q).r > 0) return;
-    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud};
+    // The newest colour over a HUD found, whatever the splat wrote (the model's composite).
+    if (kFoundHud && curHud.read(q).r > 0) {
+        float4 u = float4(curColor.read(q).rgb, 1);
+        for (uint i = 0; i < a.phases; i++) store(out0, out1, out2, i, q, u);
+        return;
+    }
+    Frames f = {prevColor, curColor, prevDepth, curDepth, prevMotion, curMotion, prevHud, curHud, prevHudTiles, curHudTiles};
     for (uint i = 0; i < a.phases; i++) {
         if (outDepth[plane(a, i) + lin(a, q)] <= kFilled) continue;
         float bestD = -1;
@@ -749,20 +823,12 @@ kernel void scale_ui(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurCo
 }
 
 kernel void composite(constant Args& a [[buffer(kArgs)]], In cur [[texture(kCurColor)]], In ui [[texture(kUi)]],
-                      In hud [[texture(kHud)]],
                       Out out0 [[texture(kOut0)]], Out out1 [[texture(kOut0 + 1)]], Out out2 [[texture(kOut0 + 2)]],
                       uint2 q [[thread_position_in_grid]]) {
     if (!inside(a, int2(q))) return;
-    float4 u;
-    float alpha;
-    if (kFoundHud) {
-        u = cur.read(q);
-        alpha = hud.read(q).r;
-    } else {
-        u = ui.read(q);
-        alpha = u.a;
-        if (a.uiComposited != 0) alpha = any(abs(u.rgb - cur.read(q).rgb) > kUiDifference) ? 1.0f : 0.0f;
-    }
+    float4 u = ui.read(q);
+    float alpha = u.a;
+    if (a.uiComposited != 0) alpha = any(abs(u.rgb - cur.read(q).rgb) > kUiDifference) ? 1.0f : 0.0f;
     if (alpha <= 0) return;
     for (uint i = 0; i < a.phases; i++) {
         float4 c = load(out0, out1, out2, i, q);

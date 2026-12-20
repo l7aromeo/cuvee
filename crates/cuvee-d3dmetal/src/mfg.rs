@@ -131,8 +131,9 @@ pub enum Pass {
     /// Fills the holes with the candidates of the nearest ring's farthest
     /// valid pixel, read at the hole's own place.
     Fill,
-    /// Lays the UI over every phase, or without one the HUD found, at the
-    /// colour's size; with a UI and a larger output `ScaleUi` does instead.
+    /// Lays the UI over every phase at the colour's size; with a larger
+    /// output `ScaleUi` does instead. Without a UI the fill lays the HUD
+    /// found.
     Composite,
     /// Scales every phase from the colour's size to the output's, as the
     /// game scales its own frames; in place of `Composite` when the output
@@ -186,8 +187,9 @@ impl Pass {
     ];
 
     /// The same without one: the HUD finder first, its first emptying
-    /// included, then as `WITH_UI`, the composite laying the HUD found.
-    pub const FINDING_HUD: [Self; 11] = [
+    /// included, then as `WITH_UI` without the composite: the fill lays the
+    /// HUD found.
+    pub const FINDING_HUD: [Self; 10] = [
         Self::HudClear,
         Self::HudEvidence,
         Self::HudMask,
@@ -198,7 +200,6 @@ impl Pass {
         Self::SplatIndex,
         Self::Resolve,
         Self::Fill,
-        Self::Composite,
     ];
 
     /// The kernel's name in `interp.metal`.
@@ -246,9 +247,17 @@ pub mod texture {
     pub const HUD: usize = HUD_COUNT + 1;
     /// The HUD found in the previous frame, kept from its generate.
     pub const PREVIOUS_HUD: usize = HUD + 1;
+    /// The tiles of the HUD found in the newest frame (R8Unorm, one texel
+    /// per `GROUP` x `GROUP` pixels): 1 where any of the tile's pixels is.
+    pub const HUD_TILES: usize = PREVIOUS_HUD + 1;
+    /// The previous frame's, kept with its HUD.
+    pub const PREVIOUS_HUD_TILES: usize = HUD_TILES + 1;
+    /// The tiles of the HUD finder's seeds in the newest frame (R8Unorm, as
+    /// `HUD_TILES`): 1 where any of the tile's counts reaches the persistence.
+    pub const HUD_SEEDS: usize = PREVIOUS_HUD_TILES + 1;
     /// The first phase at the output's size, which only the scale passes
     /// write; the others follow. They read the phases at `FIRST_PHASE`.
-    pub const FIRST_OUTPUT: usize = PREVIOUS_HUD + 1;
+    pub const FIRST_OUTPUT: usize = HUD_SEEDS + 1;
     /// Textures a generate binds.
     pub const COUNT: usize = FIRST_OUTPUT + super::MAX_PHASES;
 }
@@ -311,7 +320,7 @@ mod tests {
     #[test]
     fn bindings_match_the_kernels() {
         assert!(SOURCE.contains(
-            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kScaled0 };"
+            "enum : uint { kPrevColor, kCurColor, kPrevDepth, kCurDepth, kPrevMotion, kCurMotion, kUi, kOut0, kGameDepth = kOut0 + 3, kGameMotion, kHudCount, kHud, kPrevHud, kHudTiles, kPrevHudTiles, kHudSeeds, kScaled0 };"
         ));
         assert!(SOURCE.contains("enum : uint { kArgs, kBest, kIndex, kOutDepth };"));
         assert_eq!(
@@ -329,10 +338,15 @@ mod tests {
                 texture::HUD_COUNT,
                 texture::HUD,
                 texture::PREVIOUS_HUD,
+                texture::HUD_TILES,
+                texture::PREVIOUS_HUD_TILES,
+                texture::HUD_SEEDS,
                 texture::FIRST_OUTPUT,
                 texture::COUNT,
             ],
-            [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 18]
+            [
+                0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21
+            ]
         );
         assert_eq!(
             [
