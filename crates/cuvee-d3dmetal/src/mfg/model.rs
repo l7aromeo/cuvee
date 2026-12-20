@@ -1476,7 +1476,8 @@ mod tests {
     /// Second order against a hitch: a striped square, marked in blue,
     /// crosses a textured wall at SPEED pixels per unit of the game's time,
     /// and the frame before the previous one lies `back` units before it,
-    /// where the newest is one unit after. The phase is the midpoint.
+    /// where the newest is one unit after. The phase is the midpoint unless
+    /// a test names others.
     mod second_order {
         use super::*;
 
@@ -1556,11 +1557,16 @@ mod tests {
         }
 
         /// The largest error in 8-bit steps away from the true square's
-        /// edges (the edge mix softens them by design), and how many pixels
-        /// past its true place the farthest blue pixel lies.
+        /// edges at the midpoint (the edge mix softens them by design), and
+        /// how many pixels past its true place the farthest blue pixel lies.
         fn off(phase: &Phase) -> (u8, i32) {
-            let truth = frame(0.5, 1.0);
-            let x0 = left(0.5);
+            off_at(phase, 0.5)
+        }
+
+        /// `off` against the true frame at time t.
+        fn off_at(phase: &Phase, t: f32) -> (u8, i32) {
+            let truth = frame(t, 1.0);
+            let x0 = left(t);
             let near_edge = |x: i32, y: i32| {
                 (x - x0).abs() <= 1
                     || (x - (x0 + SIDE - 1)).abs() <= 1
@@ -1581,6 +1587,27 @@ mod tests {
                 }
             }
             (error, far)
+        }
+
+        #[test]
+        fn each_phase_is_the_true_frame_at_its_own_time() {
+            // Thirds move the square by whole pixels, so no landing ties.
+            let t = [1.0 / 3.0, 2.0 / 3.0];
+            let args = Args {
+                width: W,
+                height: H,
+                t: &t,
+                depth_tolerance: crate::mfg::DEPTH_TOLERANCE,
+                motion_scale: [1.0, 1.0],
+                depth_inverted: false,
+                prev_step: 0.0,
+            };
+            let phases = generate(&frame(0.0, 1.0), &frame(1.0, 1.0), None, &args);
+            assert_eq!(off_at(&phases[0], t[0]), (0, 0));
+            assert_eq!(off_at(&phases[1], t[1]), (0, 0));
+            // Swapped, each would lie the square's 2 px apart off its place.
+            assert_eq!(off_at(&phases[1], t[0]).1, 2);
+            assert_eq!(off_at(&phases[0], t[1]).1, 2);
         }
 
         #[test]
