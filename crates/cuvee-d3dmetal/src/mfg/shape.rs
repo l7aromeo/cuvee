@@ -176,13 +176,17 @@ impl Shape {
     ///
     /// `motion_scale` takes the game's vectors to pixels of their own size;
     /// the kernels read them at the colour's size, so it grows by as much.
-    /// A jitter that is not a number reads as none, and one beyond a render
-    /// pixel either way (`MAX_JITTER`) as that much.
+    /// `jitter_offset` is MetalFX's `jitterOffset` as D3DMetal sets it: the
+    /// negative of where in their pixels the samples were taken, which is
+    /// what the kernels read. Depth edges line up with the output colour's
+    /// at that negative on every frame of the SR recordings. A jitter that
+    /// is not a number reads as none, and one beyond a render pixel either
+    /// way (`MAX_JITTER`) as that much.
     pub fn args(
         &self,
         t: &[f32],
         motion_scale: (f32, f32),
-        jitter: (f32, f32),
+        jitter_offset: (f32, f32),
         depth_inverted: bool,
         ui_composited: bool,
     ) -> [u32; ARGS_WORDS] {
@@ -195,11 +199,12 @@ impl Shape {
             motion_scale.0 * grow(self.width, self.input_width),
             motion_scale.1 * grow(self.height, self.input_height),
         );
-        let held = |j: f32| {
-            if j.is_nan() {
+        // Where the samples were taken, within MAX_JITTER.
+        let held = |offset: f32| {
+            if offset.is_nan() {
                 0.0
             } else {
-                j.clamp(-MAX_JITTER, MAX_JITTER)
+                (-offset).clamp(-MAX_JITTER, MAX_JITTER)
             }
         };
         [
@@ -217,8 +222,8 @@ impl Shape {
             u32::from(ui_composited),
             self.input_width,
             self.input_height,
-            held(jitter.0).to_bits(),
-            held(jitter.1).to_bits(),
+            held(jitter_offset.0).to_bits(),
+            held(jitter_offset.1).to_bits(),
         ]
     }
 }
@@ -586,8 +591,8 @@ mod tests {
                 1,
                 1920,
                 1080,
-                0.25f32.to_bits(),
-                (-0.5f32).to_bits()
+                (-0.25f32).to_bits(),
+                0.5f32.to_bits()
             ]
         );
         let plain = shape.args(&[0.5; 4], (1.0, 1.0), (0.0, 0.0), false, false);
@@ -602,5 +607,20 @@ mod tests {
         let wide = Shape::new(&rendered(1280, 540), GPU).unwrap();
         let args = wide.args(&[0.5], (1.0, 1.0), (0.0, 0.0), false, false);
         assert_eq!(args[8..10], [1.5f32.to_bits(), 2.0f32.to_bits()]);
+    }
+
+    #[test]
+    fn the_kernels_read_where_the_samples_were_taken() {
+        let shape = Shape::new(&rendered(1280, 720), GPU).unwrap();
+        let jitter = |offset| {
+            let args = shape.args(&[0.5], (1.0, 1.0), offset, false, false);
+            (f32::from_bits(args[14]), f32::from_bits(args[15]))
+        };
+        // MetalFX's offset for a frame whose samples sit right of and above
+        // their pixels' centres, as D3DMetal sets it.
+        assert_eq!(jitter((-0.0625, 0.1875)), (0.0625, -0.1875));
+        // Held within a render pixel either way, after the sign.
+        assert_eq!(jitter((2.0, -3.0)), (-MAX_JITTER, MAX_JITTER));
+        assert_eq!(jitter((f32::NAN, -f32::NAN)), (0.0, 0.0));
     }
 }

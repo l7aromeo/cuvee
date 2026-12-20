@@ -74,8 +74,9 @@ pub(crate) struct Frame<'a> {
     pub(crate) output: &'a ProtocolObject<dyn MTLTexture>,
     /// Multiplies the vectors into pixels of the depth's and vectors' size.
     pub(crate) motion_scale: (f32, f32),
-    /// Where the depth's and vectors' samples were taken within their
-    /// pixels, in those pixels.
+    /// MetalFX's `jitterOffset`: the negative of where the depth's and
+    /// vectors' samples were taken within their pixels, in those pixels
+    /// ([`Shape::args`]).
     pub(crate) jitter: (f32, f32),
     /// Depth stored larger nearer.
     pub(crate) depth_inverted: bool,

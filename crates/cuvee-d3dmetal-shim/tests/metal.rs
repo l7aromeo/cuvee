@@ -904,9 +904,11 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
             ui: ui.as_deref(),
             output: &outputs[0],
             motion_scale: (case.motion_scale, case.motion_scale),
+            // As D3DMetal hands it: MetalFX's offset, the negative of
+            // where the samples were taken.
             jitter: case
                 .render
-                .map_or((0.0, 0.0), |r| (r.jitter[0], r.jitter[1])),
+                .map_or((0.0, 0.0), |r| (-r.jitter[0], -r.jitter[1])),
             depth_inverted: case.inverted,
             ui_composited: case.composited_ui,
         };
