@@ -125,6 +125,10 @@ pub enum Source {
     Behind,
 }
 
+/// Each of FILL_RAYS' first hit from a hole: its step count, depth and
+/// index.
+type RayHits = [Option<(i32, f32, usize)>; FILL_RAYS.len()];
+
 /// What a pixel's winners give it (`keptColour`).
 #[derive(Clone, Copy, Debug)]
 enum Taken {
@@ -740,24 +744,18 @@ impl Model<'_> {
                     }
                 }
             }
+            // Past the rings, the farthest of the rays' first hits, the first
+            // ray's among equals; walked once, for the blend too.
+            let mut hits = None;
             if best_depth < 0.0 {
-                for [dx, dy] in FILL_RAYS {
-                    // The first FILL_RADIUS steps lie in the rings, all holes.
-                    for s in 1..=FILL_RADIUS + FILL_REACH {
-                        let n = offset(q, dx * s, dy * s);
-                        if !self.inside(n) {
-                            break;
-                        }
-                        let nd = depth[self.lin(n)];
-                        if nd <= FILLED {
-                            if nd > best_depth {
-                                best_depth = nd;
-                                best = self.lin(n);
-                            }
-                            break;
-                        }
+                let walked = self.ray_hits(depth, q);
+                for &(_, nd, n) in walked.iter().flatten() {
+                    if nd > best_depth {
+                        best_depth = nd;
+                        best = n;
                     }
                 }
+                hits = Some(walked);
             }
             let colour = (best_depth >= 0.0)
                 .then(|| self.kept_colour(kept[best], q, t, true))
@@ -765,7 +763,8 @@ impl Model<'_> {
             let colour = match colour {
                 Some(Taken::Colour(c)) => Some(c),
                 Some(Taken::Refused(own)) => {
-                    Some(self.ray_blend(&phase.texels, depth, q).unwrap_or(own))
+                    let hits = hits.unwrap_or_else(|| self.ray_hits(depth, q));
+                    Some(self.ray_blend(&phase.texels, &hits).unwrap_or(own))
                 }
                 None => None,
             };
@@ -784,14 +783,11 @@ impl Model<'_> {
         }
     }
 
-    /// A hole whose revealed reads were all refused (`rayBlend`): the
-    /// resolved colours (`texels`) of the first resolved pixels along
-    /// FILL_RAYS out to FILL_RADIUS + FILL_REACH that are the farthest
-    /// one's surface, weighted by the inverse of their distance, so that no
-    /// one pixel is drawn out along a ray. None with none.
-    fn ray_blend(&self, texels: &[[u8; 4]], depth: &[f32], q: Point) -> Option<[f32; 4]> {
+    /// The first resolved pixel along each of FILL_RAYS from hole q, out to
+    /// FILL_RADIUS + FILL_REACH (`rayHits`): its step count, depth and
+    /// index. The first FILL_RADIUS steps lie in the rings.
+    fn ray_hits(&self, depth: &[f32], q: Point) -> RayHits {
         let mut hits = [None; FILL_RAYS.len()];
-        let mut far = NONE;
         for ([dx, dy], hit) in FILL_RAYS.into_iter().zip(&mut hits) {
             for s in 1..=FILL_RADIUS + FILL_REACH {
                 let n = offset(q, dx * s, dy * s);
@@ -801,11 +797,31 @@ impl Model<'_> {
                 let nd = depth[self.lin(n)];
                 if nd <= FILLED {
                     *hit = Some((s, nd, self.lin(n)));
-                    far = far.max(nd);
                     break;
                 }
             }
         }
+        hits
+    }
+
+    /// A hole whose revealed reads were all refused (`rayBlend`): the
+    /// resolved colours (`texels`) of its rays' first hits that are the
+    /// farthest one's surface, weighted by the inverse of their distance,
+    /// so that no one pixel is drawn out along a ray. A hit under the HUD
+    /// found in the newest frame is left out: the newest colour is laid
+    /// there, not the scene. None with none.
+    fn ray_blend(&self, texels: &[[u8; 4]], hits: &RayHits) -> Option<[f32; 4]> {
+        let under_hud = |n: usize| self.found.is_some_and(|found| found[0][n]);
+        let mut hits = *hits;
+        for hit in &mut hits {
+            if hit.is_some_and(|(_, _, n)| under_hud(n)) {
+                *hit = None;
+            }
+        }
+        let far = hits
+            .iter()
+            .flatten()
+            .fold(NONE, |far, &(_, nd, _)| far.max(nd));
         let mut sum = [0.0f32; 4];
         let mut weight = 0.0f32;
         for (d, hit) in hits.into_iter().enumerate() {
@@ -1519,12 +1535,82 @@ mod tests {
     }
 
     #[test]
+    fn equally_far_ray_hits_take_the_first_ray_s() {
+        // A 13x3 row, all FAR and flown off but (12, 1), kept in the
+        // previous frame, and (0, 1), kept in the newest. The hole (6, 1)
+        // meets both along its rays, as far: it takes the first ray's
+        // (rightwards), the previous frame's, and gathers it on its own
+        // surface at the hole, where the previous frame is 40 and the
+        // newest 200.
+        const WIDE: u32 = 13;
+        let n = WIDE as usize * 3;
+        let frame = |c: u8, kept: usize| {
+            let mut f = Frame {
+                colour: vec![[c, c, c, 255]; n],
+                depth: vec![FAR; n],
+                motion: vec![[-2.0 * WIDE as f32, 0.0]; n],
+            };
+            f.motion[kept] = [0.0, 0.0];
+            f
+        };
+        let row = WIDE as usize;
+        let previous = frame(40, row + 12);
+        let current = frame(200, row);
+        let args = Args {
+            width: WIDE,
+            height: 3,
+            ..args(&[0.5])
+        };
+        let p = &generate(&previous, &current, None, &args)[0];
+        assert_eq!(p.texels[row + 6], [40, 40, 40, 255]);
+    }
+
+    #[test]
     fn a_refused_hole_blends_its_rays_hits_by_inverse_distance() {
         // (4, 1) of a 13x3 row: (0, 1) at 4 (colour 10) and (12, 1) at 8
         // (colour 90), both FAR. Its reads are refused (what flew off is
         // nearer), so it blends them by 1 / 4 and 1 / 8.
         let p = holes(13, 3, &[(0, 1, 10, FAR), (12, 1, 90, FAR)], 5);
         assert_eq!(p.texels[13 + 4], [37, 37, 37, 255]);
+    }
+
+    #[test]
+    fn a_refused_hole_blends_no_hit_under_the_hud_found() {
+        // The inverse-distance row, but (12, 1) comes from the previous
+        // frame and lies under the HUD found in the newest, where the
+        // newest colour is laid: (4, 1) takes (0, 1) alone.
+        const WIDE: u32 = 13;
+        let n = WIDE as usize * 3;
+        let frame = |c: u8, kept: (usize, u8)| {
+            let mut f = Frame {
+                colour: vec![[c, c, c, 255]; n],
+                depth: vec![GONE; n],
+                motion: vec![[-2.0 * WIDE as f32, 0.0]; n],
+            };
+            (f.colour[kept.0], f.depth[kept.0], f.motion[kept.0]) =
+                ([kept.1, kept.1, kept.1, 255], FAR, [0.0, 0.0]);
+            f
+        };
+        let (left, right) = (WIDE as usize, 2 * WIDE as usize - 1);
+        let previous = frame(0, (right, 90));
+        let current = frame(5, (left, 10));
+        let mut hud = vec![false; n];
+        hud[right] = true;
+        let none = vec![false; n];
+        let args = Args {
+            width: WIDE,
+            height: 3,
+            ..args(&[0.5])
+        };
+        let ui = Ui::Found {
+            current: &hud,
+            previous: &none,
+        };
+        let p = &generate(&previous, &current, Some(ui), &args)[0];
+        assert_eq!(p.texels[left + 4], [10, 10, 10, 255]);
+        // Without the HUD both are blended.
+        let p = &generate(&previous, &current, None, &args)[0];
+        assert_eq!(p.texels[left + 4], [37, 37, 37, 255]);
     }
 
     #[test]

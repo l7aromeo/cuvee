@@ -381,17 +381,14 @@ static bool keptColour(constant Args& a, thread const Frames& f, device const ui
 }
 
 static float4 load(Out o0, Out o1, Out o2, uint i, uint2 q) { return i == 0 ? o0.read(q) : i == 1 ? o1.read(q) : o2.read(q); }
-// A hole whose revealed reads were all refused (the model's `ray_blend`): the resolved colours of
-// the first resolved pixels along kFillRays out to kFillRadius + kFillReach that are the farthest
-// one's surface, weighted by the inverse of their distance (a diagonal step is sqrt 2 long), so no
-// one pixel is drawn out along a ray. Leaves c with none.
-static void rayBlend(constant Args& a, device const float* outDepth, Out o0, Out o1, Out o2, uint i, uint2 q,
-                     thread float4& c) {
-    float hitD[8];
-    int hitS[8];
-    float far = -1;
+
+// The first resolved pixel along each of kFillRays from hole q, out to kFillRadius + kFillReach:
+// its step count (0 for none) and depth. The first kFillRadius steps lie in the rings.
+static void rayHits(constant Args& a, device const float* outDepth, uint i, uint2 q, thread int* hitS,
+                    thread float* hitD) {
     for (int d = 0; d < 8; d++) {
         hitS[d] = 0;
+        hitD[d] = -1;
         for (int s = 1; s <= kFillRadius + kFillReach; s++) {
             int2 n = int2(q) + kFillRays[d] * s;
             if (!inside(a, n)) break;
@@ -399,10 +396,23 @@ static void rayBlend(constant Args& a, device const float* outDepth, Out o0, Out
             if (nd <= kFilled) {
                 hitS[d] = s;
                 hitD[d] = nd;
-                far = max(far, nd);
                 break;
             }
         }
+    }
+}
+
+// A hole whose revealed reads were all refused: the resolved colours of its rays' first hits that
+// are the farthest one's surface, weighted by the inverse of their distance (a diagonal step is
+// sqrt 2 long), so that no one pixel is drawn out along a ray. A hit under the HUD found in the newest frame is left out: the fill
+// lays the newest colour there, maybe before this reads it. Unchanged with none.
+static void rayBlend(Frames f, Out o0, Out o1, Out o2, uint i, uint2 q, thread int* hitS,
+                     thread const float* hitD, thread float4& c) {
+    float far = -1;
+    for (int d = 0; d < 8; d++) {
+        if (hitS[d] == 0) continue;
+        if (f.curAny && f.curHud.read(uint2(int2(q) + kFillRays[d] * hitS[d])).r > 0) hitS[d] = 0;
+        else far = max(far, hitD[d]);
     }
     float4 sum = 0;
     float weight = 0;
@@ -961,20 +971,16 @@ kernel void fill(constant Args& a [[buffer(kArgs)]], device const uint* index [[
                     float nd = outDepth[plane(a, i) + lin(a, uint2(n))];
                     if (nd <= kFilled && nd > bestD) { bestD = nd; bestN = n; }
                 }
-        // Past the rings: the first valid pixel along each ray, the farthest of those. Only holes
-        // the rings left do this work.
-        if (bestD < 0)
+        // Past the rings: the first valid pixel along each ray, the farthest of those, the first
+        // ray's among equals. Only holes the rings left do this work; the blend reuses the walk.
+        int hitS[8];
+        float hitD[8];
+        bool walked = bestD < 0;
+        if (walked) {
+            rayHits(a, outDepth, i, q, hitS, hitD);
             for (int d = 0; d < 8; d++)
-                // The first kFillRadius steps lie in the rings, all holes.
-                for (int s = 1; s <= kFillRadius + kFillReach; s++) {
-                    int2 n = int2(q) + kFillRays[d] * s;
-                    if (!inside(a, n)) break;
-                    float nd = outDepth[plane(a, i) + lin(a, uint2(n))];
-                    if (nd <= kFilled) {
-                        if (nd > bestD) { bestD = nd; bestN = n; }
-                        break;
-                    }
-                }
+                if (hitS[d] > 0 && hitD[d] > bestD) { bestD = hitD[d]; bestN = int2(q) + kFillRays[d] * hitS[d]; }
+        }
         // With nothing in reach, the colour at the hole's own place of whichever real frame is
         // farther there (the background; the other may show the object that moved), the newest
         // among equals: never black.
@@ -988,7 +994,10 @@ kernel void fill(constant Args& a [[buffer(kArgs)]], device const uint* index [[
             float zp = kp != kEmpty ? depthKey(a, prevDepth.read(uint2(kp % a.width, kp / a.width)).r) : 0;
             bool refused = false;
             keptColour(a, f, index, kc, kp, zc, zp, q, phaseT(a, i), true, c, refused);
-            if (refused) rayBlend(a, outDepth, out0, out1, out2, i, q, c);
+            if (refused) {
+                if (!walked) rayHits(a, outDepth, i, q, hitS, hitD);
+                rayBlend(f, out0, out1, out2, i, q, hitS, hitD, c);
+            }
         }
         store(out0, out1, out2, i, q, float4(c.rgb, 1));
     }
