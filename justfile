@@ -64,7 +64,7 @@ _periphery: ffi
     cd app && periphery scan
 
 # Everything a pull request must pass; CI runs exactly this.
-check: check-workflow-tools lint test app-test check-changelog check-cpu-dylib
+check: check-workflow-tools lint test app-test check-changelog check-cpu-dylib check-d3dmetal-load
 
 # The action that installs the tools `just check` needs beyond the runner
 # image, which CI's Check job and the release job both use.
@@ -497,6 +497,81 @@ check-cpu-dylib: cpu-dylib
         held "$processor" "$on" none,stand-in held "empty none"
         held "$processor" "$on" none,folder held "folder(functions.data ) none" \
             "cuvee: Metal's cache folder left: no folder was kept beside it"
+    done
+    exit "$problems"
+
+# Checks that cuvee-d3dmetal.dylib's constructor makes no Metal device. A
+# device made while dyld runs the constructor hangs the start when another
+# thread makes the process's first device at the same time: dyld's lock is
+# held while the constructor waits for Metal's registration, which the other
+# thread holds while it waits for dyld to load Metal's GPU plugin. The library
+# is loaded in a fresh process while a second thread makes that device, many
+# times on each processor, each within a time limit; a constructor that makes
+# a device hung in about half of such starts. Where the generator cannot be
+# turned on (no Metal 4 frame interpolator), the constructor makes no device
+# and nothing is checked, which is said.
+[doc("Checks that loading cuvee-d3dmetal.dylib cannot hang on Metal.")]
+check-d3dmetal-load: cpu-dylib
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Starts on each processor: enough that a constructor making a device
+    # hangs in one of them all but surely.
+    runs=20
+    # Tenths of a second a start may take; one takes under a second.
+    limit=100
+    folder="$(cd "$(mktemp -d)" && pwd -P)"
+    trap 'rm -rf "$folder"' EXIT
+    both=(-arch x86_64 -arch arm64 -Wall -Werror)
+    mkdir "$folder/D3DMetal.framework"
+    clang "${both[@]}" -dynamiclib crates/cuvee-d3dmetal-shim/check/d3dmetal.c \
+        -install_name @rpath/D3DMetal.framework/D3DMetal -o "$folder/D3DMetal.framework/D3DMetal"
+    clang "${both[@]}" -fobjc-arc crates/cuvee-d3dmetal-shim/check/load-race.m \
+        -framework Metal -framework MetalFX -framework QuartzCore -rpath "$folder" -o "$folder/load-race"
+    cp {{d3dmetal_dylib}} "$folder/library.dylib"
+    problems=0
+    for processor in x86_64 arm64; do
+        if ! /usr/bin/arch "-$processor" /usr/bin/true 2> /dev/null; then
+            echo "$processor: skipped, this Mac cannot run it"
+            continue
+        fi
+        # Starts that hung, that came as far as pacing, and that made a device.
+        hung=0 reached=0 made=0
+        for _ in $(seq "$runs"); do
+            /usr/bin/arch "-$processor" /usr/bin/env CUVEE_MFG=1 CUVEE_TRACE=1 \
+                "$folder/load-race" "$folder/library.dylib" > /dev/null 2> "$folder/err" &
+            started=$!
+            for _ in $(seq "$limit"); do
+                kill -0 "$started" 2> /dev/null || break
+                sleep 0.1
+            done
+            if kill -0 "$started" 2> /dev/null; then
+                hung=$((hung + 1))
+                kill -9 "$started"
+                wait "$started" 2> /dev/null || true
+            elif ! wait "$started"; then
+                echo "$processor: the start failed" >&2
+                cat "$folder/err" >&2
+                problems=1
+                break
+            else
+                if grep -q '^cuvee: pacing is on' "$folder/err"; then reached=$((reached + 1)); fi
+                if grep -q 'GPU times from commits' "$folder/err"; then made=$((made + 1)); fi
+                cp "$folder/err" "$folder/finished"
+            fi
+        done
+        # A start that hung says the most; one that finished says whether the
+        # generator came on here and whether the constructor made a device.
+        if [ "$hung" != 0 ]; then
+            echo "$processor: $hung of $runs starts hung" >&2
+            problems=1
+        elif [ "$made" != 0 ]; then
+            echo "$processor: the constructor made a Metal device in $made of $runs starts" >&2
+            problems=1
+        elif [ "$reached" = 0 ]; then
+            echo "$processor: not checked, as the generator is off here: $(grep '^cuvee: frame generation' "$folder/finished" 2> /dev/null || echo 'no line')"
+        else
+            echo "$processor: $runs starts, none hung, no device made at load"
+        fi
     done
     exit "$problems"
 

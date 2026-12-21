@@ -44,6 +44,7 @@ pub(super) fn real_drawable(
 /// The replacement: a ring drawable, or the layer's own when pacing says
 /// so. Returned autoreleased, as `nextDrawable` returns.
 unsafe extern "C-unwind" fn next_drawable(layer: &CAMetalLayer, _selector: Sel) -> *mut AnyObject {
+    super::commits::ready();
     match super::take(layer) {
         Some(drawable) => Retained::autorelease_return(drawable).cast::<AnyObject>(),
         None => real_drawable(layer).map_or(std::ptr::null_mut(), |d| {

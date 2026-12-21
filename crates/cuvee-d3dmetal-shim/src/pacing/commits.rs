@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::mem::transmute;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -31,6 +31,7 @@ use objc2_metal::{
 use cuvee_d3dmetal::pacing::gpu::{Commits, Frames, timed};
 
 use super::lock::Lock;
+use crate::log;
 
 /// Whether commits are timed now, and why: Reflex's low latency mode, and
 /// a latency report asked for (which stays: a game that asked once asks
@@ -129,8 +130,32 @@ pub(super) fn with_gpu<R>(read: impl FnOnce(&Frames) -> R) -> R {
     read(&frames)
 }
 
+/// Set once the commits are wrapped.
+static WRAPPED: OnceLock<()> = OnceLock::new();
+
+/// Metal devices made to find the classes to wrap: one at most.
+static DEVICES_MADE: AtomicUsize = AtomicUsize::new(0);
+
+/// Wraps the commits the first time it is called, and says what was
+/// wrapped. Called at pacing's first `nextDrawable`, before any of pacing's
+/// locks is taken, so no completion handler or wrapped commit can be waiting
+/// on one of them meanwhile. Never in the library's constructor: making a
+/// Metal device loads Metal's GPU plugin under NSBundle's lock, while dyld
+/// runs a constructor under its own lock, and another thread making a device
+/// takes the two the other way round, so the start would hang.
+pub(super) fn ready() {
+    WRAPPED.get_or_init(|| log::say(format_args!("pacing: {}", install())));
+}
+
+/// How many Metal devices [`install`] has made.
+#[cfg(test)]
+pub(super) fn devices_made() -> usize {
+    DEVICES_MADE.load(Ordering::Relaxed)
+}
+
 /// Wraps the commits; says what was wrapped.
-pub(super) fn install() -> String {
+fn install() -> String {
+    DEVICES_MADE.fetch_add(1, Ordering::Relaxed);
     let Some(device) = MTLCreateSystemDefaultDevice() else {
         return "no Metal device, so no GPU times".to_owned();
     };

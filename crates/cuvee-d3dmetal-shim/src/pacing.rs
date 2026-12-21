@@ -565,7 +565,8 @@ pub(crate) fn start() {
     });
     SPACED.store(spacing == Spacing::Spaced, Ordering::Relaxed);
     events::start();
-    log::say(format_args!("pacing: {}", commits::install()));
+    // The commits are wrapped at the first `nextDrawable` ([`commits::ready`]),
+    // not here, in the library's constructor.
     if !hook::install() {
         log::say(format_args!(
             "pacing is off: Core Animation has no nextDrawable"
@@ -997,6 +998,11 @@ pub(crate) mod testing {
     /// Frame `frame`'s GPU times, and whether it still waits for them.
     pub(crate) fn gpu(frame: u64) -> (Option<FrameGpu>, bool) {
         super::commits::with_gpu(|gpu| (gpu.gpu(frame), gpu.waiting(frame)))
+    }
+
+    /// How many Metal devices the commits' wrapping has made.
+    pub(crate) fn devices_made() -> usize {
+        super::commits::devices_made()
     }
 
     /// The game set Reflex's low latency mode.

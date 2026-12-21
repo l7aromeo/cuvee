@@ -197,6 +197,45 @@ fn start_with_events(events: &std::path::Path) {
     start(None);
 }
 
+/// Takes one drawable from a layer of `device` and lets it go: pacing's
+/// first `nextDrawable`, which wraps the commits.
+fn first_drawable(device: &ProtocolObject<dyn MTLDevice>) {
+    let layer = layer(device);
+    autoreleasepool(|_| {
+        assert!(layer.nextDrawable().is_some(), "no drawable");
+    });
+}
+
+/// Whether pacing said it wrapped the commits.
+fn said_wrapped() -> bool {
+    log::lines()
+        .iter()
+        .any(|l| l.contains("GPU times from commits of"))
+}
+
+/// Starting pacing, as the library's constructor does, makes no Metal
+/// device: one made there hangs the start when another thread makes one at
+/// the same time (dyld's lock and NSBundle's, taken the other way round).
+/// The commits are wrapped at the first `nextDrawable`, once.
+#[test]
+fn the_commits_are_wrapped_at_the_first_drawable_not_at_the_start() {
+    let Some((device, _queue)) = gpu() else {
+        return;
+    };
+    start(Some("paced"));
+    assert_eq!(
+        pacing::testing::devices_made(),
+        0,
+        "a device made at the start"
+    );
+    assert!(!said_wrapped(), "{:#?}", log::lines());
+    first_drawable(&device);
+    assert_eq!(pacing::testing::devices_made(), 1);
+    assert!(said_wrapped(), "{:#?}", log::lines());
+    first_drawable(&device);
+    assert_eq!(pacing::testing::devices_made(), 1, "wrapped again");
+}
+
 /// Every frame gets a ring slot, rendered, presented or let go, and every
 /// slot comes back: none is lost, and none is handed out by Core Animation
 /// in its place.
@@ -597,6 +636,7 @@ fn commits_give_each_real_frame_its_gpu_times() {
         return;
     };
     start(Some("paced"));
+    first_drawable(&device);
     let said = log::lines();
     assert!(
         said.iter()
@@ -764,6 +804,7 @@ fn commit_wrapper_costs_nothing_without_reflex_and_its_budget_with() {
     };
     let (four_bare, old_bare) = (four(), old());
     start(Some("paced"));
+    first_drawable(&device);
     let (four_off, old_off) = (four(), old());
     pacing::testing::low_latency(true);
     let (four_on, old_on) = (four(), old());
